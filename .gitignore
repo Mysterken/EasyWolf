@@ -1,0 +1,27 @@
+﻿# Rust
+/target/
+**/*.rs.bk
+*.gpr
+*.rep
+*.exe
+*.dll
+*.dat
+*.project
+*.map
+original_assets/
+
+# AI Tools & Assistants
+repomix-output.xml
+claude.json
+.aider*
+.cursor/
+.cursorrules
+.cline/
+.agy/
+.gemini
+
+# IntelliJ project files
+.idea/
+*.iml
+out/
+gen/

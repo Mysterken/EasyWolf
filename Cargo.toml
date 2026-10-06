@@ -1,0 +1,10 @@
+﻿[workspace]
+resolver = "2"
+members = [
+    "crates/wolf-core",
+    "crates/wolf-parsers",
+    "crates/wolf-render",
+    "crates/wolf-desktop",
+    "crates/wolf-web",
+    "crates/wolf-android"
+]
