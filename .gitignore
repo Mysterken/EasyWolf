@@ -25,3 +25,11 @@ claude.json
 *.iml
 out/
 gen/
+
+# Allow test fixtures to contain WOLF engine files
+!crates/wolf-parsers/tests/fixtures/**/*.dat
+!crates/wolf-parsers/tests/fixtures/**/*.project
+!crates/wolf-parsers/tests/fixtures/**/*.mps
+!crates/wolf-parsers/tests/fixtures/**/*.map
+
+crates/wolf-parsers/tests/fixtures/**/AutoBackup1/
