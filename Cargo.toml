@@ -1,4 +1,4 @@
-﻿[workspace]
+[workspace]
 resolver = "2"
 members = [
     "crates/wolf-core",
@@ -8,3 +8,14 @@ members = [
     "crates/wolf-web",
     "crates/wolf-android"
 ]
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+rust_2024_compatibility = { level = "warn", priority = -1 }
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "deny"
+cast_possible_truncation = "warn"
+doc_markdown = "warn"
+

@@ -28,7 +28,7 @@ pub fn decode_shift_jis(bytes: &[u8]) -> String {
     cow.into_owned()
 }
 
-/// Custom BinRead implementation for length-prefixed Shift-JIS strings:
+/// Custom `BinRead` implementation for length-prefixed Shift-JIS strings:
 /// [len: u32] [bytes: len]
 impl BinRead for WolfString {
     type Args<'a> = ();
