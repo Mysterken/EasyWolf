@@ -9,6 +9,9 @@ members = [
     "crates/wolf-android"
 ]
 
+[workspace.package]
+rust-version = "1.86"
+
 [workspace.lints.rust]
 unsafe_code = "deny"
 rust_2024_compatibility = { level = "warn", priority = -1 }

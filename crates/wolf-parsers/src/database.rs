@@ -396,12 +396,12 @@ impl DbType {
     }
 
     /// String value of the field named `field_name` in row `row_idx`.
-    pub fn get_string_by_name<'a>(&'a self, row_idx: usize, field_name: &str) -> Option<&'a str> {
+    pub fn get_string_by_name(&self, row_idx: usize, field_name: &str) -> Option<&str> {
         self.get_string(row_idx, self.find_field_index(field_name)?)
     }
 
     /// Value of field `field_idx` in row `row_idx`, of whichever kind the field holds.
-    pub fn get_value<'a>(&'a self, row_idx: usize, field_idx: usize) -> Option<DbValue<'a>> {
+    pub fn get_value(&self, row_idx: usize, field_idx: usize) -> Option<DbValue<'_>> {
         self.data
             .get(row_idx)?
             .get_value(self.fields.get(field_idx)?)

@@ -1,0 +1,170 @@
+//! Keyboard mapping from winit key events to [`InputSnapshot`].
+//!
+//! | Keys                     | Field    |
+//! | ------------------------ | -------- |
+//! | Arrow Up / W             | `up`     |
+//! | Arrow Down / S           | `down`   |
+//! | Arrow Left / A           | `left`   |
+//! | Arrow Right / D          | `right`  |
+//! | Z / Enter / Space        | `action` |
+//! | X / Escape               | `cancel` |
+//! | Left / Right Shift       | `run`    |
+
+use winit::event::ElementState;
+use winit::keyboard::{KeyCode, PhysicalKey};
+use wolf_core::InputSnapshot;
+
+/// Tracks held keys by physical position, so the layout (QWERTY, AZERTY, ...)
+/// does not move the bindings.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct InputMap {
+    pub snapshot: InputSnapshot,
+}
+
+impl InputMap {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Records a key press or release; unbound keys are ignored.
+    pub fn handle_key(&mut self, physical_key: PhysicalKey, state: ElementState) {
+        let PhysicalKey::Code(code) = physical_key else {
+            return;
+        };
+        let pressed = state.is_pressed();
+        let s = &mut self.snapshot;
+        let field = match code {
+            KeyCode::ArrowUp | KeyCode::KeyW => &mut s.up,
+            KeyCode::ArrowDown | KeyCode::KeyS => &mut s.down,
+            KeyCode::ArrowLeft | KeyCode::KeyA => &mut s.left,
+            KeyCode::ArrowRight | KeyCode::KeyD => &mut s.right,
+            KeyCode::KeyZ | KeyCode::Enter | KeyCode::Space => &mut s.action,
+            KeyCode::KeyX | KeyCode::Escape => &mut s.cancel,
+            KeyCode::ShiftLeft | KeyCode::ShiftRight => &mut s.run,
+            _ => return,
+        };
+        *field = pressed;
+    }
+
+    /// Releases every key, e.g. when the window loses focus and further
+    /// release events would not arrive.
+    pub fn release_all(&mut self) {
+        self.snapshot = InputSnapshot::default();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+    use winit::keyboard::NativeKeyCode;
+    use wolf_core::Direction;
+
+    fn press(map: &mut InputMap, code: KeyCode) {
+        map.handle_key(PhysicalKey::Code(code), ElementState::Pressed);
+    }
+
+    fn release(map: &mut InputMap, code: KeyCode) {
+        map.handle_key(PhysicalKey::Code(code), ElementState::Released);
+    }
+
+    /// The single field each key drives, read back from a fresh snapshot.
+    fn field_for(code: KeyCode) -> InputSnapshot {
+        let mut map = InputMap::new();
+        press(&mut map, code);
+        map.snapshot
+    }
+
+    #[test]
+    fn maps_arrow_keys() {
+        let cases = [
+            (KeyCode::ArrowUp, Direction::Up),
+            (KeyCode::ArrowDown, Direction::Down),
+            (KeyCode::ArrowLeft, Direction::Left),
+            (KeyCode::ArrowRight, Direction::Right),
+        ];
+        for (code, direction) in cases {
+            let mut map = InputMap::new();
+            press(&mut map, code);
+            assert_eq!(map.snapshot.direction(), Some(direction), "{code:?}");
+            release(&mut map, code);
+            assert_eq!(map.snapshot, InputSnapshot::default(), "{code:?} released");
+        }
+    }
+
+    #[test]
+    fn maps_wasd_keys() {
+        assert_eq!(field_for(KeyCode::KeyW), field_for(KeyCode::ArrowUp));
+        assert_eq!(field_for(KeyCode::KeyA), field_for(KeyCode::ArrowLeft));
+        assert_eq!(field_for(KeyCode::KeyS), field_for(KeyCode::ArrowDown));
+        assert_eq!(field_for(KeyCode::KeyD), field_for(KeyCode::ArrowRight));
+        let mut map = InputMap::new();
+        for code in [KeyCode::KeyW, KeyCode::KeyA, KeyCode::KeyS, KeyCode::KeyD] {
+            press(&mut map, code);
+        }
+        let s = map.snapshot;
+        assert!(s.up && s.left && s.down && s.right);
+    }
+
+    #[test]
+    fn maps_action_cancel_and_run() {
+        for code in [KeyCode::KeyZ, KeyCode::Enter, KeyCode::Space] {
+            let s = field_for(code);
+            assert!(s.action, "{code:?}");
+            assert_eq!(
+                InputSnapshot { action: false, ..s },
+                InputSnapshot::default()
+            );
+        }
+        for code in [KeyCode::KeyX, KeyCode::Escape] {
+            let s = field_for(code);
+            assert!(s.cancel, "{code:?}");
+            assert_eq!(
+                InputSnapshot { cancel: false, ..s },
+                InputSnapshot::default()
+            );
+        }
+        for code in [KeyCode::ShiftLeft, KeyCode::ShiftRight] {
+            let s = field_for(code);
+            assert!(s.run, "{code:?}");
+            assert_eq!(InputSnapshot { run: false, ..s }, InputSnapshot::default());
+        }
+    }
+
+    #[test]
+    fn release_clears_only_its_field() {
+        let mut map = InputMap::new();
+        press(&mut map, KeyCode::ShiftLeft);
+        press(&mut map, KeyCode::KeyZ);
+        press(&mut map, KeyCode::ArrowRight);
+        release(&mut map, KeyCode::KeyZ);
+        let s = map.snapshot;
+        assert!(s.run && s.right && !s.action);
+        // Either binding releases the shared field.
+        press(&mut map, KeyCode::KeyD);
+        release(&mut map, KeyCode::ArrowRight);
+        assert!(!map.snapshot.right);
+    }
+
+    #[test]
+    fn ignores_unbound_and_unidentified_keys() {
+        let mut map = InputMap::new();
+        press(&mut map, KeyCode::KeyQ);
+        press(&mut map, KeyCode::F1);
+        map.handle_key(
+            PhysicalKey::Unidentified(NativeKeyCode::Unidentified),
+            ElementState::Pressed,
+        );
+        assert_eq!(map.snapshot, InputSnapshot::default());
+    }
+
+    #[test]
+    fn release_all_clears_held_keys() {
+        let mut map = InputMap::new();
+        for code in [KeyCode::ArrowUp, KeyCode::ShiftRight, KeyCode::Space] {
+            press(&mut map, code);
+        }
+        map.release_all();
+        assert_eq!(map.snapshot, InputSnapshot::default());
+    }
+}

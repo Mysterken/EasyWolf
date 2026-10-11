@@ -2,8 +2,26 @@
 name = "wolf-desktop"
 version = "0.1.0"
 edition = "2024"
+rust-version.workspace = true
 
 [dependencies]
+wolf-core = { path = "../wolf-core" }
+wolf-parsers = { path = "../wolf-parsers" }
+wolf-render = { path = "../wolf-render" }
+# Linux needs at least one windowing backend; with default features off, winit
+# refuses to build without x11 or wayland. These match winit's defaults and only
+# affect Unix targets.
+winit = { version = "0.30", default-features = false, features = [
+    "rwh_06",
+    "x11",
+    "wayland",
+    "wayland-dlopen",
+    "wayland-csd-adwaita",
+] }
+softbuffer = "0.4"
+
+[dev-dependencies]
+pretty_assertions = "1.4"
 
 [lints]
 workspace = true
