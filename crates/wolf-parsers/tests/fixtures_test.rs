@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use pretty_assertions::assert_eq;
-use wolf_parsers::{MapTree, WolfMap};
+use wolf_parsers::{MapTree, WolfGameDat, WolfMap};
 
 fn fixture(relative: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -34,4 +34,20 @@ fn blank_project_sample_map() {
     assert_eq!(map.layer_count, 3);
     assert!(map.tiles.is_empty());
     assert_eq!(map.footer_byte, 0x66);
+}
+
+#[test]
+fn blank_project_game_dat() {
+    let bytes = std::fs::read(fixture("Data/BasicData/Game.dat")).expect("read Game.dat");
+    let game = WolfGameDat::from_bytes(&bytes).expect("parse Game.dat");
+
+    assert_eq!(game.is_utf8, true);
+    assert_eq!(game.fps, 60);
+    assert_eq!(game.base_font_size, 16);
+    assert_eq!(game.title.as_str(), "New Game");
+    assert_eq!(game.font.as_str(), "Segoe UI");
+    assert_eq!(game.resolution_width, 320);
+    assert_eq!(game.resolution_height, 240);
+    assert_eq!(game.footer_byte, 0xC4);
+    assert_eq!(game.file_size, 29145);
 }
