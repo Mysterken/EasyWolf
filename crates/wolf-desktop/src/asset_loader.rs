@@ -41,7 +41,12 @@ const MAP_CANDIDATES: [&str; 3] = [
     "MapData/SampleMap.mps",
     "MapData/TitleMap.mps",
 ];
-const PLAYER_SPRITE: &str = "CharaChip/Chara_Hero1_USM.png";
+/// Protagonist sheets tried in order: the Sample Game's heroine Wolfarl, then
+/// the generic hero; otherwise the first PNG in `CharaChip/`.
+const PLAYER_SPRITES: [&str; 2] = [
+    "CharaChip/Special_Wolfarl.png",
+    "CharaChip/Chara_Hero1_USM.png",
+];
 
 /// Tile IDs of the synthetic map and tileset.
 pub mod synthetic_tiles {
@@ -357,9 +362,9 @@ fn load_base_texture(dir: &Path, tileset: &WolfTileSet) -> Option<Texture> {
     )
 }
 
-/// The default hero sprite, else the first PNG in `CharaChip/`.
+/// The first of [`PLAYER_SPRITES`] that loads, else the first PNG in `CharaChip/`.
 fn load_player_texture(dir: &Path) -> Option<Texture> {
-    let named = std::iter::once(dir.join(PLAYER_SPRITE));
+    let named = PLAYER_SPRITES.iter().map(|name| dir.join(name));
     first_parsed(
         named.chain(files_with_extension(&dir.join("CharaChip"), "png")),
         png,

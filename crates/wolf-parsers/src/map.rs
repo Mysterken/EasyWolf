@@ -7,7 +7,8 @@
 //!   of `enc_size` bytes that decompresses to the payload. Older versions store
 //!   the payload directly.
 //! - Payload: name ([`WolfString`]), tileset ID, width, height, event count,
-//!   (version `0x67`+: unknown `u32`, layer count), tile grid, events, `0x66` footer.
+//!   (version `0x67`+: unknown `u32`, layer count), tile grid, events (each
+//!   starting with `0x6F`; not decoded yet and skipped), `0x66` footer.
 
 use std::io::{Cursor, Read, Seek};
 
@@ -20,6 +21,8 @@ use crate::text::{WolfEncoding, WolfString};
 pub const MAP_HEADER_PREFIX: [u8; 10] = [0u8; 10];
 pub const MAP_MAGIC: [u8; 6] = *b"WOLFM\0";
 pub const MAP_FOOTER_BYTE: u8 = 0x66;
+/// First byte of every event record (reference: wolftrans `RPG::Map`).
+pub const EVENT_MARKER: u8 = 0x6F;
 
 /// Mode header value marking a UTF-8 (v3+) map.
 const MODE_UTF8: u8 = 0x55;
@@ -127,10 +130,7 @@ impl WolfMap {
         };
 
         if event_count > 0 {
-            return Err(ParserError::Unsupported {
-                file: FILE,
-                details: format!("event parsing is not implemented ({event_count} events)"),
-            });
+            skip_events(&mut p)?;
         }
 
         let footer_byte = u8::read_le(&mut p)?;
@@ -154,6 +154,26 @@ impl WolfMap {
             footer_byte,
         })
     }
+}
+
+/// Skips the event section, which is not decoded yet, leaving `p` on the
+/// footer: the payload's last byte. The section must start with an event
+/// marker, which also confirms the tile grid was consumed exactly.
+fn skip_events(p: &mut Cursor<&[u8]>) -> ParserResult<()> {
+    let start = usize::try_from(p.position()).unwrap_or(usize::MAX);
+    let marker = p.get_ref().get(start).copied();
+    if marker != Some(EVENT_MARKER) {
+        return Err(ParserError::CorruptedData {
+            file: FILE,
+            details: format!(
+                "expected event marker {EVENT_MARKER:#04X} after the tile grid, found {marker:02X?}"
+            ),
+        });
+    }
+    // The marker byte exists, so the payload is not empty.
+    let footer = p.get_ref().len() - 1;
+    p.set_position(footer as u64);
+    Ok(())
 }
 
 /// Reads `count` little-endian `u32` tile IDs, failing up front if the payload is too short.
@@ -302,12 +322,62 @@ mod tests {
         ));
     }
 
+    /// A 2 x 1 single-layer map with `event_count` events, whose tile grid is
+    /// followed by `events` and then `footer`.
+    fn map_with_events(event_count: u32, events: &[u8], footer: u8) -> Vec<u8> {
+        let mut payload = u32s(&[0, 0, 2, 1, event_count, 3, 1]);
+        payload.extend(u32s(&[7, 8])); // tile grid
+        payload.extend_from_slice(events);
+        payload.push(footer);
+        compressed_map(&payload)
+    }
+
+    /// Two opaque event records, the second ending in a 0x66 byte that must
+    /// not be mistaken for the footer.
+    const EVENTS: [u8; 9] = [EVENT_MARKER, 0x39, 0x30, 0, 0, EVENT_MARKER, 1, 2, 0x66];
+
     #[test]
-    fn rejects_maps_with_events() {
+    fn skips_events_to_the_footer() {
+        let map = WolfMap::from_bytes(&map_with_events(2, &EVENTS, MAP_FOOTER_BYTE)).unwrap();
+        assert_eq!(map.tiles, vec![7, 8]);
+        assert_eq!(map.footer_byte, MAP_FOOTER_BYTE);
+    }
+
+    #[test]
+    fn skips_events_after_an_omitted_grid() {
         let mut payload = u32s(&[0, 0, 1, 1, 1, 3, 3]); // event_count = 1
         payload.extend(u32s(&[u32::MAX])); // grid omitted
+        payload.extend([EVENT_MARKER, 0xAA, 0xBB]);
         payload.push(MAP_FOOTER_BYTE);
-        let result = WolfMap::from_bytes(&compressed_map(&payload));
-        assert!(matches!(result, Err(ParserError::Unsupported { .. })));
+        let map = WolfMap::from_bytes(&compressed_map(&payload)).unwrap();
+        assert!(map.tiles.is_empty());
+    }
+
+    #[test]
+    fn rejects_events_without_their_marker() {
+        // As if the real grid were one tile longer than declared: a tile value
+        // sits where the event marker belongs.
+        let mut events = vec![0x01, 0, 0, 0];
+        events.extend(EVENTS);
+        let result = WolfMap::from_bytes(&map_with_events(2, &events, MAP_FOOTER_BYTE));
+        assert!(
+            matches!(result, Err(ParserError::CorruptedData { .. })),
+            "{result:?}"
+        );
+        // Declared events but nothing after the grid.
+        let result = WolfMap::from_bytes(&map_with_events(1, &[], MAP_FOOTER_BYTE));
+        assert!(
+            matches!(result, Err(ParserError::CorruptedData { .. })),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    fn rejects_a_bad_footer_after_events() {
+        let result = WolfMap::from_bytes(&map_with_events(2, &EVENTS, 0x00));
+        assert!(
+            matches!(result, Err(ParserError::InvalidMagic { .. })),
+            "{result:?}"
+        );
     }
 }
