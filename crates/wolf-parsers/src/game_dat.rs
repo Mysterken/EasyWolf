@@ -14,6 +14,7 @@ use std::io::{Cursor, Read, Seek};
 
 use binrw::{BinRead, Endian};
 
+use crate::bounded::read_count;
 use crate::error::{ParserError, ParserResult};
 use crate::text::{WolfEncoding, WolfString, read_wolf_bytes};
 
@@ -89,7 +90,7 @@ impl WolfGameDat {
         }
         let is_utf8 = u8::read_le(reader)? == GAME_DAT_MODE_UTF8;
 
-        let settings_len = read_count(reader, "settings length", MAX_SETTINGS_LEN)?;
+        let settings_len = read_count(reader, FILE, "settings length", MAX_SETTINGS_LEN)?;
         let mut settings_bytes = vec![0u8; settings_len];
         reader.read_exact(&mut settings_bytes)?;
 
@@ -97,7 +98,7 @@ impl WolfGameDat {
         let fps = settings_bytes.get(4).copied().unwrap_or(60);
 
         let encoding = WolfEncoding::from_is_utf8(is_utf8);
-        let string_count = read_count(reader, "string count", MAX_STRING_COUNT)?;
+        let string_count = read_count(reader, FILE, "string count", MAX_STRING_COUNT)?;
         let mut strings = Vec::with_capacity(string_count);
         let mut decrypt_key = Vec::new();
         for index in 0..string_count {
@@ -119,7 +120,7 @@ impl WolfGameDat {
         let file_size = u32::read_le(reader)?;
         let unknown_size = u32::read_le(reader)?;
 
-        let word_count = read_count(reader, "word count", MAX_WORD_COUNT)?;
+        let word_count = read_count(reader, FILE, "word count", MAX_WORD_COUNT)?;
         let words = (0..word_count)
             .map(|_| u16::read_le(reader))
             .collect::<Result<Vec<_>, _>>()?;
@@ -170,18 +171,6 @@ impl WolfGameDat {
             footer_byte,
         })
     }
-}
-
-/// Reads a `u32` length field and rejects values above `max`.
-fn read_count<R: Read + Seek>(reader: &mut R, what: &str, max: usize) -> ParserResult<usize> {
-    let count = u32::read_le(reader)? as usize;
-    if count > max {
-        return Err(ParserError::CorruptedData {
-            file: FILE,
-            details: format!("Excessive {what}: {count} (max {max})"),
-        });
-    }
-    Ok(count)
 }
 
 #[cfg(test)]
