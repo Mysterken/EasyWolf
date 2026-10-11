@@ -8,7 +8,7 @@ pub mod player;
 #[cfg(test)]
 mod test_support;
 
-pub use collision::{CollisionWorld, MapCollision};
+pub use collision::{CollisionWorld, MapCollision, is_empty_tile};
 pub use direction::Direction;
 pub use input::InputSnapshot;
 pub use player::{DEFAULT_SPRINT_TICKS, DEFAULT_WALK_TICKS, Player};

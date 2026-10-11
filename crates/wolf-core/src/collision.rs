@@ -11,8 +11,35 @@ pub const AUTOTILE_ID_BASE: u32 = 100_000;
 /// 32 autotile slots.
 pub const BASE_TILE_SLOT_OFFSET: usize = 32;
 
-/// Map tile IDs that mark an empty cell: 0, and -1 stored as `u32`.
-const EMPTY_TILE_IDS: [u32; 2] = [0, u32::MAX];
+/// Map tile ID marking an empty cell on any layer (-1 stored as `u32`).
+pub const NO_TILE: u32 = u32::MAX;
+/// Autotile 1 with every quarter at row 0, skipped by the runtime on any layer.
+pub const BLANK_AUTOTILE_ID: u32 = AUTOTILE_ID_BASE;
+/// Autotile 1 with every quarter at the solid center (row 4): the editor's
+/// default chip, which fills unpainted cells of the upper layers.
+pub const DEFAULT_AUTOTILE_ID: u32 = AUTOTILE_ID_BASE + 4444;
+/// The autotile number that is transparent above the ground layer.
+///
+/// The editor fills the upper layers with [`DEFAULT_AUTOTILE_ID`] and, like
+/// any autotile, recomputes its quarter pattern around every painted cell. In
+/// the sample game those recomputed cells ring every object on layers 1 and 2;
+/// drawn, they paint autotile 1's image over roofs and walls below.
+pub const TRANSPARENT_AUTOTILE: u32 = 1;
+
+/// True if `raw` on `layer` (0 = ground) is an unpainted cell, which is
+/// neither drawn nor consulted for passability.
+///
+/// Empty are -1 and [`BLANK_AUTOTILE_ID`] on every layer, and base tile 0 and
+/// every pattern of [`TRANSPARENT_AUTOTILE`] above the ground layer. On the
+/// ground layer those are real tiles.
+pub fn is_empty_tile(raw: u32, layer: usize) -> bool {
+    match raw {
+        NO_TILE | BLANK_AUTOTILE_ID => true,
+        _ if layer == 0 => false,
+        0 => true,
+        _ => raw / AUTOTILE_ID_BASE == TRANSPARENT_AUTOTILE,
+    }
+}
 
 /// Answers whether a character may take one step on a tile grid.
 pub trait CollisionWorld {
@@ -56,13 +83,13 @@ impl<'a> MapCollision<'a> {
         (x < width && y < height).then(|| y * width + x)
     }
 
-    /// Passability slot of the tile at `cell` on `layer`, or `None` if empty.
-    /// A map with an omitted grid has only empty cells.
+    /// Passability slot of the tile at `cell` on `layer`, or `None` if empty
+    /// ([`is_empty_tile`]). A map with an omitted grid has only empty cells.
     fn slot_at(&self, cell: usize, layer: usize) -> Option<usize> {
         let stride = (self.map.width as usize).checked_mul(self.map.height as usize)?;
         let index = layer.checked_mul(stride)?.checked_add(cell)?;
         let raw = *self.map.tiles.get(index)?;
-        (!EMPTY_TILE_IDS.contains(&raw)).then(|| Self::tile_slot(raw))
+        (!is_empty_tile(raw, layer)).then(|| Self::tile_slot(raw))
     }
 
     /// Whether the tile stack at `(x, y)` can be crossed through its `edge` side.
@@ -114,7 +141,6 @@ mod tests {
     const STAR: u32 = 4;
     /// Undefined in the test tileset.
     const UNDEFINED: u32 = 99;
-    const NO_TILE: u32 = u32::MAX;
 
     fn test_tileset() -> WolfTileSet {
         tileset(&[
@@ -193,14 +219,70 @@ mod tests {
 
     #[test]
     fn empty_tiles_fall_through() {
-        // 0 and -1 on the upper layers defer to layer 1.
+        // 0 and -1 on the upper layers defer to the ground layer.
         let m = map(2, 1, &[&[FLOOR, WALL], &[0, NO_TILE], &[NO_TILE, 0]]);
         assert!(!passable(&m, (0, 0), Direction::Right));
         let m = map(2, 1, &[&[FLOOR, FLOOR], &[0, NO_TILE], &[NO_TILE, 0]]);
         assert!(passable(&m, (0, 0), Direction::Right));
         // A cell empty on every layer is open.
-        let m = map(2, 1, &[&[0, NO_TILE]]);
+        let m = map(2, 1, &[&[NO_TILE, BLANK_AUTOTILE_ID], &[0, NO_TILE]]);
         assert!(passable(&m, (0, 0), Direction::Right));
+        // Base tile 0 on the ground layer is a real tile.
+        let t = tileset(&[(0, ALL_BLOCKED)]);
+        let m = map(2, 1, &[&[FLOOR, 0]]);
+        assert!(!MapCollision::new(&m, &t).is_passable(0, 0, Direction::Right));
+    }
+
+    #[test]
+    fn empty_tile_rule() {
+        for layer in [0, 1, 2] {
+            assert!(is_empty_tile(NO_TILE, layer), "-1 on layer {layer}");
+            assert!(is_empty_tile(BLANK_AUTOTILE_ID, layer), "100000 on {layer}");
+            assert!(!is_empty_tile(FLOOR, layer));
+            assert!(!is_empty_tile(2 * AUTOTILE_ID_BASE, layer));
+            assert!(!is_empty_tile(2 * AUTOTILE_ID_BASE + 4444, layer));
+        }
+        // Base tile 0 and autotile 1 are real on the ground layer...
+        for raw in [0, DEFAULT_AUTOTILE_ID, AUTOTILE_ID_BASE + 4422] {
+            assert!(!is_empty_tile(raw, 0), "{raw} on the ground");
+        }
+        // ...and transparent above it, whatever autotile 1's pattern.
+        for raw in [0, DEFAULT_AUTOTILE_ID, AUTOTILE_ID_BASE + 1414, 199_999] {
+            assert!(is_empty_tile(raw, 1), "{raw} on layer 1");
+            assert!(is_empty_tile(raw, 2), "{raw} on layer 2");
+        }
+    }
+
+    #[test]
+    fn unpainted_autotile_cells_fall_through() {
+        // Autotile 1 (slot 1) blocks wherever it counts.
+        let mut t = test_tileset();
+        t.passability_flags[1] = ALL_BLOCKED;
+        let passable = |m: &WolfMap| MapCollision::new(m, &t).is_passable(0, 0, Direction::Right);
+        // The default chip above the ground defers to the floor below...
+        let m = map(2, 1, &[&[FLOOR, FLOOR], &[0, DEFAULT_AUTOTILE_ID]]);
+        assert!(passable(&m));
+        // ...and to a wall below.
+        let m = map(2, 1, &[&[FLOOR, WALL], &[0, DEFAULT_AUTOTILE_ID]]);
+        assert!(!passable(&m));
+        // On the ground layer it is a real, blocking tile.
+        let m = map(2, 1, &[&[FLOOR, DEFAULT_AUTOTILE_ID]]);
+        assert!(!passable(&m));
+        // The blank chip is empty everywhere, ground included.
+        let m = map(
+            2,
+            1,
+            &[&[FLOOR, BLANK_AUTOTILE_ID], &[0, BLANK_AUTOTILE_ID]],
+        );
+        assert!(passable(&m));
+        // So does every other quarter pattern of autotile 1 above the ground.
+        let m = map(2, 1, &[&[FLOOR, FLOOR], &[0, AUTOTILE_ID_BASE + 4422]]);
+        assert!(passable(&m));
+        // Other autotiles count on any layer.
+        t.passability_flags[2] = ALL_BLOCKED;
+        let passable = |m: &WolfMap| MapCollision::new(m, &t).is_passable(0, 0, Direction::Right);
+        let m = map(2, 1, &[&[FLOOR, FLOOR], &[0, 2 * AUTOTILE_ID_BASE + 4444]]);
+        assert!(!passable(&m));
     }
 
     #[test]

@@ -22,4 +22,6 @@ pub use sprite::{
     SPRITE_SHEET_COLS, SPRITE_SHEET_COLS_8DIR, SPRITE_SHEET_ROWS, draw_player, sheet_columns,
 };
 pub use texture::{Rect, Texture};
-pub use tilemap::{BASE_TILESET_COLUMNS, StarFilter, TileMapView, render_layer};
+pub use tilemap::{
+    AUTOTILE_ROWS, BASE_TILESET_COLUMNS, StarFilter, TileMapView, render_autotile, render_layer,
+};

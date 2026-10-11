@@ -2012,6 +2012,7 @@ dependencies = [
 name = "wolf-desktop"
 version = "0.1.0"
 dependencies = [
+ "image",
  "pretty_assertions",
  "softbuffer",
  "winit",

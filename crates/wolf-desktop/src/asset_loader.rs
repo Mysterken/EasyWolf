@@ -70,6 +70,9 @@ pub struct LoadedGame {
     pub map: WolfMap,
     pub tileset: WolfTileSet,
     pub base_texture: Texture,
+    /// Autotile images parallel to `tileset.auto_tile_files`; `None` where the
+    /// slot is unused or its image is missing.
+    pub autotile_textures: Vec<Option<Texture>>,
     pub player_texture: Texture,
     pub tile_size: u32,
     /// The directory assets were read from, if any.
@@ -152,6 +155,11 @@ impl AssetLoader {
             }
         };
 
+        let autotile_textures = match data_dir {
+            Some(dir) => load_autotile_textures(dir, &tileset),
+            None => vec![None; tileset.auto_tile_files.len()],
+        };
+
         let player_texture = data_dir.and_then(load_player_texture).unwrap_or_else(|| {
             synthetic.push("player sprite");
             Self::create_synthetic_player_texture(24, 32)
@@ -165,6 +173,7 @@ impl AssetLoader {
             map,
             tileset,
             base_texture,
+            autotile_textures,
             player_texture,
             tile_size: DEFAULT_TILE_SIZE,
             data_dir: data_dir.map(Path::to_path_buf),
@@ -362,6 +371,26 @@ fn load_base_texture(dir: &Path, tileset: &WolfTileSet) -> Option<Texture> {
     )
 }
 
+/// One image per entry of `tileset.auto_tile_files`, resolved like the base
+/// image (relative to `dir`, then to `MapChip/`). Unused slots (empty names)
+/// and images that are missing or fail to decode are `None`.
+pub fn load_autotile_textures(dir: &Path, tileset: &WolfTileSet) -> Vec<Option<Texture>> {
+    tileset
+        .auto_tile_files
+        .iter()
+        .map(|file| {
+            let file = file.as_str();
+            if file.is_empty() {
+                return None;
+            }
+            first_parsed(
+                [data_path(dir, file), data_path(&dir.join("MapChip"), file)],
+                png,
+            )
+        })
+        .collect()
+}
+
 /// The first of [`PLAYER_SPRITES`] that loads, else the first PNG in `CharaChip/`.
 fn load_player_texture(dir: &Path) -> Option<Texture> {
     let named = PLAYER_SPRITES.iter().map(|name| dir.join(name));
@@ -474,6 +503,62 @@ mod tests {
         // The real map and tileset parse; the blank project ships no images.
         assert_eq!(game.tileset.passability_flags.len(), 40);
         assert_eq!(game.synthetic, vec!["tileset texture", "player sprite"]);
+    }
+
+    /// A unique, empty scratch directory under the system temp directory.
+    fn scratch_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("easywolf-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("MapChip")).unwrap();
+        dir
+    }
+
+    fn write_png(path: &Path, width: u32, height: u32) {
+        let pixels = vec![255u8; (width * height * 4) as usize];
+        image::save_buffer(path, &pixels, width, height, image::ColorType::Rgba8).unwrap();
+    }
+
+    #[test]
+    fn loads_autotile_images_per_slot() {
+        let dir = scratch_dir("autotiles");
+        write_png(&dir.join("MapChip/Auto_A.png"), 32, 80);
+        write_png(&dir.join("MapChip/Auto_B.png"), 16, 80);
+        std::fs::write(dir.join("MapChip/Auto_Bad.png"), b"not a png").unwrap();
+        let mut tileset = AssetLoader::create_synthetic_tileset();
+        tileset.auto_tile_files = [
+            r"MapChip\Auto_A.png", // relative to Data, with a WOLF separator
+            "",                    // unused slot
+            "Auto_B.png",          // relative to MapChip
+            "MapChip/Missing.png",
+            "MapChip/Auto_Bad.png",
+        ]
+        .map(WolfString::new)
+        .to_vec();
+
+        let textures = load_autotile_textures(&dir, &tileset);
+        let sizes: Vec<_> = textures
+            .iter()
+            .map(|t| t.as_ref().map(|t| (t.width, t.height)))
+            .collect();
+        assert_eq!(
+            sizes,
+            vec![Some((32, 80)), None, Some((16, 80)), None, None]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn games_without_autotile_images_load_empty_slots() {
+        let game = AssetLoader::load_from(None);
+        assert_eq!(game.autotile_textures.len(), 31);
+        assert!(game.autotile_textures.iter().all(Option::is_none));
+        // The blank project names 31 images it does not ship.
+        let game = AssetLoader::load_from(Some(&fixture_dir()));
+        assert_eq!(
+            game.autotile_textures.len(),
+            game.tileset.auto_tile_files.len()
+        );
+        assert!(game.autotile_textures.iter().all(Option::is_none));
     }
 
     #[test]
