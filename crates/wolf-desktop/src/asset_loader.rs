@@ -23,12 +23,11 @@ pub const DATA_DIR_ENV: &str = "EASYWOLF_DATA_DIR";
 
 /// Directories probed, in order, when neither the CLI nor the environment
 /// names one. Relative entries resolve against the working directory.
-pub const DATA_DIR_CANDIDATES: [&str; 7] = [
+pub const DATA_DIR_CANDIDATES: [&str; 6] = [
     "Data",
     ".",
     "../woditor/Data-old",
     "../../woditor/Data-old",
-    r"C:\Users\user\Downloads\woditor\Data-old",
     "crates/wolf-parsers/tests/fixtures/blank_project/Data",
     "../wolf-parsers/tests/fixtures/blank_project/Data",
 ];
