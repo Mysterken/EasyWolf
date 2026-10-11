@@ -14,6 +14,11 @@ pub struct EngineHost {
     pub map: WolfMap,
     pub tileset: WolfTileSet,
     pub base_texture: Texture,
+    /// Autotile images by autotile number - 1.
+    pub autotile_textures: Vec<Option<Texture>>,
+    /// Animation frame drawn for every autotile. Held at 0: the original's
+    /// autotile animation timing is not confirmed yet.
+    pub autotile_frame: u32,
     pub player_texture: Texture,
     pub camera: Camera2D,
     /// The frame at the game's logical resolution.
@@ -34,6 +39,8 @@ impl EngineHost {
             map: loaded.map,
             tileset: loaded.tileset,
             base_texture: loaded.base_texture,
+            autotile_textures: loaded.autotile_textures,
+            autotile_frame: 0,
             player_texture: loaded.player_texture,
             camera: Camera2D::new(loaded.resolution_width, loaded.resolution_height),
             framebuffer: FrameBuffer::new(loaded.resolution_width, loaded.resolution_height),
@@ -59,6 +66,8 @@ impl EngineHost {
                 map: &self.map,
                 tileset: &self.tileset,
                 texture: &self.base_texture,
+                autotile_textures: &self.autotile_textures,
+                autotile_frame: self.autotile_frame,
                 tile_size: self.tile_size,
             },
             player: &self.player,
@@ -169,6 +178,32 @@ mod tests {
         let mut host = synthetic_host();
         walk(&mut host, Direction::Right, 24);
         assert_eq!((host.camera.x, host.camera.y), (0.0, 0.0));
+    }
+
+    #[test]
+    fn renders_autotiles_from_their_images() {
+        let mut host = synthetic_host();
+        assert!(host.autotile_textures.iter().all(Option::is_none));
+        // Autotile 1, solid center, at (2, 2) on the ground layer; its image
+        // is one 16 x 80 frame of magenta.
+        let magenta = Color::rgb(255, 0, 255);
+        let image = Texture::from_rgba(16, 80, vec![magenta; 16 * 80]).unwrap();
+        host.autotile_textures[0] = Some(image);
+        let cell = 2 * host.map.width as usize + 2;
+        host.map.tiles[cell] = wolf_core::collision::DEFAULT_AUTOTILE_ID;
+        host.render();
+        for (x, y) in [(32, 32), (40, 40), (47, 47)] {
+            assert_eq!(
+                host.framebuffer.get_pixel(x, y),
+                Some(magenta),
+                "({x}, {y})"
+            );
+        }
+        // Neighbouring grass is untouched.
+        assert_eq!(
+            host.framebuffer.get_pixel(48 + 8, 40),
+            Some(Color::rgb(34, 139, 34))
+        );
     }
 
     #[test]

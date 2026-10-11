@@ -21,6 +21,8 @@ winit = { version = "0.30", default-features = false, features = [
 softbuffer = "0.4"
 
 [dev-dependencies]
+# Same pin as wolf-render (0.25.10 needs Rust 1.88); encodes test PNGs.
+image = { version = "=0.25.9", default-features = false, features = ["png"] }
 pretty_assertions = "1.4"
 
 [lints]

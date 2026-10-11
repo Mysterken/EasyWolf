@@ -6,7 +6,7 @@ use wolf_parsers::{WolfMap, WolfString, WolfTileSet};
 
 use crate::color::Color;
 use crate::texture::Texture;
-use crate::tilemap::BASE_TILESET_COLUMNS;
+use crate::tilemap::{AUTOTILE_ROWS, BASE_TILESET_COLUMNS};
 
 /// Base tiles of [`solid_tiles_texture`] that carry the star attribute.
 const STAR_TILES: [u32; 2] = [2, 4];
@@ -44,6 +44,28 @@ pub fn solid_tiles_texture(tile: u32) -> Texture {
         })
         .collect();
     Texture::from_rgba(width, tile, pixels).unwrap()
+}
+
+/// The color [`autotile_texture`] uses for quarter `quarter` (0 top-left,
+/// 1 top-right, 2 bottom-left, 3 bottom-right) of `row` in `frame`.
+pub fn autotile_color(frame: u32, row: u32, quarter: u32) -> Color {
+    let channel = |value: u32, step: u32| u8::try_from(10 + value * step).unwrap();
+    Color::rgb(channel(frame, 100), channel(row, 40), channel(quarter, 60))
+}
+
+/// An autotile image of `frames` columns and [`AUTOTILE_ROWS`] rows of
+/// `tile` x `tile` tiles, each quarter painted [`autotile_color`].
+pub fn autotile_texture(tile: u32, frames: u32) -> Texture {
+    let (width, height) = (frames * tile, AUTOTILE_ROWS * tile);
+    let half = tile / 2;
+    let pixels = (0..height)
+        .flat_map(|y| (0..width).map(move |x| (x, y)))
+        .map(|(x, y)| {
+            let quarter = u32::from(y % tile >= half) * 2 + u32::from(x % tile >= half);
+            autotile_color(x / tile, y / tile, quarter)
+        })
+        .collect();
+    Texture::from_rgba(width, height, pixels).unwrap()
 }
 
 /// A `width` x `height` map whose layers are given bottom to top, row-major.

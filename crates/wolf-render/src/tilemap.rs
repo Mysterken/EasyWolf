@@ -1,10 +1,10 @@
-//! Tilemap drawing: 8-column base tileset layout, viewport culling, and
-//! star-attribute pass filtering.
+//! Tilemap drawing: 8-column base tileset layout, autotile quarter slicing,
+//! viewport culling, and star-attribute pass filtering.
 
 use std::ops::Range;
 
-use wolf_core::MapCollision;
-use wolf_core::collision::AUTOTILE_ID_BASE;
+use wolf_core::collision::{AUTOTILE_ID_BASE, NO_TILE};
+use wolf_core::{MapCollision, is_empty_tile};
 use wolf_parsers::{WolfMap, WolfTileSet};
 
 use crate::camera::{Camera2D, ceil_to_i32, floor_to_i32};
@@ -14,8 +14,9 @@ use crate::texture::{Rect, Texture};
 /// Base tileset images are 8 tiles wide.
 pub const BASE_TILESET_COLUMNS: u32 = 8;
 
-/// Map tile ID marking an empty cell on any layer (-1 stored as `u32`).
-const NO_TILE: u32 = u32::MAX;
+/// Rows of an autotile image, each one tile tall: outer corner, vertical
+/// strip, horizontal strip, inner corner, solid center.
+pub const AUTOTILE_ROWS: u32 = 5;
 
 /// Which tiles a layer pass draws, by the tileset's star (drawn-above) attribute.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +43,11 @@ pub struct TileMapView<'a> {
     pub tileset: &'a WolfTileSet,
     /// The base tileset image, [`BASE_TILESET_COLUMNS`] tiles wide.
     pub texture: &'a Texture,
+    /// Autotile images by autotile number - 1, i.e. parallel to the tileset's
+    /// `auto_tile_files`. Autotiles without an image are not drawn.
+    pub autotile_textures: &'a [Option<Texture>],
+    /// Animation frame of every autotile; wraps at each image's frame count.
+    pub autotile_frame: u32,
     pub tile_size: u32,
 }
 
@@ -55,6 +61,56 @@ pub fn tile_source_rect(base_id: u32, tile_size: u32) -> Rect {
         tile_size,
         tile_size,
     )
+}
+
+/// Draws autotile `raw` (`AUTOTILE_ID_BASE * n + pattern`) from its image
+/// `texture` with its top-left at `(screen_x, screen_y)`.
+///
+/// The image holds [`AUTOTILE_ROWS`] rows of one tile each, and one column
+/// per animation frame. The four decimal digits of the pattern pick, for the
+/// top-left, top-right, bottom-left and bottom-right quarter in that order,
+/// the row that quarter is cut from (digits above 4 read as 4). Each quarter
+/// keeps its own position within the tile.
+pub fn render_autotile(
+    dest: &mut FrameBuffer,
+    texture: &Texture,
+    raw: u32,
+    screen_x: i32,
+    screen_y: i32,
+    tile_size: u32,
+    frame_index: u32,
+) {
+    let half = tile_size / 2;
+    if half == 0 {
+        return;
+    }
+    let pattern = raw % AUTOTILE_ID_BASE;
+    let row = |divisor: u32| ((pattern / divisor) % 10).min(AUTOTILE_ROWS - 1);
+    let frames = (texture.width / tile_size).max(1);
+    let frame_x = (frame_index % frames).saturating_mul(tile_size);
+    let offset = i32::try_from(half).unwrap_or(i32::MAX);
+    let quarters = [
+        (1000, 0, 0),    // top-left
+        (100, half, 0),  // top-right
+        (10, 0, half),   // bottom-left
+        (1, half, half), // bottom-right
+    ];
+    for (divisor, qx, qy) in quarters {
+        let source = Rect::new(
+            frame_x.saturating_add(qx),
+            row(divisor).saturating_mul(tile_size).saturating_add(qy),
+            half,
+            half,
+        );
+        let dx = if qx == 0 { 0 } else { offset };
+        let dy = if qy == 0 { 0 } else { offset };
+        texture.blit_rect(
+            dest,
+            screen_x.saturating_add(dx),
+            screen_y.saturating_add(dy),
+            source,
+        );
+    }
 }
 
 /// Column and row ranges of the tiles that intersect the camera's viewport,
@@ -79,8 +135,9 @@ pub fn visible_tiles(
 
 /// Draws the tiles of `layer_index` that pass `filter` and intersect the viewport.
 ///
-/// Empty cells (-1, and 0 above the ground layer) are skipped; an omitted grid
-/// draws base tile 0 on the ground layer. Autotiles are not drawn yet.
+/// Empty cells ([`is_empty_tile`]) are skipped; an omitted grid draws base
+/// tile 0 on the ground layer. Autotiles are sliced by [`render_autotile`],
+/// and skipped when their image is missing.
 pub fn render_layer(
     dest: &mut FrameBuffer,
     camera: &Camera2D,
@@ -111,19 +168,38 @@ pub fn render_layer(
                     .copied()
                     .unwrap_or(NO_TILE)
             };
-            if raw == NO_TILE || (layer_index > 0 && raw == 0) || raw >= AUTOTILE_ID_BASE {
+            if is_empty_tile(raw, layer_index) {
                 continue;
             }
-            let is_star = view.tileset.is_star_above(MapCollision::tile_slot(raw));
-            if !filter.accepts(is_star) {
+            let slot = MapCollision::tile_slot(raw);
+            if !filter.accepts(view.tileset.is_star_above(slot)) {
                 continue;
             }
 
             let world_x = col as f32 * tile_size as f32;
             let world_y = row as f32 * tile_size as f32;
             let (screen_x, screen_y) = camera.world_to_screen(world_x, world_y);
-            let source = tile_source_rect(raw, tile_size);
-            view.texture.blit_rect(dest, screen_x, screen_y, source);
+            if raw >= AUTOTILE_ID_BASE {
+                // Autotile slots are 1-based; their images are 0-based.
+                let texture = slot
+                    .checked_sub(1)
+                    .and_then(|index| view.autotile_textures.get(index))
+                    .and_then(Option::as_ref);
+                if let Some(texture) = texture {
+                    render_autotile(
+                        dest,
+                        texture,
+                        raw,
+                        screen_x,
+                        screen_y,
+                        tile_size,
+                        view.autotile_frame,
+                    );
+                }
+            } else {
+                let source = tile_source_rect(raw, tile_size);
+                view.texture.blit_rect(dest, screen_x, screen_y, source);
+            }
         }
     }
 }
@@ -136,8 +212,12 @@ fn clamp_to_u32(value: i32) -> u32 {
 mod tests {
     use super::*;
     use crate::color::Color;
-    use crate::test_support::{solid_tiles_texture, test_map, test_tileset};
+    use crate::test_support::{
+        autotile_color, autotile_texture, solid_tiles_texture, test_map, test_tileset,
+    };
     use pretty_assertions::assert_eq;
+    use wolf_core::collision::{BLANK_AUTOTILE_ID, DEFAULT_AUTOTILE_ID};
+    use wolf_parsers::tileset::passability::STAR_ABOVE;
 
     #[test]
     fn eight_column_layout() {
@@ -185,6 +265,8 @@ mod tests {
             map: &map,
             tileset: &tileset,
             texture: &texture,
+            autotile_textures: &[],
+            autotile_frame: 0,
             tile_size: 4,
         };
         let camera = Camera2D::new(8, 4);
@@ -216,9 +298,234 @@ mod tests {
         );
     }
 
+    /// The color of each quarter of a `tile`-sized tile drawn at the origin,
+    /// sampled at the quarter's top-left pixel, in digit order: TL, TR, BL, BR.
+    fn quarters(fb: &FrameBuffer, tile: u32) -> [Color; 4] {
+        let half = tile / 2;
+        [(0, 0), (half, 0), (0, half), (half, half)].map(|(x, y)| fb.get_pixel(x, y).unwrap())
+    }
+
+    /// The colors [`quarters`] reads when each quarter, in digit order, comes
+    /// from the given row of frame 0.
+    fn rows_of_frame_0(rows: [u32; 4]) -> [Color; 4] {
+        [0, 1, 2, 3].map(|q| autotile_color(0, rows[q as usize], q))
+    }
+
     #[test]
-    fn skips_empty_cells_and_autotiles() {
-        // Upper layer: 0 and -1 are empty; an autotile is not drawn yet.
+    fn autotile_digits_pick_each_quarters_row() {
+        let texture = autotile_texture(4, 1);
+        // TL from row 1, TR from row 2, BL from row 3, BR from row 4.
+        let mut fb = FrameBuffer::new(4, 4);
+        render_autotile(&mut fb, &texture, 3 * AUTOTILE_ID_BASE + 1234, 0, 0, 4, 0);
+        assert_eq!(
+            quarters(&fb, 4),
+            [
+                autotile_color(0, 1, 0),
+                autotile_color(0, 2, 1),
+                autotile_color(0, 3, 2),
+                autotile_color(0, 4, 3),
+            ]
+        );
+        // Each quarter is a full 2 x 2 block from its own source quarter.
+        assert_eq!(fb.get_pixel(1, 1), Some(autotile_color(0, 1, 0)));
+        assert_eq!(fb.get_pixel(3, 3), Some(autotile_color(0, 4, 3)));
+        // 0000 is the outer corner; digits above 4 read as the solid center.
+        render_autotile(&mut fb, &texture, AUTOTILE_ID_BASE + 9, 0, 0, 4, 0);
+        let expected = [0, 0, 0, 4];
+        for (quarter, color) in quarters(&fb, 4).into_iter().enumerate() {
+            let q = u32::try_from(quarter).unwrap();
+            assert_eq!(
+                color,
+                autotile_color(0, expected[quarter], q),
+                "quarter {q}"
+            );
+        }
+    }
+
+    #[test]
+    fn autotile_edges_follow_the_digit_order() {
+        // A top edge (2244) runs the horizontal strip across both top
+        // quarters; a left edge (1414) runs the vertical strip down both left
+        // quarters. The sample game's ponds store their edges this way.
+        let texture = autotile_texture(4, 1);
+        let mut fb = FrameBuffer::new(4, 4);
+        render_autotile(&mut fb, &texture, 4 * AUTOTILE_ID_BASE + 2244, 0, 0, 4, 0);
+        assert_eq!(quarters(&fb, 4), rows_of_frame_0([2, 2, 4, 4]));
+        render_autotile(&mut fb, &texture, 4 * AUTOTILE_ID_BASE + 1414, 0, 0, 4, 0);
+        assert_eq!(quarters(&fb, 4), rows_of_frame_0([1, 4, 1, 4]));
+    }
+
+    #[test]
+    fn autotile_frames_advance_and_wrap() {
+        let texture = autotile_texture(4, 3);
+        for (frame, column) in [(0, 0), (1, 1), (2, 2), (3, 0), (7, 1)] {
+            let mut fb = FrameBuffer::new(4, 4);
+            render_autotile(&mut fb, &texture, AUTOTILE_ID_BASE + 4444, 0, 0, 4, frame);
+            assert_eq!(
+                quarters(&fb, 4),
+                [0, 1, 2, 3].map(|q| autotile_color(column, 4, q)),
+                "frame {frame}"
+            );
+        }
+        // An image narrower than one tile is treated as a single frame.
+        let narrow = Texture::from_rgba(2, 20, vec![Color::RED; 40]).unwrap();
+        let mut fb = FrameBuffer::new(4, 4);
+        render_autotile(&mut fb, &narrow, AUTOTILE_ID_BASE + 4444, 0, 0, 4, 5);
+        assert_eq!(fb.get_pixel(0, 0), Some(Color::RED));
+        assert_eq!(
+            fb.get_pixel(2, 0),
+            Some(Color::BLACK),
+            "clipped to the image"
+        );
+    }
+
+    #[test]
+    fn autotile_is_clipped_and_placed_on_screen() {
+        let texture = autotile_texture(4, 1);
+        let mut fb = FrameBuffer::new(4, 4);
+        // Shifted up-left by 2: only the bottom-right quarter is visible.
+        render_autotile(&mut fb, &texture, AUTOTILE_ID_BASE + 4444, -2, -2, 4, 0);
+        assert_eq!(fb.get_pixel(0, 0), Some(autotile_color(0, 4, 3)));
+        assert_eq!(fb.get_pixel(2, 2), Some(Color::BLACK));
+        // Far off-screen positions and a tile too small to halve draw nothing.
+        let mut fb = FrameBuffer::new(4, 4);
+        render_autotile(
+            &mut fb,
+            &texture,
+            AUTOTILE_ID_BASE,
+            i32::MAX,
+            i32::MIN,
+            4,
+            0,
+        );
+        render_autotile(&mut fb, &texture, AUTOTILE_ID_BASE, 0, 0, 1, 0);
+        assert!(fb.pixels.iter().all(|&p| p == Color::BLACK));
+    }
+
+    #[test]
+    fn layers_draw_autotiles_by_slot() {
+        // Ground: autotile 2 (solid center), autotile 1 (outer corner), and
+        // autotile 3, which has no image.
+        let map = test_map(
+            3,
+            1,
+            &[&[
+                2 * AUTOTILE_ID_BASE + 4444,
+                AUTOTILE_ID_BASE + 1,
+                3 * AUTOTILE_ID_BASE + 4444,
+            ]],
+        );
+        let tileset = test_tileset();
+        let texture = solid_tiles_texture(4);
+        let autotiles = [
+            Some(autotile_texture(4, 2)),
+            Some(autotile_texture(4, 1)),
+            None,
+        ];
+        let view = TileMapView {
+            map: &map,
+            tileset: &tileset,
+            texture: &texture,
+            autotile_textures: &autotiles,
+            autotile_frame: 1,
+            tile_size: 4,
+        };
+        let mut fb = FrameBuffer::new(12, 4);
+        render_layer(
+            &mut fb,
+            &Camera2D::new(12, 4),
+            &view,
+            0,
+            StarFilter::NonStarOnly,
+        );
+        // Autotile 1 is image 0 (2 frames: frame 1), autotile 2 is image 1.
+        assert_eq!(fb.get_pixel(0, 0), Some(autotile_color(0, 4, 0)));
+        assert_eq!(fb.get_pixel(4, 0), Some(autotile_color(1, 0, 0)));
+        assert_eq!(fb.get_pixel(7, 3), Some(autotile_color(1, 1, 3)));
+        assert_eq!(fb.get_pixel(8, 0), Some(Color::BLACK), "no image: skipped");
+    }
+
+    #[test]
+    fn star_autotiles_are_drawn_in_the_star_pass() {
+        let map = test_map(1, 1, &[&[AUTOTILE_ID_BASE + 4444]]);
+        let mut tileset = test_tileset();
+        tileset.passability_flags[1] = STAR_ABOVE;
+        let texture = solid_tiles_texture(4);
+        let autotiles = [Some(autotile_texture(4, 1))];
+        let view = TileMapView {
+            map: &map,
+            tileset: &tileset,
+            texture: &texture,
+            autotile_textures: &autotiles,
+            autotile_frame: 0,
+            tile_size: 4,
+        };
+        let camera = Camera2D::new(4, 4);
+        let mut fb = FrameBuffer::new(4, 4);
+        render_layer(&mut fb, &camera, &view, 0, StarFilter::NonStarOnly);
+        assert_eq!(fb.get_pixel(0, 0), Some(Color::BLACK));
+        render_layer(&mut fb, &camera, &view, 0, StarFilter::StarOnly);
+        assert_eq!(fb.get_pixel(0, 0), Some(autotile_color(0, 4, 0)));
+    }
+
+    #[test]
+    fn unpainted_autotile_cells_are_transparent_above_the_ground() {
+        // Ground: base tile 1 (green), the blank chip, autotile 1's solid
+        // center and one of its edges (real tiles on this layer). Layer 1:
+        // autotile 1 in three patterns (transparent there) and autotile 2.
+        let map = test_map(
+            4,
+            1,
+            &[
+                &[
+                    1,
+                    BLANK_AUTOTILE_ID,
+                    DEFAULT_AUTOTILE_ID,
+                    AUTOTILE_ID_BASE + 1414,
+                ],
+                &[
+                    DEFAULT_AUTOTILE_ID,
+                    BLANK_AUTOTILE_ID,
+                    AUTOTILE_ID_BASE + 2244,
+                    2 * AUTOTILE_ID_BASE + 4444,
+                ],
+            ],
+        );
+        let tileset = test_tileset();
+        let texture = solid_tiles_texture(4);
+        let autotiles = [Some(autotile_texture(4, 1)), Some(autotile_texture(4, 2))];
+        let view = TileMapView {
+            map: &map,
+            tileset: &tileset,
+            texture: &texture,
+            autotile_textures: &autotiles,
+            autotile_frame: 1,
+            tile_size: 4,
+        };
+        let camera = Camera2D::new(16, 4);
+        let mut fb = FrameBuffer::new(16, 4);
+        render_layer(&mut fb, &camera, &view, 1, StarFilter::NonStarOnly);
+        let drawn: Vec<_> = (0..16)
+            .filter(|&x| fb.get_pixel(x, 0) != Some(Color::BLACK))
+            .collect();
+        assert_eq!(drawn, vec![12, 13, 14, 15], "only autotile 2 on layer 1");
+        assert_eq!(fb.get_pixel(12, 0), Some(autotile_color(1, 4, 0)));
+
+        let mut fb = FrameBuffer::new(16, 4);
+        render_layer(&mut fb, &camera, &view, 0, StarFilter::NonStarOnly);
+        assert_eq!(fb.get_pixel(0, 0), Some(Color::GREEN));
+        assert_eq!(
+            fb.get_pixel(4, 0),
+            Some(Color::BLACK),
+            "100000 is never drawn"
+        );
+        assert_eq!(fb.get_pixel(8, 0), Some(autotile_color(0, 4, 0)));
+        assert_eq!(fb.get_pixel(12, 0), Some(autotile_color(0, 1, 0)));
+    }
+
+    #[test]
+    fn skips_empty_cells_and_autotiles_without_an_image() {
+        // Upper layer: 0 and -1 are empty; autotile 2 has no image.
         let map = test_map(3, 1, &[&[1, 1, 1], &[0, NO_TILE, 2 * AUTOTILE_ID_BASE]]);
         let tileset = test_tileset();
         let texture = solid_tiles_texture(4);
@@ -226,6 +533,8 @@ mod tests {
             map: &map,
             tileset: &tileset,
             texture: &texture,
+            autotile_textures: &[],
+            autotile_frame: 0,
             tile_size: 4,
         };
         let mut fb = FrameBuffer::new(12, 4);
@@ -270,6 +579,8 @@ mod tests {
             map: &map,
             tileset: &tileset,
             texture: &texture,
+            autotile_textures: &[],
+            autotile_frame: 0,
             tile_size: 4,
         };
         let camera = Camera2D::new(8, 4);
@@ -289,6 +600,8 @@ mod tests {
             map: &map,
             tileset: &tileset,
             texture: &texture,
+            autotile_textures: &[],
+            autotile_frame: 0,
             tile_size: 4,
         };
         let mut camera = Camera2D::new(4, 4);
