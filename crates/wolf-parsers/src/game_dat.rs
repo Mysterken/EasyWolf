@@ -1,0 +1,302 @@
+//! `Data/BasicData/Game.dat`: engine configuration and initialization.
+//!
+//! Layout (little-endian):
+//! - `u8` indicator (`0x00` = unencrypted), `b"W\0\0OL\0FM"` magic,
+//!   `u8` mode (`0x55` = UTF-8).
+//! - `settings_len: u32`, settings bytes (byte 0: base font size, byte 4: FPS).
+//! - `string_count: u32`, that many [`WolfString`]s (title, magic string,
+//!   decrypt key, font, 3 sub-fonts, default PC graphic, title plus, ...).
+//! - Declared file size `u32` (excluding byte 0), unknown `u32`.
+//! - `word_count: u32`, that many `u16` words (16: width, 17: height).
+//! - Two internal offset `u32`s, the system payload, and the `0xC4` footer.
+
+use std::io::{Cursor, Read, Seek};
+
+use binrw::{BinRead, Endian};
+
+use crate::error::{ParserError, ParserResult};
+use crate::text::{WolfString, decode_shift_jis, read_wolf_bytes};
+
+pub const GAME_DAT_MAGIC_PREFIX: [u8; 8] = [0x57, 0x00, 0x00, 0x4F, 0x4C, 0x00, 0x46, 0x4D];
+pub const GAME_DAT_MODE_UTF8: u8 = 0x55;
+pub const GAME_DAT_FOOTER_BYTE: u8 = 0xC4;
+
+/// Upper bounds on the length fields, rejecting corrupt files before allocating.
+const MAX_SETTINGS_LEN: usize = 4096;
+const MAX_STRING_COUNT: usize = 1024;
+const MAX_WORD_COUNT: usize = 4096;
+
+/// Index of the decrypt key in the string table.
+const STR_DECRYPT_KEY: usize = 2;
+
+const FILE: &str = "Game.dat";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WolfGameDat {
+    pub is_utf8: bool,
+    pub settings_bytes: Vec<u8>,
+    pub fps: u8,
+    pub base_font_size: u8,
+    pub title: WolfString,
+    pub magic_string: WolfString,
+    /// Raw bytes of string 2, without its trailing null. Kept undecoded because
+    /// the key is binary data, which text decoding would corrupt.
+    pub decrypt_key: Vec<u8>,
+    pub font: WolfString,
+    pub sub_fonts: [WolfString; 3],
+    pub default_pc_graphic: WolfString,
+    pub title_plus: Option<WolfString>,
+    /// The full string table, including the entries named above.
+    pub strings: Vec<WolfString>,
+    /// Declared size of the file in bytes, excluding the indicator byte.
+    pub file_size: u32,
+    pub unknown_size: u32,
+    pub words: Vec<u16>,
+    pub resolution_width: u32,
+    pub resolution_height: u32,
+    pub int_offset1: u32,
+    pub int_offset2: u32,
+    /// Engine system data between the offsets and the footer, not yet decoded.
+    pub payload: Vec<u8>,
+    pub footer_byte: u8,
+}
+
+impl WolfGameDat {
+    pub fn from_bytes(bytes: &[u8]) -> ParserResult<Self> {
+        let mut cursor = Cursor::new(bytes);
+        Self::from_reader(&mut cursor)
+    }
+
+    pub fn from_reader<R: Read + Seek>(reader: &mut R) -> ParserResult<Self> {
+        let indicator = u8::read_le(reader)?;
+        if indicator != 0 {
+            return Err(ParserError::Unsupported {
+                file: FILE,
+                details: format!(
+                    "Encrypted Game.dat files (indicator {indicator:#04X}) are not supported"
+                ),
+            });
+        }
+
+        let mut magic = [0u8; 8];
+        reader.read_exact(&mut magic)?;
+        if magic != GAME_DAT_MAGIC_PREFIX {
+            return Err(ParserError::InvalidMagic {
+                file: FILE,
+                expected: format!("{GAME_DAT_MAGIC_PREFIX:02X?}"),
+                found: format!("{magic:02X?}"),
+            });
+        }
+        let is_utf8 = u8::read_le(reader)? == GAME_DAT_MODE_UTF8;
+
+        let settings_len = read_count(reader, "settings length", MAX_SETTINGS_LEN)?;
+        let mut settings_bytes = vec![0u8; settings_len];
+        reader.read_exact(&mut settings_bytes)?;
+
+        let base_font_size = settings_bytes.first().copied().unwrap_or(16);
+        let fps = settings_bytes.get(4).copied().unwrap_or(60);
+
+        let string_count = read_count(reader, "string count", MAX_STRING_COUNT)?;
+        let mut strings = Vec::with_capacity(string_count);
+        let mut decrypt_key = Vec::new();
+        for index in 0..string_count {
+            let raw = read_wolf_bytes(reader, Endian::Little)?;
+            if index == STR_DECRYPT_KEY {
+                decrypt_key = raw.strip_suffix(&[0]).unwrap_or(&raw).to_vec();
+            }
+            strings.push(WolfString(decode_shift_jis(&raw)));
+        }
+
+        let string_at = |i: usize| strings.get(i).cloned().unwrap_or_default();
+        let title = string_at(0);
+        let magic_string = string_at(1);
+        let font = string_at(3);
+        let sub_fonts = [string_at(4), string_at(5), string_at(6)];
+        let default_pc_graphic = string_at(7);
+        let title_plus = strings.get(8).cloned();
+
+        let file_size = u32::read_le(reader)?;
+        let unknown_size = u32::read_le(reader)?;
+
+        let word_count = read_count(reader, "word count", MAX_WORD_COUNT)?;
+        let words = (0..word_count)
+            .map(|_| u16::read_le(reader))
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let resolution_width = words.get(16).map_or(320, |&w| u32::from(w));
+        let resolution_height = words.get(17).map_or(240, |&w| u32::from(w));
+
+        let int_offset1 = u32::read_le(reader)?;
+        let int_offset2 = u32::read_le(reader)?;
+
+        let mut payload = Vec::new();
+        reader.read_to_end(&mut payload)?;
+        let Some(footer_byte) = payload.pop() else {
+            return Err(ParserError::CorruptedData {
+                file: FILE,
+                details: "Missing footer byte (unexpected EOF)".into(),
+            });
+        };
+        if footer_byte != GAME_DAT_FOOTER_BYTE {
+            return Err(ParserError::InvalidMagic {
+                file: FILE,
+                expected: format!("{GAME_DAT_FOOTER_BYTE:#04X}"),
+                found: format!("{footer_byte:#04X}"),
+            });
+        }
+
+        Ok(Self {
+            is_utf8,
+            settings_bytes,
+            fps,
+            base_font_size,
+            title,
+            magic_string,
+            decrypt_key,
+            font,
+            sub_fonts,
+            default_pc_graphic,
+            title_plus,
+            strings,
+            file_size,
+            unknown_size,
+            words,
+            resolution_width,
+            resolution_height,
+            int_offset1,
+            int_offset2,
+            payload,
+            footer_byte,
+        })
+    }
+}
+
+/// Reads a `u32` length field and rejects values above `max`.
+fn read_count<R: Read + Seek>(reader: &mut R, what: &str, max: usize) -> ParserResult<usize> {
+    let count = u32::read_le(reader)? as usize;
+    if count > max {
+        return Err(ParserError::CorruptedData {
+            file: FILE,
+            details: format!("Excessive {what}: {count} (max {max})"),
+        });
+    }
+    Ok(count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    fn u32le(v: u32) -> [u8; 4] {
+        v.to_le_bytes()
+    }
+
+    fn wolf_str(bytes: &[u8]) -> Vec<u8> {
+        let mut out = u32le(u32::try_from(bytes.len()).unwrap()).to_vec();
+        out.extend_from_slice(bytes);
+        out
+    }
+
+    /// A minimal valid Game.dat: 5 settings bytes, 4 strings, 18 words, 3 payload bytes.
+    fn minimal_game_dat() -> Vec<u8> {
+        let mut b = vec![0x00];
+        b.extend_from_slice(&GAME_DAT_MAGIC_PREFIX);
+        b.push(GAME_DAT_MODE_UTF8);
+        b.extend(u32le(5));
+        b.extend([12, 0, 0, 0, 30]); // font size 12, fps 30
+        b.extend(u32le(4));
+        b.extend(wolf_str(b"Title\0"));
+        b.extend(wolf_str(b"\0"));
+        b.extend(wolf_str(&[0xFF, 0x80, 0x00])); // binary decrypt key
+        b.extend(wolf_str(b"Font\0"));
+        b.extend(u32le(1234)); // file size
+        b.extend(u32le(0)); // unknown
+        b.extend(u32le(18));
+        for i in 0..16u16 {
+            b.extend(i.to_le_bytes());
+        }
+        b.extend(640u16.to_le_bytes());
+        b.extend(480u16.to_le_bytes());
+        b.extend(u32le(11));
+        b.extend(u32le(22));
+        b.extend([0xAA, 0xBB, 0xCC]);
+        b.push(GAME_DAT_FOOTER_BYTE);
+        b
+    }
+
+    #[test]
+    fn parses_minimal_game_dat() {
+        let game = WolfGameDat::from_bytes(&minimal_game_dat()).unwrap();
+        assert!(game.is_utf8);
+        assert_eq!(game.base_font_size, 12);
+        assert_eq!(game.fps, 30);
+        assert_eq!(game.title.as_str(), "Title");
+        assert_eq!(game.font.as_str(), "Font");
+        assert_eq!(game.decrypt_key, vec![0xFF, 0x80]);
+        assert_eq!(game.title_plus, None);
+        assert_eq!(game.file_size, 1234);
+        assert_eq!((game.resolution_width, game.resolution_height), (640, 480));
+        assert_eq!((game.int_offset1, game.int_offset2), (11, 22));
+        assert_eq!(game.payload, vec![0xAA, 0xBB, 0xCC]);
+    }
+
+    #[test]
+    fn rejects_encrypted_indicator() {
+        let mut bytes = minimal_game_dat();
+        bytes[0] = 0x01;
+        assert!(matches!(
+            WolfGameDat::from_bytes(&bytes),
+            Err(ParserError::Unsupported { .. })
+        ));
+    }
+
+    #[test]
+    fn rejects_bad_magic_prefix() {
+        let mut bytes = minimal_game_dat();
+        bytes[1] = b'X';
+        assert!(matches!(
+            WolfGameDat::from_bytes(&bytes),
+            Err(ParserError::InvalidMagic { .. })
+        ));
+    }
+
+    #[test]
+    fn rejects_missing_footer() {
+        let mut bytes = minimal_game_dat();
+        bytes.truncate(bytes.len() - 4); // drop payload and footer, keep the offsets
+        assert!(matches!(
+            WolfGameDat::from_bytes(&bytes),
+            Err(ParserError::CorruptedData { .. })
+        ));
+    }
+
+    #[test]
+    fn rejects_wrong_footer_byte() {
+        let mut bytes = minimal_game_dat();
+        *bytes.last_mut().unwrap() = 0x00;
+        assert!(matches!(
+            WolfGameDat::from_bytes(&bytes),
+            Err(ParserError::InvalidMagic { .. })
+        ));
+    }
+
+    #[test]
+    fn rejects_truncated_input() {
+        let bytes = minimal_game_dat();
+        // Cut inside the string table: the font string's length prefix promises
+        // more bytes than remain.
+        assert!(WolfGameDat::from_bytes(&bytes[..50]).is_err());
+        assert!(WolfGameDat::from_bytes(&[]).is_err());
+    }
+
+    #[test]
+    fn rejects_excessive_string_count() {
+        let mut bytes = minimal_game_dat();
+        bytes[19..23].copy_from_slice(&u32le(u32::MAX));
+        assert!(matches!(
+            WolfGameDat::from_bytes(&bytes),
+            Err(ParserError::CorruptedData { .. })
+        ));
+    }
+}

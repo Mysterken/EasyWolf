@@ -28,6 +28,29 @@ pub fn decode_shift_jis(bytes: &[u8]) -> String {
     cow.into_owned()
 }
 
+/// Reads the raw bytes of a length-prefixed string, `[len: u32] [bytes: len]`,
+/// without decoding them. Use this for fields that hold binary data in string slots.
+pub fn read_wolf_bytes<R: Read + Seek>(
+    reader: &mut R,
+    endian: binrw::Endian,
+) -> BinResult<Vec<u8>> {
+    let len = u32::read_options(reader, endian, ())?;
+    // Read through `take` instead of pre-allocating `len` bytes, so a corrupted
+    // length prefix yields an EOF error instead of a multi-GiB allocation.
+    let mut buf = Vec::new();
+    reader.by_ref().take(u64::from(len)).read_to_end(&mut buf)?;
+    if buf.len() != len as usize {
+        return Err(binrw::Error::Io(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            format!(
+                "WolfString declared {len} bytes, only {} available",
+                buf.len()
+            ),
+        )));
+    }
+    Ok(buf)
+}
+
 /// Custom `BinRead` implementation for length-prefixed Shift-JIS strings:
 /// [len: u32] [bytes: len]
 impl BinRead for WolfString {
@@ -38,23 +61,7 @@ impl BinRead for WolfString {
         endian: binrw::Endian,
         _args: Self::Args<'_>,
     ) -> BinResult<Self> {
-        let len = u32::read_options(reader, endian, ())?;
-        if len == 0 {
-            return Ok(WolfString(String::new()));
-        }
-        // Read through `take` instead of pre-allocating `len` bytes, so a corrupted
-        // length prefix yields an EOF error instead of a multi-GiB allocation.
-        let mut buf = Vec::new();
-        reader.by_ref().take(u64::from(len)).read_to_end(&mut buf)?;
-        if buf.len() != len as usize {
-            return Err(binrw::Error::Io(std::io::Error::new(
-                std::io::ErrorKind::UnexpectedEof,
-                format!(
-                    "WolfString declared {len} bytes, only {} available",
-                    buf.len()
-                ),
-            )));
-        }
+        let buf = read_wolf_bytes(reader, endian)?;
         Ok(WolfString(decode_shift_jis(&buf)))
     }
 }
