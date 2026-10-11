@@ -1,5 +1,6 @@
-﻿# Rust
+# Rust
 /target/
+/.cargo/
 **/*.rs.bk
 *.gpr
 *.rep
@@ -19,6 +20,7 @@ claude.json
 .cline/
 .agy/
 .gemini
+
 
 # IntelliJ project files
 .idea/
