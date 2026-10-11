@@ -5,7 +5,8 @@ edition = "2024"
 
 [dependencies]
 binrw = "0.15"
-encoding_rs = "0.8"
+# Pinned to 0.8.35 for compatibility with rustc 1.86 (0.8.42+ requires rustc 1.88)
+encoding_rs = "=0.8.35"
 thiserror = "2.0"
 
 [dev-dependencies]
