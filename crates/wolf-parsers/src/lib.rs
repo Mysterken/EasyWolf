@@ -9,7 +9,8 @@ pub mod map_tree;
 pub mod text;
 
 pub use database::{
-    DbDataEntry, DbFieldSchema, DbType, WolfDatabase, WolfDatabaseDat, WolfDatabaseProject,
+    DbDataEntry, DbFieldSchema, DbType, DbValue, DbValueIndex, WolfDatabase, WolfDatabaseDat,
+    WolfDatabaseProject,
 };
 pub use error::{ParserError, ParserResult};
 pub use game_dat::WolfGameDat;

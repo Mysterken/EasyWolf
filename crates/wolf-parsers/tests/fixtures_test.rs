@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use pretty_assertions::assert_eq;
 use wolf_parsers::{
-    MapTree, WolfDatabase, WolfDatabaseDat, WolfDatabaseProject, WolfGameDat, WolfMap,
+    DbValue, MapTree, WolfDatabase, WolfDatabaseDat, WolfDatabaseProject, WolfGameDat, WolfMap,
 };
 
 fn fixture(relative: &str) -> PathBuf {
@@ -88,4 +88,28 @@ fn blank_project_databases() {
         assert_eq!(db_type.fields.len(), fields, "{name} fields");
         assert_eq!(db_type.data.len(), rows, "{name} rows");
     }
+
+    // Map Settings interleaves field kinds: field 0 is string slot 0, fields 1-4 are
+    // int slots 0-3, fields 5-7 are string slots 1-3.
+    let map_settings = &system_db.types[0];
+    let sample_map = Some("MapData/SampleMap.mps");
+    assert_eq!(map_settings.get_string(0, 0), sample_map);
+    assert_eq!(
+        map_settings.get_string_by_name(0, "Map Filename"),
+        sample_map
+    );
+    assert_eq!(map_settings.get_int(0, 1), Some(-1)); // BGM Number: -1 = no BGM
+    assert_eq!(
+        map_settings.get_int_by_name(0, "BGM Number (From List)"),
+        Some(-1)
+    );
+    // Background Number is int slot 3; a raw lookup by field index 4 finds nothing.
+    assert_eq!(map_settings.get_int(0, 4), Some(-2));
+    assert_eq!(map_settings.data[0].get_raw_int(4), None);
+    assert_eq!(map_settings.get_value(0, 5), Some(DbValue::String("")));
+
+    // Kind mismatches and unknown names return None.
+    assert_eq!(map_settings.get_int(0, 0), None);
+    assert_eq!(map_settings.get_string(0, 1), None);
+    assert_eq!(map_settings.get_string_by_name(0, "Map File"), None);
 }
