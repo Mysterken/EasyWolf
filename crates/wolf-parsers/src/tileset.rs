@@ -1,0 +1,448 @@
+//! `Data/BasicData/TileSetData.dat`: tileset graphics, tags and passability.
+//!
+//! Layout (little-endian): `u8` indicator (`0x00` = unencrypted),
+//! `b"W\0\0OL?FM\0"` magic (byte 5 is `0x55` for UTF-8), `u8` version,
+//! `tileset_count: u32`, then per tileset: name, base graphic, 31 autotile
+//! graphics (15 before version 210), `0xFF`, tag numbers (`u32` count + bytes),
+//! `0xFF`, passability flags (`u32` count + `u32`s). The file ends with `0xCF`.
+
+use std::io::{Cursor, Read, Seek};
+
+use binrw::{BinRead, Endian};
+
+use crate::bounded::read_count;
+use crate::error::{ParserError, ParserResult};
+use crate::text::{WolfEncoding, WolfString};
+
+pub const TILESET_MODE_UTF8_BYTE: u8 = 0x55;
+pub const TILESET_SEPARATOR_BYTE: u8 = 0xFF;
+pub const TILESET_FOOTER_BYTE: u8 = 0xCF;
+
+pub const AUTOTILE_COUNT_V210: usize = 31;
+pub const AUTOTILE_COUNT_V209: usize = 15;
+
+/// First version (`0xD2`) storing [`AUTOTILE_COUNT_V210`] autotiles.
+const VERSION_V210: u8 = 210;
+
+const TILESET_FILE: &str = "TileSetData.dat";
+/// Magic with the mode byte (index 5) zeroed.
+const TILESET_MAGIC: [u8; 9] = *b"W\0\0OL\0FM\0";
+const TILESET_MAGIC_MODE_INDEX: usize = 5;
+
+/// Upper bounds on the length fields, rejecting corrupt files before allocating.
+const MAX_TILESETS: usize = 256;
+const MAX_TAG_COUNT: usize = 65536;
+const MAX_PASSABLE_COUNT: usize = 65536;
+
+/// Passability bitmask constants. The low 4 bits block movement in one direction
+/// each (1 = blocked); the rest are tile attributes.
+pub mod passability {
+    pub const DOWN_BLOCKED: u32 = 0x01;
+    pub const LEFT_BLOCKED: u32 = 0x02;
+    pub const RIGHT_BLOCKED: u32 = 0x04;
+    pub const UP_BLOCKED: u32 = 0x08;
+    pub const ALL_BLOCKED: u32 = 0x0F;
+
+    /// Drawn above characters (the editor's star attribute).
+    pub const STAR_ABOVE: u32 = 0x10;
+    pub const QUARTER_TILE: u32 = 0x20;
+    pub const SQUARE: u32 = 0x40;
+    /// The player can talk to events across this tile.
+    pub const COUNTER: u32 = 0x80;
+    pub const DOWN_ARROW: u32 = 0x4000;
+    pub const BUSH_TRIANGLE: u32 = 0x8000;
+}
+
+/// A single tileset definition.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WolfTileSet {
+    pub name: WolfString,
+    pub base_tileset_file: WolfString,
+    pub auto_tile_files: Vec<WolfString>,
+    pub tag_numbers: Vec<u8>,
+    pub passability_flags: Vec<u32>,
+}
+
+/// Passability and attribute queries by tile index. A tile index beyond the
+/// tileset's flags counts as blocked in every direction with no attributes.
+impl WolfTileSet {
+    pub fn is_passable_down(&self, tile_id: usize) -> bool {
+        self.is_open(tile_id, passability::DOWN_BLOCKED)
+    }
+
+    pub fn is_passable_left(&self, tile_id: usize) -> bool {
+        self.is_open(tile_id, passability::LEFT_BLOCKED)
+    }
+
+    pub fn is_passable_right(&self, tile_id: usize) -> bool {
+        self.is_open(tile_id, passability::RIGHT_BLOCKED)
+    }
+
+    pub fn is_passable_up(&self, tile_id: usize) -> bool {
+        self.is_open(tile_id, passability::UP_BLOCKED)
+    }
+
+    pub fn is_star_above(&self, tile_id: usize) -> bool {
+        self.has_attribute(tile_id, passability::STAR_ABOVE)
+    }
+
+    pub fn is_counter(&self, tile_id: usize) -> bool {
+        self.has_attribute(tile_id, passability::COUNTER)
+    }
+
+    pub fn tag_number(&self, tile_id: usize) -> Option<u8> {
+        self.tag_numbers.get(tile_id).copied()
+    }
+
+    /// True if the tile exists and none of the `blocked` bits are set.
+    fn is_open(&self, tile_id: usize, blocked: u32) -> bool {
+        self.passability_flags
+            .get(tile_id)
+            .is_some_and(|&flags| flags & blocked == 0)
+    }
+
+    /// True if the tile exists and has any of the `attribute` bits set.
+    fn has_attribute(&self, tile_id: usize, attribute: u32) -> bool {
+        self.passability_flags
+            .get(tile_id)
+            .is_some_and(|&flags| flags & attribute != 0)
+    }
+}
+
+/// Deserialized `TileSetData.dat`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WolfTileSetData {
+    pub is_utf8: bool,
+    pub version: u8,
+    pub tilesets: Vec<WolfTileSet>,
+}
+
+impl WolfTileSetData {
+    pub fn from_bytes(bytes: &[u8]) -> ParserResult<Self> {
+        let mut cursor = Cursor::new(bytes);
+        Self::from_reader(&mut cursor)
+    }
+
+    pub fn from_reader<R: Read + Seek>(reader: &mut R) -> ParserResult<Self> {
+        let indicator = u8::read_le(reader)?;
+        if indicator != 0 {
+            return Err(ParserError::Unsupported {
+                file: TILESET_FILE,
+                details: format!(
+                    "Encrypted TileSetData files (indicator {indicator:#04X}) are not supported"
+                ),
+            });
+        }
+
+        let mut magic = [0u8; 9];
+        reader.read_exact(&mut magic)?;
+        let mode = magic[TILESET_MAGIC_MODE_INDEX];
+        let mut masked = magic;
+        masked[TILESET_MAGIC_MODE_INDEX] = 0;
+        if masked != TILESET_MAGIC {
+            return Err(ParserError::InvalidMagic {
+                file: TILESET_FILE,
+                expected: "W\\0\\0OL[U/\\0]FM\\0".into(),
+                found: format!("{magic:02X?}"),
+            });
+        }
+        let is_utf8 = mode == TILESET_MODE_UTF8_BYTE;
+        let encoding = WolfEncoding::from_is_utf8(is_utf8);
+
+        let version = u8::read_le(reader)?;
+        let autotile_count = if version >= VERSION_V210 {
+            AUTOTILE_COUNT_V210
+        } else {
+            AUTOTILE_COUNT_V209
+        };
+
+        let tileset_count = read_count(reader, TILESET_FILE, "tileset count", MAX_TILESETS)?;
+        let mut tilesets = Vec::with_capacity(tileset_count);
+        for _ in 0..tileset_count {
+            let name = read_str(reader, encoding)?;
+            let base_tileset_file = read_str(reader, encoding)?;
+            let auto_tile_files = (0..autotile_count)
+                .map(|_| read_str(reader, encoding))
+                .collect::<ParserResult<Vec<_>>>()?;
+
+            expect_separator(reader)?;
+            let tag_count = read_count(reader, TILESET_FILE, "tag number count", MAX_TAG_COUNT)?;
+            let mut tag_numbers = vec![0u8; tag_count];
+            reader.read_exact(&mut tag_numbers)?;
+
+            expect_separator(reader)?;
+            let pass_count = read_count(
+                reader,
+                TILESET_FILE,
+                "tile passable count",
+                MAX_PASSABLE_COUNT,
+            )?;
+            let passability_flags = (0..pass_count)
+                .map(|_| u32::read_le(reader))
+                .collect::<Result<Vec<_>, _>>()?;
+
+            tilesets.push(WolfTileSet {
+                name,
+                base_tileset_file,
+                auto_tile_files,
+                tag_numbers,
+                passability_flags,
+            });
+        }
+
+        let footer = u8::read_le(reader)?;
+        if footer != TILESET_FOOTER_BYTE {
+            return Err(ParserError::InvalidMagic {
+                file: TILESET_FILE,
+                expected: format!("{TILESET_FOOTER_BYTE:#04X}"),
+                found: format!("{footer:#04X}"),
+            });
+        }
+
+        Ok(Self {
+            is_utf8,
+            version,
+            tilesets,
+        })
+    }
+}
+
+fn read_str<R: Read + Seek>(reader: &mut R, encoding: WolfEncoding) -> ParserResult<WolfString> {
+    Ok(WolfString::read_with_encoding(
+        reader,
+        Endian::Little,
+        encoding,
+    )?)
+}
+
+fn expect_separator<R: Read + Seek>(reader: &mut R) -> ParserResult<()> {
+    let separator = u8::read_le(reader)?;
+    if separator != TILESET_SEPARATOR_BYTE {
+        return Err(ParserError::InvalidMagic {
+            file: TILESET_FILE,
+            expected: format!("{TILESET_SEPARATOR_BYTE:#04X}"),
+            found: format!("{separator:#04X}"),
+        });
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    /// "マップ" in Shift-JIS.
+    const MAP_SJIS: [u8; 6] = [0x83, 0x7D, 0x83, 0x62, 0x83, 0x76];
+
+    const TAGS: [u8; 5] = [0, 1, 2, 3, 4];
+    const FLAGS: [u32; 5] = [
+        passability::ALL_BLOCKED,
+        0x00,
+        passability::STAR_ABOVE,
+        passability::COUNTER,
+        passability::DOWN_BLOCKED | passability::RIGHT_BLOCKED,
+    ];
+
+    fn u32le(v: u32) -> [u8; 4] {
+        v.to_le_bytes()
+    }
+
+    fn wolf_str(bytes: &[u8]) -> Vec<u8> {
+        let mut out = u32le(u32::try_from(bytes.len() + 1).unwrap()).to_vec();
+        out.extend_from_slice(bytes);
+        out.push(0);
+        out
+    }
+
+    /// One tileset named `name`, with `autotiles` autotile entries, [`TAGS`] and [`FLAGS`].
+    fn tileset_data(mode: u8, version: u8, name: &[u8], autotiles: usize) -> Vec<u8> {
+        let mut b = vec![0x00];
+        let mut magic = TILESET_MAGIC;
+        magic[TILESET_MAGIC_MODE_INDEX] = mode;
+        b.extend(magic);
+        b.push(version);
+        b.extend(u32le(1));
+        b.extend(wolf_str(name));
+        b.extend(wolf_str(b"MapChip/base.png"));
+        for i in 0..autotiles {
+            b.extend(wolf_str(format!("auto{i}.png").as_bytes()));
+        }
+        b.push(TILESET_SEPARATOR_BYTE);
+        b.extend(u32le(5));
+        b.extend(TAGS);
+        b.push(TILESET_SEPARATOR_BYTE);
+        b.extend(u32le(5));
+        for flags in FLAGS {
+            b.extend(u32le(flags));
+        }
+        b.push(TILESET_FOOTER_BYTE);
+        b
+    }
+
+    fn utf8_v211() -> Vec<u8> {
+        tileset_data(TILESET_MODE_UTF8_BYTE, 211, "マップ".as_bytes(), 31)
+    }
+
+    /// Offset of the first separator in [`utf8_v211`].
+    fn separator1_offset() -> usize {
+        let header = 1 + 9 + 1 + 4;
+        let strings = wolf_str("マップ".as_bytes()).len()
+            + wolf_str(b"MapChip/base.png").len()
+            + (0..31)
+                .map(|i| wolf_str(format!("auto{i}.png").as_bytes()).len())
+                .sum::<usize>();
+        header + strings
+    }
+
+    fn assert_invalid_magic(bytes: &[u8]) {
+        let result = WolfTileSetData::from_bytes(bytes);
+        assert!(
+            matches!(result, Err(ParserError::InvalidMagic { .. })),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    fn parses_utf8_v211() {
+        let data = WolfTileSetData::from_bytes(&utf8_v211()).unwrap();
+        assert!(data.is_utf8);
+        assert_eq!(data.version, 211);
+        let tileset = &data.tilesets[0];
+        assert_eq!(tileset.name.as_str(), "マップ");
+        assert_eq!(tileset.base_tileset_file.as_str(), "MapChip/base.png");
+        assert_eq!(tileset.auto_tile_files.len(), AUTOTILE_COUNT_V210);
+        assert_eq!(tileset.auto_tile_files[30].as_str(), "auto30.png");
+        assert_eq!(tileset.tag_numbers, TAGS.to_vec());
+        assert_eq!(tileset.passability_flags, FLAGS.to_vec());
+    }
+
+    #[test]
+    fn parses_shift_jis_v209_with_15_autotiles() {
+        let bytes = tileset_data(0x00, 209, &MAP_SJIS, 15);
+        let data = WolfTileSetData::from_bytes(&bytes).unwrap();
+        assert!(!data.is_utf8);
+        let tileset = &data.tilesets[0];
+        assert_eq!(tileset.name.as_str(), "マップ");
+        assert_eq!(tileset.auto_tile_files.len(), AUTOTILE_COUNT_V209);
+        assert_eq!(tileset.passability_flags, FLAGS.to_vec());
+    }
+
+    #[test]
+    fn autotile_count_follows_version_not_mode() {
+        // A v210 Shift-JIS file still has 31 autotiles.
+        let bytes = tileset_data(0x00, 210, &MAP_SJIS, 31);
+        let data = WolfTileSetData::from_bytes(&bytes).unwrap();
+        assert_eq!(data.tilesets[0].auto_tile_files.len(), AUTOTILE_COUNT_V210);
+        // A v209 layout misread as v210 runs into the separator and fails.
+        assert!(WolfTileSetData::from_bytes(&tileset_data(0x00, 210, &MAP_SJIS, 15)).is_err());
+    }
+
+    #[test]
+    fn rejects_encrypted_indicator() {
+        let mut bytes = utf8_v211();
+        bytes[0] = 0x01;
+        assert!(matches!(
+            WolfTileSetData::from_bytes(&bytes),
+            Err(ParserError::Unsupported { .. })
+        ));
+    }
+
+    #[test]
+    fn rejects_invalid_magic() {
+        let mut bytes = utf8_v211();
+        bytes[1] = b'X';
+        assert_invalid_magic(&bytes);
+    }
+
+    #[test]
+    fn rejects_invalid_separators() {
+        let sep1 = separator1_offset();
+        let mut bytes = utf8_v211();
+        assert_eq!(bytes[sep1], TILESET_SEPARATOR_BYTE);
+        bytes[sep1] = 0x00;
+        assert_invalid_magic(&bytes);
+
+        let sep2 = sep1 + 1 + 4 + TAGS.len();
+        let mut bytes = utf8_v211();
+        assert_eq!(bytes[sep2], TILESET_SEPARATOR_BYTE);
+        bytes[sep2] = 0xFE;
+        assert_invalid_magic(&bytes);
+    }
+
+    #[test]
+    fn rejects_invalid_footer() {
+        let mut bytes = utf8_v211();
+        *bytes.last_mut().unwrap() = 0x00;
+        assert_invalid_magic(&bytes);
+    }
+
+    #[test]
+    fn rejects_excessive_counts() {
+        let mut bytes = utf8_v211();
+        bytes[11..15].copy_from_slice(&u32le(u32::MAX));
+        assert!(matches!(
+            WolfTileSetData::from_bytes(&bytes),
+            Err(ParserError::CorruptedData { .. })
+        ));
+    }
+
+    #[test]
+    fn rejects_truncated_input() {
+        let bytes = utf8_v211();
+        let sep1 = separator1_offset();
+        // Header, tileset count, a string, separator 1, tags, separator 2, flags, footer.
+        for len in [
+            0,
+            5,
+            11,
+            13,
+            20,
+            sep1,
+            sep1 + 3,
+            sep1 + 6,
+            sep1 + 10,
+            bytes.len() - 1,
+        ] {
+            assert!(
+                WolfTileSetData::from_bytes(&bytes[..len]).is_err(),
+                "length {len} parsed"
+            );
+        }
+    }
+
+    #[test]
+    fn evaluates_passability_bitmasks() {
+        let data = WolfTileSetData::from_bytes(&utf8_v211()).unwrap();
+        let t = &data.tilesets[0];
+        let dirs = |id| {
+            [
+                t.is_passable_down(id),
+                t.is_passable_left(id),
+                t.is_passable_right(id),
+                t.is_passable_up(id),
+            ]
+        };
+
+        // 0x0F: wall.
+        assert_eq!(dirs(0), [false; 4]);
+        assert!(!t.is_star_above(0) && !t.is_counter(0));
+        // 0x00: floor.
+        assert_eq!(dirs(1), [true; 4]);
+        assert!(!t.is_star_above(1) && !t.is_counter(1));
+        // 0x10: star, passable.
+        assert_eq!(dirs(2), [true; 4]);
+        assert!(t.is_star_above(2) && !t.is_counter(2));
+        // 0x80: counter, passable.
+        assert_eq!(dirs(3), [true; 4]);
+        assert!(t.is_counter(3) && !t.is_star_above(3));
+        // 0x05: down and right blocked only.
+        assert_eq!(dirs(4), [false, true, false, true]);
+
+        // Out of range: blocked, no attributes, no tag.
+        assert_eq!(dirs(5), [false; 4]);
+        assert!(!t.is_star_above(5) && !t.is_counter(5));
+        assert_eq!(t.tag_number(4), Some(4));
+        assert_eq!(t.tag_number(5), None);
+    }
+}

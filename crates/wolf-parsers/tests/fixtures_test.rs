@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use pretty_assertions::assert_eq;
 use wolf_parsers::{
     DbValue, MapTree, WolfDatabase, WolfDatabaseDat, WolfDatabaseProject, WolfGameDat, WolfMap,
+    WolfTileSetData,
 };
 
 fn fixture(relative: &str) -> PathBuf {
@@ -112,4 +113,29 @@ fn blank_project_databases() {
     assert_eq!(map_settings.get_int(0, 0), None);
     assert_eq!(map_settings.get_string(0, 1), None);
     assert_eq!(map_settings.get_string_by_name(0, "Map File"), None);
+}
+
+#[test]
+fn blank_project_tileset_data() {
+    let bytes =
+        std::fs::read(fixture("Data/BasicData/TileSetData.dat")).expect("read TileSetData.dat");
+    let tileset_data = WolfTileSetData::from_bytes(&bytes).expect("parse TileSetData.dat");
+
+    assert_eq!(tileset_data.is_utf8, true);
+    assert_eq!(tileset_data.version, 0xD3);
+    assert_eq!(tileset_data.tilesets.len(), 3);
+    for (index, tileset) in tileset_data.tilesets.iter().enumerate() {
+        assert_eq!(
+            tileset.auto_tile_files.len(),
+            31,
+            "tileset {index} autotiles"
+        );
+        assert_eq!(tileset.tag_numbers.len(), 40, "tileset {index} tags");
+        assert_eq!(tileset.passability_flags.len(), 40, "tileset {index} flags");
+        assert!(
+            tileset.is_passable_down(0),
+            "tileset {index} tile 0 passable"
+        );
+        assert!(!tileset.is_counter(0), "tileset {index} tile 0 counter");
+    }
 }
