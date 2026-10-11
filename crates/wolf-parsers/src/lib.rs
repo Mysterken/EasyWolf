@@ -1,14 +1,9 @@
-pub fn add(left: u64, right: u64) -> u64 {
-    left + right
-}
+//! Tier 1 binary deserializers for WOLF RPG Editor data formats.
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+pub mod error;
+pub mod map_tree;
+pub mod text;
 
-    #[test]
-    fn it_works() {
-        let result = add(2, 2);
-        assert_eq!(result, 4);
-    }
-}
+pub use error::{ParserError, ParserResult};
+pub use map_tree::{MapTree, MapTreeNode};
+pub use text::WolfString;
