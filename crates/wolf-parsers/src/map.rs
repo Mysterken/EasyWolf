@@ -9,6 +9,8 @@
 //! - Payload: name ([`WolfString`]), tileset ID, width, height, event count,
 //!   (version `0x67`+: unknown `u32`, layer count), tile grid, events (each
 //!   starting with `0x6F`; not decoded yet and skipped), `0x66` footer.
+//! - The tile grid is stored layer by layer, each layer column by column
+//!   (`x` outer, `y` inner). [`WolfMap::tiles`] is reordered to row-major.
 
 use std::io::{Cursor, Read, Seek};
 
@@ -44,8 +46,10 @@ pub struct WolfMap {
     pub width: u32,
     pub height: u32,
     pub layer_count: u32,
-    /// `width * height * layer_count` tile IDs, or empty when the map omits its
-    /// grid (UTF-8 maps whose grid starts with `-1`).
+    /// `width * height * layer_count` tile IDs, layer by layer, each layer
+    /// row-major: the tile at `(x, y)` on `layer` is at
+    /// `(layer * height + y) * width + x`. Empty when the map omits its grid
+    /// (UTF-8 maps whose grid starts with `-1`).
     pub tiles: Vec<u32>,
     pub footer_byte: u8,
 }
@@ -126,7 +130,8 @@ impl WolfMap {
         let tiles = if grid_omitted {
             Vec::new()
         } else {
-            read_tiles(&mut p, tile_count)?
+            let column_major = read_tiles(&mut p, tile_count)?;
+            to_row_major(&column_major, width as usize, height as usize)
         };
 
         if event_count > 0 {
@@ -189,6 +194,21 @@ fn read_tiles(p: &mut Cursor<&[u8]>, count: usize) -> ParserResult<Vec<u32>> {
     (0..count).map(|_| Ok(u32::read_le(p)?)).collect()
 }
 
+/// Reorders layers stored column by column into row-major layers.
+/// `tiles.len()` is a multiple of `width * height`.
+fn to_row_major(tiles: &[u32], width: usize, height: usize) -> Vec<u32> {
+    let cells = width * height;
+    if cells == 0 {
+        return tiles.to_vec();
+    }
+    tiles
+        .chunks_exact(cells)
+        .flat_map(|layer| {
+            (0..height).flat_map(move |y| (0..width).map(move |x| layer[x * height + y]))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -233,6 +253,29 @@ mod tests {
         assert_eq!(map.tileset_id, 7);
         assert_eq!(map.layer_count, DEFAULT_LAYER_COUNT);
         assert_eq!(map.tiles, vec![1, 2, 3, 4, 5, 6]);
+    }
+
+    #[test]
+    fn reorders_the_column_major_grid_to_row_major() {
+        let mut bytes = header(0x00, 0x64, 0x00);
+        bytes.extend(u32s(&[0])); // empty name
+        bytes.extend(u32s(&[0, 3, 2, 0])); // tileset, 3 x 2, no events
+        // Stored per layer by column: (0,0) (0,1) (1,0) (1,1) (2,0) (2,1).
+        bytes.extend(u32s(&[1, 4, 2, 5, 3, 6])); // layer 1
+        bytes.extend(u32s(&[11, 14, 12, 15, 13, 16])); // layer 2
+        bytes.extend(u32s(&[21, 24, 22, 25, 23, 26])); // layer 3
+        bytes.push(MAP_FOOTER_BYTE);
+        let map = WolfMap::from_bytes(&bytes).unwrap();
+        #[rustfmt::skip]
+        let expected = vec![
+            1, 2, 3,
+            4, 5, 6,
+            11, 12, 13,
+            14, 15, 16,
+            21, 22, 23,
+            24, 25, 26,
+        ];
+        assert_eq!(map.tiles, expected);
     }
 
     #[test]
