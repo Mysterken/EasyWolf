@@ -13,6 +13,7 @@ use std::io::{Cursor, Read, Seek};
 
 use binrw::{BinRead, Endian};
 
+use crate::bounded::read_lz4_envelope;
 use crate::error::{ParserError, ParserResult};
 use crate::text::{WolfEncoding, WolfString};
 
@@ -28,8 +29,6 @@ const VERSION_COMPRESSED: u32 = 0x65;
 const VERSION_LAYER_COUNT: u32 = 0x67;
 /// Layer count of maps that predate [`VERSION_LAYER_COUNT`].
 const DEFAULT_LAYER_COUNT: u32 = 3;
-/// LZ4 cannot expand data by more than ~255x; a larger declared size is corrupt.
-const LZ4_MAX_RATIO: usize = 255;
 
 const FILE: &str = "Map (.mps)";
 
@@ -83,7 +82,7 @@ impl WolfMap {
         let _marker = u8::read_le(reader)?;
 
         let payload = if version >= VERSION_COMPRESSED {
-            read_lz4_envelope(reader)?
+            read_lz4_envelope(reader, FILE)?
         } else {
             let mut remaining = Vec::new();
             reader.read_to_end(&mut remaining)?;
@@ -155,38 +154,6 @@ impl WolfMap {
             footer_byte,
         })
     }
-}
-
-/// Reads `[dec_size: u32] [enc_size: u32] [lz4 block: enc_size]` and decompresses it.
-fn read_lz4_envelope<R: Read + Seek>(reader: &mut R) -> ParserResult<Vec<u8>> {
-    let dec_size = u32::read_le(reader)? as usize;
-    let enc_size = u32::read_le(reader)? as usize;
-
-    // Both sizes come from the file; bound them before allocating.
-    if dec_size > enc_size.saturating_mul(LZ4_MAX_RATIO) {
-        return Err(ParserError::CorruptedData {
-            file: FILE,
-            details: format!(
-                "LZ4 sizes inconsistent: {enc_size} bytes cannot expand to {dec_size}"
-            ),
-        });
-    }
-    let mut compressed = Vec::new();
-    reader
-        .by_ref()
-        .take(enc_size as u64)
-        .read_to_end(&mut compressed)?;
-    if compressed.len() != enc_size {
-        return Err(ParserError::CorruptedData {
-            file: FILE,
-            details: format!(
-                "LZ4 block declared {enc_size} bytes, only {} available",
-                compressed.len()
-            ),
-        });
-    }
-
-    Ok(lz4_flex::block::decompress(&compressed, dec_size)?)
 }
 
 /// Reads `count` little-endian `u32` tile IDs, failing up front if the payload is too short.

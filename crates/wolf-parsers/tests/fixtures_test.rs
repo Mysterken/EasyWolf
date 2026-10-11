@@ -1,7 +1,9 @@
 use std::path::PathBuf;
 
 use pretty_assertions::assert_eq;
-use wolf_parsers::{MapTree, WolfGameDat, WolfMap};
+use wolf_parsers::{
+    MapTree, WolfDatabase, WolfDatabaseDat, WolfDatabaseProject, WolfGameDat, WolfMap,
+};
 
 fn fixture(relative: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -50,4 +52,40 @@ fn blank_project_game_dat() {
     assert_eq!(game.resolution_height, 240);
     assert_eq!(game.footer_byte, 0xC4);
     assert_eq!(game.file_size, 29145);
+}
+
+fn load_database(name: &str) -> WolfDatabase {
+    let dat_path = fixture(&format!("Data/BasicData/{name}.dat"));
+    let project_path = fixture(&format!("Data/BasicData/{name}.project"));
+    let dat_bytes = std::fs::read(&dat_path).expect("read .dat");
+    let project_bytes = std::fs::read(&project_path).expect("read .project");
+
+    let dat = WolfDatabaseDat::from_bytes(&dat_bytes).expect("parse .dat");
+    let project =
+        WolfDatabaseProject::from_bytes(&project_bytes, dat.is_utf8).expect("parse .project");
+    WolfDatabase::merge(project, dat).expect("merge database")
+}
+
+#[test]
+fn blank_project_databases() {
+    let user_db = load_database("DataBase");
+    assert_eq!(user_db.types.len(), 10);
+
+    let changeable_db = load_database("CDataBase");
+    assert_eq!(changeable_db.types.len(), 10);
+
+    let system_db = load_database("SysDatabase");
+    assert_eq!(system_db.types.len(), 28);
+
+    let expected = [
+        (0, "Map Settings", 8, 1),
+        (1, "BGM List", 4, 16),
+        (3, "SE List", 4, 20),
+    ];
+    for (index, name, fields, rows) in expected {
+        let db_type = &system_db.types[index];
+        assert_eq!(db_type.name.as_str(), name);
+        assert_eq!(db_type.fields.len(), fields, "{name} fields");
+        assert_eq!(db_type.data.len(), rows, "{name} rows");
+    }
 }
