@@ -7,6 +7,7 @@ pub mod game_dat;
 pub mod map;
 pub mod map_tree;
 pub mod text;
+pub mod tileset;
 
 pub use database::{
     DbDataEntry, DbFieldSchema, DbType, DbValue, DbValueIndex, WolfDatabase, WolfDatabaseDat,
@@ -17,3 +18,4 @@ pub use game_dat::WolfGameDat;
 pub use map::WolfMap;
 pub use map_tree::{MapTree, MapTreeNode};
 pub use text::{WolfEncoding, WolfString, decode_utf8, read_wolf_bytes};
+pub use tileset::{WolfTileSet, WolfTileSetData};
