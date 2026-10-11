@@ -1,0 +1,62 @@
+//! Synthetic maps, tilesets and textures for unit tests.
+
+use wolf_core::collision::BASE_TILE_SLOT_OFFSET;
+use wolf_parsers::tileset::passability::STAR_ABOVE;
+use wolf_parsers::{WolfMap, WolfString, WolfTileSet};
+
+use crate::color::Color;
+use crate::texture::Texture;
+use crate::tilemap::BASE_TILESET_COLUMNS;
+
+/// Base tiles of [`solid_tiles_texture`] that carry the star attribute.
+const STAR_TILES: [u32; 2] = [2, 4];
+
+/// A tileset of 8 base tiles where [`STAR_TILES`] are star tiles.
+pub fn test_tileset() -> WolfTileSet {
+    let mut passability_flags = vec![0; BASE_TILE_SLOT_OFFSET + 8];
+    for tile in STAR_TILES {
+        passability_flags[BASE_TILE_SLOT_OFFSET + tile as usize] = STAR_ABOVE;
+    }
+    WolfTileSet {
+        name: WolfString::new("test"),
+        base_tileset_file: WolfString::default(),
+        auto_tile_files: Vec::new(),
+        tag_numbers: Vec::new(),
+        passability_flags,
+    }
+}
+
+/// An 8-column, 1-row base tileset image of `tile` x `tile` tiles:
+/// 0 white, 1 green, 2 blue (star), 3 red, 4 blue top half over a transparent
+/// bottom half (star), 5..8 transparent.
+pub fn solid_tiles_texture(tile: u32) -> Texture {
+    let width = BASE_TILESET_COLUMNS * tile;
+    let pixels = (0..tile)
+        .flat_map(|y| {
+            (0..width).map(move |x| match x / tile {
+                0 => Color::WHITE,
+                1 => Color::GREEN,
+                2 => Color::BLUE,
+                3 => Color::RED,
+                4 if y < tile / 2 => Color::BLUE,
+                _ => Color::TRANSPARENT,
+            })
+        })
+        .collect();
+    Texture::from_rgba(width, tile, pixels).unwrap()
+}
+
+/// A `width` x `height` map whose layers are given bottom to top, row-major.
+pub fn test_map(width: u32, height: u32, layers: &[&[u32]]) -> WolfMap {
+    WolfMap {
+        is_utf8: true,
+        version: 0x67,
+        name: WolfString::default(),
+        tileset_id: 0,
+        width,
+        height,
+        layer_count: u32::try_from(layers.len()).unwrap(),
+        tiles: layers.concat(),
+        footer_byte: 0x66,
+    }
+}
