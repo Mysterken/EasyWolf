@@ -1,14 +1,14 @@
-pub fn add(left: u64, right: u64) -> u64 {
-    left + right
-}
+//! `EasyWolf` core engine runtime: platform-agnostic game state and logic.
+
+pub mod collision;
+pub mod direction;
+pub mod input;
+pub mod player;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+mod test_support;
 
-    #[test]
-    fn it_works() {
-        let result = add(2, 2);
-        assert_eq!(result, 4);
-    }
-}
+pub use collision::{CollisionWorld, MapCollision};
+pub use direction::Direction;
+pub use input::InputSnapshot;
+pub use player::{DEFAULT_SPRINT_TICKS, DEFAULT_WALK_TICKS, Player};
