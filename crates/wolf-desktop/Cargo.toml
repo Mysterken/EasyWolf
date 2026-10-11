@@ -9,14 +9,14 @@ wolf-core = { path = "../wolf-core" }
 wolf-parsers = { path = "../wolf-parsers" }
 wolf-render = { path = "../wolf-render" }
 # Linux needs at least one windowing backend; with default features off, winit
-# refuses to build without x11 or wayland. These match winit's defaults and only
-# affect Unix targets.
+# refuses to build without x11 or wayland. These are winit's defaults minus
+# wayland-csd-adwaita (client-side decorations), whose subsurfaces are the
+# suspected trigger of a WSLg Weston crash. Only Unix targets are affected.
 winit = { version = "0.30", default-features = false, features = [
     "rwh_06",
     "x11",
     "wayland",
     "wayland-dlopen",
-    "wayland-csd-adwaita",
 ] }
 softbuffer = "0.4"
 
