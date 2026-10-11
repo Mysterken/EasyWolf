@@ -1,0 +1,318 @@
+//! `Data/MapData/*.mps`: map files.
+//!
+//! Layout (little-endian):
+//! - Header (25 bytes, never compressed): `[0u8; 10]` prefix, `b"WOLFM\0"`,
+//!   mode `u32` (`0x55` = UTF-8, `0x00` = Shift-JIS), version `u32`, marker `u8`.
+//! - From version `0x65`: `dec_size: u32`, `enc_size: u32`, then an LZ4 block
+//!   of `enc_size` bytes that decompresses to the payload. Older versions store
+//!   the payload directly.
+//! - Payload: name ([`WolfString`]), tileset ID, width, height, event count,
+//!   (version `0x67`+: unknown `u32`, layer count), tile grid, events, `0x66` footer.
+
+use std::io::{Cursor, Read, Seek};
+
+use binrw::BinRead;
+
+use crate::error::{ParserError, ParserResult};
+use crate::text::WolfString;
+
+pub const MAP_HEADER_PREFIX: [u8; 10] = [0u8; 10];
+pub const MAP_MAGIC: [u8; 6] = *b"WOLFM\0";
+pub const MAP_FOOTER_BYTE: u8 = 0x66;
+
+/// Mode header value marking a UTF-8 (v3+) map.
+const MODE_UTF8: u8 = 0x55;
+/// First version whose payload is LZ4-compressed.
+const VERSION_COMPRESSED: u32 = 0x65;
+/// First version that stores the layer count explicitly.
+const VERSION_LAYER_COUNT: u32 = 0x67;
+/// Layer count of maps that predate [`VERSION_LAYER_COUNT`].
+const DEFAULT_LAYER_COUNT: u32 = 3;
+/// LZ4 cannot expand data by more than ~255x; a larger declared size is corrupt.
+const LZ4_MAX_RATIO: usize = 255;
+
+const FILE: &str = "Map (.mps)";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WolfMap {
+    pub is_utf8: bool,
+    pub version: u32,
+    pub name: WolfString,
+    pub tileset_id: u32,
+    pub width: u32,
+    pub height: u32,
+    pub layer_count: u32,
+    /// `width * height * layer_count` tile IDs, or empty when the map omits its
+    /// grid (UTF-8 maps whose grid starts with `-1`).
+    pub tiles: Vec<u32>,
+    pub footer_byte: u8,
+}
+
+impl WolfMap {
+    pub fn from_bytes(bytes: &[u8]) -> ParserResult<Self> {
+        let mut cursor = Cursor::new(bytes);
+        Self::from_reader(&mut cursor)
+    }
+
+    pub fn from_reader<R: Read + Seek>(reader: &mut R) -> ParserResult<Self> {
+        let mut header_prefix = [0u8; 10];
+        reader.read_exact(&mut header_prefix)?;
+        if header_prefix != MAP_HEADER_PREFIX {
+            return Err(ParserError::InvalidMagic {
+                file: FILE,
+                expected: "10 null bytes".into(),
+                found: format!("{header_prefix:02X?}"),
+            });
+        }
+
+        let mut magic = [0u8; 6];
+        reader.read_exact(&mut magic)?;
+        if magic != MAP_MAGIC {
+            return Err(ParserError::InvalidMagic {
+                file: FILE,
+                expected: "WOLFM\\0".into(),
+                found: format!("{magic:02X?}"),
+            });
+        }
+
+        let mut mode_bytes = [0u8; 4];
+        reader.read_exact(&mut mode_bytes)?;
+        let is_utf8 = mode_bytes[0] == MODE_UTF8;
+
+        let version = u32::read_le(reader)?;
+        let _marker = u8::read_le(reader)?;
+
+        let payload = if version >= VERSION_COMPRESSED {
+            read_lz4_envelope(reader)?
+        } else {
+            let mut remaining = Vec::new();
+            reader.read_to_end(&mut remaining)?;
+            remaining
+        };
+
+        let mut p = Cursor::new(payload.as_slice());
+
+        let name = WolfString::read_le(&mut p)?;
+        let tileset_id = u32::read_le(&mut p)?;
+        let width = u32::read_le(&mut p)?;
+        let height = u32::read_le(&mut p)?;
+        let event_count = u32::read_le(&mut p)?;
+        let layer_count = if version >= VERSION_LAYER_COUNT {
+            let _unknown = u32::read_le(&mut p)?;
+            u32::read_le(&mut p)?
+        } else {
+            DEFAULT_LAYER_COUNT
+        };
+
+        let tile_count = width
+            .checked_mul(height)
+            .and_then(|n| n.checked_mul(layer_count))
+            .ok_or_else(|| ParserError::CorruptedData {
+                file: FILE,
+                details: format!("tile count overflows: {width} x {height} x {layer_count}"),
+            })? as usize;
+
+        let grid_omitted = is_utf8 && {
+            let start = p.position();
+            let peek = i32::read_le(&mut p)?;
+            if peek != -1 {
+                p.set_position(start);
+            }
+            peek == -1
+        };
+        let tiles = if grid_omitted {
+            Vec::new()
+        } else {
+            read_tiles(&mut p, tile_count)?
+        };
+
+        if event_count > 0 {
+            return Err(ParserError::Unsupported {
+                file: FILE,
+                details: format!("event parsing is not implemented ({event_count} events)"),
+            });
+        }
+
+        let footer_byte = u8::read_le(&mut p)?;
+        if footer_byte != MAP_FOOTER_BYTE {
+            return Err(ParserError::InvalidMagic {
+                file: FILE,
+                expected: format!("{MAP_FOOTER_BYTE:#04X}"),
+                found: format!("{footer_byte:#04X}"),
+            });
+        }
+
+        Ok(WolfMap {
+            is_utf8,
+            version,
+            name,
+            tileset_id,
+            width,
+            height,
+            layer_count,
+            tiles,
+            footer_byte,
+        })
+    }
+}
+
+/// Reads `[dec_size: u32] [enc_size: u32] [lz4 block: enc_size]` and decompresses it.
+fn read_lz4_envelope<R: Read + Seek>(reader: &mut R) -> ParserResult<Vec<u8>> {
+    let dec_size = u32::read_le(reader)? as usize;
+    let enc_size = u32::read_le(reader)? as usize;
+
+    // Both sizes come from the file; bound them before allocating.
+    if dec_size > enc_size.saturating_mul(LZ4_MAX_RATIO) {
+        return Err(ParserError::CorruptedData {
+            file: FILE,
+            details: format!(
+                "LZ4 sizes inconsistent: {enc_size} bytes cannot expand to {dec_size}"
+            ),
+        });
+    }
+    let mut compressed = Vec::new();
+    reader
+        .by_ref()
+        .take(enc_size as u64)
+        .read_to_end(&mut compressed)?;
+    if compressed.len() != enc_size {
+        return Err(ParserError::CorruptedData {
+            file: FILE,
+            details: format!(
+                "LZ4 block declared {enc_size} bytes, only {} available",
+                compressed.len()
+            ),
+        });
+    }
+
+    Ok(lz4_flex::block::decompress(&compressed, dec_size)?)
+}
+
+/// Reads `count` little-endian `u32` tile IDs, failing up front if the payload is too short.
+fn read_tiles(p: &mut Cursor<&[u8]>, count: usize) -> ParserResult<Vec<u32>> {
+    let start = usize::try_from(p.position()).unwrap_or(usize::MAX);
+    let available = p.get_ref().len().saturating_sub(start) / 4;
+    if count > available {
+        return Err(ParserError::CorruptedData {
+            file: FILE,
+            details: format!("tile grid declares {count} tiles, only {available} present"),
+        });
+    }
+    (0..count).map(|_| Ok(u32::read_le(p)?)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    fn header(mode: u8, version: u32, marker: u8) -> Vec<u8> {
+        let mut bytes = MAP_HEADER_PREFIX.to_vec();
+        bytes.extend_from_slice(&MAP_MAGIC);
+        bytes.extend_from_slice(&[mode, 0, 0, 0]);
+        bytes.extend_from_slice(&version.to_le_bytes());
+        bytes.push(marker);
+        bytes
+    }
+
+    fn u32s(values: &[u32]) -> Vec<u8> {
+        values.iter().flat_map(|v| v.to_le_bytes()).collect()
+    }
+
+    /// A v2 Shift-JIS 2x1 map: uncompressed payload, implicit 3 layers, full grid.
+    fn uncompressed_map() -> Vec<u8> {
+        let mut bytes = header(0x00, 0x64, 0x65);
+        bytes.extend(u32s(&[0])); // empty name
+        bytes.extend(u32s(&[7, 2, 1, 0])); // tileset, width, height, events
+        bytes.extend(u32s(&[1, 2, 3, 4, 5, 6])); // 2 * 1 * 3 tiles
+        bytes.push(MAP_FOOTER_BYTE);
+        bytes
+    }
+
+    fn compressed_map(payload: &[u8]) -> Vec<u8> {
+        let compressed = lz4_flex::block::compress(payload);
+        let mut bytes = header(MODE_UTF8, 0x67, 0x69);
+        let len = |n: usize| u32::try_from(n).unwrap();
+        bytes.extend(u32s(&[len(payload.len()), len(compressed.len())]));
+        bytes.extend(compressed);
+        bytes
+    }
+
+    #[test]
+    fn parses_uncompressed_map_with_tiles() {
+        let map = WolfMap::from_bytes(&uncompressed_map()).unwrap();
+        assert!(!map.is_utf8);
+        assert_eq!(map.tileset_id, 7);
+        assert_eq!(map.layer_count, DEFAULT_LAYER_COUNT);
+        assert_eq!(map.tiles, vec![1, 2, 3, 4, 5, 6]);
+    }
+
+    #[test]
+    fn parses_compressed_utf8_map_with_tiles() {
+        let mut payload = u32s(&[0, 0, 1, 1, 0, 3, 2]); // name, ts, w, h, events, ?, layers
+        payload.extend(u32s(&[10, 20]));
+        payload.push(MAP_FOOTER_BYTE);
+        let map = WolfMap::from_bytes(&compressed_map(&payload)).unwrap();
+        assert_eq!(map.layer_count, 2);
+        assert_eq!(map.tiles, vec![10, 20]);
+    }
+
+    #[test]
+    fn rejects_bad_prefix() {
+        let mut bytes = uncompressed_map();
+        bytes[0] = 1;
+        assert!(matches!(
+            WolfMap::from_bytes(&bytes),
+            Err(ParserError::InvalidMagic { .. })
+        ));
+    }
+
+    #[test]
+    fn rejects_bad_magic() {
+        let mut bytes = uncompressed_map();
+        bytes[10] = b'X';
+        assert!(matches!(
+            WolfMap::from_bytes(&bytes),
+            Err(ParserError::InvalidMagic { .. })
+        ));
+    }
+
+    #[test]
+    fn rejects_bad_footer() {
+        let mut bytes = uncompressed_map();
+        *bytes.last_mut().unwrap() = 0x00;
+        assert!(matches!(
+            WolfMap::from_bytes(&bytes),
+            Err(ParserError::InvalidMagic { .. })
+        ));
+    }
+
+    #[test]
+    fn rejects_tile_grid_larger_than_payload() {
+        let mut bytes = header(0x00, 0x64, 0x65);
+        bytes.extend(u32s(&[0, 0, 0xFFFF, 0xFFFF, 0]));
+        assert!(matches!(
+            WolfMap::from_bytes(&bytes),
+            Err(ParserError::CorruptedData { .. })
+        ));
+    }
+
+    #[test]
+    fn rejects_implausible_lz4_size() {
+        let mut bytes = header(MODE_UTF8, 0x67, 0x69);
+        bytes.extend(u32s(&[u32::MAX, 4, 0]));
+        assert!(matches!(
+            WolfMap::from_bytes(&bytes),
+            Err(ParserError::CorruptedData { .. })
+        ));
+    }
+
+    #[test]
+    fn rejects_maps_with_events() {
+        let mut payload = u32s(&[0, 0, 1, 1, 1, 3, 3]); // event_count = 1
+        payload.extend(u32s(&[u32::MAX])); // grid omitted
+        payload.push(MAP_FOOTER_BYTE);
+        let result = WolfMap::from_bytes(&compressed_map(&payload));
+        assert!(matches!(result, Err(ParserError::Unsupported { .. })));
+    }
+}
