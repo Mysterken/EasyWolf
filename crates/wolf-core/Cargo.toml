@@ -4,7 +4,10 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+wolf-parsers = { path = "../wolf-parsers" }
+
+[dev-dependencies]
+pretty_assertions = "1.4"
 
 [lints]
 workspace = true
-

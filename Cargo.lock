@@ -169,6 +169,10 @@ version = "0.1.0"
 [[package]]
 name = "wolf-core"
 version = "0.1.0"
+dependencies = [
+ "pretty_assertions",
+ "wolf-parsers",
+]
 
 [[package]]
 name = "wolf-desktop"

@@ -1,0 +1,382 @@
+//! Player entity: grid movement, sub-tile interpolation, and the walking animation cycle.
+
+use crate::collision::CollisionWorld;
+use crate::direction::Direction;
+use crate::input::InputSnapshot;
+
+/// Ticks per tile step when walking (at 60 Hz: 7.5 tiles/s).
+pub const DEFAULT_WALK_TICKS: u8 = 8;
+/// Ticks per tile step when sprinting (at 60 Hz: 15 tiles/s).
+pub const DEFAULT_SPRINT_TICKS: u8 = 4;
+
+/// Sprite sheet column of the neutral standing pose.
+const NEUTRAL_COLUMN: usize = 1;
+/// Walking frames by sprite sheet column: neutral, left foot, neutral, right foot.
+const ANIM_SEQUENCE: [u8; 4] = [1, 0, 1, 2];
+
+/// The player character on the tile grid.
+///
+/// Movement is tile-locked: a step starts only from rest on a tile, runs for
+/// `step_duration` ticks, and always completes. Holding a direction chains the
+/// next step on the arrival tick, so continuous movement never pauses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Player {
+    pub tile_x: i32,
+    pub tile_y: i32,
+    /// Destination of the current step; equals the tile position when idle.
+    pub target_x: i32,
+    pub target_y: i32,
+    pub facing: Direction,
+    pub is_moving: bool,
+    /// Ticks elapsed in the current step, `0..step_duration`.
+    pub step_progress: u8,
+    pub step_duration: u8,
+    anim_index: usize,
+    anim_tick: u8,
+}
+
+impl Player {
+    pub fn new(tile_x: i32, tile_y: i32) -> Self {
+        Self {
+            tile_x,
+            tile_y,
+            target_x: tile_x,
+            target_y: tile_y,
+            facing: Direction::Down,
+            is_moving: false,
+            step_progress: 0,
+            step_duration: DEFAULT_WALK_TICKS,
+            anim_index: 0,
+            anim_tick: 0,
+        }
+    }
+
+    /// Sprite sheet column to draw (0: left foot, 1: neutral, 2: right foot).
+    pub fn animation_column(&self) -> usize {
+        if self.is_moving {
+            usize::from(ANIM_SEQUENCE[self.anim_index % ANIM_SEQUENCE.len()])
+        } else {
+            NEUTRAL_COLUMN
+        }
+    }
+
+    /// Pixel position for rendering, interpolated between tiles while moving.
+    pub fn render_position(&self, tile_size: f32) -> (f32, f32) {
+        let (x, y) = (self.tile_x as f32, self.tile_y as f32);
+        if !self.is_moving || self.step_duration == 0 {
+            return (x * tile_size, y * tile_size);
+        }
+        let t = f32::from(self.step_progress) / f32::from(self.step_duration);
+        let px = x + (self.target_x - self.tile_x) as f32 * t;
+        let py = y + (self.target_y - self.tile_y) as f32 * t;
+        (px * tile_size, py * tile_size)
+    }
+
+    /// Advances the player by one 60 Hz tick.
+    pub fn tick<C: CollisionWorld>(&mut self, input: &InputSnapshot, collision: &C) {
+        if self.is_moving {
+            self.step_progress = self.step_progress.saturating_add(1);
+            self.advance_animation();
+            if self.step_progress < self.step_duration {
+                return;
+            }
+            self.tile_x = self.target_x;
+            self.tile_y = self.target_y;
+            self.is_moving = false;
+            self.step_progress = 0;
+        }
+
+        // At rest on a tile (possibly just arrived): start the next step if a
+        // direction is held, so a held key chains steps with no idle tick.
+        if let Some(direction) = input.direction() {
+            self.try_step(direction, input.run, collision);
+        }
+        if !self.is_moving {
+            self.anim_index = 0;
+            self.anim_tick = 0;
+        }
+    }
+
+    /// Two animation frames per step, so a full cycle spans two steps.
+    fn advance_animation(&mut self) {
+        self.anim_tick = self.anim_tick.saturating_add(1);
+        if self.anim_tick >= (self.step_duration / 2).max(1) {
+            self.anim_tick = 0;
+            self.anim_index = (self.anim_index + 1) % ANIM_SEQUENCE.len();
+        }
+    }
+
+    /// Faces `direction` and starts a step if the way is open; a blocked step
+    /// turns the player in place.
+    fn try_step<C: CollisionWorld>(&mut self, direction: Direction, run: bool, collision: &C) {
+        self.facing = direction;
+        let (dx, dy) = direction.to_delta();
+        let (Some(target_x), Some(target_y)) =
+            (self.tile_x.checked_add(dx), self.tile_y.checked_add(dy))
+        else {
+            return;
+        };
+        if !collision.is_passable(self.tile_x, self.tile_y, direction) {
+            return;
+        }
+        self.target_x = target_x;
+        self.target_y = target_y;
+        self.is_moving = true;
+        self.step_progress = 0;
+        self.step_duration = if run {
+            DEFAULT_SPRINT_TICKS
+        } else {
+            DEFAULT_WALK_TICKS
+        };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::collision::MapCollision;
+    use crate::test_support::{map, tileset};
+    use pretty_assertions::assert_eq;
+    use wolf_parsers::tileset::passability::ALL_BLOCKED;
+
+    /// An open `width` x `height` grid with wall cells.
+    struct Grid {
+        width: i32,
+        height: i32,
+        walls: Vec<(i32, i32)>,
+    }
+
+    impl CollisionWorld for Grid {
+        fn is_passable(&self, from_x: i32, from_y: i32, direction: Direction) -> bool {
+            let (dx, dy) = direction.to_delta();
+            let (x, y) = (from_x + dx, from_y + dy);
+            (0..self.width).contains(&x)
+                && (0..self.height).contains(&y)
+                && !self.walls.contains(&(x, y))
+        }
+    }
+
+    fn open_grid() -> Grid {
+        Grid {
+            width: 10,
+            height: 10,
+            walls: Vec::new(),
+        }
+    }
+
+    fn hold(direction: Direction) -> InputSnapshot {
+        let mut input = InputSnapshot::default();
+        match direction {
+            Direction::Down => input.down = true,
+            Direction::Left => input.left = true,
+            Direction::Right => input.right = true,
+            Direction::Up => input.up = true,
+        }
+        input
+    }
+
+    const IDLE: InputSnapshot = InputSnapshot {
+        up: false,
+        down: false,
+        left: false,
+        right: false,
+        action: false,
+        cancel: false,
+        run: false,
+    };
+
+    fn ticks<C: CollisionWorld>(player: &mut Player, input: InputSnapshot, n: usize, world: &C) {
+        for _ in 0..n {
+            player.tick(&input, world);
+        }
+    }
+
+    #[test]
+    fn starts_idle_and_neutral() {
+        let mut player = Player::new(3, 4);
+        assert_eq!(player.facing, Direction::Down);
+        assert!(!player.is_moving);
+        assert_eq!(player.animation_column(), 1);
+        assert_eq!(player.render_position(16.0), (48.0, 64.0));
+
+        ticks(&mut player, IDLE, 10, &open_grid());
+        assert_eq!(player, Player::new(3, 4));
+    }
+
+    #[test]
+    fn blocked_step_turns_in_place() {
+        let world = Grid {
+            walls: vec![(4, 4)],
+            ..open_grid()
+        };
+        let mut player = Player::new(3, 4);
+        ticks(&mut player, hold(Direction::Right), 5, &world);
+        assert_eq!(player.facing, Direction::Right);
+        assert!(!player.is_moving);
+        assert_eq!((player.tile_x, player.tile_y), (3, 4));
+        assert_eq!((player.target_x, player.target_y), (3, 4));
+        assert_eq!(player.animation_column(), 1);
+
+        // The map edge blocks the same way.
+        let mut player = Player::new(0, 0);
+        player.tick(&hold(Direction::Up), &world);
+        assert_eq!(player.facing, Direction::Up);
+        assert!(!player.is_moving);
+    }
+
+    #[test]
+    fn single_step_completes_after_step_duration() {
+        let world = open_grid();
+        let mut player = Player::new(2, 2);
+        player.tick(&hold(Direction::Down), &world);
+        assert!(player.is_moving);
+        assert_eq!((player.target_x, player.target_y), (2, 3));
+
+        // The step completes even after the key is released.
+        for progress in 1..DEFAULT_WALK_TICKS {
+            player.tick(&IDLE, &world);
+            assert_eq!(player.step_progress, progress);
+            assert_eq!((player.tile_x, player.tile_y), (2, 2));
+        }
+        player.tick(&IDLE, &world);
+        assert!(!player.is_moving);
+        assert_eq!(player.step_progress, 0);
+        assert_eq!((player.tile_x, player.tile_y), (2, 3));
+        assert_eq!((player.target_x, player.target_y), (2, 3));
+    }
+
+    #[test]
+    fn sprint_halves_step_duration() {
+        let world = open_grid();
+        let mut player = Player::new(2, 2);
+        let sprint = InputSnapshot {
+            run: true,
+            ..hold(Direction::Right)
+        };
+        player.tick(&sprint, &world);
+        assert_eq!(player.step_duration, DEFAULT_SPRINT_TICKS);
+        ticks(&mut player, IDLE, usize::from(DEFAULT_SPRINT_TICKS), &world);
+        assert_eq!((player.tile_x, player.is_moving), (3, false));
+    }
+
+    #[test]
+    fn held_input_chains_steps_without_stopping() {
+        let world = open_grid();
+        let mut player = Player::new(0, 0);
+        let steps = 3;
+        let total = steps * usize::from(DEFAULT_WALK_TICKS);
+        for tick in 0..total {
+            player.tick(&hold(Direction::Right), &world);
+            assert!(player.is_moving, "stopped at tick {tick}");
+        }
+        // Started at tick 0, arrived at x = 3 on tick 24 and chained a 4th step.
+        assert_eq!(player.tile_x, 2);
+        player.tick(&hold(Direction::Right), &world);
+        assert_eq!((player.tile_x, player.target_x), (3, 4));
+        assert_eq!(player.step_progress, 0);
+
+        // Changing direction at an arrival turns without stopping.
+        ticks(&mut player, hold(Direction::Down), 8, &world);
+        assert!(player.is_moving);
+        assert_eq!(player.facing, Direction::Down);
+        assert_eq!((player.tile_x, player.tile_y), (4, 0));
+        assert_eq!((player.target_x, player.target_y), (4, 1));
+    }
+
+    #[test]
+    fn walking_cycles_animation_columns() {
+        let world = open_grid();
+        let mut player = Player::new(0, 0);
+        let columns: Vec<usize> = (0..20)
+            .map(|_| {
+                player.tick(&hold(Direction::Right), &world);
+                player.animation_column()
+            })
+            .collect();
+        // Each frame holds for half a step (4 ticks): 1 -> 0 -> 1 -> 2 -> 1.
+        let expected: Vec<usize> = [1, 0, 1, 2, 1].into_iter().flat_map(|c| [c; 4]).collect();
+        assert_eq!(columns, expected);
+
+        // Releasing finishes the current step, then returns to neutral.
+        ticks(&mut player, IDLE, 8, &world);
+        assert!(!player.is_moving);
+        assert_eq!(player.animation_column(), 1);
+
+        // The next walk starts the cycle from the beginning.
+        player.tick(&hold(Direction::Right), &world);
+        assert_eq!(player.animation_column(), 1);
+        ticks(&mut player, hold(Direction::Right), 4, &world);
+        assert_eq!(player.animation_column(), 0);
+    }
+
+    #[test]
+    fn blocked_chain_resets_the_animation_cycle() {
+        let world = Grid {
+            walls: vec![(2, 0)],
+            ..open_grid()
+        };
+        let mut player = Player::new(0, 0);
+        // Step to x = 1; on the arrival tick the chained step hits the wall, with
+        // the cycle at index 2. Without a reset the next walk would start mid-cycle.
+        ticks(&mut player, hold(Direction::Right), 12, &world);
+        assert_eq!((player.tile_x, player.is_moving), (1, false));
+        player.tick(&hold(Direction::Down), &world);
+        assert_eq!(player.animation_column(), 1);
+        ticks(&mut player, hold(Direction::Down), 4, &world);
+        assert_eq!(player.animation_column(), 0, "cycle restarted");
+    }
+
+    #[test]
+    fn render_position_interpolates_exactly() {
+        let world = open_grid();
+        let mut player = Player::new(2, 3);
+        player.tick(&hold(Direction::Right), &world);
+        assert_eq!(player.render_position(32.0), (64.0, 96.0));
+        let expected_x = [68.0, 72.0, 76.0, 80.0, 84.0, 88.0, 92.0];
+        for x in expected_x {
+            player.tick(&IDLE, &world);
+            assert_eq!(player.render_position(32.0), (x, 96.0));
+        }
+        player.tick(&IDLE, &world);
+        assert_eq!(player.render_position(32.0), (96.0, 96.0));
+
+        // Negative deltas interpolate toward smaller coordinates.
+        player.tick(&hold(Direction::Up), &world);
+        ticks(&mut player, IDLE, 2, &world);
+        assert_eq!(player.render_position(32.0), (96.0, 88.0));
+    }
+
+    #[test]
+    fn walks_a_synthetic_map_with_map_collision() {
+        const FLOOR: u32 = 1;
+        const WALL: u32 = 2;
+        // 4 x 3, wall at (2, 1); upper layers empty (0 and -1).
+        #[rustfmt::skip]
+        let ground = [
+            FLOOR, FLOOR, FLOOR, FLOOR,
+            FLOOR, FLOOR, WALL,  FLOOR,
+            FLOOR, FLOOR, FLOOR, FLOOR,
+        ];
+        let m = map(4, 3, &[&ground, &[0; 12], &[u32::MAX; 12]]);
+        let t = tileset(&[(WALL, ALL_BLOCKED)]);
+        let world = MapCollision::new(&m, &t);
+
+        let mut player = Player::new(0, 1);
+        ticks(&mut player, hold(Direction::Right), 16, &world);
+        assert_eq!(player.tile_x, 1, "stopped before the wall");
+        ticks(&mut player, hold(Direction::Right), 8, &world);
+        assert_eq!((player.tile_x, player.is_moving), (1, false));
+        assert_eq!(player.facing, Direction::Right);
+
+        // Around the wall: down, right twice, up.
+        ticks(&mut player, hold(Direction::Down), 8, &world);
+        ticks(&mut player, hold(Direction::Right), 16, &world);
+        ticks(&mut player, hold(Direction::Up), 8, &world);
+        ticks(&mut player, IDLE, 8, &world);
+        assert_eq!((player.tile_x, player.tile_y), (3, 1));
+
+        // The map edge stops it.
+        ticks(&mut player, hold(Direction::Right), 8, &world);
+        assert_eq!((player.tile_x, player.is_moving), (3, false));
+    }
+}
