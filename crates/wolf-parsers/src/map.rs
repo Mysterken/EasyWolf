@@ -11,10 +11,10 @@
 
 use std::io::{Cursor, Read, Seek};
 
-use binrw::BinRead;
+use binrw::{BinRead, Endian};
 
 use crate::error::{ParserError, ParserResult};
-use crate::text::WolfString;
+use crate::text::{WolfEncoding, WolfString};
 
 pub const MAP_HEADER_PREFIX: [u8; 10] = [0u8; 10];
 pub const MAP_MAGIC: [u8; 6] = *b"WOLFM\0";
@@ -92,7 +92,8 @@ impl WolfMap {
 
         let mut p = Cursor::new(payload.as_slice());
 
-        let name = WolfString::read_le(&mut p)?;
+        let encoding = WolfEncoding::from_is_utf8(is_utf8);
+        let name = WolfString::read_with_encoding(&mut p, Endian::Little, encoding)?;
         let tileset_id = u32::read_le(&mut p)?;
         let width = u32::read_le(&mut p)?;
         let height = u32::read_le(&mut p)?;
@@ -255,6 +256,33 @@ mod tests {
         let map = WolfMap::from_bytes(&compressed_map(&payload)).unwrap();
         assert_eq!(map.layer_count, 2);
         assert_eq!(map.tiles, vec![10, 20]);
+    }
+
+    /// A 0x0 map named `name_bytes` (no null terminator), grid omitted.
+    fn named_map_payload(name_bytes: &[u8]) -> Vec<u8> {
+        let mut payload = u32s(&[u32::try_from(name_bytes.len()).unwrap()]);
+        payload.extend_from_slice(name_bytes);
+        payload.extend(u32s(&[0, 0, 0, 0, 3, 3, u32::MAX]));
+        payload.push(MAP_FOOTER_BYTE);
+        payload
+    }
+
+    #[test]
+    fn decodes_utf8_map_name() {
+        let payload = named_map_payload("マップ".as_bytes());
+        let map = WolfMap::from_bytes(&compressed_map(&payload)).unwrap();
+        assert_eq!(map.name.as_str(), "マップ");
+    }
+
+    #[test]
+    fn decodes_shift_jis_map_name() {
+        let mut bytes = header(0x00, 0x64, 0x65);
+        bytes.extend(u32s(&[6]));
+        bytes.extend([0x83, 0x7D, 0x83, 0x62, 0x83, 0x76]); // "マップ" in Shift-JIS
+        bytes.extend(u32s(&[0, 0, 0, 0])); // tileset, 0x0, no events: empty grid
+        bytes.push(MAP_FOOTER_BYTE);
+        let map = WolfMap::from_bytes(&bytes).unwrap();
+        assert_eq!(map.name.as_str(), "マップ");
     }
 
     #[test]

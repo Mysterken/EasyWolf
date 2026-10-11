@@ -15,7 +15,7 @@ use std::io::{Cursor, Read, Seek};
 use binrw::{BinRead, Endian};
 
 use crate::error::{ParserError, ParserResult};
-use crate::text::{WolfString, decode_shift_jis, read_wolf_bytes};
+use crate::text::{WolfEncoding, WolfString, read_wolf_bytes};
 
 pub const GAME_DAT_MAGIC_PREFIX: [u8; 8] = [0x57, 0x00, 0x00, 0x4F, 0x4C, 0x00, 0x46, 0x4D];
 pub const GAME_DAT_MODE_UTF8: u8 = 0x55;
@@ -96,6 +96,7 @@ impl WolfGameDat {
         let base_font_size = settings_bytes.first().copied().unwrap_or(16);
         let fps = settings_bytes.get(4).copied().unwrap_or(60);
 
+        let encoding = WolfEncoding::from_is_utf8(is_utf8);
         let string_count = read_count(reader, "string count", MAX_STRING_COUNT)?;
         let mut strings = Vec::with_capacity(string_count);
         let mut decrypt_key = Vec::new();
@@ -104,7 +105,7 @@ impl WolfGameDat {
             if index == STR_DECRYPT_KEY {
                 decrypt_key = raw.strip_suffix(&[0]).unwrap_or(&raw).to_vec();
             }
-            strings.push(WolfString(decode_shift_jis(&raw)));
+            strings.push(WolfString::decode(&raw, encoding));
         }
 
         let string_at = |i: usize| strings.get(i).cloned().unwrap_or_default();
@@ -198,15 +199,21 @@ mod tests {
         out
     }
 
-    /// A minimal valid Game.dat: 5 settings bytes, 4 strings, 18 words, 3 payload bytes.
+    /// A minimal valid UTF-8 Game.dat: 5 settings bytes, 4 strings, 18 words,
+    /// 3 payload bytes.
     fn minimal_game_dat() -> Vec<u8> {
+        game_dat(GAME_DAT_MODE_UTF8, b"Title\0")
+    }
+
+    /// [`minimal_game_dat`] with the given mode byte and raw title bytes.
+    fn game_dat(mode: u8, title: &[u8]) -> Vec<u8> {
         let mut b = vec![0x00];
         b.extend_from_slice(&GAME_DAT_MAGIC_PREFIX);
-        b.push(GAME_DAT_MODE_UTF8);
+        b.push(mode);
         b.extend(u32le(5));
         b.extend([12, 0, 0, 0, 30]); // font size 12, fps 30
         b.extend(u32le(4));
-        b.extend(wolf_str(b"Title\0"));
+        b.extend(wolf_str(title));
         b.extend(wolf_str(b"\0"));
         b.extend(wolf_str(&[0xFF, 0x80, 0x00])); // binary decrypt key
         b.extend(wolf_str(b"Font\0"));
@@ -239,6 +246,17 @@ mod tests {
         assert_eq!((game.resolution_width, game.resolution_height), (640, 480));
         assert_eq!((game.int_offset1, game.int_offset2), (11, 22));
         assert_eq!(game.payload, vec![0xAA, 0xBB, 0xCC]);
+    }
+
+    #[test]
+    fn decodes_strings_with_the_file_encoding() {
+        let utf8 = WolfGameDat::from_bytes(&game_dat(GAME_DAT_MODE_UTF8, "マップ\0".as_bytes()));
+        assert_eq!(utf8.unwrap().title.as_str(), "マップ");
+
+        let sjis = [0x83, 0x7D, 0x83, 0x62, 0x83, 0x76, 0x00]; // "マップ" in Shift-JIS
+        let game = WolfGameDat::from_bytes(&game_dat(0x00, &sjis)).unwrap();
+        assert!(!game.is_utf8);
+        assert_eq!(game.title.as_str(), "マップ");
     }
 
     #[test]
