@@ -1,0 +1,269 @@
+//! RGBA texture assets and clipped rectangle blitting.
+
+use crate::color::Color;
+use crate::error::RenderError;
+use crate::framebuffer::FrameBuffer;
+
+/// A rectangle in texture pixel space.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct Rect {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Rect {
+    pub const fn new(x: u32, y: u32, width: u32, height: u32) -> Self {
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+}
+
+/// A `width` x `height` row-major RGBA image.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Texture {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<Color>,
+}
+
+impl Texture {
+    /// Wraps `pixels`, which must hold exactly `width * height` colors.
+    pub fn from_rgba(width: u32, height: u32, pixels: Vec<Color>) -> Result<Self, RenderError> {
+        let expected = (width as usize)
+            .checked_mul(height as usize)
+            .ok_or(RenderError::InvalidDimensions { width, height })?;
+        if pixels.len() != expected {
+            return Err(RenderError::InvalidDimensions { width, height });
+        }
+        Ok(Self {
+            width,
+            height,
+            pixels,
+        })
+    }
+
+    pub fn from_png_bytes(bytes: &[u8]) -> Result<Self, RenderError> {
+        let image = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
+            .map_err(|e| RenderError::ImageDecode(e.to_string()))?
+            .to_rgba8();
+        let (width, height) = image.dimensions();
+        let pixels = image
+            .pixels()
+            .map(|&image::Rgba([r, g, b, a])| Color::rgba(r, g, b, a))
+            .collect();
+        Self::from_rgba(width, height, pixels)
+    }
+
+    /// The pixel at `(x, y)`, or transparent outside the texture.
+    #[inline]
+    pub fn get_pixel(&self, x: u32, y: u32) -> Color {
+        if x < self.width && y < self.height {
+            let index = y as usize * self.width as usize + x as usize;
+            self.pixels
+                .get(index)
+                .copied()
+                .unwrap_or(Color::TRANSPARENT)
+        } else {
+            Color::TRANSPARENT
+        }
+    }
+
+    /// Alpha-blends the `src` region onto `dest` with its top-left at
+    /// `(dest_x, dest_y)`. The region is clipped against the texture and all
+    /// four edges of `dest`, so negative and off-screen positions are safe.
+    pub fn blit_rect(&self, dest: &mut FrameBuffer, dest_x: i32, dest_y: i32, src: Rect) {
+        let src_w = src.width.min(self.width.saturating_sub(src.x));
+        let src_h = src.height.min(self.height.saturating_sub(src.y));
+        let Some((skip_x, start_x, copy_w)) = clip_axis(dest_x, src_w, dest.width) else {
+            return;
+        };
+        let Some((skip_y, start_y, copy_h)) = clip_axis(dest_y, src_h, dest.height) else {
+            return;
+        };
+
+        for row in 0..copy_h {
+            let (sy, dy) = (src.y + skip_y + row, start_y + row);
+            for col in 0..copy_w {
+                let color = self.get_pixel(src.x + skip_x + col, sy);
+                dest.blend_pixel(to_i32(start_x + col), to_i32(dy), color);
+            }
+        }
+    }
+}
+
+/// Clips a span of `len` pixels placed at `pos` against `0..limit`.
+/// Returns `(source pixels skipped, first destination pixel, visible length)`,
+/// or `None` when nothing is visible.
+fn clip_axis(pos: i32, len: u32, limit: u32) -> Option<(u32, u32, u32)> {
+    let (skip, start) = match u32::try_from(pos) {
+        Ok(start) => (0, start),
+        Err(_) => (pos.unsigned_abs(), 0),
+    };
+    let visible = len.checked_sub(skip)?.min(limit.checked_sub(start)?);
+    (visible > 0).then_some((skip, start, visible))
+}
+
+fn to_i32(value: u32) -> i32 {
+    i32::try_from(value).unwrap_or(i32::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::ImageEncoder;
+    use image::codecs::png::PngEncoder;
+    use pretty_assertions::assert_eq;
+
+    /// A 4 x 4 texture whose pixel `(x, y)` is `rgb(x, y, 1)`.
+    fn gradient() -> Texture {
+        let pixels = (0..4)
+            .flat_map(|y| (0..4).map(move |x| Color::rgb(x, y, 1)))
+            .collect();
+        Texture::from_rgba(4, 4, pixels).unwrap()
+    }
+
+    /// Pixels of `fb` that are not the black background.
+    fn painted(fb: &FrameBuffer) -> Vec<(u32, u32, Color)> {
+        (0..fb.height)
+            .flat_map(|y| (0..fb.width).map(move |x| (x, y)))
+            .filter_map(|(x, y)| fb.get_pixel(x, y).map(|c| (x, y, c)))
+            .filter(|&(_, _, c)| c != Color::BLACK)
+            .collect()
+    }
+
+    #[test]
+    fn validates_dimensions() {
+        assert!(Texture::from_rgba(2, 2, vec![Color::RED; 4]).is_ok());
+        assert!(Texture::from_rgba(0, 0, Vec::new()).is_ok());
+        for (w, h, len) in [(2, 2, 3), (2, 2, 5), (3, 1, 0)] {
+            assert!(matches!(
+                Texture::from_rgba(w, h, vec![Color::RED; len]),
+                Err(RenderError::InvalidDimensions { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn get_pixel_outside_is_transparent() {
+        let t = gradient();
+        assert_eq!(t.get_pixel(3, 3), Color::rgb(3, 3, 1));
+        assert_eq!(t.get_pixel(4, 0), Color::TRANSPARENT);
+        assert_eq!(t.get_pixel(0, 4), Color::TRANSPARENT);
+    }
+
+    #[test]
+    fn blits_full_rect() {
+        let mut fb = FrameBuffer::new(6, 6);
+        gradient().blit_rect(&mut fb, 1, 2, Rect::new(0, 0, 4, 4));
+        let px = painted(&fb);
+        assert_eq!(px.len(), 16);
+        assert_eq!(px[0], (1, 2, Color::rgb(0, 0, 1)));
+        assert_eq!(px[15], (4, 5, Color::rgb(3, 3, 1)));
+    }
+
+    #[test]
+    fn blits_partial_rect() {
+        let mut fb = FrameBuffer::new(6, 6);
+        gradient().blit_rect(&mut fb, 0, 0, Rect::new(2, 1, 2, 3));
+        let px = painted(&fb);
+        assert_eq!(px.len(), 6);
+        assert_eq!(px[0], (0, 0, Color::rgb(2, 1, 1)));
+        assert_eq!(px[5], (1, 2, Color::rgb(3, 3, 1)));
+    }
+
+    #[test]
+    fn clips_source_rect_to_texture() {
+        let mut fb = FrameBuffer::new(6, 6);
+        gradient().blit_rect(&mut fb, 0, 0, Rect::new(3, 3, 10, 10));
+        assert_eq!(painted(&fb), vec![(0, 0, Color::rgb(3, 3, 1))]);
+        let mut fb = FrameBuffer::new(6, 6);
+        gradient().blit_rect(&mut fb, 0, 0, Rect::new(u32::MAX, 0, u32::MAX, 4));
+        assert!(painted(&fb).is_empty());
+    }
+
+    #[test]
+    fn clips_negative_destination() {
+        let mut fb = FrameBuffer::new(6, 6);
+        gradient().blit_rect(&mut fb, -3, -2, Rect::new(0, 0, 4, 4));
+        // Only source columns 3 and rows 2..4 land on screen.
+        assert_eq!(
+            painted(&fb),
+            vec![(0, 0, Color::rgb(3, 2, 1)), (0, 1, Color::rgb(3, 3, 1))]
+        );
+    }
+
+    #[test]
+    fn clips_beyond_screen_edges() {
+        let mut fb = FrameBuffer::new(6, 6);
+        gradient().blit_rect(&mut fb, 4, 5, Rect::new(0, 0, 4, 4));
+        assert_eq!(
+            painted(&fb),
+            vec![(4, 5, Color::rgb(0, 0, 1)), (5, 5, Color::rgb(1, 0, 1))]
+        );
+    }
+
+    #[test]
+    fn fully_off_screen_blits_nothing() {
+        let t = gradient();
+        let positions = [
+            (-4, 0),
+            (0, -4),
+            (6, 0),
+            (0, 6),
+            (i32::MIN, i32::MIN),
+            (i32::MAX, i32::MAX),
+        ];
+        for (x, y) in positions {
+            let mut fb = FrameBuffer::new(6, 6);
+            t.blit_rect(&mut fb, x, y, Rect::new(0, 0, 4, 4));
+            assert!(painted(&fb).is_empty(), "blit at ({x}, {y})");
+        }
+        let mut fb = FrameBuffer::new(6, 6);
+        t.blit_rect(&mut fb, 0, 0, Rect::new(0, 0, 0, 4));
+        assert!(painted(&fb).is_empty());
+    }
+
+    #[test]
+    fn blit_alpha_blends() {
+        let half_white = Texture::from_rgba(1, 1, vec![Color::rgba(255, 255, 255, 128)]).unwrap();
+        let mut fb = FrameBuffer::new(1, 1);
+        half_white.blit_rect(&mut fb, 0, 0, Rect::new(0, 0, 1, 1));
+        assert_eq!(fb.get_pixel(0, 0), Some(Color::rgb(128, 128, 128)));
+    }
+
+    #[test]
+    fn png_round_trip() {
+        let (width, height) = (3, 2);
+        let rgba: Vec<u8> = vec![
+            255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, //
+            10, 20, 30, 0, 40, 50, 60, 128, 255, 255, 255, 255,
+        ];
+        let mut png = Vec::new();
+        PngEncoder::new(&mut png)
+            .write_image(&rgba, width, height, image::ExtendedColorType::Rgba8)
+            .unwrap();
+
+        let texture = Texture::from_png_bytes(&png).unwrap();
+        assert_eq!((texture.width, texture.height), (width, height));
+        let decoded: Vec<u8> = texture
+            .pixels
+            .iter()
+            .flat_map(|c| [c.r, c.g, c.b, c.a])
+            .collect();
+        assert_eq!(decoded, rgba);
+    }
+
+    #[test]
+    fn rejects_invalid_png() {
+        assert!(matches!(
+            Texture::from_png_bytes(b"not a png"),
+            Err(RenderError::ImageDecode(_))
+        ));
+    }
+}

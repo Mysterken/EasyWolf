@@ -1,14 +1,23 @@
-pub fn add(left: u64, right: u64) -> u64 {
-    left + right
-}
+//! `EasyWolf` software renderer: tilemaps, character sprites and the camera,
+//! composited into a platform-agnostic [`FrameBuffer`].
+
+pub mod camera;
+pub mod color;
+pub mod error;
+pub mod framebuffer;
+pub mod scene;
+pub mod sprite;
+pub mod texture;
+pub mod tilemap;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+mod test_support;
 
-    #[test]
-    fn it_works() {
-        let result = add(2, 2);
-        assert_eq!(result, 4);
-    }
-}
+pub use camera::Camera2D;
+pub use color::Color;
+pub use error::RenderError;
+pub use framebuffer::FrameBuffer;
+pub use scene::{Scene, render_scene};
+pub use sprite::{SPRITE_SHEET_COLS, SPRITE_SHEET_ROWS, draw_player};
+pub use texture::{Rect, Texture};
+pub use tilemap::{BASE_TILESET_COLUMNS, StarFilter, TileMapView, render_layer};
