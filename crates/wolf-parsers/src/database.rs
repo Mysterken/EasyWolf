@@ -29,6 +29,36 @@ pub const DATABASE_STRING_INDICATOR: u32 = 0x0001_D4C0;
 pub const FIELD_INT_BASE: u32 = 1000;
 pub const FIELD_STRING_BASE: u32 = 2000;
 
+/// Where a field's value lives in a row: a slot in its int or string value list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DbValueIndex {
+    Int(usize),
+    String(usize),
+    /// The `.dat` assigns this field no value slot.
+    Unassigned,
+}
+
+impl DbValueIndex {
+    /// Decodes a `.dat` index info: `FIELD_STRING_BASE + slot` is a string slot,
+    /// `FIELD_INT_BASE + slot` an int slot; anything lower is unassigned.
+    pub fn from_index_info(info: u32) -> Self {
+        if info >= FIELD_STRING_BASE {
+            Self::String((info - FIELD_STRING_BASE) as usize)
+        } else if info >= FIELD_INT_BASE {
+            Self::Int((info - FIELD_INT_BASE) as usize)
+        } else {
+            Self::Unassigned
+        }
+    }
+}
+
+/// A borrowed database field value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DbValue<'a> {
+    Int(i32),
+    String(&'a str),
+}
+
 /// `.dat` magic with the mode byte (index 5) zeroed.
 const DAT_MAGIC: [u8; 9] = *b"W\0\0OL\0FM\0";
 const DAT_MAGIC_MODE_INDEX: usize = 5;
@@ -51,6 +81,8 @@ pub struct DbFieldSchema {
     pub string_args: Vec<WolfString>,
     pub int_args: Vec<u32>,
     pub default_value: u32,
+    /// Set by [`WolfDatabase::merge`] from the `.dat`; `Unassigned` until then.
+    pub value_index: DbValueIndex,
 }
 
 /// A Database Type schema definition from `.project`.
@@ -129,6 +161,7 @@ impl WolfDatabaseProject {
                     string_args: string_args.get(i).cloned().unwrap_or_default(),
                     int_args: int_args.get(i).cloned().unwrap_or_default(),
                     default_value: defaults.get(i).copied().unwrap_or(0),
+                    value_index: DbValueIndex::Unassigned,
                 })
                 .collect();
 
@@ -287,14 +320,39 @@ pub struct DbDataEntry {
 }
 
 impl DbDataEntry {
-    /// Int value at `index` in this row's int list (a value slot, not a field index).
-    pub fn get_int(&self, index: usize) -> Option<i32> {
-        self.int_values.get(index).copied()
+    /// Int value at `slot` in this row's int list (a value slot, not a field index).
+    pub fn get_raw_int(&self, slot: usize) -> Option<i32> {
+        self.int_values.get(slot).copied()
     }
 
-    /// String value at `index` in this row's string list (a value slot, not a field index).
-    pub fn get_string(&self, index: usize) -> Option<&str> {
-        self.string_values.get(index).map(WolfString::as_str)
+    /// String value at `slot` in this row's string list (a value slot, not a field index).
+    pub fn get_raw_string(&self, slot: usize) -> Option<&str> {
+        self.string_values.get(slot).map(WolfString::as_str)
+    }
+
+    /// Value of `field` in this row, if it is an int field.
+    pub fn get_int(&self, field: &DbFieldSchema) -> Option<i32> {
+        match self.get_value(field)? {
+            DbValue::Int(value) => Some(value),
+            DbValue::String(_) => None,
+        }
+    }
+
+    /// Value of `field` in this row, if it is a string field.
+    pub fn get_string<'a>(&'a self, field: &DbFieldSchema) -> Option<&'a str> {
+        match self.get_value(field)? {
+            DbValue::String(value) => Some(value),
+            DbValue::Int(_) => None,
+        }
+    }
+
+    /// Value of `field` in this row, of whichever kind the field holds.
+    pub fn get_value<'a>(&'a self, field: &DbFieldSchema) -> Option<DbValue<'a>> {
+        match field.value_index {
+            DbValueIndex::Int(slot) => self.get_raw_int(slot).map(DbValue::Int),
+            DbValueIndex::String(slot) => self.get_raw_string(slot).map(DbValue::String),
+            DbValueIndex::Unassigned => None,
+        }
     }
 }
 
@@ -318,6 +376,35 @@ impl DbType {
 
     pub fn get_row_by_name(&self, name: &str) -> Option<&DbDataEntry> {
         self.data.iter().find(|d| d.name.as_str() == name)
+    }
+
+    /// Int value of field `field_idx` in row `row_idx`; `None` for a string field.
+    pub fn get_int(&self, row_idx: usize, field_idx: usize) -> Option<i32> {
+        self.data.get(row_idx)?.get_int(self.fields.get(field_idx)?)
+    }
+
+    /// String value of field `field_idx` in row `row_idx`; `None` for an int field.
+    pub fn get_string(&self, row_idx: usize, field_idx: usize) -> Option<&str> {
+        self.data
+            .get(row_idx)?
+            .get_string(self.fields.get(field_idx)?)
+    }
+
+    /// Int value of the field named `field_name` in row `row_idx`.
+    pub fn get_int_by_name(&self, row_idx: usize, field_name: &str) -> Option<i32> {
+        self.get_int(row_idx, self.find_field_index(field_name)?)
+    }
+
+    /// String value of the field named `field_name` in row `row_idx`.
+    pub fn get_string_by_name<'a>(&'a self, row_idx: usize, field_name: &str) -> Option<&'a str> {
+        self.get_string(row_idx, self.find_field_index(field_name)?)
+    }
+
+    /// Value of field `field_idx` in row `row_idx`, of whichever kind the field holds.
+    pub fn get_value<'a>(&'a self, row_idx: usize, field_idx: usize) -> Option<DbValue<'a>> {
+        self.data
+            .get(row_idx)?
+            .get_value(self.fields.get(field_idx)?)
     }
 }
 
@@ -352,7 +439,11 @@ impl WolfDatabase {
             .types
             .into_iter()
             .zip(dat.types)
-            .map(|(schema, dat_type)| {
+            .map(|(mut schema, dat_type)| {
+                // A field with no index info in the .dat stays Unassigned.
+                for (field, &info) in schema.fields.iter_mut().zip(&dat_type.index_infos) {
+                    field.value_index = DbValueIndex::from_index_info(info);
+                }
                 let data = dat_type
                     .rows
                     .into_iter()
@@ -425,28 +516,30 @@ mod tests {
         out
     }
 
-    /// One type "Items": fields HP (int slot 0) and Name (string slot 0), rows
-    /// "Potion" and "Ether", one choice string on HP.
+    /// One type "Items" with interleaved field kinds, so field indices and value
+    /// slots differ: Name (string 0), HP (int 0), MP (int 1), Note (string 1), and
+    /// Unused, which the `.dat` gives no index info. Rows "Potion" and "Ether".
     fn project() -> Vec<u8> {
         let mut b = u32le(1);
         b.extend(wolf_str("Items"));
-        b.extend(u32le(2));
-        b.extend(wolf_str("HP"));
-        b.extend(wolf_str("Name"));
+        b.extend(u32le(5));
+        for field in ["Name", "HP", "MP", "Note", "Unused"] {
+            b.extend(wolf_str(field));
+        }
         b.extend(u32le(2));
         b.extend(wolf_str("Potion"));
         b.extend(wolf_str("Ether"));
         b.extend(wolf_str("Consumables"));
-        b.extend(u32le(2));
-        b.extend([0x00, 0x01]); // field types
+        b.extend(u32le(5));
+        b.extend([0x01, 0x00, 0x00, 0x01, 0x00]); // field types
         b.extend(u32le(0)); // unknown1
-        b.extend(u32le(1)); // string args: HP has one
+        b.extend(u32le(1)); // string args: Name has one
         b.extend(u32le(1));
         b.extend(wolf_str("choice"));
         b.extend(u32le(0)); // int args
-        b.extend(u32le(2)); // defaults
-        b.extend(u32le(5));
+        b.extend(u32le(2)); // defaults for Name, HP
         b.extend(u32le(0));
+        b.extend(u32le(5));
         b
     }
 
@@ -455,14 +548,18 @@ mod tests {
         let mut b = u32le(1);
         b.extend(DATABASE_TYPE_SEPARATOR);
         b.extend(u32le(0)); // unknown1
-        b.extend(u32le(2)); // fields size
-        b.extend(u32le(FIELD_INT_BASE));
-        b.extend(u32le(FIELD_STRING_BASE));
-        b.extend(u32le(2)); // rows
-        b.extend(u32le(50));
-        b.extend(wolf_str("Potion"));
-        b.extend(u32le(30));
-        b.extend(wolf_str("Ether"));
+        b.extend(u32le(4)); // fields size: "Unused" has no index info
+        b.extend(u32le(FIELD_STRING_BASE)); // Name
+        b.extend(u32le(FIELD_INT_BASE)); // HP
+        b.extend(u32le(FIELD_INT_BASE + 1)); // MP
+        b.extend(u32le(FIELD_STRING_BASE + 1)); // Note
+        b.extend(u32le(2)); // rows: ints, then strings
+        for (hp, mp, name, note) in [(50, 0, "Potion", "heals"), (30, 20, "Ether", "restores MP")] {
+            b.extend(u32le(hp));
+            b.extend(u32le(mp));
+            b.extend(wolf_str(name));
+            b.extend(wolf_str(note));
+        }
         b.push(footer);
         b
     }
@@ -512,23 +609,116 @@ mod tests {
         assert!(db.is_utf8);
         let items = db.get_type_by_name("Items").unwrap();
         assert_eq!(items.description.as_str(), "Consumables");
-        assert_eq!(items.find_field_index("Name"), Some(1));
+        assert_eq!(items.find_field_index("MP"), Some(2));
         assert_eq!(items.fields[0].string_args, vec![WolfString::new("choice")]);
-        assert_eq!(items.fields[0].default_value, 5);
-        assert_eq!(items.fields[1].field_type, 1);
-
-        let ether = items.get_row_by_name("Ether").unwrap();
-        assert_eq!(ether.get_int(0), Some(30));
-        assert_eq!(ether.get_string(0), Some("Ether"));
-        assert_eq!(items.get_row(0).unwrap().get_int(0), Some(50));
+        assert_eq!(items.fields[1].default_value, 5);
+        assert_eq!(items.fields[3].field_type, 1);
+        assert_eq!(
+            items.get_row_by_name("Ether").unwrap().name.as_str(),
+            "Ether"
+        );
         assert!(items.get_row(2).is_none());
+    }
+
+    #[test]
+    fn merge_assigns_value_indices() {
+        let db = WolfDatabase::from_bytes(&project(), &plain_dat()).unwrap();
+        let slots: Vec<_> = db.types[0].fields.iter().map(|f| f.value_index).collect();
+        assert_eq!(
+            slots,
+            vec![
+                DbValueIndex::String(0),
+                DbValueIndex::Int(0),
+                DbValueIndex::Int(1),
+                DbValueIndex::String(1),
+                DbValueIndex::Unassigned,
+            ]
+        );
+
+        // Before merge, nothing is assigned.
+        let project = WolfDatabaseProject::from_bytes(&project(), true).unwrap();
+        assert!(
+            project.types[0]
+                .fields
+                .iter()
+                .all(|f| f.value_index == DbValueIndex::Unassigned)
+        );
+    }
+
+    #[test]
+    fn decodes_index_infos() {
+        assert_eq!(DbValueIndex::from_index_info(2003), DbValueIndex::String(3));
+        assert_eq!(DbValueIndex::from_index_info(2000), DbValueIndex::String(0));
+        assert_eq!(DbValueIndex::from_index_info(1999), DbValueIndex::Int(999));
+        assert_eq!(DbValueIndex::from_index_info(1000), DbValueIndex::Int(0));
+        assert_eq!(DbValueIndex::from_index_info(999), DbValueIndex::Unassigned);
+        assert_eq!(DbValueIndex::from_index_info(0), DbValueIndex::Unassigned);
+    }
+
+    #[test]
+    fn raw_accessors_index_value_slots() {
+        let db = WolfDatabase::from_bytes(&project(), &plain_dat()).unwrap();
+        let ether = db.types[0].get_row(1).unwrap();
+        assert_eq!(ether.get_raw_int(0), Some(30));
+        assert_eq!(ether.get_raw_int(1), Some(20));
+        assert_eq!(ether.get_raw_int(2), None);
+        assert_eq!(ether.get_raw_string(0), Some("Ether"));
+        assert_eq!(ether.get_raw_string(1), Some("restores MP"));
+        assert_eq!(ether.get_raw_string(2), None);
+    }
+
+    #[test]
+    fn field_aware_accessors_resolve_mixed_fields() {
+        let db = WolfDatabase::from_bytes(&project(), &plain_dat()).unwrap();
+        let items = &db.types[0];
+
+        // Field 2 (MP) is int slot 1: a raw slot lookup by field index finds nothing.
+        assert_eq!(items.get_int(1, 2), Some(20));
+        assert_eq!(items.get_row(1).unwrap().get_raw_int(2), None);
+
+        assert_eq!(items.get_string(0, 0), Some("Potion"));
+        assert_eq!(items.get_int(0, 1), Some(50));
+        assert_eq!(items.get_string(1, 3), Some("restores MP"));
+        assert_eq!(items.get_int_by_name(1, "HP"), Some(30));
+        assert_eq!(items.get_string_by_name(0, "Note"), Some("heals"));
+        assert_eq!(items.get_value(1, 0), Some(DbValue::String("Ether")));
+        assert_eq!(items.get_value(1, 2), Some(DbValue::Int(20)));
+
+        let row = items.get_row(0).unwrap();
+        assert_eq!(row.get_int(&items.fields[2]), Some(0));
+        assert_eq!(row.get_string(&items.fields[3]), Some("heals"));
+        assert_eq!(row.get_value(&items.fields[1]), Some(DbValue::Int(50)));
+    }
+
+    #[test]
+    fn field_aware_accessors_reject_mismatches() {
+        let db = WolfDatabase::from_bytes(&project(), &plain_dat()).unwrap();
+        let items = &db.types[0];
+
+        // Kind mismatch.
+        assert_eq!(items.get_int(0, 0), None);
+        assert_eq!(items.get_string(0, 1), None);
+        assert_eq!(items.get_int_by_name(0, "Name"), None);
+        assert_eq!(items.get_string_by_name(0, "HP"), None);
+        // Unassigned field.
+        assert_eq!(items.get_value(0, 4), None);
+        assert_eq!(items.get_int(0, 4), None);
+        // Out-of-range row, field, or name.
+        assert_eq!(items.get_value(2, 0), None);
+        assert_eq!(items.get_value(0, 5), None);
+        assert_eq!(items.get_int_by_name(0, "Missing"), None);
+
+        // A slot beyond the row's values (corrupt index info) is None, not a panic.
+        let mut field = items.fields[1].clone();
+        field.value_index = DbValueIndex::Int(99);
+        assert_eq!(items.get_row(0).unwrap().get_int(&field), None);
     }
 
     #[test]
     fn parses_compressed_dat() {
         let dat = WolfDatabaseDat::from_bytes(&compressed_dat(&dat_payload(0xC4))).unwrap();
         assert_eq!(dat.version, DATABASE_COMPRESSED_MARKER);
-        assert_eq!(dat.types[0].index_infos, vec![1000, 2000]);
+        assert_eq!(dat.types[0].index_infos, vec![2000, 1000, 1001, 2001]);
         assert_eq!(dat.types[0].rows.len(), 2);
     }
 
