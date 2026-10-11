@@ -1,6 +1,7 @@
 //! Tier 1 binary deserializers for WOLF RPG Editor data formats.
 
 mod bounded;
+pub mod common_event;
 pub mod database;
 pub mod error;
 pub mod game_dat;
@@ -9,6 +10,10 @@ pub mod map_tree;
 pub mod text;
 pub mod tileset;
 
+pub use common_event::{
+    CommonEvent, CommonEventReturnValue, CommonEventTrigger, EventCommand, MovementRoute,
+    RouteCommand, WolfCommonEventData,
+};
 pub use database::{
     DbDataEntry, DbFieldSchema, DbType, DbValue, DbValueIndex, WolfDatabase, WolfDatabaseDat,
     WolfDatabaseProject,

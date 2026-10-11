@@ -2,7 +2,8 @@ use std::path::PathBuf;
 
 use pretty_assertions::assert_eq;
 use wolf_parsers::{
-    DbValue, MapTree, WolfDatabase, WolfDatabaseDat, WolfDatabaseProject, WolfGameDat, WolfMap,
+    CommonEventReturnValue, CommonEventTrigger, DbValue, MapTree, WolfCommonEventData,
+    WolfDatabase, WolfDatabaseDat, WolfDatabaseProject, WolfGameDat, WolfMap, WolfString,
     WolfTileSetData,
 };
 
@@ -138,4 +139,56 @@ fn blank_project_tileset_data() {
         );
         assert!(!tileset.is_counter(0), "tileset {index} tile 0 counter");
     }
+}
+
+#[test]
+fn blank_project_common_events() {
+    let bytes =
+        std::fs::read(fixture("Data/BasicData/CommonEvent.dat")).expect("read CommonEvent.dat");
+    let ce_data = WolfCommonEventData::from_bytes(&bytes).expect("deserialize CommonEvent.dat");
+
+    assert!(ce_data.is_utf8, "CommonEvent UTF-8 mode");
+    assert_eq!(
+        ce_data.events.len(),
+        10,
+        "10 common events in blank project"
+    );
+    assert_eq!(ce_data.footer_byte, 0x92, "Terminal stream footer byte");
+
+    let ev0 = ce_data.get_event(0).expect("event 0 exists");
+    assert_eq!(ev0.id, 0);
+    assert_eq!(ev0.trigger_type(), CommonEventTrigger::CallOnly);
+    assert_eq!(ev0.condition_flags, 0x20);
+    assert_eq!(ev0.condition_variable, 2_000_000);
+    assert_eq!(ev0.condition_value, 0);
+    assert_eq!(ev0.arg_num_count, 0);
+    assert_eq!(ev0.arg_str_count, 0);
+    assert_eq!(ev0.name.as_str(), "");
+    assert_eq!(ev0.commands.len(), 1);
+    assert!(ev0.commands[0].is_blank(), "command 0 is blank opcode line");
+    assert_eq!(ev0.commands[0].command_type, 0);
+    assert!(ev0.commands[0].int_args.is_empty());
+    assert!(ev0.commands[0].str_args.is_empty());
+    assert!(ev0.commands[0].route.is_none());
+    assert_eq!(ev0.description.as_str(), "");
+    assert_eq!(ev0.memo.as_str(), "");
+    assert_eq!(ev0.arg_names.len(), 11);
+    assert_eq!(ev0.spec_modes.len(), 10);
+    assert_eq!(ev0.manual_option_strings.len(), 10);
+    assert_eq!(ev0.manual_option_values.len(), 10);
+    assert_eq!(ev0.arg_num_default_values.len(), 5);
+    assert_eq!(ev0.color, 0);
+    assert_eq!(ev0.cself_names.len(), 100);
+    assert_eq!(ev0.cself_names[0].as_str(), "");
+    assert_eq!(ev0.return_var_name.as_str(), "");
+    assert_eq!(
+        ev0.return_value,
+        Some(CommonEventReturnValue {
+            label: WolfString::new(""),
+            cself_index: 0xFFFF_FFFF,
+        })
+    );
+
+    assert!(ce_data.get_event(9).is_some());
+    assert!(ce_data.get_event(10).is_none());
 }
