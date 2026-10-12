@@ -53,7 +53,8 @@ pub trait CollisionWorld {
 /// A step must leave the source tile through its `direction` edge and enter
 /// the destination through its opposite edge. At each cell the topmost layer
 /// holding a non-empty, non-star tile decides; a cell with no such tile is open.
-/// Steps off the map, and tiles whose slot the tileset does not define, are blocked.
+/// Steps off the map, tiles whose slot the tileset does not define, and
+/// autotiles without an image file are blocked.
 #[derive(Debug, Clone, Copy)]
 pub struct MapCollision<'a> {
     pub map: &'a WolfMap,
@@ -104,7 +105,19 @@ impl<'a> MapCollision<'a> {
             .is_none_or(|slot| self.slot_open(slot, edge))
     }
 
+    /// Whether `slot` can be crossed through its `edge` side. An autotile
+    /// slot with no image file assigned in the tileset is a wall.
     fn slot_open(&self, slot: usize, edge: Direction) -> bool {
+        if slot < BASE_TILE_SLOT_OFFSET {
+            // Autotile slots are 1-based; their files are 0-based.
+            let has_image = slot
+                .checked_sub(1)
+                .and_then(|index| self.tileset.auto_tile_files.get(index))
+                .is_some_and(|file| !file.as_str().is_empty());
+            if !has_image {
+                return false;
+            }
+        }
         match edge {
             Direction::Down => self.tileset.is_passable_down(slot),
             Direction::Left => self.tileset.is_passable_left(slot),
@@ -129,6 +142,7 @@ impl CollisionWorld for MapCollision<'_> {
 mod tests {
     use super::*;
     use crate::test_support::{map, tileset};
+    use wolf_parsers::WolfString;
     use wolf_parsers::tileset::passability::{
         ALL_BLOCKED, DOWN_BLOCKED, LEFT_BLOCKED, STAR_ABOVE, UP_BLOCKED,
     };
@@ -148,6 +162,13 @@ mod tests {
             (LEDGE, DOWN_BLOCKED),
             (STAR, STAR_ABOVE | ALL_BLOCKED),
         ])
+    }
+
+    /// Assigns an image file to autotiles `1..=count` of `tileset`.
+    fn assign_autotile_files(tileset: &mut WolfTileSet, count: usize) {
+        tileset.auto_tile_files = (1..=count)
+            .map(|n| WolfString::new(format!("MapChip/Auto{n}.png")))
+            .collect();
     }
 
     fn passable(map: &WolfMap, from: (i32, i32), direction: Direction) -> bool {
@@ -257,6 +278,7 @@ mod tests {
     fn unpainted_autotile_cells_fall_through() {
         // Autotile 1 (slot 1) blocks wherever it counts.
         let mut t = test_tileset();
+        assign_autotile_files(&mut t, 2);
         t.passability_flags[1] = ALL_BLOCKED;
         let passable = |m: &WolfMap| MapCollision::new(m, &t).is_passable(0, 0, Direction::Right);
         // The default chip above the ground defers to the floor below...
@@ -283,6 +305,63 @@ mod tests {
         let passable = |m: &WolfMap| MapCollision::new(m, &t).is_passable(0, 0, Direction::Right);
         let m = map(2, 1, &[&[FLOOR, FLOOR], &[0, 2 * AUTOTILE_ID_BASE + 4444]]);
         assert!(!passable(&m));
+    }
+
+    #[test]
+    fn autotiles_without_an_image_block_every_edge() {
+        // Autotiles 1..=15 have images; 16 is unassigned (empty name) and 17
+        // lies past the end of the file list. All slots are passable floor.
+        let mut t = test_tileset();
+        assign_autotile_files(&mut t, 16);
+        t.auto_tile_files[15] = WolfString::default();
+        for autotile in [16, 17] {
+            let raw = autotile * AUTOTILE_ID_BASE + 4444;
+            // The autotile sits in the middle of a 3 x 3 floor.
+            let mut ground = [FLOOR; 9];
+            ground[4] = raw;
+            let m = map(3, 3, &[&ground]);
+            let world = MapCollision::new(&m, &t);
+            for (from, direction) in [
+                ((1, 0), Direction::Down),
+                ((1, 2), Direction::Up),
+                ((0, 1), Direction::Right),
+                ((2, 1), Direction::Left),
+            ] {
+                assert!(
+                    !world.is_passable(from.0, from.1, direction),
+                    "enter autotile {autotile} going {direction:?}"
+                );
+            }
+            for direction in [
+                Direction::Down,
+                Direction::Up,
+                Direction::Left,
+                Direction::Right,
+            ] {
+                assert!(
+                    !world.is_passable(1, 1, direction),
+                    "leave autotile {autotile} going {direction:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn autotiles_with_an_image_follow_their_flags() {
+        let mut t = test_tileset();
+        assign_autotile_files(&mut t, 16);
+        let passable = |t: &WolfTileSet, direction: Direction| {
+            let m = map(2, 1, &[&[FLOOR, 16 * AUTOTILE_ID_BASE + 4444]]);
+            MapCollision::new(&m, t).is_passable(0, 0, direction)
+        };
+        assert!(passable(&t, Direction::Right), "open by default");
+        t.passability_flags[16] = LEFT_BLOCKED;
+        assert!(!passable(&t, Direction::Right), "left edge blocked");
+        t.passability_flags[16] = DOWN_BLOCKED;
+        assert!(
+            passable(&t, Direction::Right),
+            "only the bottom edge blocked"
+        );
     }
 
     #[test]

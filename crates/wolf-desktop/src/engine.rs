@@ -6,6 +6,9 @@ use wolf_render::{Camera2D, Color, FrameBuffer, Scene, Texture, TileMapView, ren
 
 use crate::asset_loader::LoadedGame;
 
+/// Simulation ticks each autotile animation frame is shown for.
+pub const TICKS_PER_AUTOTILE_FRAME: u32 = 16;
+
 /// All game state of the vertical slice. Hosts set [`EngineHost::input`],
 /// call [`EngineHost::step`] at the fixed tick rate, and present
 /// [`EngineHost::framebuffer`] after [`EngineHost::render`].
@@ -16,9 +19,11 @@ pub struct EngineHost {
     pub base_texture: Texture,
     /// Autotile images by autotile number - 1.
     pub autotile_textures: Vec<Option<Texture>>,
-    /// Animation frame drawn for every autotile. Held at 0: the original's
-    /// autotile animation timing is not confirmed yet.
+    /// Animation frame drawn for every autotile: advances once every
+    /// [`TICKS_PER_AUTOTILE_FRAME`] ticks of [`EngineHost::tick_count`].
     pub autotile_frame: u32,
+    /// Simulation ticks run by [`EngineHost::step`], wrapping on overflow.
+    pub tick_count: u64,
     pub player_texture: Texture,
     pub camera: Camera2D,
     /// The frame at the game's logical resolution.
@@ -41,6 +46,7 @@ impl EngineHost {
             base_texture: loaded.base_texture,
             autotile_textures: loaded.autotile_textures,
             autotile_frame: 0,
+            tick_count: 0,
             player_texture: loaded.player_texture,
             camera: Camera2D::new(loaded.resolution_width, loaded.resolution_height),
             framebuffer: FrameBuffer::new(loaded.resolution_width, loaded.resolution_height),
@@ -52,8 +58,15 @@ impl EngineHost {
         host
     }
 
-    /// Advances the simulation by one tick: player movement, then camera.
+    /// Advances the simulation by one tick: autotile animation clock, player
+    /// movement, then camera.
     pub fn step(&mut self) {
+        self.tick_count = self.tick_count.wrapping_add(1);
+        // Keeping the low 32 bits is harmless: the renderer wraps the frame
+        // at each image's frame count.
+        #[allow(clippy::cast_possible_truncation)]
+        let frame = (self.tick_count / u64::from(TICKS_PER_AUTOTILE_FRAME)) as u32;
+        self.autotile_frame = frame;
         let world = MapCollision::new(&self.map, &self.tileset);
         self.player.tick(&self.input, &world);
         self.update_camera();
@@ -178,6 +191,22 @@ mod tests {
         let mut host = synthetic_host();
         walk(&mut host, Direction::Right, 24);
         assert_eq!((host.camera.x, host.camera.y), (0.0, 0.0));
+    }
+
+    #[test]
+    fn autotile_frame_advances_every_sixteen_ticks() {
+        let mut host = synthetic_host();
+        assert_eq!((host.tick_count, host.autotile_frame), (0, 0));
+        for _ in 0..TICKS_PER_AUTOTILE_FRAME - 1 {
+            host.step();
+        }
+        assert_eq!(host.autotile_frame, 0, "after 15 steps");
+        host.step();
+        assert_eq!((host.tick_count, host.autotile_frame), (16, 1));
+        for _ in 0..TICKS_PER_AUTOTILE_FRAME {
+            host.step();
+        }
+        assert_eq!((host.tick_count, host.autotile_frame), (32, 2));
     }
 
     #[test]
