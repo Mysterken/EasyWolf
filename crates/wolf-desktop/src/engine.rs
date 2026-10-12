@@ -3,9 +3,13 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+use wolf_core::audio::map_bgm;
 use wolf_core::event::{UNKNOWN_MAP_ID, active_page_index};
 use wolf_core::interpreter::TRANSFER_TARGET_HERO;
-use wolf_core::{EventRunner, InputSnapshot, InterpreterSignal, MapCollision, Player};
+use wolf_core::{
+    AudioEngine, BgmTrack, EventRunner, InputSnapshot, InterpreterSignal, MapCollision, NullAudio,
+    Player,
+};
 use wolf_parsers::{WolfMap, WolfTileSet};
 use wolf_render::{
     Camera2D, Color, FrameBuffer, RenderEntity, Scene, Texture, TileMapView, event_entities,
@@ -59,9 +63,11 @@ pub struct EngineHost {
     pub events: EventRunner,
     /// Where maps are loaded from on a transfer; `None` for a synthetic game.
     pub data_dir: Option<PathBuf>,
-    /// Sound files events requested during the last [`EngineHost::step`]
-    /// (command 140), for the audio backend; not played yet.
-    pub sounds: Vec<String>,
+    /// Plays sound effects and music; silent ([`NullAudio`]) until a host
+    /// installs a backend with [`EngineHost::set_audio`].
+    pub audio: Box<dyn AudioEngine>,
+    /// The current map's background music, if its settings name one.
+    pub bgm: Option<BgmTrack>,
 }
 
 impl EngineHost {
@@ -85,11 +91,15 @@ impl EngineHost {
             clear_color: Color::BLACK,
             events: EventRunner::new(),
             data_dir: loaded.data_dir,
-            sounds: Vec::new(),
+            audio: Box::new(NullAudio),
+            bgm: None,
         };
         host.events.map_id = loaded.map_id.unwrap_or(UNKNOWN_MAP_ID);
         host.events.world.databases = loaded.databases;
         host.events.world.common_events = loaded.common_events;
+        if let Some(map_id) = loaded.map_id {
+            host.bgm = map_bgm(&host.events.world.databases, map_id);
+        }
         host.update_camera();
         host
     }
@@ -120,7 +130,9 @@ impl EngineHost {
                 eprintln!("warning: map transfer skipped: {error:?}");
             }
         }
-        self.sounds = self.events.interpreter.take_sounds();
+        for sound in self.events.interpreter.take_sounds() {
+            self.audio.play_sound(&sound);
+        }
         self.update_camera();
     }
 
@@ -149,9 +161,30 @@ impl EngineHost {
         self.autotile_textures = autotile_textures;
         self.event_textures = event_textures;
         self.events.map_id = map_id;
+        self.change_bgm(map_bgm(&self.events.world.databases, map_id));
         self.player.warp(x, y);
         self.update_camera();
         Ok(())
+    }
+
+    /// Installs `audio` and starts the current map's music on it.
+    pub fn set_audio(&mut self, audio: Box<dyn AudioEngine>) {
+        self.audio = audio;
+        if let Some(bgm) = &self.bgm {
+            self.audio.play_bgm(bgm);
+        }
+    }
+
+    /// Switches to `bgm` unless it is already playing; `None` (a map that
+    /// names no music) keeps the current track.
+    fn change_bgm(&mut self, bgm: Option<BgmTrack>) {
+        let Some(bgm) = bgm else {
+            return;
+        };
+        if self.bgm.as_ref() != Some(&bgm) {
+            self.audio.play_bgm(&bgm);
+            self.bgm = Some(bgm);
+        }
     }
 
     /// Composites the current state into [`EngineHost::framebuffer`]: the
@@ -776,15 +809,32 @@ mod tests {
             host.events.active_page(event).map(|p| p.graphic_tile_id)
         };
         assert_eq!(chest(&host), Some(863));
+        let audio = wolf_core::RecordingAudio::new();
+        host.set_audio(Box::new(audio.clone()));
         let opened = interact(&mut host, 7, 16, Direction::Up);
         assert_eq!(opened, ["The chest contained the Dungeon Key!"]);
         assert_eq!(chest(&host), Some(871));
         assert_eq!(owned(&mut host, 19), 1);
-        assert!(host.sounds.is_empty(), "drained every step");
+        let played: Vec<String> = audio.log().sounds.into_iter().map(|s| s.file).collect();
+        assert_eq!(played, ["SE/System_Get2_wolf.ogg"]);
         // With it, the door transfers to the Dungeon entrance.
         interact(&mut host, 34, 12, Direction::Up);
         assert_eq!(host.events.map_id, 3);
         assert_eq!((host.player.tile_x, host.player.tile_y), (7, 27));
+        // Map BGM: SampleMapA's on install, then the Dungeon's at 80 %.
+        let tracks: Vec<(String, f32)> = audio
+            .log()
+            .bgm_history
+            .into_iter()
+            .map(|t| (t.file, t.volume))
+            .collect();
+        assert_eq!(
+            tracks,
+            [
+                ("BGM/Town05_Kagamiyomi.mid".to_owned(), 1.0),
+                ("BGM/Dungeon02_Koya.mid".to_owned(), 0.8),
+            ]
+        );
     }
 
     #[test]
@@ -842,5 +892,30 @@ mod tests {
         // The Base System's battle runs in pictures and key input, which are
         // not implemented: it does not end yet.
         assert!(entered, "the challenge calls the battle common events");
+    }
+
+    #[test]
+    fn synthetic_games_are_silent() {
+        let mut host = synthetic_host();
+        assert_eq!(host.bgm, None);
+        let audio = wolf_core::RecordingAudio::new();
+        host.set_audio(Box::new(audio.clone()));
+        host.step();
+        assert_eq!(audio.log(), wolf_core::audio::AudioLog::default());
+    }
+
+    #[test]
+    fn transfers_keep_music_shared_between_maps() {
+        let Some(mut host) = sample_host() else {
+            return;
+        };
+        let audio = wolf_core::RecordingAudio::new();
+        host.set_audio(Box::new(audio.clone()));
+        // SampleMapA and SampleMapB share "Town05": no restart.
+        host.transfer(2, 12, 24).unwrap();
+        host.transfer(1, 15, 1).unwrap();
+        assert_eq!(audio.log().bgm_history.len(), 1);
+        host.transfer(3, 7, 27).unwrap();
+        assert_eq!(audio.log().bgm_history.len(), 2);
     }
 }

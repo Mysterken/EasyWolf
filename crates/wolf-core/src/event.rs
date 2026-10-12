@@ -88,7 +88,7 @@ pub fn contact_area_contains(event: &WolfMapEvent, page: &WolfEventPage, x: i32,
 /// - player touch: the player arrives on a tile in an event's contact area,
 ///   or tries to step into one and is blocked (an area can cover tiles the
 ///   player cannot enter, like "Field Guy"'s field).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct EventRunner {
     pub interpreter: EventInterpreter,
     pub world: EventWorld,

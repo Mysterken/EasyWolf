@@ -6,6 +6,7 @@
 
 mod app;
 mod asset_loader;
+mod audio;
 mod engine;
 mod input_map;
 mod scaler;
@@ -17,6 +18,7 @@ use winit::event_loop::EventLoop;
 
 use app::DesktopApp;
 use asset_loader::AssetLoader;
+use audio::DesktopAudio;
 use engine::EngineHost;
 
 /// Initial window size as a multiple of the logical resolution.
@@ -64,7 +66,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let title = loaded.title.clone();
     let fps = loaded.fps;
-    let mut app = DesktopApp::new(EngineHost::new(loaded), title, fps, DEFAULT_SCALE);
+    let mut host = EngineHost::new(loaded);
+    let audio = DesktopAudio::new(host.data_dir.clone());
+    println!(
+        "  Audio:       {}",
+        if audio.has_output() {
+            "default output device"
+        } else {
+            "none (silent)"
+        }
+    );
+    host.set_audio(Box::new(audio));
+    let mut app = DesktopApp::new(host, title, fps, DEFAULT_SCALE);
     EventLoop::new()?.run_app(&mut app)?;
     Ok(())
 }

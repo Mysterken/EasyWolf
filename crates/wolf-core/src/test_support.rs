@@ -188,3 +188,72 @@ pub fn test_common_event(
         }),
     }
 }
+
+fn db_type(name: &str, fields: Vec<DbFieldSchema>, data: Vec<DbDataEntry>) -> DbType {
+    DbType {
+        name: WolfString::new(name),
+        description: WolfString::default(),
+        fields,
+        data,
+    }
+}
+
+/// A list type: string "Filename", int "Playback Volume [%]", int
+/// "Playback Pitch [%]", one row per `(file, volume, pitch)`.
+fn sound_list(name: &str, entries: &[(&str, i32, i32)]) -> DbType {
+    let fields = vec![
+        field("Filename", 0, DbValueIndex::String(0)),
+        field("Playback Volume [%]", 100, DbValueIndex::Int(0)),
+        field("Playback Pitch [%]", 100, DbValueIndex::Int(1)),
+    ];
+    let rows = entries
+        .iter()
+        .map(|&(file, volume, pitch)| row(vec![volume, pitch], &[file]))
+        .collect();
+    db_type(name, fields, rows)
+}
+
+/// A system database shaped like the Sample Game's:
+/// 0. "Map Settings": map 0 plays `BGM/Field01_Juno.mid` by filename (-3),
+///    map 1 BGM list row 1, map 2 number -1.
+/// 1. "BGM List": `BGM/Town.ogg` 80/100, `BGM/Battle.ogg` 110/90.
+/// 2. unused.
+/// 3. "SE List": `SystemFile/SE_Enter.ogg` 90/100, `SystemFile/SE_Cursor.ogg` 50/120.
+pub fn test_system_database() -> WolfDatabase {
+    let map_fields = vec![
+        field("Map Filename", 0, DbValueIndex::String(0)),
+        field("BGM Number (From List)", 0, DbValueIndex::Int(0)),
+        field("BGS Number (From List)", 0, DbValueIndex::Int(1)),
+        field("Loop", 0, DbValueIndex::Int(2)),
+        field("Background Number", 0, DbValueIndex::Int(3)),
+        field("BGM Filename (Number=-3)", 0, DbValueIndex::String(1)),
+    ];
+    let map = |number: i32, spec: &str| row(vec![number, -1, 0, -1], &["MapData/x.mps", spec]);
+    let maps = db_type(
+        "Map Settings",
+        map_fields,
+        vec![
+            map(-3, "BGM/Field01_Juno.mid\r\n100\r\n100\r\n0"),
+            map(1, ""),
+            map(-1, ""),
+        ],
+    );
+    WolfDatabase {
+        is_utf8: true,
+        types: vec![
+            maps,
+            sound_list(
+                "BGM List",
+                &[("BGM/Town.ogg", 80, 100), ("BGM/Battle.ogg", 110, 90)],
+            ),
+            db_type("BGS List", Vec::new(), Vec::new()),
+            sound_list(
+                "SE List",
+                &[
+                    ("SystemFile/SE_Enter.ogg", 90, 100),
+                    ("SystemFile/SE_Cursor.ogg", 50, 120),
+                ],
+            ),
+        ],
+    }
+}
