@@ -100,6 +100,8 @@ pub struct LoadedGame {
     pub player_start: (i32, i32),
     /// The directory assets were read from, if any.
     pub data_dir: Option<PathBuf>,
+    /// The map's ID in the map settings, if it could be resolved.
+    pub map_id: Option<u32>,
     /// Assets replaced by synthetic stand-ins, for the boot log.
     pub synthetic: Vec<&'static str>,
 }
@@ -166,9 +168,11 @@ impl AssetLoader {
             .unwrap_or(DEFAULT_FPS);
 
         // A synthetic map only makes sense with its own tileset and texture.
-        let real_map = data_dir.and_then(|dir| load_map(dir).map(|map| (dir, map)));
+        let real_map = data_dir.and_then(|dir| load_map(dir).map(|loaded| (dir, loaded)));
+        let mut map_id = None;
         let (map, assets) = match real_map {
-            Some((dir, map)) => {
+            Some((dir, (map, path))) => {
+                map_id = map_id_for_path(dir, &path);
                 let assets = Self::load_map_assets(dir, &map, &mut synthetic);
                 (map, assets)
             }
@@ -212,6 +216,7 @@ impl AssetLoader {
             tile_size: DEFAULT_TILE_SIZE,
             player_start,
             data_dir: data_dir.map(Path::to_path_buf),
+            map_id,
             synthetic,
         }
     }
@@ -449,10 +454,29 @@ fn load_tileset(dir: &Path, tileset_id: u32) -> Option<WolfTileSet> {
     data.tilesets.into_iter().nth(tileset_id as usize)
 }
 
-fn load_map(dir: &Path) -> Option<WolfMap> {
+/// The first of [`MAP_CANDIDATES`] (else of `MapData/*.mps`) that parses,
+/// with the path it was read from.
+fn load_map(dir: &Path) -> Option<(WolfMap, PathBuf)> {
     let named = MAP_CANDIDATES.iter().map(|name| dir.join(name));
     let any = files_with_extension(&dir.join("MapData"), "mps");
-    first_parsed(named.chain(any), |b| WolfMap::from_bytes(b).ok())
+    named.chain(any).find_map(|path| {
+        let map = WolfMap::from_bytes(&std::fs::read(&path).ok()?).ok()?;
+        Some((map, path))
+    })
+}
+
+/// The map ID whose map settings name the file at `path` (compared relative
+/// to `dir`, ignoring case and separator style).
+pub fn map_id_for_path(dir: &Path, path: &Path) -> Option<u32> {
+    let normalize = |p: &str| p.replace('\\', "/").to_lowercase();
+    let wanted = normalize(&path.strip_prefix(dir).ok()?.to_string_lossy());
+    let database = load_system_database(dir)?;
+    let settings = database.types.get(MAP_SETTINGS_TYPE)?;
+    let index = settings.data.iter().position(|row| {
+        row.get_raw_string(MAP_FILENAME_SLOT)
+            .is_some_and(|file| normalize(file) == wanted)
+    })?;
+    u32::try_from(index).ok()
 }
 
 /// The tileset's own base image, else the first PNG in `MapChip/`.
@@ -497,15 +521,15 @@ fn load_player_texture(dir: &Path) -> Option<Texture> {
     )
 }
 
-/// The character sheet of every distinct `graphic_name` on the first page of
-/// `map`'s events, keyed by that name. Each resolves relative to `dir`, then
+/// The character sheet of every distinct `graphic_name` on any page of
+/// `map`'s events (pages switch as variables change), keyed by that name. Each resolves relative to `dir`, then
 /// by file name inside `CharaChip/`; sheets that load from neither are left out.
 pub fn load_event_textures(dir: &Path, map: &WolfMap) -> HashMap<String, Texture> {
     let mut textures = HashMap::new();
     let names = map
         .events
         .iter()
-        .filter_map(|event| event.pages.first())
+        .flat_map(|event| &event.pages)
         .map(|page| page.graphic_name.as_str())
         .filter(|name| !name.is_empty());
     for name in names {
@@ -741,11 +765,12 @@ mod tests {
             event_with_graphic(4, "CharaChip/Bad.png"),
             event_with_graphic(5, ""), // no sheet
         ];
-        // Later pages are not loaded.
+        // Later pages are loaded too.
+        write_png(&dir.join("CharaChip/Npc_C.png"), 48, 64);
         let mut later = event_with_graphic(6, "");
         later
             .pages
-            .push(event_with_graphic(7, "CharaChip/Npc_B.png").pages[0].clone());
+            .push(event_with_graphic(7, "CharaChip/Npc_C.png").pages[0].clone());
         map.events.push(later);
 
         let textures = load_event_textures(&dir, &map);
@@ -758,6 +783,7 @@ mod tests {
             sizes,
             vec![
                 ("CharaChip/Npc_A.png", (72, 128)),
+                ("CharaChip/Npc_C.png", (48, 64)),
                 (r"Other\Npc_B.png", (84, 84)),
             ]
         );

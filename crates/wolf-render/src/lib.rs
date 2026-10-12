@@ -18,7 +18,7 @@ mod test_support;
 
 pub use camera::Camera2D;
 pub use color::Color;
-pub use dialog::{DialogLayout, render_dialog, wrap_text};
+pub use dialog::{ChoiceLayout, DialogLayout, render_choices, render_dialog, wrap_text};
 pub use entity::{EntityGraphic, RenderEntity, depth_sorted, event_entities, render_entities};
 pub use error::RenderError;
 pub use font::{GLYPH_SIZE, draw_text};
