@@ -8,21 +8,29 @@
 //! |---|---|
 //! | below `1_000_000` (and all negatives) | the literal value |
 //! | `1_100_000 + n`, `n` in `0..10` | self variable `n` of the running map event |
+//! | `1_600_000 + n`, `n` in `0..100` | common self variable `C[n]` of the running common event (`5..10` hold strings) |
 //! | `2_000_000 + n` | normal variable `V[n]` (`SysDataBase` type 14, row 0 "Cook Appears" is `2000000`) |
 //! | `3_000_000 + n` | string variable `S[n]` (type 4) |
 //! | `9_000_000 + n` | system variable `n` (type 6, row 2 "Message Window Y" is `9000002`) |
 //!
-//! Other ranges (common event self variables `1_600_000 + n`, other events'
-//! self variables, spare variables, database cells, event info) are not
-//! supported: they read as 0 and cannot be written.
+//! Common self variables live in the interpreter's call frames
+//! ([`CommonSelf`]); the [`VariableStore`] alone reads them as 0. Other
+//! ranges (other events' self variables, spare variables, database cells,
+//! event info) are not supported: they read as 0 and cannot be written.
 
 use std::collections::HashMap;
 
 /// Self variables per map event.
 pub const SELF_VARIABLE_COUNT: usize = 10;
+/// Common self variables per running common event.
+pub const COMMON_SELF_COUNT: usize = 100;
+/// Common self variables `5..10` hold strings (Sample Game "Change Items"
+/// keeps the item name in `C[8]`; string arguments arrive in `C[5..]`).
+pub const COMMON_SELF_STRINGS: std::ops::Range<usize> = 5..10;
 
 const LITERAL_LIMIT: i32 = 1_000_000;
 const SELF_BASE: i32 = 1_100_000;
+const COMMON_SELF_BASE: i32 = 1_600_000;
 const NORMAL_BASE: i32 = 2_000_000;
 const STRING_BASE: i32 = 3_000_000;
 const SYSTEM_BASE: i32 = 9_000_000;
@@ -35,6 +43,8 @@ pub enum VarRef {
     Literal(i32),
     /// Self variable `0..10` of the running map event.
     SelfVar(usize),
+    /// Common self variable `0..100` of the running common event.
+    CommonSelf(usize),
     Normal(u32),
     String(u32),
     System(u32),
@@ -55,6 +65,10 @@ impl VarRef {
         let self_span = i32::try_from(SELF_VARIABLE_COUNT).unwrap_or(i32::MAX);
         if let Some(n) = offset(SELF_BASE, self_span) {
             return Self::SelfVar(n as usize);
+        }
+        let common_span = i32::try_from(COMMON_SELF_COUNT).unwrap_or(i32::MAX);
+        if let Some(n) = offset(COMMON_SELF_BASE, common_span) {
+            return Self::CommonSelf(n as usize);
         }
         if let Some(n) = offset(NORMAL_BASE, RANGE_SPAN) {
             return Self::Normal(n);
@@ -102,7 +116,7 @@ impl VariableStore {
             VarRef::SelfVar(n) => self.self_var(scope, n),
             VarRef::Normal(n) => self.globals.get(&n).copied().unwrap_or(0),
             VarRef::System(n) => self.system.get(&n).copied().unwrap_or(0),
-            VarRef::String(_) | VarRef::Unsupported(_) => 0,
+            VarRef::String(_) | VarRef::CommonSelf(_) | VarRef::Unsupported(_) => 0,
         }
     }
 
@@ -123,7 +137,10 @@ impl VariableStore {
             VarRef::System(n) => {
                 self.system.insert(n, value);
             }
-            VarRef::Literal(_) | VarRef::String(_) | VarRef::Unsupported(_) => return false,
+            VarRef::Literal(_)
+            | VarRef::String(_)
+            | VarRef::CommonSelf(_)
+            | VarRef::Unsupported(_) => return false,
         }
         true
     }
@@ -152,6 +169,58 @@ impl VariableStore {
             }
             _ => false,
         }
+    }
+}
+
+/// The common self variables of one running common event: integers in
+/// every slot but [`COMMON_SELF_STRINGS`], which hold strings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommonSelf {
+    ints: [i32; COMMON_SELF_COUNT],
+    strings: [String; 5],
+}
+
+impl Default for CommonSelf {
+    fn default() -> Self {
+        Self {
+            ints: [0; COMMON_SELF_COUNT],
+            strings: Default::default(),
+        }
+    }
+}
+
+impl CommonSelf {
+    /// `C[n]` as a number (0 for string slots and out of range).
+    pub fn int(&self, n: usize) -> i32 {
+        if COMMON_SELF_STRINGS.contains(&n) {
+            return 0;
+        }
+        self.ints.get(n).copied().unwrap_or(0)
+    }
+
+    /// Sets numeric slot `n`; false for string slots and out of range.
+    pub fn set_int(&mut self, n: usize, value: i32) -> bool {
+        if COMMON_SELF_STRINGS.contains(&n) {
+            return false;
+        }
+        self.ints.get_mut(n).map(|slot| *slot = value).is_some()
+    }
+
+    /// `C[n]` as a string (`""` for numeric slots).
+    pub fn string(&self, n: usize) -> &str {
+        n.checked_sub(COMMON_SELF_STRINGS.start)
+            .and_then(|i| self.strings.get(i))
+            .map_or("", String::as_str)
+    }
+
+    /// Sets string slot `n`; false for numeric slots.
+    pub fn set_string(&mut self, n: usize, value: &str) -> bool {
+        if !COMMON_SELF_STRINGS.contains(&n) {
+            return false;
+        }
+        let slot = &mut self.strings[n - COMMON_SELF_STRINGS.start];
+        value.clone_into(slot);
+        true
     }
 }
 
@@ -223,7 +292,9 @@ mod tests {
         assert_eq!(VarRef::decode(2_099_999), VarRef::Normal(99_999));
         assert_eq!(VarRef::decode(3_000_000), VarRef::String(0));
         assert_eq!(VarRef::decode(9_000_002), VarRef::System(2));
-        for raw in [1_000_000, 1_600_000, 2_100_000, 9_180_007, i32::MAX] {
+        assert_eq!(VarRef::decode(1_600_000), VarRef::CommonSelf(0));
+        assert_eq!(VarRef::decode(1_600_099), VarRef::CommonSelf(99));
+        for raw in [1_000_000, 1_600_100, 2_100_000, 9_180_007, i32::MAX] {
             assert_eq!(VarRef::decode(raw), VarRef::Unsupported(raw));
         }
     }
@@ -254,6 +325,18 @@ mod tests {
         assert!(!vars.set_int(SCOPE, 3_000_000, 1));
         assert_eq!(vars.get_int(SCOPE, 1_600_000), 0);
         assert_eq!(vars.self_var(SCOPE, 99), 0);
+    }
+
+    #[test]
+    fn common_self_variables_split_numbers_and_strings() {
+        let mut cself = CommonSelf::default();
+        assert!(cself.set_int(0, 17) && cself.set_int(99, -1));
+        assert_eq!((cself.int(0), cself.int(99), cself.int(100)), (17, -1, 0));
+        assert!(!cself.set_int(8, 1) && !cself.set_int(100, 1));
+        assert!(cself.set_string(8, "Tasty Bread"));
+        assert_eq!((cself.string(8), cself.int(8)), ("Tasty Bread", 0));
+        assert!(!cself.set_string(10, "x"));
+        assert_eq!((cself.string(10), cself.string(4)), ("", ""));
     }
 
     #[test]

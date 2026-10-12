@@ -59,6 +59,9 @@ pub struct EngineHost {
     pub events: EventRunner,
     /// Where maps are loaded from on a transfer; `None` for a synthetic game.
     pub data_dir: Option<PathBuf>,
+    /// Sound files events requested during the last [`EngineHost::step`]
+    /// (command 140), for the audio backend; not played yet.
+    pub sounds: Vec<String>,
 }
 
 impl EngineHost {
@@ -82,8 +85,11 @@ impl EngineHost {
             clear_color: Color::BLACK,
             events: EventRunner::new(),
             data_dir: loaded.data_dir,
+            sounds: Vec::new(),
         };
         host.events.map_id = loaded.map_id.unwrap_or(UNKNOWN_MAP_ID);
+        host.events.world.databases = loaded.databases;
+        host.events.world.common_events = loaded.common_events;
         host.update_camera();
         host
     }
@@ -114,6 +120,7 @@ impl EngineHost {
                 eprintln!("warning: map transfer skipped: {error:?}");
             }
         }
+        self.sounds = self.events.interpreter.take_sounds();
         self.update_camera();
     }
 
@@ -152,7 +159,7 @@ impl EngineHost {
     /// drawn over events on its own row; then the message and choice
     /// windows, if any.
     pub fn render(&mut self) {
-        let (variables, map_id) = (&self.events.variables, self.events.map_id);
+        let (variables, map_id) = (&self.events.world.variables, self.events.map_id);
         let mut entities = event_entities(
             &self.map.events,
             |event| active_page_index(event, variables, map_id),
@@ -641,113 +648,6 @@ mod tests {
     }
 
     #[test]
-    fn sample_game_yuichi_takes_the_bread_and_joins() {
-        let Some(mut host) = sample_host() else {
-            return;
-        };
-        assert_eq!(host.events.map_id, 1, "SampleMapA is map 1");
-        // Common event 17 (not run) would store the bread count in Self 1.
-        host.events.variables.set_int(scope(1, 0), 1_100_001, 1);
-        let transcript = interact(&mut host, 9, 16, Direction::Up);
-        let lines: Vec<&str> = transcript
-            .iter()
-            .map(|l| l.lines().next().unwrap_or(""))
-            .collect();
-        assert_eq!(
-            lines,
-            [
-                "Yuichi",
-                "Yuichi",
-                "[Give Tasty Bread | Some other time]",
-                "Yuichi",
-                "Yuichi the chicken has joined the party!",
-                "Yuichi",
-                "Wolfarl",
-            ]
-        );
-        assert!(transcript[3].contains("Yaaay! Thanks!"));
-        // Self 0 = 1: Yuichi's only page no longer applies; he is gone.
-        assert_eq!(host.events.variables.self_var(scope(1, 0), 0), 1);
-        assert!(host.events.active_page(&host.map.events[0]).is_none());
-        assert!(interact(&mut host, 9, 16, Direction::Up).is_empty());
-    }
-
-    #[test]
-    fn sample_game_yuichi_without_bread_only_talks() {
-        let Some(mut host) = sample_host() else {
-            return;
-        };
-        let transcript = interact(&mut host, 9, 16, Direction::Up);
-        assert_eq!(transcript.len(), 2, "{transcript:?}");
-        assert!(host.events.active_page(&host.map.events[0]).is_some());
-    }
-
-    #[test]
-    fn sample_game_chests_switch_to_their_open_page() {
-        let Some(mut host) = sample_host() else {
-            return;
-        };
-        // Town chest (event 12) at (7, 15): closed 863, open 871.
-        let chest = |host: &EngineHost| {
-            let event = host.map.events.iter().find(|e| e.id == 12).unwrap();
-            host.events.active_page(event).map(|p| p.graphic_tile_id)
-        };
-        assert_eq!(chest(&host), Some(863));
-        let transcript = interact(&mut host, 7, 16, Direction::Up);
-        assert_eq!(transcript, ["The chest contained the Dungeon Key!"]);
-        assert_eq!(chest(&host), Some(871));
-        assert!(
-            interact(&mut host, 7, 16, Direction::Up).is_empty(),
-            "already open"
-        );
-
-        // Dungeon chest (map 3, event 3) at (7, 5): won challenge in Self 1.
-        host.transfer(3, 7, 6).unwrap();
-        assert_eq!(host.events.map_id, 3);
-        host.events.variables.set_int(scope(3, 3), 1_100_001, 1);
-        let transcript = interact(&mut host, 7, 6, Direction::Up);
-        assert_eq!(transcript[1], "[Open the chest | Don't open it yet]");
-        assert!(transcript.contains(&"Wolfarl's party obtained WOLF RPG Editor!".to_owned()));
-        let event = host.map.events.iter().find(|e| e.id == 3).unwrap();
-        assert_eq!(
-            host.events.active_page(event).map(|p| p.graphic_tile_id),
-            Some(870)
-        );
-        // Rendered as the open chest.
-        host.render();
-        let (variables, map_id) = (&host.events.variables, host.events.map_id);
-        let entities = event_entities(
-            &host.map.events,
-            |e| active_page_index(e, variables, map_id),
-            &host.event_textures,
-            host.tile_size,
-        );
-        assert!(
-            entities
-                .iter()
-                .any(|e| e.graphic == wolf_render::EntityGraphic::Tile(870))
-        );
-    }
-
-    #[test]
-    fn sample_game_dungeon_door_needs_the_key() {
-        let Some(mut host) = sample_host() else {
-            return;
-        };
-        // Without the key (common event 17 leaves Self 0 at 0): locked.
-        let transcript = interact(&mut host, 34, 12, Direction::Up);
-        assert_eq!(
-            transcript,
-            ["It appears to be locked...\nYou must find a key somewhere."]
-        );
-        // With it: transfer to the Dungeon entrance (map 3, (7, 27)).
-        host.events.variables.set_int(scope(1, 2), 1_100_000, 1);
-        interact(&mut host, 34, 12, Direction::Up);
-        assert_eq!(host.events.map_id, 3);
-        assert_eq!((host.player.tile_x, host.player.tile_y), (7, 27));
-    }
-
-    #[test]
     fn choice_windows_render_over_the_message() {
         let mut host = synthetic_host();
         let (px, py) = (host.player.tile_x, host.player.tile_y);
@@ -774,5 +674,173 @@ mod tests {
         assert_eq!(host.framebuffer.get_pixel(4, 194), Some(border));
         assert_eq!(host.framebuffer.get_pixel(315, 191), Some(border));
         assert_eq!(host.framebuffer.get_pixel(315, 160), Some(border));
+    }
+
+    /// Runs `commands` as a map event until it ends, confirming every
+    /// message; returns the messages shown.
+    fn run_script(host: &mut EngineHost, commands: &[EventCommand]) -> Vec<String> {
+        let scope = wolf_core::EventScope {
+            map_id: host.events.map_id,
+            event_id: 999,
+        };
+        host.events.interpreter.start(scope, commands);
+        let mut shown = Vec::new();
+        for _ in 0..2_000 {
+            if !host.events.is_busy() {
+                return shown;
+            }
+            if let Some(text) = host.events.message() {
+                if shown.last().map(String::as_str) != Some(text) {
+                    shown.push(text.to_owned());
+                }
+            }
+            press_action(host);
+        }
+        panic!("script did not finish: {shown:?}");
+    }
+
+    /// Command 210 calling Sample Game common event `id` with `args`.
+    fn call(id: i32, header: i32, args: &[i32]) -> EventCommand {
+        EventCommand {
+            command_type: 210,
+            int_args: [&[500_000 + id, header][..], args].concat(),
+            branch_depth: 0,
+            str_args: Vec::new(),
+            route: None,
+        }
+    }
+
+    /// Quantity of item `item` via the Sample Game's own CE 17 into V10.
+    fn owned(host: &mut EngineHost, item: i32) -> i32 {
+        run_script(host, &[call(17, 0x0100_0001, &[item, 2_000_010])]);
+        host.events
+            .world
+            .variables
+            .get_int(scope(1, 999), 2_000_010)
+    }
+
+    /// Party member `slot` (1-based) from the variable database "Party".
+    fn party_member(host: &EngineHost, slot: i32) -> Option<wolf_core::DbCell> {
+        let address = wolf_core::database::DbAddress {
+            type_name: Some("Party"),
+            type_index: 0,
+            data_name: None,
+            data_index: 0,
+            field_name: None,
+            field_index: slot,
+        };
+        host.events
+            .world
+            .databases
+            .get(wolf_core::DbKind::Variable, &address)
+    }
+
+    #[test]
+    fn sample_game_common_events_change_and_count_items() {
+        let Some(mut host) = sample_host() else {
+            return;
+        };
+        assert_eq!(owned(&mut host, 17), 0, "no Tasty Bread yet");
+        // CE 0 "Change Items": item 17, +2, message type 1 (counted item).
+        let shown = run_script(&mut host, &[call(0, 3, &[17, 2, 1])]);
+        assert_eq!(shown, ["Obtained Tasty Bread」 x2."]);
+        assert_eq!(owned(&mut host, 17), 2);
+        // Removing more than owned stops at 0 ("at least 0").
+        run_script(&mut host, &[call(0, 3, &[17, -5, 0])]);
+        assert_eq!(owned(&mut host, 17), 0);
+        // "An abnormal Item ID": the worker aborts (172) and CE 17 returns
+        // its untouched quantity, 0.
+        let quantity = scope(1, 999);
+        let vars = &mut host.events.world.variables;
+        vars.set_int(quantity, 2_000_010, 77);
+        run_script(&mut host, &[call(17, 0x0100_0001, &[-1, 2_000_010])]);
+        let vars = &host.events.world.variables;
+        assert_eq!(vars.get_int(quantity, 2_000_010), 0);
+    }
+
+    #[test]
+    fn sample_game_chest_key_opens_the_dungeon_door() {
+        let Some(mut host) = sample_host() else {
+            return;
+        };
+        assert_eq!(host.events.map_id, 1, "SampleMapA is map 1");
+        // Without the key: locked.
+        let locked = interact(&mut host, 34, 12, Direction::Up);
+        assert_eq!(
+            locked,
+            ["It appears to be locked...\nYou must find a key somewhere."]
+        );
+        // Town chest (event 12) at (7, 15): gives item 19 and opens (871).
+        let chest = |host: &EngineHost| {
+            let event = host.map.events.iter().find(|e| e.id == 12).unwrap();
+            host.events.active_page(event).map(|p| p.graphic_tile_id)
+        };
+        assert_eq!(chest(&host), Some(863));
+        let opened = interact(&mut host, 7, 16, Direction::Up);
+        assert_eq!(opened, ["The chest contained the Dungeon Key!"]);
+        assert_eq!(chest(&host), Some(871));
+        assert_eq!(owned(&mut host, 19), 1);
+        assert!(host.sounds.is_empty(), "drained every step");
+        // With it, the door transfers to the Dungeon entrance.
+        interact(&mut host, 34, 12, Direction::Up);
+        assert_eq!(host.events.map_id, 3);
+        assert_eq!((host.player.tile_x, host.player.tile_y), (7, 27));
+    }
+
+    #[test]
+    fn sample_game_yuichi_takes_the_bread_and_joins() {
+        let Some(mut host) = sample_host() else {
+            return;
+        };
+        // Without bread he only talks.
+        assert_eq!(interact(&mut host, 9, 16, Direction::Up).len(), 2);
+        assert_eq!(party_member(&host, 2), Some(wolf_core::DbCell::Int(-1)));
+        run_script(&mut host, &[call(0, 3, &[17, 1, 0])]);
+        let transcript = interact(&mut host, 9, 16, Direction::Up);
+        let lines: Vec<&str> = transcript
+            .iter()
+            .map(|l| l.lines().next().unwrap_or(""))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "Yuichi",
+                "Yuichi",
+                "[Give Tasty Bread | Some other time]",
+                "Yuichi",
+                // CE 0 is called with its message on.
+                "Lost Tasty Bread x1.",
+                "Yuichi the chicken has joined the party!",
+                "Yuichi",
+                "Wolfarl",
+            ]
+        );
+        // CE 0 took the bread; CE 5 put Yuichi (ally 14) in slot 2.
+        assert_eq!(owned(&mut host, 17), 0);
+        assert_eq!(party_member(&host, 1), Some(wolf_core::DbCell::Int(12)));
+        assert_eq!(party_member(&host, 2), Some(wolf_core::DbCell::Int(14)));
+        assert!(
+            host.events.active_page(&host.map.events[0]).is_none(),
+            "gone"
+        );
+    }
+
+    #[test]
+    fn sample_game_dungeon_chest_starts_its_battle() {
+        let Some(mut host) = sample_host() else {
+            return;
+        };
+        host.transfer(3, 7, 6).unwrap();
+        host.player.facing = Direction::Up;
+        let entered = (0..40).any(|_| {
+            press_action(&mut host);
+            host.events.interpreter.call_stack().iter().any(|(ce, _)| {
+                let name = ce.and_then(|id| host.events.world.common_events.get(id));
+                name.is_some_and(|c| c.name == "X◆Battle Process")
+            })
+        });
+        // The Base System's battle runs in pictures and key input, which are
+        // not implemented: it does not end yet.
+        assert!(entered, "the challenge calls the battle common events");
     }
 }

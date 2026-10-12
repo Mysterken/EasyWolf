@@ -1,0 +1,267 @@
+//! The three game databases at runtime, read and written by command 250.
+
+use wolf_parsers::{DbDataEntry, DbType, DbValueIndex, WolfDatabase, WolfString};
+
+/// Rows a variable database type can grow to on write. The Sample Game's
+/// inventory type ("┣ Owned Items") stores 10 rows while its items reach
+/// ID 20 (the Dungeon Key is 19), and its item events reject IDs only above
+/// 9999 ("An abnormal Item ID is specified!"). So rows past the stored
+/// ones read as field defaults and are created when written, up to this
+/// count. Provisional: not confirmed in Game.exe.
+pub const VARIABLE_DB_MAX_ROWS: usize = 10_000;
+
+/// Which database a command addresses: bits 8..12 of 250's flags.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DbKind {
+    /// `CDataBase`, the variable database (code 0).
+    Variable,
+    /// `SysDataBase` (code 1).
+    System,
+    /// `DataBase`, the user database (code 2).
+    User,
+}
+
+impl DbKind {
+    pub fn from_code(code: i32) -> Option<Self> {
+        Some(match code {
+            0 => Self::Variable,
+            1 => Self::System,
+            2 => Self::User,
+            _ => return None,
+        })
+    }
+}
+
+/// A database cell's value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DbCell {
+    Int(i32),
+    Str(String),
+}
+
+/// A cell address: type, data (row) and field, each by name or by index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DbAddress<'a> {
+    pub type_name: Option<&'a str>,
+    pub type_index: i32,
+    pub data_name: Option<&'a str>,
+    pub data_index: i32,
+    pub field_name: Option<&'a str>,
+    pub field_index: i32,
+}
+
+/// The user, variable and system databases, each absent when not loaded.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Databases {
+    pub user: Option<WolfDatabase>,
+    pub variable: Option<WolfDatabase>,
+    pub system: Option<WolfDatabase>,
+}
+
+impl Databases {
+    fn database(&self, kind: DbKind) -> Option<&WolfDatabase> {
+        match kind {
+            DbKind::Variable => self.variable.as_ref(),
+            DbKind::System => self.system.as_ref(),
+            DbKind::User => self.user.as_ref(),
+        }
+    }
+
+    fn database_mut(&mut self, kind: DbKind) -> Option<&mut WolfDatabase> {
+        match kind {
+            DbKind::Variable => self.variable.as_mut(),
+            DbKind::System => self.system.as_mut(),
+            DbKind::User => self.user.as_mut(),
+        }
+    }
+
+    /// `(type, data, field)` indices of `address`. A name, when given and
+    /// found, wins over the index; data rows past the stored ones resolve in
+    /// the variable database only (see [`VARIABLE_DB_MAX_ROWS`]).
+    fn locate(&self, kind: DbKind, address: &DbAddress<'_>) -> Option<(usize, usize, usize)> {
+        let database = self.database(kind)?;
+        let index = |raw: i32| usize::try_from(raw).ok();
+        let type_index = find_name(address.type_name, database.types.iter().map(|t| &t.name))
+            .or_else(|| index(address.type_index))?;
+        let db_type = database.types.get(type_index)?;
+        let data_index = find_name(address.data_name, db_type.data.iter().map(|d| &d.name))
+            .or_else(|| index(address.data_index))?;
+        let field_index = find_name(address.field_name, db_type.fields.iter().map(|f| &f.name))
+            .or_else(|| index(address.field_index))?;
+        let row_limit = match kind {
+            DbKind::Variable => VARIABLE_DB_MAX_ROWS.max(db_type.data.len()),
+            DbKind::System | DbKind::User => db_type.data.len(),
+        };
+        (data_index < row_limit && field_index < db_type.fields.len()).then_some((
+            type_index,
+            data_index,
+            field_index,
+        ))
+    }
+
+    /// The cell at `address`, or `None` when it does not exist.
+    pub fn get(&self, kind: DbKind, address: &DbAddress<'_>) -> Option<DbCell> {
+        let (t, d, f) = self.locate(kind, address)?;
+        let db_type = self.database(kind)?.types.get(t)?;
+        let field = db_type.fields.get(f)?;
+        let row = db_type.data.get(d);
+        match field.value_index {
+            DbValueIndex::Int(slot) => {
+                let stored = row.and_then(|row| row.int_values.get(slot)).copied();
+                // Field defaults are stored as u32 bit patterns.
+                let default = i32::from_ne_bytes(field.default_value.to_ne_bytes());
+                Some(DbCell::Int(stored.unwrap_or(default)))
+            }
+            DbValueIndex::String(slot) => {
+                let stored = row.and_then(|row| row.string_values.get(slot));
+                Some(DbCell::Str(
+                    stored.map_or_else(String::new, |s| s.as_str().to_owned()),
+                ))
+            }
+            DbValueIndex::Unassigned => None,
+        }
+    }
+
+    /// Stores `cell` at `address`; false (and nothing changes) when the cell
+    /// does not exist or holds the other kind of value.
+    pub fn set(&mut self, kind: DbKind, address: &DbAddress<'_>, cell: DbCell) -> bool {
+        let Some((t, d, f)) = self.locate(kind, address) else {
+            return false;
+        };
+        let Some(db_type) = self.database_mut(kind).and_then(|db| db.types.get_mut(t)) else {
+            return false;
+        };
+        let Some(value_index) = db_type.fields.get(f).map(|field| field.value_index) else {
+            return false;
+        };
+        let Some(row) = row_mut(db_type, d) else {
+            return false;
+        };
+        match (value_index, cell) {
+            (DbValueIndex::Int(slot), DbCell::Int(value)) => {
+                row.int_values.get_mut(slot).map(|v| *v = value).is_some()
+            }
+            (DbValueIndex::String(slot), DbCell::Str(value)) => row
+                .string_values
+                .get_mut(slot)
+                .map(|v| *v = WolfString::new(value))
+                .is_some(),
+            _ => false,
+        }
+    }
+}
+
+/// Position of `name` (when given) among `names`.
+fn find_name<'a>(
+    name: Option<&str>,
+    mut names: impl Iterator<Item = &'a WolfString>,
+) -> Option<usize> {
+    let name = name?;
+    names.position(|candidate| candidate.as_str() == name)
+}
+
+/// Row `index` of `db_type`, growing the type with default rows up to it.
+fn row_mut(db_type: &mut DbType, index: usize) -> Option<&mut DbDataEntry> {
+    while db_type.data.len() <= index {
+        let mut int_values = Vec::new();
+        let mut string_values = Vec::new();
+        for field in &db_type.fields {
+            match field.value_index {
+                DbValueIndex::Int(slot) => {
+                    if int_values.len() <= slot {
+                        int_values.resize(slot + 1, 0);
+                    }
+                    int_values[slot] = i32::from_ne_bytes(field.default_value.to_ne_bytes());
+                }
+                DbValueIndex::String(slot) => {
+                    if string_values.len() <= slot {
+                        string_values.resize(slot + 1, WolfString::default());
+                    }
+                }
+                DbValueIndex::Unassigned => {}
+            }
+        }
+        db_type.data.push(DbDataEntry {
+            name: WolfString::default(),
+            int_values,
+            string_values,
+        });
+    }
+    db_type.data.get_mut(index)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::test_database;
+    use pretty_assertions::assert_eq;
+
+    fn at<'a>(type_name: &'a str, data: i32, field: &'a str) -> DbAddress<'a> {
+        DbAddress {
+            type_name: Some(type_name),
+            type_index: 99,
+            data_name: None,
+            data_index: data,
+            field_name: Some(field),
+            field_index: 99,
+        }
+    }
+
+    fn databases() -> Databases {
+        Databases {
+            variable: Some(test_database()),
+            user: Some(test_database()),
+            system: None,
+        }
+    }
+
+    #[test]
+    fn reads_cells_by_name_or_index() {
+        let dbs = databases();
+        let quantity = at("Owned Items", 1, "Owned Quantity");
+        assert_eq!(dbs.get(DbKind::Variable, &quantity), Some(DbCell::Int(3)));
+        let by_index = DbAddress {
+            type_name: None,
+            type_index: 0,
+            field_name: None,
+            field_index: 0,
+            ..quantity
+        };
+        assert_eq!(dbs.get(DbKind::Variable, &by_index), Some(DbCell::Int(3)));
+        let name = at("Items", 1, "Item Name");
+        assert_eq!(
+            dbs.get(DbKind::User, &name),
+            Some(DbCell::Str("Herb".into()))
+        );
+        // Unknown names fall back to the index; missing cells are None.
+        assert_eq!(dbs.get(DbKind::User, &at("Nope", 1, "Item Name")), None);
+        assert_eq!(dbs.get(DbKind::System, &quantity), None, "not loaded");
+        assert_eq!(dbs.get(DbKind::User, &at("Items", 2, "Item Name")), None);
+    }
+
+    #[test]
+    fn variable_rows_grow_on_write() {
+        let mut dbs = databases();
+        let bread = at("Owned Items", 17, "Owned Quantity");
+        // Past the 2 stored rows: the field default until written.
+        assert_eq!(dbs.get(DbKind::Variable, &bread), Some(DbCell::Int(0)));
+        assert!(dbs.set(DbKind::Variable, &bread, DbCell::Int(2)));
+        assert_eq!(dbs.get(DbKind::Variable, &bread), Some(DbCell::Int(2)));
+        assert_eq!(dbs.variable.as_ref().unwrap().types[0].data.len(), 18);
+        // Not in the user database, nor past the limit, nor the wrong kind.
+        assert!(!dbs.set(
+            DbKind::User,
+            &at("Items", 17, "Item Name"),
+            DbCell::Str("x".into())
+        ));
+        let far = at("Owned Items", 10_000, "Owned Quantity");
+        assert!(!dbs.set(DbKind::Variable, &far, DbCell::Int(1)));
+        assert!(!dbs.set(DbKind::Variable, &bread, DbCell::Str("x".into())));
+        let renamed = at("Items", 0, "Item Name");
+        assert!(dbs.set(DbKind::User, &renamed, DbCell::Str("Stone".into())));
+        assert_eq!(
+            dbs.get(DbKind::User, &renamed),
+            Some(DbCell::Str("Stone".into()))
+        );
+    }
+}
