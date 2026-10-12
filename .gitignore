@@ -17,6 +17,7 @@ claude.json
 .aider*
 .cursor/
 .cursorrules
+.claude/
 .cline/
 .agy/
 .gemini
