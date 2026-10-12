@@ -45,7 +45,7 @@ pub fn is_empty_tile(raw: u32, layer: usize) -> bool {
 /// Answers whether a character may take one step on a tile grid.
 pub trait CollisionWorld {
     /// Returns true if a character can exit `(from_x, from_y)` in `direction`
-    /// and enter the neighbouring tile.
+    /// and enter the neighbouring tile (diagonally adjacent for a diagonal).
     fn is_passable(&self, from_x: i32, from_y: i32, direction: Direction) -> bool;
 }
 
@@ -56,6 +56,12 @@ pub trait CollisionWorld {
 /// holding a non-empty, non-star tile decides; a cell with no such tile is open.
 /// Steps off the map, tiles whose slot the tileset does not define, and
 /// autotiles without an image file are blocked.
+///
+/// A diagonal step is open when one of its two L-shaped detours is: the
+/// horizontal step then the vertical one, or the vertical step then the
+/// horizontal one, each checked as cardinal steps. So the destination must be
+/// enterable and at least one of the two side tiles open: a diagonal between
+/// two wall corners is blocked. Provisional: not confirmed in Game.exe.
 #[derive(Debug, Clone, Copy)]
 pub struct MapCollision<'a> {
     pub map: &'a WolfMap,
@@ -125,18 +131,43 @@ impl<'a> MapCollision<'a> {
             Direction::Left => self.tileset.is_passable_left(slot),
             Direction::Right => self.tileset.is_passable_right(slot),
             Direction::Up => self.tileset.is_passable_up(slot),
+            // Tiles only have cardinal edges; diagonal steps cross two of
+            // them ([`Self::is_passable`]) and never ask for a corner.
+            Direction::DownLeft | Direction::DownRight | Direction::UpLeft | Direction::UpRight => {
+                false
+            }
         }
     }
-}
 
-impl CollisionWorld for MapCollision<'_> {
-    fn is_passable(&self, from_x: i32, from_y: i32, direction: Direction) -> bool {
+    /// A cardinal step: out through `direction`'s edge, in through the
+    /// opposite edge of the neighbour.
+    fn cardinal_step_open(&self, from_x: i32, from_y: i32, direction: Direction) -> bool {
         let (dx, dy) = direction.to_delta();
         let (Some(to_x), Some(to_y)) = (from_x.checked_add(dx), from_y.checked_add(dy)) else {
             return false;
         };
         self.edge_open(from_x, from_y, direction)
             && self.edge_open(to_x, to_y, direction.opposite())
+    }
+
+    /// Two cardinal steps, `first` then `second`.
+    fn detour_open(&self, from_x: i32, from_y: i32, first: Direction, second: Direction) -> bool {
+        let (dx, dy) = first.to_delta();
+        // The first step succeeding implies the corner tile is on the map.
+        self.cardinal_step_open(from_x, from_y, first)
+            && self.cardinal_step_open(from_x.saturating_add(dx), from_y.saturating_add(dy), second)
+    }
+}
+
+impl CollisionWorld for MapCollision<'_> {
+    fn is_passable(&self, from_x: i32, from_y: i32, direction: Direction) -> bool {
+        match direction.components() {
+            None => self.cardinal_step_open(from_x, from_y, direction),
+            Some((horizontal, vertical)) => {
+                self.detour_open(from_x, from_y, horizontal, vertical)
+                    || self.detour_open(from_x, from_y, vertical, horizontal)
+            }
+        }
     }
 }
 
@@ -405,5 +436,57 @@ mod tests {
         let world = MapCollision::new(&m, &t);
         assert!(!world.is_passable(0, 0, Direction::Right));
         assert!(!world.is_passable(1, 0, Direction::Left));
+    }
+
+    /// A 3 x 3 grid of `cells`, row-major.
+    fn grid(cells: [u32; 9]) -> WolfMap {
+        map(3, 3, &[&cells])
+    }
+
+    #[test]
+    fn diagonals_need_one_open_side() {
+        use Direction::*;
+        const F: u32 = FLOOR;
+        const W: u32 = WALL;
+        // Walls on both sides of (0, 0) -> (1, 1): a corner squeeze.
+        let squeeze = grid([F, W, F, W, F, F, F, F, F]);
+        assert!(!passable(&squeeze, (0, 0), DownRight));
+        assert!(!passable(&squeeze, (1, 1), UpLeft));
+        // One side open: allowed, around the wall corner.
+        let one_side = grid([F, W, F, F, F, F, F, F, F]);
+        assert!(passable(&one_side, (0, 0), DownRight));
+        assert!(passable(&one_side, (1, 1), UpLeft));
+        // Both open; or a wall diagonally beyond the destination.
+        let open = grid([F; 9]);
+        for d in Direction::DIAGONAL {
+            assert!(passable(&open, (1, 1), d), "{d:?}");
+        }
+        // The destination itself must be enterable.
+        let walled_target = grid([F, F, F, F, W, F, F, F, F]);
+        assert!(!passable(&walled_target, (0, 0), DownRight));
+        assert!(!passable(&walled_target, (2, 2), UpLeft));
+        assert!(passable(&walled_target, (0, 1), UpRight));
+    }
+
+    #[test]
+    fn diagonals_respect_edge_flags_and_bounds() {
+        use Direction::*;
+        const F: u32 = FLOOR;
+        const W: u32 = WALL;
+        // (1, 0) is a ledge: its bottom edge blocks, so the detour right then
+        // down fails; with (0, 1) a wall, so does the other one.
+        let ledge = grid([F, LEDGE, F, W, F, F, F, F, F]);
+        assert!(!passable(&ledge, (0, 0), DownRight));
+        // With (0, 1) open, the detour down then right avoids the ledge.
+        let ledge_side_open = grid([F, LEDGE, F, F, F, F, F, F, F]);
+        assert!(passable(&ledge_side_open, (0, 0), DownRight));
+        // Off the map, at every corner.
+        let open = grid([F; 9]);
+        assert!(!passable(&open, (0, 0), UpLeft));
+        assert!(!passable(&open, (0, 0), UpRight));
+        assert!(!passable(&open, (0, 0), DownLeft));
+        assert!(!passable(&open, (2, 2), DownRight));
+        assert!(!passable(&open, (i32::MAX, 0), DownRight));
+        assert!(!passable(&open, (i32::MIN, i32::MIN), UpLeft));
     }
 }

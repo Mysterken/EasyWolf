@@ -3,15 +3,9 @@
 //! Hosts (desktop, web, Android) translate their own events into an
 //! [`InputSnapshot`] each tick; the core never sees platform input types.
 
-use crate::direction::Direction;
+use std::cmp::Ordering;
 
-/// Resolution order when perpendicular directions are held together.
-const DIRECTION_PRIORITY: [Direction; 4] = [
-    Direction::Down,
-    Direction::Left,
-    Direction::Right,
-    Direction::Up,
-];
+use crate::direction::Direction;
 
 /// Held state of every logical button for a single game tick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -29,23 +23,26 @@ pub struct InputSnapshot {
 }
 
 impl InputSnapshot {
+    /// True if `direction`'s key is held; for a diagonal, both of its
+    /// cardinal keys.
     pub fn is_held(&self, direction: Direction) -> bool {
-        match direction {
-            Direction::Down => self.down,
-            Direction::Left => self.left,
-            Direction::Right => self.right,
-            Direction::Up => self.up,
-        }
+        let key = |delta: i32, negative: bool, positive: bool| match delta.cmp(&0) {
+            Ordering::Less => negative,
+            Ordering::Equal => true,
+            Ordering::Greater => positive,
+        };
+        let (dx, dy) = direction.to_delta();
+        key(dx, self.left, self.right) && key(dy, self.up, self.down)
     }
 
-    /// The single direction to move in, or `None` when idle.
+    /// The direction to move in, or `None` when idle.
     ///
-    /// Opposing directions held together cancel out; among the rest,
-    /// Down > Left > Right > Up.
+    /// Each axis nets out on its own (left + right, or up + down, cancel), and
+    /// the remaining horizontal and vertical parts combine: a perpendicular
+    /// pair gives a diagonal.
     pub fn direction(&self) -> Option<Direction> {
-        DIRECTION_PRIORITY
-            .into_iter()
-            .find(|&d| self.is_held(d) && !self.is_held(d.opposite()))
+        let axis = |negative: bool, positive: bool| i32::from(positive) - i32::from(negative);
+        Direction::from_delta(axis(self.left, self.right), axis(self.up, self.down))
     }
 }
 
@@ -57,12 +54,11 @@ mod tests {
     fn held(directions: &[Direction]) -> InputSnapshot {
         let mut input = InputSnapshot::default();
         for d in directions {
-            match d {
-                Direction::Down => input.down = true,
-                Direction::Left => input.left = true,
-                Direction::Right => input.right = true,
-                Direction::Up => input.up = true,
-            }
+            let (dx, dy) = d.to_delta();
+            input.left |= dx < 0;
+            input.right |= dx > 0;
+            input.up |= dy < 0;
+            input.down |= dy > 0;
         }
         input
     }
@@ -82,6 +78,7 @@ mod tests {
 
     #[test]
     fn single_directions() {
+        // Every direction, diagonals included, reads back from its own keys.
         for d in Direction::ALL {
             assert_eq!(held(&[d]).direction(), Some(d));
         }
@@ -96,14 +93,24 @@ mod tests {
         // A cancelled axis leaves the other one in charge.
         assert_eq!(held(&[Up, Down, Right]).direction(), Some(Right));
         assert_eq!(held(&[Left, Right, Up]).direction(), Some(Up));
+        assert_eq!(held(&[UpLeft, DownLeft]).direction(), Some(Left));
     }
 
     #[test]
-    fn perpendicular_priority() {
+    fn perpendicular_keys_move_diagonally() {
         use Direction::*;
-        assert_eq!(held(&[Down, Left]).direction(), Some(Down));
-        assert_eq!(held(&[Down, Right]).direction(), Some(Down));
-        assert_eq!(held(&[Left, Up]).direction(), Some(Left));
-        assert_eq!(held(&[Right, Up]).direction(), Some(Right));
+        assert_eq!(held(&[Down, Left]).direction(), Some(DownLeft));
+        assert_eq!(held(&[Down, Right]).direction(), Some(DownRight));
+        assert_eq!(held(&[Left, Up]).direction(), Some(UpLeft));
+        assert_eq!(held(&[Right, Up]).direction(), Some(UpRight));
+    }
+
+    #[test]
+    fn diagonals_are_held_through_both_keys() {
+        use Direction::*;
+        let input = held(&[Down, Right]);
+        assert!(input.is_held(DownRight) && input.is_held(Down) && input.is_held(Right));
+        assert!(!input.is_held(DownLeft) && !input.is_held(UpRight) && !input.is_held(Up));
+        assert!(!held(&[Down]).is_held(DownRight));
     }
 }

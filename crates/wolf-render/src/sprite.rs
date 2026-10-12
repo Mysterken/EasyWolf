@@ -56,18 +56,8 @@ impl SheetFacing {
 
     /// The facing of a numpad direction (`2` down, `4` left, `6` right,
     /// `8` up; `1`, `3`, `7`, `9` diagonals). Other values face down.
-    pub const fn from_numpad(direction: u8) -> Self {
-        let (row, diagonal) = match direction {
-            4 => (1, false),
-            6 => (2, false),
-            8 => (3, false),
-            1 => (0, true),
-            3 => (1, true),
-            7 => (2, true),
-            9 => (3, true),
-            _ => (0, false),
-        };
-        Self { row, diagonal }
+    pub fn from_numpad(direction: u8) -> Self {
+        Direction::from_numpad(direction).unwrap_or_default().into()
     }
 
     /// The row drawn from a 3-column sheet, which has no diagonal half: a
@@ -87,7 +77,8 @@ impl SheetFacing {
 
 impl From<Direction> for SheetFacing {
     fn from(direction: Direction) -> Self {
-        Self::cardinal(direction.sprite_row())
+        let (diagonal, row) = direction.sheet_facing();
+        Self { row, diagonal }
     }
 }
 
@@ -193,7 +184,7 @@ mod tests {
     #[test]
     fn slices_frames_for_every_facing_and_column() {
         // A 72 x 128 sheet: 24 x 32 frames.
-        for direction in Direction::ALL {
+        for direction in Direction::CARDINAL {
             for column in 0..3u32 {
                 let row = direction.sprite_row();
                 let rect = frame_rect(72, 128, column as usize, row).unwrap();
@@ -254,7 +245,7 @@ mod tests {
     #[test]
     fn slices_6_column_sheets_from_the_left_half() {
         // 84 x 84 (Chara_Hero1_USM): 14 x 21 frames, not 28-wide pairs.
-        for direction in Direction::ALL {
+        for direction in Direction::CARDINAL {
             for column in 0..3u32 {
                 let row = u32::try_from(direction.sprite_row()).unwrap();
                 let rect = frame_rect(84, 84, column as usize, row as usize).unwrap();
@@ -306,6 +297,32 @@ mod tests {
         let row: Vec<_> = (0..4).map(|x| fb.get_pixel(x, 3).unwrap()).collect();
         let frame = Color::rgb(1, 0, 7);
         assert_eq!(row, vec![Color::BLACK, frame, frame, Color::BLACK]);
+    }
+
+    #[test]
+    fn draws_diagonal_player_facings_from_the_right_half() {
+        // 6 x 4 frames of 2 x 2; frame (col, row) is rgb(col, row, 7).
+        let pixels = (0..8)
+            .flat_map(|y: u8| (0..12).map(move |x: u8| Color::rgb(x / 2, y / 2, 7)))
+            .collect();
+        let sheet = Texture::from_rgba(12, 8, pixels).unwrap();
+        for (facing, row) in [
+            (Direction::DownLeft, 0),
+            (Direction::DownRight, 1),
+            (Direction::UpLeft, 2),
+            (Direction::UpRight, 3),
+        ] {
+            let mut player = Player::new(0, 0);
+            player.facing = facing;
+            let mut fb = FrameBuffer::new(4, 4);
+            draw_player(&mut fb, &Camera2D::new(4, 4), &player, &sheet, 4);
+            // Neutral column of the right half: sheet column 4.
+            assert_eq!(
+                fb.get_pixel(1, 3),
+                Some(Color::rgb(4, row, 7)),
+                "{facing:?}"
+            );
+        }
     }
 
     #[test]

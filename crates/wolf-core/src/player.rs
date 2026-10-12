@@ -127,18 +127,25 @@ impl Player {
     }
 
     /// Faces `direction` and starts a step if the way is open; a blocked step
-    /// turns the player in place.
+    /// turns the player in place. A blocked diagonal slides along whichever
+    /// of its cardinal parts is open (vertical first), facing that way.
     fn try_step<C: CollisionWorld>(&mut self, direction: Direction, run: bool, collision: &C) {
         self.facing = direction;
-        let (dx, dy) = direction.to_delta();
-        let (Some(target_x), Some(target_y)) =
-            (self.tile_x.checked_add(dx), self.tile_y.checked_add(dy))
-        else {
+        let slides = direction
+            .components()
+            .map(|(horizontal, vertical)| [vertical, horizontal]);
+        let mut candidates = std::iter::once(direction).chain(slides.into_iter().flatten());
+        let Some((step, target_x, target_y)) = candidates.find_map(|step| {
+            let (dx, dy) = step.to_delta();
+            let target_x = self.tile_x.checked_add(dx)?;
+            let target_y = self.tile_y.checked_add(dy)?;
+            collision
+                .is_passable(self.tile_x, self.tile_y, step)
+                .then_some((step, target_x, target_y))
+        }) else {
             return;
         };
-        if !collision.is_passable(self.tile_x, self.tile_y, direction) {
-            return;
-        }
+        self.facing = step;
         self.target_x = target_x;
         self.target_y = target_y;
         self.is_moving = true;
@@ -184,15 +191,16 @@ mod tests {
         }
     }
 
+    /// Holds `direction`'s keys (both of them for a diagonal).
     fn hold(direction: Direction) -> InputSnapshot {
-        let mut input = InputSnapshot::default();
-        match direction {
-            Direction::Down => input.down = true,
-            Direction::Left => input.left = true,
-            Direction::Right => input.right = true,
-            Direction::Up => input.up = true,
+        let (dx, dy) = direction.to_delta();
+        InputSnapshot {
+            left: dx < 0,
+            right: dx > 0,
+            up: dy < 0,
+            down: dy > 0,
+            ..InputSnapshot::default()
         }
-        input
     }
 
     const IDLE: InputSnapshot = InputSnapshot {
@@ -447,5 +455,103 @@ mod tests {
         player.cancel_step();
         assert!(player.is_moving);
         assert_eq!(player.target_x, 2);
+    }
+
+    #[test]
+    fn walks_diagonally_one_tile_per_step() {
+        let mut player = Player::new(3, 3);
+        ticks(&mut player, hold(Direction::DownRight), 1, &open_grid());
+        assert_eq!(
+            (player.is_moving, player.facing),
+            (true, Direction::DownRight)
+        );
+        assert_eq!((player.target_x, player.target_y), (4, 4));
+        // Halfway: both axes interpolate together.
+        ticks(&mut player, hold(Direction::DownRight), 4, &open_grid());
+        assert_eq!(player.render_position(16.0), (56.0, 56.0));
+        // Released: the step completes after `step_duration` ticks in all.
+        ticks(
+            &mut player,
+            IDLE,
+            usize::from(DEFAULT_WALK_TICKS) - 4,
+            &open_grid(),
+        );
+        assert_eq!(
+            (player.tile_x, player.tile_y, player.is_moving),
+            (4, 4, false)
+        );
+        assert_eq!(player.facing, Direction::DownRight);
+
+        for d in Direction::DIAGONAL {
+            let mut player = Player::new(5, 5);
+            ticks(
+                &mut player,
+                hold(d),
+                usize::from(DEFAULT_WALK_TICKS) + 1,
+                &open_grid(),
+            );
+            let (dx, dy) = d.to_delta();
+            assert_eq!((player.tile_x, player.tile_y), (5 + dx, 5 + dy), "{d:?}");
+        }
+    }
+
+    #[test]
+    fn blocked_diagonals_slide_along_the_open_axis() {
+        // Down-right of (3, 3) is a wall: slide down (vertical first).
+        let world = Grid {
+            walls: vec![(4, 4)],
+            ..open_grid()
+        };
+        let mut player = Player::new(3, 3);
+        ticks(&mut player, hold(Direction::DownRight), 1, &world);
+        assert_eq!((player.target_x, player.target_y), (3, 4));
+        assert_eq!(player.facing, Direction::Down);
+        // The vertical part blocked too: slide right.
+        let world = Grid {
+            walls: vec![(4, 4), (3, 4)],
+            ..open_grid()
+        };
+        let mut player = Player::new(3, 3);
+        ticks(&mut player, hold(Direction::DownRight), 1, &world);
+        assert_eq!((player.target_x, player.target_y), (4, 3));
+        assert_eq!(player.facing, Direction::Right);
+        // Everything blocked: turn to face the diagonal in place.
+        let world = Grid {
+            walls: vec![(4, 4), (3, 4), (4, 3)],
+            ..open_grid()
+        };
+        let mut player = Player::new(3, 3);
+        ticks(&mut player, hold(Direction::DownRight), 3, &world);
+        assert_eq!(
+            (player.is_moving, player.facing),
+            (false, Direction::DownRight)
+        );
+    }
+
+    #[test]
+    fn corner_squeezes_stop_diagonal_movement() {
+        // Walls left of and below (1, 0); its down-left neighbour (0, 1) is
+        // floor, but the two wall corners meet between them.
+        const FLOOR: u32 = 1;
+        const WALL: u32 = 2;
+        #[rustfmt::skip]
+        let ground = [
+            WALL, FLOOR, FLOOR,
+            FLOOR, WALL, FLOOR,
+        ];
+        let m = map(3, 2, &[&ground, &[0; 6], &[u32::MAX; 6]]);
+        let t = tileset(&[(WALL, ALL_BLOCKED)]);
+        let world = MapCollision::new(&m, &t);
+        let mut player = Player::new(0, 1);
+        ticks(&mut player, hold(Direction::UpRight), 20, &world);
+        assert_eq!(
+            (player.tile_x, player.tile_y, player.is_moving),
+            (0, 1, false)
+        );
+        assert_eq!(player.facing, Direction::UpRight);
+        // From (1, 0) the other way round, the same.
+        let mut player = Player::new(1, 0);
+        ticks(&mut player, hold(Direction::DownLeft), 20, &world);
+        assert_eq!((player.tile_x, player.tile_y), (1, 0));
     }
 }
