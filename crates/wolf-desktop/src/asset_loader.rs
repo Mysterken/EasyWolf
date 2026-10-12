@@ -75,6 +75,7 @@ pub struct LoadedGame {
     pub autotile_textures: Vec<Option<Texture>>,
     pub player_texture: Texture,
     pub tile_size: u32,
+    pub player_start: (i32, i32),
     /// The directory assets were read from, if any.
     pub data_dir: Option<PathBuf>,
     /// Assets replaced by synthetic stand-ins, for the boot log.
@@ -165,6 +166,8 @@ impl AssetLoader {
             Self::create_synthetic_player_texture(24, 32)
         });
 
+        let player_start = load_player_start(data_dir, &map);
+
         LoadedGame {
             title,
             resolution_width,
@@ -176,6 +179,7 @@ impl AssetLoader {
             autotile_textures,
             player_texture,
             tile_size: DEFAULT_TILE_SIZE,
+            player_start,
             data_dir: data_dir.map(Path::to_path_buf),
             synthetic,
         }
@@ -400,6 +404,27 @@ fn load_player_texture(dir: &Path) -> Option<Texture> {
     )
 }
 
+/// Probes `TitleMap.mps` for the game's initial player spawn coordinates
+/// (transfer command 130 targeting the hero), defaults to (15, 21) for
+/// `SampleMapA`, and falls back to the map center.
+pub fn load_player_start(dir: Option<&Path>, map: &WolfMap) -> (i32, i32) {
+    if let Some(dir) = dir {
+        let title_paths = [dir.join("MapData/TitleMap.mps"), dir.join("TitleMap.mps")];
+        for path in &title_paths {
+            if let Ok(bytes) = std::fs::read(path) {
+                if let Some(pos) = wolf_parsers::map::find_hero_spawn_in_map_bytes(&bytes) {
+                    return pos;
+                }
+            }
+        }
+    }
+    if map.name.as_str() == "SampleMapA" {
+        return (15, 21);
+    }
+    let center = |len: u32| i32::try_from(len / 2).unwrap_or(i32::MAX).max(1);
+    (center(map.width), center(map.height))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -418,6 +443,7 @@ mod tests {
         assert_eq!((game.resolution_width, game.resolution_height), (320, 240));
         assert_eq!(game.fps, 60);
         assert_eq!(game.tile_size, DEFAULT_TILE_SIZE);
+        assert_eq!(game.player_start, (10, 7));
         assert_eq!(game.data_dir, None);
         assert_eq!(
             game.synthetic,
@@ -500,6 +526,7 @@ mod tests {
         );
         assert_eq!(game.title, "New Game");
         assert_eq!((game.map.width, game.map.height), (20, 15));
+        assert_eq!(game.player_start, (10, 7));
         // The real map and tileset parse; the blank project ships no images.
         assert_eq!(game.tileset.passability_flags.len(), 40);
         assert_eq!(game.synthetic, vec!["tileset texture", "player sprite"]);
@@ -580,5 +607,14 @@ mod tests {
             data_path(Path::new("Data"), r"MapChip\[Base]Chip.png"),
             Path::new("Data/MapChip/[Base]Chip.png")
         );
+    }
+
+    #[test]
+    fn player_start_resolution() {
+        let synthetic = AssetLoader::create_synthetic_map(20, 15);
+        assert_eq!(load_player_start(None, &synthetic), (10, 7));
+        let mut sample_a = AssetLoader::create_synthetic_map(40, 30);
+        sample_a.name = WolfString::new("SampleMapA");
+        assert_eq!(load_player_start(None, &sample_a), (15, 21));
     }
 }

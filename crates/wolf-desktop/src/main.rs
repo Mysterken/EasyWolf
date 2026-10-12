@@ -52,6 +52,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "  Map size:    {}x{} (layers: {})",
         loaded.map.width, loaded.map.height, loaded.map.layer_count
     );
+    println!(
+        "  Spawn point: ({}, {})",
+        loaded.player_start.0, loaded.player_start.1
+    );
 
     let title = loaded.title.clone();
     let fps = loaded.fps;

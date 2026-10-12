@@ -161,6 +161,36 @@ impl WolfMap {
     }
 }
 
+/// Searches a `.mps` map file's payload for a hero map-transfer event command
+/// (command 130 targeting the hero `-1`), returning the `(x, y)` target coordinates
+/// if found (such as the opening transfer in `TitleMap.mps`).
+pub fn find_hero_spawn_in_map_bytes(bytes: &[u8]) -> Option<(i32, i32)> {
+    if bytes.len() < 25 {
+        return None;
+    }
+    if bytes[..10] != MAP_HEADER_PREFIX || bytes[10..16] != MAP_MAGIC {
+        return None;
+    }
+    let version = u32::from_le_bytes(bytes.get(20..24)?.try_into().ok()?);
+    let mut reader = Cursor::new(bytes);
+    reader.set_position(25);
+    let payload = if version >= VERSION_COMPRESSED {
+        read_lz4_envelope(&mut reader, FILE).ok()?
+    } else {
+        bytes.get(25..)?.to_vec()
+    };
+    for window in payload.windows(16) {
+        let cid = u32::from_le_bytes(window[0..4].try_into().ok()?);
+        let target = i32::from_le_bytes(window[4..8].try_into().ok()?);
+        if cid == 130 && target == -1 {
+            let x = i32::from_le_bytes(window[8..12].try_into().ok()?);
+            let y = i32::from_le_bytes(window[12..16].try_into().ok()?);
+            return Some((x, y));
+        }
+    }
+    None
+}
+
 /// Skips the event section, which is not decoded yet, leaving `p` on the
 /// footer: the payload's last byte. The section must start with an event
 /// marker, which also confirms the tile grid was consumed exactly.
@@ -422,5 +452,17 @@ mod tests {
             matches!(result, Err(ParserError::InvalidMagic { .. })),
             "{result:?}"
         );
+    }
+
+    #[test]
+    fn extracts_hero_transfer_spawn() {
+        let mut events = vec![EVENT_MARKER];
+        events.extend_from_slice(&130u32.to_le_bytes());
+        events.extend_from_slice(&(-1i32).to_le_bytes());
+        events.extend_from_slice(&15i32.to_le_bytes());
+        events.extend_from_slice(&21i32.to_le_bytes());
+        let map_bytes = map_with_events(1, &events, MAP_FOOTER_BYTE);
+        assert_eq!(find_hero_spawn_in_map_bytes(&map_bytes), Some((15, 21)));
+        assert_eq!(find_hero_spawn_in_map_bytes(b"invalid"), None);
     }
 }
