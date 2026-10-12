@@ -10,15 +10,15 @@
 //! pages, numeric defaults, `0x90`, color, 100 CSELF names, `0x91`, return variable
 //! name, then `0x91` (no return value) or `0x92` + return value + `0x92`.
 //!
-//! Each command: `param_count: u8`, opcode `u32`, `param_count - 1` int args,
-//! branch depth `u8`, `u8` string count + strings, route flag `u8` (`1` = a
-//! [`MovementRoute`] follows), `0x00` footer.
+//! The command stream is decoded by [`crate::command`].
 
 use std::io::{Cursor, Read, Seek};
 
-use binrw::{BinRead, Endian};
+use binrw::BinRead;
 
 use crate::bounded::{read_count, read_lz4_envelope};
+use crate::command::{CommandFooter, Payload, read_command, read_i32s, read_str, read_strs};
+pub use crate::command::{EventCommand, MovementRoute, ROUTE_COMMAND_TERMINATOR, RouteCommand};
 use crate::error::{ParserError, ParserResult};
 use crate::text::{WolfEncoding, WolfString};
 
@@ -32,7 +32,6 @@ pub const COMMON_EVENT_SEP2: u8 = 0x90;
 pub const COMMON_EVENT_SEP3: u8 = 0x91;
 pub const COMMON_EVENT_SEP4: u8 = 0x92;
 pub const COMMON_EVENT_FOOTER_BYTE: u8 = 0x92;
-pub const ROUTE_COMMAND_TERMINATOR: [u8; 2] = [0x01, 0x00];
 
 const FILE: &str = "CommonEvent.dat";
 
@@ -41,12 +40,7 @@ const MAX_COMMON_EVENTS: usize = 10_000;
 const MAX_COMMANDS: usize = 100_000;
 const MAX_STRINGS: usize = 10_000;
 const MAX_INTS: usize = 10_000;
-const MAX_ROUTE_COMMANDS: usize = 10_000;
 const CSELF_COUNT: usize = 100;
-
-const COMMAND_FOOTER_BYTE: u8 = 0x00;
-const ROUTE_ABSENT: u8 = 0;
-const ROUTE_PRESENT: u8 = 1;
 
 /// Trigger condition for a Common Event (low nibble of the condition flags).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,48 +50,6 @@ pub enum CommonEventTrigger {
     Parallel,
     ParallelAlways,
     Unknown(u8),
-}
-
-/// A movement route command embedded inside an event command.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RouteCommand {
-    pub id: u8,
-    pub args: Vec<i32>,
-}
-
-/// Movement route data attached to movement event commands (e.g. opcode 201).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MovementRoute {
-    pub unknown: [u8; 5],
-    pub flags: u8,
-    pub commands: Vec<RouteCommand>,
-}
-
-/// A single bytecode event command in a Common Event.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EventCommand {
-    pub command_type: u32,
-    pub int_args: Vec<i32>,
-    pub branch_depth: u8,
-    pub str_args: Vec<WolfString>,
-    pub route: Option<MovementRoute>,
-}
-
-impl EventCommand {
-    /// True for an empty editor line: opcode 0 with no arguments.
-    pub fn is_blank(&self) -> bool {
-        self.command_type == 0 && self.int_args.is_empty() && self.str_args.is_empty()
-    }
-
-    fn blank() -> Self {
-        Self {
-            command_type: 0,
-            int_args: Vec::new(),
-            branch_depth: 0,
-            str_args: Vec::new(),
-            route: None,
-        }
-    }
 }
 
 /// Return value configuration for a Common Event.
@@ -223,8 +175,6 @@ impl WolfCommonEventData {
     }
 }
 
-type Payload<'a> = Cursor<&'a [u8]>;
-
 fn read_event(p: &mut Payload<'_>, encoding: WolfEncoding) -> ParserResult<CommonEvent> {
     expect_byte(u8::read_le(p)?, COMMON_EVENT_HEADER_BYTE)?;
 
@@ -238,7 +188,7 @@ fn read_event(p: &mut Payload<'_>, encoding: WolfEncoding) -> ParserResult<Commo
 
     let command_count = read_count(p, FILE, "command count", MAX_COMMANDS)?;
     let commands = (0..command_count)
-        .map(|_| read_command(p, encoding))
+        .map(|_| read_command(p, FILE, encoding, CommandFooter::Present))
         .collect::<ParserResult<Vec<_>>>()?;
 
     let description = read_str(p, encoding)?;
@@ -317,105 +267,14 @@ fn read_event(p: &mut Payload<'_>, encoding: WolfEncoding) -> ParserResult<Commo
     })
 }
 
-fn read_command(p: &mut Payload<'_>, encoding: WolfEncoding) -> ParserResult<EventCommand> {
-    let param_count = u8::read_le(p)?;
-    if param_count == 0 {
-        // Not seen in editor output, where a blank line is a 1-parameter opcode 0;
-        // accepted as a bare `[0x00, 0x00]` blank line.
-        expect_byte(u8::read_le(p)?, COMMAND_FOOTER_BYTE)?;
-        return Ok(EventCommand::blank());
-    }
-
-    let command_type = u32::read_le(p)?;
-    let int_args = read_i32s(p, usize::from(param_count - 1))?;
-    let branch_depth = u8::read_le(p)?;
-    let string_count = u8::read_le(p)?;
-    let str_args = read_strs(p, usize::from(string_count), encoding)?;
-
-    let route = match u8::read_le(p)? {
-        ROUTE_ABSENT => None,
-        ROUTE_PRESENT => Some(read_route(p)?),
-        other => {
-            return Err(ParserError::CorruptedData {
-                file: FILE,
-                details: format!("Invalid has_route indicator: {other:#04X}"),
-            });
-        }
-    };
-    expect_byte(u8::read_le(p)?, COMMAND_FOOTER_BYTE)?;
-
-    Ok(EventCommand {
-        command_type,
-        int_args,
-        branch_depth,
-        str_args,
-        route,
-    })
-}
-
-fn read_route(p: &mut Payload<'_>) -> ParserResult<MovementRoute> {
-    let mut unknown = [0u8; 5];
-    p.read_exact(&mut unknown)?;
-    let flags = u8::read_le(p)?;
-
-    let command_count = read_count(p, FILE, "route command count", MAX_ROUTE_COMMANDS)?;
-    let commands = (0..command_count)
-        .map(|_| {
-            let id = u8::read_le(p)?;
-            let arg_count = u8::read_le(p)?;
-            let args = read_i32s(p, usize::from(arg_count))?;
-            let mut terminator = [0u8; 2];
-            p.read_exact(&mut terminator)?;
-            if terminator != ROUTE_COMMAND_TERMINATOR {
-                return Err(ParserError::InvalidMagic {
-                    file: FILE,
-                    expected: format!("{ROUTE_COMMAND_TERMINATOR:02X?}"),
-                    found: format!("{terminator:02X?}"),
-                });
-            }
-            Ok(RouteCommand { id, args })
-        })
-        .collect::<ParserResult<Vec<_>>>()?;
-
-    Ok(MovementRoute {
-        unknown,
-        flags,
-        commands,
-    })
-}
-
 fn expect_byte(found: u8, expected: u8) -> ParserResult<()> {
-    if found != expected {
-        return Err(ParserError::InvalidMagic {
-            file: FILE,
-            expected: format!("{expected:#04X}"),
-            found: format!("{found:#04X}"),
-        });
-    }
-    Ok(())
-}
-
-fn read_str(p: &mut Payload<'_>, encoding: WolfEncoding) -> ParserResult<WolfString> {
-    Ok(WolfString::read_with_encoding(p, Endian::Little, encoding)?)
-}
-
-/// Reads `count` strings; `count` must already be bounded by the caller.
-fn read_strs(
-    p: &mut Payload<'_>,
-    count: usize,
-    encoding: WolfEncoding,
-) -> ParserResult<Vec<WolfString>> {
-    (0..count).map(|_| read_str(p, encoding)).collect()
-}
-
-/// Reads `count` `i32`s; `count` must already be bounded by the caller.
-fn read_i32s(p: &mut Payload<'_>, count: usize) -> ParserResult<Vec<i32>> {
-    (0..count).map(|_| Ok(i32::read_le(p)?)).collect()
+    crate::command::expect_byte(FILE, found, expected)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::command::{COMMAND_FOOTER_BYTE, ROUTE_ABSENT, ROUTE_PRESENT};
     use pretty_assertions::assert_eq;
 
     /// "マップ" in Shift-JIS.

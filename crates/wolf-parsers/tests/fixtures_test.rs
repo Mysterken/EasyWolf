@@ -37,7 +37,83 @@ fn blank_project_sample_map() {
     assert_eq!(map.height, 15);
     assert_eq!(map.layer_count, 3);
     assert!(map.tiles.is_empty());
+    assert!(map.events.is_empty());
     assert_eq!(map.footer_byte, 0x66);
+}
+
+/// The WOLF RPG Editor Sample Game's maps (`.targets/wolf_game`, not checked
+/// in). Skipped when absent.
+#[test]
+fn sample_game_map_events() {
+    let dir =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/wolf_game/Data/MapData");
+    if !dir.is_dir() {
+        eprintln!("skipped: {} not found", dir.display());
+        return;
+    }
+    let load = |name: &str| {
+        let bytes = std::fs::read(dir.join(name)).expect("read map");
+        (WolfMap::from_bytes(&bytes).expect("parse map"), bytes)
+    };
+
+    let (title, title_bytes) = load("TitleMap.mps");
+    assert_eq!(title.events.len(), 1);
+    let event = &title.events[0];
+    assert_eq!(event.name.as_str(), "Title Event");
+    assert_eq!((event.x, event.y), (10, 7));
+    assert_eq!(event.pages[0].trigger_type, 1); // autorun
+    // The parsed hero transfer agrees with the byte scan.
+    let transfer = event.pages[0]
+        .commands
+        .iter()
+        .find(|c| c.command_type == 130 && c.int_args.first() == Some(&-1))
+        .expect("hero transfer");
+    assert_eq!(
+        wolf_parsers::map::find_hero_spawn_in_map_bytes(&title_bytes),
+        Some((transfer.int_args[1], transfer.int_args[2]))
+    );
+
+    let (town, _) = load("SampleMapA.mps");
+    assert_eq!(town.events.len(), 24);
+    let ids: Vec<u32> = town.events.iter().map(|e| e.id).collect();
+    assert_eq!(ids, (0..24).collect::<Vec<_>>());
+    let chicken = &town.events[0];
+    assert_eq!(chicken.name.as_str(), "Yuichi");
+    assert_eq!((chicken.x, chicken.y), (9, 15));
+    let page = &chicken.pages[0];
+    assert_eq!(page.graphic_tile_id, -1);
+    assert_eq!(page.graphic_name.as_str(), "CharaChip/Animal_Chicken.png");
+    assert_eq!((page.direction, page.opacity), (6, 255));
+    let goblin = town
+        .events
+        .iter()
+        .find(|e| e.name.as_str() == "Auto-Move Goblin");
+    let goblin = &goblin.expect("goblin").pages[0];
+    assert_eq!(goblin.move_type, 1); // custom route
+    assert_eq!(goblin.route.len(), 5);
+
+    let (dungeon, _) = load("Dungeon.mps");
+    let chest = dungeon.events.iter().find(|e| e.name.as_str() == "Chest");
+    let tiles: Vec<i32> = chest
+        .expect("chest")
+        .pages
+        .iter()
+        .map(|p| p.graphic_tile_id)
+        .collect();
+    assert_eq!(tiles, vec![862, 870]);
+    let encounter = dungeon
+        .events
+        .iter()
+        .find(|e| e.name.as_str() == "Enemy Encounter");
+    let encounter = &encounter.expect("encounter").pages[0];
+    assert_eq!(encounter.trigger_type, 3); // player touch
+    assert_eq!(
+        (encounter.contact_width, encounter.contact_height),
+        (33, 22)
+    );
+
+    let (field, _) = load("SampleMapB.mps");
+    assert_eq!(field.events.len(), 6);
 }
 
 #[test]
