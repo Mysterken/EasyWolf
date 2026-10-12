@@ -18,7 +18,8 @@ pub const BASE_TILESET_COLUMNS: u32 = 8;
 /// strip, horizontal strip, inner corner, solid center.
 pub const AUTOTILE_ROWS: u32 = 5;
 
-/// Which tiles a layer pass draws, by the tileset's star (drawn-above) attribute.
+/// Which tiles a layer pass draws, by the tileset's star (★) and triangle (▲)
+/// drawn-above attributes ([`WolfTileSet::is_drawn_above_characters`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StarFilter {
     /// Ground, walls and low decorations, drawn under characters.
@@ -173,7 +174,7 @@ pub fn render_layer(
                 continue;
             }
             let slot = MapCollision::tile_slot(raw);
-            if !filter.accepts(view.tileset.is_star_above(slot)) {
+            if !filter.accepts(view.tileset.is_drawn_above_characters(slot)) {
                 continue;
             }
 
@@ -224,7 +225,7 @@ mod tests {
         autotile_color, autotile_texture, solid_tiles_texture, test_map, test_tileset,
     };
     use pretty_assertions::assert_eq;
-    use wolf_core::collision::{BLANK_AUTOTILE_ID, DEFAULT_AUTOTILE_ID};
+    use wolf_core::collision::{BASE_TILE_SLOT_OFFSET, BLANK_AUTOTILE_ID, DEFAULT_AUTOTILE_ID};
     use wolf_parsers::tileset::passability::STAR_ABOVE;
 
     #[test]
@@ -304,6 +305,30 @@ mod tests {
             Some(Color::BLUE),
             "star drawn in pass 3"
         );
+    }
+
+    #[test]
+    fn triangle_tiles_are_drawn_in_the_star_pass() {
+        // Tile 3 (red) carries the sample game's tree-canopy flags: the ▲
+        // attribute plus passability from the layer below (0x300).
+        let map = test_map(1, 1, &[&[3]]);
+        let mut tileset = test_tileset();
+        tileset.passability_flags[BASE_TILE_SLOT_OFFSET + 3] = 0x300;
+        let texture = solid_tiles_texture(4);
+        let view = TileMapView {
+            map: &map,
+            tileset: &tileset,
+            texture: &texture,
+            autotile_textures: &[],
+            autotile_frame: 0,
+            tile_size: 4,
+        };
+        let camera = Camera2D::new(4, 4);
+        let mut fb = FrameBuffer::new(4, 4);
+        render_layer(&mut fb, &camera, &view, 0, StarFilter::NonStarOnly);
+        assert_eq!(fb.get_pixel(0, 0), Some(Color::BLACK), "skipped in pass 1");
+        render_layer(&mut fb, &camera, &view, 0, StarFilter::StarOnly);
+        assert_eq!(fb.get_pixel(0, 0), Some(Color::RED), "drawn in pass 3");
     }
 
     /// The color of each quarter of a `tile`-sized tile drawn at the origin,

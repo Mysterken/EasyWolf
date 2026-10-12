@@ -49,6 +49,10 @@ pub mod passability {
     pub const SQUARE: u32 = 0x40;
     /// The player can talk to events across this tile.
     pub const COUNTER: u32 = 0x80;
+    /// Drawn above characters standing on or behind it (the editor's ▲).
+    /// The sample tileset sets it on tree canopies and pillar shafts, which
+    /// sit above an impassable base chip.
+    pub const TRIANGLE_ABOVE: u32 = 0x100;
     pub const DOWN_ARROW: u32 = 0x4000;
     pub const BUSH_TRIANGLE: u32 = 0x8000;
 }
@@ -84,6 +88,14 @@ impl WolfTileSet {
 
     pub fn is_star_above(&self, tile_id: usize) -> bool {
         self.has_attribute(tile_id, passability::STAR_ABOVE)
+    }
+
+    /// True if the tile is drawn over characters: a star (★) or triangle (▲) tile.
+    pub fn is_drawn_above_characters(&self, tile_id: usize) -> bool {
+        self.has_attribute(
+            tile_id,
+            passability::STAR_ABOVE | passability::TRIANGLE_ABOVE,
+        )
     }
 
     pub fn is_counter(&self, tile_id: usize) -> bool {
@@ -444,5 +456,21 @@ mod tests {
         assert!(!t.is_star_above(5) && !t.is_counter(5));
         assert_eq!(t.tag_number(4), Some(4));
         assert_eq!(t.tag_number(5), None);
+    }
+
+    #[test]
+    fn star_and_triangle_tiles_are_drawn_above_characters() {
+        // The sample game's flags: a pillar top (★ | 0x200), a tree canopy
+        // (▲ | 0x200), a trunk, a flower (0x200) and grass.
+        let t = WolfTileSet {
+            name: WolfString::default(),
+            base_tileset_file: WolfString::default(),
+            auto_tile_files: Vec::new(),
+            tag_numbers: Vec::new(),
+            passability_flags: vec![0x210, 0x300, 0x0F, 0x200, 0x00],
+        };
+        let above: Vec<_> = (0..6).map(|id| t.is_drawn_above_characters(id)).collect();
+        assert_eq!(above, [true, true, false, false, false, false]);
+        assert!(t.is_star_above(0) && !t.is_star_above(1));
     }
 }
