@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use wolf_parsers::tileset::passability::{ALL_BLOCKED, STAR_ABOVE};
-use wolf_parsers::{WolfGameDat, WolfMap, WolfString, WolfTileSet, WolfTileSetData};
+use wolf_parsers::{WolfDatabase, WolfGameDat, WolfMap, WolfString, WolfTileSet, WolfTileSetData};
 use wolf_render::{BASE_TILESET_COLUMNS, Color, Texture};
 
 pub const DEFAULT_TILE_SIZE: u32 = 16;
@@ -42,6 +42,24 @@ const MAP_CANDIDATES: [&str; 3] = [
     "MapData/SampleMap.mps",
     "MapData/TitleMap.mps",
 ];
+/// Map files by ID in the Sample Game, for data without a system database.
+pub const SAMPLE_GAME_MAPS: [&str; 4] = [
+    "MapData/TitleMap.mps",
+    "MapData/SampleMapA.mps",
+    "MapData/SampleMapB.mps",
+    "MapData/Dungeon.mps",
+];
+/// System database file pairs (`.project`, `.dat`), in both spellings seen:
+/// the Sample Game's `SysDataBase` and the blank project's `SysDatabase`.
+const SYSTEM_DATABASE_FILES: [(&str, &str); 2] = [
+    ("BasicData/SysDataBase.project", "BasicData/SysDataBase.dat"),
+    ("BasicData/SysDatabase.project", "BasicData/SysDatabase.dat"),
+];
+/// System database type holding the map settings, one row per map ID.
+const MAP_SETTINGS_TYPE: usize = 0;
+/// String slot of a map settings row holding the map's file name.
+const MAP_FILENAME_SLOT: usize = 0;
+
 /// Protagonist sheets tried in order: the Sample Game's heroine Wolfarl, then
 /// the generic hero; otherwise the first PNG in `CharaChip/`.
 const PLAYER_SPRITES: [&str; 2] = [
@@ -84,6 +102,17 @@ pub struct LoadedGame {
     pub data_dir: Option<PathBuf>,
     /// Assets replaced by synthetic stand-ins, for the boot log.
     pub synthetic: Vec<&'static str>,
+}
+
+/// What a map is drawn with besides itself.
+#[derive(Debug, Clone)]
+pub struct MapAssets {
+    pub tileset: WolfTileSet,
+    pub base_texture: Texture,
+    /// Autotile images parallel to `tileset.auto_tile_files`.
+    pub autotile_textures: Vec<Option<Texture>>,
+    /// Character sheets of the map's events, by page `graphic_name`.
+    pub event_textures: HashMap<String, Texture>,
 }
 
 pub struct AssetLoader;
@@ -138,41 +167,34 @@ impl AssetLoader {
 
         // A synthetic map only makes sense with its own tileset and texture.
         let real_map = data_dir.and_then(|dir| load_map(dir).map(|map| (dir, map)));
-        let (map, tileset, base_texture) = match real_map {
+        let (map, assets) = match real_map {
             Some((dir, map)) => {
-                let tileset = load_tileset(dir, map.tileset_id).unwrap_or_else(|| {
-                    synthetic.push("tileset");
-                    Self::create_synthetic_tileset()
-                });
-                let texture = load_base_texture(dir, &tileset).unwrap_or_else(|| {
-                    synthetic.push("tileset texture");
-                    Self::create_synthetic_tileset_texture(DEFAULT_TILE_SIZE)
-                });
-                (map, tileset, texture)
+                let assets = Self::load_map_assets(dir, &map, &mut synthetic);
+                (map, assets)
             }
             None => {
                 synthetic.extend(["map", "tileset", "tileset texture"]);
-                (
-                    Self::create_synthetic_map(20, 15),
-                    Self::create_synthetic_tileset(),
-                    Self::create_synthetic_tileset_texture(DEFAULT_TILE_SIZE),
-                )
+                let tileset = Self::create_synthetic_tileset();
+                let assets = MapAssets {
+                    autotile_textures: vec![None; tileset.auto_tile_files.len()],
+                    tileset,
+                    base_texture: Self::create_synthetic_tileset_texture(DEFAULT_TILE_SIZE),
+                    event_textures: HashMap::new(),
+                };
+                (Self::create_synthetic_map(20, 15), assets)
             }
         };
-
-        let autotile_textures = match data_dir {
-            Some(dir) => load_autotile_textures(dir, &tileset),
-            None => vec![None; tileset.auto_tile_files.len()],
-        };
+        let MapAssets {
+            tileset,
+            base_texture,
+            autotile_textures,
+            event_textures,
+        } = assets;
 
         let player_texture = data_dir.and_then(load_player_texture).unwrap_or_else(|| {
             synthetic.push("player sprite");
             Self::create_synthetic_player_texture(24, 32)
         });
-
-        let event_textures = data_dir
-            .map(|dir| load_event_textures(dir, &map))
-            .unwrap_or_default();
 
         let player_start = load_player_start(data_dir, &map);
 
@@ -192,6 +214,48 @@ impl AssetLoader {
             data_dir: data_dir.map(Path::to_path_buf),
             synthetic,
         }
+    }
+
+    /// The tileset and images `map` is drawn with, loaded from `dir`. A missing
+    /// tileset or base image is replaced by the synthetic one, and named in
+    /// `synthetic`.
+    pub fn load_map_assets(
+        dir: &Path,
+        map: &WolfMap,
+        synthetic: &mut Vec<&'static str>,
+    ) -> MapAssets {
+        let tileset = load_tileset(dir, map.tileset_id).unwrap_or_else(|| {
+            synthetic.push("tileset");
+            Self::create_synthetic_tileset()
+        });
+        let base_texture = load_base_texture(dir, &tileset).unwrap_or_else(|| {
+            synthetic.push("tileset texture");
+            Self::create_synthetic_tileset_texture(DEFAULT_TILE_SIZE)
+        });
+        MapAssets {
+            autotile_textures: load_autotile_textures(dir, &tileset),
+            event_textures: load_event_textures(dir, map),
+            tileset,
+            base_texture,
+        }
+    }
+
+    /// Map `map_id` (the ID command 130 transfers to), parsed from `dir`.
+    ///
+    /// The file is the "Map Filename" (first string field) of row `map_id` in
+    /// the system database's map settings (type 0 of `SysDataBase`). Without
+    /// that, `MapData/Map<ID>.mps` (3 digits) is tried, then the Sample Game's
+    /// layout ([`SAMPLE_GAME_MAPS`]).
+    pub fn load_map_by_id(dir: &Path, map_id: u32) -> Option<WolfMap> {
+        let named = map_file_from_system_db(dir, map_id).map(|file| data_path(dir, &file));
+        let numbered = dir.join(format!("MapData/Map{map_id:03}.mps"));
+        let sample = usize::try_from(map_id)
+            .ok()
+            .and_then(|index| SAMPLE_GAME_MAPS.get(index))
+            .map(|file| dir.join(file));
+        first_parsed(named.into_iter().chain([numbered]).chain(sample), |b| {
+            WolfMap::from_bytes(b).ok()
+        })
     }
 
     /// A 3-layer room: grass floor, stone perimeter walls, and an overhead
@@ -355,6 +419,25 @@ fn load_game_dat(dir: &Path) -> Option<WolfGameDat> {
         [dir.join("BasicData/Game.dat"), dir.join("Game.dat")],
         |b| WolfGameDat::from_bytes(b).ok(),
     )
+}
+
+fn load_system_database(dir: &Path) -> Option<WolfDatabase> {
+    SYSTEM_DATABASE_FILES.iter().find_map(|(project, dat)| {
+        let project = std::fs::read(dir.join(project)).ok()?;
+        let dat = std::fs::read(dir.join(dat)).ok()?;
+        WolfDatabase::from_bytes(&project, &dat).ok()
+    })
+}
+
+/// The non-empty file name of map `map_id` in the system database.
+fn map_file_from_system_db(dir: &Path, map_id: u32) -> Option<String> {
+    let database = load_system_database(dir)?;
+    let row = database
+        .types
+        .get(MAP_SETTINGS_TYPE)?
+        .get_row(usize::try_from(map_id).ok()?)?;
+    let file = row.get_raw_string(MAP_FILENAME_SLOT)?;
+    (!file.is_empty()).then(|| file.to_owned())
 }
 
 fn load_tileset(dir: &Path, tileset_id: u32) -> Option<WolfTileSet> {
@@ -679,6 +762,62 @@ mod tests {
             ]
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn loads_maps_by_id_from_the_system_database() {
+        // The blank project's map settings name MapData/SampleMap.mps as map 0.
+        let map = AssetLoader::load_map_by_id(&fixture_dir(), 0).expect("map 0");
+        assert_eq!((map.width, map.height), (20, 15));
+        assert!(AssetLoader::load_map_by_id(&fixture_dir(), 1).is_none());
+        assert!(AssetLoader::load_map_by_id(&fixture_dir(), u32::MAX).is_none());
+    }
+
+    #[test]
+    fn falls_back_to_numbered_and_sample_game_map_files() {
+        let dir = scratch_dir("maps-by-id");
+        std::fs::create_dir_all(dir.join("MapData")).unwrap();
+        let blank = fixture_dir().join("MapData/SampleMap.mps");
+        std::fs::copy(&blank, dir.join("MapData/Map005.mps")).unwrap();
+        std::fs::copy(&blank, dir.join("MapData/SampleMapB.mps")).unwrap();
+        assert!(AssetLoader::load_map_by_id(&dir, 5).is_some());
+        assert!(AssetLoader::load_map_by_id(&dir, 2).is_some());
+        assert!(AssetLoader::load_map_by_id(&dir, 1).is_none());
+        assert!(AssetLoader::load_map_by_id(&dir, 4).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The WOLF RPG Editor Sample Game (`.targets/wolf_game`, not checked in).
+    /// Skipped when absent.
+    #[test]
+    fn loads_sample_game_maps_by_id() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/wolf_game/Data");
+        if !dir.is_dir() {
+            eprintln!("skipped: {} not found", dir.display());
+            return;
+        }
+        let summary = |id| {
+            let map = AssetLoader::load_map_by_id(&dir, id).expect("sample map");
+            let first = map.events.first().map(|e| e.name.as_str().to_owned());
+            (map.width, map.height, map.events.len(), first)
+        };
+        let name = |s: &str| Some(s.to_owned());
+        assert_eq!(summary(0), (20, 15, 1, name("Title Event")));
+        assert_eq!(summary(1), (40, 30, 24, name("Yuichi")));
+        assert_eq!(summary(2), (30, 30, 6, name("Enemy Encounter")));
+        assert_eq!(summary(3), (40, 30, 5, name("Transfer to Entrance")));
+        assert!(AssetLoader::load_map_by_id(&dir, 4).is_none());
+        // Map 1's assets: its tileset image and the sheets of its NPCs.
+        let map = AssetLoader::load_map_by_id(&dir, 1).unwrap();
+        let mut synthetic = Vec::new();
+        let assets = AssetLoader::load_map_assets(&dir, &map, &mut synthetic);
+        assert!(synthetic.is_empty(), "{synthetic:?}");
+        assert_eq!(assets.event_textures.len(), 15);
+        assert!(
+            assets
+                .event_textures
+                .contains_key("CharaChip/Animal_Chicken.png")
+        );
     }
 
     #[test]

@@ -3,8 +3,10 @@
 
 pub mod camera;
 pub mod color;
+pub mod dialog;
 pub mod entity;
 pub mod error;
+pub mod font;
 pub mod framebuffer;
 pub mod scene;
 pub mod sprite;
@@ -16,8 +18,10 @@ mod test_support;
 
 pub use camera::Camera2D;
 pub use color::Color;
+pub use dialog::{DialogLayout, render_dialog, wrap_text};
 pub use entity::{EntityGraphic, RenderEntity, depth_sorted, event_entities, render_entities};
 pub use error::RenderError;
+pub use font::{GLYPH_SIZE, draw_text};
 pub use framebuffer::FrameBuffer;
 pub use scene::{Scene, render_scene};
 pub use sprite::{
