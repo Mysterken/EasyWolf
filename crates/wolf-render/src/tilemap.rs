@@ -137,7 +137,8 @@ pub fn visible_tiles(
 ///
 /// Empty cells ([`is_empty_tile`]) are skipped; an omitted grid draws base
 /// tile 0 on the ground layer. Autotiles are sliced by [`render_autotile`],
-/// and skipped when their image is missing.
+/// and skipped when their image is missing. In the non-star pass of the
+/// ground layer, base tile 0 is drawn under each autotile that has an image.
 pub fn render_layer(
     dest: &mut FrameBuffer,
     camera: &Camera2D,
@@ -186,6 +187,13 @@ pub fn render_layer(
                     .and_then(|index| view.autotile_textures.get(index))
                     .and_then(Option::as_ref);
                 if let Some(texture) = texture {
+                    // On the ground, base tile 0 shows through the
+                    // autotile's transparent pixels.
+                    if layer_index == 0 && filter == StarFilter::NonStarOnly {
+                        let ground_source = tile_source_rect(0, tile_size);
+                        view.texture
+                            .blit_rect(dest, screen_x, screen_y, ground_source);
+                    }
                     render_autotile(
                         dest,
                         texture,
@@ -443,6 +451,91 @@ mod tests {
         assert_eq!(fb.get_pixel(4, 0), Some(autotile_color(1, 0, 0)));
         assert_eq!(fb.get_pixel(7, 3), Some(autotile_color(1, 1, 3)));
         assert_eq!(fb.get_pixel(8, 0), Some(Color::BLACK), "no image: skipped");
+    }
+
+    #[test]
+    fn ground_autotiles_are_drawn_over_base_tile_zero() {
+        // One-frame autotile image: the left half of every tile is
+        // transparent, the right half red.
+        let half_clear = Texture::from_rgba(
+            4,
+            AUTOTILE_ROWS * 4,
+            (0..AUTOTILE_ROWS * 4 * 4)
+                .map(|i| {
+                    if i % 4 < 2 {
+                        Color::TRANSPARENT
+                    } else {
+                        Color::RED
+                    }
+                })
+                .collect(),
+        )
+        .unwrap();
+        // Autotiles 1, 3 and 4 have that image, autotile 2 has none;
+        // autotile 3 is a star tile.
+        let mut tileset = test_tileset();
+        tileset.passability_flags[3] = STAR_ABOVE;
+        let texture = solid_tiles_texture(4);
+        let autotiles = [
+            Some(half_clear.clone()),
+            None,
+            Some(half_clear.clone()),
+            Some(half_clear),
+        ];
+        let camera = Camera2D::new(12, 4);
+        let render = |map: &WolfMap, layer: usize, filter: StarFilter| {
+            let view = TileMapView {
+                map,
+                tileset: &tileset,
+                texture: &texture,
+                autotile_textures: &autotiles,
+                autotile_frame: 0,
+                tile_size: 4,
+            };
+            let mut fb = FrameBuffer::new(12, 4);
+            render_layer(&mut fb, &camera, &view, layer, filter);
+            [0, 2, 4, 6, 8, 10].map(|x| fb.get_pixel(x, 0).unwrap())
+        };
+
+        // Ground: autotile 1, autotile 2 (no image), the star autotile 3.
+        // Layer 1: autotile 4, nothing, the star autotile 3.
+        let map = test_map(
+            3,
+            1,
+            &[
+                &[
+                    AUTOTILE_ID_BASE + 4444,
+                    2 * AUTOTILE_ID_BASE + 4444,
+                    3 * AUTOTILE_ID_BASE + 4444,
+                ],
+                &[
+                    4 * AUTOTILE_ID_BASE + 4444,
+                    NO_TILE,
+                    3 * AUTOTILE_ID_BASE + 4444,
+                ],
+            ],
+        );
+        let (b, r, w) = (Color::BLACK, Color::RED, Color::WHITE);
+        assert_eq!(
+            render(&map, 0, StarFilter::NonStarOnly),
+            [w, r, b, b, b, b],
+            "ground pass: underlay only under an autotile with an image"
+        );
+        assert_eq!(
+            render(&map, 0, StarFilter::StarOnly),
+            [b, b, b, b, b, r],
+            "star pass: no underlay"
+        );
+        assert_eq!(
+            render(&map, 1, StarFilter::NonStarOnly),
+            [b, r, b, b, b, b],
+            "upper layer: no underlay"
+        );
+        assert_eq!(
+            render(&map, 1, StarFilter::StarOnly),
+            [b, b, b, b, b, r],
+            "upper layer star pass: no underlay"
+        );
     }
 
     #[test]
