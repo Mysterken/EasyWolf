@@ -3,6 +3,7 @@
 
 pub mod camera;
 pub mod color;
+pub mod entity;
 pub mod error;
 pub mod framebuffer;
 pub mod scene;
@@ -15,11 +16,13 @@ mod test_support;
 
 pub use camera::Camera2D;
 pub use color::Color;
+pub use entity::{EntityGraphic, RenderEntity, depth_sorted, event_entities, render_entities};
 pub use error::RenderError;
 pub use framebuffer::FrameBuffer;
 pub use scene::{Scene, render_scene};
 pub use sprite::{
-    SPRITE_SHEET_COLS, SPRITE_SHEET_COLS_8DIR, SPRITE_SHEET_ROWS, draw_player, sheet_columns,
+    SPRITE_SHEET_COLS, SPRITE_SHEET_COLS_8DIR, SPRITE_SHEET_ROWS, SheetFacing, draw_player,
+    sheet_columns,
 };
 pub use texture::{Rect, Texture};
 pub use tilemap::{

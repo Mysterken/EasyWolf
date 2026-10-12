@@ -1,25 +1,22 @@
 //! Three-pass scene compositing.
 
-use wolf_core::Player;
-
 use crate::camera::Camera2D;
 use crate::color::Color;
+use crate::entity::{RenderEntity, render_entities};
 use crate::framebuffer::FrameBuffer;
-use crate::sprite::draw_player;
-use crate::texture::Texture;
 use crate::tilemap::{StarFilter, TileMapView, render_layer};
 
 /// Everything drawn in one frame.
 #[derive(Debug, Clone, Copy)]
 pub struct Scene<'a> {
     pub tilemap: TileMapView<'a>,
-    pub player: &'a Player,
-    /// The player's 3 x 4 character sheet.
-    pub player_texture: &'a Texture,
+    /// The player and visible map events, in any order: they are drawn
+    /// depth-sorted ([`crate::entity::depth_sorted`]).
+    pub entities: &'a [RenderEntity<'a>],
 }
 
-/// Renders a full frame: clear, non-star tiles of every layer, the player,
-/// then star tiles of every layer over it.
+/// Renders a full frame: clear, non-star tiles of every layer, the entities
+/// in depth order, then star tiles of every layer over them.
 pub fn render_scene(
     framebuffer: &mut FrameBuffer,
     camera: &Camera2D,
@@ -38,11 +35,11 @@ pub fn render_scene(
             StarFilter::NonStarOnly,
         );
     }
-    draw_player(
+    render_entities(
         framebuffer,
         camera,
-        scene.player,
-        scene.player_texture,
+        scene.entities,
+        scene.tilemap.texture,
         scene.tilemap.tile_size,
     );
     for layer in 0..layers {
@@ -59,8 +56,12 @@ pub fn render_scene(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{solid_tiles_texture, test_map, test_tileset};
+    use crate::entity::event_entities;
+    use crate::test_support::{solid_tiles_texture, test_event, test_map, test_page, test_tileset};
+    use crate::texture::Texture;
     use pretty_assertions::assert_eq;
+    use std::collections::HashMap;
+    use wolf_core::Player;
 
     const TILE: u32 = 4;
     const PLAYER: Color = Color::rgb(200, 0, 200);
@@ -80,6 +81,7 @@ mod tests {
         let tiles = solid_tiles_texture(TILE);
         let player = Player::new(1, 1);
         let sheet = player_sheet();
+        let entities = [RenderEntity::player(&player, &sheet, TILE)];
         let scene = Scene {
             tilemap: TileMapView {
                 map: &map,
@@ -89,8 +91,7 @@ mod tests {
                 autotile_frame: 0,
                 tile_size: TILE,
             },
-            player: &player,
-            player_texture: &sheet,
+            entities: &entities,
         };
         let camera = Camera2D::new(2 * TILE, 2 * TILE);
         let mut fb = FrameBuffer::new(2 * TILE, 2 * TILE);
@@ -120,6 +121,7 @@ mod tests {
         let tiles = solid_tiles_texture(TILE);
         let player = Player::new(5, 5); // off-screen
         let sheet = player_sheet();
+        let entities = [RenderEntity::player(&player, &sheet, TILE)];
         let scene = Scene {
             tilemap: TileMapView {
                 map: &map,
@@ -129,13 +131,65 @@ mod tests {
                 autotile_frame: 0,
                 tile_size: TILE,
             },
-            player: &player,
-            player_texture: &sheet,
+            entities: &entities,
         };
         let mut fb = FrameBuffer::new(TILE, TILE);
         fb.clear(Color::RED);
         let clear = Color::rgb(1, 2, 3);
         render_scene(&mut fb, &Camera2D::new(TILE, TILE), &scene, clear);
         assert!(fb.pixels.iter().all(|&p| p == clear));
+    }
+
+    #[test]
+    fn events_sit_between_ground_and_overhead_passes() {
+        // 3 x 2 ground of tile 1 (green); layer 2 holds star tile 2 (blue) at
+        // (2, 1). An NPC with 4 x 8 frames stands at (0, 1), so its head
+        // covers tile (0, 0), where the player stands. A red tile event
+        // stands under the star tile; an event without a graphic at (1, 1).
+        let map = test_map(3, 2, &[&[1; 6], &[0, 0, 0, 0, 0, 2]]);
+        let tileset = test_tileset();
+        let tiles = solid_tiles_texture(TILE);
+        let npc_color = Color::rgb(10, 20, 30);
+        let mut textures = HashMap::new();
+        textures.insert(
+            "CharaChip/Npc.png".to_owned(),
+            Texture::from_rgba(12, 32, vec![npc_color; 12 * 32]).unwrap(),
+        );
+        let events = [
+            test_event(0, 0, 1, vec![test_page(-1, "CharaChip/Npc.png")]),
+            test_event(1, 2, 1, vec![test_page(3, "")]),
+            test_event(2, 1, 1, vec![test_page(-1, "")]),
+        ];
+        let player = Player::new(0, 0);
+        let sheet = player_sheet();
+        let mut entities = event_entities(&events, &textures, TILE);
+        assert_eq!(entities.len(), 2, "the blank page is skipped");
+        entities.push(RenderEntity::player(&player, &sheet, TILE));
+        let scene = Scene {
+            tilemap: TileMapView {
+                map: &map,
+                tileset: &tileset,
+                texture: &tiles,
+                autotile_textures: &[],
+                autotile_frame: 0,
+                tile_size: TILE,
+            },
+            entities: &entities,
+        };
+        let mut fb = FrameBuffer::new(3 * TILE, 2 * TILE);
+        render_scene(
+            &mut fb,
+            &Camera2D::new(3 * TILE, 2 * TILE),
+            &scene,
+            Color::BLACK,
+        );
+
+        // The NPC, lower on screen, is drawn over the player on tile (0, 0).
+        assert_eq!(fb.get_pixel(1, 1), Some(npc_color));
+        assert_eq!(fb.get_pixel(2, 6), Some(npc_color));
+        // The tile event covers the ground but not the star tile above it.
+        assert_eq!(fb.get_pixel(9, 5), Some(Color::BLUE));
+        // The event without a graphic leaves the ground visible.
+        assert_eq!(fb.get_pixel(5, 5), Some(Color::GREEN));
     }
 }

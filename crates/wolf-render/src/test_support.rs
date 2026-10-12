@@ -1,6 +1,7 @@
 //! Synthetic maps, tilesets and textures for unit tests.
 
 use wolf_core::collision::BASE_TILE_SLOT_OFFSET;
+use wolf_parsers::map::{WolfEventPage, WolfMapEvent};
 use wolf_parsers::tileset::passability::STAR_ABOVE;
 use wolf_parsers::{WolfMap, WolfString, WolfTileSet};
 
@@ -81,5 +82,44 @@ pub fn test_map(width: u32, height: u32, layers: &[&[u32]]) -> WolfMap {
         tiles: layers.concat(),
         events: Vec::new(),
         footer_byte: 0x66,
+    }
+}
+
+/// An event page drawn as `graphic_name` (if not empty) or base tile
+/// `graphic_tile_id`, facing down, neutral frame, opaque, with the Sample
+/// Game's defaults elsewhere.
+pub fn test_page(graphic_tile_id: i32, graphic_name: &str) -> WolfEventPage {
+    WolfEventPage {
+        graphic_tile_id,
+        graphic_name: WolfString::new(graphic_name),
+        direction: 2,
+        frame: 1,
+        opacity: 255,
+        render_mode: 0,
+        trigger_type: 0,
+        condition_operators: [0x20; 4],
+        condition_variables: [0; 4],
+        condition_values: [0; 4],
+        movement_settings: [3; 3],
+        move_type: 0,
+        flags: 0x23,
+        route_flags: 0,
+        route: Vec::new(),
+        commands: Vec::new(),
+        shadow_graphic: 0,
+        contact_width: 0,
+        contact_height: 0,
+        extra_settings: Vec::new(),
+    }
+}
+
+/// Event `id` at tile `(x, y)` with `pages`.
+pub fn test_event(id: u32, x: i32, y: i32, pages: Vec<WolfEventPage>) -> WolfMapEvent {
+    WolfMapEvent {
+        id,
+        name: WolfString::new("test"),
+        x,
+        y,
+        pages,
     }
 }

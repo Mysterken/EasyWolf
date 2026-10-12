@@ -1,8 +1,13 @@
 //! Window-independent game runner: simulation tick and frame rendering.
 
+use std::collections::HashMap;
+
 use wolf_core::{InputSnapshot, MapCollision, Player};
 use wolf_parsers::{WolfMap, WolfTileSet};
-use wolf_render::{Camera2D, Color, FrameBuffer, Scene, Texture, TileMapView, render_scene};
+use wolf_render::{
+    Camera2D, Color, FrameBuffer, RenderEntity, Scene, Texture, TileMapView, event_entities,
+    render_scene,
+};
 
 use crate::asset_loader::LoadedGame;
 
@@ -25,6 +30,8 @@ pub struct EngineHost {
     /// Simulation ticks run by [`EngineHost::step`], wrapping on overflow.
     pub tick_count: u64,
     pub player_texture: Texture,
+    /// Character sheets of the map's events, by page `graphic_name`.
+    pub event_textures: HashMap<String, Texture>,
     pub camera: Camera2D,
     /// The frame at the game's logical resolution.
     pub framebuffer: FrameBuffer,
@@ -47,6 +54,7 @@ impl EngineHost {
             autotile_frame: 0,
             tick_count: 0,
             player_texture: loaded.player_texture,
+            event_textures: loaded.event_textures,
             camera: Camera2D::new(loaded.resolution_width, loaded.resolution_height),
             framebuffer: FrameBuffer::new(loaded.resolution_width, loaded.resolution_height),
             input: InputSnapshot::default(),
@@ -71,8 +79,16 @@ impl EngineHost {
         self.update_camera();
     }
 
-    /// Composites the current state into [`EngineHost::framebuffer`].
+    /// Composites the current state into [`EngineHost::framebuffer`]: the
+    /// map's events as shown by their first page, and the player, which is
+    /// drawn over events on its own row.
     pub fn render(&mut self) {
+        let mut entities = event_entities(&self.map.events, &self.event_textures, self.tile_size);
+        entities.push(RenderEntity::player(
+            &self.player,
+            &self.player_texture,
+            self.tile_size,
+        ));
         let scene = Scene {
             tilemap: TileMapView {
                 map: &self.map,
@@ -82,8 +98,7 @@ impl EngineHost {
                 autotile_frame: self.autotile_frame,
                 tile_size: self.tile_size,
             },
-            player: &self.player,
-            player_texture: &self.player_texture,
+            entities: &entities,
         };
         render_scene(
             &mut self.framebuffer,
@@ -112,6 +127,8 @@ mod tests {
     use crate::asset_loader::{AssetLoader, SYNTHETIC_STAR_CELL};
     use pretty_assertions::assert_eq;
     use wolf_core::{DEFAULT_WALK_TICKS, Direction};
+    use wolf_parsers::WolfString;
+    use wolf_parsers::map::{WolfEventPage, WolfMapEvent};
 
     fn synthetic_host() -> EngineHost {
         EngineHost::new(AssetLoader::load_from(None))
@@ -233,6 +250,81 @@ mod tests {
             host.framebuffer.get_pixel(48 + 8, 40),
             Some(Color::rgb(34, 139, 34))
         );
+    }
+
+    /// Page 0 of an event at tile `(x, y)` showing `graphic_name`, or base
+    /// tile `graphic_tile_id` when the name is empty.
+    fn add_event(host: &mut EngineHost, x: i32, y: i32, graphic_tile_id: i32, graphic_name: &str) {
+        let page = WolfEventPage {
+            graphic_tile_id,
+            graphic_name: WolfString::new(graphic_name),
+            direction: 2,
+            frame: 1,
+            opacity: 255,
+            render_mode: 0,
+            trigger_type: 0,
+            condition_operators: [0x20; 4],
+            condition_variables: [0; 4],
+            condition_values: [0; 4],
+            movement_settings: [3; 3],
+            move_type: 0,
+            flags: 0x23,
+            route_flags: 0,
+            route: Vec::new(),
+            commands: Vec::new(),
+            shadow_graphic: 0,
+            contact_width: 0,
+            contact_height: 0,
+            extra_settings: Vec::new(),
+        };
+        let id = u32::try_from(host.map.events.len()).unwrap();
+        host.map.events.push(WolfMapEvent {
+            id,
+            name: WolfString::new("event"),
+            x,
+            y,
+            pages: vec![page],
+        });
+    }
+
+    #[test]
+    fn renders_events_depth_sorted_with_the_player() {
+        let mut host = synthetic_host();
+        let (px, py) = (host.player.tile_x, host.player.tile_y);
+        // A 16 x 32 NPC one row below the player: its head covers the
+        // player's tile. A tile event (sand, tile 7) left of the player, and
+        // an invisible trigger right of it.
+        let npc = Color::rgb(1, 2, 3);
+        let sheet = Texture::from_rgba(48, 128, vec![npc; 48 * 128]).unwrap();
+        host.event_textures
+            .insert("CharaChip/Npc.png".to_owned(), sheet);
+        add_event(&mut host, px, py + 1, -1, "CharaChip/Npc.png");
+        add_event(&mut host, px - 1, py, 7, "");
+        add_event(&mut host, px + 1, py, -1, "");
+        add_event(&mut host, px, py - 3, -1, "CharaChip/NotLoaded.png");
+        host.render();
+        let fb = &host.framebuffer;
+        let tile = |tx: i32, ty: i32| {
+            let center = |t: i32| u32::try_from(t).unwrap() * 16 + 8;
+            fb.get_pixel(center(tx), center(ty)).unwrap()
+        };
+        assert_eq!(tile(px, py), npc, "the lower NPC is drawn over the player");
+        assert_eq!(tile(px, py + 1), npc);
+        assert_eq!(tile(px - 1, py), Color::rgb(245, 245, 220));
+        let grass = Color::rgb(34, 139, 34);
+        assert_eq!((tile(px + 1, py), tile(px, py - 3)), (grass, grass));
+
+        // With the NPC moved one row above the player, the player's 24 x 32
+        // sprite reaches into the NPC's tile and is drawn in front of it.
+        host.map.events[0].y = py - 1;
+        host.render();
+        let (x, y) = (
+            u32::try_from(px).unwrap() * 16,
+            u32::try_from(py).unwrap() * 16,
+        );
+        let fb = &host.framebuffer;
+        assert_eq!(fb.get_pixel(x + 8, y - 4), Some(Color::rgb(0, 120, 215)));
+        assert_eq!(fb.get_pixel(x + 8, y - 12), Some(npc));
     }
 
     #[test]
