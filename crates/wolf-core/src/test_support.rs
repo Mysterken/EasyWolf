@@ -1,7 +1,10 @@
 //! Synthetic maps and tilesets for unit tests.
 
 use wolf_parsers::map::{WolfEventPage, WolfMapEvent};
-use wolf_parsers::{EventCommand, WolfMap, WolfString, WolfTileSet};
+use wolf_parsers::{
+    CommonEvent, CommonEventReturnValue, DbDataEntry, DbFieldSchema, DbType, DbValueIndex,
+    EventCommand, WolfDatabase, WolfMap, WolfString, WolfTileSet,
+};
 
 use crate::collision::BASE_TILE_SLOT_OFFSET;
 
@@ -101,5 +104,87 @@ pub fn test_event(
         x,
         y,
         pages: vec![page],
+    }
+}
+
+fn field(name: &str, default_value: u32, value_index: DbValueIndex) -> DbFieldSchema {
+    DbFieldSchema {
+        name: WolfString::new(name),
+        field_type: 0,
+        unknown1: WolfString::default(),
+        string_args: Vec::new(),
+        int_args: Vec::new(),
+        default_value,
+        value_index,
+    }
+}
+
+fn row(int_values: Vec<i32>, strings: &[&str]) -> DbDataEntry {
+    DbDataEntry {
+        name: WolfString::default(),
+        int_values,
+        string_values: strings.iter().map(|s| WolfString::new(*s)).collect(),
+    }
+}
+
+/// A database of two types:
+/// 0. "Owned Items": int field "Owned Quantity"; rows 0 and 1 hold 0 and 3.
+/// 1. "Items": string field "Item Name", int field "Price" (default 5);
+///    rows "Stone" / 1 and "Herb" / 8.
+pub fn test_database() -> WolfDatabase {
+    let owned = DbType {
+        name: WolfString::new("Owned Items"),
+        description: WolfString::default(),
+        fields: vec![field("Owned Quantity", 0, DbValueIndex::Int(0))],
+        data: vec![row(vec![0], &[]), row(vec![3], &[])],
+    };
+    let items = DbType {
+        name: WolfString::new("Items"),
+        description: WolfString::default(),
+        fields: vec![
+            field("Item Name", 0, DbValueIndex::String(0)),
+            field("Price", 5, DbValueIndex::Int(0)),
+        ],
+        data: vec![row(vec![1], &["Stone"]), row(vec![8], &["Herb"])],
+    };
+    WolfDatabase {
+        is_utf8: true,
+        types: vec![owned, items],
+    }
+}
+
+/// Common event `id` named `name` taking `numbers` numeric and `strings`
+/// string arguments, returning `C[return_index]` (`None`: no return value).
+pub fn test_common_event(
+    id: u32,
+    name: &str,
+    numbers: u8,
+    strings: u8,
+    return_index: Option<u32>,
+    commands: Vec<EventCommand>,
+) -> CommonEvent {
+    CommonEvent {
+        id,
+        condition_flags: 0,
+        condition_variable: 0,
+        condition_value: 0,
+        arg_num_count: numbers,
+        arg_str_count: strings,
+        name: WolfString::new(name),
+        commands,
+        description: WolfString::default(),
+        memo: WolfString::default(),
+        arg_names: Vec::new(),
+        spec_modes: Vec::new(),
+        manual_option_strings: Vec::new(),
+        manual_option_values: Vec::new(),
+        arg_num_default_values: vec![0, 1, 2, 3, 4],
+        color: 0,
+        cself_names: Vec::new(),
+        return_var_name: WolfString::default(),
+        return_value: Some(CommonEventReturnValue {
+            label: WolfString::default(),
+            cself_index: return_index.unwrap_or(u32::MAX),
+        }),
     }
 }

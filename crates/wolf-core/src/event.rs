@@ -6,7 +6,7 @@ use wolf_parsers::map::{WolfEventPage, WolfMapEvent};
 
 use crate::collision::CollisionWorld;
 use crate::input::InputSnapshot;
-use crate::interpreter::{ControlInput, EventInterpreter, InterpreterSignal};
+use crate::interpreter::{ControlInput, EventInterpreter, EventWorld, InterpreterSignal};
 use crate::player::Player;
 use crate::variables::{Comparison, EventScope, VariableStore};
 
@@ -77,8 +77,8 @@ pub fn contact_area_contains(event: &WolfMapEvent, page: &WolfEventPage, x: i32,
     within(event.x, page.contact_width, x) && within(event.y, page.contact_height, y)
 }
 
-/// Starts map events from player input and runs them, with the variable
-/// tables they read and write.
+/// Starts map events from player input and runs them, with the variables,
+/// databases and common events they use ([`EventWorld`]).
 ///
 /// Each [`Self::tick`] either advances the running event (the player stays
 /// put) or moves the player and checks the start conditions of each event's
@@ -91,7 +91,7 @@ pub fn contact_area_contains(event: &WolfMapEvent, page: &WolfEventPage, x: i32,
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EventRunner {
     pub interpreter: EventInterpreter,
-    pub variables: VariableStore,
+    pub world: EventWorld,
     /// The current map's ID, which scopes self variables.
     pub map_id: u32,
     /// Buttons of the previous tick, so a held button is one press.
@@ -102,7 +102,7 @@ impl Default for EventRunner {
     fn default() -> Self {
         Self {
             interpreter: EventInterpreter::new(),
-            variables: VariableStore::new(),
+            world: EventWorld::default(),
             map_id: UNKNOWN_MAP_ID,
             previous: InputSnapshot::default(),
         }
@@ -126,9 +126,11 @@ impl EventRunner {
 
     /// The page `event` currently shows, if any.
     pub fn active_page<'e>(&self, event: &'e WolfMapEvent) -> Option<&'e WolfEventPage> {
-        event
-            .pages
-            .get(active_page_index(event, &self.variables, self.map_id)?)
+        event.pages.get(active_page_index(
+            event,
+            &self.world.variables,
+            self.map_id,
+        )?)
     }
 
     /// Index of the first event whose active page has trigger `trigger_type`
@@ -180,7 +182,7 @@ impl EventRunner {
         };
         self.previous = *input;
         if self.interpreter.is_running() {
-            return self.interpreter.resume(control, &mut self.variables);
+            return self.interpreter.resume(control, &mut self.world);
         }
 
         if control.confirm && !player.is_moving {
@@ -229,7 +231,7 @@ impl EventRunner {
         };
         self.interpreter.start(scope, commands);
         self.interpreter
-            .resume(ControlInput::default(), &mut self.variables)
+            .resume(ControlInput::default(), &mut self.world)
     }
 }
 
@@ -541,7 +543,7 @@ mod tests {
             map_id: 1,
             event_id: 0,
         };
-        runner.variables.set_int(scope, 1_100_000, 1);
+        runner.world.variables.set_int(scope, 1_100_000, 1);
         assert!(runner.active_page(&events[0]).is_none());
         assert_eq!(runner.find_action_event(&events, &player), None);
         // Unknown comparisons and other operators.

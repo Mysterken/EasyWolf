@@ -9,8 +9,12 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use wolf_core::{CommonEvents, Databases};
 use wolf_parsers::tileset::passability::{ALL_BLOCKED, STAR_ABOVE};
-use wolf_parsers::{WolfDatabase, WolfGameDat, WolfMap, WolfString, WolfTileSet, WolfTileSetData};
+use wolf_parsers::{
+    WolfCommonEventData, WolfDatabase, WolfGameDat, WolfMap, WolfString, WolfTileSet,
+    WolfTileSetData,
+};
 use wolf_render::{BASE_TILESET_COLUMNS, Color, Texture};
 
 pub const DEFAULT_TILE_SIZE: u32 = 16;
@@ -102,6 +106,10 @@ pub struct LoadedGame {
     pub data_dir: Option<PathBuf>,
     /// The map's ID in the map settings, if it could be resolved.
     pub map_id: Option<u32>,
+    /// The user, variable and system databases events read and write.
+    pub databases: Databases,
+    /// `BasicData/CommonEvent.dat`, by ID and name.
+    pub common_events: CommonEvents,
     /// Assets replaced by synthetic stand-ins, for the boot log.
     pub synthetic: Vec<&'static str>,
 }
@@ -217,6 +225,8 @@ impl AssetLoader {
             player_start,
             data_dir: data_dir.map(Path::to_path_buf),
             map_id,
+            databases: data_dir.map(load_databases).unwrap_or_default(),
+            common_events: data_dir.map(load_common_events).unwrap_or_default(),
             synthetic,
         }
     }
@@ -427,11 +437,41 @@ fn load_game_dat(dir: &Path) -> Option<WolfGameDat> {
 }
 
 fn load_system_database(dir: &Path) -> Option<WolfDatabase> {
-    SYSTEM_DATABASE_FILES.iter().find_map(|(project, dat)| {
+    load_database(dir, &SYSTEM_DATABASE_FILES)
+}
+
+/// The first of the `(.project, .dat)` pairs that reads and parses.
+fn load_database(dir: &Path, files: &[(&str, &str)]) -> Option<WolfDatabase> {
+    files.iter().find_map(|(project, dat)| {
         let project = std::fs::read(dir.join(project)).ok()?;
         let dat = std::fs::read(dir.join(dat)).ok()?;
         WolfDatabase::from_bytes(&project, &dat).ok()
     })
+}
+
+/// The user (`DataBase`), variable (`CDataBase`) and system databases; each
+/// is `None` when missing or unparsable.
+pub fn load_databases(dir: &Path) -> Databases {
+    Databases {
+        user: load_database(
+            dir,
+            &[("BasicData/DataBase.project", "BasicData/DataBase.dat")],
+        ),
+        variable: load_database(
+            dir,
+            &[("BasicData/CDataBase.project", "BasicData/CDataBase.dat")],
+        ),
+        system: load_system_database(dir),
+    }
+}
+
+/// `BasicData/CommonEvent.dat`, or no common events when missing or unparsable.
+pub fn load_common_events(dir: &Path) -> CommonEvents {
+    std::fs::read(dir.join("BasicData/CommonEvent.dat"))
+        .ok()
+        .and_then(|bytes| WolfCommonEventData::from_bytes(&bytes).ok())
+        .map(|data| CommonEvents::new(&data.events))
+        .unwrap_or_default()
 }
 
 /// The non-empty file name of map `map_id` in the system database.
@@ -844,6 +884,17 @@ mod tests {
                 .event_textures
                 .contains_key("CharaChip/Animal_Chicken.png")
         );
+    }
+
+    #[test]
+    fn loads_databases_and_common_events() {
+        let game = AssetLoader::load_from(Some(&fixture_dir()));
+        let dbs = &game.databases;
+        assert!(dbs.user.is_some() && dbs.variable.is_some() && dbs.system.is_some());
+        assert!(!game.common_events.is_empty());
+        let synthetic = AssetLoader::load_from(None);
+        assert_eq!(synthetic.databases, Databases::default());
+        assert!(synthetic.common_events.is_empty());
     }
 
     #[test]
