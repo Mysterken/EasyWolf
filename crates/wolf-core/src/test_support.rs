@@ -39,6 +39,7 @@ pub fn map(width: u32, height: u32, layers: &[&[u32]]) -> WolfMap {
         height,
         layer_count: u32::try_from(layers.len()).unwrap(),
         tiles: layers.concat(),
+        events: Vec::new(),
         footer_byte: 0x66,
     }
 }

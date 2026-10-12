@@ -210,6 +210,7 @@ impl AssetLoader {
             height,
             layer_count: 3,
             tiles,
+            events: Vec::new(),
             footer_byte: 0x66,
         }
     }
