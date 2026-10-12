@@ -20,6 +20,7 @@ claude.json
 .cline/
 .agy/
 .gemini
+.mcp.json
 
 
 # IntelliJ project files
@@ -35,3 +36,6 @@ gen/
 !crates/wolf-parsers/tests/fixtures/**/*.map
 
 crates/wolf-parsers/tests/fixtures/**/AutoBackup1/
+
+# Copyrighted binaries (never commit)
+.targets/
