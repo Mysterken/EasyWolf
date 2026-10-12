@@ -91,12 +91,7 @@ pub fn render_dialog(dest: &mut FrameBuffer, text: &str, show_indicator: bool) {
         to_i32(layout.x + layout.width - 1),
         to_i32(layout.y + layout.height - 1),
     );
-    for py in y..=bottom {
-        for px in x..=right {
-            let edge = px == x || px == right || py == y || py == bottom;
-            dest.blend_pixel(px, py, if edge { DIALOG_BORDER } else { DIALOG_FILL });
-        }
-    }
+    draw_box(dest, x, y, layout.width, layout.height);
 
     let padding = to_i32(DIALOG_PADDING);
     for (row, line) in (0..).zip(&layout.lines) {
@@ -113,6 +108,121 @@ pub fn render_dialog(dest: &mut FrameBuffer, text: &str, show_indicator: bool) {
             for col in row..size - row {
                 dest.blend_pixel(left + col, top + row, DIALOG_TEXT);
             }
+        }
+    }
+}
+
+/// Width of the cursor column left of each choice.
+pub const CHOICE_CURSOR_WIDTH: u32 = 10;
+/// Gap between the choice window and the message window below it.
+pub const CHOICE_GAP: u32 = 2;
+pub const CHOICE_HIGHLIGHT: Color = Color::rgba(255, 255, 255, 56);
+
+/// Placement of the choice window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChoiceLayout {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+    /// Index of the first option shown (the list scrolls to keep the cursor
+    /// visible when the options do not all fit).
+    pub first: usize,
+    /// Options shown, truncated to the window width.
+    pub rows: Vec<String>,
+}
+
+impl ChoiceLayout {
+    /// A right-aligned window as wide as the longest option, standing on
+    /// `bottom` (the screen's bottom margin, or the top of the message
+    /// window), and at most as tall as the space above it. `None` when not
+    /// even one row fits.
+    pub fn new(screen_width: u32, bottom: u32, options: &[String], cursor: usize) -> Option<Self> {
+        let frame = 2 * DIALOG_PADDING + CHOICE_CURSOR_WIDTH;
+        let max_width = screen_width.checked_sub(2 * DIALOG_MARGIN)?;
+        let max_columns = max_width.checked_sub(frame)? / GLYPH_SIZE;
+        let max_rows = bottom.checked_sub(DIALOG_MARGIN + 2 * DIALOG_PADDING)? / LINE_HEIGHT;
+        if max_columns == 0 || max_rows == 0 || options.is_empty() {
+            return None;
+        }
+        let longest = options.iter().map(|o| o.chars().count()).max().unwrap_or(0);
+        let columns = u32::try_from(longest)
+            .unwrap_or(u32::MAX)
+            .clamp(1, max_columns);
+        let shown = u32::try_from(options.len())
+            .unwrap_or(u32::MAX)
+            .min(max_rows);
+        let first = cursor.saturating_sub(shown as usize - 1);
+        let rows = options
+            .iter()
+            .skip(first)
+            .take(shown as usize)
+            .map(|o| o.chars().take(columns as usize).collect())
+            .collect();
+        let (width, height) = (
+            columns * GLYPH_SIZE + frame,
+            shown * LINE_HEIGHT + 2 * DIALOG_PADDING,
+        );
+        Some(Self {
+            x: screen_width - DIALOG_MARGIN - width,
+            y: bottom - height,
+            width,
+            height,
+            first,
+            rows,
+        })
+    }
+}
+
+/// Draws the choice window over `dest`: above the message window for
+/// `message` if one is shown, else at the bottom of the screen. The row at
+/// `cursor` is highlighted and marked with a right-pointing triangle.
+pub fn render_choices(
+    dest: &mut FrameBuffer,
+    options: &[String],
+    cursor: usize,
+    message: Option<&str>,
+) {
+    let bottom = match message.and_then(|text| DialogLayout::new(dest.width, dest.height, text)) {
+        Some(below) => below.y.saturating_sub(CHOICE_GAP),
+        None => dest.height.saturating_sub(DIALOG_MARGIN),
+    };
+    let Some(layout) = ChoiceLayout::new(dest.width, bottom, options, cursor) else {
+        return;
+    };
+    let (x, y) = (to_i32(layout.x), to_i32(layout.y));
+    draw_box(dest, x, y, layout.width, layout.height);
+    let padding = to_i32(DIALOG_PADDING);
+    let text_x = x + padding + to_i32(CHOICE_CURSOR_WIDTH);
+    for (row, (index, line)) in (0..).zip((layout.first..).zip(&layout.rows)) {
+        let row_y = y + padding + row * to_i32(LINE_HEIGHT);
+        if index == cursor {
+            let right = x + to_i32(layout.width) - 2;
+            for py in row_y..row_y + to_i32(LINE_HEIGHT) {
+                for px in x + 2..right {
+                    dest.blend_pixel(px, py, CHOICE_HIGHLIGHT);
+                }
+            }
+            // A right-pointing triangle: columns 5, 3 and 1 pixels tall.
+            let center = row_y + to_i32(LINE_HEIGHT) / 2;
+            for col in 0..3 {
+                let half = 2 - col;
+                for py in center - half..=center + half {
+                    dest.blend_pixel(x + padding + col, py, DIALOG_TEXT);
+                }
+            }
+        }
+        draw_text(dest, text_x, row_y + 1, line, DIALOG_TEXT);
+    }
+}
+
+/// A filled, bordered box.
+fn draw_box(dest: &mut FrameBuffer, x: i32, y: i32, width: u32, height: u32) {
+    let (right, bottom) = (x + to_i32(width) - 1, y + to_i32(height) - 1);
+    for py in y..=bottom {
+        for px in x..=right {
+            let edge = px == x || px == right || py == y || py == bottom;
+            dest.blend_pixel(px, py, if edge { DIALOG_BORDER } else { DIALOG_FILL });
         }
     }
 }
@@ -205,5 +315,67 @@ mod tests {
         assert_eq!(hidden.get_pixel(tip.0, tip.1), Some(fill));
         // Outside the box nothing changes.
         assert_eq!(hidden.get_pixel(160, 100), Some(Color::rgb(0, 200, 0)));
+    }
+
+    fn options(names: &[&str]) -> Vec<String> {
+        names.iter().map(|n| (*n).to_owned()).collect()
+    }
+
+    #[test]
+    fn choices_stand_on_the_message_window() {
+        // "Welcome!" fills y 194..236; the choices end 2 px above it.
+        let innkeeper = options(&["Full recovery", "Do nothing"]);
+        let layout = ChoiceLayout::new(320, 192, &innkeeper, 0).unwrap();
+        // 13 columns + padding + cursor column: 126 x 32, right-aligned.
+        assert_eq!(
+            (layout.x, layout.y, layout.width, layout.height),
+            (190, 160, 126, 32)
+        );
+        assert_eq!((layout.first, layout.rows), (0, innkeeper.clone()));
+        assert_eq!(ChoiceLayout::new(320, 236, &innkeeper, 1).unwrap().y, 204);
+    }
+
+    #[test]
+    fn choices_scroll_and_truncate() {
+        let seven = options(&["a", "b", "c", "d", "e", "f", "g"]);
+        // Room for 3 rows: the cursor's row is the last one shown.
+        let layout = ChoiceLayout::new(320, 50, &seven, 5).unwrap();
+        assert_eq!((layout.first, layout.rows), (3, options(&["d", "e", "f"])));
+        assert_eq!(ChoiceLayout::new(320, 50, &seven, 0).unwrap().first, 0);
+        let long = vec!["x".repeat(100)];
+        let layout = ChoiceLayout::new(320, 236, &long, 0).unwrap();
+        assert_eq!((layout.x, layout.width, layout.rows[0].len()), (6, 310, 36));
+        assert_eq!(ChoiceLayout::new(320, 20, &seven, 0), None);
+        assert_eq!(ChoiceLayout::new(320, 236, &[], 0), None);
+        assert_eq!(ChoiceLayout::new(20, 236, &seven, 0), None);
+    }
+
+    #[test]
+    fn draws_choices_with_the_cursor_row_marked() {
+        let mut fb = FrameBuffer::new(320, 240);
+        let innkeeper = options(&["Full recovery", "Do nothing"]);
+        render_choices(&mut fb, &innkeeper, 0, Some("Welcome!"));
+        let fill = DIALOG_FILL.blend_over(Color::BLACK);
+        let highlight = CHOICE_HIGHLIGHT.blend_over(fill);
+        assert_eq!(fb.get_pixel(190, 160), Some(DIALOG_BORDER));
+        assert_eq!(fb.get_pixel(315, 191), Some(DIALOG_BORDER));
+        // Row 0 (y 166..176) is highlighted, row 1 is not.
+        assert_eq!(fb.get_pixel(193, 167), Some(highlight));
+        assert_eq!(fb.get_pixel(193, 177), Some(fill));
+        // The cursor: a 5 px column at x 196 narrowing to 1 px at x 198.
+        for (x, y) in [(196, 169), (196, 173), (198, 171)] {
+            assert_eq!(fb.get_pixel(x, y), Some(DIALOG_TEXT), "({x}, {y})");
+        }
+        assert_eq!(fb.get_pixel(198, 170), Some(highlight));
+        // 'F' row 0 is 0x7F: columns 0..=6 from x 206 on y 167.
+        assert_eq!(fb.get_pixel(206, 167), Some(DIALOG_TEXT));
+        // Without a message the window sits at the bottom.
+        let mut fb = FrameBuffer::new(320, 240);
+        render_choices(&mut fb, &innkeeper, 1, None);
+        assert_eq!(fb.get_pixel(190, 204), Some(DIALOG_BORDER));
+        // Nothing to show: nothing drawn.
+        let mut fb = FrameBuffer::new(320, 240);
+        render_choices(&mut fb, &[], 0, None);
+        assert!(fb.pixels.iter().all(|&p| p == Color::BLACK));
     }
 }

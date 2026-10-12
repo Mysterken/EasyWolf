@@ -3,12 +3,13 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+use wolf_core::event::{UNKNOWN_MAP_ID, active_page_index};
 use wolf_core::interpreter::TRANSFER_TARGET_HERO;
 use wolf_core::{EventRunner, InputSnapshot, InterpreterSignal, MapCollision, Player};
 use wolf_parsers::{WolfMap, WolfTileSet};
 use wolf_render::{
     Camera2D, Color, FrameBuffer, RenderEntity, Scene, Texture, TileMapView, event_entities,
-    render_dialog, render_scene,
+    render_choices, render_dialog, render_scene,
 };
 
 use crate::asset_loader::{AssetLoader, LoadedGame, MapAssets};
@@ -82,6 +83,7 @@ impl EngineHost {
             events: EventRunner::new(),
             data_dir: loaded.data_dir,
         };
+        host.events.map_id = loaded.map_id.unwrap_or(UNKNOWN_MAP_ID);
         host.update_camera();
         host
     }
@@ -139,16 +141,24 @@ impl EngineHost {
         self.base_texture = base_texture;
         self.autotile_textures = autotile_textures;
         self.event_textures = event_textures;
+        self.events.map_id = map_id;
         self.player.warp(x, y);
         self.update_camera();
         Ok(())
     }
 
     /// Composites the current state into [`EngineHost::framebuffer`]: the
-    /// map's events as shown by their first page, and the player, which is
-    /// drawn over events on its own row; then the message window, if any.
+    /// map's events as shown by their active page, and the player, which is
+    /// drawn over events on its own row; then the message and choice
+    /// windows, if any.
     pub fn render(&mut self) {
-        let mut entities = event_entities(&self.map.events, &self.event_textures, self.tile_size);
+        let (variables, map_id) = (&self.events.variables, self.events.map_id);
+        let mut entities = event_entities(
+            &self.map.events,
+            |event| active_page_index(event, variables, map_id),
+            &self.event_textures,
+            self.tile_size,
+        );
         entities.push(RenderEntity::player(
             &self.player,
             &self.player_texture,
@@ -171,9 +181,20 @@ impl EngineHost {
             &scene,
             self.clear_color,
         );
-        if let Some(text) = self.events.message() {
-            let indicator = (self.tick_count / TICKS_PER_INDICATOR_BLINK) % 2 == 0;
-            render_dialog(&mut self.framebuffer, text, indicator);
+        let message = self.events.message();
+        let choices = self.events.interpreter.choices();
+        if let Some(text) = message {
+            // The continue marker only blinks while the message waits alone.
+            let blink = (self.tick_count / TICKS_PER_INDICATOR_BLINK) % 2 == 0;
+            render_dialog(&mut self.framebuffer, text, blink && choices.is_none());
+        }
+        if let Some(prompt) = choices {
+            render_choices(
+                &mut self.framebuffer,
+                &prompt.options,
+                prompt.cursor,
+                message,
+            );
         }
     }
 
@@ -581,5 +602,177 @@ mod tests {
             (host.map.width, host.map.height, host.map.events.len()),
             (40, 30, 24)
         );
+    }
+
+    /// The Sample Game (`.targets/wolf_game`, not checked in), or `None`.
+    fn sample_host() -> Option<EngineHost> {
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.targets/wolf_game/Data");
+        if !dir.is_dir() {
+            eprintln!("skipped: {} not found", dir.display());
+            return None;
+        }
+        Some(EngineHost::new(AssetLoader::load_from(Some(&dir))))
+    }
+
+    /// Faces `facing` at `(x, y)`, presses confirm, then keeps pressing it
+    /// (picking the first choice) until the event ends. Returns the
+    /// messages and choice prompts shown, in order.
+    fn interact(host: &mut EngineHost, x: i32, y: i32, facing: Direction) -> Vec<String> {
+        host.player.warp(x, y);
+        host.player.facing = facing;
+        let mut transcript = Vec::new();
+        for _ in 0..200 {
+            press_action(host);
+            if let Some(prompt) = host.events.interpreter.choices() {
+                transcript.push(format!("[{}]", prompt.options.join(" | ")));
+            } else if let Some(text) = host.events.message() {
+                transcript.push(text.to_owned());
+            }
+            if !host.events.is_busy() {
+                return transcript;
+            }
+        }
+        panic!("event did not finish: {transcript:?}");
+    }
+
+    fn scope(map_id: u32, event_id: u32) -> wolf_core::EventScope {
+        wolf_core::EventScope { map_id, event_id }
+    }
+
+    #[test]
+    fn sample_game_yuichi_takes_the_bread_and_joins() {
+        let Some(mut host) = sample_host() else {
+            return;
+        };
+        assert_eq!(host.events.map_id, 1, "SampleMapA is map 1");
+        // Common event 17 (not run) would store the bread count in Self 1.
+        host.events.variables.set_int(scope(1, 0), 1_100_001, 1);
+        let transcript = interact(&mut host, 9, 16, Direction::Up);
+        let lines: Vec<&str> = transcript
+            .iter()
+            .map(|l| l.lines().next().unwrap_or(""))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "Yuichi",
+                "Yuichi",
+                "[Give Tasty Bread | Some other time]",
+                "Yuichi",
+                "Yuichi the chicken has joined the party!",
+                "Yuichi",
+                "Wolfarl",
+            ]
+        );
+        assert!(transcript[3].contains("Yaaay! Thanks!"));
+        // Self 0 = 1: Yuichi's only page no longer applies; he is gone.
+        assert_eq!(host.events.variables.self_var(scope(1, 0), 0), 1);
+        assert!(host.events.active_page(&host.map.events[0]).is_none());
+        assert!(interact(&mut host, 9, 16, Direction::Up).is_empty());
+    }
+
+    #[test]
+    fn sample_game_yuichi_without_bread_only_talks() {
+        let Some(mut host) = sample_host() else {
+            return;
+        };
+        let transcript = interact(&mut host, 9, 16, Direction::Up);
+        assert_eq!(transcript.len(), 2, "{transcript:?}");
+        assert!(host.events.active_page(&host.map.events[0]).is_some());
+    }
+
+    #[test]
+    fn sample_game_chests_switch_to_their_open_page() {
+        let Some(mut host) = sample_host() else {
+            return;
+        };
+        // Town chest (event 12) at (7, 15): closed 863, open 871.
+        let chest = |host: &EngineHost| {
+            let event = host.map.events.iter().find(|e| e.id == 12).unwrap();
+            host.events.active_page(event).map(|p| p.graphic_tile_id)
+        };
+        assert_eq!(chest(&host), Some(863));
+        let transcript = interact(&mut host, 7, 16, Direction::Up);
+        assert_eq!(transcript, ["The chest contained the Dungeon Key!"]);
+        assert_eq!(chest(&host), Some(871));
+        assert!(
+            interact(&mut host, 7, 16, Direction::Up).is_empty(),
+            "already open"
+        );
+
+        // Dungeon chest (map 3, event 3) at (7, 5): won challenge in Self 1.
+        host.transfer(3, 7, 6).unwrap();
+        assert_eq!(host.events.map_id, 3);
+        host.events.variables.set_int(scope(3, 3), 1_100_001, 1);
+        let transcript = interact(&mut host, 7, 6, Direction::Up);
+        assert_eq!(transcript[1], "[Open the chest | Don't open it yet]");
+        assert!(transcript.contains(&"Wolfarl's party obtained WOLF RPG Editor!".to_owned()));
+        let event = host.map.events.iter().find(|e| e.id == 3).unwrap();
+        assert_eq!(
+            host.events.active_page(event).map(|p| p.graphic_tile_id),
+            Some(870)
+        );
+        // Rendered as the open chest.
+        host.render();
+        let (variables, map_id) = (&host.events.variables, host.events.map_id);
+        let entities = event_entities(
+            &host.map.events,
+            |e| active_page_index(e, variables, map_id),
+            &host.event_textures,
+            host.tile_size,
+        );
+        assert!(
+            entities
+                .iter()
+                .any(|e| e.graphic == wolf_render::EntityGraphic::Tile(870))
+        );
+    }
+
+    #[test]
+    fn sample_game_dungeon_door_needs_the_key() {
+        let Some(mut host) = sample_host() else {
+            return;
+        };
+        // Without the key (common event 17 leaves Self 0 at 0): locked.
+        let transcript = interact(&mut host, 34, 12, Direction::Up);
+        assert_eq!(
+            transcript,
+            ["It appears to be locked...\nYou must find a key somewhere."]
+        );
+        // With it: transfer to the Dungeon entrance (map 3, (7, 27)).
+        host.events.variables.set_int(scope(1, 2), 1_100_000, 1);
+        interact(&mut host, 34, 12, Direction::Up);
+        assert_eq!(host.events.map_id, 3);
+        assert_eq!((host.player.tile_x, host.player.tile_y), (7, 27));
+    }
+
+    #[test]
+    fn choice_windows_render_over_the_message() {
+        let mut host = synthetic_host();
+        let (px, py) = (host.player.tile_x, host.player.tile_y);
+        let mut prompt = EventCommand {
+            str_args: vec![WolfString::new("Yes"), WolfString::new("No")],
+            ..message_command("")
+        };
+        prompt.command_type = 102;
+        prompt.int_args = vec![0x32];
+        add_script(
+            &mut host,
+            px,
+            py + 1,
+            0,
+            vec![message_command("Well?"), prompt],
+        );
+        press_action(&mut host);
+        press_action(&mut host);
+        assert_eq!(host.events.message(), Some("Well?"));
+        assert!(host.events.interpreter.choices().is_some());
+        host.render();
+        // Message window at y 194; the 2-row choice window ends 2 px above.
+        let border = wolf_render::dialog::DIALOG_BORDER;
+        assert_eq!(host.framebuffer.get_pixel(4, 194), Some(border));
+        assert_eq!(host.framebuffer.get_pixel(315, 191), Some(border));
+        assert_eq!(host.framebuffer.get_pixel(315, 160), Some(border));
     }
 }

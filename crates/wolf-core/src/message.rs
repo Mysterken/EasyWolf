@@ -5,20 +5,26 @@
 //! `\r[base,ruby]` ruby text, `\c[n]` color, `\.` quarter-second wait, `\!`
 //! wait for input, `\^` close without input, `\\` a literal backslash). Its
 //! Base System also opens a message with an `@<number>` line naming a face
-//! graphic. Value substitutions (`\s[n]`, `\self[n]`, `\v[n]`, ...) need the
-//! variable tables, which do not exist yet, and are kept verbatim.
+//! graphic. Value substitutions (`\v[n]`, `\self[n]`, `\s[n]`, ...) are
+//! resolved by the caller ([`display_text_with`]).
 
 /// The message as plain display text: `\r\n` read as `\n`, a leading
 /// `@<digits>` face line removed, and formatting escapes stripped (ruby text
-/// keeps its base). Unknown escapes are kept as written.
+/// keeps its base). Substitutions and unknown escapes are kept as written.
 pub fn display_text(raw: &str) -> String {
+    display_text_with(raw, |_, _| None)
+}
+
+/// Like [`display_text`], with each other `\name[arg]` escape replaced by
+/// `substitute(name, arg)` when that returns a value.
+pub fn display_text_with(raw: &str, substitute: impl Fn(&str, &str) -> Option<String>) -> String {
     let text = raw.replace("\r\n", "\n");
     let body = match text.split_once('\n') {
         Some((first, rest)) if is_face_line(first) => rest,
         None if is_face_line(&text) => "",
         _ => text.as_str(),
     };
-    strip_escapes(body)
+    strip_escapes(body, &substitute)
 }
 
 /// `@` followed by one or more ASCII digits and nothing else.
@@ -32,7 +38,7 @@ const BRACKETED_FORMATTING: [&str; 4] = ["font", "f", "i", "c"];
 /// Single-character escapes that display nothing.
 const BARE_FORMATTING: [char; 3] = ['.', '!', '^'];
 
-fn strip_escapes(text: &str) -> String {
+fn strip_escapes(text: &str, substitute: &dyn Fn(&str, &str) -> Option<String>) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(index) = rest.find('\\') {
@@ -50,7 +56,17 @@ fn strip_escapes(text: &str) -> String {
                     out.push_str(arg.split_once(',').map_or(arg, |(base, _)| base));
                     tail
                 }
-                _ => {
+                Some((name, arg, tail)) => match substitute(name, arg) {
+                    Some(value) => {
+                        out.push_str(&value);
+                        tail
+                    }
+                    None => {
+                        out.push('\\');
+                        after
+                    }
+                },
+                None => {
                     out.push('\\');
                     after
                 }
@@ -105,6 +121,26 @@ mod tests {
         assert_eq!(display_text("Segoe UI → \\font[0]abc"), "Segoe UI → abc");
         assert_eq!(display_text("\\r[jinsei,life] x"), "jinsei x");
         assert_eq!(display_text("stop\\!here"), "stophere");
+    }
+
+    #[test]
+    fn substitutes_values() {
+        let lookup = |name: &str, arg: &str| match (name, arg) {
+            ("self", "1") => Some("12".to_owned()),
+            ("s", "0") => Some(String::new()),
+            ("v", _) => Some(format!("V{arg}")),
+            _ => None,
+        };
+        assert_eq!(
+            display_text_with("@4\nAt Level \\self[1].", lookup),
+            "At Level 12."
+        );
+        assert_eq!(display_text_with("[\\s[0]] \\v[7]", lookup), "[] V7");
+        // Unresolved names stay; escaped backslashes are not substitutions.
+        assert_eq!(
+            display_text_with("\\self[2] \\\\v[1]", lookup),
+            "\\self[2] \\v[1]"
+        );
     }
 
     #[test]

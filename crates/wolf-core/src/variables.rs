@@ -1,0 +1,290 @@
+//! Variable tables and the numeric variable references used in command
+//! arguments.
+//!
+//! Reference ranges, matched against the Sample Game's system database names
+//! and the comments next to the commands that use them:
+//!
+//! | Range | Meaning |
+//! |---|---|
+//! | below `1_000_000` (and all negatives) | the literal value |
+//! | `1_100_000 + n`, `n` in `0..10` | self variable `n` of the running map event |
+//! | `2_000_000 + n` | normal variable `V[n]` (`SysDataBase` type 14, row 0 "Cook Appears" is `2000000`) |
+//! | `3_000_000 + n` | string variable `S[n]` (type 4) |
+//! | `9_000_000 + n` | system variable `n` (type 6, row 2 "Message Window Y" is `9000002`) |
+//!
+//! Other ranges (common event self variables `1_600_000 + n`, other events'
+//! self variables, spare variables, database cells, event info) are not
+//! supported: they read as 0 and cannot be written.
+
+use std::collections::HashMap;
+
+/// Self variables per map event.
+pub const SELF_VARIABLE_COUNT: usize = 10;
+
+const LITERAL_LIMIT: i32 = 1_000_000;
+const SELF_BASE: i32 = 1_100_000;
+const NORMAL_BASE: i32 = 2_000_000;
+const STRING_BASE: i32 = 3_000_000;
+const SYSTEM_BASE: i32 = 9_000_000;
+/// Width of the normal, string and system ranges.
+const RANGE_SPAN: i32 = 100_000;
+
+/// A decoded variable reference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum VarRef {
+    Literal(i32),
+    /// Self variable `0..10` of the running map event.
+    SelfVar(usize),
+    Normal(u32),
+    String(u32),
+    System(u32),
+    /// A reference outside the supported ranges.
+    Unsupported(i32),
+}
+
+impl VarRef {
+    pub fn decode(raw: i32) -> Self {
+        let offset = |base: i32, span: i32| {
+            raw.checked_sub(base)
+                .filter(|n| (0..span).contains(n))
+                .and_then(|n| u32::try_from(n).ok())
+        };
+        if raw < LITERAL_LIMIT {
+            return Self::Literal(raw);
+        }
+        let self_span = i32::try_from(SELF_VARIABLE_COUNT).unwrap_or(i32::MAX);
+        if let Some(n) = offset(SELF_BASE, self_span) {
+            return Self::SelfVar(n as usize);
+        }
+        if let Some(n) = offset(NORMAL_BASE, RANGE_SPAN) {
+            return Self::Normal(n);
+        }
+        if let Some(n) = offset(STRING_BASE, RANGE_SPAN) {
+            return Self::String(n);
+        }
+        if let Some(n) = offset(SYSTEM_BASE, RANGE_SPAN) {
+            return Self::System(n);
+        }
+        Self::Unsupported(raw)
+    }
+}
+
+/// The map event a reference is resolved for: self variables are its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct EventScope {
+    pub map_id: u32,
+    pub event_id: u32,
+}
+
+/// Every variable table. Unset entries read as 0 (numbers) or `""` (strings).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VariableStore {
+    /// Normal variables `V[n]`.
+    pub globals: HashMap<u32, i32>,
+    /// String variables `S[n]`.
+    pub strings: HashMap<u32, String>,
+    /// System variables.
+    pub system: HashMap<u32, i32>,
+    /// Self variables, keyed by `(map_id, event_id)`.
+    pub self_vars: HashMap<(u32, u32), [i32; SELF_VARIABLE_COUNT]>,
+}
+
+impl VariableStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The integer `raw` refers to (literals are themselves). String and
+    /// unsupported references read as 0.
+    pub fn get_int(&self, scope: EventScope, raw: i32) -> i32 {
+        match VarRef::decode(raw) {
+            VarRef::Literal(value) => value,
+            VarRef::SelfVar(n) => self.self_var(scope, n),
+            VarRef::Normal(n) => self.globals.get(&n).copied().unwrap_or(0),
+            VarRef::System(n) => self.system.get(&n).copied().unwrap_or(0),
+            VarRef::String(_) | VarRef::Unsupported(_) => 0,
+        }
+    }
+
+    /// Stores `value` in the integer variable `raw` refers to. Returns false
+    /// (and changes nothing) for literals, strings and unsupported references.
+    pub fn set_int(&mut self, scope: EventScope, raw: i32, value: i32) -> bool {
+        match VarRef::decode(raw) {
+            VarRef::SelfVar(n) => {
+                let vars = self
+                    .self_vars
+                    .entry((scope.map_id, scope.event_id))
+                    .or_default();
+                vars[n] = value;
+            }
+            VarRef::Normal(n) => {
+                self.globals.insert(n, value);
+            }
+            VarRef::System(n) => {
+                self.system.insert(n, value);
+            }
+            VarRef::Literal(_) | VarRef::String(_) | VarRef::Unsupported(_) => return false,
+        }
+        true
+    }
+
+    /// Self variable `n` of `scope`'s event (0 when unset or out of range).
+    pub fn self_var(&self, scope: EventScope, n: usize) -> i32 {
+        self.self_vars
+            .get(&(scope.map_id, scope.event_id))
+            .and_then(|vars| vars.get(n))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// String variable `S[n]`.
+    pub fn string(&self, n: u32) -> &str {
+        self.strings.get(&n).map_or("", String::as_str)
+    }
+
+    /// Stores `value` in the string variable `raw` refers to; false if `raw`
+    /// is not a string variable.
+    pub fn set_string(&mut self, raw: i32, value: &str) -> bool {
+        match VarRef::decode(raw) {
+            VarRef::String(n) => {
+                self.strings.insert(n, value.to_owned());
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Comparison operators of command 111 and page start conditions, by code.
+///
+/// From the comments next to Sample Game conditions: `1` "1 or more",
+/// "10 or greater"; `2` "0 if the player doesn't have it"; `3` a loss of
+/// items (`<= -1`); `4` a negative count (`< 0`); `5` "not -1"; `6` "satisfies
+/// the bit"; `0` "if it exceeds".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Comparison {
+    Greater,
+    GreaterOrEqual,
+    Equal,
+    LessOrEqual,
+    Less,
+    NotEqual,
+    /// `left & right != 0`.
+    BitsSet,
+}
+
+impl Comparison {
+    pub fn from_code(code: i32) -> Option<Self> {
+        Some(match code {
+            0 => Self::Greater,
+            1 => Self::GreaterOrEqual,
+            2 => Self::Equal,
+            3 => Self::LessOrEqual,
+            4 => Self::Less,
+            5 => Self::NotEqual,
+            6 => Self::BitsSet,
+            _ => return None,
+        })
+    }
+
+    pub fn holds(self, left: i32, right: i32) -> bool {
+        match self {
+            Self::Greater => left > right,
+            Self::GreaterOrEqual => left >= right,
+            Self::Equal => left == right,
+            Self::LessOrEqual => left <= right,
+            Self::Less => left < right,
+            Self::NotEqual => left != right,
+            Self::BitsSet => left & right != 0,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    const SCOPE: EventScope = EventScope {
+        map_id: 1,
+        event_id: 12,
+    };
+
+    #[test]
+    fn decodes_reference_ranges() {
+        assert_eq!(VarRef::decode(0), VarRef::Literal(0));
+        assert_eq!(VarRef::decode(999_999), VarRef::Literal(999_999));
+        assert_eq!(VarRef::decode(-20_000), VarRef::Literal(-20_000));
+        assert_eq!(VarRef::decode(i32::MIN), VarRef::Literal(i32::MIN));
+        assert_eq!(VarRef::decode(1_100_000), VarRef::SelfVar(0));
+        assert_eq!(VarRef::decode(1_100_009), VarRef::SelfVar(9));
+        assert_eq!(VarRef::decode(1_100_010), VarRef::Unsupported(1_100_010));
+        assert_eq!(VarRef::decode(2_000_000), VarRef::Normal(0));
+        assert_eq!(VarRef::decode(2_099_999), VarRef::Normal(99_999));
+        assert_eq!(VarRef::decode(3_000_000), VarRef::String(0));
+        assert_eq!(VarRef::decode(9_000_002), VarRef::System(2));
+        for raw in [1_000_000, 1_600_000, 2_100_000, 9_180_007, i32::MAX] {
+            assert_eq!(VarRef::decode(raw), VarRef::Unsupported(raw));
+        }
+    }
+
+    #[test]
+    fn resolves_literals_globals_and_self_variables() {
+        let mut vars = VariableStore::new();
+        assert_eq!(vars.get_int(SCOPE, 42), 42);
+        assert_eq!(vars.get_int(SCOPE, 2_000_005), 0, "unset");
+        assert!(vars.set_int(SCOPE, 2_000_005, 7));
+        assert_eq!(vars.get_int(SCOPE, 2_000_005), 7);
+        assert!(vars.set_int(SCOPE, 1_100_003, -4));
+        assert_eq!(vars.get_int(SCOPE, 1_100_003), -4);
+        assert_eq!(vars.self_var(SCOPE, 3), -4);
+        // Self variables belong to one event of one map.
+        let other_event = EventScope {
+            event_id: 13,
+            ..SCOPE
+        };
+        let other_map = EventScope { map_id: 2, ..SCOPE };
+        assert_eq!(vars.get_int(other_event, 1_100_003), 0);
+        assert_eq!(vars.get_int(other_map, 1_100_003), 0);
+        assert!(vars.set_int(SCOPE, 9_000_004, 150));
+        assert_eq!(vars.get_int(SCOPE, 9_000_004), 150);
+        // Literals and unsupported references cannot be written.
+        assert!(!vars.set_int(SCOPE, 5, 1));
+        assert!(!vars.set_int(SCOPE, 1_600_000, 1));
+        assert!(!vars.set_int(SCOPE, 3_000_000, 1));
+        assert_eq!(vars.get_int(SCOPE, 1_600_000), 0);
+        assert_eq!(vars.self_var(SCOPE, 99), 0);
+    }
+
+    #[test]
+    fn stores_strings() {
+        let mut vars = VariableStore::new();
+        assert_eq!(vars.string(0), "");
+        assert!(vars.set_string(3_000_000, "Eat here"));
+        assert_eq!(vars.string(0), "Eat here");
+        assert!(!vars.set_string(2_000_000, "x"));
+        assert_eq!(vars.get_int(SCOPE, 3_000_000), 0, "not a number");
+    }
+
+    #[test]
+    fn compares() {
+        use Comparison::*;
+        let cases = [
+            (0, Greater, [false, false, true]),
+            (1, GreaterOrEqual, [false, true, true]),
+            (2, Equal, [false, true, false]),
+            (3, LessOrEqual, [true, true, false]),
+            (4, Less, [true, false, false]),
+            (5, NotEqual, [true, false, true]),
+        ];
+        for (code, op, expected) in cases {
+            assert_eq!(Comparison::from_code(code), Some(op));
+            // left = 0, 1, 2 against right = 1
+            let got = [0, 1, 2].map(|left| op.holds(left, 1));
+            assert_eq!(got, expected, "{op:?}");
+        }
+        assert!(BitsSet.holds(0b110, 0b010) && !BitsSet.holds(0b100, 0b011));
+        assert_eq!(Comparison::from_code(7), None);
+        assert_eq!(Comparison::from_code(-1), None);
+    }
+}

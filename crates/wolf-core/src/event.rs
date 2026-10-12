@@ -1,24 +1,66 @@
-//! Map event start conditions (action key, player touch) and the per-tick
-//! driver that runs triggered events and locks player movement meanwhile.
-//!
-//! An event is triggered as its first page; page selection by start
-//! condition is not implemented yet.
+//! Map event pages, start conditions (action key, player touch) and the
+//! per-tick driver that runs triggered events and locks player movement
+//! meanwhile.
 
 use wolf_parsers::map::{WolfEventPage, WolfMapEvent};
 
 use crate::collision::CollisionWorld;
 use crate::input::InputSnapshot;
-use crate::interpreter::{EventInterpreter, InterpreterSignal};
+use crate::interpreter::{ControlInput, EventInterpreter, InterpreterSignal};
 use crate::player::Player;
+use crate::variables::{Comparison, EventScope, VariableStore};
 
 /// `trigger_type` of events started by the confirm button.
 pub const TRIGGER_ACTION_KEY: u8 = 0;
 /// `trigger_type` of events started by the player touching them.
 pub const TRIGGER_PLAYER_TOUCH: u8 = 3;
 
-/// The page an event is triggered as: its first.
-pub fn active_page(event: &WolfMapEvent) -> Option<&WolfEventPage> {
-    event.pages.first()
+/// Map ID used for self variables while the current map's ID is unknown.
+pub const UNKNOWN_MAP_ID: u32 = u32::MAX;
+
+/// Low nibble of a page condition operator: the condition is in use.
+const CONDITION_ENABLED_MASK: u8 = 0x0F;
+/// Page-condition references to this event's self variables `0..10`, as some
+/// pages store them (Sample Game "Edy" and the town "Chest" test `1000000`
+/// for the self variable 0 their commands set through `1100000`).
+const PAGE_SELF_VARIABLE_ALIASES: std::ops::Range<i32> = 1_000_000..1_000_010;
+/// Offset from such an alias to the `1100000 + n` self variable reference.
+const PAGE_SELF_VARIABLE_OFFSET: i32 = 100_000;
+
+/// True if every start condition of `page` holds for `scope`'s event.
+///
+/// Each of the 4 conditions compares variable `condition_variables[i]` with
+/// the literal `condition_values[i]`. Operator byte: low nibble non-zero when
+/// in use (`0x21`; `0x20` unused), high nibble the comparison (codes of
+/// [`Comparison`]: every Sample Game page uses `2`, `==`). Unknown
+/// comparisons fail.
+pub fn page_conditions_hold(page: &WolfEventPage, vars: &VariableStore, scope: EventScope) -> bool {
+    (0..4).all(|i| {
+        let operator = page.condition_operators[i];
+        if operator & CONDITION_ENABLED_MASK == 0 {
+            return true;
+        }
+        let Some(comparison) = Comparison::from_code(i32::from(operator >> 4)) else {
+            return false;
+        };
+        let mut variable = page.condition_variables[i];
+        if PAGE_SELF_VARIABLE_ALIASES.contains(&variable) {
+            variable += PAGE_SELF_VARIABLE_OFFSET;
+        }
+        comparison.holds(vars.get_int(scope, variable), page.condition_values[i])
+    })
+}
+
+/// Index of the page `event` shows on map `map_id`: the highest whose start
+/// conditions all hold, or `None` (the event is hidden and inert).
+pub fn active_page_index(event: &WolfMapEvent, vars: &VariableStore, map_id: u32) -> Option<usize> {
+    let scope = EventScope {
+        map_id,
+        event_id: event.id,
+    };
+    (0..event.pages.len())
+        .rev()
+        .find(|&i| page_conditions_hold(&event.pages[i], vars, scope))
 }
 
 /// True if tile `(x, y)` lies in the contact area of `event` shown as `page`:
@@ -35,44 +77,36 @@ pub fn contact_area_contains(event: &WolfMapEvent, page: &WolfEventPage, x: i32,
     within(event.x, page.contact_width, x) && within(event.y, page.contact_height, y)
 }
 
-/// Index of the first event with trigger `trigger_type` whose contact area
-/// contains `(x, y)`.
-pub fn find_event_at(events: &[WolfMapEvent], trigger_type: u8, x: i32, y: i32) -> Option<usize> {
-    events.iter().position(|event| {
-        active_page(event).is_some_and(|page| {
-            page.trigger_type == trigger_type && contact_area_contains(event, page, x, y)
-        })
-    })
-}
-
-/// The action-key event the player interacts with: the one on the tile it
-/// faces, else one on its own tile.
-pub fn find_action_event(events: &[WolfMapEvent], player: &Player) -> Option<usize> {
-    let (x, y) = (player.tile_x, player.tile_y);
-    let (dx, dy) = player.facing.to_delta();
-    find_event_at(
-        events,
-        TRIGGER_ACTION_KEY,
-        x.saturating_add(dx),
-        y.saturating_add(dy),
-    )
-    .or_else(|| find_event_at(events, TRIGGER_ACTION_KEY, x, y))
-}
-
-/// Starts map events from player input and runs them.
+/// Starts map events from player input and runs them, with the variable
+/// tables they read and write.
 ///
 /// Each [`Self::tick`] either advances the running event (the player stays
-/// put) or moves the player and checks the start conditions:
+/// put) or moves the player and checks the start conditions of each event's
+/// active page:
 /// - action key: confirm pressed (not held from an earlier tick) while the
-///   player is at rest, see [`find_action_event`];
+///   player is at rest, see [`Self::find_action_event`];
 /// - player touch: the player arrives on a tile in an event's contact area,
 ///   or tries to step into one and is blocked (an area can cover tiles the
 ///   player cannot enter, like "Field Guy"'s field).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EventRunner {
     pub interpreter: EventInterpreter,
-    /// Confirm state of the previous tick, so a held button is one press.
-    action_held: bool,
+    pub variables: VariableStore,
+    /// The current map's ID, which scopes self variables.
+    pub map_id: u32,
+    /// Buttons of the previous tick, so a held button is one press.
+    previous: InputSnapshot,
+}
+
+impl Default for EventRunner {
+    fn default() -> Self {
+        Self {
+            interpreter: EventInterpreter::new(),
+            variables: VariableStore::new(),
+            map_id: UNKNOWN_MAP_ID,
+            previous: InputSnapshot::default(),
+        }
+    }
 }
 
 impl EventRunner {
@@ -90,9 +124,46 @@ impl EventRunner {
         self.interpreter.message()
     }
 
+    /// The page `event` currently shows, if any.
+    pub fn active_page<'e>(&self, event: &'e WolfMapEvent) -> Option<&'e WolfEventPage> {
+        event
+            .pages
+            .get(active_page_index(event, &self.variables, self.map_id)?)
+    }
+
+    /// Index of the first event whose active page has trigger `trigger_type`
+    /// and a contact area containing `(x, y)`.
+    pub fn find_event_at(
+        &self,
+        events: &[WolfMapEvent],
+        trigger_type: u8,
+        x: i32,
+        y: i32,
+    ) -> Option<usize> {
+        events.iter().position(|event| {
+            self.active_page(event).is_some_and(|page| {
+                page.trigger_type == trigger_type && contact_area_contains(event, page, x, y)
+            })
+        })
+    }
+
+    /// The action-key event the player interacts with: the one on the tile it
+    /// faces, else one on its own tile.
+    pub fn find_action_event(&self, events: &[WolfMapEvent], player: &Player) -> Option<usize> {
+        let (x, y) = (player.tile_x, player.tile_y);
+        let (dx, dy) = player.facing.to_delta();
+        self.find_event_at(
+            events,
+            TRIGGER_ACTION_KEY,
+            x.saturating_add(dx),
+            y.saturating_add(dy),
+        )
+        .or_else(|| self.find_event_at(events, TRIGGER_ACTION_KEY, x, y))
+    }
+
     /// Advances one 60 Hz tick. Returns the interpreter's signal, if any; on
-    /// [`InterpreterSignal::MapTransfer`] the host moves the player, and the
-    /// event resumes on the next tick.
+    /// [`InterpreterSignal::MapTransfer`] the host moves the player (and sets
+    /// [`Self::map_id`]), and the event resumes on the next tick.
     pub fn tick<C: CollisionWorld>(
         &mut self,
         player: &mut Player,
@@ -100,14 +171,21 @@ impl EventRunner {
         events: &[WolfMapEvent],
         collision: &C,
     ) -> Option<InterpreterSignal> {
-        let confirm = input.action && !self.action_held;
-        self.action_held = input.action;
+        let pressed = |now: bool, before: bool| now && !before;
+        let control = ControlInput {
+            confirm: pressed(input.action, self.previous.action),
+            cancel: pressed(input.cancel, self.previous.cancel),
+            up: pressed(input.up, self.previous.up),
+            down: pressed(input.down, self.previous.down),
+        };
+        self.previous = *input;
         if self.interpreter.is_running() {
-            return self.interpreter.resume(confirm);
+            return self.interpreter.resume(control, &mut self.variables);
         }
 
-        if confirm && !player.is_moving {
-            if let Some(event) = find_action_event(events, player).and_then(|i| events.get(i)) {
+        if control.confirm && !player.is_moving {
+            let action = self.find_action_event(events, player);
+            if let Some(event) = action.and_then(|i| events.get(i)) {
                 return self.start(event);
             }
         }
@@ -116,7 +194,7 @@ impl EventRunner {
         player.tick(input, collision);
         let arrived = was_moving && (player.tile_x, player.tile_y) != from;
         let touched = if arrived {
-            find_event_at(events, TRIGGER_PLAYER_TOUCH, player.tile_x, player.tile_y)
+            self.find_event_at(events, TRIGGER_PLAYER_TOUCH, player.tile_x, player.tile_y)
         } else {
             None
         };
@@ -128,7 +206,7 @@ impl EventRunner {
                 player.tile_y.saturating_add(dy),
             );
             blocked
-                .then(|| find_event_at(events, TRIGGER_PLAYER_TOUCH, x, y))
+                .then(|| self.find_event_at(events, TRIGGER_PLAYER_TOUCH, x, y))
                 .flatten()
         });
         let signal = self.start(events.get(touched?)?);
@@ -140,10 +218,18 @@ impl EventRunner {
         signal
     }
 
+    /// Runs `event`'s active page until it first needs the host.
     fn start(&mut self, event: &WolfMapEvent) -> Option<InterpreterSignal> {
-        let commands = active_page(event).map_or(&[][..], |page| &page.commands);
-        self.interpreter.start(event.id, commands);
-        self.interpreter.resume(false)
+        let commands = self
+            .active_page(event)
+            .map_or(&[][..], |page| &page.commands);
+        let scope = EventScope {
+            map_id: self.map_id,
+            event_id: event.id,
+        };
+        self.interpreter.start(scope, commands);
+        self.interpreter
+            .resume(ControlInput::default(), &mut self.variables)
     }
 }
 
@@ -210,12 +296,19 @@ mod tests {
             test_event(1, 5, 4, TRIGGER_ACTION_KEY, vec![message("front")]),
             test_event(2, 4, 3, TRIGGER_ACTION_KEY, vec![message("above")]),
         ];
-        assert_eq!(find_action_event(&events, &player), Some(1));
+        assert_eq!(
+            EventRunner::new().find_action_event(&events, &player),
+            Some(1)
+        );
         player.facing = Direction::Left;
-        assert_eq!(find_action_event(&events, &player), Some(0), "own tile");
+        assert_eq!(
+            EventRunner::new().find_action_event(&events, &player),
+            Some(0),
+            "own tile"
+        );
         // Touch events are not started by the action key.
         let touch = [test_event(0, 3, 4, TRIGGER_PLAYER_TOUCH, vec![])];
-        assert_eq!(find_action_event(&touch, &player), None);
+        assert_eq!(EventRunner::new().find_action_event(&touch, &player), None);
     }
 
     #[test]
@@ -402,5 +495,151 @@ mod tests {
         let next = runner.tick(&mut player, &InputSnapshot::default(), &events, &world);
         assert_eq!(next, Some(InterpreterSignal::Completed));
         assert_eq!((player.tile_x, player.tile_y), (12, 24));
+    }
+
+    /// Page `page` of `event` shows while `variable == value`.
+    fn require(event: &mut WolfMapEvent, page: usize, variable: i32, value: i32) {
+        let page = &mut event.pages[page];
+        page.condition_operators[0] = 0x21;
+        page.condition_variables[0] = variable;
+        page.condition_values[0] = value;
+    }
+
+    #[test]
+    fn the_highest_page_whose_conditions_hold_is_active() {
+        // Sample Game "Chest": page 1 (opened) while self variable 0 is 1.
+        let mut chest = test_event(12, 7, 15, TRIGGER_ACTION_KEY, vec![]);
+        chest.pages.push(chest.pages[0].clone());
+        require(&mut chest, 1, 1_100_000, 1);
+        let mut vars = VariableStore::new();
+        assert_eq!(active_page_index(&chest, &vars, 1), Some(0));
+        let scope = EventScope {
+            map_id: 1,
+            event_id: 12,
+        };
+        vars.set_int(scope, 1_100_000, 1);
+        assert_eq!(active_page_index(&chest, &vars, 1), Some(1));
+        // Self variables are per map: the same event ID elsewhere is closed.
+        assert_eq!(active_page_index(&chest, &vars, 2), Some(0));
+        // The town chest stores the condition as 1000000.
+        require(&mut chest, 1, 1_000_000, 1);
+        assert_eq!(active_page_index(&chest, &vars, 1), Some(1));
+    }
+
+    #[test]
+    fn events_without_a_valid_page_are_hidden() {
+        // Sample Game "Yuichi": shown while self variable 0 is 0.
+        let mut yuichi = test_event(0, 9, 15, TRIGGER_ACTION_KEY, vec![message("Hi")]);
+        require(&mut yuichi, 0, 1_100_000, 0);
+        let mut runner = EventRunner::new();
+        runner.map_id = 1;
+        let player = Player::new(9, 14);
+        let events = [yuichi];
+        assert!(runner.active_page(&events[0]).is_some());
+        assert_eq!(runner.find_action_event(&events, &player), Some(0));
+        let scope = EventScope {
+            map_id: 1,
+            event_id: 0,
+        };
+        runner.variables.set_int(scope, 1_100_000, 1);
+        assert!(runner.active_page(&events[0]).is_none());
+        assert_eq!(runner.find_action_event(&events, &player), None);
+        // Unknown comparisons and other operators.
+        let mut odd = test_event(1, 0, 0, TRIGGER_ACTION_KEY, vec![]);
+        odd.pages[0].condition_operators[0] = 0x91;
+        assert_eq!(active_page_index(&odd, &VariableStore::new(), 1), None);
+        odd.pages[0].condition_operators[0] = 0x01; // '>' 0
+        odd.pages[0].condition_variables[0] = 2_000_000;
+        let mut vars = VariableStore::new();
+        assert_eq!(active_page_index(&odd, &vars, 1), None);
+        vars.set_int(scope, 2_000_000, 1);
+        assert_eq!(active_page_index(&odd, &vars, 1), Some(0));
+    }
+
+    #[test]
+    fn opening_a_chest_switches_its_page() {
+        // Sample Game town "Chest": page 0 sets self variable 0 and shows a
+        // message; page 1 (open) has no commands.
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let open_it = vec![
+            command(121, &[1_100_000, 1, 0, 0]),
+            message("The chest contained the Dungeon Key!"),
+        ];
+        let mut chest = test_event(12, 4, 5, TRIGGER_ACTION_KEY, open_it);
+        chest.pages.push(
+            test_event(12, 4, 5, TRIGGER_ACTION_KEY, vec![])
+                .pages
+                .remove(0),
+        );
+        chest.pages[1].graphic_tile_id = 871;
+        require(&mut chest, 1, 1_000_000, 1);
+        let events = [chest];
+        let mut runner = EventRunner::new();
+        runner.map_id = 1;
+        let mut player = Player::new(4, 4);
+        assert_eq!(
+            runner.active_page(&events[0]).map(|p| p.graphic_tile_id),
+            Some(-1)
+        );
+        let opened = runner.tick(&mut player, &held(None, true), &events, &world);
+        assert_eq!(opened, shown("The chest contained the Dungeon Key!"));
+        // The page switches as soon as the variable is set.
+        assert_eq!(
+            runner.active_page(&events[0]).map(|p| p.graphic_tile_id),
+            Some(871)
+        );
+        runner.tick(&mut player, &held(None, false), &events, &world);
+        let done = runner.tick(&mut player, &held(None, true), &events, &world);
+        assert_eq!(done, Some(InterpreterSignal::Completed));
+        // Talking to it again runs page 1: nothing to show.
+        runner.tick(&mut player, &held(None, false), &events, &world);
+        let again = runner.tick(&mut player, &held(None, true), &events, &world);
+        assert_eq!(again, Some(InterpreterSignal::Completed));
+    }
+
+    #[test]
+    fn choices_take_cursor_and_cancel_presses() {
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let mut prompt = command(102, &[0x32]);
+        prompt.str_args = ["Yes", "No"].map(wolf_parsers::WolfString::new).to_vec();
+        let mut yes = message("Yes!");
+        yes.branch_depth = 1;
+        let mut no = message("No!");
+        no.branch_depth = 1;
+        let script = vec![
+            prompt,
+            command(401, &[2]),
+            yes,
+            command(401, &[3]),
+            no,
+            command(499, &[]),
+        ];
+        let events = [test_event(0, 4, 5, TRIGGER_ACTION_KEY, script)];
+        let mut runner = EventRunner::new();
+        let mut player = Player::new(4, 4);
+        let started = runner.tick(&mut player, &held(None, true), &events, &world);
+        assert!(matches!(
+            started,
+            Some(InterpreterSignal::ShowChoices { .. })
+        ));
+        // Holding down moves the cursor once, not every tick.
+        for _ in 0..5 {
+            runner.tick(
+                &mut player,
+                &held(Some(Direction::Down), false),
+                &events,
+                &world,
+            );
+        }
+        assert_eq!(runner.interpreter.choices().map(|p| p.cursor), Some(1));
+        assert_eq!(
+            (player.tile_x, player.tile_y),
+            (4, 4),
+            "movement stays locked"
+        );
+        let picked = runner.tick(&mut player, &held(None, true), &events, &world);
+        assert_eq!(picked, shown("No!"));
     }
 }

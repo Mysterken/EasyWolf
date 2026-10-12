@@ -90,17 +90,18 @@ impl<'a> RenderEntity<'a> {
     }
 }
 
-/// Every event of `events` that shows a graphic on its first page, in event
-/// order. Page selection by start condition is not implemented yet.
+/// Every event of `events` that shows a graphic on its active page, in event
+/// order. `active_page` picks each event's page index (`None`: hidden).
 pub fn event_entities<'a>(
     events: &[WolfMapEvent],
+    active_page: impl Fn(&WolfMapEvent) -> Option<usize>,
     textures: &'a HashMap<String, Texture>,
     tile_size: u32,
 ) -> Vec<RenderEntity<'a>> {
     events
         .iter()
         .filter_map(|event| {
-            let page = event.pages.first()?;
+            let page = event.pages.get(active_page(event)?)?;
             RenderEntity::from_event_page(event, page, textures, tile_size)
         })
         .collect()
@@ -158,6 +159,8 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     const TILE: u32 = 4;
+    /// Every event shown as its first page.
+    const FIRST_PAGE: fn(&WolfMapEvent) -> Option<usize> = |_| Some(0);
 
     /// A `TILE` x `TILE`-framed 3 x 4 sheet painted `color` everywhere.
     fn solid_sheet(color: Color) -> Texture {
@@ -239,7 +242,7 @@ mod tests {
         // A sheet that was not loaded, and an event without pages.
         let missing = test_event(1, 1, 1, vec![test_page(-1, "CharaChip/Missing.png")]);
         let empty = test_event(2, 1, 1, Vec::new());
-        assert!(event_entities(&[event, missing, empty], &textures, TILE).is_empty());
+        assert!(event_entities(&[event, missing, empty], FIRST_PAGE, &textures, TILE).is_empty());
     }
 
     #[test]
@@ -252,7 +255,7 @@ mod tests {
             test_event(0, 2, 3, vec![npc, test_page(-1, "")]),
             test_event(1, 5, 0, vec![test_page(862, ""), test_page(870, "")]),
         ];
-        let entities = event_entities(&events, &textures, TILE);
+        let entities = event_entities(&events, FIRST_PAGE, &textures, TILE);
         assert_eq!(entities.len(), 2);
         assert_eq!((entities[0].world_x, entities[0].world_y), (8.0, 12.0));
         assert_eq!(entities[0].opacity, 128);
@@ -262,6 +265,23 @@ mod tests {
         assert_eq!((column, facing), (2, SheetFacing::from_numpad(9)));
         assert_eq!(entities[1].graphic, EntityGraphic::Tile(862));
         assert_eq!((entities[1].world_x, entities[1].world_y), (20.0, 0.0));
+    }
+
+    #[test]
+    fn draws_each_events_active_page() {
+        let textures = HashMap::new();
+        // Sample Game "Chest": closed 862 on page 0, open 870 on page 1.
+        let chest = test_event(0, 1, 1, vec![test_page(862, ""), test_page(870, "")]);
+        let events = std::slice::from_ref(&chest);
+        let tile = |page: Option<usize>| {
+            event_entities(events, |_| page, &textures, TILE)
+                .first()
+                .map(|e| e.graphic)
+        };
+        assert_eq!(tile(Some(0)), Some(EntityGraphic::Tile(862)));
+        assert_eq!(tile(Some(1)), Some(EntityGraphic::Tile(870)));
+        assert_eq!(tile(None), None, "no active page: hidden");
+        assert_eq!(tile(Some(2)), None, "out of range");
     }
 
     #[test]
@@ -293,7 +313,7 @@ mod tests {
         let tiles = solid_tiles_texture(TILE);
         let event = test_event(0, 1, 0, vec![test_page(3, "")]);
         let textures = HashMap::new();
-        let entities = event_entities(std::slice::from_ref(&event), &textures, TILE);
+        let entities = event_entities(std::slice::from_ref(&event), FIRST_PAGE, &textures, TILE);
         let mut fb = FrameBuffer::new(2 * TILE, TILE);
         render_entities(
             &mut fb,
@@ -307,7 +327,7 @@ mod tests {
         assert_eq!(fb.get_pixel(7, 3), Some(Color::RED));
         // Out-of-range tile IDs draw nothing.
         let far = test_event(0, 0, 0, vec![test_page(10_000, "")]);
-        let entities = event_entities(std::slice::from_ref(&far), &textures, TILE);
+        let entities = event_entities(std::slice::from_ref(&far), FIRST_PAGE, &textures, TILE);
         let mut fb = FrameBuffer::new(TILE, TILE);
         render_entities(&mut fb, &Camera2D::new(TILE, TILE), &entities, &tiles, TILE);
         assert!(fb.pixels.iter().all(|&p| p == Color::BLACK));
