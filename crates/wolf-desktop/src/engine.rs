@@ -35,10 +35,9 @@ pub struct EngineHost {
 }
 
 impl EngineHost {
-    /// Places the player at the map's center and aims the camera at it.
+    /// Places the player at `loaded.player_start` and aims the camera at it.
     pub fn new(loaded: LoadedGame) -> Self {
-        let center = |len: u32| i32::try_from(len / 2).unwrap_or(i32::MAX).max(1);
-        let player = Player::new(center(loaded.map.width), center(loaded.map.height));
+        let player = Player::new(loaded.player_start.0, loaded.player_start.1);
         let mut host = Self {
             player,
             map: loaded.map,
@@ -122,6 +121,7 @@ mod tests {
     fn scrolling_host() -> EngineHost {
         let mut game = AssetLoader::load_from(None);
         game.map = AssetLoader::create_synthetic_map(40, 30);
+        game.player_start = (20, 15);
         EngineHost::new(game)
     }
 
@@ -219,7 +219,7 @@ mod tests {
         let image = Texture::from_rgba(16, 80, vec![magenta; 16 * 80]).unwrap();
         host.autotile_textures[0] = Some(image);
         let cell = 2 * host.map.width as usize + 2;
-        host.map.tiles[cell] = wolf_core::collision::DEFAULT_AUTOTILE_ID;
+        host.map.tiles[cell] = 2 * wolf_core::collision::AUTOTILE_ID_BASE + 4444;
         host.render();
         for (x, y) in [(32, 32), (40, 40), (47, 47)] {
             assert_eq!(

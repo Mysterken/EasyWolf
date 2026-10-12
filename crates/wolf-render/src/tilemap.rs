@@ -412,15 +412,15 @@ mod tests {
 
     #[test]
     fn layers_draw_autotiles_by_slot() {
-        // Ground: autotile 2 (solid center), autotile 1 (outer corner), and
+        // Ground: autotile 1 (solid center), autotile 2 (outer corner), and
         // autotile 3, which has no image.
         let map = test_map(
             3,
             1,
             &[&[
                 2 * AUTOTILE_ID_BASE + 4444,
-                AUTOTILE_ID_BASE + 1,
-                3 * AUTOTILE_ID_BASE + 4444,
+                3 * AUTOTILE_ID_BASE + 1,
+                4 * AUTOTILE_ID_BASE + 4444,
             ]],
         );
         let tileset = test_tileset();
@@ -447,9 +447,9 @@ mod tests {
             StarFilter::NonStarOnly,
         );
         // Autotile 1 is image 0 (2 frames: frame 1), autotile 2 is image 1.
-        assert_eq!(fb.get_pixel(0, 0), Some(autotile_color(0, 4, 0)));
-        assert_eq!(fb.get_pixel(4, 0), Some(autotile_color(1, 0, 0)));
-        assert_eq!(fb.get_pixel(7, 3), Some(autotile_color(1, 1, 3)));
+        assert_eq!(fb.get_pixel(0, 0), Some(autotile_color(1, 4, 0)));
+        assert_eq!(fb.get_pixel(4, 0), Some(autotile_color(0, 0, 0)));
+        assert_eq!(fb.get_pixel(7, 3), Some(autotile_color(0, 1, 3)));
         assert_eq!(fb.get_pixel(8, 0), Some(Color::BLACK), "no image: skipped");
     }
 
@@ -504,14 +504,14 @@ mod tests {
             1,
             &[
                 &[
-                    AUTOTILE_ID_BASE + 4444,
                     2 * AUTOTILE_ID_BASE + 4444,
                     3 * AUTOTILE_ID_BASE + 4444,
+                    4 * AUTOTILE_ID_BASE + 4444,
                 ],
                 &[
-                    4 * AUTOTILE_ID_BASE + 4444,
+                    5 * AUTOTILE_ID_BASE + 4444,
                     NO_TILE,
-                    3 * AUTOTILE_ID_BASE + 4444,
+                    4 * AUTOTILE_ID_BASE + 4444,
                 ],
             ],
         );
@@ -540,7 +540,7 @@ mod tests {
 
     #[test]
     fn star_autotiles_are_drawn_in_the_star_pass() {
-        let map = test_map(1, 1, &[&[AUTOTILE_ID_BASE + 4444]]);
+        let map = test_map(1, 1, &[&[2 * AUTOTILE_ID_BASE + 4444]]);
         let mut tileset = test_tileset();
         tileset.passability_flags[1] = STAR_ABOVE;
         let texture = solid_tiles_texture(4);
@@ -573,14 +573,14 @@ mod tests {
                 &[
                     1,
                     BLANK_AUTOTILE_ID,
-                    DEFAULT_AUTOTILE_ID,
-                    AUTOTILE_ID_BASE + 1414,
+                    2 * AUTOTILE_ID_BASE + 4444,
+                    2 * AUTOTILE_ID_BASE + 1414,
                 ],
                 &[
                     DEFAULT_AUTOTILE_ID,
                     BLANK_AUTOTILE_ID,
                     AUTOTILE_ID_BASE + 2244,
-                    2 * AUTOTILE_ID_BASE + 4444,
+                    3 * AUTOTILE_ID_BASE + 4444,
                 ],
             ],
         );
@@ -619,7 +619,7 @@ mod tests {
     #[test]
     fn skips_empty_cells_and_autotiles_without_an_image() {
         // Upper layer: 0 and -1 are empty; autotile 2 has no image.
-        let map = test_map(3, 1, &[&[1, 1, 1], &[0, NO_TILE, 2 * AUTOTILE_ID_BASE]]);
+        let map = test_map(3, 1, &[&[1, 1, 1], &[0, NO_TILE, 3 * AUTOTILE_ID_BASE]]);
         let tileset = test_tileset();
         let texture = solid_tiles_texture(4);
         let view = TileMapView {

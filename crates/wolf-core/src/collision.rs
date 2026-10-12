@@ -4,11 +4,12 @@ use wolf_parsers::{WolfMap, WolfTileSet};
 
 use crate::direction::Direction;
 
-/// Map tile IDs at or above this value are autotiles; `id / AUTOTILE_ID_BASE`
-/// is the autotile number and selects passability slot 1..=31.
+/// Map tile IDs at or above this value are autotiles. In the WOLF RPG tile
+/// format, `id / AUTOTILE_ID_BASE` is 1 for the blank autotile chip (slot 0),
+/// and `n + 1` for autotile `n` (selecting passability slot `n` and graphic file `n - 1`).
 pub const AUTOTILE_ID_BASE: u32 = 100_000;
 /// Base tile `n` uses passability slot `BASE_TILE_SLOT_OFFSET + n`, after the
-/// 32 autotile slots.
+/// 32 autotile slots (slot 0 for blank chip, slots 1..=31 for autotiles 1..=31).
 pub const BASE_TILE_SLOT_OFFSET: usize = 32;
 
 /// Map tile ID marking an empty cell on any layer (-1 stored as `u32`).
@@ -69,7 +70,7 @@ impl<'a> MapCollision<'a> {
     /// Converts a packed map tile ID to a tileset passability slot index.
     pub fn tile_slot(raw: u32) -> usize {
         if raw >= AUTOTILE_ID_BASE {
-            (raw / AUTOTILE_ID_BASE) as usize
+            (raw / AUTOTILE_ID_BASE).saturating_sub(1) as usize
         } else {
             BASE_TILE_SLOT_OFFSET + raw as usize
         }
@@ -108,11 +109,12 @@ impl<'a> MapCollision<'a> {
     /// Whether `slot` can be crossed through its `edge` side. An autotile
     /// slot with no image file assigned in the tileset is a wall.
     fn slot_open(&self, slot: usize, edge: Direction) -> bool {
-        if slot < BASE_TILE_SLOT_OFFSET {
-            // Autotile slots are 1-based; their files are 0-based.
-            let has_image = slot
-                .checked_sub(1)
-                .and_then(|index| self.tileset.auto_tile_files.get(index))
+        if slot > 0 && slot < BASE_TILE_SLOT_OFFSET {
+            // Autotile slots 1..=31 correspond to auto_tile_files 0..=30.
+            let has_image = self
+                .tileset
+                .auto_tile_files
+                .get(slot - 1)
                 .is_some_and(|file| !file.as_str().is_empty());
             if !has_image {
                 return false;
@@ -180,8 +182,10 @@ mod tests {
     fn maps_tile_ids_to_slots() {
         assert_eq!(MapCollision::tile_slot(1), 33);
         assert_eq!(MapCollision::tile_slot(99_999), 32 + 99_999);
-        assert_eq!(MapCollision::tile_slot(100_000), 1);
-        assert_eq!(MapCollision::tile_slot(3_100_046), 31);
+        assert_eq!(MapCollision::tile_slot(100_000), 0);
+        assert_eq!(MapCollision::tile_slot(200_000), 1);
+        assert_eq!(MapCollision::tile_slot(3_100_046), 30);
+        assert_eq!(MapCollision::tile_slot(3_200_000), 31);
     }
 
     #[test]
@@ -276,10 +280,10 @@ mod tests {
 
     #[test]
     fn unpainted_autotile_cells_fall_through() {
-        // Autotile 1 (slot 1) blocks wherever it counts.
+        // Chip 0 (DEFAULT_AUTOTILE_ID, slot 0) blocks on the ground layer when its flag is set.
         let mut t = test_tileset();
         assign_autotile_files(&mut t, 2);
-        t.passability_flags[1] = ALL_BLOCKED;
+        t.passability_flags[0] = ALL_BLOCKED;
         let passable = |m: &WolfMap| MapCollision::new(m, &t).is_passable(0, 0, Direction::Right);
         // The default chip above the ground defers to the floor below...
         let m = map(2, 1, &[&[FLOOR, FLOOR], &[0, DEFAULT_AUTOTILE_ID]]);
@@ -300,8 +304,8 @@ mod tests {
         // So does every other quarter pattern of autotile 1 above the ground.
         let m = map(2, 1, &[&[FLOOR, FLOOR], &[0, AUTOTILE_ID_BASE + 4422]]);
         assert!(passable(&m));
-        // Other autotiles count on any layer.
-        t.passability_flags[2] = ALL_BLOCKED;
+        // Other autotiles count on any layer (autotile 1 = 2 * BASE, slot 1).
+        t.passability_flags[1] = ALL_BLOCKED;
         let passable = |m: &WolfMap| MapCollision::new(m, &t).is_passable(0, 0, Direction::Right);
         let m = map(2, 1, &[&[FLOOR, FLOOR], &[0, 2 * AUTOTILE_ID_BASE + 4444]]);
         assert!(!passable(&m));
@@ -309,12 +313,13 @@ mod tests {
 
     #[test]
     fn autotiles_without_an_image_block_every_edge() {
-        // Autotiles 1..=15 have images; 16 is unassigned (empty name) and 17
-        // lies past the end of the file list. All slots are passable floor.
+        // Autotiles 1..=15 have images; 16 (slot 16, raw 17 * BASE) is unassigned
+        // (empty name at file 15) and 17 (slot 17, raw 18 * BASE) lies past the
+        // end of the file list. All slots are passable floor.
         let mut t = test_tileset();
         assign_autotile_files(&mut t, 16);
         t.auto_tile_files[15] = WolfString::default();
-        for autotile in [16, 17] {
+        for autotile in [17, 18] {
             let raw = autotile * AUTOTILE_ID_BASE + 4444;
             // The autotile sits in the middle of a 3 x 3 floor.
             let mut ground = [FLOOR; 9];
@@ -355,9 +360,9 @@ mod tests {
             MapCollision::new(&m, t).is_passable(0, 0, direction)
         };
         assert!(passable(&t, Direction::Right), "open by default");
-        t.passability_flags[16] = LEFT_BLOCKED;
+        t.passability_flags[15] = LEFT_BLOCKED;
         assert!(!passable(&t, Direction::Right), "left edge blocked");
-        t.passability_flags[16] = DOWN_BLOCKED;
+        t.passability_flags[15] = DOWN_BLOCKED;
         assert!(
             passable(&t, Direction::Right),
             "only the bottom edge blocked"
