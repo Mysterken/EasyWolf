@@ -1,0 +1,406 @@
+//! Map event start conditions (action key, player touch) and the per-tick
+//! driver that runs triggered events and locks player movement meanwhile.
+//!
+//! An event is triggered as its first page; page selection by start
+//! condition is not implemented yet.
+
+use wolf_parsers::map::{WolfEventPage, WolfMapEvent};
+
+use crate::collision::CollisionWorld;
+use crate::input::InputSnapshot;
+use crate::interpreter::{EventInterpreter, InterpreterSignal};
+use crate::player::Player;
+
+/// `trigger_type` of events started by the confirm button.
+pub const TRIGGER_ACTION_KEY: u8 = 0;
+/// `trigger_type` of events started by the player touching them.
+pub const TRIGGER_PLAYER_TOUCH: u8 = 3;
+
+/// The page an event is triggered as: its first.
+pub fn active_page(event: &WolfMapEvent) -> Option<&WolfEventPage> {
+    event.pages.first()
+}
+
+/// True if tile `(x, y)` lies in the contact area of `event` shown as `page`:
+/// the event's tile, extended by `contact_width / 2` tiles left and right and
+/// `contact_height / 2` up and down (integer halves).
+///
+/// Centered halves fit every range-extended event in the Sample Game: width 3
+/// spans the 3-tile Dungeon exit corridor, width 4 the 5-tile gap of
+/// `SampleMapB`'s exit, and "Field Guy"'s 4 x 4 the 5 x 5 field around him.
+pub fn contact_area_contains(event: &WolfMapEvent, page: &WolfEventPage, x: i32, y: i32) -> bool {
+    let within = |center: i32, extent: u8, pos: i32| {
+        (i64::from(pos) - i64::from(center)).abs() <= i64::from(extent / 2)
+    };
+    within(event.x, page.contact_width, x) && within(event.y, page.contact_height, y)
+}
+
+/// Index of the first event with trigger `trigger_type` whose contact area
+/// contains `(x, y)`.
+pub fn find_event_at(events: &[WolfMapEvent], trigger_type: u8, x: i32, y: i32) -> Option<usize> {
+    events.iter().position(|event| {
+        active_page(event).is_some_and(|page| {
+            page.trigger_type == trigger_type && contact_area_contains(event, page, x, y)
+        })
+    })
+}
+
+/// The action-key event the player interacts with: the one on the tile it
+/// faces, else one on its own tile.
+pub fn find_action_event(events: &[WolfMapEvent], player: &Player) -> Option<usize> {
+    let (x, y) = (player.tile_x, player.tile_y);
+    let (dx, dy) = player.facing.to_delta();
+    find_event_at(
+        events,
+        TRIGGER_ACTION_KEY,
+        x.saturating_add(dx),
+        y.saturating_add(dy),
+    )
+    .or_else(|| find_event_at(events, TRIGGER_ACTION_KEY, x, y))
+}
+
+/// Starts map events from player input and runs them.
+///
+/// Each [`Self::tick`] either advances the running event (the player stays
+/// put) or moves the player and checks the start conditions:
+/// - action key: confirm pressed (not held from an earlier tick) while the
+///   player is at rest, see [`find_action_event`];
+/// - player touch: the player arrives on a tile in an event's contact area,
+///   or tries to step into one and is blocked (an area can cover tiles the
+///   player cannot enter, like "Field Guy"'s field).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EventRunner {
+    pub interpreter: EventInterpreter,
+    /// Confirm state of the previous tick, so a held button is one press.
+    action_held: bool,
+}
+
+impl EventRunner {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// True while an event runs; the player does not move meanwhile.
+    pub fn is_busy(&self) -> bool {
+        self.interpreter.is_running()
+    }
+
+    /// The message shown by the running event, if any.
+    pub fn message(&self) -> Option<&str> {
+        self.interpreter.message()
+    }
+
+    /// Advances one 60 Hz tick. Returns the interpreter's signal, if any; on
+    /// [`InterpreterSignal::MapTransfer`] the host moves the player, and the
+    /// event resumes on the next tick.
+    pub fn tick<C: CollisionWorld>(
+        &mut self,
+        player: &mut Player,
+        input: &InputSnapshot,
+        events: &[WolfMapEvent],
+        collision: &C,
+    ) -> Option<InterpreterSignal> {
+        let confirm = input.action && !self.action_held;
+        self.action_held = input.action;
+        if self.interpreter.is_running() {
+            return self.interpreter.resume(confirm);
+        }
+
+        if confirm && !player.is_moving {
+            if let Some(event) = find_action_event(events, player).and_then(|i| events.get(i)) {
+                return self.start(event);
+            }
+        }
+
+        let (was_moving, from) = (player.is_moving, (player.tile_x, player.tile_y));
+        player.tick(input, collision);
+        let arrived = was_moving && (player.tile_x, player.tile_y) != from;
+        let touched = if arrived {
+            find_event_at(events, TRIGGER_PLAYER_TOUCH, player.tile_x, player.tile_y)
+        } else {
+            None
+        };
+        let touched = touched.or_else(|| {
+            let blocked = input.direction().is_some() && !player.is_moving;
+            let (dx, dy) = player.facing.to_delta();
+            let (x, y) = (
+                player.tile_x.saturating_add(dx),
+                player.tile_y.saturating_add(dy),
+            );
+            blocked
+                .then(|| find_event_at(events, TRIGGER_PLAYER_TOUCH, x, y))
+                .flatten()
+        });
+        let signal = self.start(events.get(touched?)?);
+        // An event that is still running holds the player on the tile it
+        // arrived at; one that finished at once lets a chained step go on.
+        if self.interpreter.is_running() {
+            player.cancel_step();
+        }
+        signal
+    }
+
+    fn start(&mut self, event: &WolfMapEvent) -> Option<InterpreterSignal> {
+        let commands = active_page(event).map_or(&[][..], |page| &page.commands);
+        self.interpreter.start(event.id, commands);
+        self.interpreter.resume(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::collision::MapCollision;
+    use crate::direction::Direction;
+    use crate::player::DEFAULT_WALK_TICKS;
+    use crate::test_support::{command, map, message, test_event, tileset};
+    use pretty_assertions::assert_eq;
+    use wolf_parsers::tileset::passability::ALL_BLOCKED;
+    use wolf_parsers::{WolfMap, WolfTileSet};
+
+    /// A 9 x 9 open floor (tile 0) with a wall (tile 1) at (6, 2).
+    fn floor() -> (WolfMap, WolfTileSet) {
+        let mut tiles = vec![0; 81];
+        tiles[2 * 9 + 6] = 1;
+        (map(9, 9, &[&tiles]), tileset(&[(1, ALL_BLOCKED)]))
+    }
+
+    fn held(direction: Option<Direction>, action: bool) -> InputSnapshot {
+        InputSnapshot {
+            up: direction == Some(Direction::Up),
+            down: direction == Some(Direction::Down),
+            left: direction == Some(Direction::Left),
+            right: direction == Some(Direction::Right),
+            action,
+            ..InputSnapshot::default()
+        }
+    }
+
+    fn shown(text: &str) -> Option<InterpreterSignal> {
+        Some(InterpreterSignal::ShowMessage(text.to_owned()))
+    }
+
+    #[test]
+    fn contact_area_extends_by_half_the_range() {
+        let inside =
+            |event: &WolfMapEvent, x, y| contact_area_contains(event, &event.pages[0], x, y);
+        let mut event = test_event(0, 5, 22, TRIGGER_PLAYER_TOUCH, vec![]);
+        assert!(inside(&event, 5, 22));
+        assert!(!inside(&event, 6, 22) && !inside(&event, 5, 21));
+        // "Field Guy": 4 x 4 covers x 3..=7, y 20..=24.
+        (event.pages[0].contact_width, event.pages[0].contact_height) = (4, 4);
+        assert!(inside(&event, 3, 20) && inside(&event, 7, 24) && inside(&event, 5, 22));
+        for (x, y) in [(2, 22), (8, 22), (5, 19), (5, 25)] {
+            assert!(!inside(&event, x, y), "({x}, {y})");
+        }
+        // Odd widths round down: 3 covers x - 1 ..= x + 1.
+        (event.pages[0].contact_width, event.pages[0].contact_height) = (3, 0);
+        assert!(inside(&event, 4, 22) && inside(&event, 6, 22));
+        assert!(!inside(&event, 3, 22) && !inside(&event, 5, 23));
+        // No overflow far from the event.
+        assert!(!inside(&event, i32::MIN, i32::MAX));
+    }
+
+    #[test]
+    fn action_key_prefers_the_faced_tile() {
+        let mut player = Player::new(4, 4);
+        player.facing = Direction::Right;
+        let events = [
+            test_event(0, 4, 4, TRIGGER_ACTION_KEY, vec![message("under")]),
+            test_event(1, 5, 4, TRIGGER_ACTION_KEY, vec![message("front")]),
+            test_event(2, 4, 3, TRIGGER_ACTION_KEY, vec![message("above")]),
+        ];
+        assert_eq!(find_action_event(&events, &player), Some(1));
+        player.facing = Direction::Left;
+        assert_eq!(find_action_event(&events, &player), Some(0), "own tile");
+        // Touch events are not started by the action key.
+        let touch = [test_event(0, 3, 4, TRIGGER_PLAYER_TOUCH, vec![])];
+        assert_eq!(find_action_event(&touch, &player), None);
+    }
+
+    #[test]
+    fn action_key_starts_the_faced_event_and_locks_movement() {
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let events = [test_event(
+            3,
+            4,
+            5,
+            TRIGGER_ACTION_KEY,
+            vec![message("Hi"), message("Bye")],
+        )];
+        let mut runner = EventRunner::new();
+        let mut player = Player::new(4, 4); // faces down, at the event
+
+        assert_eq!(
+            runner.tick(&mut player, &held(None, true), &events, &world),
+            shown("Hi")
+        );
+        assert_eq!(runner.interpreter.event_id(), Some(3));
+        assert!(runner.is_busy());
+        // Held confirm does not dismiss; directions do not move the player.
+        for _ in 0..20 {
+            let input = held(Some(Direction::Left), true);
+            assert_eq!(runner.tick(&mut player, &input, &events, &world), None);
+        }
+        assert_eq!(
+            (player.tile_x, player.tile_y, player.is_moving),
+            (4, 4, false)
+        );
+        assert_eq!(runner.message(), Some("Hi"));
+        // Release, press: next message; again: done.
+        runner.tick(&mut player, &held(None, false), &events, &world);
+        assert_eq!(
+            runner.tick(&mut player, &held(None, true), &events, &world),
+            shown("Bye")
+        );
+        runner.tick(&mut player, &held(None, false), &events, &world);
+        let done = runner.tick(&mut player, &held(None, true), &events, &world);
+        assert_eq!(done, Some(InterpreterSignal::Completed));
+        assert!(!runner.is_busy());
+        // The press that dismissed the last message does not restart it.
+        assert_eq!(
+            runner.tick(&mut player, &held(None, true), &events, &world),
+            None
+        );
+    }
+
+    #[test]
+    fn action_key_needs_an_event_and_a_resting_player() {
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let events = [test_event(0, 4, 6, TRIGGER_ACTION_KEY, vec![message("Hi")])];
+        let mut runner = EventRunner::new();
+        let mut player = Player::new(4, 4);
+        // Nothing in front: the press is spent.
+        assert_eq!(
+            runner.tick(&mut player, &held(None, true), &events, &world),
+            None
+        );
+        // Walking down toward the event: a press mid-step does nothing.
+        runner.tick(
+            &mut player,
+            &held(Some(Direction::Down), false),
+            &events,
+            &world,
+        );
+        assert!(player.is_moving);
+        let mid_step = runner.tick(&mut player, &held(None, true), &events, &world);
+        assert_eq!(mid_step, None);
+        for _ in 0..DEFAULT_WALK_TICKS {
+            runner.tick(&mut player, &held(None, false), &events, &world);
+        }
+        assert_eq!((player.tile_y, player.is_moving), (5, false));
+        assert_eq!(
+            runner.tick(&mut player, &held(None, true), &events, &world),
+            shown("Hi")
+        );
+    }
+
+    #[test]
+    fn touch_fires_on_arrival_and_holds_the_player() {
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let events = [test_event(
+            0,
+            4,
+            2,
+            TRIGGER_PLAYER_TOUCH,
+            vec![message("Ouch")],
+        )];
+        let mut runner = EventRunner::new();
+        let mut player = Player::new(4, 4);
+        let up = held(Some(Direction::Up), false);
+        // Step onto (4, 3): nothing. Arriving on (4, 2) fires the event, and
+        // the step chained toward (4, 1) is cancelled.
+        let mut signals = Vec::new();
+        for _ in 0..=2 * DEFAULT_WALK_TICKS {
+            signals.extend(runner.tick(&mut player, &up, &events, &world));
+        }
+        assert_eq!(
+            signals,
+            vec![InterpreterSignal::ShowMessage("Ouch".to_owned())]
+        );
+        assert_eq!(
+            (player.tile_x, player.tile_y, player.is_moving),
+            (4, 2, false)
+        );
+        assert!(runner.is_busy());
+    }
+
+    #[test]
+    fn touch_fires_when_blocked_by_the_area() {
+        // The event's area covers the wall at (6, 2): bumping into it fires.
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let mut event = test_event(0, 6, 2, TRIGGER_PLAYER_TOUCH, vec![message("My field!")]);
+        event.pages[0].contact_width = 0;
+        let events = [event];
+        let mut runner = EventRunner::new();
+        let mut player = Player::new(5, 2);
+        let right = held(Some(Direction::Right), false);
+        assert_eq!(
+            runner.tick(&mut player, &right, &events, &world),
+            shown("My field!")
+        );
+        assert_eq!((player.tile_x, player.facing), (5, Direction::Right));
+    }
+
+    #[test]
+    fn touch_events_that_finish_at_once_do_not_stop_walking() {
+        // A Sample Game encounter: a touch area whose only command (a common
+        // event call) is skipped.
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let mut event = test_event(0, 4, 4, TRIGGER_PLAYER_TOUCH, vec![]);
+        event.pages[0].commands = vec![command(210, &[500037])];
+        (event.pages[0].contact_width, event.pages[0].contact_height) = (8, 8);
+        let events = [event];
+        let mut runner = EventRunner::new();
+        let mut player = Player::new(4, 4);
+        let right = held(Some(Direction::Right), false);
+        let mut signals = Vec::new();
+        for _ in 0..=DEFAULT_WALK_TICKS {
+            signals.extend(runner.tick(&mut player, &right, &events, &world));
+        }
+        // Arrived on (5, 4) and chained the next step without a pause.
+        assert_eq!(signals, vec![InterpreterSignal::Completed]);
+        assert_eq!(
+            (player.tile_x, player.target_x, player.is_moving),
+            (5, 6, true)
+        );
+    }
+
+    #[test]
+    fn transfers_pause_the_event_for_the_host() {
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let transfer = command(130, &[-1, 12, 24, 2, 16]);
+        let events = [test_event(6, 4, 3, TRIGGER_PLAYER_TOUCH, vec![transfer])];
+        let mut runner = EventRunner::new();
+        let mut player = Player::new(4, 4);
+        let mut signals = Vec::new();
+        for _ in 0..=DEFAULT_WALK_TICKS {
+            signals.extend(runner.tick(
+                &mut player,
+                &held(Some(Direction::Up), false),
+                &events,
+                &world,
+            ));
+        }
+        let expected = InterpreterSignal::MapTransfer {
+            target: -1,
+            map_id: 2,
+            x: 12,
+            y: 24,
+            flags: 16,
+        };
+        assert_eq!(signals, vec![expected]);
+        assert_eq!((player.tile_y, player.is_moving), (3, false));
+        // The host warps the player; the event then finishes.
+        player.warp(12, 24);
+        let next = runner.tick(&mut player, &InputSnapshot::default(), &events, &world);
+        assert_eq!(next, Some(InterpreterSignal::Completed));
+        assert_eq!((player.tile_x, player.tile_y), (12, 24));
+    }
+}

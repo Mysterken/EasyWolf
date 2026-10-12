@@ -72,6 +72,26 @@ impl Player {
         (px * tile_size, py * tile_size)
     }
 
+    /// Places the player at rest on tile `(x, y)`, keeping its facing.
+    pub fn warp(&mut self, x: i32, y: i32) {
+        self.tile_x = x;
+        self.tile_y = y;
+        self.target_x = x;
+        self.target_y = y;
+        self.is_moving = false;
+        self.step_progress = 0;
+        self.anim_index = 0;
+        self.anim_tick = 0;
+    }
+
+    /// Cancels a step started this tick (no progress yet), leaving the player
+    /// at rest on its tile. Steps already under way are left to complete.
+    pub fn cancel_step(&mut self) {
+        if self.is_moving && self.step_progress == 0 {
+            self.warp(self.tile_x, self.tile_y);
+        }
+    }
+
     /// Advances the player by one 60 Hz tick.
     pub fn tick<C: CollisionWorld>(&mut self, input: &InputSnapshot, collision: &C) {
         if self.is_moving {
@@ -378,5 +398,54 @@ mod tests {
         // The map edge stops it.
         ticks(&mut player, hold(Direction::Right), 8, &world);
         assert_eq!((player.tile_x, player.is_moving), (3, false));
+    }
+
+    #[test]
+    fn warp_places_the_player_at_rest() {
+        let world = Grid {
+            width: 9,
+            height: 9,
+            walls: Vec::new(),
+        };
+        let mut player = Player::new(1, 1);
+        player.facing = Direction::Up;
+        ticks(&mut player, hold(Direction::Right), 3, &world);
+        assert!(player.is_moving);
+        player.warp(7, 8);
+        assert_eq!(
+            (
+                player.tile_x,
+                player.tile_y,
+                player.target_x,
+                player.target_y
+            ),
+            (7, 8, 7, 8)
+        );
+        assert!(!player.is_moving);
+        assert_eq!(player.facing, Direction::Right, "facing kept");
+        assert_eq!(player.animation_column(), NEUTRAL_COLUMN);
+        assert_eq!(player.render_position(16.0), (112.0, 128.0));
+    }
+
+    #[test]
+    fn cancel_step_only_stops_a_step_not_yet_begun() {
+        let world = Grid {
+            width: 9,
+            height: 9,
+            walls: Vec::new(),
+        };
+        let mut player = Player::new(1, 1);
+        ticks(&mut player, hold(Direction::Right), 1, &world);
+        assert_eq!((player.is_moving, player.step_progress), (true, 0));
+        player.cancel_step();
+        assert_eq!(
+            (player.tile_x, player.target_x, player.is_moving),
+            (1, 1, false)
+        );
+        // Under way: left alone.
+        ticks(&mut player, hold(Direction::Right), 2, &world);
+        player.cancel_step();
+        assert!(player.is_moving);
+        assert_eq!(player.target_x, 2);
     }
 }

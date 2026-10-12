@@ -1,18 +1,33 @@
 //! Window-independent game runner: simulation tick and frame rendering.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 
-use wolf_core::{InputSnapshot, MapCollision, Player};
+use wolf_core::interpreter::TRANSFER_TARGET_HERO;
+use wolf_core::{EventRunner, InputSnapshot, InterpreterSignal, MapCollision, Player};
 use wolf_parsers::{WolfMap, WolfTileSet};
 use wolf_render::{
     Camera2D, Color, FrameBuffer, RenderEntity, Scene, Texture, TileMapView, event_entities,
-    render_scene,
+    render_dialog, render_scene,
 };
 
-use crate::asset_loader::LoadedGame;
+use crate::asset_loader::{AssetLoader, LoadedGame, MapAssets};
 
 /// Simulation ticks each autotile animation frame is shown for.
 pub const TICKS_PER_AUTOTILE_FRAME: u32 = 16;
+/// Ticks the message window's continue marker stays shown, then hidden.
+pub const TICKS_PER_INDICATOR_BLINK: u64 = 30;
+
+/// Why a map transfer was not carried out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransferError {
+    /// The game runs on synthetic assets, with no maps to load.
+    NoDataDirectory,
+    /// Map `map_id` could not be resolved, read or parsed.
+    MapNotFound { map_id: u32 },
+    /// `(x, y)` lies outside the destination map.
+    OutOfBounds { map_id: u32, x: i32, y: i32 },
+}
 
 /// All game state of the vertical slice. Hosts set [`EngineHost::input`],
 /// call [`EngineHost::step`] at the fixed tick rate, and present
@@ -39,6 +54,10 @@ pub struct EngineHost {
     pub input: InputSnapshot,
     pub tile_size: u32,
     pub clear_color: Color,
+    /// Map events started by the player, and the one running.
+    pub events: EventRunner,
+    /// Where maps are loaded from on a transfer; `None` for a synthetic game.
+    pub data_dir: Option<PathBuf>,
 }
 
 impl EngineHost {
@@ -60,13 +79,16 @@ impl EngineHost {
             input: InputSnapshot::default(),
             tile_size: loaded.tile_size,
             clear_color: Color::BLACK,
+            events: EventRunner::new(),
+            data_dir: loaded.data_dir,
         };
         host.update_camera();
         host
     }
 
-    /// Advances the simulation by one tick: autotile animation clock, player
-    /// movement, then camera.
+    /// Advances the simulation by one tick: autotile animation clock, map
+    /// events or player movement (see [`EventRunner::tick`]), hero transfers,
+    /// then camera.
     pub fn step(&mut self) {
         self.tick_count = self.tick_count.wrapping_add(1);
         // Keeping the low 32 bits is harmless: the renderer wraps the frame
@@ -75,13 +97,56 @@ impl EngineHost {
         let frame = (self.tick_count / u64::from(TICKS_PER_AUTOTILE_FRAME)) as u32;
         self.autotile_frame = frame;
         let world = MapCollision::new(&self.map, &self.tileset);
-        self.player.tick(&self.input, &world);
+        let signal = self
+            .events
+            .tick(&mut self.player, &self.input, &self.map.events, &world);
+        if let Some(InterpreterSignal::MapTransfer {
+            target: TRANSFER_TARGET_HERO,
+            map_id,
+            x,
+            y,
+            ..
+        }) = signal
+        {
+            if let Err(error) = self.transfer(map_id, x, y) {
+                eprintln!("warning: map transfer skipped: {error:?}");
+            }
+        }
         self.update_camera();
+    }
+
+    /// Moves the player to `(x, y)` on map `map_id`, loading the map with its
+    /// tileset and images from [`Self::data_dir`]. On error nothing changes.
+    pub fn transfer(&mut self, map_id: u32, x: i32, y: i32) -> Result<(), TransferError> {
+        let dir = self
+            .data_dir
+            .as_deref()
+            .ok_or(TransferError::NoDataDirectory)?;
+        let map = AssetLoader::load_map_by_id(dir, map_id)
+            .ok_or(TransferError::MapNotFound { map_id })?;
+        let inside = |pos: i32, len: u32| u32::try_from(pos).is_ok_and(|pos| pos < len);
+        if !inside(x, map.width) || !inside(y, map.height) {
+            return Err(TransferError::OutOfBounds { map_id, x, y });
+        }
+        let MapAssets {
+            tileset,
+            base_texture,
+            autotile_textures,
+            event_textures,
+        } = AssetLoader::load_map_assets(dir, &map, &mut Vec::new());
+        self.map = map;
+        self.tileset = tileset;
+        self.base_texture = base_texture;
+        self.autotile_textures = autotile_textures;
+        self.event_textures = event_textures;
+        self.player.warp(x, y);
+        self.update_camera();
+        Ok(())
     }
 
     /// Composites the current state into [`EngineHost::framebuffer`]: the
     /// map's events as shown by their first page, and the player, which is
-    /// drawn over events on its own row.
+    /// drawn over events on its own row; then the message window, if any.
     pub fn render(&mut self) {
         let mut entities = event_entities(&self.map.events, &self.event_textures, self.tile_size);
         entities.push(RenderEntity::player(
@@ -106,6 +171,10 @@ impl EngineHost {
             &scene,
             self.clear_color,
         );
+        if let Some(text) = self.events.message() {
+            let indicator = (self.tick_count / TICKS_PER_INDICATOR_BLINK) % 2 == 0;
+            render_dialog(&mut self.framebuffer, text, indicator);
+        }
     }
 
     /// Centers the camera on the middle of the player's tile.
@@ -127,8 +196,8 @@ mod tests {
     use crate::asset_loader::{AssetLoader, SYNTHETIC_STAR_CELL};
     use pretty_assertions::assert_eq;
     use wolf_core::{DEFAULT_WALK_TICKS, Direction};
-    use wolf_parsers::WolfString;
     use wolf_parsers::map::{WolfEventPage, WolfMapEvent};
+    use wolf_parsers::{EventCommand, WolfString};
 
     fn synthetic_host() -> EngineHost {
         EngineHost::new(AssetLoader::load_from(None))
@@ -344,5 +413,173 @@ mod tests {
         let canopy = fb.get_pixel(sx * 16 + 8, sy * 16 + 8).unwrap();
         assert_ne!(canopy, Color::rgb(34, 139, 34));
         assert_eq!(canopy.a, 255);
+    }
+
+    fn message_command(text: &str) -> EventCommand {
+        EventCommand {
+            command_type: 101,
+            int_args: Vec::new(),
+            branch_depth: 0,
+            str_args: vec![WolfString::new(text)],
+            route: None,
+        }
+    }
+
+    fn transfer_command(map_id: i32, x: i32, y: i32) -> EventCommand {
+        EventCommand {
+            command_type: 130,
+            int_args: vec![-1, x, y, map_id, 0],
+            branch_depth: 0,
+            str_args: Vec::new(),
+            route: None,
+        }
+    }
+
+    /// Adds an invisible event at `(x, y)` running `commands` on `trigger_type`.
+    fn add_script(
+        host: &mut EngineHost,
+        x: i32,
+        y: i32,
+        trigger_type: u8,
+        commands: Vec<EventCommand>,
+    ) {
+        add_event(host, x, y, -1, "");
+        let page = &mut host.map.events.last_mut().unwrap().pages[0];
+        page.trigger_type = trigger_type;
+        page.commands = commands;
+    }
+
+    fn press_action(host: &mut EngineHost) {
+        host.input = InputSnapshot {
+            action: true,
+            ..InputSnapshot::default()
+        };
+        host.step();
+        host.input = InputSnapshot::default();
+        host.step();
+    }
+
+    fn fixture_host() -> EngineHost {
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../wolf-parsers/tests/fixtures/blank_project/Data");
+        EngineHost::new(AssetLoader::load_from(Some(&dir)))
+    }
+
+    #[test]
+    fn talking_to_an_npc_shows_its_messages() {
+        let mut host = synthetic_host();
+        let (px, py) = (host.player.tile_x, host.player.tile_y);
+        let script = vec![message_command("@3\nYuichi\n  Hi!"), message_command("Bye")];
+        add_script(&mut host, px, py + 1, 0, script);
+
+        press_action(&mut host);
+        assert_eq!(host.events.message(), Some("Yuichi\n  Hi!"));
+        host.render();
+        let border = host.framebuffer.get_pixel(4, 194);
+        assert_eq!(border, Some(wolf_render::dialog::DIALOG_BORDER));
+
+        // Movement is locked while the message is up.
+        walk(&mut host, Direction::Right, 20);
+        assert_eq!((host.player.tile_x, host.player.tile_y), (px, py));
+        assert_eq!(host.player.facing, Direction::Down);
+
+        press_action(&mut host);
+        assert_eq!(host.events.message(), Some("Bye"));
+        press_action(&mut host);
+        assert_eq!(host.events.message(), None);
+        assert!(!host.events.is_busy());
+        // Free to walk again.
+        walk(&mut host, Direction::Right, DEFAULT_WALK_TICKS);
+        host.step();
+        assert_eq!(host.player.tile_x, px + 1);
+    }
+
+    #[test]
+    fn transfers_load_the_destination_map() {
+        let mut host = fixture_host();
+        assert_eq!(host.transfer(0, 3, 4), Ok(()));
+        assert_eq!((host.player.tile_x, host.player.tile_y), (3, 4));
+        assert_eq!((host.map.width, host.map.height), (20, 15));
+        // Failures leave everything as it was.
+        let errors = [
+            (
+                host.transfer(0, 20, 0),
+                TransferError::OutOfBounds {
+                    map_id: 0,
+                    x: 20,
+                    y: 0,
+                },
+            ),
+            (
+                host.transfer(0, 0, -1),
+                TransferError::OutOfBounds {
+                    map_id: 0,
+                    x: 0,
+                    y: -1,
+                },
+            ),
+            (
+                host.transfer(7, 1, 1),
+                TransferError::MapNotFound { map_id: 7 },
+            ),
+        ];
+        for (result, expected) in errors {
+            assert_eq!(result, Err(expected));
+        }
+        assert_eq!((host.player.tile_x, host.player.tile_y), (3, 4));
+        assert_eq!(
+            synthetic_host().transfer(0, 1, 1),
+            Err(TransferError::NoDataDirectory)
+        );
+    }
+
+    #[test]
+    fn touch_transfer_events_move_the_player() {
+        let mut host = fixture_host();
+        let (px, py) = (host.player.tile_x, host.player.tile_y);
+        add_script(&mut host, px, py - 1, 3, vec![transfer_command(0, 2, 3)]);
+        walk(&mut host, Direction::Up, DEFAULT_WALK_TICKS + 1);
+        assert_eq!((host.player.tile_x, host.player.tile_y), (2, 3));
+        assert!(!host.player.is_moving);
+        // The reloaded map has no events; the transfer event then completes.
+        assert!(host.map.events.is_empty());
+        host.step();
+        assert!(!host.events.is_busy());
+        // Transfers to missing maps are skipped; the event still finishes.
+        add_script(&mut host, 2, 2, 3, vec![transfer_command(9, 1, 1)]);
+        walk(&mut host, Direction::Up, DEFAULT_WALK_TICKS + 1);
+        host.step();
+        assert_eq!((host.player.tile_x, host.player.tile_y), (2, 2));
+        assert!(!host.events.is_busy());
+    }
+
+    /// Walks the Sample Game's town exit to `SampleMapB` and back
+    /// (`.targets/wolf_game`, not checked in). Skipped when absent.
+    #[test]
+    fn sample_game_exits_connect_the_maps() {
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.targets/wolf_game/Data");
+        if !dir.is_dir() {
+            eprintln!("skipped: {} not found", dir.display());
+            return;
+        }
+        let mut host = EngineHost::new(AssetLoader::load_from(Some(&dir)));
+        assert_eq!(host.map.events.len(), 24, "starts on SampleMapA");
+        // "[Transfer to B]" at (15, 0), touch, 4 wide: [-1, 12, 24, 2, 16].
+        host.player.warp(15, 1);
+        walk(&mut host, Direction::Up, DEFAULT_WALK_TICKS + 1);
+        assert_eq!((host.map.width, host.map.height), (30, 30));
+        assert_eq!((host.player.tile_x, host.player.tile_y), (12, 24));
+        assert_eq!(host.map.events.len(), 6);
+        assert!(
+            host.event_textures
+                .contains_key("CharaChip/Animal_Dog1_pochi.png")
+        );
+        // "Transfer to A" at (11, 26) covers x 9..=13 of row 26.
+        walk(&mut host, Direction::Down, 2 * DEFAULT_WALK_TICKS + 2);
+        assert_eq!(
+            (host.map.width, host.map.height, host.map.events.len()),
+            (40, 30, 24)
+        );
     }
 }
