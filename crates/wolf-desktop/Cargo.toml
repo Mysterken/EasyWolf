@@ -19,6 +19,9 @@ winit = { version = "0.30", default-features = false, features = [
     "wayland-dlopen",
 ] }
 softbuffer = "0.4"
+# Audio output; Ogg Vorbis only (the Sample Game's sound effects). On Linux
+# this needs the ALSA development package (libasound2-dev) and pkg-config.
+rodio = { version = "0.20", default-features = false, features = ["vorbis"] }
 
 [dev-dependencies]
 # Same pin as wolf-render (0.25.10 needs Rust 1.88); encodes test PNGs.

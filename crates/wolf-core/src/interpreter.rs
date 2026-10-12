@@ -20,6 +20,7 @@ use std::rc::Rc;
 
 use wolf_parsers::EventCommand;
 
+use crate::audio::{SE_LIST_TYPE, SoundEffect, list_entry, percent};
 use crate::common_event::{CommonEvents, MAX_NUMBER_ARGS, MAX_STRING_ARGS};
 use crate::database::{Databases, DbAddress, DbCell, DbKind};
 use crate::message::display_text_with;
@@ -41,7 +42,7 @@ pub const OPCODE_VARIABLE: u32 = 121;
 pub const OPCODE_STRING: u32 = 122;
 /// Command 130: transfer a character to a map position.
 pub const OPCODE_TRANSFER: u32 = 130;
-/// Command 140: play a sound (`str_args[0]` is the file).
+/// Command 140: sound (only sound effects are decoded, see [`sound_effect`]).
 pub const OPCODE_SOUND: u32 = 140;
 /// Command 170: loop until broken.
 pub const OPCODE_LOOP: u32 = 170;
@@ -178,11 +179,11 @@ pub enum InterpreterSignal {
 }
 
 /// Runs one event's command list at a time.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct EventInterpreter {
     running: Option<RunningEvent>,
-    /// Sound files requested by command 140, oldest first.
-    sounds: Vec<String>,
+    /// Sound effects requested by command 140, oldest first.
+    sounds: Vec<SoundEffect>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -355,8 +356,8 @@ impl EventInterpreter {
         self.running.as_ref()?.choice.as_ref()
     }
 
-    /// The sound files requested since the last call, oldest first.
-    pub fn take_sounds(&mut self) -> Vec<String> {
+    /// The sound effects requested since the last call, oldest first.
+    pub fn take_sounds(&mut self) -> Vec<SoundEffect> {
         std::mem::take(&mut self.sounds)
     }
 
@@ -463,9 +464,8 @@ impl EventInterpreter {
                     }
                 }
                 OPCODE_SOUND => {
-                    let file = command.str_args.first().map_or("", |s| s.as_str());
-                    if !file.is_empty() {
-                        self.sounds.push(file.to_owned());
+                    if let Some(sound) = sound_effect(command, &scope, databases) {
+                        self.sounds.push(sound);
                     }
                 }
                 OPCODE_WAIT => {
@@ -923,6 +923,40 @@ fn string_op(op: i32, current: String, text: &str) -> Option<DbCell> {
         1 => Some(DbCell::Str(current + text)),
         _ => None,
     }
+}
+
+/// The sound effect of command 140, or `None` for its other forms.
+///
+/// `int_args[0]`: bits 4..8 the kind (`2` sound effect; `0` BGM and `1` BGS
+/// are not decoded), bits 8..24 zero for "play" (other values come with
+/// stops), bits 24..32 the source: `2` the file in `str_args[0]` with
+/// `int_args[4]` volume % and `int_args[5]` pitch %, `0` or `1` row
+/// `int_args[1]` of the system database's SE list with that row's volume
+/// and pitch. `int_args[7]`, when present, is the pan, `-255` left to `255`
+/// right (Sample Game "Panning Parrot" sweeps it from -255 in steps of 30).
+/// Every argument resolves as a reference; the file name is substituted
+/// (common events pass `\cself[9]`).
+fn sound_effect(command: &EventCommand, scope: &Scope<'_>, dbs: &Databases) -> Option<SoundEffect> {
+    let args = &command.int_args;
+    let header = *args.first()?;
+    if (header >> 4) & 0x0F != 2 || (header >> 8) & 0xFFFF != 0 {
+        return None;
+    }
+    let arg = |i: usize| args.get(i).map_or(0, |&raw| scope.get_int(raw));
+    let (file, volume, pitch) = match (header >> 24) & 0xFF {
+        2 => {
+            let raw = command.str_args.first().map_or("", |s| s.as_str());
+            (scope.text(raw), arg(4), arg(5))
+        }
+        0 | 1 => list_entry(dbs, SE_LIST_TYPE, arg(1))?,
+        _ => return None,
+    };
+    (!file.is_empty()).then(|| SoundEffect {
+        file,
+        volume: percent(volume, 2.0),
+        pitch: percent(pitch, 2.0).max(0.5),
+        pan: (arg(7) as f32 / 255.0).clamp(-1.0, 1.0),
+    })
 }
 
 /// Command 130's arguments: target, x, y, map ID, flags. Checked on the
@@ -1565,23 +1599,71 @@ mod tests {
     }
 
     #[test]
-    fn sounds_are_queued_for_the_host() {
-        let sound = |file: &str| EventCommand {
+    fn sounds_are_decoded_and_queued_for_the_host() {
+        let sound = |args: &[i32], file: &str| EventCommand {
             str_args: vec![WolfString::new(file)],
-            ..command(140, &[33_554_464, 0, 0, 0, 100, 100])
+            ..command(140, args)
         };
         let commands = [
-            sound("SE/System_Get2_wolf.ogg"),
-            sound(""),
-            sound("SE/b.ogg"),
+            // Sample Game "Yuichi": a file at 100 % / 100 %.
+            sound(&[0x0200_0020, 0, 0, 0, 100, 100], "SE/System_Get2_wolf.ogg"),
+            // "Explosion sound": 60 % volume, 70 % pitch.
+            sound(
+                &[0x0200_0020, 0, 0, 0, 60, 70, 0],
+                "SE/Effect_Bomb1_panop.ogg",
+            ),
+            // "Panning Parrot": SE list row 1 (50 % / 120 %), pan from Self 0.
+            sound(&[0x20, 1, 0, 0, 0, 0, 0, 1_100_000], ""),
+            // An empty file name, a BGM command and a stop are not sounds.
+            sound(&[0x0200_0020, 0, 0, 0, 100, 100], ""),
+            sound(&[0x0200_0000, 10, 0, 0, 100, 100, 0], "BGM/x.mid"),
+            sound(&[0x00ff_ff00, 10, 0, 0], ""),
+            // An SE list row that does not exist.
+            sound(&[0x20, 9, 0, 0, 0, 0, 0, 0], ""),
         ];
         let (mut interpreter, mut world) = run(&commands);
+        world.databases.system = Some(crate::test_support::test_system_database());
+        world.variables.set_int(SCOPE, 1_100_000, -255);
         interpreter.resume(NONE, &mut world);
+        let effect = |file: &str, volume, pitch, pan| SoundEffect {
+            file: file.to_owned(),
+            volume,
+            pitch,
+            pan,
+        };
         assert_eq!(
             interpreter.take_sounds(),
-            ["SE/System_Get2_wolf.ogg", "SE/b.ogg"]
+            [
+                effect("SE/System_Get2_wolf.ogg", 1.0, 1.0, 0.0),
+                effect("SE/Effect_Bomb1_panop.ogg", 0.6, 0.7, 0.0),
+                effect("SystemFile/SE_Cursor.ogg", 0.5, 1.2, -1.0),
+            ]
         );
         assert!(interpreter.take_sounds().is_empty());
+    }
+
+    #[test]
+    fn sound_files_are_substituted_and_clamped() {
+        // A common event playing its string argument (C[5]) as the file, as
+        // the Sample Game passes `\cself[9]`.
+        let play = EventCommand {
+            str_args: vec![WolfString::new("\\cself[5]")],
+            ..command(140, &[0x0200_0020, 0, 0, 0, 300, 20, 0, 999])
+        };
+        let mut caller = command(300, &[0, 0x1010, 0]);
+        caller.str_args = vec![WolfString::new("Play"), WolfString::new("SE/Hit.ogg")];
+        let events = vec![test_common_event(1, "Play", 0, 1, None, vec![play])];
+        let (mut interpreter, mut world) = run(&[caller]);
+        world.common_events = crate::common_event::CommonEvents::new(&events);
+        interpreter.resume(NONE, &mut world);
+        let sounds = interpreter.take_sounds();
+        assert_eq!(sounds.len(), 1);
+        assert_eq!(sounds[0].file, "SE/Hit.ogg");
+        // 300 % volume caps at 2.0, 20 % pitch at 0.5, pan 999 at 1.0.
+        assert_eq!(
+            (sounds[0].volume, sounds[0].pitch, sounds[0].pan),
+            (2.0, 0.5, 1.0)
+        );
     }
 
     // ---- common events -----------------------------------------------------
