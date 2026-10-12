@@ -53,6 +53,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         loaded.map.width, loaded.map.height, loaded.map.layer_count
     );
     println!(
+        "  Events:      {} ({} character sheets loaded)",
+        loaded.map.events.len(),
+        loaded.event_textures.len()
+    );
+    println!(
         "  Spawn point: ({}, {})",
         loaded.player_start.0, loaded.player_start.1
     );

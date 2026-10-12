@@ -6,6 +6,7 @@
 //! Every asset that cannot be found or parsed is replaced by a procedural
 //! stand-in, so the runner always boots.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use wolf_parsers::tileset::passability::{ALL_BLOCKED, STAR_ABOVE};
@@ -74,6 +75,9 @@ pub struct LoadedGame {
     /// slot is unused or its image is missing.
     pub autotile_textures: Vec<Option<Texture>>,
     pub player_texture: Texture,
+    /// Character sheets of the map's events, by the `graphic_name` of their
+    /// first page. Sheets that are missing or fail to decode are absent.
+    pub event_textures: HashMap<String, Texture>,
     pub tile_size: u32,
     pub player_start: (i32, i32),
     /// The directory assets were read from, if any.
@@ -166,6 +170,10 @@ impl AssetLoader {
             Self::create_synthetic_player_texture(24, 32)
         });
 
+        let event_textures = data_dir
+            .map(|dir| load_event_textures(dir, &map))
+            .unwrap_or_default();
+
         let player_start = load_player_start(data_dir, &map);
 
         LoadedGame {
@@ -178,6 +186,7 @@ impl AssetLoader {
             base_texture,
             autotile_textures,
             player_texture,
+            event_textures,
             tile_size: DEFAULT_TILE_SIZE,
             player_start,
             data_dir: data_dir.map(Path::to_path_buf),
@@ -405,6 +414,31 @@ fn load_player_texture(dir: &Path) -> Option<Texture> {
     )
 }
 
+/// The character sheet of every distinct `graphic_name` on the first page of
+/// `map`'s events, keyed by that name. Each resolves relative to `dir`, then
+/// by file name inside `CharaChip/`; sheets that load from neither are left out.
+pub fn load_event_textures(dir: &Path, map: &WolfMap) -> HashMap<String, Texture> {
+    let mut textures = HashMap::new();
+    let names = map
+        .events
+        .iter()
+        .filter_map(|event| event.pages.first())
+        .map(|page| page.graphic_name.as_str())
+        .filter(|name| !name.is_empty());
+    for name in names {
+        if textures.contains_key(name) {
+            continue;
+        }
+        let normalized = name.replace('\\', "/");
+        let file_name = normalized.rsplit('/').next().unwrap_or(&normalized);
+        let paths = [data_path(dir, name), dir.join("CharaChip").join(file_name)];
+        if let Some(texture) = first_parsed(paths, png) {
+            textures.insert(name.to_owned(), texture);
+        }
+    }
+    textures
+}
+
 /// Probes `TitleMap.mps` for the game's initial player spawn coordinates
 /// (transfer command 130 targeting the hero), defaults to (15, 21) for
 /// `SampleMapA`, and falls back to the map center.
@@ -573,6 +607,83 @@ mod tests {
             vec![Some((32, 80)), None, Some((16, 80)), None, None]
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An event at (1, 1) whose single page shows `graphic_name`.
+    fn event_with_graphic(id: u32, graphic_name: &str) -> wolf_parsers::map::WolfMapEvent {
+        let page = wolf_parsers::map::WolfEventPage {
+            graphic_tile_id: -1,
+            graphic_name: WolfString::new(graphic_name),
+            direction: 2,
+            frame: 1,
+            opacity: 255,
+            render_mode: 0,
+            trigger_type: 0,
+            condition_operators: [0x20; 4],
+            condition_variables: [0; 4],
+            condition_values: [0; 4],
+            movement_settings: [3; 3],
+            move_type: 0,
+            flags: 0x23,
+            route_flags: 0,
+            route: Vec::new(),
+            commands: Vec::new(),
+            shadow_graphic: 0,
+            contact_width: 0,
+            contact_height: 0,
+            extra_settings: Vec::new(),
+        };
+        wolf_parsers::map::WolfMapEvent {
+            id,
+            name: WolfString::new("npc"),
+            x: 1,
+            y: 1,
+            pages: vec![page],
+        }
+    }
+
+    #[test]
+    fn loads_each_event_sheet_once() {
+        let dir = scratch_dir("event-sheets");
+        std::fs::create_dir_all(dir.join("CharaChip")).unwrap();
+        write_png(&dir.join("CharaChip/Npc_A.png"), 72, 128);
+        write_png(&dir.join("CharaChip/Npc_B.png"), 84, 84);
+        std::fs::write(dir.join("CharaChip/Bad.png"), b"not a png").unwrap();
+        let mut map = AssetLoader::create_synthetic_map(4, 4);
+        map.events = vec![
+            event_with_graphic(0, "CharaChip/Npc_A.png"),
+            event_with_graphic(1, "CharaChip/Npc_A.png"), // shared sheet
+            event_with_graphic(2, r"Other\Npc_B.png"),    // found by file name
+            event_with_graphic(3, "CharaChip/Missing.png"),
+            event_with_graphic(4, "CharaChip/Bad.png"),
+            event_with_graphic(5, ""), // no sheet
+        ];
+        // Later pages are not loaded.
+        let mut later = event_with_graphic(6, "");
+        later
+            .pages
+            .push(event_with_graphic(7, "CharaChip/Npc_B.png").pages[0].clone());
+        map.events.push(later);
+
+        let textures = load_event_textures(&dir, &map);
+        let mut sizes: Vec<_> = textures
+            .iter()
+            .map(|(name, t)| (name.as_str(), (t.width, t.height)))
+            .collect();
+        sizes.sort();
+        assert_eq!(
+            sizes,
+            vec![
+                ("CharaChip/Npc_A.png", (72, 128)),
+                (r"Other\Npc_B.png", (84, 84)),
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn synthetic_games_have_no_event_sheets() {
+        assert!(AssetLoader::load_from(None).event_textures.is_empty());
     }
 
     #[test]

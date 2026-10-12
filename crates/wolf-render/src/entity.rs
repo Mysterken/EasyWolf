@@ -1,0 +1,357 @@
+//! Characters and map events drawn between the ground and overhead passes,
+//! in depth (Y) order.
+
+use std::collections::HashMap;
+
+use wolf_core::Player;
+use wolf_parsers::map::{WolfEventPage, WolfMapEvent};
+
+use crate::camera::Camera2D;
+use crate::framebuffer::FrameBuffer;
+use crate::sprite::{SheetFacing, draw_sheet_frame};
+use crate::texture::Texture;
+use crate::tilemap::tile_source_rect;
+
+/// What an entity looks like.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum EntityGraphic<'a> {
+    /// One frame of a character sheet, bottom-center anchored to the tile.
+    Sheet {
+        texture: &'a Texture,
+        /// Animation column `0..3`.
+        column: usize,
+        facing: SheetFacing,
+    },
+    /// A chip of the map's base tileset image, covering the tile.
+    Tile(u32),
+}
+
+/// A player or map event to draw in the entity pass.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RenderEntity<'a> {
+    /// World pixel position of the top-left corner of the entity's tile.
+    pub world_x: f32,
+    pub world_y: f32,
+    pub graphic: EntityGraphic<'a>,
+    /// `0` invisible to `255` opaque.
+    pub opacity: u8,
+}
+
+impl<'a> RenderEntity<'a> {
+    /// The player's current frame at its interpolated position.
+    pub fn player(player: &Player, texture: &'a Texture, tile_size: u32) -> Self {
+        let (world_x, world_y) = player.render_position(tile_size as f32);
+        Self {
+            world_x,
+            world_y,
+            graphic: EntityGraphic::Sheet {
+                texture,
+                column: player.animation_column(),
+                facing: player.facing.into(),
+            },
+            opacity: u8::MAX,
+        }
+    }
+
+    /// `event` drawn as `page`, with its character sheet looked up by the
+    /// page's `graphic_name` in `textures`.
+    ///
+    /// A page with a sheet name draws that sheet (and nothing when the sheet
+    /// is not in `textures`); one without draws base tile `graphic_tile_id`
+    /// when it is not negative. Pages with neither show nothing: `None`.
+    pub fn from_event_page(
+        event: &WolfMapEvent,
+        page: &WolfEventPage,
+        textures: &'a HashMap<String, Texture>,
+        tile_size: u32,
+    ) -> Option<Self> {
+        let name = page.graphic_name.as_str();
+        let graphic = if name.is_empty() {
+            EntityGraphic::Tile(u32::try_from(page.graphic_tile_id).ok()?)
+        } else {
+            EntityGraphic::Sheet {
+                texture: textures.get(name)?,
+                column: usize::from(page.frame),
+                facing: SheetFacing::from_numpad(page.direction),
+            }
+        };
+        let tile = tile_size as f32;
+        Some(Self {
+            world_x: event.x as f32 * tile,
+            world_y: event.y as f32 * tile,
+            graphic,
+            opacity: page.opacity,
+        })
+    }
+
+    /// World Y of the entity's feet: the bottom edge of its tile.
+    pub fn bottom_y(&self, tile_size: u32) -> f32 {
+        self.world_y + tile_size as f32
+    }
+}
+
+/// Every event of `events` that shows a graphic on its first page, in event
+/// order. Page selection by start condition is not implemented yet.
+pub fn event_entities<'a>(
+    events: &[WolfMapEvent],
+    textures: &'a HashMap<String, Texture>,
+    tile_size: u32,
+) -> Vec<RenderEntity<'a>> {
+    events
+        .iter()
+        .filter_map(|event| {
+            let page = event.pages.first()?;
+            RenderEntity::from_event_page(event, page, textures, tile_size)
+        })
+        .collect()
+}
+
+/// `entities` in drawing order: by [`RenderEntity::bottom_y`] ascending, so
+/// entities lower on screen are drawn over those above them. The sort is
+/// stable: entities on the same row keep their order in `entities`.
+pub fn depth_sorted<'e, 'a>(
+    entities: &'e [RenderEntity<'a>],
+    tile_size: u32,
+) -> Vec<&'e RenderEntity<'a>> {
+    let mut sorted: Vec<_> = entities.iter().collect();
+    sorted.sort_by(|a, b| a.bottom_y(tile_size).total_cmp(&b.bottom_y(tile_size)));
+    sorted
+}
+
+/// Draws one entity. Tile graphics are cut from `tileset`, the base tileset image.
+pub fn draw_entity(
+    dest: &mut FrameBuffer,
+    camera: &Camera2D,
+    entity: &RenderEntity<'_>,
+    tileset: &Texture,
+    tile_size: u32,
+) {
+    match entity.graphic {
+        EntityGraphic::Sheet { .. } => draw_sheet_frame(dest, camera, entity, tile_size),
+        EntityGraphic::Tile(tile_id) => {
+            let (screen_x, screen_y) = camera.world_to_screen(entity.world_x, entity.world_y);
+            let source = tile_source_rect(tile_id, tile_size);
+            tileset.blit_rect_with_opacity(dest, screen_x, screen_y, source, entity.opacity);
+        }
+    }
+}
+
+/// Draws `entities` in [`depth_sorted`] order.
+pub fn render_entities(
+    dest: &mut FrameBuffer,
+    camera: &Camera2D,
+    entities: &[RenderEntity<'_>],
+    tileset: &Texture,
+    tile_size: u32,
+) {
+    for entity in depth_sorted(entities, tile_size) {
+        draw_entity(dest, camera, entity, tileset, tile_size);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::color::Color;
+    use crate::test_support::{solid_tiles_texture, test_event, test_page};
+    use crate::texture::Rect;
+    use pretty_assertions::assert_eq;
+
+    const TILE: u32 = 4;
+
+    /// A `TILE` x `TILE`-framed 3 x 4 sheet painted `color` everywhere.
+    fn solid_sheet(color: Color) -> Texture {
+        let (w, h) = (3 * TILE, 4 * TILE);
+        Texture::from_rgba(w, h, vec![color; (w * h) as usize]).unwrap()
+    }
+
+    fn sheet_entity(texture: &Texture, tile_y: f32) -> RenderEntity<'_> {
+        RenderEntity {
+            world_x: 0.0,
+            world_y: tile_y * TILE as f32,
+            graphic: EntityGraphic::Sheet {
+                texture,
+                column: 1,
+                facing: SheetFacing::default(),
+            },
+            opacity: u8::MAX,
+        }
+    }
+
+    #[test]
+    fn sorts_by_bottom_y() {
+        let sheet = solid_sheet(Color::RED);
+        let entities: Vec<_> = [3.0, 0.5, 2.0, 0.0]
+            .map(|y| sheet_entity(&sheet, y))
+            .to_vec();
+        let order: Vec<f32> = depth_sorted(&entities, TILE)
+            .iter()
+            .map(|e| e.bottom_y(TILE))
+            .collect();
+        assert_eq!(order, vec![4.0, 6.0, 12.0, 16.0]);
+    }
+
+    #[test]
+    fn same_row_keeps_list_order() {
+        let (a, b) = (solid_sheet(Color::RED), solid_sheet(Color::BLUE));
+        let entities = [
+            sheet_entity(&b, 1.0),
+            sheet_entity(&a, 0.0),
+            sheet_entity(&a, 1.0),
+        ];
+        let sorted = depth_sorted(&entities, TILE);
+        assert!(std::ptr::eq(sorted[0], &entities[1]));
+        assert!(std::ptr::eq(sorted[1], &entities[0]));
+        assert!(std::ptr::eq(sorted[2], &entities[2]));
+    }
+
+    #[test]
+    fn lower_entities_are_drawn_in_front() {
+        // Two 4 x 8 sprites on a 4 px tile grid: each covers its own tile and
+        // the one above. The red one stands on row 1, the blue one on row 2,
+        // so they overlap on row 1; the lower (blue) one must win there.
+        let tall = |color| Texture::from_rgba(12, 32, vec![color; 12 * 32]).unwrap();
+        let (red, blue) = (tall(Color::RED), tall(Color::BLUE));
+        let tiles = solid_tiles_texture(TILE);
+        let camera = Camera2D::new(TILE, 3 * TILE);
+        // Listed lower first: the sort, not the list, decides.
+        for entities in [
+            [sheet_entity(&blue, 2.0), sheet_entity(&red, 1.0)],
+            [sheet_entity(&red, 1.0), sheet_entity(&blue, 2.0)],
+        ] {
+            let mut fb = FrameBuffer::new(TILE, 3 * TILE);
+            render_entities(&mut fb, &camera, &entities, &tiles, TILE);
+            let column: Vec<_> = (0..12).map(|y| fb.get_pixel(0, y).unwrap()).collect();
+            let expected = [[Color::RED; 4], [Color::BLUE; 4], [Color::BLUE; 4]].concat();
+            assert_eq!(column, expected);
+        }
+    }
+
+    #[test]
+    fn skips_pages_without_a_graphic() {
+        let textures = HashMap::new();
+        // Invisible trigger: no tile, no sheet.
+        let event = test_event(0, 1, 1, vec![test_page(-1, "")]);
+        assert_eq!(
+            RenderEntity::from_event_page(&event, &event.pages[0], &textures, TILE),
+            None
+        );
+        // A sheet that was not loaded, and an event without pages.
+        let missing = test_event(1, 1, 1, vec![test_page(-1, "CharaChip/Missing.png")]);
+        let empty = test_event(2, 1, 1, Vec::new());
+        assert!(event_entities(&[event, missing, empty], &textures, TILE).is_empty());
+    }
+
+    #[test]
+    fn builds_sheet_and_tile_entities_from_the_first_page() {
+        let mut textures = HashMap::new();
+        textures.insert("CharaChip/Npc.png".to_owned(), solid_sheet(Color::RED));
+        let mut npc = test_page(-1, "CharaChip/Npc.png");
+        (npc.direction, npc.frame, npc.opacity) = (9, 2, 128);
+        let events = [
+            test_event(0, 2, 3, vec![npc, test_page(-1, "")]),
+            test_event(1, 5, 0, vec![test_page(862, ""), test_page(870, "")]),
+        ];
+        let entities = event_entities(&events, &textures, TILE);
+        assert_eq!(entities.len(), 2);
+        assert_eq!((entities[0].world_x, entities[0].world_y), (8.0, 12.0));
+        assert_eq!(entities[0].opacity, 128);
+        let EntityGraphic::Sheet { column, facing, .. } = entities[0].graphic else {
+            panic!("expected a sheet graphic");
+        };
+        assert_eq!((column, facing), (2, SheetFacing::from_numpad(9)));
+        assert_eq!(entities[1].graphic, EntityGraphic::Tile(862));
+        assert_eq!((entities[1].world_x, entities[1].world_y), (20.0, 0.0));
+    }
+
+    #[test]
+    fn numpad_directions_map_to_sheet_rows() {
+        for (numpad, row) in [(2, 0), (4, 1), (6, 2), (8, 3)] {
+            assert_eq!(
+                SheetFacing::from_numpad(numpad),
+                SheetFacing::cardinal(row),
+                "direction {numpad}"
+            );
+        }
+        for (numpad, row) in [(1, 0), (3, 1), (7, 2), (9, 3)] {
+            let facing = SheetFacing::from_numpad(numpad);
+            assert_eq!(
+                (facing.row, facing.diagonal),
+                (row, true),
+                "direction {numpad}"
+            );
+        }
+        // Unknown values face down.
+        for numpad in [0, 5, 10, u8::MAX] {
+            assert_eq!(SheetFacing::from_numpad(numpad), SheetFacing::cardinal(0));
+        }
+    }
+
+    #[test]
+    fn draws_tile_events_from_the_tileset() {
+        // Base tile 3 (red) at tile (1, 0).
+        let tiles = solid_tiles_texture(TILE);
+        let event = test_event(0, 1, 0, vec![test_page(3, "")]);
+        let textures = HashMap::new();
+        let entities = event_entities(std::slice::from_ref(&event), &textures, TILE);
+        let mut fb = FrameBuffer::new(2 * TILE, TILE);
+        render_entities(
+            &mut fb,
+            &Camera2D::new(2 * TILE, TILE),
+            &entities,
+            &tiles,
+            TILE,
+        );
+        assert_eq!(fb.get_pixel(0, 0), Some(Color::BLACK));
+        assert_eq!(fb.get_pixel(4, 0), Some(Color::RED));
+        assert_eq!(fb.get_pixel(7, 3), Some(Color::RED));
+        // Out-of-range tile IDs draw nothing.
+        let far = test_event(0, 0, 0, vec![test_page(10_000, "")]);
+        let entities = event_entities(std::slice::from_ref(&far), &textures, TILE);
+        let mut fb = FrameBuffer::new(TILE, TILE);
+        render_entities(&mut fb, &Camera2D::new(TILE, TILE), &entities, &tiles, TILE);
+        assert!(fb.pixels.iter().all(|&p| p == Color::BLACK));
+    }
+
+    #[test]
+    fn translucent_entities_blend_over_the_scene() {
+        let tiles = solid_tiles_texture(TILE);
+        let sheet = solid_sheet(Color::RED);
+        let camera = Camera2D::new(TILE, TILE);
+        let mut half = sheet_entity(&sheet, 0.0);
+        half.opacity = 128;
+        let mut fb = FrameBuffer::new(TILE, TILE);
+        fb.clear(Color::BLUE);
+        render_entities(&mut fb, &camera, &[half], &tiles, TILE);
+        assert!(fb.pixels.iter().all(|&p| p == Color::rgb(128, 0, 127)));
+
+        // A translucent tile event too; opacity 0 hides an entity.
+        let tile = RenderEntity {
+            graphic: EntityGraphic::Tile(3),
+            ..half
+        };
+        let hidden = RenderEntity { opacity: 0, ..half };
+        let mut fb = FrameBuffer::new(TILE, TILE);
+        render_entities(&mut fb, &camera, &[tile, hidden], &tiles, TILE);
+        assert_eq!(fb.get_pixel(1, 1), Some(Color::rgb(128, 0, 0)));
+    }
+
+    #[test]
+    fn player_entity_follows_the_player() {
+        let sheet = solid_sheet(Color::RED);
+        let mut player = Player::new(2, 5);
+        player.facing = wolf_core::Direction::Left;
+        let entity = RenderEntity::player(&player, &sheet, 16);
+        assert_eq!((entity.world_x, entity.world_y), (32.0, 80.0));
+        assert_eq!(entity.bottom_y(16), 96.0);
+        assert_eq!(entity.opacity, 255);
+        let EntityGraphic::Sheet { column, facing, .. } = entity.graphic else {
+            panic!("expected a sheet graphic");
+        };
+        assert_eq!((column, facing), (1, SheetFacing::cardinal(1)));
+        assert_eq!(
+            crate::sprite::facing_frame_rect(72, 128, column, facing),
+            Some(Rect::new(24, 32, 24, 32))
+        );
+    }
+}

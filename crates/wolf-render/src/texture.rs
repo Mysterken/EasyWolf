@@ -78,6 +78,22 @@ impl Texture {
     /// `(dest_x, dest_y)`. The region is clipped against the texture and all
     /// four edges of `dest`, so negative and off-screen positions are safe.
     pub fn blit_rect(&self, dest: &mut FrameBuffer, dest_x: i32, dest_y: i32, src: Rect) {
+        self.blit_rect_with_opacity(dest, dest_x, dest_y, src, u8::MAX);
+    }
+
+    /// Like [`Self::blit_rect`], with every source pixel's alpha scaled by
+    /// `opacity / 255` (rounded) first. Opacity 0 draws nothing.
+    pub fn blit_rect_with_opacity(
+        &self,
+        dest: &mut FrameBuffer,
+        dest_x: i32,
+        dest_y: i32,
+        src: Rect,
+        opacity: u8,
+    ) {
+        if opacity == 0 {
+            return;
+        }
         let src_w = src.width.min(self.width.saturating_sub(src.x));
         let src_h = src.height.min(self.height.saturating_sub(src.y));
         let Some((skip_x, start_x, copy_w)) = clip_axis(dest_x, src_w, dest.width) else {
@@ -90,10 +106,23 @@ impl Texture {
         for row in 0..copy_h {
             let (sy, dy) = (src.y + skip_y + row, start_y + row);
             for col in 0..copy_w {
-                let color = self.get_pixel(src.x + skip_x + col, sy);
+                let color = with_opacity(self.get_pixel(src.x + skip_x + col, sy), opacity);
                 dest.blend_pixel(to_i32(start_x + col), to_i32(dy), color);
             }
         }
+    }
+}
+
+/// `color` with its alpha scaled by `opacity / 255`, rounded.
+#[inline]
+fn with_opacity(color: Color, opacity: u8) -> Color {
+    if opacity == u8::MAX {
+        return color;
+    }
+    let alpha = (u32::from(color.a) * u32::from(opacity) + 127) / 255;
+    Color {
+        a: u8::try_from(alpha).unwrap_or(u8::MAX),
+        ..color
     }
 }
 
@@ -235,6 +264,27 @@ mod tests {
         let mut fb = FrameBuffer::new(1, 1);
         half_white.blit_rect(&mut fb, 0, 0, Rect::new(0, 0, 1, 1));
         assert_eq!(fb.get_pixel(0, 0), Some(Color::rgb(128, 128, 128)));
+    }
+
+    #[test]
+    fn opacity_scales_source_alpha() {
+        let red = Texture::from_rgba(1, 1, vec![Color::RED]).unwrap();
+        let rect = Rect::new(0, 0, 1, 1);
+        let mut fb = FrameBuffer::new(1, 1);
+        red.blit_rect_with_opacity(&mut fb, 0, 0, rect, 128);
+        assert_eq!(fb.get_pixel(0, 0), Some(Color::rgb(128, 0, 0)));
+        // Opacity multiplies the texture's own alpha: 50% of 50% is 25%.
+        let half_red = Texture::from_rgba(1, 1, vec![Color::rgba(255, 0, 0, 128)]).unwrap();
+        let mut fb = FrameBuffer::new(1, 1);
+        fb.clear(Color::BLUE);
+        half_red.blit_rect_with_opacity(&mut fb, 0, 0, rect, 128);
+        assert_eq!(fb.get_pixel(0, 0), Some(Color::rgb(64, 0, 191)));
+        // 0 draws nothing; 255 is a plain blit.
+        let mut fb = FrameBuffer::new(1, 1);
+        red.blit_rect_with_opacity(&mut fb, 0, 0, rect, 0);
+        assert_eq!(fb.get_pixel(0, 0), Some(Color::BLACK));
+        red.blit_rect_with_opacity(&mut fb, 0, 0, rect, 255);
+        assert_eq!(fb.get_pixel(0, 0), Some(Color::RED));
     }
 
     #[test]

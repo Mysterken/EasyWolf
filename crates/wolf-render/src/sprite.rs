@@ -1,8 +1,9 @@
 //! Character sprite sheet slicing and bottom-center tile anchoring.
 
-use wolf_core::Player;
+use wolf_core::{Direction, Player};
 
 use crate::camera::Camera2D;
+use crate::entity::{EntityGraphic, RenderEntity};
 use crate::framebuffer::FrameBuffer;
 use crate::texture::{Rect, Texture};
 
@@ -32,23 +33,105 @@ pub fn sheet_columns(sheet_width: u32, sheet_height: u32) -> u32 {
     }
 }
 
+/// Where a facing is drawn in a character sheet: one of 4 rows, in the
+/// cardinal (left) or diagonal (right) half of an 8-direction sheet.
+///
+/// The right half of every 6-column sheet in the Sample Game's `CharaChip/`
+/// holds, top to bottom: down-left, down-right, up-left, up-right.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct SheetFacing {
+    /// Row `0..4`: down, left, right, up in the cardinal half; down-left,
+    /// down-right, up-left, up-right in the diagonal half.
+    pub row: usize,
+    pub diagonal: bool,
+}
+
+impl SheetFacing {
+    pub const fn cardinal(row: usize) -> Self {
+        Self {
+            row,
+            diagonal: false,
+        }
+    }
+
+    /// The facing of a numpad direction (`2` down, `4` left, `6` right,
+    /// `8` up; `1`, `3`, `7`, `9` diagonals). Other values face down.
+    pub const fn from_numpad(direction: u8) -> Self {
+        let (row, diagonal) = match direction {
+            4 => (1, false),
+            6 => (2, false),
+            8 => (3, false),
+            1 => (0, true),
+            3 => (1, true),
+            7 => (2, true),
+            9 => (3, true),
+            _ => (0, false),
+        };
+        Self { row, diagonal }
+    }
+
+    /// The row drawn from a 3-column sheet, which has no diagonal half: a
+    /// diagonal facing falls back to its horizontal component (left for
+    /// down-left and up-left, right for the others). Provisional: no Sample
+    /// Game event shows a diagonal facing on a 3-column sheet.
+    const fn cardinal_row(self) -> usize {
+        if !self.diagonal {
+            return self.row;
+        }
+        match self.row {
+            0 | 2 => 1,
+            _ => 2,
+        }
+    }
+}
+
+impl From<Direction> for SheetFacing {
+    fn from(direction: Direction) -> Self {
+        Self::cardinal(direction.sprite_row())
+    }
+}
+
 /// Source rectangle of the frame at animation `column` and facing `row` of a
 /// `sheet_width` x `sheet_height` sheet (3 or 6 columns, see [`sheet_columns`]),
 /// or `None` if the sheet is too small to slice. Out-of-range indices are
 /// clamped to the last animation column / facing row.
 pub fn frame_rect(sheet_width: u32, sheet_height: u32, column: usize, row: usize) -> Option<Rect> {
-    let frame_w = sheet_width / sheet_columns(sheet_width, sheet_height);
+    facing_frame_rect(
+        sheet_width,
+        sheet_height,
+        column,
+        SheetFacing::cardinal(row),
+    )
+}
+
+/// Like [`frame_rect`], for any [`SheetFacing`]: diagonal facings are cut from
+/// the right half of a 6-column sheet, and fall back to a cardinal row on a
+/// 3-column sheet.
+pub fn facing_frame_rect(
+    sheet_width: u32,
+    sheet_height: u32,
+    column: usize,
+    facing: SheetFacing,
+) -> Option<Rect> {
+    let columns = sheet_columns(sheet_width, sheet_height);
+    let frame_w = sheet_width / columns;
     let frame_h = sheet_height / SPRITE_SHEET_ROWS;
     if frame_w == 0 || frame_h == 0 {
         return None;
     }
+    let (half, row) = if columns == SPRITE_SHEET_COLS_8DIR && facing.diagonal {
+        (1, facing.row)
+    } else {
+        (0, facing.cardinal_row())
+    };
     let col = u32::try_from(column)
         .unwrap_or(u32::MAX)
         .min(SPRITE_SHEET_COLS - 1);
     let row = u32::try_from(row)
         .unwrap_or(u32::MAX)
         .min(SPRITE_SHEET_ROWS - 1);
-    Some(Rect::new(col * frame_w, row * frame_h, frame_w, frame_h))
+    let x = (half * SPRITE_SHEET_COLS + col) * frame_w;
+    Some(Rect::new(x, row * frame_h, frame_w, frame_h))
 }
 
 /// Offset from a tile's top-left corner to a `frame_w` x `frame_h` sprite's
@@ -68,18 +151,37 @@ pub fn draw_player(
     texture: &Texture,
     tile_size: u32,
 ) {
-    let Some(frame) = frame_rect(
-        texture.width,
-        texture.height,
-        player.animation_column(),
-        player.facing.sprite_row(),
-    ) else {
+    draw_sheet_frame(
+        dest,
+        camera,
+        &RenderEntity::player(player, texture, tile_size),
+        tile_size,
+    );
+}
+
+/// Draws a character-sheet entity's frame, bottom-center anchored to the tile
+/// at the entity's position, at the entity's opacity.
+pub(crate) fn draw_sheet_frame(
+    dest: &mut FrameBuffer,
+    camera: &Camera2D,
+    entity: &RenderEntity<'_>,
+    tile_size: u32,
+) {
+    let EntityGraphic::Sheet {
+        texture,
+        column,
+        facing,
+    } = entity.graphic
+    else {
         return;
     };
-    let (world_x, world_y) = player.render_position(tile_size as f32);
+    let Some(frame) = facing_frame_rect(texture.width, texture.height, column, facing) else {
+        return;
+    };
     let (offset_x, offset_y) = anchor_offset(tile_size, frame.width, frame.height);
-    let (screen_x, screen_y) = camera.world_to_screen(world_x + offset_x, world_y + offset_y);
-    texture.blit_rect(dest, screen_x, screen_y, frame);
+    let (screen_x, screen_y) =
+        camera.world_to_screen(entity.world_x + offset_x, entity.world_y + offset_y);
+    texture.blit_rect_with_opacity(dest, screen_x, screen_y, frame, entity.opacity);
 }
 
 #[cfg(test)]
@@ -87,7 +189,6 @@ mod tests {
     use super::*;
     use crate::color::Color;
     use pretty_assertions::assert_eq;
-    use wolf_core::Direction;
 
     #[test]
     fn slices_frames_for_every_facing_and_column() {
@@ -165,6 +266,30 @@ mod tests {
         assert_eq!(frame_rect(84, 80, 2, 3), Some(Rect::new(28, 60, 14, 20)));
         // Animation columns clamp within the cardinal (left) half.
         assert_eq!(frame_rect(84, 84, 5, 0), Some(Rect::new(28, 0, 14, 21)));
+    }
+
+    #[test]
+    fn slices_diagonal_facings_from_the_right_half() {
+        // 84 x 84: 14 x 21 frames; the right half starts at x = 42.
+        let rect =
+            |numpad, column| facing_frame_rect(84, 84, column, SheetFacing::from_numpad(numpad));
+        assert_eq!(rect(1, 1), Some(Rect::new(56, 0, 14, 21)));
+        assert_eq!(rect(3, 0), Some(Rect::new(42, 21, 14, 21)));
+        assert_eq!(rect(7, 2), Some(Rect::new(70, 42, 14, 21)));
+        assert_eq!(rect(9, 9), Some(Rect::new(70, 63, 14, 21)));
+        // Cardinal facings stay in the left half.
+        assert_eq!(rect(6, 1), Some(Rect::new(14, 42, 14, 21)));
+    }
+
+    #[test]
+    fn diagonals_on_3_column_sheets_use_the_horizontal_row() {
+        // 72 x 128: 24 x 32 frames, no diagonal half.
+        let row = |numpad| {
+            let rect = facing_frame_rect(72, 128, 1, SheetFacing::from_numpad(numpad)).unwrap();
+            assert_eq!(rect.x, 24, "direction {numpad}");
+            rect.y / 32
+        };
+        assert_eq!([1, 7, 3, 9].map(row), [1, 1, 2, 2]);
     }
 
     #[test]
