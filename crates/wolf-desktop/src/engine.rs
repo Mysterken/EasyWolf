@@ -197,6 +197,7 @@ impl EngineHost {
             |event| active_page_index(event, variables, map_id),
             &self.event_textures,
             self.tile_size,
+            self.tick_count,
         );
         entities.push(RenderEntity::player(
             &self.player,
