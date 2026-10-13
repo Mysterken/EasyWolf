@@ -1,13 +1,17 @@
 //! Map event pages, start conditions (action key, player touch) and the
-//! per-tick driver that runs triggered events and locks player movement
-//! meanwhile.
+//! per-tick driver that runs triggered events, autorun and parallel common
+//! events, and locks player movement meanwhile.
 
 use wolf_parsers::map::{WolfEventPage, WolfMapEvent, page_options};
 
 use crate::actor::{EventActor, RouteContext};
 use crate::collision::{MapCollision, WithOccupants};
+use crate::common_event::Trigger;
 use crate::input::InputSnapshot;
-use crate::interpreter::{ControlInput, EventInterpreter, EventWorld, InterpreterSignal};
+use crate::interpreter::{
+    ControlInput, EventInterpreter, EventWorld, InterpreterSignal, UnsupportedCommand,
+};
+use crate::parallel::{ParallelCommonEvents, trigger_scope};
 use crate::player::Player;
 use crate::variables::{Comparison, EventScope, VariableStore};
 
@@ -18,6 +22,11 @@ pub const TRIGGER_PLAYER_TOUCH: u8 = 3;
 
 /// Map ID used for self variables while the current map's ID is unknown.
 pub const UNKNOWN_MAP_ID: u32 = u32::MAX;
+
+/// System variable 13, "Event Active? (1: Yes)" (`Editor.Lang.SystemValue`):
+/// 1 while the main event runs. Sample Game CE 126 ignores the menu key
+/// while it is set.
+pub const SYSTEM_EVENT_ACTIVE: i32 = 9_000_013;
 
 /// Low nibble of a page condition operator: the condition is in use.
 const CONDITION_ENABLED_MASK: u8 = 0x0F;
@@ -84,11 +93,13 @@ pub fn contact_area_contains_at(center: (i32, i32), page: &WolfEventPage, x: i32
 }
 
 /// Starts map events from player input and runs them, with the variables,
-/// databases and common events they use ([`EventWorld`]).
+/// databases and common events they use ([`EventWorld`]), beside the
+/// parallel common events.
 ///
-/// Each [`Self::tick`] either advances the running event (the player stays
-/// put) or moves the player and checks the start conditions of each event's
-/// active page:
+/// Each [`Self::tick`] first advances the parallel common events, then
+/// either advances the main event (the player stays put), starts an autorun
+/// common event, or moves the player and checks the start conditions of each
+/// event's active page:
 /// - action key: confirm pressed (not held from an earlier tick) while the
 ///   player is at rest, see [`Self::find_action_event`];
 /// - player touch: the player arrives on a tile in an event's contact area,
@@ -103,6 +114,8 @@ pub struct EventRunner {
     /// Live state of each map event, in map event order; rebuilt by
     /// [`Self::reset_actors`] and whenever the event list changes length.
     pub actors: Vec<EventActor>,
+    /// The parallel common events, run before the main event each tick.
+    pub parallel: ParallelCommonEvents,
     /// Buttons of the previous tick, so a held button is one press.
     previous: InputSnapshot,
 }
@@ -114,6 +127,7 @@ impl Default for EventRunner {
             world: EventWorld::default(),
             map_id: UNKNOWN_MAP_ID,
             actors: Vec::new(),
+            parallel: ParallelCommonEvents::new(),
             previous: InputSnapshot::default(),
         }
     }
@@ -132,6 +146,22 @@ impl EventRunner {
     /// The message shown by the running event, if any.
     pub fn message(&self) -> Option<&str> {
         self.interpreter.message()
+    }
+
+    /// The sound effects requested since the last call: the main event's,
+    /// then the parallel common events'.
+    pub fn take_sounds(&mut self) -> Vec<crate::audio::SoundEffect> {
+        let mut sounds = self.interpreter.take_sounds();
+        sounds.extend(self.parallel.take_sounds());
+        sounds
+    }
+
+    /// The commands skipped since the last call: the main event's, then the
+    /// parallel common events'.
+    pub fn take_unsupported(&mut self) -> Vec<UnsupportedCommand> {
+        let mut skipped = self.interpreter.take_unsupported();
+        skipped.extend(self.parallel.take_unsupported());
+        skipped
     }
 
     /// The page `event` currently shows, if any.
@@ -201,14 +231,19 @@ impl EventRunner {
         .or_else(|| self.find_event_at(events, TRIGGER_ACTION_KEY, x, y))
     }
 
-    /// Advances one 60 Hz tick. Returns the interpreter's signal, if any; on
+    /// Advances one 60 Hz tick. Returns the main event's signal, if any, or
+    /// else a parallel common event's map transfer; on
     /// [`InterpreterSignal::MapTransfer`] the host moves the player (and sets
     /// [`Self::map_id`]), and the event resumes on the next tick.
     ///
-    /// Map events move along their routes every tick, after the player, also
-    /// while an event runs (provisional, not confirmed in Game.exe). Pictures
-    /// advance last ([`crate::picture::Pictures::tick`]), so a move started
-    /// this tick takes its first step this tick (provisional).
+    /// Order (provisional, not confirmed in Game.exe): system variable 13 is set
+    /// from the main event, the parallel common events run (each sees the
+    /// tick's presses; Sample Game CE 126 stops the hero "for 1 frame,
+    /// otherwise it may walk one more step", so they run before the player
+    /// moves), then the main event or the player. Map events move along
+    /// their routes every tick, after the player, also while an event runs.
+    /// Pictures advance last ([`crate::picture::Pictures::tick`]), so a move
+    /// started this tick takes its first step this tick.
     pub fn tick(
         &mut self,
         player: &mut Player,
@@ -218,24 +253,39 @@ impl EventRunner {
     ) -> Option<InterpreterSignal> {
         self.sync_actors(events);
         self.world.leader_tile = (player.tile_x, player.tile_y);
-        let signal = self.tick_player(player, input, events, collision);
+        let control = ControlInput::between(input, &self.previous);
+        self.previous = *input;
+        let active = i32::from(self.interpreter.is_running());
+        let scope = trigger_scope(self.map_id);
+        self.world
+            .variables
+            .set_int(scope, SYSTEM_EVENT_ACTIVE, active);
+        let background = self.parallel.tick(control, &mut self.world, self.map_id);
+        let signal = self.tick_player(player, control, input, events, collision);
         self.tick_actors(player, events, collision);
         self.world.pictures.tick();
-        signal
+        match signal {
+            Some(InterpreterSignal::MapTransfer { .. }) => signal,
+            _ => background.or(signal),
+        }
     }
 
-    /// Runs the current event, or starts one and moves the player.
+    /// Runs the main event, or starts one (an autorun common event first)
+    /// and moves the player.
     fn tick_player(
         &mut self,
         player: &mut Player,
+        control: ControlInput,
         input: &InputSnapshot,
         events: &[WolfMapEvent],
         collision: &MapCollision<'_>,
     ) -> Option<InterpreterSignal> {
-        let control = ControlInput::between(input, &self.previous);
-        self.previous = *input;
         if self.interpreter.is_running() {
             return self.interpreter.resume(control, &mut self.world);
+        }
+
+        if let Some(signal) = self.start_autorun() {
+            return signal;
         }
 
         if control.pressed.action && !player.is_moving {
@@ -330,6 +380,25 @@ impl EventRunner {
         tiles
     }
 
+    /// Starts the first autorun common event (by ID) whose condition holds as
+    /// the main event, and runs it until it first needs the host. `None` if
+    /// none starts; else the signal it gave. While its condition holds it
+    /// starts again each time it ends, and the player stays put.
+    fn start_autorun(&mut self) -> Option<Option<InterpreterSignal>> {
+        let scope = trigger_scope(self.map_id);
+        let world = &self.world;
+        let event = world
+            .common_events
+            .triggered()
+            .find(|event| {
+                event.trigger == Trigger::Autorun
+                    && event.may_start(&world.variables, &world.common_selves, scope)
+            })
+            .cloned()?;
+        self.interpreter.start_common(scope, &event);
+        Some(self.interpreter.resume(ControlInput::NONE, &mut self.world))
+    }
+
     /// Runs `event`'s active page until it first needs the host.
     fn start(&mut self, event: &WolfMapEvent) -> Option<InterpreterSignal> {
         let commands = self
@@ -349,9 +418,11 @@ impl EventRunner {
 mod tests {
     use super::*;
     use crate::collision::MapCollision;
+    use crate::common_event::CommonEvents;
     use crate::direction::Direction;
+    use crate::parallel::NO_MAP_EVENT;
     use crate::player::DEFAULT_WALK_TICKS;
-    use crate::test_support::{command, map, message, test_event, tileset};
+    use crate::test_support::{command, map, message, test_event, tileset, triggered_common_event};
     use pretty_assertions::assert_eq;
     use wolf_parsers::tileset::passability::ALL_BLOCKED;
     use wolf_parsers::{WolfMap, WolfString, WolfTileSet};
@@ -916,5 +987,142 @@ mod tests {
         );
         let picked = runner.tick(&mut player, &held(None, true), &events, &world);
         assert_eq!(picked, shown("No!"));
+    }
+
+    // ---- autorun and parallel common events --------------------------------
+
+    fn runner_with(events: &[wolf_parsers::CommonEvent]) -> EventRunner {
+        let mut runner = EventRunner::new();
+        runner.map_id = 1;
+        runner.world.common_events = CommonEvents::new(events);
+        runner
+    }
+
+    fn v(runner: &EventRunner, n: i32) -> i32 {
+        runner
+            .world
+            .variables
+            .get_int(trigger_scope(1), 2_000_000 + n)
+    }
+
+    #[test]
+    fn autorun_common_events_hold_the_player_while_their_condition_holds() {
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        // Autorun while V[1] == 1 (0x21); counts its passes in V[0].
+        let autorun = triggered_common_event(
+            5,
+            0x21,
+            2_000_001,
+            1,
+            vec![command(121, &[2_000_000, 1, 0, 0x100]), command(180, &[1])],
+        );
+        let mut runner = runner_with(&[autorun]);
+        let mut player = Player::new(4, 4);
+        let left = held(Some(Direction::Left), false);
+        hold_for(
+            &mut runner,
+            &mut player,
+            left,
+            &[],
+            &world,
+            DEFAULT_WALK_TICKS,
+        );
+        hold_for(&mut runner, &mut player, held(None, false), &[], &world, 20);
+        let x = player.tile_x;
+        assert!(x < 4 && !runner.is_busy(), "off: walks");
+        assert_eq!(v(&runner, 0), 0);
+
+        runner
+            .world
+            .variables
+            .set_int(trigger_scope(1), 2_000_001, 1);
+        hold_for(&mut runner, &mut player, left, &[], &world, 10);
+        assert_eq!(v(&runner, 0), 5, "restarts after each pass");
+        assert_eq!((player.tile_x, player.is_moving), (x, false), "held");
+        runner.tick(&mut player, &left, &[], &world);
+        assert!(runner.is_busy());
+        assert_eq!(runner.interpreter.root_common_event(), Some(5));
+        assert_eq!(
+            runner.interpreter.scope().map(|scope| scope.event_id),
+            Some(NO_MAP_EVENT)
+        );
+
+        // Off: the pass running ends, and the player walks again.
+        runner
+            .world
+            .variables
+            .set_int(trigger_scope(1), 2_000_001, 0);
+        hold_for(&mut runner, &mut player, left, &[], &world, 2);
+        assert!(!runner.is_busy() && player.is_moving);
+        assert_eq!(v(&runner, 0), 6);
+    }
+
+    #[test]
+    fn parallel_common_events_run_beside_the_main_event() {
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        // Copies "Event Active?" into V[5] and counts ticks in V[6].
+        let watch = triggered_common_event(
+            1,
+            0x23,
+            2_000_000,
+            0,
+            vec![
+                command(121, &[2_000_005, SYSTEM_EVENT_ACTIVE, 0, 0]),
+                command(121, &[2_000_006, 1, 0, 0x100]),
+            ],
+        );
+        let mut runner = runner_with(&[watch]);
+        let events = [test_event(3, 4, 5, TRIGGER_ACTION_KEY, vec![message("Hi")])];
+        let mut player = Player::new(4, 4);
+        let (none, confirm) = (held(None, false), held(None, true));
+
+        runner.tick(&mut player, &none, &events, &world);
+        assert_eq!((v(&runner, 5), v(&runner, 6)), (0, 1));
+        // The parallel event runs first: it sees the main event from the
+        // next tick on.
+        assert_eq!(
+            runner.tick(&mut player, &confirm, &events, &world),
+            shown("Hi")
+        );
+        assert_eq!((v(&runner, 5), v(&runner, 6)), (0, 2));
+        runner.tick(&mut player, &none, &events, &world);
+        assert_eq!((v(&runner, 5), v(&runner, 6)), (1, 3), "beside the message");
+        assert_eq!(
+            runner.tick(&mut player, &confirm, &events, &world),
+            Some(InterpreterSignal::Completed)
+        );
+        runner.tick(&mut player, &none, &events, &world);
+        assert_eq!((v(&runner, 5), v(&runner, 6)), (0, 5));
+    }
+
+    #[test]
+    fn parallel_transfers_reach_the_host() {
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let mover = triggered_common_event(
+            1,
+            0x23,
+            2_000_000,
+            0,
+            vec![command(130, &[-1, 7, 2, 3, 0]), command(180, &[100])],
+        );
+        let mut runner = runner_with(&[mover]);
+        let mut player = Player::new(4, 4);
+        assert_eq!(
+            runner.tick(&mut player, &held(None, false), &[], &world),
+            Some(InterpreterSignal::MapTransfer {
+                target: -1,
+                map_id: 3,
+                x: 7,
+                y: 2,
+                flags: 0,
+            })
+        );
+        assert_eq!(
+            runner.tick(&mut player, &held(None, false), &[], &world),
+            None
+        );
     }
 }

@@ -13,8 +13,9 @@
 //! | `3_000_000 + n` | string variable `S[n]` (type 4) |
 //! | `9_000_000 + n` | system variable `n` (type 6, row 2 "Message Window Y" is `9000002`) |
 //!
-//! Common self variables live in the interpreter's call frames
-//! ([`CommonSelf`]); the [`VariableStore`] alone reads them as 0. Other
+//! Common self variables belong to their common event ([`CommonSelves`]),
+//! shared by its calls and its parallel run; the [`VariableStore`] alone
+//! reads them as 0. Other
 //! ranges (other events' self variables, spare variables, database cells,
 //! event info) are not supported: they read as 0 and cannot be written.
 
@@ -22,7 +23,7 @@ use std::collections::HashMap;
 
 /// Self variables per map event.
 pub const SELF_VARIABLE_COUNT: usize = 10;
-/// Common self variables per running common event.
+/// Common self variables per common event.
 pub const COMMON_SELF_COUNT: usize = 100;
 /// Common self variables `5..10` hold strings (Sample Game "Change Items"
 /// keeps the item name in `C[8]`; string arguments arrive in `C[5..]`).
@@ -172,8 +173,8 @@ impl VariableStore {
     }
 }
 
-/// The common self variables of one running common event: integers in
-/// every slot but [`COMMON_SELF_STRINGS`], which hold strings.
+/// The common self variables of one common event: integers in every slot
+/// but [`COMMON_SELF_STRINGS`], which hold strings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommonSelf {
     ints: [i32; COMMON_SELF_COUNT],
@@ -221,6 +222,36 @@ impl CommonSelf {
         let slot = &mut self.strings[n - COMMON_SELF_STRINGS.start];
         value.clone_into(slot);
         true
+    }
+}
+
+/// The common self variables of every common event, by common event ID.
+///
+/// One set per common event, kept for the whole game: a call writes its
+/// arguments into the callee's set, and the event's parallel run reads the
+/// same set. Sample Game CE 39 "Switch Pixel Movement" is "Parallel" on its
+/// own `C[99] == 1`, and sets `C[99]` "when called"; `Editor.Lang.dll` names
+/// the reference "Common Event Y's Self X / 15000000+100*Y+X". A recursive
+/// call therefore shares its caller's set.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CommonSelves {
+    by_event: HashMap<u32, CommonSelf>,
+}
+
+impl CommonSelves {
+    /// Common event `id`'s variables, if any was ever written.
+    pub fn get(&self, id: u32) -> Option<&CommonSelf> {
+        self.by_event.get(&id)
+    }
+
+    /// Common event `id`'s variables, created (all 0 and `""`) on first use.
+    pub fn get_mut(&mut self, id: u32) -> &mut CommonSelf {
+        self.by_event.entry(id).or_default()
+    }
+
+    /// `C[n]` of common event `id` as a number.
+    pub fn int(&self, id: u32, n: usize) -> i32 {
+        self.get(id).map_or(0, |cself| cself.int(n))
     }
 }
 
@@ -337,6 +368,17 @@ mod tests {
         assert_eq!((cself.string(8), cself.int(8)), ("Tasty Bread", 0));
         assert!(!cself.set_string(10, "x"));
         assert_eq!((cself.string(10), cself.string(4)), ("", ""));
+    }
+
+    #[test]
+    fn common_selves_persist_per_event() {
+        let mut selves = CommonSelves::default();
+        assert_eq!(selves.int(39, 99), 0);
+        assert!(selves.get(39).is_none());
+        assert!(selves.get_mut(39).set_int(99, 1));
+        assert!(selves.get_mut(48).set_string(5, "Save/System.sav"));
+        assert_eq!((selves.int(39, 99), selves.int(48, 99)), (1, 0));
+        assert_eq!(selves.get(48).map(|c| c.string(5)), Some("Save/System.sav"));
     }
 
     #[test]

@@ -1,16 +1,57 @@
-//! The common events commands 210 and 300 call, by ID or by name.
+//! The common events commands 210 and 300 call, by ID or by name, and the
+//! triggers that start them on their own.
 
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use wolf_parsers::{CommonEvent, EventCommand};
+use wolf_parsers::{CommonEvent, CommonEventTrigger, EventCommand};
 
-use crate::variables::COMMON_SELF_COUNT;
+use crate::variables::{
+    COMMON_SELF_COUNT, CommonSelves, Comparison, EventScope, VarRef, VariableStore,
+};
 
 /// Numeric arguments a common event takes (into `C[0..5]`).
 pub const MAX_NUMBER_ARGS: usize = 5;
 /// String arguments a common event takes (into `C[5..10]`).
 pub const MAX_STRING_ARGS: usize = 5;
+
+/// How a common event starts: the low nibble of its condition flags, named
+/// by `Editor.Lang.dll` "Call Only;Autorun;Parallel Process;Parallel Process
+/// (Always)".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Trigger {
+    /// Only by command 210 / 300 (and unknown codes).
+    CallOnly,
+    /// Run as the main event, blocking the player, while the condition holds.
+    Autorun,
+    /// Run beside the main event each tick while the condition holds.
+    Parallel,
+    /// Run beside the main event each tick; the condition is not read.
+    ParallelAlways,
+}
+
+impl From<CommonEventTrigger> for Trigger {
+    fn from(trigger: CommonEventTrigger) -> Self {
+        match trigger {
+            CommonEventTrigger::AutoStart => Self::Autorun,
+            CommonEventTrigger::Parallel => Self::Parallel,
+            CommonEventTrigger::ParallelAlways => Self::ParallelAlways,
+            CommonEventTrigger::CallOnly | CommonEventTrigger::Unknown(_) => Self::CallOnly,
+        }
+    }
+}
+
+/// The start condition of an autorun or parallel common event: `variable`
+/// (a reference; `1600000 + n` is the event's own `C[n]`) compared with the
+/// literal `value`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StartCondition {
+    pub variable: i32,
+    /// The high nibble of the condition flags; `None` for codes past 6,
+    /// which never hold.
+    pub comparison: Option<Comparison>,
+    pub value: i32,
+}
 
 /// What the interpreter needs of one common event.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,6 +64,38 @@ pub struct CommonEventDef {
     pub default_numbers: [i32; MAX_NUMBER_ARGS],
     /// The common self variable returned to the caller, if any.
     pub return_index: Option<usize>,
+    pub trigger: Trigger,
+    pub condition: StartCondition,
+}
+
+impl CommonEventDef {
+    /// True if the event's trigger lets it start now: always for
+    /// [`Trigger::ParallelAlways`], never for [`Trigger::CallOnly`], else
+    /// when its [`StartCondition`] holds. `scope` resolves map event self
+    /// variables; the event's own `C[n]` comes from `selves`.
+    pub fn may_start(
+        &self,
+        vars: &VariableStore,
+        selves: &CommonSelves,
+        scope: EventScope,
+    ) -> bool {
+        match self.trigger {
+            Trigger::CallOnly => false,
+            Trigger::ParallelAlways => true,
+            Trigger::Autorun | Trigger::Parallel => {
+                let StartCondition {
+                    variable,
+                    comparison,
+                    value,
+                } = self.condition;
+                let left = match VarRef::decode(variable) {
+                    VarRef::CommonSelf(n) => selves.int(self.id, n),
+                    _ => vars.get_int(scope, variable),
+                };
+                comparison.is_some_and(|op| op.holds(left, value))
+            }
+        }
+    }
 }
 
 impl From<&CommonEvent> for CommonEventDef {
@@ -46,6 +119,12 @@ impl From<&CommonEvent> for CommonEventDef {
             commands: Rc::new(event.commands.clone()),
             default_numbers,
             return_index,
+            trigger: event.trigger_type().into(),
+            condition: StartCondition {
+                variable: event.condition_variable,
+                comparison: Comparison::from_code(i32::from(event.condition_operator())),
+                value: event.condition_value,
+            },
         }
     }
 }
@@ -55,6 +134,8 @@ impl From<&CommonEvent> for CommonEventDef {
 pub struct CommonEvents {
     by_id: HashMap<u32, Rc<CommonEventDef>>,
     by_name: HashMap<String, u32>,
+    /// Events with a trigger other than [`Trigger::CallOnly`], by ID.
+    triggered: Vec<u32>,
 }
 
 impl CommonEvents {
@@ -64,8 +145,13 @@ impl CommonEvents {
             let def = Rc::new(CommonEventDef::from(event));
             // The first of several events sharing a name wins.
             table.by_name.entry(def.name.clone()).or_insert(def.id);
+            if def.trigger != Trigger::CallOnly {
+                table.triggered.push(def.id);
+            }
             table.by_id.insert(def.id, def);
         }
+        table.triggered.sort_unstable();
+        table.triggered.dedup();
         table
     }
 
@@ -84,12 +170,20 @@ impl CommonEvents {
     pub fn by_name(&self, name: &str) -> Option<&Rc<CommonEventDef>> {
         self.get(*self.by_name.get(name)?)
     }
+
+    /// The autorun and parallel events, in ID order.
+    pub fn triggered(&self) -> impl Iterator<Item = &Rc<CommonEventDef>> {
+        self.triggered
+            .iter()
+            .filter_map(|&id| self.get(id))
+            .filter(|def| def.trigger != Trigger::CallOnly)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::test_common_event;
+    use crate::test_support::{test_common_event, triggered_common_event};
     use pretty_assertions::assert_eq;
 
     #[test]
@@ -110,5 +204,51 @@ mod tests {
         assert!(table.get(1).is_none() && table.by_name("nope").is_none());
         assert_eq!(table.get(17).unwrap().default_numbers, [0, 1, 2, 3, 4]);
         assert!(CommonEvents::default().is_empty());
+    }
+
+    #[test]
+    fn triggers_and_start_conditions() {
+        // The Sample Game's four: CE 39 (0x22 on its own C[99] == 1), CE 48,
+        // 63 and 126 (0x23).
+        let events = [
+            triggered_common_event(126, 0x23, 2_000_000, 0, vec![]),
+            triggered_common_event(39, 0x22, 1_600_099, 1, vec![]),
+            triggered_common_event(2, 0x01, 2_000_001, 0, vec![]),
+            triggered_common_event(3, 0x74, 2_000_001, 0, vec![]),
+            triggered_common_event(4, 0x00, 2_000_001, 0, vec![]),
+        ];
+        let table = CommonEvents::new(&events);
+        let triggers: Vec<_> = table.triggered().map(|e| (e.id, e.trigger)).collect();
+        assert_eq!(
+            triggers,
+            [
+                (2, Trigger::Autorun),
+                (39, Trigger::Parallel),
+                (126, Trigger::ParallelAlways),
+            ],
+            "ID order; unknown trigger 4 is call-only"
+        );
+
+        let scope = EventScope {
+            map_id: 1,
+            event_id: crate::parallel::NO_MAP_EVENT,
+        };
+        let mut vars = VariableStore::new();
+        let mut selves = CommonSelves::default();
+        let may_start = |id: u32, vars: &VariableStore, selves: &CommonSelves| {
+            table.get(id).unwrap().may_start(vars, selves, scope)
+        };
+        assert!(!may_start(39, &vars, &selves));
+        selves.get_mut(39).set_int(99, 1);
+        assert!(may_start(39, &vars, &selves), "its own C[99]");
+        assert!(!may_start(4, &vars, &selves), "call only");
+        // 0x01: V[1] > 0.
+        assert!(!may_start(2, &vars, &selves));
+        vars.set_int(scope, 2_000_001, 1);
+        assert!(may_start(2, &vars, &selves));
+        // ParallelAlways ignores V[0] == 0.
+        vars.set_int(scope, 2_000_000, 9);
+        assert!(may_start(126, &vars, &selves));
+        assert_eq!(table.get(3).unwrap().condition.comparison, None, "code 7");
     }
 }

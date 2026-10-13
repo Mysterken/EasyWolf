@@ -12,6 +12,7 @@ pub mod input;
 pub mod interpreter;
 pub mod key_input;
 pub mod message;
+pub mod parallel;
 pub mod path;
 pub mod picture;
 pub mod player;
@@ -25,7 +26,7 @@ mod test_support;
 pub use animation::event_sheet_column;
 pub use audio::{AudioEngine, BgmTrack, NullAudio, RecordingAudio, SoundEffect};
 pub use collision::{CollisionWorld, MapCollision, is_empty_tile};
-pub use common_event::{CommonEventDef, CommonEvents};
+pub use common_event::{CommonEventDef, CommonEvents, StartCondition, Trigger};
 pub use database::{Databases, DbCell, DbKind};
 pub use direction::Direction;
 pub use event::{EventRunner, TRIGGER_ACTION_KEY, TRIGGER_PLAYER_TOUCH};
@@ -35,8 +36,9 @@ pub use interpreter::{
     UnsupportedCommand,
 };
 pub use key_input::KeyInput;
+pub use parallel::{NO_MAP_EVENT, ParallelCommonEvents};
 pub use picture::{Anchor, BlendMode, Picture, PictureLook, PictureSource, Pictures};
 pub use player::{DEFAULT_SPRINT_TICKS, DEFAULT_WALK_TICKS, Player};
 pub use random::{RandomSource, SeededRandom};
 pub use text_codes::{Align, ExpandedText, TextLine};
-pub use variables::{EventScope, VarRef, VariableStore};
+pub use variables::{CommonSelf, CommonSelves, EventScope, VarRef, VariableStore};

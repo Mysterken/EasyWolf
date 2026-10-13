@@ -189,6 +189,30 @@ pub fn test_common_event(
     }
 }
 
+/// A common event with no arguments started by its trigger: condition flags
+/// `flags` (trigger in the low nibble, comparison in the high one) over
+/// `variable` and the literal `value`.
+pub fn triggered_common_event(
+    id: u32,
+    flags: u8,
+    variable: i32,
+    value: i32,
+    commands: Vec<EventCommand>,
+) -> CommonEvent {
+    CommonEvent {
+        condition_flags: flags,
+        condition_variable: variable,
+        condition_value: value,
+        ..test_common_event(id, "Triggered", 0, 0, None, commands)
+    }
+}
+
+/// `command` at branch depth `depth`.
+pub fn at(depth: u8, mut command: EventCommand) -> EventCommand {
+    command.branch_depth = depth;
+    command
+}
+
 fn db_type(name: &str, fields: Vec<DbFieldSchema>, data: Vec<DbDataEntry>) -> DbType {
     DbType {
         name: WolfString::new(name),

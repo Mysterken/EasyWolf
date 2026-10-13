@@ -11,8 +11,10 @@
 //! the next marker at the end of a body jumps past the `499`. Loops work the
 //! same way: the body at `d + 1`, a `498` end at `d`.
 //!
-//! A running event is a stack of frames: the map event's page, then one per
-//! common event called, each with its own common self variables.
+//! A running event is a stack of frames: the map event's page (or the
+//! common event started by its trigger), then one per common event called.
+//! A common event's frames use its common self variables in
+//! [`EventWorld::common_selves`], which outlive the call.
 //!
 //! Not implemented, and skipped: string conditions (112, no case runs), the
 //! command forms not decoded below, and every other opcode. Each skipped
@@ -25,7 +27,7 @@ use std::rc::Rc;
 use wolf_parsers::EventCommand;
 
 use crate::audio::{SE_LIST_TYPE, SoundEffect, list_entry, percent};
-use crate::common_event::{CommonEvents, MAX_NUMBER_ARGS, MAX_STRING_ARGS};
+use crate::common_event::{CommonEventDef, CommonEvents, MAX_NUMBER_ARGS, MAX_STRING_ARGS};
 use crate::database::{Databases, DbAddress, DbCell, DbKind};
 use crate::input::InputSnapshot;
 use crate::key_input::KeyInput;
@@ -36,7 +38,7 @@ use crate::picture::{
 use crate::random::{RandomSource, SeededRandom};
 use crate::text_codes::{ExpandedText, expand};
 use crate::variables::{
-    COMMON_SELF_STRINGS, CommonSelf, Comparison, EventScope, VarRef, VariableStore,
+    COMMON_SELF_STRINGS, CommonSelf, CommonSelves, Comparison, EventScope, VarRef, VariableStore,
 };
 
 /// Command 101: show a message, then wait for confirm.
@@ -161,6 +163,8 @@ pub struct EventWorld {
     pub variables: VariableStore,
     pub databases: Databases,
     pub common_events: CommonEvents,
+    /// Every common event's self variables.
+    pub common_selves: CommonSelves,
     pub pictures: Pictures,
     pub random: SeededRandom,
     /// The leader's tile, updated by the host each tick (command 124).
@@ -260,7 +264,8 @@ pub struct EventInterpreter {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct RunningEvent {
     scope: EventScope,
-    /// The map event's frame, then one per common event called.
+    /// The map event's (or triggered common event's) frame, then one per
+    /// common event called.
     frames: Vec<Frame>,
     /// The message shown, waiting for confirm (or kept above a choice prompt).
     message: Option<String>,
@@ -276,27 +281,30 @@ struct Frame {
     commands: Rc<Vec<EventCommand>>,
     /// Next command to run.
     pc: usize,
-    /// Common self variables; `None` in the map event's frame.
-    cself: Option<Box<CommonSelf>>,
     /// Open loops, innermost last.
     loops: Vec<OpenLoop>,
     /// `(C[index], destination)`: the value handed to the caller on return.
     returns: Option<(usize, i32)>,
-    /// The common event this frame runs; `None` for the map event.
+    /// The common event this frame runs, whose common self variables it
+    /// uses; `None` for the map event.
     common_event: Option<u32>,
 }
 
 impl Frame {
-    fn new(commands: Rc<Vec<EventCommand>>, cself: Option<Box<CommonSelf>>) -> Self {
+    fn new(commands: Rc<Vec<EventCommand>>, common_event: Option<u32>) -> Self {
         Self {
             commands,
             pc: 0,
-            cself,
             loops: Vec::new(),
             returns: None,
-            common_event: None,
+            common_event,
         }
     }
+}
+
+/// The common self variables of `common_event` (none for a map event).
+fn cself_of(selves: &mut CommonSelves, common_event: Option<u32>) -> Option<&mut CommonSelf> {
+    Some(selves.get_mut(common_event?))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -488,14 +496,33 @@ impl EventInterpreter {
     /// change while it runs), replacing any running event. Nothing runs until
     /// [`Self::resume`].
     pub fn start(&mut self, scope: EventScope, commands: &[EventCommand]) {
+        self.run_frame(scope, Frame::new(Rc::new(commands.to_vec()), None));
+    }
+
+    /// Starts common event `event` as the root of a new run (an autorun or
+    /// parallel trigger), replacing any running event. It keeps its common
+    /// self variables as they are: no arguments are passed. `scope` names the
+    /// map event whose self variables `1100000 + n` refer to.
+    pub fn start_common(&mut self, scope: EventScope, event: &CommonEventDef) {
+        let frame = Frame::new(Rc::clone(&event.commands), Some(event.id));
+        self.run_frame(scope, frame);
+    }
+
+    fn run_frame(&mut self, scope: EventScope, frame: Frame) {
         self.running = Some(RunningEvent {
             scope,
-            frames: vec![Frame::new(Rc::new(commands.to_vec()), None)],
+            frames: vec![frame],
             message: None,
             choice: None,
             wait: 0,
             key_wait: None,
         });
+    }
+
+    /// The common event at the root of the run, if it is one (an autorun or
+    /// parallel run, not a map event).
+    pub fn root_common_event(&self) -> Option<u32> {
+        self.running.as_ref()?.frames.first()?.common_event
     }
 
     /// Runs commands until one needs the host: a message or choice prompt
@@ -521,6 +548,7 @@ impl EventInterpreter {
             variables,
             databases,
             common_events,
+            common_selves,
             pictures,
             random,
             leader_tile,
@@ -550,7 +578,7 @@ impl EventInterpreter {
             let frame = event.frames.last_mut()?;
             let mut scope = Scope {
                 vars: variables,
-                cself: frame.cself.as_deref_mut(),
+                cself: cself_of(common_selves, frame.common_event),
                 event: event.scope,
             };
             scope.set_int(key.dest, code);
@@ -566,7 +594,7 @@ impl EventInterpreter {
             };
             let commands = Rc::clone(&frame.commands);
             let Some(command) = commands.get(frame.pc) else {
-                return_from_frame(event, variables);
+                return_from_frame(event, variables, common_selves);
                 continue;
             };
             let at = frame.pc;
@@ -575,7 +603,7 @@ impl EventInterpreter {
             let location = (frame.common_event, event.scope, at);
             let mut scope = Scope {
                 vars: variables,
-                cself: frame.cself.as_deref_mut(),
+                cself: cself_of(common_selves, frame.common_event),
                 event: event.scope,
             };
             let supported = match command.command_type {
@@ -666,11 +694,13 @@ impl EventInterpreter {
                     true
                 }
                 OPCODE_CALL | OPCODE_CALL_BY_NAME => {
-                    let callee = (depth < MAX_CALL_DEPTH)
+                    let call = (depth < MAX_CALL_DEPTH)
                         .then(|| call_frame(command, &scope, common_events))
                         .flatten();
-                    let found = callee.is_some();
-                    event.frames.extend(callee);
+                    let found = call.is_some();
+                    event
+                        .frames
+                        .extend(call.map(|call| call.enter(common_selves)));
                     found
                 }
                 OPCODE_ABORT => {
@@ -749,25 +779,65 @@ fn report(
 
 /// Pops the top frame, handing a common event's return value to its
 /// caller; the event completes when no frame is left.
-fn return_from_frame(event: &mut RunningEvent, vars: &mut VariableStore) {
+fn return_from_frame(
+    event: &mut RunningEvent,
+    vars: &mut VariableStore,
+    selves: &mut CommonSelves,
+) {
     let Some(finished) = event.frames.pop() else {
         return;
     };
-    let (Some((index, destination)), Some(cself)) = (finished.returns, finished.cself) else {
+    let (Some((index, destination)), Some(callee)) = (finished.returns, finished.common_event)
+    else {
         return;
     };
     let Some(caller) = event.frames.last_mut() else {
         return;
     };
+    // Read before the caller's variables are borrowed: a recursive call
+    // shares them.
+    let cself = selves.get_mut(callee);
+    let value = if COMMON_SELF_STRINGS.contains(&index) {
+        DbCell::Str(cself.string(index).to_owned())
+    } else {
+        DbCell::Int(cself.int(index))
+    };
     let mut scope = Scope {
         vars,
-        cself: caller.cself.as_deref_mut(),
+        cself: cself_of(selves, caller.common_event),
         event: event.scope,
     };
-    if COMMON_SELF_STRINGS.contains(&index) {
-        scope.set_string(destination, cself.string(index));
-    } else {
-        scope.set_int(destination, cself.int(index));
+    match value {
+        DbCell::Str(text) => scope.set_string(destination, &text),
+        DbCell::Int(number) => scope.set_int(destination, number),
+    };
+}
+
+/// A 210 / 300 call about to enter its callee: the arguments, resolved in
+/// the caller's scope, wait to be written into the callee's common self
+/// variables.
+struct Call {
+    frame: Frame,
+    /// `C[0..5]`: the numbers passed, else the callee's defaults.
+    numbers: [i32; MAX_NUMBER_ARGS],
+    /// `C[5..5 + s]`: the strings passed.
+    strings: Vec<String>,
+}
+
+impl Call {
+    /// Writes the arguments into the callee's common self variables (its
+    /// other variables keep their values) and returns its frame.
+    fn enter(self, selves: &mut CommonSelves) -> Frame {
+        if let Some(id) = self.frame.common_event {
+            let cself = selves.get_mut(id);
+            for (slot, &value) in self.numbers.iter().enumerate() {
+                cself.set_int(slot, value);
+            }
+            for (j, text) in self.strings.iter().enumerate() {
+                cself.set_string(COMMON_SELF_STRINGS.start + j, text);
+            }
+        }
+        self.frame
     }
 }
 
@@ -781,7 +851,7 @@ fn return_from_frame(event: &mut RunningEvent, vars: &mut VariableStore) {
 /// literal) and the destination. Checked against the declared argument
 /// counts of every callee in the Sample Game. Numbers resolve in the
 /// caller's scope; arguments left out take the callee's defaults.
-fn call_frame(command: &EventCommand, caller: &Scope<'_>, events: &CommonEvents) -> Option<Frame> {
+fn call_frame(command: &EventCommand, caller: &Scope<'_>, events: &CommonEvents) -> Option<Call> {
     let args = &command.int_args;
     let (callee, literal_offset) = if command.command_type == OPCODE_CALL {
         let id = args.first()?.checked_sub(COMMON_EVENT_CALL_BASE)?;
@@ -797,14 +867,13 @@ fn call_frame(command: &EventCommand, caller: &Scope<'_>, events: &CommonEvents)
     let strings = usize::try_from((header >> 4) & 0x0F).unwrap_or(0);
     let values = args.get(2..).unwrap_or(&[]);
 
-    let mut cself = CommonSelf::default();
-    for slot in 0..MAX_NUMBER_ARGS {
-        let value = match values.get(slot) {
-            Some(&raw) if slot < numbers => caller.get_int(raw),
-            _ => callee.default_numbers[slot],
-        };
-        cself.set_int(slot, value);
+    let mut number_args = callee.default_numbers;
+    for (slot, value) in number_args.iter_mut().enumerate().take(numbers) {
+        if let Some(&raw) = values.get(slot) {
+            *value = caller.get_int(raw);
+        }
     }
+    let mut string_args = Vec::new();
     for j in 0..strings.min(MAX_STRING_ARGS) {
         let literal = header & (1 << (12 + j)) != 0;
         let text = if literal {
@@ -817,15 +886,18 @@ fn call_frame(command: &EventCommand, caller: &Scope<'_>, events: &CommonEvents)
                 .get(numbers + j)
                 .and_then(|&raw| caller.get_string(raw))
         };
-        cself.set_string(COMMON_SELF_STRINGS.start + j, &text.unwrap_or_default());
+        string_args.push(text.unwrap_or_default());
     }
     let destination = (header & CALL_RETURN_FLAG != 0)
         .then(|| values.get(numbers + strings).copied())
         .flatten();
-    let mut frame = Frame::new(Rc::clone(&callee.commands), Some(Box::new(cself)));
+    let mut frame = Frame::new(Rc::clone(&callee.commands), Some(callee.id));
     frame.returns = callee.return_index.zip(destination);
-    frame.common_event = Some(callee.id);
-    Some(frame)
+    Some(Call {
+        frame,
+        numbers: number_args,
+        strings: string_args,
+    })
 }
 
 /// The index just past the `212` label that the `213` `jump` names, in the
@@ -2140,6 +2212,32 @@ mod tests {
         let call = command(210, &[500_017, 0x0100_0001, 17, 1_100_001]);
         let world = run_to_end(&[call], world_with(events));
         assert_eq!(world.variables.self_var(SCOPE, 1), 34);
+    }
+
+    #[test]
+    fn common_self_variables_outlive_the_call() {
+        // CE 5 counts its calls in C[20] and returns the count; C[0] is its
+        // argument, refreshed by each call.
+        let count = [
+            command(121, &[1_600_020, 1, 0, 0x100]),
+            command(121, &[1_600_010, 1_600_020, 1_600_000, 0]),
+        ];
+        let events = vec![test_common_event(
+            5,
+            "Count",
+            1,
+            0,
+            Some(10),
+            count.to_vec(),
+        )];
+        let calls = [
+            command(210, &[500_005, 0x0100_0001, 100, 2_000_001]),
+            command(210, &[500_005, 0x0100_0001, 200, 2_000_002]),
+        ];
+        let world = run_to_end(&calls, world_with(events));
+        assert_eq!((v(&world, 1), v(&world, 2)), (101, 202));
+        let cself = world.common_selves.get(5).expect("written");
+        assert_eq!((cself.int(20), cself.int(0)), (2, 200));
     }
 
     #[test]
