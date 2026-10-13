@@ -782,6 +782,30 @@ mod tests {
     }
 
     #[test]
+    fn sample_game_npcs_are_solid_and_exits_are_not() {
+        let Some(host) = sample_host() else {
+            return;
+        };
+        // SampleMapA: every event with a graphic blocks (none is
+        // pass-through); invisible ones (exits, the door, the bed) do not.
+        let solid = host.events.solid_event_tiles(&host.map.events);
+        for (x, y) in [
+            (9, 15),
+            (30, 17),
+            (4, 6),
+            (20, 18),
+            (7, 15),
+            (35, 12),
+            (31, 17),
+        ] {
+            assert!(solid.contains(&(x, y)), "({x}, {y}) is solid");
+        }
+        for (x, y) in [(15, 0), (15, 29), (34, 11), (37, 18), (31, 24)] {
+            assert!(!solid.contains(&(x, y)), "({x}, {y}) is walkable");
+        }
+    }
+
+    #[test]
     fn sample_game_common_events_change_and_count_items() {
         let Some(mut host) = sample_host() else {
             return;

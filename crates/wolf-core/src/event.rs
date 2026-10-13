@@ -2,9 +2,9 @@
 //! per-tick driver that runs triggered events and locks player movement
 //! meanwhile.
 
-use wolf_parsers::map::{WolfEventPage, WolfMapEvent};
+use wolf_parsers::map::{WolfEventPage, WolfMapEvent, page_options};
 
-use crate::collision::CollisionWorld;
+use crate::collision::{CollisionWorld, WithOccupants};
 use crate::input::InputSnapshot;
 use crate::interpreter::{ControlInput, EventInterpreter, EventWorld, InterpreterSignal};
 use crate::player::Player;
@@ -193,7 +193,12 @@ impl EventRunner {
         }
 
         let (was_moving, from) = (player.is_moving, (player.tile_x, player.tile_y));
-        player.tick(input, collision);
+        let occupied = self.solid_event_tiles(events);
+        let world = WithOccupants {
+            world: collision,
+            occupied: &occupied,
+        };
+        player.tick(input, &world);
         let arrived = was_moving && (player.tile_x, player.tile_y) != from;
         let touched = if arrived {
             self.find_event_at(events, TRIGGER_PLAYER_TOUCH, player.tile_x, player.tile_y)
@@ -220,6 +225,21 @@ impl EventRunner {
         signal
     }
 
+    /// Tiles of the events the player cannot walk through: those whose
+    /// active page shows a graphic (a character sheet or a tile chip) and is
+    /// not "Pass-Through". Events with no graphic are walked over.
+    pub fn solid_event_tiles(&self, events: &[WolfMapEvent]) -> Vec<(i32, i32)> {
+        events
+            .iter()
+            .filter(|event| {
+                self.active_page(event).is_some_and(|page| {
+                    page.has_graphic() && !page.has_option(page_options::PASS_THROUGH)
+                })
+            })
+            .map(|event| (event.x, event.y))
+            .collect()
+    }
+
     /// Runs `event`'s active page until it first needs the host.
     fn start(&mut self, event: &WolfMapEvent) -> Option<InterpreterSignal> {
         let commands = self
@@ -244,7 +264,7 @@ mod tests {
     use crate::test_support::{command, map, message, test_event, tileset};
     use pretty_assertions::assert_eq;
     use wolf_parsers::tileset::passability::ALL_BLOCKED;
-    use wolf_parsers::{WolfMap, WolfTileSet};
+    use wolf_parsers::{WolfMap, WolfString, WolfTileSet};
 
     /// A 9 x 9 open floor (tile 0) with a wall (tile 1) at (6, 2).
     fn floor() -> (WolfMap, WolfTileSet) {
@@ -439,6 +459,107 @@ mod tests {
             shown("My field!")
         );
         assert_eq!((player.tile_x, player.facing), (5, Direction::Right));
+    }
+
+    /// `event` shown as a character sheet.
+    fn visible(mut event: WolfMapEvent) -> WolfMapEvent {
+        event.pages[0].graphic_name = WolfString::new("CharaChip/Npc.png");
+        event
+    }
+
+    /// Holds `input` for `ticks` ticks; returns the player's final tile.
+    fn hold_for(
+        runner: &mut EventRunner,
+        player: &mut Player,
+        input: InputSnapshot,
+        events: &[WolfMapEvent],
+        world: &MapCollision<'_>,
+        ticks: u8,
+    ) -> (i32, i32) {
+        for _ in 0..ticks {
+            runner.tick(player, &input, events, world);
+        }
+        (player.tile_x, player.tile_y)
+    }
+
+    #[test]
+    fn visible_events_are_solid() {
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let up = held(Some(Direction::Up), false);
+        // An NPC (character sheet) and a chest (tile chip) both stop the
+        // player one tile short.
+        let mut chest = test_event(0, 4, 2, 0, vec![message("Hi")]);
+        chest.pages[0].graphic_tile_id = 863;
+        for events in [
+            [visible(test_event(0, 4, 2, 0, vec![message("Hi")]))],
+            [chest],
+        ] {
+            let mut runner = EventRunner::new();
+            let mut player = Player::new(4, 4);
+            let end = hold_for(&mut runner, &mut player, up, &events, &world, 40);
+            assert_eq!(end, (4, 3));
+            assert_eq!(player.facing, Direction::Up);
+        }
+    }
+
+    #[test]
+    fn pass_through_invisible_and_hidden_events_are_not_solid() {
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let up = held(Some(Direction::Up), false);
+        let mut pass_through = visible(test_event(0, 4, 3, 0, Vec::new()));
+        pass_through.pages[0].flags |= page_options::PASS_THROUGH;
+        let invisible = test_event(0, 4, 3, 0, Vec::new());
+        let mut hidden = visible(test_event(0, 4, 3, 0, Vec::new()));
+        require(&mut hidden, 0, 2_000_000, 1);
+        for event in [pass_through, invisible, hidden] {
+            let mut runner = EventRunner::new();
+            let mut player = Player::new(4, 4);
+            let events = [event];
+            let end = hold_for(&mut runner, &mut player, up, &events, &world, 9);
+            assert_eq!(end, (4, 3));
+        }
+    }
+
+    #[test]
+    fn diagonals_slide_past_a_solid_event() {
+        // An NPC right of the player: up-right would cut its corner, so the
+        // player slides up, still facing the diagonal.
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let events = [visible(test_event(0, 5, 4, 0, Vec::new()))];
+        let up_right = InputSnapshot {
+            up: true,
+            right: true,
+            ..InputSnapshot::default()
+        };
+        let mut runner = EventRunner::new();
+        let mut player = Player::new(4, 4);
+        runner.tick(&mut player, &up_right, &events, &world);
+        assert_eq!((player.target_x, player.target_y), (4, 3));
+        assert_eq!(player.facing, Direction::UpRight);
+    }
+
+    #[test]
+    fn touch_npcs_fire_when_bumped() {
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let events = [visible(test_event(
+            0,
+            4,
+            3,
+            TRIGGER_PLAYER_TOUCH,
+            vec![message("Hey!")],
+        ))];
+        let mut runner = EventRunner::new();
+        let mut player = Player::new(4, 4);
+        let up = held(Some(Direction::Up), false);
+        assert_eq!(
+            runner.tick(&mut player, &up, &events, &world),
+            shown("Hey!")
+        );
+        assert_eq!((player.tile_x, player.tile_y), (4, 4));
     }
 
     #[test]
