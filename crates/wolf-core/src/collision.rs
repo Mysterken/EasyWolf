@@ -175,6 +175,34 @@ impl CollisionWorld for MapCollision<'_> {
     }
 }
 
+/// `world` with tiles occupied by solid events: no step enters one, and no
+/// diagonal passes its corner, as for a blocked tile.
+#[derive(Debug, Clone, Copy)]
+pub struct WithOccupants<'a, C> {
+    pub world: &'a C,
+    pub occupied: &'a [(i32, i32)],
+}
+
+impl<C: CollisionWorld> WithOccupants<'_, C> {
+    fn is_free(&self, x: i32, y: i32) -> bool {
+        !self.occupied.contains(&(x, y))
+    }
+}
+
+impl<C: CollisionWorld> CollisionWorld for WithOccupants<'_, C> {
+    fn is_passable(&self, from_x: i32, from_y: i32, direction: Direction) -> bool {
+        if !self.world.is_passable(from_x, from_y, direction) {
+            return false;
+        }
+        // The inner world accepted the step, so its tiles are on the grid.
+        let (dx, dy) = direction.to_delta();
+        let (to_x, to_y) = (from_x.saturating_add(dx), from_y.saturating_add(dy));
+        self.is_free(to_x, to_y)
+            && (direction.components().is_none()
+                || (self.is_free(to_x, from_y) && self.is_free(from_x, to_y)))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

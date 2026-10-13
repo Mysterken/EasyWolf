@@ -119,22 +119,26 @@ pub struct WolfEventPage {
     pub frame: u8,
     pub opacity: u8,
     pub render_mode: u8,
-    /// Start condition, `0..=4`. Identified from event contents: `0` action
-    /// key (NPCs), `1` autorun (the title event), `3` player touch (map
-    /// exits). `2` and `4` are not identified yet.
+    /// Start condition, `0..=4`, in the editor's list order: `0` confirm
+    /// key (NPCs), `1` autorun (the title event), `2` parallel process, `3`
+    /// player touch (map exits), `4` event touch.
     pub trigger_type: u8,
     /// The four extra start conditions, each comparing a variable to a value.
     /// Operator encoding not decoded yet (`0x20` unused, `0x21` seen when set).
     pub condition_operators: [u8; 4],
     pub condition_variables: [i32; 4],
     pub condition_values: [i32; 4],
-    /// Speed-like settings, `0..=6`, default `[3, 3, 3]`. Which of these are
-    /// move speed, move frequency and animation speed is not identified yet.
+    /// Animation frequency, move speed and move frequency, each `0..=6`
+    /// (default `[3, 3, 3]`, "3: Standard"). Accessors:
+    /// [`Self::animation_frequency`], [`Self::move_speed`],
+    /// [`Self::move_frequency`].
     pub movement_settings: [u8; 3],
-    /// Autonomous movement, `0..=3`: `0` none (the default), `1` custom route
-    /// ([`Self::route`]). `2` and `3` are not identified yet.
+    /// Autonomous movement, in the editor's list order ("Don't Move; Custom;
+    /// Random; Toward Leader"): `0` none, `1` custom route ([`Self::route`]),
+    /// `2` random, `3` toward the leader.
     pub move_type: u8,
-    /// Option bits (not decoded yet).
+    /// Option bits, [`page_options`]: idle and walk animation, fixed
+    /// direction, pass-through, above characters, 1x1 hitbox, half-tile up.
     pub flags: u8,
     /// Custom route option bits (not decoded yet).
     pub route_flags: u8,
@@ -148,6 +152,47 @@ pub struct WolfEventPage {
     /// Settings stored after the contact range (a few pages store one more
     /// byte); not decoded yet.
     pub extra_settings: Vec<u8>,
+}
+
+/// [`WolfEventPage::flags`] bits, one per checkbox of the editor's page
+/// "Options". The order follows the community `wolfrpg-map-parser` and
+/// fits the Sample Game: every NPC has `0x23` (both animations, 1x1
+/// hitbox), chests `0x24` (fixed direction, no animation), invisible exits
+/// `0x03` (no hitbox), and pages behind counters add `0x40`.
+pub mod page_options {
+    /// Steps in place while standing ("Idle Animation").
+    pub const IDLE_ANIMATION: u8 = 0x01;
+    /// Steps while moving ("Walk Animation").
+    pub const WALK_ANIMATION: u8 = 0x02;
+    pub const FIXED_DIRECTION: u8 = 0x04;
+    /// Characters walk through the event ("Pass-Through").
+    pub const PASS_THROUGH: u8 = 0x08;
+    pub const ABOVE_CHARACTERS: u8 = 0x10;
+    pub const HITBOX_1X1: u8 = 0x20;
+    pub const HALF_TILE_UP: u8 = 0x40;
+}
+
+impl WolfEventPage {
+    pub fn has_option(&self, option: u8) -> bool {
+        self.flags & option != 0
+    }
+
+    pub fn animation_frequency(&self) -> u8 {
+        self.movement_settings[0]
+    }
+
+    pub fn move_speed(&self) -> u8 {
+        self.movement_settings[1]
+    }
+
+    pub fn move_frequency(&self) -> u8 {
+        self.movement_settings[2]
+    }
+
+    /// Whether the page shows anything: a character sheet or a tile chip.
+    pub fn has_graphic(&self) -> bool {
+        !self.graphic_name.as_str().is_empty() || self.graphic_tile_id >= 0
+    }
 }
 
 impl WolfMap {
