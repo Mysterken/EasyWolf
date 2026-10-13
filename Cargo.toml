@@ -22,3 +22,8 @@ undocumented_unsafe_blocks = "deny"
 cast_possible_truncation = "warn"
 doc_markdown = "warn"
 
+# MIDI synthesis runs in real time on the audio thread; unoptimized it uses
+# a third of a core per track (10 s of music in 3.1 s), so dev builds
+# optimize the synthesizer alone.
+[profile.dev.package.rustysynth]
+opt-level = 3
