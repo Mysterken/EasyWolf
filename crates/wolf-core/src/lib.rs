@@ -15,6 +15,7 @@ pub mod message;
 pub mod parallel;
 pub mod path;
 pub mod picture;
+pub mod picture_effect;
 pub mod player;
 pub mod random;
 pub mod text_codes;

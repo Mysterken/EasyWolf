@@ -9,6 +9,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::picture_effect::{PictureEffect, PictureEffects};
 use crate::text_codes::ExpandedText;
 
 /// Argument value meaning "keep the current value" ("Same" in the editor).
@@ -177,6 +178,8 @@ pub struct Picture {
     pub link_to_scroll: bool,
     /// How it looks this tick.
     pub look: PictureLook,
+    /// Command 290 effects: offset and tint drawn over the look.
+    pub effects: PictureEffects,
     motion: Option<Motion>,
     /// Removed when its motion ends.
     erasing: bool,
@@ -216,8 +219,10 @@ impl Picture {
         }
     }
 
-    /// Advances the motion one tick; true when an erase finished.
+    /// Advances the motion and the effects one tick; true when an erase
+    /// finished.
     fn tick(&mut self) -> bool {
+        self.effects.tick();
         let Some(motion) = &mut self.motion else {
             return self.erasing;
         };
@@ -300,6 +305,8 @@ pub enum PictureAction {
     Erase {
         duration: u32,
     },
+    /// Starts an effect on every shown picture of the range (command 290).
+    Effect(PictureEffect),
     /// Cancels the delayed commands waiting for these pictures.
     ResetDelay,
 }
@@ -370,6 +377,11 @@ impl Pictures {
                     }
                 }
             }
+            PictureAction::Effect(effect) => {
+                for picture in self.shown.range_mut(lo..=hi).map(|(_, p)| p) {
+                    picture.effects.apply(effect);
+                }
+            }
             PictureAction::ResetDelay => {
                 self.pending.retain(|(_, pending)| {
                     let (a, b) = pending.ids;
@@ -398,6 +410,7 @@ impl Pictures {
                     pattern: change.pattern.unwrap_or(1),
                     link_to_scroll: false,
                     look: PictureLook { opacity: 0, ..full },
+                    effects: PictureEffects::default(),
                     motion: None,
                     erasing: false,
                 };
@@ -622,6 +635,41 @@ mod tests {
         let picture = pictures.get(3).unwrap();
         assert_eq!((picture.look.x, picture.anchor), (8, Anchor::Center));
         assert_eq!(picture.source, file("Picture/B.png"));
+    }
+
+    #[test]
+    fn effects_reach_shown_pictures_and_end_with_them() {
+        let mut pictures = Pictures::new();
+        pictures.apply(show(1, 0, 0));
+        pictures.apply(show(2, 0, 0));
+        let mut shift = PictureCommand {
+            ids: (1, 5),
+            delay: 0,
+            action: PictureAction::Effect(PictureEffect::Shift {
+                x: 7,
+                y: 3,
+                duration: 0,
+            }),
+        };
+        pictures.apply(shift.clone());
+        assert_eq!(pictures.get(1).unwrap().effects.offset(), (7, 3));
+        assert_eq!(pictures.get(2).unwrap().effects.offset(), (7, 3));
+        // Delayed like any picture command.
+        shift.ids = (1, 1);
+        shift.delay = 1;
+        shift.action = PictureAction::Effect(PictureEffect::Shift {
+            x: 0,
+            y: 0,
+            duration: 0,
+        });
+        pictures.apply(shift);
+        assert_eq!(pictures.get(1).unwrap().effects.offset(), (7, 3));
+        pictures.tick();
+        assert_eq!(pictures.get(1).unwrap().effects.offset(), (0, 0));
+        // Erased and shown again: a fresh picture without effects.
+        pictures.apply(erase((2, 2), 0));
+        pictures.apply(show(2, 0, 0));
+        assert!(pictures.get(2).unwrap().effects.is_idle());
     }
 
     #[test]
