@@ -57,11 +57,12 @@ pub trait CollisionWorld {
 /// Steps off the map, tiles whose slot the tileset does not define, and
 /// autotiles without an image file are blocked.
 ///
-/// A diagonal step is open when one of its two L-shaped detours is: the
-/// horizontal step then the vertical one, or the vertical step then the
-/// horizontal one, each checked as cardinal steps. So the destination must be
-/// enterable and at least one of the two side tiles open: a diagonal between
-/// two wall corners is blocked. Provisional: not confirmed in Game.exe.
+/// A diagonal step is open only when both of its L-shaped detours are: the
+/// horizontal step then the vertical one, and the vertical step then the
+/// horizontal one, each checked as cardinal steps. A blocked side tile is
+/// solid all the way to its corner, so a diagonal past it is refused (the
+/// player then slides, [`crate::player::Player`]). Observed in Game.exe, not
+/// confirmed.
 #[derive(Debug, Clone, Copy)]
 pub struct MapCollision<'a> {
     pub map: &'a WolfMap,
@@ -165,7 +166,7 @@ impl CollisionWorld for MapCollision<'_> {
             None => self.cardinal_step_open(from_x, from_y, direction),
             Some((horizontal, vertical)) => {
                 self.detour_open(from_x, from_y, horizontal, vertical)
-                    || self.detour_open(from_x, from_y, vertical, horizontal)
+                    && self.detour_open(from_x, from_y, vertical, horizontal)
             }
         }
     }
@@ -444,7 +445,7 @@ mod tests {
     }
 
     #[test]
-    fn diagonals_need_one_open_side() {
+    fn diagonals_need_both_sides_open() {
         use Direction::*;
         const F: u32 = FLOOR;
         const W: u32 = WALL;
@@ -452,10 +453,16 @@ mod tests {
         let squeeze = grid([F, W, F, W, F, F, F, F, F]);
         assert!(!passable(&squeeze, (0, 0), DownRight));
         assert!(!passable(&squeeze, (1, 1), UpLeft));
-        // One side open: allowed, around the wall corner.
+        // One side a wall: blocked, the step would cut across its corner.
         let one_side = grid([F, W, F, F, F, F, F, F, F]);
-        assert!(passable(&one_side, (0, 0), DownRight));
-        assert!(passable(&one_side, (1, 1), UpLeft));
+        assert!(!passable(&one_side, (0, 0), DownRight));
+        assert!(!passable(&one_side, (1, 1), UpLeft));
+        let other_side = grid([F, F, F, W, F, F, F, F, F]);
+        assert!(!passable(&other_side, (0, 0), DownRight));
+        assert!(!passable(&other_side, (1, 1), UpLeft));
+        // The cardinal steps beside the wall stay open.
+        assert!(passable(&one_side, (0, 0), Down));
+        assert!(passable(&one_side, (1, 1), Left));
         // Both open; or a wall diagonally beyond the destination.
         let open = grid([F; 9]);
         for d in Direction::DIAGONAL {
@@ -465,21 +472,23 @@ mod tests {
         let walled_target = grid([F, F, F, F, W, F, F, F, F]);
         assert!(!passable(&walled_target, (0, 0), DownRight));
         assert!(!passable(&walled_target, (2, 2), UpLeft));
-        assert!(passable(&walled_target, (0, 1), UpRight));
+        // Beside it, a diagonal is refused too: the wall is a side tile.
+        assert!(!passable(&walled_target, (0, 1), UpRight));
     }
 
     #[test]
     fn diagonals_respect_edge_flags_and_bounds() {
         use Direction::*;
         const F: u32 = FLOOR;
-        const W: u32 = WALL;
         // (1, 0) is a ledge: its bottom edge blocks, so the detour right then
-        // down fails; with (0, 1) a wall, so does the other one.
-        let ledge = grid([F, LEDGE, F, W, F, F, F, F, F]);
+        // down fails, and with it the diagonal, even with (0, 1) open.
+        let ledge = grid([F, LEDGE, F, F, F, F, F, F, F]);
         assert!(!passable(&ledge, (0, 0), DownRight));
-        // With (0, 1) open, the detour down then right avoids the ledge.
-        let ledge_side_open = grid([F, LEDGE, F, F, F, F, F, F, F]);
-        assert!(passable(&ledge_side_open, (0, 0), DownRight));
+        assert!(passable(&ledge, (0, 0), Right));
+        // Into the ledge from below-left: the detour right then up enters
+        // through its blocked bottom edge, so the diagonal is refused.
+        assert!(!passable(&ledge, (0, 1), UpRight));
+        assert!(passable(&ledge, (0, 1), Up));
         // Off the map, at every corner.
         let open = grid([F; 9]);
         assert!(!passable(&open, (0, 0), UpLeft));
