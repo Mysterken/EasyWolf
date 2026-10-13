@@ -1,5 +1,6 @@
 //! `EasyWolf` core engine runtime: platform-agnostic game state and logic.
 
+pub mod animation;
 pub mod audio;
 pub mod collision;
 pub mod common_event;
@@ -15,6 +16,7 @@ pub mod variables;
 #[cfg(test)]
 mod test_support;
 
+pub use animation::event_sheet_column;
 pub use audio::{AudioEngine, BgmTrack, NullAudio, RecordingAudio, SoundEffect};
 pub use collision::{CollisionWorld, MapCollision, is_empty_tile};
 pub use common_event::{CommonEventDef, CommonEvents};

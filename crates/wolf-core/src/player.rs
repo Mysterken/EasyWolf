@@ -12,7 +12,7 @@ pub const DEFAULT_SPRINT_TICKS: u8 = 4;
 /// Sprite sheet column of the neutral standing pose.
 const NEUTRAL_COLUMN: usize = 1;
 /// Walking frames by sprite sheet column: neutral, left foot, neutral, right foot.
-const ANIM_SEQUENCE: [u8; 4] = [1, 0, 1, 2];
+pub(crate) const ANIM_SEQUENCE: [u8; 4] = [1, 0, 1, 2];
 
 /// The player character on the tile grid.
 ///

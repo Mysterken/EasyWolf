@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use wolf_core::Player;
+use wolf_core::{Player, event_sheet_column};
 use wolf_parsers::map::{WolfEventPage, WolfMapEvent};
 
 use crate::camera::Camera2D;
@@ -53,8 +53,9 @@ impl<'a> RenderEntity<'a> {
         }
     }
 
-    /// `event` drawn as `page`, with its character sheet looked up by the
-    /// page's `graphic_name` in `textures`.
+    /// `event` drawn as `page` on tick `tick`, with its character sheet
+    /// looked up by the page's `graphic_name` in `textures` and its column
+    /// from [`event_sheet_column`] (idle animation).
     ///
     /// A page with a sheet name draws that sheet (and nothing when the sheet
     /// is not in `textures`); one without draws base tile `graphic_tile_id`
@@ -64,6 +65,7 @@ impl<'a> RenderEntity<'a> {
         page: &WolfEventPage,
         textures: &'a HashMap<String, Texture>,
         tile_size: u32,
+        tick: u64,
     ) -> Option<Self> {
         let name = page.graphic_name.as_str();
         let graphic = if name.is_empty() {
@@ -71,7 +73,7 @@ impl<'a> RenderEntity<'a> {
         } else {
             EntityGraphic::Sheet {
                 texture: textures.get(name)?,
-                column: usize::from(page.frame),
+                column: event_sheet_column(page, tick),
                 facing: SheetFacing::from_numpad(page.direction),
             }
         };
@@ -91,18 +93,20 @@ impl<'a> RenderEntity<'a> {
 }
 
 /// Every event of `events` that shows a graphic on its active page, in event
-/// order. `active_page` picks each event's page index (`None`: hidden).
+/// order, as shown on tick `tick`. `active_page` picks each event's page
+/// index (`None`: hidden).
 pub fn event_entities<'a>(
     events: &[WolfMapEvent],
     active_page: impl Fn(&WolfMapEvent) -> Option<usize>,
     textures: &'a HashMap<String, Texture>,
     tile_size: u32,
+    tick: u64,
 ) -> Vec<RenderEntity<'a>> {
     events
         .iter()
         .filter_map(|event| {
             let page = event.pages.get(active_page(event)?)?;
-            RenderEntity::from_event_page(event, page, textures, tile_size)
+            RenderEntity::from_event_page(event, page, textures, tile_size, tick)
         })
         .collect()
 }
@@ -236,13 +240,15 @@ mod tests {
         // Invisible trigger: no tile, no sheet.
         let event = test_event(0, 1, 1, vec![test_page(-1, "")]);
         assert_eq!(
-            RenderEntity::from_event_page(&event, &event.pages[0], &textures, TILE),
+            RenderEntity::from_event_page(&event, &event.pages[0], &textures, TILE, 0),
             None
         );
         // A sheet that was not loaded, and an event without pages.
         let missing = test_event(1, 1, 1, vec![test_page(-1, "CharaChip/Missing.png")]);
         let empty = test_event(2, 1, 1, Vec::new());
-        assert!(event_entities(&[event, missing, empty], FIRST_PAGE, &textures, TILE).is_empty());
+        assert!(
+            event_entities(&[event, missing, empty], FIRST_PAGE, &textures, TILE, 0).is_empty()
+        );
     }
 
     #[test]
@@ -250,12 +256,13 @@ mod tests {
         let mut textures = HashMap::new();
         textures.insert("CharaChip/Npc.png".to_owned(), solid_sheet(Color::RED));
         let mut npc = test_page(-1, "CharaChip/Npc.png");
-        (npc.direction, npc.frame, npc.opacity) = (9, 2, 128);
+        // No idle animation: the page's frame is the column.
+        (npc.direction, npc.frame, npc.opacity, npc.flags) = (9, 2, 128, 0x22);
         let events = [
             test_event(0, 2, 3, vec![npc, test_page(-1, "")]),
             test_event(1, 5, 0, vec![test_page(862, ""), test_page(870, "")]),
         ];
-        let entities = event_entities(&events, FIRST_PAGE, &textures, TILE);
+        let entities = event_entities(&events, FIRST_PAGE, &textures, TILE, 0);
         assert_eq!(entities.len(), 2);
         assert_eq!((entities[0].world_x, entities[0].world_y), (8.0, 12.0));
         assert_eq!(entities[0].opacity, 128);
@@ -274,7 +281,7 @@ mod tests {
         let chest = test_event(0, 1, 1, vec![test_page(862, ""), test_page(870, "")]);
         let events = std::slice::from_ref(&chest);
         let tile = |page: Option<usize>| {
-            event_entities(events, |_| page, &textures, TILE)
+            event_entities(events, |_| page, &textures, TILE, 0)
                 .first()
                 .map(|e| e.graphic)
         };
@@ -282,6 +289,28 @@ mod tests {
         assert_eq!(tile(Some(1)), Some(EntityGraphic::Tile(870)));
         assert_eq!(tile(None), None, "no active page: hidden");
         assert_eq!(tile(Some(2)), None, "out of range");
+    }
+
+    #[test]
+    fn idle_animated_sheets_step_with_the_tick() {
+        let mut textures = HashMap::new();
+        textures.insert("CharaChip/Npc.png".to_owned(), solid_sheet(Color::RED));
+        // Sample Game NPCs: idle animation on (0x23), standard frequency.
+        let events = [test_event(
+            0,
+            0,
+            0,
+            vec![test_page(-1, "CharaChip/Npc.png")],
+        )];
+        let column = |tick| {
+            let entities = event_entities(&events, FIRST_PAGE, &textures, TILE, tick);
+            match entities[0].graphic {
+                EntityGraphic::Sheet { column, .. } => column,
+                EntityGraphic::Tile(_) => panic!("expected a sheet graphic"),
+            }
+        };
+        let columns: Vec<usize> = (0..4).map(|n| column(n * 8)).collect();
+        assert_eq!(columns, [1, 0, 1, 2]);
     }
 
     #[test]
@@ -313,7 +342,7 @@ mod tests {
         let tiles = solid_tiles_texture(TILE);
         let event = test_event(0, 1, 0, vec![test_page(3, "")]);
         let textures = HashMap::new();
-        let entities = event_entities(std::slice::from_ref(&event), FIRST_PAGE, &textures, TILE);
+        let entities = event_entities(std::slice::from_ref(&event), FIRST_PAGE, &textures, TILE, 0);
         let mut fb = FrameBuffer::new(2 * TILE, TILE);
         render_entities(
             &mut fb,
@@ -327,7 +356,7 @@ mod tests {
         assert_eq!(fb.get_pixel(7, 3), Some(Color::RED));
         // Out-of-range tile IDs draw nothing.
         let far = test_event(0, 0, 0, vec![test_page(10_000, "")]);
-        let entities = event_entities(std::slice::from_ref(&far), FIRST_PAGE, &textures, TILE);
+        let entities = event_entities(std::slice::from_ref(&far), FIRST_PAGE, &textures, TILE, 0);
         let mut fb = FrameBuffer::new(TILE, TILE);
         render_entities(&mut fb, &Camera2D::new(TILE, TILE), &entities, &tiles, TILE);
         assert!(fb.pixels.iter().all(|&p| p == Color::BLACK));
