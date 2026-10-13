@@ -22,7 +22,13 @@ pub fn event_sheet_column(page: &WolfEventPage, tick: u64) -> usize {
     if !page.has_option(page_options::IDLE_ANIMATION) {
         return usize::from(page.frame);
     }
-    let level = usize::from(page.animation_frequency()).min(IDLE_PATTERN_TICKS.len() - 1);
+    idle_column(page.animation_frequency(), tick)
+}
+
+/// The idle cycle's column on tick `tick` at animation frequency
+/// `frequency` (clamped to `0..=6`).
+pub(crate) fn idle_column(frequency: u8, tick: u64) -> usize {
+    let level = usize::from(frequency).min(IDLE_PATTERN_TICKS.len() - 1);
     let pattern = tick / IDLE_PATTERN_TICKS[level];
     let len = ANIM_SEQUENCE.len() as u64;
     // The remainder is below the sequence length, so it fits a usize.

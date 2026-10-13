@@ -1,5 +1,6 @@
 //! `EasyWolf` core engine runtime: platform-agnostic game state and logic.
 
+pub mod actor;
 pub mod animation;
 pub mod audio;
 pub mod collision;
@@ -10,6 +11,7 @@ pub mod event;
 pub mod input;
 pub mod interpreter;
 pub mod message;
+pub mod path;
 pub mod player;
 pub mod variables;
 
