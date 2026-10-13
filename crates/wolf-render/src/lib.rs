@@ -8,6 +8,7 @@ pub mod entity;
 pub mod error;
 pub mod font;
 pub mod framebuffer;
+pub mod picture;
 pub mod scene;
 pub mod sprite;
 pub mod texture;
@@ -23,6 +24,7 @@ pub use entity::{EntityGraphic, RenderEntity, depth_sorted, event_entities, rend
 pub use error::RenderError;
 pub use font::{GLYPH_SIZE, draw_text};
 pub use framebuffer::FrameBuffer;
+pub use picture::{render_pictures, text_size};
 pub use scene::{Scene, render_scene};
 pub use sprite::{
     SPRITE_SHEET_COLS, SPRITE_SHEET_COLS_8DIR, SPRITE_SHEET_ROWS, SheetFacing, draw_player,

@@ -9,6 +9,11 @@
 //! | Z / Enter / Space        | `action` |
 //! | X / Escape               | `cancel` |
 //! | Left / Right Shift       | `run`    |
+//! | C                        | `sub`    |
+//!
+//! The Sub key is C: the Base System's key reset writes keyboard code 146
+//! (100 + `DIK_C`) into system variable 54, "Sub (Keyboard)", next to 144 (Z)
+//! for confirm and 145 (X) for cancel.
 
 use winit::event::ElementState;
 use winit::keyboard::{KeyCode, PhysicalKey};
@@ -41,6 +46,7 @@ impl InputMap {
             KeyCode::KeyZ | KeyCode::Enter | KeyCode::Space => &mut s.action,
             KeyCode::KeyX | KeyCode::Escape => &mut s.cancel,
             KeyCode::ShiftLeft | KeyCode::ShiftRight => &mut s.run,
+            KeyCode::KeyC => &mut s.sub,
             _ => return,
         };
         *field = pressed;
@@ -107,7 +113,7 @@ mod tests {
     }
 
     #[test]
-    fn maps_action_cancel_and_run() {
+    fn maps_action_cancel_run_and_sub() {
         for code in [KeyCode::KeyZ, KeyCode::Enter, KeyCode::Space] {
             let s = field_for(code);
             assert!(s.action, "{code:?}");
@@ -129,6 +135,9 @@ mod tests {
             assert!(s.run, "{code:?}");
             assert_eq!(InputSnapshot { run: false, ..s }, InputSnapshot::default());
         }
+        let s = field_for(KeyCode::KeyC);
+        assert_eq!(InputSnapshot { sub: false, ..s }, InputSnapshot::default());
+        assert!(s.sub);
     }
 
     #[test]

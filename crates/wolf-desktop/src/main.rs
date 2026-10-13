@@ -68,6 +68,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let title = loaded.title.clone();
     let fps = loaded.fps;
     let mut host = EngineHost::new(loaded);
+    // A new run rolls new numbers; tests keep the default seed.
+    let seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos());
+    #[allow(clippy::cast_possible_truncation)]
+    let seed = seed as u64;
+    host.events.world.random = wolf_core::SeededRandom::new(seed);
     let audio = DesktopAudio::new(host.data_dir.clone());
     println!(
         "  Audio:       {}",
