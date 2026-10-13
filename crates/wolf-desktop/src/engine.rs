@@ -255,7 +255,7 @@ mod tests {
     use super::*;
     use crate::asset_loader::{AssetLoader, SYNTHETIC_STAR_CELL};
     use pretty_assertions::assert_eq;
-    use wolf_core::{DEFAULT_WALK_TICKS, Direction};
+    use wolf_core::{CollisionWorld, DEFAULT_WALK_TICKS, Direction};
     use wolf_parsers::map::{WolfEventPage, WolfMapEvent};
     use wolf_parsers::{EventCommand, WolfString};
 
@@ -765,6 +765,20 @@ mod tests {
             .world
             .databases
             .get(wolf_core::DbKind::Variable, &address)
+    }
+
+    #[test]
+    fn sample_game_inn_windows_are_solid_wall() {
+        let Some(host) = sample_host() else {
+            return;
+        };
+        // The inn's south wall face (y = 22): windows on layer 2 "match the
+        // layer below", the wall on layer 1. From the street, every cell of
+        // it is solid, windows included.
+        let world = MapCollision::new(&host.map, &host.tileset);
+        for x in 29..=37 {
+            assert!(!world.is_passable(x, 23, Direction::Up), "({x}, 22)");
+        }
     }
 
     #[test]

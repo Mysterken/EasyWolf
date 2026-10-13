@@ -53,6 +53,10 @@ pub mod passability {
     /// The sample tileset sets it on tree canopies and pillar shafts, which
     /// sit above an impassable base chip.
     pub const TRIANGLE_ABOVE: u32 = 0x100;
+    /// Passability taken from the layer below (the editor's "Match Layer
+    /// Below"): windows and wall decorations over walls. Never set with a
+    /// blocking bit in the Sample Game tilesets.
+    pub const MATCH_LAYER_BELOW: u32 = 0x200;
     pub const DOWN_ARROW: u32 = 0x4000;
     pub const BUSH_TRIANGLE: u32 = 0x8000;
 }
@@ -96,6 +100,11 @@ impl WolfTileSet {
             tile_id,
             passability::STAR_ABOVE | passability::TRIANGLE_ABOVE,
         )
+    }
+
+    /// True if the tile takes its passability from the layer below.
+    pub fn matches_layer_below(&self, tile_id: usize) -> bool {
+        self.has_attribute(tile_id, passability::MATCH_LAYER_BELOW)
     }
 
     pub fn is_counter(&self, tile_id: usize) -> bool {
