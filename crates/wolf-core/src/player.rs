@@ -252,6 +252,7 @@ mod tests {
         action: false,
         cancel: false,
         run: false,
+        sub: false,
     };
 
     fn ticks<C: CollisionWorld>(player: &mut Player, input: InputSnapshot, n: usize, world: &C) {

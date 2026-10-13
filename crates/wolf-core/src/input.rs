@@ -20,9 +20,38 @@ pub struct InputSnapshot {
     pub cancel: bool,
     /// Sprint.
     pub run: bool,
+    /// The Sub key (key code 12 of command 123).
+    pub sub: bool,
 }
 
 impl InputSnapshot {
+    /// Nothing held.
+    pub const NONE: Self = Self {
+        up: false,
+        down: false,
+        left: false,
+        right: false,
+        action: false,
+        cancel: false,
+        run: false,
+        sub: false,
+    };
+
+    /// The buttons held in `self` that were not held in `before`.
+    pub fn pressed_since(&self, before: &Self) -> Self {
+        let pressed = |now: bool, was: bool| now && !was;
+        Self {
+            up: pressed(self.up, before.up),
+            down: pressed(self.down, before.down),
+            left: pressed(self.left, before.left),
+            right: pressed(self.right, before.right),
+            action: pressed(self.action, before.action),
+            cancel: pressed(self.cancel, before.cancel),
+            run: pressed(self.run, before.run),
+            sub: pressed(self.sub, before.sub),
+        }
+    }
+
     /// True if `direction`'s key is held; for a diagonal, both of its
     /// cardinal keys.
     pub fn is_held(&self, direction: Direction) -> bool {

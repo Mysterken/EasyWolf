@@ -1,12 +1,11 @@
-//! Message (command 101) text: header and control-code cleanup for display.
+//! Message (command 101) text: the face line and text codes.
 //!
-//! WOLF message strings carry formatting escapes; the Sample Game's own
-//! messages document them (`\f[n]` font size, `\font[n]` font, `\i[n]` icon,
-//! `\r[base,ruby]` ruby text, `\c[n]` color, `\.` quarter-second wait, `\!`
-//! wait for input, `\^` close without input, `\\` a literal backslash). Its
-//! Base System also opens a message with an `@<number>` line naming a face
-//! graphic. Value substitutions (`\v[n]`, `\self[n]`, `\s[n]`, ...) are
-//! resolved by the caller ([`display_text_with`]).
+//! The Base System opens a message with an `@<number>` line naming a face
+//! graphic; the rest goes through the shared text-code expander
+//! ([`crate::text_codes`]), which resolves value codes through the caller
+//! ([`display_text_with`]) and removes formatting codes.
+
+use crate::text_codes::expand;
 
 /// The message as plain display text: `\r\n` read as `\n`, a leading
 /// `@<digits>` face line removed, and formatting escapes stripped (ruby text
@@ -15,7 +14,7 @@ pub fn display_text(raw: &str) -> String {
     display_text_with(raw, |_, _| None)
 }
 
-/// Like [`display_text`], with each other `\name[arg]` escape replaced by
+/// Like [`display_text`], with each value code `\name[arg]` replaced by
 /// `substitute(name, arg)` when that returns a value.
 pub fn display_text_with(raw: &str, substitute: impl Fn(&str, &str) -> Option<String>) -> String {
     let text = raw.replace("\r\n", "\n");
@@ -24,66 +23,13 @@ pub fn display_text_with(raw: &str, substitute: impl Fn(&str, &str) -> Option<St
         None if is_face_line(&text) => "",
         _ => text.as_str(),
     };
-    strip_escapes(body, &substitute)
+    expand(body, substitute).plain()
 }
 
 /// `@` followed by one or more ASCII digits and nothing else.
 fn is_face_line(line: &str) -> bool {
     line.strip_prefix('@')
         .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
-}
-
-/// Escapes that take a bracketed argument and display nothing.
-const BRACKETED_FORMATTING: [&str; 4] = ["font", "f", "i", "c"];
-/// Single-character escapes that display nothing.
-const BARE_FORMATTING: [char; 3] = ['.', '!', '^'];
-
-fn strip_escapes(text: &str, substitute: &dyn Fn(&str, &str) -> Option<String>) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(index) = rest.find('\\') {
-        out.push_str(&rest[..index]);
-        let after = &rest[index + 1..];
-        rest = match after.chars().next() {
-            Some('\\') => {
-                out.push('\\');
-                &after[1..]
-            }
-            Some(c) if BARE_FORMATTING.contains(&c) => &after[c.len_utf8()..],
-            _ => match bracketed(after) {
-                Some((name, _, tail)) if BRACKETED_FORMATTING.contains(&name) => tail,
-                Some(("r", arg, tail)) => {
-                    out.push_str(arg.split_once(',').map_or(arg, |(base, _)| base));
-                    tail
-                }
-                Some((name, arg, tail)) => match substitute(name, arg) {
-                    Some(value) => {
-                        out.push_str(&value);
-                        tail
-                    }
-                    None => {
-                        out.push('\\');
-                        after
-                    }
-                },
-                None => {
-                    out.push('\\');
-                    after
-                }
-            },
-        };
-    }
-    out.push_str(rest);
-    out
-}
-
-/// Splits `name[arg]tail` (ASCII-letter name) into its parts.
-fn bracketed(text: &str) -> Option<(&str, &str, &str)> {
-    let name_len = text.bytes().take_while(u8::is_ascii_alphabetic).count();
-    let (name, after) = text.split_at(name_len);
-    let inner = after.strip_prefix('[')?;
-    let (arg, tail) = inner.split_once(']')?;
-    (!name.is_empty()).then_some((name, arg, tail))
 }
 
 #[cfg(test)]

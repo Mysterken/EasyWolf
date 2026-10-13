@@ -1,7 +1,8 @@
 //! Event command interpreter: messages (101), choices (102), conditions
 //! (111), variable, string and database operations (121, 122, 250), common
 //! event calls (210, 300), loops (170, 179, 171, 498), waits (180), aborts
-//! (172), sound requests (140) and map transfers (130).
+//! (172), sound requests (140), map transfers (130), key input (123),
+//! pictures (150) and the leader's position (124).
 //!
 //! Branches are flat command runs, nested by `branch_depth`. A condition or
 //! choice at depth `d` is followed, at depth `d`, by its case markers (`401`
@@ -14,8 +15,11 @@
 //! common event called, each with its own common self variables.
 //!
 //! Not implemented, and skipped: string conditions (112, no case runs), the
-//! command forms not decoded below, and every other opcode.
+//! command forms not decoded below, and every other opcode. Each skipped
+//! command is reported once per place it occurs
+//! ([`EventInterpreter::take_unsupported`]).
 
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use wolf_parsers::EventCommand;
@@ -23,7 +27,14 @@ use wolf_parsers::EventCommand;
 use crate::audio::{SE_LIST_TYPE, SoundEffect, list_entry, percent};
 use crate::common_event::{CommonEvents, MAX_NUMBER_ARGS, MAX_STRING_ARGS};
 use crate::database::{Databases, DbAddress, DbCell, DbKind};
+use crate::input::InputSnapshot;
+use crate::key_input::KeyInput;
 use crate::message::display_text_with;
+use crate::picture::{
+    Anchor, BlendMode, PictureAction, PictureChange, PictureCommand, PictureSource, Pictures, SAME,
+};
+use crate::random::{RandomSource, SeededRandom};
+use crate::text_codes::{ExpandedText, expand};
 use crate::variables::{
     COMMON_SELF_STRINGS, CommonSelf, Comparison, EventScope, VarRef, VariableStore,
 };
@@ -36,14 +47,25 @@ pub const OPCODE_CHOICES: u32 = 102;
 pub const OPCODE_CONDITION: u32 = 111;
 /// Command 112: branch on string conditions (not implemented).
 pub const OPCODE_STRING_CONDITION: u32 = 112;
+/// Command 103: a comment.
+pub const OPCODE_COMMENT: u32 = 103;
+/// Command 106: debug text, shown only in the editor's debug window.
+pub const OPCODE_DEBUG_TEXT: u32 = 106;
 /// Command 121: integer variable operation.
 pub const OPCODE_VARIABLE: u32 = 121;
 /// Command 122: string variable operation.
 pub const OPCODE_STRING: u32 = 122;
+/// Command 123: key input.
+pub const OPCODE_KEY_INPUT: u32 = 123;
+/// Command 124: other values into a variable (only the leader's position
+/// is decoded, see [`leader_position`]).
+pub const OPCODE_VARIABLE_PLUS: u32 = 124;
 /// Command 130: transfer a character to a map position.
 pub const OPCODE_TRANSFER: u32 = 130;
 /// Command 140: sound (only sound effects are decoded, see [`sound_effect`]).
 pub const OPCODE_SOUND: u32 = 140;
+/// Command 150: show, move or erase pictures (see [`picture_command`]).
+pub const OPCODE_PICTURE: u32 = 150;
 /// Command 170: loop until broken.
 pub const OPCODE_LOOP: u32 = 170;
 /// Command 171: break the innermost loop.
@@ -54,6 +76,10 @@ pub const OPCODE_ABORT: u32 = 172;
 pub const OPCODE_LOOP_COUNT: u32 = 179;
 /// Command 180: wait `int_args[0]` ticks.
 pub const OPCODE_WAIT: u32 = 180;
+/// Command 212: a label, the target of 213.
+pub const OPCODE_LABEL: u32 = 212;
+/// Command 213: jump to the label named `str_args[0]`.
+pub const OPCODE_JUMP_TO_LABEL: u32 = 213;
 /// Command 210: call a common event by ID (`500000 + id`).
 pub const OPCODE_CALL: u32 = 210;
 /// Command 250: database operation.
@@ -68,6 +94,8 @@ pub const OPCODE_ELSE: u32 = 420;
 /// The cancel case of a choice.
 pub const OPCODE_CANCEL: u32 = 421;
 pub const OPCODE_LOOP_END: u32 = 498;
+/// An empty line (every command list ends with one).
+pub const OPCODE_BLANK: u32 = 0;
 pub const OPCODE_BRANCH_END: u32 = 499;
 /// Transfer target meaning the hero (the player).
 pub const TRANSFER_TARGET_HERO: i32 = -1;
@@ -88,31 +116,69 @@ const COMMON_EVENT_CALL_SPAN: i32 = 100_000;
 /// Call header bit: the last argument is the return value's destination.
 const CALL_RETURN_FLAG: i32 = 0x0100_0000;
 
-/// Buttons pressed (not held) this tick.
+/// The buttons of one tick: those held, and those pressed (held now, not
+/// on the tick before).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ControlInput {
-    pub confirm: bool,
-    pub cancel: bool,
-    pub up: bool,
-    pub down: bool,
+    pub held: InputSnapshot,
+    pub pressed: InputSnapshot,
 }
 
 impl ControlInput {
-    pub const CONFIRM: Self = Self {
-        confirm: true,
-        cancel: false,
-        up: false,
-        down: false,
-    };
+    /// Nothing held.
+    pub const NONE: Self = Self::press(InputSnapshot::NONE);
+    /// Confirm pressed.
+    pub const CONFIRM: Self = Self::press(InputSnapshot {
+        action: true,
+        ..InputSnapshot::NONE
+    });
+
+    /// `keys`, all pressed this tick.
+    pub const fn press(keys: InputSnapshot) -> Self {
+        Self {
+            held: keys,
+            pressed: keys,
+        }
+    }
+
+    /// The tick holding `now` after a tick holding `before`.
+    pub fn between(now: &InputSnapshot, before: &InputSnapshot) -> Self {
+        Self {
+            held: *now,
+            pressed: now.pressed_since(before),
+        }
+    }
+
+    fn confirm(&self) -> bool {
+        self.pressed.action
+    }
 }
 
-/// Everything events read and write besides the map: variables, databases
-/// and the common events they call.
+/// Everything events read and write besides the map: variables, databases,
+/// the common events they call, pictures, and the random numbers they roll.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EventWorld {
     pub variables: VariableStore,
     pub databases: Databases,
     pub common_events: CommonEvents,
+    pub pictures: Pictures,
+    pub random: SeededRandom,
+    /// The leader's tile, updated by the host each tick (command 124).
+    pub leader_tile: (i32, i32),
+}
+
+/// A command the interpreter skipped: an opcode, or a form of one, that is
+/// not implemented.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct UnsupportedCommand {
+    pub opcode: u32,
+    pub int_args: Vec<i32>,
+    /// The map event running.
+    pub scope: EventScope,
+    /// The common event the command is in; `None` for the map event's page.
+    pub common_event: Option<u32>,
+    /// Index of the command in its command list.
+    pub index: usize,
 }
 
 /// What cancel does in a choice prompt: the high nibble of `102`'s
@@ -184,6 +250,11 @@ pub struct EventInterpreter {
     running: Option<RunningEvent>,
     /// Sound effects requested by command 140, oldest first.
     sounds: Vec<SoundEffect>,
+    /// Skipped commands not yet taken by the host, oldest first.
+    unsupported: Vec<UnsupportedCommand>,
+    /// Where skipped commands were reported: `(common event, map event,
+    /// index)`, so each place is reported once.
+    reported: HashSet<(Option<u32>, Option<EventScope>, usize)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -196,6 +267,8 @@ struct RunningEvent {
     choice: Option<ChoicePrompt>,
     /// Ticks left of a command 180 wait.
     wait: u32,
+    /// A command 123 waiting for a key.
+    key_wait: Option<KeyInput>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -286,27 +359,64 @@ impl Scope<'_> {
         }
     }
 
-    /// `raw` as display text with `\v[n]`, `\self[n]`, `\s[n]` and
-    /// `\cself[n]` substituted.
-    fn text(&self, raw: &str) -> String {
-        display_text_with(raw, |name, arg| {
-            let n: u32 = arg.trim().parse().ok()?;
-            let index = usize::try_from(n).ok()?;
-            match name {
-                "v" => Some(self.vars.globals.get(&n).copied().unwrap_or(0).to_string()),
-                "self" => Some(self.vars.self_var(self.event, index).to_string()),
-                "s" => Some(self.vars.string(n).to_owned()),
-                "cself" => {
-                    let cself = self.cself.as_ref();
-                    Some(if COMMON_SELF_STRINGS.contains(&index) {
-                        cself.map_or("", |c| c.string(index)).to_owned()
-                    } else {
-                        cself.map_or(0, |c| c.int(index)).to_string()
-                    })
-                }
-                _ => None,
+    /// `raw` as message text: its face line dropped and its text codes
+    /// expanded ([`Self::value`]).
+    fn text(&self, raw: &str, dbs: &Databases) -> String {
+        display_text_with(raw, |name, arg| self.value(dbs, name, arg))
+    }
+
+    /// `raw` with its text codes expanded, as lines (text pictures).
+    fn expanded(&self, raw: &str, dbs: &Databases) -> ExpandedText {
+        expand(raw, |name, arg| self.value(dbs, name, arg))
+    }
+
+    /// The value of text code `\name[arg]`: `v`, `s`, `sys`, `self`,
+    /// `cself`, or a database cell `udb` / `cdb` / `sdb` `[type:data:field]`.
+    /// `None` for other codes and malformed arguments.
+    fn value(&self, dbs: &Databases, name: &str, arg: &str) -> Option<String> {
+        let number = |text: &str| text.trim().parse::<i32>().ok();
+        if let Some(kind) = match name {
+            "udb" => Some(DbKind::User),
+            "cdb" => Some(DbKind::Variable),
+            "sdb" => Some(DbKind::System),
+            _ => None,
+        } {
+            let mut parts = arg.split(':').map(number);
+            let (Some(Some(t)), Some(Some(d)), Some(Some(f)), None) =
+                (parts.next(), parts.next(), parts.next(), parts.next())
+            else {
+                return None;
+            };
+            let address = DbAddress {
+                type_name: None,
+                type_index: t,
+                data_name: None,
+                data_index: d,
+                field_name: None,
+                field_index: f,
+            };
+            return Some(match dbs.get(kind, &address)? {
+                DbCell::Int(value) => value.to_string(),
+                DbCell::Str(text) => text,
+            });
+        }
+        let n = u32::try_from(number(arg)?).ok()?;
+        let index = usize::try_from(n).ok()?;
+        match name {
+            "v" => Some(self.vars.globals.get(&n).copied().unwrap_or(0).to_string()),
+            "sys" => Some(self.vars.system.get(&n).copied().unwrap_or(0).to_string()),
+            "self" => Some(self.vars.self_var(self.event, index).to_string()),
+            "s" => Some(self.vars.string(n).to_owned()),
+            "cself" => {
+                let cself = self.cself.as_ref();
+                Some(if COMMON_SELF_STRINGS.contains(&index) {
+                    cself.map_or("", |c| c.string(index)).to_owned()
+                } else {
+                    cself.map_or(0, |c| c.int(index)).to_string()
+                })
             }
-        })
+            _ => None,
+        }
     }
 }
 
@@ -361,6 +471,19 @@ impl EventInterpreter {
         std::mem::take(&mut self.sounds)
     }
 
+    /// The commands skipped since the last call, oldest first. Each place
+    /// (a common event's command, or a map event page's) is reported once.
+    pub fn take_unsupported(&mut self) -> Vec<UnsupportedCommand> {
+        std::mem::take(&mut self.unsupported)
+    }
+
+    /// True while command 123 waits for a key.
+    pub fn is_waiting_for_key(&self) -> bool {
+        self.running
+            .as_ref()
+            .is_some_and(|event| event.key_wait.is_some())
+    }
+
     /// Starts `commands` for `scope`'s event (a copy is kept, so the map may
     /// change while it runs), replacing any running event. Nothing runs until
     /// [`Self::resume`].
@@ -371,24 +494,37 @@ impl EventInterpreter {
             message: None,
             choice: None,
             wait: 0,
+            key_wait: None,
         });
     }
 
     /// Runs commands until one needs the host: a message or choice prompt
-    /// (waiting for `input` on later calls), a wait, a transfer, the end of
-    /// the event, or [`MAX_COMMANDS_PER_RESUME`] commands. While waiting,
-    /// calls whose input does not answer return `None`, as do calls when no
-    /// event is running.
+    /// (waiting for `input` on later calls), a wait, a key wait, a transfer,
+    /// the end of the event, or [`MAX_COMMANDS_PER_RESUME`] commands. While
+    /// waiting, calls whose input does not answer return `None`, as do calls
+    /// when no event is running.
+    ///
+    /// A press that answers a message, choice or key wait is spent: commands
+    /// run after it in the same call see it held, not pressed.
     pub fn resume(
         &mut self,
         input: ControlInput,
         world: &mut EventWorld,
     ) -> Option<InterpreterSignal> {
+        let mut input = input;
         let event = self.running.as_mut()?;
         if event.wait > 0 {
             event.wait -= 1;
             return None;
         }
+        let EventWorld {
+            variables,
+            databases,
+            common_events,
+            pictures,
+            random,
+            leader_tile,
+        } = world;
         // A message dismissed this call stays up if a choice follows it.
         let mut dismissed = None;
         if let Some(prompt) = &mut event.choice {
@@ -399,18 +535,29 @@ impl EventInterpreter {
             if let Some(frame) = event.frames.last_mut() {
                 frame.pc = jump_to_case(&frame.commands, at, Some(target));
             }
+            input.pressed = InputSnapshot::NONE;
         } else if event.message.is_some() {
-            if !input.confirm {
+            if !input.confirm() {
                 return None;
             }
             dismissed = event.message.take();
+            input.pressed = InputSnapshot::NONE;
+        } else if let Some(key) = event.key_wait {
+            let code = key.code(&input.pressed);
+            if code == 0 {
+                return None;
+            }
+            let frame = event.frames.last_mut()?;
+            let mut scope = Scope {
+                vars: variables,
+                cself: frame.cself.as_deref_mut(),
+                event: event.scope,
+            };
+            scope.set_int(key.dest, code);
+            event.key_wait = None;
+            input.pressed = InputSnapshot::NONE;
         }
 
-        let EventWorld {
-            variables,
-            databases,
-            common_events,
-        } = world;
         for _ in 0..MAX_COMMANDS_PER_RESUME {
             let depth = event.frames.len();
             let Some(frame) = event.frames.last_mut() else {
@@ -425,20 +572,21 @@ impl EventInterpreter {
             let at = frame.pc;
             frame.pc += 1;
             let carried = dismissed.take();
+            let location = (frame.common_event, event.scope, at);
             let mut scope = Scope {
                 vars: variables,
                 cself: frame.cself.as_deref_mut(),
                 event: event.scope,
             };
-            match command.command_type {
+            let supported = match command.command_type {
                 OPCODE_MESSAGE => {
                     let raw = command.str_args.first().map_or("", |s| s.as_str());
-                    let text = scope.text(raw);
+                    let text = scope.text(raw, databases);
                     event.message = Some(text.clone());
                     return Some(InterpreterSignal::ShowMessage(text));
                 }
                 OPCODE_CHOICES => {
-                    let Some(prompt) = choice_prompt(command, at, &scope) else {
+                    let Some(prompt) = choice_prompt(command, at, &scope, databases) else {
                         frame.pc = jump_to_case(&commands, at, None);
                         continue;
                     };
@@ -453,21 +601,59 @@ impl EventInterpreter {
                 OPCODE_CONDITION => {
                     let target = evaluate_condition(command, &scope);
                     frame.pc = jump_to_case(&commands, at, target);
+                    true
                 }
-                OPCODE_STRING_CONDITION => frame.pc = jump_to_case(&commands, at, None),
-                OPCODE_VARIABLE => apply_variable_operation(command, &mut scope),
+                OPCODE_STRING_CONDITION => {
+                    frame.pc = jump_to_case(&commands, at, None);
+                    false
+                }
+                OPCODE_VARIABLE => apply_variable_operation(command, &mut scope, random),
                 OPCODE_STRING => apply_string_operation(command, &mut scope),
+                OPCODE_KEY_INPUT => match KeyInput::decode(&command.int_args) {
+                    Some(key) if key.wait => {
+                        let code = key.code(&input.pressed);
+                        if code == 0 {
+                            event.key_wait = Some(key);
+                            return None;
+                        }
+                        scope.set_int(key.dest, code);
+                        input.pressed = InputSnapshot::NONE;
+                        true
+                    }
+                    Some(key) => {
+                        scope.set_int(key.dest, key.code(&input.held));
+                        true
+                    }
+                    None => {
+                        // Read as "no key", so polling loops go on.
+                        if let Some(&dest) = command.int_args.first() {
+                            scope.set_int(dest, 0);
+                        }
+                        false
+                    }
+                },
+                OPCODE_VARIABLE_PLUS => leader_position(command, &mut scope, *leader_tile),
+                OPCODE_PICTURE => match picture_command(command, &scope, databases) {
+                    Some(picture) => {
+                        pictures.apply(picture);
+                        true
+                    }
+                    None => false,
+                },
                 OPCODE_DATABASE => apply_database_operation(command, &mut scope, databases),
                 OPCODE_TRANSFER => {
                     if let Some(signal) = transfer_signal(command) {
                         return Some(signal);
                     }
+                    false
                 }
-                OPCODE_SOUND => {
-                    if let Some(sound) = sound_effect(command, &scope, databases) {
+                OPCODE_SOUND => match sound_effect(command, &scope, databases) {
+                    Some(sound) => {
                         self.sounds.push(sound);
+                        true
                     }
-                }
+                    None => false,
+                },
                 OPCODE_WAIT => {
                     let ticks = command
                         .int_args
@@ -477,37 +663,87 @@ impl EventInterpreter {
                         event.wait = ticks - 1;
                         return None;
                     }
+                    true
                 }
                 OPCODE_CALL | OPCODE_CALL_BY_NAME => {
-                    if depth < MAX_CALL_DEPTH
-                        && let Some(callee) = call_frame(command, &scope, common_events)
-                    {
-                        event.frames.push(callee);
-                    }
+                    let callee = (depth < MAX_CALL_DEPTH)
+                        .then(|| call_frame(command, &scope, common_events))
+                        .flatten();
+                    let found = callee.is_some();
+                    event.frames.extend(callee);
+                    found
                 }
-                OPCODE_ABORT => frame.pc = commands.len(),
-                OPCODE_LOOP => open_loop(frame, at, None),
+                OPCODE_ABORT => {
+                    frame.pc = commands.len();
+                    true
+                }
+                OPCODE_JUMP_TO_LABEL => match find_label(command, &commands, &scope, databases) {
+                    Some(target) => {
+                        frame
+                            .loops
+                            .retain(|open| open.opener < target && target <= open.end);
+                        frame.pc = target;
+                        true
+                    }
+                    None => false,
+                },
+                OPCODE_LOOP => {
+                    open_loop(frame, at, None);
+                    true
+                }
                 OPCODE_LOOP_COUNT => {
                     let count = command
                         .int_args
                         .first()
                         .map_or(0, |&raw| scope.get_int(raw));
                     open_loop(frame, at, Some(count));
+                    true
                 }
                 OPCODE_LOOP_BREAK => {
                     if let Some(open) = frame.loops.pop() {
                         frame.pc = open.end + 1;
                     }
+                    true
                 }
-                OPCODE_LOOP_END => close_loop(frame, at),
+                OPCODE_LOOP_END => {
+                    close_loop(frame, at);
+                    true
+                }
                 OPCODE_CASE | OPCODE_ELSE | OPCODE_CANCEL => {
                     // The end of the case body that ran: skip the others.
                     frame.pc = jump_to_case(&commands, at, None);
+                    true
                 }
-                _ => {}
+                OPCODE_BLANK | OPCODE_COMMENT | OPCODE_DEBUG_TEXT | OPCODE_BRANCH_END
+                | OPCODE_LABEL => true,
+                _ => false,
+            };
+            if !supported {
+                report(&mut self.unsupported, &mut self.reported, command, location);
             }
         }
         None
+    }
+}
+
+/// Records `command`, skipped at `location` (`(common event, map event,
+/// index)`), unless that place was reported before.
+fn report(
+    unsupported: &mut Vec<UnsupportedCommand>,
+    reported: &mut HashSet<(Option<u32>, Option<EventScope>, usize)>,
+    command: &EventCommand,
+    (common_event, scope, index): (Option<u32>, EventScope, usize),
+) {
+    // A common event's command is the same place whichever map event runs it.
+    let key = (common_event, common_event.is_none().then_some(scope), index);
+    if reported.insert(key) {
+        unsupported.push(UnsupportedCommand {
+            opcode: command.command_type,
+            int_args: command.int_args.clone(),
+            scope,
+            common_event,
+            index,
+        });
     }
 }
 
@@ -592,6 +828,29 @@ fn call_frame(command: &EventCommand, caller: &Scope<'_>, events: &CommonEvents)
     Some(frame)
 }
 
+/// The index just past the `212` label that the `213` `jump` names, in the
+/// same command list; `None` when there is none. Both names are expanded:
+/// "Return Point \cself[40]" jumps to "Return Point 1" when `C[40]` is 1.
+/// Each of the Sample Game's 134 jumps names exactly one label of its own
+/// event. Not emulated: the editor's caution that a jump into a branch of a
+/// condition with an else case runs the else case after it.
+fn find_label(
+    jump: &EventCommand,
+    commands: &[EventCommand],
+    scope: &Scope<'_>,
+    dbs: &Databases,
+) -> Option<usize> {
+    let name = |command: &EventCommand| {
+        let raw = command.str_args.first().map_or("", |s| s.as_str());
+        scope.expanded(raw, dbs).plain()
+    };
+    let wanted = name(jump);
+    commands
+        .iter()
+        .position(|c| c.command_type == OPCODE_LABEL && name(c) == wanted)
+        .map(|index| index + 1)
+}
+
 /// Opens the loop at `at`: forever (170, `count` `None`) or `count` times
 /// (179). Skipped when its end is missing or the count is not positive.
 fn open_loop(frame: &mut Frame, at: usize, count: Option<i32>) {
@@ -664,16 +923,17 @@ fn skip_block(commands: &[EventCommand], opener: usize) -> usize {
 /// Choices whose text is empty once substituted are hidden ("If the string is
 /// blank, it won't be displayed in the choices", Sample Game "Cook"); `None`
 /// when none is left. Alignment tags (`<C>`, `<L>`, `<R>`) are dropped.
-fn choice_prompt(command: &EventCommand, at: usize, scope: &Scope<'_>) -> Option<ChoicePrompt> {
+fn choice_prompt(
+    command: &EventCommand,
+    at: usize,
+    scope: &Scope<'_>,
+    dbs: &Databases,
+) -> Option<ChoicePrompt> {
     let header = command.int_args.first().copied().unwrap_or(0);
     let count = usize::try_from(header & 0x0F).unwrap_or(0);
     let (mut options, mut cases) = (Vec::new(), Vec::new());
     for (case, raw) in (FIRST_CHOICE_CASE..).zip(command.str_args.iter().take(count)) {
-        let text = scope.text(raw.as_str());
-        let text = ["<C>", "<L>", "<R>"]
-            .iter()
-            .fold(text.as_str(), |t, tag| t.strip_prefix(tag).unwrap_or(t))
-            .to_owned();
+        let text = scope.text(raw.as_str(), dbs);
         if !text.is_empty() {
             options.push(text);
             cases.push(case);
@@ -691,11 +951,12 @@ fn choice_prompt(command: &EventCommand, at: usize, scope: &Scope<'_>) -> Option
 /// Moves the cursor (wrapping) or picks the branch to take.
 fn answer_choice(prompt: &mut ChoicePrompt, input: ControlInput) -> Option<CaseTarget> {
     let count = prompt.options.len().max(1);
-    if input.confirm {
+    let pressed = input.pressed;
+    if pressed.action {
         let case = prompt.cases.get(prompt.cursor).copied()?;
         return Some(CaseTarget::Case(case));
     }
-    if input.cancel {
+    if pressed.cancel {
         match prompt.cancel {
             ChoiceCancel::Branch => return Some(CaseTarget::Cancel),
             ChoiceCancel::AsChoice(index) => {
@@ -705,10 +966,10 @@ fn answer_choice(prompt: &mut ChoicePrompt, input: ControlInput) -> Option<CaseT
             ChoiceCancel::Disabled => {}
         }
     }
-    if input.down {
+    if pressed.down {
         prompt.cursor = (prompt.cursor + 1) % count;
     }
-    if input.up {
+    if pressed.up {
         prompt.cursor = (prompt.cursor + count - 1) % count;
     }
     None
@@ -760,14 +1021,21 @@ fn jump_to_case(commands: &[EventCommand], opener: usize, target: Option<CaseTar
 }
 
 /// `a ? b` for operator code `op` (bits 12..16 of a 121 command): `0` +,
-/// `1` -, `2` *, `3` /, `4` %. `None` for other codes and division by 0.
-fn combine(op: i32, a: i32, b: i32) -> Option<i32> {
+/// `1` -, `2` *, `3` /, `4` %, `6` a random value from `a` to `b`, both
+/// included. `None` for other codes and division by 0.
+///
+/// The random range includes both bounds: "Select an enemy group at random"
+/// rolls `1..3` to pick one of three groups, "add a random number between 0
+/// and 9 and divide by 10" rolls `0..9`, and percentage checks roll `0..99`.
+/// Bounds given high first are swapped (provisional, not confirmed).
+fn combine(op: i32, a: i32, b: i32, random: &mut dyn RandomSource) -> Option<i32> {
     match op {
         0 => Some(a.wrapping_add(b)),
         1 => Some(a.wrapping_sub(b)),
         2 => Some(a.wrapping_mul(b)),
         3 => (b != 0).then(|| a.wrapping_div(b)),
         4 => (b != 0).then(|| a.wrapping_rem(b)),
+        6 => Some(random.range_inclusive(a, b)),
         _ => None,
     }
 }
@@ -797,33 +1065,63 @@ fn assign(op: i32, current: i32, value: i32) -> Option<i32> {
 /// operations (for example "Add 1 and divide by 2 to get the remainder" is
 /// `0x100` then `0x500`). Arithmetic wraps.
 ///
-/// Skipped, as not decoded: any low-byte flag, a fifth argument (ranges),
-/// other operators (including `6`, random), and division or remainder by 0.
-fn apply_variable_operation(command: &EventCommand, scope: &mut Scope<'_>) {
-    let [dest, a, b, flags] = command.int_args[..] else {
-        return;
+/// Bit 16 with a fifth argument `n` applies the operation to the `n + 1`
+/// variables `dest..=dest + n`: the Base System divides positions kept in
+/// tenths that way ("X, Y, width, height" is `[C22, 10, 0, 0x10400, 3]`)
+/// and sets "Color R, G, B" to 100 with `[C53, 100, 0, 0x10000, 2]`; each of
+/// its 72 range operations covers exactly the variables named for it.
+/// Operands are read, and random values rolled, once per variable
+/// (provisional).
+///
+/// Skipped, as not decoded: any low-byte flag, other operators, and
+/// division or remainder by 0. Returns false for the forms not decoded.
+fn apply_variable_operation(
+    command: &EventCommand,
+    scope: &mut Scope<'_>,
+    random: &mut dyn RandomSource,
+) -> bool {
+    let Some((&[dest, a, b, flags], extra)) = command.int_args.split_first_chunk::<4>() else {
+        return false;
     };
-    if flags & !0xFF00 != 0 {
-        return;
-    }
-    let Some(value) = combine((flags >> 12) & 0x0F, scope.get_int(a), scope.get_int(b)) else {
-        return;
+    let count = match (flags & VARIABLE_RANGE_FLAG != 0, extra) {
+        (false, []) => 0,
+        (true, &[n]) if (0..MAX_VARIABLE_RANGE).contains(&n) => n,
+        _ => return false,
     };
-    if let Some(result) = assign((flags >> 8) & 0x0F, scope.get_int(dest), value) {
-        scope.set_int(dest, result);
+    if flags & !(0xFF00 | VARIABLE_RANGE_FLAG) != 0 {
+        return false;
     }
+    let (combine_op, assign_op) = ((flags >> 12) & 0x0F, (flags >> 8) & 0x0F);
+    for offset in 0..=count {
+        let dest = dest.saturating_add(offset);
+        let (a, b) = (scope.get_int(a), scope.get_int(b));
+        let Some(value) = combine(combine_op, a, b, random) else {
+            // Division by 0 is decoded: it changes nothing.
+            return matches!(combine_op, 3 | 4);
+        };
+        match assign(assign_op, scope.get_int(dest), value) {
+            Some(result) => {
+                scope.set_int(dest, result);
+            }
+            None if matches!(assign_op, 4 | 5) => {}
+            None => return false,
+        }
+    }
+    true
 }
 
 /// Command 122 in its plain form, `[dest, 0, ..]`: string variable `dest`
 /// becomes `str_args[0]` (Sample Game "Cook" sets a choice text this way;
-/// "Change Items" sets the unit in `C[9]`). Other forms are skipped.
-fn apply_string_operation(command: &EventCommand, scope: &mut Scope<'_>) {
+/// "Change Items" sets the unit in `C[9]`). Other forms are skipped
+/// (false).
+fn apply_string_operation(command: &EventCommand, scope: &mut Scope<'_>) -> bool {
     let (Some(&dest), Some(0)) = (command.int_args.first(), command.int_args.get(1).copied())
     else {
-        return;
+        return false;
     };
     let text = command.str_args.first().map_or("", |s| s.as_str());
     scope.set_string(dest, text);
+    true
 }
 
 /// Command 250: `[type, data, field, flags, value]`, with names in
@@ -841,18 +1139,22 @@ fn apply_string_operation(command: &EventCommand, scope: &mut Scope<'_>) {
 /// - bits 16, 17, 18: type, data, field given by name (else by index; the
 ///   indices resolve as references).
 ///
-/// Other forms are skipped.
-fn apply_database_operation(command: &EventCommand, scope: &mut Scope<'_>, dbs: &mut Databases) {
+/// Other forms are skipped (false).
+fn apply_database_operation(
+    command: &EventCommand,
+    scope: &mut Scope<'_>,
+    dbs: &mut Databases,
+) -> bool {
     let args = &command.int_args;
     let (Some(&flags), Some(kind)) = (
         args.get(3),
         args.get(3)
             .and_then(|flags| DbKind::from_code((flags >> 8) & 0x0F)),
     ) else {
-        return;
+        return false;
     };
     if flags >> 19 != 0 {
-        return;
+        return false;
     }
     let name = |bit: i32, slot: usize| {
         (flags & (1 << (16 + bit)) != 0)
@@ -873,7 +1175,7 @@ fn apply_database_operation(command: &EventCommand, scope: &mut Scope<'_>, dbs: 
         // Read the cell into `value`.
         (1, 0) => {
             let Some(&dest) = args.get(4) else {
-                return;
+                return false;
             };
             match dbs.get(kind, &address) {
                 Some(DbCell::Int(cell)) => {
@@ -890,7 +1192,7 @@ fn apply_database_operation(command: &EventCommand, scope: &mut Scope<'_>, dbs: 
         // Write `value` (a number, or a string reference) to the cell.
         (0, 0) => {
             let Some(&raw) = args.get(4) else {
-                return;
+                return false;
             };
             let cell = match dbs.get(kind, &address) {
                 Some(DbCell::Int(cell)) => assign(op, cell, scope.get_int(raw)).map(DbCell::Int),
@@ -912,8 +1214,9 @@ fn apply_database_operation(command: &EventCommand, scope: &mut Scope<'_>, dbs: 
                 dbs.set(kind, &address, cell);
             }
         }
-        _ => {}
+        _ => return false,
     }
+    true
 }
 
 /// `=` or `+=` (append) on a string cell.
@@ -946,7 +1249,7 @@ fn sound_effect(command: &EventCommand, scope: &Scope<'_>, dbs: &Databases) -> O
     let (file, volume, pitch) = match (header >> 24) & 0xFF {
         2 => {
             let raw = command.str_args.first().map_or("", |s| s.as_str());
-            (scope.text(raw), arg(4), arg(5))
+            (scope.text(raw, dbs), arg(4), arg(5))
         }
         0 | 1 => list_entry(dbs, SE_LIST_TYPE, arg(1))?,
         _ => return None,
@@ -957,6 +1260,150 @@ fn sound_effect(command: &EventCommand, scope: &Scope<'_>, dbs: &Databases) -> O
         pitch: percent(pitch, 2.0).max(0.5),
         pan: (arg(7) as f32 / 255.0).clamp(-1.0, 1.0),
     })
+}
+
+/// Command 121 flag: the operation covers a range of variables.
+const VARIABLE_RANGE_FLAG: i32 = 0x0001_0000;
+/// Most extra variables one 121 range covers.
+const MAX_VARIABLE_RANGE: i32 = 100_000;
+
+/// Command 150 header bits.
+const PICTURE_RELATIVE: i32 = 0x0001_0000;
+const PICTURE_RANGE: i32 = 0x0100_0000;
+const PICTURE_LINK_TO_SCROLL: i32 = 0x0200_0000;
+const PICTURE_FREE_TRANSFORM: i32 = 0x0400_0000;
+/// Header bits 20..24 of a show or move: the zoom mode.
+const ZOOM_SEPARATE: i32 = 3;
+const ZOOM_SAME: i32 = 4;
+/// `int_args[12]` bits 24..32: explicit colors in `int_args[15..18]`.
+const COLORS_GIVEN: i32 = 2;
+
+/// Command 150, resolved in `scope`: `None` for the forms not decoded.
+///
+/// Header (`int_args[0]`): bits 0..4 the operation (`0` show, `1` move, `2`
+/// erase, `3` reset delay), bits 4..8 the show type (`0` file in
+/// `str_args[0]`, `1` file named by string variable `int_args[11]`, `2` text,
+/// `3` window from the file in `str_args[0]`, `4` window from string
+/// variable `int_args[11]`), bits 8..12 the blend mode (`0xF` same), bits
+/// 12..16 the anchor ([`Anchor::from_code`]), bit 16 relative position, bits
+/// 20..24 the zoom mode (`3` separate width and height, `4` same), bit 24 a
+/// range of IDs, bit 25 linked to the map scroll, bit 26 free transform (not
+/// decoded).
+///
+/// Show and move: `[header, id, ticks, divisions or window width, divisions
+/// or window height, pattern, opacity, x, y, zoom, angle, string variable,
+/// color flags, delay, last ID, red, green, blue, zoom height]`, trailing
+/// arguments optional. Every value resolves as a reference; `-1000000`
+/// keeps the current value. Erase: `[header, id, ticks, delay, _, last
+/// ID]`. Reset delay: `[header, id, last ID]`.
+///
+/// A move keeps the anchor (provisional: the Sample Game's moves carry anchor
+/// 0 on pictures shown centered). Pictures never make the event wait.
+fn picture_command(
+    command: &EventCommand,
+    scope: &Scope<'_>,
+    dbs: &Databases,
+) -> Option<PictureCommand> {
+    let args = &command.int_args;
+    let header = *args.first()?;
+    if header & PICTURE_FREE_TRANSFORM != 0 {
+        return None;
+    }
+    let arg = |i: usize| args.get(i).map(|&raw| scope.get_int(raw));
+    let keep = |i: usize| arg(i).filter(|&value| value != SAME);
+    let ticks = |i: usize| keep(i).map_or(0, |t| u32::try_from(t).unwrap_or(0));
+    let id = arg(1)?;
+    let range = header & PICTURE_RANGE != 0;
+    let last = |i: usize| if range { keep(i).unwrap_or(id) } else { id };
+    let (ids, delay, action) = match header & 0x0F {
+        op @ (0 | 1) => {
+            let zoom = keep(9);
+            let (zoom_width, zoom_height) = match (header >> 20) & 0x0F {
+                ZOOM_SAME => (None, None),
+                ZOOM_SEPARATE => (zoom, keep(18)),
+                _ => (zoom, zoom),
+            };
+            let colors_given = args
+                .get(12)
+                .is_some_and(|flags| flags >> 24 == COLORS_GIVEN);
+            let percent = |i: usize| keep(i).unwrap_or(crate::picture::FULL_PERCENT);
+            let show_type = (header >> 4) & 0x0F;
+            let file_type = op == 0 && matches!(show_type, 0 | 1);
+            let size = |i: usize| keep(i).map(|n| u32::try_from(n.max(1)).unwrap_or(1));
+            let change = PictureChange {
+                anchor: (op == 0)
+                    .then(|| Anchor::from_code((header >> 12) & 0x0F))
+                    .map(|anchor| anchor.ok_or(()))
+                    .transpose()
+                    .ok()?,
+                blend: BlendMode::from_code((header >> 8) & 0x0F),
+                divisions: file_type.then(|| size(3).zip(size(4))).flatten(),
+                pattern: keep(5),
+                opacity: keep(6),
+                x: keep(7),
+                y: keep(8),
+                relative: header & PICTURE_RELATIVE != 0,
+                zoom_width,
+                zoom_height,
+                angle: keep(10),
+                color: colors_given.then(|| [percent(15), percent(16), percent(17)]),
+                link_to_scroll: header & PICTURE_LINK_TO_SCROLL != 0,
+                duration: ticks(2),
+            };
+            let action = if op == 1 {
+                PictureAction::Move(change)
+            } else {
+                let raw = command.str_args.first().map_or("", |s| s.as_str());
+                let named = || scope.get_string(*args.get(11)?);
+                let window = |file: String| PictureSource::Window {
+                    file,
+                    width: keep(3).unwrap_or(0),
+                    height: keep(4).unwrap_or(0),
+                };
+                let source = match show_type {
+                    0 => PictureSource::File(scope.expanded(raw, dbs).plain()),
+                    1 => PictureSource::File(named()?),
+                    2 => PictureSource::Text(scope.expanded(raw, dbs)),
+                    3 => window(scope.expanded(raw, dbs).plain()),
+                    4 => window(named()?),
+                    _ => return None,
+                };
+                PictureAction::Show { source, change }
+            };
+            ((id, last(14)), ticks(13), action)
+        }
+        2 => (
+            (id, last(5)),
+            ticks(3),
+            PictureAction::Erase { duration: ticks(2) },
+        ),
+        3 => ((id, last(2)), 0, PictureAction::ResetDelay),
+        _ => return None,
+    };
+    Some(PictureCommand { ids, delay, action })
+}
+
+/// Command 124 in its one decoded form, `[dest, 0x1000, -2, field]`: the
+/// leader's position into `dest`, field `0` / `1` the tile X / Y and `2` / `3`
+/// the precise X / Y in half tiles. Sample Game "Random Encounter" reads
+/// fields 2 and 3 of character `-2` to "add encounter value only when the
+/// leader's position differs from the previous one"; the field order follows
+/// the editor's list ("X Position (Standard); Y Position (Standard); X
+/// Position (Precise); Y Position (Precise)", half a tile = 1 unit).
+/// Provisional: not confirmed. Other forms are skipped (false).
+fn leader_position(command: &EventCommand, scope: &mut Scope<'_>, tile: (i32, i32)) -> bool {
+    let [dest, 0x1000, -2, field] = command.int_args[..] else {
+        return false;
+    };
+    let value = match field {
+        0 => tile.0,
+        1 => tile.1,
+        2 => tile.0.saturating_mul(2),
+        3 => tile.1.saturating_mul(2),
+        _ => return false,
+    };
+    scope.set_int(dest, value);
+    true
 }
 
 /// Command 130's arguments: target, x, y, map ID, flags. Checked on the
@@ -988,18 +1435,19 @@ mod tests {
         map_id: 1,
         event_id: 7,
     };
-    const NONE: ControlInput = ControlInput {
-        confirm: false,
-        cancel: false,
-        up: false,
-        down: false,
-    };
-    const CANCEL: ControlInput = ControlInput {
+    const NONE: ControlInput = ControlInput::NONE;
+    const CANCEL: ControlInput = ControlInput::press(InputSnapshot {
         cancel: true,
-        ..NONE
-    };
-    const DOWN: ControlInput = ControlInput { down: true, ..NONE };
-    const UP: ControlInput = ControlInput { up: true, ..NONE };
+        ..InputSnapshot::NONE
+    });
+    const DOWN: ControlInput = ControlInput::press(InputSnapshot {
+        down: true,
+        ..InputSnapshot::NONE
+    });
+    const UP: ControlInput = ControlInput::press(InputSnapshot {
+        up: true,
+        ..InputSnapshot::NONE
+    });
 
     /// `command` at branch depth `depth`.
     fn at(depth: u8, mut command: EventCommand) -> EventCommand {
@@ -1173,15 +1621,16 @@ mod tests {
 
     #[test]
     fn undecoded_variable_operations_change_nothing() {
-        for flags in [0x0004, 0x0010, 0x6000, 0x5000, 0x0900, 0x10000] {
+        for flags in [0x0004, 0x0010, 0x7000, 0x5000, 0x0900, 0x20000] {
             assert_eq!(operate(10, 3, 1, flags), 10, "{flags:#x}");
         }
         assert_eq!(operate(10, 0, 0, 0x400), 10, "/= 0");
         assert_eq!(operate(10, 1, 0, 0x3000), 10, "1 / 0");
         let mut vars = EventWorld::default();
         let mut interpreter = EventInterpreter::new();
-        let range = command(121, &[1_100_000, 5, 0, 0x10000, 3]);
-        interpreter.start(SCOPE, &[range, command(121, &[1_600_000, 5, 0, 0])]);
+        let odd = command(121, &[1_100_000, 5, 0, 0x10000]);
+        let negative = command(121, &[1_100_000, 5, 0, 0x10000, -1]);
+        interpreter.start(SCOPE, &[odd, negative, command(121, &[1_600_000, 5, 0, 0])]);
         interpreter.resume(NONE, &mut vars);
         assert_eq!(vars, EventWorld::default());
     }
@@ -1901,5 +2350,401 @@ mod tests {
         odd.int_args[3] = 0x90000;
         let world = run_to_end(&[system, odd], db_world());
         assert_eq!(quantity(&world, 17), Some(crate::database::DbCell::Int(0)));
+    }
+
+    fn keys(f: impl FnOnce(&mut InputSnapshot)) -> InputSnapshot {
+        let mut keys = InputSnapshot::NONE;
+        f(&mut keys);
+        keys
+    }
+
+    fn held(keys: InputSnapshot) -> ControlInput {
+        ControlInput {
+            held: keys,
+            pressed: InputSnapshot::NONE,
+        }
+    }
+
+    #[test]
+    fn key_polls_read_held_keys() {
+        // Town Exit: 123 [1100001, 48], "key input is 0" when neither
+        // confirm nor cancel is held.
+        let poll = [command(123, &[1_100_001, 48])];
+        let mut world = EventWorld::default();
+        let mut interpreter = EventInterpreter::new();
+        for (input, expected) in [
+            (NONE, 0),
+            (held(keys(|k| k.action = true)), 10),
+            (held(keys(|k| k.cancel = true)), 11),
+            (held(keys(|k| k.up = true)), 0),
+        ] {
+            interpreter.start(SCOPE, &poll);
+            assert_eq!(
+                interpreter.resume(input, &mut world),
+                Some(InterpreterSignal::Completed),
+                "a poll never waits"
+            );
+            assert_eq!(world.variables.get_int(SCOPE, 1_100_001), expected);
+        }
+    }
+
+    #[test]
+    fn key_waits_block_until_a_masked_key_is_pressed() {
+        // "Pausing Message": 123 [C10, 176] waits for confirm or cancel.
+        let pause = test_common_event(
+            30,
+            "pause",
+            0,
+            0,
+            Some(10),
+            vec![command(123, &[1_600_010, 176])],
+        );
+        let mut world = world_with(vec![pause]);
+        let mut interpreter = EventInterpreter::new();
+        let call = command(210, &[500_030, 0x0100_0000, 2_000_000]);
+        interpreter.start(SCOPE, &[call, message("after")]);
+        assert_eq!(interpreter.resume(NONE, &mut world), None);
+        assert!(interpreter.is_waiting_for_key());
+        // Held from before, other keys, and keys outside the mask: no.
+        let still = [
+            held(keys(|k| k.action = true)),
+            ControlInput::press(keys(|k| k.up = true)),
+            ControlInput::press(keys(|k| k.sub = true)),
+        ];
+        for input in still {
+            assert_eq!(interpreter.resume(input, &mut world), None, "{input:?}");
+        }
+        let cancel = ControlInput::press(keys(|k| k.cancel = true));
+        assert_eq!(interpreter.resume(cancel, &mut world), shown("after"));
+        assert_eq!(world.variables.get_int(SCOPE, 2_000_000), 11);
+        assert!(!interpreter.is_waiting_for_key());
+    }
+
+    #[test]
+    fn a_press_is_spent_once() {
+        // The confirm that closes a message does not also answer the key
+        // wait right after it.
+        let commands = [
+            message("Pausing"),
+            command(123, &[2_000_001, 176]),
+            message("after"),
+        ];
+        let (mut interpreter, mut world) = run(&commands);
+        assert_eq!(interpreter.resume(NONE, &mut world), shown("Pausing"));
+        assert_eq!(interpreter.resume(ControlInput::CONFIRM, &mut world), None);
+        assert!(interpreter.is_waiting_for_key());
+        let held_confirm = held(keys(|k| k.action = true));
+        assert_eq!(interpreter.resume(held_confirm, &mut world), None);
+        assert_eq!(
+            interpreter.resume(ControlInput::CONFIRM, &mut world),
+            shown("after")
+        );
+        assert_eq!(world.variables.get_int(SCOPE, 2_000_001), 10);
+    }
+
+    #[test]
+    fn random_operations_roll_inside_the_range() {
+        // "Select an enemy group at random": 121 [C11, 1, 3, 0x6000];
+        // "±20,000 range"; percentage checks with -=.
+        let roll = |a: i32, b: i32, flags: i32, seed: u64| {
+            let mut world = EventWorld {
+                random: SeededRandom::new(seed),
+                ..EventWorld::default()
+            };
+            world.variables.set_int(SCOPE, 2_000_000, 1_000);
+            let mut interpreter = EventInterpreter::new();
+            interpreter.start(SCOPE, &[command(121, &[2_000_000, a, b, flags])]);
+            interpreter.resume(NONE, &mut world);
+            world.variables.get_int(SCOPE, 2_000_000)
+        };
+        let groups: Vec<i32> = (0..300).map(|seed| roll(1, 3, 0x6000, seed)).collect();
+        assert!(groups.iter().all(|g| (1..=3).contains(g)));
+        for group in 1..=3 {
+            assert!(groups.contains(&group), "group {group} is picked");
+        }
+        let spread: Vec<i32> = (0..300)
+            .map(|seed| roll(-20_000, 20_000, 0x6000, seed))
+            .collect();
+        assert!(spread.iter().all(|v| (-20_000..=20_000).contains(v)));
+        let checks: Vec<i32> = (0..300).map(|seed| roll(0, 99, 0x6200, seed)).collect();
+        assert!(
+            checks.iter().all(|v| (901..=1_000).contains(v)),
+            "1000 -= 0..=99"
+        );
+        assert_eq!(roll(0, 99, 0x6000, 7), roll(0, 99, 0x6000, 7), "same seed");
+        assert_eq!(roll(4, 4, 0x6000, 1), 4);
+    }
+
+    /// Runs `commands` to the end and returns the world.
+    fn world_after(commands: &[EventCommand]) -> EventWorld {
+        run_to_end(commands, EventWorld::default())
+    }
+
+    fn picture(int_args: &[i32], text: &str) -> EventCommand {
+        EventCommand {
+            str_args: vec![WolfString::new(text)],
+            ..command(150, int_args)
+        }
+    }
+
+    #[test]
+    fn pictures_show_move_and_erase() {
+        use crate::picture::{Anchor, PictureSource};
+        // CE 63 "Message Window": a window from string variable C9 at
+        // (C32, C33), centered, sized C38 x C39, over 5 ticks.
+        let window = picture(
+            &[
+                4160, 1_600_020, 5, 1_600_038, 1_600_039, 1, 255, 1_600_032, 1_600_033, 100, 0,
+                1_600_009,
+            ],
+            "",
+        );
+        let set = |n: i32, v: i32| command(121, &[1_600_000 + n, v, 0, 0]);
+        let file = EventCommand {
+            str_args: vec![WolfString::new("SystemFile/WindowBase.png")],
+            ..command(122, &[1_600_009, 0])
+        };
+        let body = vec![
+            set(20, 7),
+            set(38, 200),
+            set(39, 60),
+            set(32, 160),
+            set(33, 120),
+            file,
+            window,
+        ];
+        let events = vec![test_common_event(63, "window", 0, 0, None, body)];
+        let world = run_to_end(&[command(210, &[500_063, 0])], world_with(events));
+        let shown = world.pictures.get(7).expect("picture 7");
+        assert_eq!(
+            shown.source,
+            PictureSource::Window {
+                file: "SystemFile/WindowBase.png".to_owned(),
+                width: 200,
+                height: 60
+            }
+        );
+        assert_eq!(
+            (shown.anchor, shown.target().x, shown.target().y),
+            (Anchor::Center, 160, 120)
+        );
+        assert_eq!(shown.look.opacity, 0, "fades in over 5 ticks");
+
+        // Move: "same" for everything but the position, over 5 ticks, then
+        // erase pictures 7..=8 at once.
+        let mut world = world;
+        world.pictures.apply(crate::picture::PictureCommand {
+            ids: (8, 8),
+            delay: 0,
+            action: crate::picture::PictureAction::Erase { duration: 0 },
+        });
+        let mut interpreter = EventInterpreter::new();
+        interpreter.start(
+            SCOPE,
+            &[picture(
+                &[
+                    4_198_145, 7, 5, 0, 0, SAME, SAME, 10, 20, SAME, SAME, 0, 16_777_216, 0,
+                ],
+                "",
+            )],
+        );
+        interpreter.resume(NONE, &mut world);
+        let moved = world.pictures.get(7).unwrap();
+        assert_eq!((moved.target().x, moved.target().y), (10, 20));
+        assert_eq!(moved.anchor, Anchor::Center, "moves keep the anchor");
+        assert!(moved.is_moving());
+        for _ in 0..5 {
+            world.pictures.tick();
+        }
+        assert_eq!(world.pictures.get(7).unwrap().look.x, 10);
+        let world = run_to_end(&[command(150, &[16_777_218, 7, 0, 0, 0, 8])], world);
+        assert!(world.pictures.is_empty());
+    }
+
+    #[test]
+    fn text_pictures_expand_their_codes() {
+        use crate::picture::PictureSource;
+        // CE 39 "Switch Pixel Movement" debug text, C11 = 3, C12 = -4
+        // (passed as call arguments 0 and 1 here).
+        let debug = picture(
+            &[32, 999_888, 0, 1, 1, 1, 255, 0, 0, 100, 0],
+            "\\E\\f[12]Speed X \\cself[0] Y \\cself[1]",
+        );
+        let events = vec![test_common_event(39, "debug", 2, 0, None, vec![debug])];
+        let world = run_to_end(&[command(210, &[500_039, 2, 3, -4])], world_with(events));
+        let Some(PictureSource::Text(text)) = world.pictures.get(999_888).map(|p| &p.source) else {
+            panic!("text picture 999888");
+        };
+        assert_eq!(text.plain(), "Speed X 3 Y -4");
+        // Erase, reset delay and a delayed move.
+        let world = world_after(&[
+            picture(&[32, 1, 0, 1, 1, 1, 255, 0, 0, 100, 0], "<C>Hi"),
+            command(150, &[67, 1]),
+            command(150, &[2, 1, 0, 3]),
+        ]);
+        assert!(world.pictures.get(1).is_some(), "erase waits its delay");
+        let mut world = world;
+        for _ in 0..3 {
+            world.pictures.tick();
+        }
+        assert!(world.pictures.get(1).is_none());
+    }
+
+    #[test]
+    fn pictures_take_files_and_variable_arguments() {
+        use crate::picture::PictureSource;
+        let mut world = EventWorld::default();
+        world.variables.set_int(SCOPE, 2_000_005, 42);
+        world
+            .variables
+            .set_string(3_000_001, "Picture/FaceGraphic_Edy.png");
+        let world = run_to_end(
+            &[
+                // File by string variable S1, at (V5, 8), anchor bottom-right.
+                command(
+                    150,
+                    &[0x4010, 3, 0, 1, 1, 1, 128, 2_000_005, 8, 50, 0, 3_000_001],
+                ),
+                picture(&[0, 4, 0, 2, 3, 2, 255, 0, 0, 100, 0], "Picture/Test.png"),
+            ],
+            world,
+        );
+        let face = world.pictures.get(3).unwrap();
+        assert_eq!(
+            face.source,
+            PictureSource::File("Picture/FaceGraphic_Edy.png".to_owned())
+        );
+        assert_eq!((face.look.x, face.look.y, face.look.opacity), (42, 8, 128));
+        assert_eq!((face.look.zoom_width, face.look.zoom_height), (50, 50));
+        assert_eq!(face.anchor, crate::picture::Anchor::BottomRight);
+        let sheet = world.pictures.get(4).unwrap();
+        assert_eq!((sheet.divisions, sheet.pattern), ((2, 3), 2));
+    }
+
+    #[test]
+    fn leader_position_reads_the_leaders_tile() {
+        let mut world = EventWorld {
+            leader_tile: (7, 11),
+            ..EventWorld::default()
+        };
+        let mut interpreter = EventInterpreter::new();
+        interpreter.start(
+            SCOPE,
+            &[
+                command(124, &[2_000_000, 4096, -2, 2]),
+                command(124, &[2_000_001, 4096, -2, 3]),
+                command(124, &[2_000_002, 4096, -2, 0]),
+                command(124, &[2_000_003, 16384, 1, 2]),
+            ],
+        );
+        interpreter.resume(NONE, &mut world);
+        let v = |n| world.variables.get_int(SCOPE, 2_000_000 + n);
+        assert_eq!((v(0), v(1), v(2), v(3)), (14, 22, 7, 0));
+        let skipped = interpreter.take_unsupported();
+        assert_eq!(skipped.len(), 1);
+        assert_eq!((skipped[0].opcode, skipped[0].index), (124, 3));
+    }
+
+    #[test]
+    fn unsupported_commands_are_reported_once_per_place() {
+        let inner = test_common_event(
+            5,
+            "inner",
+            0,
+            0,
+            None,
+            vec![command(222, &[]), command(103, &[]), command(0, &[])],
+        );
+        let mut world = world_with(vec![inner]);
+        let commands = [
+            command(210, &[500_005, 0]),
+            command(210, &[500_005, 0]),
+            command(999, &[1, 2]),
+            command(150, &[0x0400_0000, 1]),
+        ];
+        let mut interpreter = EventInterpreter::new();
+        interpreter.start(SCOPE, &commands);
+        interpreter.resume(NONE, &mut world);
+        let skipped: Vec<(u32, Option<u32>, usize)> = interpreter
+            .take_unsupported()
+            .into_iter()
+            .map(|u| (u.opcode, u.common_event, u.index))
+            .collect();
+        assert_eq!(skipped, [(222, Some(5), 0), (999, None, 2), (150, None, 3)]);
+        interpreter.start(SCOPE, &commands);
+        interpreter.resume(NONE, &mut world);
+        assert!(
+            interpreter.take_unsupported().is_empty(),
+            "already reported"
+        );
+    }
+
+    fn label(opcode: u32, name: &str) -> EventCommand {
+        EventCommand {
+            str_args: vec![WolfString::new(name)],
+            ..command(opcode, &[])
+        }
+    }
+
+    #[test]
+    fn jumps_go_to_the_named_label() {
+        // CE 63 "Message Window": "Return Point \cself[40]".
+        let body = vec![
+            command(121, &[1_600_040, 2, 0, 0]),
+            label(213, "Return Point \\cself[40]"),
+            label(212, "Return Point 1"),
+            message("one"),
+            label(212, "Return Point 2"),
+            message("two"),
+        ];
+        let events = vec![test_common_event(63, "window", 0, 0, None, body)];
+        assert_eq!(
+            messages_with(&[command(210, &[500_063, 0])], world_with(events)),
+            ["two"]
+        );
+        // Backward out of a loop: the loop is left behind.
+        let commands = [
+            label(212, "top"),
+            command(121, &[2_000_000, 1, 0, 0x100]),
+            command(170, &[]),
+            at(1, command(111, &[1, 2_000_000, 3, 4])),
+            at(1, command(401, &[1])),
+            at(2, label(213, "top")),
+            at(1, command(499, &[])),
+            at(1, command(171, &[])),
+            command(498, &[]),
+            message("done"),
+        ];
+        let (mut interpreter, mut world) = run(&commands);
+        assert_eq!(interpreter.resume(NONE, &mut world), shown("done"));
+        assert_eq!(world.variables.get_int(SCOPE, 2_000_000), 3);
+        // A missing label is skipped and reported.
+        let (mut interpreter, mut world) = run(&[label(213, "nowhere"), message("on")]);
+        assert_eq!(interpreter.resume(NONE, &mut world), shown("on"));
+        assert_eq!(interpreter.take_unsupported().len(), 1);
+    }
+
+    #[test]
+    fn variable_ranges_cover_dest_to_dest_plus_n() {
+        // CE 85: "X, Y, width, height" in tenths, divided by 10.
+        let mut world = EventWorld::default();
+        for (i, v) in [100, 250, 3_000, 75, 9].into_iter().enumerate() {
+            world
+                .variables
+                .set_int(SCOPE, 2_000_022 + i32::try_from(i).unwrap(), v);
+        }
+        let world = run_to_end(&[command(121, &[2_000_022, 10, 0, 0x10400, 3])], world);
+        let v = |n| world.variables.get_int(SCOPE, 2_000_000 + n);
+        assert_eq!([v(22), v(23), v(24), v(25), v(26)], [10, 25, 300, 7, 9]);
+        // Random per variable: CE 74 adds 0..=9 to ten growth rates.
+        let world = run_to_end(
+            &[command(121, &[2_000_033, 0, 9, 0x16100, 9])],
+            EventWorld::default(),
+        );
+        let rolled: Vec<i32> = (33..=42)
+            .map(|n| world.variables.get_int(SCOPE, 2_000_000 + n))
+            .collect();
+        assert!(rolled.iter().all(|r| (0..=9).contains(r)));
+        assert_eq!(world.variables.get_int(SCOPE, 2_000_043), 0);
     }
 }

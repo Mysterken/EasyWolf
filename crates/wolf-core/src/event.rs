@@ -206,7 +206,9 @@ impl EventRunner {
     /// [`Self::map_id`]), and the event resumes on the next tick.
     ///
     /// Map events move along their routes every tick, after the player, also
-    /// while an event runs (provisional, not confirmed in Game.exe).
+    /// while an event runs (provisional, not confirmed in Game.exe). Pictures
+    /// advance last ([`crate::picture::Pictures::tick`]), so a move started
+    /// this tick takes its first step this tick (provisional).
     pub fn tick(
         &mut self,
         player: &mut Player,
@@ -215,8 +217,10 @@ impl EventRunner {
         collision: &MapCollision<'_>,
     ) -> Option<InterpreterSignal> {
         self.sync_actors(events);
+        self.world.leader_tile = (player.tile_x, player.tile_y);
         let signal = self.tick_player(player, input, events, collision);
         self.tick_actors(player, events, collision);
+        self.world.pictures.tick();
         signal
     }
 
@@ -228,19 +232,13 @@ impl EventRunner {
         events: &[WolfMapEvent],
         collision: &MapCollision<'_>,
     ) -> Option<InterpreterSignal> {
-        let pressed = |now: bool, before: bool| now && !before;
-        let control = ControlInput {
-            confirm: pressed(input.action, self.previous.action),
-            cancel: pressed(input.cancel, self.previous.cancel),
-            up: pressed(input.up, self.previous.up),
-            down: pressed(input.down, self.previous.down),
-        };
+        let control = ControlInput::between(input, &self.previous);
         self.previous = *input;
         if self.interpreter.is_running() {
             return self.interpreter.resume(control, &mut self.world);
         }
 
-        if control.confirm && !player.is_moving {
+        if control.pressed.action && !player.is_moving {
             let action = self.find_action_event(events, player);
             if let Some(event) = action.and_then(|i| events.get(i)) {
                 return self.start(event);
