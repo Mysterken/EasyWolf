@@ -1,5 +1,5 @@
 //! Desktop audio through `rodio`: sound effects and looping background
-//! music from the game's `Data` directory.
+//! music (Ogg, or MIDI through a SoundFont) from the game's `Data` directory.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -9,13 +9,22 @@ use std::sync::Arc;
 
 use rodio::source::ChannelVolume;
 use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink, Source};
+use rustysynth::{MidiFile, MidiFileLoopType};
 use wolf_core::{AudioEngine, BgmTrack, SoundEffect};
+
+use crate::midi::{MidiSource, SoundFontLoader, find_soundfont};
 
 /// Decoded files kept in memory; the cache is emptied when it grows past this.
 pub const SOUND_CACHE_LIMIT: usize = 64;
 
 /// Encoded file bytes, shared between plays.
 type SoundBytes = Arc<[u8]>;
+
+/// A looping music track ready for a sink.
+pub type BgmSource = Box<dyn Source<Item = f32> + Send>;
+
+/// Key of the warning given when MIDI music has no SoundFont.
+const NO_SOUNDFONT: &str = "<no SoundFont>";
 
 /// An open output device.
 struct Output {
@@ -31,14 +40,19 @@ pub struct DesktopAudio {
     data_dir: Option<PathBuf>,
     output: Option<Output>,
     cache: RefCell<HashMap<PathBuf, SoundBytes>>,
-    /// Files already reported as unplayable, so each is reported once.
+    /// Synthesizes MIDI music; `None` skips it.
+    soundfont: Option<SoundFontLoader>,
+    /// Warnings already given (unplayable files by name), so each is given
+    /// once.
     reported: RefCell<HashSet<String>>,
 }
 
 impl DesktopAudio {
     /// Opens the default output device; without one, logs a warning and
-    /// stays silent.
+    /// stays silent. MIDI music uses the SoundFont [`find_soundfont`] finds,
+    /// loaded when the first MIDI track plays.
     pub fn new(data_dir: Option<PathBuf>) -> Self {
+        let soundfont = find_soundfont(data_dir.as_deref());
         let output = match OutputStream::try_default() {
             Ok((stream, handle)) => Some(Output {
                 _stream: stream,
@@ -52,22 +66,37 @@ impl DesktopAudio {
         };
         Self {
             output,
-            ..Self::silent(data_dir)
+            ..Self::silent(data_dir).with_soundfont(soundfont)
         }
     }
 
-    /// Resolves and decodes files but never opens a device.
+    /// Resolves and decodes files but never opens a device; MIDI is skipped
+    /// until [`DesktopAudio::with_soundfont`] names a SoundFont.
     pub fn silent(data_dir: Option<PathBuf>) -> Self {
         Self {
             data_dir,
             output: None,
             cache: RefCell::new(HashMap::new()),
+            soundfont: None,
             reported: RefCell::new(HashSet::new()),
+        }
+    }
+
+    /// Synthesizes MIDI with the SoundFont at `path` (read on first use).
+    pub fn with_soundfont(self, path: Option<PathBuf>) -> Self {
+        Self {
+            soundfont: path.map(SoundFontLoader::new),
+            ..self
         }
     }
 
     pub fn has_output(&self) -> bool {
         self.output.is_some()
+    }
+
+    /// The SoundFont MIDI music uses, if any.
+    pub fn soundfont_path(&self) -> Option<&Path> {
+        self.soundfont.as_ref().map(SoundFontLoader::path)
     }
 
     /// The file `relative` names: `Data/<relative>` (WOLF `\\` separators
@@ -82,7 +111,7 @@ impl DesktopAudio {
     }
 
     /// The decoded file at `relative`, or `None` (reported once) when it is
-    /// missing, MIDI, or not a supported format.
+    /// missing or not a format `rodio` decodes (MIDI included).
     pub fn decode(&self, relative: &str, fallback: &str) -> Option<Decoder<Cursor<SoundBytes>>> {
         let bytes = self.bytes(relative, fallback)?;
         Decoder::new(Cursor::new(bytes))
@@ -90,12 +119,56 @@ impl DesktopAudio {
             .ok()
     }
 
-    /// File bytes, cached.
-    fn bytes(&self, relative: &str, fallback: &str) -> Option<SoundBytes> {
-        if is_midi(relative) {
-            self.report(relative, "MIDI playback is not supported");
+    /// `bgm` as a looping source with its volume and pitch, or `None`
+    /// (reported once) when it cannot play. MIDI without a SoundFont gives
+    /// one warning for all tracks.
+    pub fn bgm_source(&self, bgm: &BgmTrack) -> Option<BgmSource> {
+        let source: BgmSource = if is_midi(&bgm.file) {
+            Box::new(self.midi(&bgm.file)?)
+        } else {
+            let bytes = self.bytes(&bgm.file, "BGM")?;
+            match Decoder::new_looped(Cursor::new(bytes)) {
+                Ok(looped) => Box::new(looped.convert_samples()),
+                Err(error) => {
+                    self.report(&bgm.file, &error.to_string());
+                    return None;
+                }
+            }
+        };
+        Some(Box::new(source.amplify(bgm.volume).speed(bgm.pitch)))
+    }
+
+    /// The MIDI file at `relative` as a looping source. WOLF plays MIDI
+    /// through `GuruGuruSMF4.dll` with its loop flag, and CC #111 marks the loop
+    /// start, as in RPG Maker (A6).
+    fn midi(&self, relative: &str) -> Option<MidiSource> {
+        let Some(loader) = &self.soundfont else {
+            self.warn_once(
+                NO_SOUNDFONT,
+                &format!(
+                    "no SoundFont found; MIDI music is skipped (set {} to a .sf2 file)",
+                    crate::midi::SOUNDFONT_ENV
+                ),
+            );
+            return None;
+        };
+        if loader.failed() {
             return None;
         }
+        let midi = self.parse_midi(relative)?;
+        Some(MidiSource::new(Arc::new(midi), loader.slot(), true))
+    }
+
+    /// The MIDI file at `relative`, with CC #111 as its loop start.
+    fn parse_midi(&self, relative: &str) -> Option<MidiFile> {
+        let bytes = self.bytes(relative, "BGM")?;
+        MidiFile::new_with_loop_type(&mut Cursor::new(&bytes[..]), MidiFileLoopType::RpgMaker)
+            .map_err(|error| self.report(relative, &error.to_string()))
+            .ok()
+    }
+
+    /// File bytes, cached.
+    fn bytes(&self, relative: &str, fallback: &str) -> Option<SoundBytes> {
         let Some(path) = self.resolve(relative, fallback) else {
             self.report(relative, "file not found");
             return None;
@@ -116,8 +189,12 @@ impl DesktopAudio {
     }
 
     fn report(&self, file: &str, reason: &str) {
-        if self.reported.borrow_mut().insert(file.to_owned()) {
-            eprintln!("warning: cannot play {file}: {reason}");
+        self.warn_once(file, &format!("cannot play {file}: {reason}"));
+    }
+
+    fn warn_once(&self, key: &str, message: &str) {
+        if self.reported.borrow_mut().insert(key.to_owned()) {
+            eprintln!("warning: {message}");
         }
     }
 }
@@ -146,16 +223,12 @@ impl AudioEngine for DesktopAudio {
             return;
         };
         self.stop_bgm();
-        let Some(bytes) = self.bytes(&bgm.file, "BGM") else {
+        let Some(source) = self.bgm_source(bgm) else {
             return;
-        };
-        let looped = match Decoder::new_looped(Cursor::new(bytes)) {
-            Ok(looped) => looped,
-            Err(error) => return self.report(&bgm.file, &error.to_string()),
         };
         match Sink::try_new(&output.handle) {
             Ok(sink) => {
-                sink.append(looped.amplify(bgm.volume).speed(bgm.pitch));
+                sink.append(source);
                 *output.bgm.borrow_mut() = Some(sink);
             }
             Err(error) => self.report(&bgm.file, &error.to_string()),
@@ -241,6 +314,52 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    fn track(file: &str) -> BgmTrack {
+        BgmTrack {
+            file: file.to_owned(),
+            volume: 1.0,
+            pitch: 1.0,
+        }
+    }
+
+    #[test]
+    fn midi_without_a_soundfont_warns_once_for_all_tracks() {
+        let dir = std::env::temp_dir().join(format!("easywolf-midi-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("BGM")).unwrap();
+        std::fs::write(dir.join("BGM/A.mid"), crate::midi::tests::one_note_midi()).unwrap();
+        let audio = DesktopAudio::silent(Some(dir.clone()));
+        assert_eq!(audio.soundfont_path(), None);
+        assert!(audio.bgm_source(&track("BGM/A.mid")).is_none());
+        assert!(audio.bgm_source(&track("BGM/B.mid")).is_none());
+        audio.play_bgm(&track("BGM/A.mid"));
+        assert_eq!(
+            audio.reported.borrow().iter().collect::<Vec<_>>(),
+            [NO_SOUNDFONT]
+        );
+        // Ogg is unaffected: a missing file is its own warning.
+        assert!(audio.bgm_source(&track("BGM/C.ogg")).is_none());
+        assert_eq!(audio.reported.borrow().len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn midi_with_a_soundfont_becomes_a_stereo_source() {
+        let dir = std::env::temp_dir().join(format!("easywolf-midi-sf-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("BGM")).unwrap();
+        std::fs::write(dir.join("BGM/A.mid"), crate::midi::tests::one_note_midi()).unwrap();
+        std::fs::write(dir.join("BGM/Bad.mid"), b"MThd").unwrap();
+        // The SoundFont is read in the background; a missing one only
+        // ends the source once the load fails.
+        let missing = dir.join("missing.sf2");
+        let audio = DesktopAudio::silent(Some(dir.clone())).with_soundfont(Some(missing.clone()));
+        assert_eq!(audio.soundfont_path(), Some(missing.as_path()));
+        let source = audio.bgm_source(&track("A.mid")).expect("MIDI source");
+        assert_eq!((source.channels(), source.sample_rate()), (2, 44_100));
+        assert!(audio.bgm_source(&track("BGM/Bad.mid")).is_none());
+        assert!(audio.reported.borrow().contains("BGM/Bad.mid"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn resolves_files_relative_to_data_or_their_folder() {
         let Some(dir) = sample_data() else {
@@ -282,5 +401,59 @@ mod tests {
         // Decoded twice, read once: the second comes from the cache.
         audio.decode("SE/System_Get2_wolf.ogg", "SE").unwrap();
         assert_eq!(audio.cache.borrow().len(), 4);
+    }
+
+    #[test]
+    fn ogg_bgm_loops_with_volume_and_pitch() {
+        let Some(dir) = sample_data() else {
+            return;
+        };
+        let audio = DesktopAudio::silent(Some(dir));
+        let source = audio
+            .bgm_source(&BgmTrack {
+                file: "SE/System_Get2_wolf.ogg".to_owned(),
+                volume: 0.5,
+                pitch: 2.0,
+            })
+            .expect("Ogg source");
+        assert_eq!(source.total_duration(), None, "looped");
+        assert!(source.take(44_100 * 2 * 5).count() == 44_100 * 2 * 5);
+    }
+
+    #[test]
+    fn sample_game_midi_tracks_parse_and_the_town_theme_renders() {
+        let Some(dir) = sample_data() else {
+            return;
+        };
+        // Every track parses with CC #111 loop starts.
+        let audio = DesktopAudio::silent(Some(dir.clone()));
+        let mut tracks = 0;
+        for entry in std::fs::read_dir(dir.join("BGM")).unwrap() {
+            let name = entry.unwrap().file_name().into_string().unwrap();
+            if is_midi(&name) {
+                assert!(audio.parse_midi(&format!("BGM/{name}")).is_some(), "{name}");
+                tracks += 1;
+            }
+        }
+        assert_eq!(tracks, 72);
+        assert!(audio.reported.borrow().is_empty());
+
+        // SampleMapA's track (Map Settings): one second of music.
+        let Some(soundfont) = crate::midi::tests::test_soundfont() else {
+            return;
+        };
+        let midi = audio.parse_midi("BGM/Town05_Kagamiyomi.mid").unwrap();
+        let source = MidiSource::new(
+            Arc::new(midi),
+            crate::midi::tests::loaded_slot(soundfont),
+            true,
+        );
+        // The first bar (1 s at 120 BPM) only sets the instruments up; the
+        // notes start with the CC #111 loop start at tick 960.
+        let second: Vec<f32> = source.skip(44_100 * 2).take(44_100 * 2).collect();
+        assert_eq!(second.len(), 44_100 * 2);
+        let peak = second.iter().fold(0.0_f32, |peak, s| peak.max(s.abs()));
+        assert!(peak > 0.01, "peak {peak}");
+        assert!(second.iter().all(|s| s.is_finite()));
     }
 }

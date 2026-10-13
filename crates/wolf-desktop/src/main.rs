@@ -9,6 +9,7 @@ mod asset_loader;
 mod audio;
 mod engine;
 mod input_map;
+mod midi;
 mod scaler;
 mod timestep;
 
@@ -76,6 +77,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "none (silent)"
         }
     );
+    match audio.soundfont_path() {
+        Some(path) => println!("  SoundFont:   {}", path.display()),
+        None => println!("  SoundFont:   none found (MIDI music skipped)"),
+    }
     host.set_audio(Box::new(audio));
     let mut app = DesktopApp::new(host, title, fps, DEFAULT_SCALE);
     EventLoop::new()?.run_app(&mut app)?;

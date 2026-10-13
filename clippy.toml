@@ -1,0 +1,3 @@
+# Proper names that doc comments may write without backticks; ".." keeps
+# clippy's defaults.
+doc-valid-idents = ["SoundFont", ".."]
