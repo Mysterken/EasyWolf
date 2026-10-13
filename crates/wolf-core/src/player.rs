@@ -128,24 +128,24 @@ impl Player {
 
     /// Faces `direction` and starts a step if the way is open; a blocked step
     /// turns the player in place. A blocked diagonal slides along whichever
-    /// of its cardinal parts is open (vertical first), facing that way.
+    /// of its cardinal parts is open (vertical first), still facing the
+    /// diagonal (Game.exe walks the diagonal sprite along the wall).
     fn try_step<C: CollisionWorld>(&mut self, direction: Direction, run: bool, collision: &C) {
         self.facing = direction;
         let slides = direction
             .components()
             .map(|(horizontal, vertical)| [vertical, horizontal]);
         let mut candidates = std::iter::once(direction).chain(slides.into_iter().flatten());
-        let Some((step, target_x, target_y)) = candidates.find_map(|step| {
+        let Some((target_x, target_y)) = candidates.find_map(|step| {
             let (dx, dy) = step.to_delta();
             let target_x = self.tile_x.checked_add(dx)?;
             let target_y = self.tile_y.checked_add(dy)?;
             collision
                 .is_passable(self.tile_x, self.tile_y, step)
-                .then_some((step, target_x, target_y))
+                .then_some((target_x, target_y))
         }) else {
             return;
         };
-        self.facing = step;
         self.target_x = target_x;
         self.target_y = target_y;
         self.is_moving = true;
@@ -497,7 +497,8 @@ mod tests {
 
     #[test]
     fn blocked_diagonals_slide_along_the_open_axis() {
-        // Down-right of (3, 3) is a wall: slide down (vertical first).
+        // Down-right of (3, 3) is a wall: slide down (vertical first), still
+        // facing the diagonal, as Game.exe draws the diagonal walk sprite.
         let world = Grid {
             walls: vec![(4, 4)],
             ..open_grid()
@@ -505,7 +506,7 @@ mod tests {
         let mut player = Player::new(3, 3);
         ticks(&mut player, hold(Direction::DownRight), 1, &world);
         assert_eq!((player.target_x, player.target_y), (3, 4));
-        assert_eq!(player.facing, Direction::Down);
+        assert_eq!(player.facing, Direction::DownRight);
         // The vertical part blocked too: slide right.
         let world = Grid {
             walls: vec![(4, 4), (3, 4)],
@@ -514,7 +515,7 @@ mod tests {
         let mut player = Player::new(3, 3);
         ticks(&mut player, hold(Direction::DownRight), 1, &world);
         assert_eq!((player.target_x, player.target_y), (4, 3));
-        assert_eq!(player.facing, Direction::Right);
+        assert_eq!(player.facing, Direction::DownRight);
         // Everything blocked: turn to face the diagonal in place.
         let world = Grid {
             walls: vec![(4, 4), (3, 4), (4, 3)],
@@ -545,12 +546,12 @@ mod tests {
         let mut player = Player::new(0, 0);
         ticks(&mut player, hold(Direction::DownRight), 1, &world);
         assert_eq!((player.target_x, player.target_y), (0, 1));
-        assert_eq!(player.facing, Direction::Down);
+        assert_eq!(player.facing, Direction::DownRight);
         // Up-left from (1, 1) slides left, never through (1, 0).
         let mut player = Player::new(1, 1);
         ticks(&mut player, hold(Direction::UpLeft), 1, &world);
         assert_eq!((player.target_x, player.target_y), (0, 1));
-        assert_eq!(player.facing, Direction::Left);
+        assert_eq!(player.facing, Direction::UpLeft);
     }
 
     #[test]
