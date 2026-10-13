@@ -529,6 +529,31 @@ mod tests {
     }
 
     #[test]
+    fn diagonals_never_cut_across_a_wall_corner() {
+        // A wall right of (0, 0); its down-right neighbour (1, 1) is floor.
+        const FLOOR: u32 = 1;
+        const WALL: u32 = 2;
+        #[rustfmt::skip]
+        let ground = [
+            FLOOR, WALL, FLOOR,
+            FLOOR, FLOOR, FLOOR,
+        ];
+        let m = map(3, 2, &[&ground, &[0; 6], &[u32::MAX; 6]]);
+        let t = tileset(&[(WALL, ALL_BLOCKED)]);
+        let world = MapCollision::new(&m, &t);
+        // Down-right slides down instead of crossing the wall's corner.
+        let mut player = Player::new(0, 0);
+        ticks(&mut player, hold(Direction::DownRight), 1, &world);
+        assert_eq!((player.target_x, player.target_y), (0, 1));
+        assert_eq!(player.facing, Direction::Down);
+        // Up-left from (1, 1) slides left, never through (1, 0).
+        let mut player = Player::new(1, 1);
+        ticks(&mut player, hold(Direction::UpLeft), 1, &world);
+        assert_eq!((player.target_x, player.target_y), (0, 1));
+        assert_eq!(player.facing, Direction::Left);
+    }
+
+    #[test]
     fn corner_squeezes_stop_diagonal_movement() {
         // Walls left of and below (1, 0); its down-left neighbour (0, 1) is
         // floor, but the two wall corners meet between them.
