@@ -1,0 +1,563 @@
+//! Map events as moving characters: position, facing, options and the
+//! custom move route of their active page.
+//!
+//! Route command IDs follow the editor's route command table,
+//! which matches the community `wolfrpg-map-parser` where both name a
+//! command. Route option bits: [`ROUTE_REPEAT`], [`ROUTE_SKIP`].
+
+use wolf_parsers::RouteCommand;
+use wolf_parsers::map::{WolfEventPage, WolfMapEvent, page_options};
+
+use crate::animation::idle_column;
+use crate::collision::{CollisionWorld, MapCollision};
+use crate::direction::Direction;
+use crate::path::auto_move_step;
+use crate::player::Player;
+
+/// Page move type running [`WolfEventPage::route`] ("Custom").
+pub const MOVE_TYPE_CUSTOM: u8 = 1;
+
+/// Route option: start over after the last command ("Repeat Actions").
+pub const ROUTE_REPEAT: u8 = 0x01;
+/// Route option: a move that cannot be made is dropped instead of retried
+/// ("Skip Impossible Moves"). The Sample Game's one-off routes (boot speed,
+/// title spin, Field Guy's hop) all have only this bit, so `0x02` cannot be
+/// "Repeat"; the looping Goblin patrol has only `0x01`.
+pub const ROUTE_SKIP: u8 = 0x02;
+
+/// Route command IDs (the editor's table order).
+pub mod route {
+    /// `0..=7`: move down, left, right, up, down-left, down-right, up-left,
+    /// up-right.
+    pub const MOVE_FIRST: u8 = 0;
+    pub const MOVE_LAST: u8 = 7;
+    /// `8..=15`: face, same order.
+    pub const FACE_FIRST: u8 = 8;
+    pub const FACE_LAST: u8 = 15;
+    pub const MOVE_TOWARD_LEADER: u8 = 17;
+    pub const MOVE_AWAY_FROM_LEADER: u8 = 18;
+    pub const STEP_FORWARD: u8 = 19;
+    pub const STEP_BACKWARD: u8 = 20;
+    pub const TURN_RIGHT: u8 = 22;
+    pub const TURN_LEFT: u8 = 23;
+    pub const FACE_TOWARD_LEADER: u8 = 26;
+    pub const FACE_AWAY_FROM_LEADER: u8 = 27;
+    pub const SET_MOVE_SPEED: u8 = 29;
+    pub const SET_MOVE_FREQUENCY: u8 = 30;
+    pub const SET_ANIMATION_FREQUENCY: u8 = 31;
+    /// `32..=41`: idle animation on / off, walk animation on / off, fixed
+    /// direction on / off, pass-through on / off, above characters on / off.
+    pub const OPTION_FIRST: u8 = 32;
+    pub const OPTION_LAST: u8 = 41;
+    pub const WAIT: u8 = 47;
+    /// One step toward a position.
+    pub const APPROACH_POSITION: u8 = 54;
+    /// Auto Move to a position: walks a path until it arrives.
+    pub const AUTO_MOVE_POSITION: u8 = 60;
+}
+
+/// Ticks per tile by move speed `0..=6` ("0: Slowest" .. "6: Fastest").
+/// Provisional: standard (3) matches the hero's 8-tick walk; the doubling
+/// per level is not confirmed.
+const MOVE_SPEED_TICKS: [u8; 7] = [64, 32, 16, 8, 4, 2, 1];
+/// Ticks between route commands by move frequency `0..=6` ("0: Every
+/// Frame" .. "6: Extra Long"). Provisional beyond `0`, the only value the
+/// Sample Game's routes use.
+const MOVE_FREQUENCY_TICKS: [u32; 7] = [0, 4, 8, 16, 32, 64, 128];
+
+/// Movement directions of route commands `0..=7` and `8..=15`.
+const ROUTE_DIRECTIONS: [Direction; 8] = [
+    Direction::Down,
+    Direction::Left,
+    Direction::Right,
+    Direction::Up,
+    Direction::DownLeft,
+    Direction::DownRight,
+    Direction::UpLeft,
+    Direction::UpRight,
+];
+
+/// What a route command needs from the world around the actor.
+pub struct RouteContext<'a, C> {
+    /// The map's tiles, for Auto Move paths.
+    pub map: &'a MapCollision<'a>,
+    /// Tiles plus every other solid character, for actual steps.
+    pub world: &'a C,
+    /// The player's tile ("the leader").
+    pub leader: (i32, i32),
+}
+
+/// A map event's live state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EventActor {
+    /// Position, facing, steps and walk animation.
+    pub body: Player,
+    /// Index of the page the settings below come from.
+    pub page: Option<usize>,
+    /// [`page_options`] bits, changed by route commands.
+    pub options: u8,
+    pub animation_frequency: u8,
+    pub move_speed: u8,
+    pub move_frequency: u8,
+    route_index: usize,
+    wait: u32,
+    finished: bool,
+}
+
+impl EventActor {
+    /// `event` at rest on its map position; its page is chosen later with
+    /// [`Self::show_page`].
+    pub fn new(event: &WolfMapEvent) -> Self {
+        Self {
+            body: Player::new(event.x, event.y),
+            page: None,
+            options: 0,
+            animation_frequency: 3,
+            move_speed: 3,
+            move_frequency: 3,
+            route_index: 0,
+            wait: 0,
+            finished: false,
+        }
+    }
+
+    /// Switches to page `index` (`page` being that page): a new page brings
+    /// its facing, options and speeds and restarts its route. The position
+    /// is kept. The same page again changes nothing.
+    pub fn show_page(&mut self, index: Option<usize>, page: Option<&WolfEventPage>) {
+        if index == self.page {
+            return;
+        }
+        self.page = index;
+        self.route_index = 0;
+        self.wait = 0;
+        self.finished = false;
+        if let Some(page) = page {
+            self.body.facing = Direction::from_numpad(page.direction).unwrap_or(Direction::Down);
+            self.options = page.flags;
+            self.animation_frequency = page.animation_frequency();
+            self.move_speed = page.move_speed();
+            self.move_frequency = page.move_frequency();
+        }
+    }
+
+    pub fn has_option(&self, option: u8) -> bool {
+        self.options & option != 0
+    }
+
+    /// Whether the player and other events cannot walk through the actor
+    /// shown as `page`: it shows a graphic and is not pass-through.
+    pub fn is_solid(&self, page: &WolfEventPage) -> bool {
+        page.has_graphic() && !self.has_option(page_options::PASS_THROUGH)
+    }
+
+    /// Tiles the actor occupies: its tile, and its target while stepping.
+    pub fn occupied_tiles(&self) -> impl Iterator<Item = (i32, i32)> {
+        let here = (self.body.tile_x, self.body.tile_y);
+        let target = (self.body.target_x, self.body.target_y);
+        std::iter::once(here).chain((self.body.is_moving && target != here).then_some(target))
+    }
+
+    /// The sheet column to draw on tick `tick` for `page`: the walk cycle
+    /// while stepping with "Walk Animation", the idle cycle while standing
+    /// with "Idle Animation", else the page's frame.
+    pub fn sheet_column(&self, page: &WolfEventPage, tick: u64) -> usize {
+        if self.body.is_moving {
+            if self.has_option(page_options::WALK_ANIMATION) {
+                return self.body.animation_column();
+            }
+        } else if self.has_option(page_options::IDLE_ANIMATION) {
+            return idle_column(self.animation_frequency, tick);
+        }
+        usize::from(page.frame)
+    }
+
+    /// Advances one tick: a step under way moves on; at rest on a tile, a
+    /// "Custom" page runs its route, at most one command per tick, then
+    /// waits per its move frequency.
+    pub fn tick<C: CollisionWorld>(&mut self, page: &WolfEventPage, context: &RouteContext<'_, C>) {
+        if self.body.is_moving {
+            if !self.body.advance_step() {
+                return;
+            }
+            self.body.reset_animation();
+        }
+        if page.move_type != MOVE_TYPE_CUSTOM || self.finished {
+            return;
+        }
+        if self.wait > 0 {
+            self.wait -= 1;
+            return;
+        }
+        let Some(command) = page.route.get(self.route_index) else {
+            self.end_of_route(page.route_flags);
+            return;
+        };
+        if self.run(command, page.route_flags, context) {
+            self.route_index += 1;
+            let level = usize::from(self.move_frequency).min(MOVE_FREQUENCY_TICKS.len() - 1);
+            self.wait = self.wait.max(MOVE_FREQUENCY_TICKS[level]);
+            if self.route_index >= page.route.len() {
+                self.end_of_route(page.route_flags);
+            }
+        }
+    }
+
+    fn end_of_route(&mut self, flags: u8) {
+        if flags & ROUTE_REPEAT != 0 {
+            self.route_index = 0;
+        } else {
+            self.finished = true;
+        }
+    }
+
+    /// Runs `command`; true when it is done and the route moves on.
+    fn run<C: CollisionWorld>(
+        &mut self,
+        command: &RouteCommand,
+        flags: u8,
+        context: &RouteContext<'_, C>,
+    ) -> bool {
+        let arg = |i: usize| command.args.get(i).copied().unwrap_or(0);
+        let here = (self.body.tile_x, self.body.tile_y);
+        match command.id {
+            route::MOVE_FIRST..=route::MOVE_LAST => {
+                let direction = ROUTE_DIRECTIONS[usize::from(command.id - route::MOVE_FIRST)];
+                self.step(direction, flags, context)
+            }
+            route::FACE_FIRST..=route::FACE_LAST => {
+                self.face(ROUTE_DIRECTIONS[usize::from(command.id - route::FACE_FIRST)]);
+                true
+            }
+            route::MOVE_TOWARD_LEADER | route::MOVE_AWAY_FROM_LEADER => {
+                let Some(toward) = toward(here, context.leader) else {
+                    return true;
+                };
+                let direction = if command.id == route::MOVE_TOWARD_LEADER {
+                    toward
+                } else {
+                    toward.opposite()
+                };
+                self.step(direction, flags, context)
+            }
+            route::STEP_FORWARD => self.step(self.body.facing, flags, context),
+            route::STEP_BACKWARD => {
+                let facing = self.body.facing;
+                let done = self.step(facing.opposite(), flags, context);
+                self.body.facing = facing;
+                done
+            }
+            route::TURN_RIGHT | route::TURN_LEFT => {
+                let (dx, dy) = self.body.facing.to_delta();
+                // Screen y points down: a right turn maps (dx, dy) to (-dy, dx).
+                let turned = if command.id == route::TURN_RIGHT {
+                    Direction::from_delta(-dy, dx)
+                } else {
+                    Direction::from_delta(dy, -dx)
+                };
+                if let Some(direction) = turned {
+                    self.face(direction);
+                }
+                true
+            }
+            route::FACE_TOWARD_LEADER | route::FACE_AWAY_FROM_LEADER => {
+                if let Some(direction) = toward(here, context.leader) {
+                    self.face(if command.id == route::FACE_TOWARD_LEADER {
+                        direction
+                    } else {
+                        direction.opposite()
+                    });
+                }
+                true
+            }
+            route::SET_MOVE_SPEED => {
+                self.move_speed = level(arg(0));
+                true
+            }
+            route::SET_MOVE_FREQUENCY => {
+                self.move_frequency = level(arg(0));
+                true
+            }
+            route::SET_ANIMATION_FREQUENCY => {
+                self.animation_frequency = level(arg(0));
+                true
+            }
+            route::OPTION_FIRST..=route::OPTION_LAST => {
+                let index = command.id - route::OPTION_FIRST;
+                let option = [
+                    page_options::IDLE_ANIMATION,
+                    page_options::WALK_ANIMATION,
+                    page_options::FIXED_DIRECTION,
+                    page_options::PASS_THROUGH,
+                    page_options::ABOVE_CHARACTERS,
+                ][usize::from(index / 2)];
+                if index.is_multiple_of(2) {
+                    self.options |= option;
+                } else {
+                    self.options &= !option;
+                }
+                true
+            }
+            route::WAIT => {
+                self.wait = u32::try_from(arg(0)).unwrap_or(0);
+                true
+            }
+            route::APPROACH_POSITION => match toward(here, (arg(0), arg(1))) {
+                Some(direction) => self.step(direction, flags, context),
+                None => true,
+            },
+            route::AUTO_MOVE_POSITION => {
+                let goal = (arg(0), arg(1));
+                if here == goal {
+                    return true;
+                }
+                let moved = auto_move_step(context.map, here, goal)
+                    .is_some_and(|direction| self.try_step(direction, context));
+                // Runs until it arrives; only "Skip" drops a stuck one.
+                !moved && flags & ROUTE_SKIP != 0
+            }
+            // Not implemented yet (random moves, jumps, variables, sprite,
+            // opacity, sound, patterns, half-tile movement, height, approach
+            // event): skipped.
+            _ => true,
+        }
+    }
+
+    /// Turns to `direction` unless the direction is fixed.
+    fn face(&mut self, direction: Direction) {
+        if !self.has_option(page_options::FIXED_DIRECTION) {
+            self.body.facing = direction;
+        }
+    }
+
+    /// A one-tile move command: turns and steps. Done when the step started,
+    /// or when it cannot and "Skip" is on; otherwise it is retried.
+    fn step<C: CollisionWorld>(
+        &mut self,
+        direction: Direction,
+        flags: u8,
+        context: &RouteContext<'_, C>,
+    ) -> bool {
+        self.try_step(direction, context) || flags & ROUTE_SKIP != 0
+    }
+
+    fn try_step<C: CollisionWorld>(
+        &mut self,
+        direction: Direction,
+        context: &RouteContext<'_, C>,
+    ) -> bool {
+        self.face(direction);
+        let level = usize::from(self.move_speed).min(MOVE_SPEED_TICKS.len() - 1);
+        self.body
+            .begin_step(direction, MOVE_SPEED_TICKS[level], context.world)
+    }
+}
+
+/// A route setting value clamped to `0..=6`.
+fn level(value: i32) -> u8 {
+    u8::try_from(value.clamp(0, 6)).unwrap_or(3)
+}
+
+/// The cardinal direction from `from` toward `to` along the longer axis
+/// (vertical on ties); `None` when they are the same tile. Provisional:
+/// the axis choice is not confirmed in Game.exe.
+fn toward(from: (i32, i32), to: (i32, i32)) -> Option<Direction> {
+    let dx = i64::from(to.0) - i64::from(from.0);
+    let dy = i64::from(to.1) - i64::from(from.1);
+    if dx == 0 && dy == 0 {
+        None
+    } else if dx.abs() > dy.abs() {
+        Some(if dx > 0 {
+            Direction::Right
+        } else {
+            Direction::Left
+        })
+    } else {
+        Some(if dy > 0 {
+            Direction::Down
+        } else {
+            Direction::Up
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{map, test_event, tileset};
+    use pretty_assertions::assert_eq;
+    use wolf_parsers::WolfMap;
+    use wolf_parsers::WolfTileSet;
+    use wolf_parsers::tileset::passability::ALL_BLOCKED;
+
+    /// A 9 x 9 open floor with a wall at (4, 4).
+    fn floor() -> (WolfMap, WolfTileSet) {
+        let mut tiles = vec![0; 81];
+        tiles[4 * 9 + 4] = 1;
+        (map(9, 9, &[&tiles]), tileset(&[(1, ALL_BLOCKED)]))
+    }
+
+    fn cmd(id: u8, args: &[i32]) -> RouteCommand {
+        RouteCommand {
+            id,
+            args: args.to_vec(),
+        }
+    }
+
+    /// An event at `(x, y)` whose page runs `route` with `flags`, every
+    /// frame (move frequency 0).
+    fn walker(x: i32, y: i32, route: Vec<RouteCommand>, flags: u8) -> (WolfMapEvent, EventActor) {
+        let mut event = test_event(0, x, y, 0, Vec::new());
+        let page = &mut event.pages[0];
+        page.graphic_name = wolf_parsers::WolfString::new("CharaChip/Npc.png");
+        (page.move_type, page.route, page.route_flags) = (MOVE_TYPE_CUSTOM, route, flags);
+        page.movement_settings = [3, 3, 0];
+        let mut actor = EventActor::new(&event);
+        actor.show_page(Some(0), event.pages.first());
+        (event, actor)
+    }
+
+    fn run(actor: &mut EventActor, event: &WolfMapEvent, leader: (i32, i32), ticks: usize) {
+        let (m, t) = floor();
+        let tiles = MapCollision::new(&m, &t);
+        let context = RouteContext {
+            map: &tiles,
+            world: &tiles,
+            leader,
+        };
+        for _ in 0..ticks {
+            actor.tick(&event.pages[0], &context);
+        }
+    }
+
+    fn at(actor: &EventActor) -> (i32, i32) {
+        (actor.body.tile_x, actor.body.tile_y)
+    }
+
+    #[test]
+    fn faces_the_leader_every_frame() {
+        // Menu Man and Taiga: "Face Toward Leader", repeat + skip.
+        let (event, mut actor) = walker(4, 2, vec![cmd(26, &[])], 0x03);
+        for (leader, facing) in [
+            ((4, 6), Direction::Down),
+            ((1, 2), Direction::Left),
+            ((8, 3), Direction::Right),
+            ((4, 0), Direction::Up),
+        ] {
+            run(&mut actor, &event, leader, 1);
+            assert_eq!(actor.body.facing, facing, "leader at {leader:?}");
+            assert_eq!(at(&actor), (4, 2), "never moves");
+        }
+    }
+
+    #[test]
+    fn moves_take_move_speed_ticks_and_routes_repeat() {
+        // Right, then left, repeating: at speed 3 each step takes 8 ticks.
+        let (event, mut actor) = walker(1, 1, vec![cmd(2, &[]), cmd(1, &[])], ROUTE_REPEAT);
+        run(&mut actor, &event, (8, 8), 1);
+        assert!(actor.body.is_moving);
+        assert_eq!(actor.body.facing, Direction::Right);
+        run(&mut actor, &event, (8, 8), 8);
+        assert_eq!(at(&actor), (2, 1));
+        assert_eq!(actor.body.facing, Direction::Left, "next step began");
+        run(&mut actor, &event, (8, 8), 8);
+        assert_eq!(at(&actor), (1, 1));
+        run(&mut actor, &event, (8, 8), 8);
+        assert_eq!(at(&actor), (2, 1), "started over");
+    }
+
+    #[test]
+    fn blocked_moves_wait_unless_skipped() {
+        // (4, 4) is a wall: moving right from (3, 4) is impossible.
+        let route = vec![cmd(2, &[]), cmd(3, &[])];
+        let (event, mut actor) = walker(3, 4, route.clone(), 0);
+        run(&mut actor, &event, (8, 8), 20);
+        assert_eq!((at(&actor), actor.body.is_moving), ((3, 4), false), "stuck");
+        let (event, mut actor) = walker(3, 4, route, ROUTE_SKIP);
+        run(&mut actor, &event, (8, 8), 2);
+        assert_eq!(
+            (actor.body.target_x, actor.body.target_y),
+            (3, 3),
+            "skipped to up"
+        );
+    }
+
+    #[test]
+    fn waits_count_frames() {
+        // "Wait 5": five idle ticks after its own, then the next command.
+        let (event, mut actor) = walker(1, 1, vec![cmd(47, &[5]), cmd(3, &[])], 0);
+        run(&mut actor, &event, (8, 8), 6);
+        assert!(!actor.body.is_moving);
+        run(&mut actor, &event, (8, 8), 1);
+        assert!(actor.body.is_moving);
+    }
+
+    #[test]
+    fn auto_move_walks_around_walls_to_the_goal() {
+        // From (4, 6) to (4, 2): the wall at (4, 4) forces a detour.
+        let (event, mut actor) = walker(4, 6, vec![cmd(60, &[4, 2]), cmd(9, &[])], 0);
+        run(&mut actor, &event, (0, 0), 6 * 8 + 2);
+        assert_eq!(at(&actor), (4, 2));
+        assert_eq!(actor.body.facing, Direction::Left, "then the next command");
+    }
+
+    #[test]
+    fn route_options_and_fixed_direction() {
+        // Fixed direction on, then a move: walks right still facing down.
+        let (event, mut actor) = walker(1, 1, vec![cmd(36, &[]), cmd(2, &[]), cmd(38, &[])], 0);
+        run(&mut actor, &event, (8, 8), 2);
+        assert_eq!(
+            (actor.body.target_x, actor.body.facing),
+            (2, Direction::Down)
+        );
+        assert!(actor.has_option(page_options::FIXED_DIRECTION));
+        let page = &event.pages[0];
+        assert!(actor.is_solid(page));
+        run(&mut actor, &event, (8, 8), 8);
+        assert!(!actor.is_solid(page), "pass-through on");
+    }
+
+    #[test]
+    fn non_custom_pages_stand_still() {
+        let (mut event, mut actor) = walker(1, 1, vec![cmd(2, &[])], ROUTE_REPEAT);
+        event.pages[0].move_type = 0;
+        run(&mut actor, &event, (8, 8), 30);
+        assert_eq!((at(&actor), actor.body.is_moving), ((1, 1), false));
+    }
+
+    #[test]
+    fn a_new_page_restarts_from_its_settings() {
+        let (event, mut actor) = walker(1, 1, vec![cmd(2, &[])], 0);
+        run(&mut actor, &event, (8, 8), 9);
+        assert_eq!(at(&actor), (2, 1));
+        actor.show_page(None, None);
+        actor.show_page(Some(0), event.pages.first());
+        assert_eq!(actor.body.facing, Direction::Down, "the page's direction");
+        run(&mut actor, &event, (8, 8), 9);
+        assert_eq!(at(&actor), (3, 1), "the route ran again from the start");
+    }
+
+    #[test]
+    fn occupies_its_tile_and_its_target() {
+        let (event, mut actor) = walker(1, 1, vec![cmd(2, &[])], 0);
+        assert_eq!(actor.occupied_tiles().collect::<Vec<_>>(), [(1, 1)]);
+        run(&mut actor, &event, (8, 8), 1);
+        assert_eq!(actor.occupied_tiles().collect::<Vec<_>>(), [(1, 1), (2, 1)]);
+    }
+
+    #[test]
+    fn walking_and_idle_columns() {
+        let (event, mut actor) = walker(1, 1, vec![cmd(47, &[100]), cmd(2, &[])], 0);
+        let page = &event.pages[0];
+        // Standing with idle animation (0x23): the idle cycle.
+        assert_eq!(actor.sheet_column(page, 0), 1);
+        assert_eq!(actor.sheet_column(page, 30), 0);
+        // Walking with walk animation: the walk cycle.
+        run(&mut actor, &event, (8, 8), 103);
+        assert!(actor.body.is_moving);
+        assert_eq!(actor.sheet_column(page, 0), actor.body.animation_column());
+        // Neither animation: the page's frame.
+        actor.options = 0;
+        assert_eq!(actor.sheet_column(page, 30), usize::from(page.frame));
+    }
+}

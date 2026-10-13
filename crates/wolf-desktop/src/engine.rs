@@ -97,6 +97,7 @@ impl EngineHost {
         host.events.map_id = loaded.map_id.unwrap_or(UNKNOWN_MAP_ID);
         host.events.world.databases = loaded.databases;
         host.events.world.common_events = loaded.common_events;
+        host.events.reset_actors(&host.map.events);
         if let Some(map_id) = loaded.map_id {
             host.bgm = map_bgm(&host.events.world.databases, map_id);
         }
@@ -160,6 +161,7 @@ impl EngineHost {
         self.autotile_textures = autotile_textures;
         self.event_textures = event_textures;
         self.events.map_id = map_id;
+        self.events.reset_actors(&self.map.events);
         self.change_bgm(map_bgm(&self.events.world.databases, map_id));
         self.player.warp(x, y);
         self.update_camera();
@@ -194,6 +196,7 @@ impl EngineHost {
         let (variables, map_id) = (&self.events.world.variables, self.events.map_id);
         let mut entities = event_entities(
             &self.map.events,
+            &self.events.actors,
             |event| active_page_index(event, variables, map_id),
             &self.event_textures,
             self.tile_size,
@@ -803,6 +806,81 @@ mod tests {
         }
         for (x, y) in [(15, 0), (15, 29), (34, 11), (37, 18), (31, 24)] {
             assert!(!solid.contains(&(x, y)), "({x}, {y}) is walkable");
+        }
+    }
+
+    /// Index of the loaded map's event with ID `id`.
+    fn event_index(host: &EngineHost, id: u32) -> usize {
+        host.map.events.iter().position(|e| e.id == id).unwrap()
+    }
+
+    #[test]
+    fn sample_game_npcs_face_the_player_by_route() {
+        let Some(mut host) = sample_host() else {
+            return;
+        };
+        // Menu Man (event 11, (20, 18)) and Taiga (19, (11, 20)) repeat
+        // "Face Toward Leader"; the Inn Cat (18) has the same route but
+        // "Don't Move", so it keeps its page's direction (7, up-left).
+        let (menu_man, taiga, cat) = (
+            event_index(&host, 11),
+            event_index(&host, 19),
+            event_index(&host, 18),
+        );
+        for ((x, y), facing) in [((24, 18), Direction::Right), ((20, 23), Direction::Down)] {
+            host.player.warp(x, y);
+            host.step();
+            assert_eq!(
+                host.events.actors[menu_man].body.facing, facing,
+                "at ({x}, {y})"
+            );
+        }
+        host.player.warp(11, 16);
+        host.step();
+        assert_eq!(host.events.actors[taiga].body.facing, Direction::Up);
+        assert_eq!(host.events.actors[cat].body.facing, Direction::UpLeft);
+        let at = |host: &EngineHost, i: usize| {
+            let body = &host.events.actors[i].body;
+            (body.tile_x, body.tile_y)
+        };
+        assert_eq!(
+            (at(&host, menu_man), at(&host, taiga)),
+            ((20, 18), (11, 20))
+        );
+    }
+
+    #[test]
+    fn sample_game_goblin_patrols_its_route() {
+        let Some(mut host) = sample_host() else {
+            return;
+        };
+        // The Auto-Move Goblin (event 21) at (32, 17): face left, wait 30,
+        // auto-move to (30, 24), wait 30, auto-move back, repeating.
+        let goblin = event_index(&host, 21);
+        let at = |host: &EngineHost| {
+            let body = &host.events.actors[goblin].body;
+            (body.tile_x, body.tile_y)
+        };
+        assert_eq!(at(&host), (32, 17));
+        let mut visited = vec![at(&host)];
+        for _ in 0..3_000 {
+            host.step();
+            if visited.last() != Some(&at(&host)) {
+                visited.push(at(&host));
+            }
+        }
+        let down = visited.iter().position(|&p| p == (30, 24));
+        let back = down.and_then(|i| visited[i..].iter().position(|&p| p == (32, 17)));
+        assert!(down.is_some() && back.is_some(), "path: {visited:?}");
+        // One tile per step, never through a wall or another solid event.
+        let world = MapCollision::new(&host.map, &host.tileset);
+        for pair in visited.windows(2) {
+            let (dx, dy) = (pair[1].0 - pair[0].0, pair[1].1 - pair[0].1);
+            let direction = Direction::from_delta(dx, dy).expect("adjacent tiles");
+            assert!(
+                world.is_passable(pair[0].0, pair[0].1, direction),
+                "{pair:?}"
+            );
         }
     }
 

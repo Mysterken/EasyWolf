@@ -4,7 +4,8 @@
 
 use wolf_parsers::map::{WolfEventPage, WolfMapEvent, page_options};
 
-use crate::collision::{CollisionWorld, WithOccupants};
+use crate::actor::{EventActor, RouteContext};
+use crate::collision::{MapCollision, WithOccupants};
 use crate::input::InputSnapshot;
 use crate::interpreter::{ControlInput, EventInterpreter, EventWorld, InterpreterSignal};
 use crate::player::Player;
@@ -71,10 +72,15 @@ pub fn active_page_index(event: &WolfMapEvent, vars: &VariableStore, map_id: u32
 /// spans the 3-tile Dungeon exit corridor, width 4 the 5-tile gap of
 /// `SampleMapB`'s exit, and "Field Guy"'s 4 x 4 the 5 x 5 field around him.
 pub fn contact_area_contains(event: &WolfMapEvent, page: &WolfEventPage, x: i32, y: i32) -> bool {
+    contact_area_contains_at((event.x, event.y), page, x, y)
+}
+
+/// [`contact_area_contains`] for an event standing on `center`.
+pub fn contact_area_contains_at(center: (i32, i32), page: &WolfEventPage, x: i32, y: i32) -> bool {
     let within = |center: i32, extent: u8, pos: i32| {
         (i64::from(pos) - i64::from(center)).abs() <= i64::from(extent / 2)
     };
-    within(event.x, page.contact_width, x) && within(event.y, page.contact_height, y)
+    within(center.0, page.contact_width, x) && within(center.1, page.contact_height, y)
 }
 
 /// Starts map events from player input and runs them, with the variables,
@@ -94,6 +100,9 @@ pub struct EventRunner {
     pub world: EventWorld,
     /// The current map's ID, which scopes self variables.
     pub map_id: u32,
+    /// Live state of each map event, in map event order; rebuilt by
+    /// [`Self::reset_actors`] and whenever the event list changes length.
+    pub actors: Vec<EventActor>,
     /// Buttons of the previous tick, so a held button is one press.
     previous: InputSnapshot,
 }
@@ -104,6 +113,7 @@ impl Default for EventRunner {
             interpreter: EventInterpreter::new(),
             world: EventWorld::default(),
             map_id: UNKNOWN_MAP_ID,
+            actors: Vec::new(),
             previous: InputSnapshot::default(),
         }
     }
@@ -133,6 +143,33 @@ impl EventRunner {
         )?)
     }
 
+    /// Places one actor per event of a newly loaded map at its map position,
+    /// showing its active page.
+    pub fn reset_actors(&mut self, events: &[WolfMapEvent]) {
+        self.actors = events.iter().map(EventActor::new).collect();
+        self.sync_actors(events);
+    }
+
+    /// Gives each actor its event's active page (pages switch with
+    /// variables); a new page restarts the actor's route and settings.
+    fn sync_actors(&mut self, events: &[WolfMapEvent]) {
+        if self.actors.len() != events.len() {
+            self.actors = events.iter().map(EventActor::new).collect();
+        }
+        for (actor, event) in self.actors.iter_mut().zip(events) {
+            let index = active_page_index(event, &self.world.variables, self.map_id);
+            actor.show_page(index, index.and_then(|i| event.pages.get(i)));
+        }
+    }
+
+    /// Where event `index` (`event`) stands: its actor's tile, else its map
+    /// position.
+    pub fn event_position(&self, index: usize, event: &WolfMapEvent) -> (i32, i32) {
+        self.actors.get(index).map_or((event.x, event.y), |actor| {
+            (actor.body.tile_x, actor.body.tile_y)
+        })
+    }
+
     /// Index of the first event whose active page has trigger `trigger_type`
     /// and a contact area containing `(x, y)`.
     pub fn find_event_at(
@@ -142,9 +179,10 @@ impl EventRunner {
         x: i32,
         y: i32,
     ) -> Option<usize> {
-        events.iter().position(|event| {
+        events.iter().enumerate().position(|(index, event)| {
             self.active_page(event).is_some_and(|page| {
-                page.trigger_type == trigger_type && contact_area_contains(event, page, x, y)
+                page.trigger_type == trigger_type
+                    && contact_area_contains_at(self.event_position(index, event), page, x, y)
             })
         })
     }
@@ -166,12 +204,29 @@ impl EventRunner {
     /// Advances one 60 Hz tick. Returns the interpreter's signal, if any; on
     /// [`InterpreterSignal::MapTransfer`] the host moves the player (and sets
     /// [`Self::map_id`]), and the event resumes on the next tick.
-    pub fn tick<C: CollisionWorld>(
+    ///
+    /// Map events move along their routes every tick, after the player, also
+    /// while an event runs (provisional, not confirmed in Game.exe).
+    pub fn tick(
         &mut self,
         player: &mut Player,
         input: &InputSnapshot,
         events: &[WolfMapEvent],
-        collision: &C,
+        collision: &MapCollision<'_>,
+    ) -> Option<InterpreterSignal> {
+        self.sync_actors(events);
+        let signal = self.tick_player(player, input, events, collision);
+        self.tick_actors(player, events, collision);
+        signal
+    }
+
+    /// Runs the current event, or starts one and moves the player.
+    fn tick_player(
+        &mut self,
+        player: &mut Player,
+        input: &InputSnapshot,
+        events: &[WolfMapEvent],
+        collision: &MapCollision<'_>,
     ) -> Option<InterpreterSignal> {
         let pressed = |now: bool, before: bool| now && !before;
         let control = ControlInput {
@@ -225,19 +280,56 @@ impl EventRunner {
         signal
     }
 
+    /// Advances every actor whose event shows a page, each blocked by the
+    /// map, the player (its tile and step target) and the other solid
+    /// actors.
+    fn tick_actors(&mut self, player: &Player, events: &[WolfMapEvent], map: &MapCollision<'_>) {
+        let leader = (player.tile_x, player.tile_y);
+        for index in 0..self.actors.len().min(events.len()) {
+            let Some(page) = self.active_page(&events[index]) else {
+                continue;
+            };
+            let mut occupied = self.solid_tiles(events, Some(index));
+            occupied.push(leader);
+            occupied.push((player.target_x, player.target_y));
+            let world = WithOccupants {
+                world: map,
+                occupied: &occupied,
+            };
+            let context = RouteContext {
+                map,
+                world: &world,
+                leader,
+            };
+            self.actors[index].tick(page, &context);
+        }
+    }
+
     /// Tiles of the events the player cannot walk through: those whose
     /// active page shows a graphic (a character sheet or a tile chip) and is
-    /// not "Pass-Through". Events with no graphic are walked over.
+    /// not "Pass-Through", where they stand and where they are stepping to.
+    /// Events with no graphic are walked over.
     pub fn solid_event_tiles(&self, events: &[WolfMapEvent]) -> Vec<(i32, i32)> {
-        events
-            .iter()
-            .filter(|event| {
-                self.active_page(event).is_some_and(|page| {
-                    page.has_graphic() && !page.has_option(page_options::PASS_THROUGH)
-                })
-            })
-            .map(|event| (event.x, event.y))
-            .collect()
+        self.solid_tiles(events, None)
+    }
+
+    /// [`Self::solid_event_tiles`] without event `except`.
+    fn solid_tiles(&self, events: &[WolfMapEvent], except: Option<usize>) -> Vec<(i32, i32)> {
+        let mut tiles = Vec::new();
+        for (index, event) in events.iter().enumerate() {
+            let Some(page) = self.active_page(event).filter(|_| Some(index) != except) else {
+                continue;
+            };
+            match self.actors.get(index) {
+                Some(actor) if actor.is_solid(page) => tiles.extend(actor.occupied_tiles()),
+                Some(_) => {}
+                None if page.has_graphic() && !page.has_option(page_options::PASS_THROUGH) => {
+                    tiles.push((event.x, event.y));
+                }
+                None => {}
+            }
+        }
+        tiles
     }
 
     /// Runs `event`'s active page until it first needs the host.
@@ -560,6 +652,68 @@ mod tests {
             shown("Hey!")
         );
         assert_eq!((player.tile_x, player.tile_y), (4, 4));
+    }
+
+    /// `event` walking `route` (move type "Custom", every frame).
+    fn routed(mut event: WolfMapEvent, route: &[u8], flags: u8) -> WolfMapEvent {
+        let page = &mut event.pages[0];
+        page.move_type = crate::actor::MOVE_TYPE_CUSTOM;
+        page.movement_settings = [3, 3, 0];
+        page.route_flags = flags;
+        page.route = route
+            .iter()
+            .map(|&id| wolf_parsers::RouteCommand {
+                id,
+                args: Vec::new(),
+            })
+            .collect();
+        visible(event)
+    }
+
+    #[test]
+    fn npcs_walk_their_routes_and_take_their_triggers_along() {
+        // An NPC at (2, 2) steps right once (route command 2).
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let events = [routed(
+            test_event(0, 2, 2, 0, vec![message("Moved!")]),
+            &[2],
+            0,
+        )];
+        let mut runner = EventRunner::new();
+        runner.reset_actors(&events);
+        let mut player = Player::new(3, 4);
+        let idle = held(None, false);
+        let end = hold_for(&mut runner, &mut player, idle, &events, &world, 9);
+        assert_eq!(end, (3, 4), "the player stayed");
+        assert_eq!(runner.event_position(0, &events[0]), (3, 2));
+        // Its tile is solid where it now stands, not where it started.
+        assert_eq!(runner.solid_event_tiles(&events), [(3, 2)]);
+        // Facing it from below starts it.
+        player.warp(3, 3);
+        player.facing = Direction::Up;
+        assert_eq!(
+            runner.tick(&mut player, &held(None, true), &events, &world),
+            shown("Moved!")
+        );
+    }
+
+    #[test]
+    fn npcs_do_not_walk_into_the_player() {
+        // The route steps down into the player's tile and does not skip.
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let events = [routed(test_event(0, 2, 2, 0, Vec::new()), &[0], 0)];
+        let mut runner = EventRunner::new();
+        runner.reset_actors(&events);
+        let mut player = Player::new(2, 3);
+        let idle = held(None, false);
+        hold_for(&mut runner, &mut player, idle, &events, &world, 30);
+        assert_eq!(runner.event_position(0, &events[0]), (2, 2));
+        // Once the player leaves, it goes.
+        player.warp(5, 5);
+        hold_for(&mut runner, &mut player, idle, &events, &world, 9);
+        assert_eq!(runner.event_position(0, &events[0]), (2, 3));
     }
 
     #[test]

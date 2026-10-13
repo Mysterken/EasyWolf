@@ -143,6 +143,14 @@ impl<'a> MapCollision<'a> {
         }
     }
 
+    /// Whether `(x, y)` is on the map and open on all four edges: the tiles
+    /// Auto Move paths may use ("all tiles fully passable (1x1)").
+    pub fn is_fully_passable(&self, x: i32, y: i32) -> bool {
+        Direction::CARDINAL
+            .iter()
+            .all(|&edge| self.edge_open(x, y, edge))
+    }
+
     /// A cardinal step: out through `direction`'s edge, in through the
     /// opposite edge of the neighbour.
     fn cardinal_step_open(&self, from_x: i32, from_y: i32, direction: Direction) -> bool {

@@ -94,16 +94,8 @@ impl Player {
 
     /// Advances the player by one 60 Hz tick.
     pub fn tick<C: CollisionWorld>(&mut self, input: &InputSnapshot, collision: &C) {
-        if self.is_moving {
-            self.step_progress = self.step_progress.saturating_add(1);
-            self.advance_animation();
-            if self.step_progress < self.step_duration {
-                return;
-            }
-            self.tile_x = self.target_x;
-            self.tile_y = self.target_y;
-            self.is_moving = false;
-            self.step_progress = 0;
+        if self.is_moving && !self.advance_step() {
+            return;
         }
 
         // At rest on a tile (possibly just arrived): start the next step if a
@@ -115,6 +107,55 @@ impl Player {
             self.anim_index = 0;
             self.anim_tick = 0;
         }
+    }
+
+    /// Advances a step under way by one tick, with its walk animation.
+    /// Returns true when the step arrived on its target this tick.
+    pub fn advance_step(&mut self) -> bool {
+        if !self.is_moving {
+            return false;
+        }
+        self.step_progress = self.step_progress.saturating_add(1);
+        self.advance_animation();
+        if self.step_progress < self.step_duration {
+            return false;
+        }
+        self.tile_x = self.target_x;
+        self.tile_y = self.target_y;
+        self.is_moving = false;
+        self.step_progress = 0;
+        true
+    }
+
+    /// Starts a step of `duration` ticks toward `direction` when `collision`
+    /// allows it, without sliding or turning. Returns whether it started.
+    pub fn begin_step<C: CollisionWorld>(
+        &mut self,
+        direction: Direction,
+        duration: u8,
+        collision: &C,
+    ) -> bool {
+        let (dx, dy) = direction.to_delta();
+        let (Some(target_x), Some(target_y)) =
+            (self.tile_x.checked_add(dx), self.tile_y.checked_add(dy))
+        else {
+            return false;
+        };
+        if self.is_moving || !collision.is_passable(self.tile_x, self.tile_y, direction) {
+            return false;
+        }
+        self.target_x = target_x;
+        self.target_y = target_y;
+        self.is_moving = true;
+        self.step_progress = 0;
+        self.step_duration = duration.max(1);
+        true
+    }
+
+    /// Restarts the walk cycle at its neutral pose, as on coming to rest.
+    pub fn reset_animation(&mut self) {
+        self.anim_index = 0;
+        self.anim_tick = 0;
     }
 
     /// Two animation frames per step, so a full cycle spans two steps.
