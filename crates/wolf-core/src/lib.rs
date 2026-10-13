@@ -10,9 +10,13 @@ pub mod direction;
 pub mod event;
 pub mod input;
 pub mod interpreter;
+pub mod key_input;
 pub mod message;
 pub mod path;
+pub mod picture;
 pub mod player;
+pub mod random;
+pub mod text_codes;
 pub mod variables;
 
 #[cfg(test)]
@@ -28,6 +32,11 @@ pub use event::{EventRunner, TRIGGER_ACTION_KEY, TRIGGER_PLAYER_TOUCH};
 pub use input::InputSnapshot;
 pub use interpreter::{
     ChoiceCancel, ChoicePrompt, ControlInput, EventInterpreter, EventWorld, InterpreterSignal,
+    UnsupportedCommand,
 };
+pub use key_input::KeyInput;
+pub use picture::{Anchor, BlendMode, Picture, PictureLook, PictureSource, Pictures};
 pub use player::{DEFAULT_SPRINT_TICKS, DEFAULT_WALK_TICKS, Player};
+pub use random::{RandomSource, SeededRandom};
+pub use text_codes::{Align, ExpandedText, TextLine};
 pub use variables::{EventScope, VarRef, VariableStore};
