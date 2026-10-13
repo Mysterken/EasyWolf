@@ -355,7 +355,9 @@ mod tests {
         assert_eq!(audio.soundfont_path(), Some(missing.as_path()));
         let source = audio.bgm_source(&track("A.mid")).expect("MIDI source");
         assert_eq!((source.channels(), source.sample_rate()), (2, 44_100));
-        assert!(audio.bgm_source(&track("BGM/Bad.mid")).is_none());
+        // Bad SMF data is reported. Checked through the parser: once the
+        // missing SoundFont has failed to load, MIDI tracks skip parsing.
+        assert!(audio.parse_midi("BGM/Bad.mid").is_none());
         assert!(audio.reported.borrow().contains("BGM/Bad.mid"));
         let _ = std::fs::remove_dir_all(&dir);
     }
