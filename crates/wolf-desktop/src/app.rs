@@ -142,7 +142,12 @@ impl ApplicationHandler for DesktopApp {
                 self.input_map.handle_key(event.physical_key, event.state);
             }
             // Releases are not delivered while unfocused; never leave keys stuck.
-            WindowEvent::Focused(false) => self.input_map.release_all(),
+            WindowEvent::Focused(focused) => {
+                if !focused {
+                    self.input_map.release_all();
+                }
+                self.host.set_window_active(focused);
+            }
             WindowEvent::Resized(size) => {
                 if let Some(presenter) = &mut self.presenter {
                     presenter.resize(size);

@@ -37,7 +37,7 @@ use crate::picture::{
 };
 use crate::picture_effect::PictureEffect;
 use crate::random::{RandomSource, SeededRandom};
-use crate::text_codes::{ExpandedText, expand};
+use crate::text_codes::{ExpandedText, expand, expand_values};
 use crate::variables::{
     COMMON_SELF_STRINGS, CommonSelf, CommonSelves, Comparison, EventScope, VarRef, VariableStore,
 };
@@ -58,6 +58,8 @@ pub const OPCODE_DEBUG_TEXT: u32 = 106;
 pub const OPCODE_VARIABLE: u32 = 121;
 /// Command 122: string variable operation.
 pub const OPCODE_STRING: u32 = 122;
+/// Command 122 flags: append to the destination (`+=`).
+const STRING_APPEND: i32 = 0x100;
 /// Command 123: key input.
 pub const OPCODE_KEY_INPUT: u32 = 123;
 /// Command 124: other values into a variable (only the leader's position
@@ -646,7 +648,7 @@ impl EventInterpreter {
                     false
                 }
                 OPCODE_VARIABLE => apply_variable_operation(command, &mut scope, random),
-                OPCODE_STRING => apply_string_operation(command, &mut scope),
+                OPCODE_STRING => apply_string_operation(command, &mut scope, databases),
                 OPCODE_KEY_INPUT => match KeyInput::decode(&command.int_args) {
                     Some(key) if key.wait => {
                         let code = key.code(&input.pressed);
@@ -1399,18 +1401,27 @@ fn apply_variable_operation(
     true
 }
 
-/// Command 122 in its plain form, `[dest, 0, ..]`: string variable `dest`
-/// becomes `str_args[0]` (Sample Game "Cook" sets a choice text this way;
-/// "Change Items" sets the unit in `C[9]`). Other forms are skipped
-/// (false).
-fn apply_string_operation(command: &EventCommand, scope: &mut Scope<'_>) -> bool {
-    let (Some(&dest), Some(0)) = (command.int_args.first(), command.int_args.get(1).copied())
+/// Command 122 with a literal, `[dest, flags, ..]`: flags `0` sets string
+/// variable `dest` to `str_args[0]`, `0x100` appends it (Sample Game "Cook"
+/// sets a choice text; "Change Items" sets the unit in `C[9]`; CE 179 adds
+/// "\n\cself[8] ..." to the enemy name). The literal's value codes are
+/// expanded first, as Game.exe does (→ ).
+/// Other forms are skipped (false).
+fn apply_string_operation(command: &EventCommand, scope: &mut Scope<'_>, dbs: &Databases) -> bool {
+    let (Some(&dest), Some(flags)) = (command.int_args.first(), command.int_args.get(1).copied())
     else {
         return false;
     };
-    let text = command.str_args.first().map_or("", |s| s.as_str());
-    scope.set_string(dest, text);
-    true
+    let raw = command.str_args.first().map_or("", |s| s.as_str());
+    let text = expand_values(raw, |name, arg| scope.value(dbs, name, arg));
+    match flags {
+        0 => scope.set_string(dest, &text),
+        STRING_APPEND => match scope.get_string(dest) {
+            Some(current) => scope.set_string(dest, &(current + &text)),
+            None => false,
+        },
+        _ => false,
+    }
 }
 
 /// Command 250: `[type, data, field, flags, value]`, with names in
@@ -2063,13 +2074,51 @@ mod tests {
             str_args: text(""),
             ..command(122, &[3_000_000, 0])
         };
-        let append = EventCommand {
-            str_args: text("x"),
+        let append = |s: &str| EventCommand {
+            str_args: text(s),
             ..command(122, &[3_000_000, 256])
         };
-        interpreter.start(SCOPE, &[clear, append]);
+        interpreter.start(SCOPE, &[clear, append("x"), append("y")]);
         interpreter.resume(NONE, &mut vars);
-        assert_eq!(vars.variables.string(0), "", "the append form is skipped");
+        assert_eq!(vars.variables.string(0), "xy");
+    }
+
+    #[test]
+    fn string_operations_expand_value_codes_first() {
+        // Sample Game CE 179 "Enemy: Draw One" lines 197 / 203: C[7] holds
+        // the enemy name, then becomes the picture text built around it.
+        let text = |s: &str| vec![WolfString::new(s)];
+        let name = EventCommand {
+            str_args: text("Slime"),
+            ..command(122, &[1_600_007, 0])
+        };
+        let label = EventCommand {
+            str_args: text("\\-[1]<C>\\E\\f[\\cself[17]]\\cself[7]"),
+            ..command(122, &[1_600_007, 0])
+        };
+        let hp = EventCommand {
+            str_args: text("\n\\cself[8] \\font[1]\\cself[90]"),
+            ..command(122, &[1_600_007, 256])
+        };
+        let hp_name = EventCommand {
+            str_args: text("HP"),
+            ..command(122, &[1_600_008, 0])
+        };
+        let body = vec![
+            command(121, &[1_600_017, 12, 0, 0]),
+            command(121, &[1_600_090, 35, 0, 0]),
+            name,
+            label,
+            hp_name,
+            hp,
+        ];
+        let events = vec![test_common_event(179, "enemy", 0, 0, None, body)];
+        let world = run_to_end(&[command(210, &[500_179, 0])], world_with(events));
+        assert_eq!(
+            world.common_selves.get(179).map(|c| c.string(7)),
+            Some("\\-[1]<C>\\E\\f[12]Slime\nHP \\font[1]35"),
+            "value codes expanded, formatting codes kept"
+        );
     }
 
     /// Sample Game "Dungeon Door": two cases, `self0 >= 1` and `self0 == 0`.

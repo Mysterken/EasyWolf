@@ -18,6 +18,7 @@ pub mod picture;
 pub mod picture_effect;
 pub mod player;
 pub mod random;
+pub mod system_info;
 pub mod text_codes;
 pub mod variables;
 
@@ -41,5 +42,6 @@ pub use parallel::{NO_MAP_EVENT, ParallelCommonEvents};
 pub use picture::{Anchor, BlendMode, Picture, PictureLook, PictureSource, Pictures};
 pub use player::{DEFAULT_SPRINT_TICKS, DEFAULT_WALK_TICKS, Player};
 pub use random::{RandomSource, SeededRandom};
+pub use system_info::{GAME_EXE_VERSION, SYSTEM_WINDOW_ACTIVE, SystemInfo};
 pub use text_codes::{Align, ExpandedText, TextLine};
 pub use variables::{CommonSelf, CommonSelves, EventScope, VarRef, VariableStore};

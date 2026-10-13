@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use wolf_core::{CommonEvents, Databases};
+use wolf_core::{CommonEvents, Databases, SystemInfo};
 use wolf_parsers::tileset::passability::{ALL_BLOCKED, STAR_ABOVE};
 use wolf_parsers::{
     WolfCommonEventData, WolfDatabase, WolfGameDat, WolfMap, WolfString, WolfTileSet,
@@ -112,6 +112,9 @@ pub struct LoadedGame {
     pub common_events: CommonEvents,
     /// Assets replaced by synthetic stand-ins, for the boot log.
     pub synthetic: Vec<&'static str>,
+    /// The read-only system variables 111..=119, from `Game.dat`; the
+    /// screen size is the one the game runs at.
+    pub system_info: SystemInfo,
 }
 
 /// What a map is drawn with besides itself.
@@ -169,6 +172,14 @@ impl AssetLoader {
                 (1..=MAX_RESOLUTION).contains(&w) && (1..=MAX_RESOLUTION).contains(&h)
             })
             .unwrap_or((DEFAULT_RESOLUTION_WIDTH, DEFAULT_RESOLUTION_HEIGHT));
+        let system_info = SystemInfo {
+            screen_width: i32::try_from(resolution_width).unwrap_or(i32::MAX),
+            screen_height: i32::try_from(resolution_height).unwrap_or(i32::MAX),
+            ..game
+                .as_ref()
+                .map(SystemInfo::from_game_dat)
+                .unwrap_or_default()
+        };
         let fps = game
             .as_ref()
             .map(|g| u32::from(g.fps))
@@ -228,6 +239,7 @@ impl AssetLoader {
             databases: data_dir.map(load_databases).unwrap_or_default(),
             common_events: data_dir.map(load_common_events).unwrap_or_default(),
             synthetic,
+            system_info,
         }
     }
 

@@ -21,6 +21,8 @@
 
 use std::collections::HashMap;
 
+use crate::system_info::is_read_only_system;
+
 /// Self variables per map event.
 pub const SELF_VARIABLE_COUNT: usize = 10;
 /// Common self variables per common event.
@@ -122,7 +124,9 @@ impl VariableStore {
     }
 
     /// Stores `value` in the integer variable `raw` refers to. Returns false
-    /// (and changes nothing) for literals, strings and unsupported references.
+    /// (and changes nothing) for literals, strings, unsupported references
+    /// and the read-only system variables ([`is_read_only_system`]), whose
+    /// values the host sets ([`crate::SystemInfo::apply`]).
     pub fn set_int(&mut self, scope: EventScope, raw: i32, value: i32) -> bool {
         match VarRef::decode(raw) {
             VarRef::SelfVar(n) => {
@@ -135,6 +139,7 @@ impl VariableStore {
             VarRef::Normal(n) => {
                 self.globals.insert(n, value);
             }
+            VarRef::System(n) if is_read_only_system(n) => return false,
             VarRef::System(n) => {
                 self.system.insert(n, value);
             }

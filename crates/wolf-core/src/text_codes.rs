@@ -72,13 +72,7 @@ impl ExpandedText {
 /// (provisional: the Sample Game puts each tag at the start of the line it
 /// aligns).
 pub fn expand(raw: &str, value: impl Fn(&str, &str) -> Option<String>) -> ExpandedText {
-    let mut text = raw.replace("\r\n", "\n");
-    for _ in 0..MAX_VALUE_PASSES {
-        match substitute_values(&text, &value) {
-            Some(next) => text = next,
-            None => break,
-        }
-    }
+    let text = expand_values(&raw.replace("\r\n", "\n"), value);
     let mut lines = Vec::new();
     let mut align = Align::Left;
     for line in strip_formatting(&text).split('\n') {
@@ -114,6 +108,24 @@ pub fn expand(raw: &str, value: impl Fn(&str, &str) -> Option<String>) -> Expand
         });
     }
     ExpandedText { lines }
+}
+
+/// `raw` with its value codes replaced by `value(name, arg)` where that
+/// returns a value; formatting codes, tags and `\\` stay as written.
+///
+/// Command 122 stores a literal string this way: Game.exe's handler runs it through the value-code expander before
+/// assigning it, so Sample Game CE 179 can build `C[7]` from
+/// `"..\f[\cself[17]]\cself[7]"` (the name already in `C[7]`) and show it
+/// as the text picture `"\cself[7]"`.
+pub fn expand_values(raw: &str, value: impl Fn(&str, &str) -> Option<String>) -> String {
+    let mut text = raw.to_owned();
+    for _ in 0..MAX_VALUE_PASSES {
+        match substitute_values(&text, &value) {
+            Some(next) => text = next,
+            None => break,
+        }
+    }
+    text
 }
 
 /// One pass replacing every innermost value code (one whose argument holds
