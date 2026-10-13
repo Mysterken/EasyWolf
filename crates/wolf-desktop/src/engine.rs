@@ -140,10 +140,10 @@ impl EngineHost {
         {
             eprintln!("warning: map transfer skipped: {error:?}");
         }
-        for sound in self.events.interpreter.take_sounds() {
+        for sound in self.events.take_sounds() {
             self.audio.play_sound(&sound);
         }
-        for command in self.events.interpreter.take_unsupported() {
+        for command in self.events.take_unsupported() {
             eprintln!("warning: skipped {}", self.describe(&command));
             self.skipped.push(command);
         }
@@ -1162,14 +1162,38 @@ mod tests {
     }
 
     #[test]
+    fn sample_game_base_system_initializes_itself() {
+        let Some(mut host) = sample_host() else {
+            return;
+        };
+        let system = |host: &EngineHost, n: i32| {
+            host.events
+                .world
+                .variables
+                .get_int(scope(1, 0), 9_000_000 + n)
+        };
+        assert_eq!(system(&host, 9), 0);
+        host.step();
+        // CE 48 "Base System Auto-Init" ran on the first tick: "Other Basic
+        // Game Settings" (system variables 9 and 37), then its "finish flag"
+        // C[99].
+        assert_eq!((system(&host, 9), system(&host, 37)), (500, 2));
+        assert_eq!(host.events.world.common_selves.int(48, 99), 1);
+        for _ in 0..120 {
+            host.step();
+        }
+        // Parked in its long wait; the other parallel events loop on.
+        assert!(host.events.parallel.is_running(48));
+        assert!(host.events.parallel.is_running(63));
+        assert!(!host.events.parallel.is_running(39), "C[99] is 0: off");
+        assert!(!host.events.is_busy(), "nothing holds the player");
+    }
+
+    #[test]
     fn sample_game_dungeon_chest_battle_runs_headlessly() {
         let Some(mut host) = sample_host() else {
             return;
         };
-        // CE 48 "Base System Auto-Init" is a parallel common event, which the
-        // engine does not run yet; without it the battle sees no enemy slots
-        // (Base System variable 69) and "wins" at once. Run it by hand.
-        run_script(&mut host, &[call(48, 0, &[])]);
         host.transfer(3, 7, 6).unwrap();
         host.player.facing = Direction::Up;
         press_action(&mut host);
@@ -1217,7 +1241,6 @@ mod tests {
     fn steps_to_encounter(seed: u64) -> Option<u32> {
         let mut host = sample_host()?;
         host.events.world.random = wolf_core::SeededRandom::new(seed);
-        run_script(&mut host, &[call(48, 0, &[])]);
         // "Enemy Encounter" at (7, 11): player touch over x 3..=11, y 8..=14,
         // calling CE 37 "Random Encounter" with 20 steps. Each step adds
         // 100000 / 20 to Base System variable 65; at 100000 a battle starts

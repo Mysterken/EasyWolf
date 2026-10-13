@@ -1,0 +1,303 @@
+//! Common events started by their trigger instead of a call: parallel ones
+//! run beside the main event every tick; autorun ones run as the main event
+//! ([`crate::EventRunner`] starts those).
+//!
+//! Each parallel common event has its own interpreter, kept for the whole
+//! game: it runs the event from its first command while its trigger allows
+//! ([`CommonEventDef::may_start`]), and on reaching the end (or `172` in
+//! its root frame) starts again on the next tick if the trigger still
+//! allows. Waits, key waits, loops and calls work as in the main event; the
+//! common self variables are the event's own, so they carry over from one
+//! pass to the next (Sample Game CE 48 "Base System Auto-Init" sets `C[99]`
+//! once done, and on later passes finds it set and waits for good).
+
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+use crate::audio::SoundEffect;
+use crate::common_event::{CommonEventDef, Trigger};
+use crate::interpreter::{
+    ControlInput, EventInterpreter, EventWorld, InterpreterSignal, UnsupportedCommand,
+};
+use crate::variables::EventScope;
+
+/// `EventScope::event_id` of a common event started by its trigger: there is
+/// no map event, so `1100000 + n` names variables no map event uses.
+pub const NO_MAP_EVENT: u32 = u32::MAX;
+
+/// The scope a triggered common event runs in on map `map_id`.
+pub fn trigger_scope(map_id: u32) -> EventScope {
+    EventScope {
+        map_id,
+        event_id: NO_MAP_EVENT,
+    }
+}
+
+/// The parallel common events ([`Trigger::Parallel`],
+/// [`Trigger::ParallelAlways`]) and their runs.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ParallelCommonEvents {
+    /// One interpreter per parallel common event met so far, by ID. Kept
+    /// while the event is idle, so each skipped command is reported once.
+    runs: BTreeMap<u32, EventInterpreter>,
+}
+
+impl ParallelCommonEvents {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Advances every parallel common event by one tick, in ID order: an
+    /// idle one starts if its trigger allows, then a running one resumes
+    /// with `input` until it waits, shows a message or ends.
+    ///
+    /// Returns the first [`InterpreterSignal::MapTransfer`] requested; the
+    /// event goes on after it on the next tick. Messages and choice prompts
+    /// of a parallel event wait for confirm like the main event's, but are
+    /// not shown.
+    pub fn tick(
+        &mut self,
+        input: ControlInput,
+        world: &mut EventWorld,
+        map_id: u32,
+    ) -> Option<InterpreterSignal> {
+        let scope = trigger_scope(map_id);
+        let events: Vec<Rc<CommonEventDef>> = world
+            .common_events
+            .triggered()
+            .filter(|event| matches!(event.trigger, Trigger::Parallel | Trigger::ParallelAlways))
+            .cloned()
+            .collect();
+        let mut transfer = None;
+        for event in events {
+            let run = self.runs.entry(event.id).or_default();
+            if !run.is_running() {
+                if !event.may_start(&world.variables, &world.common_selves, scope) {
+                    continue;
+                }
+                run.start_common(scope, &event);
+            }
+            if let Some(signal @ InterpreterSignal::MapTransfer { .. }) = run.resume(input, world) {
+                transfer.get_or_insert(signal);
+            }
+        }
+        transfer
+    }
+
+    /// True while parallel common event `id` is in a run.
+    pub fn is_running(&self, id: u32) -> bool {
+        self.runs.get(&id).is_some_and(EventInterpreter::is_running)
+    }
+
+    /// The interpreter of parallel common event `id`, once it has started.
+    pub fn run(&self, id: u32) -> Option<&EventInterpreter> {
+        self.runs.get(&id)
+    }
+
+    /// The sound effects requested since the last call, by event ID, then
+    /// oldest first.
+    pub fn take_sounds(&mut self) -> Vec<SoundEffect> {
+        self.runs
+            .values_mut()
+            .flat_map(EventInterpreter::take_sounds)
+            .collect()
+    }
+
+    /// The commands skipped since the last call, by event ID, then oldest
+    /// first.
+    pub fn take_unsupported(&mut self) -> Vec<UnsupportedCommand> {
+        self.runs
+            .values_mut()
+            .flat_map(EventInterpreter::take_unsupported)
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::common_event::CommonEvents;
+    use crate::test_support::{at, command, test_common_event, triggered_common_event};
+    use pretty_assertions::assert_eq;
+    use wolf_parsers::{CommonEvent, EventCommand};
+
+    /// `0x23`: parallel (always), comparison `==` unused.
+    const ALWAYS: u8 = 0x23;
+    /// `0x22`: parallel while `variable == value`.
+    const PARALLEL_EQUAL: u8 = 0x22;
+    const MAP: u32 = 1;
+
+    fn world_with(events: &[CommonEvent]) -> EventWorld {
+        EventWorld {
+            common_events: CommonEvents::new(events),
+            ..EventWorld::default()
+        }
+    }
+
+    fn v(world: &EventWorld, n: i32) -> i32 {
+        world.variables.get_int(trigger_scope(MAP), 2_000_000 + n)
+    }
+
+    /// `V[n] += by`.
+    fn add(n: i32, by: i32) -> EventCommand {
+        command(121, &[2_000_000 + n, by, 0, 0x100])
+    }
+
+    fn run_ticks(parallel: &mut ParallelCommonEvents, world: &mut EventWorld, ticks: u32) {
+        for _ in 0..ticks {
+            parallel.tick(ControlInput::NONE, world, MAP);
+        }
+    }
+
+    #[test]
+    fn auto_init_runs_once_then_waits_for_good() {
+        // Sample Game CE 48 "Base System Auto-Init": "If initialization is
+        // already done, stop here" with C[99] >= 1, else initialize, set
+        // C[99] = 1 and wait a tick.
+        let init = triggered_common_event(
+            48,
+            ALWAYS,
+            2_000_000,
+            0,
+            vec![
+                command(111, &[1, 1_600_099, 1, 1]),
+                command(401, &[1]),
+                at(1, command(179, &[999_999])),
+                at(2, command(180, &[999_999])),
+                at(1, command(498, &[])),
+                at(1, command(172, &[])),
+                command(499, &[]),
+                add(0, 1),
+                command(121, &[1_600_099, 1, 0, 0]),
+                command(180, &[1]),
+            ],
+        );
+        let mut world = world_with(&[init]);
+        let mut parallel = ParallelCommonEvents::new();
+        parallel.tick(ControlInput::NONE, &mut world, MAP);
+        assert_eq!(v(&world, 0), 1, "initialized on the first tick");
+        run_ticks(&mut parallel, &mut world, 600);
+        assert_eq!(v(&world, 0), 1, "C[99] kept between passes");
+        assert!(parallel.is_running(48), "parked in its long wait");
+        assert_eq!(world.common_selves.int(48, 99), 1);
+    }
+
+    #[test]
+    fn parallel_events_loop_every_tick() {
+        // No wait: one pass per tick, restarted on the next.
+        let counter = triggered_common_event(1, ALWAYS, 2_000_000, 0, vec![add(0, 1)]);
+        let mut world = world_with(&[counter]);
+        world.variables.set_int(trigger_scope(MAP), 2_000_000, 5);
+        let mut parallel = ParallelCommonEvents::new();
+        run_ticks(&mut parallel, &mut world, 10);
+        assert_eq!(v(&world, 0), 15, "the condition V[0] == 0 is not read");
+    }
+
+    #[test]
+    fn waits_count_down_inside_a_parallel_event() {
+        let pulse =
+            triggered_common_event(1, ALWAYS, 2_000_000, 0, vec![add(0, 1), command(180, &[3])]);
+        let mut world = world_with(&[pulse]);
+        let mut parallel = ParallelCommonEvents::new();
+        // Pass 1 on tick 1, waits ticks 2-3, ends on tick 4; pass 2 on tick 5.
+        let counts: Vec<i32> = (0..9)
+            .map(|_| {
+                parallel.tick(ControlInput::NONE, &mut world, MAP);
+                v(&world, 0)
+            })
+            .collect();
+        assert_eq!(counts, [1, 1, 1, 1, 2, 2, 2, 2, 3]);
+    }
+
+    #[test]
+    fn parallel_events_run_while_their_condition_holds() {
+        // Sample Game CE 39 "Switch Pixel Movement": parallel while its own
+        // C[99] == 1. "Turn the run condition on or off when called": a call
+        // with C[0] = 1 sets C[99] = 1 and C[0] = 0, so the parallel run
+        // skips that branch.
+        let pixel = triggered_common_event(
+            39,
+            PARALLEL_EQUAL,
+            1_600_099,
+            1,
+            vec![
+                command(111, &[1, 1_600_000, 1, 2]),
+                command(401, &[1]),
+                at(1, command(121, &[1_600_000, 0, 0, 0])),
+                at(1, command(121, &[1_600_099, 1, 0, 0])),
+                at(1, command(172, &[])),
+                command(499, &[]),
+                add(0, 1),
+                command(180, &[1]),
+            ],
+        );
+        let mut world = world_with(&[pixel]);
+        let mut parallel = ParallelCommonEvents::new();
+        run_ticks(&mut parallel, &mut world, 5);
+        assert_eq!(v(&world, 0), 0, "not started");
+        assert!(!parallel.is_running(39));
+
+        let mut caller = EventInterpreter::new();
+        caller.start(trigger_scope(MAP), &[command(210, &[500_039, 1, 1])]);
+        assert_eq!(
+            caller.resume(ControlInput::NONE, &mut world),
+            Some(InterpreterSignal::Completed)
+        );
+        assert_eq!(v(&world, 0), 0, "the call only switches it on");
+
+        run_ticks(&mut parallel, &mut world, 6);
+        assert_eq!(v(&world, 0), 3, "one pass every 2 ticks");
+
+        // Switched off mid-pass: the pass ends, no other starts.
+        world.common_selves.get_mut(39).set_int(99, 0);
+        run_ticks(&mut parallel, &mut world, 6);
+        assert_eq!(v(&world, 0), 3);
+        assert!(!parallel.is_running(39));
+        // On again.
+        world.common_selves.get_mut(39).set_int(99, 1);
+        run_ticks(&mut parallel, &mut world, 2);
+        assert_eq!(v(&world, 0), 4);
+    }
+
+    #[test]
+    fn calls_inside_parallel_events_return() {
+        // CE 2 doubles its argument into the caller's V[1].
+        let double = test_common_event(
+            2,
+            "Double",
+            1,
+            0,
+            Some(10),
+            vec![command(121, &[1_600_010, 1_600_000, 2, 0x2000])],
+        );
+        let caller = triggered_common_event(
+            1,
+            ALWAYS,
+            2_000_000,
+            0,
+            vec![
+                add(0, 1),
+                command(210, &[500_002, 0x0100_0001, 2_000_000, 2_000_001]),
+            ],
+        );
+        let mut world = world_with(&[double, caller]);
+        let mut parallel = ParallelCommonEvents::new();
+        run_ticks(&mut parallel, &mut world, 3);
+        assert_eq!((v(&world, 0), v(&world, 1)), (3, 6));
+        assert!(!parallel.is_running(2), "call-only events never start");
+    }
+
+    #[test]
+    fn skipped_commands_are_reported_once_across_passes() {
+        let odd = triggered_common_event(1, ALWAYS, 2_000_000, 0, vec![command(999, &[7])]);
+        let mut world = world_with(&[odd]);
+        let mut parallel = ParallelCommonEvents::new();
+        run_ticks(&mut parallel, &mut world, 20);
+        let skipped = parallel.take_unsupported();
+        assert_eq!(skipped.len(), 1);
+        assert_eq!(
+            (skipped[0].opcode, skipped[0].common_event, skipped[0].scope),
+            (999, Some(1), trigger_scope(MAP))
+        );
+    }
+}
