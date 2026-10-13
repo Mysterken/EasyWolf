@@ -8,7 +8,7 @@ use wolf_core::event::{UNKNOWN_MAP_ID, active_page_index};
 use wolf_core::interpreter::TRANSFER_TARGET_HERO;
 use wolf_core::{
     AudioEngine, BgmTrack, EventRunner, InputSnapshot, InterpreterSignal, MapCollision, NullAudio,
-    Player, UnsupportedCommand,
+    Player, SYSTEM_WINDOW_ACTIVE, UnsupportedCommand,
 };
 use wolf_parsers::{WolfMap, WolfTileSet};
 use wolf_render::{
@@ -105,6 +105,7 @@ impl EngineHost {
             skipped: Vec::new(),
         };
         host.events.map_id = loaded.map_id.unwrap_or(UNKNOWN_MAP_ID);
+        loaded.system_info.apply(&mut host.events.world.variables);
         host.events.world.databases = loaded.databases;
         host.events.world.common_events = loaded.common_events;
         host.events.reset_actors(&host.map.events);
@@ -238,6 +239,15 @@ impl EngineHost {
         if let Some(bgm) = &self.bgm {
             self.audio.play_bgm(bgm);
         }
+    }
+
+    /// Sets system variable 111 "Window Active?", which events cannot write.
+    pub fn set_window_active(&mut self, active: bool) {
+        self.events
+            .world
+            .variables
+            .system
+            .insert(SYSTEM_WINDOW_ACTIVE, i32::from(active));
     }
 
     /// Switches to `bgm` unless it is already playing; `None` (a map that
@@ -843,6 +853,22 @@ mod tests {
             .get(wolf_core::DbKind::Variable, &address)
     }
 
+    /// Variable database "Base System Variables" row `n`, field 0.
+    fn base_system_variable(host: &EngineHost, n: i32) -> Option<wolf_core::DbCell> {
+        let address = wolf_core::database::DbAddress {
+            type_name: Some("Base System Variables"),
+            type_index: 0,
+            data_name: None,
+            data_index: n,
+            field_name: None,
+            field_index: 0,
+        };
+        host.events
+            .world
+            .databases
+            .get(wolf_core::DbKind::Variable, &address)
+    }
+
     #[test]
     fn sample_game_inn_windows_are_solid_wall() {
         let Some(host) = sample_host() else {
@@ -1179,6 +1205,18 @@ mod tests {
         // C[99].
         assert_eq!((system(&host, 9), system(&host, 37)), (500, 2));
         assert_eq!(host.events.world.common_selves.int(48, 99), 1);
+        // The read-only system variables from Game.exe and Game.dat.
+        let read_only: Vec<i32> = (111..=119).map(|n| system(&host, n)).collect();
+        assert_eq!(read_only, [1, 0, 0, 10_000, 369, 320, 240, 16, 1]);
+        // Lines 40-47: Game.exe 3.69 >= 2.20, so the coordinate scale is
+        // sys 116 / 32 and sys 117 / 24 (x10): 10 for 320 x 240.
+        assert_eq!(
+            [97, 98].map(|n| base_system_variable(&host, n)),
+            [
+                Some(wolf_core::DbCell::Int(10)),
+                Some(wolf_core::DbCell::Int(10))
+            ]
+        );
         for _ in 0..120 {
             host.step();
         }
