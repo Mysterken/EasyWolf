@@ -8,11 +8,11 @@ use crate::player::ANIM_SEQUENCE;
 /// Ticks each pattern of an idle (stepping in place) animation is shown, by
 /// the page's animation frequency `0..=6`.
 ///
-/// Provisional, not confirmed in Game.exe: the editor offers the frequency
-/// scale ("0: Every Frame" .. "6: Extra Long") and "3: Standard" as default;
-/// the doubling curve and the standard of 8 ticks (a 32-tick cycle, about
-/// half a second at 60 FPS) are unverified.
-const IDLE_PATTERN_TICKS: [u64; 7] = [1, 2, 4, 8, 16, 32, 64];
+/// Observed in Game.exe, not confirmed: lower values step faster (the
+/// Inn Cat, 1, outpaces the Professor, 3), and a standard NPC (3) takes
+/// about one foot step per second, so 30 ticks per pattern and a 2-second
+/// cycle. The doubling between levels is unverified.
+const IDLE_PATTERN_TICKS: [u64; 7] = [4, 8, 15, 30, 60, 120, 240];
 
 /// The sheet column `page` shows on tick `tick`: with "Idle Animation" on,
 /// the walk cycle (neutral, left foot, neutral, right foot) at the page's
@@ -50,13 +50,19 @@ mod tests {
 
     #[test]
     fn idle_animation_steps_through_the_walk_cycle() {
-        // Standard frequency (3): 8 ticks per pattern, neutral first.
+        // Standard frequency (3): 30 ticks per pattern, neutral first, so
+        // one foot step per second at 60 FPS.
         let npc = page(0x23, 3, 1);
-        assert_eq!(columns(&npc, (0..40).step_by(8)), [1, 0, 1, 2, 1]);
-        assert_eq!(columns(&npc, 0..8), [1; 8]);
-        // A lower value is a shorter interval.
+        assert_eq!(columns(&npc, (0..150).step_by(30)), [1, 0, 1, 2, 1]);
+        assert_eq!(columns(&npc, 0..30), [1; 30]);
+        // Frequency 1 (the Inn Cat): a shorter interval, 8 ticks.
         let quick = page(0x23, 1, 1);
-        assert_eq!(columns(&quick, (0..10).step_by(2)), [1, 0, 1, 2, 1]);
+        assert_eq!(columns(&quick, (0..40).step_by(8)), [1, 0, 1, 2, 1]);
+    }
+
+    #[test]
+    fn lower_frequencies_step_faster() {
+        assert!(IDLE_PATTERN_TICKS.windows(2).all(|w| w[0] < w[1]));
     }
 
     #[test]
@@ -68,7 +74,7 @@ mod tests {
         // Out-of-range frequencies clamp to the slowest.
         let odd = page(0x01, 200, 1);
         assert_eq!(
-            columns(&odd, [0, 63, 64, 128, 192].into_iter()),
+            columns(&odd, [0, 239, 240, 480, 720].into_iter()),
             [1, 1, 0, 1, 2]
         );
     }

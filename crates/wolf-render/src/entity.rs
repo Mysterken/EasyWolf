@@ -295,7 +295,8 @@ mod tests {
     fn idle_animated_sheets_step_with_the_tick() {
         let mut textures = HashMap::new();
         textures.insert("CharaChip/Npc.png".to_owned(), solid_sheet(Color::RED));
-        // Sample Game NPCs: idle animation on (0x23), standard frequency.
+        // Sample Game NPCs: idle animation on (0x23), standard frequency
+        // (30 ticks per pattern).
         let events = [test_event(
             0,
             0,
@@ -309,7 +310,7 @@ mod tests {
                 EntityGraphic::Tile(_) => panic!("expected a sheet graphic"),
             }
         };
-        let columns: Vec<usize> = (0..4).map(|n| column(n * 8)).collect();
+        let columns: Vec<usize> = (0..4).map(|n| column(n * 30)).collect();
         assert_eq!(columns, [1, 0, 1, 2]);
     }
 
