@@ -1,0 +1,482 @@
+//! Picture effects (command 290, target "Picture"): flash, color, position
+//! shift, shake and blinking, layered over a picture's own look.
+//!
+//! Confirmed in Game.exe: the setter (one call per picture in the
+//! ID range), the per-frame countdown, and the draw-time sums. Colors are kept as Game.exe keeps them, `0..=200` per
+//! channel with 100 neutral (`clamp(p / 2 + 100)` from the command's
+//! `-200..=200`), and drawn as a signed offset of `(c - 100) * 2.55 * 2` on
+//! the `0..=255` channel scale. How the draw applies that offset to the
+//! image is not confirmed; the renderer adds it.
+
+/// Effect type (header bits 4..12 of a 290 command) and its parameters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PictureEffect {
+    /// Type 0: tints by `color` at once, fading back over `duration`.
+    Flash { color: [i32; 3], duration: u32 },
+    /// Type 1: changes the lasting tint to `color` over `duration`.
+    AdjustColor { color: [i32; 3], duration: u32 },
+    /// Type 2: moves the drawing offset to `(x, y)` over `duration` ("Shift
+    /// Position (Final Value)").
+    Shift { x: i32, y: i32, duration: u32 },
+    /// Type 3: shakes by up to `(x, y)` pixels, `times` half swings of
+    /// `2 * half_period` frames (`times >= 100_000` never ends).
+    Shake {
+        x: i32,
+        y: i32,
+        times: i32,
+        half_period: u32,
+    },
+    /// Types 5 ("Blink A (Flicker)") and 6 ("Blink B (Auto Flash)"): tints
+    /// by `color` on a cycle of `interval` frames; 0 stops.
+    Blink {
+        color: [i32; 3],
+        interval: u32,
+        auto_flash: bool,
+    },
+}
+
+/// Neutral channel value.
+const NEUTRAL: i32 = 100;
+/// Highest channel value.
+const MAX_CHANNEL: i32 = 200;
+/// A shake of this many half swings or more never ends.
+const ENDLESS_SHAKE: i32 = 100_000;
+/// Game.exe's factor from a channel step to the `0..=255` scale, applied,
+/// then doubled.
+const CHANNEL_SCALE: f64 = 2.55;
+
+/// `steps` away from neutral on the `0..=255` scale.
+fn scaled(steps: f64) -> f64 {
+    let value = steps * CHANNEL_SCALE;
+    value + value
+}
+
+/// `value` truncated toward 0. Tints stay within a few thousand.
+fn truncate(value: f64) -> i32 {
+    #[allow(clippy::cast_possible_truncation)]
+    let value = value.trunc() as i32;
+    value
+}
+
+impl PictureEffect {
+    /// A channel value from a command parameter: `p / 2 + 100` (rounded
+    /// toward 0), clamped to `0..=200`.
+    pub fn channel(parameter: i32) -> i32 {
+        (parameter / 2 + NEUTRAL).clamp(0, MAX_CHANNEL)
+    }
+}
+
+/// A value easing linearly from `from` to `to`; `remaining` counts down
+/// from `duration`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct Ease {
+    from: i32,
+    to: i32,
+    remaining: u32,
+    duration: u32,
+}
+
+impl Ease {
+    fn settled(value: i32) -> Self {
+        Self {
+            from: value,
+            to: value,
+            ..Self::default()
+        }
+    }
+
+    /// `to - (to - from) * remaining / duration`, rounded toward `to`.
+    fn current(&self) -> i32 {
+        let gap = i64::from(self.to) - i64::from(self.from);
+        let step = gap * i64::from(self.remaining) / i64::from(self.duration.max(1));
+        i32::try_from(i64::from(self.to) - step).unwrap_or(self.to)
+    }
+
+    /// [`Self::current`] in single precision, away from neutral, as the
+    /// draw computes a color channel.
+    fn current_f32(&self) -> f64 {
+        #[allow(clippy::cast_precision_loss)]
+        let (to, gap, remaining, duration) = (
+            (self.to - NEUTRAL) as f32,
+            (self.to - self.from) as f32,
+            self.remaining as f32,
+            self.duration.max(1) as f32,
+        );
+        f64::from(to - gap * remaining / duration)
+    }
+
+    /// Eases from the current value to `to` over `duration`.
+    fn restart(&mut self, to: i32, duration: u32) {
+        *self = Self {
+            from: self.current(),
+            to,
+            remaining: duration,
+            duration,
+        };
+    }
+
+    fn tick(&mut self) {
+        self.remaining = self.remaining.saturating_sub(1);
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct Shake {
+    amplitude: (i32, i32),
+    /// Half swings left; its parity sets the swing's side.
+    times: i32,
+    half_period: u32,
+    /// Frames left in this swing, from `2 * half_period`.
+    timer: u32,
+}
+
+impl Shake {
+    fn tick(&mut self) {
+        if self.times <= 0 {
+            return;
+        }
+        self.timer = self.timer.saturating_sub(1);
+        if self.timer == 0 {
+            // An endless shake alternates between two counts.
+            if self.times >= ENDLESS_SHAKE && self.times % 2 == 0 {
+                self.times += 2;
+            }
+            self.times -= 1;
+            self.timer = self.half_period.saturating_mul(2);
+        }
+    }
+
+    /// The offset: out to the amplitude over the first half of the swing,
+    /// back over the second, on the side the count's parity picks.
+    fn offset(&self) -> (i32, i32) {
+        if self.times <= 0 {
+            return (0, 0);
+        }
+        let side = if self.times % 2 == 1 { 1 } else { -1 };
+        let half = i64::from(self.half_period.max(1));
+        let timer = i64::from(self.timer);
+        let along = |amplitude: i32| {
+            let amplitude = i64::from(amplitude);
+            let value = if timer >= half {
+                amplitude - (timer - half) * amplitude / half
+            } else {
+                timer * amplitude / half
+            };
+            i32::try_from(value * side).unwrap_or(0)
+        };
+        (along(self.amplitude.0), along(self.amplitude.1))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct Blink {
+    color: [i32; 3],
+    interval: u32,
+    /// Frames into the cycle.
+    phase: u32,
+    auto_flash: bool,
+}
+
+impl Blink {
+    /// Frames in one cycle: there and back for Blink A, one fade for B.
+    fn cycle(&self) -> u32 {
+        if self.auto_flash {
+            self.interval
+        } else {
+            self.interval.saturating_mul(2)
+        }
+    }
+
+    fn tick(&mut self) {
+        if self.interval > 0 {
+            self.phase = (self.phase + 1) % self.cycle();
+        }
+    }
+
+    /// Frames from the dark point: Blink A `|phase - interval|` (full at
+    /// both ends of its cycle), Blink B `interval - phase`.
+    fn share_numerator(&self) -> f64 {
+        let (interval, phase) = (f64::from(self.interval), f64::from(self.phase));
+        if self.auto_flash {
+            interval - phase
+        } else {
+            (phase - interval).abs()
+        }
+    }
+}
+
+/// The effects on one picture. They live and die with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PictureEffects {
+    flash_color: [i32; 3],
+    flash_remaining: u32,
+    flash_duration: u32,
+    color: [Ease; 3],
+    shift: (Ease, Ease),
+    shake: Shake,
+    blink: Blink,
+}
+
+impl Default for PictureEffects {
+    fn default() -> Self {
+        Self {
+            flash_color: [NEUTRAL; 3],
+            flash_remaining: 0,
+            flash_duration: 0,
+            color: [Ease::settled(NEUTRAL); 3],
+            shift: (Ease::default(), Ease::default()),
+            shake: Shake::default(),
+            blink: Blink::default(),
+        }
+    }
+}
+
+impl PictureEffects {
+    /// Starts `effect`, replacing the running effect of its kind.
+    pub fn apply(&mut self, effect: PictureEffect) {
+        match effect {
+            PictureEffect::Flash { color, duration } => {
+                self.flash_color = color;
+                self.flash_remaining = duration;
+                self.flash_duration = duration;
+            }
+            PictureEffect::AdjustColor { color, duration } => {
+                for (ease, to) in self.color.iter_mut().zip(color) {
+                    ease.from = ease.current().clamp(0, MAX_CHANNEL);
+                    *ease = Ease {
+                        from: ease.from,
+                        to,
+                        remaining: duration,
+                        duration,
+                    };
+                }
+            }
+            PictureEffect::Shift { x, y, duration } => {
+                self.shift.0.restart(x, duration);
+                self.shift.1.restart(y, duration);
+            }
+            PictureEffect::Shake {
+                x,
+                y,
+                times,
+                half_period,
+            } => {
+                let half_period = half_period.max(1);
+                self.shake = Shake {
+                    amplitude: (x, y),
+                    times,
+                    half_period,
+                    timer: half_period.saturating_mul(2),
+                };
+            }
+            PictureEffect::Blink {
+                color,
+                interval,
+                auto_flash,
+            } => {
+                self.blink = Blink {
+                    color,
+                    interval,
+                    phase: 0,
+                    auto_flash,
+                };
+            }
+        }
+    }
+
+    /// Advances one frame.
+    pub fn tick(&mut self) {
+        self.flash_remaining = self.flash_remaining.saturating_sub(1);
+        self.color.iter_mut().for_each(Ease::tick);
+        self.shift.0.tick();
+        self.shift.1.tick();
+        self.shake.tick();
+        self.blink.tick();
+    }
+
+    /// Pixels to draw the picture away from its position: shift plus
+    /// shake.
+    pub fn offset(&self) -> (i32, i32) {
+        let (shake_x, shake_y) = self.shake.offset();
+        (
+            self.shift.0.current().saturating_add(shake_x),
+            self.shift.1.current().saturating_add(shake_y),
+        )
+    }
+
+    /// Signed red, green, blue offsets on the `0..=255` scale: flash, then
+    /// color, then blink, each sum truncated toward 0, in Game.exe's order
+    /// of operations (so a full step of +100 gives 509, not 510).
+    pub fn tint(&self) -> [i32; 3] {
+        [0, 1, 2].map(|i| {
+            let flash = if self.flash_remaining > 0 {
+                truncate(
+                    scaled(f64::from(self.flash_color[i] - NEUTRAL))
+                        * f64::from(self.flash_remaining)
+                        / f64::from(self.flash_duration.max(1)),
+                )
+            } else {
+                0
+            };
+            let color = truncate(scaled(self.color[i].current_f32()) + f64::from(flash));
+            if self.blink.interval > 0 {
+                let blink = scaled(f64::from(self.blink.color[i] - NEUTRAL))
+                    * self.blink.share_numerator()
+                    / f64::from(self.blink.interval);
+                truncate(blink + f64::from(color))
+            } else {
+                color
+            }
+        })
+    }
+
+    /// True when nothing changes how the picture is drawn.
+    pub fn is_idle(&self) -> bool {
+        self.offset() == (0, 0) && self.tint() == [0; 3]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    fn color(r: i32, g: i32, b: i32) -> [i32; 3] {
+        [r, g, b].map(PictureEffect::channel)
+    }
+
+    #[test]
+    fn channels_halve_and_center_on_100() {
+        assert_eq!(color(-100, 0, 200), [50, 100, 200]);
+        assert_eq!(color(-300, 1, 999), [0, 100, 200]);
+        assert_eq!(PictureEffect::channel(-1), 100, "rounded toward 0");
+    }
+
+    #[test]
+    fn shift_sets_the_offset_or_eases_to_it() {
+        let mut effects = PictureEffects::default();
+        assert!(effects.is_idle());
+        // The Ally Box places its pieces with instant shifts.
+        effects.apply(PictureEffect::Shift {
+            x: 40,
+            y: -8,
+            duration: 0,
+        });
+        assert_eq!(effects.offset(), (40, -8));
+        // A timed shift starts from the current offset: final values, not
+        // steps.
+        effects.apply(PictureEffect::Shift {
+            x: 0,
+            y: 0,
+            duration: 4,
+        });
+        assert_eq!(effects.offset(), (40, -8));
+        let mut xs = Vec::new();
+        for _ in 0..5 {
+            effects.tick();
+            xs.push(effects.offset().0);
+        }
+        assert_eq!(xs, [30, 20, 10, 0, 0]);
+    }
+
+    #[test]
+    fn adjust_color_lasts_and_flash_fades() {
+        let mut effects = PictureEffects::default();
+        // "Erase every cursor's color": all channels to 50.
+        effects.apply(PictureEffect::AdjustColor {
+            color: color(-100, -100, -100),
+            duration: 0,
+        });
+        // Game.exe's 2.55 lands just short of the full step.
+        assert_eq!(effects.tint(), [-254; 3]);
+        effects.tick();
+        assert_eq!(effects.tint(), [-254; 3], "lasts");
+        effects.apply(PictureEffect::AdjustColor {
+            color: color(0, 0, 0),
+            duration: 2,
+        });
+        effects.tick();
+        assert_eq!(effects.tint(), [-127; 3]);
+        effects.tick();
+        assert_eq!(effects.tint(), [0; 3]);
+        // A red damage flash: full at once, gone after its frames.
+        effects.apply(PictureEffect::Flash {
+            color: color(200, -100, -100),
+            duration: 2,
+        });
+        assert_eq!(effects.tint(), [509, -254, -254]);
+        effects.tick();
+        assert_eq!(effects.tint(), [254, -127, -127]);
+        effects.tick();
+        assert_eq!(effects.tint(), [0; 3]);
+    }
+
+    #[test]
+    fn blink_a_swings_and_blink_b_fades() {
+        let white = color(100, 100, 100);
+        let mut effects = PictureEffects::default();
+        effects.apply(PictureEffect::Blink {
+            color: white,
+            interval: 2,
+            auto_flash: false,
+        });
+        let mut reds = vec![effects.tint()[0]];
+        for _ in 0..4 {
+            effects.tick();
+            reds.push(effects.tint()[0]);
+        }
+        assert_eq!(reds, [254, 127, 0, 127, 254]);
+        effects.apply(PictureEffect::Blink {
+            color: white,
+            interval: 2,
+            auto_flash: true,
+        });
+        let mut reds = vec![effects.tint()[0]];
+        for _ in 0..2 {
+            effects.tick();
+            reds.push(effects.tint()[0]);
+        }
+        assert_eq!(reds, [254, 127, 254]);
+        // Interval 0 stops ("blinking off").
+        effects.apply(PictureEffect::Blink {
+            color: [NEUTRAL; 3],
+            interval: 0,
+            auto_flash: false,
+        });
+        assert!(effects.is_idle());
+    }
+
+    #[test]
+    fn shake_swings_out_and_back_alternating_sides() {
+        let mut effects = PictureEffects::default();
+        effects.apply(PictureEffect::Shake {
+            x: 4,
+            y: 0,
+            times: 2,
+            half_period: 2,
+        });
+        let mut xs = vec![effects.offset().0];
+        for _ in 0..9 {
+            effects.tick();
+            xs.push(effects.offset().0);
+        }
+        // Two half swings of 4 frames; an even count swings negative
+        // (`(times & 1) * 2 - 1`), then the other side.
+        assert_eq!(xs, [0, -2, -4, -2, 0, 2, 4, 2, 0, 0]);
+    }
+
+    #[test]
+    fn endless_shake_keeps_going() {
+        let mut effects = PictureEffects::default();
+        effects.apply(PictureEffect::Shake {
+            x: 0,
+            y: 1,
+            times: 999_999,
+            half_period: 1,
+        });
+        for _ in 0..1_000 {
+            effects.tick();
+        }
+        assert!(effects.shake.times >= 999_998);
+    }
+}

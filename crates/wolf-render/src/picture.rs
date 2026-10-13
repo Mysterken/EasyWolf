@@ -10,14 +10,16 @@
 //! - text pictures: the built-in 8 x 8 font, each line aligned within the
 //!   text's box.
 //!
-//! Every picture is placed by its anchor and drawn with its opacity. Not
-//! drawn yet: angle, blend modes other than normal (drawn as normal), color
-//! tints of images, and text zoom. A file whose image is not loaded is
-//! skipped.
+//! Every picture is placed by its anchor, moved by its effect offset (shift
+//! and shake, command 290), and drawn with its opacity, its effect tint
+//! added to each channel, and its blend mode (add, subtract and multiply
+//! weighted by the pixel's alpha; Game.exe's exact formulas are not confirmed).
+//! Not drawn yet: angle, the picture's own color (except `<SQUARE>`), and
+//! text zoom. A file whose image is not loaded is skipped.
 
 use std::collections::HashMap;
 
-use wolf_core::picture::{Picture, PictureSource, Pictures};
+use wolf_core::picture::{BlendMode, Picture, PictureSource, Pictures};
 use wolf_core::text_codes::{Align, ExpandedText};
 
 use crate::color::Color;
@@ -57,13 +59,20 @@ pub fn draw_picture(
     if opacity == 0 {
         return;
     }
+    let paint = Paint {
+        opacity,
+        tint: picture.effects.tint(),
+        blend: picture.blend,
+    };
+    let (shift_x, shift_y) = picture.effects.offset();
+    let (x, y) = (
+        look.x.saturating_add(shift_x),
+        look.y.saturating_add(shift_y),
+    );
     let (x, y) = if picture.link_to_scroll {
-        (
-            look.x.saturating_sub(scroll.0),
-            look.y.saturating_sub(scroll.1),
-        )
+        (x.saturating_sub(scroll.0), y.saturating_sub(scroll.1))
     } else {
-        (look.x, look.y)
+        (x, y)
     };
     let zoom = |size: u32, percent: i32| {
         let scaled = i64::from(size) * i64::from(percent.max(0)) / 100;
@@ -80,7 +89,7 @@ pub fn draw_picture(
                 zoom(cell.height, look.zoom_height),
             );
             let (dx, dy) = picture.anchor.top_left_offset(to_i32(w), to_i32(h));
-            draw_scaled(dest, texture, cell, x + dx, y + dy, (w, h), opacity);
+            draw_scaled(dest, texture, cell, x + dx, y + dy, (w, h), paint);
         }
         PictureSource::Window {
             file,
@@ -100,15 +109,15 @@ pub fn draw_picture(
                     u8::try_from(255 * percent.clamp(0, 100) / 100).unwrap_or(u8::MAX)
                 };
                 let [r, g, b] = look.color.map(tint);
-                fill_rect(dest, left, top, size, Color::rgba(r, g, b, opacity));
+                fill_rect(dest, left, top, size, Color::rgb(r, g, b), paint);
             } else if let Some(texture) = textures.get(file) {
-                draw_window(dest, texture, left, top, size, opacity);
+                draw_window(dest, texture, left, top, size, paint);
             }
         }
         PictureSource::Text(text) => {
             let (w, h) = text_size(text);
             let (dx, dy) = picture.anchor.top_left_offset(to_i32(w), to_i32(h));
-            draw_text_box(dest, text, x + dx, y + dy, w, opacity);
+            draw_text_box(dest, text, x + dx, y + dy, w, paint);
         }
     }
 }
@@ -134,11 +143,11 @@ fn draw_text_box(
     x: i32,
     y: i32,
     width: u32,
-    opacity: u8,
+    paint: Paint,
 ) {
     let color = Color {
-        a: opacity,
-        ..PICTURE_TEXT
+        a: paint.opacity,
+        ..paint.tinted(PICTURE_TEXT)
     };
     for (row, line) in (0..).zip(&text.lines) {
         let line_width = u32::try_from(line.text.chars().count())
@@ -175,14 +184,14 @@ fn draw_scaled(
     x: i32,
     y: i32,
     size: (u32, u32),
-    opacity: u8,
+    paint: Paint,
 ) {
     let (w, h) = size;
     if w == 0 || h == 0 || src.width == 0 || src.height == 0 {
         return;
     }
-    if (w, h) == (src.width, src.height) {
-        texture.blit_rect_with_opacity(dest, x, y, src, opacity);
+    if (w, h) == (src.width, src.height) && paint.is_plain() {
+        texture.blit_rect_with_opacity(dest, x, y, src, paint.opacity);
         return;
     }
     for row in 0..h {
@@ -193,8 +202,12 @@ fn draw_scaled(
         let sy = src.y + row * src.height / h;
         for col in 0..w {
             let sx = src.x + col * src.width / w;
-            let color = with_opacity(texture.get_pixel(sx, sy), opacity);
-            dest.blend_pixel(x.saturating_add(to_i32(col)), dy, color);
+            paint.put(
+                dest,
+                x.saturating_add(to_i32(col)),
+                dy,
+                texture.get_pixel(sx, sy),
+            );
         }
     }
 }
@@ -209,13 +222,13 @@ fn draw_window(
     x: i32,
     y: i32,
     size: (u32, u32),
-    opacity: u8,
+    paint: Paint,
 ) {
     let (cw, ch) = (texture.width / 3, texture.height / 3);
     let (w, h) = size;
     if cw == 0 || ch == 0 || w < 2 * cw || h < 2 * ch {
         let whole = Rect::new(0, 0, texture.width, texture.height);
-        draw_scaled(dest, texture, whole, x, y, size, opacity);
+        draw_scaled(dest, texture, whole, x, y, size, paint);
         return;
     }
     // Source and destination spans of the three columns and rows.
@@ -233,15 +246,16 @@ fn draw_window(
         for &(sx, sw, dx, dw) in &columns {
             let src = Rect::new(sx, sy, sw, sh);
             let at = (x.saturating_add(to_i32(dx)), y.saturating_add(to_i32(dy)));
-            draw_scaled(dest, texture, src, at.0, at.1, (dw, dh), opacity);
+            draw_scaled(dest, texture, src, at.0, at.1, (dw, dh), paint);
         }
     }
 }
 
-fn fill_rect(dest: &mut FrameBuffer, x: i32, y: i32, size: (u32, u32), color: Color) {
+fn fill_rect(dest: &mut FrameBuffer, x: i32, y: i32, size: (u32, u32), color: Color, paint: Paint) {
     for row in 0..size.1 {
         for col in 0..size.0 {
-            dest.blend_pixel(
+            paint.put(
+                dest,
                 x.saturating_add(to_i32(col)),
                 y.saturating_add(to_i32(row)),
                 color,
@@ -258,6 +272,71 @@ fn with_opacity(color: Color, opacity: u8) -> Color {
     }
 }
 
+/// How a picture's pixels reach the frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Paint {
+    opacity: u8,
+    /// Added to red, green and blue (effect tint, `0..=255` scale).
+    tint: [i32; 3],
+    blend: BlendMode,
+}
+
+impl Paint {
+    /// Plain source-over drawing, without tint.
+    fn is_plain(&self) -> bool {
+        self.tint == [0; 3] && self.blend == BlendMode::Normal
+    }
+
+    /// `color` with the tint added to each channel.
+    fn tinted(&self, color: Color) -> Color {
+        let channel = |value: u8, tint: i32| {
+            u8::try_from((i32::from(value) + tint).clamp(0, 255)).unwrap_or(u8::MAX)
+        };
+        Color {
+            r: channel(color.r, self.tint[0]),
+            g: channel(color.g, self.tint[1]),
+            b: channel(color.b, self.tint[2]),
+            a: color.a,
+        }
+    }
+
+    /// Draws source pixel `color` at `(x, y)`: tinted, its alpha scaled by
+    /// the opacity, then blended.
+    fn put(&self, dest: &mut FrameBuffer, x: i32, y: i32, color: Color) {
+        let color = with_opacity(self.tinted(color), self.opacity);
+        if self.blend == BlendMode::Normal {
+            dest.blend_pixel(x, y, color);
+            return;
+        }
+        let (Ok(ux), Ok(uy)) = (u32::try_from(x), u32::try_from(y)) else {
+            return;
+        };
+        let Some(under) = dest.get_pixel(ux, uy) else {
+            return;
+        };
+        let alpha = u32::from(color.a);
+        let weighted = |src: u8| u32::from(src) * alpha / 255;
+        let mix = |dst: u8, src: u8| {
+            let dst = u32::from(dst);
+            let value = match self.blend {
+                BlendMode::Add => dst + weighted(src),
+                BlendMode::Subtract => dst.saturating_sub(weighted(src)),
+                // Toward `dst * src / 255` by the pixel's alpha.
+                BlendMode::Multiply => dst * (255 - alpha + weighted(src)) / 255,
+                BlendMode::Normal => dst,
+            };
+            u8::try_from(value.min(255)).unwrap_or(u8::MAX)
+        };
+        let blended = Color {
+            r: mix(under.r, color.r),
+            g: mix(under.g, color.g),
+            b: mix(under.b, color.b),
+            a: under.a,
+        };
+        dest.set_pixel(x, y, blended);
+    }
+}
+
 fn to_i32(value: u32) -> i32 {
     i32::try_from(value).unwrap_or(i32::MAX)
 }
@@ -267,6 +346,7 @@ mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
     use wolf_core::picture::{Anchor, PictureAction, PictureChange, PictureCommand, PictureSource};
+    use wolf_core::picture_effect::PictureEffect;
     use wolf_core::text_codes::expand;
 
     fn show(pictures: &mut Pictures, id: i32, source: PictureSource, change: PictureChange) {
@@ -299,6 +379,78 @@ mod tests {
 
     fn file(name: &str) -> PictureSource {
         PictureSource::File(name.to_owned())
+    }
+
+    fn effect(pictures: &mut Pictures, id: i32, effect: PictureEffect) {
+        pictures.apply(PictureCommand {
+            ids: (id, id),
+            delay: 0,
+            action: PictureAction::Effect(effect),
+        });
+    }
+
+    fn channels(r: i32, g: i32, b: i32) -> [i32; 3] {
+        [r, g, b].map(PictureEffect::channel)
+    }
+
+    #[test]
+    fn effects_shift_and_tint_pictures() {
+        let images = textures(&[("gray.png", solid(2, 2, Color::rgb(100, 100, 100)))]);
+        let mut pictures = Pictures::new();
+        show(&mut pictures, 1, file("gray.png"), at(0, 0));
+        effect(
+            &mut pictures,
+            1,
+            PictureEffect::Shift {
+                x: 4,
+                y: 3,
+                duration: 0,
+            },
+        );
+        effect(
+            &mut pictures,
+            1,
+            PictureEffect::AdjustColor {
+                color: channels(100, 0, -100),
+                duration: 0,
+            },
+        );
+        let mut fb = FrameBuffer::new(8, 8);
+        render_pictures(&mut fb, &pictures, &images, (0, 0));
+        assert_eq!(fb.get_pixel(0, 0), Some(Color::BLACK), "moved away");
+        // +254 red clamps to 255, -254 blue clamps to 0.
+        assert_eq!(fb.get_pixel(4, 3), Some(Color::rgb(255, 100, 0)));
+        assert_eq!(fb.get_pixel(5, 4), Some(Color::rgb(255, 100, 0)));
+    }
+
+    #[test]
+    fn blend_modes_add_subtract_and_multiply() {
+        let images = textures(&[("gray.png", solid(1, 1, Color::rgb(100, 100, 100)))]);
+        let base = Color::rgb(50, 120, 200);
+        let drawn = |code: i32, tint: Option<[i32; 3]>| {
+            let mut pictures = Pictures::new();
+            let change = PictureChange {
+                blend: BlendMode::from_code(code),
+                ..at(0, 0)
+            };
+            show(&mut pictures, 1, file("gray.png"), change);
+            if let Some(color) = tint {
+                effect(
+                    &mut pictures,
+                    1,
+                    PictureEffect::AdjustColor { color, duration: 0 },
+                );
+            }
+            let mut fb = FrameBuffer::new(1, 1);
+            fb.clear(base);
+            render_pictures(&mut fb, &pictures, &images, (0, 0));
+            fb.get_pixel(0, 0).unwrap()
+        };
+        assert_eq!(drawn(1, None), Color::rgb(150, 220, 255), "add");
+        assert_eq!(drawn(2, None), Color::rgb(0, 20, 100), "subtract");
+        assert_eq!(drawn(3, None), Color::rgb(19, 47, 78), "multiply");
+        // The Base System hides add-blended cursors by tinting them black.
+        assert_eq!(drawn(1, Some(channels(-100, -100, -100))), base);
     }
 
     #[test]

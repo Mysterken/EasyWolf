@@ -1,8 +1,8 @@
 //! Event command interpreter: messages (101), choices (102), conditions
 //! (111), variable, string and database operations (121, 122, 250), common
-//! event calls (210, 300), loops (170, 179, 171, 498), waits (180), aborts
+//! event calls (210, 300), loops (170, 179, 171, 176, 498), waits (180), aborts
 //! (172), sound requests (140), map transfers (130), key input (123),
-//! pictures (150) and the leader's position (124).
+//! pictures (150), picture effects (290) and the leader's position (124).
 //!
 //! Branches are flat command runs, nested by `branch_depth`. A condition or
 //! choice at depth `d` is followed, at depth `d`, by its case markers (`401`
@@ -35,6 +35,7 @@ use crate::message::display_text_with;
 use crate::picture::{
     Anchor, BlendMode, PictureAction, PictureChange, PictureCommand, PictureSource, Pictures, SAME,
 };
+use crate::picture_effect::PictureEffect;
 use crate::random::{RandomSource, SeededRandom};
 use crate::text_codes::{ExpandedText, expand};
 use crate::variables::{
@@ -68,10 +69,19 @@ pub const OPCODE_TRANSFER: u32 = 130;
 pub const OPCODE_SOUND: u32 = 140;
 /// Command 150: show, move or erase pictures (see [`picture_command`]).
 pub const OPCODE_PICTURE: u32 = 150;
+/// Command 290: picture, character, map or mask effects (only picture
+/// effects are decoded, see [`effect_command`]).
+pub const OPCODE_EFFECT: u32 = 290;
+/// Command 99: an editor checkpoint ("[Special] Checkpoint"). Game.exe's
+/// dispatcher has no case for it and moves on.
+pub const OPCODE_CHECKPOINT: u32 = 99;
 /// Command 170: loop until broken.
 pub const OPCODE_LOOP: u32 = 170;
 /// Command 171: break the innermost loop.
 pub const OPCODE_LOOP_BREAK: u32 = 171;
+/// Command 176: go to the loop start ("Go to Loop Start"): ends this pass
+/// of the innermost loop as its `498` would (Game.exe).
+pub const OPCODE_LOOP_CONTINUE: u32 = 176;
 /// Command 172: abort the running event (a common event returns to its caller).
 pub const OPCODE_ABORT: u32 = 172;
 /// Command 179: loop `int_args[0]` times.
@@ -668,6 +678,13 @@ impl EventInterpreter {
                     }
                     None => false,
                 },
+                OPCODE_EFFECT => match effect_command(command, &scope) {
+                    Some(effect) => {
+                        pictures.apply(effect);
+                        true
+                    }
+                    None => false,
+                },
                 OPCODE_DATABASE => apply_database_operation(command, &mut scope, databases),
                 OPCODE_TRANSFER => {
                     if let Some(signal) = transfer_signal(command) {
@@ -739,13 +756,24 @@ impl EventInterpreter {
                     close_loop(frame, at);
                     true
                 }
+                OPCODE_LOOP_CONTINUE => {
+                    while frame.loops.last().is_some_and(|open| open.end < at) {
+                        frame.loops.pop();
+                    }
+                    if let Some(end) = frame.loops.last().map(|open| open.end) {
+                        // Leaves past the end on the last pass.
+                        frame.pc = end + 1;
+                        close_loop(frame, end);
+                    }
+                    true
+                }
                 OPCODE_CASE | OPCODE_ELSE | OPCODE_CANCEL => {
                     // The end of the case body that ran: skip the others.
                     frame.pc = jump_to_case(&commands, at, None);
                     true
                 }
                 OPCODE_BLANK | OPCODE_COMMENT | OPCODE_DEBUG_TEXT | OPCODE_BRANCH_END
-                | OPCODE_LABEL => true,
+                | OPCODE_LABEL | OPCODE_CHECKPOINT => true,
                 _ => false,
             };
             if !supported {
@@ -1092,30 +1120,9 @@ fn jump_to_case(commands: &[EventCommand], opener: usize, target: Option<CaseTar
     commands.len()
 }
 
-/// `a ? b` for operator code `op` (bits 12..16 of a 121 command): `0` +,
-/// `1` -, `2` *, `3` /, `4` %, `6` a random value from `a` to `b`, both
-/// included. `None` for other codes and division by 0.
-///
-/// The random range includes both bounds: "Select an enemy group at random"
-/// rolls `1..3` to pick one of three groups, "add a random number between 0
-/// and 9 and divide by 10" rolls `0..9`, and percentage checks roll `0..99`.
-/// Bounds given high first are swapped (provisional, not confirmed).
-fn combine(op: i32, a: i32, b: i32, random: &mut dyn RandomSource) -> Option<i32> {
-    match op {
-        0 => Some(a.wrapping_add(b)),
-        1 => Some(a.wrapping_sub(b)),
-        2 => Some(a.wrapping_mul(b)),
-        3 => (b != 0).then(|| a.wrapping_div(b)),
-        4 => (b != 0).then(|| a.wrapping_rem(b)),
-        6 => Some(random.range_inclusive(a, b)),
-        _ => None,
-    }
-}
-
-/// `current ?= value` for assignment code `op` (bits 8..12 of a 121
-/// command, bits 4..8 of a 250 command): `0` =, `1` +=, `2` -=, `3` *=,
-/// `4` /=, `5` %=, `6` at least, `7` at most, `8` absolute value. `None` for
-/// other codes and division by 0.
+/// `current ?= value` for assignment code `op` of a 250 command (bits 4..8):
+/// `0` =, `1` +=, `2` -=, `3` *=, `4` /=, `5` %=, `6` at least, `7` at
+/// most, `8` absolute value. `None` for other codes and division by 0.
 fn assign(op: i32, current: i32, value: i32) -> Option<i32> {
     match op {
         0 => Some(value),
@@ -1131,27 +1138,221 @@ fn assign(op: i32, current: i32, value: i32) -> Option<i32> {
     }
 }
 
-/// Command 121: `[dest, a, b, flags]`. Bits 12..16 of `flags` combine `a` and
-/// `b` ([`combine`]); bits 8..12 apply the result to `dest` ([`assign`]).
-/// Decoded from the comments next to the Sample Game's 4,148 variable
-/// operations (for example "Add 1 and divide by 2 to get the remainder" is
-/// `0x100` then `0x500`). Arithmetic wraps.
+/// Command 121 low-byte flags (Game.exe).
+mod variable_flags {
+    /// Limit the result to ±999,999.
+    pub const CLAMP: i32 = 0x01;
+    /// Real-number calculation, truncated toward 0.
+    pub const REAL: i32 = 0x02;
+    /// `a` is a number, never read as a variable.
+    pub const A_LITERAL: i32 = 0x04;
+    /// `b` is a number, never read as a variable.
+    pub const B_LITERAL: i32 = 0x08;
+    /// Store into the variable whose reference `dest` holds.
+    pub const DEST_INDIRECT: i32 = 0x10;
+    /// Read `a` once more: its value is a variable reference.
+    pub const A_INDIRECT: i32 = 0x20;
+    /// Read `b` once more: its value is a variable reference.
+    pub const B_INDIRECT: i32 = 0x40;
+    /// Every low-byte flag Game.exe reads.
+    pub const KNOWN: i32 = 0x7F;
+}
+
+/// Integer results of 121 saturate to `±LIMIT` (Game.exe computes in 64
+/// bits and clamps every `+ - *`).
+const VARIABLE_LIMIT: i64 = 2_000_000_000;
+/// The bound of [`variable_flags::CLAMP`].
+const VARIABLE_CLAMP_LIMIT: i32 = 999_999;
+/// Smallest variable reference; an indirect read of anything lower is an
+/// error in Game.exe.
+const FIRST_REFERENCE: i32 = 1_000_000;
+/// `dest` of the "other event's self variable `X[Y][Z]`" form, taken from
+/// extra arguments (not decoded).
+const OTHER_EVENT_SELF_DEST: i32 = 1_100_000_000;
+
+/// `value` saturated to `±VARIABLE_LIMIT`.
+fn saturate(value: i64) -> i32 {
+    i32::try_from(value.clamp(-VARIABLE_LIMIT, VARIABLE_LIMIT)).unwrap_or(0)
+}
+
+/// `value` truncated toward 0 and saturated (Game.exe converts with
+/// `vcvttpd2qq`, then clamps).
+fn truncate(value: f64) -> i32 {
+    // `as` saturates out-of-range doubles and maps NaN to 0.
+    #[allow(clippy::cast_possible_truncation)]
+    saturate(value.trunc() as i64)
+}
+
+/// The divisor Game.exe uses for `divisor`: 0 divides by 1.
+fn nonzero(divisor: i32) -> i32 {
+    if divisor == 0 { 1 } else { divisor }
+}
+
+/// `a ? b` for operator code `op` (bits 12..16 of a 121 command): `0` +,
+/// `1` -, `2` *, `3` /, `4` %, `5` bitwise and, `6` a random value from `a`
+/// to `b` (both included, either order), `7` or, `8` xor, `9` shift `a` left
+/// by `b` (right by `-b`), modulo 32. `+ - *` saturate; dividing by 0
+/// divides by 1. `None` for other codes.
+fn combine(op: i32, a: i32, b: i32, random: &mut dyn RandomSource) -> Option<i32> {
+    let (wide_a, wide_b) = (i64::from(a), i64::from(b));
+    Some(match op {
+        0 => saturate(wide_a + wide_b),
+        1 => saturate(wide_a - wide_b),
+        2 => saturate(wide_a * wide_b),
+        3 => saturate(wide_a / i64::from(nonzero(b))),
+        4 => saturate(wide_a % i64::from(nonzero(b))),
+        5 => a & b,
+        6 => random.range_inclusive(a, b),
+        7 => a | b,
+        8 => a ^ b,
+        9 => shift(a, b),
+        _ => return None,
+    })
+}
+
+/// `a << b` for `b >= 0`, else the arithmetic `a >> -b`, the count modulo
+/// 32.
+fn shift(a: i32, b: i32) -> i32 {
+    let count = b.unsigned_abs() % 32;
+    if b < 0 {
+        a >> count
+    } else {
+        a.wrapping_shl(count)
+    }
+}
+
+/// [`combine`] in real numbers (flag [`variable_flags::REAL`]): `+ - * /`
+/// keep fractions, the product saturates; the other operators are integer.
+fn combine_real(op: i32, a: i32, b: i32, random: &mut dyn RandomSource) -> Option<f64> {
+    let (real_a, real_b) = (f64::from(a), f64::from(b));
+    Some(match op {
+        0 => real_a + real_b,
+        1 => real_a - real_b,
+        2 => f64::from(saturate(i64::from(a) * i64::from(b))),
+        3 => real_a / f64::from(nonzero(b)),
+        _ => f64::from(combine(op, a, b, random)?),
+    })
+}
+
+/// `current ?= value` for assignment code `op` (bits 8..12 of a 121
+/// command): `0` =, `1` +=, `2` -=, `3` *=, `4` /=, `5` %=, `6` at least,
+/// `7` at most, `8` absolute value. Saturates; dividing by 0 divides by 1.
+/// `None` for other codes (9..12 are angle functions, not decoded).
+fn assign_variable(op: i32, current: i32, value: i32) -> Option<i32> {
+    let (wide_current, wide_value) = (i64::from(current), i64::from(value));
+    Some(match op {
+        0 => value,
+        1 => saturate(wide_current + wide_value),
+        2 => saturate(wide_current - wide_value),
+        3 => saturate(wide_current * wide_value),
+        4 => saturate(wide_current / i64::from(nonzero(value))),
+        5 => saturate(wide_current % i64::from(nonzero(value))),
+        6 => current.max(value),
+        7 => current.min(value),
+        8 => value.wrapping_abs(),
+        _ => return None,
+    })
+}
+
+/// [`assign_variable`] in real numbers, truncated toward 0: `= += -= *= /=`
+/// (a `*=` by a factor that saturates multiplies by 1, a `/=` by 0 divides
+/// by 1, as Game.exe does). `None` for the other codes (not decoded).
+fn assign_real(op: i32, current: i32, value: f64) -> Option<i32> {
+    let current_real = f64::from(current);
+    Some(match op {
+        0 => truncate(value),
+        1 => truncate(current_real + value),
+        2 => truncate(current_real - value),
+        3 => {
+            let factor = if i64::from(truncate(value)).abs() == VARIABLE_LIMIT {
+                1.0
+            } else {
+                value
+            };
+            truncate(current_real * factor)
+        }
+        4 => truncate(current_real / if value == 0.0 { 1.0 } else { value }),
+        _ => return None,
+    })
+}
+
+/// The integer value of operand `raw`: a number, a variable, or a string
+/// variable read as a decimal number (Game.exe parses it with `atoi`).
+fn operand(scope: &Scope<'_>, raw: i32) -> i32 {
+    scope
+        .get_string(raw)
+        .map_or_else(|| scope.get_int(raw), |text| parse_leading_int(&text))
+}
+
+/// `text` as C's `atoi` reads it: leading white space, an optional sign,
+/// then digits up to the first other character; 0 without digits.
+fn parse_leading_int(text: &str) -> i32 {
+    let text = text.trim_start();
+    let (negative, digits) = match text.as_bytes().first() {
+        Some(b'-') => (true, &text[1..]),
+        Some(b'+') => (false, &text[1..]),
+        _ => (false, text),
+    };
+    let magnitude = digits
+        .bytes()
+        .take_while(u8::is_ascii_digit)
+        .fold(0_i64, |n, d| {
+            (n * 10 + i64::from(d - b'0')).min(i64::from(i32::MAX) + 1)
+        });
+    let value = if negative { -magnitude } else { magnitude };
+    i32::try_from(value).unwrap_or(if negative { i32::MIN } else { i32::MAX })
+}
+
+/// Operand `raw` under its literal (`literal`) and indirect (`indirect`)
+/// flags; `None` for an indirect value below the variable references.
+fn flagged_operand(scope: &Scope<'_>, raw: i32, literal: bool, indirect: bool) -> Option<i32> {
+    let value = if literal { raw } else { operand(scope, raw) };
+    if !indirect {
+        return Some(value);
+    }
+    (value >= FIRST_REFERENCE).then(|| operand(scope, value))
+}
+
+/// Command 121: `[dest, a, b, flags]`, confirmed in Game.exe and
+/// matched against the comments next to the Sample Game's 4,148 variable
+/// operations. Bits 12..16 of `flags` combine `a` and `b` ([`combine`]);
+/// bits 8..12 apply the result to `dest` ([`assign_variable`]); the low
+/// byte holds [`variable_flags`]:
+///
+/// - `0x04` / `0x08`: `a` / `b` is a plain number ("1100000000" and
+///   "1000000" in CE 79, `C[11] = 1600000 + C[0]` in CE 37);
+/// - `0x10` / `0x20` / `0x40`: `dest` / `a` / `b` hold a variable reference
+///   to read or write through (CE 37 "Select an enemy group at random":
+///   `C[12] = *C[11]`; CE 39 sets the leader's direction `*C[10] = 4`); an
+///   indirect value below 1,000,000 is an error in Game.exe, skipped here;
+/// - `0x02`: real-number calculation, truncated toward 0 ("C[34] *= Attack
+///   / 100" in CE 165);
+/// - `0x01`: limit the result to ±999,999 (HP / SP recovery in CE 165).
+///
+/// Operands that name a string variable are parsed as numbers.
 ///
 /// Bit 16 with a fifth argument `n` applies the operation to the `n + 1`
 /// variables `dest..=dest + n`: the Base System divides positions kept in
 /// tenths that way ("X, Y, width, height" is `[C22, 10, 0, 0x10400, 3]`)
 /// and sets "Color R, G, B" to 100 with `[C53, 100, 0, 0x10000, 2]`; each of
 /// its 72 range operations covers exactly the variables named for it.
-/// Operands are read, and random values rolled, once per variable
-/// (provisional).
+/// Operands are read, and random values rolled, once per variable (Game.exe
+/// loops over the whole operation).
 ///
-/// Skipped, as not decoded: any low-byte flag, other operators, and
-/// division or remainder by 0. Returns false for the forms not decoded.
+/// Game.exe also keeps a precompiled fast path for plain operations that
+/// wraps instead of saturating; which commands take it is not confirmed.
+///
+/// Skipped (false): bit 7 and bits above 16, the other-event `dest` form,
+/// operators 10..15, angle assignments 9..12, real-number `%=` and the
+/// rest, and indirect references below 1,000,000.
 fn apply_variable_operation(
     command: &EventCommand,
     scope: &mut Scope<'_>,
     random: &mut dyn RandomSource,
 ) -> bool {
+    use variable_flags::{
+        A_INDIRECT, A_LITERAL, B_INDIRECT, B_LITERAL, CLAMP, DEST_INDIRECT, KNOWN, REAL,
+    };
     let Some((&[dest, a, b, flags], extra)) = command.int_args.split_first_chunk::<4>() else {
         return false;
     };
@@ -1160,24 +1361,40 @@ fn apply_variable_operation(
         (true, &[n]) if (0..MAX_VARIABLE_RANGE).contains(&n) => n,
         _ => return false,
     };
-    if flags & !(0xFF00 | VARIABLE_RANGE_FLAG) != 0 {
+    if flags & !(0xFF00 | VARIABLE_RANGE_FLAG | KNOWN) != 0 || dest == OTHER_EVENT_SELF_DEST {
         return false;
     }
+    let has = |flag: i32| flags & flag != 0;
     let (combine_op, assign_op) = ((flags >> 12) & 0x0F, (flags >> 8) & 0x0F);
     for offset in 0..=count {
-        let dest = dest.saturating_add(offset);
-        let (a, b) = (scope.get_int(a), scope.get_int(b));
-        let Some(value) = combine(combine_op, a, b, random) else {
-            // Division by 0 is decoded: it changes nothing.
-            return matches!(combine_op, 3 | 4);
-        };
-        match assign(assign_op, scope.get_int(dest), value) {
-            Some(result) => {
-                scope.set_int(dest, result);
+        let mut target = dest.saturating_add(offset);
+        if has(DEST_INDIRECT) {
+            target = scope.get_int(target);
+            if target < FIRST_REFERENCE {
+                return false;
             }
-            None if matches!(assign_op, 4 | 5) => {}
-            None => return false,
         }
+        let (Some(a), Some(b)) = (
+            flagged_operand(scope, a, has(A_LITERAL), has(A_INDIRECT)),
+            flagged_operand(scope, b, has(B_LITERAL), has(B_INDIRECT)),
+        ) else {
+            return false;
+        };
+        let current = scope.get_int(target);
+        let result = if has(REAL) {
+            combine_real(combine_op, a, b, random)
+                .and_then(|value| assign_real(assign_op, current, value))
+        } else {
+            combine(combine_op, a, b, random)
+                .and_then(|value| assign_variable(assign_op, current, value))
+        };
+        let Some(mut result) = result else {
+            return false;
+        };
+        if has(CLAMP) {
+            result = result.clamp(-VARIABLE_CLAMP_LIMIT, VARIABLE_CLAMP_LIMIT);
+        }
+        scope.set_int(target, result);
     }
     true
 }
@@ -1349,6 +1566,65 @@ const ZOOM_SEPARATE: i32 = 3;
 const ZOOM_SAME: i32 = 4;
 /// `int_args[12]` bits 24..32: explicit colors in `int_args[15..18]`.
 const COLORS_GIVEN: i32 = 2;
+
+/// Command 290 on pictures, resolved in `scope`: `None` for the forms not
+/// decoded. Confirmed in Game.exe (per-picture setter).
+///
+/// `[header, duration, first ID, last ID, p1, p2, p3, delay]`, the delay
+/// optional; every value resolves
+/// as a reference. Header bits 0..4 pick the target (`0` picture; `1`
+/// character, `2` map, `3` mask are not decoded), bits 4..12 the effect
+/// type in the editor's order:
+///
+/// - `0` flash and `1` adjust color: `p1..p3` red, green, blue
+///   (`-200..=200`, kept as [`PictureEffect::channel`]);
+/// - `2` shift position to `(p1, p2)` (final values);
+/// - `3` shake by `(p1, p2)` pixels for `p3` half swings, `duration` frames
+///   per half swing;
+/// - `5` blink A and `6` blink B: color `p1..p3` every `duration` frames.
+///
+/// Zoom (4), auto scale (7), pattern switching (8..10) and the later types
+/// are not decoded. Game.exe divides durations of 2 or more by its frame
+/// skip divisor (1 at full speed), not modelled.
+fn effect_command(command: &EventCommand, scope: &Scope<'_>) -> Option<PictureCommand> {
+    let args = &command.int_args;
+    let header = *args.first()?;
+    if header & 0x0F != 0 {
+        return None;
+    }
+    let value = |index: usize| args.get(index).map(|&raw| scope.get_int(raw));
+    let ticks = |index: usize| value(index).map_or(0, |n| u32::try_from(n).unwrap_or(0));
+    let (first, last) = (value(2)?, value(3)?);
+    let (p1, p2, p3) = (value(4)?, value(5)?, value(6)?);
+    let duration = ticks(1);
+    let color = [p1, p2, p3].map(PictureEffect::channel);
+    let effect = match (header >> 4) & 0xFF {
+        0 => PictureEffect::Flash { color, duration },
+        1 => PictureEffect::AdjustColor { color, duration },
+        2 => PictureEffect::Shift {
+            x: p1,
+            y: p2,
+            duration,
+        },
+        3 => PictureEffect::Shake {
+            x: p1,
+            y: p2,
+            times: p3,
+            half_period: duration,
+        },
+        kind @ (5 | 6) => PictureEffect::Blink {
+            color,
+            interval: duration,
+            auto_flash: kind == 6,
+        },
+        _ => return None,
+    };
+    Some(PictureCommand {
+        ids: (first.min(last), first.max(last)),
+        delay: ticks(7),
+        action: PictureAction::Effect(effect),
+    })
+}
 
 /// Command 150, resolved in `scope`: `None` for the forms not decoded.
 ///
@@ -1688,16 +1964,81 @@ mod tests {
         assert_eq!(operate(100, 2_000_001, 4, 0x3200), 99, "-= V1 / 4");
         // Sample Game "Taiga": add 1, then % 2 toggles 0 and 1.
         assert_eq!(operate(operate(0, 1, 0, 0x100), 2, 0, 0x500), 1);
-        assert_eq!(operate(i32::MAX, 1, 0, 0x100), i32::MIN, "wraps");
+        // Game.exe computes in 64 bits and saturates at ±2,000,000,000.
+        assert_eq!(operate(i32::MAX, 1, 0, 0x100), 2_000_000_000, "+=");
+        assert_eq!(operate(0, -2_000_000, 2_000, 0x2000), -2_000_000_000, "*");
+    }
+
+    #[test]
+    fn variable_operators_cover_bits_and_division_by_zero() {
+        assert_eq!(operate(0, 12, 10, 0x5000), 8, "and");
+        assert_eq!(operate(0, 12, 10, 0x7000), 14, "or");
+        assert_eq!(operate(0, 12, 10, 0x8000), 6, "xor");
+        assert_eq!(operate(0, 1, 4, 0x9000), 16, "shift left");
+        assert_eq!(operate(0, -16, -2, 0x9000), -4, "negative shifts right");
+        // Dividing by 0 divides by 1.
+        assert_eq!(operate(0, 7, 0, 0x3000), 7, "7 / 0");
+        assert_eq!(operate(5, 7, 0, 0x4000), 0, "7 % 0");
+        assert_eq!(operate(10, 0, 0, 0x400), 10, "/= 0");
+        assert_eq!(operate(10, 0, 0, 0x500), 0, "%= 0");
+    }
+
+    #[test]
+    fn variable_flags_clamp_compute_real_numbers_and_read_literals() {
+        // 0x01: "Limit Result to ±999999" (CE 165 HP recovery).
+        assert_eq!(operate(999_990, 20, 0, 0x101), 999_999);
+        assert_eq!(operate(0, -5_000_000, 0, 0x001), -999_999);
+        // 0x02: real numbers, truncated toward 0. CE 165 "Attack influence"
+        // is C[34] *= Attack / 100; in integers 30 / 100 would be 0.
+        assert_eq!(operate(50, 30, 100, 0x3302), 15);
+        assert_eq!(operate(50, 30, 100, 0x3300), 0, "integer");
+        assert_eq!(operate(-7, 2, 0, 0x0402), -3, "truncated toward 0");
+        assert_eq!(operate(10, 1, 4, 0x1102), 7, "+= 1 - 4");
+        // 0x04 / 0x08: operands that look like references are numbers
+        // (V1 = 6).
+        assert_eq!(operate(0, 2_000_001, 0, 0x000), 6);
+        assert_eq!(operate(0, 2_000_001, 0, 0x004), 2_000_001);
+        assert_eq!(operate(0, 2, 2_000_001, 0x2000), 12);
+        assert_eq!(operate(0, 2, 1_000_000, 0x2008), 2_000_000);
+    }
+
+    #[test]
+    fn variable_flags_read_and_write_through_references() {
+        let mut world = EventWorld::default();
+        world.variables.set_int(SCOPE, 2_000_002, 77);
+        world.variables.set_int(SCOPE, 2_000_010, 2);
+        world.variables.set_string(3_000_000, " 42 apples");
+        let commands = [
+            // CE 37 "Select an enemy group at random": the roll plus the
+            // first reference names the variable, read through with 0x20.
+            command(121, &[2_000_010, 2_000_000, 0, 0x104]),
+            command(121, &[2_000_011, 2_000_010, 0, 0x20]),
+            // CE 39: the leader's field reference, then *ref = 4 (0x10).
+            command(121, &[2_000_012, 2_000_005, 0, 0x04]),
+            command(121, &[2_000_012, 9, 0, 0x10]),
+            // 0x40: b read through V10 (2000002 -> 77).
+            command(121, &[2_000_013, 1, 2_000_010, 0x2040]),
+            // A string variable reads as a number.
+            command(121, &[2_000_014, 3_000_000, 1, 0x1000]),
+            // An indirect value below 1,000,000 is an error: skipped.
+            command(121, &[2_000_015, 5, 0, 0x20]),
+            command(121, &[2_000_016, 0, 0, 0x10]),
+        ];
+        let world = run_to_end(&commands, world);
+        let v = |n: i32| world.variables.get_int(SCOPE, 2_000_000 + n);
+        assert_eq!((v(10), v(11)), (2_000_002, 77));
+        assert_eq!((v(12), v(5)), (2_000_005, 9));
+        assert_eq!(v(13), 77);
+        assert_eq!(v(14), 41);
+        assert_eq!((v(15), v(16)), (0, 0));
     }
 
     #[test]
     fn undecoded_variable_operations_change_nothing() {
-        for flags in [0x0004, 0x0010, 0x7000, 0x5000, 0x0900, 0x20000] {
+        for flags in [0x0080, 0xA000, 0x0900, 0x0502, 0x20000] {
             assert_eq!(operate(10, 3, 1, flags), 10, "{flags:#x}");
         }
-        assert_eq!(operate(10, 0, 0, 0x400), 10, "/= 0");
-        assert_eq!(operate(10, 1, 0, 0x3000), 10, "1 / 0");
+        assert_eq!(operate(10, 3, 1, 0x20), 10, "indirect below 1,000,000");
         let mut vars = EventWorld::default();
         let mut interpreter = EventInterpreter::new();
         let odd = command(121, &[1_100_000, 5, 0, 0x10000]);
@@ -2028,6 +2369,31 @@ mod tests {
             }
         }
         panic!("event did not finish");
+    }
+
+    #[test]
+    fn go_to_loop_start_ends_the_pass() {
+        // CE 163 "Get Enemy/Ally Target": skip the targets coded -1.
+        let at = |depth: u8, mut c: EventCommand| {
+            c.branch_depth = depth;
+            c
+        };
+        let commands = [
+            command(179, &[3]),
+            at(1, command(121, &[2_000_001, 1, 0, 0x100])),
+            at(1, command(111, &[1, 2_000_001, 2, 1])),
+            at(1, command(401, &[1])),
+            at(2, command(176, &[])),
+            at(1, command(499, &[])),
+            at(1, command(121, &[2_000_002, 1, 0, 0x100])),
+            command(498, &[]),
+            command(176, &[]),
+            command(121, &[2_000_003, 1, 0, 0x100]),
+        ];
+        let world = run_to_end(&commands, EventWorld::default());
+        let v = |n: i32| world.variables.get_int(SCOPE, 2_000_000 + n);
+        // Passes 2 and 3 skip their tail; the last one leaves the loop.
+        assert_eq!((v(1), v(2), v(3)), (3, 1, 1));
     }
 
     #[test]
@@ -2741,6 +3107,48 @@ mod tests {
         let skipped = interpreter.take_unsupported();
         assert_eq!(skipped.len(), 1);
         assert_eq!((skipped[0].opcode, skipped[0].index), (124, 3));
+    }
+
+    #[test]
+    fn effects_shift_and_tint_pictures_in_a_range() {
+        let mut world = EventWorld::default();
+        for id in [21, 22] {
+            world.pictures.apply(crate::picture::PictureCommand {
+                ids: (id, id),
+                delay: 0,
+                action: crate::picture::PictureAction::Show {
+                    source: PictureSource::File("Picture/A.png".to_owned()),
+                    change: PictureChange::default(),
+                },
+            });
+        }
+        world.variables.set_int(SCOPE, 2_000_021, 21);
+        world.variables.set_int(SCOPE, 2_000_066, 140);
+        world.variables.set_int(SCOPE, 2_000_067, 36);
+        let commands = [
+            // CE 178 "Ally Box: Draw One": HP at its place, instantly.
+            command(290, &[32, 0, 2_000_021, 2_000_021, 2_000_066, 2_000_067, 0]),
+            // A red damage tint on both pictures.
+            command(290, &[16, 0, 22, 21, 200, -100, -100]),
+            // A checkpoint does nothing.
+            command(99, &[0]),
+            // Character effects are not decoded.
+            command(290, &[129, 0, -2, 0, 1, 0, 0]),
+        ];
+        let mut interpreter = EventInterpreter::new();
+        interpreter.start(SCOPE, &commands);
+        while interpreter.resume(NONE, &mut world) != Some(InterpreterSignal::Completed) {}
+        let picture = |id| world.pictures.get(id).unwrap();
+        assert_eq!(picture(21).effects.offset(), (140, 36));
+        assert_eq!(picture(22).effects.offset(), (0, 0));
+        assert_eq!(picture(21).effects.tint(), [509, -254, -254]);
+        assert_eq!(picture(22).effects.tint(), [509, -254, -254]);
+        let skipped: Vec<u32> = interpreter
+            .take_unsupported()
+            .iter()
+            .map(|c| c.opcode)
+            .collect();
+        assert_eq!(skipped, [290]);
     }
 
     #[test]
