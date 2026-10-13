@@ -125,10 +125,9 @@ impl EngineHost {
             y,
             ..
         }) = signal
+            && let Err(error) = self.transfer(map_id, x, y)
         {
-            if let Err(error) = self.transfer(map_id, x, y) {
-                eprintln!("warning: map transfer skipped: {error:?}");
-            }
+            eprintln!("warning: map transfer skipped: {error:?}");
         }
         for sound in self.events.interpreter.take_sounds() {
             self.audio.play_sound(&sound);
@@ -225,7 +224,7 @@ impl EngineHost {
         let choices = self.events.interpreter.choices();
         if let Some(text) = message {
             // The continue marker only blinks while the message waits alone.
-            let blink = (self.tick_count / TICKS_PER_INDICATOR_BLINK) % 2 == 0;
+            let blink = (self.tick_count / TICKS_PER_INDICATOR_BLINK).is_multiple_of(2);
             render_dialog(&mut self.framebuffer, text, blink && choices.is_none());
         }
         if let Some(prompt) = choices {
@@ -722,10 +721,10 @@ mod tests {
             if !host.events.is_busy() {
                 return shown;
             }
-            if let Some(text) = host.events.message() {
-                if shown.last().map(String::as_str) != Some(text) {
-                    shown.push(text.to_owned());
-                }
+            if let Some(text) = host.events.message()
+                && shown.last().map(String::as_str) != Some(text)
+            {
+                shown.push(text.to_owned());
             }
             press_action(host);
         }

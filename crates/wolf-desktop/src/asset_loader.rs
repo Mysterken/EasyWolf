@@ -593,10 +593,10 @@ pub fn load_player_start(dir: Option<&Path>, map: &WolfMap) -> (i32, i32) {
     if let Some(dir) = dir {
         let title_paths = [dir.join("MapData/TitleMap.mps"), dir.join("TitleMap.mps")];
         for path in &title_paths {
-            if let Ok(bytes) = std::fs::read(path) {
-                if let Some(pos) = wolf_parsers::map::find_hero_spawn_in_map_bytes(&bytes) {
-                    return pos;
-                }
+            if let Ok(bytes) = std::fs::read(path)
+                && let Some(pos) = wolf_parsers::map::find_hero_spawn_in_map_bytes(&bytes)
+            {
+                return pos;
             }
         }
     }

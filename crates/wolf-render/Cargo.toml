@@ -7,8 +7,7 @@ rust-version.workspace = true
 [dependencies]
 wolf-core = { path = "../wolf-core" }
 wolf-parsers = { path = "../wolf-parsers" }
-# Pinned to 0.25.9 for compatibility with rustc 1.86 (0.25.10+ requires rustc 1.88)
-image = { version = "=0.25.9", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
 thiserror = "2.0"
 
 [dev-dependencies]
