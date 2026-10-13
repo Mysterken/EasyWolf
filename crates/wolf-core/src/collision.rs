@@ -53,7 +53,8 @@ pub trait CollisionWorld {
 ///
 /// A step must leave the source tile through its `direction` edge and enter
 /// the destination through its opposite edge. At each cell the topmost layer
-/// holding a non-empty, non-star tile decides; a cell with no such tile is open.
+/// holding a non-empty tile that is neither a star nor "match layer below"
+/// decides; a cell with no such tile is open.
 /// Steps off the map, tiles whose slot the tileset does not define, and
 /// autotiles without an image file are blocked.
 ///
@@ -109,7 +110,9 @@ impl<'a> MapCollision<'a> {
         (0..self.map.layer_count as usize)
             .rev()
             .filter_map(|layer| self.slot_at(cell, layer))
-            .find(|&slot| !self.tileset.is_star_above(slot))
+            .find(|&slot| {
+                !self.tileset.is_star_above(slot) && !self.tileset.matches_layer_below(slot)
+            })
             .is_none_or(|slot| self.slot_open(slot, edge))
     }
 
@@ -178,7 +181,7 @@ mod tests {
     use crate::test_support::{map, tileset};
     use wolf_parsers::WolfString;
     use wolf_parsers::tileset::passability::{
-        ALL_BLOCKED, DOWN_BLOCKED, LEFT_BLOCKED, STAR_ABOVE, UP_BLOCKED,
+        ALL_BLOCKED, DOWN_BLOCKED, LEFT_BLOCKED, MATCH_LAYER_BELOW, STAR_ABOVE, UP_BLOCKED,
     };
 
     const FLOOR: u32 = 1;
@@ -187,6 +190,8 @@ mod tests {
     const LEDGE: u32 = 3;
     /// Star tile that would be a wall if it counted.
     const STAR: u32 = 4;
+    /// "Match layer below" decoration, such as a window on a wall.
+    const WINDOW: u32 = 5;
     /// Undefined in the test tileset.
     const UNDEFINED: u32 = 99;
 
@@ -195,6 +200,7 @@ mod tests {
             (WALL, ALL_BLOCKED),
             (LEDGE, DOWN_BLOCKED),
             (STAR, STAR_ABOVE | ALL_BLOCKED),
+            (WINDOW, MATCH_LAYER_BELOW),
         ])
     }
 
@@ -409,6 +415,18 @@ mod tests {
         assert!(!passable(&over_wall, (0, 0), Direction::Right));
         // A star alone in its cell is open.
         let alone = map(2, 1, &[&[FLOOR, STAR]]);
+        assert!(passable(&alone, (0, 0), Direction::Right));
+    }
+
+    #[test]
+    fn match_layer_below_tiles_defer_to_the_layer_below() {
+        // The inn's south wall: a window over a wall stays a wall.
+        let over_wall = map(2, 1, &[&[FLOOR, FLOOR], &[0, WALL], &[0, WINDOW]]);
+        assert!(!passable(&over_wall, (0, 0), Direction::Right));
+        let over_floor = map(2, 1, &[&[FLOOR, FLOOR], &[0, 0], &[0, WINDOW]]);
+        assert!(passable(&over_floor, (0, 0), Direction::Right));
+        // Alone in its cell, nothing below decides: open.
+        let alone = map(2, 1, &[&[FLOOR, WINDOW]]);
         assert!(passable(&alone, (0, 0), Direction::Right));
     }
 
