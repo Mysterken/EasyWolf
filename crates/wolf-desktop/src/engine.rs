@@ -1,6 +1,6 @@
 //! Window-independent game runner: simulation tick and frame rendering.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use wolf_core::audio::map_bgm;
@@ -8,15 +8,15 @@ use wolf_core::event::{UNKNOWN_MAP_ID, active_page_index};
 use wolf_core::interpreter::TRANSFER_TARGET_HERO;
 use wolf_core::{
     AudioEngine, BgmTrack, EventRunner, InputSnapshot, InterpreterSignal, MapCollision, NullAudio,
-    Player,
+    Player, UnsupportedCommand,
 };
 use wolf_parsers::{WolfMap, WolfTileSet};
 use wolf_render::{
     Camera2D, Color, FrameBuffer, RenderEntity, Scene, Texture, TileMapView, event_entities,
-    render_choices, render_dialog, render_scene,
+    render_choices, render_dialog, render_pictures, render_scene,
 };
 
-use crate::asset_loader::{AssetLoader, LoadedGame, MapAssets};
+use crate::asset_loader::{AssetLoader, LoadedGame, MapAssets, load_picture_texture};
 
 /// Simulation ticks each autotile animation frame is shown for.
 pub const TICKS_PER_AUTOTILE_FRAME: u32 = 16;
@@ -68,6 +68,13 @@ pub struct EngineHost {
     pub audio: Box<dyn AudioEngine>,
     /// The current map's background music, if its settings name one.
     pub bgm: Option<BgmTrack>,
+    /// Images of the pictures shown so far, by file name.
+    pub picture_textures: HashMap<String, Texture>,
+    /// Picture files that failed to load, so they are tried once.
+    missing_pictures: HashSet<String>,
+    /// Every command events skipped, in the order first met; each is also
+    /// logged once to stderr.
+    pub skipped: Vec<UnsupportedCommand>,
 }
 
 impl EngineHost {
@@ -93,6 +100,9 @@ impl EngineHost {
             data_dir: loaded.data_dir,
             audio: Box::new(NullAudio),
             bgm: None,
+            picture_textures: HashMap::new(),
+            missing_pictures: HashSet::new(),
+            skipped: Vec::new(),
         };
         host.events.map_id = loaded.map_id.unwrap_or(UNKNOWN_MAP_ID);
         host.events.world.databases = loaded.databases;
@@ -133,7 +143,61 @@ impl EngineHost {
         for sound in self.events.interpreter.take_sounds() {
             self.audio.play_sound(&sound);
         }
+        for command in self.events.interpreter.take_unsupported() {
+            eprintln!("warning: skipped {}", self.describe(&command));
+            self.skipped.push(command);
+        }
+        self.load_picture_textures();
         self.update_camera();
+    }
+
+    /// `command` with where it is: the common event's name, or the map
+    /// event.
+    pub fn describe(&self, command: &UnsupportedCommand) -> String {
+        let place = match command.common_event {
+            Some(id) => {
+                let name = self.events.world.common_events.get(id);
+                format!(
+                    "common event {id} \"{}\"",
+                    name.map_or("?", |c| c.name.as_str())
+                )
+            }
+            None => format!(
+                "map {} event {}",
+                command.scope.map_id, command.scope.event_id
+            ),
+        };
+        format!(
+            "command {} {:?} at line {} of {place}",
+            command.opcode, command.int_args, command.index
+        )
+    }
+
+    /// Loads the image of every shown picture not loaded yet.
+    fn load_picture_textures(&mut self) {
+        let Some(dir) = self.data_dir.as_deref() else {
+            return;
+        };
+        for (_, picture) in self.events.world.pictures.iter() {
+            let Some(file) = picture.source.file() else {
+                continue;
+            };
+            if file == wolf_render::picture::SQUARE
+                || self.picture_textures.contains_key(file)
+                || self.missing_pictures.contains(file)
+            {
+                continue;
+            }
+            match load_picture_texture(dir, file) {
+                Some(texture) => {
+                    self.picture_textures.insert(file.to_owned(), texture);
+                }
+                None => {
+                    eprintln!("warning: picture {file:?} not found");
+                    self.missing_pictures.insert(file.to_owned());
+                }
+            }
+        }
     }
 
     /// Moves the player to `(x, y)` on map `map_id`, loading the map with its
@@ -190,8 +254,8 @@ impl EngineHost {
 
     /// Composites the current state into [`EngineHost::framebuffer`]: the
     /// map's events as shown by their active page, and the player, which is
-    /// drawn over events on its own row; then the message and choice
-    /// windows, if any.
+    /// drawn over events on its own row; then the pictures, in ascending ID;
+    /// then the message and choice windows, if any.
     pub fn render(&mut self) {
         let (variables, map_id) = (&self.events.world.variables, self.events.map_id);
         let mut entities = event_entities(
@@ -223,6 +287,14 @@ impl EngineHost {
             &self.camera,
             &scene,
             self.clear_color,
+        );
+        #[allow(clippy::cast_possible_truncation)]
+        let scroll = (self.camera.x as i32, self.camera.y as i32);
+        render_pictures(
+            &mut self.framebuffer,
+            &self.events.world.pictures,
+            &self.picture_textures,
+            scroll,
         );
         let message = self.events.message();
         let choices = self.events.interpreter.choices();
@@ -991,23 +1063,195 @@ mod tests {
         );
     }
 
+    /// Each frame of the running event, outermost first: the common event's
+    /// name (or "map event") and the opcode it stopped at.
+    fn call_stack(host: &EngineHost) -> Vec<String> {
+        host.events
+            .interpreter
+            .call_stack()
+            .iter()
+            .map(|&(ce, pc)| match ce {
+                Some(id) => {
+                    let event = host.events.world.common_events.get(id);
+                    let name = event.map_or("?", |e| e.name.as_str());
+                    let opcode = event
+                        .and_then(|e| e.commands.get(pc.saturating_sub(1)))
+                        .map_or(0, |c| c.command_type);
+                    format!("CE {id} {name:?} line {} (command {opcode})", pc - 1)
+                }
+                None => format!("map event line {}", pc.saturating_sub(1)),
+            })
+            .collect()
+    }
+
+    fn in_common_event(host: &EngineHost, name: &str) -> bool {
+        host.events.interpreter.call_stack().iter().any(|(ce, _)| {
+            let event = ce.and_then(|id| host.events.world.common_events.get(id));
+            event.is_some_and(|c| c.name == name)
+        })
+    }
+
+    /// Writes the current frame to `target/headless/<name>.png` for review.
+    fn save_frame(host: &EngineHost, name: &str) -> std::path::PathBuf {
+        let dir =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/headless");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("{name}.png"));
+        let fb = &host.framebuffer;
+        image::save_buffer(
+            &path,
+            &fb.to_rgba_bytes(),
+            fb.width,
+            fb.height,
+            image::ExtendedColorType::Rgba8,
+        )
+        .unwrap();
+        path
+    }
+
+    /// What a headless run of an event saw.
+    #[derive(Debug)]
+    struct HeadlessRun {
+        completed: bool,
+        ticks: u32,
+        messages: Vec<String>,
+        /// The menu frame saved, if one was shown.
+        menu_frame: Option<std::path::PathBuf>,
+    }
+
+    /// Drives the running event for up to `budget` ticks, pressing confirm
+    /// every other tick (picking the first option of every menu).
+    fn drive(host: &mut EngineHost, budget: u32) -> HeadlessRun {
+        let confirm = InputSnapshot {
+            action: true,
+            ..InputSnapshot::default()
+        };
+        let mut run = HeadlessRun {
+            completed: false,
+            ticks: 0,
+            messages: Vec::new(),
+            menu_frame: None,
+        };
+        for tick in 0..budget {
+            host.input = if tick % 2 == 0 {
+                confirm
+            } else {
+                InputSnapshot::default()
+            };
+            host.step();
+            run.ticks = tick + 1;
+            if let Some(text) = host.events.message()
+                && run.messages.last().map(String::as_str) != Some(text)
+            {
+                run.messages.push(text.to_owned());
+            }
+            if run.menu_frame.is_none()
+                && host.events.interpreter.is_waiting_for_key()
+                && in_common_event(host, "X◆Battle Process")
+                && host.events.world.pictures.len() > 4
+            {
+                host.render();
+                run.menu_frame = Some(save_frame(host, "dungeon_battle_menu"));
+            }
+            if !host.events.is_busy() {
+                run.completed = true;
+                break;
+            }
+        }
+        run
+    }
+
     #[test]
-    fn sample_game_dungeon_chest_starts_its_battle() {
+    fn sample_game_dungeon_chest_battle_runs_headlessly() {
         let Some(mut host) = sample_host() else {
             return;
         };
+        // CE 48 "Base System Auto-Init" is a parallel common event, which the
+        // engine does not run yet; without it the battle sees no enemy slots
+        // (Base System variable 69) and "wins" at once. Run it by hand.
+        run_script(&mut host, &[call(48, 0, &[])]);
         host.transfer(3, 7, 6).unwrap();
         host.player.facing = Direction::Up;
-        let entered = (0..40).any(|_| {
-            press_action(&mut host);
-            host.events.interpreter.call_stack().iter().any(|(ce, _)| {
-                let name = ce.and_then(|id| host.events.world.common_events.get(id));
-                name.is_some_and(|c| c.name == "X◆Battle Process")
-            })
-        });
-        // The Base System's battle runs in pictures and key input, which are
-        // not implemented: it does not end yet.
-        assert!(entered, "the challenge calls the battle common events");
+        press_action(&mut host);
+        assert!(host.events.is_busy(), "the chest's event starts");
+        let run = drive(&mut host, 40_000);
+        let entered = host.skipped.iter().any(|c| {
+            c.common_event
+                .and_then(|id| host.events.world.common_events.get(id))
+                .is_some_and(|e| e.name.starts_with('X'))
+        }) || run.menu_frame.is_some();
+        eprintln!(
+            "headless Dungeon chest run: {} after {} ticks",
+            if run.completed {
+                "ended"
+            } else {
+                "still running"
+            },
+            run.ticks
+        );
+        eprintln!("  messages: {:?}", run.messages);
+        eprintln!("  menu frame: {:?}", run.menu_frame);
+        match host.skipped.first() {
+            Some(first) => eprintln!("  first skipped: {}", host.describe(first)),
+            None => eprintln!("  nothing skipped"),
+        }
+        let mut by_opcode = std::collections::BTreeMap::new();
+        for command in &host.skipped {
+            *by_opcode.entry(command.opcode).or_insert(0) += 1;
+        }
+        eprintln!("  places skipped, by opcode: {by_opcode:?}");
+        if !run.completed {
+            eprintln!("  stopped in: {:?}", call_stack(&host));
+        }
+        assert!(entered, "the challenge reaches the Base System's battle");
+        // It must not hang silently: it ends, or names what it skipped.
+        assert!(
+            run.completed || !host.skipped.is_empty(),
+            "still running with nothing reported: {:?}",
+            call_stack(&host)
+        );
+    }
+
+    /// Steps walked back and forth on `SampleMapB`'s encounter zone, with
+    /// the random numbers seeded with `seed`, before a battle starts.
+    fn steps_to_encounter(seed: u64) -> Option<u32> {
+        let mut host = sample_host()?;
+        host.events.world.random = wolf_core::SeededRandom::new(seed);
+        run_script(&mut host, &[call(48, 0, &[])]);
+        // "Enemy Encounter" at (7, 11): player touch over x 3..=11, y 8..=14,
+        // calling CE 37 "Random Encounter" with 20 steps. Each step adds
+        // 100000 / 20 to Base System variable 65; at 100000 a battle starts
+        // with a randomly picked enemy group, and the next count starts
+        // within ±20,000 (both rolled with the seed).
+        host.transfer(2, 6, 11).unwrap();
+        for step in 1..=60 {
+            let direction = if step % 2 == 0 {
+                Direction::Left
+            } else {
+                Direction::Right
+            };
+            walk(&mut host, direction, DEFAULT_WALK_TICKS + 1);
+            for _ in 0..4 {
+                host.step();
+                if in_common_event(&host, "X◆Battle Process") {
+                    return Some(step);
+                }
+            }
+        }
+        panic!("no battle after 60 steps (seed {seed})");
+    }
+
+    #[test]
+    fn sample_game_encounter_zone_rolls_a_battle() {
+        let Some(steps) = steps_to_encounter(2024) else {
+            return;
+        };
+        assert!((1..=30).contains(&steps), "battle after {steps} steps");
+        assert_eq!(
+            steps_to_encounter(2024),
+            Some(steps),
+            "same seed, same roll"
+        );
     }
 
     #[test]

@@ -586,6 +586,12 @@ pub fn load_event_textures(dir: &Path, map: &WolfMap) -> HashMap<String, Texture
     textures
 }
 
+/// The image of picture file `file` (a path under `dir`, such as
+/// `Picture/FaceGraphic_Edy.png`), or `None` when it is missing or not a PNG.
+pub fn load_picture_texture(dir: &Path, file: &str) -> Option<Texture> {
+    first_parsed([data_path(dir, file)], png)
+}
+
 /// Probes `TitleMap.mps` for the game's initial player spawn coordinates
 /// (transfer command 130 targeting the hero), defaults to (15, 21) for
 /// `SampleMapA`, and falls back to the map center.
