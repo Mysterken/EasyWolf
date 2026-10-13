@@ -27,13 +27,13 @@ const DEFAULT_SCALE: u32 = 2;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let explicit_dir = std::env::args_os().nth(1).map(PathBuf::from);
-    if let Some(dir) = &explicit_dir {
-        if !AssetLoader::is_data_dir(dir) {
-            eprintln!(
-                "warning: {} has no BasicData/ or MapData/; searching elsewhere",
-                dir.display()
-            );
-        }
+    if let Some(dir) = &explicit_dir
+        && !AssetLoader::is_data_dir(dir)
+    {
+        eprintln!(
+            "warning: {} has no BasicData/ or MapData/; searching elsewhere",
+            dir.display()
+        );
     }
     let loaded = AssetLoader::load(explicit_dir.as_deref());
 

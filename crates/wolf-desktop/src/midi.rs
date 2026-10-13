@@ -230,13 +230,14 @@ impl MidiSource {
             return false;
         }
         sequencer.render(&mut self.left, &mut self.right);
-        for (frame, (left, right)) in self
+        for ([left, right], (l, r)) in self
             .buffer
-            .chunks_exact_mut(2)
+            .as_chunks_mut::<2>()
+            .0
+            .iter_mut()
             .zip(self.left.iter().zip(&self.right))
         {
-            frame[0] = *left;
-            frame[1] = *right;
+            (*left, *right) = (*l, *r);
         }
         self.position = 0;
         true

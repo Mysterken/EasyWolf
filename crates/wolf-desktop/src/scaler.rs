@@ -42,11 +42,11 @@ pub fn scale_framebuffer(src: &FrameBuffer, dst: &mut [u32], dst_width: u32, dst
         let start = (offset_y + dy) * dw + offset_x;
         let sy = (dy + crop_y) / scale;
         // Rows that repeat the previous source row are copied, not recomputed.
-        if let Some((prev_start, prev_sy)) = previous_row {
-            if prev_sy == sy {
-                dst.copy_within(prev_start..prev_start + visible_w, start);
-                continue;
-            }
+        if let Some((prev_start, prev_sy)) = previous_row
+            && prev_sy == sy
+        {
+            dst.copy_within(prev_start..prev_start + visible_w, start);
+            continue;
         }
         let src_row = &src.pixels[sy * sw..(sy + 1) * sw];
         for (dx, out) in dst[start..start + visible_w].iter_mut().enumerate() {

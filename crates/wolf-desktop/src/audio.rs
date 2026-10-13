@@ -236,10 +236,10 @@ impl AudioEngine for DesktopAudio {
     }
 
     fn stop_bgm(&self) {
-        if let Some(output) = &self.output {
-            if let Some(sink) = output.bgm.borrow_mut().take() {
-                sink.stop();
-            }
+        if let Some(output) = &self.output
+            && let Some(sink) = output.bgm.borrow_mut().take()
+        {
+            sink.stop();
         }
     }
 }

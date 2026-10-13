@@ -479,10 +479,10 @@ impl EventInterpreter {
                     }
                 }
                 OPCODE_CALL | OPCODE_CALL_BY_NAME => {
-                    if depth < MAX_CALL_DEPTH {
-                        if let Some(callee) = call_frame(command, &scope, common_events) {
-                            event.frames.push(callee);
-                        }
+                    if depth < MAX_CALL_DEPTH
+                        && let Some(callee) = call_frame(command, &scope, common_events)
+                    {
+                        event.frames.push(callee);
                     }
                 }
                 OPCODE_ABORT => frame.pc = commands.len(),
@@ -722,9 +722,9 @@ fn evaluate_condition(command: &EventCommand, scope: &Scope<'_>) -> Option<CaseT
     let args = &command.int_args;
     let header = args.first().copied()?;
     let count = usize::try_from(header & 0x0F).unwrap_or(0);
-    for (n, condition) in (1..).zip(args[1..].chunks_exact(3).take(count)) {
-        let (left, right) = (scope.get_int(condition[0]), scope.get_int(condition[1]));
-        if Comparison::from_code(condition[2]).is_some_and(|op| op.holds(left, right)) {
+    for (n, &[left, right, op]) in (1..).zip(args[1..].as_chunks::<3>().0.iter().take(count)) {
+        let (left, right) = (scope.get_int(left), scope.get_int(right));
+        if Comparison::from_code(op).is_some_and(|op| op.holds(left, right)) {
             return Some(CaseTarget::Case(n));
         }
     }
@@ -906,10 +906,10 @@ fn apply_database_operation(command: &EventCommand, scope: &mut Scope<'_>, dbs: 
         // Write the literal string.
         (0, 2) => {
             let text = command.str_args.first().map_or("", |s| s.as_str());
-            if let Some(DbCell::Str(cell)) = dbs.get(kind, &address) {
-                if let Some(cell) = string_op(op, cell, text) {
-                    dbs.set(kind, &address, cell);
-                }
+            if let Some(DbCell::Str(cell)) = dbs.get(kind, &address)
+                && let Some(cell) = string_op(op, cell, text)
+            {
+                dbs.set(kind, &address, cell);
             }
         }
         _ => {}

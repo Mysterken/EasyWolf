@@ -6,8 +6,7 @@ rust-version.workspace = true
 
 [dependencies]
 binrw = "0.15"
-# Pinned to 0.8.35 for compatibility with rustc 1.86 (0.8.42+ requires rustc 1.88)
-encoding_rs = "=0.8.35"
+encoding_rs = "0.8"
 lz4_flex = "0.14"
 thiserror = "2.0"
 

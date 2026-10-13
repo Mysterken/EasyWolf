@@ -26,7 +26,8 @@ pub fn sheet_columns(sheet_width: u32, sheet_height: u32) -> u32 {
     let width_4dir_frames = u64::from(sheet_width) * u64::from(SPRITE_SHEET_ROWS);
     let height_4dir_frames = u64::from(sheet_height) * u64::from(SPRITE_SHEET_COLS);
     // Compares frame width (w / 3) with frame height (h / 4) without rounding.
-    if sheet_width % SPRITE_SHEET_COLS_8DIR == 0 && width_4dir_frames > height_4dir_frames {
+    if sheet_width.is_multiple_of(SPRITE_SHEET_COLS_8DIR) && width_4dir_frames > height_4dir_frames
+    {
         SPRITE_SHEET_COLS_8DIR
     } else {
         SPRITE_SHEET_COLS
