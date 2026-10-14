@@ -16,6 +16,7 @@
 //! | 117 | Screen Height | `Game.dat` word 17 (drawn height / multiplier) |
 //! | 118 | Tile Size | `Game.dat` settings byte 0, as `i8` |
 //! | 119 | Screen Resolution Multiplier | global, 1 or 2 |
+//! | 156 | Character Movement Unit (0: 0.5 / 1: 1) | `Game.dat` settings byte 8, as `i8` |
 
 use wolf_parsers::WolfGameDat;
 
@@ -50,6 +51,15 @@ const WORD_SCREEN_WIDTH: usize = 16;
 const WORD_SCREEN_HEIGHT: usize = 17;
 /// `Game.dat` settings byte holding the tile size (sys 118).
 const SETTING_TILE_SIZE: usize = 0;
+/// `Game.dat` settings byte holding the movement unit (sys 156; editor
+/// "Default Character Movement Unit": 0 "0.5 Tile", 1 "1 Tile").
+const SETTING_MOVEMENT_UNIT: usize = 8;
+/// `Game.dat` settings byte holding the default hitbox (editor "Default
+/// Hitbox": 0 "1x0.5 Tile", 1 "1x1 Tile"); the hero's is
+/// `byte == 1`.
+const SETTING_DEFAULT_HITBOX: usize = 9;
+/// System variable 156 "Character Movement Unit".
+const SYSTEM_MOVEMENT_UNIT: u32 = 156;
 
 /// The values behind system variables 111..=119.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,12 +80,17 @@ pub struct SystemInfo {
     pub tile_size: i32,
     /// 119: how many times larger Game.exe draws the screen.
     pub resolution_multiplier: i32,
+    /// 156: the characters' movement unit, 0 (half a tile) or 1 (a tile).
+    pub movement_unit: i32,
+    /// The hero's "1x1 Hitbox" (not a system variable): it widens the
+    /// trigger checks by half a tile ([`crate::contact`]).
+    pub hero_full_hitbox: bool,
 }
 
 impl Default for SystemInfo {
     /// Game.exe's values before `Game.dat` is read: adjusted version 10000, 640 x 480, tile size 32,
-    /// multiplier 1. A running game's window is active, and
-    /// it is not a test play.
+    /// multiplier 1, settings bytes 8 and 9 zero. A running game's window is active, and it is not a
+    /// test play.
     fn default() -> Self {
         Self {
             window_active: true,
@@ -86,6 +101,8 @@ impl Default for SystemInfo {
             screen_height: 480,
             tile_size: 32,
             resolution_multiplier: 1,
+            movement_unit: 0,
+            hero_full_hitbox: false,
         }
     }
 }
@@ -101,20 +118,23 @@ impl SystemInfo {
                 .get(index)
                 .map_or(default, |&w| i32::from(w.cast_signed()))
         };
+        let setting = |index: usize| game.settings_bytes.get(index).copied();
         Self {
             adjusted_version: word(WORD_ADJUSTED_VERSION, defaults.adjusted_version),
             screen_width: word(WORD_SCREEN_WIDTH, defaults.screen_width),
             screen_height: word(WORD_SCREEN_HEIGHT, defaults.screen_height),
-            tile_size: game
-                .settings_bytes
-                .get(SETTING_TILE_SIZE)
-                .map_or(defaults.tile_size, |&b| i32::from(b.cast_signed())),
+            tile_size: setting(SETTING_TILE_SIZE)
+                .map_or(defaults.tile_size, |b| i32::from(b.cast_signed())),
+            movement_unit: setting(SETTING_MOVEMENT_UNIT)
+                .map_or(defaults.movement_unit, |b| i32::from(b.cast_signed())),
+            hero_full_hitbox: setting(SETTING_DEFAULT_HITBOX)
+                .map_or(defaults.hero_full_hitbox, |b| b == 1),
             ..defaults
         }
     }
 
     /// Writes the values into `vars`' system variables 111..=119 (113 is
-    /// unused and reads 0).
+    /// unused and reads 0) and 156.
     pub fn apply(&self, vars: &mut VariableStore) {
         let values = [
             (SYSTEM_WINDOW_ACTIVE, i32::from(self.window_active)),
@@ -125,6 +145,7 @@ impl SystemInfo {
             (117, self.screen_height),
             (118, self.tile_size),
             (119, self.resolution_multiplier),
+            (SYSTEM_MOVEMENT_UNIT, self.movement_unit),
         ];
         for (n, value) in values {
             vars.system.insert(n, value);
@@ -169,13 +190,13 @@ mod tests {
         }
     }
 
-    /// The Sample Game's `Game.dat` words and first settings byte.
+    /// The Sample Game's `Game.dat` words and first ten settings bytes.
     fn sample_game() -> WolfGameDat {
         let words = vec![
             0, 1, 1, 2, 2, 4, 4, 8, 8, 16, 16, 32, 32, 64, 64, 10_000, 320, 240, 369, 0, 0, 27_000,
             1_000,
         ];
-        game_dat(vec![16, 8, 8, 1, 60], words)
+        game_dat(vec![16, 8, 8, 1, 60, 1, 1, 3, 0, 1], words)
     }
 
     #[test]
@@ -192,6 +213,8 @@ mod tests {
                 screen_height: 240,
                 tile_size: 16,
                 resolution_multiplier: 1,
+                movement_unit: 0,
+                hero_full_hitbox: true,
             }
         );
     }
@@ -202,6 +225,7 @@ mod tests {
         assert_eq!(info.adjusted_version, 0);
         assert_eq!((info.screen_width, info.screen_height), (640, 480));
         assert_eq!(info.tile_size, 32);
+        assert_eq!((info.movement_unit, info.hero_full_hitbox), (0, false));
     }
 
     #[test]
@@ -216,7 +240,14 @@ mod tests {
     fn events_cannot_overwrite_them() {
         let mut vars = VariableStore::new();
         SystemInfo::from_game_dat(&sample_game()).apply(&mut vars);
-        for (n, value) in [(111, 1), (112, 0), (114, 10_000), (115, 369), (116, 320)] {
+        for (n, value) in [
+            (111, 1),
+            (112, 0),
+            (114, 10_000),
+            (115, 369),
+            (116, 320),
+            (156, 0),
+        ] {
             let raw = 9_000_000 + n;
             assert_eq!(vars.get_int(SCOPE, raw), value, "sys {n}");
             assert!(!vars.set_int(SCOPE, raw, 7), "sys {n} is read-only");

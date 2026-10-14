@@ -7,8 +7,9 @@ use std::rc::Rc;
 use wolf_parsers::map::{WolfEventPage, WolfMapEvent, page_options};
 
 use crate::actor::{EventActor, RouteContext, RouteTarget};
-use crate::collision::{MapCollision, WithOccupants};
+use crate::collision::{CollisionWorld, MapCollision, WithOccupants};
 use crate::common_event::{CommonEventDef, Trigger};
+use crate::contact::{self, EventBody, HalfPoint};
 use crate::input::InputSnapshot;
 use crate::interpreter::{
     ControlInput, EventInterpreter, EventWorld, InterpreterSignal, UnsupportedCommand,
@@ -27,6 +28,10 @@ pub const TRIGGER_AUTORUN: u8 = 1;
 pub const TRIGGER_PARALLEL: u8 = 2;
 /// `trigger_type` of events started by the player touching them.
 pub const TRIGGER_PLAYER_TOUCH: u8 = 3;
+/// `trigger_type` of events started by touching the player ("Event
+/// Touch"): the hero standing in their area, bumping into them, or the
+/// event walking into the hero.
+pub const TRIGGER_EVENT_TOUCH: u8 = 4;
 
 /// Map ID used for self variables while the current map's ID is unknown.
 pub const UNKNOWN_MAP_ID: u32 = u32::MAX;
@@ -81,25 +86,6 @@ pub fn active_page_index(event: &WolfMapEvent, vars: &VariableStore, map_id: u32
         .find(|&i| page_conditions_hold(&event.pages[i], vars, scope))
 }
 
-/// True if tile `(x, y)` lies in the contact area of `event` shown as `page`:
-/// the event's tile, extended by `contact_width / 2` tiles left and right and
-/// `contact_height / 2` up and down (integer halves).
-///
-/// Centered halves fit every range-extended event in the Sample Game: width 3
-/// spans the 3-tile Dungeon exit corridor, width 4 the 5-tile gap of
-/// `SampleMapB`'s exit, and "Field Guy"'s 4 x 4 the 5 x 5 field around him.
-pub fn contact_area_contains(event: &WolfMapEvent, page: &WolfEventPage, x: i32, y: i32) -> bool {
-    contact_area_contains_at((event.x, event.y), page, x, y)
-}
-
-/// [`contact_area_contains`] for an event standing on `center`.
-pub fn contact_area_contains_at(center: (i32, i32), page: &WolfEventPage, x: i32, y: i32) -> bool {
-    let within = |center: i32, extent: u8, pos: i32| {
-        (i64::from(pos) - i64::from(center)).abs() <= i64::from(extent / 2)
-    };
-    within(center.0, page.contact_width, x) && within(center.1, page.contact_height, y)
-}
-
 /// Starts map events from player input and runs them, with the variables,
 /// databases and common events they use ([`EventWorld`]), beside the
 /// parallel common events.
@@ -110,12 +96,15 @@ pub fn contact_area_contains_at(center: (i32, i32), page: &WolfEventPage, x: i32
 /// - autorun (confirmed): see [`Self::find_autorun_event`];
 /// - parallel process (confirmed): see [`ParallelMapEvents`];
 /// - action key: confirm pressed (not held from an earlier tick) while the
-///   player is at rest marks the events on its tile and the first on the
-///   tile it faces;
+///   player is at rest marks the events on its tile and the first in front
+///   of it, or past a counter (see [`Self::mark_action_events`]);
 /// - player touch: the player arrives on a tile in an event's contact area,
 ///   or tries to step into one and is blocked (an area can cover tiles the
-///   player cannot enter, like "Field Guy"'s field), which marks it.
+///   player cannot enter, like "Field Guy"'s field), which marks it;
+/// - event touch: the player stands in the event's area, bumps into it, or
+///   the event stands or tries to step where the player is.
 ///
+/// The contact areas are Game.exe's, in half tiles ([`crate::contact`]).
 /// Marked events start on a later tick, the first in map order first
 /// ([`Self::find_marked_event`]).
 #[derive(Debug, Clone, PartialEq)]
@@ -135,6 +124,9 @@ pub struct EventRunner {
     /// The hero's route settings and forced route (command 201); the
     /// player is its body while a forced route runs.
     pub hero: EventActor,
+    /// The hero's "1x1 Hitbox": Game.dat settings byte 9 is 1 (the Sample
+    /// Game's), set by the host from [`crate::SystemInfo`].
+    pub hero_full_hitbox: bool,
     /// Start marks (Game.exe's), one per map event in map order:
     /// set by the hero's action-key and touch checks, cleared when the
     /// event starts as the main event.
@@ -153,6 +145,7 @@ impl Default for EventRunner {
             parallel: ParallelCommonEvents::new(),
             parallel_events: ParallelMapEvents::new(),
             hero: EventActor::hero(),
+            hero_full_hitbox: false,
             marks: Vec::new(),
             previous: InputSnapshot::default(),
         }
@@ -205,17 +198,30 @@ impl EventRunner {
     /// showing its active page, and stops the previous map's parallel
     /// events.
     pub fn reset_actors(&mut self, events: &[WolfMapEvent]) {
-        self.actors = events.iter().map(EventActor::new).collect();
+        self.place_actors(events);
         self.marks = vec![false; events.len()];
         self.parallel_events.clear();
         self.sync_actors(events);
+    }
+
+    /// One actor per event at its map position, half a tile up / left as
+    /// the page shown now asks.
+    fn place_actors(&mut self, events: &[WolfMapEvent]) {
+        self.actors = events
+            .iter()
+            .map(|event| {
+                let mut actor = EventActor::new(event);
+                actor.place(self.active_page(event));
+                actor
+            })
+            .collect();
     }
 
     /// Gives each actor its event's active page (pages switch with
     /// variables); a new page restarts the actor's route and settings.
     fn sync_actors(&mut self, events: &[WolfMapEvent]) {
         if self.actors.len() != events.len() {
-            self.actors = events.iter().map(EventActor::new).collect();
+            self.place_actors(events);
         }
         if self.marks.len() != events.len() {
             self.marks = vec![false; events.len()];
@@ -234,46 +240,118 @@ impl EventRunner {
         })
     }
 
-    /// Index of the first event whose active page has trigger `trigger_type`
-    /// and a contact area containing `(x, y)`.
-    pub fn find_event_at(
+    /// The hero's position in half tiles: its tile, or the tile it is
+    /// stepping to (Game.exe moves the position when a step starts).
+    fn hero_position(player: &Player) -> HalfPoint {
+        if player.is_moving {
+            HalfPoint::of_tile(player.target_x, player.target_y)
+        } else {
+            HalfPoint::of_tile(player.tile_x, player.tile_y)
+        }
+    }
+
+    /// Event `index` as the trigger checks see it, when its active page's
+    /// trigger is one of `triggers`, it is not jumping and
+    /// it has an actor; with the page's trigger.
+    fn trigger_body(
         &self,
         events: &[WolfMapEvent],
-        trigger_type: u8,
-        x: i32,
-        y: i32,
-    ) -> Option<usize> {
-        self.events_at(events, trigger_type, x, y).next()
+        index: usize,
+        triggers: &[u8],
+    ) -> Option<(EventBody, u8)> {
+        let page = self.active_page(events.get(index)?)?;
+        let actor = self.actors.get(index)?;
+        (triggers.contains(&page.trigger_type) && !actor.is_jumping())
+            .then(|| (EventBody::new(actor.position(), page), page.trigger_type))
     }
 
-    /// Indices, in map order, of the events whose active page has trigger
-    /// `trigger_type` and a contact area containing `(x, y)`.
-    fn events_at<'s>(
-        &'s self,
-        events: &'s [WolfMapEvent],
-        trigger_type: u8,
-        x: i32,
-        y: i32,
-    ) -> impl Iterator<Item = usize> + 's {
-        events
-            .iter()
-            .enumerate()
-            .filter(move |&(index, event)| {
-                self.active_page(event).is_some_and(|page| {
-                    page.trigger_type == trigger_type
-                        && contact_area_contains_at(self.event_position(index, event), page, x, y)
-                })
-            })
-            .map(|(index, _)| index)
+    /// Game.exe's: an event with no graphic (no tile chip, no
+    /// sheet) or passing through is "on the floor" when its tile takes a
+    /// character (with direction 0, [`CollisionWorld::can_land`]
+    /// on the map alone); the checks from in front, past a counter, by a
+    /// bump and from the event's side pass over such an event.
+    fn on_the_floor(&self, events: &[WolfMapEvent], index: usize, map: &MapCollision<'_>) -> bool {
+        let (Some(event), Some(actor)) = (events.get(index), self.actors.get(index)) else {
+            return true;
+        };
+        let Some(page) = self.active_page(event) else {
+            return true;
+        };
+        let tile = if actor.body.is_moving {
+            (actor.body.target_x, actor.body.target_y)
+        } else {
+            (actor.body.tile_x, actor.body.tile_y)
+        };
+        !actor.is_solid(page) && map.can_land(tile.0, tile.1)
     }
 
-    /// Marks every event whose active page has trigger `trigger_type` and a
-    /// contact area containing `(x, y)` to start when the main event is
-    /// free.
-    fn mark_events_at(&mut self, events: &[WolfMapEvent], trigger_type: u8, x: i32, y: i32) {
-        let hits: Vec<usize> = self.events_at(events, trigger_type, x, y).collect();
-        for index in hits {
+    /// Game.exe's (triggers)`: marks every event whose active page
+    /// has one of `triggers` and whose area holds the hero's position (one
+    /// unit wider for event touch).
+    fn mark_at_hero(&mut self, events: &[WolfMapEvent], player: &Player, triggers: &[u8]) {
+        let hero = Self::hero_position(player);
+        for index in 0..events.len() {
+            if let Some((body, trigger)) = self.trigger_body(events, index, triggers)
+                && body.holds_hero(hero, self.hero_full_hitbox, trigger == TRIGGER_EVENT_TOUCH)
+            {
+                self.mark(index);
+            }
+        }
+    }
+
+    /// Game.exe's: the hero's step toward tile `target` was
+    /// refused; marks every player-touch and event-touch event whose area
+    /// holds it and that is not on the floor.
+    fn mark_bumped(&mut self, events: &[WolfMapEvent], map: &MapCollision<'_>, target: (i32, i32)) {
+        let target = HalfPoint::of_tile(target.0, target.1);
+        let touch = [TRIGGER_PLAYER_TOUCH, TRIGGER_EVENT_TOUCH];
+        for index in 0..events.len() {
+            if let Some((body, _)) = self.trigger_body(events, index, &touch)
+                && body.holds_bump(target, self.hero_full_hitbox)
+                && !self.on_the_floor(events, index, map)
+            {
+                self.mark(index);
+            }
+        }
+    }
+
+    /// Game.exe's, from the events' side: marks event `index`
+    /// if its page has the event-touch trigger, it is not on the floor and
+    /// the hero is within its area around `at` (where it stands, or a
+    /// step it tries would take it). Returns at once while the main event
+    /// runs.
+    fn mark_if_touching(
+        &mut self,
+        events: &[WolfMapEvent],
+        map: &MapCollision<'_>,
+        player: &Player,
+        index: usize,
+        at: HalfPoint,
+    ) {
+        if self.interpreter.is_running() {
+            return;
+        }
+        let hero = Self::hero_position(player);
+        if let Some((body, _)) = self.trigger_body(events, index, &[TRIGGER_EVENT_TOUCH])
+            && body.moved_to(at).touches_hero(hero, self.hero_full_hitbox)
+            && !self.on_the_floor(events, index, map)
+        {
             self.mark(index);
+        }
+    }
+
+    /// The per-frame part of [`Self::mark_if_touching`]: each map event
+    /// checks where it stands (in the map update,
+    /// adjusted version 340 or more).
+    fn mark_events_touching(
+        &mut self,
+        events: &[WolfMapEvent],
+        map: &MapCollision<'_>,
+        player: &Player,
+    ) {
+        for index in 0..self.actors.len().min(events.len()) {
+            let at = self.actors[index].position();
+            self.mark_if_touching(events, map, player, index, at);
         }
     }
 
@@ -334,21 +412,6 @@ impl EventRunner {
             .collect()
     }
 
-    /// The action-key event the player interacts with: the one on the tile it
-    /// faces, else one on its own tile. (The runner marks both; the first
-    /// marked in map order starts, see [`Self::find_marked_event`].)
-    pub fn find_action_event(&self, events: &[WolfMapEvent], player: &Player) -> Option<usize> {
-        let (x, y) = (player.tile_x, player.tile_y);
-        let (dx, dy) = player.facing.to_delta();
-        self.find_event_at(
-            events,
-            TRIGGER_ACTION_KEY,
-            x.saturating_add(dx),
-            y.saturating_add(dy),
-        )
-        .or_else(|| self.find_event_at(events, TRIGGER_ACTION_KEY, x, y))
-    }
-
     /// Advances one 60 Hz tick. Returns the main event's signal, if any, or
     /// else a parallel common event's map transfer; on
     /// [`InterpreterSignal::MapTransfer`] the host moves the player (and sets
@@ -357,15 +420,21 @@ impl EventRunner {
     /// Order, as Game.exe's map frame runs it for an adjusted version of
     /// 231 or more:
     /// 1. system variable 13 is set from the main event; the map's zoom
-    ///    advances and the map events with a parallel page run, in map
+    ///    advances, each event-touch event checks for the hero where it
+    ///    stands, and the map events with a parallel page run, in map
     ///    order (the map update);
     /// 2. the hero's movement half ([`Self::move_hero`], (0, 1)`);
-    /// 3. the main event ([`Self::run_main_event`]);
+    /// 3. the main event ([`Self::run_main_event`]); an open
+    ///    message or choice window holds it without seeing the presses;
     /// 4. the parallel common events (list; each
     ///    sees the tick's presses);
     /// 5. routes events gave (command 201) start, then the hero's input half
-    ///    ([`Self::steer_hero`], (1, 0)`);
-    /// 6. map events move along their routes, also while an event runs;
+    ///    ([`Self::steer_hero`], (1, 0)`), then the choice and
+    ///    message windows take the tick's press:
+    ///    the press that closes a window never reaches the action key;
+    /// 6. map events move along their routes, also while an event runs (a
+    ///    refused or ranged step of an event-touch event checks for the
+    ///    hero where it leads);
     ///    pictures advance ([`crate::picture::Pictures::tick`]), so a move
     ///    started this tick takes its first step this tick; then the screen
     ///    tone and flash.
@@ -386,6 +455,7 @@ impl EventRunner {
             .variables
             .set_int(scope, SYSTEM_EVENT_ACTIVE, active);
         self.world.map_zoom.tick();
+        self.mark_events_touching(events, collision, player);
         let pages = self.parallel_pages(events);
         let map_parallel = self
             .parallel_events
@@ -393,24 +463,33 @@ impl EventRunner {
         self.move_hero(player, events, collision);
         self.world.leader_tile = (player.tile_x, player.tile_y);
         self.world.routes_running = self.routes_running(events);
-        let was_running = self.interpreter.is_running();
-        let signal = self.run_main_event(control, events);
-        let common_parallel = self.parallel.tick(control, &mut self.world, self.map_id);
-        let background = map_parallel.or(common_parallel);
-        self.start_move_routes(events);
-        // Provisional (not confirmed: when Game.exe clears the main
-        // interpreter's list after its last command, and
-        // whether starts the next event in the same frame): the
-        // hero is held while an event is waiting to start, and the confirm
-        // press of a tick that ran the main event is not an action-key press.
-        let busy = self.main_event_pending(events);
-        let main_ran = was_running || signal.is_some() || self.interpreter.is_running();
-        let control = if main_ran {
-            ControlInput::NONE
+        // An open message or choice window takes its answer after the
+        // hero's input, not here.
+        let prompt_open = self.interpreter.has_prompt();
+        let main_control = if prompt_open {
+            ControlInput {
+                held: control.held,
+                pressed: InputSnapshot::NONE,
+            }
         } else {
             control
         };
+        let signal = self.run_main_event(main_control, events);
+        let common_parallel = self.parallel.tick(control, &mut self.world, self.map_id);
+        let background = map_parallel.or(common_parallel);
+        self.start_move_routes(events);
+        // Game.exe's end marker clears the list and the
+        // interpreter loop calls again in the same frame, so the
+        // next event starts before the hero's input; the runner starts it
+        // on the next tick and holds the hero meanwhile.
+        let busy = self.main_event_pending(events);
         self.steer_hero(player, busy, control, input, events, collision);
+        // The choice and message windows close on
+        // the press after the hero's input: the closing press never reaches
+        // the action-key check, and the event goes on next tick.
+        if prompt_open {
+            self.interpreter.answer_prompt(control);
+        }
         self.tick_actors(player, events, collision);
         self.world.routes_running = self.routes_running(events);
         self.world.pictures.tick();
@@ -445,7 +524,8 @@ impl EventRunner {
     /// event): a step under way advances, also while an event runs
     /// (has no such check), or the hero follows its forced route;
     /// a hero that arrives on a tile while no event runs marks the
-    /// player-touch events whose area holds it (with trigger 3).
+    /// player-touch events whose area holds it (with trigger 3),
+    /// and every tick it is on a tile, the event-touch ones (trigger 4).
     fn move_hero(&mut self, player: &mut Player, events: &[WolfMapEvent], map: &MapCollision<'_>) {
         let (was_moving, from) = (player.is_moving, (player.tile_x, player.tile_y));
         if self.hero.has_forced_route() {
@@ -454,8 +534,15 @@ impl EventRunner {
             player.advance_step();
         }
         let arrived = was_moving && (player.tile_x, player.tile_y) != from;
-        if arrived && !self.interpreter.is_running() {
-            self.mark_events_at(events, TRIGGER_PLAYER_TOUCH, player.tile_x, player.tile_y);
+        if self.interpreter.is_running() {
+            return;
+        }
+        if arrived {
+            self.mark_at_hero(events, player, &[TRIGGER_PLAYER_TOUCH]);
+        }
+        //({4})` every frame the hero is on a tile.
+        if !player.is_moving {
+            self.mark_at_hero(events, player, &[TRIGGER_EVENT_TOUCH]);
         }
     }
 
@@ -464,7 +551,8 @@ impl EventRunner {
     /// with no main event (system variable 13; `busy`: one runs
     /// or waits to start) and no forced route takes input:
     /// - a held direction starts a step; one blocked straight ahead marks
-    ///   the player-touch events whose area holds the tile it runs into;
+    ///   the player-touch and event-touch events whose area holds the tile
+    ///   it runs into and that are not on the floor;
     /// - then, if the hero is still at rest, a confirm press marks the
     ///   action-key events (see [`Self::mark_action_events`]).
     ///
@@ -491,24 +579,50 @@ impl EventRunner {
             world: map,
             occupied: &occupied,
         };
-        if let Some((x, y)) = player.walk(input, &world) {
-            self.mark_events_at(events, TRIGGER_PLAYER_TOUCH, x, y);
+        if let Some(target) = player.walk(input, &world) {
+            self.mark_bumped(events, map, target);
         }
         if control.pressed.action && !player.is_moving {
-            self.mark_action_events(events, player);
+            self.mark_action_events(events, map, player);
         }
     }
 
-    /// Game.exe's action-key check (then): every
-    /// action-key event whose area holds the hero's own tile, and the first,
-    /// in map order, whose area holds the tile it faces. Not modelled: the
-    /// counter tile reach (one tile further).
-    fn mark_action_events(&mut self, events: &[WolfMapEvent], player: &Player) {
-        let (x, y) = (player.tile_x, player.tile_y);
-        self.mark_events_at(events, TRIGGER_ACTION_KEY, x, y);
-        let (dx, dy) = player.facing.to_delta();
-        let faced = (x.saturating_add(dx), y.saturating_add(dy));
-        if let Some(index) = self.find_event_at(events, TRIGGER_ACTION_KEY, faced.0, faced.1) {
+    /// Game.exe's action-key check: ({0})` marks
+    /// every action-key event whose area holds the hero; ({0})`
+    /// marks the first, in map order, whose area holds the position in
+    /// front ([`contact::faced`]) and that is not on the floor. With none
+    /// and a counter tile there (flag `0x80` on any layer), it
+    /// marks the first such event past the counter instead
+    /// ([`contact::past_counter`]).
+    fn mark_action_events(
+        &mut self,
+        events: &[WolfMapEvent],
+        map: &MapCollision<'_>,
+        player: &Player,
+    ) {
+        self.mark_at_hero(events, player, &[TRIGGER_ACTION_KEY]);
+        let facing = player.facing;
+        let front = contact::faced(Self::hero_position(player), facing);
+        let sideways = contact::is_sideways(facing);
+        let hitbox = self.hero_full_hitbox;
+        let first = |runner: &Self, holds: &dyn Fn(&EventBody) -> bool| {
+            (0..events.len()).find(|&index| {
+                runner
+                    .trigger_body(events, index, &[TRIGGER_ACTION_KEY])
+                    .is_some_and(|(body, _)| holds(&body))
+                    && !runner.on_the_floor(events, index, map)
+            })
+        };
+        if let Some(index) = first(self, &|body| body.holds_faced(front, hitbox, sideways)) {
+            self.mark(index);
+            return;
+        }
+        let (tx, ty) = front.tile();
+        if !map.has_counter(tx, ty) {
+            return;
+        }
+        let past = contact::past_counter(front, facing);
+        if let Some(index) = first(self, &|body| body.holds_past_counter(past)) {
             self.mark(index);
         }
     }
@@ -535,6 +649,15 @@ impl EventRunner {
                 leader,
             };
             self.actors[index].tick(page, &context);
+            // .: a step refused, or tried by a page with a range,
+            // checks for the hero where it leads.
+            let ranged = page.contact_width != 0 || page.contact_height != 0;
+            if let Some(attempt) = self.actors[index].take_step_attempt()
+                && (attempt.refused || ranged)
+            {
+                let at = self.actors[index].shifted(attempt.target.0, attempt.target.1);
+                self.mark_if_touching(events, map, player, index, at);
+            }
         }
     }
 
@@ -672,7 +795,7 @@ mod tests {
         at, command, map, message, move_route, test_event, tileset, triggered_common_event,
     };
     use pretty_assertions::assert_eq;
-    use wolf_parsers::tileset::passability::ALL_BLOCKED;
+    use wolf_parsers::tileset::passability::{self, ALL_BLOCKED};
     use wolf_parsers::{WolfMap, WolfString, WolfTileSet};
 
     /// A 9 x 9 open floor (tile 0) with a wall (tile 1) at (6, 2).
@@ -697,51 +820,6 @@ mod tests {
         Some(InterpreterSignal::ShowMessage(text.to_owned()))
     }
 
-    #[test]
-    fn contact_area_extends_by_half_the_range() {
-        let inside =
-            |event: &WolfMapEvent, x, y| contact_area_contains(event, &event.pages[0], x, y);
-        let mut event = test_event(0, 5, 22, TRIGGER_PLAYER_TOUCH, vec![]);
-        assert!(inside(&event, 5, 22));
-        assert!(!inside(&event, 6, 22) && !inside(&event, 5, 21));
-        // "Field Guy": 4 x 4 covers x 3..=7, y 20..=24.
-        (event.pages[0].contact_width, event.pages[0].contact_height) = (4, 4);
-        assert!(inside(&event, 3, 20) && inside(&event, 7, 24) && inside(&event, 5, 22));
-        for (x, y) in [(2, 22), (8, 22), (5, 19), (5, 25)] {
-            assert!(!inside(&event, x, y), "({x}, {y})");
-        }
-        // Odd widths round down: 3 covers x - 1 ..= x + 1.
-        (event.pages[0].contact_width, event.pages[0].contact_height) = (3, 0);
-        assert!(inside(&event, 4, 22) && inside(&event, 6, 22));
-        assert!(!inside(&event, 3, 22) && !inside(&event, 5, 23));
-        // No overflow far from the event.
-        assert!(!inside(&event, i32::MIN, i32::MAX));
-    }
-
-    #[test]
-    fn action_key_prefers_the_faced_tile() {
-        let mut player = Player::new(4, 4);
-        player.facing = Direction::Right;
-        let events = [
-            test_event(0, 4, 4, TRIGGER_ACTION_KEY, vec![message("under")]),
-            test_event(1, 5, 4, TRIGGER_ACTION_KEY, vec![message("front")]),
-            test_event(2, 4, 3, TRIGGER_ACTION_KEY, vec![message("above")]),
-        ];
-        assert_eq!(
-            EventRunner::new().find_action_event(&events, &player),
-            Some(1)
-        );
-        player.facing = Direction::Left;
-        assert_eq!(
-            EventRunner::new().find_action_event(&events, &player),
-            Some(0),
-            "own tile"
-        );
-        // Touch events are not started by the action key.
-        let touch = [test_event(0, 3, 4, TRIGGER_PLAYER_TOUCH, vec![])];
-        assert_eq!(EventRunner::new().find_action_event(&touch, &player), None);
-    }
-
     /// Presses confirm: the hero's input half (after the main event) marks
     /// the action-key events, and the first one marked starts on the next
     /// tick, whose signal this returns.
@@ -760,13 +838,13 @@ mod tests {
     fn action_key_starts_the_faced_event_and_locks_movement() {
         let (map, tileset) = floor();
         let world = MapCollision::new(&map, &tileset);
-        let events = [test_event(
+        let events = [visible(test_event(
             3,
             4,
             5,
             TRIGGER_ACTION_KEY,
             vec![message("Hi"), message("Bye")],
-        )];
+        ))];
         let mut runner = EventRunner::new();
         let mut player = Player::new(4, 4); // faces down, at the event
 
@@ -783,28 +861,41 @@ mod tests {
             (4, 4, false)
         );
         assert_eq!(runner.message(), Some("Hi"));
-        // Release, press: next message; again: done.
+        // Release, press: the window closes after the hero's input, and the event goes on at the next tick.
         runner.tick(&mut player, &held(None, false), &events, &world);
-        assert_eq!(
-            runner.tick(&mut player, &held(None, true), &events, &world),
-            shown("Bye")
-        );
-        runner.tick(&mut player, &held(None, false), &events, &world);
-        let done = runner.tick(&mut player, &held(None, true), &events, &world);
-        assert_eq!(done, Some(InterpreterSignal::Completed));
-        assert!(!runner.is_busy());
-        // The press that dismissed the last message does not restart it.
         assert_eq!(
             runner.tick(&mut player, &held(None, true), &events, &world),
             None
         );
+        assert_eq!(runner.message(), None, "closed");
+        assert_eq!(
+            runner.tick(&mut player, &held(None, false), &events, &world),
+            shown("Bye")
+        );
+        // Closing the last message: the press is still down when the event
+        // ends on the next tick, but it is not a new press.
+        runner.tick(&mut player, &held(None, true), &events, &world);
+        let done = runner.tick(&mut player, &held(None, true), &events, &world);
+        assert_eq!(done, Some(InterpreterSignal::Completed));
+        assert!(!runner.is_busy());
+        for _ in 0..3 {
+            let held_down = runner.tick(&mut player, &held(None, true), &events, &world);
+            assert_eq!(held_down, None, "the closing press does not restart it");
+        }
+        assert!(!runner.is_busy());
     }
 
     #[test]
     fn action_key_needs_an_event_and_a_resting_player() {
         let (map, tileset) = floor();
         let world = MapCollision::new(&map, &tileset);
-        let events = [test_event(0, 4, 6, TRIGGER_ACTION_KEY, vec![message("Hi")])];
+        let events = [visible(test_event(
+            0,
+            4,
+            6,
+            TRIGGER_ACTION_KEY,
+            vec![message("Hi")],
+        ))];
         let mut runner = EventRunner::new();
         let mut player = Player::new(4, 4);
         // Nothing in front: the press is spent.
@@ -838,9 +929,21 @@ mod tests {
         let (map, tileset) = floor();
         let world = MapCollision::new(&map, &tileset);
         let events = [
-            test_event(0, 4, 5, TRIGGER_ACTION_KEY, vec![message("front")]),
+            visible(test_event(
+                0,
+                4,
+                5,
+                TRIGGER_ACTION_KEY,
+                vec![message("front")],
+            )),
             test_event(1, 4, 4, TRIGGER_ACTION_KEY, vec![message("under")]),
-            test_event(2, 4, 5, TRIGGER_ACTION_KEY, vec![message("behind")]),
+            visible(test_event(
+                2,
+                4,
+                5,
+                TRIGGER_ACTION_KEY,
+                vec![message("behind")],
+            )),
         ];
         let mut runner = EventRunner::new();
         let mut player = Player::new(4, 4); // faces down
@@ -848,20 +951,21 @@ mod tests {
             talk(&mut runner, &mut player, &events, &world),
             shown("front")
         );
-        runner.tick(&mut player, &held(None, false), &events, &world);
-        let done = runner.tick(&mut player, &held(None, true), &events, &world);
+        let release = held(None, false);
+        runner.tick(&mut player, &release, &events, &world);
+        runner.tick(&mut player, &held(None, true), &events, &world);
+        let done = runner.tick(&mut player, &release, &events, &world);
         assert_eq!(done, Some(InterpreterSignal::Completed));
         // Event 1 (own tile) was marked too and starts by itself; event 2
         // (faced, but after event 0) was not.
         assert_eq!(
-            runner.tick(&mut player, &held(None, false), &events, &world),
+            runner.tick(&mut player, &release, &events, &world),
             shown("under")
         );
         runner.tick(&mut player, &held(None, true), &events, &world);
-        assert_eq!(
-            runner.tick(&mut player, &held(None, false), &events, &world),
-            None
-        );
+        let done = runner.tick(&mut player, &release, &events, &world);
+        assert_eq!(done, Some(InterpreterSignal::Completed));
+        assert_eq!(runner.tick(&mut player, &release, &events, &world), None);
         assert!(!runner.is_busy());
     }
 
@@ -1018,6 +1122,142 @@ mod tests {
         assert_eq!((player.tile_x, player.tile_y), (4, 4));
     }
 
+    #[test]
+    fn action_key_passes_over_floor_events_in_front() {
+        // A graphic-less event on an open tile is "on the floor": only standing on it reaches it. The same event on
+        // a wall is reached from in front.
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let events = [
+            test_event(0, 4, 5, TRIGGER_ACTION_KEY, vec![message("floor")]),
+            test_event(1, 6, 2, TRIGGER_ACTION_KEY, vec![message("wall")]),
+        ];
+        let mut runner = EventRunner::new();
+        let mut player = Player::new(4, 4); // faces down, at event 0
+        let press = held(None, true);
+        assert_eq!(runner.tick(&mut player, &press, &events, &world), None);
+        assert_eq!(runner.tick(&mut player, &press, &events, &world), None);
+        assert!(!runner.is_busy());
+        let mut runner = EventRunner::new();
+        let mut player = Player::new(5, 2);
+        player.facing = Direction::Right;
+        assert_eq!(
+            talk(&mut runner, &mut player, &events, &world),
+            shown("wall")
+        );
+    }
+
+    #[test]
+    fn action_key_reaches_past_counters_but_not_walls() {
+        // A shop counter at (4, 3) and a plain wall at (6, 3), each with a
+        // clerk behind it (→).
+        const COUNTER: u32 = 2;
+        let mut tiles = vec![0; 81];
+        tiles[3 * 9 + 4] = COUNTER;
+        tiles[3 * 9 + 6] = 1;
+        let map = map(9, 9, &[&tiles]);
+        let tileset = tileset(&[
+            (1, ALL_BLOCKED),
+            (COUNTER, ALL_BLOCKED | passability::COUNTER),
+        ]);
+        let world = MapCollision::new(&map, &tileset);
+        let events = [
+            visible(test_event(
+                0,
+                4,
+                2,
+                TRIGGER_ACTION_KEY,
+                vec![message("Welcome!")],
+            )),
+            visible(test_event(
+                1,
+                6,
+                2,
+                TRIGGER_ACTION_KEY,
+                vec![message("Psst")],
+            )),
+        ];
+        let mut runner = EventRunner::new();
+        let mut player = Player::new(4, 4);
+        player.facing = Direction::Up;
+        assert_eq!(
+            talk(&mut runner, &mut player, &events, &world),
+            shown("Welcome!")
+        );
+
+        let mut runner = EventRunner::new();
+        let mut player = Player::new(6, 4);
+        player.facing = Direction::Up;
+        let press = held(None, true);
+        assert_eq!(runner.tick(&mut player, &press, &events, &world), None);
+        assert_eq!(runner.tick(&mut player, &press, &events, &world), None);
+        assert!(!runner.is_busy(), "a wall is no counter");
+    }
+
+    #[test]
+    fn event_touch_starts_when_an_npc_walks_into_the_player() {
+        // The NPC steps down twice; the second step runs into the player,
+        // which marks it (→).
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let npc = test_event(0, 2, 1, TRIGGER_EVENT_TOUCH, vec![message("Gotcha!")]);
+        let events = [routed(npc, &[0, 0], 0)];
+        let mut runner = EventRunner::new();
+        runner.reset_actors(&events);
+        let mut player = Player::new(2, 3);
+        let idle = held(None, false);
+        let mut shown_at = None;
+        for tick in 1..=30 {
+            if runner.tick(&mut player, &idle, &events, &world) == shown("Gotcha!") {
+                shown_at = Some(tick);
+                break;
+            }
+        }
+        assert!(shown_at.is_some(), "the NPC's touch starts it");
+        assert_eq!(runner.event_position(0, &events[0]), (2, 2));
+        assert_eq!((player.tile_x, player.tile_y), (2, 3));
+    }
+
+    #[test]
+    fn event_touch_starts_when_bumped_or_stood_on() {
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let up = held(Some(Direction::Up), false);
+        // A solid NPC: walking into it marks it.
+        let events = [visible(test_event(
+            0,
+            4,
+            3,
+            TRIGGER_EVENT_TOUCH,
+            vec![message("Oof")],
+        ))];
+        let mut runner = EventRunner::new();
+        let mut player = Player::new(4, 4);
+        assert_eq!(runner.tick(&mut player, &up, &events, &world), None);
+        assert_eq!(runner.tick(&mut player, &up, &events, &world), shown("Oof"));
+
+        // A floor event: the hero standing on it marks it every frame
+        // (({4})`), so it starts again each time it ends.
+        let events = [test_event(0, 4, 3, TRIGGER_EVENT_TOUCH, Vec::new())];
+        let mut runner = EventRunner::new();
+        let mut player = Player::new(4, 4);
+        let idle = held(None, false);
+        let mut starts = 0;
+        for tick in 0..DEFAULT_WALK_TICKS + 6 {
+            let input = if tick == 0 { &up } else { &idle };
+            if runner.tick(&mut player, input, &events, &world)
+                == Some(InterpreterSignal::Completed)
+            {
+                starts += 1;
+            }
+        }
+        assert_eq!(
+            (player.tile_x, player.tile_y, player.is_moving),
+            (4, 3, false)
+        );
+        assert_eq!(starts, 6, "once per tick while stood on");
+    }
+
     /// `event` walking `route` (move type "Custom", every frame).
     fn routed(mut event: WolfMapEvent, route: &[u8], flags: u8) -> WolfMapEvent {
         let page = &mut event.pages[0];
@@ -1091,7 +1331,7 @@ mod tests {
             move_route(-1, ROUTE_SKIP, &[(2, &[])]),
             message("done"),
         ];
-        let events = [test_event(3, 4, 5, TRIGGER_ACTION_KEY, commands)];
+        let events = [visible(test_event(3, 4, 5, TRIGGER_ACTION_KEY, commands))];
         let mut runner = EventRunner::new();
         runner.reset_actors(&events);
         let mut player = Player::new(4, 4);
@@ -1220,17 +1460,14 @@ mod tests {
         require(&mut yuichi, 0, 1_100_000, 0);
         let mut runner = EventRunner::new();
         runner.map_id = 1;
-        let player = Player::new(9, 14);
         let events = [yuichi];
         assert!(runner.active_page(&events[0]).is_some());
-        assert_eq!(runner.find_action_event(&events, &player), Some(0));
         let scope = EventScope {
             map_id: 1,
             event_id: 0,
         };
         runner.world.variables.set_int(scope, 1_100_000, 1);
         assert!(runner.active_page(&events[0]).is_none());
-        assert_eq!(runner.find_action_event(&events, &player), None);
         // Unknown comparisons and other operators.
         let mut odd = test_event(1, 0, 0, TRIGGER_ACTION_KEY, vec![]);
         odd.pages[0].condition_operators[0] = 0x91;
@@ -1259,6 +1496,7 @@ mod tests {
                 .pages
                 .remove(0),
         );
+        chest.pages[0].graphic_tile_id = 863;
         chest.pages[1].graphic_tile_id = 871;
         require(&mut chest, 1, 1_000_000, 1);
         let events = [chest];
@@ -1267,7 +1505,7 @@ mod tests {
         let mut player = Player::new(4, 4);
         assert_eq!(
             runner.active_page(&events[0]).map(|p| p.graphic_tile_id),
-            Some(-1)
+            Some(863)
         );
         let opened = talk(&mut runner, &mut player, &events, &world);
         assert_eq!(opened, shown("The chest contained the Dungeon Key!"));
@@ -1277,7 +1515,8 @@ mod tests {
             Some(871)
         );
         runner.tick(&mut player, &held(None, false), &events, &world);
-        let done = runner.tick(&mut player, &held(None, true), &events, &world);
+        runner.tick(&mut player, &held(None, true), &events, &world);
+        let done = runner.tick(&mut player, &held(None, false), &events, &world);
         assert_eq!(done, Some(InterpreterSignal::Completed));
         // Talking to it again runs page 1: nothing to show.
         runner.tick(&mut player, &held(None, false), &events, &world);
@@ -1303,7 +1542,7 @@ mod tests {
             no,
             command(499, &[]),
         ];
-        let events = [test_event(0, 4, 5, TRIGGER_ACTION_KEY, script)];
+        let events = [visible(test_event(0, 4, 5, TRIGGER_ACTION_KEY, script))];
         let mut runner = EventRunner::new();
         let mut player = Player::new(4, 4);
         let started = talk(&mut runner, &mut player, &events, &world);
@@ -1326,7 +1565,11 @@ mod tests {
             (4, 4),
             "movement stays locked"
         );
-        let picked = runner.tick(&mut player, &held(None, true), &events, &world);
+        // The choice window takes the press after the hero's input; the picked case runs on the next tick.
+        let pressed = runner.tick(&mut player, &held(None, true), &events, &world);
+        assert_eq!(pressed, None);
+        assert_eq!(runner.interpreter.choices(), None);
+        let picked = runner.tick(&mut player, &held(None, false), &events, &world);
         assert_eq!(picked, shown("No!"));
     }
 
@@ -1409,7 +1652,7 @@ mod tests {
         pulse.pages[1].commands =
             vec![command(121, &[2_000_000, 10, 0, 0x100]), command(180, &[5])];
         require(&mut pulse, 1, 1_100_000, 1);
-        let greeter = test_event(3, 4, 5, TRIGGER_ACTION_KEY, vec![message("Hi")]);
+        let greeter = visible(test_event(3, 4, 5, TRIGGER_ACTION_KEY, vec![message("Hi")]));
         let events = [pulse, greeter];
         let mut runner = runner_with(&[]);
         let mut player = Player::new(4, 4);
@@ -1527,7 +1770,13 @@ mod tests {
             ],
         );
         let mut runner = runner_with(&[watch]);
-        let events = [test_event(3, 4, 5, TRIGGER_ACTION_KEY, vec![message("Hi")])];
+        let events = [visible(test_event(
+            3,
+            4,
+            5,
+            TRIGGER_ACTION_KEY,
+            vec![message("Hi")],
+        ))];
         let mut player = Player::new(4, 4);
         let (none, confirm) = (held(None, false), held(None, true));
 
@@ -1544,12 +1793,15 @@ mod tests {
         assert_eq!((v(&runner, 5), v(&runner, 6)), (0, 3));
         runner.tick(&mut player, &none, &events, &world);
         assert_eq!((v(&runner, 5), v(&runner, 6)), (1, 4), "beside the message");
+        // The press closes the window; the event ends on the next tick.
+        assert_eq!(runner.tick(&mut player, &confirm, &events, &world), None);
         assert_eq!(
-            runner.tick(&mut player, &confirm, &events, &world),
+            runner.tick(&mut player, &none, &events, &world),
             Some(InterpreterSignal::Completed)
         );
+        assert_eq!((v(&runner, 5), v(&runner, 6)), (1, 6));
         runner.tick(&mut player, &none, &events, &world);
-        assert_eq!((v(&runner, 5), v(&runner, 6)), (0, 6));
+        assert_eq!((v(&runner, 5), v(&runner, 6)), (0, 7));
     }
 
     #[test]

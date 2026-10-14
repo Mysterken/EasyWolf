@@ -366,6 +366,9 @@ struct RunningEvent {
     frames: Vec<Frame>,
     /// The message shown, waiting for confirm (or kept above a choice prompt).
     message: Option<String>,
+    /// A message [`EventInterpreter::answer_prompt`] closed, kept for a
+    /// choice prompt that follows it.
+    closed: Option<String>,
     choice: Option<ChoicePrompt>,
     /// Ticks left of a command 180 wait.
     wait: u32,
@@ -587,6 +590,40 @@ impl EventInterpreter {
         std::mem::take(&mut self.unsupported)
     }
 
+    /// True while a message or choice prompt waits for an answer.
+    pub fn has_prompt(&self) -> bool {
+        self.running
+            .as_ref()
+            .is_some_and(|event| event.message.is_some() || event.choice.is_some())
+    }
+
+    /// Answers the open message or choice prompt with `input`, as Game.exe's
+    /// windows do in their own update after the hero's (the choice window, the message window ), without running
+    /// any command: the event goes on at its next [`Self::resume`]. True if
+    /// the prompt was answered.
+    pub fn answer_prompt(&mut self, input: ControlInput) -> bool {
+        let Some(event) = self.running.as_mut() else {
+            return false;
+        };
+        if let Some(prompt) = &mut event.choice {
+            let Some(target) = answer_choice(prompt, input) else {
+                return false;
+            };
+            let at = prompt.at;
+            event.choice = None;
+            event.message = None;
+            if let Some(frame) = event.frames.last_mut() {
+                frame.pc = jump_to_case(&frame.commands, at, Some(target));
+            }
+            return true;
+        }
+        if event.message.is_some() && input.confirm() {
+            event.closed = event.message.take();
+            return true;
+        }
+        false
+    }
+
     /// True while command 123 waits for a key.
     pub fn is_waiting_for_key(&self) -> bool {
         self.running
@@ -615,6 +652,7 @@ impl EventInterpreter {
             scope,
             frames: vec![frame],
             message: None,
+            closed: None,
             choice: None,
             wait: 0,
             key_wait: None,
@@ -682,8 +720,9 @@ impl EventInterpreter {
             move_routes,
             routes_running: _,
         } = world;
-        // A message dismissed this call stays up if a choice follows it.
-        let mut dismissed = None;
+        // A message dismissed this call (or closed by `answer_prompt`) stays
+        // up if a choice follows it.
+        let mut dismissed = event.closed.take();
         if let Some(prompt) = &mut event.choice {
             let target = answer_choice(prompt, input)?;
             let at = prompt.at;

@@ -155,6 +155,32 @@ impl<'a> MapCollision<'a> {
             .all(|&edge| self.edge_open(x, y, edge))
     }
 
+    /// Whether a tile of any layer at `(x, y)` has the counter attribute
+    /// (`0x80`): Game.exe's with "1 Tile" movement, which reads
+    /// every layer from the top, empty tiles included, through.
+    /// That lookup wraps the position around the map's edges, so a
+    /// position off the map reads the tile on the other side.
+    pub fn has_counter(&self, x: i32, y: i32) -> bool {
+        let (width, height) = (
+            i32::try_from(self.map.width).unwrap_or(0),
+            i32::try_from(self.map.height).unwrap_or(0),
+        );
+        if width == 0 || height == 0 {
+            return false;
+        }
+        let Some(cell) = self.cell_index(x.rem_euclid(width), y.rem_euclid(height)) else {
+            return false;
+        };
+        let stride = self.map.width as usize * self.map.height as usize;
+        (0..self.map.layer_count as usize).rev().any(|layer| {
+            layer
+                .checked_mul(stride)
+                .and_then(|base| base.checked_add(cell))
+                .and_then(|index| self.map.tiles.get(index))
+                .is_some_and(|&raw| self.tileset.is_counter(Self::tile_slot(raw)))
+        })
+    }
+
     /// Whether `(x, y)` is on the map and its tile stack takes a landing
     /// character: Game.exe's tile check with direction 0. From the top layer down, a tile blocked on all four
     /// edges refuses, even when it matches the layer below; the first tile
@@ -256,7 +282,7 @@ mod tests {
     use crate::test_support::{map, tileset};
     use wolf_parsers::WolfString;
     use wolf_parsers::tileset::passability::{
-        ALL_BLOCKED, DOWN_BLOCKED, LEFT_BLOCKED, MATCH_LAYER_BELOW, STAR_ABOVE, UP_BLOCKED,
+        self, ALL_BLOCKED, DOWN_BLOCKED, LEFT_BLOCKED, MATCH_LAYER_BELOW, STAR_ABOVE, UP_BLOCKED,
     };
 
     const FLOOR: u32 = 1;
@@ -299,6 +325,22 @@ mod tests {
         assert_eq!(MapCollision::tile_slot(200_000), 1);
         assert_eq!(MapCollision::tile_slot(3_100_046), 30);
         assert_eq!(MapCollision::tile_slot(3_200_000), 31);
+    }
+
+    #[test]
+    fn counters_are_read_on_every_layer_and_wrap_around_the_map() {
+        const COUNTER: u32 = 6;
+        let tileset = tileset(&[
+            (WALL, ALL_BLOCKED),
+            (COUNTER, ALL_BLOCKED | passability::COUNTER),
+        ]);
+        // Layer 0: walls; layer 1: a counter over the middle one.
+        let m = map(3, 1, &[&[WALL, WALL, WALL], &[0, COUNTER, 0]]);
+        let world = MapCollision::new(&m, &tileset);
+        assert!(world.has_counter(1, 0));
+        assert!(!world.has_counter(0, 0), "a plain wall is no counter");
+        assert!(world.has_counter(4, 0), "x 4 wraps to 1");
+        assert!(world.has_counter(-2, 3), "x -2 wraps to 1, y 3 to 0");
     }
 
     #[test]

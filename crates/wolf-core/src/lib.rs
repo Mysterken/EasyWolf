@@ -5,6 +5,7 @@ pub mod animation;
 pub mod audio;
 pub mod collision;
 pub mod common_event;
+pub mod contact;
 pub mod database;
 pub mod direction;
 pub mod event;

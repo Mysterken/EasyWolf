@@ -170,6 +170,9 @@ pub mod page_options {
     pub const ABOVE_CHARACTERS: u8 = 0x10;
     pub const HITBOX_1X1: u8 = 0x20;
     pub const HALF_TILE_UP: u8 = 0x40;
+    /// Placed half a tile left (editor "Half-Tile Left"; Game.exe tests the
+    /// option byte's sign).
+    pub const HALF_TILE_LEFT: u8 = 0x80;
 }
 
 impl WolfEventPage {
