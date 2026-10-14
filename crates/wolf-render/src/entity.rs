@@ -55,10 +55,11 @@ impl<'a> RenderEntity<'a> {
     }
 
     /// `event` drawn as `page` on tick `tick`, with its character sheet
-    /// looked up by the page's `graphic_name` in `textures`. With `actor`,
-    /// its live position, facing and column ([`EventActor::sheet_column`]);
-    /// without, the map position, the page's direction and
-    /// [`event_sheet_column`].
+    /// looked up by name in `textures`. With `actor`, its live sheet
+    /// ([`EventActor::sprite_name`]), position, facing, column
+    /// ([`EventActor::sheet_column`]) and opacity; without, the page's
+    /// sheet, the map position, the page's direction, [`event_sheet_column`]
+    /// and the page's opacity.
     ///
     /// A page with a sheet name draws that sheet (and nothing when the sheet
     /// is not in `textures`); one without draws base tile `graphic_tile_id`
@@ -71,7 +72,10 @@ impl<'a> RenderEntity<'a> {
         tile_size: u32,
         tick: u64,
     ) -> Option<Self> {
-        let name = page.graphic_name.as_str();
+        let name = actor.map_or_else(
+            || page.graphic_name.as_str(),
+            |actor| actor.sprite_name(page),
+        );
         let graphic = if name.is_empty() {
             EntityGraphic::Tile(u32::try_from(page.graphic_tile_id).ok()?)
         } else {
@@ -79,7 +83,7 @@ impl<'a> RenderEntity<'a> {
                 texture: textures.get(name)?,
                 column: actor.map_or_else(
                     || event_sheet_column(page, tick),
-                    |actor| actor.sheet_column(page, tick),
+                    |actor| actor.sheet_column(tick),
                 ),
                 facing: actor.map_or_else(
                     || SheetFacing::from_numpad(page.direction),
@@ -96,7 +100,7 @@ impl<'a> RenderEntity<'a> {
             world_x,
             world_y,
             graphic,
-            opacity: page.opacity,
+            opacity: actor.map_or(page.opacity, |actor| actor.opacity),
         })
     }
 

@@ -29,6 +29,19 @@ pub struct SoundEffect {
     pub pan: f32,
 }
 
+impl SoundEffect {
+    /// The effect `file` at WOLF's `volume` / `pitch` percentages (gain up
+    /// to 2, speed 0.5 to 2) and `pan` (`-1.0` to `1.0`).
+    pub fn from_percents(file: String, volume: i32, pitch: i32, pan: f32) -> Self {
+        Self {
+            file,
+            volume: percent(volume, 2.0),
+            pitch: percent(pitch, 2.0).max(0.5),
+            pan,
+        }
+    }
+}
+
 /// A looping background music track.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BgmTrack {

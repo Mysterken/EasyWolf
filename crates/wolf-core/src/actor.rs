@@ -12,13 +12,21 @@
 //! forced route from its first command, and at the end of a forced route
 //! that does not repeat puts the page's route back where it was. A forced route runs whatever the page's move type, and the
 //! hero takes them too ([`EventActor::hero`]).
+//!
+//! The route runner runs commands from the route's
+//! index on each call. Movement commands and facing commands
+//! end the frame; the others ("instant": variables, speeds, options,
+//! sprite, opacity, sound, wait, step units, patterns, height) move the
+//! index on and run the next command in the same frame, unless
+//! a wait was set. Reaching the end of the list (index = length) repeats
+//! the route, ending the frame, or ends it.
 
 use wolf_parsers::map::{WolfEventPage, WolfMapEvent, page_options};
 use wolf_parsers::{MovementRoute, RouteCommand};
 
 use crate::animation::idle_column;
 use crate::collision::{CollisionWorld, MapCollision};
-use crate::contact::{self, HalfPoint};
+use crate::contact::{self, HalfPoint, UNITS_PER_TILE};
 use crate::direction::Direction;
 use crate::path::auto_move_step;
 use crate::player::Player;
@@ -71,6 +79,8 @@ pub mod route {
     /// `8..=15`: face, same order.
     pub const FACE_FIRST: u8 = 8;
     pub const FACE_LAST: u8 = 15;
+    /// A step in a random direction.
+    pub const RANDOM_MOVE: u8 = 16;
     pub const MOVE_TOWARD_LEADER: u8 = 17;
     pub const MOVE_AWAY_FROM_LEADER: u8 = 18;
     pub const STEP_FORWARD: u8 = 19;
@@ -79,8 +89,15 @@ pub mod route {
     pub const JUMP: u8 = 21;
     pub const TURN_RIGHT: u8 = 22;
     pub const TURN_LEFT: u8 = 23;
+    /// A right or left turn, at random.
+    pub const RANDOM_TURN: u8 = 24;
+    /// Face a random direction.
+    pub const RANDOM_FACE: u8 = 25;
+    /// Face the hero.
     pub const FACE_TOWARD_LEADER: u8 = 26;
     pub const FACE_AWAY_FROM_LEADER: u8 = 27;
+    /// Variable `args[0]` = value of `args[1]`.
+    pub const SET_VARIABLE: u8 = 28;
     pub const SET_MOVE_SPEED: u8 = 29;
     pub const SET_MOVE_FREQUENCY: u8 = 30;
     pub const SET_ANIMATION_FREQUENCY: u8 = 31;
@@ -88,11 +105,34 @@ pub mod route {
     /// direction on / off, pass-through on / off, above characters on / off.
     pub const OPTION_FIRST: u8 = 32;
     pub const OPTION_LAST: u8 = 41;
+    /// The sprite of row `args[0]` of `SysDataBase` "Character Sprites".
+    pub const SET_SPRITE: u8 = 44;
+    /// Opacity `args[0]`, clamped to `0..=255`.
+    pub const SET_OPACITY: u8 = 45;
+    /// Row `args[0]` of the SE list.
+    pub const PLAY_SOUND: u8 = 46;
     pub const WAIT: u8 = 47;
+    /// Steps of one position unit (half a tile).
+    pub const HALF_TILE_STEPS: u8 = 48;
+    /// Steps of two position units (a tile).
+    pub const FULL_TILE_STEPS: u8 = 49;
+    /// Animation patterns 1, 2, 3 (columns 0, 1, 2).
+    pub const PATTERN_1: u8 = 50;
+    pub const PATTERN_2: u8 = 51;
+    pub const PATTERN_3: u8 = 52;
     /// One step toward a position.
     pub const APPROACH_POSITION: u8 = 54;
+    /// Variable `args[0]` += value of `args[1]`.
+    pub const ADD_VARIABLE: u8 = 55;
+    /// Animation patterns 4, 5 (columns 3, 4).
+    pub const PATTERN_4: u8 = 56;
+    pub const PATTERN_5: u8 = 57;
+    /// Height off the ground `args[0]`.
+    pub const SET_HEIGHT: u8 = 58;
     /// Auto Move to a position: walks a path until it arrives.
     pub const AUTO_MOVE_POSITION: u8 = 60;
+    /// Jump to map position `(args[0], args[1])`.
+    pub const JUMP_TO_POSITION: u8 = 62;
 }
 
 /// Ticks per tile by move speed `0..=6` ("0: Slowest" .. "6: Fastest").
@@ -104,12 +144,15 @@ const MOVE_SPEED_TICKS: [u8; 7] = [64, 32, 16, 8, 4, 2, 1];
 /// Sample Game's routes use.
 const MOVE_FREQUENCY_TICKS: [u32; 7] = [0, 4, 8, 16, 32, 64, 128];
 /// Game.exe position units per step: 1, or 2 when Game.dat
-/// settings byte 8 is 1 (boot default 0, Sample Game 0). Steps
-/// and jumps both move by it, so it only shows in a jump's length;
-/// settings byte 8 = 1 is not modelled.
-const JUMP_UNIT: i32 = 1;
+/// settings byte 8 is 1 (boot default 0, Sample Game 0), set
+/// again on every page switch; route commands 48 / 49 set 1 / 2. Steps and
+/// jumps both move by it, so it only shows in a jump's length; the engine
+/// moves whole tiles whatever it is.
+const DEFAULT_STEP_UNITS: i32 = 1;
 /// Added to a jump's distance in its duration.
 const JUMP_FRAMES_BASE: i32 = 15;
+/// Opacity of a character before its page sets one.
+const OPAQUE: u8 = u8::MAX;
 
 /// Movement directions of route commands `0..=7` and `8..=15`.
 const ROUTE_DIRECTIONS: [Direction; 8] = [
@@ -123,6 +166,29 @@ const ROUTE_DIRECTIONS: [Direction; 8] = [
     Direction::UpRight,
 ];
 
+/// Game.dat settings every character's routes read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CharacterSettings {
+    /// Settings byte 1 is 8, "Character Sprite Direction: 8-Directional":
+    /// characters turn diagonally (set by the character
+    /// constructor).
+    pub diagonal_sprites: bool,
+    /// Settings byte 2, "Character Movement Direction": 8 or 4;
+    /// random moves and faces do nothing with any other value.
+    pub directions: u8,
+}
+
+impl Default for CharacterSettings {
+    /// Four directions and no diagonal sprites, until the host sets
+    /// Game.dat's.
+    fn default() -> Self {
+        Self {
+            diagonal_sprites: false,
+            directions: 4,
+        }
+    }
+}
+
 /// What a route command needs from the world around the actor.
 pub struct RouteContext<'a, C> {
     /// The map's tiles, for Auto Move paths.
@@ -131,6 +197,63 @@ pub struct RouteContext<'a, C> {
     pub world: &'a C,
     /// The player's tile ("the leader").
     pub leader: (i32, i32),
+    /// The hero's position in half tiles (Game.exe's, the tile
+    /// being stepped to), which "Face Toward Leader" turns to.
+    pub hero: HalfPoint,
+    pub settings: CharacterSettings,
+}
+
+/// What route commands reach beyond the map: variables, random
+/// numbers, the system database and sound effects. The
+/// [`crate::EventRunner`] gives each character one bound to it, so this
+/// event's self variables are its own.
+pub trait RouteHost {
+    /// A raw random value (Game.exe's (0, 0)`).
+    fn random(&mut self) -> u32;
+    /// The value of `raw`: itself below 1,000,000, else the variable it
+    /// refers to.
+    fn value(&self, raw: i32) -> i32;
+    /// Writes `value` to the variable `raw` refers to.
+    fn set_value(&mut self, raw: i32, value: i32);
+    /// Plays row `row` of the SE list ((2, row, …)`).
+    fn play_sound(&mut self, row: i32);
+    /// The file of row `row` of `SysDataBase` type 8, "Character Sprites"
+    /// (on, field 0); `None` without one.
+    fn character_sprite(&self, row: i32) -> Option<String>;
+}
+
+/// A [`RouteHost`] with no world: references read 0, writes, sounds and
+/// sprites go nowhere, and random values are 0.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DetachedHost;
+
+impl RouteHost for DetachedHost {
+    fn random(&mut self) -> u32 {
+        0
+    }
+
+    fn value(&self, raw: i32) -> i32 {
+        if raw < 1_000_000 { raw } else { 0 }
+    }
+
+    fn set_value(&mut self, _raw: i32, _value: i32) {}
+
+    fn play_sound(&mut self, _row: i32) {}
+
+    fn character_sprite(&self, _row: i32) -> Option<String> {
+        None
+    }
+}
+
+/// How a route command ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    /// Done; the next command runs in the same frame.
+    Next,
+    /// Done; the frame ends.
+    Done,
+    /// Not done: tried again on a later frame.
+    Retry,
 }
 
 /// A map event's live state.
@@ -145,6 +268,17 @@ pub struct EventActor {
     pub animation_frequency: u8,
     pub move_speed: u8,
     pub move_frequency: u8,
+    /// Opacity `0..=255`: the page's, or route command 45's.
+    pub opacity: u8,
+    /// Sheet column drawn at rest without idle animation: the
+    /// page's frame, or a pattern route command's (50..=52, 56, 57).
+    pub pattern: u8,
+    /// Height off the ground (route command 58). Not drawn yet.
+    pub height: i32,
+    /// Position units per step (see [`DEFAULT_STEP_UNITS`]).
+    pub step_units: i32,
+    /// The sheet route command 44 set, drawn instead of the page's.
+    pub sprite: Option<String>,
     route_index: usize,
     wait: u32,
     /// Frames left of a jump (route command 21); the route waits for it.
@@ -157,6 +291,12 @@ pub struct EventActor {
     shift: (i32, i32),
     /// The last step a route command tried, for the event's touch check.
     attempt: Option<StepAttempt>,
+    /// Turned toward the hero when it started as the main event.
+    turned_on_start: bool,
+    /// The facing before that turn, put back when the event
+    /// ends; forgotten (0) by a forced route, a jump and a page that changes
+    /// the facing.
+    saved_facing: Option<Direction>,
 }
 
 /// A step a route command tried (Game.exe's step functions..):
@@ -173,18 +313,8 @@ impl EventActor {
     pub fn new(event: &WolfMapEvent) -> Self {
         Self {
             body: Player::new(event.x, event.y),
-            page: None,
-            options: 0,
-            animation_frequency: 3,
-            move_speed: 3,
             move_frequency: 3,
-            route_index: 0,
-            wait: 0,
-            jump: 0,
-            finished: false,
-            forced: None,
-            shift: (0, 0),
-            attempt: None,
+            ..Self::hero()
         }
     }
 
@@ -201,6 +331,11 @@ impl EventActor {
             animation_frequency: 3,
             move_speed: 3,
             move_frequency: 0,
+            opacity: OPAQUE,
+            pattern: 1,
+            height: 0,
+            step_units: DEFAULT_STEP_UNITS,
+            sprite: None,
             route_index: 0,
             wait: 0,
             jump: 0,
@@ -208,15 +343,18 @@ impl EventActor {
             forced: None,
             shift: (0, 0),
             attempt: None,
+            turned_on_start: false,
+            saved_facing: None,
         }
     }
 
     /// Starts `route` as the forced route, from its first command,
     /// replacing any forced route running. The page's route stays where it
-    /// is.
+    /// is. The facing saved at the event's start is forgotten.
     pub fn force_route(&mut self, route: MovementRoute) {
         self.forced = Some(ForcedRoute { route, index: 0 });
         self.wait = 0;
+        self.saved_facing = None;
     }
 
     /// Whether a forced route is running.
@@ -225,8 +363,10 @@ impl EventActor {
     }
 
     /// Switches to page `index` (`page` being that page): a new page brings
-    /// its facing, options and speeds and restarts its route. The position
-    /// is kept. The same page again changes nothing.
+    /// its facing, options, speeds, opacity, pattern and sprite, resets the
+    /// step units, and restarts its route. A new facing
+    /// forgets the facing saved at the event's start. The
+    /// position is kept. The same page again changes nothing.
     pub fn show_page(&mut self, index: Option<usize>, page: Option<&WolfEventPage>) {
         if index == self.page {
             return;
@@ -236,16 +376,31 @@ impl EventActor {
         self.wait = 0;
         self.finished = false;
         if let Some(page) = page {
-            self.body.facing = Direction::from_numpad(page.direction).unwrap_or(Direction::Down);
+            let facing = Direction::from_numpad(page.direction).unwrap_or(Direction::Down);
+            if facing != self.body.facing {
+                self.body.facing = facing;
+                self.saved_facing = None;
+            }
             self.options = page.flags;
             self.animation_frequency = page.animation_frequency();
             self.move_speed = page.move_speed();
             self.move_frequency = page.move_frequency();
+            self.opacity = page.opacity;
+            self.pattern = page.frame;
+            self.step_units = DEFAULT_STEP_UNITS;
+            self.sprite = None;
         }
     }
 
     pub fn has_option(&self, option: u8) -> bool {
         self.options & option != 0
+    }
+
+    /// The sheet drawn for `page`: route command 44's, else the page's.
+    pub fn sprite_name<'p>(&'p self, page: &'p WolfEventPage) -> &'p str {
+        self.sprite
+            .as_deref()
+            .unwrap_or_else(|| page.graphic_name.as_str())
     }
 
     /// Places the event half a tile up / left as `page` asks (Game.exe does
@@ -300,10 +455,10 @@ impl EventActor {
         std::iter::once(here).chain((self.body.is_moving && target != here).then_some(target))
     }
 
-    /// The sheet column to draw on tick `tick` for `page`: the walk cycle
-    /// while stepping with "Walk Animation", the idle cycle while standing
-    /// with "Idle Animation", else the page's frame.
-    pub fn sheet_column(&self, page: &WolfEventPage, tick: u64) -> usize {
+    /// The sheet column to draw on tick `tick`: the walk cycle while
+    /// stepping with "Walk Animation", the idle cycle while standing with
+    /// "Idle Animation", else [`Self::pattern`].
+    pub fn sheet_column(&self, tick: u64) -> usize {
         if self.body.is_moving {
             if self.has_option(page_options::WALK_ANIMATION) {
                 return self.body.animation_column();
@@ -311,25 +466,113 @@ impl EventActor {
         } else if self.has_option(page_options::IDLE_ANIMATION) {
             return idle_column(self.animation_frequency, tick);
         }
-        usize::from(page.frame)
+        usize::from(self.pattern)
+    }
+
+    /// Turns toward the hero at `hero` as Game.exe's does (route
+    /// command 26, and an event starting as the main event). The offset is
+    /// the event's position less the hero's, in half tiles. None: no turn.
+    /// Both axes off and neither more than three times the other: a
+    /// diagonal facing with diagonal sprites; without, the vertical one
+    /// unless the character faces sideways toward that side already, then
+    /// the horizontal one. Otherwise the longer axis (vertical on ties).
+    /// A fixed direction never turns. Not modelled: the hero's diagonal
+    /// pixel offsets and looping maps.
+    pub fn face_toward(&mut self, hero: HalfPoint, diagonal_sprites: bool) {
+        let here = self.position();
+        let dx = i64::from(here.x) - i64::from(hero.x);
+        let dy = i64::from(here.y) - i64::from(hero.y);
+        if (dx == 0 && dy == 0) || self.has_option(page_options::FIXED_DIRECTION) {
+            return;
+        }
+        let (ax, ay) = (dx.abs(), dy.abs());
+        let facing = self.body.facing;
+        self.body.facing = if ax > 0 && ay > 0 && 3 * ax >= ay && 3 * ay >= ax {
+            // The hero is left of the event (dx > 0) or right of it, and
+            // above it (dy > 0) or below.
+            let (side, diagonal) = match (dx > 0, dy > 0) {
+                (true, true) => (Direction::Left, Direction::UpLeft),
+                (true, false) => (Direction::Left, Direction::DownLeft),
+                (false, true) => (Direction::Right, Direction::UpRight),
+                (false, false) => (Direction::Right, Direction::DownRight),
+            };
+            let vertical = if dy > 0 {
+                Direction::Up
+            } else {
+                Direction::Down
+            };
+            if diagonal_sprites {
+                diagonal
+            } else if facing == side.opposite() {
+                side
+            } else {
+                vertical
+            }
+        } else if ax > ay {
+            if dx > 0 {
+                Direction::Left
+            } else {
+                Direction::Right
+            }
+        } else if dy > 0 {
+            Direction::Up
+        } else {
+            Direction::Down
+        };
+    }
+
+    /// The event starts as the main event (any trigger but
+    /// autorun): unless already turned, it saves its facing and
+    /// turns toward the hero ([`Self::face_toward`]).
+    pub fn turn_on_start(&mut self, hero: HalfPoint, diagonal_sprites: bool) {
+        if self.turned_on_start {
+            return;
+        }
+        self.saved_facing = Some(self.body.facing);
+        self.face_toward(hero, diagonal_sprites);
+        self.turned_on_start = true;
+    }
+
+    /// The main event that started this event ended: if it
+    /// turned on start, the saved facing comes back, unless the direction
+    /// is fixed or the facing was forgotten meanwhile.
+    pub fn restore_facing(&mut self) {
+        if !std::mem::take(&mut self.turned_on_start) {
+            return;
+        }
+        if !self.has_option(page_options::FIXED_DIRECTION)
+            && let Some(facing) = self.saved_facing
+        {
+            self.body.facing = facing;
+        }
     }
 
     /// Advances one tick: a step under way moves on; at rest on a tile, the
-    /// forced route, or else a "Custom" page's route, runs at most one
-    /// command per tick, then waits per its move frequency.
-    pub fn tick<C: CollisionWorld>(&mut self, page: &WolfEventPage, context: &RouteContext<'_, C>) {
-        self.advance(Some(page), context);
+    /// forced route, or else a "Custom" page's route, runs its commands
+    /// (several instant ones per tick), then waits per its move frequency.
+    pub fn tick<C: CollisionWorld>(
+        &mut self,
+        page: &WolfEventPage,
+        context: &RouteContext<'_, C>,
+        host: &mut impl RouteHost,
+    ) {
+        self.advance(Some(page), context, host);
     }
 
     /// [`Self::tick`] for the hero, which has only forced routes.
-    pub fn tick_hero<C: CollisionWorld>(&mut self, context: &RouteContext<'_, C>) {
-        self.advance(None, context);
+    pub fn tick_hero<C: CollisionWorld>(
+        &mut self,
+        context: &RouteContext<'_, C>,
+        host: &mut impl RouteHost,
+    ) {
+        self.advance(None, context, host);
     }
 
     fn advance<C: CollisionWorld>(
         &mut self,
         page: Option<&WolfEventPage>,
         context: &RouteContext<'_, C>,
+        host: &mut impl RouteHost,
     ) {
         if self.body.is_moving {
             if !self.body.advance_step() {
@@ -349,8 +592,19 @@ impl EventActor {
             self.wait -= 1;
             return;
         }
-        if let Some(forced) = self.forced.take() {
-            self.forced = self.follow_forced(forced, context);
+        if let Some(mut forced) = self.forced.take() {
+            let flags = forced.route.flags;
+            let end = self.follow(
+                &forced.route.commands,
+                flags,
+                &mut forced.index,
+                context,
+                host,
+            );
+            // Without "Repeat", the end of a forced route ends it.
+            if !end || flags & ROUTE_REPEAT != 0 {
+                self.forced = Some(forced);
+            }
             return;
         }
         let Some(page) = page.filter(|page| page.move_type == MOVE_TYPE_CUSTOM) else {
@@ -359,127 +613,176 @@ impl EventActor {
         if self.finished {
             return;
         }
-        let Some(command) = page.route.get(self.route_index) else {
-            self.end_of_route(page.route_flags);
-            return;
-        };
-        if self.run(command, page.route_flags, context) {
-            self.route_index += 1;
-            self.wait_after_command();
-            if self.route_index >= page.route.len() {
-                self.end_of_route(page.route_flags);
-            }
+        let mut index = self.route_index;
+        if self.follow(&page.route, page.route_flags, &mut index, context, host)
+            && page.route_flags & ROUTE_REPEAT == 0
+        {
+            self.finished = true;
         }
+        self.route_index = index;
     }
 
-    /// Runs the forced route's next command; the route, or `None` once it
-    /// ended. It ends when its next command is asked for and there is none,
-    /// so after its last step is walked; with "Repeat" it starts over.
-    fn follow_forced<C: CollisionWorld>(
+    /// One frame of the route runner over `commands` from `index`: runs
+    /// commands until one ends the frame. True when it reached the end of
+    /// the list (`index` back to 0 with "Repeat"); a route ending this way
+    /// spends the frame on it.
+    fn follow<C: CollisionWorld>(
         &mut self,
-        mut forced: ForcedRoute,
+        commands: &[RouteCommand],
+        flags: u8,
+        index: &mut usize,
         context: &RouteContext<'_, C>,
-    ) -> Option<ForcedRoute> {
-        let flags = forced.route.flags;
-        let Some(command) = forced.route.commands.get(forced.index) else {
-            forced.index = 0;
-            return (flags & ROUTE_REPEAT != 0).then_some(forced);
+        host: &mut impl RouteHost,
+    ) -> bool {
+        let mut ran = false;
+        let end = loop {
+            let Some(command) = commands.get(*index) else {
+                if flags & ROUTE_REPEAT != 0 {
+                    *index = 0;
+                }
+                break true;
+            };
+            let outcome = self.run(command, flags, context, host);
+            if outcome != Outcome::Retry {
+                *index += 1;
+                ran = true;
+            }
+            if outcome != Outcome::Next || self.wait > 0 {
+                break false;
+            }
         };
-        if self.run(command, flags, context) {
-            forced.index += 1;
+        if ran {
             self.wait_after_command();
         }
-        Some(forced)
+        end
     }
 
-    /// The pause after a route command, per the move frequency.
+    /// The pause after a frame's route commands, per the move frequency.
     fn wait_after_command(&mut self) {
         let level = usize::from(self.move_frequency).min(MOVE_FREQUENCY_TICKS.len() - 1);
         self.wait = self.wait.max(MOVE_FREQUENCY_TICKS[level]);
     }
 
-    fn end_of_route(&mut self, flags: u8) {
-        if flags & ROUTE_REPEAT != 0 {
-            self.route_index = 0;
-        } else {
-            self.finished = true;
-        }
-    }
-
-    /// Runs `command`; true when it is done and the route moves on.
+    /// Runs `command`.
     fn run<C: CollisionWorld>(
         &mut self,
         command: &RouteCommand,
         flags: u8,
         context: &RouteContext<'_, C>,
-    ) -> bool {
+        host: &mut impl RouteHost,
+    ) -> Outcome {
         let arg = |i: usize| command.args.get(i).copied().unwrap_or(0);
         let here = (self.body.tile_x, self.body.tile_y);
+        let skip = flags & ROUTE_SKIP != 0;
+        // The movement commands' end: done with "Skip", or
+        // when a step or a jump got under way.
+        let moved = |started: bool| {
+            if started || skip {
+                Outcome::Done
+            } else {
+                Outcome::Retry
+            }
+        };
+        let done = |done: bool| if done { Outcome::Done } else { Outcome::Retry };
         match command.id {
             route::MOVE_FIRST..=route::MOVE_LAST => {
                 let direction = ROUTE_DIRECTIONS[usize::from(command.id - route::MOVE_FIRST)];
-                self.step(direction, flags, context)
+                done(self.step(direction, flags, context))
             }
             route::FACE_FIRST..=route::FACE_LAST => {
                 self.face(ROUTE_DIRECTIONS[usize::from(command.id - route::FACE_FIRST)]);
-                true
+                Outcome::Done
+            }
+            route::RANDOM_MOVE => {
+                let started = random_direction(host.random(), context.settings.directions)
+                    .is_some_and(|direction| self.try_step(direction, context));
+                moved(started)
             }
             route::MOVE_TOWARD_LEADER | route::MOVE_AWAY_FROM_LEADER => {
                 let Some(toward) = toward(here, context.leader) else {
-                    return true;
+                    return Outcome::Done;
                 };
                 let direction = if command.id == route::MOVE_TOWARD_LEADER {
                     toward
                 } else {
                     toward.opposite()
                 };
-                self.step(direction, flags, context)
+                done(self.step(direction, flags, context))
             }
-            route::STEP_FORWARD => self.step(self.body.facing, flags, context),
+            route::STEP_FORWARD => done(self.step(self.body.facing, flags, context)),
             route::JUMP => {
-                self.jump_by(arg(0), arg(1), context);
-                true
+                let (dx, dy) = (host.value(arg(0)), host.value(arg(1)));
+                let units = (
+                    dx.wrapping_mul(self.step_units),
+                    dy.wrapping_mul(self.step_units),
+                );
+                let landing = (here.0.wrapping_add(dx), here.1.wrapping_add(dy));
+                moved(self.jump(units, landing, context))
+            }
+            route::JUMP_TO_POSITION => {
+                let (x, y) = (host.value(arg(0)), host.value(arg(1)));
+                let at = self.position();
+                let units = (
+                    x.wrapping_mul(UNITS_PER_TILE).wrapping_sub(at.x),
+                    y.wrapping_mul(UNITS_PER_TILE).wrapping_sub(at.y),
+                );
+                moved(self.jump(units, (x, y), context))
             }
             route::STEP_BACKWARD => {
                 let facing = self.body.facing;
-                let done = self.step(facing.opposite(), flags, context);
+                let started = self.step(facing.opposite(), flags, context);
                 self.body.facing = facing;
-                done
+                done(started)
             }
             route::TURN_RIGHT | route::TURN_LEFT => {
-                let (dx, dy) = self.body.facing.to_delta();
-                // Screen y points down: a right turn maps (dx, dy) to (-dy, dx).
-                let turned = if command.id == route::TURN_RIGHT {
-                    Direction::from_delta(-dy, dx)
-                } else {
-                    Direction::from_delta(dy, -dx)
-                };
-                if let Some(direction) = turned {
+                self.turn(command.id == route::TURN_RIGHT);
+                Outcome::Done
+            }
+            route::RANDOM_TURN => {
+                // bit 0 set turns left (23), else right (22).
+                self.turn(host.random() & 1 == 0);
+                Outcome::Done
+            }
+            route::RANDOM_FACE => {
+                let facing = self.body.facing;
+                let diagonal = context.settings.diagonal_sprites;
+                if let Some(direction) =
+                    random_facing(host.random(), context.settings.directions, facing, diagonal)
+                {
                     self.face(direction);
                 }
-                true
+                Outcome::Done
             }
-            route::FACE_TOWARD_LEADER | route::FACE_AWAY_FROM_LEADER => {
+            route::FACE_TOWARD_LEADER => {
+                self.face_toward(context.hero, context.settings.diagonal_sprites);
+                Outcome::Done
+            }
+            route::FACE_AWAY_FROM_LEADER => {
                 if let Some(direction) = toward(here, context.leader) {
-                    self.face(if command.id == route::FACE_TOWARD_LEADER {
-                        direction
-                    } else {
-                        direction.opposite()
-                    });
+                    self.face(direction.opposite());
                 }
-                true
+                Outcome::Done
+            }
+            route::SET_VARIABLE => {
+                host.set_value(arg(0), host.value(arg(1)));
+                Outcome::Next
+            }
+            route::ADD_VARIABLE => {
+                let sum = host.value(arg(1)).wrapping_add(host.value(arg(0)));
+                host.set_value(arg(0), sum);
+                Outcome::Next
             }
             route::SET_MOVE_SPEED => {
                 self.move_speed = level(arg(0));
-                true
+                Outcome::Next
             }
             route::SET_MOVE_FREQUENCY => {
                 self.move_frequency = level(arg(0));
-                true
+                Outcome::Next
             }
             route::SET_ANIMATION_FREQUENCY => {
                 self.animation_frequency = level(arg(0));
-                true
+                Outcome::Next
             }
             route::OPTION_FIRST..=route::OPTION_LAST => {
                 let index = command.id - route::OPTION_FIRST;
@@ -495,65 +798,121 @@ impl EventActor {
                 } else {
                     self.options &= !option;
                 }
-                true
+                Outcome::Next
+            }
+            route::SET_SPRITE => {
+                if let Some(file) = host.character_sprite(host.value(arg(0))) {
+                    self.sprite = Some(file);
+                }
+                Outcome::Next
+            }
+            route::SET_OPACITY => {
+                let value = host.value(arg(0)).clamp(0, i32::from(u8::MAX));
+                self.opacity = u8::try_from(value).unwrap_or(OPAQUE);
+                Outcome::Next
+            }
+            route::PLAY_SOUND => {
+                host.play_sound(host.value(arg(0)));
+                Outcome::Next
             }
             route::WAIT => {
-                self.wait = u32::try_from(arg(0)).unwrap_or(0);
-                true
+                self.wait = u32::try_from(host.value(arg(0))).unwrap_or(0);
+                Outcome::Next
+            }
+            route::HALF_TILE_STEPS => {
+                self.step_units = 1;
+                Outcome::Next
+            }
+            route::FULL_TILE_STEPS => {
+                self.step_units = 2;
+                Outcome::Next
+            }
+            route::PATTERN_1 | route::PATTERN_2 | route::PATTERN_3 => {
+                self.pattern = command.id - route::PATTERN_1;
+                Outcome::Next
+            }
+            route::PATTERN_4 | route::PATTERN_5 => {
+                self.pattern = command.id - route::PATTERN_4 + 3;
+                Outcome::Next
+            }
+            route::SET_HEIGHT => {
+                self.height = host.value(arg(0));
+                Outcome::Next
             }
             route::APPROACH_POSITION => match toward(here, (arg(0), arg(1))) {
-                Some(direction) => self.step(direction, flags, context),
-                None => true,
+                Some(direction) => done(self.step(direction, flags, context)),
+                None => Outcome::Done,
             },
             route::AUTO_MOVE_POSITION => {
                 let goal = (arg(0), arg(1));
                 if here == goal {
-                    return true;
+                    return Outcome::Done;
                 }
-                let moved = auto_move_step(context.map, here, goal)
+                let stepped = auto_move_step(context.map, here, goal)
                     .is_some_and(|direction| self.try_step(direction, context));
                 // Runs until it arrives; only "Skip" drops a stuck one.
-                !moved && flags & ROUTE_SKIP != 0
+                done(!stepped && skip)
             }
-            // Not implemented yet (random moves, jump to position, variables, sprite,
-            // opacity, sound, patterns, half-tile movement, height, approach
-            // event): skipped.
-            _ => true,
+            // Not implemented yet, in the movement table (approach event 53,
+            // Auto Move toward an event 59, 61, 159..=161): skipped, ending
+            // the frame.
+            53 | 59 | 61 | 159..=161 => Outcome::Done,
+            // Commands the runner has no case for (42, 43, above 58) move on
+            // in the same frame.
+            _ => Outcome::Next,
         }
     }
 
-    /// Route command 21: jumps `dx` steps right and `dy` down.
-    /// A real jump turns toward its longer axis (vertical on ties) unless
-    /// the direction is fixed, then lands only on a tile that takes it
-    /// ([`CollisionWorld::can_land`]); otherwise it stays, turned. A jump in
-    /// place checks nothing. Landing moves at once; the jump lasts
-    /// `2 * ((isqrt(dx^2 + dy^2) - move speed + 15) / 2)` frames, in
-    /// Game.exe's position units ([`JUMP_UNIT`]), with its 32-bit
-    /// arithmetic. Either way the route goes on: the command is done.
-    fn jump_by<C: CollisionWorld>(&mut self, dx: i32, dy: i32, context: &RouteContext<'_, C>) {
-        let (x, y) = (
-            self.body.tile_x.wrapping_add(dx),
-            self.body.tile_y.wrapping_add(dy),
-        );
-        if dx != 0 || dy != 0 {
-            let facing = if dx.unsigned_abs() > dy.unsigned_abs() {
-                if dx < 0 {
+    /// A 90-degree turn (route commands 22 / 23).
+    fn turn(&mut self, right: bool) {
+        let (dx, dy) = self.body.facing.to_delta();
+        // Screen y points down: a right turn maps (dx, dy) to (-dy, dx).
+        let turned = if right {
+            Direction::from_delta(-dy, dx)
+        } else {
+            Direction::from_delta(dy, -dx)
+        };
+        if let Some(direction) = turned {
+            self.face(direction);
+        }
+    }
+
+    /// A jump by `units` position units (Game.exe's for route
+    /// command 21, whose steps are multiplied by [`Self::step_units`], and for 62, `2 * target - position`), landing on tile
+    /// `landing`. A real jump turns toward its longer axis (vertical on
+    /// ties) unless the direction is fixed, then lands only on a tile that
+    /// takes it ([`CollisionWorld::can_land`]); otherwise it stays, turned.
+    /// A jump in place checks nothing. Landing moves at once and forgets
+    /// the facing saved on start; the jump lasts
+    /// `2 * ((isqrt(ux^2 + uy^2) - move speed + 15) / 2)` frames, with
+    /// Game.exe's 32-bit arithmetic. True when it landed somewhere else or
+    /// its frames are under way, which ends the command.
+    fn jump<C: CollisionWorld>(
+        &mut self,
+        (ux, uy): (i32, i32),
+        (x, y): (i32, i32),
+        context: &RouteContext<'_, C>,
+    ) -> bool {
+        if ux != 0 || uy != 0 {
+            let facing = if ux.unsigned_abs() > uy.unsigned_abs() {
+                if ux < 0 {
                     Direction::Left
                 } else {
                     Direction::Right
                 }
-            } else if dy < 0 {
+            } else if uy < 0 {
                 Direction::Up
             } else {
                 Direction::Down
             };
             self.face(facing);
             if !context.world.can_land(x, y) {
-                return;
+                return false;
             }
         }
+        let moved = (x, y) != (self.body.tile_x, self.body.tile_y);
         self.body.warp(x, y);
-        let (ux, uy) = (dx.wrapping_mul(JUMP_UNIT), dy.wrapping_mul(JUMP_UNIT));
+        self.saved_facing = None;
         let squared = ux.wrapping_mul(ux).wrapping_add(uy.wrapping_mul(uy));
         // `cvttsd2si` of the square root: a wrapped negative sum is NaN,
         // which converts to `i32::MIN`.
@@ -563,6 +922,7 @@ impl EventActor {
             .wrapping_add(JUMP_FRAMES_BASE)
             / 2;
         self.jump = u32::try_from(half.wrapping_mul(2)).unwrap_or(0);
+        moved || self.jump > 0
     }
 
     /// Turns to `direction` unless the direction is fixed.
@@ -603,6 +963,62 @@ impl EventActor {
         });
         started
     }
+}
+
+/// Random Move's direction from the raw value `roll`: with
+/// eight directions `roll & 7` picks one of the eight move commands' (down,
+/// left, right, up, then the diagonals), with four `roll & 3` one of the
+/// first four; with any other setting none.
+fn random_direction(roll: u32, directions: u8) -> Option<Direction> {
+    let mask = match directions {
+        8 => 7,
+        4 => 3,
+        _ => return None,
+    };
+    ROUTE_DIRECTIONS
+        .get(usize::try_from(roll & mask).ok()?)
+        .copied()
+}
+
+/// Random Face's facing from the raw value `roll`, for a
+/// character facing `facing`: `roll & 7` (eight directions) or `roll & 3`
+/// (four) picks up, right, left, down, then (eight only) down-left,
+/// down-right, up-left, up-right; without diagonal sprites those fall back
+/// to a straight facing as [`EventActor::face_toward`] does. Any other
+/// setting: none.
+fn random_facing(
+    roll: u32,
+    directions: u8,
+    facing: Direction,
+    diagonal: bool,
+) -> Option<Direction> {
+    const STRAIGHT: [Direction; 4] = [
+        Direction::Up,
+        Direction::Right,
+        Direction::Left,
+        Direction::Down,
+    ];
+    let pick = match directions {
+        8 => roll & 7,
+        4 => roll & 3,
+        _ => return None,
+    };
+    let fallback = |diagonal_facing, side: Direction, vertical| {
+        if diagonal {
+            diagonal_facing
+        } else if facing == side.opposite() {
+            side
+        } else {
+            vertical
+        }
+    };
+    Some(match pick {
+        4 => fallback(Direction::DownLeft, Direction::Left, Direction::Down),
+        5 => fallback(Direction::DownRight, Direction::Right, Direction::Down),
+        6 => fallback(Direction::UpLeft, Direction::Left, Direction::Up),
+        7 => fallback(Direction::UpRight, Direction::Right, Direction::Up),
+        n => STRAIGHT[usize::try_from(n).ok()?],
+    })
 }
 
 /// A route setting value clamped to `0..=6`.
@@ -670,15 +1086,34 @@ mod tests {
     }
 
     fn run(actor: &mut EventActor, event: &WolfMapEvent, leader: (i32, i32), ticks: usize) {
+        run_with(actor, event, leader, ticks, &mut DetachedHost);
+    }
+
+    fn context<'a>(
+        tiles: &'a MapCollision<'a>,
+        leader: (i32, i32),
+    ) -> RouteContext<'a, MapCollision<'a>> {
+        RouteContext {
+            map: tiles,
+            world: tiles,
+            leader,
+            hero: HalfPoint::of_tile(leader.0, leader.1),
+            settings: CharacterSettings::default(),
+        }
+    }
+
+    fn run_with(
+        actor: &mut EventActor,
+        event: &WolfMapEvent,
+        leader: (i32, i32),
+        ticks: usize,
+        host: &mut impl RouteHost,
+    ) {
         let (m, t) = floor();
         let tiles = MapCollision::new(&m, &t);
-        let context = RouteContext {
-            map: &tiles,
-            world: &tiles,
-            leader,
-        };
+        let context = context(&tiles, leader);
         for _ in 0..ticks {
-            actor.tick(&event.pages[0], &context);
+            actor.tick(&event.pages[0], &context, host);
         }
     }
 
@@ -687,8 +1122,10 @@ mod tests {
     }
 
     #[test]
-    fn faces_the_leader_every_frame() {
-        // Menu Man and Taiga: "Face Toward Leader", repeat + skip.
+    fn faces_the_leader_every_other_frame() {
+        // Menu Man and Taiga: "Face Toward Leader", repeat + skip. The
+        // facing command ends the frame, and the end of the list takes the
+        // next one: the route turns every second frame.
         let (event, mut actor) = walker(4, 2, vec![cmd(26, &[])], 0x03);
         for (leader, facing) in [
             ((4, 6), Direction::Down),
@@ -699,6 +1136,8 @@ mod tests {
             run(&mut actor, &event, leader, 1);
             assert_eq!(actor.body.facing, facing, "leader at {leader:?}");
             assert_eq!(at(&actor), (4, 2), "never moves");
+            run(&mut actor, &event, (4, 6), 1);
+            assert_eq!(actor.body.facing, facing, "the frame at the end");
         }
     }
 
@@ -714,6 +1153,10 @@ mod tests {
         assert_eq!(actor.body.facing, Direction::Left, "next step began");
         run(&mut actor, &event, (8, 8), 8);
         assert_eq!(at(&actor), (1, 1));
+        // Arrived with the index at the end: that frame starts over, and the step right begins on the next.
+        assert!(!actor.body.is_moving);
+        run(&mut actor, &event, (8, 8), 1);
+        assert_eq!(actor.body.target_x, 2);
         run(&mut actor, &event, (8, 8), 8);
         assert_eq!(at(&actor), (2, 1), "started over");
     }
@@ -783,8 +1226,9 @@ mod tests {
         assert!(actor.body.is_moving, "the next command ran");
         assert_eq!(actor.body.facing, Direction::Right);
         // Faster characters jump shorter: speed 6 gives 2 * (9 / 2) = 8.
+        // The speed command runs the jump in the same frame.
         let (event, mut actor) = walker(1, 1, vec![cmd(29, &[6]), cmd(21, &[0, 0])], 0);
-        run(&mut actor, &event, (8, 8), 2);
+        run(&mut actor, &event, (8, 8), 1);
         assert_eq!(actor.jump, 8);
     }
 
@@ -800,15 +1244,20 @@ mod tests {
         );
         assert!(!actor.body.is_moving);
         // A tie turns vertically. The wall at (4, 4) takes no landing: the
-        // jump only turns, and the route goes on at once.
-        let (event, mut actor) = walker(2, 2, vec![cmd(21, &[2, 2]), cmd(3, &[])], 0);
+        // jump only turns, and like a blocked step it is tried again
+        // (neither moving nor in the air) unless skipped.
+        let route = vec![cmd(21, &[2, 2]), cmd(3, &[])];
+        let (event, mut actor) = walker(2, 2, route.clone(), 0);
         run(&mut actor, &event, (8, 8), 1);
         assert_eq!(
             (at(&actor), actor.body.facing, actor.jump),
             ((2, 2), Direction::Down, 0)
         );
-        run(&mut actor, &event, (8, 8), 1);
-        assert_eq!(actor.body.target_y, 1, "the step up began");
+        run(&mut actor, &event, (8, 8), 5);
+        assert!(!actor.body.is_moving, "still trying the jump");
+        let (event, mut actor) = walker(2, 2, route, ROUTE_SKIP);
+        run(&mut actor, &event, (8, 8), 2);
+        assert_eq!(actor.body.target_y, 1, "skipped: the step up began");
         // Off the map: no landing either.
         let (event, mut actor) = walker(1, 1, vec![cmd(21, &[-2, 1])], 0);
         run(&mut actor, &event, (8, 8), 1);
@@ -828,16 +1277,12 @@ mod tests {
         hero.force_route(forced(ROUTE_SKIP, vec![cmd(21, &[0, 0])]));
         let (m, t) = floor();
         let tiles = MapCollision::new(&m, &t);
-        let context = RouteContext {
-            map: &tiles,
-            world: &tiles,
-            leader: (1, 1),
-        };
+        let context = context(&tiles, (1, 1));
         for _ in 0..12 {
-            hero.tick_hero(&context);
+            hero.tick_hero(&context, &mut DetachedHost);
         }
         assert!(hero.has_forced_route());
-        hero.tick_hero(&context);
+        hero.tick_hero(&context, &mut DetachedHost);
         assert!(!hero.has_forced_route());
     }
 
@@ -888,13 +1333,9 @@ mod tests {
         hero.force_route(forced(ROUTE_SKIP, vec![cmd(29, &[5]), cmd(22, &[])]));
         let (m, t) = floor();
         let tiles = MapCollision::new(&m, &t);
-        let context = RouteContext {
-            map: &tiles,
-            world: &tiles,
-            leader: (4, 6),
-        };
+        let context = context(&tiles, (4, 6));
         for _ in 0..3 {
-            hero.tick_hero(&context);
+            hero.tick_hero(&context, &mut DetachedHost);
         }
         assert_eq!((hero.move_speed, hero.body.facing), (5, Direction::Left));
         assert!(!hero.has_forced_route());
@@ -933,14 +1374,415 @@ mod tests {
         let (event, mut actor) = walker(1, 1, vec![cmd(47, &[100]), cmd(2, &[])], 0);
         let page = &event.pages[0];
         // Standing with idle animation (0x23): the idle cycle.
-        assert_eq!(actor.sheet_column(page, 0), 1);
-        assert_eq!(actor.sheet_column(page, 30), 0);
+        assert_eq!(actor.sheet_column(0), 1);
+        assert_eq!(actor.sheet_column(30), 0);
         // Walking with walk animation: the walk cycle.
         run(&mut actor, &event, (8, 8), 103);
         assert!(actor.body.is_moving);
-        assert_eq!(actor.sheet_column(page, 0), actor.body.animation_column());
+        assert_eq!(actor.sheet_column(0), actor.body.animation_column());
         // Neither animation: the page's frame.
         actor.options = 0;
-        assert_eq!(actor.sheet_column(page, 30), usize::from(page.frame));
+        assert_eq!(actor.sheet_column(30), usize::from(page.frame));
+    }
+
+    /// A [`RouteHost`] whose random values, variables, sounds and sprites
+    /// a test sets and reads.
+    #[derive(Default)]
+    struct TestHost {
+        /// Random values handed out in order, then 0.
+        rolls: Vec<u32>,
+        vars: std::collections::HashMap<i32, i32>,
+        sounds: Vec<i32>,
+    }
+
+    impl RouteHost for TestHost {
+        fn random(&mut self) -> u32 {
+            if self.rolls.is_empty() {
+                0
+            } else {
+                self.rolls.remove(0)
+            }
+        }
+
+        fn value(&self, raw: i32) -> i32 {
+            if raw < 1_000_000 {
+                raw
+            } else {
+                self.vars.get(&raw).copied().unwrap_or(0)
+            }
+        }
+
+        fn set_value(&mut self, raw: i32, value: i32) {
+            self.vars.insert(raw, value);
+        }
+
+        fn play_sound(&mut self, row: i32) {
+            self.sounds.push(row);
+        }
+
+        /// Row 2 is `CharaChip/New.png`; the others have none.
+        fn character_sprite(&self, row: i32) -> Option<String> {
+            (row == 2).then(|| "CharaChip/New.png".to_owned())
+        }
+    }
+
+    /// Ticks `actor` `ticks` times with `settings`, the hero at `hero`.
+    fn run_settings(
+        actor: &mut EventActor,
+        event: &WolfMapEvent,
+        hero: (i32, i32),
+        settings: CharacterSettings,
+        ticks: usize,
+        host: &mut TestHost,
+    ) {
+        let (m, t) = floor();
+        let tiles = MapCollision::new(&m, &t);
+        let context = RouteContext {
+            settings,
+            ..context(&tiles, hero)
+        };
+        for _ in 0..ticks {
+            actor.tick(&event.pages[0], &context, host);
+        }
+    }
+
+    const EIGHT: CharacterSettings = CharacterSettings {
+        diagonal_sprites: true,
+        directions: 8,
+    };
+    const V1: i32 = 2_000_001;
+    const V2: i32 = 2_000_002;
+
+    #[test]
+    fn instant_commands_run_in_one_frame_up_to_a_move() {
+        // each moves the index on and runs the next command.
+        let route = vec![
+            cmd(28, &[V1, 5]),
+            cmd(55, &[V1, 3]),
+            cmd(28, &[V2, V1]),
+            cmd(45, &[300]),
+            cmd(44, &[2]),
+            cmd(46, &[1]),
+            cmd(58, &[12]),
+            cmd(51, &[]),
+            cmd(49, &[]),
+            cmd(2, &[]),
+            cmd(45, &[-4]),
+        ];
+        let (event, mut actor) = walker(1, 1, route, 0);
+        let mut host = TestHost::default();
+        run_with(&mut actor, &event, (8, 8), 1, &mut host);
+        assert_eq!(
+            (host.vars[&V1], host.vars[&V2]),
+            (8, 8),
+            "set, add, by reference"
+        );
+        assert_eq!(actor.opacity, 255, "clamped");
+        assert_eq!(actor.sprite_name(&event.pages[0]), "CharaChip/New.png");
+        assert_eq!(host.sounds, [1]);
+        assert_eq!((actor.height, actor.pattern, actor.step_units), (12, 1, 2));
+        assert_eq!(
+            (actor.body.is_moving, actor.body.facing),
+            (true, Direction::Right),
+            "the move ends the frame"
+        );
+        run_with(&mut actor, &event, (8, 8), 8, &mut host);
+        assert_eq!(actor.opacity, 0, "after the step: clamped up to 0");
+        // Pattern 4 and 5 are columns 3 and 4; a sprite row without a file
+        // keeps the sprite.
+        let (event, mut actor) = walker(1, 1, vec![cmd(57, &[]), cmd(44, &[9])], 0);
+        run_with(&mut actor, &event, (8, 8), 1, &mut host);
+        assert_eq!(actor.pattern, 4);
+        assert_eq!(
+            actor.sheet_column(0),
+            1,
+            "the page's idle animation still runs"
+        );
+        actor.options = 0;
+        assert_eq!(actor.sheet_column(0), 4);
+        assert_eq!(actor.sprite_name(&event.pages[0]), "CharaChip/Npc.png");
+    }
+
+    #[test]
+    fn a_wait_ends_the_chain() {
+        // "Wait 3" stops the frame; the opacity changes four frames later.
+        let (event, mut actor) = walker(1, 1, vec![cmd(47, &[V1]), cmd(45, &[10])], 0);
+        let mut host = TestHost::default();
+        host.vars.insert(V1, 3);
+        run_with(&mut actor, &event, (8, 8), 4, &mut host);
+        assert_eq!(actor.opacity, 255);
+        run_with(&mut actor, &event, (8, 8), 1, &mut host);
+        assert_eq!(actor.opacity, 10);
+    }
+
+    #[test]
+    fn random_moves_follow_the_roll_and_the_direction_setting() {
+        // Eight directions: `roll & 7`, 5 is down-right.
+        let (event, mut actor) = walker(1, 1, vec![cmd(16, &[])], 0);
+        let mut host = TestHost {
+            rolls: vec![5],
+            ..TestHost::default()
+        };
+        run_settings(&mut actor, &event, (8, 8), EIGHT, 1, &mut host);
+        assert_eq!(
+            (actor.body.target_x, actor.body.target_y, actor.body.facing),
+            (2, 2, Direction::DownRight)
+        );
+        // Four directions: `roll & 3`, 5 & 3 = 1 is left.
+        let (event, mut actor) = walker(3, 3, vec![cmd(16, &[])], 0);
+        let mut host = TestHost {
+            rolls: vec![5],
+            ..TestHost::default()
+        };
+        let four = CharacterSettings::default();
+        run_settings(&mut actor, &event, (8, 8), four, 1, &mut host);
+        assert_eq!((actor.body.target_x, actor.body.target_y), (2, 3));
+        // Blocked (right into the wall at (4, 4)): tried again with a new
+        // roll on the next frame, unless skipped.
+        let (event, mut actor) = walker(3, 4, vec![cmd(16, &[]), cmd(47, &[50])], 0);
+        let mut host = TestHost {
+            rolls: vec![2, 3],
+            ..TestHost::default()
+        };
+        run_settings(&mut actor, &event, (8, 8), four, 1, &mut host);
+        assert!(!actor.body.is_moving, "refused");
+        run_settings(&mut actor, &event, (8, 8), four, 1, &mut host);
+        assert_eq!(actor.body.target_y, 3, "the next roll: up");
+        // Any other setting moves nowhere: retried, or dropped with "Skip".
+        let none = CharacterSettings {
+            directions: 0,
+            ..four
+        };
+        let (event, mut actor) = walker(1, 1, vec![cmd(16, &[]), cmd(45, &[7])], ROUTE_SKIP);
+        run_settings(
+            &mut actor,
+            &event,
+            (8, 8),
+            none,
+            1,
+            &mut TestHost::default(),
+        );
+        assert_eq!((actor.body.is_moving, actor.opacity), (false, 255));
+        run_settings(
+            &mut actor,
+            &event,
+            (8, 8),
+            none,
+            1,
+            &mut TestHost::default(),
+        );
+        assert_eq!(actor.opacity, 7, "skipped, then the next command");
+    }
+
+    #[test]
+    fn random_turns_and_faces() {
+        // 24: bit 0 set turns as 23, clear as 22.
+        let facing_after = |route: Vec<RouteCommand>, rolls: Vec<u32>| {
+            let (event, mut actor) = walker(1, 1, route, 0);
+            let mut host = TestHost {
+                rolls,
+                ..TestHost::default()
+            };
+            run_settings(&mut actor, &event, (8, 8), EIGHT, 1, &mut host);
+            actor.body.facing
+        };
+        let left = facing_after(vec![cmd(23, &[])], vec![]);
+        let right = facing_after(vec![cmd(22, &[])], vec![]);
+        assert_eq!(facing_after(vec![cmd(24, &[])], vec![3]), left);
+        assert_eq!(facing_after(vec![cmd(24, &[])], vec![4]), right);
+        // 25: up, right, left, down, then the diagonals.
+        for (roll, facing) in [
+            (0, Direction::Up),
+            (1, Direction::Right),
+            (2, Direction::Left),
+            (3, Direction::Down),
+            (12, Direction::DownLeft),
+            (7, Direction::UpRight),
+        ] {
+            assert_eq!(
+                facing_after(vec![cmd(25, &[])], vec![roll]),
+                facing,
+                "{roll}"
+            );
+        }
+        // Without diagonal sprites a diagonal falls back to a straight
+        // facing; with four directions only `roll & 3` counts.
+        assert_eq!(
+            random_facing(6, 8, Direction::Down, false),
+            Some(Direction::Up)
+        );
+        assert_eq!(
+            random_facing(6, 8, Direction::Right, false),
+            Some(Direction::Left)
+        );
+        assert_eq!(
+            random_facing(5, 8, Direction::Left, false),
+            Some(Direction::Right)
+        );
+        assert_eq!(
+            random_facing(7, 4, Direction::Down, true),
+            Some(Direction::Down)
+        );
+        assert_eq!(random_facing(7, 0, Direction::Down, true), None);
+        // A fixed direction keeps its facing.
+        let fixed = facing_after(vec![cmd(36, &[]), cmd(25, &[])], vec![0]);
+        assert_eq!(fixed, Direction::Down);
+    }
+
+    #[test]
+    fn facing_the_hero_has_a_diagonal_band() {
+        // offsets in half tiles from the event at (4, 6).
+        let facing = |hero: (i32, i32), diagonal: bool, from: Direction| {
+            let (event, mut actor) = walker(4, 6, Vec::new(), 0);
+            let _ = event;
+            actor.body.facing = from;
+            actor.face_toward(HalfPoint::of_tile(hero.0, hero.1), diagonal);
+            actor.body.facing
+        };
+        let down = Direction::Down;
+        assert_eq!(facing((2, 5), true, down), Direction::UpLeft, "4 by 2");
+        assert_eq!(
+            facing((1, 5), true, down),
+            Direction::UpLeft,
+            "6 by 2: still"
+        );
+        assert_eq!(
+            facing((0, 5), true, down),
+            Direction::Left,
+            "8 by 2: straight"
+        );
+        assert_eq!(facing((5, 8), true, down), Direction::DownRight);
+        assert_eq!(facing((4, 3), true, down), Direction::Up);
+        assert_eq!(
+            facing((4, 6), true, Direction::Left),
+            Direction::Left,
+            "same place"
+        );
+        // Without diagonal sprites: vertical, or sideways when facing away.
+        assert_eq!(facing((2, 5), false, down), Direction::Up);
+        assert_eq!(facing((2, 5), false, Direction::Right), Direction::Left);
+        assert_eq!(facing((6, 8), false, Direction::Left), Direction::Right);
+        assert_eq!(facing((6, 8), false, Direction::Up), Direction::Down);
+        // Route command 26 uses it.
+        let (event, mut actor) = walker(4, 6, vec![cmd(26, &[])], 0);
+        run_settings(
+            &mut actor,
+            &event,
+            (2, 5),
+            EIGHT,
+            1,
+            &mut TestHost::default(),
+        );
+        assert_eq!(actor.body.facing, Direction::UpLeft);
+    }
+
+    #[test]
+    fn jumps_to_a_position() {
+        // 62: from (2, 4) to (5, 3) is 6 right and 2 up in
+        // half tiles: facing right, isqrt(40) = 6, 2 * ((6 - 3 + 15) / 2) =
+        // 18 frames. Arguments are references.
+        let (event, mut actor) = walker(2, 4, vec![cmd(62, &[V1, 3])], 0);
+        let mut host = TestHost::default();
+        host.vars.insert(V1, 5);
+        run_with(&mut actor, &event, (8, 8), 1, &mut host);
+        assert_eq!(
+            (at(&actor), actor.body.facing, actor.jump),
+            ((5, 3), Direction::Right, 18)
+        );
+        // Onto the wall at (4, 4): turned, not moved, tried again.
+        let (event, mut actor) = walker(4, 6, vec![cmd(62, &[4, 4]), cmd(45, &[1])], 0);
+        run(&mut actor, &event, (8, 8), 3);
+        assert_eq!(
+            (at(&actor), actor.body.facing, actor.opacity),
+            ((4, 6), Direction::Up, 255)
+        );
+        // In place: no turn, a jump of 2 * ((0 - 3 + 15) / 2) = 12 frames.
+        let (event, mut actor) = walker(1, 1, vec![cmd(62, &[1, 1])], 0);
+        run(&mut actor, &event, (8, 8), 1);
+        assert_eq!((at(&actor), actor.jump), ((1, 1), 12));
+    }
+
+    #[test]
+    fn step_units_lengthen_jumps() {
+        // 49 makes a step two units: "Jump 1 right" covers
+        // isqrt(4) = 2 units, 2 * ((2 - 3 + 15) / 2) = 14 frames, not 12.
+        let (event, mut actor) = walker(1, 1, vec![cmd(49, &[]), cmd(21, &[1, 0])], 0);
+        run(&mut actor, &event, (8, 8), 1);
+        assert_eq!((at(&actor), actor.jump), ((2, 1), 14));
+        let (event, mut actor) = walker(1, 1, vec![cmd(48, &[]), cmd(21, &[1, 0])], 0);
+        run(&mut actor, &event, (8, 8), 1);
+        assert_eq!(actor.jump, 12);
+    }
+
+    #[test]
+    fn a_new_page_resets_the_route_state() {
+        let (mut event, mut actor) = walker(
+            1,
+            1,
+            vec![cmd(45, &[9]), cmd(44, &[2]), cmd(50, &[]), cmd(49, &[])],
+            0,
+        );
+        run_with(&mut actor, &event, (8, 8), 1, &mut TestHost::default());
+        assert_eq!((actor.opacity, actor.pattern, actor.step_units), (9, 0, 2));
+        assert!(actor.sprite.is_some());
+        event.pages[0].opacity = 128;
+        actor.show_page(None, None);
+        actor.show_page(Some(0), event.pages.first());
+        assert_eq!(
+            (actor.opacity, actor.pattern, actor.step_units),
+            (128, 1, 1)
+        );
+        assert_eq!(actor.sprite, None);
+    }
+
+    #[test]
+    fn the_facing_saved_on_start_comes_back_unless_forgotten() {
+        let hero = HalfPoint::of_tile(4, 2);
+        let started = || {
+            let (event, mut actor) = walker(4, 6, Vec::new(), 0);
+            actor.turn_on_start(hero, true);
+            assert_eq!(actor.body.facing, Direction::Up, "toward the hero");
+            (event, actor)
+        };
+        let (_, mut actor) = started();
+        actor.turn_on_start(HalfPoint::of_tile(0, 6), true);
+        assert_eq!(actor.body.facing, Direction::Up, "turns once per start");
+        actor.restore_facing();
+        assert_eq!(actor.body.facing, Direction::Down);
+        actor.body.facing = Direction::Left;
+        actor.restore_facing();
+        assert_eq!(actor.body.facing, Direction::Left, "only after a turn");
+        // A forced route, a jump or a page with another facing forgets it.
+        let (_, mut actor) = started();
+        actor.force_route(forced(0, Vec::new()));
+        actor.restore_facing();
+        assert_eq!(actor.body.facing, Direction::Up);
+        let (event, mut actor) = started();
+        let mut page = event.pages[0].clone();
+        page.direction = 4;
+        actor.show_page(None, None);
+        actor.show_page(Some(1), Some(&page));
+        actor.restore_facing();
+        assert_eq!(actor.body.facing, Direction::Left);
+        let (event, mut actor) = started();
+        let (m, t) = floor();
+        let tiles = MapCollision::new(&m, &t);
+        actor.forced = Some(ForcedRoute {
+            route: forced(0, vec![cmd(21, &[0, 0])]),
+            index: 0,
+        });
+        actor.tick(&event.pages[0], &context(&tiles, (8, 8)), &mut DetachedHost);
+        actor.restore_facing();
+        assert_eq!(actor.body.facing, Direction::Up, "jumped");
+        // With a fixed direction it neither turns nor comes back.
+        let (_, mut actor) = walker(4, 6, Vec::new(), 0);
+        actor.options |= page_options::FIXED_DIRECTION;
+        actor.turn_on_start(hero, true);
+        assert_eq!(actor.body.facing, Direction::Down);
+        actor.options &= !page_options::FIXED_DIRECTION;
+        actor.body.facing = Direction::Right;
+        actor.options |= page_options::FIXED_DIRECTION;
+        actor.restore_facing();
+        assert_eq!(actor.body.facing, Direction::Right);
     }
 }
