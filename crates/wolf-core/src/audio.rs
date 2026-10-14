@@ -37,6 +37,36 @@ pub struct BgmTrack {
     pub pitch: f32,
 }
 
+/// A change of background music asked for by an event (command 140), for
+/// the host to carry out. Percentages as the command gives them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BgmChange {
+    Play {
+        file: String,
+        volume: i32,
+        pitch: i32,
+    },
+    Stop,
+}
+
+impl BgmChange {
+    /// The track to play, or `None` to stop.
+    pub fn track(&self) -> Option<BgmTrack> {
+        match self {
+            Self::Play {
+                file,
+                volume,
+                pitch,
+            } => Some(BgmTrack {
+                file: file.clone(),
+                volume: percent(*volume, 4.0),
+                pitch: percent(*pitch, 4.0),
+            }),
+            Self::Stop => None,
+        }
+    }
+}
+
 /// Plays audio for the engine. Implementations decide how (or whether);
 /// calls must not block.
 pub trait AudioEngine {

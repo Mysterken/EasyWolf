@@ -264,6 +264,7 @@ impl EventRunner {
         let signal = self.tick_player(player, control, input, events, collision);
         self.tick_actors(player, events, collision);
         self.world.pictures.tick();
+        self.world.screen_tone.tick();
         match signal {
             Some(InterpreterSignal::MapTransfer { .. }) => signal,
             _ => background.or(signal),

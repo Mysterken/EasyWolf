@@ -14,6 +14,7 @@ pub mod sprite;
 pub mod text_layout;
 pub mod texture;
 pub mod tilemap;
+pub mod tone;
 
 #[cfg(test)]
 mod test_support;
@@ -36,3 +37,4 @@ pub use texture::{Rect, Texture};
 pub use tilemap::{
     AUTOTILE_ROWS, BASE_TILESET_COLUMNS, StarFilter, TileMapView, render_autotile, render_layer,
 };
+pub use tone::apply_screen_tone;
