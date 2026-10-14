@@ -36,6 +36,11 @@ pub const TRIGGER_EVENT_TOUCH: u8 = 4;
 /// Map ID used for self variables while the current map's ID is unknown.
 pub const UNKNOWN_MAP_ID: u32 = u32::MAX;
 
+/// Commands the main event runs in one tick, its chained events included,
+/// before the runner leaves the rest to the next tick: Game.exe's
+/// per-frame guard (reset by the map update).
+pub const FRAME_COMMAND_LIMIT: u64 = 5_000_000;
+
 /// System variable 13, "Event Active? (1: Yes)" (`Editor.Lang.SystemValue`):
 /// 1 while the main event runs. Sample Game CE 126 ignores the menu key
 /// while it is set.
@@ -127,6 +132,9 @@ pub struct EventRunner {
     /// The hero's "1x1 Hitbox": Game.dat settings byte 9 is 1 (the Sample
     /// Game's), set by the host from [`crate::SystemInfo`].
     pub hero_full_hitbox: bool,
+    /// Commands the main event may run in one tick, chained events
+    /// included ([`FRAME_COMMAND_LIMIT`] unless changed).
+    pub frame_command_limit: u64,
     /// Start marks (Game.exe's), one per map event in map order:
     /// set by the hero's action-key and touch checks, cleared when the
     /// event starts as the main event.
@@ -146,6 +154,7 @@ impl Default for EventRunner {
             parallel_events: ParallelMapEvents::new(),
             hero: EventActor::hero(),
             hero_full_hitbox: false,
+            frame_command_limit: FRAME_COMMAND_LIMIT,
             marks: Vec::new(),
             previous: InputSnapshot::default(),
         }
@@ -478,10 +487,9 @@ impl EventRunner {
         let common_parallel = self.parallel.tick(control, &mut self.world, self.map_id);
         let background = map_parallel.or(common_parallel);
         self.start_move_routes(events);
-        // Game.exe's end marker clears the list and the
-        // interpreter loop calls again in the same frame, so the
-        // next event starts before the hero's input; the runner starts it
-        // on the next tick and holds the hero meanwhile.
+        // The next event started in the main event's step; one
+        // still waiting (left over at the frame limit, or marked by a
+        // parallel event) holds the hero too.
         let busy = self.main_event_pending(events);
         self.steer_hero(player, busy, control, input, events, collision);
         // The choice and message windows close on
@@ -503,21 +511,51 @@ impl EventRunner {
     /// Runs the main event, or starts one: the first marked or autorun map
     /// event in map order ([`Self::find_marked_event`]), else an autorun
     /// common event. A started event's mark is cleared.
+    ///
+    /// Game.exe chains in the same frame: the end marker clears the
+    /// interpreter's list and its loop calls again
+    /// at once, which first brings every page up to date (→ per event, when commands have run) and starts the next
+    /// event. So the runner starts events until one does not end at once
+    /// (or asks the host for a transfer), and returns the last signal. An
+    /// autorun page that ends at once restarts until its commands hide it;
+    /// Game.exe stops a frame at 5,000,000 commands (an error
+    /// window, then a 3-frame wait), the runner at [`FRAME_COMMAND_LIMIT`]
+    /// commands of the main event ([`Self::frame_command_limit`]).
     fn run_main_event(
         &mut self,
         control: ControlInput,
         events: &[WolfMapEvent],
     ) -> Option<InterpreterSignal> {
-        if self.interpreter.is_running() {
-            return self.interpreter.resume(control, &mut self.world);
+        let first = self.interpreter.executed();
+        let mut signal = if self.interpreter.is_running() {
+            self.interpreter.resume(control, &mut self.world)
+        } else {
+            None
+        };
+        while !self.interpreter.is_running()
+            && !matches!(signal, Some(InterpreterSignal::MapTransfer { .. }))
+            && self.interpreter.executed().saturating_sub(first) < self.frame_command_limit
+        {
+            let Some(started) = self.start_next(events) else {
+                break;
+            };
+            signal = started.or(signal);
         }
+        signal
+    }
+
+    /// starts the first marked or autorun map event in map
+    /// order ([`Self::find_marked_event`], its mark cleared), else an
+    /// autorun common event, and runs it until it first needs the host.
+    /// `None` if nothing starts; else the signal it gave.
+    fn start_next(&mut self, events: &[WolfMapEvent]) -> Option<Option<InterpreterSignal>> {
         if let Some(index) = self.find_marked_event(events) {
             if let Some(mark) = self.marks.get_mut(index) {
                 *mark = false;
             }
-            return self.start(events.get(index)?);
+            return Some(self.start(events.get(index)?));
         }
-        self.start_autorun().flatten()
+        self.start_autorun()
     }
 
     /// The hero's movement half (Game.exe (0, 1)`, before the main
@@ -925,7 +963,8 @@ mod tests {
         // Game.exe marks every action-key event on the hero's tile and the
         // first on the faced tile, then starts
         // the first marked by map index; the others keep their marks and
-        // start in turn.
+        // start in turn, each as soon as the one before
+        // ends, in the same tick.
         let (map, tileset) = floor();
         let world = MapCollision::new(&map, &tileset);
         let events = [
@@ -954,14 +993,13 @@ mod tests {
         let release = held(None, false);
         runner.tick(&mut player, &release, &events, &world);
         runner.tick(&mut player, &held(None, true), &events, &world);
-        let done = runner.tick(&mut player, &release, &events, &world);
-        assert_eq!(done, Some(InterpreterSignal::Completed));
-        // Event 1 (own tile) was marked too and starts by itself; event 2
-        // (faced, but after event 0) was not.
+        // Event 0 ends, and event 1 (own tile, marked too) starts in the
+        // same tick; event 2 (faced, but after event 0) was not marked.
         assert_eq!(
             runner.tick(&mut player, &release, &events, &world),
             shown("under")
         );
+        assert_eq!(runner.interpreter.event_id(), Some(1));
         runner.tick(&mut player, &held(None, true), &events, &world);
         let done = runner.tick(&mut player, &release, &events, &world);
         assert_eq!(done, Some(InterpreterSignal::Completed));
@@ -1580,7 +1618,9 @@ mod tests {
         // Event 4 (autorun) counts its passes in V[0]; on the third pass it
         // sets its self variable 0, which hides the page. Event 2 is also
         // autorun but its page needs V[9] == 1: the first shown by map order
-        // wins, and map events go before autorun common events.
+        // wins, and map events go before autorun common events. Each end
+        // starts the next in the same tick, pages brought up to date first
+        // (→ → ).
         let (map, tileset) = floor();
         let world = MapCollision::new(&map, &tileset);
         let mut counter = test_event(
@@ -1605,23 +1645,19 @@ mod tests {
             0x21,
             2_000_001,
             0,
-            vec![command(121, &[2_000_002, 1, 0, 0x100])],
+            vec![command(121, &[2_000_002, 1, 0, 0x100]), command(180, &[1])],
         );
         let mut runner = runner_with(&[common]);
         let mut player = Player::new(4, 4);
         let left = held(Some(Direction::Left), false);
         let signal = runner.tick(&mut player, &left, &events, &world);
         assert_eq!(signal, Some(InterpreterSignal::Completed));
-        assert_eq!(v(&runner, 0), 1, "started on the first tick");
-        assert_eq!(v(&runner, 2), 0, "the common event waits its turn");
+        assert_eq!(v(&runner, 0), 3, "three passes, restarted at each end");
+        assert_eq!(v(&runner, 2), 1, "then, hidden, the common event");
+        assert!(runner.is_busy(), "in its wait");
         assert_eq!((player.tile_x, player.is_moving), (4, false), "held");
-        runner.tick(&mut player, &left, &events, &world);
-        runner.tick(&mut player, &left, &events, &world);
-        assert_eq!(v(&runner, 0), 3, "restarted after each pass");
-        // Hidden now: the common autorun event runs, then the player walks.
-        runner.tick(&mut player, &left, &events, &world);
-        assert_eq!((v(&runner, 0), v(&runner, 2)), (3, 1));
-        // The other autorun event shows its page once V[9] == 1.
+        // The other autorun event shows its page once V[9] == 1; it starts
+        // when the common event's pass ends, before the common event again.
         runner
             .world
             .variables
@@ -1632,6 +1668,25 @@ mod tests {
             shown("second")
         );
         assert_eq!(runner.interpreter.event_id(), Some(2));
+        assert_eq!(v(&runner, 2), 1);
+    }
+
+    #[test]
+    fn autorun_pages_that_end_at_once_stop_at_the_frame_limit() {
+        // An empty autorun page ends and restarts at once, as long as it is
+        // shown; Game.exe gives up on the frame at 5,000,000 commands. Each run counts one command, its list end.
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let events = [test_event(0, 1, 1, TRIGGER_AUTORUN, Vec::new())];
+        let mut runner = EventRunner::new();
+        runner.frame_command_limit = 50;
+        let mut player = Player::new(4, 4);
+        let before = runner.interpreter.executed();
+        let signal = runner.tick(&mut player, &held(None, false), &events, &world);
+        assert_eq!(signal, Some(InterpreterSignal::Completed));
+        assert_eq!(runner.interpreter.executed() - before, 50);
+        assert!(!runner.is_busy());
+        assert_eq!((player.tile_x, player.is_moving), (4, false), "held");
     }
 
     #[test]
@@ -1734,7 +1789,9 @@ mod tests {
             .variables
             .set_int(trigger_scope(1), 2_000_001, 1);
         hold_for(&mut runner, &mut player, left, &[], &world, 10);
-        assert_eq!(v(&runner, 0), 5, "restarts after each pass");
+        // Each pass ends one tick after it starts, and its end starts the
+        // next pass at once: one pass per tick.
+        assert_eq!(v(&runner, 0), 10, "restarts after each pass");
         assert_eq!((player.tile_x, player.is_moving), (x, false), "held");
         runner.tick(&mut player, &left, &[], &world);
         assert!(runner.is_busy());
@@ -1751,7 +1808,7 @@ mod tests {
             .set_int(trigger_scope(1), 2_000_001, 0);
         hold_for(&mut runner, &mut player, left, &[], &world, 2);
         assert!(!runner.is_busy() && player.is_moving);
-        assert_eq!(v(&runner, 0), 6);
+        assert_eq!(v(&runner, 0), 11);
     }
 
     #[test]

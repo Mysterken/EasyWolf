@@ -70,11 +70,26 @@ pub const OPCODE_DEBUG_TEXT: u32 = 106;
 pub const OPCODE_VARIABLE: u32 = 121;
 /// Command 122: string variable operation.
 pub const OPCODE_STRING: u32 = 122;
-/// Command 122 flags: append to the destination (`+=`).
+/// Command 122 flags, bits 8..12 and 18: the operation (editor list
+/// "=; +=; Copy First Line Of...; Cut First Line Of...; Cut First Character
+/// Of...; Load File; ...; Remove All...; Replace; Cut Up To...; Cut
+/// After...").
+const STRING_OPERATION: i32 = 0x40F00;
+const STRING_ASSIGN: i32 = 0;
+/// Append to the destination (`+=`).
 const STRING_APPEND: i32 = 0x100;
-/// Command 122 flags: remove every occurrence of the source from the
-/// destination.
+const STRING_COPY_FIRST_LINE: i32 = 0x200;
+const STRING_CUT_FIRST_LINE: i32 = 0x300;
+const STRING_CUT_FIRST_CHARACTER: i32 = 0x400;
+/// Remove every occurrence of the source from the destination.
 const STRING_REMOVE_ALL: i32 = 0x800;
+const STRING_REPLACE: i32 = 0x900;
+const STRING_CUT_UP_TO: i32 = 0xA00;
+const STRING_CUT_AFTER: i32 = 0xB00;
+/// Command 122 flags: the destination is the variable the given one holds.
+const STRING_INDIRECT_DEST: i32 = 0x10;
+/// What "Cut Up To" / "Cut After" leave when the source is not found.
+const STRING_NOT_FOUND: &str = "<<NotFound>>";
 /// Command 123: key input.
 pub const OPCODE_KEY_INPUT: u32 = 123;
 /// Command 124: other values into a variable (see
@@ -356,6 +371,9 @@ pub struct EventInterpreter {
     /// Where skipped commands were reported: `(common event, map event,
     /// index)`, so each place is reported once.
     reported: HashSet<(Option<u32>, Option<EventScope>, usize)>,
+    /// Commands run so far, list ends included (Game.exe counts every pass
+    /// of its loop).
+    executed: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -540,6 +558,12 @@ impl EventInterpreter {
 
     pub fn is_running(&self) -> bool {
         self.running.is_some()
+    }
+
+    /// Commands run since the interpreter was made, each list end counted
+    /// as one, as Game.exe's loop counts them.
+    pub fn executed(&self) -> u64 {
+        self.executed
     }
 
     /// The map event being run, if any.
@@ -755,6 +779,7 @@ impl EventInterpreter {
         }
 
         for _ in 0..MAX_COMMANDS_PER_RESUME {
+            self.executed = self.executed.saturating_add(1);
             let depth = event.frames.len();
             let Some(frame) = event.frames.last_mut() else {
                 self.running = None;
@@ -1728,52 +1753,180 @@ fn apply_variable_operation(
     true
 }
 
-/// Command 122, `[dest, flags, ..]` (Game.exe). The low nibble
-/// of `flags` picks the source (jump table):
+/// Command 122, `[dest, flags, ..]` (Game.exe ). The low nibble of `flags` picks the source (jump table):
 ///
-/// - `0`: the literal `str_args[0]`, its value codes expanded first: Sample Game "Cook" sets a choice text, "Change
-///   Items" sets the unit in `C[9]`, CE 179 adds "\n\cself[8] ..." to the
-///   enemy name;
-/// - `1`: the string `int_args[2]` refers to, as it is:
-///   CE 182 copies `C[5]` into `C[9]`, CE 188 keeps the playing BGM's file
-///   (system string 33).
+/// - `0`: the literal `str_args[0]` (empty without one), its value codes
+///   expanded first: Sample Game "Cook" sets a choice text,
+///   CE 179 adds "\n\cself[8] ..." to the enemy name;
+/// - `1`: the string variable `int_args[2]`, as it is: CE 182
+///   copies `C[5]` into `C[9]`, CE 70 / 186 cut the first line of `C[7]`;
+/// - `2`: the same, or, when `int_args[2]` is a number variable, the string variable its value names.
 ///
-/// The rest of `flags` applies it to string variable `dest`: `0` sets it,
-/// `0x100` appends to it, `0x800` removes every occurrence of it
-/// ([`remove_all`]; CE 188 lines 236 / 237 strip `Data\` and `Data/` from
-/// the BGM file name). Other forms are skipped (false).
+/// `flags & 0x40F00` is the operation ([`string_result`]); `0x10` makes
+/// the destination the variable `dest`'s value names. The result is
+/// stored in `dest`: as a string, or, for a number variable,
+/// read with `atoi`. The cutting operations also store what is
+/// left in a source variable. Other operations (files, folder
+/// lists, the `0x40000` forms), keyboard input (source 3) and the `\`
+/// markers Game.exe puts in place before searching are not
+/// modelled; such commands are skipped (false).
 fn apply_string_operation(command: &EventCommand, scope: &mut Scope<'_>, dbs: &Databases) -> bool {
     let (Some(&dest), Some(flags)) = (command.int_args.first(), command.int_args.get(1).copied())
     else {
         return false;
     };
-    let text = match flags & 0x0F {
-        0 => {
-            let raw = command.str_args.first().map_or("", |s| s.as_str());
-            expand_values(raw, |name, arg| scope.value(dbs, name, arg))
+    let operation = flags & STRING_OPERATION;
+    if !matches!(
+        operation,
+        STRING_ASSIGN
+            | STRING_APPEND
+            | STRING_COPY_FIRST_LINE
+            | STRING_CUT_FIRST_LINE
+            | STRING_CUT_FIRST_CHARACTER
+            | STRING_REMOVE_ALL
+            | STRING_REPLACE
+            | STRING_CUT_UP_TO
+            | STRING_CUT_AFTER
+    ) {
+        return false;
+    }
+    let dest = if flags & STRING_INDIRECT_DEST != 0 {
+        variable_named_by(scope, dest)
+    } else {
+        dest
+    };
+    let literal = |scope: &Scope<'_>, slot: usize| {
+        let raw = command.str_args.get(slot).map_or("", |s| s.as_str());
+        expand_values(raw, |name, arg| scope.value(dbs, name, arg))
+    };
+    // The source, and the string variable it came from (for the cuts).
+    let (source, origin) = match flags & 0x0F {
+        0 => (literal(scope, 0), None),
+        1 => {
+            let Some(&src) = command.int_args.get(2) else {
+                return false;
+            };
+            match scope.get_string(src) {
+                Some(text) => (text, Some(src)),
+                None => return false,
+            }
         }
-        1 => match command
-            .int_args
-            .get(2)
-            .and_then(|&src| scope.get_string(src))
-        {
-            Some(text) => text,
-            None => return false,
-        },
+        2 => {
+            let Some(&src) = command.int_args.get(2) else {
+                return false;
+            };
+            let src = match scope.get_string(src) {
+                Some(_) => src,
+                None => variable_named_by(scope, src),
+            };
+            match scope.get_string(src) {
+                Some(text) => (text, Some(src)),
+                None => return false,
+            }
+        }
         _ => return false,
     };
-    match flags & !0x0F {
-        0 => scope.set_string(dest, &text),
-        STRING_APPEND => match scope.get_string(dest) {
-            Some(current) => scope.set_string(dest, &(current + &text)),
-            None => false,
-        },
-        STRING_REMOVE_ALL => match scope.get_string(dest) {
-            Some(current) => scope.set_string(dest, &remove_all(current, &text)),
-            None => false,
-        },
-        _ => false,
+    // `+=`, Remove All, Replace and the cuts by a string read the
+    // destination first; the result is appended to it.
+    let reads_dest = matches!(
+        operation,
+        STRING_APPEND | STRING_REMOVE_ALL | STRING_REPLACE | STRING_CUT_UP_TO | STRING_CUT_AFTER
+    );
+    let current = if reads_dest {
+        match scope.get_string(dest) {
+            Some(text) => text,
+            None => return false,
+        }
+    } else {
+        String::new()
+    };
+    let replacement = literal(scope, 1);
+    let (value, rest) = string_result(operation, current, source, &replacement);
+    if let (Some(rest), Some(origin)) = (rest, origin) {
+        scope.set_string(origin, &rest);
     }
+    if !scope.set_string(dest, &value) {
+        scope.set_int(dest, parse_leading_int(&value));
+    }
+    true
+}
+
+/// The variable a reference names: the value of variable `raw`, or `raw`
+/// itself below the variable references.
+fn variable_named_by(scope: &Scope<'_>, raw: i32) -> i32 {
+    if raw >= FIRST_REFERENCE {
+        scope.get_int(raw)
+    } else {
+        raw
+    }
+}
+
+/// Command 122's operation `operation` on the destination's text
+/// `current` (empty unless the operation reads it) and the source text:
+/// the destination's new text, and for the cuts what is left of the
+/// source.
+///
+/// - `=` / `+=`: `current + source`;
+/// - Copy / Cut First Line: the source up to its first `\n`
+///   (a `\r` before it stays), all of it without one; the cut leaves what
+///   follows the `\n` (nothing without one);
+/// - Cut First Character: its first character (UTF-8: 1 to 4
+///   bytes by the lead byte); the cut leaves the rest;
+/// - Remove All ([`remove_all`]);
+/// - Replace: each occurrence of the source, searched from
+///   the start and then from past the text put in, becomes `replacement`
+///   (`str_args[1]`, value codes expanded);
+/// - Cut Up To / Cut After: the text before / after
+///   the first occurrence of the source, else `<<NotFound>>`.
+///
+/// An empty search text leaves Remove All and Replace as they are (Game.exe
+/// would search forever); the cuts find it at the start, as `find` does.
+fn string_result(
+    operation: i32,
+    current: String,
+    source: String,
+    replacement: &str,
+) -> (String, Option<String>) {
+    match operation {
+        STRING_COPY_FIRST_LINE | STRING_CUT_FIRST_LINE => {
+            let (line, rest) = match source.find('\n') {
+                Some(at) => (source[..at].to_owned(), source[at + 1..].to_owned()),
+                None => (source, String::new()),
+            };
+            let rest = (operation == STRING_CUT_FIRST_LINE).then_some(rest);
+            (line, rest)
+        }
+        STRING_CUT_FIRST_CHARACTER => {
+            let at = source.chars().next().map_or(0, char::len_utf8);
+            (source[..at].to_owned(), Some(source[at..].to_owned()))
+        }
+        STRING_REMOVE_ALL => (remove_all(current, &source), None),
+        STRING_REPLACE => (replace_all(current, &source, replacement), None),
+        STRING_CUT_UP_TO => match current.find(&source) {
+            Some(at) => (current[..at].to_owned(), None),
+            None => (STRING_NOT_FOUND.to_owned(), None),
+        },
+        STRING_CUT_AFTER => match current.find(&source) {
+            Some(at) => (current[at + source.len()..].to_owned(), None),
+            None => (STRING_NOT_FOUND.to_owned(), None),
+        },
+        _ => (current + &source, None),
+    }
+}
+
+/// `text` with every `part` replaced by `with`, as Game.exe's "Replace" does it: find from the start, replace, find again from just
+/// past the text put in. An empty `part` leaves `text` as it is.
+fn replace_all(mut text: String, part: &str, with: &str) -> String {
+    if part.is_empty() {
+        return text;
+    }
+    let mut from = 0;
+    while let Some(found) = text.get(from..).and_then(|tail| tail.find(part)) {
+        let at = from + found;
+        text.replace_range(at..at + part.len(), with);
+        from = at + with.len();
+    }
+    text
 }
 
 /// `text` without `part`, as Game.exe's "Remove All" removes
@@ -2820,6 +2973,100 @@ mod tests {
         // System strings are not written by events.
         let world = run_to_end(&[command(122, &[9_900_033, 1, 3_000_000])], with_s0("x"));
         assert_eq!(world.variables.system_string(33), "");
+    }
+
+    /// Command 122 with flags `flags` on `S[0]`, a literal `texts`.
+    fn string_op(dest: i32, flags: i32, texts: &[&str]) -> EventCommand {
+        EventCommand {
+            str_args: texts.iter().map(|t| WolfString::new(*t)).collect(),
+            ..command(122, &[dest, flags, 0])
+        }
+    }
+
+    #[test]
+    fn string_operations_take_first_lines_and_characters() {
+        // CE 70 line 333 / CE 186 line 362: `C[8]` takes the first line
+        // cut off `C[7]` (`[dest, 0x301, src]`).
+        let mut world = with_s0("Slime appeared!\r\nSlime B appeared!\nEnd");
+        world.variables.set_string(3_000_001, "no break");
+        let world = run_to_end(
+            &[
+                command(122, &[3_000_002, 0x301, 3_000_000]),
+                command(122, &[3_000_003, 0x201, 3_000_000]),
+                command(122, &[3_000_004, 0x301, 3_000_001]),
+                command(122, &[3_000_005, 0x401, 3_000_004]),
+            ],
+            world,
+        );
+        let s = |n| world.variables.string(n).to_owned();
+        // The `\r` before the break stays with the line.
+        assert_eq!(s(2), "Slime appeared!\r");
+        // Copy reads the cut source again: its next line, uncut.
+        assert_eq!(s(3), "Slime B appeared!");
+        assert_eq!(s(0), "Slime B appeared!\nEnd");
+        // No line break: all of it, and the source is left empty; then its
+        // first character is cut off in turn.
+        assert_eq!(s(1), "");
+        assert_eq!((s(5).as_str(), s(4).as_str()), ("n", "o break"));
+        // First characters are whole UTF-8 characters.
+        let world = run_to_end(
+            &[command(122, &[3_000_001, 0x401, 3_000_000])],
+            with_s0("ウルフ"),
+        );
+        assert_eq!(
+            (world.variables.string(1), world.variables.string(0)),
+            ("ウ", "ルフ")
+        );
+    }
+
+    #[test]
+    fn string_operations_replace_and_cut_around_a_text() {
+        // CE 101 / 184 / 186 line 35: the typed `\n` becomes a line break
+        // (`0x900`, the replacement in `str_args[1]`).
+        let world = run_to_end(
+            &[string_op(3_000_000, 0x900, &["\\n", "\n"])],
+            with_s0("Line 1\\nLine 2\\n"),
+        );
+        assert_eq!(world.variables.string(0), "Line 1\nLine 2\n");
+        // The search goes on past the text put in, so it cannot loop.
+        let world = run_to_end(&[string_op(3_000_000, 0x900, &["a", "aa"])], with_s0("aba"));
+        assert_eq!(world.variables.string(0), "aabaa");
+        // Cut Up To / Cut After: the text before / after the first match.
+        let cut = |flags, part: &str| {
+            run_to_end(
+                &[string_op(3_000_000, flags, &[part])],
+                with_s0("key=value=2"),
+            )
+            .variables
+            .string(0)
+            .to_owned()
+        };
+        assert_eq!(cut(0xA00, "="), "key");
+        assert_eq!(cut(0xB00, "="), "value=2");
+        assert_eq!(cut(0xA00, "?"), "<<NotFound>>");
+        assert_eq!(cut(0xB00, "?"), "<<NotFound>>");
+    }
+
+    #[test]
+    fn string_operations_follow_variables_and_fill_numbers() {
+        // Source 2: V[0] names the string variable to read;
+        // flag 0x10: V[1] names the destination.
+        let mut world = with_s0("from S0");
+        world.variables.set_int(SCOPE, 2_000_000, 3_000_000);
+        world.variables.set_int(SCOPE, 2_000_001, 3_000_004);
+        world.variables.set_string(3_000_002, "direct");
+        let world = run_to_end(
+            &[
+                command(122, &[3_000_003, 2, 2_000_000]),
+                command(122, &[2_000_001, 0x12, 3_000_002]),
+                // A number destination takes the text read with `atoi`.
+                string_op(2_000_005, 0, &[" -42 apples"]),
+            ],
+            world,
+        );
+        assert_eq!(world.variables.string(3), "from S0");
+        assert_eq!(world.variables.string(4), "direct");
+        assert_eq!(world.variables.get_int(SCOPE, 2_000_005), -42);
     }
 
     /// Sample Game "Dungeon Door": two cases, `self0 >= 1` and `self0 == 0`.
