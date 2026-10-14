@@ -6,6 +6,7 @@ rust-version.workspace = true
 
 [dependencies]
 wolf-parsers = { path = "../wolf-parsers" }
+regex = "1.13"
 
 [dev-dependencies]
 pretty_assertions = "1.4"

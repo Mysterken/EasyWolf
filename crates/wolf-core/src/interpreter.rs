@@ -28,6 +28,7 @@
 use std::collections::HashSet;
 use std::rc::Rc;
 
+use regex::Regex;
 use wolf_parsers::EventCommand;
 
 use crate::actor::{MoveRoute, ROUTE_WAIT, RouteTarget};
@@ -47,7 +48,7 @@ use crate::picture_effect::PictureEffect;
 use crate::random::{RandomSource, SeededRandom};
 use crate::save::{DEFAULT_SAVE_PATH, Saves};
 use crate::screen::{MapZoom, ScreenTone};
-use crate::text_codes::{ExpandedText, expand, expand_values};
+use crate::text_codes::{ExpandedText, expand, expand_regex_values, expand_values};
 use crate::transition::Transition;
 use crate::variables::{
     COMMON_SELF_STRINGS, CommonSelf, CommonSelves, Comparison, EventScope, VarRef, VariableStore,
@@ -59,7 +60,7 @@ pub const OPCODE_MESSAGE: u32 = 101;
 pub const OPCODE_CHOICES: u32 = 102;
 /// Command 111: branch on variable conditions.
 pub const OPCODE_CONDITION: u32 = 111;
-/// Command 112: branch on string conditions (not implemented).
+/// Command 112: branch on string conditions.
 pub const OPCODE_STRING_CONDITION: u32 = 112;
 /// Command 103: a comment.
 pub const OPCODE_COMMENT: u32 = 103;
@@ -1299,13 +1300,13 @@ fn evaluate_condition(command: &EventCommand, scope: &Scope<'_>) -> Option<CaseT
 /// - bits 28..32: the operator ([`string_holds`]).
 ///
 /// The right side's value codes are expanded first (as 122
-/// does), whether literal or read from a variable; the left side is used as
-/// it is. The first condition that holds picks case `i + 1`; with none, the
-/// else case if flagged.
+/// does), whether literal or read from a variable; for operator 6 only
+/// those inside `<<..>>` ([`expand_regex_values`]). The left
+/// side is used as it is. The first condition that holds picks case
+/// `i + 1`; with none, the else case if flagged.
 ///
 /// `None` (skipped) when a side does not name a string (how Game.exe reads
-/// a number as a string is not confirmed) or for operator 6, a regular
-/// expression match (`std::regex` in Game.exe).
+/// a number as a string is not confirmed) or for an operator above 6.
 fn evaluate_string_condition(
     command: &EventCommand,
     scope: &Scope<'_>,
@@ -1326,9 +1327,15 @@ fn evaluate_string_condition(
         } else {
             scope.get_string(*args.get(1 + count + i)?)?
         };
-        let right = expand_values(&right, |name, arg| scope.value(dbs, name, arg));
+        let op = (descriptor >> 28) & 0x0F;
+        let value = |name: &str, arg: &str| scope.value(dbs, name, arg);
+        let holds = if op == STRING_REGEX_MATCH {
+            regex_matches(&left, &expand_regex_values(&right, value))
+        } else {
+            string_holds(op, &left, &expand_values(&right, value))?
+        };
         let case = i32::try_from(i + 1).ok()?;
-        if string_holds((descriptor >> 28) & 0x0F, &left, &right)? {
+        if holds {
             return Some(Some(CaseTarget::Case(case)));
         }
     }
@@ -1339,7 +1346,7 @@ fn evaluate_string_condition(
 /// equal, `1` not equal, `2` `left` contains `right`, `3` starts with it, `4`
 /// does not contain it, `5` ends with it. Game.exe compares bytes (`find`
 /// on the Shift-JIS strings); this compares the decoded text. `None` for 6
-/// (regular expression) and above.
+/// ([`regex_matches`]) and above.
 fn string_holds(op: i32, left: &str, right: &str) -> Option<bool> {
     Some(match op {
         0 => left == right,
@@ -1350,6 +1357,29 @@ fn string_holds(op: i32, left: &str, right: &str) -> Option<bool> {
         5 => left.ends_with(right),
         _ => return None,
     })
+}
+
+/// Operator 6 of command 112: the regular expression match.
+const STRING_REGEX_MATCH: i32 = 6;
+
+/// Command 112's operator 6: whether all of `text` matches
+/// `pattern`. Game.exe widens both strings, builds a
+/// `std::wregex` from the pattern with the default (ECMAScript) syntax and calls `std::regex_match` (→:
+/// `_Matcher::_Match` with `_Full` set), so a pattern found inside the text
+/// is not enough: `"W.*"` holds for `"Wolf"`, `"ol"` does not.
+///
+/// An invalid pattern throws `std::regex_error`; the handler's catch block shows the error text and goes on with the next condition,
+/// this one not holding. Patterns are read by the `regex` crate, which
+/// rejects what it lacks (backreferences, lookaround): those conditions do
+/// not hold either. Classes such as `\d` and `\w` follow Unicode here; what
+/// `regex_traits<wchar_t>` puts in them is not confirmed.
+fn regex_matches(text: &str, pattern: &str) -> bool {
+    // Checked alone first: wrapping an unbalanced pattern (`a)|(b`) could
+    // make it valid.
+    if Regex::new(pattern).is_err() {
+        return false;
+    }
+    Regex::new(&format!(r"\A(?:{pattern})\z")).is_ok_and(|whole| whole.is_match(text))
 }
 
 /// Where a branch opened at `opener` continues for `target`: just past the
@@ -2962,12 +2992,67 @@ mod tests {
         assert_eq!(messages_with(&variable, world), ["yes"]);
     }
 
+    /// `S[0] = text` tested by one operator-6 condition against `pattern`,
+    /// with the else case.
+    fn regex_holds(text: &str, pattern: &str) -> bool {
+        let branch = string_branch(0x11, &[0x6000_0000 | 3_000_000], &[pattern]);
+        messages_with(&branch, with_s0(text)) == ["yes"]
+    }
+
     #[test]
-    fn regex_string_conditions_are_skipped() {
+    fn regex_string_conditions_match_the_whole_string() {
+        // `std::regex_match` (`_Full` set): the whole left side.
+        assert!(regex_holds("Wolf", "W.*") && !regex_holds("Wolf", "ol"));
+        assert!(regex_holds("Wolf", "Wolf|RPG") && !regex_holds("Wolf RPG", "Wolf|RPG"));
+        assert!(regex_holds("Wolf", "^Wolf$") && !regex_holds("Wolfarl", "^Wolf$"));
+        // Character classes and counts.
+        assert!(regex_holds("2024", r"\d+") && !regex_holds("20a4", r"\d+"));
+        assert!(regex_holds("Wolf", "[A-Z][a-z]{3}") && !regex_holds("wolf", "[A-Z][a-z]{3}"));
+        // Characters, not Shift-JIS bytes (`std::wregex` on widened text).
+        assert!(regex_holds("ウルフ", ".{3}") && regex_holds("ウルフRPG", "ウルフ.*"));
+        // An empty pattern matches only an empty string.
+        assert!(regex_holds("", "") && !regex_holds("Wolf", ""));
+    }
+
+    #[test]
+    fn invalid_regex_patterns_do_not_hold() {
+        // `regex_error` is caught: the condition does not
+        // hold and the next one is tested.
+        for pattern in ["(Wolf", "Wolf)", "[W", "*W", r"W\"] {
+            assert!(!regex_holds("Wolf", pattern), "{pattern}");
+        }
+        // Wrapping must not repair an unbalanced pattern.
+        assert!(!regex_holds("a", "a)|(b"));
+        // Not supported by the `regex` crate: does not hold either.
+        assert!(!regex_holds("aa", r"(a)\1"));
+        let mut next = string_branch(2, &[0x6000_0000 | 3_000_000, 3_000_000], &["(Wolf", "Wolf"]);
+        next.insert(3, command(401, &[2]));
+        next.insert(4, at(1, message("second")));
+        assert_eq!(messages_with(&next, with_s0("Wolf")), ["second"]);
+    }
+
+    #[test]
+    fn regex_patterns_expand_only_bracketed_values() {
+        // `<<\v[0]>>` becomes V[0]; `\d` stays a class.
+        let mut world = with_s0("37");
+        world.variables.set_int(SCOPE, 2_000_000, 7);
+        let literal = string_branch(0x11, &[0x6000_0000 | 3_000_000], &[r"\d<<\v[0]>>"]);
+        assert_eq!(messages_with(&literal, world.clone()), ["yes"]);
+        world.variables.set_string(3_000_000, "38");
+        assert_eq!(messages_with(&literal, world.clone()), ["no"]);
+        // A right side read from a string variable is read the same way.
+        world.variables.set_string(3_000_001, r"3<<\v[0]>>");
+        world.variables.set_string(3_000_000, "37");
+        let variable = string_branch(0x11, &[0x6100_0000 | 3_000_000, 3_000_001], &[""]);
+        assert_eq!(messages_with(&variable, world), ["yes"]);
+    }
+
+    #[test]
+    fn string_operators_above_six_are_skipped() {
         let mut interpreter = EventInterpreter::new();
         interpreter.start(
             SCOPE,
-            &string_branch(0x11, &[0x6000_0000 | 3_000_000], &["W.*"]),
+            &string_branch(0x11, &[0x7000_0000 | 3_000_000], &["W"]),
         );
         let mut world = with_s0("Wolf");
         assert!(messages(&mut interpreter, &mut world).is_empty());
