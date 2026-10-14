@@ -131,6 +131,18 @@ pub fn map_bgm(databases: &Databases, map_id: u32) -> Option<BgmTrack> {
     })
 }
 
+/// The BGM list row map `map_id` plays, when its settings pick one from
+/// the list (what command 124 reads as "Playing BGM Number (Only BGM
+/// Selected from `SysDB`)"); `None` for a file name, no music, or a row the
+/// list does not have.
+pub fn map_bgm_number(databases: &Databases, map_id: u32) -> Option<i32> {
+    let row = i32::try_from(map_id).ok()?;
+    match system_cell(databases, MAP_SETTINGS_TYPE, row, 1)? {
+        DbCell::Int(n) if n >= 0 && list_entry(databases, BGM_LIST_TYPE, n).is_some() => Some(n),
+        _ => None,
+    }
+}
+
 /// Row `n` of a system database sound list: `(file, volume %, pitch %)`.
 pub fn list_entry(databases: &Databases, list_type: i32, n: i32) -> Option<(String, i32, i32)> {
     let DbCell::Str(file) = system_cell(databases, list_type, n, 0)? else {
@@ -223,6 +235,11 @@ mod tests {
         assert_eq!(map_bgm(&dbs, 2), None);
         assert_eq!(map_bgm(&dbs, 9), None);
         assert_eq!(map_bgm(&Databases::default(), 0), None);
+        // Only a list row has a number.
+        assert_eq!(map_bgm_number(&dbs, 0), None);
+        assert_eq!(map_bgm_number(&dbs, 1), Some(1));
+        assert_eq!(map_bgm_number(&dbs, 2), None);
+        assert_eq!(map_bgm_number(&Databases::default(), 0), None);
     }
 
     #[test]

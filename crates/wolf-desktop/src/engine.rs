@@ -1,14 +1,17 @@
 //! Window-independent game runner: simulation tick and frame rendering.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::rc::Rc;
 
-use wolf_core::audio::map_bgm;
+use wolf_core::audio::{map_bgm, map_bgm_number};
 use wolf_core::event::{UNKNOWN_MAP_ID, active_page_index};
 use wolf_core::interpreter::TRANSFER_TARGET_HERO;
+use wolf_core::picture::{Metrics, PictureMetrics};
 use wolf_core::{
-    AudioEngine, BgmTrack, EventRunner, InputSnapshot, InterpreterSignal, MapCollision, NullAudio,
-    Player, SYSTEM_WINDOW_ACTIVE, UnsupportedCommand,
+    AudioEngine, BgmTrack, EventRunner, ExpandedText, InputSnapshot, InterpreterSignal,
+    MapCollision, NullAudio, Player, SYSTEM_WINDOW_ACTIVE, UnsupportedCommand,
 };
 use wolf_parsers::{WolfMap, WolfTileSet};
 use wolf_render::{
@@ -32,6 +35,32 @@ pub enum TransferError {
     MapNotFound { map_id: u32 },
     /// `(x, y)` lies outside the destination map.
     OutOfBounds { map_id: u32, x: i32, y: i32 },
+}
+
+/// Picture sizes for command 124: images read from the game's `Data`
+/// folder (once each), text laid out as the renderer draws it.
+struct DesktopMetrics {
+    data_dir: Option<PathBuf>,
+    image_sizes: RefCell<HashMap<String, Option<(u32, u32)>>>,
+}
+
+impl PictureMetrics for DesktopMetrics {
+    fn image_size(&self, file: &str) -> Option<(u32, u32)> {
+        if let Some(&size) = self.image_sizes.borrow().get(file) {
+            return size;
+        }
+        let size = self
+            .data_dir
+            .as_deref()
+            .and_then(|dir| load_picture_texture(dir, file))
+            .map(|texture| (texture.width, texture.height));
+        self.image_sizes.borrow_mut().insert(file.to_owned(), size);
+        size
+    }
+
+    fn text_size(&self, text: &ExpandedText) -> (u32, u32) {
+        wolf_render::picture::text_size(text)
+    }
 }
 
 /// All game state of the vertical slice. Hosts set [`EngineHost::input`],
@@ -108,9 +137,17 @@ impl EngineHost {
         loaded.system_info.apply(&mut host.events.world.variables);
         host.events.world.databases = loaded.databases;
         host.events.world.common_events = loaded.common_events;
+        host.events.world.metrics = Metrics::new(Rc::new(DesktopMetrics {
+            data_dir: host.data_dir.clone(),
+            image_sizes: RefCell::new(HashMap::new()),
+        }));
         host.events.reset_actors(&host.map.events);
         if let Some(map_id) = loaded.map_id {
             host.bgm = map_bgm(&host.events.world.databases, map_id);
+            if let Some(bgm) = &host.bgm {
+                let number = map_bgm_number(&host.events.world.databases, map_id);
+                host.events.world.set_playing_bgm(number, &bgm.file);
+            }
         }
         host.update_camera();
         host
@@ -227,7 +264,8 @@ impl EngineHost {
         self.event_textures = event_textures;
         self.events.map_id = map_id;
         self.events.reset_actors(&self.map.events);
-        self.change_bgm(map_bgm(&self.events.world.databases, map_id));
+        let number = map_bgm_number(&self.events.world.databases, map_id);
+        self.change_bgm(map_bgm(&self.events.world.databases, map_id), number);
         self.player.warp(x, y);
         self.update_camera();
         Ok(())
@@ -250,14 +288,16 @@ impl EngineHost {
             .insert(SYSTEM_WINDOW_ACTIVE, i32::from(active));
     }
 
-    /// Switches to `bgm` unless it is already playing; `None` (a map that
-    /// names no music) keeps the current track.
-    fn change_bgm(&mut self, bgm: Option<BgmTrack>) {
+    /// Switches to `bgm` (BGM list row `number`, if from the list) unless it
+    /// is already playing; `None` (a map that names no music) keeps the
+    /// current track.
+    fn change_bgm(&mut self, bgm: Option<BgmTrack>, number: Option<i32>) {
         let Some(bgm) = bgm else {
             return;
         };
         if self.bgm.as_ref() != Some(&bgm) {
             self.audio.play_bgm(&bgm);
+            self.events.world.set_playing_bgm(number, &bgm.file);
             self.bgm = Some(bgm);
         }
     }
