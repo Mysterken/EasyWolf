@@ -6,8 +6,9 @@
 //! - window pictures: their image cut into 3 x 3 equal cells, corners kept,
 //!   edges and middle stretched to the window size (`WindowBase.png` is an
 //!   18 x 18 frame of 6-pixel cells); the names Game.exe draws itself
-//!   ([`Shape`]: `<SQUARE>`, `<SQUARE>FRAME`, `<GRADX-…>`, `<GRADY-…>`)
-//!   are drawn tinted by the picture's color;
+//!   ([`Shape`]: `<SQUARE>`, `<LINE>`, `<LINE-n>`, `<CIRCLE>`, `<TRI-…>`,
+//!   `<GRADX-…>`, `<GRADY-…>`, `FRAME` for outlines) are drawn tinted by
+//!   the picture's color;
 //! - text pictures: the built-in 8 x 8 font, placed by their layout codes
 //!   and aligned as Game.exe does ([`crate::text_layout`]).
 //!
@@ -15,9 +16,8 @@
 //! and shake, command 290), and drawn with its opacity, its effect tint
 //! added to each channel, and its blend mode (add, subtract and multiply
 //! weighted by the pixel's alpha; Game.exe's exact formulas are not confirmed).
-//! Not drawn yet: angle, the picture's own color (except on shapes), text
-//! zoom, and the shapes `<LINE>`, `<LINE-n>`, `<CIRCLE>`, `<TRI-…>`. A file
-//! whose image is not loaded is skipped.
+//! Not drawn yet: angle, the picture's own color (except on shapes), and
+//! text zoom. A file whose image is not loaded is skipped.
 
 use std::collections::HashMap;
 
@@ -32,8 +32,21 @@ use crate::texture::{Rect, Texture};
 
 /// Window file name of a plain rectangle.
 pub const SQUARE: &str = "<SQUARE>";
-/// Marks a `<SQUARE>` drawn as an outline when found anywhere in its name.
+/// Marks a `<SQUARE>`, `<CIRCLE>` or `<TRI-…>` drawn as an outline when
+/// found anywhere in its name.
 const FRAME: &str = "FRAME";
+/// A 1-pixel line; `<LINE-n>` gives the width `n`, read after the prefix.
+const LINE: &str = "<LINE>";
+const LINE_WIDTH: &str = "<LINE-";
+const CIRCLE: &str = "<CIRCLE>";
+/// Prefix of the triangle names, followed by their direction at byte 5.
+const TRIANGLE: &str = "<TRI-";
+const TRIANGLE_DIRECTIONS: [(&str, TriangleDirection); 4] = [
+    ("DOWN>", TriangleDirection::Down),
+    ("LEFT>", TriangleDirection::Left),
+    ("RIGHT>", TriangleDirection::Right),
+    ("UP>", TriangleDirection::Up),
+];
 /// Prefixes of the gradient names, `<GRADX-rgb-rgb>` and `<GRADY-rgb-rgb>`.
 const GRADIENT_X: &str = "<GRADX-";
 const GRADIENT_Y: &str = "<GRADY-";
@@ -51,6 +64,19 @@ pub enum Shape {
     /// `<SQUARE>...`: a white rectangle the window's size, or its 1-pixel
     /// outline when the name holds `FRAME`.
     Square { filled: bool },
+    /// `<LINE>` / `<LINE-n>`: a white line from the window's top-left to its
+    /// bottom-right corner (`(x + w, y + h)`), `width` pixels wide.
+    Line { width: i32 },
+    /// `<CIRCLE>...`: a white ellipse centered in the window, with half its
+    /// width and height as radii; its outline with `FRAME`.
+    Circle { filled: bool },
+    /// `<TRI-DOWN>`, `<TRI-LEFT>`, `<TRI-RIGHT>`, `<TRI-UP>`: a white
+    /// triangle pointing that way, its base along the opposite side of the
+    /// window; its outline with `FRAME`. Other directions draw nothing.
+    Triangle {
+        direction: Option<TriangleDirection>,
+        filled: bool,
+    },
     /// `<GRADX-rgb-rgb>`: columns from the first color, left, toward the
     /// second.
     GradientX([u8; 3], [u8; 3]),
@@ -58,8 +84,19 @@ pub enum Shape {
     GradientY([u8; 3], [u8; 3]),
 }
 
+/// Where a `<TRI-…>` points (1..4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TriangleDirection {
+    Down,
+    Left,
+    Right,
+    Up,
+}
+
 /// The shape a window picture named `name` draws, if any. Game.exe reads
-/// `name`'s bytes: `<SQUARE>` at the start; `<GRADX-` or `<GRADY-` at the
+/// `name`'s bytes: `<SQUARE>`, `<LINE>`, `<LINE-` (width `atoi` of the
+/// rest, 1 below 1), `<CIRCLE>` or `<TRI-` at the start, a triangle's
+/// direction right after `<TRI-`; `<GRADX-` or `<GRADY-` at the
 /// start of a 15-byte name, whose digits at bytes 7, 8, 9 and 11, 12, 13 are
 /// read as one number (`atoi`) then split back into six digits, each worth
 /// 29 (`9` capped at 255): `<GRADX-744-400>` runs from (203, 116, 116) to
@@ -67,6 +104,29 @@ pub enum Shape {
 pub fn shape(name: &str) -> Option<Shape> {
     if name.starts_with(SQUARE) {
         return Some(Shape::Square {
+            filled: !name.contains(FRAME),
+        });
+    }
+    if name.starts_with(LINE) {
+        return Some(Shape::Line { width: 1 });
+    }
+    if let Some(rest) = name.strip_prefix(LINE_WIDTH) {
+        return Some(Shape::Line {
+            width: atoi(rest.as_bytes()).max(1),
+        });
+    }
+    if name.starts_with(CIRCLE) {
+        return Some(Shape::Circle {
+            filled: !name.contains(FRAME),
+        });
+    }
+    if let Some(rest) = name.strip_prefix(TRIANGLE) {
+        let direction = TRIANGLE_DIRECTIONS
+            .iter()
+            .find(|(suffix, _)| rest.starts_with(suffix))
+            .map(|&(_, direction)| direction);
+        return Some(Shape::Triangle {
+            direction,
             filled: !name.contains(FRAME),
         });
     }
@@ -319,7 +379,10 @@ fn draw_window(
 
 /// Draws `shape` over the window at `(x, y)` of `size`, each channel scaled
 /// by the picture's color percentage (provisional: Game.exe's draw-bright
-/// for shapes is not confirmed).
+/// for shapes is not confirmed). Game.exe hands lines, ellipses and triangles
+/// to its draw library with the corners `(x, y)` and `(x + w, y + h)`; the
+/// pixels those cover are not confirmed (see [`plot_line`], [`fill_ellipse`],
+/// [`fill_triangle`]).
 fn draw_shape(
     dest: &mut FrameBuffer,
     shape: Shape,
@@ -340,12 +403,44 @@ fn draw_shape(
     };
     let white = color([u8::MAX; 3]);
     let (w, h) = size;
+    let (right, bottom) = (x.saturating_add(to_i32(w)), y.saturating_add(to_i32(h)));
+    // Only lines are drawn from windows under a pixel wide or high.
+    if (w == 0 || h == 0) && !matches!(shape, Shape::Line { .. }) {
+        return;
+    }
+    let mut plot = |px: i32, py: i32| paint.put(dest, px, py, white);
     match shape {
         Shape::Square { filled: true } => fill_rect(dest, x, y, size, white, paint),
-        Shape::Square { filled: false } => {
-            if w == 0 || h == 0 {
-                return;
+        Shape::Line { width } => draw_line(dest, (x, y), (right, bottom), width, white, paint),
+        Shape::Circle { filled } => {
+            // center and radii halved toward zero.
+            let center = (halfway(x, right), halfway(y, bottom));
+            let radii = ((right - x) / 2, (bottom - y) / 2);
+            fill_ellipse(center, radii, !filled, &mut plot);
+        }
+        Shape::Triangle {
+            direction: Some(direction),
+            filled,
+        } => {
+            let (center_x, center_y) = (halfway(x, right), halfway(y, bottom));
+            let corners = match direction {
+                TriangleDirection::Down => [(x, y), (right, y), (center_x, bottom)],
+                TriangleDirection::Left => [(right, y), (right, bottom), (x, center_y)],
+                TriangleDirection::Right => [(x, y), (x, bottom), (right, center_y)],
+                TriangleDirection::Up => [(x, bottom), (right, bottom), (center_x, y)],
+            };
+            if filled {
+                fill_triangle(corners, &mut plot);
+            } else {
+                for i in 0..3 {
+                    plot_line(corners[i], corners[(i + 1) % 3], &mut plot);
+                }
             }
+        }
+        Shape::Triangle {
+            direction: None, ..
+        } => {}
+        Shape::Square { filled: false } => {
             let (right, bottom) = (
                 x.saturating_add(to_i32(w) - 1),
                 y.saturating_add(to_i32(h) - 1),
@@ -365,6 +460,179 @@ fn draw_shape(
             for i in 0..h {
                 let strip = color(gradient_step(first, second, i, h));
                 fill_rect(dest, x, y.saturating_add(to_i32(i)), (w, 1), strip, paint);
+            }
+        }
+    }
+}
+
+/// `(a + b) / 2`, halved toward zero as Game.exe's `cdq; sub; sar`.
+fn halfway(a: i32, b: i32) -> i32 {
+    i32::try_from((i64::from(a) + i64::from(b)) / 2).unwrap_or(a)
+}
+
+/// Draws a line `width` pixels wide from `from` toward `to`.
+/// Width 1 is [`plot_line`]. Wider lines: a vertical or
+/// horizontal one of odd width is a box `width` across centered on it
+/// (`from - width / 2` up to `width` further, `to` excluded); others are
+/// the parallelogram of `from` and `to` moved `width / 2` either way
+/// across the line, filled as two triangles (provisional coverage).
+fn draw_line(
+    dest: &mut FrameBuffer,
+    from: (i32, i32),
+    to: (i32, i32),
+    width: i32,
+    color: Color,
+    paint: Paint,
+) {
+    let mut plot = |px: i32, py: i32| paint.put(dest, px, py, color);
+    if width <= 1 {
+        plot_line(from, to, &mut plot);
+        return;
+    }
+    let odd = width % 2 == 1;
+    let span = |a: i32, b: i32| u32::try_from(b.saturating_sub(a)).unwrap_or(0);
+    let start = |at: i32| at.saturating_sub(width / 2);
+    let across = u32::try_from(width).unwrap_or(0);
+    if odd && from.0 == to.0 {
+        for row in 0..span(from.1, to.1) {
+            for col in 0..across {
+                plot(
+                    start(from.0).saturating_add(to_i32(col)),
+                    from.1.saturating_add(to_i32(row)),
+                );
+            }
+        }
+        return;
+    }
+    if odd && from.1 == to.1 {
+        for row in 0..across {
+            for col in 0..span(from.0, to.0) {
+                plot(
+                    from.0.saturating_add(to_i32(col)),
+                    start(from.1).saturating_add(to_i32(row)),
+                );
+            }
+        }
+        return;
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let (dx, dy) = (
+        (i64::from(to.0) - i64::from(from.0)) as f32,
+        (i64::from(to.1) - i64::from(from.1)) as f32,
+    );
+    let length = dx.hypot(dy);
+    if length == 0.0 {
+        return;
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let half = width as f32 * 0.5 / length;
+    let (ox, oy) = (-dy * half, dx * half);
+    // Truncated toward zero, as Game.exe's `(int)` casts.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+    let moved = |(px, py): (i32, i32), sign: f32| {
+        (
+            (px as f32 + ox * sign) as i32,
+            (py as f32 + oy * sign) as i32,
+        )
+    };
+    let corners = [
+        moved(from, 1.0),
+        moved(to, 1.0),
+        moved(to, -1.0),
+        moved(from, -1.0),
+    ];
+    fill_triangle([corners[0], corners[1], corners[2]], &mut plot);
+    fill_triangle([corners[0], corners[2], corners[3]], &mut plot);
+}
+
+/// The pixels of a 1-pixel line from `from` toward `to`, `to` itself left
+/// out (Bresenham; provisional: the draw library's line rule is not
+/// confirmed). The Sample Game's 0-high `<LINE>` underlines (CE 95) cover
+/// their window's top row, `w` pixels long.
+fn plot_line(from: (i32, i32), to: (i32, i32), plot: &mut impl FnMut(i32, i32)) {
+    let (x0, y0) = (i64::from(from.0), i64::from(from.1));
+    let (x1, y1) = (i64::from(to.0), i64::from(to.1));
+    let (dx, dy) = ((x1 - x0).abs(), -(y1 - y0).abs());
+    let (sx, sy) = ((x1 - x0).signum(), (y1 - y0).signum());
+    let (mut x, mut y, mut err) = (x0, y0, dx + dy);
+    while (x, y) != (x1, y1) {
+        if let (Ok(px), Ok(py)) = (i32::try_from(x), i32::try_from(y)) {
+            plot(px, py);
+        }
+        let twice = 2 * err;
+        if twice >= dy {
+            err += dy;
+            x += sx;
+        }
+        if twice <= dx {
+            err += dx;
+            y += sy;
+        }
+    }
+}
+
+/// The pixels of the ellipse at `center` with `radii`: every offset
+/// `(dx, dy)` with `(dx/rx)² + (dy/ry)² <= 1`, or with `outline`, those of
+/// them next to one outside (provisional coverage). Game.exe draws nothing
+/// when a radius is not positive.
+fn fill_ellipse(
+    center: (i32, i32),
+    (rx, ry): (i32, i32),
+    outline: bool,
+    plot: &mut impl FnMut(i32, i32),
+) {
+    if rx <= 0 || ry <= 0 {
+        return;
+    }
+    let (rx, ry) = (i64::from(rx), i64::from(ry));
+    let inside = |dx: i64, dy: i64| (dx * ry).pow(2) + (dy * rx).pow(2) <= (rx * ry).pow(2);
+    for dy in -ry..=ry {
+        for dx in -rx..=rx {
+            if !inside(dx, dy) {
+                continue;
+            }
+            let edge = [(-1, 0), (1, 0), (0, -1), (0, 1)]
+                .iter()
+                .any(|&(ex, ey)| !inside(dx + ex, dy + ey));
+            if outline && !edge {
+                continue;
+            }
+            let at = (
+                i64::from(center.0).saturating_add(dx),
+                i64::from(center.1).saturating_add(dy),
+            );
+            if let (Ok(px), Ok(py)) = (i32::try_from(at.0), i32::try_from(at.1)) {
+                plot(px, py);
+            }
+        }
+    }
+}
+
+/// The pixels whose centers lie in the triangle of `corners`, edges
+/// included (provisional coverage: the draw library's rule is not confirmed).
+fn fill_triangle(corners: [(i32, i32); 3], plot: &mut impl FnMut(i32, i32)) {
+    // Doubled coordinates put pixel centers on odd integers.
+    let doubled = corners.map(|(cx, cy)| (2 * i64::from(cx), 2 * i64::from(cy)));
+    let side = |a: (i64, i64), b: (i64, i64), p: (i64, i64)| {
+        (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0)
+    };
+    let [a, b, c] = doubled;
+    if side(a, b, c) == 0 {
+        return;
+    }
+    let xs = corners.map(|(cx, _)| cx);
+    let ys = corners.map(|(_, cy)| cy);
+    let (left, right) = (xs.iter().min(), xs.iter().max());
+    let (top, bottom) = (ys.iter().min(), ys.iter().max());
+    let (Some(&left), Some(&right), Some(&top), Some(&bottom)) = (left, right, top, bottom) else {
+        return;
+    };
+    for py in top..bottom {
+        for px in left..right {
+            let center = (2 * i64::from(px) + 1, 2 * i64::from(py) + 1);
+            let sides = [side(a, b, center), side(b, c, center), side(c, a, center)];
+            if sides.iter().all(|&s| s >= 0) || sides.iter().all(|&s| s <= 0) {
+                plot(px, py);
             }
         }
     }
@@ -713,8 +981,186 @@ mod tests {
             shape("<GRADX-744x400>"),
             Some(Shape::GradientX([203, 116, 116], [116, 0, 0]))
         );
-        assert_eq!(shape("<LINE>"), None);
         assert_eq!(shape("Picture/Box.png"), None);
+        assert_eq!(shape("<square>"), None);
+    }
+
+    #[test]
+    fn lines_circles_and_triangles_are_read_from_window_names() {
+        let line = |width| Some(Shape::Line { width });
+        assert_eq!(shape("<LINE>"), line(1));
+        assert_eq!(shape("<LINE>FRAME"), line(1), "lines have no outline");
+        // `atoi` of the rest after `<LINE-`, 1 below 1.
+        assert_eq!(shape("<LINE-3>"), line(3));
+        assert_eq!(shape("<LINE-12>"), line(12));
+        assert_eq!(shape("<LINE-0>"), line(1));
+        assert_eq!(shape("<LINE--4>"), line(1));
+        assert_eq!(shape("<LINE-x>"), line(1));
+        assert_eq!(shape("<CIRCLE>"), Some(Shape::Circle { filled: true }));
+        assert_eq!(
+            shape("<CIRCLE>FRAME"),
+            Some(Shape::Circle { filled: false })
+        );
+        let triangle = |direction, filled| Some(Shape::Triangle { direction, filled });
+        assert_eq!(
+            shape("<TRI-DOWN>"),
+            triangle(Some(TriangleDirection::Down), true)
+        );
+        assert_eq!(
+            shape("<TRI-LEFT>"),
+            triangle(Some(TriangleDirection::Left), true)
+        );
+        assert_eq!(
+            shape("<TRI-RIGHT>"),
+            triangle(Some(TriangleDirection::Right), true)
+        );
+        assert_eq!(
+            shape("<TRI-UP>"),
+            triangle(Some(TriangleDirection::Up), true)
+        );
+        assert_eq!(
+            shape("<TRI-UP>FRAME"),
+            triangle(Some(TriangleDirection::Up), false)
+        );
+        // The direction must follow `<TRI-` at once; others are a load
+        // error in Game.exe and draw nothing.
+        assert_eq!(shape("<TRI-SIDE>"), triangle(None, true));
+        assert_eq!(shape("<TRI- UP>"), triangle(None, true));
+    }
+
+    /// Draws the window shape `name` of `size` at `origin` on a black
+    /// `w` x `h` frame, as rows of `#` (drawn) and `.` (black).
+    fn shape_rows(name: &str, size: (i32, i32), origin: (i32, i32), w: u32, h: u32) -> Vec<String> {
+        let mut pictures = Pictures::new();
+        let window = PictureSource::Window {
+            file: name.to_owned(),
+            width: size.0,
+            height: size.1,
+        };
+        show(&mut pictures, 1, window, at(origin.0, origin.1));
+        let mut fb = FrameBuffer::new(w, h);
+        render_pictures(&mut fb, &pictures, &HashMap::new(), (0, 0));
+        (0..h)
+            .map(|y| {
+                (0..w)
+                    .map(|x| match fb.get_pixel(x, y) {
+                        Some(Color::BLACK) => '.',
+                        _ => '#',
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn lines_run_from_corner_to_corner_without_the_last_pixel() {
+        // CE 95's underlines are 0 pixels high: the top row, `w` long.
+        assert_eq!(
+            shape_rows("<LINE>", (6, 0), (1, 2), 8, 4),
+            ["........", "........", ".######.", "........"]
+        );
+        assert_eq!(
+            shape_rows("<LINE>", (3, 3), (0, 0), 4, 4),
+            ["#...", ".#..", "..#.", "...."]
+        );
+        // Odd widths across a straight line: a box centered on it.
+        assert_eq!(
+            shape_rows("<LINE-3>", (4, 0), (0, 2), 5, 5),
+            [".....", "####.", "####.", "####.", "....."]
+        );
+        assert_eq!(
+            shape_rows("<LINE-3>", (0, 3), (2, 0), 5, 4),
+            [".###.", ".###.", ".###.", "....."]
+        );
+        // Even widths: the line's corners moved width / 2 either way.
+        assert_eq!(
+            shape_rows("<LINE-2>", (4, 0), (0, 2), 5, 4),
+            [".....", "####.", "####.", "....."]
+        );
+        // Width 0 is read as 1.
+        assert_eq!(
+            shape_rows("<LINE-0>", (3, 0), (0, 1), 4, 3),
+            ["....", "###.", "...."]
+        );
+    }
+
+    #[test]
+    fn circles_fill_or_outline_the_ellipse_in_the_window() {
+        // Center (2, 2), radii 2: every offset with dx² + dy² <= 4.
+        assert_eq!(
+            shape_rows("<CIRCLE>", (4, 4), (0, 0), 6, 6),
+            ["..#...", ".###..", "#####.", ".###..", "..#...", "......"]
+        );
+        assert_eq!(
+            shape_rows("<CIRCLE>FRAME", (4, 4), (0, 0), 6, 6),
+            ["..#...", ".#.#..", "#...#.", ".#.#..", "..#...", "......"]
+        );
+        // Center (4, 1), radii 3 and 1.
+        assert_eq!(
+            shape_rows("<CIRCLE>", (6, 2), (1, 0), 9, 3),
+            ["....#....", ".#######.", "....#...."]
+        );
+        // A radius below 1 draws nothing.
+        assert_eq!(
+            shape_rows("<CIRCLE>", (1, 4), (0, 0), 3, 5),
+            ["...", "...", "...", "...", "..."]
+        );
+    }
+
+    #[test]
+    fn triangles_point_their_way_across_the_window() {
+        let filled = |name| shape_rows(name, (4, 4), (0, 0), 5, 5);
+        assert_eq!(
+            filled("<TRI-DOWN>"),
+            ["####.", ".##..", ".##..", ".....", "....."]
+        );
+        assert_eq!(
+            filled("<TRI-UP>"),
+            [".....", ".##..", ".##..", "####.", "....."]
+        );
+        assert_eq!(
+            filled("<TRI-LEFT>"),
+            ["...#.", ".###.", ".###.", "...#.", "....."]
+        );
+        assert_eq!(
+            filled("<TRI-RIGHT>"),
+            ["#....", "###..", "###..", "#....", "....."]
+        );
+        assert_eq!(
+            filled("<TRI-SIDE>"),
+            [".....", ".....", ".....", ".....", "....."]
+        );
+        // Outlines join the corners (left, bottom), (right, bottom) and
+        // (center, top), which lie on the window's far edges.
+        let frame = filled("<TRI-UP>FRAME");
+        let at = |x: usize, y: usize| frame[y].as_bytes()[x] == b'#';
+        assert!(at(2, 0), "apex");
+        assert_eq!(frame[4], "#####", "base");
+        assert!(at(1, 2) && at(3, 2), "sides");
+        assert!(!at(2, 2) && !at(2, 3), "hollow");
+    }
+
+    #[test]
+    fn line_circle_and_triangle_shapes_are_tinted() {
+        let mut pictures = Pictures::new();
+        let half_red = |x, y| PictureChange {
+            color: Some([50, 100, 100]),
+            ..at(x, y)
+        };
+        let window = |file: &str, width, height| PictureSource::Window {
+            file: file.to_owned(),
+            width,
+            height,
+        };
+        show(&mut pictures, 1, window("<LINE>", 2, 0), half_red(0, 0));
+        show(&mut pictures, 2, window("<CIRCLE>", 2, 2), half_red(0, 2));
+        show(&mut pictures, 3, window("<TRI-DOWN>", 2, 2), half_red(4, 0));
+        let mut fb = FrameBuffer::new(8, 8);
+        render_pictures(&mut fb, &pictures, &HashMap::new(), (0, 0));
+        let pink = Some(Color::rgb(127, 255, 255));
+        for (x, y) in [(0, 0), (1, 3), (4, 0)] {
+            assert_eq!(fb.get_pixel(x, y), pink, "({x}, {y})");
+        }
     }
 
     #[test]
