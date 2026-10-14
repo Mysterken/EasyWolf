@@ -47,6 +47,10 @@ pub trait CollisionWorld {
     /// Returns true if a character can exit `(from_x, from_y)` in `direction`
     /// and enter the neighbouring tile (diagonally adjacent for a diagonal).
     fn is_passable(&self, from_x: i32, from_y: i32, direction: Direction) -> bool;
+
+    /// Returns true if a character can land on `(x, y)` without walking
+    /// there: the end of a jump (route command 21).
+    fn can_land(&self, x: i32, y: i32) -> bool;
 }
 
 /// Collision world backed by a [`WolfMap`] and its [`WolfTileSet`].
@@ -151,6 +155,33 @@ impl<'a> MapCollision<'a> {
             .all(|&edge| self.edge_open(x, y, edge))
     }
 
+    /// Whether `(x, y)` is on the map and its tile stack takes a landing
+    /// character: Game.exe's tile check with direction 0. From the top layer down, a tile blocked on all four
+    /// edges refuses, even when it matches the layer below; the first tile
+    /// that does not match the layer below accepts. Star tiles are skipped,
+    /// as for steps (provisional for landings).
+    fn landing_open(&self, x: i32, y: i32) -> bool {
+        let Some(cell) = self.cell_index(x, y) else {
+            return false;
+        };
+        for slot in (0..self.map.layer_count as usize)
+            .rev()
+            .filter_map(|layer| self.slot_at(cell, layer))
+            .filter(|&slot| !self.tileset.is_star_above(slot))
+        {
+            if !Direction::CARDINAL
+                .iter()
+                .any(|&edge| self.slot_open(slot, edge))
+            {
+                return false;
+            }
+            if !self.tileset.matches_layer_below(slot) {
+                return true;
+            }
+        }
+        true
+    }
+
     /// A cardinal step: out through `direction`'s edge, in through the
     /// opposite edge of the neighbour.
     fn cardinal_step_open(&self, from_x: i32, from_y: i32, direction: Direction) -> bool {
@@ -181,6 +212,10 @@ impl CollisionWorld for MapCollision<'_> {
             }
         }
     }
+
+    fn can_land(&self, x: i32, y: i32) -> bool {
+        self.landing_open(x, y)
+    }
 }
 
 /// `world` with tiles occupied by solid events: no step enters one, and no
@@ -208,6 +243,10 @@ impl<C: CollisionWorld> CollisionWorld for WithOccupants<'_, C> {
         self.is_free(to_x, to_y)
             && (direction.components().is_none()
                 || (self.is_free(to_x, from_y) && self.is_free(from_x, to_y)))
+    }
+
+    fn can_land(&self, x: i32, y: i32) -> bool {
+        self.world.can_land(x, y) && self.is_free(x, y)
     }
 }
 
@@ -464,6 +503,30 @@ mod tests {
         // Alone in its cell, nothing below decides: open.
         let alone = map(2, 1, &[&[FLOOR, WINDOW]]);
         assert!(passable(&alone, (0, 0), Direction::Right));
+    }
+
+    #[test]
+    fn landings_need_a_tile_not_blocked_on_every_edge() {
+        let tileset = test_tileset();
+        // A ledge (only its bottom edge blocked) takes a landing; a wall,
+        // the map's outside and an undefined slot do not.
+        let m = map(4, 1, &[&[LEDGE, WALL, UNDEFINED, FLOOR]]);
+        let world = MapCollision::new(&m, &tileset);
+        let lands: Vec<bool> = (-1..5).map(|x| world.can_land(x, 0)).collect();
+        assert_eq!(lands, [false, true, false, false, true, false]);
+        // Stars are skipped; a "match layer below" tile defers to the wall
+        // beneath it.
+        let m = map(2, 1, &[&[FLOOR, WALL], &[STAR, WINDOW]]);
+        let world = MapCollision::new(&m, &tileset);
+        assert_eq!((world.can_land(0, 0), world.can_land(1, 0)), (true, false));
+        // A solid character's tile takes none.
+        let m = map(2, 1, &[&[FLOOR, FLOOR]]);
+        let occupied = [(1, 0)];
+        let world = WithOccupants {
+            world: &MapCollision::new(&m, &tileset),
+            occupied: &occupied,
+        };
+        assert_eq!((world.can_land(0, 0), world.can_land(1, 0)), (true, false));
     }
 
     #[test]

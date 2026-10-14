@@ -222,6 +222,12 @@ mod tests {
                 && (0..self.height).contains(&y)
                 && !self.walls.contains(&(x, y))
         }
+
+        fn can_land(&self, x: i32, y: i32) -> bool {
+            (0..self.width).contains(&x)
+                && (0..self.height).contains(&y)
+                && !self.walls.contains(&(x, y))
+        }
     }
 
     fn open_grid() -> Grid {

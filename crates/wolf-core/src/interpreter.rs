@@ -5,8 +5,8 @@
 //! transfers (130), key input (123), pictures (150), picture effects (290),
 //! information reads (124: the leader's position, the playing BGM, picture
 //! state), background music (140), the screen color tone (151), the
-//! party's sprites (270), transition settings (160), move routes (201) and
-//! reading saved variables (221).
+//! party's sprites (270), transition settings (160), move routes (201),
+//! waits for every move route (202) and reading saved variables (221).
 //!
 //! Branches are flat command runs, nested by `branch_depth`. A condition or
 //! choice at depth `d` is followed, at depth `d`, by its case markers (`401`
@@ -87,6 +87,8 @@ pub const OPCODE_PARTY: u32 = 270;
 pub const OPCODE_TRANSITION: u32 = 160;
 /// Command 201: give a character a move route.
 pub const OPCODE_MOVE_ROUTE: u32 = 201;
+/// Command 202: wait until no character runs a move route of command 201.
+pub const OPCODE_WAIT_ROUTES: u32 = 202;
 /// Command 221: read a variable from a save file without loading it.
 pub const OPCODE_READ_SAVE: u32 = 221;
 /// Command 160 `int_args[1]`: the frames (bits 0..16, unless a third
@@ -367,6 +369,8 @@ struct RunningEvent {
     key_wait: Option<KeyInput>,
     /// A command 201 waiting for this character's forced route to end.
     route_wait: Option<RouteTarget>,
+    /// A command 202 waiting for every forced route to end.
+    all_routes_wait: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -611,6 +615,7 @@ impl EventInterpreter {
             wait: 0,
             key_wait: None,
             route_wait: None,
+            all_routes_wait: false,
         });
     }
 
@@ -645,6 +650,14 @@ impl EventInterpreter {
                 return None;
             }
             event.route_wait = None;
+        }
+        // Game.exe checks the hero, the followers and every map event for a
+        // forced route.
+        if event.all_routes_wait {
+            if !world.move_routes.is_empty() || !world.routes_running.is_empty() {
+                return None;
+            }
+            event.all_routes_wait = false;
         }
         let EventWorld {
             variables,
@@ -857,6 +870,11 @@ impl EventInterpreter {
                     }
                     _ => false,
                 },
+                OPCODE_WAIT_ROUTES => {
+                    event.all_routes_wait = true;
+                    // The original sets the flag; the event's turn ends.
+                    return None;
+                }
                 OPCODE_READ_SAVE => {
                     if read_save_command(command, &mut scope, saves) {
                         // Game.exe ends the event's turn after 221.
@@ -3487,6 +3505,39 @@ mod tests {
         let (mut interpreter, mut world) = run(&commands);
         interpreter.resume(NONE, &mut world);
         assert_eq!(interpreter.resume(NONE, &mut world), shown("after"));
+    }
+
+    #[test]
+    fn wait_for_move_routes_holds_the_event_until_none_runs() {
+        // TitleMap event 0 lines 62-63: a hero route, then 202.
+        let commands = [
+            move_route(-2, 0x02, &[(22, &[]), (21, &[0, 0])]),
+            command(202, &[]),
+            message("after"),
+        ];
+        let (mut interpreter, mut world) = run(&commands);
+        assert_eq!(interpreter.resume(NONE, &mut world), None);
+        assert_eq!(world.move_routes.len(), 1, "201 ran and ended the turn");
+        assert_eq!(
+            interpreter.resume(NONE, &mut world),
+            None,
+            "202 ends it too"
+        );
+        assert_eq!(interpreter.resume(NONE, &mut world), None, "not applied");
+        // Applied: any character's forced route holds it, not only the
+        // one given by this event.
+        world.move_routes.clear();
+        world.routes_running = vec![RouteTarget::Hero];
+        assert_eq!(interpreter.resume(NONE, &mut world), None, "running");
+        world.routes_running = vec![RouteTarget::Event(9)];
+        assert_eq!(interpreter.resume(NONE, &mut world), None, "another one");
+        world.routes_running.clear();
+        assert_eq!(interpreter.resume(NONE, &mut world), shown("after"));
+        // With no route at all it still ends the turn once.
+        let (mut interpreter, mut world) = run(&[command(202, &[]), message("after")]);
+        assert_eq!(interpreter.resume(NONE, &mut world), None);
+        assert_eq!(interpreter.resume(NONE, &mut world), shown("after"));
+        assert_eq!(interpreter.take_unsupported(), []);
     }
 
     /// `Save/System.sav` holding the number 4 and the string "Slot 4" in

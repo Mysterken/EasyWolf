@@ -74,6 +74,8 @@ pub mod route {
     pub const MOVE_AWAY_FROM_LEADER: u8 = 18;
     pub const STEP_FORWARD: u8 = 19;
     pub const STEP_BACKWARD: u8 = 20;
+    /// Jump `args[0]` steps right and `args[1]` down (negative: left, up).
+    pub const JUMP: u8 = 21;
     pub const TURN_RIGHT: u8 = 22;
     pub const TURN_LEFT: u8 = 23;
     pub const FACE_TOWARD_LEADER: u8 = 26;
@@ -100,6 +102,13 @@ const MOVE_SPEED_TICKS: [u8; 7] = [64, 32, 16, 8, 4, 2, 1];
 /// Frame" .. "6: Extra Long"). Provisional beyond `0`, the only value the
 /// Sample Game's routes use.
 const MOVE_FREQUENCY_TICKS: [u32; 7] = [0, 4, 8, 16, 32, 64, 128];
+/// Game.exe position units per step: 1, or 2 when Game.dat
+/// settings byte 8 is 1 (boot default 0, Sample Game 0). Steps
+/// and jumps both move by it, so it only shows in a jump's length;
+/// settings byte 8 = 1 is not modelled.
+const JUMP_UNIT: i32 = 1;
+/// Added to a jump's distance in its duration.
+const JUMP_FRAMES_BASE: i32 = 15;
 
 /// Movement directions of route commands `0..=7` and `8..=15`.
 const ROUTE_DIRECTIONS: [Direction; 8] = [
@@ -137,6 +146,8 @@ pub struct EventActor {
     pub move_frequency: u8,
     route_index: usize,
     wait: u32,
+    /// Frames left of a jump (route command 21); the route waits for it.
+    jump: u32,
     finished: bool,
     /// The route of a command 201, run before the page's.
     forced: Option<ForcedRoute>,
@@ -155,6 +166,7 @@ impl EventActor {
             move_frequency: 3,
             route_index: 0,
             wait: 0,
+            jump: 0,
             finished: false,
             forced: None,
         }
@@ -175,6 +187,7 @@ impl EventActor {
             move_frequency: 0,
             route_index: 0,
             wait: 0,
+            jump: 0,
             finished: false,
             forced: None,
         }
@@ -267,6 +280,14 @@ impl EventActor {
             }
             self.body.reset_animation();
         }
+        // Game.exe counts a jump down each frame and runs no
+        // route command while it lasts.
+        if self.jump > 0 {
+            self.jump -= 1;
+            if self.jump > 0 {
+                return;
+            }
+        }
         if self.wait > 0 {
             self.wait -= 1;
             return;
@@ -358,6 +379,10 @@ impl EventActor {
                 self.step(direction, flags, context)
             }
             route::STEP_FORWARD => self.step(self.body.facing, flags, context),
+            route::JUMP => {
+                self.jump_by(arg(0), arg(1), context);
+                true
+            }
             route::STEP_BACKWARD => {
                 let facing = self.body.facing;
                 let done = self.step(facing.opposite(), flags, context);
@@ -433,11 +458,54 @@ impl EventActor {
                 // Runs until it arrives; only "Skip" drops a stuck one.
                 !moved && flags & ROUTE_SKIP != 0
             }
-            // Not implemented yet (random moves, jumps, variables, sprite,
+            // Not implemented yet (random moves, jump to position, variables, sprite,
             // opacity, sound, patterns, half-tile movement, height, approach
             // event): skipped.
             _ => true,
         }
+    }
+
+    /// Route command 21: jumps `dx` steps right and `dy` down.
+    /// A real jump turns toward its longer axis (vertical on ties) unless
+    /// the direction is fixed, then lands only on a tile that takes it
+    /// ([`CollisionWorld::can_land`]); otherwise it stays, turned. A jump in
+    /// place checks nothing. Landing moves at once; the jump lasts
+    /// `2 * ((isqrt(dx^2 + dy^2) - move speed + 15) / 2)` frames, in
+    /// Game.exe's position units ([`JUMP_UNIT`]), with its 32-bit
+    /// arithmetic. Either way the route goes on: the command is done.
+    fn jump_by<C: CollisionWorld>(&mut self, dx: i32, dy: i32, context: &RouteContext<'_, C>) {
+        let (x, y) = (
+            self.body.tile_x.wrapping_add(dx),
+            self.body.tile_y.wrapping_add(dy),
+        );
+        if dx != 0 || dy != 0 {
+            let facing = if dx.unsigned_abs() > dy.unsigned_abs() {
+                if dx < 0 {
+                    Direction::Left
+                } else {
+                    Direction::Right
+                }
+            } else if dy < 0 {
+                Direction::Up
+            } else {
+                Direction::Down
+            };
+            self.face(facing);
+            if !context.world.can_land(x, y) {
+                return;
+            }
+        }
+        self.body.warp(x, y);
+        let (ux, uy) = (dx.wrapping_mul(JUMP_UNIT), dy.wrapping_mul(JUMP_UNIT));
+        let squared = ux.wrapping_mul(ux).wrapping_add(uy.wrapping_mul(uy));
+        // `cvttsd2si` of the square root: a wrapped negative sum is NaN,
+        // which converts to `i32::MIN`.
+        let distance = squared.checked_isqrt().unwrap_or(i32::MIN);
+        let half = distance
+            .wrapping_sub(i32::from(self.move_speed))
+            .wrapping_add(JUMP_FRAMES_BASE)
+            / 2;
+        self.jump = u32::try_from(half.wrapping_mul(2)).unwrap_or(0);
     }
 
     /// Turns to `direction` unless the direction is fixed.
@@ -632,6 +700,78 @@ mod tests {
         assert!(actor.is_solid(page));
         run(&mut actor, &event, (8, 8), 8);
         assert!(!actor.is_solid(page), "pass-through on");
+    }
+
+    #[test]
+    fn jumps_in_place_hold_the_route_for_their_frames() {
+        // TitleMap's hero and SampleMapA event 4: "Jump" 0 right, 0 down.
+        // At move speed 3 it lasts 2 * ((0 - 3 + 15) / 2) = 12 frames.
+        let (event, mut actor) = walker(1, 1, vec![cmd(21, &[0, 0]), cmd(2, &[])], 0);
+        run(&mut actor, &event, (8, 8), 1);
+        assert_eq!((at(&actor), actor.jump), ((1, 1), 12));
+        assert_eq!(actor.body.facing, Direction::Down, "no turn in place");
+        run(&mut actor, &event, (8, 8), 11);
+        assert!(!actor.body.is_moving, "still in the air");
+        run(&mut actor, &event, (8, 8), 1);
+        assert!(actor.body.is_moving, "the next command ran");
+        assert_eq!(actor.body.facing, Direction::Right);
+        // Faster characters jump shorter: speed 6 gives 2 * (9 / 2) = 8.
+        let (event, mut actor) = walker(1, 1, vec![cmd(29, &[6]), cmd(21, &[0, 0])], 0);
+        run(&mut actor, &event, (8, 8), 2);
+        assert_eq!(actor.jump, 8);
+    }
+
+    #[test]
+    fn jumps_turn_toward_their_longer_axis_and_land_on_open_tiles() {
+        // 3 right and 1 up lands at once, facing right; the distance
+        // isqrt(10) = 3 gives 2 * ((3 - 3 + 15) / 2) = 14 frames.
+        let (event, mut actor) = walker(2, 4, vec![cmd(21, &[3, -1])], 0);
+        run(&mut actor, &event, (8, 8), 1);
+        assert_eq!(
+            (at(&actor), actor.body.facing, actor.jump),
+            ((5, 3), Direction::Right, 14)
+        );
+        assert!(!actor.body.is_moving);
+        // A tie turns vertically. The wall at (4, 4) takes no landing: the
+        // jump only turns, and the route goes on at once.
+        let (event, mut actor) = walker(2, 2, vec![cmd(21, &[2, 2]), cmd(3, &[])], 0);
+        run(&mut actor, &event, (8, 8), 1);
+        assert_eq!(
+            (at(&actor), actor.body.facing, actor.jump),
+            ((2, 2), Direction::Down, 0)
+        );
+        run(&mut actor, &event, (8, 8), 1);
+        assert_eq!(actor.body.target_y, 1, "the step up began");
+        // Off the map: no landing either.
+        let (event, mut actor) = walker(1, 1, vec![cmd(21, &[-2, 1])], 0);
+        run(&mut actor, &event, (8, 8), 1);
+        assert_eq!((at(&actor), actor.body.facing), ((1, 1), Direction::Left));
+        // A fixed direction lands without turning.
+        let (event, mut actor) = walker(1, 1, vec![cmd(36, &[]), cmd(21, &[0, -1])], 0);
+        run(&mut actor, &event, (8, 8), 2);
+        assert_eq!((at(&actor), actor.body.facing), ((1, 0), Direction::Down));
+    }
+
+    #[test]
+    fn forced_routes_last_until_their_jump_lands() {
+        // TitleMap event 0 line 62 ends its hero route with a jump in place:
+        // the route, and so a 202, lasts until the jump's 12 frames pass.
+        let mut hero = EventActor::hero();
+        hero.body.warp(1, 1);
+        hero.force_route(forced(ROUTE_SKIP, vec![cmd(21, &[0, 0])]));
+        let (m, t) = floor();
+        let tiles = MapCollision::new(&m, &t);
+        let context = RouteContext {
+            map: &tiles,
+            world: &tiles,
+            leader: (1, 1),
+        };
+        for _ in 0..12 {
+            hero.tick_hero(&context);
+        }
+        assert!(hero.has_forced_route());
+        hero.tick_hero(&context);
+        assert!(!hero.has_forced_route());
     }
 
     fn forced(flags: u8, commands: Vec<RouteCommand>) -> MovementRoute {

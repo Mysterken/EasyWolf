@@ -8,7 +8,7 @@ use std::rc::Rc;
 use wolf_core::audio::{map_bgm, map_bgm_number};
 use wolf_core::event::{UNKNOWN_MAP_ID, active_page_index};
 use wolf_core::interpreter::TRANSFER_TARGET_HERO;
-use wolf_core::picture::{Metrics, PictureMetrics};
+use wolf_core::picture::{Metrics, PictureMetrics, PictureSource};
 use wolf_core::{
     AudioEngine, BgmTrack, EventRunner, ExpandedText, InputSnapshot, InterpreterSignal,
     MapCollision, NullAudio, Player, SYSTEM_WINDOW_ACTIVE, UnsupportedCommand,
@@ -259,13 +259,16 @@ impl EngineHost {
             return;
         };
         for (_, picture) in self.events.world.pictures.iter() {
+            // Game.exe draws these names of windows itself.
+            if let PictureSource::Window { file, .. } = &picture.source
+                && wolf_render::picture::shape(file).is_some()
+            {
+                continue;
+            }
             let Some(file) = picture.source.file() else {
                 continue;
             };
-            if file == wolf_render::picture::SQUARE
-                || self.picture_textures.contains_key(file)
-                || self.missing_pictures.contains(file)
-            {
+            if self.picture_textures.contains_key(file) || self.missing_pictures.contains(file) {
                 continue;
             }
             match load_picture_texture(dir, file) {
@@ -1319,6 +1322,61 @@ mod tests {
         assert!(host.events.parallel.is_running(63));
         assert!(!host.events.parallel.is_running(39), "C[99] is 0: off");
         assert!(!host.events.is_busy(), "nothing holds the player");
+    }
+
+    #[test]
+    fn sample_game_title_event_waits_for_the_hero_spin() {
+        // TitleMap event 0 (autorun; map events' autorun is not run by the
+        // runner yet, so it is started here): line 62 spins the hero with
+        // eight right turns two frames apart, then jumps in place; line 63
+        // (202) waits for the route, line 64 waits 7 frames, line 66 talks.
+        let Some(mut host) = sample_host() else {
+            return;
+        };
+        host.transfer(0, 10, 7).unwrap();
+        let commands = host.map.events[0].pages[0].commands.clone();
+        let scope = wolf_core::EventScope {
+            map_id: 0,
+            event_id: 0,
+        };
+        host.events.interpreter.start(scope, &commands);
+        let mut route_ticks = Vec::new();
+        let mut turned_at = 0;
+        let mut first_message = None;
+        let mut facing = host.player.facing;
+        for tick in 0..200 {
+            // Confirm every other tick picks "Start" on the title menu.
+            host.input = InputSnapshot {
+                action: tick % 2 == 0,
+                ..InputSnapshot::default()
+            };
+            host.step();
+            if !host.events.world.routes_running.is_empty() {
+                route_ticks.push(tick);
+            }
+            if host.player.facing != facing {
+                facing = host.player.facing;
+                turned_at = tick;
+            }
+            if host.events.message().is_some() {
+                first_message = Some(tick);
+                break;
+            }
+        }
+        let route_end = *route_ticks.last().expect("the hero's route ran") + 1;
+        // The jump at speed 3 keeps the route going 12 frames after the
+        // last turn (and its 2-frame wait), and so the event waiting.
+        assert!(
+            route_end >= turned_at + 12,
+            "route ended on tick {route_end}, last turn on tick {turned_at}"
+        );
+        assert_eq!(facing, Direction::Down, "eight right turns");
+        let first_message = first_message.expect("the event talks");
+        assert!(
+            first_message >= route_end + 7,
+            "message on tick {first_message}, route ended on tick {route_end}"
+        );
+        assert!(!host.skipped.iter().any(|c| c.opcode == 202), "202 is run");
     }
 
     #[test]

@@ -5,8 +5,9 @@
 //!   `divisions`), scaled by their zoom (nearest neighbour);
 //! - window pictures: their image cut into 3 x 3 equal cells, corners kept,
 //!   edges and middle stretched to the window size (`WindowBase.png` is an
-//!   18 x 18 frame of 6-pixel cells); `<SQUARE>` is a plain rectangle
-//!   tinted by the picture's color;
+//!   18 x 18 frame of 6-pixel cells); the names Game.exe draws itself
+//!   ([`Shape`]: `<SQUARE>`, `<SQUARE>FRAME`, `<GRADX-…>`, `<GRADY-…>`)
+//!   are drawn tinted by the picture's color;
 //! - text pictures: the built-in 8 x 8 font, placed by their layout codes
 //!   and aligned as Game.exe does ([`crate::text_layout`]).
 //!
@@ -14,8 +15,9 @@
 //! and shake, command 290), and drawn with its opacity, its effect tint
 //! added to each channel, and its blend mode (add, subtract and multiply
 //! weighted by the pixel's alpha; Game.exe's exact formulas are not confirmed).
-//! Not drawn yet: angle, the picture's own color (except `<SQUARE>`), and
-//! text zoom. A file whose image is not loaded is skipped.
+//! Not drawn yet: angle, the picture's own color (except on shapes), text
+//! zoom, and the shapes `<LINE>`, `<LINE-n>`, `<CIRCLE>`, `<TRI-…>`. A file
+//! whose image is not loaded is skipped.
 
 use std::collections::HashMap;
 
@@ -30,6 +32,90 @@ use crate::texture::{Rect, Texture};
 
 /// Window file name of a plain rectangle.
 pub const SQUARE: &str = "<SQUARE>";
+/// Marks a `<SQUARE>` drawn as an outline when found anywhere in its name.
+const FRAME: &str = "FRAME";
+/// Prefixes of the gradient names, `<GRADX-rgb-rgb>` and `<GRADY-rgb-rgb>`.
+const GRADIENT_X: &str = "<GRADX-";
+const GRADIENT_Y: &str = "<GRADY-";
+/// Length of a gradient name, in bytes; other lengths are not gradients.
+const GRADIENT_NAME_LEN: usize = 15;
+/// Byte positions of a gradient name's six color digits.
+const GRADIENT_DIGITS: [usize; 6] = [7, 8, 9, 11, 12, 13];
+/// Value of one step of a gradient color digit.
+const GRADIENT_DIGIT_STEP: i32 = 29;
+
+/// A window picture Game.exe draws itself rather than loading its name as
+/// an image (drawn ).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shape {
+    /// `<SQUARE>...`: a white rectangle the window's size, or its 1-pixel
+    /// outline when the name holds `FRAME`.
+    Square { filled: bool },
+    /// `<GRADX-rgb-rgb>`: columns from the first color, left, toward the
+    /// second.
+    GradientX([u8; 3], [u8; 3]),
+    /// `<GRADY-rgb-rgb>`: rows from the first color, top, toward the second.
+    GradientY([u8; 3], [u8; 3]),
+}
+
+/// The shape a window picture named `name` draws, if any. Game.exe reads
+/// `name`'s bytes: `<SQUARE>` at the start; `<GRADX-` or `<GRADY-` at the
+/// start of a 15-byte name, whose digits at bytes 7, 8, 9 and 11, 12, 13 are
+/// read as one number (`atoi`) then split back into six digits, each worth
+/// 29 (`9` capped at 255): `<GRADX-744-400>` runs from (203, 116, 116) to
+/// (116, 0, 0).
+pub fn shape(name: &str) -> Option<Shape> {
+    if name.starts_with(SQUARE) {
+        return Some(Shape::Square {
+            filled: !name.contains(FRAME),
+        });
+    }
+    let bytes = name.as_bytes();
+    if bytes.len() != GRADIENT_NAME_LEN {
+        return None;
+    }
+    let digits = GRADIENT_DIGITS.map(|i| bytes[i]);
+    let number = atoi(&digits);
+    let channel = |divisor: i32| {
+        let digit = number % (divisor * 10) / divisor;
+        u8::try_from(digit.saturating_mul(GRADIENT_DIGIT_STEP).clamp(0, 255)).unwrap_or(u8::MAX)
+    };
+    let first = [channel(100_000), channel(10_000), channel(1_000)];
+    let second = [channel(100), channel(10), channel(1)];
+    if name.starts_with(GRADIENT_X) {
+        Some(Shape::GradientX(first, second))
+    } else if name.starts_with(GRADIENT_Y) {
+        Some(Shape::GradientY(first, second))
+    } else {
+        None
+    }
+}
+
+/// C's `atoi`: leading white space, a sign, then digits up to the first
+/// other byte (0 without digits).
+fn atoi(bytes: &[u8]) -> i32 {
+    let mut rest = bytes
+        .iter()
+        .skip_while(|b| b" \t\n\x0b\x0c\r".contains(b))
+        .peekable();
+    let negative = match rest.peek() {
+        Some(b'-') => {
+            rest.next();
+            true
+        }
+        Some(b'+') => {
+            rest.next();
+            false
+        }
+        _ => false,
+    };
+    let value = rest
+        .map_while(|b| b.is_ascii_digit().then(|| i32::from(b - b'0')))
+        .fold(0_i32, |acc, digit| {
+            acc.saturating_mul(10).saturating_add(digit)
+        });
+    if negative { -value } else { value }
+}
 /// Text color of text pictures.
 pub const PICTURE_TEXT: Color = Color::WHITE;
 
@@ -104,12 +190,8 @@ pub fn draw_picture(
                 .anchor
                 .top_left_offset(to_i32(size.0), to_i32(size.1));
             let (left, top) = (x + dx, y + dy);
-            if file == SQUARE {
-                let tint = |percent: i32| {
-                    u8::try_from(255 * percent.clamp(0, 100) / 100).unwrap_or(u8::MAX)
-                };
-                let [r, g, b] = look.color.map(tint);
-                fill_rect(dest, left, top, size, Color::rgb(r, g, b), paint);
+            if let Some(shape) = shape(file) {
+                draw_shape(dest, shape, (left, top), size, look.color, paint);
             } else if let Some(texture) = textures.get(file) {
                 draw_window(dest, texture, left, top, size, paint);
             }
@@ -233,6 +315,73 @@ fn draw_window(
             draw_scaled(dest, texture, src, at.0, at.1, (dw, dh), paint);
         }
     }
+}
+
+/// Draws `shape` over the window at `(x, y)` of `size`, each channel scaled
+/// by the picture's color percentage (provisional: Game.exe's draw-bright
+/// for shapes is not confirmed).
+fn draw_shape(
+    dest: &mut FrameBuffer,
+    shape: Shape,
+    (x, y): (i32, i32),
+    size: (u32, u32),
+    percent: [i32; 3],
+    paint: Paint,
+) {
+    let color = |rgb: [u8; 3]| {
+        let scale = |channel: u8, percent: i32| {
+            u8::try_from(i32::from(channel) * percent.clamp(0, 100) / 100).unwrap_or(u8::MAX)
+        };
+        Color::rgb(
+            scale(rgb[0], percent[0]),
+            scale(rgb[1], percent[1]),
+            scale(rgb[2], percent[2]),
+        )
+    };
+    let white = color([u8::MAX; 3]);
+    let (w, h) = size;
+    match shape {
+        Shape::Square { filled: true } => fill_rect(dest, x, y, size, white, paint),
+        Shape::Square { filled: false } => {
+            if w == 0 || h == 0 {
+                return;
+            }
+            let (right, bottom) = (
+                x.saturating_add(to_i32(w) - 1),
+                y.saturating_add(to_i32(h) - 1),
+            );
+            fill_rect(dest, x, y, (w, 1), white, paint);
+            fill_rect(dest, x, bottom, (w, 1), white, paint);
+            fill_rect(dest, x, y, (1, h), white, paint);
+            fill_rect(dest, right, y, (1, h), white, paint);
+        }
+        Shape::GradientX(first, second) => {
+            for i in 0..w {
+                let strip = color(gradient_step(first, second, i, w));
+                fill_rect(dest, x.saturating_add(to_i32(i)), y, (1, h), strip, paint);
+            }
+        }
+        Shape::GradientY(first, second) => {
+            for i in 0..h {
+                let strip = color(gradient_step(first, second, i, h));
+                fill_rect(dest, x, y.saturating_add(to_i32(i)), (w, 1), strip, paint);
+            }
+        }
+    }
+}
+
+/// Color of strip `i` of `n` of a gradient:
+/// `first - i * (first - second) / n` per channel, truncated. Game.exe paints
+/// strips one pixel (times the resolution multiplier) wide, then the rest
+/// of the extent in `second`, nothing at multiplier 1.
+fn gradient_step(first: [u8; 3], second: [u8; 3], i: u32, n: u32) -> [u8; 3] {
+    let (i, n) = (i64::from(i), i64::from(n.max(1)));
+    let mut out = [0; 3];
+    for (channel, (&a, &b)) in out.iter_mut().zip(first.iter().zip(&second)) {
+        let (a, b) = (i64::from(a), i64::from(b));
+        *channel = u8::try_from(a - i * (a - b) / n).unwrap_or(u8::MAX);
+    }
+    out
 }
 
 fn fill_rect(dest: &mut FrameBuffer, x: i32, y: i32, size: (u32, u32), color: Color, paint: Paint) {
@@ -528,6 +677,74 @@ mod tests {
         assert_eq!(fb.get_pixel(1, 4), Some(grey));
         assert_eq!(fb.get_pixel(5, 3), Some(Color::BLUE));
         assert_eq!(fb.get_pixel(11, 7), Some(Color::BLACK));
+    }
+
+    #[test]
+    fn shapes_are_read_from_window_names() {
+        let filled = Some(Shape::Square { filled: true });
+        assert_eq!(shape("<SQUARE>"), filled);
+        assert_eq!(shape("<SQUARE>Box"), filled);
+        assert_eq!(
+            shape("<SQUARE>FRAME"),
+            Some(Shape::Square { filled: false })
+        );
+        // Sample Game CE 90: digits are worth 29, with 9 capped at 255.
+        assert_eq!(
+            shape("<GRADX-744-400>"),
+            Some(Shape::GradientX([203, 116, 116], [116, 0, 0]))
+        );
+        assert_eq!(
+            shape("<GRADX-999-274>"),
+            Some(Shape::GradientX([255, 255, 255], [58, 203, 116]))
+        );
+        assert_eq!(
+            shape("<GRADY-779-111>"),
+            Some(Shape::GradientY([203, 203, 255], [29, 29, 29]))
+        );
+        // The six digits are one `atoi` number: a letter ends it, so
+        // "9a9274" reads 9, the last digit.
+        assert_eq!(
+            shape("<GRADY-9a9-274>"),
+            Some(Shape::GradientY([0, 0, 0], [0, 0, 255]))
+        );
+        // Only 15-byte names are gradients; the separators are not read.
+        assert_eq!(shape("<GRADX-99-274>"), None);
+        assert_eq!(
+            shape("<GRADX-744x400>"),
+            Some(Shape::GradientX([203, 116, 116], [116, 0, 0]))
+        );
+        assert_eq!(shape("<LINE>"), None);
+        assert_eq!(shape("Picture/Box.png"), None);
+    }
+
+    #[test]
+    fn frames_and_gradients_are_drawn_tinted() {
+        let window = |file: &str, width, height| PictureSource::Window {
+            file: file.to_owned(),
+            width,
+            height,
+        };
+        let mut pictures = Pictures::new();
+        // A 4 x 3 frame at 50 % red: the outline only.
+        let half_red = PictureChange {
+            color: Some([50, 100, 100]),
+            ..at(0, 0)
+        };
+        show(&mut pictures, 1, window("<SQUARE>FRAME", 4, 3), half_red);
+        // White to black over 4 columns: 255 - i * 255 / 4.
+        show(&mut pictures, 2, window("<GRADX-999-000>", 4, 2), at(0, 4));
+        show(&mut pictures, 3, window("<GRADY-000-999>", 1, 3), at(6, 0));
+        let mut fb = FrameBuffer::new(8, 8);
+        render_pictures(&mut fb, &pictures, &HashMap::new(), (0, 0));
+        let pink = Some(Color::rgb(127, 255, 255));
+        for (x, y) in [(0, 0), (3, 0), (0, 2), (3, 2), (0, 1), (3, 1), (1, 2)] {
+            assert_eq!(fb.get_pixel(x, y), pink, "edge ({x}, {y})");
+        }
+        assert_eq!(fb.get_pixel(1, 1), Some(Color::BLACK), "hollow");
+        let row: Vec<u8> = (0..4).map(|x| fb.get_pixel(x, 5).unwrap().r).collect();
+        assert_eq!(row, [255, 192, 128, 64]);
+        let column: Vec<u8> = (0..3).map(|y| fb.get_pixel(6, y).unwrap().g).collect();
+        assert_eq!(column, [0, 85, 170]);
     }
 
     #[test]
