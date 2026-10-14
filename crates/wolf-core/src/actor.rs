@@ -18,6 +18,7 @@ use wolf_parsers::{MovementRoute, RouteCommand};
 
 use crate::animation::idle_column;
 use crate::collision::{CollisionWorld, MapCollision};
+use crate::contact::{self, HalfPoint};
 use crate::direction::Direction;
 use crate::path::auto_move_step;
 use crate::player::Player;
@@ -151,6 +152,19 @@ pub struct EventActor {
     finished: bool,
     /// The route of a command 201, run before the page's.
     forced: Option<ForcedRoute>,
+    /// Half-tile units the event stands up and left of its tile, from the
+    /// page shown when the map loaded ([`crate::contact::placed`]).
+    shift: (i32, i32),
+    /// The last step a route command tried, for the event's touch check.
+    attempt: Option<StepAttempt>,
+}
+
+/// A step a route command tried (Game.exe's step functions..):
+/// where it leads and whether the map or a character refused it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StepAttempt {
+    pub target: (i32, i32),
+    pub refused: bool,
 }
 
 impl EventActor {
@@ -169,6 +183,8 @@ impl EventActor {
             jump: 0,
             finished: false,
             forced: None,
+            shift: (0, 0),
+            attempt: None,
         }
     }
 
@@ -190,6 +206,8 @@ impl EventActor {
             jump: 0,
             finished: false,
             forced: None,
+            shift: (0, 0),
+            attempt: None,
         }
     }
 
@@ -228,6 +246,45 @@ impl EventActor {
 
     pub fn has_option(&self, option: u8) -> bool {
         self.options & option != 0
+    }
+
+    /// Places the event half a tile up / left as `page` asks (Game.exe does
+    /// it once, when the map loads).
+    pub fn place(&mut self, page: Option<&WolfEventPage>) {
+        let at = contact::placed(0, 0, page);
+        self.shift = (-at.x, -at.y);
+    }
+
+    /// Where Game.exe has the event, in half tiles: its tile, or the tile
+    /// it is stepping to (a step moves the position at once and the drawing
+    /// follows), less its half-tile shift.
+    pub fn position(&self) -> HalfPoint {
+        let (x, y) = if self.body.is_moving {
+            (self.body.target_x, self.body.target_y)
+        } else {
+            (self.body.tile_x, self.body.tile_y)
+        };
+        self.shifted(x, y)
+    }
+
+    /// Tile `(x, y)` in half tiles, less the event's half-tile shift.
+    pub fn shifted(&self, x: i32, y: i32) -> HalfPoint {
+        let at = HalfPoint::of_tile(x, y);
+        HalfPoint {
+            x: at.x.saturating_sub(self.shift.0),
+            y: at.y.saturating_sub(self.shift.1),
+        }
+    }
+
+    /// Whether a jump is under way (Game.exe's): the trigger
+    /// checks pass over the event meanwhile.
+    pub fn is_jumping(&self) -> bool {
+        self.jump > 0
+    }
+
+    /// The step a route command tried since the last call, if any.
+    pub fn take_step_attempt(&mut self) -> Option<StepAttempt> {
+        self.attempt.take()
     }
 
     /// Whether the player and other events cannot walk through the actor
@@ -533,8 +590,18 @@ impl EventActor {
     ) -> bool {
         self.face(direction);
         let level = usize::from(self.move_speed).min(MOVE_SPEED_TICKS.len() - 1);
-        self.body
-            .begin_step(direction, MOVE_SPEED_TICKS[level], context.world)
+        let started = self
+            .body
+            .begin_step(direction, MOVE_SPEED_TICKS[level], context.world);
+        let (dx, dy) = direction.to_delta();
+        self.attempt = Some(StepAttempt {
+            target: (
+                self.body.tile_x.saturating_add(dx),
+                self.body.tile_y.saturating_add(dy),
+            ),
+            refused: !started,
+        });
+        started
     }
 }
 

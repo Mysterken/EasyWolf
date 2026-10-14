@@ -140,6 +140,7 @@ impl EngineHost {
         };
         host.events.map_id = loaded.map_id.unwrap_or(UNKNOWN_MAP_ID);
         loaded.system_info.apply(&mut host.events.world.variables);
+        host.events.hero_full_hitbox = loaded.system_info.hero_full_hitbox;
         host.events.world.databases = loaded.databases;
         host.events.world.common_events = loaded.common_events;
         host.events.world.metrics = Metrics::new(Rc::new(DesktopMetrics {
@@ -713,6 +714,9 @@ mod tests {
         let (px, py) = (host.player.tile_x, host.player.tile_y);
         let script = vec![message_command("@3\nYuichi\n  Hi!"), message_command("Bye")];
         add_script(&mut host, px, py + 1, 0, script);
+        // A visible NPC: an invisible event on open ground is only reached
+        // by standing on it.
+        host.map.events.last_mut().unwrap().pages[0].graphic_tile_id = 0;
 
         press_action(&mut host);
         assert_eq!(host.events.message(), Some("Yuichi\n  Hi!"));
@@ -883,6 +887,7 @@ mod tests {
             0,
             vec![message_command("Well?"), prompt],
         );
+        host.map.events.last_mut().unwrap().pages[0].graphic_tile_id = 0;
         press_action(&mut host);
         press_action(&mut host);
         assert_eq!(host.events.message(), Some("Well?"));
@@ -913,7 +918,14 @@ mod tests {
             {
                 shown.push(text.to_owned());
             }
-            press_action(host);
+            // Confirm only what waits for it: a press on a tick the script
+            // ends reaches the hero's action key.
+            let interpreter = &host.events.interpreter;
+            if interpreter.has_prompt() || interpreter.is_waiting_for_key() {
+                press_action(host);
+            } else {
+                host.step();
+            }
         }
         panic!("script did not finish: {shown:?}");
     }
