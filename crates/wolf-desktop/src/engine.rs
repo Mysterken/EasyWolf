@@ -16,8 +16,8 @@ use wolf_core::{
 use wolf_parsers::{WolfMap, WolfTileSet};
 use wolf_render::{
     Camera2D, Color, FrameBuffer, RenderEntity, Scene, Texture, TileMapView, apply_map_zoom,
-    apply_screen_tone, event_entities, render_choices, render_dialog, render_pictures,
-    render_scene,
+    apply_screen_flash, apply_screen_tone, event_entities, render_choices, render_dialog,
+    render_pictures, render_scene,
 };
 
 use crate::asset_loader::{AssetLoader, LoadedGame, MapAssets, load_picture_texture};
@@ -351,8 +351,8 @@ impl EngineHost {
     /// Composites the current state into [`EngineHost::framebuffer`]: the
     /// map's events as shown by their active page, and the player, which is
     /// drawn over events on its own row, zoomed and toned; then the
-    /// pictures, in ascending ID; then the message and choice windows, if
-    /// any.
+    /// pictures, in ascending ID; then the screen flash (command 151 bit
+    /// 24); then the message and choice windows, if any.
     pub fn render(&mut self) {
         let (variables, map_id) = (&self.events.world.variables, self.events.map_id);
         let mut entities = event_entities(
@@ -399,6 +399,9 @@ impl EngineHost {
             &self.picture_textures,
             scroll,
         );
+        if let Some((color, alpha)) = self.events.world.screen_tone.flash_overlay() {
+            apply_screen_flash(&mut self.framebuffer, color, alpha);
+        }
         let message = self.events.message();
         let choices = self.events.interpreter.choices();
         if let Some(text) = message {
@@ -1398,6 +1401,64 @@ mod tests {
         let zoomed_at = zoomed_at.expect("the map zoomed in");
         assert!(zoomed_at < route_end, "zoomed on tick {zoomed_at}");
         assert_eq!(host.events.world.map_zoom.percent(), 100);
+        assert!(
+            host.skipped.is_empty(),
+            "skipped: {:?}",
+            host.skipped
+                .iter()
+                .map(|c| host.describe(c))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn sample_game_recoverer_flashes_the_screen() {
+        // Dungeon event 1 "Recoverer" line 4: `151 [0x0196C896, 20]`, the
+        // flash (bit 24) of 150 %, 200 %, 150 % over 20 frames: white,
+        // fading over 21 frames, the first drawn at 20 / 21; then the
+        // event calls common event 4 (`500004`) and plays its sound.
+        let Some(mut host) = sample_host() else {
+            return;
+        };
+        host.transfer(3, 7, 6).unwrap();
+        let (x, y) = host
+            .map
+            .events
+            .iter()
+            .find(|e| e.name.as_str() == "Recoverer")
+            .map(|e| (e.x, e.y))
+            .expect("the Dungeon has a Recoverer");
+        host.player.warp(x, y + 1);
+        host.player.facing = Direction::Up;
+        let mut alphas = Vec::new();
+        let mut completed = false;
+        for tick in 0..600 {
+            // Confirm the question, "Full recovery" and its reply; then let
+            // go, so the event does not start again.
+            host.input = InputSnapshot {
+                action: tick % 2 == 0 && alphas.is_empty(),
+                ..InputSnapshot::default()
+            };
+            host.step();
+            if let Some((color, alpha)) = host.events.world.screen_tone.flash_overlay() {
+                assert_eq!(color, [255; 3]);
+                if alphas.is_empty() {
+                    host.render();
+                    let pixel = host.framebuffer.get_pixel(0, 0).unwrap();
+                    assert!(pixel.r >= 242 && pixel.g >= 242 && pixel.b >= 242);
+                }
+                alphas.push(alpha);
+            }
+            let flashing = host.events.world.screen_tone.flash_overlay().is_some();
+            if tick > 0 && !host.events.is_busy() && !alphas.is_empty() && !flashing {
+                completed = true;
+                break;
+            }
+        }
+        assert!(completed, "the Recoverer's event and flash end");
+        assert_eq!(alphas.len(), 20, "flash alphas: {alphas:?}");
+        assert_eq!((alphas[0], alphas[19]), (242, 12));
+        assert!(host.events.world.screen_tone.is_neutral());
         assert!(
             host.skipped.is_empty(),
             "skipped: {:?}",
