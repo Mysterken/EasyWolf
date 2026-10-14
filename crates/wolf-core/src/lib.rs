@@ -12,6 +12,7 @@ pub mod event;
 pub mod input;
 pub mod interpreter;
 pub mod key_input;
+pub mod map_info;
 pub mod message;
 pub mod parallel;
 pub mod party;
@@ -43,6 +44,7 @@ pub use interpreter::{
     UnsupportedCommand,
 };
 pub use key_input::KeyInput;
+pub use map_info::{CharacterInfo, EventInfo, MapInfo};
 pub use parallel::{NO_MAP_EVENT, ParallelCommonEvents};
 pub use picture::{Anchor, BlendMode, Picture, PictureLook, PictureSource, Pictures};
 pub use player::{DEFAULT_SPRINT_TICKS, DEFAULT_WALK_TICKS, Player};
