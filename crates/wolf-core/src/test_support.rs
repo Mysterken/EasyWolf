@@ -3,7 +3,7 @@
 use wolf_parsers::map::{WolfEventPage, WolfMapEvent};
 use wolf_parsers::{
     CommonEvent, CommonEventReturnValue, DbDataEntry, DbFieldSchema, DbType, DbValueIndex,
-    EventCommand, WolfDatabase, WolfMap, WolfString, WolfTileSet,
+    EventCommand, MovementRoute, RouteCommand, WolfDatabase, WolfMap, WolfString, WolfTileSet,
 };
 
 use crate::collision::BASE_TILE_SLOT_OFFSET;
@@ -64,6 +64,26 @@ pub fn message(text: &str) -> EventCommand {
     EventCommand {
         str_args: vec![WolfString::new(text)],
         ..command(101, &[])
+    }
+}
+
+/// Command 201 giving `target` the route `commands` (`(id, args)`) with
+/// route `flags`, its unknown bytes as in the Sample Game.
+pub fn move_route(target: i32, flags: u8, commands: &[(u8, &[i32])]) -> EventCommand {
+    let commands = commands
+        .iter()
+        .map(|&(id, args)| RouteCommand {
+            id,
+            args: args.to_vec(),
+        })
+        .collect();
+    EventCommand {
+        route: Some(MovementRoute {
+            unknown: [3, 3, 3, 0, 3],
+            flags,
+            commands,
+        }),
+        ..command(201, &[target])
     }
 }
 

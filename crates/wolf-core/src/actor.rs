@@ -3,10 +3,18 @@
 //!
 //! Route command IDs follow the editor's route command table,
 //! which matches the community `wolfrpg-map-parser` where both name a
-//! command. Route option bits: [`ROUTE_REPEAT`], [`ROUTE_SKIP`].
+//! command. Route option bits: [`ROUTE_REPEAT`], [`ROUTE_SKIP`],
+//! [`ROUTE_WAIT`].
+//!
+//! Command 201 "Move Route" gives a character a route of its own, a forced
+//! route, which runs instead of its page's route until it ends.
+//! Game.exe keeps the page's route and its position, runs the
+//! forced route from its first command, and at the end of a forced route
+//! that does not repeat puts the page's route back where it was. A forced route runs whatever the page's move type, and the
+//! hero takes them too ([`EventActor::hero`]).
 
-use wolf_parsers::RouteCommand;
 use wolf_parsers::map::{WolfEventPage, WolfMapEvent, page_options};
+use wolf_parsers::{MovementRoute, RouteCommand};
 
 use crate::animation::idle_column;
 use crate::collision::{CollisionWorld, MapCollision};
@@ -24,6 +32,34 @@ pub const ROUTE_REPEAT: u8 = 0x01;
 /// title spin, Field Guy's hop) all have only this bit, so `0x02` cannot be
 /// "Repeat"; the looping Goblin patrol has only `0x01`.
 pub const ROUTE_SKIP: u8 = 0x02;
+/// Route option of command 201: the event waits until the route ends
+/// ("Wait for Completion"; Game.exe tests route byte 5 bit 2, and
+/// the event idles while the character's forced route runs).
+pub const ROUTE_WAIT: u8 = 0x04;
+
+/// The character a command 201 moves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RouteTarget {
+    /// The hero (`-2`).
+    Hero,
+    /// The map event with this ID.
+    Event(u32),
+}
+
+/// A route command 201 gave a character, applied by the
+/// [`crate::EventRunner`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MoveRoute {
+    pub target: RouteTarget,
+    pub route: MovementRoute,
+}
+
+/// A forced route and the index of its next command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ForcedRoute {
+    route: MovementRoute,
+    index: usize,
+}
 
 /// Route command IDs (the editor's table order).
 pub mod route {
@@ -102,6 +138,8 @@ pub struct EventActor {
     route_index: usize,
     wait: u32,
     finished: bool,
+    /// The route of a command 201, run before the page's.
+    forced: Option<ForcedRoute>,
 }
 
 impl EventActor {
@@ -118,7 +156,41 @@ impl EventActor {
             route_index: 0,
             wait: 0,
             finished: false,
+            forced: None,
         }
+    }
+
+    /// The hero's settings, for its forced routes: the
+    /// [`crate::EventRunner`] swaps the player in as the body while one
+    /// runs. Provisional: move speed 3 (the hero's 8-tick walk) and move
+    /// frequency 0 (every frame); Game.exe's defaults for the hero were not
+    /// confirmed.
+    pub fn hero() -> Self {
+        Self {
+            body: Player::new(0, 0),
+            page: None,
+            options: 0,
+            animation_frequency: 3,
+            move_speed: 3,
+            move_frequency: 0,
+            route_index: 0,
+            wait: 0,
+            finished: false,
+            forced: None,
+        }
+    }
+
+    /// Starts `route` as the forced route, from its first command,
+    /// replacing any forced route running. The page's route stays where it
+    /// is.
+    pub fn force_route(&mut self, route: MovementRoute) {
+        self.forced = Some(ForcedRoute { route, index: 0 });
+        self.wait = 0;
+    }
+
+    /// Whether a forced route is running.
+    pub fn has_forced_route(&self) -> bool {
+        self.forced.is_some()
     }
 
     /// Switches to page `index` (`page` being that page): a new page brings
@@ -172,21 +244,41 @@ impl EventActor {
         usize::from(page.frame)
     }
 
-    /// Advances one tick: a step under way moves on; at rest on a tile, a
-    /// "Custom" page runs its route, at most one command per tick, then
-    /// waits per its move frequency.
+    /// Advances one tick: a step under way moves on; at rest on a tile, the
+    /// forced route, or else a "Custom" page's route, runs at most one
+    /// command per tick, then waits per its move frequency.
     pub fn tick<C: CollisionWorld>(&mut self, page: &WolfEventPage, context: &RouteContext<'_, C>) {
+        self.advance(Some(page), context);
+    }
+
+    /// [`Self::tick`] for the hero, which has only forced routes.
+    pub fn tick_hero<C: CollisionWorld>(&mut self, context: &RouteContext<'_, C>) {
+        self.advance(None, context);
+    }
+
+    fn advance<C: CollisionWorld>(
+        &mut self,
+        page: Option<&WolfEventPage>,
+        context: &RouteContext<'_, C>,
+    ) {
         if self.body.is_moving {
             if !self.body.advance_step() {
                 return;
             }
             self.body.reset_animation();
         }
-        if page.move_type != MOVE_TYPE_CUSTOM || self.finished {
-            return;
-        }
         if self.wait > 0 {
             self.wait -= 1;
+            return;
+        }
+        if let Some(forced) = self.forced.take() {
+            self.forced = self.follow_forced(forced, context);
+            return;
+        }
+        let Some(page) = page.filter(|page| page.move_type == MOVE_TYPE_CUSTOM) else {
+            return;
+        };
+        if self.finished {
             return;
         }
         let Some(command) = page.route.get(self.route_index) else {
@@ -195,12 +287,37 @@ impl EventActor {
         };
         if self.run(command, page.route_flags, context) {
             self.route_index += 1;
-            let level = usize::from(self.move_frequency).min(MOVE_FREQUENCY_TICKS.len() - 1);
-            self.wait = self.wait.max(MOVE_FREQUENCY_TICKS[level]);
+            self.wait_after_command();
             if self.route_index >= page.route.len() {
                 self.end_of_route(page.route_flags);
             }
         }
+    }
+
+    /// Runs the forced route's next command; the route, or `None` once it
+    /// ended. It ends when its next command is asked for and there is none,
+    /// so after its last step is walked; with "Repeat" it starts over.
+    fn follow_forced<C: CollisionWorld>(
+        &mut self,
+        mut forced: ForcedRoute,
+        context: &RouteContext<'_, C>,
+    ) -> Option<ForcedRoute> {
+        let flags = forced.route.flags;
+        let Some(command) = forced.route.commands.get(forced.index) else {
+            forced.index = 0;
+            return (flags & ROUTE_REPEAT != 0).then_some(forced);
+        };
+        if self.run(command, flags, context) {
+            forced.index += 1;
+            self.wait_after_command();
+        }
+        Some(forced)
+    }
+
+    /// The pause after a route command, per the move frequency.
+    fn wait_after_command(&mut self) {
+        let level = usize::from(self.move_frequency).min(MOVE_FREQUENCY_TICKS.len() - 1);
+        self.wait = self.wait.max(MOVE_FREQUENCY_TICKS[level]);
     }
 
     fn end_of_route(&mut self, flags: u8) {
@@ -515,6 +632,65 @@ mod tests {
         assert!(actor.is_solid(page));
         run(&mut actor, &event, (8, 8), 8);
         assert!(!actor.is_solid(page), "pass-through on");
+    }
+
+    fn forced(flags: u8, commands: Vec<RouteCommand>) -> MovementRoute {
+        MovementRoute {
+            unknown: [3, 3, 3, 0, 3],
+            flags,
+            commands,
+        }
+    }
+
+    #[test]
+    fn forced_routes_run_first_then_the_page_route_resumes() {
+        // The page steps right, then up; a forced route of two steps down
+        // arrives during the first step.
+        let (event, mut actor) = walker(1, 1, vec![cmd(2, &[]), cmd(3, &[])], 0);
+        run(&mut actor, &event, (8, 8), 1);
+        actor.force_route(forced(ROUTE_SKIP, vec![cmd(0, &[]), cmd(0, &[])]));
+        run(&mut actor, &event, (8, 8), 8);
+        assert_eq!(at(&actor), (2, 1), "the page's step is finished");
+        assert_eq!(
+            (actor.body.target_y, actor.body.facing),
+            (2, Direction::Down)
+        );
+        run(&mut actor, &event, (8, 8), 16);
+        assert_eq!((at(&actor), actor.body.is_moving), ((2, 3), false));
+        assert!(!actor.has_forced_route(), "ended after its last step");
+        run(&mut actor, &event, (8, 8), 1);
+        assert_eq!(
+            (actor.body.target_y, actor.body.facing),
+            (2, Direction::Up),
+            "the page's route goes on where it was"
+        );
+    }
+
+    #[test]
+    fn forced_routes_run_on_any_page_and_repeat() {
+        let (mut event, mut actor) = walker(1, 1, Vec::new(), 0);
+        event.pages[0].move_type = 0;
+        actor.force_route(forced(ROUTE_REPEAT, vec![cmd(2, &[]), cmd(1, &[])]));
+        run(&mut actor, &event, (8, 8), 9);
+        assert_eq!(at(&actor), (2, 1));
+        run(&mut actor, &event, (8, 8), 40);
+        assert!(actor.has_forced_route(), "a repeating route never ends");
+        // Forced routes need no page: the hero's.
+        let mut hero = EventActor::hero();
+        hero.body.warp(4, 6);
+        hero.force_route(forced(ROUTE_SKIP, vec![cmd(29, &[5]), cmd(22, &[])]));
+        let (m, t) = floor();
+        let tiles = MapCollision::new(&m, &t);
+        let context = RouteContext {
+            map: &tiles,
+            world: &tiles,
+            leader: (4, 6),
+        };
+        for _ in 0..3 {
+            hero.tick_hero(&context);
+        }
+        assert_eq!((hero.move_speed, hero.body.facing), (5, Direction::Left));
+        assert!(!hero.has_forced_route());
     }
 
     #[test]

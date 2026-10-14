@@ -19,9 +19,11 @@ pub mod picture;
 pub mod picture_effect;
 pub mod player;
 pub mod random;
+pub mod save;
 pub mod screen;
 pub mod system_info;
 pub mod text_codes;
+pub mod transition;
 pub mod variables;
 
 #[cfg(test)]
@@ -44,6 +46,8 @@ pub use parallel::{NO_MAP_EVENT, ParallelCommonEvents};
 pub use picture::{Anchor, BlendMode, Picture, PictureLook, PictureSource, Pictures};
 pub use player::{DEFAULT_SPRINT_TICKS, DEFAULT_WALK_TICKS, Player};
 pub use random::{RandomSource, SeededRandom};
+pub use save::{SaveFiles, Saves};
 pub use system_info::{GAME_EXE_VERSION, SYSTEM_WINDOW_ACTIVE, SystemInfo};
 pub use text_codes::{Align, ExpandedText, LayoutCode, TextLine, TextSpan};
+pub use transition::Transition;
 pub use variables::{CommonSelf, CommonSelves, EventScope, VarRef, VariableStore};
