@@ -20,6 +20,7 @@
 
 use wolf_parsers::WolfGameDat;
 
+use crate::actor::CharacterSettings;
 use crate::variables::VariableStore;
 
 /// Game.exe 3.691's version as system variable 115 reports it: the file
@@ -58,6 +59,11 @@ const SETTING_MOVEMENT_UNIT: usize = 8;
 /// Hitbox": 0 "1x0.5 Tile", 1 "1x1 Tile"); the hero's is
 /// `byte == 1`.
 const SETTING_DEFAULT_HITBOX: usize = 9;
+/// `Game.dat` settings byte holding "Character Sprite Direction" (8:
+/// "8-Directional";, read by the character constructor).
+const SETTING_SPRITE_DIRECTIONS: usize = 1;
+/// `Game.dat` settings byte holding "Character Movement Direction" (4 or 8;, read by random moves and faces).
+const SETTING_MOVE_DIRECTIONS: usize = 2;
 /// System variable 156 "Character Movement Unit".
 const SYSTEM_MOVEMENT_UNIT: u32 = 156;
 
@@ -85,6 +91,9 @@ pub struct SystemInfo {
     /// The hero's "1x1 Hitbox" (not a system variable): it widens the
     /// trigger checks by half a tile ([`crate::contact`]).
     pub hero_full_hitbox: bool,
+    /// Diagonal sprites and movement directions (not system variables),
+    /// for the characters' routes ([`crate::actor`]).
+    pub character_settings: CharacterSettings,
 }
 
 impl Default for SystemInfo {
@@ -103,6 +112,9 @@ impl Default for SystemInfo {
             resolution_multiplier: 1,
             movement_unit: 0,
             hero_full_hitbox: false,
+            // Provisional: Game.exe's values for settings bytes 1 and 2
+            // before Game.dat is read are not confirmed.
+            character_settings: CharacterSettings::default(),
         }
     }
 }
@@ -129,6 +141,12 @@ impl SystemInfo {
                 .map_or(defaults.movement_unit, |b| i32::from(b.cast_signed())),
             hero_full_hitbox: setting(SETTING_DEFAULT_HITBOX)
                 .map_or(defaults.hero_full_hitbox, |b| b == 1),
+            character_settings: CharacterSettings {
+                diagonal_sprites: setting(SETTING_SPRITE_DIRECTIONS)
+                    .map_or(defaults.character_settings.diagonal_sprites, |b| b == 8),
+                directions: setting(SETTING_MOVE_DIRECTIONS)
+                    .unwrap_or(defaults.character_settings.directions),
+            },
             ..defaults
         }
     }
@@ -215,6 +233,10 @@ mod tests {
                 resolution_multiplier: 1,
                 movement_unit: 0,
                 hero_full_hitbox: true,
+                character_settings: CharacterSettings {
+                    diagonal_sprites: true,
+                    directions: 8,
+                },
             }
         );
     }

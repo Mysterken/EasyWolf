@@ -6,17 +6,22 @@ use std::rc::Rc;
 
 use wolf_parsers::map::{WolfEventPage, WolfMapEvent, page_options};
 
-use crate::actor::{EventActor, RouteContext, RouteTarget};
+use crate::actor::{CharacterSettings, EventActor, RouteContext, RouteHost, RouteTarget};
+use crate::audio::{SE_LIST_TYPE, SoundEffect, list_entry};
 use crate::collision::{CollisionWorld, MapCollision, WithOccupants};
 use crate::common_event::{CommonEventDef, Trigger};
 use crate::contact::{self, EventBody, HalfPoint};
+use crate::database::{Databases, DbAddress, DbCell, DbKind};
 use crate::input::InputSnapshot;
 use crate::interpreter::{
     ControlInput, EventInterpreter, EventWorld, InterpreterSignal, UnsupportedCommand,
 };
 use crate::map_info::{CharacterInfo, EventInfo, MapInfo};
-use crate::parallel::{ParallelCommonEvents, ParallelMapEvents, ParallelPage, trigger_scope};
+use crate::parallel::{
+    NO_MAP_EVENT, ParallelCommonEvents, ParallelMapEvents, ParallelPage, trigger_scope,
+};
 use crate::player::Player;
+use crate::random::{RandomSource, SeededRandom};
 use crate::variables::{Comparison, EventScope, VariableStore};
 
 /// `trigger_type` of events started by the confirm button.
@@ -133,6 +138,9 @@ pub struct EventRunner {
     /// The hero's "1x1 Hitbox": Game.dat settings byte 9 is 1 (the Sample
     /// Game's), set by the host from [`crate::SystemInfo`].
     pub hero_full_hitbox: bool,
+    /// Game.dat's character settings (diagonal sprites, movement
+    /// directions), set by the host.
+    pub character_settings: CharacterSettings,
     /// Commands the main event may run in one tick, chained events
     /// included ([`FRAME_COMMAND_LIMIT`] unless changed).
     pub frame_command_limit: u64,
@@ -142,6 +150,8 @@ pub struct EventRunner {
     marks: Vec<bool>,
     /// Buttons of the previous tick, so a held button is one press.
     previous: InputSnapshot,
+    /// Sound effects route commands played (46), oldest first.
+    route_sounds: Vec<SoundEffect>,
 }
 
 impl Default for EventRunner {
@@ -155,9 +165,11 @@ impl Default for EventRunner {
             parallel_events: ParallelMapEvents::new(),
             hero: EventActor::hero(),
             hero_full_hitbox: false,
+            character_settings: CharacterSettings::default(),
             frame_command_limit: FRAME_COMMAND_LIMIT,
             marks: Vec::new(),
             previous: InputSnapshot::default(),
+            route_sounds: Vec::new(),
         }
     }
 }
@@ -178,11 +190,13 @@ impl EventRunner {
     }
 
     /// The sound effects requested since the last call: the main event's,
-    /// then the parallel map events', then the parallel common events'.
-    pub fn take_sounds(&mut self) -> Vec<crate::audio::SoundEffect> {
+    /// then the parallel map events', then the parallel common events',
+    /// then the route commands'.
+    pub fn take_sounds(&mut self) -> Vec<SoundEffect> {
         let mut sounds = self.interpreter.take_sounds();
         sounds.extend(self.parallel_events.take_sounds());
         sounds.extend(self.parallel.take_sounds());
+        sounds.append(&mut self.route_sounds);
         sounds
     }
 
@@ -530,10 +544,11 @@ impl EventRunner {
         } else {
             control
         };
-        let signal = self.run_main_event(main_control, events);
+        let signal = self.run_main_event(main_control, player, events);
         let common_parallel = self.parallel.tick(control, &mut self.world, self.map_id);
         let background = map_parallel.or(common_parallel);
         self.start_move_routes(events);
+        self.apply_start_requests(events);
         // The next event started in the main event's step; one
         // still waiting (left over at the frame limit, or marked by a
         // parallel event) holds the hero too.
@@ -571,11 +586,15 @@ impl EventRunner {
     fn run_main_event(
         &mut self,
         control: ControlInput,
+        player: &Player,
         events: &[WolfMapEvent],
     ) -> Option<InterpreterSignal> {
         let first = self.interpreter.executed();
         let mut signal = if self.interpreter.is_running() {
-            self.interpreter.resume(control, &mut self.world)
+            let scope = self.interpreter.scope();
+            let signal = self.interpreter.resume(control, &mut self.world);
+            self.end_main_event(scope, events);
+            signal
         } else {
             None
         };
@@ -583,7 +602,7 @@ impl EventRunner {
             && !matches!(signal, Some(InterpreterSignal::MapTransfer { .. }))
             && self.interpreter.executed().saturating_sub(first) < self.frame_command_limit
         {
-            let Some(started) = self.start_next(events) else {
+            let Some(started) = self.start_next(player, events) else {
                 break;
             };
             signal = started.or(signal);
@@ -591,18 +610,104 @@ impl EventRunner {
         signal
     }
 
-    /// starts the first marked or autorun map event in map
-    /// order ([`Self::find_marked_event`], its mark cleared), else an
-    /// autorun common event, and runs it until it first needs the host.
-    /// `None` if nothing starts; else the signal it gave.
-    fn start_next(&mut self, events: &[WolfMapEvent]) -> Option<Option<InterpreterSignal>> {
+    /// starts the common event command 211 reserved, else the
+    /// first marked or autorun map event in map order
+    /// ([`Self::find_marked_event`], its mark cleared), else an autorun
+    /// common event, and runs it until it first needs the host. `None` if
+    /// nothing starts; else the signal it gave.
+    ///
+    /// The reservation is cleared as it starts, and
+    /// (adjusted version 340 or more) so are the marks of every
+    /// event whose page has the action-key, player-touch or event-touch
+    /// trigger: a press or touch waiting to start is dropped. The reserved
+    /// event runs with no map event (-1 after an end marker).
+    /// A reservation naming no common event starts nothing (Game.exe reads
+    /// past its list; provisional).
+    ///
+    /// A map event started with any trigger but autorun turns toward the
+    /// hero first ([`EventActor::turn_on_start`]).
+    fn start_next(
+        &mut self,
+        player: &Player,
+        events: &[WolfMapEvent],
+    ) -> Option<Option<InterpreterSignal>> {
+        self.apply_start_requests(events);
+        if let Some(id) = self.world.reserved_common_event.take() {
+            let hero_triggers = [
+                TRIGGER_ACTION_KEY,
+                TRIGGER_PLAYER_TOUCH,
+                TRIGGER_EVENT_TOUCH,
+            ];
+            for (index, event) in events.iter().enumerate() {
+                let trigger = self.active_page(event).map(|page| page.trigger_type);
+                if trigger.is_some_and(|t| hero_triggers.contains(&t))
+                    && let Some(mark) = self.marks.get_mut(index)
+                {
+                    *mark = false;
+                }
+            }
+            let event = Rc::clone(self.world.common_events.get(id)?);
+            self.interpreter
+                .start_common(trigger_scope(self.map_id), &event);
+            return Some(self.interpreter.resume(ControlInput::NONE, &mut self.world));
+        }
         if let Some(index) = self.find_marked_event(events) {
             if let Some(mark) = self.marks.get_mut(index) {
                 *mark = false;
             }
-            return Some(self.start(events.get(index)?));
+            let event = events.get(index)?;
+            let autorun = self
+                .active_page(event)
+                .is_some_and(|page| page.trigger_type == TRIGGER_AUTORUN);
+            if !autorun && let Some(actor) = self.actors.get_mut(index) {
+                actor.turn_on_start(
+                    Self::hero_position(player),
+                    self.character_settings.diagonal_sprites,
+                );
+            }
+            let scope = EventScope {
+                map_id: self.map_id,
+                event_id: event.id,
+            };
+            let signal = self.start(event);
+            self.end_main_event(Some(scope), events);
+            return Some(signal);
         }
         self.start_autorun()
+    }
+
+    /// The marks command 211 asked for: each named map event that shows a
+    /// page (a page's command list always holds Game.exe's end marker;
+    /// erasing is not modelled) is marked to start.
+    fn apply_start_requests(&mut self, events: &[WolfMapEvent]) {
+        for id in std::mem::take(&mut self.world.start_requests) {
+            if let Some(index) = events.iter().position(|event| event.id == id)
+                && self.active_page(&events[index]).is_some()
+            {
+                self.mark(index);
+            }
+        }
+    }
+
+    /// Game.exe's end marker for the main event: once the main
+    /// event that ran `scope` has ended, the map event of that ID on the
+    /// current map puts back the facing it saved when it turned toward the
+    /// hero ([`EventActor::restore_facing`]).
+    fn end_main_event(&mut self, scope: Option<EventScope>, events: &[WolfMapEvent]) {
+        if self.interpreter.is_running() {
+            return;
+        }
+        let Some(id) = scope
+            .map(|scope| scope.event_id)
+            .filter(|&id| id != NO_MAP_EVENT)
+        else {
+            return;
+        };
+        if let Some(index) = events.iter().position(|event| event.id == id)
+            && let Some(actor) = self.actors.get_mut(index)
+        {
+            actor.restore_facing();
+        }
     }
 
     /// The hero's movement half (Game.exe (0, 1)`, before the main
@@ -717,6 +822,7 @@ impl EventRunner {
     /// actors.
     fn tick_actors(&mut self, player: &Player, events: &[WolfMapEvent], map: &MapCollision<'_>) {
         let leader = (player.tile_x, player.tile_y);
+        let hero = Self::hero_position(player);
         for index in 0..self.actors.len().min(events.len()) {
             let Some(page) = self.active_page(&events[index]) else {
                 continue;
@@ -732,8 +838,15 @@ impl EventRunner {
                 map,
                 world: &world,
                 leader,
+                hero,
+                settings: self.character_settings,
             };
-            self.actors[index].tick(page, &context);
+            let scope = EventScope {
+                map_id: self.map_id,
+                event_id: events[index].id,
+            };
+            let mut host = RouteWorld::new(&mut self.world, &mut self.route_sounds, scope);
+            self.actors[index].tick(page, &context, &mut host);
             // .: a step refused, or tried by a page with a range,
             // checks for the hero where it leads.
             let ranged = page.contact_width != 0 || page.contact_height != 0;
@@ -778,9 +891,16 @@ impl EventRunner {
             map,
             world: &world,
             leader: (player.tile_x, player.tile_y),
+            hero: Self::hero_position(player),
+            settings: self.character_settings,
         };
+        let mut host = RouteWorld::new(
+            &mut self.world,
+            &mut self.route_sounds,
+            trigger_scope(self.map_id),
+        );
         std::mem::swap(&mut self.hero.body, player);
-        self.hero.tick_hero(&context);
+        self.hero.tick_hero(&context, &mut host);
         std::mem::swap(&mut self.hero.body, player);
     }
 
@@ -867,6 +987,73 @@ impl EventRunner {
     }
 }
 
+/// A character's [`RouteHost`] in the runner's world: variables resolve
+/// for `scope` (a map event's self variables are its own), random values
+/// come from the world's source, sprites from the system database, and
+/// sound effects go to the runner's queue.
+struct RouteWorld<'a> {
+    variables: &'a mut VariableStore,
+    random: &'a mut SeededRandom,
+    databases: &'a Databases,
+    sounds: &'a mut Vec<SoundEffect>,
+    scope: EventScope,
+}
+
+impl<'a> RouteWorld<'a> {
+    fn new(world: &'a mut EventWorld, sounds: &'a mut Vec<SoundEffect>, scope: EventScope) -> Self {
+        Self {
+            variables: &mut world.variables,
+            random: &mut world.random,
+            databases: &world.databases,
+            sounds,
+            scope,
+        }
+    }
+}
+
+/// `SysDataBase` type "Character Sprites".
+const CHARACTER_SPRITE_TYPE: i32 = 8;
+
+impl RouteHost for RouteWorld<'_> {
+    fn random(&mut self) -> u32 {
+        self.random.next_u32()
+    }
+
+    fn value(&self, raw: i32) -> i32 {
+        self.variables.get_int(self.scope, raw)
+    }
+
+    fn set_value(&mut self, raw: i32, value: i32) {
+        self.variables.set_int(self.scope, raw, value);
+    }
+
+    /// The list row's file, volume and pitch, centered (gets no
+    /// pan from the route).
+    fn play_sound(&mut self, row: i32) {
+        if let Some((file, volume, pitch)) = list_entry(self.databases, SE_LIST_TYPE, row)
+            && !file.is_empty()
+        {
+            self.sounds
+                .push(SoundEffect::from_percents(file, volume, pitch, 0.0));
+        }
+    }
+
+    fn character_sprite(&self, row: i32) -> Option<String> {
+        let address = DbAddress {
+            type_name: None,
+            type_index: CHARACTER_SPRITE_TYPE,
+            data_name: None,
+            data_index: row,
+            field_name: None,
+            field_index: 0,
+        };
+        match self.databases.get(DbKind::System, &address)? {
+            DbCell::Str(file) => Some(file),
+            DbCell::Int(_) => None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -877,7 +1064,8 @@ mod tests {
     use crate::parallel::NO_MAP_EVENT;
     use crate::player::DEFAULT_WALK_TICKS;
     use crate::test_support::{
-        at, command, map, message, move_route, test_event, tileset, triggered_common_event,
+        at, command, map, message, move_route, test_common_event, test_event, tileset,
+        triggered_common_event,
     };
     use pretty_assertions::assert_eq;
     use wolf_parsers::tileset::passability::{self, ALL_BLOCKED};
@@ -1935,5 +2123,186 @@ mod tests {
             runner.tick(&mut player, &held(None, false), &[], &world),
             None
         );
+    }
+
+    /// Closes the open message (release, then a press the window takes
+    /// after the hero's input) and returns the next tick's signal.
+    fn confirm(
+        runner: &mut EventRunner,
+        player: &mut Player,
+        events: &[WolfMapEvent],
+        world: &MapCollision<'_>,
+    ) -> Option<InterpreterSignal> {
+        runner.tick(player, &held(None, false), events, world);
+        assert_eq!(runner.tick(player, &held(None, true), events, world), None);
+        runner.tick(player, &held(None, false), events, world)
+    }
+
+    #[test]
+    fn reserved_common_events_start_next_and_drop_waiting_marks() {
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        // Event 3 marks event 4 (`211 [4]`), reserves common event 5, then
+        // speaks; the reserved event runs when it ends, before event 4,
+        // whose action-key mark it drops.
+        let events = [
+            visible(test_event(
+                3,
+                4,
+                5,
+                TRIGGER_ACTION_KEY,
+                vec![command(211, &[4]), command(211, &[500_005]), message("A")],
+            )),
+            test_event(4, 0, 0, TRIGGER_ACTION_KEY, vec![message("Marked")]),
+        ];
+        let reserved = test_common_event(5, "Reserved", 0, 0, None, vec![message("Reserved")]);
+        let mut runner = runner_with(&[reserved]);
+        runner.reset_actors(&events);
+        let mut player = Player::new(4, 4);
+        assert_eq!(
+            talk(&mut runner, &mut player, &events, &world),
+            None,
+            "211 ends the turn"
+        );
+        let idle = held(None, false);
+        assert_eq!(
+            runner.tick(&mut player, &idle, &events, &world),
+            None,
+            "again"
+        );
+        assert_eq!(runner.world.reserved_common_event, Some(5));
+        assert_eq!(runner.tick(&mut player, &idle, &events, &world), shown("A"));
+        assert_eq!(
+            confirm(&mut runner, &mut player, &events, &world),
+            shown("Reserved"),
+            "started in the same tick"
+        );
+        assert_eq!(runner.interpreter.root_common_event(), Some(5));
+        assert_eq!(runner.world.reserved_common_event, None);
+        assert_eq!(
+            confirm(&mut runner, &mut player, &events, &world),
+            Some(InterpreterSignal::Completed)
+        );
+        for _ in 0..3 {
+            assert_eq!(runner.tick(&mut player, &idle, &events, &world), None);
+        }
+        assert!(!runner.is_busy(), "event 4's mark was dropped");
+    }
+
+    #[test]
+    fn reservations_relative_to_the_running_common_event() {
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        // Event 3 calls common event 10, which reserves "the next one"
+        // (600101, as CE 126 opens the menu): 11.
+        let events = [visible(test_event(
+            3,
+            4,
+            5,
+            TRIGGER_ACTION_KEY,
+            vec![command(210, &[500_010, 0])],
+        ))];
+        let caller = test_common_event(10, "Caller", 0, 0, None, vec![command(211, &[600_101])]);
+        let next = test_common_event(11, "Next", 0, 0, None, vec![message("Next")]);
+        let filler: Vec<_> = (0..10)
+            .map(|id| test_common_event(id, "Filler", 0, 0, None, Vec::new()))
+            .collect();
+        let mut common = filler;
+        common.extend([caller, next]);
+        let mut runner = runner_with(&common);
+        runner.reset_actors(&events);
+        let mut player = Player::new(4, 4);
+        assert_eq!(talk(&mut runner, &mut player, &events, &world), None);
+        assert_eq!(runner.world.reserved_common_event, Some(11));
+        let idle = held(None, false);
+        assert_eq!(
+            runner.tick(&mut player, &idle, &events, &world),
+            shown("Next")
+        );
+    }
+
+    #[test]
+    fn command_211_marks_map_events_to_start() {
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        // Event 7, far from the hero, starts after event 3 ends; missing
+        // and negative IDs mark nothing.
+        let events = [
+            visible(test_event(
+                3,
+                4,
+                5,
+                TRIGGER_ACTION_KEY,
+                vec![command(211, &[7]), command(211, &[99]), command(211, &[-1])],
+            )),
+            visible(test_event(
+                7,
+                2,
+                3,
+                TRIGGER_ACTION_KEY,
+                vec![message("Seven")],
+            )),
+        ];
+        let mut runner = runner_with(&[]);
+        runner.character_settings.diagonal_sprites = true;
+        runner.reset_actors(&events);
+        let mut player = Player::new(4, 4);
+        assert_eq!(talk(&mut runner, &mut player, &events, &world), None);
+        // Each 211 ends the event's turn: the other two take a tick each.
+        let idle = held(None, false);
+        for _ in 0..2 {
+            assert_eq!(runner.tick(&mut player, &idle, &events, &world), None);
+        }
+        assert_eq!(
+            runner.tick(&mut player, &idle, &events, &world),
+            shown("Seven")
+        );
+        assert_eq!(runner.interpreter.event_id(), Some(7));
+        // It turned toward the hero, down-right of it.
+        assert_eq!(runner.actors[1].body.facing, Direction::DownRight);
+        assert_eq!(
+            confirm(&mut runner, &mut player, &events, &world),
+            Some(InterpreterSignal::Completed)
+        );
+        assert_eq!(runner.actors[1].body.facing, Direction::Down, "put back");
+    }
+
+    #[test]
+    fn started_events_face_the_hero_until_they_end() {
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let talker = visible(test_event(3, 4, 5, TRIGGER_ACTION_KEY, vec![message("Hi")]));
+        let mut fixed = talker.clone();
+        fixed.pages[0].flags |= page_options::FIXED_DIRECTION;
+        for (event, during) in [(talker, Direction::Up), (fixed, Direction::Down)] {
+            let events = [event];
+            let mut runner = runner_with(&[]);
+            runner.reset_actors(&events);
+            let mut player = Player::new(4, 4);
+            assert_eq!(talk(&mut runner, &mut player, &events, &world), shown("Hi"));
+            assert_eq!(runner.actors[0].body.facing, during);
+            assert_eq!(
+                confirm(&mut runner, &mut player, &events, &world),
+                Some(InterpreterSignal::Completed)
+            );
+            assert_eq!(
+                runner.actors[0].body.facing,
+                Direction::Down,
+                "its own again"
+            );
+        }
+        // Autorun events do not turn.
+        let mut autorun = visible(test_event(3, 4, 5, TRIGGER_AUTORUN, vec![message("Auto")]));
+        autorun.pages[0].direction = 4;
+        let events = [autorun];
+        let mut runner = runner_with(&[]);
+        runner.reset_actors(&events);
+        let mut player = Player::new(4, 4);
+        let idle = held(None, false);
+        assert_eq!(
+            runner.tick(&mut player, &idle, &events, &world),
+            shown("Auto")
+        );
+        assert_eq!(runner.actors[0].body.facing, Direction::Left);
     }
 }

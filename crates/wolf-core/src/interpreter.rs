@@ -32,7 +32,7 @@ use regex::Regex;
 use wolf_parsers::EventCommand;
 
 use crate::actor::{MoveRoute, ROUTE_WAIT, RouteTarget};
-use crate::audio::{BGM_LIST_TYPE, BgmChange, SE_LIST_TYPE, SoundEffect, list_entry, percent};
+use crate::audio::{BGM_LIST_TYPE, BgmChange, SE_LIST_TYPE, SoundEffect, list_entry};
 use crate::common_event::{CommonEventDef, CommonEvents, MAX_NUMBER_ARGS, MAX_STRING_ARGS};
 use crate::database::{Databases, DbAddress, DbCell, DbKind};
 use crate::input::InputSnapshot;
@@ -108,6 +108,15 @@ pub const OPCODE_MOVE_ROUTE: u32 = 201;
 pub const OPCODE_WAIT_ROUTES: u32 = 202;
 /// Command 221: read a variable from a save file without loading it.
 pub const OPCODE_READ_SAVE: u32 = 221;
+/// Command 211: mark a map event to start, or reserve a common event to run
+/// as the next main event.
+pub const OPCODE_RESERVE_EVENT: u32 = 211;
+/// Command 211 targets below this are map event IDs.
+const RESERVE_COMMON_BASE: i32 = 500_000;
+/// Command 211 targets from this on are relative to the running common
+/// event: `600100` is itself.
+const RESERVE_RELATIVE_BASE: i32 = 600_000;
+const RESERVE_RELATIVE_SELF: i32 = 600_100;
 /// Command 160 `int_args[1]`: the frames (bits 0..16, unless a third
 /// argument gives them) and "(Wait)" (bit 16).
 const TRANSITION_FRAMES: i32 = 0xFFFF;
@@ -256,6 +265,14 @@ pub struct EventWorld {
     /// The characters running a forced route, updated by the
     /// [`crate::EventRunner`] each tick; events waiting for a route read it.
     pub routes_running: Vec<RouteTarget>,
+    /// The common event command 211 reserved (Game.exe's, -1
+    /// for none): the [`crate::EventRunner`] starts it as the next main
+    /// event, before any marked map event.
+    pub reserved_common_event: Option<u32>,
+    /// Map event IDs command 211 marked to start, oldest first, not yet
+    /// applied by the [`crate::EventRunner`] (Game.exe sets at
+    /// once; nothing reads the marks before the runner applies these).
+    pub start_requests: Vec<u32>,
 }
 
 /// System string 33, "[RO] Playing BGM File".
@@ -745,6 +762,8 @@ impl EventInterpreter {
             saves,
             move_routes,
             routes_running: _,
+            reserved_common_event,
+            start_requests,
         } = world;
         // A message dismissed this call (or closed by `answer_prompt`) stays
         // up if a choice follows it.
@@ -957,6 +976,20 @@ impl EventInterpreter {
                     // The original sets the flag; the event's turn ends.
                     return None;
                 }
+                OPCODE_RESERVE_EVENT => match command.int_args.first() {
+                    Some(&raw) => {
+                        let target = scope.get_int(raw);
+                        let count = common_events.len();
+                        match reserve_target(target, frame.common_event, count) {
+                            Reservation::MapEvent(id) => start_requests.push(id),
+                            Reservation::CommonEvent(id) => *reserved_common_event = Some(id),
+                            Reservation::None => {}
+                        }
+                        // Game.exe ends the event's turn after 211.
+                        return None;
+                    }
+                    None => false,
+                },
                 OPCODE_READ_SAVE => {
                     if read_save_command(command, &mut scope, saves) {
                         // Game.exe ends the event's turn after 221.
@@ -1047,6 +1080,47 @@ impl EventInterpreter {
         }
         None
     }
+}
+
+/// What a command 211 asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reservation {
+    /// Mark this map event to start.
+    MapEvent(u32),
+    /// Run this common event as the next main event.
+    CommonEvent(u32),
+    None,
+}
+
+/// Command 211's target, already resolved as a
+/// reference, in the running interpreter whose top frame runs
+/// `common_event`, with `count` common events:
+/// - below 500,000: a map event ID (negative IDs name none);
+/// - 500,000 up to 600,000: common event `target % 500000`;
+/// - from 600,000: relative, `600100` being the running common event (-1
+///   outside one): `current + target - 600100`, clamped to
+///   `0..=count - 1` (negative first, then the last), then `% 500000`.
+///
+/// The reservation is not checked against the common events here (Game.exe
+/// checks none at all; the runner starts it only if it exists).
+fn reserve_target(target: i32, common_event: Option<u32>, count: usize) -> Reservation {
+    if target < RESERVE_COMMON_BASE {
+        return u32::try_from(target).map_or(Reservation::None, Reservation::MapEvent);
+    }
+    let id = if target >= RESERVE_RELATIVE_BASE {
+        let current = common_event
+            .and_then(|id| i32::try_from(id).ok())
+            .unwrap_or(-1);
+        let wanted = current
+            .wrapping_add(target)
+            .wrapping_sub(RESERVE_RELATIVE_SELF)
+            .max(0);
+        let last = i32::try_from(count).unwrap_or(i32::MAX).saturating_sub(1);
+        wanted.min(last).wrapping_add(RESERVE_COMMON_BASE)
+    } else {
+        target
+    };
+    u32::try_from(id % RESERVE_COMMON_BASE).map_or(Reservation::None, Reservation::CommonEvent)
 }
 
 /// Records `command`, skipped at `location` (`(common event, map event,
@@ -2125,12 +2199,12 @@ fn sound_command(command: &EventCommand, scope: &Scope<'_>, dbs: &Databases) -> 
         };
         return Some(Sound::Music(change, number));
     }
-    Some(Sound::Effect(SoundEffect {
+    Some(Sound::Effect(SoundEffect::from_percents(
         file,
-        volume: percent(volume, 2.0),
-        pitch: percent(pitch, 2.0).max(0.5),
-        pan: (arg(7) as f32 / 255.0).clamp(-1.0, 1.0),
-    }))
+        volume,
+        pitch,
+        (arg(7) as f32 / 255.0).clamp(-1.0, 1.0),
+    )))
 }
 
 /// Command 151 header bit: "(Flash)".
@@ -5014,5 +5088,28 @@ mod tests {
             .collect();
         assert!(rolled.iter().all(|r| (0..=9).contains(r)));
         assert_eq!(world.variables.get_int(SCOPE, 2_000_043), 0);
+    }
+
+    #[test]
+    fn command_211_targets() {
+        use Reservation::{CommonEvent, MapEvent};
+        // Map events below 500,000; negative IDs name none.
+        assert_eq!(reserve_target(7, None, 10), MapEvent(7));
+        assert_eq!(reserve_target(-1, Some(3), 10), Reservation::None);
+        // Common events by ID, not checked against the list.
+        assert_eq!(reserve_target(500_004, None, 10), CommonEvent(4));
+        assert_eq!(reserve_target(599_999, None, 10), CommonEvent(99_999));
+        // Relative: 600100 is the running common event (CE 126 opens the
+        // menu with 600101, its next one); clamped into the list.
+        assert_eq!(reserve_target(600_101, Some(126), 200), CommonEvent(127));
+        assert_eq!(reserve_target(600_100, Some(126), 200), CommonEvent(126));
+        assert_eq!(reserve_target(600_000, Some(5), 200), CommonEvent(0));
+        assert_eq!(reserve_target(600_150, Some(190), 200), CommonEvent(199));
+        // Outside a common event the running one is -1.
+        assert_eq!(reserve_target(600_101, None, 200), CommonEvent(0));
+        assert_eq!(reserve_target(600_103, None, 200), CommonEvent(2));
+        // No common events: the clamp gives -1, and `% 500000` 499999.
+        assert_eq!(reserve_target(600_101, None, 0), CommonEvent(499_999));
+        assert_eq!(reserve_target(i32::MAX, Some(1), 3), CommonEvent(2));
     }
 }

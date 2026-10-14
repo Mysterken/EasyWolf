@@ -141,6 +141,7 @@ impl EngineHost {
         host.events.map_id = loaded.map_id.unwrap_or(UNKNOWN_MAP_ID);
         loaded.system_info.apply(&mut host.events.world.variables);
         host.events.hero_full_hitbox = loaded.system_info.hero_full_hitbox;
+        host.events.character_settings = loaded.system_info.character_settings;
         host.events.world.databases = loaded.databases;
         host.events.world.common_events = loaded.common_events;
         host.events.world.metrics = Metrics::new(Rc::new(DesktopMetrics {
@@ -1032,7 +1033,8 @@ mod tests {
         };
         // Menu Man (event 11, (20, 18)) and Taiga (19, (11, 20)) repeat
         // "Face Toward Leader"; the Inn Cat (18) has the same route but
-        // "Don't Move", so it keeps its page's direction (7, up-left).
+        // "Don't Move", so it keeps its page's direction (7, up-left). The
+        // route turns every second frame (its end takes a frame), so each position gets two.
         let (menu_man, taiga, cat) = (
             event_index(&host, 11),
             event_index(&host, 19),
@@ -1041,12 +1043,14 @@ mod tests {
         for ((x, y), facing) in [((24, 18), Direction::Right), ((20, 23), Direction::Down)] {
             host.player.warp(x, y);
             host.step();
+            host.step();
             assert_eq!(
                 host.events.actors[menu_man].body.facing, facing,
                 "at ({x}, {y})"
             );
         }
         host.player.warp(11, 16);
+        host.step();
         host.step();
         assert_eq!(host.events.actors[taiga].body.facing, Direction::Up);
         assert_eq!(host.events.actors[cat].body.facing, Direction::UpLeft);
