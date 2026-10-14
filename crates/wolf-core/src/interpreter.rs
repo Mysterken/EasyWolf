@@ -2,9 +2,10 @@
 //! (111) and string conditions (112), variable, string and database
 //! operations (121, 122, 250), common event calls (210, 300), loops (170,
 //! 179, 171, 176, 498), waits (180), aborts (172), sound requests (140), map
-//! transfers (130), key input (123), pictures (150), picture effects (290)
-//! and information reads (124: the leader's position, the playing BGM,
-//! picture state).
+//! transfers (130), key input (123), pictures (150), picture effects (290),
+//! information reads (124: the leader's position, the playing BGM, picture
+//! state), background music (140), the screen color tone (151) and the
+//! party's sprites (270).
 //!
 //! Branches are flat command runs, nested by `branch_depth`. A condition or
 //! choice at depth `d` is followed, at depth `d`, by its case markers (`401`
@@ -28,18 +29,20 @@ use std::rc::Rc;
 
 use wolf_parsers::EventCommand;
 
-use crate::audio::{SE_LIST_TYPE, SoundEffect, list_entry, percent};
+use crate::audio::{BGM_LIST_TYPE, BgmChange, SE_LIST_TYPE, SoundEffect, list_entry, percent};
 use crate::common_event::{CommonEventDef, CommonEvents, MAX_NUMBER_ARGS, MAX_STRING_ARGS};
 use crate::database::{Databases, DbAddress, DbCell, DbKind};
 use crate::input::InputSnapshot;
 use crate::key_input::KeyInput;
 use crate::message::display_text_with;
+use crate::party::Party;
 use crate::picture::{
     Anchor, BlendMode, Metrics, PictureAction, PictureChange, PictureCommand, PictureMetrics,
     PictureSource, Pictures, SAME, picture_info,
 };
 use crate::picture_effect::PictureEffect;
 use crate::random::{RandomSource, SeededRandom};
+use crate::screen::ScreenTone;
 use crate::text_codes::{ExpandedText, expand, expand_values};
 use crate::variables::{
     COMMON_SELF_STRINGS, CommonSelf, CommonSelves, Comparison, EventScope, VarRef, VariableStore,
@@ -71,6 +74,10 @@ pub const OPCODE_KEY_INPUT: u32 = 123;
 /// Command 124: other values into a variable (see
 /// [`apply_info_operation`]).
 pub const OPCODE_VARIABLE_PLUS: u32 = 124;
+/// Command 151: change the screen's color tone.
+pub const OPCODE_SCREEN_TONE: u32 = 151;
+/// Command 270: party sprites.
+pub const OPCODE_PARTY: u32 = 270;
 /// Command 130: transfer a character to a map position.
 pub const OPCODE_TRANSFER: u32 = 130;
 /// Command 140: sound (only sound effects are decoded, see [`sound_effect`]).
@@ -192,6 +199,12 @@ pub struct EventWorld {
     pub playing_bgm: Option<i32>,
     /// Image and text sizes for command 124, measured by the host.
     pub metrics: Metrics,
+    /// The screen's color tone (command 151), ticked with the pictures.
+    pub screen_tone: ScreenTone,
+    /// The party's sprites (command 270).
+    pub party: Party,
+    /// A music change events asked for (command 140), taken by the host.
+    pub bgm_change: Option<BgmChange>,
 }
 
 /// System string 33, "[RO] Playing BGM File".
@@ -204,11 +217,21 @@ impl EventWorld {
     /// BGM File"; the name as the list or map settings give it,
     /// provisional).
     pub fn set_playing_bgm(&mut self, number: Option<i32>, file: &str) {
-        self.playing_bgm = number;
-        self.variables
-            .system_strings
-            .insert(SYSTEM_STRING_PLAYING_BGM, file.to_owned());
+        record_playing_bgm(&mut self.playing_bgm, &mut self.variables, number, file);
     }
+}
+
+/// [`EventWorld::set_playing_bgm`] on the parts of a world.
+fn record_playing_bgm(
+    playing_bgm: &mut Option<i32>,
+    variables: &mut VariableStore,
+    number: Option<i32>,
+    file: &str,
+) {
+    *playing_bgm = number;
+    variables
+        .system_strings
+        .insert(SYSTEM_STRING_PLAYING_BGM, file.to_owned());
 }
 
 /// A command the interpreter skipped: an opcode, or a form of one, that is
@@ -595,6 +618,9 @@ impl EventInterpreter {
             leader_tile,
             playing_bgm,
             metrics,
+            screen_tone,
+            party,
+            bgm_change,
         } = world;
         // A message dismissed this call stays up if a choice follows it.
         let mut dismissed = None;
@@ -734,13 +760,37 @@ impl EventInterpreter {
                     }
                     false
                 }
-                OPCODE_SOUND => match sound_effect(command, &scope, databases) {
-                    Some(sound) => {
+                OPCODE_SOUND => match sound_command(command, &scope, databases) {
+                    Some(Sound::Effect(sound)) => {
                         self.sounds.push(sound);
+                        true
+                    }
+                    Some(Sound::Music(change, number)) => {
+                        let file = match &change {
+                            BgmChange::Play { file, .. } => file.clone(),
+                            BgmChange::Stop => String::new(),
+                        };
+                        record_playing_bgm(playing_bgm, scope.vars, number, &file);
+                        *bgm_change = Some(change);
                         true
                     }
                     None => false,
                 },
+                OPCODE_SCREEN_TONE => match screen_tone_command(command, &scope) {
+                    Some((percent, frames)) => {
+                        screen_tone.change(percent, frames);
+                        // Game.exe ends the event's turn after 151.
+                        return None;
+                    }
+                    None => false,
+                },
+                OPCODE_PARTY => {
+                    if apply_party_command(command, &scope, party) {
+                        // Game.exe ends the event's turn after 270.
+                        return None;
+                    }
+                    false
+                }
                 OPCODE_WAIT => {
                     let ticks = command
                         .int_args
@@ -1671,38 +1721,154 @@ fn string_op(op: i32, current: String, text: &str) -> Option<DbCell> {
     }
 }
 
-/// The sound effect of command 140, or `None` for its other forms.
+/// What a command 140 asks for.
+enum Sound {
+    Effect(SoundEffect),
+    /// A music change, with the BGM list row now playing (`None`: not a
+    /// list row).
+    Music(BgmChange, Option<i32>),
+}
+
+/// Command 140 "play" in the forms decoded, confirmed in Game.exe; `None` for the others.
 ///
-/// `int_args[0]`: bits 4..8 the kind (`2` sound effect; `0` BGM and `1` BGS
-/// are not decoded), bits 8..24 zero for "play" (other values come with
-/// stops), bits 24..32 the source: `2` the file in `str_args[0]` with
-/// `int_args[4]` volume % and `int_args[5]` pitch %, `0` or `1` row
-/// `int_args[1]` of the system database's SE list with that row's volume
-/// and pitch. `int_args[7]`, when present, is the pan, `-255` left to `255`
-/// right (Sample Game "Panning Parrot" sweeps it from -255 in steps of 30).
-/// Every argument resolves as a reference; the file name is substituted
-/// (common events pass `\cself[9]`).
-fn sound_effect(command: &EventCommand, scope: &Scope<'_>, dbs: &Databases) -> Option<SoundEffect> {
+/// `int_args[0]`: bits 0..4 the action (`0` play; `1` and `2` are other
+/// calls, not decoded), bits 4..8 the kind (`0`
+/// BGM, `2` sound effect; `1` BGS is not decoded), bits 24..28 the source:
+///
+/// - `0`: row `(int_args[0] >> 8) & 0xFFFF` of the system database's list;
+/// - `1`: row `int_args[2]` (CE 188 restores the battle's BGM from `C[3]`);
+/// - `2`: the file `str_args[0]`, value codes expanded (common events pass
+///   `\cself[9]`), with `int_args[4]` volume % and `int_args[5]` pitch %.
+///
+/// A list row plays with the row's volume and pitch. Row `0xFFFF` is -1;
+/// for music, a negative row stops it, and the row
+/// becomes what command 124 reads as the playing BGM. Sound
+/// effects take `int_args[7]`, when present, as the pan, `-255` left to
+/// `255` right (Sample Game "Panning Parrot" sweeps it). Every argument
+/// resolves as a reference.
+///
+/// Not modelled: `int_args[1]` (passed on with the sound: fade or delay
+/// frames), `int_args[3]` and `int_args[6]`, and the Game.dat setting
+/// (byte 39) that reads a file's volume or pitch 0 as 100.
+fn sound_command(command: &EventCommand, scope: &Scope<'_>, dbs: &Databases) -> Option<Sound> {
     let args = &command.int_args;
     let header = *args.first()?;
-    if (header >> 4) & 0x0F != 2 || (header >> 8) & 0xFFFF != 0 {
+    if header & 0x0F != 0 {
         return None;
     }
-    let arg = |i: usize| args.get(i).map_or(0, |&raw| scope.get_int(raw));
-    let (file, volume, pitch) = match (header >> 24) & 0xFF {
-        2 => {
-            let raw = command.str_args.first().map_or("", |s| s.as_str());
-            (scope.text(raw, dbs), arg(4), arg(5))
-        }
-        0 | 1 => list_entry(dbs, SE_LIST_TYPE, arg(1))?,
+    let kind = (header >> 4) & 0x0F;
+    let list_type = match kind {
+        0 => BGM_LIST_TYPE,
+        2 => SE_LIST_TYPE,
         _ => return None,
     };
-    (!file.is_empty()).then(|| SoundEffect {
+    let arg = |i: usize| args.get(i).map_or(0, |&raw| scope.get_int(raw));
+    let row = |number: i32| if number == 0xFFFF { -1 } else { number };
+    let (file, volume, pitch, number) = match (header >> 24) & 0x0F {
+        2 => {
+            let raw = command.str_args.first().map_or("", |s| s.as_str());
+            let file = expand_values(raw, |name, arg| scope.value(dbs, name, arg));
+            (file, arg(4), arg(5), None)
+        }
+        source @ (0 | 1) => {
+            let number = row(if source == 0 {
+                (header >> 8) & 0xFFFF
+            } else {
+                arg(2)
+            });
+            if kind == 0 && number < 0 {
+                return Some(Sound::Music(BgmChange::Stop, None));
+            }
+            let (file, volume, pitch) = list_entry(dbs, list_type, number)?;
+            (file, volume, pitch, Some(number))
+        }
+        _ => return None,
+    };
+    if file.is_empty() {
+        return None;
+    }
+    if kind == 0 {
+        let change = BgmChange::Play {
+            file,
+            volume,
+            pitch,
+        };
+        return Some(Sound::Music(change, number));
+    }
+    Some(Sound::Effect(SoundEffect {
         file,
         volume: percent(volume, 2.0),
         pitch: percent(pitch, 2.0).max(0.5),
         pan: (arg(7) as f32 / 255.0).clamp(-1.0, 1.0),
-    })
+    }))
+}
+
+/// Command 151 header bit: the second tone (drawn by
+/// `0xa1d7xx`), not decoded.
+const SCREEN_TONE_SECOND: i32 = 0x0100_0000;
+
+/// Command 151, confirmed in Game.exe: `(percent, frames)`
+/// for [`ScreenTone::change`], or `None` for the forms not decoded.
+///
+/// `[colors, frames]`: bytes 0, 1, 2 of `colors` are red, green, blue in
+/// percent (Sample Game Dungeon event 3 dims to `0x281E1E`, red 30, green
+/// 30, blue 40, then back to `0x646464`). With three more arguments,
+/// `[header, frames, red, green, blue]`, the colors are references. The
+/// frames resolve as a reference. Bit 24 of the header selects a second
+/// tone, kept apart and drawn elsewhere; not decoded.
+fn screen_tone_command(command: &EventCommand, scope: &Scope<'_>) -> Option<([i32; 3], u32)> {
+    let args = &command.int_args;
+    let header = *args.first()?;
+    if header & SCREEN_TONE_SECOND != 0 {
+        return None;
+    }
+    let frames = u32::try_from(scope.get_int(*args.get(1)?)).unwrap_or(0);
+    let percent = match args[..] {
+        [_, _] => [0, 8, 16].map(|shift| (header >> shift) & 0xFF),
+        [_, _, red, green, blue] => [red, green, blue].map(|raw| scope.get_int(raw)),
+        _ => return None,
+    };
+    Some((percent, frames))
+}
+
+/// Command 270, confirmed in Game.exe, on the party's
+/// sprites ([`Party`]). Bits 0..4 of `int_args[0]`:
+///
+/// - `1`: insert the sprite at position `int_args[1]` (1 the leader): the
+///   literal `str_args[0]`, or with bit `0x100` the string `int_args[2]`
+///   refers to (CE 80 "Update Party Sprites" inserts each member's `C[9]`
+///   at `C[10]`);
+/// - `4`: a party operation, bits 4..8 in the editor's order ("Push Members
+///   to Front; Erase All Members; Warp All Followers to Leader; ..."): `1`
+///   erases every slot (CE 80 line 12), `2` warps the followers to the
+///   leader (CE 39; followers are not simulated, so nothing moves).
+///
+/// Skipped (false): removing (`0`) and the other member operations (`2`,
+/// `3`), the other party operations, positions outside 1..=6.
+fn apply_party_command(command: &EventCommand, scope: &Scope<'_>, party: &mut Party) -> bool {
+    let args = &command.int_args;
+    let Some(&header) = args.first() else {
+        return false;
+    };
+    match (header & 0x0F, (header >> 4) & 0x0F) {
+        (1, _) => {
+            let Some(&position) = args.get(1) else {
+                return false;
+            };
+            let file = if header & 0x100 == 0 {
+                command.str_args.first().map(|s| s.as_str().to_owned())
+            } else {
+                args.get(2).and_then(|&raw| scope.get_string(raw))
+            };
+            file.is_some_and(|file| party.insert(scope.get_int(position), &file))
+        }
+        (4, 1) => {
+            party.erase_all();
+            true
+        }
+        (4, 2) => true,
+        _ => false,
+    }
 }
 
 /// Command 121 flag: the operation covers a range of variables.
@@ -2014,6 +2180,8 @@ fn transfer_signal(command: &EventCommand) -> Option<InterpreterSignal> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio::BgmChange;
+    use crate::screen::ScreenTone;
     use crate::test_support::{command, message, test_common_event, test_database};
     use pretty_assertions::assert_eq;
     use wolf_parsers::WolfString;
@@ -2920,18 +3088,22 @@ mod tests {
                 &[0x0200_0020, 0, 0, 0, 60, 70, 0],
                 "SE/Effect_Bomb1_panop.ogg",
             ),
-            // "Panning Parrot": SE list row 1 (50 % / 120 %), pan from Self 0.
-            sound(&[0x20, 1, 0, 0, 0, 0, 0, 1_100_000], ""),
+            // SE list row 1 (50 % / 120 %) in header bits 8..24, pan from
+            // Self 0 as "Panning Parrot" does (its row is 0).
+            sound(&[0x120, 0, 0, 0, 0, 0, 0, 1_100_000], ""),
+            // Source 1: the row from `int_args[2]` (`V[0]` = 1).
+            sound(&[0x0100_0020, 9, 2_000_000, 0], ""),
             // An empty file name, a BGM command and a stop are not sounds.
             sound(&[0x0200_0020, 0, 0, 0, 100, 100], ""),
             sound(&[0x0200_0000, 10, 0, 0, 100, 100, 0], "BGM/x.mid"),
             sound(&[0x00ff_ff00, 10, 0, 0], ""),
             // An SE list row that does not exist.
-            sound(&[0x20, 9, 0, 0, 0, 0, 0, 0], ""),
+            sound(&[0x920, 0, 0, 0, 0, 0, 0, 0], ""),
         ];
         let (mut interpreter, mut world) = run(&commands);
         world.databases.system = Some(crate::test_support::test_system_database());
         world.variables.set_int(SCOPE, 1_100_000, -255);
+        world.variables.set_int(SCOPE, 2_000_000, 1);
         interpreter.resume(NONE, &mut world);
         let effect = |file: &str, volume, pitch, pan| SoundEffect {
             file: file.to_owned(),
@@ -2945,9 +3117,140 @@ mod tests {
                 effect("SE/System_Get2_wolf.ogg", 1.0, 1.0, 0.0),
                 effect("SE/Effect_Bomb1_panop.ogg", 0.6, 0.7, 0.0),
                 effect("SystemFile/SE_Cursor.ogg", 0.5, 1.2, -1.0),
+                effect("SystemFile/SE_Cursor.ogg", 0.5, 1.2, 0.0),
             ]
         );
         assert!(interpreter.take_sounds().is_empty());
+    }
+
+    #[test]
+    fn bgm_commands_play_rows_and_files_and_stop() {
+        let music = |int_args: &[i32], file: &str| {
+            let mut world = EventWorld::default();
+            world.databases.system = Some(crate::test_support::test_system_database());
+            world.variables.set_int(SCOPE, 2_000_000, 0);
+            world.variables.set_int(SCOPE, 2_000_001, 80);
+            world
+                .variables
+                .set_string(3_000_000, "BGM/Dungeon02_Koya.mid");
+            let command = EventCommand {
+                str_args: vec![WolfString::new(file)],
+                ..command(140, int_args)
+            };
+            let world = run_to_end(&[command], world);
+            let file33 = world.variables.system_string(33).to_owned();
+            (world.bgm_change, world.playing_bgm, file33)
+        };
+        let play = |file: &str, volume, pitch| {
+            Some(BgmChange::Play {
+                file: file.to_owned(),
+                volume,
+                pitch,
+            })
+        };
+        // Source 0: row 1 in header bits 8..24 (SampleMapA event 13).
+        assert_eq!(
+            music(&[0x100, 10, 0, 0], ""),
+            (
+                play("BGM/Battle.ogg", 110, 90),
+                Some(1),
+                "BGM/Battle.ogg".into()
+            )
+        );
+        // Source 1: the row from `int_args[2]` (CE 188 line 31, `V[0]` = 0).
+        assert_eq!(
+            music(&[0x0100_0000, 0, 2_000_000, 0], ""),
+            (
+                play("BGM/Town.ogg", 80, 100),
+                Some(0),
+                "BGM/Town.ogg".into()
+            )
+        );
+        // Source 2: a file by name (CE 188 line 238), not a list row.
+        assert_eq!(
+            music(&[0x0200_0000, 0, 0, 0, 2_000_001, 100, 0], "\\s[0]"),
+            (
+                play("BGM/Dungeon02_Koya.mid", 80, 100),
+                None,
+                "BGM/Dungeon02_Koya.mid".into()
+            )
+        );
+        // Row 0xFFFF is -1: stop.
+        assert_eq!(
+            music(&[0x00FF_FF00, 10, 0, 0], ""),
+            (Some(BgmChange::Stop), None, String::new())
+        );
+        // A row the list does not have, and BGS, are skipped.
+        assert_eq!(music(&[0x900, 0, 0, 0], "").0, None);
+        assert_eq!(music(&[0x110, 0, 0, 0], "").0, None);
+    }
+
+    #[test]
+    fn screen_tone_commands_change_the_tone_and_end_the_turn() {
+        // Sample Game Dungeon event 3: 30 %, 30 %, 40 % over 15 frames.
+        let commands = [command(151, &[0x0028_1E1E, 15]), message("after")];
+        let (mut interpreter, mut world) = run(&commands);
+        assert_eq!(interpreter.resume(NONE, &mut world), None, "turn ended");
+        assert_eq!(interpreter.resume(NONE, &mut world), shown("after"));
+        for _ in 0..16 {
+            world.screen_tone.tick();
+        }
+        assert_eq!(world.screen_tone.offsets(), [-178, -178, -153]);
+        // Colors from variables (`V[0..3]`), frames 0.
+        let mut world = EventWorld::default();
+        for (n, value) in [(0, 0), (1, 100), (2, 150)] {
+            world.variables.set_int(SCOPE, 2_000_000 + n, value);
+        }
+        let colors = command(151, &[0, 0, 2_000_000, 2_000_001, 2_000_002]);
+        let mut world = run_to_end(&[colors], world);
+        world.screen_tone.tick();
+        assert_eq!(world.screen_tone.offsets(), [-255, 0, 127]);
+        // The second tone (bit 24) is skipped.
+        let mut interpreter = EventInterpreter::new();
+        interpreter.start(SCOPE, &[command(151, &[0x0196_C996, 20])]);
+        let mut world = EventWorld::default();
+        interpreter.resume(NONE, &mut world);
+        assert_eq!(interpreter.take_unsupported().len(), 1);
+        assert_eq!(world.screen_tone, ScreenTone::default());
+    }
+
+    #[test]
+    fn party_commands_set_the_sprites() {
+        // CE 80 "Update Party Sprites": erase all (line 12), then insert
+        // each member's sprite `C[9]` at `C[10]` (line 30); here `S[0]` at
+        // `V[0]`.
+        let mut world = EventWorld::default();
+        world.variables.set_int(SCOPE, 2_000_000, 1);
+        world
+            .variables
+            .set_string(3_000_000, "CharaChip/Special_Wolfarl.png");
+        world.party.insert(1, "CharaChip/Old.png");
+        let literal = EventCommand {
+            str_args: vec![WolfString::new("CharaChip/Follower.png")],
+            ..command(270, &[1, 2])
+        };
+        let commands = [
+            command(270, &[20]),
+            command(270, &[0x101, 2_000_000, 3_000_000]),
+            literal,
+            // CE 39: warp the followers to the leader.
+            command(270, &[36]),
+            // Remove (0) is skipped.
+            command(270, &[0, 1]),
+        ];
+        let mut interpreter = EventInterpreter::new();
+        interpreter.start(SCOPE, &commands);
+        let mut turns = 0;
+        while interpreter.resume(NONE, &mut world) != Some(InterpreterSignal::Completed) {
+            turns += 1;
+        }
+        assert_eq!(turns, 4, "each decoded 270 ends the turn");
+        assert_eq!(world.party.leader(), "CharaChip/Special_Wolfarl.png");
+        assert_eq!(world.party.sprite(1), "CharaChip/Follower.png");
+        assert_eq!(world.party.sprite(2), "");
+        let skipped = interpreter.take_unsupported();
+        assert_eq!(skipped.len(), 1);
+        assert_eq!(skipped[0].index, 4);
     }
 
     #[test]

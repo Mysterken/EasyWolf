@@ -15,8 +15,8 @@ use wolf_core::{
 };
 use wolf_parsers::{WolfMap, WolfTileSet};
 use wolf_render::{
-    Camera2D, Color, FrameBuffer, RenderEntity, Scene, Texture, TileMapView, event_entities,
-    render_choices, render_dialog, render_pictures, render_scene,
+    Camera2D, Color, FrameBuffer, RenderEntity, Scene, Texture, TileMapView, apply_screen_tone,
+    event_entities, render_choices, render_dialog, render_pictures, render_scene,
 };
 
 use crate::asset_loader::{AssetLoader, LoadedGame, MapAssets, load_picture_texture};
@@ -79,6 +79,9 @@ pub struct EngineHost {
     /// Simulation ticks run by [`EngineHost::step`], wrapping on overflow.
     pub tick_count: u64,
     pub player_texture: Texture,
+    /// The party leader's sprite file the player texture was loaded from
+    /// (command 270); empty until events set one.
+    leader_sprite: String,
     /// Character sheets of the map's events, by page `graphic_name`.
     pub event_textures: HashMap<String, Texture>,
     pub camera: Camera2D,
@@ -119,6 +122,7 @@ impl EngineHost {
             autotile_frame: 0,
             tick_count: 0,
             player_texture: loaded.player_texture,
+            leader_sprite: String::new(),
             event_textures: loaded.event_textures,
             camera: Camera2D::new(loaded.resolution_width, loaded.resolution_height),
             framebuffer: FrameBuffer::new(loaded.resolution_width, loaded.resolution_height),
@@ -181,6 +185,10 @@ impl EngineHost {
         for sound in self.events.take_sounds() {
             self.audio.play_sound(&sound);
         }
+        if let Some(change) = self.events.world.bgm_change.take() {
+            self.play_event_bgm(change.track());
+        }
+        self.load_leader_sprite();
         for command in self.events.take_unsupported() {
             eprintln!("warning: skipped {}", self.describe(&command));
             self.skipped.push(command);
@@ -209,6 +217,40 @@ impl EngineHost {
             "command {} {:?} at line {} of {place}",
             command.opcode, command.int_args, command.index
         )
+    }
+
+    /// Carries out an event's music change (command 140): plays `track`
+    /// unless it is already playing, or stops the music (`None`).
+    fn play_event_bgm(&mut self, track: Option<BgmTrack>) {
+        match track {
+            Some(track) if self.bgm.as_ref() != Some(&track) => {
+                self.audio.play_bgm(&track);
+                self.bgm = Some(track);
+            }
+            Some(_) => {}
+            None => {
+                self.audio.stop_bgm();
+                self.bgm = None;
+            }
+        }
+    }
+
+    /// Draws the player with the party leader's sprite (command 270) when
+    /// events change it. An empty leader slot (between "Erase All Members"
+    /// and the next insert) keeps the current sprite.
+    fn load_leader_sprite(&mut self) {
+        let leader = self.events.world.party.leader();
+        if leader.is_empty() || leader == self.leader_sprite {
+            return;
+        }
+        self.leader_sprite = leader.to_owned();
+        let Some(dir) = self.data_dir.as_deref() else {
+            return;
+        };
+        match load_picture_texture(dir, leader) {
+            Some(texture) => self.player_texture = texture,
+            None => eprintln!("warning: leader sprite {leader:?} not found"),
+        }
     }
 
     /// Loads the image of every shown picture not loaded yet.
@@ -337,6 +379,10 @@ impl EngineHost {
             &self.camera,
             &scene,
             self.clear_color,
+        );
+        apply_screen_tone(
+            &mut self.framebuffer,
+            self.events.world.screen_tone.offsets(),
         );
         #[allow(clippy::cast_possible_truncation)]
         let scroll = (self.camera.x as i32, self.camera.y as i32);
