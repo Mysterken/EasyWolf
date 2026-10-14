@@ -18,6 +18,10 @@
 //! - `<L>`, `<C>`, `<R>` align the text after them (kept as
 //!   [`ExpandedText`] line alignment).
 //!
+//! The codes that place text, `\f`, `\m`, `\-`, `\space`, `\ax`, `\ay`,
+//! `\mx` and `\my`, are also kept in order among each line's
+//! [`TextSpan`]s for the renderer's layout.
+//!
 //! Escapes not in the list, and value codes the caller cannot resolve, stay
 //! as written.
 
@@ -33,6 +37,9 @@ const BRACKETED_FORMATTING: [&str; 15] = [
 const BARE_FORMATTING: [char; 7] = ['.', '!', '^', '>', '<', 'E', 'N'];
 /// Passes resolving nested value codes, innermost first.
 const MAX_VALUE_PASSES: usize = 16;
+/// Game.exe stores pen positions and moves biased by 5000 in `0..=10000`
+/// (encoder), so they reach ±5000.
+const MAX_PEN_OFFSET: i32 = 5000;
 
 /// Horizontal alignment of a line of text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -43,11 +50,78 @@ pub enum Align {
     Right,
 }
 
+/// A formatting code that sizes or places the text after it. Arguments are
+/// read like Game.exe's encoder reads them (`atoi`, so a non-number is 0).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayoutCode {
+    /// `\f[n]`: font size of the following text.
+    FontSize(i32),
+    /// `\m[n]`: the line's height, as if a font of size `n` were on it.
+    LineSize(i32),
+    /// `\-[n]`: each following letter advances `n` pixels less.
+    LetterSpacing(i32),
+    /// `\space[n]`: line breaks add `n` pixels instead of the default.
+    LineSpacing(i32),
+    /// `\ax[n]`: the pen moves to `x = n` (±5000).
+    PenX(i32),
+    /// `\ay[n]`: the pen moves to `y = n` (±5000).
+    PenY(i32),
+    /// `\mx[n]`: the pen moves `n` pixels right (±5000).
+    MoveX(i32),
+    /// `\my[n]`: the pen moves `n` pixels down (±5000).
+    MoveY(i32),
+}
+
+impl LayoutCode {
+    /// The code `\name[arg]`, if it is one.
+    fn parse(name: &str, arg: &str) -> Option<Self> {
+        let value = atoi(arg);
+        let pen = value.clamp(-MAX_PEN_OFFSET, MAX_PEN_OFFSET);
+        Some(match name {
+            "f" => Self::FontSize(value),
+            "m" => Self::LineSize(value),
+            "-" => Self::LetterSpacing(value),
+            "space" => Self::LineSpacing(value),
+            "ax" => Self::PenX(pen),
+            "ay" => Self::PenY(pen),
+            "mx" => Self::MoveX(pen),
+            "my" => Self::MoveY(pen),
+            _ => return None,
+        })
+    }
+}
+
+/// A piece of a line: text to draw, or a code placing what follows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TextSpan {
+    Text(String),
+    Code(LayoutCode),
+}
+
 /// One line of expanded text.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TextLine {
+    /// The text shown, without codes.
     pub text: String,
     pub align: Align,
+    /// The text and the layout codes in order (`text` is their text).
+    pub spans: Vec<TextSpan>,
+}
+
+impl TextLine {
+    /// A line of plain text, without layout codes.
+    pub fn plain(text: &str, align: Align) -> Self {
+        let spans = if text.is_empty() {
+            Vec::new()
+        } else {
+            vec![TextSpan::Text(text.to_owned())]
+        };
+        Self {
+            text: text.to_owned(),
+            align,
+            spans,
+        }
+    }
 }
 
 /// Text with every code expanded, as lines.
@@ -66,48 +140,88 @@ impl ExpandedText {
 
 /// Expands `raw`: `\r\n` is read as `\n`, value codes are replaced by
 /// `value(name, arg)` where that returns a value, formatting codes are
-/// removed, and alignment tags become line alignment.
+/// removed from the text (layout codes are kept as [`TextSpan`]s), and
+/// alignment tags become line alignment.
 ///
-/// An alignment tag applies from its line on, until the next tag
-/// (provisional: the Sample Game puts each tag at the start of the line it
-/// aligns).
+/// An alignment tag applies from its line on, until the next tag: Game.exe
+/// keeps the alignment across line breaks (sets it once per text).
 pub fn expand(raw: &str, value: impl Fn(&str, &str) -> Option<String>) -> ExpandedText {
     let text = expand_values(&raw.replace("\r\n", "\n"), value);
     let mut lines = Vec::new();
     let mut align = Align::Left;
-    for line in strip_formatting(&text).split('\n') {
-        let mut out = String::with_capacity(line.len());
+    for line in text.split('\n') {
+        let mut spans = Vec::new();
         let mut line_align = None;
-        let mut rest = line;
-        while let Some(index) = rest.find('<') {
-            out.push_str(&rest[..index]);
-            let tail = &rest[index..];
-            let tag = [
-                ("<L>", Align::Left),
-                ("<C>", Align::Center),
-                ("<R>", Align::Right),
-            ]
-            .into_iter()
-            .find(|(tag, _)| tail.starts_with(tag));
-            rest = match tag {
-                Some((tag, tag_align)) => {
-                    line_align.get_or_insert(tag_align);
-                    align = tag_align;
-                    &tail[tag.len()..]
+        for span in parse_line(line) {
+            match span {
+                TextSpan::Text(text) => {
+                    let (text, tag) = take_alignment_tags(&text);
+                    if let Some(tag) = tag {
+                        line_align.get_or_insert(tag.0);
+                        align = tag.1;
+                    }
+                    push_text(&mut spans, &text);
                 }
-                None => {
-                    out.push('<');
-                    &tail[1..]
-                }
-            };
+                code => spans.push(code),
+            }
         }
-        out.push_str(rest);
+        let text = spans
+            .iter()
+            .filter_map(|span| match span {
+                TextSpan::Text(text) => Some(text.as_str()),
+                TextSpan::Code(_) => None,
+            })
+            .collect();
         lines.push(TextLine {
-            text: out,
+            text,
             align: line_align.unwrap_or(align),
+            spans,
         });
     }
     ExpandedText { lines }
+}
+
+/// Appends `text` to the spans, joining it to a text span before it.
+fn push_text(spans: &mut Vec<TextSpan>, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    match spans.last_mut() {
+        Some(TextSpan::Text(last)) => last.push_str(text),
+        _ => spans.push(TextSpan::Text(text.to_owned())),
+    }
+}
+
+/// `text` without its `<L>`, `<C>`, `<R>` tags, with the first and the last
+/// tag found.
+fn take_alignment_tags(text: &str) -> (String, Option<(Align, Align)>) {
+    let mut out = String::with_capacity(text.len());
+    let mut found: Option<(Align, Align)> = None;
+    let mut rest = text;
+    while let Some(index) = rest.find('<') {
+        out.push_str(&rest[..index]);
+        let tail = &rest[index..];
+        let tag = [
+            ("<L>", Align::Left),
+            ("<C>", Align::Center),
+            ("<R>", Align::Right),
+        ]
+        .into_iter()
+        .find(|(tag, _)| tail.starts_with(tag));
+        rest = match tag {
+            Some((tag, tag_align)) => {
+                let first = found.map_or(tag_align, |(first, _)| first);
+                found = Some((first, tag_align));
+                &tail[tag.len()..]
+            }
+            None => {
+                out.push('<');
+                &tail[1..]
+            }
+        };
+    }
+    out.push_str(rest);
+    (out, found)
 }
 
 /// `raw` with its value codes replaced by `value(name, arg)` where that
@@ -162,9 +276,11 @@ fn substitute_values(text: &str, value: &dyn Fn(&str, &str) -> Option<String>) -
     changed.then_some(out)
 }
 
-fn strip_formatting(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
+/// One line's text and layout codes; other formatting codes are dropped.
+fn parse_line(line: &str) -> Vec<TextSpan> {
+    let mut spans = Vec::new();
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
     while let Some(index) = rest.find('\\') {
         out.push_str(&rest[..index]);
         let after = &rest[index + 1..];
@@ -176,7 +292,14 @@ fn strip_formatting(text: &str) -> String {
             Some(c) if BARE_FORMATTING.contains(&c) => &after[c.len_utf8()..],
             Some('A') if after[1..].starts_with(['+', '-']) => &after[2..],
             _ => match bracketed(after) {
-                Some((name, _, tail)) if BRACKETED_FORMATTING.contains(&name) => tail,
+                Some((name, arg, tail)) if BRACKETED_FORMATTING.contains(&name) => {
+                    if let Some(code) = LayoutCode::parse(name, arg) {
+                        push_text(&mut spans, &out);
+                        out.clear();
+                        spans.push(TextSpan::Code(code));
+                    }
+                    tail
+                }
                 Some(("r", arg, tail)) => {
                     out.push_str(arg.split_once(',').map_or(arg, |(base, _)| base));
                     tail
@@ -189,7 +312,26 @@ fn strip_formatting(text: &str) -> String {
         };
     }
     out.push_str(rest);
-    out
+    push_text(&mut spans, &out);
+    spans
+}
+
+/// C `atoi`: optional blanks and sign, then digits; 0 without digits.
+/// Saturates instead of overflowing.
+fn atoi(text: &str) -> i32 {
+    let text = text.trim_start();
+    let (negative, digits) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text.strip_prefix('+').unwrap_or(text)),
+    };
+    let magnitude = digits
+        .bytes()
+        .take_while(u8::is_ascii_digit)
+        .fold(0i64, |n, d| {
+            (n * 10 + i64::from(d - b'0')).min(i64::from(i32::MAX))
+        });
+    let value = if negative { -magnitude } else { magnitude };
+    i32::try_from(value).unwrap_or(i32::MAX)
 }
 
 /// Splits `name[arg]tail` (an ASCII-letter name, or `-`) into its parts.
@@ -251,7 +393,12 @@ mod tests {
             text.lines,
             [TextLine {
                 text: "C5".to_owned(),
-                align: Align::Center
+                align: Align::Center,
+                spans: vec![
+                    TextSpan::Code(LayoutCode::FontSize(12)),
+                    TextSpan::Code(LayoutCode::LineSpacing(0)),
+                    TextSpan::Text("C5".to_owned()),
+                ],
             }]
         );
         let text = expand(
@@ -299,6 +446,59 @@ mod tests {
         assert_eq!(plain("\\f[10 x \\"), "\\f[10 x \\");
         assert_eq!(plain("\\r[jinsei,life] x\\."), "jinsei x");
         assert_eq!(plain("a\r\nb"), "a\nb");
+    }
+
+    #[test]
+    fn keeps_layout_codes_in_order() {
+        use LayoutCode::*;
+        // CE 178 "Ally Box: Draw One" line 318, the HP row: the label, a
+        // pen move to the gauge width, then the value right-aligned on the
+        // label's row.
+        let text = expand(
+            "\\f[6]\\EHP\\ax[42]\n<R>\\-[1]\\f[8]\\ay[0]\\my[-2]0\\my[2]",
+            values,
+        );
+        let text_span = |s: &str| TextSpan::Text(s.to_owned());
+        assert_eq!(
+            text.lines,
+            [
+                TextLine {
+                    text: "HP".to_owned(),
+                    align: Align::Left,
+                    spans: vec![
+                        TextSpan::Code(FontSize(6)),
+                        text_span("HP"),
+                        TextSpan::Code(PenX(42))
+                    ],
+                },
+                TextLine {
+                    text: "0".to_owned(),
+                    align: Align::Right,
+                    spans: [LetterSpacing(1), FontSize(8), PenY(0), MoveY(-2)]
+                        .map(TextSpan::Code)
+                        .into_iter()
+                        .chain([text_span("0"), TextSpan::Code(MoveY(2))])
+                        .collect(),
+                },
+            ]
+        );
+        // Other formatting codes drop out without splitting the text.
+        let line = &expand("a\\c[2]b\\mx[3]\\i[1]c", values).lines[0];
+        assert_eq!(
+            line.spans,
+            [text_span("ab"), TextSpan::Code(MoveX(3)), text_span("c")]
+        );
+        // Arguments read like atoi, pen moves within ±5000.
+        let codes = |raw: &str| -> Vec<TextSpan> { expand(raw, values).lines[0].spans.clone() };
+        assert_eq!(codes("\\ax[ 12px]"), [TextSpan::Code(PenX(12))]);
+        assert_eq!(codes("\\ax[x]"), [TextSpan::Code(PenX(0))]);
+        assert_eq!(codes("\\my[-9000]"), [TextSpan::Code(MoveY(-5000))]);
+        assert_eq!(codes("\\f[+20]"), [TextSpan::Code(FontSize(20))]);
+        assert_eq!(
+            codes("\\m[99999999999]"),
+            [TextSpan::Code(LineSize(i32::MAX))]
+        );
+        assert_eq!(TextLine::plain("", Align::Left).spans, []);
     }
 
     #[test]

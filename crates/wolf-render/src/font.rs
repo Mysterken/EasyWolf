@@ -123,10 +123,26 @@ pub fn glyph(c: char) -> &'static [u8; 8] {
 /// Draws `c` with its top-left at `(x, y)`; set pixels are blended in
 /// `color`, the rest is left untouched.
 pub fn draw_char(dest: &mut FrameBuffer, x: i32, y: i32, c: char, color: Color) {
-    for (row, bits) in (0..).zip(glyph(c)) {
-        for col in 0..8 {
-            if bits & (1 << col) != 0 {
-                dest.blend_pixel(x.saturating_add(col), y.saturating_add(row), color);
+    draw_char_scaled(dest, x, y, c, 1, color);
+}
+
+/// Draws `c` like [`draw_char`], each glyph pixel a `scale` x `scale`
+/// square (at least 1).
+pub fn draw_char_scaled(dest: &mut FrameBuffer, x: i32, y: i32, c: char, scale: u32, color: Color) {
+    let scale = i32::try_from(scale.max(1)).unwrap_or(i32::MAX);
+    for (row, bits) in (0i32..).zip(glyph(c)) {
+        for col in 0i32..8 {
+            if bits & (1 << col) == 0 {
+                continue;
+            }
+            let (left, top) = (
+                x.saturating_add(col.saturating_mul(scale)),
+                y.saturating_add(row.saturating_mul(scale)),
+            );
+            for dy in 0..scale {
+                for dx in 0..scale {
+                    dest.blend_pixel(left.saturating_add(dx), top.saturating_add(dy), color);
+                }
             }
         }
     }
@@ -178,6 +194,17 @@ mod tests {
         );
         assert_eq!(rendered('/')[0], ".....##.");
         assert!(rendered(' ').iter().all(|row| row == "........"));
+    }
+
+    #[test]
+    fn scaled_glyphs_double_each_pixel() {
+        let mut fb = FrameBuffer::new(16, 16);
+        draw_char_scaled(&mut fb, 0, 0, '/', 2, Color::WHITE);
+        // '/' row 0 lights columns 5 and 6: x 10..14 on rows 0 and 1.
+        let lit: Vec<u32> = (0..16)
+            .filter(|&x| fb.get_pixel(x, 1) == Some(Color::WHITE))
+            .collect();
+        assert_eq!(lit, vec![10, 11, 12, 13]);
     }
 
     #[test]
