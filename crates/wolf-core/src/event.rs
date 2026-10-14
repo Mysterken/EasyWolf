@@ -4,7 +4,7 @@
 
 use wolf_parsers::map::{WolfEventPage, WolfMapEvent, page_options};
 
-use crate::actor::{EventActor, RouteContext};
+use crate::actor::{EventActor, RouteContext, RouteTarget};
 use crate::collision::{MapCollision, WithOccupants};
 use crate::common_event::Trigger;
 use crate::input::InputSnapshot;
@@ -116,6 +116,9 @@ pub struct EventRunner {
     pub actors: Vec<EventActor>,
     /// The parallel common events, run before the main event each tick.
     pub parallel: ParallelCommonEvents,
+    /// The hero's route settings and forced route (command 201); the
+    /// player is its body while a forced route runs.
+    pub hero: EventActor,
     /// Buttons of the previous tick, so a held button is one press.
     previous: InputSnapshot,
 }
@@ -128,6 +131,7 @@ impl Default for EventRunner {
             map_id: UNKNOWN_MAP_ID,
             actors: Vec::new(),
             parallel: ParallelCommonEvents::new(),
+            hero: EventActor::hero(),
             previous: InputSnapshot::default(),
         }
     }
@@ -240,10 +244,12 @@ impl EventRunner {
     /// from the main event, the parallel common events run (each sees the
     /// tick's presses; Sample Game CE 126 stops the hero "for 1 frame,
     /// otherwise it may walk one more step", so they run before the player
-    /// moves), then the main event or the player. Map events move along
-    /// their routes every tick, after the player, also while an event runs.
-    /// Pictures advance last ([`crate::picture::Pictures::tick`]), so a move
-    /// started this tick takes its first step this tick.
+    /// moves), then the main event or the player. Routes events gave
+    /// (command 201) start next, then map events move along their routes
+    /// every tick, after the player, also while an event runs, and so does
+    /// the hero on a forced route. Pictures advance last
+    /// ([`crate::picture::Pictures::tick`]), so a move started this tick
+    /// takes its first step this tick.
     pub fn tick(
         &mut self,
         player: &mut Player,
@@ -262,7 +268,10 @@ impl EventRunner {
             .set_int(scope, SYSTEM_EVENT_ACTIVE, active);
         let background = self.parallel.tick(control, &mut self.world, self.map_id);
         let signal = self.tick_player(player, control, input, events, collision);
+        self.start_move_routes(events);
         self.tick_actors(player, events, collision);
+        self.tick_hero(player, events, collision);
+        self.world.routes_running = self.routes_running(events);
         self.world.pictures.tick();
         self.world.screen_tone.tick();
         match signal {
@@ -296,6 +305,10 @@ impl EventRunner {
             }
         }
 
+        // Provisional: the hero on a forced route does not walk by input.
+        if self.hero.has_forced_route() {
+            return None;
+        }
         let (was_moving, from) = (player.is_moving, (player.tile_x, player.tile_y));
         let occupied = self.solid_event_tiles(events);
         let world = WithOccupants {
@@ -352,6 +365,56 @@ impl EventRunner {
             };
             self.actors[index].tick(page, &context);
         }
+    }
+
+    /// Hands the routes of command 201 to their characters. A map event
+    /// that is not on the map takes none.
+    fn start_move_routes(&mut self, events: &[WolfMapEvent]) {
+        for request in std::mem::take(&mut self.world.move_routes) {
+            let actor = match request.target {
+                RouteTarget::Hero => Some(&mut self.hero),
+                RouteTarget::Event(id) => events
+                    .iter()
+                    .position(|event| event.id == id)
+                    .and_then(|index| self.actors.get_mut(index)),
+            };
+            if let Some(actor) = actor {
+                actor.force_route(request.route);
+            }
+        }
+    }
+
+    /// Moves the hero along its forced route, blocked by the map and the
+    /// solid events.
+    fn tick_hero(&mut self, player: &mut Player, events: &[WolfMapEvent], map: &MapCollision<'_>) {
+        if !self.hero.has_forced_route() {
+            return;
+        }
+        let occupied = self.solid_event_tiles(events);
+        let world = WithOccupants {
+            world: map,
+            occupied: &occupied,
+        };
+        let context = RouteContext {
+            map,
+            world: &world,
+            leader: (player.tile_x, player.tile_y),
+        };
+        std::mem::swap(&mut self.hero.body, player);
+        self.hero.tick_hero(&context);
+        std::mem::swap(&mut self.hero.body, player);
+    }
+
+    /// The characters running a forced route.
+    fn routes_running(&self, events: &[WolfMapEvent]) -> Vec<RouteTarget> {
+        let hero = self.hero.has_forced_route().then_some(RouteTarget::Hero);
+        let events = self
+            .actors
+            .iter()
+            .zip(events)
+            .filter(|(actor, _)| actor.has_forced_route())
+            .map(|(_, event)| RouteTarget::Event(event.id));
+        hero.into_iter().chain(events).collect()
     }
 
     /// Tiles of the events the player cannot walk through: those whose
@@ -418,12 +481,15 @@ impl EventRunner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::actor::{ROUTE_SKIP, ROUTE_WAIT};
     use crate::collision::MapCollision;
     use crate::common_event::CommonEvents;
     use crate::direction::Direction;
     use crate::parallel::NO_MAP_EVENT;
     use crate::player::DEFAULT_WALK_TICKS;
-    use crate::test_support::{command, map, message, test_event, tileset, triggered_common_event};
+    use crate::test_support::{
+        command, map, message, move_route, test_event, tileset, triggered_common_event,
+    };
     use pretty_assertions::assert_eq;
     use wolf_parsers::tileset::passability::ALL_BLOCKED;
     use wolf_parsers::{WolfMap, WolfString, WolfTileSet};
@@ -784,6 +850,53 @@ mod tests {
         player.warp(5, 5);
         hold_for(&mut runner, &mut player, idle, &events, &world, 9);
         assert_eq!(runner.event_position(0, &events[0]), (2, 3));
+    }
+
+    #[test]
+    fn move_routes_walk_the_hero_and_events_and_can_be_waited_for() {
+        // Event 3 below the player: the hero steps left and the event waits
+        // for it, then the event steps right on a route of its own.
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let commands = vec![
+            move_route(-2, ROUTE_SKIP | ROUTE_WAIT, &[(1, &[])]),
+            move_route(-1, ROUTE_SKIP, &[(2, &[])]),
+            message("done"),
+        ];
+        let events = [test_event(3, 4, 5, TRIGGER_ACTION_KEY, commands)];
+        let mut runner = EventRunner::new();
+        runner.reset_actors(&events);
+        let mut player = Player::new(4, 4);
+        assert_eq!(
+            runner.tick(&mut player, &held(None, true), &events, &world),
+            None
+        );
+        assert!(player.is_moving);
+        assert_eq!(runner.world.routes_running, [RouteTarget::Hero]);
+        // Held right meanwhile does not move the hero.
+        let right = held(Some(Direction::Right), false);
+        let mut shown_at = None;
+        for tick in 2..=20 {
+            if runner.tick(&mut player, &right, &events, &world) == shown("done") {
+                shown_at = Some(tick);
+                break;
+            }
+        }
+        // The step ends on tick 9; tick 10 runs the event's 201, tick 11
+        // its message.
+        assert_eq!(shown_at, Some(11));
+        assert_eq!((player.tile_x, player.tile_y), (3, 4));
+        assert_eq!(runner.world.routes_running, [RouteTarget::Event(3)]);
+        // Arrived after its 8-tick step; the route ends once the pause of
+        // the page's move frequency (16 ticks) after its command is over.
+        for _ in 0..8 {
+            runner.tick(&mut player, &right, &events, &world);
+        }
+        assert_eq!(runner.event_position(0, &events[0]), (5, 5));
+        for _ in 0..16 {
+            runner.tick(&mut player, &right, &events, &world);
+        }
+        assert_eq!(runner.world.routes_running, []);
     }
 
     #[test]

@@ -797,6 +797,11 @@ mod tests {
         }
         let mut host = EngineHost::new(AssetLoader::load_from(Some(&dir)));
         assert_eq!(host.map.events.len(), 24, "starts on SampleMapA");
+        // CE 48 sets the hero's move speed by a move route (line 163, tick
+        // 3), which holds the hero until it ends.
+        for _ in 0..4 {
+            host.step();
+        }
         // "[Transfer to B]" at (15, 0), touch, 4 wide: [-1, 12, 24, 2, 16].
         host.player.warp(15, 1);
         walk(&mut host, Direction::Up, DEFAULT_WALK_TICKS + 1);
@@ -1286,9 +1291,12 @@ mod tests {
         };
         assert_eq!(system(&host, 9), 0);
         host.step();
-        // CE 48 "Base System Auto-Init" ran on the first tick: "Other Basic
-        // Game Settings" (system variables 9 and 37), then its "finish flag"
-        // C[99].
+        // CE 48 "Base System Auto-Init" reads the last-used save slot first:
+        // its 221 (line 19) ends the first tick.
+        assert_eq!(system(&host, 9), 0);
+        host.step();
+        // The second tick runs "Other Basic Game Settings" (system variables
+        // 9 and 37), then its "finish flag" C[99].
         assert_eq!((system(&host, 9), system(&host, 37)), (500, 2));
         assert_eq!(host.events.world.common_selves.int(48, 99), 1);
         // The read-only system variables from Game.exe and Game.dat.

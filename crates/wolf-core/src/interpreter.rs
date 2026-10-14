@@ -4,8 +4,9 @@
 //! 179, 171, 176, 498), waits (180), aborts (172), sound requests (140), map
 //! transfers (130), key input (123), pictures (150), picture effects (290),
 //! information reads (124: the leader's position, the playing BGM, picture
-//! state), background music (140), the screen color tone (151) and the
-//! party's sprites (270).
+//! state), background music (140), the screen color tone (151), the
+//! party's sprites (270), transition settings (160), move routes (201) and
+//! reading saved variables (221).
 //!
 //! Branches are flat command runs, nested by `branch_depth`. A condition or
 //! choice at depth `d` is followed, at depth `d`, by its case markers (`401`
@@ -29,12 +30,14 @@ use std::rc::Rc;
 
 use wolf_parsers::EventCommand;
 
+use crate::actor::{MoveRoute, ROUTE_WAIT, RouteTarget};
 use crate::audio::{BGM_LIST_TYPE, BgmChange, SE_LIST_TYPE, SoundEffect, list_entry, percent};
 use crate::common_event::{CommonEventDef, CommonEvents, MAX_NUMBER_ARGS, MAX_STRING_ARGS};
 use crate::database::{Databases, DbAddress, DbCell, DbKind};
 use crate::input::InputSnapshot;
 use crate::key_input::KeyInput;
 use crate::message::display_text_with;
+use crate::parallel::NO_MAP_EVENT;
 use crate::party::Party;
 use crate::picture::{
     Anchor, BlendMode, Metrics, PictureAction, PictureChange, PictureCommand, PictureMetrics,
@@ -42,8 +45,10 @@ use crate::picture::{
 };
 use crate::picture_effect::PictureEffect;
 use crate::random::{RandomSource, SeededRandom};
+use crate::save::{DEFAULT_SAVE_PATH, Saves};
 use crate::screen::ScreenTone;
 use crate::text_codes::{ExpandedText, expand, expand_values};
+use crate::transition::Transition;
 use crate::variables::{
     COMMON_SELF_STRINGS, CommonSelf, CommonSelves, Comparison, EventScope, VarRef, VariableStore,
 };
@@ -78,6 +83,19 @@ pub const OPCODE_VARIABLE_PLUS: u32 = 124;
 pub const OPCODE_SCREEN_TONE: u32 = 151;
 /// Command 270: party sprites.
 pub const OPCODE_PARTY: u32 = 270;
+/// Command 160: set how later screen transitions are drawn.
+pub const OPCODE_TRANSITION: u32 = 160;
+/// Command 201: give a character a move route.
+pub const OPCODE_MOVE_ROUTE: u32 = 201;
+/// Command 221: read a variable from a save file without loading it.
+pub const OPCODE_READ_SAVE: u32 = 221;
+/// Command 160 `int_args[1]`: the frames (bits 0..16, unless a third
+/// argument gives them) and "(Wait)" (bit 16).
+const TRANSITION_FRAMES: i32 = 0xFFFF;
+const TRANSITION_WAIT: i32 = 0x1_0000;
+/// Command 221 `int_args[3]` bit: the variable to read is the value of
+/// `int_args[2]`.
+const READ_SAVE_INDIRECT: i32 = 0x01;
 /// Command 130: transfer a character to a map position.
 pub const OPCODE_TRANSFER: u32 = 130;
 /// Command 140: sound (only sound effects are decoded, see [`sound_effect`]).
@@ -205,6 +223,16 @@ pub struct EventWorld {
     pub party: Party,
     /// A music change events asked for (command 140), taken by the host.
     pub bgm_change: Option<BgmChange>,
+    /// How screen transitions are drawn (command 160).
+    pub transition: Transition,
+    /// The save files command 221 reads, installed by the host.
+    pub saves: Saves,
+    /// Routes given by command 201, not yet applied by the
+    /// [`crate::EventRunner`], oldest first.
+    pub move_routes: Vec<MoveRoute>,
+    /// The characters running a forced route, updated by the
+    /// [`crate::EventRunner`] each tick; events waiting for a route read it.
+    pub routes_running: Vec<RouteTarget>,
 }
 
 /// System string 33, "[RO] Playing BGM File".
@@ -337,6 +365,8 @@ struct RunningEvent {
     wait: u32,
     /// A command 123 waiting for a key.
     key_wait: Option<KeyInput>,
+    /// A command 201 waiting for this character's forced route to end.
+    route_wait: Option<RouteTarget>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -580,6 +610,7 @@ impl EventInterpreter {
             choice: None,
             wait: 0,
             key_wait: None,
+            route_wait: None,
         });
     }
 
@@ -608,6 +639,13 @@ impl EventInterpreter {
             event.wait -= 1;
             return None;
         }
+        if let Some(target) = event.route_wait {
+            let pending = world.move_routes.iter().any(|m| m.target == target);
+            if pending || world.routes_running.contains(&target) {
+                return None;
+            }
+            event.route_wait = None;
+        }
         let EventWorld {
             variables,
             databases,
@@ -621,6 +659,10 @@ impl EventInterpreter {
             screen_tone,
             party,
             bgm_change,
+            transition,
+            saves,
+            move_routes,
+            routes_running: _,
         } = world;
         // A message dismissed this call stays up if a choice follows it.
         let mut dismissed = None;
@@ -787,6 +829,37 @@ impl EventInterpreter {
                 OPCODE_PARTY => {
                     if apply_party_command(command, &scope, party) {
                         // Game.exe ends the event's turn after 270.
+                        return None;
+                    }
+                    false
+                }
+                OPCODE_TRANSITION => match transition_command(command, &scope) {
+                    Some((kind, frames, wait)) => {
+                        transition.set(kind, frames, wait);
+                        // Game.exe ends the event's turn after 160.
+                        return None;
+                    }
+                    None => false,
+                },
+                OPCODE_MOVE_ROUTE => match (&command.route, command.int_args.first()) {
+                    (Some(route), Some(&raw)) => {
+                        if let Some(target) = route_target(scope.get_int(raw), event.scope) {
+                            if route.flags & ROUTE_WAIT != 0 {
+                                event.route_wait = Some(target);
+                            }
+                            move_routes.push(MoveRoute {
+                                target,
+                                route: route.clone(),
+                            });
+                        }
+                        // Game.exe ends the event's turn after 201.
+                        return None;
+                    }
+                    _ => false,
+                },
+                OPCODE_READ_SAVE => {
+                    if read_save_command(command, &mut scope, saves) {
+                        // Game.exe ends the event's turn after 221.
                         return None;
                     }
                     false
@@ -1845,6 +1918,68 @@ fn screen_tone_command(command: &EventCommand, scope: &Scope<'_>) -> Option<([i3
 ///
 /// Skipped (false): removing (`0`) and the other member operations (`2`,
 /// `3`), the other party operations, positions outside 1..=6.
+/// Command 160 (Game.exe): `[kind, options]` or `[kind,
+/// options, frames]`. `kind` is read as written; the frames are the low 16
+/// bits of `options`, or the third argument resolved; bit 16 of `options`
+/// is "(Wait)". Returns `(kind, frames, wait)`.
+fn transition_command(command: &EventCommand, scope: &Scope<'_>) -> Option<(i32, i32, bool)> {
+    let (&kind, &options) = (command.int_args.first()?, command.int_args.get(1)?);
+    let frames = command
+        .int_args
+        .get(2)
+        .map_or(options & TRANSITION_FRAMES, |&raw| scope.get_int(raw));
+    Some((kind, frames, options & TRANSITION_WAIT != 0))
+}
+
+/// The character command 201's resolved first argument names (Game.exe): `-2` the hero, `-1` the map event running (none when a
+/// triggered common event runs), `n >= 0` map event `n`. `-7..=-3` name the
+/// followers, which are not simulated; lower values name nothing.
+fn route_target(id: i32, running: EventScope) -> Option<RouteTarget> {
+    match id {
+        -2 => Some(RouteTarget::Hero),
+        -1 => (running.event_id != NO_MAP_EVENT).then_some(RouteTarget::Event(running.event_id)),
+        _ => u32::try_from(id).ok().map(RouteTarget::Event),
+    }
+}
+
+/// Command 221 (Game.exe): `[dest, file, var, flags]`. `file`
+/// naming a string is the save file's name (slot 0); otherwise its value is
+/// the slot of `Save/SaveData<nn>.sav`. `var` is the variable read, or with
+/// flags bit 0 the variable holding it. A string `dest` takes a string
+/// variable, any other a number ([`Saves`]: a missing file reads as 0 or
+/// `""`). Not modelled: Game.exe's refusal of files outside the game
+/// folder (an error message and no store).
+fn read_save_command(command: &EventCommand, scope: &mut Scope<'_>, saves: &Saves) -> bool {
+    let [dest, file, var, ..] = command.int_args[..] else {
+        return false;
+    };
+    let indirect = command
+        .int_args
+        .get(3)
+        .is_some_and(|flags| flags & READ_SAVE_INDIRECT != 0);
+    let var = if indirect { scope.get_int(var) } else { var };
+    let (slot, path) = match scope.get_string(file) {
+        Some(path) => (0, save_path(path)),
+        None => (scope.get_int(file), DEFAULT_SAVE_PATH.to_owned()),
+    };
+    if scope.get_string(dest).is_some() {
+        scope.set_string(dest, &saves.string(slot, &path, var))
+    } else {
+        scope.set_int(dest, saves.int(slot, &path, var))
+    }
+}
+
+/// A file name from a string variable, as Game.exe cleans it: the `\`
+/// marker `01 02 01` and doubled backslashes become one backslash.
+fn save_path(mut path: String) -> String {
+    for doubled in ["\u{1}\u{2}\u{1}", "\\\\"] {
+        while path.contains(doubled) {
+            path = path.replace(doubled, "\\");
+        }
+    }
+    path
+}
+
 fn apply_party_command(command: &EventCommand, scope: &Scope<'_>, party: &mut Party) -> bool {
     let args = &command.int_args;
     let Some(&header) = args.first() else {
@@ -2182,7 +2317,7 @@ mod tests {
     use super::*;
     use crate::audio::BgmChange;
     use crate::screen::ScreenTone;
-    use crate::test_support::{command, message, test_common_event, test_database};
+    use crate::test_support::{command, message, move_route, test_common_event, test_database};
     use pretty_assertions::assert_eq;
     use wolf_parsers::WolfString;
 
@@ -3251,6 +3386,190 @@ mod tests {
         let skipped = interpreter.take_unsupported();
         assert_eq!(skipped.len(), 1);
         assert_eq!(skipped[0].index, 4);
+    }
+
+    #[test]
+    fn transition_commands_keep_the_settings_and_end_the_turn() {
+        // Sample Game CE 48 line 162: no image, 10 frames, "(Wait)".
+        let commands = [command(160, &[-1, 0x0001_000A]), message("after")];
+        let (mut interpreter, mut world) = run(&commands);
+        assert_eq!(interpreter.resume(NONE, &mut world), None, "turn ended");
+        let expected = Transition {
+            image: None,
+            frames: 10,
+            wait: true,
+        };
+        assert_eq!(world.transition, expected);
+        assert_eq!(interpreter.resume(NONE, &mut world), shown("after"));
+        // A third argument gives the frames from a variable; the kind is
+        // read as written; -2 keeps the settings.
+        let mut world = EventWorld::default();
+        world.variables.set_int(SCOPE, 2_000_000, 25);
+        let world = run_to_end(&[command(160, &[4, 7, 2_000_000])], world);
+        assert_eq!(
+            world.transition,
+            Transition {
+                image: Some(4),
+                frames: 25,
+                wait: false
+            }
+        );
+        let world = run_to_end(&[command(160, &[-2, 0x0001_0003])], world);
+        assert_eq!(world.transition.frames, 25);
+        // One argument is not a form Game.exe writes.
+        let mut interpreter = EventInterpreter::new();
+        interpreter.start(SCOPE, &[command(160, &[-1])]);
+        interpreter.resume(NONE, &mut EventWorld::default());
+        assert_eq!(interpreter.take_unsupported().len(), 1);
+    }
+
+    #[test]
+    fn move_routes_name_their_character_and_end_the_turn() {
+        // Sample Game CE 48 line 163: the hero's move speed set to 3, Skip.
+        let speed = move_route(-2, 0x02, &[(29, &[3])]);
+        let commands = [
+            speed.clone(),
+            move_route(-1, 0x02, &[(26, &[])]),
+            move_route(5, 0x01, &[]),
+            // A follower and no character: nothing, but the turn ends.
+            move_route(-3, 0x02, &[]),
+            move_route(-8, 0x02, &[]),
+        ];
+        let mut interpreter = EventInterpreter::new();
+        interpreter.start(SCOPE, &commands);
+        let mut world = EventWorld::default();
+        let mut turns = 0;
+        while interpreter.resume(NONE, &mut world) != Some(InterpreterSignal::Completed) {
+            turns += 1;
+        }
+        assert_eq!(turns, 5, "each 201 ends the turn");
+        let targets: Vec<_> = world.move_routes.iter().map(|m| m.target).collect();
+        assert_eq!(
+            targets,
+            [
+                RouteTarget::Hero,
+                RouteTarget::Event(7),
+                RouteTarget::Event(5)
+            ]
+        );
+        assert_eq!(Some(&world.move_routes[0].route), speed.route.as_ref());
+        // "This event" in a triggered common event names no map event.
+        let mut interpreter = EventInterpreter::new();
+        let trigger = EventScope {
+            map_id: 1,
+            event_id: NO_MAP_EVENT,
+        };
+        interpreter.start(trigger, &[move_route(-1, 0x02, &[])]);
+        let mut world = EventWorld::default();
+        interpreter.resume(NONE, &mut world);
+        assert_eq!(world.move_routes, []);
+        // A 201 without its route is skipped.
+        let mut interpreter = EventInterpreter::new();
+        interpreter.start(SCOPE, &[command(201, &[-2])]);
+        interpreter.resume(NONE, &mut EventWorld::default());
+        assert_eq!(interpreter.take_unsupported().len(), 1);
+    }
+
+    #[test]
+    fn move_routes_with_wait_hold_the_event_until_they_end() {
+        let commands = [move_route(3, 0x04, &[(19, &[])]), message("after")];
+        let (mut interpreter, mut world) = run(&commands);
+        assert_eq!(interpreter.resume(NONE, &mut world), None);
+        assert_eq!(interpreter.resume(NONE, &mut world), None, "not applied");
+        // The runner applied it and the route runs.
+        world.move_routes.clear();
+        world.routes_running = vec![RouteTarget::Event(3)];
+        assert_eq!(interpreter.resume(NONE, &mut world), None, "running");
+        world.routes_running = vec![RouteTarget::Hero];
+        assert_eq!(interpreter.resume(NONE, &mut world), shown("after"));
+        // Without the flag the event goes on at once.
+        let commands = [move_route(3, 0x02, &[(19, &[])]), message("after")];
+        let (mut interpreter, mut world) = run(&commands);
+        interpreter.resume(NONE, &mut world);
+        assert_eq!(interpreter.resume(NONE, &mut world), shown("after"));
+    }
+
+    /// `Save/System.sav` holding the number 4 and the string "Slot 4" in
+    /// every variable; the names of the files read are logged.
+    struct SystemSav(std::cell::RefCell<Vec<String>>);
+
+    impl crate::save::SaveFiles for SystemSav {
+        fn int(&self, file: &str, _var: i32) -> Option<i32> {
+            self.0.borrow_mut().push(file.to_owned());
+            (file == "Save/System.sav").then_some(4)
+        }
+
+        fn string(&self, file: &str, _var: i32) -> Option<String> {
+            self.0.borrow_mut().push(file.to_owned());
+            (file == "Save/System.sav").then(|| "Slot 4".to_owned())
+        }
+    }
+
+    /// Sample Game CE 48 lines 18-20, with `C[5]` / `C[20]` as `S[5]` /
+    /// `V[20]`: the last-used save slot from `System.sav`'s `V[0]` into
+    /// system variable 25.
+    fn last_used_slot() -> [EventCommand; 3] {
+        let name = EventCommand {
+            str_args: vec![WolfString::new("Save/System.sav")],
+            ..command(122, &[3_000_005, 0])
+        };
+        [
+            name,
+            command(221, &[2_000_020, 3_000_005, 2_000_000, 0]),
+            command(121, &[9_000_025, 2_000_020, 0, 0]),
+        ]
+    }
+
+    #[test]
+    fn save_reads_of_missing_files_store_zero() {
+        let mut world = EventWorld::default();
+        world.variables.set_int(SCOPE, 2_000_020, 99);
+        let mut interpreter = EventInterpreter::new();
+        interpreter.start(SCOPE, &last_used_slot());
+        assert_eq!(
+            interpreter.resume(NONE, &mut world),
+            None,
+            "221 ends the turn"
+        );
+        assert_eq!(
+            interpreter.resume(NONE, &mut world),
+            Some(InterpreterSignal::Completed)
+        );
+        assert_eq!(v(&world, 20), 0);
+        assert_eq!(world.variables.get_int(SCOPE, 9_000_025), 0);
+        assert_eq!(interpreter.take_unsupported(), []);
+    }
+
+    #[test]
+    fn save_reads_take_numbers_strings_and_slots() {
+        let files = Rc::new(SystemSav(std::cell::RefCell::default()));
+        let mut world = EventWorld {
+            saves: Saves::new(files.clone()),
+            ..EventWorld::default()
+        };
+        world = run_to_end(&last_used_slot(), world);
+        assert_eq!(world.variables.get_int(SCOPE, 9_000_025), 4);
+        // A string destination; slot 2 from `V[1]` reads `SaveData02.sav`,
+        // which is missing; with flags bit 0 the variable read is `V[2]`'s
+        // value.
+        world.variables.set_int(SCOPE, 2_000_001, 2);
+        world.variables.set_int(SCOPE, 2_000_002, 1_100_000);
+        let commands = [
+            command(221, &[3_000_001, 3_000_005, 3_000_000, 0]),
+            command(221, &[2_000_030, 2_000_001, 2_000_000, 0]),
+            command(221, &[2_000_031, 3_000_005, 2_000_002, 1]),
+        ];
+        world.variables.set_int(SCOPE, 2_000_030, 99);
+        world.variables.set_int(SCOPE, 2_000_031, 99);
+        let world = run_to_end(&commands, world);
+        assert_eq!(world.variables.string(1), "Slot 4");
+        assert_eq!(v(&world, 30), 0);
+        assert_eq!(v(&world, 31), 0, "self variables are not read");
+        assert_eq!(
+            *files.0.borrow(),
+            ["Save/System.sav", "Save/System.sav", "Save/SaveData02.sav"]
+        );
+        assert_eq!(save_path("Save\\\\x.sav".to_owned()), "Save\\x.sav");
     }
 
     #[test]
