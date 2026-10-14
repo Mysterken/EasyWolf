@@ -4,10 +4,15 @@
 //! They belong to the engine, not the map, so they stay up across map
 //! transfers. Commands resolve their arguments when they run and are applied
 //! here, at once or after their delay; [`Pictures::tick`], once per
-//! simulation tick, runs delays, moves, fades and erases. for the command layout and what is
+//! simulation tick, runs delays, moves, fades and erases.
+//!
+//! Command 124 reads pictures back ([`picture_info`]); the sizes it needs
+//! come from the host through [`PictureMetrics`]. for the command layout and what is
 //! provisional.
 
 use std::collections::BTreeMap;
+use std::fmt;
+use std::rc::Rc;
 
 use crate::picture_effect::{PictureEffect, PictureEffects};
 use crate::text_codes::ExpandedText;
@@ -464,6 +469,155 @@ fn move_picture(picture: &mut Picture, change: &PictureChange) {
     picture.erasing = false;
 }
 
+/// Pixel sizes the engine cannot work out alone: the host loads the images
+/// and lays out the text.
+pub trait PictureMetrics {
+    /// Width and height of image file `file` (as a picture names it), or
+    /// `None` when it cannot be loaded.
+    fn image_size(&self, file: &str) -> Option<(u32, u32)>;
+    /// Width and height of `text` as a text picture lays it out.
+    fn text_size(&self, text: &ExpandedText) -> (u32, u32);
+}
+
+/// The host's [`PictureMetrics`], if it installed one. It measures and
+/// holds no game state, so any two compare equal.
+#[derive(Clone, Default)]
+pub struct Metrics(Option<Rc<dyn PictureMetrics>>);
+
+impl Metrics {
+    pub fn new(metrics: Rc<dyn PictureMetrics>) -> Self {
+        Self(Some(metrics))
+    }
+
+    pub fn get(&self) -> Option<&dyn PictureMetrics> {
+        self.0.as_deref()
+    }
+}
+
+impl fmt::Debug for Metrics {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(if self.0.is_some() {
+            "Metrics(installed)"
+        } else {
+            "Metrics(none)"
+        })
+    }
+}
+
+impl PartialEq for Metrics {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Metrics {}
+
+/// Command 124 picture fields, in the editor's order ("Picture: X Position;
+/// Y Position; Image Width; Image Height; Pattern; Opacity; Angle; Scale
+/// (Not 100; for older versions); Mouse Pointer Hover?; Picture in Use?;
+/// String Display Done?; Scale (Width); Scale (Height); ...").
+pub mod picture_field {
+    pub const X: i32 = 0;
+    pub const Y: i32 = 1;
+    pub const WIDTH: i32 = 2;
+    pub const HEIGHT: i32 = 3;
+    pub const PATTERN: i32 = 4;
+    pub const OPACITY: i32 = 5;
+    pub const ANGLE: i32 = 6;
+    pub const SCALE: i32 = 7;
+    pub const MOUSE_HOVER: i32 = 8;
+    pub const IN_USE: i32 = 9;
+    pub const STRING_DONE: i32 = 10;
+    pub const SCALE_WIDTH: i32 = 11;
+    pub const SCALE_HEIGHT: i32 = 12;
+}
+
+/// What field `field` of command 124 reads from `picture` (`None`: no
+/// picture under the ID), confirmed in Game.exe (looks the picture
+/// up, the original reads the field):
+///
+/// - no picture: `0` for "Picture in Use?", `-1` for every other field;
+/// - X, Y, opacity, angle, scales: the current (interpolated) values;
+/// - width and height: a window's size times its target zoom / 100,
+///   truncated; for files and text the unscaled size of the loaded image
+///   cell or laid-out text ([`Picture::base_size`]);
+/// - "Scale (Not 100)": the width scale, or the height scale when the width
+///   scale is 100;
+/// - "Picture in Use?": 1.
+///
+/// `None` (not answered) for mouse hover, "String Display Done?", the free
+/// transform corners and later fields, and for sizes the host cannot
+/// measure (no [`PictureMetrics`], or an image that does not load).
+pub fn picture_info(
+    picture: Option<&Picture>,
+    field: i32,
+    metrics: Option<&dyn PictureMetrics>,
+) -> Option<i32> {
+    use picture_field::{
+        ANGLE, HEIGHT, IN_USE, OPACITY, PATTERN, SCALE, SCALE_HEIGHT, SCALE_WIDTH, WIDTH, X, Y,
+    };
+    let Some(picture) = picture else {
+        return Some(if field == IN_USE { 0 } else { -1 });
+    };
+    let look = &picture.look;
+    Some(match field {
+        X => look.x,
+        Y => look.y,
+        WIDTH => picture.size(metrics?)?.0,
+        HEIGHT => picture.size(metrics?)?.1,
+        PATTERN => picture.pattern,
+        OPACITY => look.opacity,
+        ANGLE => look.angle,
+        SCALE if look.zoom_width != FULL_PERCENT => look.zoom_width,
+        SCALE => look.zoom_height,
+        IN_USE => 1,
+        SCALE_WIDTH => look.zoom_width,
+        SCALE_HEIGHT => look.zoom_height,
+        _ => return None,
+    })
+}
+
+impl Picture {
+    /// The size Game.exe keeps for a file or text picture: one cell of the
+    /// image (the image cut into `divisions`; Game.exe reads it from the
+    /// loaded cell's handle), or the laid-out text. A window's is its own
+    /// width and height. `None` when the image cannot be measured.
+    pub fn base_size(&self, metrics: &dyn PictureMetrics) -> Option<(i32, i32)> {
+        let to_i32 = |n: u32| i32::try_from(n).unwrap_or(i32::MAX);
+        match &self.source {
+            PictureSource::File(file) => {
+                let (width, height) = metrics.image_size(file)?;
+                let (across, down) = self.divisions;
+                Some((to_i32(width / across.max(1)), to_i32(height / down.max(1))))
+            }
+            PictureSource::Text(text) => {
+                let (width, height) = metrics.text_size(text);
+                Some((to_i32(width), to_i32(height)))
+            }
+            PictureSource::Window { width, height, .. } => Some((*width, *height)),
+        }
+    }
+
+    /// Width and height as command 124 reads them: a window scaled by its
+    /// target zoom (Game.exe: size × zoom / 100), other pictures
+    /// unscaled.
+    fn size(&self, metrics: &dyn PictureMetrics) -> Option<(i32, i32)> {
+        let (width, height) = self.base_size(metrics)?;
+        if !matches!(self.source, PictureSource::Window { .. }) {
+            return Some((width, height));
+        }
+        let target = self.target();
+        let scale = |size: i32, percent: i32| {
+            let scaled = i64::from(size) * i64::from(percent) / i64::from(FULL_PERCENT);
+            i32::try_from(scaled).unwrap_or(if scaled < 0 { i32::MIN } else { i32::MAX })
+        };
+        Some((
+            scale(width, target.zoom_width),
+            scale(height, target.zoom_height),
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -682,5 +836,112 @@ mod tests {
         assert_eq!(Anchor::TopCenter.top_left_offset(10, 6), (-5, 0));
         assert_eq!(Anchor::BottomCenter.top_left_offset(10, 6), (-5, -6));
         assert_eq!(Anchor::from_code(7), None);
+    }
+
+    /// Images 64 x 32 ("Picture/A.png") and nothing else; text 8 px per
+    /// character, 8 px per line.
+    struct FixedMetrics;
+
+    impl PictureMetrics for FixedMetrics {
+        fn image_size(&self, file: &str) -> Option<(u32, u32)> {
+            (file == "Picture/A.png").then_some((64, 32))
+        }
+
+        fn text_size(&self, text: &ExpandedText) -> (u32, u32) {
+            let widest = text.lines.iter().map(|l| l.text.len()).max().unwrap_or(0);
+            let width = u32::try_from(widest).unwrap() * 8;
+            (width, u32::try_from(text.lines.len()).unwrap() * 8)
+        }
+    }
+
+    fn info(pictures: &Pictures, id: i32, field: i32) -> Option<i32> {
+        picture_info(pictures.get(id), field, Some(&FixedMetrics))
+    }
+
+    #[test]
+    fn info_reads_a_missing_picture_as_minus_one_but_not_in_use() {
+        let pictures = Pictures::new();
+        assert_eq!(info(&pictures, 5, picture_field::X), Some(-1));
+        assert_eq!(info(&pictures, 5, picture_field::WIDTH), Some(-1));
+        assert_eq!(info(&pictures, 5, picture_field::IN_USE), Some(0));
+        // Answered without metrics too.
+        assert_eq!(picture_info(None, picture_field::HEIGHT, None), Some(-1));
+    }
+
+    #[test]
+    fn info_reads_the_current_look() {
+        use picture_field::{
+            ANGLE, IN_USE, OPACITY, PATTERN, SCALE, SCALE_HEIGHT, SCALE_WIDTH, X, Y,
+        };
+        let mut pictures = Pictures::new();
+        pictures.apply(show(1, 10, 20));
+        pictures.apply(moved(
+            1,
+            PictureChange {
+                x: Some(30),
+                pattern: Some(3),
+                zoom_width: Some(100),
+                zoom_height: Some(50),
+                angle: Some(90),
+                duration: 2,
+                ..PictureChange::default()
+            },
+        ));
+        pictures.tick();
+        // Halfway through the move.
+        let read = |field| info(&pictures, 1, field);
+        assert_eq!((read(X), read(Y)), (Some(20), Some(20)));
+        assert_eq!(
+            (read(PATTERN), read(OPACITY), read(ANGLE)),
+            (Some(3), Some(255), Some(45))
+        );
+        assert_eq!(
+            (read(SCALE_WIDTH), read(SCALE_HEIGHT)),
+            (Some(100), Some(75))
+        );
+        // The width scale is 100: the height scale is read instead.
+        assert_eq!(read(SCALE), Some(75));
+        assert_eq!(read(IN_USE), Some(1));
+        assert_eq!(read(picture_field::MOUSE_HOVER), None);
+        assert_eq!(read(picture_field::STRING_DONE), None);
+    }
+
+    #[test]
+    fn info_sizes_cells_and_text_unscaled_and_windows_by_their_target_zoom() {
+        use picture_field::{HEIGHT, WIDTH};
+        let mut pictures = Pictures::new();
+        let zoomed = PictureChange {
+            divisions: Some((4, 2)),
+            zoom_width: Some(200),
+            zoom_height: Some(50),
+            ..PictureChange::default()
+        };
+        let show_source = |id, source| PictureCommand {
+            ids: (id, id),
+            delay: 0,
+            action: PictureAction::Show {
+                source,
+                change: zoomed.clone(),
+            },
+        };
+        pictures.apply(show_source(1, file("Picture/A.png")));
+        pictures.apply(show_source(2, file("Picture/Missing.png")));
+        let text = crate::text_codes::expand("HP\n2000", |_, _| None);
+        pictures.apply(show_source(3, PictureSource::Text(text)));
+        let window = PictureSource::Window {
+            file: "SystemFile/WindowBase.png".to_owned(),
+            width: 120,
+            height: 33,
+        };
+        pictures.apply(show_source(4, window));
+        let size = |id| (info(&pictures, id, WIDTH), info(&pictures, id, HEIGHT));
+        // One cell of 64 x 32 cut 4 x 2, zoom ignored.
+        assert_eq!(size(1), (Some(16), Some(16)));
+        assert_eq!(size(2), (None, None), "image not measured");
+        // Two lines, the widest 4 characters.
+        assert_eq!(size(3), (Some(32), Some(16)));
+        // 120 x 200 % and 33 x 50 %, truncated.
+        assert_eq!(size(4), (Some(240), Some(16)));
+        assert_eq!(picture_info(pictures.get(1), WIDTH, None), None);
     }
 }

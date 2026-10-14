@@ -1,8 +1,10 @@
 //! Event command interpreter: messages (101), choices (102), conditions
-//! (111), variable, string and database operations (121, 122, 250), common
-//! event calls (210, 300), loops (170, 179, 171, 176, 498), waits (180), aborts
-//! (172), sound requests (140), map transfers (130), key input (123),
-//! pictures (150), picture effects (290) and the leader's position (124).
+//! (111) and string conditions (112), variable, string and database
+//! operations (121, 122, 250), common event calls (210, 300), loops (170,
+//! 179, 171, 176, 498), waits (180), aborts (172), sound requests (140), map
+//! transfers (130), key input (123), pictures (150), picture effects (290)
+//! and information reads (124: the leader's position, the playing BGM,
+//! picture state).
 //!
 //! Branches are flat command runs, nested by `branch_depth`. A condition or
 //! choice at depth `d` is followed, at depth `d`, by its case markers (`401`
@@ -16,9 +18,9 @@
 //! A common event's frames use its common self variables in
 //! [`EventWorld::common_selves`], which outlive the call.
 //!
-//! Not implemented, and skipped: string conditions (112, no case runs), the
-//! command forms not decoded below, and every other opcode. Each skipped
-//! command is reported once per place it occurs
+//! Not implemented, and skipped: the command forms not decoded below (a
+//! string condition skipped runs no case), and every other opcode. Each
+//! skipped command is reported once per place it occurs
 //! ([`EventInterpreter::take_unsupported`]).
 
 use std::collections::HashSet;
@@ -33,7 +35,8 @@ use crate::input::InputSnapshot;
 use crate::key_input::KeyInput;
 use crate::message::display_text_with;
 use crate::picture::{
-    Anchor, BlendMode, PictureAction, PictureChange, PictureCommand, PictureSource, Pictures, SAME,
+    Anchor, BlendMode, Metrics, PictureAction, PictureChange, PictureCommand, PictureMetrics,
+    PictureSource, Pictures, SAME, picture_info,
 };
 use crate::picture_effect::PictureEffect;
 use crate::random::{RandomSource, SeededRandom};
@@ -60,10 +63,13 @@ pub const OPCODE_VARIABLE: u32 = 121;
 pub const OPCODE_STRING: u32 = 122;
 /// Command 122 flags: append to the destination (`+=`).
 const STRING_APPEND: i32 = 0x100;
+/// Command 122 flags: remove every occurrence of the source from the
+/// destination.
+const STRING_REMOVE_ALL: i32 = 0x800;
 /// Command 123: key input.
 pub const OPCODE_KEY_INPUT: u32 = 123;
-/// Command 124: other values into a variable (only the leader's position
-/// is decoded, see [`leader_position`]).
+/// Command 124: other values into a variable (see
+/// [`apply_info_operation`]).
 pub const OPCODE_VARIABLE_PLUS: u32 = 124;
 /// Command 130: transfer a character to a map position.
 pub const OPCODE_TRANSFER: u32 = 130;
@@ -181,6 +187,28 @@ pub struct EventWorld {
     pub random: SeededRandom,
     /// The leader's tile, updated by the host each tick (command 124).
     pub leader_tile: (i32, i32),
+    /// The `SysDataBase` BGM list row playing, set by the host (command 124
+    /// "Playing BGM Number"); `None` reads as -1.
+    pub playing_bgm: Option<i32>,
+    /// Image and text sizes for command 124, measured by the host.
+    pub metrics: Metrics,
+}
+
+/// System string 33, "[RO] Playing BGM File".
+pub const SYSTEM_STRING_PLAYING_BGM: u32 = 33;
+
+impl EventWorld {
+    /// Records the music playing, as events read it: its BGM list row
+    /// (`number`, command 124 "Playing BGM Number"; `None` when the music
+    /// is not from the list) and its file (system string 33, "[RO] Playing
+    /// BGM File"; the name as the list or map settings give it,
+    /// provisional).
+    pub fn set_playing_bgm(&mut self, number: Option<i32>, file: &str) {
+        self.playing_bgm = number;
+        self.variables
+            .system_strings
+            .insert(SYSTEM_STRING_PLAYING_BGM, file.to_owned());
+    }
 }
 
 /// A command the interpreter skipped: an opcode, or a form of one, that is
@@ -365,6 +393,7 @@ impl Scope<'_> {
     fn get_string(&self, raw: i32) -> Option<String> {
         match VarRef::decode(raw) {
             VarRef::String(n) => Some(self.vars.string(n).to_owned()),
+            VarRef::SystemString(n) => Some(self.vars.system_string(n).to_owned()),
             VarRef::CommonSelf(n) if COMMON_SELF_STRINGS.contains(&n) => {
                 Some(self.cself.as_ref()?.string(n).to_owned())
             }
@@ -564,6 +593,8 @@ impl EventInterpreter {
             pictures,
             random,
             leader_tile,
+            playing_bgm,
+            metrics,
         } = world;
         // A message dismissed this call stays up if a choice follows it.
         let mut dismissed = None;
@@ -644,8 +675,9 @@ impl EventInterpreter {
                     true
                 }
                 OPCODE_STRING_CONDITION => {
-                    frame.pc = jump_to_case(&commands, at, None);
-                    false
+                    let target = evaluate_string_condition(command, &scope, databases);
+                    frame.pc = jump_to_case(&commands, at, target.flatten());
+                    target.is_some()
                 }
                 OPCODE_VARIABLE => apply_variable_operation(command, &mut scope, random),
                 OPCODE_STRING => apply_string_operation(command, &mut scope, databases),
@@ -672,7 +704,15 @@ impl EventInterpreter {
                         false
                     }
                 },
-                OPCODE_VARIABLE_PLUS => leader_position(command, &mut scope, *leader_tile),
+                OPCODE_VARIABLE_PLUS => {
+                    let sources = InfoSources {
+                        leader_tile: *leader_tile,
+                        playing_bgm: *playing_bgm,
+                        pictures,
+                        metrics: metrics.get(),
+                    };
+                    apply_info_operation(command, &mut scope, &sources)
+                }
                 OPCODE_PICTURE => match picture_command(command, &scope, databases) {
                     Some(picture) => {
                         pictures.apply(picture);
@@ -1094,6 +1134,70 @@ fn evaluate_condition(command: &EventCommand, scope: &Scope<'_>) -> Option<CaseT
     (header & CONDITION_ELSE_FLAG != 0).then_some(CaseTarget::Else)
 }
 
+/// Command 112, confirmed in Game.exe: `int_args[0]`
+/// holds the condition count (low nibble) and the else flag (`0x10`), as in
+/// 111; then one descriptor per condition `i`:
+///
+/// - bits 0..24: the string tested, a variable reference (`C[9]` is
+///   `1600009`);
+/// - bits 24..28: `0` compares it with the literal `str_args[i]`, any other
+///   value with the string `int_args[count + 1 + i]` refers to;
+/// - bits 28..32: the operator ([`string_holds`]).
+///
+/// The right side's value codes are expanded first (as 122
+/// does), whether literal or read from a variable; the left side is used as
+/// it is. The first condition that holds picks case `i + 1`; with none, the
+/// else case if flagged.
+///
+/// `None` (skipped) when a side does not name a string (how Game.exe reads
+/// a number as a string is not confirmed) or for operator 6, a regular
+/// expression match (`std::regex` in Game.exe).
+fn evaluate_string_condition(
+    command: &EventCommand,
+    scope: &Scope<'_>,
+    dbs: &Databases,
+) -> Option<Option<CaseTarget>> {
+    let args = &command.int_args;
+    let header = args.first().copied()?;
+    let count = usize::try_from(header & 0x0F).unwrap_or(0);
+    for i in 0..count {
+        let descriptor = *args.get(1 + i)?;
+        let left = scope.get_string(descriptor & 0x00FF_FFFF)?;
+        let right = if (descriptor >> 24) & 0x0F == 0 {
+            command
+                .str_args
+                .get(i)
+                .map_or("", |s| s.as_str())
+                .to_owned()
+        } else {
+            scope.get_string(*args.get(1 + count + i)?)?
+        };
+        let right = expand_values(&right, |name, arg| scope.value(dbs, name, arg));
+        let case = i32::try_from(i + 1).ok()?;
+        if string_holds((descriptor >> 28) & 0x0F, &left, &right)? {
+            return Some(Some(CaseTarget::Case(case)));
+        }
+    }
+    Some((header & CONDITION_ELSE_FLAG != 0).then_some(CaseTarget::Else))
+}
+
+/// String operator `op` of command 112 (jump table): `0`
+/// equal, `1` not equal, `2` `left` contains `right`, `3` starts with it, `4`
+/// does not contain it, `5` ends with it. Game.exe compares bytes (`find`
+/// on the Shift-JIS strings); this compares the decoded text. `None` for 6
+/// (regular expression) and above.
+fn string_holds(op: i32, left: &str, right: &str) -> Option<bool> {
+    Some(match op {
+        0 => left == right,
+        1 => left != right,
+        2 => left.contains(right),
+        3 => left.starts_with(right),
+        4 => !left.contains(right),
+        5 => left.ends_with(right),
+        _ => return None,
+    })
+}
+
 /// Where a branch opened at `opener` continues for `target`: just past the
 /// matching case marker, else past the branch's `499` end.
 fn jump_to_case(commands: &[EventCommand], opener: usize, target: Option<CaseTarget>) -> usize {
@@ -1401,27 +1505,66 @@ fn apply_variable_operation(
     true
 }
 
-/// Command 122 with a literal, `[dest, flags, ..]`: flags `0` sets string
-/// variable `dest` to `str_args[0]`, `0x100` appends it (Sample Game "Cook"
-/// sets a choice text; "Change Items" sets the unit in `C[9]`; CE 179 adds
-/// "\n\cself[8] ..." to the enemy name). The literal's value codes are
-/// expanded first, as Game.exe does (→ ).
-/// Other forms are skipped (false).
+/// Command 122, `[dest, flags, ..]` (Game.exe). The low nibble
+/// of `flags` picks the source (jump table):
+///
+/// - `0`: the literal `str_args[0]`, its value codes expanded first: Sample Game "Cook" sets a choice text, "Change
+///   Items" sets the unit in `C[9]`, CE 179 adds "\n\cself[8] ..." to the
+///   enemy name;
+/// - `1`: the string `int_args[2]` refers to, as it is:
+///   CE 182 copies `C[5]` into `C[9]`, CE 188 keeps the playing BGM's file
+///   (system string 33).
+///
+/// The rest of `flags` applies it to string variable `dest`: `0` sets it,
+/// `0x100` appends to it, `0x800` removes every occurrence of it
+/// ([`remove_all`]; CE 188 lines 236 / 237 strip `Data\` and `Data/` from
+/// the BGM file name). Other forms are skipped (false).
 fn apply_string_operation(command: &EventCommand, scope: &mut Scope<'_>, dbs: &Databases) -> bool {
     let (Some(&dest), Some(flags)) = (command.int_args.first(), command.int_args.get(1).copied())
     else {
         return false;
     };
-    let raw = command.str_args.first().map_or("", |s| s.as_str());
-    let text = expand_values(raw, |name, arg| scope.value(dbs, name, arg));
-    match flags {
+    let text = match flags & 0x0F {
+        0 => {
+            let raw = command.str_args.first().map_or("", |s| s.as_str());
+            expand_values(raw, |name, arg| scope.value(dbs, name, arg))
+        }
+        1 => match command
+            .int_args
+            .get(2)
+            .and_then(|&src| scope.get_string(src))
+        {
+            Some(text) => text,
+            None => return false,
+        },
+        _ => return false,
+    };
+    match flags & !0x0F {
         0 => scope.set_string(dest, &text),
         STRING_APPEND => match scope.get_string(dest) {
             Some(current) => scope.set_string(dest, &(current + &text)),
             None => false,
         },
+        STRING_REMOVE_ALL => match scope.get_string(dest) {
+            Some(current) => scope.set_string(dest, &remove_all(current, &text)),
+            None => false,
+        },
         _ => false,
     }
+}
+
+/// `text` without `part`, as Game.exe's "Remove All" removes
+/// it: search from the start, remove, search again, so an occurrence formed
+/// by a removal goes too. An empty `part` leaves `text` as it is (Game.exe
+/// would search forever).
+fn remove_all(mut text: String, part: &str) -> String {
+    if part.is_empty() {
+        return text;
+    }
+    while let Some(at) = text.find(part) {
+        text.replace_range(at..at + part.len(), "");
+    }
+    text
 }
 
 /// Command 250: `[type, data, field, flags, value]`, with names in
@@ -1742,27 +1885,112 @@ fn picture_command(
     Some(PictureCommand { ids, delay, action })
 }
 
-/// Command 124 in its one decoded form, `[dest, 0x1000, -2, field]`: the
-/// leader's position into `dest`, field `0` / `1` the tile X / Y and `2` / `3`
-/// the precise X / Y in half tiles. Sample Game "Random Encounter" reads
-/// fields 2 and 3 of character `-2` to "add encounter value only when the
-/// leader's position differs from the previous one"; the field order follows
-/// the editor's list ("X Position (Standard); Y Position (Standard); X
-/// Position (Precise); Y Position (Precise)", half a tile = 1 unit).
-/// Provisional: not confirmed. Other forms are skipped (false).
-fn leader_position(command: &EventCommand, scope: &mut Scope<'_>, tile: (i32, i32)) -> bool {
-    let [dest, 0x1000, -2, field] = command.int_args[..] else {
+/// What command 124 reads from besides variables.
+struct InfoSources<'a> {
+    leader_tile: (i32, i32),
+    playing_bgm: Option<i32>,
+    pictures: &'a Pictures,
+    metrics: Option<&'a dyn PictureMetrics>,
+}
+
+/// Command 124 header bits other than the source (bits 12..16) and the
+/// assignment (bits 8..12).
+mod info_flags {
+    /// Limit the result to ±999,999.
+    pub const CLAMP: i32 = 0x01;
+    /// Store into the variable whose reference `dest` holds.
+    pub const DEST_INDIRECT: i32 = 0x10;
+    /// Every bit Game.exe reads.
+    pub const KNOWN: i32 = 0xFF11;
+}
+
+/// The character the leader is in command 124's character form.
+const INFO_LEADER: i32 = -2;
+/// An indirect 124 destination below the references names `V[n]`.
+const NORMAL_VARIABLE_BASE: i32 = 2_000_000;
+
+/// Command 124, `[dest, header, ..]`, confirmed in Game.exe. Bits 12..16 of the header pick what is read ([`info_value`]);
+/// bits 8..12 apply it to `dest` with [`assign_variable`] (Game.exe's table has the same nine operators as 121's, saturating, dividing by
+/// 1 for 0); `0x01` limits the result to ±999,999; `0x10` makes `dest` hold
+/// the reference to write (a value below 1,000,000 is `V[n]`). CE 63 halves
+/// a picture's size with `/=` (header `0x4400`).
+///
+/// Skipped (false): other header bits, and what [`info_value`] does not
+/// answer.
+fn apply_info_operation(
+    command: &EventCommand,
+    scope: &mut Scope<'_>,
+    sources: &InfoSources<'_>,
+) -> bool {
+    let Some((&[dest, header], rest)) = command.int_args.split_first_chunk::<2>() else {
         return false;
     };
-    let value = match field {
-        0 => tile.0,
-        1 => tile.1,
-        2 => tile.0.saturating_mul(2),
-        3 => tile.1.saturating_mul(2),
-        _ => return false,
+    if header & !info_flags::KNOWN != 0 {
+        return false;
+    }
+    let Some(value) = info_value((header >> 12) & 0x0F, rest, scope, sources) else {
+        return false;
     };
-    scope.set_int(dest, value);
+    let target = if header & info_flags::DEST_INDIRECT != 0 {
+        let reference = scope.get_int(dest);
+        if reference < FIRST_REFERENCE {
+            reference.saturating_add(NORMAL_VARIABLE_BASE)
+        } else {
+            reference
+        }
+    } else {
+        dest
+    };
+    let Some(mut result) = assign_variable((header >> 8) & 0x0F, scope.get_int(target), value)
+    else {
+        return false;
+    };
+    if header & info_flags::CLAMP != 0 {
+        result = result.clamp(-VARIABLE_CLAMP_LIMIT, VARIABLE_CLAMP_LIMIT);
+    }
+    scope.set_int(target, result);
     true
+}
+
+/// The value command 124 reads for source `source` (header bits 12..16,
+/// Game.exe table) from arguments `args` (those after the
+/// header):
+///
+/// - `1` character `[char, field]`: only the leader (`-2`), fields `0` / `1`
+///   the tile X / Y and `2` / `3` the precise X / Y in half tiles (Sample
+///   Game "Random Encounter"; editor list "X Position (Standard); Y Position
+///   (Standard); X Position (Precise); Y Position (Precise)"; provisional,
+///   the character fields are not confirmed);
+/// - `3` system information `[field]`: field `1` "Playing BGM Number (Only
+///   BGM Selected from `SysDB`)", the list row playing or -1 (Game.exe);
+/// - `4` picture `[id, field]`, the ID read as a reference: [`picture_info`].
+///
+/// `None` for the other sources and fields.
+fn info_value(
+    source: i32,
+    args: &[i32],
+    scope: &Scope<'_>,
+    sources: &InfoSources<'_>,
+) -> Option<i32> {
+    match (source, args) {
+        (1, &[INFO_LEADER, field]) => {
+            let (x, y) = sources.leader_tile;
+            match field {
+                0 => Some(x),
+                1 => Some(y),
+                2 => Some(x.saturating_mul(2)),
+                3 => Some(y.saturating_mul(2)),
+                _ => None,
+            }
+        }
+        (3, &[1]) => Some(sources.playing_bgm.unwrap_or(-1)),
+        (4, &[id, field]) => picture_info(
+            sources.pictures.get(scope.get_int(id)),
+            field,
+            sources.metrics,
+        ),
+        _ => None,
+    }
 }
 
 /// Command 130's arguments: target, x, y, map ID, flags. Checked on the
@@ -2121,6 +2349,49 @@ mod tests {
         );
     }
 
+    #[test]
+    fn string_operations_copy_string_variables() {
+        // CE 182 line 49 copies `C[5]` into `C[9]`; CE 188 line 11 keeps
+        // the playing BGM's file (system string 33).
+        let body = vec![
+            command(122, &[1_600_009, 1, 1_600_005]),
+            command(122, &[1_600_008, 1, 9_900_033]),
+            command(122, &[1_600_008, 0x101, 3_000_000]),
+            // A number is not read as a string: skipped.
+            command(122, &[1_600_007, 1, 2_000_000]),
+        ];
+        let mut world = world_with(vec![test_common_event(182, "msg", 0, 1, None, body)]);
+        world.variables.set_string(3_000_000, "!");
+        world
+            .variables
+            .system_strings
+            .insert(33, "BGM/Battle.mid".to_owned());
+        world.variables.set_string(3_000_002, "Wolfarl attacks");
+        // One string argument, by reference (`S[2]`), into `C[5]`.
+        let call = command(210, &[500_182, 0x10, 3_000_002]);
+        let mut interpreter = EventInterpreter::new();
+        interpreter.start(SCOPE, &[call]);
+        interpreter.resume(NONE, &mut world);
+        let cself = world.common_selves.get(182).unwrap();
+        assert_eq!(cself.string(9), "Wolfarl attacks");
+        assert_eq!(cself.string(8), "BGM/Battle.mid!");
+        assert_eq!(cself.string(7), "");
+        assert_eq!(interpreter.take_unsupported().len(), 1);
+        // Remove All (CE 188 lines 236 / 237), again after each removal.
+        let strip = |part: &str| EventCommand {
+            str_args: vec![WolfString::new(part)],
+            ..command(122, &[3_000_000, 0x800])
+        };
+        let world = run_to_end(
+            &[strip("Data\\"), strip("Data/"), strip("")],
+            with_s0("Data\\BGM/DaData/ta/Battle.mid"),
+        );
+        assert_eq!(world.variables.string(0), "BGM/Battle.mid");
+        // System strings are not written by events.
+        let world = run_to_end(&[command(122, &[9_900_033, 1, 3_000_000])], with_s0("x"));
+        assert_eq!(world.variables.system_string(33), "");
+    }
+
     /// Sample Game "Dungeon Door": two cases, `self0 >= 1` and `self0 == 0`.
     fn door() -> Vec<EventCommand> {
         vec![
@@ -2229,18 +2500,119 @@ mod tests {
         assert_eq!(messages_with(&commands, vars), ["else", "end"]);
     }
 
-    #[test]
-    fn string_conditions_run_no_case() {
-        let commands = [
-            command(112, &[17, 3_000_000]),
+    /// A string condition on its own: case 1 says "yes", the else case
+    /// "no".
+    fn string_branch(header: i32, args: &[i32], literals: &[&str]) -> Vec<EventCommand> {
+        let mut int_args = vec![header];
+        int_args.extend_from_slice(args);
+        vec![
+            EventCommand {
+                str_args: literals.iter().map(|s| WolfString::new(*s)).collect(),
+                ..command(112, &int_args)
+            },
             command(401, &[1]),
-            at(1, message("string case")),
+            at(1, message("yes")),
             command(420, &[0]),
-            at(1, message("string else")),
+            at(1, message("no")),
             command(499, &[]),
-            message("after"),
+        ]
+    }
+
+    /// The world with string variable `S[0]` set to `text`.
+    fn with_s0(text: &str) -> EventWorld {
+        let mut world = EventWorld::default();
+        world.variables.set_string(3_000_000, text);
+        world
+    }
+
+    #[test]
+    fn string_conditions_compare_with_each_operator() {
+        // Operator in bits 28..32, `S[0]` against a literal.
+        let test = |op: i32, literal: &str| {
+            let branch = string_branch(0x11, &[(op << 28) | 3_000_000], &[literal]);
+            messages_with(&branch, with_s0("Wolf RPG")) == ["yes"]
+        };
+        assert!(test(0, "Wolf RPG") && !test(0, "Wolf"));
+        assert!(test(1, "Wolf") && !test(1, "Wolf RPG"));
+        assert!(test(2, "f R") && !test(2, "wolf"));
+        assert!(test(3, "Wolf") && !test(3, "RPG"));
+        assert!(test(4, "Editor") && !test(4, "RPG"));
+        assert!(test(5, "RPG") && !test(5, "Wolf"));
+        // An empty literal is in every string (`find("")` is 0).
+        assert!(test(2, "") && test(3, "") && test(5, "") && !test(4, ""));
+    }
+
+    #[test]
+    fn string_conditions_run_the_first_case_that_holds() {
+        // Sample Game CE 94 line 370: `C[7] != ""`, then `C[7] == ""`.
+        let commands = [
+            EventCommand {
+                str_args: vec![WolfString::new(""), WolfString::new("")],
+                ..command(112, &[2, 0x1000_0000 | 1_600_007, 1_600_007])
+            },
+            command(401, &[1]),
+            at(1, message("named")),
+            command(401, &[2]),
+            at(1, message("unnamed")),
+            command(499, &[]),
         ];
-        assert_eq!(messages_with(&commands, EventWorld::default()), ["after"]);
+        let call = |name: &str| {
+            let mut body = vec![EventCommand {
+                str_args: vec![WolfString::new(name)],
+                ..command(122, &[1_600_007, 0])
+            }];
+            body.extend(commands.iter().cloned());
+            let mut world = world_with(vec![test_common_event(94, "ce", 0, 0, None, body)]);
+            let mut interpreter = EventInterpreter::new();
+            interpreter.start(SCOPE, &[command(210, &[500_094, 0])]);
+            messages(&mut interpreter, &mut world)
+        };
+        assert_eq!(call("Wolfarl"), ["named"]);
+        assert_eq!(call(""), ["unnamed"]);
+        // Sample Game CE 80 line 28: `C[9] != ""` without else, in a map
+        // event, whose `C[9]` reads as no string: skipped, no case runs.
+        let mut interpreter = EventInterpreter::new();
+        interpreter.start(SCOPE, &string_branch(1, &[0x1000_0000 | 1_600_009], &[""]));
+        let mut world = EventWorld::default();
+        assert!(messages(&mut interpreter, &mut world).is_empty());
+        assert_eq!(interpreter.take_unsupported().len(), 1);
+        // Else flag: no condition holds.
+        assert_eq!(
+            messages_with(&string_branch(0x11, &[3_000_000], &["x"]), with_s0("y")),
+            ["no"]
+        );
+        // Neither holds nor else: straight past the end.
+        assert!(messages_with(&string_branch(1, &[3_000_000], &["x"]), with_s0("y")).is_empty());
+    }
+
+    #[test]
+    fn string_conditions_expand_the_right_side_only() {
+        let mut world = with_s0("\\v[0]");
+        world.variables.set_int(SCOPE, 2_000_000, 7);
+        world.variables.set_string(3_000_001, "\\v[0]");
+        // The literal expands to "7"; `S[0]` is compared as it is.
+        let literal = string_branch(0x11, &[3_000_000], &["\\v[0]"]);
+        assert_eq!(messages_with(&literal, world.clone()), ["no"]);
+        world.variables.set_string(3_000_000, "7");
+        assert_eq!(messages_with(&literal, world.clone()), ["yes"]);
+        // So is a right side read from a variable (bits 24..28 set, the
+        // reference in `int_args[count + 1 + i]`).
+        let variable = string_branch(0x11, &[0x0100_0000 | 3_000_000, 3_000_001], &[""]);
+        assert_eq!(messages_with(&variable, world), ["yes"]);
+    }
+
+    #[test]
+    fn regex_string_conditions_are_skipped() {
+        let mut interpreter = EventInterpreter::new();
+        interpreter.start(
+            SCOPE,
+            &string_branch(0x11, &[0x6000_0000 | 3_000_000], &["W.*"]),
+        );
+        let mut world = with_s0("Wolf");
+        assert!(messages(&mut interpreter, &mut world).is_empty());
+        let skipped = interpreter.take_unsupported();
+        assert_eq!(skipped.len(), 1);
+        assert_eq!(skipped[0].opcode, 112);
     }
 
     /// Sample Game "Innkeeper": a message, then two choices; cancel acts as
@@ -3135,7 +3507,7 @@ mod tests {
     }
 
     #[test]
-    fn leader_position_reads_the_leaders_tile() {
+    fn info_reads_the_leaders_tile() {
         let mut world = EventWorld {
             leader_tile: (7, 11),
             ..EventWorld::default()
@@ -3147,7 +3519,7 @@ mod tests {
                 command(124, &[2_000_000, 4096, -2, 2]),
                 command(124, &[2_000_001, 4096, -2, 3]),
                 command(124, &[2_000_002, 4096, -2, 0]),
-                command(124, &[2_000_003, 16384, 1, 2]),
+                command(124, &[2_000_003, 4096, 5, 0]),
             ],
         );
         interpreter.resume(NONE, &mut world);
@@ -3156,6 +3528,80 @@ mod tests {
         let skipped = interpreter.take_unsupported();
         assert_eq!(skipped.len(), 1);
         assert_eq!((skipped[0].opcode, skipped[0].index), (124, 3));
+    }
+
+    /// Images 96 x 64; text 6 px per character, 12 px per line.
+    struct TestMetrics;
+
+    impl PictureMetrics for TestMetrics {
+        fn image_size(&self, _file: &str) -> Option<(u32, u32)> {
+            Some((96, 64))
+        }
+
+        fn text_size(&self, text: &ExpandedText) -> (u32, u32) {
+            let widest = text.lines.iter().map(|l| l.text.len()).max().unwrap_or(0);
+            let lines = text.lines.len();
+            (
+                u32::try_from(widest * 6).unwrap(),
+                u32::try_from(lines * 12).unwrap(),
+            )
+        }
+    }
+
+    #[test]
+    fn info_reads_pictures() {
+        let mut world = EventWorld {
+            metrics: Metrics::new(Rc::new(TestMetrics)),
+            ..EventWorld::default()
+        };
+        world.variables.set_int(SCOPE, 2_000_021, 7);
+        let commands = [
+            // CE 181: a damage popup, text picture 7 (`V[21]` holds the ID).
+            picture(&[0x20, 7, 0, 0, 0, 1, 255, 40, 30], "1234"),
+            command(124, &[2_000_000, 0x4000, 2_000_021, 2]),
+            command(124, &[2_000_001, 0x4000, 2_000_021, 3]),
+            command(124, &[2_000_002, 0x4000, 2_000_021, 9]),
+            command(124, &[2_000_003, 0x4000, 2_000_021, 0]),
+            // CE 63: a size halved by `/=` (header 0x4400).
+            command(121, &[2_000_004, 50, 0, 0]),
+            command(124, &[2_000_004, 0x4400, 7, 2]),
+            // No picture 8: -1, or 0 for "Picture in Use?".
+            command(124, &[2_000_005, 0x4000, 8, 2]),
+            command(124, &[2_000_006, 0x4000, 8, 9]),
+            // Indirect destination: `V[7]` names `V[30]` (below 1,000,000
+            // is `V[n]`), the result clamped to ±999,999.
+            command(121, &[2_000_007, 30, 0, 0]),
+            command(124, &[2_000_007, 0x4211, 7, 2]),
+            // Mouse hover is not answered.
+            command(124, &[2_000_008, 0x4000, 7, 8]),
+        ];
+        let mut interpreter = EventInterpreter::new();
+        interpreter.start(SCOPE, &commands);
+        interpreter.resume(NONE, &mut world);
+        let v = |n| world.variables.get_int(SCOPE, 2_000_000 + n);
+        assert_eq!((v(0), v(1), v(2), v(3)), (24, 12, 1, 40));
+        assert_eq!(v(4), 50 / 24);
+        assert_eq!((v(5), v(6)), (-1, 0));
+        // V[30] = 0 - 24.
+        assert_eq!((v(7), v(30)), (30, -24));
+        let skipped = interpreter.take_unsupported();
+        assert_eq!(skipped.len(), 1);
+        assert_eq!((skipped[0].opcode, skipped[0].index), (124, 11));
+    }
+
+    #[test]
+    fn info_reads_the_playing_bgm_number() {
+        // CE 188 line 10 keeps the BGM playing before the battle.
+        let read = |playing_bgm| {
+            let world = EventWorld {
+                playing_bgm,
+                ..EventWorld::default()
+            };
+            let world = run_to_end(&[command(124, &[2_000_000, 0x3000, 1])], world);
+            world.variables.get_int(SCOPE, 2_000_000)
+        };
+        assert_eq!(read(Some(12)), 12);
+        assert_eq!(read(None), -1);
     }
 
     #[test]

@@ -12,6 +12,7 @@
 //! | `2_000_000 + n` | normal variable `V[n]` (`SysDataBase` type 14, row 0 "Cook Appears" is `2000000`) |
 //! | `3_000_000 + n` | string variable `S[n]` (type 4) |
 //! | `9_000_000 + n` | system variable `n` (type 6, row 2 "Message Window Y" is `9000002`) |
+//! | `9_900_000 + n` | system string `n` (`Editor.Lang.SystemString.txt`; CE 188 copies `9900033` "[RO] Playing BGM File") |
 //!
 //! Common self variables belong to their common event ([`CommonSelves`]),
 //! shared by its calls and its parallel run; the [`VariableStore`] alone
@@ -37,6 +38,7 @@ const COMMON_SELF_BASE: i32 = 1_600_000;
 const NORMAL_BASE: i32 = 2_000_000;
 const STRING_BASE: i32 = 3_000_000;
 const SYSTEM_BASE: i32 = 9_000_000;
+const SYSTEM_STRING_BASE: i32 = 9_900_000;
 /// Width of the normal, string and system ranges.
 const RANGE_SPAN: i32 = 100_000;
 
@@ -51,6 +53,8 @@ pub enum VarRef {
     Normal(u32),
     String(u32),
     System(u32),
+    /// System string `n`.
+    SystemString(u32),
     /// A reference outside the supported ranges.
     Unsupported(i32),
 }
@@ -82,6 +86,9 @@ impl VarRef {
         if let Some(n) = offset(SYSTEM_BASE, RANGE_SPAN) {
             return Self::System(n);
         }
+        if let Some(n) = offset(SYSTEM_STRING_BASE, RANGE_SPAN) {
+            return Self::SystemString(n);
+        }
         Self::Unsupported(raw)
     }
 }
@@ -102,6 +109,9 @@ pub struct VariableStore {
     pub strings: HashMap<u32, String>,
     /// System variables.
     pub system: HashMap<u32, i32>,
+    /// System strings, set by the host; events read them but cannot write
+    /// them (which ones Game.exe lets events write is not confirmed).
+    pub system_strings: HashMap<u32, String>,
     /// Self variables, keyed by `(map_id, event_id)`.
     pub self_vars: HashMap<(u32, u32), [i32; SELF_VARIABLE_COUNT]>,
 }
@@ -119,7 +129,10 @@ impl VariableStore {
             VarRef::SelfVar(n) => self.self_var(scope, n),
             VarRef::Normal(n) => self.globals.get(&n).copied().unwrap_or(0),
             VarRef::System(n) => self.system.get(&n).copied().unwrap_or(0),
-            VarRef::String(_) | VarRef::CommonSelf(_) | VarRef::Unsupported(_) => 0,
+            VarRef::String(_)
+            | VarRef::SystemString(_)
+            | VarRef::CommonSelf(_)
+            | VarRef::Unsupported(_) => 0,
         }
     }
 
@@ -145,6 +158,7 @@ impl VariableStore {
             }
             VarRef::Literal(_)
             | VarRef::String(_)
+            | VarRef::SystemString(_)
             | VarRef::CommonSelf(_)
             | VarRef::Unsupported(_) => return false,
         }
@@ -163,6 +177,11 @@ impl VariableStore {
     /// String variable `S[n]`.
     pub fn string(&self, n: u32) -> &str {
         self.strings.get(&n).map_or("", String::as_str)
+    }
+
+    /// System string `n`.
+    pub fn system_string(&self, n: u32) -> &str {
+        self.system_strings.get(&n).map_or("", String::as_str)
     }
 
     /// Stores `value` in the string variable `raw` refers to; false if `raw`
@@ -328,6 +347,8 @@ mod tests {
         assert_eq!(VarRef::decode(2_099_999), VarRef::Normal(99_999));
         assert_eq!(VarRef::decode(3_000_000), VarRef::String(0));
         assert_eq!(VarRef::decode(9_000_002), VarRef::System(2));
+        assert_eq!(VarRef::decode(9_900_033), VarRef::SystemString(33));
+        assert_eq!(VarRef::decode(9_100_000), VarRef::Unsupported(9_100_000));
         assert_eq!(VarRef::decode(1_600_000), VarRef::CommonSelf(0));
         assert_eq!(VarRef::decode(1_600_099), VarRef::CommonSelf(99));
         for raw in [1_000_000, 1_600_100, 2_100_000, 9_180_007, i32::MAX] {
