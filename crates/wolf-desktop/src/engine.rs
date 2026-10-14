@@ -15,8 +15,9 @@ use wolf_core::{
 };
 use wolf_parsers::{WolfMap, WolfTileSet};
 use wolf_render::{
-    Camera2D, Color, FrameBuffer, RenderEntity, Scene, Texture, TileMapView, apply_screen_tone,
-    event_entities, render_choices, render_dialog, render_pictures, render_scene,
+    Camera2D, Color, FrameBuffer, RenderEntity, Scene, Texture, TileMapView, apply_map_zoom,
+    apply_screen_tone, event_entities, render_choices, render_dialog, render_pictures,
+    render_scene,
 };
 
 use crate::asset_loader::{AssetLoader, LoadedGame, MapAssets, load_picture_texture};
@@ -349,8 +350,9 @@ impl EngineHost {
 
     /// Composites the current state into [`EngineHost::framebuffer`]: the
     /// map's events as shown by their active page, and the player, which is
-    /// drawn over events on its own row; then the pictures, in ascending ID;
-    /// then the message and choice windows, if any.
+    /// drawn over events on its own row, zoomed and toned; then the
+    /// pictures, in ascending ID; then the message and choice windows, if
+    /// any.
     pub fn render(&mut self) {
         let (variables, map_id) = (&self.events.world.variables, self.events.map_id);
         let mut entities = event_entities(
@@ -383,6 +385,8 @@ impl EngineHost {
             &scene,
             self.clear_color,
         );
+        let zoom = &self.events.world.map_zoom;
+        apply_map_zoom(&mut self.framebuffer, zoom.center(), zoom.percent());
         apply_screen_tone(
             &mut self.framebuffer,
             self.events.world.screen_tone.offsets(),
@@ -1326,31 +1330,36 @@ mod tests {
 
     #[test]
     fn sample_game_title_event_waits_for_the_hero_spin() {
-        // TitleMap event 0 (autorun; map events' autorun is not run by the
-        // runner yet, so it is started here): line 62 spins the hero with
-        // eight right turns two frames apart, then jumps in place; line 63
-        // (202) waits for the route, line 64 waits 7 frames, line 66 talks.
+        // TitleMap event 0 "Title Event" is autorun (trigger 1): it starts
+        // by itself on the first tick. "Start" (line 54) moves to
+        // SampleMapA; line 60 zooms the map to 200 % around (160, 120) over
+        // 10 frames (290 target 2); line 62 spins the hero with eight right
+        // turns two frames apart, then jumps in place; line 63 (202) waits
+        // for the route, line 64 waits 7 frames, line 66 talks; line 70
+        // zooms back to 100 %.
         let Some(mut host) = sample_host() else {
             return;
         };
         host.transfer(0, 10, 7).unwrap();
-        let commands = host.map.events[0].pages[0].commands.clone();
-        let scope = wolf_core::EventScope {
-            map_id: 0,
-            event_id: 0,
-        };
-        host.events.interpreter.start(scope, &commands);
+        assert!(!host.events.is_busy(), "nothing runs before the first tick");
         let mut route_ticks = Vec::new();
         let mut turned_at = 0;
         let mut first_message = None;
+        let mut zoomed_at = None;
         let mut facing = host.player.facing;
-        for tick in 0..200 {
-            // Confirm every other tick picks "Start" on the title menu.
+        let mut completed = false;
+        for tick in 0..2_000 {
+            // Confirm every other tick picks "Start" on the title menu and
+            // dismisses the messages.
             host.input = InputSnapshot {
                 action: tick % 2 == 0,
                 ..InputSnapshot::default()
             };
             host.step();
+            if tick == 0 {
+                assert!(host.events.is_busy(), "the autorun event started");
+                assert_eq!(host.events.interpreter.event_id(), Some(0));
+            }
             if !host.events.world.routes_running.is_empty() {
                 route_ticks.push(tick);
             }
@@ -1358,11 +1367,20 @@ mod tests {
                 facing = host.player.facing;
                 turned_at = tick;
             }
-            if host.events.message().is_some() {
+            if first_message.is_none() && host.events.message().is_some() {
                 first_message = Some(tick);
+                assert_eq!(host.events.world.map_zoom.percent(), 200);
+            }
+            if zoomed_at.is_none() && host.events.world.map_zoom.percent() == 200 {
+                zoomed_at = Some(tick);
+            }
+            if !host.events.is_busy() {
+                completed = true;
                 break;
             }
         }
+        assert!(completed, "the title event ends");
+        assert_eq!(host.events.map_id, 1, "Start moved to SampleMapA");
         let route_end = *route_ticks.last().expect("the hero's route ran") + 1;
         // The jump at speed 3 keeps the route going 12 frames after the
         // last turn (and its 2-frame wait), and so the event waiting.
@@ -1376,7 +1394,18 @@ mod tests {
             first_message >= route_end + 7,
             "message on tick {first_message}, route ended on tick {route_end}"
         );
-        assert!(!host.skipped.iter().any(|c| c.opcode == 202), "202 is run");
+        // The zoom took its 10 frames, and was undone at the end.
+        let zoomed_at = zoomed_at.expect("the map zoomed in");
+        assert!(zoomed_at < route_end, "zoomed on tick {zoomed_at}");
+        assert_eq!(host.events.world.map_zoom.percent(), 100);
+        assert!(
+            host.skipped.is_empty(),
+            "skipped: {:?}",
+            host.skipped
+                .iter()
+                .map(|c| host.describe(c))
+                .collect::<Vec<_>>()
+        );
     }
 
     #[test]
