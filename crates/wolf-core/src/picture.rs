@@ -543,18 +543,23 @@ pub mod picture_field {
 ///   cell or laid-out text ([`Picture::base_size`]);
 /// - "Scale (Not 100)": the width scale, or the height scale when the width
 ///   scale is 100;
-/// - "Picture in Use?": 1.
+/// - "Picture in Use?": 1;
+/// - "String Display Done?": -1 for file and window pictures (set only by the string picture, is clear).
 ///
-/// `None` (not answered) for mouse hover, "String Display Done?", the free
-/// transform corners and later fields, and for sizes the host cannot
-/// measure (no [`PictureMetrics`], or an image that does not load).
+/// `None` (not answered) for mouse hover (a hit test at the mouse
+/// position), a string picture's "String Display Done?" (its
+/// letters shown so far against its length,; gradual display is
+/// not modelled), the free transform corners and later fields, and for
+/// sizes the host cannot measure (no [`PictureMetrics`], or an image that
+/// does not load).
 pub fn picture_info(
     picture: Option<&Picture>,
     field: i32,
     metrics: Option<&dyn PictureMetrics>,
 ) -> Option<i32> {
     use picture_field::{
-        ANGLE, HEIGHT, IN_USE, OPACITY, PATTERN, SCALE, SCALE_HEIGHT, SCALE_WIDTH, WIDTH, X, Y,
+        ANGLE, HEIGHT, IN_USE, OPACITY, PATTERN, SCALE, SCALE_HEIGHT, SCALE_WIDTH, STRING_DONE,
+        WIDTH, X, Y,
     };
     let Some(picture) = picture else {
         return Some(if field == IN_USE { 0 } else { -1 });
@@ -571,6 +576,10 @@ pub fn picture_info(
         SCALE if look.zoom_width != FULL_PERCENT => look.zoom_width,
         SCALE => look.zoom_height,
         IN_USE => 1,
+        STRING_DONE => match picture.source {
+            PictureSource::Text(_) => return None,
+            PictureSource::File(_) | PictureSource::Window { .. } => -1,
+        },
         SCALE_WIDTH => look.zoom_width,
         SCALE_HEIGHT => look.zoom_height,
         _ => return None,
@@ -903,7 +912,8 @@ mod tests {
         assert_eq!(read(SCALE), Some(75));
         assert_eq!(read(IN_USE), Some(1));
         assert_eq!(read(picture_field::MOUSE_HOVER), None);
-        assert_eq!(read(picture_field::STRING_DONE), None);
+        // Not a string picture.
+        assert_eq!(read(picture_field::STRING_DONE), Some(-1));
     }
 
     #[test]
@@ -940,6 +950,10 @@ mod tests {
         assert_eq!(size(2), (None, None), "image not measured");
         // Two lines, the widest 4 characters.
         assert_eq!(size(3), (Some(32), Some(16)));
+        // "String Display Done?": -1 unless a string picture, whose
+        // gradual display is not modelled.
+        let done = |id| info(&pictures, id, picture_field::STRING_DONE);
+        assert_eq!((done(1), done(3), done(4)), (Some(-1), None, Some(-1)));
         // 120 x 200 % and 33 x 50 %, truncated.
         assert_eq!(size(4), (Some(240), Some(16)));
         assert_eq!(picture_info(pictures.get(1), WIDTH, None), None);

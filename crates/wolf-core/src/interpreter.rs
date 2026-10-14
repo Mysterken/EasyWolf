@@ -37,6 +37,7 @@ use crate::common_event::{CommonEventDef, CommonEvents, MAX_NUMBER_ARGS, MAX_STR
 use crate::database::{Databases, DbAddress, DbCell, DbKind};
 use crate::input::InputSnapshot;
 use crate::key_input::KeyInput;
+use crate::map_info::{CharacterLookup, MapInfo};
 use crate::message::display_text_with;
 use crate::parallel::NO_MAP_EVENT;
 use crate::party::Party;
@@ -228,8 +229,9 @@ pub struct EventWorld {
     pub common_selves: CommonSelves,
     pub pictures: Pictures,
     pub random: SeededRandom,
-    /// The leader's tile, updated by the host each tick (command 124).
-    pub leader_tile: (i32, i32),
+    /// The map and its characters as command 124 reads them, taken by the
+    /// [`crate::EventRunner`] before the events run.
+    pub map_info: MapInfo,
     /// The `SysDataBase` BGM list row playing, set by the host (command 124
     /// "Playing BGM Number"); `None` reads as -1.
     pub playing_bgm: Option<i32>,
@@ -732,7 +734,7 @@ impl EventInterpreter {
             common_selves,
             pictures,
             random,
-            leader_tile,
+            map_info,
             playing_bgm,
             metrics,
             screen_tone,
@@ -856,7 +858,9 @@ impl EventInterpreter {
                 },
                 OPCODE_VARIABLE_PLUS => {
                     let sources = InfoSources {
-                        leader_tile: *leader_tile,
+                        map: map_info,
+                        this_event: Some(event.scope.event_id).filter(|&id| id != NO_MAP_EVENT),
+                        common_event: frame.common_event,
                         playing_bgm: *playing_bgm,
                         pictures,
                         metrics: metrics.get(),
@@ -2468,7 +2472,12 @@ fn picture_command(
 
 /// What command 124 reads from besides variables.
 struct InfoSources<'a> {
-    leader_tile: (i32, i32),
+    map: &'a MapInfo,
+    /// The map event whose scope the command runs in (Game.exe's
+    /// interpreter; `None` for a common event a trigger started).
+    this_event: Option<u32>,
+    /// The common event the command is in.
+    common_event: Option<u32>,
     playing_bgm: Option<i32>,
     pictures: &'a Pictures,
     metrics: Option<&'a dyn PictureMetrics>,
@@ -2485,8 +2494,6 @@ mod info_flags {
     pub const KNOWN: i32 = 0xFF11;
 }
 
-/// The character the leader is in command 124's character form.
-const INFO_LEADER: i32 = -2;
 /// An indirect 124 destination below the references names `V[n]`.
 const NORMAL_VARIABLE_BASE: i32 = 2_000_000;
 
@@ -2496,8 +2503,8 @@ const NORMAL_VARIABLE_BASE: i32 = 2_000_000;
 /// the reference to write (a value below 1,000,000 is `V[n]`). CE 63 halves
 /// a picture's size with `/=` (header `0x4400`).
 ///
-/// Skipped (false): other header bits, and what [`info_value`] does not
-/// answer.
+/// Sources other than 1..4 write nothing. Skipped (false):
+/// other header bits, and what [`info_value`] does not answer.
 fn apply_info_operation(
     command: &EventCommand,
     scope: &mut Scope<'_>,
@@ -2509,7 +2516,12 @@ fn apply_info_operation(
     if header & !info_flags::KNOWN != 0 {
         return false;
     }
-    let Some(value) = info_value((header >> 12) & 0x0F, rest, scope, sources) else {
+    let source = (header >> 12) & 0x0F;
+    // Sources 0 and 5..15 leave the handler without a write.
+    if !(1..=4).contains(&source) {
+        return true;
+    }
+    let Some(value) = info_value(source, rest, scope, sources) else {
         return false;
     };
     let target = if header & info_flags::DEST_INDIRECT != 0 {
@@ -2535,43 +2547,76 @@ fn apply_info_operation(
 
 /// The value command 124 reads for source `source` (header bits 12..16,
 /// Game.exe table) from arguments `args` (those after the
-/// header):
+/// header; the field is read as is):
 ///
-/// - `1` character `[char, field]`: only the leader (`-2`), fields `0` / `1`
-///   the tile X / Y and `2` / `3` the precise X / Y in half tiles (Sample
-///   Game "Random Encounter"; editor list "X Position (Standard); Y Position
-///   (Standard); X Position (Precise); Y Position (Precise)"; provisional,
-///   the character fields are not confirmed);
-/// - `3` system information `[field]`: field `1` "Playing BGM Number (Only
-///   BGM Selected from `SysDB`)", the list row playing or -1 (Game.exe);
+/// - `1` character `[char, field]`: `char` is read as a
+///   reference twice (by the handler, then by the lookup), see
+///   [`MapInfo::character`]; no such character reads -1, else
+///   [`MapInfo::character_field`];
+/// - `3` system information `[field]`: `0`
+///   "Current Map ID", `1` "Playing BGM Number (Only BGM
+///   Selected from `SysDB`)" (the list row playing or -1), `14`
+///   "This Map Event ID (In Common, Caller's ID)" (the interpreter's, -1 outside a map event's scope), `15` / `16` the map's width
+///   / height, `17` "This Common Event ID" (-1 outside a common
+///   event); fields above 35 (and below 0) read 0;
 /// - `4` picture `[id, field]`, the ID read as a reference: [`picture_info`].
 ///
-/// `None` for the other sources and fields.
+/// `None` for source 2 (map position), the followers, and the
+/// fields that need state the core does not keep (BGS, sound positions and
+/// lengths, the mouse, the main event's ID and line, memory).
 fn info_value(
     source: i32,
     args: &[i32],
     scope: &Scope<'_>,
     sources: &InfoSources<'_>,
 ) -> Option<i32> {
+    let map = sources.map;
     match (source, args) {
-        (1, &[INFO_LEADER, field]) => {
-            let (x, y) = sources.leader_tile;
+        (1, &[character, field, ..]) => {
+            let id = scope.get_int(scope.get_int(character));
+            match map.character(id, sources.this_event) {
+                CharacterLookup::Found(found) => map.character_field(found, field),
+                CharacterLookup::Missing => Some(-1),
+                CharacterLookup::Follower => None,
+            }
+        }
+        (3, &[field, ..]) => {
+            let or_none = |id: Option<u32>| id.map_or(Some(-1), |id| i32::try_from(id).ok());
             match field {
-                0 => Some(x),
-                1 => Some(y),
-                2 => Some(x.saturating_mul(2)),
-                3 => Some(y.saturating_mul(2)),
+                system_field::MAP_ID => i32::try_from(map.map_id).ok(),
+                system_field::PLAYING_BGM => Some(sources.playing_bgm.unwrap_or(-1)),
+                system_field::THIS_EVENT => or_none(sources.this_event),
+                system_field::MAP_WIDTH => Some(map.size.0),
+                system_field::MAP_HEIGHT => Some(map.size.1),
+                system_field::THIS_COMMON_EVENT => or_none(sources.common_event),
+                _ if !(0..=system_field::LAST).contains(&field) => Some(0),
                 _ => None,
             }
         }
-        (3, &[1]) => Some(sources.playing_bgm.unwrap_or(-1)),
-        (4, &[id, field]) => picture_info(
+        (4, &[id, field, ..]) => picture_info(
             sources.pictures.get(scope.get_int(id)),
             field,
             sources.metrics,
         ),
         _ => None,
     }
+}
+
+/// Command 124 system information fields, in the editor's order ("Current
+/// Map ID; Playing BGM Number; Playing BGS Number; BGM Playback Position;
+/// BGS Playback Position; Current BGM Length; Current BGS Length; Mouse
+/// Left / Right / Middle Click; Mouse Wheel / X / Y Delta; Event ID at Mouse
+/// Position; This Map Event ID; Map Width; Map Height; This Common Event
+/// ID; Active Event ID; Active Event Line; ...").
+mod system_field {
+    pub const MAP_ID: i32 = 0;
+    pub const PLAYING_BGM: i32 = 1;
+    pub const THIS_EVENT: i32 = 14;
+    pub const MAP_WIDTH: i32 = 15;
+    pub const MAP_HEIGHT: i32 = 16;
+    pub const THIS_COMMON_EVENT: i32 = 17;
+    /// The last case of.
+    pub const LAST: i32 = 35;
 }
 
 /// Command 130's arguments: target, x, y, map ID, flags. Checked on the
@@ -4602,28 +4647,145 @@ mod tests {
         assert_eq!((sheet.divisions, sheet.pattern), ((2, 3), 2));
     }
 
-    #[test]
-    fn info_reads_the_leaders_tile() {
+    /// Map 3, 20 x 15 tiles: the hero on (7, 11) facing up; event 7 (the
+    /// running event, [`SCOPE`]) half a tile left of (5, 3) on page 1
+    /// (trigger 1, range 2 x 0); event 12 on (2, 2) with no page.
+    fn info_map() -> MapInfo {
+        use crate::contact::HalfPoint;
+        use crate::map_info::{CharacterInfo, EventInfo};
+        let event = |id, x, y, page| CharacterInfo {
+            position: HalfPoint { x, y },
+            direction: 4,
+            event: Some(EventInfo {
+                id,
+                page,
+                trigger: 1,
+                range: (2, 0),
+            }),
+        };
+        MapInfo {
+            map_id: 3,
+            size: (20, 15),
+            hero: CharacterInfo {
+                position: HalfPoint::of_tile(7, 11),
+                direction: 8,
+                event: None,
+            },
+            events: vec![event(7, 9, 6, Some(0)), event(12, 4, 4, None)],
+        }
+    }
+
+    /// Runs `commands` as event 7 on [`info_map`]; returns `V[0..n]` and the
+    /// indices of the commands skipped.
+    fn read_info(commands: &[EventCommand], n: i32) -> (Vec<i32>, Vec<usize>) {
         let mut world = EventWorld {
-            leader_tile: (7, 11),
+            map_info: info_map(),
             ..EventWorld::default()
         };
+        world.variables.set_int(SCOPE, 2_000_090, 12);
         let mut interpreter = EventInterpreter::new();
-        interpreter.start(
-            SCOPE,
-            &[
-                command(124, &[2_000_000, 4096, -2, 2]),
-                command(124, &[2_000_001, 4096, -2, 3]),
-                command(124, &[2_000_002, 4096, -2, 0]),
-                command(124, &[2_000_003, 4096, 5, 0]),
-            ],
-        );
+        interpreter.start(SCOPE, commands);
         interpreter.resume(NONE, &mut world);
-        let v = |n| world.variables.get_int(SCOPE, 2_000_000 + n);
-        assert_eq!((v(0), v(1), v(2), v(3)), (14, 22, 7, 0));
+        let values = (0..n)
+            .map(|i| world.variables.get_int(SCOPE, 2_000_000 + i))
+            .collect();
         let skipped = interpreter.take_unsupported();
-        assert_eq!(skipped.len(), 1);
-        assert_eq!((skipped[0].opcode, skipped[0].index), (124, 3));
+        (values, skipped.iter().map(|s| s.index).collect())
+    }
+
+    #[test]
+    fn info_reads_characters() {
+        let read =
+            |i: i32, character, field| command(124, &[2_000_000 + i, 0x1000, character, field]);
+        let (values, skipped) = read_info(
+            &[
+                // The hero: tile, precise position, direction (Sample Game
+                // "Random Encounter" reads fields 0 and 1).
+                read(0, -2, 0),
+                read(1, -2, 1),
+                read(2, -2, 2),
+                read(3, -2, 3),
+                read(4, -2, 5),
+                // This event (-1): its half-tile position truncates.
+                read(5, -1, 0),
+                read(6, -1, 1),
+                read(7, -1, 2),
+                read(8, -1, 10),
+                read(9, -1, 12),
+                read(10, -1, 13),
+                read(11, -1, 14),
+                read(12, -1, 15),
+                // Event 12 by reference (`V[90]`): no page.
+                read(13, 2_000_090, 12),
+                read(14, 2_000_090, 13),
+                // No event 99: -1; past the field switch: 0.
+                read(15, 99, 0),
+                read(16, -2, 31),
+                // Skipped: a follower, the hero's screen X.
+                read(17, -3, 0),
+                read(18, -2, 6),
+            ],
+            19,
+        );
+        assert_eq!(
+            values,
+            [
+                7, 11, 14, 22, 8, // hero
+                4, 3, 9, 7, 1, 1, 2, 0, // event 7
+                0, -1, // event 12
+                -1, 0, // missing, beyond
+                0, 0, // skipped
+            ]
+        );
+        assert_eq!(skipped, [17, 18]);
+    }
+
+    #[test]
+    fn info_reads_system_information() {
+        let read = |i: i32, field| command(124, &[2_000_000 + i, 0x3000, field]);
+        let (values, skipped) = read_info(
+            &[
+                read(0, 0),
+                read(1, 14),
+                read(2, 15),
+                read(3, 16),
+                read(4, 17),
+                read(5, 36),
+                // Playing BGS Number: not kept.
+                read(6, 2),
+                // Sources 0 and 5..15 write nothing.
+                command(124, &[2_000_007, 0x5000, 0]),
+            ],
+            8,
+        );
+        assert_eq!(values, [3, 7, 20, 15, -1, 0, 0, 0]);
+        assert_eq!(skipped, [6]);
+    }
+
+    #[test]
+    fn info_reads_the_caller_and_common_event() {
+        // CE 40 called by event 7 reads its caller's ID and its own.
+        let body = vec![
+            command(124, &[2_000_000, 0x3000, 14]),
+            command(124, &[2_000_001, 0x3000, 17]),
+            command(124, &[2_000_002, 0x1000, -1, 10]),
+        ];
+        let mut world = world_with(vec![test_common_event(40, "ce", 0, 0, None, body.clone())]);
+        world.map_info = info_map();
+        let world = run_to_end(&[command(210, &[500_040, 0])], world);
+        let v = |n| world.variables.get_int(SCOPE, 2_000_000 + n);
+        assert_eq!((v(0), v(1), v(2)), (7, 40, 7));
+        // A common event a trigger started has no map event: -1.
+        let mut world = EventWorld {
+            map_info: info_map(),
+            ..EventWorld::default()
+        };
+        let scope = crate::parallel::trigger_scope(3);
+        let mut interpreter = EventInterpreter::new();
+        interpreter.start(scope, &body);
+        interpreter.resume(NONE, &mut world);
+        let v = |n| world.variables.get_int(scope, 2_000_000 + n);
+        assert_eq!((v(0), v(1), v(2)), (-1, -1, -1));
     }
 
     /// Images 96 x 64; text 6 px per character, 12 px per line.

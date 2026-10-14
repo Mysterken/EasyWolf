@@ -31,7 +31,7 @@ pub const UNITS_PER_TILE: i32 = 2;
 pub const STEP_UNITS: i32 = 2;
 
 /// A position in Game.exe's half-tile units.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct HalfPoint {
     pub x: i32,
     pub y: i32,

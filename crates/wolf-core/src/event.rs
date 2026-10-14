@@ -14,6 +14,7 @@ use crate::input::InputSnapshot;
 use crate::interpreter::{
     ControlInput, EventInterpreter, EventWorld, InterpreterSignal, UnsupportedCommand,
 };
+use crate::map_info::{CharacterInfo, EventInfo, MapInfo};
 use crate::parallel::{ParallelCommonEvents, ParallelMapEvents, ParallelPage, trigger_scope};
 use crate::player::Player;
 use crate::variables::{Comparison, EventScope, VariableStore};
@@ -249,6 +250,52 @@ impl EventRunner {
         })
     }
 
+    /// The map and its characters as command 124 reads them: the
+    /// hero and each map event at Game.exe's position (the tile being
+    /// stepped to during a step), with the page each event shows.
+    ///
+    /// Provisional: Game.exe brings the event's shown page up to date when
+    /// field 12 reads it (with 1); the snapshot holds the page of
+    /// this tick's sync, so a condition changed earlier in the same tick is
+    /// not seen.
+    fn map_info(
+        &self,
+        player: &Player,
+        events: &[WolfMapEvent],
+        collision: &MapCollision<'_>,
+    ) -> MapInfo {
+        let size = |n: u32| i32::try_from(n).unwrap_or(i32::MAX);
+        let hero = CharacterInfo {
+            position: Self::hero_position(player),
+            direction: player.facing as u8,
+            event: None,
+        };
+        let events = self
+            .actors
+            .iter()
+            .zip(events)
+            .map(|(actor, event)| {
+                let page = actor.page.and_then(|i| event.pages.get(i));
+                CharacterInfo {
+                    position: actor.position(),
+                    direction: actor.body.facing as u8,
+                    event: Some(EventInfo {
+                        id: event.id,
+                        page: actor.page.filter(|_| page.is_some()),
+                        trigger: page.map_or(0, |p| p.trigger_type),
+                        range: page.map_or((0, 0), |p| (p.contact_width, p.contact_height)),
+                    }),
+                }
+            })
+            .collect();
+        MapInfo {
+            map_id: self.map_id,
+            size: (size(collision.map.width), size(collision.map.height)),
+            hero,
+            events,
+        }
+    }
+
     /// The hero's position in half tiles: its tile, or the tile it is
     /// stepping to (Game.exe moves the position when a step starts).
     fn hero_position(player: &Player) -> HalfPoint {
@@ -455,7 +502,7 @@ impl EventRunner {
         collision: &MapCollision<'_>,
     ) -> Option<InterpreterSignal> {
         self.sync_actors(events);
-        self.world.leader_tile = (player.tile_x, player.tile_y);
+        self.world.map_info = self.map_info(player, events, collision);
         let control = ControlInput::between(input, &self.previous);
         self.previous = *input;
         let active = i32::from(self.interpreter.is_running());
@@ -470,7 +517,7 @@ impl EventRunner {
             .parallel_events
             .tick(&pages, control, &mut self.world, self.map_id);
         self.move_hero(player, events, collision);
-        self.world.leader_tile = (player.tile_x, player.tile_y);
+        self.world.map_info = self.map_info(player, events, collision);
         self.world.routes_running = self.routes_running(events);
         // An open message or choice window takes its answer after the
         // hero's input, not here.
