@@ -46,7 +46,7 @@ use crate::picture::{
 use crate::picture_effect::PictureEffect;
 use crate::random::{RandomSource, SeededRandom};
 use crate::save::{DEFAULT_SAVE_PATH, Saves};
-use crate::screen::ScreenTone;
+use crate::screen::{MapZoom, ScreenTone};
 use crate::text_codes::{ExpandedText, expand, expand_values};
 use crate::transition::Transition;
 use crate::variables::{
@@ -104,8 +104,8 @@ pub const OPCODE_TRANSFER: u32 = 130;
 pub const OPCODE_SOUND: u32 = 140;
 /// Command 150: show, move or erase pictures (see [`picture_command`]).
 pub const OPCODE_PICTURE: u32 = 150;
-/// Command 290: picture, character, map or mask effects (only picture
-/// effects are decoded, see [`effect_command`]).
+/// Command 290: picture, character, map or mask effects (picture effects,
+/// see [`effect_command`], and the map's zoom, see [`map_zoom_command`]).
 pub const OPCODE_EFFECT: u32 = 290;
 /// Command 99: an editor checkpoint ("[Special] Checkpoint"). Game.exe's
 /// dispatcher has no case for it and moves on.
@@ -221,6 +221,9 @@ pub struct EventWorld {
     pub metrics: Metrics,
     /// The screen's color tone (command 151), ticked with the pictures.
     pub screen_tone: ScreenTone,
+    /// The map's zoom (command 290, target 2), ticked by the
+    /// [`crate::EventRunner`] before the events run.
+    pub map_zoom: MapZoom,
     /// The party's sprites (command 270).
     pub party: Party,
     /// A music change events asked for (command 140), taken by the host.
@@ -670,6 +673,7 @@ impl EventInterpreter {
             playing_bgm,
             metrics,
             screen_tone,
+            map_zoom,
             party,
             bgm_change,
             transition,
@@ -801,13 +805,18 @@ impl EventInterpreter {
                     }
                     None => false,
                 },
-                OPCODE_EFFECT => match effect_command(command, &scope) {
-                    Some(effect) => {
+                OPCODE_EFFECT => {
+                    if let Some(effect) = effect_command(command, &scope) {
                         pictures.apply(effect);
                         true
+                    } else if let Some([x, y, percent, frames]) = map_zoom_command(command, &scope)
+                    {
+                        map_zoom.change(x, y, percent, frames);
+                        true
+                    } else {
+                        false
                     }
-                    None => false,
-                },
+                }
                 OPCODE_DATABASE => apply_database_operation(command, &mut scope, databases),
                 OPCODE_TRANSFER => {
                     if let Some(signal) = transfer_signal(command) {
@@ -2097,6 +2106,36 @@ fn effect_command(command: &EventCommand, scope: &Scope<'_>) -> Option<PictureCo
         delay: ticks(7),
         action: PictureAction::Effect(effect),
     })
+}
+
+/// Header bits 0..4 of command 290: the map.
+const EFFECT_TARGET_MAP: i32 = 2;
+/// Header bits 4..12 of command 290: the effect type.
+const EFFECT_TYPE_MASK: i32 = 0xFF0;
+
+/// Command 290 on the map, resolved in `scope`: `[x, y, percent, frames]`
+/// for [`MapZoom::change`], or `None` for other targets. Confirmed in Game.exe
+/// (reached from the handler when header bits 0..4
+/// are `2`).
+///
+/// The map has one effect type, `0` (bits 4..12), the zoom; Game.exe does
+/// nothing for other types, which are reported here. `[header, frames, _,
+/// _, x, y, percent]`, each resolved as a reference: `(x, y)`
+/// the screen point the zoom is centered on, `percent` the zoom (100 actual
+/// size; below 1 taken as 1), `frames` the duration, passed to (x, y, percent, frames)` on the map object.
+/// Sample Game `TitleMap` event 0: `[2, 10, 0, 0, 160, 120, 200]`, then
+/// `[2, 10, 0, 0, 160, 120, 100]`.
+fn map_zoom_command(command: &EventCommand, scope: &Scope<'_>) -> Option<[i32; 4]> {
+    let args = &command.int_args;
+    let header = *args.first()?;
+    if header & 0x0F != EFFECT_TARGET_MAP || header & EFFECT_TYPE_MASK != 0 {
+        return None;
+    }
+    let value = |index: usize| args.get(index).map(|&raw| scope.get_int(raw));
+    let frames = value(1)?;
+    let percent = value(6)?.max(1);
+    let (x, y) = (value(4)?, value(5)?);
+    Some([x, y, percent, frames])
 }
 
 /// Command 150, resolved in `scope`: `None` for the forms not decoded.
@@ -4302,6 +4341,11 @@ mod tests {
             command(99, &[0]),
             // Character effects are not decoded.
             command(290, &[129, 0, -2, 0, 1, 0, 0]),
+            // The map's zoom: 200 % around V[66], 120, at once; a zoom
+            // below 1 % is 1 %. Map type 1 does not exist.
+            command(290, &[2, 0, 0, 0, 2_000_066, 120, 200]),
+            command(290, &[2, 0, 0, 0, 160, 120, -5]),
+            command(290, &[18, 0, 0, 0, 160, 120, 100]),
         ];
         let mut interpreter = EventInterpreter::new();
         interpreter.start(SCOPE, &commands);
@@ -4311,12 +4355,16 @@ mod tests {
         assert_eq!(picture(22).effects.offset(), (0, 0));
         assert_eq!(picture(21).effects.tint(), [509, -254, -254]);
         assert_eq!(picture(22).effects.tint(), [509, -254, -254]);
-        let skipped: Vec<u32> = interpreter
+        assert_eq!(
+            (world.map_zoom.center(), world.map_zoom.percent()),
+            ((160, 120), 1)
+        );
+        let skipped: Vec<(u32, usize)> = interpreter
             .take_unsupported()
             .iter()
-            .map(|c| c.opcode)
+            .map(|c| (c.opcode, c.index))
             .collect();
-        assert_eq!(skipped, [290]);
+        assert_eq!(skipped, [(290, 3), (290, 6)]);
     }
 
     #[test]

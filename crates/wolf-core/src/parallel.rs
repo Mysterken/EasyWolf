@@ -1,6 +1,7 @@
 //! Common events started by their trigger instead of a call: parallel ones
 //! run beside the main event every tick; autorun ones run as the main event
-//! ([`crate::EventRunner`] starts those).
+//! ([`crate::EventRunner`] starts those). Map events whose page has the
+//! "Parallel Process" trigger run the same way, see [`ParallelMapEvents`].
 //!
 //! Each parallel common event has its own interpreter, kept for the whole
 //! game: it runs the event from its first command while its trigger allows
@@ -20,6 +21,7 @@ use crate::interpreter::{
     ControlInput, EventInterpreter, EventWorld, InterpreterSignal, UnsupportedCommand,
 };
 use crate::variables::EventScope;
+use wolf_parsers::EventCommand;
 
 /// `EventScope::event_id` of a common event started by its trigger: there is
 /// no map event, so `1100000 + n` names variables no map event uses.
@@ -109,6 +111,103 @@ impl ParallelCommonEvents {
         self.runs
             .values_mut()
             .flat_map(EventInterpreter::take_unsupported)
+            .collect()
+    }
+}
+
+/// A map event page with the "Parallel Process" trigger (`trigger_type`
+/// 2) shown this tick: the event, the page's index and its commands.
+#[derive(Debug, Clone, Copy)]
+pub struct ParallelPage<'a> {
+    pub event_id: u32,
+    pub page: usize,
+    pub commands: &'a [EventCommand],
+}
+
+/// The map events whose active page runs in parallel, confirmed in Game.exe.
+///
+/// When an event switches to a page, the interpreters kept for
+/// it (a container keyed by event ID) are cleared; a page
+/// with trigger 2 gets a new one. Each frame the map update visits the events in map order: an idle
+/// interpreter (no command list) starts the page's
+/// commands again, then runs until it waits, shows a message or ends. This happens before the main event runs, and only while
+/// the event is not being erased (erasing is not
+/// modelled).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ParallelMapEvents {
+    /// The run of each event with a parallel page, by event ID: the page it
+    /// started with and its interpreter.
+    runs: BTreeMap<u32, (usize, EventInterpreter)>,
+}
+
+impl ParallelMapEvents {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Stops every run (a new map was loaded).
+    pub fn clear(&mut self) {
+        self.runs.clear();
+    }
+
+    /// Advances the parallel pages shown this tick, in `pages` order (map
+    /// order), in `map_id`'s scope. An event whose page changed since its
+    /// last tick starts over, and an event with no parallel page stops.
+    ///
+    /// Returns the first [`InterpreterSignal::MapTransfer`] requested; the
+    /// event goes on after it on the next tick. Messages and choice prompts
+    /// wait for confirm like the main event's, but are not shown.
+    pub fn tick(
+        &mut self,
+        pages: &[ParallelPage<'_>],
+        input: ControlInput,
+        world: &mut EventWorld,
+        map_id: u32,
+    ) -> Option<InterpreterSignal> {
+        self.runs
+            .retain(|id, (page, _)| pages.iter().any(|p| p.event_id == *id && p.page == *page));
+        let mut transfer = None;
+        for page in pages {
+            let (_, run) = self
+                .runs
+                .entry(page.event_id)
+                .or_insert_with(|| (page.page, EventInterpreter::new()));
+            if !run.is_running() {
+                let scope = EventScope {
+                    map_id,
+                    event_id: page.event_id,
+                };
+                run.start(scope, page.commands);
+            }
+            if let Some(signal @ InterpreterSignal::MapTransfer { .. }) = run.resume(input, world) {
+                transfer.get_or_insert(signal);
+            }
+        }
+        transfer
+    }
+
+    /// True while map event `event_id` runs its parallel page.
+    pub fn is_running(&self, event_id: u32) -> bool {
+        self.runs
+            .get(&event_id)
+            .is_some_and(|(_, run)| run.is_running())
+    }
+
+    /// The sound effects requested since the last call, by event ID, then
+    /// oldest first.
+    pub fn take_sounds(&mut self) -> Vec<SoundEffect> {
+        self.runs
+            .values_mut()
+            .flat_map(|(_, run)| run.take_sounds())
+            .collect()
+    }
+
+    /// The commands skipped since the last call, by event ID, then oldest
+    /// first.
+    pub fn take_unsupported(&mut self) -> Vec<UnsupportedCommand> {
+        self.runs
+            .values_mut()
+            .flat_map(|(_, run)| run.take_unsupported())
             .collect()
     }
 }
