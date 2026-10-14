@@ -7,8 +7,8 @@
 //!   edges and middle stretched to the window size (`WindowBase.png` is an
 //!   18 x 18 frame of 6-pixel cells); `<SQUARE>` is a plain rectangle
 //!   tinted by the picture's color;
-//! - text pictures: the built-in 8 x 8 font, each line aligned within the
-//!   text's box.
+//! - text pictures: the built-in 8 x 8 font, placed by their layout codes
+//!   and aligned as Game.exe does ([`crate::text_layout`]).
 //!
 //! Every picture is placed by its anchor, moved by its effect offset (shift
 //! and shake, command 290), and drawn with its opacity, its effect tint
@@ -20,12 +20,12 @@
 use std::collections::HashMap;
 
 use wolf_core::picture::{BlendMode, Picture, PictureSource, Pictures};
-use wolf_core::text_codes::{Align, ExpandedText};
+use wolf_core::text_codes::ExpandedText;
 
 use crate::color::Color;
-use crate::dialog::LINE_HEIGHT;
-use crate::font::{GLYPH_SIZE, draw_text};
+use crate::font::draw_char_scaled;
 use crate::framebuffer::FrameBuffer;
+use crate::text_layout::{TextLayout, layout};
 use crate::texture::{Rect, Texture};
 
 /// Window file name of a plain rectangle.
@@ -115,52 +115,36 @@ pub fn draw_picture(
             }
         }
         PictureSource::Text(text) => {
-            let (w, h) = text_size(text);
+            let laid_out = layout(text);
+            let (w, h) = (laid_out.width, laid_out.height);
             let (dx, dy) = picture.anchor.top_left_offset(to_i32(w), to_i32(h));
-            draw_text_box(dest, text, x + dx, y + dy, w, paint);
+            draw_text_box(dest, &laid_out, x + dx, y + dy, paint);
         }
     }
 }
 
-/// Width and height of `text` in the built-in font.
+/// Width and height of `text` in the built-in font, as laid out
+/// ([`crate::text_layout`]).
 pub fn text_size(text: &ExpandedText) -> (u32, u32) {
-    let columns = text
-        .lines
-        .iter()
-        .map(|line| line.text.chars().count())
-        .max()
-        .unwrap_or(0);
-    let width = u32::try_from(columns)
-        .unwrap_or(u32::MAX)
-        .saturating_mul(GLYPH_SIZE);
-    let lines = u32::try_from(text.lines.len()).unwrap_or(u32::MAX);
-    (width, lines.saturating_mul(LINE_HEIGHT))
+    let laid_out = layout(text);
+    (laid_out.width, laid_out.height)
 }
 
-fn draw_text_box(
-    dest: &mut FrameBuffer,
-    text: &ExpandedText,
-    x: i32,
-    y: i32,
-    width: u32,
-    paint: Paint,
-) {
+/// Draws the glyphs of `laid_out` with the text's top-left at `(x, y)`.
+fn draw_text_box(dest: &mut FrameBuffer, laid_out: &TextLayout, x: i32, y: i32, paint: Paint) {
     let color = Color {
         a: paint.opacity,
         ..paint.tinted(PICTURE_TEXT)
     };
-    for (row, line) in (0..).zip(&text.lines) {
-        let line_width = u32::try_from(line.text.chars().count())
-            .unwrap_or(u32::MAX)
-            .saturating_mul(GLYPH_SIZE);
-        let free = to_i32(width.saturating_sub(line_width));
-        let offset = match line.align {
-            Align::Left => 0,
-            Align::Center => free / 2,
-            Align::Right => free,
-        };
-        let line_y = y.saturating_add(row * to_i32(LINE_HEIGHT));
-        draw_text(dest, x.saturating_add(offset), line_y, &line.text, color);
+    for glyph in &laid_out.glyphs {
+        draw_char_scaled(
+            dest,
+            x.saturating_add(glyph.x),
+            y.saturating_add(glyph.y),
+            glyph.c,
+            glyph.scale,
+            color,
+        );
     }
 }
 
