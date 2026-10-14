@@ -84,29 +84,38 @@ impl Player {
         self.anim_tick = 0;
     }
 
-    /// Cancels a step started this tick (no progress yet), leaving the player
-    /// at rest on its tile. Steps already under way are left to complete.
-    pub fn cancel_step(&mut self) {
-        if self.is_moving && self.step_progress == 0 {
-            self.warp(self.tile_x, self.tile_y);
-        }
-    }
-
-    /// Advances the player by one 60 Hz tick.
+    /// Advances the player by one 60 Hz tick: [`Self::advance_step`], then
+    /// [`Self::walk`].
     pub fn tick<C: CollisionWorld>(&mut self, input: &InputSnapshot, collision: &C) {
         if self.is_moving && !self.advance_step() {
             return;
         }
+        self.walk(input, collision);
+    }
 
-        // At rest on a tile (possibly just arrived): start the next step if a
-        // direction is held, so a held key chains steps with no idle tick.
-        if let Some(direction) = input.direction() {
+    /// The input half of a tick: at rest on a tile (possibly just arrived),
+    /// starts the next step if a direction is held, so a held key chains
+    /// steps with no idle tick. Returns the tile the held direction faces
+    /// when the step straight there is blocked (Game.exe checks the
+    /// player-touch events there), even if
+    /// a diagonal then slides along the wall.
+    pub fn walk<C: CollisionWorld>(
+        &mut self,
+        input: &InputSnapshot,
+        collision: &C,
+    ) -> Option<(i32, i32)> {
+        let mut bumped = None;
+        if let Some(direction) = input.direction().filter(|_| !self.is_moving) {
+            let (dx, dy) = direction.to_delta();
+            if !collision.is_passable(self.tile_x, self.tile_y, direction) {
+                bumped = self.tile_x.checked_add(dx).zip(self.tile_y.checked_add(dy));
+            }
             self.try_step(direction, input.run, collision);
         }
         if !self.is_moving {
-            self.anim_index = 0;
-            self.anim_tick = 0;
+            self.reset_animation();
         }
+        bumped
     }
 
     /// Advances a step under way by one tick, with its walk animation.
@@ -484,25 +493,29 @@ mod tests {
     }
 
     #[test]
-    fn cancel_step_only_stops_a_step_not_yet_begun() {
+    fn walk_reports_the_tile_a_blocked_step_runs_into() {
         let world = Grid {
             width: 9,
             height: 9,
-            walls: Vec::new(),
+            walls: vec![(2, 1), (2, 2)],
         };
         let mut player = Player::new(1, 1);
-        ticks(&mut player, hold(Direction::Right), 1, &world);
-        assert_eq!((player.is_moving, player.step_progress), (true, 0));
-        player.cancel_step();
+        assert_eq!(player.walk(&hold(Direction::Right), &world), Some((2, 1)));
+        assert!(!player.is_moving);
+        // A diagonal into the wall slides down, and still reports the wall.
         assert_eq!(
-            (player.tile_x, player.target_x, player.is_moving),
-            (1, 1, false)
+            player.walk(&hold(Direction::DownRight), &world),
+            Some((2, 2))
         );
-        // Under way: left alone.
-        ticks(&mut player, hold(Direction::Right), 2, &world);
-        player.cancel_step();
-        assert!(player.is_moving);
-        assert_eq!(player.target_x, 2);
+        assert_eq!(
+            (player.is_moving, player.target_x, player.target_y),
+            (true, 1, 2)
+        );
+        // Mid-step the input is ignored.
+        assert_eq!(player.walk(&hold(Direction::Right), &world), None);
+        let mut free = Player::new(5, 5);
+        assert_eq!(free.walk(&hold(Direction::Up), &world), None);
+        assert!(free.is_moving);
     }
 
     #[test]

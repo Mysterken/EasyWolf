@@ -2449,6 +2449,7 @@ name = "wolf-core"
 version = "0.1.0"
 dependencies = [
  "pretty_assertions",
+ "regex",
  "wolf-parsers",
 ]
 

@@ -25,6 +25,10 @@
 //! Escapes not in the list, and value codes the caller cannot resolve, stay
 //! as written.
 
+use std::sync::LazyLock;
+
+use regex::{Captures, Regex};
+
 /// Value codes, resolved by the caller.
 const VALUE_CODES: [&str; 9] = [
     "v", "s", "sys", "sysS", "self", "cself", "udb", "cdb", "sdb",
@@ -242,6 +246,23 @@ pub fn expand_values(raw: &str, value: impl Fn(&str, &str) -> Option<String>) ->
     text
 }
 
+/// A regular expression pattern with its embedded values filled in, as
+/// command 112's operator 6 reads its right side:
+/// each `<<inner>>` (`inner` holding no `<` or `>`, found left to right
+/// with Game.exe's own `std::regex` `<<([^<>]+)>>`) is replaced by `inner`
+/// run through [`expand_values`], without the brackets.
+/// Everything else stays as written, so the pattern's own escapes (`\d`,
+/// `\\`) are not read as text codes.
+pub fn expand_regex_values(pattern: &str, value: impl Fn(&str, &str) -> Option<String>) -> String {
+    static EMBEDDED: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new("<<([^<>]+)>>").expect("a valid pattern"));
+    EMBEDDED
+        .replace_all(pattern, |caps: &Captures<'_>| {
+            expand_values(&caps[1], &value)
+        })
+        .into_owned()
+}
+
 /// One pass replacing every innermost value code (one whose argument holds
 /// no escape) that `value` resolves; `None` when nothing changed.
 fn substitute_values(text: &str, value: &dyn Fn(&str, &str) -> Option<String>) -> Option<String> {
@@ -374,6 +395,22 @@ mod tests {
             ("cdb", "18:15:0") => "DB".to_owned(),
             _ => return None,
         })
+    }
+
+    #[test]
+    fn regex_patterns_expand_values_inside_double_angle_brackets_only() {
+        // `<<([^<>]+)>>`, the brackets dropped.
+        assert_eq!(
+            expand_regex_values(r"^<<\v[1]>>-\d+-<<\cself[2]>>$", values),
+            r"^V1-\d+-C2$"
+        );
+        // Outside the brackets nothing is a text code.
+        assert_eq!(expand_regex_values(r"\v[1]\\", values), r"\v[1]\\");
+        // A `<` or `>` inside breaks the pair; unresolved codes stay.
+        assert_eq!(expand_regex_values("<<a<b>>", values), "<<a<b>>");
+        assert_eq!(expand_regex_values("<<a<<b>>", values), "<<ab");
+        assert_eq!(expand_regex_values(r"<<\q[0]>>", values), r"\q[0]");
+        assert_eq!(expand_regex_values("<<>>", values), "<<>>");
     }
 
     fn plain(raw: &str) -> String {
