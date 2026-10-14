@@ -841,8 +841,12 @@ impl EventInterpreter {
                     None => false,
                 },
                 OPCODE_SCREEN_TONE => match screen_tone_command(command, &scope) {
-                    Some((percent, frames)) => {
-                        screen_tone.change(percent, frames);
+                    Some((flash, percent, frames)) => {
+                        if flash {
+                            screen_tone.flash(percent, frames);
+                        } else {
+                            screen_tone.change(percent, frames);
+                        }
                         // Game.exe ends the event's turn after 151.
                         return None;
                     }
@@ -1903,32 +1907,29 @@ fn sound_command(command: &EventCommand, scope: &Scope<'_>, dbs: &Databases) -> 
     }))
 }
 
-/// Command 151 header bit: the second tone (drawn by
-/// `0xa1d7xx`), not decoded.
-const SCREEN_TONE_SECOND: i32 = 0x0100_0000;
+/// Command 151 header bit: "(Flash)".
+const SCREEN_TONE_FLASH: i32 = 0x0100_0000;
 
-/// Command 151, confirmed in Game.exe: `(percent, frames)`
-/// for [`ScreenTone::change`], or `None` for the forms not decoded.
+/// Command 151, confirmed in Game.exe:
+/// `(flash, percent, frames)`, for [`ScreenTone::flash`] when `flash`, else
+/// [`ScreenTone::change`]; `None` for the forms not decoded.
 ///
 /// `[colors, frames]`: bytes 0, 1, 2 of `colors` are red, green, blue in
 /// percent (Sample Game Dungeon event 3 dims to `0x281E1E`, red 30, green
 /// 30, blue 40, then back to `0x646464`). With three more arguments,
 /// `[header, frames, red, green, blue]`, the colors are references. The
-/// frames resolve as a reference. Bit 24 of the header selects a second
-/// tone, kept apart and drawn elsewhere; not decoded.
-fn screen_tone_command(command: &EventCommand, scope: &Scope<'_>) -> Option<([i32; 3], u32)> {
+/// frames resolve as a reference. Bit 24 of the header makes it a flash
+/// (the healing events' `0x0196C896`); both forms read the same way.
+fn screen_tone_command(command: &EventCommand, scope: &Scope<'_>) -> Option<(bool, [i32; 3], i32)> {
     let args = &command.int_args;
     let header = *args.first()?;
-    if header & SCREEN_TONE_SECOND != 0 {
-        return None;
-    }
-    let frames = u32::try_from(scope.get_int(*args.get(1)?)).unwrap_or(0);
+    let frames = scope.get_int(*args.get(1)?);
     let percent = match args[..] {
         [_, _] => [0, 8, 16].map(|shift| (header >> shift) & 0xFF),
         [_, _, red, green, blue] => [red, green, blue].map(|raw| scope.get_int(raw)),
         _ => return None,
     };
-    Some((percent, frames))
+    Some((header & SCREEN_TONE_FLASH != 0, percent, frames))
 }
 
 /// Command 270, confirmed in Game.exe, on the party's
@@ -3384,7 +3385,7 @@ mod tests {
         let (mut interpreter, mut world) = run(&commands);
         assert_eq!(interpreter.resume(NONE, &mut world), None, "turn ended");
         assert_eq!(interpreter.resume(NONE, &mut world), shown("after"));
-        for _ in 0..16 {
+        for _ in 0..17 {
             world.screen_tone.tick();
         }
         assert_eq!(world.screen_tone.offsets(), [-178, -178, -153]);
@@ -3396,14 +3397,26 @@ mod tests {
         let colors = command(151, &[0, 0, 2_000_000, 2_000_001, 2_000_002]);
         let mut world = run_to_end(&[colors], world);
         world.screen_tone.tick();
+        world.screen_tone.tick();
         assert_eq!(world.screen_tone.offsets(), [-255, 0, 127]);
-        // The second tone (bit 24) is skipped.
-        let mut interpreter = EventInterpreter::new();
-        interpreter.start(SCOPE, &[command(151, &[0x0196_C996, 20])]);
+        // Bit 24 flashes (SampleMapA event 1 "Innkeeper" line 4), leaving
+        // the tone, and ends the turn too.
+        let commands = [command(151, &[0x0196_C896, 20]), message("after")];
+        let (mut interpreter, mut world) = run(&commands);
+        assert_eq!(interpreter.resume(NONE, &mut world), None, "turn ended");
+        assert!(interpreter.take_unsupported().is_empty());
+        let mut flashed = ScreenTone::default();
+        flashed.flash([150, 200, 150], 20);
+        assert_eq!(world.screen_tone, flashed);
+        assert_eq!(interpreter.resume(NONE, &mut world), shown("after"));
+        // Its colors may be references as well.
         let mut world = EventWorld::default();
-        interpreter.resume(NONE, &mut world);
-        assert_eq!(interpreter.take_unsupported().len(), 1);
-        assert_eq!(world.screen_tone, ScreenTone::default());
+        world.variables.set_int(SCOPE, 2_000_000, 40);
+        let flash = command(151, &[0x0100_0000, 2_000_000, 100, 0, 50]);
+        let world = run_to_end(&[flash], world);
+        let mut flashed = ScreenTone::default();
+        flashed.flash([100, 0, 50], 40);
+        assert_eq!(world.screen_tone, flashed);
     }
 
     #[test]

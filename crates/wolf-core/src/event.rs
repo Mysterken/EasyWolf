@@ -296,16 +296,15 @@ impl EventRunner {
     /// Order: system variable 13 is set from the main event; the map's zoom
     /// advances and the map events with a parallel page run, in map order
     /// (both in Game.exe's map update, which runs before the
-    /// hero and the main event); then (provisional) the
-    /// parallel common events run (each sees the tick's presses; Sample
-    /// Game CE 126 stops the hero "for 1 frame, otherwise it may walk one
-    /// more step", so they run before the player moves; Game.exe runs its
-    /// parallel common event list after the main event, not modelled yet), then the main event or the player. Routes events gave
-    /// (command 201) start next, then map events move along their routes
-    /// every tick, after the player, also while an event runs, and so does
-    /// the hero on a forced route. Pictures advance last
-    /// ([`crate::picture::Pictures::tick`]), so a move started this tick
-    /// takes its first step this tick.
+    /// hero and the main event); then the main event or the player;
+    /// then the parallel common events, as Game.exe runs its list after the main interpreter (each
+    /// sees the tick's presses). Routes events gave (command 201) start
+    /// next, then map events move along their routes every tick, after the
+    /// player, also while an event runs, and so does the hero on a forced
+    /// route. Pictures advance last ([`crate::picture::Pictures::tick`]),
+    /// so a move started this tick takes its first step this tick, and the
+    /// screen tone and flash after them (after the parallel
+    /// common events).
     pub fn tick(
         &mut self,
         player: &mut Player,
@@ -327,9 +326,9 @@ impl EventRunner {
         let map_parallel = self
             .parallel_events
             .tick(&pages, control, &mut self.world, self.map_id);
+        let signal = self.tick_player(player, control, input, events, collision);
         let common_parallel = self.parallel.tick(control, &mut self.world, self.map_id);
         let background = map_parallel.or(common_parallel);
-        let signal = self.tick_player(player, control, input, events, collision);
         self.start_move_routes(events);
         self.tick_actors(player, events, collision);
         self.tick_hero(player, events, collision);

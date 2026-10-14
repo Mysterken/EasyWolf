@@ -1,10 +1,11 @@
-//! Screen color tone (command 151), confirmed in Game.exe, and map zoom (command 290, target 2;, see [`MapZoom`]).
+//! Screen color tone and flash (command 151), confirmed in Game.exe (stepped ), and map zoom
+//! (command 290, target 2;, see [`MapZoom`]).
 //!
 //! A tone is one offset per channel, red, green, blue: `-255` removes the
 //! channel, `0` leaves it, positive values brighten it. Command 151 gives
 //! each channel as a percentage `c` (100 unchanged) and stores
-//! `(c - 100) × 255 / 100`, truncated. The tone changes from its current
-//! value to the new one over the command's frames.
+//! `(c - 100) × 255 / 100`, truncated, in 16 bits. The tone changes from its
+//! current value to the new one over the command's frames + 1.
 //!
 //! Game.exe draws the map with `DxLib`'s draw brightness set to
 //! `255 + offset` (at most 255), then, for positive offsets, a second
@@ -13,27 +14,46 @@
 //! only pictures with negative IDs (Game.dat adjusted version 306 and
 //! later).
 //!
-//! Provisional: the per-frame easing (Game.exe keeps the start, target,
-//! remaining and total frames; the code that steps them was not located)
-//! follows 290's confirmed color change, `to - (to - from) × remaining /
-//! total`, the total being the command's frames + 1.
+//! With header bit 24, "(Flash)" in the editor, command 151 flashes the
+//! screen instead ([`ScreenTone::flash`]): it keeps the color
+//! `(c - 100) × 255 / 100 + 255` per channel and counts the flash's frames
+//! down; while frames remain, the frame fills the screen with
+//! that color (each channel clamped to 0..=255, `DrawBox`)
+//! alpha-blended at `remaining × 255 / total` (mode 1), after
+//! the map and pictures and before the message windows.
+//!
+//! Both live in the screen object (=).
+//! Each frame, after the main event and the parallel common events, its
+//! step eases the tone, `current = (start - target) × remaining
+//! / total + target`, before counting the frame, and counts the flash
+//! down; then the frame is drawn.
 
-/// The tone of the screen, eased over time.
+/// Command 151's tone and flash, as Game.exe keeps them (16-bit fields of
+/// the screen object).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ScreenTone {
-    current: [i32; 3],
-    from: [i32; 3],
-    to: [i32; 3],
-    /// Frames left of the change.
-    remaining: u32,
+    /// Drawn now.
+    current: [i16; 3],
+    /// The change's target.
+    target: [i16; 3],
+    /// The tone when the change was given.
+    start: [i16; 3],
+    /// Frames left; `-1` once the change is over.
+    remaining: i16,
     /// Frames of the whole change.
-    total: u32,
+    total: i16,
+    /// The flash's color, `255` per channel at 100 %.
+    flash_color: [i16; 3],
+    /// Flash frames left; drawn while above 0.
+    flash_remaining: i16,
+    /// Frames of the whole flash.
+    flash_total: i16,
 }
 
 impl ScreenTone {
     /// The offsets drawn this frame: red, green, blue.
     pub fn offsets(&self) -> [i32; 3] {
-        self.current
+        self.current.map(i32::from)
     }
 
     /// True when the screen is drawn as it is.
@@ -42,24 +62,59 @@ impl ScreenTone {
     }
 
     /// Starts changing to `percent` (red, green, blue, 100 unchanged) over
-    /// `frames + 1` frames, from the tone shown now.
-    pub fn change(&mut self, percent: [i32; 3], frames: u32) {
-        self.from = self.current;
-        self.to = percent.map(tone_offset);
-        self.total = frames.saturating_add(1);
+    /// `frames + 1` frames, from the tone shown now (bit 24
+    /// clear).
+    pub fn change(&mut self, percent: [i32; 3], frames: i32) {
+        self.start = self.current;
+        self.target = percent.map(tone_offset);
+        self.total = low16(frames).wrapping_add(1);
         self.remaining = self.total;
     }
 
-    /// Advances one frame.
-    pub fn tick(&mut self) {
-        if self.remaining == 0 {
-            return;
+    /// Starts a flash of `percent` (red, green, blue; 100 or more is full
+    /// intensity) fading out over `frames + 1` frames (bit 24
+    /// set). The tone is left as it is.
+    pub fn flash(&mut self, percent: [i32; 3], frames: i32) {
+        self.flash_color = percent.map(|c| tone_offset(c).wrapping_add(255));
+        self.flash_total = low16(frames).wrapping_add(1);
+        self.flash_remaining = self.flash_total;
+    }
+
+    /// The flash drawn this frame over the screen: its color and its alpha, or `None` when no flash shows.
+    pub fn flash_overlay(&self) -> Option<([u8; 3], u8)> {
+        if self.flash_remaining <= 0 {
+            return None;
         }
-        self.remaining -= 1;
-        let (remaining, total) = (i64::from(self.remaining), i64::from(self.total.max(1)));
-        for ((current, &from), &to) in self.current.iter_mut().zip(&self.from).zip(&self.to) {
-            let eased = i64::from(to) - (i64::from(to) - i64::from(from)) * remaining / total;
-            *current = i32::try_from(eased).unwrap_or(to);
+        let color = self
+            .flash_color
+            .map(|c| u8::try_from(c.clamp(0, 255)).unwrap_or(u8::MAX));
+        let alpha = i32::from(self.flash_remaining) * 255 / i32::from(self.flash_total).max(1);
+        Some((color, u8::try_from(alpha.clamp(0, 255)).unwrap_or(u8::MAX)))
+    }
+
+    /// Advances one frame (Game.exe counts by its frame-skip
+    /// divisor, 1 at full speed, not modelled).
+    pub fn tick(&mut self) {
+        if self.remaining >= 0 {
+            let (remaining, total) = (i32::from(self.remaining), i32::from(self.total));
+            for i in 0..3 {
+                let (start, target) = (i32::from(self.start[i]), i32::from(self.target[i]));
+                // Game.exe divides by a zero total (frames -1) and faults;
+                // the engine shows the target instead.
+                let eased = (start - target)
+                    .checked_mul(remaining)
+                    .and_then(|product| product.checked_div(total))
+                    .unwrap_or(0);
+                self.current[i] = low16(eased).wrapping_add(self.target[i]);
+            }
+            self.remaining = if self.remaining == 0 {
+                -1
+            } else {
+                (self.remaining - 1).max(0)
+            };
+        }
+        if self.flash_remaining > 0 {
+            self.flash_remaining -= 1;
         }
     }
 }
@@ -183,10 +238,15 @@ fn eased(to: i32, from: i32, remaining: i32, total: i32) -> i32 {
 }
 
 /// The offset command 151 stores for percentage `percent`:
-/// `(percent - 100) × 255 / 100`, truncated toward 0.
-pub fn tone_offset(percent: i32) -> i32 {
-    let offset = (i64::from(percent) - 100) * 255 / 100;
-    i32::try_from(offset).unwrap_or(if offset < 0 { i32::MIN } else { i32::MAX })
+/// `(percent - 100) × 255 / 100`, truncated toward 0, kept in 16 bits.
+pub fn tone_offset(percent: i32) -> i16 {
+    low16(percent.wrapping_sub(100).wrapping_mul(255) / 100)
+}
+
+/// The low 16 bits of `value`, as Game.exe's 16-bit stores keep them.
+fn low16(value: i32) -> i16 {
+    let [low, high, ..] = value.to_le_bytes();
+    i16::from_le_bytes([low, high])
 }
 
 #[cfg(test)]
@@ -255,6 +315,10 @@ mod tests {
         let mut tone = ScreenTone::default();
         tone.change([30, 30, 40], 15);
         assert!(tone.is_neutral(), "nothing changes before the first frame");
+        // The command's own frame shows the start: the original eases before it
+        // counts the frame.
+        tone.tick();
+        assert!(tone.is_neutral());
         tone.tick();
         assert_eq!(tone.offsets(), [-12, -12, -10]);
         for _ in 0..14 {
@@ -265,9 +329,53 @@ mod tests {
         assert_eq!(tone.offsets(), [-178, -178, -153]);
         tone.tick();
         assert_eq!(tone.offsets(), [-178, -178, -153], "the change is over");
-        // Back to 100 % from where it is.
+        // Back to 100 % from where it is: 0 frames still take two.
         tone.change([100; 3], 0);
         tone.tick();
+        assert_eq!(tone.offsets(), [-178, -178, -153]);
+        tone.tick();
+        assert!(tone.is_neutral());
+    }
+
+    #[test]
+    fn odd_frame_counts_and_16_bit_values() {
+        // Frames -1: a zero total, where Game.exe divides by zero; the
+        // engine shows the target.
+        let mut tone = ScreenTone::default();
+        tone.change([0; 3], -1);
+        tone.tick();
+        assert_eq!(tone.offsets(), [-255; 3]);
+        // Fewer frames leave a negative count: the tone stays.
+        tone.change([100; 3], -5);
+        tone.tick();
+        assert_eq!(tone.offsets(), [-255; 3]);
+        // Offsets are kept in 16 bits.
+        assert_eq!(tone_offset(25_800), -1, "65,535 in 16 bits");
+        assert_eq!(tone_offset(13_000), -32_641, "32,895 in 16 bits");
+    }
+
+    #[test]
+    fn flashes_fade_out_over_the_frames_plus_one() {
+        // SampleMapA event 1 "Innkeeper" line 4: `[0x0196C896, 20]`, a
+        // flash of 150 %, 200 %, 150 % over 20 frames.
+        let mut tone = ScreenTone::default();
+        tone.flash([150, 200, 150], 20);
+        assert!(tone.is_neutral(), "the tone is untouched");
+        assert_eq!(tone.flash_overlay(), Some(([255; 3], 255)));
+        // The command's frame is drawn after the step: 20 of 21 frames.
+        tone.tick();
+        assert_eq!(tone.flash_overlay(), Some(([255; 3], 242)));
+        for _ in 0..19 {
+            tone.tick();
+        }
+        assert_eq!(tone.flash_overlay(), Some(([255; 3], 12)));
+        tone.tick();
+        assert_eq!(tone.flash_overlay(), None, "over");
+        // Channels below 100 % darken the color, clamped at 0.
+        tone.flash([60, 0, 100], 0);
+        assert_eq!(tone.flash_overlay(), Some(([153, 0, 255], 255)));
+        tone.tick();
+        assert_eq!(tone.flash_overlay(), None, "0 frames show nothing");
         assert!(tone.is_neutral());
     }
 }

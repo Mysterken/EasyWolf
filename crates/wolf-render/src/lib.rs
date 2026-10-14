@@ -38,5 +38,5 @@ pub use texture::{Rect, Texture};
 pub use tilemap::{
     AUTOTILE_ROWS, BASE_TILESET_COLUMNS, StarFilter, TileMapView, render_autotile, render_layer,
 };
-pub use tone::apply_screen_tone;
+pub use tone::{apply_screen_flash, apply_screen_tone};
 pub use zoom::apply_map_zoom;
