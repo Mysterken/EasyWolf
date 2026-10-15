@@ -117,6 +117,10 @@ impl BlendMode {
     }
 }
 
+/// A free-transform picture's corners in Game.exe's slot order (
+/// X, Y): top-left, top-right, bottom-left, bottom-right.
+pub type Corners = [(i32, i32); 4];
+
 /// The interpolated part of a picture's state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PictureLook {
@@ -131,6 +135,9 @@ pub struct PictureLook {
     pub angle: i32,
     /// Red, green, blue percentages (100 unchanged).
     pub color: [i32; 3],
+    /// The four corners the image is stretched to (command 150 header bit
+    /// 26; file pictures only), in place of the position, zoom and angle.
+    pub free_transform: Option<Corners>,
 }
 
 impl Default for PictureLook {
@@ -143,13 +150,15 @@ impl Default for PictureLook {
             zoom_height: FULL_PERCENT,
             angle: 0,
             color: [FULL_PERCENT; 3],
+            free_transform: None,
         }
     }
 }
 
 impl PictureLook {
     /// `self` moved `elapsed / duration` of the way to `to`, each value
-    /// linearly, rounded toward `self`.
+    /// linearly, rounded toward `self`; corners as Game.exe draws them
+    /// ([`corners_toward`]).
     fn toward(&self, to: &Self, elapsed: u32, duration: u32) -> Self {
         let lerp = |a: i32, b: i32| {
             let step =
@@ -164,8 +173,31 @@ impl PictureLook {
             zoom_height: lerp(self.zoom_height, to.zoom_height),
             angle: lerp(self.angle, to.angle),
             color: [0, 1, 2].map(|i| lerp(self.color[i], to.color[i])),
+            free_transform: match (self.free_transform, to.free_transform) {
+                (Some(from), Some(dest)) => Some(corners_toward(from, dest, elapsed, duration)),
+                (_, dest) => dest,
+            },
         }
     }
+}
+
+/// Corners `elapsed / duration` of the way from `from` to `dest`, as the
+/// draw and the moves work them out:
+/// `dest + (from - dest) * remaining / duration` in integers, truncated
+/// toward zero, so rounding goes toward `dest`.
+fn corners_toward(from: Corners, dest: Corners, elapsed: u32, duration: u32) -> Corners {
+    let duration = i64::from(duration.max(1));
+    let remaining = (duration - i64::from(elapsed)).max(0);
+    let lerp = |a: i32, b: i32| {
+        let step = (i64::from(a) - i64::from(b)) * remaining / duration;
+        i32::try_from(i64::from(b) + step).unwrap_or(b)
+    };
+    [0, 1, 2, 3].map(|i| (lerp(from[i].0, dest[i].0), lerp(from[i].1, dest[i].1)))
+}
+
+/// `corners` moved by `(dx, dy)`, saturating.
+pub fn offset_corners(corners: Corners, (dx, dy): (i32, i32)) -> Corners {
+    corners.map(|(x, y)| (x.saturating_add(dx), y.saturating_add(dy)))
 }
 
 /// A picture on screen.
@@ -207,6 +239,97 @@ impl Picture {
     /// True while a move, fade or erase is under way.
     pub fn is_moving(&self) -> bool {
         self.motion.is_some()
+    }
+
+    /// Only file pictures take a free transform: Game.exe's text and
+    /// window shows never test header bit 26 (the show type switch sends them past), and a free-transform move
+    /// on them is a plain move (calls).
+    fn takes_free_transform(&self) -> bool {
+        matches!(self.source, PictureSource::File(_))
+    }
+
+    /// The corners a picture that is not free-transformed starts a free
+    /// transform from: its anchored, zoomed box, as Game.exe's
+    /// free-transform move works it out for a picture that is not moving
+    /// (left, right, top, bottom). With `w`, `h` the cell zoomed, the box's
+    /// top-left is the position less `(w/2, h/2)` (center), `(0, h)`
+    /// (bottom-left), `(w, 0)` (top-right, and the centered-top and
+    /// centered-bottom anchors, which take this branch too) or `(w, h)`
+    /// (bottom-right); at resolution multiplier 1 () the far
+    /// edges get half a pixel more; each edge is truncated toward zero.
+    ///
+    /// Provisional: a picture caught mid-move starts from its current
+    /// look and anchor here (Game.exe also eases the box between the old
+    /// and new anchors); without `metrics` (or an image that
+    /// does not load) the cell counts as empty.
+    fn box_corners(&self, metrics: Option<&dyn PictureMetrics>) -> Corners {
+        let (width, height) = metrics.and_then(|m| self.base_size(m)).unwrap_or((0, 0));
+        let look = &self.look;
+        let zoomed = |size: i32, percent: i32| f64::from(size) * f64::from(percent) / 100.0;
+        let (w, h) = (
+            zoomed(width, look.zoom_width),
+            zoomed(height, look.zoom_height),
+        );
+        let (dx, dy) = match self.anchor {
+            Anchor::TopLeft => (0.0, 0.0),
+            Anchor::Center => (w * 0.5, h * 0.5),
+            Anchor::BottomLeft => (0.0, h),
+            Anchor::TopRight | Anchor::TopCenter | Anchor::BottomCenter => (w, 0.0),
+            Anchor::BottomRight => (w, h),
+        };
+        let (left, top) = (f64::from(look.x) - dx, f64::from(look.y) - dy);
+        let (right, bottom) = (left + w + 0.5, top + h + 0.5);
+        let (left, top, right, bottom) = (
+            trunc_to_i32(left),
+            trunc_to_i32(top),
+            trunc_to_i32(right),
+            trunc_to_i32(bottom),
+        );
+        [(left, top), (right, top), (left, bottom), (right, bottom)]
+    }
+
+    /// Ends a free transform for a show without one (Game.exe):
+    /// the position, current and target, becomes the middle of the current
+    /// corners (their sum times 0.25, truncated).
+    fn end_free_transform(&mut self) {
+        let Some(corners) = self.look.free_transform else {
+            return;
+        };
+        let (x, y) = corner_middle(corners);
+        let clear = |look: &mut PictureLook| {
+            look.x = x;
+            look.y = y;
+            look.free_transform = None;
+        };
+        clear(&mut self.look);
+        if let Some(motion) = &mut self.motion {
+            clear(&mut motion.from);
+            clear(&mut motion.to);
+        }
+    }
+
+    /// Command 124 fields 13..=20 (Game.exe): one
+    /// corner coordinate, `dest + (start - dest) * remaining / duration`
+    /// in floating point then truncated (the draw truncates first, so the
+    /// two can differ by one mid-move), or -1 without a free transform.
+    fn corner_field(&self, index: usize) -> i32 {
+        let pick = |corners: Corners| {
+            let (x, y) = corners[index / 2];
+            if index.is_multiple_of(2) { x } else { y }
+        };
+        let Some(dest) = self.target().free_transform.map(pick) else {
+            return -1;
+        };
+        let Some((motion, start)) = self
+            .motion
+            .and_then(|m| m.from.free_transform.map(|from| (m, pick(from))))
+        else {
+            return dest;
+        };
+        let duration = f64::from(motion.duration.max(1));
+        let remaining = f64::from(motion.duration.saturating_sub(motion.elapsed));
+        let value = f64::from(dest) + (f64::from(start) - f64::from(dest)) * remaining / duration;
+        trunc_to_i32(value)
     }
 
     /// Changes the look to `to` over `duration` ticks (at once for 0).
@@ -264,15 +387,21 @@ pub struct PictureChange {
     pub zoom_height: Keep<i32>,
     pub angle: Keep<i32>,
     pub color: Keep<[i32; 3]>,
+    /// Free transform corners (header bit 26): replace the position, zoom
+    /// and angle of a file picture; `relative` adds them to the current
+    /// corners. Other pictures take `x` and `y` instead.
+    pub free_transform: Keep<Corners>,
     pub link_to_scroll: bool,
     /// Ticks the change takes.
     pub duration: u32,
 }
 
 impl PictureChange {
-    /// `look` with this change's values.
-    fn apply_to(&self, look: &PictureLook) -> PictureLook {
+    /// `look` with this change's values; the position stays when
+    /// `positions` is false (a free transform: Game.exe's setters leave alone).
+    fn apply_to(&self, look: &PictureLook, positions: bool) -> PictureLook {
         let position = |current: i32, value: Keep<i32>| match (value, self.relative) {
+            _ if !positions => current,
             (Some(value), true) => current.saturating_add(value),
             (Some(value), false) => value,
             (None, _) => current,
@@ -285,6 +414,7 @@ impl PictureChange {
             zoom_height: self.zoom_height.unwrap_or(look.zoom_height),
             angle: self.angle.unwrap_or(look.angle),
             color: self.color.unwrap_or(look.color),
+            free_transform: look.free_transform,
         }
     }
 }
@@ -346,8 +476,19 @@ impl Pictures {
         self.shown.iter().map(|(&id, picture)| (id, picture))
     }
 
-    /// Runs `command` now, or queues it for its delay.
+    /// Runs `command` now, or queues it for its delay, without image
+    /// sizes ([`Pictures::apply_measured`]).
     pub fn apply(&mut self, command: PictureCommand) {
+        self.apply_measured(command, None);
+    }
+
+    /// Runs `command` now, or queues it for its delay. `metrics` sizes the
+    /// box a picture starts a free transform from.
+    pub fn apply_measured(
+        &mut self,
+        command: PictureCommand,
+        metrics: Option<&dyn PictureMetrics>,
+    ) {
         if command.delay > 0 && command.action != PictureAction::ResetDelay {
             self.pending.push((command.delay, command));
             return;
@@ -360,12 +501,12 @@ impl Pictures {
         match command.action {
             PictureAction::Show { source, change } => {
                 for id in lo..=hi {
-                    self.show(id, source.clone(), &change);
+                    self.show(id, source.clone(), &change, metrics);
                 }
             }
             PictureAction::Move(change) => {
                 for picture in self.shown.range_mut(lo..=hi).map(|(_, p)| p) {
-                    move_picture(picture, &change);
+                    move_picture(picture, &change, metrics);
                 }
             }
             PictureAction::Erase { duration } => {
@@ -398,15 +539,34 @@ impl Pictures {
 
     /// Shows picture `id`. A picture already shown under that ID changes
     /// from its current look; a new one fades in from transparent over the
-    /// change's duration (provisional, not confirmed).
-    fn show(&mut self, id: i32, source: PictureSource, change: &PictureChange) {
+    /// change's duration (provisional, not confirmed), its free transform
+    /// corners in place at once (Game.exe sets both ends).
+    ///
+    /// Over a picture shown before, a free transform starts from the old
+    /// picture's box or corners; a show without one ends it
+    /// ([`Picture::end_free_transform`]).
+    fn show(
+        &mut self,
+        id: i32,
+        source: PictureSource,
+        change: &PictureChange,
+        metrics: Option<&dyn PictureMetrics>,
+    ) {
         let mut picture = match self.shown.remove(&id) {
             Some(mut picture) => {
-                move_picture(&mut picture, change);
+                if change.free_transform.is_none() {
+                    picture.end_free_transform();
+                } else if picture.look.free_transform.is_none() {
+                    picture.look.free_transform = Some(picture.box_corners(metrics));
+                }
+                picture.source = source.clone();
+                move_picture(&mut picture, change, metrics);
                 picture
             }
             None => {
-                let full = change.apply_to(&PictureLook::default());
+                let mut full =
+                    change.apply_to(&PictureLook::default(), change.free_transform.is_none());
+                full.free_transform = change.free_transform;
                 let mut picture = Picture {
                     source: source.clone(),
                     anchor: change.anchor.unwrap_or_default(),
@@ -431,9 +591,14 @@ impl Pictures {
         self.shown.insert(id, picture);
     }
 
-    /// Advances one tick: delayed commands whose time came run, then every
-    /// motion steps, and finished erases are removed.
+    /// Advances one tick without image sizes ([`Pictures::tick_measured`]).
     pub fn tick(&mut self) {
+        self.tick_measured(None);
+    }
+
+    /// Advances one tick: delayed commands whose time came run (sized by
+    /// `metrics`), then every motion steps, and finished erases are removed.
+    pub fn tick_measured(&mut self, metrics: Option<&dyn PictureMetrics>) {
         let mut due = Vec::new();
         self.pending.retain_mut(|(remaining, command)| {
             *remaining = remaining.saturating_sub(1);
@@ -446,7 +611,7 @@ impl Pictures {
         });
         for mut command in due {
             command.delay = 0;
-            self.apply(command);
+            self.apply_measured(command, metrics);
         }
         self.shown.retain(|_, picture| !picture.tick());
     }
@@ -454,7 +619,28 @@ impl Pictures {
 
 /// Applies a move's settings: anchor, blend and pattern at once, the look
 /// over the duration.
-fn move_picture(picture: &mut Picture, change: &PictureChange) {
+///
+/// Free transform (Game.exe): the corners start from the current
+/// ones, or from the picture's box ([`Picture::box_corners`]) when it was
+/// not free-transformed; relative corners are added to the current ones.
+/// A move without corners keeps a free transform, its corners going on to
+/// the same target over the new duration.
+fn move_picture(
+    picture: &mut Picture,
+    change: &PictureChange,
+    metrics: Option<&dyn PictureMetrics>,
+) {
+    let corners = change
+        .free_transform
+        .filter(|_| picture.takes_free_transform());
+    let start = corners.map(|_| {
+        let start = picture
+            .look
+            .free_transform
+            .unwrap_or_else(|| picture.box_corners(metrics));
+        picture.look.free_transform = Some(start);
+        start
+    });
     if let Some(anchor) = change.anchor {
         picture.anchor = anchor;
     }
@@ -464,9 +650,40 @@ fn move_picture(picture: &mut Picture, change: &PictureChange) {
     if let Some(pattern) = change.pattern {
         picture.pattern = pattern;
     }
-    let to = change.apply_to(&picture.target());
+    let mut to = change.apply_to(&picture.target(), corners.is_none());
+    if let (Some(corners), Some(start)) = (corners, start) {
+        to.free_transform = Some(if change.relative {
+            [0, 1, 2, 3].map(|i| {
+                (
+                    start[i].0.saturating_add(corners[i].0),
+                    start[i].1.saturating_add(corners[i].1),
+                )
+            })
+        } else {
+            corners
+        });
+    }
     picture.transition(to, change.duration);
     picture.erasing = false;
+}
+
+/// The middle of `corners`: each coordinate's sum over 4, truncated toward
+/// zero (Game.exe's `(sum + (sum >> 31 & 3)) >> 2`).
+fn corner_middle(corners: Corners) -> (i32, i32) {
+    let middle = |pick: fn(&(i32, i32)) -> i32| {
+        let sum: i64 = corners.iter().map(|c| i64::from(pick(c))).sum();
+        i32::try_from(sum / 4).unwrap_or(0)
+    };
+    (middle(|c| c.0), middle(|c| c.1))
+}
+
+/// `value` truncated toward zero, saturating at `i32`'s bounds (NaN is 0),
+/// as Game.exe's `cvttsd2si` casts.
+fn trunc_to_i32(value: f64) -> i32 {
+    // `as` from a float truncates and saturates, which is the intent.
+    #[allow(clippy::cast_possible_truncation)]
+    let truncated = value as i32;
+    truncated
 }
 
 /// Pixel sizes the engine cannot work out alone: the host loads the images
@@ -530,6 +747,10 @@ pub mod picture_field {
     pub const STRING_DONE: i32 = 10;
     pub const SCALE_WIDTH: i32 = 11;
     pub const SCALE_HEIGHT: i32 = 12;
+    /// Free transform corners: top-left X, Y (13, 14), top-right (15, 16),
+    /// bottom-left (17, 18), bottom-right (19, 20).
+    pub const TOP_LEFT_X: i32 = 13;
+    pub const BOTTOM_RIGHT_Y: i32 = 20;
 }
 
 /// What field `field` of command 124 reads from `picture` (`None`: no
@@ -537,19 +758,24 @@ pub mod picture_field {
 /// up, the original reads the field):
 ///
 /// - no picture: `0` for "Picture in Use?", `-1` for every other field;
-/// - X, Y, opacity, angle, scales: the current (interpolated) values;
+/// - X, Y, opacity, angle, scales: the current (interpolated) values; X
+///   and Y of a free-transform picture are the middle of its current
+///   corners (cases 0 and 1: the four truncated corners
+///   summed, over 4);
 /// - width and height: a window's size times its target zoom / 100,
 ///   truncated; for files and text the unscaled size of the loaded image
 ///   cell or laid-out text ([`Picture::base_size`]);
 /// - "Scale (Not 100)": the width scale, or the height scale when the width
 ///   scale is 100;
 /// - "Picture in Use?": 1;
+/// - 13..=20, the free transform corners ([`Picture::corner_field`]): -1
+///   when the picture has none (clear);
 /// - "String Display Done?": -1 for file and window pictures (set only by the string picture, is clear).
 ///
 /// `None` (not answered) for mouse hover (a hit test at the mouse
 /// position), a string picture's "String Display Done?" (its
 /// letters shown so far against its length,; gradual display is
-/// not modelled), the free transform corners and later fields, and for
+/// not modelled), fields after 20, and for
 /// sizes the host cannot measure (no [`PictureMetrics`], or an image that
 /// does not load).
 pub fn picture_info(
@@ -558,16 +784,17 @@ pub fn picture_info(
     metrics: Option<&dyn PictureMetrics>,
 ) -> Option<i32> {
     use picture_field::{
-        ANGLE, HEIGHT, IN_USE, OPACITY, PATTERN, SCALE, SCALE_HEIGHT, SCALE_WIDTH, STRING_DONE,
-        WIDTH, X, Y,
+        ANGLE, BOTTOM_RIGHT_Y, HEIGHT, IN_USE, OPACITY, PATTERN, SCALE, SCALE_HEIGHT, SCALE_WIDTH,
+        STRING_DONE, TOP_LEFT_X, WIDTH, X, Y,
     };
     let Some(picture) = picture else {
         return Some(if field == IN_USE { 0 } else { -1 });
     };
     let look = &picture.look;
+    let (x, y) = look.free_transform.map_or((look.x, look.y), corner_middle);
     Some(match field {
-        X => look.x,
-        Y => look.y,
+        X => x,
+        Y => y,
         WIDTH => picture.size(metrics?)?.0,
         HEIGHT => picture.size(metrics?)?.1,
         PATTERN => picture.pattern,
@@ -582,6 +809,9 @@ pub fn picture_info(
         },
         SCALE_WIDTH => look.zoom_width,
         SCALE_HEIGHT => look.zoom_height,
+        TOP_LEFT_X..=BOTTOM_RIGHT_Y => {
+            picture.corner_field(usize::try_from(field - TOP_LEFT_X).unwrap_or(0))
+        }
         _ => return None,
     })
 }
@@ -957,5 +1187,208 @@ mod tests {
         // 120 x 200 % and 33 x 50 %, truncated.
         assert_eq!(size(4), (Some(240), Some(16)));
         assert_eq!(picture_info(pictures.get(1), WIDTH, None), None);
+    }
+
+    const QUAD: Corners = [(0, 0), (40, 0), (0, 30), (40, 30)];
+
+    fn free(corners: Corners, duration: u32) -> PictureChange {
+        PictureChange {
+            free_transform: Some(corners),
+            duration,
+            ..PictureChange::default()
+        }
+    }
+
+    fn corner_fields(pictures: &Pictures, id: i32) -> Vec<Option<i32>> {
+        (13..=20).map(|field| info(pictures, id, field)).collect()
+    }
+
+    #[test]
+    fn a_new_free_transform_picture_fades_in_with_its_corners_in_place() {
+        let mut pictures = Pictures::new();
+        pictures.apply(PictureCommand {
+            ids: (1, 1),
+            delay: 0,
+            action: PictureAction::Show {
+                source: file("Picture/A.png"),
+                change: free(QUAD, 4),
+            },
+        });
+        let picture = pictures.get(1).unwrap();
+        assert_eq!(picture.look.free_transform, Some(QUAD));
+        assert_eq!(picture.look.opacity, 0);
+        assert_eq!(
+            corner_fields(&pictures, 1),
+            [0, 0, 40, 0, 0, 30, 40, 30].map(Some)
+        );
+        // X and Y: the middle of the corners.
+        assert_eq!(info(&pictures, 1, picture_field::X), Some(20));
+        assert_eq!(info(&pictures, 1, picture_field::Y), Some(15));
+        // A plain picture reads -1 there.
+        pictures.apply(show(2, 5, 5));
+        assert_eq!(corner_fields(&pictures, 2), [Some(-1); 8]);
+    }
+
+    #[test]
+    fn free_transform_moves_interpolate_every_corner_toward_the_target() {
+        let mut pictures = Pictures::new();
+        pictures.apply(PictureCommand {
+            ids: (1, 1),
+            delay: 0,
+            action: PictureAction::Show {
+                source: file("Picture/A.png"),
+                change: free(QUAD, 0),
+            },
+        });
+        let target = [(-3, 0), (43, 0), (0, 33), (40, 30)];
+        pictures.apply(moved(1, free(target, 2)));
+        pictures.tick();
+        // Drawn: `dest + (start - dest) * 1 / 2` in integers (toward the
+        // target); read by 124 in floating point, then truncated.
+        let picture = pictures.get(1).unwrap();
+        assert_eq!(
+            picture.look.free_transform,
+            Some([(-2, 0), (42, 0), (0, 32), (40, 30)])
+        );
+        assert_eq!(
+            corner_fields(&pictures, 1),
+            [-1, 0, 41, 0, 0, 31, 40, 30].map(Some)
+        );
+        pictures.tick();
+        assert_eq!(pictures.get(1).unwrap().look.free_transform, Some(target));
+        assert_eq!(
+            corner_fields(&pictures, 1),
+            [-3, 0, 43, 0, 0, 33, 40, 30].map(Some)
+        );
+    }
+
+    #[test]
+    fn a_picture_turned_free_transform_starts_from_its_box() {
+        let mut pictures = Pictures::new();
+        // 64 x 32 centered at (100, 50), zoomed 50 %: a 32 x 16 box.
+        pictures.apply(PictureCommand {
+            ids: (1, 1),
+            delay: 0,
+            action: PictureAction::Show {
+                source: file("Picture/A.png"),
+                change: PictureChange {
+                    anchor: Some(Anchor::Center),
+                    x: Some(100),
+                    y: Some(50),
+                    zoom_width: Some(50),
+                    zoom_height: Some(50),
+                    ..PictureChange::default()
+                },
+            },
+        });
+        let command = moved(1, free(QUAD, 4));
+        pictures.apply_measured(command, Some(&FixedMetrics));
+        let picture = pictures.get(1).unwrap();
+        // Far edges half a pixel further, truncated: 100 - 16 + 32 + 0.5.
+        assert_eq!(
+            picture.look.free_transform,
+            Some([(84, 42), (116, 42), (84, 58), (116, 58)])
+        );
+        assert_eq!(picture.target().free_transform, Some(QUAD));
+        // The position, zoom and angle stay.
+        assert_eq!((picture.target().x, picture.target().zoom_width), (100, 50));
+    }
+
+    #[test]
+    fn free_transform_boxes_follow_game_exe_anchor_rules() {
+        // The box a 64 x 32 picture at (100, 50) starts a 1-tick move from.
+        let start_box = |anchor| {
+            let mut pictures = Pictures::new();
+            pictures.apply(PictureCommand {
+                ids: (1, 1),
+                delay: 0,
+                action: PictureAction::Show {
+                    source: file("Picture/A.png"),
+                    change: PictureChange {
+                        anchor: Some(anchor),
+                        x: Some(100),
+                        y: Some(50),
+                        ..PictureChange::default()
+                    },
+                },
+            });
+            pictures.apply_measured(moved(1, free(QUAD, 1)), Some(&FixedMetrics));
+            pictures.get(1).unwrap().look.free_transform.unwrap()
+        };
+        let corners = |(l, t), (r, b)| [(l, t), (r, t), (l, b), (r, b)];
+        assert_eq!(start_box(Anchor::TopLeft), corners((100, 50), (164, 82)));
+        assert_eq!(start_box(Anchor::BottomLeft), corners((100, 18), (164, 50)));
+        assert_eq!(start_box(Anchor::TopRight), corners((36, 50), (100, 82)));
+        assert_eq!(start_box(Anchor::BottomRight), corners((36, 18), (100, 50)));
+        // The centered-top and -bottom anchors take the top-right branch.
+        assert_eq!(start_box(Anchor::TopCenter), corners((36, 50), (100, 82)));
+        assert_eq!(
+            start_box(Anchor::BottomCenter),
+            corners((36, 50), (100, 82))
+        );
+    }
+
+    #[test]
+    fn plain_moves_keep_free_transform_and_plain_shows_end_it() {
+        let mut pictures = Pictures::new();
+        let show_free = PictureCommand {
+            ids: (1, 1),
+            delay: 0,
+            action: PictureAction::Show {
+                source: file("Picture/A.png"),
+                change: free(QUAD, 0),
+            },
+        };
+        pictures.apply(show_free);
+        pictures.apply(moved(
+            1,
+            PictureChange {
+                x: Some(500),
+                opacity: Some(100),
+                ..PictureChange::default()
+            },
+        ));
+        let picture = pictures.get(1).unwrap();
+        assert_eq!(picture.look.free_transform, Some(QUAD));
+        assert_eq!(picture.look.opacity, 100);
+        assert_eq!(info(&pictures, 1, picture_field::X), Some(20));
+        // A show without corners: the position becomes their middle.
+        pictures.apply(PictureCommand {
+            ids: (1, 1),
+            delay: 0,
+            action: PictureAction::Show {
+                source: file("Picture/A.png"),
+                change: PictureChange::default(),
+            },
+        });
+        let picture = pictures.get(1).unwrap();
+        assert_eq!(picture.look.free_transform, None);
+        assert_eq!((picture.look.x, picture.look.y), (20, 15));
+        assert_eq!(corner_fields(&pictures, 1), [Some(-1); 8]);
+    }
+
+    #[test]
+    fn text_and_window_pictures_move_instead_of_taking_corners() {
+        let mut pictures = Pictures::new();
+        let text = crate::text_codes::expand("Hi", |_, _| None);
+        pictures.apply(PictureCommand {
+            ids: (1, 1),
+            delay: 0,
+            action: PictureAction::Show {
+                source: PictureSource::Text(text),
+                change: PictureChange::default(),
+            },
+        });
+        pictures.apply(moved(
+            1,
+            PictureChange {
+                x: Some(12),
+                y: Some(34),
+                ..free(QUAD, 0)
+            },
+        ));
+        let picture = pictures.get(1).unwrap();
+        assert_eq!(picture.look.free_transform, None);
+        assert_eq!((picture.look.x, picture.look.y), (12, 34));
     }
 }
