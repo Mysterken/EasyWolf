@@ -53,7 +53,7 @@ pub use parallel::{NO_MAP_EVENT, ParallelCommonEvents};
 pub use picture::{Anchor, BlendMode, Picture, PictureLook, PictureSource, Pictures};
 pub use player::{DEFAULT_SPRINT_TICKS, DEFAULT_WALK_TICKS, Player};
 pub use random::{RandomSource, SeededRandom};
-pub use save::{SaveFiles, Saves};
+pub use save::{MemorySaves, SaveData, SaveFiles, Saves};
 pub use string_command::{
     SpeechRequest, StringHost, StringServices, TextInput, TextInputAnswer, TextInputRequest,
 };

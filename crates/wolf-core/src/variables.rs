@@ -277,6 +277,11 @@ impl CommonSelves {
     pub fn int(&self, id: u32, n: usize) -> i32 {
         self.get(id).map_or(0, |cself| cself.int(n))
     }
+
+    /// Every common event's set ever written, in no particular order.
+    pub fn iter(&self) -> impl Iterator<Item = (u32, &CommonSelf)> {
+        self.by_event.iter().map(|(&id, cself)| (id, cself))
+    }
 }
 
 /// Comparison operators of command 111 and page start conditions, by code.

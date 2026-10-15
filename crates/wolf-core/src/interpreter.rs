@@ -7,7 +7,8 @@
 //! state), background music (140), the screen color tone (151), the
 //! party's sprites (270), transition settings (160) and transitions (161,
 //! 162), erasing events (173), move routes (201), waits for every move
-//! route (202) and reading saved variables (221).
+//! route (202), saving and loading (220) and reading and writing saved
+//! variables (221, 222).
 //!
 //! Branches are flat command runs, nested by `branch_depth`. A condition or
 //! choice at depth `d` is followed, at depth `d`, by its case markers (`401`
@@ -50,12 +51,13 @@ use crate::picture::{
 };
 use crate::picture_effect::PictureEffect;
 use crate::random::{RandomSource, SeededRandom};
-use crate::save::{DEFAULT_SAVE_PATH, Saves};
+use crate::save::{DEFAULT_SAVE_PATH, SaveData, Saves};
 use crate::screen::{MapZoom, ScreenTone};
 use crate::string_command::{
     SpecialSources, StringServices, TextInput, TextInputAnswer, TextInputRequest, decode_file,
     encode_file, may_save_to, run_special_command,
 };
+use crate::system_info::is_read_only_system;
 use crate::text_codes::{ExpandedText, expand, expand_regex_values, expand_values};
 use crate::transition::{ScreenTransition, Transition};
 use crate::variables::{
@@ -130,8 +132,19 @@ pub const OPCODE_EXECUTE_TRANSITION: u32 = 162;
 pub const OPCODE_MOVE_ROUTE: u32 = 201;
 /// Command 202: wait until no character runs a move route of command 201.
 pub const OPCODE_WAIT_ROUTES: u32 = 202;
+/// Command 220: save or load the game (see
+/// [`EventInterpreter::resume`]).
+pub const OPCODE_SAVE_LOAD: u32 = 220;
 /// Command 221: read a variable from a save file without loading it.
 pub const OPCODE_READ_SAVE: u32 = 221;
+/// Command 222: write a variable into a save file.
+pub const OPCODE_WRITE_SAVE: u32 = 222;
+/// Command 220 modes (`int_args[0]`, read as written): "Save; Load;
+/// Replay".
+const SAVE_MODE_SAVE: i32 = 0;
+const SAVE_MODE_LOAD: i32 = 1;
+/// Command 222 adds this to the frame's command count.
+const WRITE_SAVE_COMMAND_COST: u64 = 10;
 /// Command 211: mark a map event to start, or reserve a common event to run
 /// as the next main event.
 pub const OPCODE_RESERVE_EVENT: u32 = 211;
@@ -430,6 +443,15 @@ pub enum InterpreterSignal {
         choices: Vec<String>,
         cancel: ChoiceCancel,
     },
+    /// Command 220 loaded a save: the variables, common self
+    /// variables and party are restored and the event has ended; the host
+    /// moves the hero to `map_id` at `(x, y)`, facing `direction` (numpad).
+    GameLoaded {
+        map_id: u32,
+        x: i32,
+        y: i32,
+        direction: u8,
+    },
     /// Command 130. The host moves `target` (`-1` the hero), then calls
     /// [`EventInterpreter::resume`] again to continue the event.
     MapTransfer {
@@ -458,6 +480,9 @@ pub struct EventInterpreter {
     /// Commands run so far, list ends included (Game.exe counts every pass
     /// of its loop).
     executed: u64,
+    /// Runs a parallel page or common event (Game.exe's), where
+    /// command 220 cannot load.
+    parallel: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -649,6 +674,14 @@ impl Scope<'_> {
 impl EventInterpreter {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// An interpreter for a parallel page or common event.
+    pub fn parallel() -> Self {
+        Self {
+            parallel: true,
+            ..Self::default()
+        }
     }
 
     pub fn is_running(&self) -> bool {
@@ -1148,6 +1181,67 @@ impl EventInterpreter {
                     }
                     false
                 }
+                OPCODE_WRITE_SAVE => {
+                    if write_save_command(command, &scope, saves) {
+                        self.executed = self.executed.saturating_add(WRITE_SAVE_COMMAND_COST);
+                        return None;
+                    }
+                    false
+                }
+                OPCODE_SAVE_LOAD => match command.int_args[..] {
+                    [SAVE_MODE_SAVE, file, ..] => {
+                        let (slot, path) = save_target(&scope, file);
+                        // The frame's own common self variables are in
+                        // `common_selves` too.
+                        let data = SaveData {
+                            variables: variables.clone(),
+                            common_selves: common_selves.clone(),
+                            party: party.clone(),
+                            map_id: map_info.map_id,
+                            position: (map_info.hero.position.x / 2, map_info.hero.position.y / 2),
+                            direction: map_info.hero.direction,
+                            bgm_number: *playing_bgm,
+                            bgm_file: variables
+                                .system_string(SYSTEM_STRING_PLAYING_BGM)
+                                .to_owned(),
+                        };
+                        saves.save(slot, &path, &data);
+                        return None;
+                    }
+                    [SAVE_MODE_LOAD, _, ..] if self.parallel => {
+                        // an error window; nothing loads.
+                        report(&mut self.unsupported, &mut self.reported, command, location);
+                        return None;
+                    }
+                    [SAVE_MODE_LOAD, file, ..] => {
+                        let (slot, path) = save_target(&scope, file);
+                        // A missing save loads nothing; the turn ends.
+                        let data = saves.load(slot, &path)?;
+                        let signal = InterpreterSignal::GameLoaded {
+                            map_id: data.map_id,
+                            x: data.position.0,
+                            y: data.position.1,
+                            direction: data.direction,
+                        };
+                        let music = load_music(&data, databases);
+                        let number = data.bgm_number;
+                        restore_save(data, variables, common_selves, party);
+                        let (number, file) = match &music {
+                            BgmChange::Play { file, .. } => (number, file.clone()),
+                            BgmChange::Stop { .. } => (None, String::new()),
+                        };
+                        record_playing_bgm(playing_bgm, variables, number, &file);
+                        audio_requests.push(AudioRequest::Bgm(music));
+                        // the screen freezes and a
+                        // transition (162) starts; the main event's list is
+                        // cleared (= 0`).
+                        screen_transition.prepare();
+                        screen_transition.execute(transition);
+                        self.running = None;
+                        return Some(signal);
+                    }
+                    _ => false,
+                },
                 OPCODE_WAIT => {
                     let ticks = command
                         .int_args
@@ -2692,15 +2786,86 @@ fn read_save_command(command: &EventCommand, scope: &mut Scope<'_>, saves: &Save
         .get(3)
         .is_some_and(|flags| flags & READ_SAVE_INDIRECT != 0);
     let var = if indirect { scope.get_int(var) } else { var };
-    let (slot, path) = match scope.get_string(file) {
-        Some(path) => (0, save_path(path)),
-        None => (scope.get_int(file), DEFAULT_SAVE_PATH.to_owned()),
-    };
+    let (slot, path) = save_target(scope, file);
     if scope.get_string(dest).is_some() {
         scope.set_string(dest, &saves.string(slot, &path, var))
     } else {
         scope.set_int(dest, saves.int(slot, &path, var))
     }
+}
+
+/// The save file of a 220 / 221 / 222 `file` argument: a string names the
+/// file (slot 0), cleaned ([`save_path`]); otherwise its value is the slot
+/// of `Save/SaveData<nn>.sav`.
+fn save_target(scope: &Scope<'_>, file: i32) -> (i32, String) {
+    match scope.get_string(file) {
+        Some(path) => (0, save_path(path)),
+        None => (scope.get_int(file), DEFAULT_SAVE_PATH.to_owned()),
+    }
+}
+
+/// Command 222 (Game.exe ): `[value, file, var, flags]`,
+/// as 221 with the value written instead of read: a string `value` writes
+/// its text into string variable `var`, any other its number
+/// ([`Saves::set_int`]: only into a save that exists, never a self
+/// variable). Not modelled, as for 221: 's refusal of files
+/// outside the game folder.
+fn write_save_command(command: &EventCommand, scope: &Scope<'_>, saves: &Saves) -> bool {
+    let [value, file, var, ..] = command.int_args[..] else {
+        return false;
+    };
+    let indirect = command
+        .int_args
+        .get(3)
+        .is_some_and(|flags| flags & READ_SAVE_INDIRECT != 0);
+    let var = if indirect { scope.get_int(var) } else { var };
+    let (slot, path) = save_target(scope, file);
+    match scope.get_string(value) {
+        Some(text) => saves.set_string(slot, &path, var, &text),
+        None => saves.set_int(slot, &path, var, scope.get_int(value)),
+    };
+    true
+}
+
+/// The music a loaded save plays: its BGM list row, else its file at
+/// 100 %, else none.
+fn load_music(data: &SaveData, dbs: &Databases) -> BgmChange {
+    let play = |file: String, volume, pitch| BgmChange::Play {
+        file,
+        volume,
+        pitch,
+        fade: 0,
+        start: 0,
+        pan: 0,
+    };
+    match data
+        .bgm_number
+        .and_then(|n| list_entry(dbs, BGM_LIST_TYPE, n))
+    {
+        Some((file, volume, pitch)) => play(file, volume, pitch),
+        None if !data.bgm_file.is_empty() => play(data.bgm_file.clone(), 100, 100),
+        None => BgmChange::Stop { fade: 0 },
+    }
+}
+
+/// Puts a loaded save's state into the world: its variables (the
+/// read-only system variables the host sets are kept), every common
+/// event's self variables and the party.
+fn restore_save(
+    data: SaveData,
+    vars: &mut VariableStore,
+    common_selves: &mut CommonSelves,
+    party: &mut Party,
+) {
+    let mut loaded = data.variables;
+    for (&n, &value) in &vars.system {
+        if is_read_only_system(n) {
+            loaded.system.insert(n, value);
+        }
+    }
+    *vars = loaded;
+    *common_selves = data.common_selves;
+    *party = data.party;
 }
 
 /// A file name from a string variable, as Game.exe cleans it: the `\`
@@ -4646,19 +4811,21 @@ mod tests {
         assert_eq!(interpreter.take_unsupported(), []);
     }
 
-    /// `Save/System.sav` holding the number 4 and the string "Slot 4" in
-    /// every variable; the names of the files read are logged.
+    /// `Save/System.sav` holding `V[0] = 4` and `S[0] = "Slot 4"`; the
+    /// names of the files read are logged.
     struct SystemSav(std::cell::RefCell<Vec<String>>);
 
     impl crate::save::SaveFiles for SystemSav {
-        fn int(&self, file: &str, _var: i32) -> Option<i32> {
+        fn read(&self, file: &str) -> Option<Vec<u8>> {
             self.0.borrow_mut().push(file.to_owned());
-            (file == "Save/System.sav").then_some(4)
+            let mut data = SaveData::default();
+            data.variables.globals.insert(0, 4);
+            data.variables.strings.insert(0, "Slot 4".to_owned());
+            (file == "Save/System.sav").then(|| data.to_bytes())
         }
 
-        fn string(&self, file: &str, _var: i32) -> Option<String> {
-            self.0.borrow_mut().push(file.to_owned());
-            (file == "Save/System.sav").then(|| "Slot 4".to_owned())
+        fn write(&self, _file: &str, _bytes: &[u8]) -> bool {
+            false
         }
     }
 
@@ -5820,5 +5987,134 @@ mod tests {
         interpreter.resume(NONE, &mut world);
         let quiet = interpreter.take_sounds();
         assert_eq!((quiet[0].volume, quiet[0].pitch), (0.0, 1.0));
+    }
+
+    /// `S[5] = name`, as CE 131 keeps the file name in `C[5]`.
+    fn save_name(name: &str) -> EventCommand {
+        EventCommand {
+            str_args: vec![WolfString::new(name)],
+            ..command(122, &[3_000_005, 0])
+        }
+    }
+
+    #[test]
+    fn saves_written_read_back_and_loaded() {
+        // CE 131 "Execute Save Menu": 220 [0, C5] saves, 222 [C12, C5, V0]
+        // writes into it, 221 reads it back, 220 [1, C5] loads it.
+        let memory = crate::save::MemorySaves::new();
+        let mut world = EventWorld {
+            saves: Saves::new(Rc::new(memory.clone())),
+            ..EventWorld::default()
+        };
+        world.databases.system = Some(crate::test_support::test_system_database());
+        world.map_info.map_id = 2;
+        world.map_info.hero.position = crate::contact::HalfPoint::of_tile(3, 4);
+        world.map_info.hero.direction = 6;
+        world.party.insert(1, "CharaChip/hero.png");
+        world.set_playing_bgm(Some(1), "BGM/Battle.ogg");
+        world.variables.set_int(SCOPE, 2_000_001, 7);
+        world.variables.set_int(SCOPE, 2_000_009, 42);
+        world.variables.set_string(3_000_002, "inn");
+        let commands = [
+            save_name("Save/Slot.sav"),
+            command(220, &[0, 3_000_005]),
+            command(222, &[2_000_009, 3_000_005, 2_000_000, 0]),
+            command(221, &[2_000_010, 3_000_005, 2_000_000, 0]),
+            command(221, &[3_000_003, 3_000_005, 3_000_002, 0]),
+            // Slot 3 has no save: nothing written, 0 read.
+            command(222, &[2_000_009, 3, 2_000_000, 0]),
+            command(221, &[2_000_011, 3, 2_000_000, 0]),
+            // Self variables are never written.
+            command(222, &[2_000_009, 3_000_005, 1_100_000, 0]),
+        ];
+        let mut world = run_to_end(&commands, world);
+        assert_eq!(v(&world, 10), 42, "222 wrote V[0], 221 read it");
+        assert_eq!(world.variables.string(3), "inn");
+        assert_eq!(v(&world, 11), 0);
+        assert!(memory.file("Save/SaveData03.sav").is_none());
+        let saved = SaveData::from_bytes(&memory.file("Save/Slot.sav").unwrap()).unwrap();
+        assert_eq!(
+            (
+                saved.map_id,
+                saved.position,
+                saved.direction,
+                saved.bgm_number
+            ),
+            (2, (3, 4), 6, Some(1))
+        );
+        assert_eq!(saved.variables.self_vars.len(), 0);
+        // Change the world, then load: the saved state comes back, the
+        // event ends, the screen freezes and fades, the music returns.
+        world.variables.set_int(SCOPE, 2_000_001, 0);
+        world.party.erase_all();
+        world.audio_requests.clear();
+        let mut interpreter = EventInterpreter::new();
+        interpreter.start(
+            SCOPE,
+            &[
+                save_name("Save/Slot.sav"),
+                command(220, &[1, 3_000_005]),
+                add(1, 100),
+            ],
+        );
+        assert_eq!(
+            interpreter.resume(NONE, &mut world),
+            Some(InterpreterSignal::GameLoaded {
+                map_id: 2,
+                x: 3,
+                y: 4,
+                direction: 6
+            })
+        );
+        assert!(!interpreter.is_running());
+        assert_eq!((v(&world, 1), v(&world, 0)), (7, 42));
+        assert_eq!(world.party.leader(), "CharaChip/hero.png");
+        assert!(world.screen_transition.is_running());
+        assert_eq!(world.playing_bgm, Some(1));
+        assert_eq!(
+            world.audio_requests,
+            [AudioRequest::Bgm(BgmChange::Play {
+                file: "BGM/Battle.ogg".into(),
+                volume: 110,
+                pitch: 90,
+                fade: 0,
+                start: 0,
+                pan: 0,
+            })]
+        );
+        // A missing save loads nothing; the event goes on next turn.
+        let (mut interpreter, mut world) = run(&[command(220, &[1, 5]), add(1, 1)]);
+        assert_eq!(interpreter.resume(NONE, &mut world), None);
+        assert_eq!(
+            interpreter.resume(NONE, &mut world),
+            Some(InterpreterSignal::Completed)
+        );
+        assert_eq!(v(&world, 1), 1);
+    }
+
+    #[test]
+    fn parallel_events_cannot_load() {
+        let memory = crate::save::MemorySaves::new();
+        crate::save::SaveFiles::write(
+            &memory,
+            "Save/SaveData01.sav",
+            &SaveData::default().to_bytes(),
+        );
+        let mut world = EventWorld {
+            saves: Saves::new(Rc::new(memory)),
+            ..EventWorld::default()
+        };
+        let mut interpreter = EventInterpreter::parallel();
+        interpreter.start(SCOPE, &[command(220, &[1, 1]), add(1, 1)]);
+        assert_eq!(interpreter.resume(NONE, &mut world), None);
+        assert_eq!(interpreter.take_unsupported().len(), 1, "an error window");
+        assert_eq!(
+            interpreter.resume(NONE, &mut world),
+            Some(InterpreterSignal::Completed)
+        );
+        // Replay (mode 2) is not modelled.
+        let (mut interpreter, mut world) = run(&[command(220, &[2, 1])]);
+        interpreter.resume(NONE, &mut world);
+        assert_eq!(interpreter.take_unsupported().len(), 1);
     }
 }
