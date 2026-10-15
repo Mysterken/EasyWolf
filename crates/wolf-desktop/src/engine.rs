@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use wolf_core::audio::{map_bgm, map_bgm_number};
-use wolf_core::event::{UNKNOWN_MAP_ID, active_page_index};
+use wolf_core::event::UNKNOWN_MAP_ID;
 use wolf_core::interpreter::TRANSFER_TARGET_HERO;
 use wolf_core::picture::{Metrics, PictureMetrics, PictureSource};
 use wolf_core::{
@@ -17,8 +17,8 @@ use wolf_core::{
 use wolf_parsers::{WolfMap, WolfTileSet};
 use wolf_render::{
     Camera2D, Color, FrameBuffer, RenderEntity, Scene, Texture, TileMapView, apply_map_zoom,
-    apply_screen_flash, apply_screen_tone, event_entities, render_choices, render_dialog,
-    render_pictures, render_scene,
+    apply_screen_flash, apply_screen_tone, apply_transition, event_entities, render_choices,
+    render_dialog, render_pictures, render_scene,
 };
 
 use crate::asset_loader::{AssetLoader, LoadedGame, MapAssets, load_picture_texture};
@@ -132,6 +132,9 @@ pub struct EngineHost {
     /// Every command events skipped, in the order first met; each is also
     /// logged once to stderr.
     pub skipped: Vec<UnsupportedCommand>,
+    /// The frame shown when command 161 froze the screen: shown
+    /// while frozen, then laid over the scene while command 162 fades it.
+    frozen_frame: Option<FrameBuffer>,
     /// What a keyboard input (command 122 source 3) gets: this text, or a
     /// cancel when `None` (the default; the desktop has no input box yet).
     pub text_input_answer: Option<String>,
@@ -165,6 +168,7 @@ impl EngineHost {
             missing_pictures: HashSet::new(),
             skipped: Vec::new(),
             text_input_answer: None,
+            frozen_frame: None,
         };
         host.events.map_id = loaded.map_id.unwrap_or(UNKNOWN_MAP_ID);
         loaded.system_info.apply(&mut host.events.world.variables);
@@ -231,6 +235,7 @@ impl EngineHost {
         if let Some(change) = self.events.world.bgm_change.take() {
             self.play_event_bgm(change.track());
         }
+        self.capture_frozen_frame();
         self.load_leader_sprite();
         for command in self.events.take_unsupported() {
             eprintln!("warning: skipped {}", self.describe(&command));
@@ -275,6 +280,17 @@ impl EngineHost {
                 self.audio.stop_bgm();
                 self.bgm = None;
             }
+        }
+    }
+
+    /// Keeps the frame last drawn when the screen freezes (Game.exe copies
+    /// the screen), until the transition that follows ends.
+    fn capture_frozen_frame(&mut self) {
+        let screen = &self.events.world.screen_transition;
+        if !screen.frozen && !screen.is_running() {
+            self.frozen_frame = None;
+        } else if self.frozen_frame.is_none() {
+            self.frozen_frame = Some(self.framebuffer.clone());
         }
     }
 
@@ -396,11 +412,18 @@ impl EngineHost {
     /// pictures, in ascending ID; then the screen flash (command 151 bit
     /// 24); then the message and choice windows, if any.
     pub fn render(&mut self) {
-        let (variables, map_id) = (&self.events.world.variables, self.events.map_id);
+        // A frozen screen is not drawn: the frame kept shows.
+        if self.events.world.screen_transition.frozen
+            && let Some(frozen) = &self.frozen_frame
+        {
+            self.framebuffer.clone_from(frozen);
+            return;
+        }
+        let events = &self.events;
         let mut entities = event_entities(
             &self.map.events,
             &self.events.actors,
-            |event| active_page_index(event, variables, map_id),
+            |event| events.shown_page_index(event),
             &self.event_textures,
             self.tile_size,
             self.tick_count,
@@ -443,6 +466,14 @@ impl EngineHost {
         );
         if let Some((color, alpha)) = self.events.world.screen_tone.flash_overlay() {
             apply_screen_flash(&mut self.framebuffer, color, alpha);
+        }
+        // Command 162: the frozen frame fades out over the
+        // scene; image transitions are drawn as a crossfade (provisional).
+        if let (Some(overlay), Some(frozen)) = (
+            self.events.world.screen_transition.overlay(),
+            &self.frozen_frame,
+        ) {
+            apply_transition(&mut self.framebuffer, frozen, overlay.alpha);
         }
         let message = self.events.message();
         let choices = self.events.interpreter.choices();

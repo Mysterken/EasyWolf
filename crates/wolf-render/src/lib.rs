@@ -15,6 +15,7 @@ pub mod text_layout;
 pub mod texture;
 pub mod tilemap;
 pub mod tone;
+pub mod transition;
 pub mod zoom;
 
 #[cfg(test)]
@@ -39,4 +40,5 @@ pub use tilemap::{
     AUTOTILE_ROWS, BASE_TILESET_COLUMNS, StarFilter, TileMapView, render_autotile, render_layer,
 };
 pub use tone::{apply_screen_flash, apply_screen_tone};
+pub use transition::apply_transition;
 pub use zoom::apply_map_zoom;

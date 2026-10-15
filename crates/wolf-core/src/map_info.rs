@@ -54,6 +54,8 @@ pub struct EventInfo {
     pub trigger: u8,
     /// The page's range extension (settings bytes 1 and 2).
     pub range: (u8, u8),
+    /// Erased by command 173.
+    pub erased: bool,
 }
 
 /// A character as command 124 reads it.
@@ -143,6 +145,8 @@ impl MapInfo {
             PRECISE_Y => wrap(y, height.wrapping_mul(2))?,
             DIRECTION => i32::from(character.direction),
             EVENT_ID => i32::try_from(event?.id).unwrap_or(-1),
+            // An erased event reads -1 (adjusted version 321 or more).
+            ACTIVE_PAGE | RUN_TYPE if event.is_some_and(|e| e.erased) => -1,
             ACTIVE_PAGE => event.and_then(|e| e.page).map_or(0, page_number),
             RUN_TYPE => event.map_or(0, |e| e.page.map_or(-1, |_| i32::from(e.trigger))),
             RANGE_X => event
@@ -182,6 +186,7 @@ mod tests {
                 page,
                 trigger: 2,
                 range: (1, 3),
+                erased: false,
             }),
         }
     }

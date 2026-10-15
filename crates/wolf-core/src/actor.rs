@@ -168,6 +168,14 @@ const JUMP_FRAMES_BASE: i32 = 15;
 /// Opacity of a character before its page sets one.
 const OPAQUE: u8 = u8::MAX;
 
+/// Game.exe's erase opacity `start · remaining / total` (a total of 0
+/// divides by 1), as the drawn opacity: below 0 (after the last frame) is
+/// 0.
+fn fade_opacity(start: i32, remaining: i32, total: i32) -> u8 {
+    let value = i64::from(start) * i64::from(remaining) / i64::from(total.max(1));
+    u8::try_from(value.clamp(0, i64::from(OPAQUE))).unwrap_or(OPAQUE)
+}
+
 /// Movement directions of route commands `0..=7` and `8..=15`.
 const ROUTE_DIRECTIONS: [Direction; 8] = [
     Direction::Down,
@@ -273,6 +281,8 @@ enum Outcome {
 /// A map event's live state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EventActor {
+    /// The map event's ID; `None` for the hero.
+    pub event_id: Option<u32>,
     /// Position, facing, steps and walk animation.
     pub body: Player,
     /// Index of the page the settings below come from.
@@ -315,6 +325,19 @@ pub struct EventActor {
     /// ends; forgotten (0) by a forced route, a jump and a page that changes
     /// the facing.
     saved_facing: Option<Direction>,
+    /// Command 173 "Erase Event" under way or done;
+    /// cleared only by a map load.
+    erase: Option<Erase>,
+}
+
+/// A map event being erased (command 173): Game.exe's countdown, total and starting opacity, and the
+/// erased flag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Erase {
+    remaining: i32,
+    total: i32,
+    start_opacity: i32,
+    done: bool,
 }
 
 /// A step a route command tried (Game.exe's step functions..):
@@ -330,6 +353,7 @@ impl EventActor {
     /// [`Self::show_page`].
     pub fn new(event: &WolfMapEvent) -> Self {
         Self {
+            event_id: Some(event.id),
             body: Player::new(event.x, event.y),
             move_frequency: 3,
             ..Self::hero()
@@ -343,6 +367,7 @@ impl EventActor {
     /// confirmed.
     pub fn hero() -> Self {
         Self {
+            event_id: None,
             body: Player::new(0, 0),
             page: None,
             options: 0,
@@ -364,6 +389,7 @@ impl EventActor {
             attempt: None,
             turned_on_start: false,
             saved_facing: None,
+            erase: None,
         }
     }
 
@@ -379,6 +405,55 @@ impl EventActor {
     /// Whether a forced route is running.
     pub fn has_forced_route(&self) -> bool {
         self.forced.is_some()
+    }
+
+    /// Command 173 on this event (Game.exe): the
+    /// opacity drawn now is kept as the start, the countdown and the total
+    /// become `frames` (negative frames count as 0), and the opacity
+    /// becomes `opacity · frames / frames`: unchanged, or 0 at once for 0
+    /// frames. An event already erased or being erased starts over.
+    pub fn erase(&mut self, frames: i32) {
+        let frames = frames.max(0);
+        let start = i32::from(self.opacity);
+        self.erase = Some(Erase {
+            remaining: frames,
+            total: frames,
+            start_opacity: start,
+            done: false,
+        });
+        self.opacity = fade_opacity(start, frames, frames);
+    }
+
+    /// The erase step at the head of the map update, each
+    /// frame until the event is erased: when the countdown is down to 0
+    /// the graphic goes and the event is erased, with no page from then on; the countdown then drops a
+    /// frame and the opacity follows `start · remaining / total`. True on
+    /// the frame the event is erased.
+    pub fn step_erase(&mut self) -> bool {
+        let Some(erase) = self.erase.as_mut().filter(|erase| !erase.done) else {
+            return false;
+        };
+        let finished = erase.remaining <= 0;
+        erase.done = finished;
+        erase.remaining = erase.remaining.saturating_sub(1);
+        self.opacity = fade_opacity(erase.start_opacity, erase.remaining, erase.total);
+        if finished {
+            self.show_page(None, None);
+        }
+        finished
+    }
+
+    /// Command 173 reached this event: it starts no
+    /// more (no marks, autorun, parallel page or command 211), and keeps
+    /// the page it shows until it is erased.
+    pub fn is_erasing(&self) -> bool {
+        self.erase.is_some()
+    }
+
+    /// The erase finished: the event shows no page until the
+    /// map loads again.
+    pub fn is_erased(&self) -> bool {
+        self.erase.is_some_and(|erase| erase.done)
     }
 
     /// Switches to page `index` (`page` being that page): a new page brings
