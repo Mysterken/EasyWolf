@@ -171,6 +171,20 @@ impl CommonEvents {
         self.get(*self.by_name.get(name)?)
     }
 
+    /// The ID of the last named `name`, by ID, unnamed events left out:
+    /// Game.exe's name table for the special commands (built
+    /// with `map[name] = id` over the list), unlike [`Self::by_name`].
+    pub fn id_by_last_name(&self, name: &str) -> Option<u32> {
+        if name.is_empty() {
+            return None;
+        }
+        self.by_id
+            .values()
+            .filter(|event| event.name == name)
+            .map(|event| event.id)
+            .max()
+    }
+
     /// The autorun and parallel events, in ID order.
     pub fn triggered(&self) -> impl Iterator<Item = &Rc<CommonEventDef>> {
         self.triggered

@@ -2,7 +2,7 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use wolf_core::audio::{map_bgm, map_bgm_number};
@@ -11,7 +11,8 @@ use wolf_core::interpreter::TRANSFER_TARGET_HERO;
 use wolf_core::picture::{Metrics, PictureMetrics, PictureSource};
 use wolf_core::{
     AudioEngine, BgmTrack, EventRunner, ExpandedText, InputSnapshot, InterpreterSignal,
-    MapCollision, NullAudio, Player, SYSTEM_WINDOW_ACTIVE, UnsupportedCommand,
+    MapCollision, NullAudio, Player, SYSTEM_WINDOW_ACTIVE, StringHost, StringServices,
+    TextInputAnswer, UnsupportedCommand,
 };
 use wolf_parsers::{WolfMap, WolfTileSet};
 use wolf_render::{
@@ -36,6 +37,29 @@ pub enum TransferError {
     MapNotFound { map_id: u32 },
     /// `(x, y)` lies outside the destination map.
     OutOfBounds { map_id: u32, x: i32, y: i32 },
+}
+
+/// Command 122's text files, under the game folder (the parent of `Data`;
+/// event paths read `Data/...`). No speech: the speech command leaves its
+/// text.
+struct DesktopFiles {
+    game_dir: PathBuf,
+}
+
+impl DesktopFiles {
+    fn path(&self, file: &str) -> PathBuf {
+        self.game_dir.join(file.replace('\\', "/"))
+    }
+}
+
+impl StringHost for DesktopFiles {
+    fn read_file(&self, file: &str) -> Option<Vec<u8>> {
+        std::fs::read(self.path(file)).ok()
+    }
+
+    fn write_file(&self, file: &str, bytes: &[u8]) -> bool {
+        std::fs::write(self.path(file), bytes).is_ok()
+    }
 }
 
 /// Picture sizes for command 124: images read from the game's `Data`
@@ -108,6 +132,9 @@ pub struct EngineHost {
     /// Every command events skipped, in the order first met; each is also
     /// logged once to stderr.
     pub skipped: Vec<UnsupportedCommand>,
+    /// What a keyboard input (command 122 source 3) gets: this text, or a
+    /// cancel when `None` (the default; the desktop has no input box yet).
+    pub text_input_answer: Option<String>,
 }
 
 impl EngineHost {
@@ -137,6 +164,7 @@ impl EngineHost {
             picture_textures: HashMap::new(),
             missing_pictures: HashSet::new(),
             skipped: Vec::new(),
+            text_input_answer: None,
         };
         host.events.map_id = loaded.map_id.unwrap_or(UNKNOWN_MAP_ID);
         loaded.system_info.apply(&mut host.events.world.variables);
@@ -148,6 +176,11 @@ impl EngineHost {
             data_dir: host.data_dir.clone(),
             image_sizes: RefCell::new(HashMap::new()),
         }));
+        if let Some(game_dir) = host.data_dir.as_deref().and_then(Path::parent) {
+            host.events.world.strings = StringServices::new(Rc::new(DesktopFiles {
+                game_dir: game_dir.to_path_buf(),
+            }));
+        }
         host.events.reset_actors(&host.map.events);
         if let Some(map_id) = loaded.map_id {
             host.bgm = map_bgm(&host.events.world.databases, map_id);
@@ -184,6 +217,13 @@ impl EngineHost {
             && let Err(error) = self.transfer(map_id, x, y)
         {
             eprintln!("warning: map transfer skipped: {error:?}");
+        }
+        if self.events.world.text_input.request().is_some() {
+            let answer = self
+                .text_input_answer
+                .clone()
+                .map_or(TextInputAnswer::Cancelled, TextInputAnswer::Entered);
+            self.events.world.text_input.answer(answer);
         }
         for sound in self.events.take_sounds() {
             self.audio.play_sound(&sound);

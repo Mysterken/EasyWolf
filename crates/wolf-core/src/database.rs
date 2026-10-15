@@ -75,6 +75,27 @@ impl Databases {
         }
     }
 
+    /// The number of types in `kind` (0 without the database).
+    pub fn type_count(&self, kind: DbKind) -> usize {
+        self.database(kind).map_or(0, |db| db.types.len())
+    }
+
+    /// The number of fields of type `type_index` in `kind`.
+    pub fn field_count(&self, kind: DbKind, type_index: usize) -> Option<usize> {
+        Some(self.database(kind)?.types.get(type_index)?.fields.len())
+    }
+
+    /// Whether field `field` of type `type_index` in `kind` holds strings.
+    pub fn field_is_string(&self, kind: DbKind, type_index: usize, field: usize) -> Option<bool> {
+        let field = self
+            .database(kind)?
+            .types
+            .get(type_index)?
+            .fields
+            .get(field)?;
+        Some(matches!(field.value_index, DbValueIndex::String(_)))
+    }
+
     /// `(type, data, field)` indices of `address`. A name, when given and
     /// found, wins over the index; data rows past the stored ones resolve in
     /// the variable database only (see [`VARIABLE_DB_MAX_ROWS`]).

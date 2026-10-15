@@ -222,6 +222,10 @@ impl EventRunner {
     /// showing its active page, and stops the previous map's parallel
     /// events.
     pub fn reset_actors(&mut self, events: &[WolfMapEvent]) {
+        self.world.map_event_names = events
+            .iter()
+            .map(|event| (event.id, event.name.as_str().to_owned()))
+            .collect();
         self.place_actors(events);
         self.marks = vec![false; events.len()];
         self.parallel_events.clear();
@@ -413,16 +417,37 @@ impl EventRunner {
     /// The per-frame part of [`Self::mark_if_touching`]: each map event
     /// checks where it stands (in the map update,
     /// adjusted version 340 or more).
-    fn mark_events_touching(
+    /// The map update's pass over the map events (→ per event, in map order): each
+    /// event moves ([`Self::move_actor`]), checks for the hero where it
+    /// stands (event touch), then runs its parallel page. Autonomous movement waits while the main event runs
+    /// (system variable 13) unless command 230 let events move. Returns the first map transfer a parallel page asked
+    /// for.
+    fn update_map_events(
         &mut self,
+        player: &Player,
         events: &[WolfMapEvent],
         map: &MapCollision<'_>,
-        player: &Player,
-    ) {
-        for index in 0..self.actors.len().min(events.len()) {
-            let at = self.actors[index].position();
-            self.mark_if_touching(events, map, player, index, at);
+        control: ControlInput,
+    ) -> Option<InterpreterSignal> {
+        let pages = self.parallel_pages(events);
+        self.parallel_events.keep(&pages);
+        let autonomous = self.world.events_move_during_main || !self.interpreter.is_running();
+        let mut transfer = None;
+        for (index, event) in events.iter().enumerate() {
+            if index < self.actors.len() {
+                self.move_actor(index, player, events, map, autonomous);
+                let at = self.actors[index].position();
+                self.mark_if_touching(events, map, player, index, at);
+            }
+            if let Some(page) = pages.iter().find(|page| page.event_id == event.id)
+                && let Some(signal) =
+                    self.parallel_events
+                        .run_page(page, control, &mut self.world, self.map_id)
+            {
+                transfer.get_or_insert(signal);
+            }
         }
+        transfer
     }
 
     fn mark(&mut self, index: usize) {
@@ -490,9 +515,12 @@ impl EventRunner {
     /// Order, as Game.exe's map frame runs it for an adjusted version of
     /// 231 or more:
     /// 1. system variable 13 is set from the main event; the map's zoom
-    ///    advances, each event-touch event checks for the hero where it
-    ///    stands, and the map events with a parallel page run, in map
-    ///    order (the map update);
+    ///    advances; then the map update visits the map
+    ///    events in map order: each moves (its step, forced route, and the
+    ///    page's move type, which waits while a main event runs unless
+    ///    command 230 allowed it), checks for the hero where a refused or
+    ///    ranged step leads and (event touch) where it stands, then runs its
+    ///    parallel page ([`Self::update_map_events`]);
     /// 2. the hero's movement half ([`Self::move_hero`], (0, 1)`);
     /// 3. the main event ([`Self::run_main_event`]); an open
     ///    message or choice window holds it without seeing the presses;
@@ -502,10 +530,7 @@ impl EventRunner {
     ///    ([`Self::steer_hero`], (1, 0)`), then the choice and
     ///    message windows take the tick's press:
     ///    the press that closes a window never reaches the action key;
-    /// 6. map events move along their routes, also while an event runs (a
-    ///    refused or ranged step of an event-touch event checks for the
-    ///    hero where it leads);
-    ///    pictures advance ([`crate::picture::Pictures::tick`]), so a move
+    /// 6. pictures advance ([`crate::picture::Pictures::tick`]), so a move
     ///    started this tick takes its first step this tick; then the screen
     ///    tone and flash.
     pub fn tick(
@@ -525,11 +550,7 @@ impl EventRunner {
             .variables
             .set_int(scope, SYSTEM_EVENT_ACTIVE, active);
         self.world.map_zoom.tick();
-        self.mark_events_touching(events, collision, player);
-        let pages = self.parallel_pages(events);
-        let map_parallel = self
-            .parallel_events
-            .tick(&pages, control, &mut self.world, self.map_id);
+        let map_parallel = self.update_map_events(player, events, collision, control);
         self.move_hero(player, events, collision);
         self.world.map_info = self.map_info(player, events, collision);
         self.world.routes_running = self.routes_running(events);
@@ -560,7 +581,6 @@ impl EventRunner {
         if prompt_open {
             self.interpreter.answer_prompt(control);
         }
-        self.tick_actors(player, events, collision);
         self.world.routes_running = self.routes_running(events);
         self.world.pictures.tick();
         self.world.screen_tone.tick();
@@ -817,45 +837,49 @@ impl EventRunner {
         }
     }
 
-    /// Advances every actor whose event shows a page, each blocked by the
-    /// map, the player (its tile and step target) and the other solid
-    /// actors.
-    fn tick_actors(&mut self, player: &Player, events: &[WolfMapEvent], map: &MapCollision<'_>) {
+    /// One frame of actor `index`, if its event shows a page
+    /// ([`EventActor::tick`]), blocked by the map, the player (its tile and
+    /// step target) and the other solid actors.
+    fn move_actor(
+        &mut self,
+        index: usize,
+        player: &Player,
+        events: &[WolfMapEvent],
+        map: &MapCollision<'_>,
+        autonomous: bool,
+    ) {
+        let Some(page) = events.get(index).and_then(|event| self.active_page(event)) else {
+            return;
+        };
         let leader = (player.tile_x, player.tile_y);
-        let hero = Self::hero_position(player);
-        for index in 0..self.actors.len().min(events.len()) {
-            let Some(page) = self.active_page(&events[index]) else {
-                continue;
-            };
-            let mut occupied = self.solid_tiles(events, Some(index));
-            occupied.push(leader);
-            occupied.push((player.target_x, player.target_y));
-            let world = WithOccupants {
-                world: map,
-                occupied: &occupied,
-            };
-            let context = RouteContext {
-                map,
-                world: &world,
-                leader,
-                hero,
-                settings: self.character_settings,
-            };
-            let scope = EventScope {
-                map_id: self.map_id,
-                event_id: events[index].id,
-            };
-            let mut host = RouteWorld::new(&mut self.world, &mut self.route_sounds, scope);
-            self.actors[index].tick(page, &context, &mut host);
-            // .: a step refused, or tried by a page with a range,
-            // checks for the hero where it leads.
-            let ranged = page.contact_width != 0 || page.contact_height != 0;
-            if let Some(attempt) = self.actors[index].take_step_attempt()
-                && (attempt.refused || ranged)
-            {
-                let at = self.actors[index].shifted(attempt.target.0, attempt.target.1);
-                self.mark_if_touching(events, map, player, index, at);
-            }
+        let mut occupied = self.solid_tiles(events, Some(index));
+        occupied.push(leader);
+        occupied.push((player.target_x, player.target_y));
+        let world = WithOccupants {
+            world: map,
+            occupied: &occupied,
+        };
+        let context = RouteContext {
+            map,
+            world: &world,
+            leader,
+            hero: Self::hero_position(player),
+            settings: self.character_settings,
+        };
+        let scope = EventScope {
+            map_id: self.map_id,
+            event_id: events[index].id,
+        };
+        let mut host = RouteWorld::new(&mut self.world, &mut self.route_sounds, scope);
+        self.actors[index].tick(page, &context, &mut host, autonomous);
+        // .: a step refused, or tried by a page with a range,
+        // checks for the hero where it leads.
+        let ranged = page.contact_width != 0 || page.contact_height != 0;
+        if let Some(attempt) = self.actors[index].take_step_attempt()
+            && (attempt.refused || ranged)
+        {
+            let at = self.actors[index].shifted(attempt.target.0, attempt.target.1);
+            self.mark_if_touching(events, map, player, index, at);
         }
     }
 
@@ -1591,6 +1615,41 @@ mod tests {
         player.warp(5, 5);
         hold_for(&mut runner, &mut player, idle, &events, &world, 9);
         assert_eq!(runner.event_position(0, &events[0]), (2, 3));
+    }
+
+    #[test]
+    fn npcs_stand_still_while_a_main_event_runs_unless_230_lets_them_move() {
+        // A walker at (1, 6) steps right forever; the player talks to the
+        // event at (3, 3) from below.
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let walker = routed(
+            test_event(1, 1, 6, 0, Vec::new()),
+            &[2],
+            crate::actor::ROUTE_REPEAT,
+        );
+        let idle = held(None, false);
+        let walked = |talker: Vec<wolf_parsers::EventCommand>| {
+            let events = [visible(test_event(0, 3, 3, 0, talker)), walker.clone()];
+            let mut runner = EventRunner::new();
+            runner.reset_actors(&events);
+            let mut player = Player::new(3, 4);
+            player.facing = Direction::Up;
+            let press = held(None, true);
+            runner.tick(&mut player, &press, &events, &world);
+            runner.tick(&mut player, &press, &events, &world);
+            // A step under way finishes; then the page's route may wait.
+            hold_for(&mut runner, &mut player, idle, &events, &world, 9);
+            let before = runner.event_position(1, &events[1]);
+            hold_for(&mut runner, &mut player, idle, &events, &world, 24);
+            assert!(runner.interpreter.is_running(), "the message is up");
+            runner.event_position(1, &events[1]).0 - before.0
+        };
+        assert_eq!(walked(vec![message("Hi")]), 0);
+        let allow = crate::test_support::command(crate::interpreter::OPCODE_EVENTS_MOVE_ON, &[]);
+        // 9 frames a tile: the step's 8, and the frame the repeating route
+        // spends at its end.
+        assert_eq!(walked(vec![allow, message("Hi")]), 2);
     }
 
     #[test]

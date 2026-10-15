@@ -164,26 +164,48 @@ impl ParallelMapEvents {
         world: &mut EventWorld,
         map_id: u32,
     ) -> Option<InterpreterSignal> {
-        self.runs
-            .retain(|id, (page, _)| pages.iter().any(|p| p.event_id == *id && p.page == *page));
+        self.keep(pages);
         let mut transfer = None;
         for page in pages {
-            let (_, run) = self
-                .runs
-                .entry(page.event_id)
-                .or_insert_with(|| (page.page, EventInterpreter::new()));
-            if !run.is_running() {
-                let scope = EventScope {
-                    map_id,
-                    event_id: page.event_id,
-                };
-                run.start(scope, page.commands);
-            }
-            if let Some(signal @ InterpreterSignal::MapTransfer { .. }) = run.resume(input, world) {
+            if let Some(signal) = self.run_page(page, input, world, map_id) {
                 transfer.get_or_insert(signal);
             }
         }
         transfer
+    }
+
+    /// Stops the runs of events whose parallel page is not in `pages` (it
+    /// changed, or the event shows another page).
+    pub fn keep(&mut self, pages: &[ParallelPage<'_>]) {
+        self.runs
+            .retain(|id, (page, _)| pages.iter().any(|p| p.event_id == *id && p.page == *page));
+    }
+
+    /// One frame of `page`'s run, started again when idle; its
+    /// [`InterpreterSignal::MapTransfer`], if it asks for one. Call
+    /// [`Self::keep`] first in the frame.
+    pub fn run_page(
+        &mut self,
+        page: &ParallelPage<'_>,
+        input: ControlInput,
+        world: &mut EventWorld,
+        map_id: u32,
+    ) -> Option<InterpreterSignal> {
+        let (_, run) = self
+            .runs
+            .entry(page.event_id)
+            .or_insert_with(|| (page.page, EventInterpreter::new()));
+        if !run.is_running() {
+            let scope = EventScope {
+                map_id,
+                event_id: page.event_id,
+            };
+            run.start(scope, page.commands);
+        }
+        match run.resume(input, world) {
+            signal @ Some(InterpreterSignal::MapTransfer { .. }) => signal,
+            _ => None,
+        }
     }
 
     /// True while map event `event_id` runs its parallel page.
