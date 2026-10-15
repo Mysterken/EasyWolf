@@ -3,6 +3,8 @@
 //! command 122's text files. Written files are kept in memory and in the
 //! browser's `localStorage` ([`LocalStorage`]), so saves outlive the page;
 //! without storage (disabled, or full) they last until the page closes.
+//! Each game keeps its own keys, named after its title ([`storage_prefix`]),
+//! so two games served from one origin never read each other's saves.
 //! Reads under `Data/` fall through to the fetched `Data` folder.
 
 use std::cell::{Cell, RefCell};
@@ -13,9 +15,40 @@ use std::rc::Rc;
 use wolf_core::{SaveFiles, StringHost};
 use wolf_host::GameFiles;
 
-/// Prefix of the storage key of a written file; the folder path follows,
-/// such as `easywolf:save:Save/SaveData01.sav`.
+/// Prefix of the storage key of a written file when the game has no
+/// title to name its keys by; the folder path follows, such as
+/// `easywolf:save:Save/SaveData01.sav`.
 pub const STORAGE_KEY_PREFIX: &str = "easywolf:save:";
+
+/// The storage key prefix of the game titled `title`:
+/// `easywolf:<slug>:save:` ([`title_slug`]), or [`STORAGE_KEY_PREFIX`]
+/// when the slug is empty.
+pub fn storage_prefix(title: &str) -> String {
+    let slug = title_slug(title);
+    if slug.is_empty() {
+        STORAGE_KEY_PREFIX.to_owned()
+    } else {
+        format!("easywolf:{slug}:save:")
+    }
+}
+
+/// `title` as one key segment: letters and digits (any script) in lower
+/// case, every other run of characters one `-`, none at either end. It
+/// holds no `:`, so it cannot run into the path.
+pub fn title_slug(title: &str) -> String {
+    let mut slug = String::new();
+    for c in title.chars() {
+        if c.is_alphanumeric() {
+            slug.extend(c.to_lowercase());
+        } else if !slug.is_empty() && !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    if slug.ends_with('-') {
+        slug.pop();
+    }
+    slug
+}
 
 /// Where written files persist: string values by key, as `localStorage`
 /// holds them.
@@ -73,15 +106,19 @@ pub struct WebFolder {
     written: RefCell<HashMap<String, Vec<u8>>>,
     /// Keeps written files across page loads; `None`: memory only.
     store: Option<Box<dyn SaveStore>>,
+    /// The game's storage key prefix ([`storage_prefix`]).
+    prefix: String,
 }
 
 impl WebFolder {
-    /// A folder whose writes last until the page closes.
-    pub fn new(data: Option<Rc<dyn GameFiles>>) -> Self {
+    /// The folder of the game titled `title`, whose writes last until the
+    /// page closes.
+    pub fn new(data: Option<Rc<dyn GameFiles>>, title: &str) -> Self {
         Self {
             data,
             written: RefCell::default(),
             store: None,
+            prefix: storage_prefix(title),
         }
     }
 
@@ -113,7 +150,7 @@ impl WebFolder {
     /// The file at folder path `path` in the store; a value that is not
     /// hex counts as missing.
     fn stored(&self, path: &str) -> Option<Vec<u8>> {
-        let hex = self.store.as_ref()?.get(&storage_key(path))?;
+        let hex = self.store.as_ref()?.get(&self.storage_key(path))?;
         decode_hex(&hex)
     }
 
@@ -124,16 +161,16 @@ impl WebFolder {
             return false;
         };
         if let Some(store) = &self.store {
-            store.set(&storage_key(&path), &encode_hex(bytes));
+            store.set(&self.storage_key(&path), &encode_hex(bytes));
         }
         self.written.borrow_mut().insert(path, bytes.to_vec());
         true
     }
-}
 
-/// The storage key of folder path `path`.
-pub fn storage_key(path: &str) -> String {
-    format!("{STORAGE_KEY_PREFIX}{path}")
+    /// The storage key of folder path `path`.
+    pub fn storage_key(&self, path: &str) -> String {
+        format!("{}{path}", self.prefix)
+    }
 }
 
 /// `bytes` as lowercase hex, two characters a byte.
@@ -251,7 +288,7 @@ mod tests {
     #[test]
     fn saves_persist_across_folders_on_one_store() {
         let store = MemoryStore::default();
-        let first = WebFolder::new(None).with_store(Box::new(store.clone()));
+        let first = WebFolder::new(None, "").with_store(Box::new(store.clone()));
         assert!(SaveFiles::write(
             &first,
             r"Save\SaveData01.sav",
@@ -262,7 +299,7 @@ mod tests {
             Some("007fff")
         );
         // The next page load: a new folder reads the save back and keeps it.
-        let second = WebFolder::new(None).with_store(Box::new(store.clone()));
+        let second = WebFolder::new(None, "").with_store(Box::new(store.clone()));
         assert_eq!(
             SaveFiles::read(&second, "Save/SaveData01.sav").as_deref(),
             Some(&[0x00, 0x7f, 0xff][..])
@@ -287,7 +324,7 @@ mod tests {
             full: true,
             ..MemoryStore::default()
         };
-        let folder = WebFolder::new(None).with_store(Box::new(full.clone()));
+        let folder = WebFolder::new(None, "").with_store(Box::new(full.clone()));
         assert!(SaveFiles::write(&folder, "Save/SaveData02.sav", b"x"));
         assert_eq!(
             SaveFiles::read(&folder, "Save/SaveData02.sav").as_deref(),
@@ -297,14 +334,60 @@ mod tests {
         // A value that is not hex reads as no file.
         let corrupt = MemoryStore::default();
         corrupt.set("easywolf:save:Save/SaveData03.sav", "not hex");
-        let folder = WebFolder::new(None).with_store(Box::new(corrupt));
+        let folder = WebFolder::new(None, "").with_store(Box::new(corrupt));
         assert_eq!(SaveFiles::read(&folder, "Save/SaveData03.sav"), None);
+    }
+
+    #[test]
+    fn each_game_keeps_its_own_saves() {
+        let store = MemoryStore::default();
+        let sample = WebFolder::new(None, "Sample Game").with_store(Box::new(store.clone()));
+        let other = WebFolder::new(None, "Other: Game!").with_store(Box::new(store.clone()));
+        assert!(SaveFiles::write(&sample, "Save/SaveData01.sav", b"a"));
+        assert!(SaveFiles::write(&other, "Save/SaveData01.sav", b"b"));
+        assert_eq!(
+            store
+                .get("easywolf:sample-game:save:Save/SaveData01.sav")
+                .as_deref(),
+            Some("61")
+        );
+        assert_eq!(
+            store
+                .get("easywolf:other-game:save:Save/SaveData01.sav")
+                .as_deref(),
+            Some("62")
+        );
+        // A new page load of each game reads its own file back.
+        for (title, bytes) in [("Sample Game", b"a"), ("Other: Game!", b"b")] {
+            let folder = WebFolder::new(None, title).with_store(Box::new(store.clone()));
+            assert_eq!(
+                SaveFiles::read(&folder, "Save/SaveData01.sav").as_deref(),
+                Some(&bytes[..]),
+                "{title}"
+            );
+        }
+        // A game with no title uses the shared prefix; it sees neither.
+        let untitled = WebFolder::new(None, " ").with_store(Box::new(store.clone()));
+        assert_eq!(SaveFiles::read(&untitled, "Save/SaveData01.sav"), None);
+    }
+
+    #[test]
+    fn titles_become_key_segments() {
+        assert_eq!(title_slug("Sample Game"), "sample-game");
+        assert_eq!(
+            title_slug("  WOLF RPG: The Game!! v2.0 "),
+            "wolf-rpg-the-game-v2-0"
+        );
+        assert_eq!(title_slug("サンプルゲーム　２"), "サンプルゲーム-２");
+        assert_eq!(title_slug(":::"), "");
+        assert_eq!(storage_prefix("Sample Game"), "easywolf:sample-game:save:");
+        assert_eq!(storage_prefix(""), STORAGE_KEY_PREFIX);
     }
 
     fn folder() -> WebFolder {
         let mut data = MemoryFiles::new();
         data.insert("Text/Intro.txt", b"hello".to_vec());
-        WebFolder::new(Some(Rc::new(data)))
+        WebFolder::new(Some(Rc::new(data)), "Sample Game")
     }
 
     #[test]
@@ -336,7 +419,10 @@ mod tests {
             folder.read_file("Data/Text/Intro.txt").as_deref(),
             Some(&b"bye"[..])
         );
-        assert_eq!(WebFolder::new(None).read_file("Data/Text/Intro.txt"), None);
+        assert_eq!(
+            WebFolder::new(None, "").read_file("Data/Text/Intro.txt"),
+            None
+        );
     }
 
     #[test]

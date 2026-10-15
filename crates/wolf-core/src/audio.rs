@@ -515,10 +515,16 @@ pub fn map_bgm(databases: &Databases, map_id: u32) -> Option<BgmTrack> {
         DbCell::Str(_) => return None,
     };
     let (file, volume, pitch) = if number == BGM_FROM_FILENAME {
+        // The map load passes 100 % / 100 % to.
         let DbCell::Str(spec) = system_cell(databases, MAP_SETTINGS_TYPE, row, 5)? else {
             return None;
         };
-        parse_audio_spec(&spec)
+        let spec = parse_audio_spec(&spec)?;
+        (
+            spec.file,
+            spec.volume.unwrap_or(100),
+            spec.pitch.unwrap_or(100),
+        )
     } else if number >= 0 {
         list_entry(databases, BGM_LIST_TYPE, number)?
     } else {
@@ -551,19 +557,69 @@ pub fn list_entry(databases: &Databases, list_type: i32, n: i32) -> Option<(Stri
     Some((file, int(1), int(2)))
 }
 
-/// `"file\r\nvolume\r\npitch\r\n..."`, volume and pitch defaulting to 100.
-pub fn parse_audio_spec(spec: &str) -> (String, i32, i32) {
-    let mut parts = spec.split('\n').map(|part| part.trim_end_matches('\r'));
-    let file = parts.next().unwrap_or("").trim().to_owned();
-    let mut number = || {
-        parts
-            .next()
-            .and_then(|p| p.trim().parse().ok())
-            .unwrap_or(100)
+/// A sound file name and the settings its later lines give
+/// ([`parse_audio_spec`]); `None` keeps the caller's own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioSpec {
+    pub file: String,
+    /// Line 1, in percent.
+    pub volume: Option<i32>,
+    /// Line 2, in percent.
+    pub pitch: Option<i32>,
+    /// Line 3: the loop start of music (where command 140 passes
+    /// `int_args[6]`); not played by the engine.
+    pub loop_start: Option<i32>,
+}
+
+/// A sound file string as Game.exe's splits it, for
+/// command 140's files and the map BGM filename field: `"file\r\nvolume\r\npitch\r\nloop start"`.
+///
+/// Every `\r` is removed, then the string splits at `\n`: line 0 is the
+/// file, unchanged (not trimmed); lines 1, 2 and 3, when present, replace
+/// the volume, the pitch and the loop start with their `atoi` value (CRT: a word that is no number reads 0); the last line runs to
+/// the string's end. `None` when Game.exe registers no file and returns
+/// -1 (which command 140 plays as row -1, a stop): an empty string, or a
+/// file name of 0 or 1 characters before the first `\n`. Not modelled:
+/// the file name `INITIALIZE` (compared before the `\r`s go),
+/// which stops every sound and returns -10, ending command 140.
+pub fn parse_audio_spec(spec: &str) -> Option<AudioSpec> {
+    let spec = spec.replace('\r', "");
+    if spec.is_empty() {
+        return None;
+    }
+    let mut lines = spec.splitn(4, '\n');
+    let file = lines.next().unwrap_or_default();
+    let mut number = || lines.next().map(atoi);
+    let (volume, pitch, loop_start) = (number(), number(), number());
+    if volume.is_some() && file.len() <= 1 {
+        return None;
+    }
+    Some(AudioSpec {
+        file: file.to_owned(),
+        volume,
+        pitch,
+        loop_start,
+    })
+}
+
+/// The C runtime's `atoi`: leading white space, a sign, then decimal
+/// digits up to the first other character; 0 without digits, clamped to
+/// the `i32` range.
+fn atoi(text: &str) -> i32 {
+    let text = text.trim_start_matches([' ', '\t', '\n', '\x0B', '\x0C', '\r']);
+    let (negative, digits) = match text.as_bytes().first() {
+        Some(b'-') => (true, &text[1..]),
+        Some(b'+') => (false, &text[1..]),
+        _ => (false, text),
     };
-    let volume = number();
-    let pitch = number();
-    (file, volume, pitch)
+    let magnitude = digits
+        .bytes()
+        .take_while(u8::is_ascii_digit)
+        .fold(0_i64, |n, digit| {
+            (n * 10 + i64::from(digit - b'0')).min(i64::from(i32::MAX) + 1)
+        });
+    let value = if negative { -magnitude } else { magnitude };
+    i32::try_from(value).unwrap_or(if negative { i32::MIN } else { i32::MAX })
 }
 
 fn system_cell(databases: &Databases, type_index: i32, data: i32, field: i32) -> Option<DbCell> {
@@ -591,19 +647,63 @@ mod tests {
         }
     }
 
+    fn spec(
+        file: &str,
+        volume: Option<i32>,
+        pitch: Option<i32>,
+        loop_start: Option<i32>,
+    ) -> Option<AudioSpec> {
+        Some(AudioSpec {
+            file: file.to_owned(),
+            volume,
+            pitch,
+            loop_start,
+        })
+    }
+
     #[test]
     fn parses_audio_specs() {
         // Sample Game map settings, "Dungeon".
         assert_eq!(
             parse_audio_spec("BGM/Dungeon02_Koya.mid\r\n80\r\n100\r\n0"),
-            ("BGM/Dungeon02_Koya.mid".to_owned(), 80, 100)
+            spec("BGM/Dungeon02_Koya.mid", Some(80), Some(100), Some(0))
         );
         assert_eq!(
             parse_audio_spec("BGM/a.ogg"),
-            ("BGM/a.ogg".to_owned(), 100, 100)
+            spec("BGM/a.ogg", None, None, None)
         );
-        assert_eq!(parse_audio_spec(""), (String::new(), 100, 100));
-        assert_eq!(parse_audio_spec("x\r\nloud"), ("x".to_owned(), 100, 100));
+        // The last line runs to the end; every `\r` goes, even mid-line.
+        assert_eq!(
+            parse_audio_spec("SE/a.ogg\r\n80"),
+            spec("SE/a.ogg", Some(80), None, None)
+        );
+        assert_eq!(
+            parse_audio_spec("SE/a\r.ogg\n 70x\n-5\n12\n99"),
+            spec("SE/a.ogg", Some(70), Some(-5), Some(12))
+        );
+        // `atoi`: no number reads 0; no trimming of the file name.
+        assert_eq!(
+            parse_audio_spec(" x \r\nloud\r\n"),
+            spec(" x ", Some(0), Some(0), None)
+        );
+        // Nothing plays: empty, or a name of 0 / 1 characters on a line
+        // of its own.
+        assert_eq!(parse_audio_spec(""), None);
+        assert_eq!(parse_audio_spec("\r"), None);
+        assert_eq!(parse_audio_spec("\n80"), None);
+        assert_eq!(parse_audio_spec("x\r\n80"), None);
+        assert_eq!(parse_audio_spec("x"), spec("x", None, None, None));
+    }
+
+    #[test]
+    fn atoi_clamps_and_stops_at_the_first_other_character() {
+        assert_eq!(atoi("  +42abc"), 42);
+        assert_eq!(atoi("-0"), 0);
+        assert_eq!(atoi("99999999999"), i32::MAX);
+        assert_eq!(atoi("-99999999999"), i32::MIN);
+        assert_eq!(atoi("-2147483648"), i32::MIN);
+        assert_eq!(atoi("- 1"), 0);
+        assert_eq!(atoi(""), 0);
     }
 
     #[test]
