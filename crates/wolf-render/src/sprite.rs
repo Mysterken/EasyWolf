@@ -173,7 +173,7 @@ pub(crate) fn draw_sheet_frame(
     let (offset_x, offset_y) = anchor_offset(tile_size, frame.width, frame.height);
     let (screen_x, screen_y) =
         camera.world_to_screen(entity.world_x + offset_x, entity.world_y + offset_y);
-    texture.blit_rect_with_opacity(dest, screen_x, screen_y, frame, entity.opacity);
+    texture.blit_rect_toned(dest, screen_x, screen_y, frame, entity.opacity, entity.tint);
 }
 
 #[cfg(test)]

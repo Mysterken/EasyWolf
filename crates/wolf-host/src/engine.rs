@@ -497,7 +497,8 @@ impl EngineHost {
 
     /// Composites the current state into [`EngineHost::framebuffer`]: the
     /// map's events as shown by their active page, and the player, which is
-    /// drawn over events on its own row, zoomed and toned; then the
+    /// drawn over events on its own row, shaken (commands 280 and 290),
+    /// zoomed and toned; then the
     /// pictures, in ascending ID; then the screen flash (command 151 bit
     /// 24); then the message and choice windows, if any.
     pub fn render(&mut self) {
@@ -517,11 +518,10 @@ impl EngineHost {
             self.tile_size,
             self.tick_count,
         );
-        entities.push(RenderEntity::player(
-            &self.player,
-            &self.player_texture,
-            self.tile_size,
-        ));
+        entities.push(
+            RenderEntity::player(&self.player, &self.player_texture, self.tile_size)
+                .with_effects(&self.events.hero.effects),
+        );
         let scene = Scene {
             tilemap: TileMapView {
                 map: &self.map,
@@ -533,9 +533,12 @@ impl EngineHost {
             },
             entities: &entities,
         };
+        // The screen shake moves the map and its characters.
+        let tile_size = i32::try_from(self.tile_size).unwrap_or(i32::MAX);
+        let shake = self.events.world.screen_shake.offset(tile_size);
         render_scene(
             &mut self.framebuffer,
-            &self.camera,
+            &self.camera.shifted(shake),
             &scene,
             self.clear_color,
         );

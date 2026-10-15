@@ -28,6 +28,19 @@ impl Camera2D {
         self.y = follow_axis(target_y, self.viewport_height as f32, map_height_px);
     }
 
+    /// This camera with everything drawn `(dx, dy)` pixels further right
+    /// and down, as the screen shake moves the map and its characters
+    /// (command 280, `wolf_core::screen::ScreenShake`).
+    pub fn shifted(&self, (dx, dy): (i32, i32)) -> Self {
+        #[allow(clippy::cast_precision_loss)]
+        let (dx, dy) = (dx as f32, dy as f32);
+        Self {
+            x: self.x - dx,
+            y: self.y - dy,
+            ..self.clone()
+        }
+    }
+
     /// Rounds a world position to integer screen coordinates.
     pub fn world_to_screen(&self, world_x: f32, world_y: f32) -> (i32, i32) {
         (
@@ -125,6 +138,13 @@ mod tests {
         camera.y = 0.0;
         assert_eq!(camera.world_to_screen(20.0, 3.5), (10, 4));
         assert_eq!(camera.world_to_screen(20.5, 3.4), (10, 3));
+    }
+
+    #[test]
+    fn shifted_cameras_draw_everything_further_along() {
+        let camera = camera_at((320.0, 240.0)).shifted((3, -12));
+        assert_eq!(camera.world_to_screen(320.0, 240.0), (163, 108));
+        assert_eq!(camera.shifted((0, 0)), camera);
     }
 
     #[test]

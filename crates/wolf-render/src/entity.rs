@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use wolf_core::actor::EventActor;
-use wolf_core::{Player, event_sheet_column};
+use wolf_core::{CharacterEffects, Player, event_sheet_column};
 use wolf_parsers::map::{WolfEventPage, WolfMapEvent};
 
 use crate::camera::Camera2D;
@@ -36,6 +36,9 @@ pub struct RenderEntity<'a> {
     pub graphic: EntityGraphic<'a>,
     /// `0` invisible to `255` opaque.
     pub opacity: u8,
+    /// Tone offsets the graphic is drawn with: red, green, blue, `0`
+    /// unchanged (the character flash, command 290).
+    pub tint: [i32; 3],
 }
 
 impl<'a> RenderEntity<'a> {
@@ -51,13 +54,30 @@ impl<'a> RenderEntity<'a> {
                 facing: player.facing.into(),
             },
             opacity: u8::MAX,
+            tint: [0; 3],
+        }
+    }
+
+    /// This entity with a character's flash and shake (command 290): moved by the shake's offset, which Game.exe adds to every
+    /// screen position it takes of the character, and tinted by the flash.
+    #[must_use]
+    pub fn with_effects(self, effects: &CharacterEffects) -> Self {
+        let (dx, dy) = effects.offset();
+        #[allow(clippy::cast_precision_loss)]
+        let (dx, dy) = (dx as f32, dy as f32);
+        Self {
+            world_x: self.world_x + dx,
+            world_y: self.world_y + dy,
+            tint: effects.flash_tint().unwrap_or([0; 3]),
+            ..self
         }
     }
 
     /// `event` drawn as `page` on tick `tick`, with its character sheet
     /// looked up by name in `textures`. With `actor`, its live sheet
     /// ([`EventActor::sprite_name`]), position, facing, column
-    /// ([`EventActor::sheet_column`]) and opacity; without, the page's
+    /// ([`EventActor::sheet_column`]), opacity and effects
+    /// ([`Self::with_effects`]); without, the page's
     /// sheet, the map position, the page's direction, [`event_sheet_column`]
     /// and the page's opacity.
     ///
@@ -96,12 +116,14 @@ impl<'a> RenderEntity<'a> {
             .map_or((event.x as f32 * tile, event.y as f32 * tile), |actor| {
                 actor.body.render_position(tile)
             });
-        Some(Self {
+        let entity = Self {
             world_x,
             world_y,
             graphic,
             opacity: actor.map_or(page.opacity, |actor| actor.opacity),
-        })
+            tint: [0; 3],
+        };
+        Some(actor.map_or(entity, |actor| entity.with_effects(&actor.effects)))
     }
 
     /// World Y of the entity's feet: the bottom edge of its tile.
@@ -158,7 +180,14 @@ pub fn draw_entity(
         EntityGraphic::Tile(tile_id) => {
             let (screen_x, screen_y) = camera.world_to_screen(entity.world_x, entity.world_y);
             let source = tile_source_rect(tile_id, tile_size);
-            tileset.blit_rect_with_opacity(dest, screen_x, screen_y, source, entity.opacity);
+            tileset.blit_rect_toned(
+                dest,
+                screen_x,
+                screen_y,
+                source,
+                entity.opacity,
+                entity.tint,
+            );
         }
     }
 }
@@ -204,6 +233,7 @@ mod tests {
                 facing: SheetFacing::default(),
             },
             opacity: u8::MAX,
+            tint: [0; 3],
         }
     }
 
@@ -365,6 +395,66 @@ mod tests {
         for numpad in [0, 5, 10, u8::MAX] {
             assert_eq!(SheetFacing::from_numpad(numpad), SheetFacing::cardinal(0));
         }
+    }
+
+    #[test]
+    fn character_effects_move_and_tint_events() {
+        use wolf_core::CharacterEffect;
+        // Base tile 3 (red) at tile (1, 0), flashing and shaking.
+        let tiles = solid_tiles_texture(TILE);
+        let event = test_event(0, 1, 0, vec![test_page(3, "")]);
+        let mut actor = EventActor::new(&event);
+        actor.effects.apply(CharacterEffect::Flash {
+            color: [-50, 100, 0],
+            frames: 4,
+        });
+        actor.effects.apply(CharacterEffect::Shake {
+            x: 2,
+            y: 0,
+            times: 1,
+            half_period: 1,
+        });
+        actor.effects.tick();
+        actor.effects.tick();
+        let textures = HashMap::new();
+        let entities = event_entities(
+            std::slice::from_ref(&event),
+            std::slice::from_ref(&actor),
+            FIRST_PAGE,
+            &textures,
+            TILE,
+            0,
+        );
+        // At the top of the swing, 2 pixels right; the flash at 2 of 4
+        // frames: -25 and 50 steps, × 2.55.
+        assert_eq!((entities[0].world_x, entities[0].world_y), (6.0, 0.0));
+        assert_eq!(entities[0].tint, [-63, 127, 0]);
+        let mut fb = FrameBuffer::new(3 * TILE, TILE);
+        render_entities(
+            &mut fb,
+            &Camera2D::new(3 * TILE, TILE),
+            &entities,
+            &tiles,
+            TILE,
+        );
+        assert_eq!(fb.get_pixel(5, 0), Some(Color::BLACK));
+        // Red darkens to 255 × 192 / 255; green has nothing to brighten.
+        assert_eq!(fb.get_pixel(6, 0), Some(Color::rgb(192, 0, 0)));
+        assert_eq!(fb.get_pixel(9, 3), Some(Color::rgb(192, 0, 0)));
+    }
+
+    #[test]
+    fn flashes_brighten_sprites_like_the_screen_tone() {
+        let tiles = solid_tiles_texture(TILE);
+        let sheet = solid_sheet(Color::rgb(100, 200, 40));
+        let entity = RenderEntity {
+            tint: [254, 254, -254],
+            ..sheet_entity(&sheet, 0.0)
+        };
+        let mut fb = FrameBuffer::new(TILE, TILE);
+        render_entities(&mut fb, &Camera2D::new(TILE, TILE), &[entity], &tiles, TILE);
+        // 100 × 509 / 255 = 199; 200 saturates; 40 × 1 / 255 = 0.
+        assert_eq!(fb.get_pixel(1, 1), Some(Color::rgb(199, 255, 0)));
     }
 
     #[test]

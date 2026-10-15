@@ -21,17 +21,24 @@ pub fn apply_screen_tone(dest: &mut FrameBuffer, offsets: [i32; 3]) {
     if offsets == [0; 3] {
         return;
     }
-    let [r, g, b] = offsets.map(|offset| i64::from(offset).saturating_add(255).max(0));
-    let scale = |value: u8, factor: i64| {
+    for pixel in &mut dest.pixels {
+        *pixel = toned(*pixel, offsets);
+    }
+}
+
+/// `color` drawn with tone `offsets` (red, green, blue): each channel `v`
+/// becomes `v × (255 + offset) / 255`, clamped to `0..=255`; alpha is kept.
+/// Game.exe draws the character flash (command 290) the same way.
+pub(crate) fn toned(color: Color, offsets: [i32; 3]) -> Color {
+    let scale = |value: u8, offset: i32| {
+        let factor = i64::from(offset).saturating_add(255).max(0);
         u8::try_from((i64::from(value) * factor / 255).min(255)).unwrap_or(u8::MAX)
     };
-    for pixel in &mut dest.pixels {
-        *pixel = Color {
-            r: scale(pixel.r, r),
-            g: scale(pixel.g, g),
-            b: scale(pixel.b, b),
-            a: pixel.a,
-        };
+    Color {
+        r: scale(color.r, offsets[0]),
+        g: scale(color.g, offsets[1]),
+        b: scale(color.b, offsets[2]),
+        a: color.a,
     }
 }
 

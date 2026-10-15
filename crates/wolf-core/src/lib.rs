@@ -3,6 +3,7 @@
 pub mod actor;
 pub mod animation;
 pub mod audio;
+pub mod character_effect;
 pub mod collision;
 pub mod common_event;
 pub mod contact;
@@ -37,6 +38,7 @@ pub use audio::{
     AudioEngine, AudioMixer, AudioRequest, BgmChange, BgmTrack, NullAudio, RecordingAudio,
     SoundEffect,
 };
+pub use character_effect::{CharacterEffect, CharacterEffectRequest, CharacterEffects};
 pub use collision::{CollisionWorld, MapCollision, Mover, Occupant, UnitOccupants, is_empty_tile};
 pub use common_event::{CommonEventDef, CommonEvents, StartCondition, Trigger};
 pub use contact::{HalfPoint, StepUnit};

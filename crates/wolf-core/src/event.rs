@@ -544,7 +544,8 @@ impl EventRunner {
     /// event takes its erase step (command 173,
     /// [`EventActor::step_erase`]), moves ([`Self::move_actor`]), checks
     /// for the hero where it stands (event touch), then runs its
-    /// parallel page unless command 173 reached it. Autonomous movement waits while the main event runs
+    /// parallel page unless command 173 reached it. Its flash
+    /// and shake step after it moves. Autonomous movement waits while the main event runs
     /// (system variable 13) unless command 230 let events move. Returns the first map transfer a parallel page asked
     /// for.
     fn update_map_events(
@@ -562,6 +563,7 @@ impl EventRunner {
             if index < self.actors.len() {
                 self.actors[index].step_erase();
                 self.move_actor(index, player, events, map, autonomous);
+                self.actors[index].effects.tick();
                 let at = self.actors[index].position();
                 self.mark_if_touching(events, map, player, index, at);
             }
@@ -574,6 +576,7 @@ impl EventRunner {
                 transfer.get_or_insert(signal);
             }
             self.apply_erase_requests(events);
+            self.apply_character_effects(events);
         }
         transfer
     }
@@ -647,14 +650,14 @@ impl EventRunner {
     ///
     /// Order, as Game.exe's map frame runs it for an adjusted version of
     /// 231 or more:
-    /// 1. system variable 13 is set from the main event; the map's zoom
-    ///    advances; then the map update visits the map
+    /// 1. system variable 13 is set from the main event; the screen shake and the map's zoom advance; then the map update visits the map
     ///    events in map order: each moves (its step, forced route, and the
     ///    page's move type, which waits while a main event runs unless
     ///    command 230 allowed it), checks for the hero where a refused or
     ///    ranged step leads and (event touch) where it stands, then runs its
     ///    parallel page ([`Self::update_map_events`]);
-    /// 2. the hero's movement half ([`Self::move_hero`], (0, 1)`);
+    /// 2. the hero's movement half ([`Self::move_hero`], (0, 1)`),
+    ///    then its flash and shake;
     /// 3. the main event ([`Self::run_main_event`]); an open
     ///    message or choice window holds it without seeing the presses;
     /// 4. the parallel common events (list; each
@@ -684,6 +687,7 @@ impl EventRunner {
         self.world
             .variables
             .set_int(scope, SYSTEM_EVENT_ACTIVE, active);
+        self.world.screen_shake.tick();
         self.world.map_zoom.tick();
         let map_parallel = self.update_map_events(player, events, collision, control);
         self.move_hero(player, events, collision);
@@ -702,6 +706,7 @@ impl EventRunner {
         };
         let signal = self.run_main_event(main_control, player, events);
         self.apply_erase_requests(events);
+        self.apply_character_effects(events);
         // A load stops the frame's other interpreters.
         let loaded = matches!(signal, Some(InterpreterSignal::GameLoaded { .. }));
         let common_parallel = if loaded {
@@ -710,6 +715,7 @@ impl EventRunner {
             self.parallel.tick(control, &mut self.world, self.map_id)
         };
         self.apply_erase_requests(events);
+        self.apply_character_effects(events);
         let background = map_parallel.or(common_parallel);
         self.start_move_routes(events);
         self.apply_start_requests(events);
@@ -798,6 +804,7 @@ impl EventRunner {
         events: &[WolfMapEvent],
     ) -> Option<Option<InterpreterSignal>> {
         self.apply_erase_requests(events);
+        self.apply_character_effects(events);
         self.apply_start_requests(events);
         if let Some(id) = self.world.reserved_common_event.take() {
             let hero_triggers = [
@@ -891,6 +898,7 @@ impl EventRunner {
         } else {
             player.advance_step();
         }
+        self.hero.effects.tick();
         let arrived = was_moving && player.position() != from;
         if self.interpreter.is_running() {
             return;
@@ -1081,19 +1089,39 @@ impl EventRunner {
         self.actors[index].tick(page, &context, &mut host, autonomous);
     }
 
+    /// The hero, or the map event with the target's ID if it is on the
+    /// map.
+    fn character_mut(
+        &mut self,
+        target: RouteTarget,
+        events: &[WolfMapEvent],
+    ) -> Option<&mut EventActor> {
+        match target {
+            RouteTarget::Hero => Some(&mut self.hero),
+            RouteTarget::Event(id) => events
+                .iter()
+                .position(|event| event.id == id)
+                .and_then(|index| self.actors.get_mut(index)),
+        }
+    }
+
     /// Hands the routes of command 201 to their characters. A map event
     /// that is not on the map takes none.
     fn start_move_routes(&mut self, events: &[WolfMapEvent]) {
         for request in std::mem::take(&mut self.world.move_routes) {
-            let actor = match request.target {
-                RouteTarget::Hero => Some(&mut self.hero),
-                RouteTarget::Event(id) => events
-                    .iter()
-                    .position(|event| event.id == id)
-                    .and_then(|index| self.actors.get_mut(index)),
-            };
-            if let Some(actor) = actor {
+            if let Some(actor) = self.character_mut(request.target, events) {
                 actor.force_route(request.route);
+            }
+        }
+    }
+
+    /// Starts the flashes and shakes command 290 gave characters;
+    /// Game.exe sets them at once, and nothing steps them in between. A map
+    /// event that is not on the map takes none.
+    fn apply_character_effects(&mut self, events: &[WolfMapEvent]) {
+        for request in std::mem::take(&mut self.world.character_effects) {
+            if let Some(actor) = self.character_mut(request.target, events) {
+                actor.effects.apply(request.effect);
             }
         }
     }
