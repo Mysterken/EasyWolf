@@ -36,6 +36,7 @@ use wolf_parsers::EventCommand;
 use crate::actor::{MoveRoute, ROUTE_WAIT, RouteTarget};
 use crate::audio::{
     AudioRequest, BGM_LIST_TYPE, BgmChange, SE_LIST_TYPE, SoundEffect, list_entry, pan_factor,
+    parse_audio_spec,
 };
 use crate::common_event::{CommonEventDef, CommonEvents, MAX_NUMBER_ARGS, MAX_STRING_ARGS};
 use crate::database::{Databases, DbAddress, DbCell, DbKind};
@@ -51,7 +52,7 @@ use crate::picture::{
 };
 use crate::picture_effect::PictureEffect;
 use crate::random::{RandomSource, SeededRandom};
-use crate::save::{DEFAULT_SAVE_PATH, SaveData, Saves};
+use crate::save::{DEFAULT_SAVE_PATH, SYSTEM_SAVE_READ_CHECK, SaveData, Saves};
 use crate::screen::{MapZoom, ScreenTone};
 use crate::string_command::{
     SpecialSources, StringServices, TextInput, TextInputAnswer, TextInputRequest, decode_file,
@@ -2573,7 +2574,9 @@ const SOUND_ROW_NONE: i32 = 0xFFFF;
 ///   `int_args[2]` (with action 2, row -1 does nothing);
 ///   source 2: the file `str_args[0]`, value codes expanded, volume
 ///   `int_args[4]` (0 reads 100 when Game.dat settings byte 39 is 1),
-///   pitch `int_args[5]` (0 reads 100); other sources: row -1.
+///   pitch `int_args[5]` (0 reads 100), both replaced by the file
+///   string's own lines ([`parse_audio_spec`],; a string it refuses
+///   is row -1); other sources: row -1.
 /// - `int_args[1]`: the fade frames of music, the delay of a sound effect;
 ///   `int_args[3]` the start position (ms, MIDI ticks); `int_args[7]` the
 ///   pan (-255 .. 255); `int_args[8]` the BGS channel, `int_args[6]` the SE
@@ -2608,9 +2611,23 @@ fn sound_command(
     let (file, volume, pitch, number) = match source {
         2 => {
             let raw = command.str_args.first().map_or("", |s| s.as_str());
-            let file = expand_values(raw, |name, arg| scope.value(dbs, name, arg));
-            let volume = full_if_zero(arg(4), zero_volume_is_full);
-            (Some(file), volume, full_if_zero(arg(5), true), None)
+            let expanded = expand_values(raw, |name, arg| scope.value(dbs, name, arg));
+            //: the file's own lines replace the
+            // command's settings, after the 0 → 100 rules. A string it
+            // refuses registers as -1, which plays as row -1: a stop.
+            match parse_audio_spec(&expanded) {
+                Some(spec) => {
+                    let volume = full_if_zero(arg(4), zero_volume_is_full);
+                    let pitch = full_if_zero(arg(5), true);
+                    (
+                        Some(spec.file),
+                        spec.volume.unwrap_or(volume),
+                        spec.pitch.unwrap_or(pitch),
+                        None,
+                    )
+                }
+                None => (None, 0, 0, Some(-1)),
+            }
         }
         0 => (None, 0, 0, Some((header >> 8) & 0xFFFF)),
         1 => (None, 0, 0, Some(arg(2))),
@@ -2803,8 +2820,11 @@ fn erase_command(command: &EventCommand, scope: &Scope<'_>) -> Option<EraseTarge
 /// the slot of `Save/SaveData<nn>.sav`. `var` is the variable read, or with
 /// flags bit 0 the variable holding it. A string `dest` takes a string
 /// variable, any other a number ([`Saves`]: a missing file reads as 0 or
-/// `""`). Not modelled: Game.exe's refusal of files outside the game
-/// folder (an error message and no store).
+/// `""`; system variable 24 reads 1 from a save that loads). The
+/// read leaves the running game's own variable 24 alone: Game.exe reads
+/// into its per-file save cache ((slot, 0, 0)`). Not modelled:
+/// Game.exe's refusal of files outside the game folder (an
+/// error message and no store).
 fn read_save_command(command: &EventCommand, scope: &mut Scope<'_>, saves: &Saves) -> bool {
     let [dest, file, var, ..] = command.int_args[..] else {
         return false;
@@ -2878,7 +2898,9 @@ fn load_music(data: &SaveData, dbs: &Databases) -> BgmChange {
 
 /// Puts a loaded save's state into the world: its variables (the
 /// read-only system variables the host sets are kept), every common
-/// event's self variables and the party.
+/// event's self variables and the party. System variable 24 reads 1, as
+/// Game.exe's loader marks the state it read before copying
+/// it into the running game.
 fn restore_save(
     data: SaveData,
     vars: &mut VariableStore,
@@ -2891,6 +2913,7 @@ fn restore_save(
             loaded.system.insert(n, value);
         }
     }
+    loaded.system.insert(SYSTEM_SAVE_READ_CHECK, 1);
     *vars = loaded;
     *common_selves = data.common_selves;
     *party = data.party;
@@ -6047,6 +6070,73 @@ mod tests {
         assert_eq!((quiet[0].volume, quiet[0].pitch), (0.0, 1.0));
     }
 
+    #[test]
+    fn sound_files_with_lines_override_volume_and_pitch() {
+        // the original splits the file string, as the menu common
+        // events' `\cself[9]` files from the system database are.
+        let se = |file: &str| EventCommand {
+            str_args: vec![WolfString::new(file)],
+            ..command(140, &[0x0200_0020, 0, 0, 0, 90, 110])
+        };
+        let (mut interpreter, mut world) = run(&[
+            se("SystemFile/SE_MenuOpen.ogg"),
+            se("SystemFile/SE_MenuOpen.ogg\r\n80\r\n108"),
+            se("SystemFile/SE_MenuOpen.ogg\r\n0"),
+        ]);
+        interpreter.resume(NONE, &mut world);
+        let file = "SystemFile/SE_MenuOpen.ogg";
+        assert_eq!(
+            interpreter.take_sounds(),
+            [
+                SoundEffect::from_percents(file.into(), 90, 110, 0.0),
+                SoundEffect::from_percents(file.into(), 80, 108, 0.0),
+                // Line 1 alone: volume 0 as written (no 0 → 100 rule),
+                // the command's pitch.
+                SoundEffect::from_percents(file.into(), 0, 110, 0.0),
+            ]
+        );
+        assert!(interpreter.take_unsupported().is_empty());
+        // A refused string registers as -1: row -1 stops (SE channel
+        // `int_args[6]`, music over the fade `int_args[1]`).
+        let refused = |header: i32, file: &str| EventCommand {
+            str_args: vec![WolfString::new(file)],
+            ..command(140, &[header, 4, 0, 0, 100, 100, 2])
+        };
+        let (mut interpreter, mut world) =
+            run(&[refused(0x0200_0020, "x\r\n80"), refused(0x0200_0000, "")]);
+        interpreter.resume(NONE, &mut world);
+        assert!(interpreter.take_sounds().is_empty());
+        assert!(interpreter.take_unsupported().is_empty());
+        assert_eq!(
+            world.audio_requests,
+            [
+                AudioRequest::StopSounds {
+                    channel: 2,
+                    delay: 4
+                },
+                AudioRequest::Bgm(BgmChange::Stop { fade: 4 }),
+            ]
+        );
+        // Music too: the loop start line is read, not played.
+        let bgm = EventCommand {
+            str_args: vec![WolfString::new("BGM/a.mid\r\n60\r\n120\r\n3")],
+            ..command(140, &[0x0200_0000, 0, 0, 0, 100, 100, 0])
+        };
+        let (mut interpreter, mut world) = run(&[bgm]);
+        interpreter.resume(NONE, &mut world);
+        assert_eq!(
+            world.audio_requests,
+            [AudioRequest::Bgm(BgmChange::Play {
+                file: "BGM/a.mid".into(),
+                volume: 60,
+                pitch: 120,
+                fade: 0,
+                start: 0,
+                pan: 0,
+            })]
+        );
+    }
+
     /// `S[5] = name`, as CE 131 keeps the file name in `C[5]`.
     fn save_name(name: &str) -> EventCommand {
         EventCommand {
@@ -6148,6 +6238,39 @@ mod tests {
             Some(InterpreterSignal::Completed)
         );
         assert_eq!(v(&world, 1), 1);
+    }
+
+    #[test]
+    fn save_data_read_check_tells_a_save_from_none() {
+        // CE 94 lines 259..263: `221 [C59, C8, 9000024]`, then "No
+        // Data" when `C[59]` is 0.
+        let memory = crate::save::MemorySaves::new();
+        let world = EventWorld {
+            saves: Saves::new(Rc::new(memory.clone())),
+            ..EventWorld::default()
+        };
+        let world = run_to_end(
+            &[
+                command(220, &[0, 1]),
+                command(221, &[2_000_020, 1, 9_000_024, 0]),
+                command(221, &[2_000_021, 2, 9_000_024, 0]),
+            ],
+            world,
+        );
+        assert_eq!(v(&world, 20), 1, "slot 1 was saved");
+        assert_eq!(v(&world, 21), 0, "slot 2 has no save");
+        // Reading leaves the running game's own variable 24 alone.
+        assert_eq!(world.variables.get_int(SCOPE, 9_000_024), 0);
+        assert!(memory.file("Save/SaveData01.sav").is_some());
+        // A loaded game reads 1, even from a save that never stored it.
+        let mut stale = SaveData::default();
+        stale.variables.globals.insert(0, 5);
+        crate::save::SaveFiles::write(&memory, "Save/SaveData02.sav", &stale.to_bytes());
+        let (mut interpreter, mut world) = run(&[command(220, &[1, 2])]);
+        world.saves = Saves::new(Rc::new(memory));
+        interpreter.resume(NONE, &mut world);
+        assert_eq!(v(&world, 0), 5, "loaded");
+        assert_eq!(world.variables.get_int(SCOPE, 9_000_024), 1);
     }
 
     #[test]

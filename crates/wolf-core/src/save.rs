@@ -13,6 +13,16 @@
 //!   variable is a self variable.
 //! - 222 writes one into a save that exists, and
 //!   refuses the same variables; a missing file is not created.
+//! - System variable 24 "\[RO] Save Data Read Check (1:Success)":
+//!   Game.exe keeps the saves it reads in a cache, one game state per file.
+//!   Loading a file sets that state's variable 24 to 0, then
+//!   to 1 once the file reads; writing one (for
+//!   220 and 222) sets it to 1. So 221 reads 1 from any save
+//!   that loads and 0 from a missing one (as reads 0 for
+//!   anything that does not load), which is how the Sample Game's save
+//!   screen (CE 94 lines 259..263) shows "No Data". Reading a save does
+//!   not change the running game's variable 24; loading one (220) brings
+//!   the save's 1 along.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -23,6 +33,9 @@ use crate::variables::{
     COMMON_SELF_COUNT, COMMON_SELF_STRINGS, CommonSelves, EventScope, SELF_VARIABLE_COUNT, VarRef,
     VariableStore,
 };
+
+/// System variable 24, "\[RO] Save Data Read Check (1:Success)".
+pub const SYSTEM_SAVE_READ_CHECK: u32 = 24;
 
 /// The file 221 / 222 / 220 use when no file name is given: slot `n` is
 /// `Save/SaveData<nn>.sav`.
@@ -54,24 +67,33 @@ impl Saves {
         SaveData::from_bytes(&self.0.as_ref()?.read(&file)?)
     }
 
-    /// Writes `data` as the save of `slot` and `path`; false for a
-    /// negative slot or when the host cannot write.
+    /// Writes `data` as the save of `slot` and `path`, with system
+    /// variable 24 set to 1 as Game.exe's writer sets it; false for a negative slot or when the host cannot write.
     pub fn save(&self, slot: i32, path: &str, data: &SaveData) -> bool {
         let (Some(file), Some(files)) = (save_file_name(slot, path), self.0.as_ref()) else {
             return false;
         };
+        let mut data = data.clone();
+        data.variables.system.insert(SYSTEM_SAVE_READ_CHECK, 1);
         files.write(&file, &data.to_bytes())
     }
 
     /// Number variable `var` of the save of `slot` and `path`. A negative
     /// slot, a missing file, and the self variables of map events
-    /// (`1100000+`) and common events (`1600000+`) read as 0.
+    /// (`1100000+`) and common events (`1600000+`) read as 0. System
+    /// variable 24 reads 1 from any save that loads, even one
+    /// written before the engine stored it.
     pub fn int(&self, slot: i32, path: &str, var: i32) -> i32 {
         if is_map_self(var) || is_common_self(var) {
             return 0;
         }
-        self.load(slot, path)
-            .map_or(0, |data| data.variables.get_int(SAVE_SCOPE, var))
+        let Some(data) = self.load(slot, path) else {
+            return 0;
+        };
+        if VarRef::decode(var) == VarRef::System(SYSTEM_SAVE_READ_CHECK) {
+            return 1;
+        }
+        data.variables.get_int(SAVE_SCOPE, var)
     }
 
     /// String variable `var` of the save of `slot` and `path`. A negative
@@ -456,6 +478,23 @@ mod tests {
         assert_eq!(saves.int(0, "Save/System.sav", 1_600_000), 0);
         assert_eq!(saves.string(0, "Save/System.sav", 1_600_005), "");
         assert_eq!(saves.int(-1, "Save/System.sav", 2_000_000), 0);
+    }
+
+    #[test]
+    fn save_data_read_check_is_one_for_a_save_that_loads() {
+        // CE 94 line 259 reads `9000024` to tell a save from none.
+        let (memory, saves) = files_with("Save/SaveData01.sav", &saved());
+        assert_eq!(saves.int(1, DEFAULT_SAVE_PATH, 9_000_024), 1);
+        assert_eq!(saves.int(2, DEFAULT_SAVE_PATH, 9_000_024), 0, "missing");
+        assert_eq!(saves.int(-1, DEFAULT_SAVE_PATH, 9_000_024), 0);
+        memory.write("Save/SaveData03.sav", b"not a save");
+        assert_eq!(saves.int(3, DEFAULT_SAVE_PATH, 9_000_024), 0, "unreadable");
+        // Writing a save stores 1 in it, as Game.exe's writer does, so a
+        // loaded game carries it.
+        assert!(saves.save(4, DEFAULT_SAVE_PATH, &saved()));
+        let written = saves.load(4, DEFAULT_SAVE_PATH).unwrap();
+        assert_eq!(written.variables.system.get(&24), Some(&1));
+        assert_eq!(saves.int(4, DEFAULT_SAVE_PATH, 9_000_024), 1);
     }
 
     #[test]

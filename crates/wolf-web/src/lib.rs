@@ -11,8 +11,9 @@
 //!
 //! Audio plays through Web Audio ([`audio::WebAudio`]) once the page gets a
 //! key, click or touch; MIDI music waits for the SoundFont the page fetches
-//! ([`WebRunner::set_soundfont`]). Saves persist in `localStorage`
-//! ([`folder::WebFolder`]). The engine's warnings go to the console.
+//! ([`WebRunner::set_soundfont`]). Saves persist in `localStorage`, one
+//! set of keys per game title ([`folder::WebFolder`]). The engine's
+//! warnings go to the console.
 //!
 //! Without files the game is the synthetic room.
 
@@ -100,9 +101,11 @@ impl WebGame {
         ));
         document.set_title(&loaded.title);
         let fps = loaded.fps;
+        // Saves are kept per game, under its title.
+        let loaded_title = loaded.title.clone();
         let mut host = EngineHost::new(loaded);
         host.set_warning_sink(Box::new(audio::warn));
-        let folder = WebFolder::new(files.clone());
+        let folder = WebFolder::new(files.clone(), &loaded_title);
         let folder = match LocalStorage::open() {
             Some(storage) => folder.with_store(Box::new(storage)),
             None => {
