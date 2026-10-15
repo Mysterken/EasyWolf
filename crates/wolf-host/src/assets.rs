@@ -1,0 +1,749 @@
+//! Game asset loading from a [`GameFiles`] `Data` folder, with synthetic
+//! stand-ins for anything missing.
+//!
+//! [`AssetLoader::load_from`] loads from a `Data` folder, or none at all.
+//! Every asset that cannot be found or parsed is replaced by a procedural
+//! stand-in, so the runner always boots. Finding the folder is the host's
+//! job (a directory on the desktop, fetched files in the browser).
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::rc::Rc;
+
+use wolf_core::{CommonEvents, Databases, SystemInfo};
+use wolf_parsers::tileset::passability::{ALL_BLOCKED, STAR_ABOVE};
+use wolf_parsers::{
+    WolfCommonEventData, WolfDatabase, WolfGameDat, WolfMap, WolfString, WolfTileSet,
+    WolfTileSetData,
+};
+use wolf_render::{BASE_TILESET_COLUMNS, Color, Texture};
+
+use crate::files::{GameFiles, data_path, join};
+
+pub const DEFAULT_TILE_SIZE: u32 = 16;
+pub const DEFAULT_RESOLUTION_WIDTH: u32 = 320;
+pub const DEFAULT_RESOLUTION_HEIGHT: u32 = 240;
+pub const DEFAULT_FPS: u32 = 60;
+pub const DEFAULT_TITLE: &str = "EasyWolf - Vertical Slice";
+
+/// Larger resolutions in Game.dat are treated as corrupt.
+const MAX_RESOLUTION: u32 = 4096;
+
+/// Maps tried first; otherwise the first `.mps` in `MapData/`.
+const MAP_CANDIDATES: [&str; 3] = [
+    "MapData/SampleMapA.mps",
+    "MapData/SampleMap.mps",
+    "MapData/TitleMap.mps",
+];
+/// Map files by ID in the Sample Game, for data without a system database.
+pub const SAMPLE_GAME_MAPS: [&str; 4] = [
+    "MapData/TitleMap.mps",
+    "MapData/SampleMapA.mps",
+    "MapData/SampleMapB.mps",
+    "MapData/Dungeon.mps",
+];
+/// System database file pairs (`.project`, `.dat`), in both spellings seen:
+/// the Sample Game's `SysDataBase` and the blank project's `SysDatabase`.
+const SYSTEM_DATABASE_FILES: [(&str, &str); 2] = [
+    ("BasicData/SysDataBase.project", "BasicData/SysDataBase.dat"),
+    ("BasicData/SysDatabase.project", "BasicData/SysDatabase.dat"),
+];
+/// System database type holding the map settings, one row per map ID.
+const MAP_SETTINGS_TYPE: usize = 0;
+/// String slot of a map settings row holding the map's file name.
+const MAP_FILENAME_SLOT: usize = 0;
+
+/// Protagonist sheets tried in order: the Sample Game's heroine Wolfarl, then
+/// the generic hero; otherwise the first PNG in `CharaChip/`.
+const PLAYER_SPRITES: [&str; 2] = [
+    "CharaChip/Special_Wolfarl.png",
+    "CharaChip/Chara_Hero1_USM.png",
+];
+
+/// Tile IDs of the synthetic map and tileset.
+pub mod synthetic_tiles {
+    pub const GRASS: u32 = 1;
+    pub const WALL: u32 = 2;
+    pub const WATER: u32 = 3;
+    /// Semi-transparent overhead canopy, drawn above characters.
+    pub const STAR: u32 = 5;
+}
+
+/// The cell holding the synthetic map's overhead canopy.
+pub const SYNTHETIC_STAR_CELL: (u32, u32) = (5, 5);
+
+/// Everything the engine needs to run, real or synthetic.
+#[derive(Debug, Clone)]
+pub struct LoadedGame {
+    pub title: String,
+    pub resolution_width: u32,
+    pub resolution_height: u32,
+    pub fps: u32,
+    pub map: WolfMap,
+    pub tileset: WolfTileSet,
+    pub base_texture: Texture,
+    /// Autotile images parallel to `tileset.auto_tile_files`; `None` where the
+    /// slot is unused or its image is missing.
+    pub autotile_textures: Vec<Option<Texture>>,
+    pub player_texture: Texture,
+    /// Character sheets of the map's events, by the `graphic_name` of their
+    /// first page. Sheets that are missing or fail to decode are absent.
+    pub event_textures: HashMap<String, Texture>,
+    pub tile_size: u32,
+    pub player_start: (i32, i32),
+    /// The `Data` folder assets were read from, if any.
+    pub files: Option<Rc<dyn GameFiles>>,
+    /// The map's ID in the map settings, if it could be resolved.
+    pub map_id: Option<u32>,
+    /// The user, variable and system databases events read and write.
+    pub databases: Databases,
+    /// `BasicData/CommonEvent.dat`, by ID and name.
+    pub common_events: CommonEvents,
+    /// Assets replaced by synthetic stand-ins, for the boot log.
+    pub synthetic: Vec<&'static str>,
+    /// The read-only system variables 111..=119, from `Game.dat`; the
+    /// screen size is the one the game runs at.
+    pub system_info: SystemInfo,
+}
+
+/// What a map is drawn with besides itself.
+#[derive(Debug, Clone)]
+pub struct MapAssets {
+    pub tileset: WolfTileSet,
+    pub base_texture: Texture,
+    /// Autotile images parallel to `tileset.auto_tile_files`.
+    pub autotile_textures: Vec<Option<Texture>>,
+    /// Character sheets of the map's events, by page `graphic_name`.
+    pub event_textures: HashMap<String, Texture>,
+}
+
+pub struct AssetLoader;
+
+impl AssetLoader {
+    /// Loads from the `Data` folder `files`; `None` yields a fully
+    /// synthetic game.
+    pub fn load_from(files: Option<Rc<dyn GameFiles>>) -> LoadedGame {
+        let data = files.as_deref();
+        let mut synthetic = Vec::new();
+
+        let game = data.and_then(load_game_dat);
+        if game.is_none() {
+            synthetic.push("game settings");
+        }
+        let title = match &game {
+            Some(game) if !game.title.as_str().is_empty() => game.title.as_str().to_owned(),
+            _ => DEFAULT_TITLE.to_owned(),
+        };
+        let (resolution_width, resolution_height) = game
+            .as_ref()
+            .map(|g| (g.resolution_width, g.resolution_height))
+            .filter(|&(w, h)| {
+                (1..=MAX_RESOLUTION).contains(&w) && (1..=MAX_RESOLUTION).contains(&h)
+            })
+            .unwrap_or((DEFAULT_RESOLUTION_WIDTH, DEFAULT_RESOLUTION_HEIGHT));
+        let system_info = SystemInfo {
+            screen_width: i32::try_from(resolution_width).unwrap_or(i32::MAX),
+            screen_height: i32::try_from(resolution_height).unwrap_or(i32::MAX),
+            ..game
+                .as_ref()
+                .map(SystemInfo::from_game_dat)
+                .unwrap_or_default()
+        };
+        let fps = game
+            .as_ref()
+            .map(|g| u32::from(g.fps))
+            .filter(|&fps| fps > 0)
+            .unwrap_or(DEFAULT_FPS);
+
+        // A synthetic map only makes sense with its own tileset and texture.
+        let real_map = data.and_then(|data| load_map(data).map(|loaded| (data, loaded)));
+        let mut map_id = None;
+        let (map, assets) = match real_map {
+            Some((data, (map, path))) => {
+                map_id = map_id_for_path(data, &path);
+                let assets = Self::load_map_assets(data, &map, &mut synthetic);
+                (map, assets)
+            }
+            None => {
+                synthetic.extend(["map", "tileset", "tileset texture"]);
+                let tileset = Self::create_synthetic_tileset();
+                let assets = MapAssets {
+                    autotile_textures: vec![None; tileset.auto_tile_files.len()],
+                    tileset,
+                    base_texture: Self::create_synthetic_tileset_texture(DEFAULT_TILE_SIZE),
+                    event_textures: HashMap::new(),
+                };
+                (Self::create_synthetic_map(20, 15), assets)
+            }
+        };
+        let MapAssets {
+            tileset,
+            base_texture,
+            autotile_textures,
+            event_textures,
+        } = assets;
+
+        let player_texture = data.and_then(load_player_texture).unwrap_or_else(|| {
+            synthetic.push("player sprite");
+            Self::create_synthetic_player_texture(24, 32)
+        });
+
+        let player_start = load_player_start(data, &map);
+
+        LoadedGame {
+            title,
+            resolution_width,
+            resolution_height,
+            fps,
+            map,
+            tileset,
+            base_texture,
+            autotile_textures,
+            player_texture,
+            event_textures,
+            tile_size: DEFAULT_TILE_SIZE,
+            player_start,
+            map_id,
+            databases: data.map(load_databases).unwrap_or_default(),
+            common_events: data.map(load_common_events).unwrap_or_default(),
+            files,
+            synthetic,
+            system_info,
+        }
+    }
+
+    /// The tileset and images `map` is drawn with, loaded from `data`. A
+    /// missing tileset or base image is replaced by the synthetic one, and
+    /// named in `synthetic`.
+    pub fn load_map_assets(
+        data: &dyn GameFiles,
+        map: &WolfMap,
+        synthetic: &mut Vec<&'static str>,
+    ) -> MapAssets {
+        let tileset = load_tileset(data, map.tileset_id).unwrap_or_else(|| {
+            synthetic.push("tileset");
+            Self::create_synthetic_tileset()
+        });
+        let base_texture = load_base_texture(data, &tileset).unwrap_or_else(|| {
+            synthetic.push("tileset texture");
+            Self::create_synthetic_tileset_texture(DEFAULT_TILE_SIZE)
+        });
+        MapAssets {
+            autotile_textures: load_autotile_textures(data, &tileset),
+            event_textures: load_event_textures(data, map),
+            tileset,
+            base_texture,
+        }
+    }
+
+    /// Map `map_id` (the ID command 130 transfers to), parsed from `data`.
+    ///
+    /// The file is the "Map Filename" (first string field) of row `map_id` in
+    /// the system database's map settings (type 0 of `SysDataBase`). Without
+    /// that, `MapData/Map<ID>.mps` (3 digits) is tried, then the Sample Game's
+    /// layout ([`SAMPLE_GAME_MAPS`]).
+    pub fn load_map_by_id(data: &dyn GameFiles, map_id: u32) -> Option<WolfMap> {
+        let named = map_file_from_system_db(data, map_id).map(|file| data_path(&file));
+        let numbered = format!("MapData/Map{map_id:03}.mps");
+        let sample = usize::try_from(map_id)
+            .ok()
+            .and_then(|index| SAMPLE_GAME_MAPS.get(index))
+            .map(|&file| file.to_owned());
+        first_parsed(
+            data,
+            named.into_iter().chain([numbered]).chain(sample),
+            |b| WolfMap::from_bytes(b).ok(),
+        )
+    }
+
+    /// A 3-layer room: grass floor, stone perimeter walls, and an overhead
+    /// canopy at [`SYNTHETIC_STAR_CELL`] on the top layer.
+    pub fn create_synthetic_map(width: u32, height: u32) -> WolfMap {
+        use synthetic_tiles::{GRASS, STAR, WALL};
+        let cells = width as usize * height as usize;
+        let mut tiles = vec![u32::MAX; cells * 3];
+        for y in 0..height {
+            for x in 0..width {
+                let edge = x == 0 || y == 0 || x + 1 == width || y + 1 == height;
+                tiles[y as usize * width as usize + x as usize] = if edge { WALL } else { GRASS };
+            }
+        }
+        let (sx, sy) = SYNTHETIC_STAR_CELL;
+        if sx + 1 < width && sy + 1 < height {
+            tiles[2 * cells + sy as usize * width as usize + sx as usize] = STAR;
+        }
+        WolfMap {
+            is_utf8: true,
+            version: 0x67,
+            name: WolfString::new("Synthetic Room"),
+            tileset_id: 0,
+            width,
+            height,
+            layer_count: 3,
+            tiles,
+            events: Vec::new(),
+            footer_byte: 0x66,
+        }
+    }
+
+    /// Passability for [`synthetic_tiles`]: walls and water block, the canopy is a star tile.
+    pub fn create_synthetic_tileset() -> WolfTileSet {
+        use synthetic_tiles::{STAR, WALL, WATER};
+        let slots = wolf_core::collision::BASE_TILE_SLOT_OFFSET + 64;
+        let mut passability_flags = vec![0; slots];
+        let slot = |tile| wolf_core::MapCollision::tile_slot(tile);
+        passability_flags[slot(WALL)] = ALL_BLOCKED;
+        passability_flags[slot(WATER)] = ALL_BLOCKED;
+        passability_flags[slot(STAR)] = STAR_ABOVE;
+        WolfTileSet {
+            name: WolfString::new("Synthetic"),
+            base_tileset_file: WolfString::default(),
+            auto_tile_files: vec![WolfString::default(); 31],
+            tag_numbers: vec![0; slots],
+            passability_flags,
+        }
+    }
+
+    /// An 8 x 8 grid of `tile_size` tiles, each a flat color with a dark
+    /// outline. Tile 0 is a dark "void" so blank maps still show their grid.
+    pub fn create_synthetic_tileset_texture(tile_size: u32) -> Texture {
+        let palette = [
+            Color::rgb(28, 28, 36),        // 0: void
+            Color::rgb(34, 139, 34),       // 1: grass
+            Color::rgb(105, 105, 105),     // 2: stone wall
+            Color::rgb(30, 144, 255),      // 3: water
+            Color::rgb(160, 110, 50),      // 4: wood
+            Color::rgba(255, 215, 0, 160), // 5: canopy (star), translucent
+            Color::rgb(178, 34, 34),       // 6: brick
+            Color::rgb(245, 245, 220),     // 7: sand
+        ];
+        let outline = Color::rgb(20, 20, 20);
+        let size = BASE_TILESET_COLUMNS * tile_size;
+        let pixels = (0..size)
+            .flat_map(|y| (0..size).map(move |x| (x, y)))
+            .map(|(x, y)| {
+                let (px, py) = (x % tile_size, y % tile_size);
+                let tile = (y / tile_size) * BASE_TILESET_COLUMNS + x / tile_size;
+                let border = px == 0 || py == 0 || px + 1 == tile_size || py + 1 == tile_size;
+                match palette[tile as usize % palette.len()] {
+                    color if color.a == 255 && border => outline,
+                    color => color,
+                }
+            })
+            .collect();
+        Texture::from_rgba(size, size, pixels).unwrap_or_else(|_| empty_texture())
+    }
+
+    /// A 3 x 4 character sheet of `frame_w` x `frame_h` frames: a body colored
+    /// by facing row (down blue, left red, right green, up yellow) and a white
+    /// foot whose position follows the walking column.
+    pub fn create_synthetic_player_texture(frame_w: u32, frame_h: u32) -> Texture {
+        const ROW_COLORS: [Color; 4] = [
+            Color::rgb(0, 120, 215),
+            Color::rgb(232, 17, 35),
+            Color::rgb(16, 124, 65),
+            Color::rgb(255, 185, 0),
+        ];
+        let (width, height) = (3 * frame_w, 4 * frame_h);
+        let pixels = (0..height)
+            .flat_map(|y| (0..width).map(move |x| (x, y)))
+            .map(|(x, y)| {
+                let (col, row) = (x / frame_w, y / frame_h);
+                let (px, py) = (x % frame_w, y % frame_h);
+                let foot_x = match col {
+                    0 => frame_w / 4,
+                    1 => frame_w / 2,
+                    _ => (frame_w * 3 / 4).saturating_sub(1),
+                };
+                let foot = py + 2 >= frame_h && py + 1 < frame_h && px.abs_diff(foot_x) <= 1;
+                let body = (frame_h / 4..frame_h.saturating_sub(2)).contains(&py)
+                    && (frame_w / 4..frame_w * 3 / 4).contains(&px);
+                if foot {
+                    Color::WHITE
+                } else if body {
+                    ROW_COLORS[row as usize % 4]
+                } else {
+                    Color::TRANSPARENT
+                }
+            })
+            .collect();
+        Texture::from_rgba(width, height, pixels).unwrap_or_else(|_| empty_texture())
+    }
+}
+
+fn empty_texture() -> Texture {
+    Texture {
+        width: 0,
+        height: 0,
+        pixels: Vec::new(),
+    }
+}
+
+/// Parses the first of `paths` that reads and parses successfully.
+fn first_parsed<T>(
+    data: &dyn GameFiles,
+    paths: impl IntoIterator<Item = String>,
+    parse: impl Fn(&[u8]) -> Option<T>,
+) -> Option<T> {
+    paths
+        .into_iter()
+        .find_map(|path| data.read(&path).and_then(|bytes| parse(&bytes)))
+}
+
+/// Files with extension `ext` directly inside `dir`, sorted so the choice is
+/// deterministic.
+fn files_with_extension(data: &dyn GameFiles, dir: &str, ext: &str) -> Vec<String> {
+    data.list(dir)
+        .into_iter()
+        .filter(|p| {
+            Path::new(p)
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case(ext))
+        })
+        .collect()
+}
+
+fn png(bytes: &[u8]) -> Option<Texture> {
+    Texture::from_png_bytes(bytes).ok()
+}
+
+fn load_game_dat(data: &dyn GameFiles) -> Option<WolfGameDat> {
+    first_parsed(
+        data,
+        ["BasicData/Game.dat".to_owned(), "Game.dat".to_owned()],
+        |b| WolfGameDat::from_bytes(b).ok(),
+    )
+}
+
+fn load_system_database(data: &dyn GameFiles) -> Option<WolfDatabase> {
+    load_database(data, &SYSTEM_DATABASE_FILES)
+}
+
+/// The first of the `(.project, .dat)` pairs that reads and parses.
+fn load_database(data: &dyn GameFiles, files: &[(&str, &str)]) -> Option<WolfDatabase> {
+    files.iter().find_map(|(project, dat)| {
+        let project = data.read(project)?;
+        let dat = data.read(dat)?;
+        WolfDatabase::from_bytes(&project, &dat).ok()
+    })
+}
+
+/// The user (`DataBase`), variable (`CDataBase`) and system databases; each
+/// is `None` when missing or unparsable.
+pub fn load_databases(data: &dyn GameFiles) -> Databases {
+    Databases {
+        user: load_database(
+            data,
+            &[("BasicData/DataBase.project", "BasicData/DataBase.dat")],
+        ),
+        variable: load_database(
+            data,
+            &[("BasicData/CDataBase.project", "BasicData/CDataBase.dat")],
+        ),
+        system: load_system_database(data),
+    }
+}
+
+/// `BasicData/CommonEvent.dat`, or no common events when missing or unparsable.
+pub fn load_common_events(data: &dyn GameFiles) -> CommonEvents {
+    data.read("BasicData/CommonEvent.dat")
+        .and_then(|bytes| WolfCommonEventData::from_bytes(&bytes).ok())
+        .map(|data| CommonEvents::new(&data.events))
+        .unwrap_or_default()
+}
+
+/// The non-empty file name of map `map_id` in the system database.
+fn map_file_from_system_db(data: &dyn GameFiles, map_id: u32) -> Option<String> {
+    let database = load_system_database(data)?;
+    let row = database
+        .types
+        .get(MAP_SETTINGS_TYPE)?
+        .get_row(usize::try_from(map_id).ok()?)?;
+    let file = row.get_raw_string(MAP_FILENAME_SLOT)?;
+    (!file.is_empty()).then(|| file.to_owned())
+}
+
+fn load_tileset(data: &dyn GameFiles, tileset_id: u32) -> Option<WolfTileSet> {
+    let paths = [
+        "BasicData/TileSetData.dat".to_owned(),
+        "TileSetData.dat".to_owned(),
+    ];
+    let tilesets = first_parsed(data, paths, |b| WolfTileSetData::from_bytes(b).ok())?;
+    tilesets.tilesets.into_iter().nth(tileset_id as usize)
+}
+
+/// The first of [`MAP_CANDIDATES`] (else of `MapData/*.mps`) that parses,
+/// with the path it was read from.
+fn load_map(data: &dyn GameFiles) -> Option<(WolfMap, String)> {
+    let named = MAP_CANDIDATES.iter().map(|&name| name.to_owned());
+    let any = files_with_extension(data, "MapData", "mps");
+    named.chain(any).find_map(|path| {
+        let map = WolfMap::from_bytes(&data.read(&path)?).ok()?;
+        Some((map, path))
+    })
+}
+
+/// The map ID whose map settings name the file at `path` (relative to the
+/// `Data` folder; compared ignoring case and separator style).
+pub fn map_id_for_path(data: &dyn GameFiles, path: &str) -> Option<u32> {
+    let normalize = |p: &str| data_path(p).to_lowercase();
+    let wanted = normalize(path);
+    let database = load_system_database(data)?;
+    let settings = database.types.get(MAP_SETTINGS_TYPE)?;
+    let index = settings.data.iter().position(|row| {
+        row.get_raw_string(MAP_FILENAME_SLOT)
+            .is_some_and(|file| normalize(file) == wanted)
+    })?;
+    u32::try_from(index).ok()
+}
+
+/// The tileset's own base image, else the first PNG in `MapChip/`.
+fn load_base_texture(data: &dyn GameFiles, tileset: &WolfTileSet) -> Option<Texture> {
+    let file = tileset.base_tileset_file.as_str();
+    let named = (!file.is_empty())
+        .then(|| [data_path(file), join("MapChip", file)])
+        .into_iter()
+        .flatten();
+    first_parsed(
+        data,
+        named.chain(files_with_extension(data, "MapChip", "png")),
+        png,
+    )
+}
+
+/// One image per entry of `tileset.auto_tile_files`, resolved like the base
+/// image (relative to the `Data` folder, then to `MapChip/`). Unused slots
+/// (empty names) and images that are missing or fail to decode are `None`.
+pub fn load_autotile_textures(data: &dyn GameFiles, tileset: &WolfTileSet) -> Vec<Option<Texture>> {
+    tileset
+        .auto_tile_files
+        .iter()
+        .map(|file| {
+            let file = file.as_str();
+            if file.is_empty() {
+                return None;
+            }
+            first_parsed(data, [data_path(file), join("MapChip", file)], png)
+        })
+        .collect()
+}
+
+/// The first of [`PLAYER_SPRITES`] that loads, else the first PNG in `CharaChip/`.
+fn load_player_texture(data: &dyn GameFiles) -> Option<Texture> {
+    let named = PLAYER_SPRITES.iter().map(|&name| name.to_owned());
+    first_parsed(
+        data,
+        named.chain(files_with_extension(data, "CharaChip", "png")),
+        png,
+    )
+}
+
+/// The character sheet of every distinct `graphic_name` on any page of
+/// `map`'s events (pages switch as variables change), keyed by that name.
+/// Each resolves relative to the `Data` folder, then by file name inside
+/// `CharaChip/`; sheets that load from neither are left out.
+pub fn load_event_textures(data: &dyn GameFiles, map: &WolfMap) -> HashMap<String, Texture> {
+    let mut textures = HashMap::new();
+    let names = map
+        .events
+        .iter()
+        .flat_map(|event| &event.pages)
+        .map(|page| page.graphic_name.as_str())
+        .filter(|name| !name.is_empty());
+    for name in names {
+        if textures.contains_key(name) {
+            continue;
+        }
+        let normalized = data_path(name);
+        let file_name = normalized.rsplit('/').next().unwrap_or(&normalized);
+        let paths = [normalized.clone(), join("CharaChip", file_name)];
+        if let Some(texture) = first_parsed(data, paths, png) {
+            textures.insert(name.to_owned(), texture);
+        }
+    }
+    textures
+}
+
+/// The image of picture file `file` (a path in the `Data` folder, such as
+/// `Picture/FaceGraphic_Edy.png`), or `None` when it is missing or not a PNG.
+pub fn load_picture_texture(data: &dyn GameFiles, file: &str) -> Option<Texture> {
+    first_parsed(data, [data_path(file)], png)
+}
+
+/// Probes `TitleMap.mps` for the game's initial player spawn coordinates
+/// (transfer command 130 targeting the hero), defaults to (15, 21) for
+/// `SampleMapA`, and falls back to the map center.
+pub fn load_player_start(data: Option<&dyn GameFiles>, map: &WolfMap) -> (i32, i32) {
+    if let Some(data) = data {
+        for path in ["MapData/TitleMap.mps", "TitleMap.mps"] {
+            if let Some(bytes) = data.read(path)
+                && let Some(pos) = wolf_parsers::map::find_hero_spawn_in_map_bytes(&bytes)
+            {
+                return pos;
+            }
+        }
+    }
+    if map.name.as_str() == "SampleMapA" {
+        return (15, 21);
+    }
+    let center = |len: u32| i32::try_from(len / 2).unwrap_or(i32::MAX).max(1);
+    (center(map.width), center(map.height))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::files::MemoryFiles;
+    use pretty_assertions::assert_eq;
+    use wolf_core::{CollisionWorld, Direction, MapCollision};
+
+    /// The blank project's `Data` folder, read into memory as the browser
+    /// host holds it.
+    fn fixture_in_memory() -> MemoryFiles {
+        fn walk(root: &Path, dir: &Path, files: &mut MemoryFiles) {
+            for entry in std::fs::read_dir(dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(root, &path, files);
+                } else {
+                    let relative = path.strip_prefix(root).unwrap().to_string_lossy();
+                    files.insert(&relative, std::fs::read(&path).unwrap());
+                }
+            }
+        }
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../wolf-parsers/tests/fixtures/blank_project/Data");
+        let mut files = MemoryFiles::new();
+        walk(&root, &root, &mut files);
+        files
+    }
+
+    #[test]
+    fn synthetic_game_without_files() {
+        let game = AssetLoader::load_from(None);
+        assert_eq!(game.title, DEFAULT_TITLE);
+        assert_eq!((game.resolution_width, game.resolution_height), (320, 240));
+        assert_eq!(game.fps, 60);
+        assert_eq!(game.tile_size, DEFAULT_TILE_SIZE);
+        assert_eq!(game.player_start, (10, 7));
+        assert!(game.files.is_none());
+        assert_eq!(
+            game.synthetic,
+            vec![
+                "game settings",
+                "map",
+                "tileset",
+                "tileset texture",
+                "player sprite"
+            ]
+        );
+        assert!(game.event_textures.is_empty());
+        assert_eq!(game.autotile_textures.len(), 31);
+        assert!(game.autotile_textures.iter().all(Option::is_none));
+        assert_eq!(game.databases, Databases::default());
+        assert!(game.common_events.is_empty());
+    }
+
+    #[test]
+    fn loads_the_fixture_project_from_memory() {
+        let files = fixture_in_memory();
+        assert!(files.read("BasicData/Game.dat").is_some());
+        let game = AssetLoader::load_from(Some(Rc::new(files.clone())));
+        assert_eq!(
+            (game.resolution_width, game.resolution_height, game.fps),
+            (320, 240, 60)
+        );
+        assert_eq!(game.title, "New Game");
+        assert_eq!((game.map.width, game.map.height), (20, 15));
+        assert_eq!(game.map_id, Some(0));
+        assert_eq!(game.player_start, (10, 7));
+        assert_eq!(game.tileset.passability_flags.len(), 40);
+        assert_eq!(game.synthetic, vec!["tileset texture", "player sprite"]);
+        let dbs = &game.databases;
+        assert!(dbs.user.is_some() && dbs.variable.is_some() && dbs.system.is_some());
+        assert!(!game.common_events.is_empty());
+        // The map settings name MapData/SampleMap.mps as map 0.
+        assert!(AssetLoader::load_map_by_id(&files, 0).is_some());
+        assert!(AssetLoader::load_map_by_id(&files, 1).is_none());
+    }
+
+    #[test]
+    fn falls_back_to_the_first_listed_map() {
+        let blank = fixture_in_memory()
+            .read("MapData/SampleMap.mps")
+            .expect("fixture map");
+        let mut files = MemoryFiles::new();
+        files.insert("MapData/Zeta.mps", b"not a map".to_vec());
+        files.insert("MapData/Other.mps", blank);
+        let game = AssetLoader::load_from(Some(Rc::new(files)));
+        assert_eq!((game.map.width, game.map.height), (20, 15));
+        assert!(!game.synthetic.contains(&"map"));
+    }
+
+    #[test]
+    fn synthetic_map_is_consistent() {
+        use synthetic_tiles::{GRASS, STAR, WALL};
+        let map = AssetLoader::create_synthetic_map(20, 15);
+        assert_eq!((map.width, map.height, map.layer_count), (20, 15, 3));
+        assert_eq!(map.tiles.len(), 20 * 15 * 3);
+        let at = |layer: usize, x: usize, y: usize| map.tiles[layer * 300 + y * 20 + x];
+        assert_eq!(
+            (at(0, 0, 0), at(0, 19, 14), at(0, 10, 0)),
+            (WALL, WALL, WALL)
+        );
+        assert_eq!((at(0, 1, 1), at(0, 10, 7)), (GRASS, GRASS));
+        assert_eq!(
+            (at(1, 5, 5), at(2, 5, 5), at(2, 6, 5)),
+            (u32::MAX, STAR, u32::MAX)
+        );
+        // Tiny maps have no room for the canopy.
+        let tiny = AssetLoader::create_synthetic_map(3, 3);
+        assert!(tiny.tiles[18..].iter().all(|&t| t == u32::MAX));
+    }
+
+    #[test]
+    fn synthetic_tileset_matches_the_map() {
+        let map = AssetLoader::create_synthetic_map(20, 15);
+        let tileset = AssetLoader::create_synthetic_tileset();
+        let world = MapCollision::new(&map, &tileset);
+        // Grass is open; walls block; the canopy cell is walkable underneath.
+        assert!(world.is_passable(10, 7, Direction::Right));
+        assert!(!world.is_passable(1, 1, Direction::Left));
+        assert!(world.is_passable(5, 4, Direction::Down));
+        assert!(tileset.is_star_above(MapCollision::tile_slot(synthetic_tiles::STAR)));
+        assert!(!tileset.is_passable_up(MapCollision::tile_slot(synthetic_tiles::WATER)));
+    }
+
+    #[test]
+    fn synthetic_textures_have_matching_dimensions() {
+        let tiles = AssetLoader::create_synthetic_tileset_texture(16);
+        assert_eq!((tiles.width, tiles.height), (128, 128));
+        assert_eq!(tiles.pixels.len(), 128 * 128);
+        // Grass (tile 1): outlined, flat inside.
+        assert_eq!(tiles.get_pixel(16, 0), Color::rgb(20, 20, 20));
+        assert_eq!(tiles.get_pixel(24, 8), Color::rgb(34, 139, 34));
+        // The canopy is translucent everywhere, including its border.
+        assert_eq!(tiles.get_pixel(80, 0).a, 160);
+
+        let sheet = AssetLoader::create_synthetic_player_texture(24, 32);
+        assert_eq!((sheet.width, sheet.height), (72, 128));
+        assert_eq!(sheet.pixels.len(), 72 * 128);
+        // Body colored by facing row; transparent around it.
+        assert_eq!(sheet.get_pixel(12, 16), Color::rgb(0, 120, 215));
+        assert_eq!(sheet.get_pixel(12, 3 * 32 + 16), Color::rgb(255, 185, 0));
+        assert_eq!(sheet.get_pixel(0, 0), Color::TRANSPARENT);
+        // The foot moves with the walking column.
+        assert_eq!(sheet.get_pixel(6, 30), Color::WHITE);
+        assert_eq!(sheet.get_pixel(24 + 12, 30), Color::WHITE);
+        assert_eq!(sheet.get_pixel(48 + 17, 30), Color::WHITE);
+    }
+
+    #[test]
+    fn player_start_resolution() {
+        let synthetic = AssetLoader::create_synthetic_map(20, 15);
+        assert_eq!(load_player_start(None, &synthetic), (10, 7));
+        let mut sample_a = AssetLoader::create_synthetic_map(40, 30);
+        sample_a.name = WolfString::new("SampleMapA");
+        assert_eq!(load_player_start(None, &sample_a), (15, 21));
+    }
+}

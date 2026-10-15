@@ -20,9 +20,7 @@ use std::path::PathBuf;
 use winit::event_loop::EventLoop;
 
 use app::DesktopApp;
-use asset_loader::AssetLoader;
 use audio::DesktopAudio;
-use engine::EngineHost;
 
 /// Initial window size as a multiple of the logical resolution.
 const DEFAULT_SCALE: u32 = 2;
@@ -34,17 +32,18 @@ const GAME_STEP_UNIT_VAR: &str = "EASYWOLF_GAME_STEP_UNIT";
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let explicit_dir = std::env::args_os().nth(1).map(PathBuf::from);
     if let Some(dir) = &explicit_dir
-        && !AssetLoader::is_data_dir(dir)
+        && !asset_loader::is_data_dir(dir)
     {
         eprintln!(
             "warning: {} has no BasicData/ or MapData/; searching elsewhere",
             dir.display()
         );
     }
-    let loaded = AssetLoader::load(explicit_dir.as_deref());
+    let data_dir = asset_loader::discover_data_dir(explicit_dir.as_deref());
+    let loaded = asset_loader::load_from(data_dir.as_deref());
 
     println!("Booting EasyWolf Desktop...");
-    match &loaded.data_dir {
+    match &data_dir {
         Some(dir) => println!("  Data:        {}", dir.display()),
         None => println!("  Data:        none found"),
     }
@@ -73,7 +72,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let title = loaded.title.clone();
     let fps = loaded.fps;
-    let mut host = EngineHost::new(loaded);
+    let mut host = engine::desktop_host(loaded, data_dir.as_deref());
     // A new run rolls new numbers; tests keep the default seed.
     let seed = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -87,7 +86,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         host.use_game_step_unit();
         println!("  Movement:    the game's unit ({GAME_STEP_UNIT_VAR}=1)");
     }
-    let audio = DesktopAudio::new(host.data_dir.clone());
+    let audio = DesktopAudio::new(data_dir);
     println!(
         "  Audio:       {}",
         if audio.has_output() {

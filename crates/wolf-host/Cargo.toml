@@ -1,0 +1,16 @@
+[package]
+name = "wolf-host"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+
+[dependencies]
+wolf-core = { path = "../wolf-core" }
+wolf-parsers = { path = "../wolf-parsers" }
+wolf-render = { path = "../wolf-render" }
+
+[dev-dependencies]
+pretty_assertions = "1.4"
+
+[lints]
+workspace = true

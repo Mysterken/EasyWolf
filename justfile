@@ -6,7 +6,7 @@ default:
     @just --list
 
 # Run all quality checks: formatting, linting, and tests
-check: fmt-check lint test
+check: fmt-check lint test wasm-check
 
 # Verify code formatting without making changes
 fmt-check:
@@ -27,6 +27,15 @@ test:
 # Run wolf-parsers test fixtures specifically
 test-fixtures:
     cargo test -p wolf-parsers --test fixtures_test
+
+# Check the platform-agnostic crates and the browser client for wasm32
+wasm-check:
+    cargo check -p wolf-core -p wolf-host -p wolf-web --target wasm32-unknown-unknown
+    cargo clippy -p wolf-host -p wolf-web --target wasm32-unknown-unknown -- -D warnings
+
+# Build the browser client into crates/wolf-web/pkg, linking DATA as its game
+web *DATA:
+    crates/wolf-web/build.sh {{DATA}}
 
 # Build the desktop executable in debug mode
 build:

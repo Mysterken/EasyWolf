@@ -11,6 +11,10 @@
 *.map
 original_assets/
 
+# Browser client build output and linked game data
+crates/wolf-web/pkg/
+crates/wolf-web/game/
+
 # AI Tools & Assistants
 repomix-output.xml
 claude.json
