@@ -5,15 +5,18 @@
 //! without storage (disabled, or full) they last until the page closes.
 //! Each game keeps its own keys, named after its title ([`storage_prefix`]),
 //! so two games served from one origin never read each other's saves.
-//! Reads under `Data/` fall through to the fetched `Data` folder.
+//! Reads under `Data/` fall through to the fetched `Data` folder. Command
+//! 122's speech is spoken by the browser ([`crate::speech`]).
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fmt::{self, Write as _};
 use std::rc::Rc;
 
-use wolf_core::{SaveFiles, StringHost};
+use wolf_core::{SaveFiles, SpeechRequest, StringHost};
 use wolf_host::GameFiles;
+
+use crate::speech;
 
 /// Prefix of the storage key of a written file when the game has no
 /// title to name its keys by; the folder path follows, such as
@@ -228,7 +231,7 @@ impl SaveFiles for WebFolder {
     }
 }
 
-/// No speech: the speech command leaves its text.
+/// Speech goes to the browser's `speechSynthesis` ([`speech::speak`]).
 impl StringHost for WebFolder {
     fn read_file(&self, file: &str) -> Option<Vec<u8>> {
         self.read_path(file)
@@ -236,6 +239,10 @@ impl StringHost for WebFolder {
 
     fn write_file(&self, file: &str, bytes: &[u8]) -> bool {
         self.write_path(file, bytes)
+    }
+
+    fn speak(&self, request: &SpeechRequest<'_>) -> bool {
+        speech::speak(request)
     }
 }
 

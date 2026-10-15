@@ -14,8 +14,9 @@
 //! Audio plays through Web Audio ([`audio::WebAudio`]) once the page gets a
 //! key, click or touch; MIDI music waits for the SoundFont the page fetches
 //! ([`WebRunner::set_soundfont`]). Saves persist in `localStorage`, one
-//! set of keys per game title ([`folder::WebFolder`]). The engine's
-//! warnings go to the console.
+//! set of keys per game title ([`folder::WebFolder`]); speech commands
+//! speak through the Web Speech API ([`speech`]). The engine's warnings go
+//! to the console.
 //!
 //! Without files the game is the synthetic room.
 
@@ -24,6 +25,7 @@ pub mod canvas;
 pub mod clock;
 pub mod folder;
 pub mod input;
+pub mod speech;
 
 use std::cell::RefCell;
 use std::rc::Rc;

@@ -1496,6 +1496,127 @@ mod tests {
         );
     }
 
+    /// What a speech request asked: text, voice, speed, `/ABS`.
+    type Spoken = (String, Option<String>, Option<i32>, bool);
+
+    /// A game folder that speaks into a log and keeps no files.
+    #[derive(Default)]
+    struct SpeechLog(std::cell::RefCell<Vec<Spoken>>);
+
+    impl SaveFiles for SpeechLog {
+        fn read(&self, _: &str) -> Option<Vec<u8>> {
+            None
+        }
+
+        fn write(&self, _: &str, _: &[u8]) -> bool {
+            false
+        }
+    }
+
+    impl StringHost for SpeechLog {
+        fn speak(&self, request: &wolf_core::SpeechRequest<'_>) -> bool {
+            self.0.borrow_mut().push((
+                request.text.to_owned(),
+                request.voice.map(str::to_owned),
+                request.speed,
+                request.absolute,
+            ));
+            true
+        }
+    }
+
+    /// Talks to the Voice Synth Witch (`SampleMapA` event 23, (23, 25)) and
+    /// takes choice `choice`; returns the messages shown after it.
+    fn hear_the_witch(host: &mut EngineHost, choice: usize) -> Vec<String> {
+        host.player.warp(23, 26);
+        host.player.facing = Direction::Up;
+        for _ in 0..10 {
+            if host.events.interpreter.choices().is_some() {
+                break;
+            }
+            press_action(host);
+        }
+        let prompt = host.events.interpreter.choices().expect("the choices");
+        assert_eq!(
+            prompt.options,
+            [
+                "Listen to the Japanese voice",
+                "Listen to the English voice"
+            ]
+        );
+        for _ in 0..prompt.options.len() {
+            if host.events.interpreter.choices().map(|p| p.cursor) == Some(choice) {
+                break;
+            }
+            host.input = InputSnapshot {
+                down: true,
+                ..InputSnapshot::default()
+            };
+            host.step();
+            host.input = InputSnapshot::default();
+            host.step();
+        }
+        let mut shown = Vec::new();
+        for _ in 0..20 {
+            press_action(host);
+            if let Some(text) = host.events.message()
+                && shown.last().map(String::as_str) != Some(text)
+            {
+                shown.push(text.to_owned());
+            }
+            if !host.events.is_busy() {
+                return shown;
+            }
+        }
+        panic!("the witch did not finish: {shown:?}");
+    }
+
+    #[test]
+    fn sample_game_voice_synth_witch_speaks_both_voices() {
+        // SampleMapA event 23: `122 [S0, 0x40200]` with `<<MS_VOICE_PLAY
+        // /SPEED=1/VOL=100/VOICE=...>>` in each branch (line 5 Japanese,
+        // line 10 English), then two messages.
+        let Some(mut host) = sample_host() else {
+            return;
+        };
+        let voice = Rc::new(SpeechLog::default());
+        host.set_game_folder(voice.clone());
+        let japanese = hear_the_witch(&mut host, 0);
+        assert!(
+            japanese[0].starts_with("こんにちは！ (Hello!)"),
+            "{japanese:?}"
+        );
+        let english = hear_the_witch(&mut host, 1);
+        assert!(english[0].starts_with("Hi there!"), "{english:?}");
+        assert_eq!(
+            *voice.0.borrow(),
+            [
+                (
+                    "こんにちは！\u{3000}日本語でしゃべりまーす".to_owned(),
+                    Some("Microsoft Haruka Desktop - Japanese".to_owned()),
+                    Some(1),
+                    false,
+                ),
+                (
+                    "Hi there! I'm a witch who speaks English!".to_owned(),
+                    Some("Microsoft Zira Desktop - English (United States)".to_owned()),
+                    Some(1),
+                    false,
+                ),
+            ]
+        );
+        // Spoken: S0 holds the answer "1".
+        assert_eq!(host.events.world.variables.string(0), "1");
+        assert!(
+            host.skipped.is_empty(),
+            "skipped: {:?}",
+            host.skipped
+                .iter()
+                .map(|c| host.describe(c))
+                .collect::<Vec<_>>()
+        );
+    }
+
     #[test]
     fn sample_game_allies_hp_recovers_to_full_at_boot() {
         let Some(mut host) = sample_host() else {
