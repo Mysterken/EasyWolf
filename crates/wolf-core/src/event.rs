@@ -8,9 +8,9 @@ use wolf_parsers::map::{WolfEventPage, WolfMapEvent, page_options};
 
 use crate::actor::{CharacterSettings, EventActor, RouteContext, RouteHost, RouteTarget};
 use crate::audio::{SE_LIST_TYPE, SoundEffect, list_entry};
-use crate::collision::{CollisionWorld, MapCollision, WithOccupants};
+use crate::collision::{CollisionWorld, MapCollision, Occupant, UnitOccupants, WithOccupants};
 use crate::common_event::{CommonEventDef, Trigger};
-use crate::contact::{self, EventBody, HalfPoint};
+use crate::contact::{self, EventBody, HalfPoint, StepUnit};
 use crate::database::{Databases, DbAddress, DbCell, DbKind};
 use crate::input::InputSnapshot;
 use crate::interpreter::{
@@ -151,6 +151,13 @@ pub struct EventRunner {
     /// Game.dat's character settings (diagonal sprites, movement
     /// directions), set by the host.
     pub character_settings: CharacterSettings,
+    /// How far characters step: whole tiles (the engine's default), or the
+    /// game's own "Default Character Movement Unit" when the host runs it
+    /// ([`crate::SystemInfo::step_unit`]). With [`StepUnit::Half`]
+    /// the hero and map events move in half tiles through Game.exe's
+    /// passability test, and the action key reads the faced position and
+    /// the six counter positions as Game.exe does with settings byte 8 = 0.
+    pub step_unit: StepUnit,
     /// Commands the main event may run in one tick, chained events
     /// included ([`FRAME_COMMAND_LIMIT`] unless changed).
     pub frame_command_limit: u64,
@@ -176,6 +183,7 @@ impl Default for EventRunner {
             hero: EventActor::hero(),
             hero_full_hitbox: false,
             character_settings: CharacterSettings::default(),
+            step_unit: StepUnit::Whole,
             frame_command_limit: FRAME_COMMAND_LIMIT,
             marks: Vec::new(),
             previous: InputSnapshot::default(),
@@ -370,10 +378,68 @@ impl EventRunner {
     /// stepping to (Game.exe moves the position when a step starts).
     fn hero_position(player: &Player) -> HalfPoint {
         if player.is_moving {
-            HalfPoint::of_tile(player.target_x, player.target_y)
+            player.target_position()
         } else {
-            HalfPoint::of_tile(player.tile_x, player.tile_y)
+            player.position()
         }
+    }
+
+    /// Gives the hero and every map event their step for this tick: with
+    /// [`StepUnit::Half`], Game.exe's units (the hero's and each
+    /// event's, set by the page and route commands 48 / 49), hitbox and
+    /// pass-through for its passability test; else whole tiles.
+    fn apply_step_units(&mut self, player: &mut Player) {
+        let half = self.step_unit == StepUnit::Half;
+        player.step_units = half.then_some(self.hero.step_units);
+        player.full_hitbox = self.hero_full_hitbox;
+        for actor in &mut self.actors {
+            actor.body.step_units = half.then_some(actor.step_units);
+            actor.body.full_hitbox = actor.has_option(page_options::HITBOX_1X1);
+        }
+    }
+
+    /// The characters tests a step against with half-tile
+    /// movement: every map event but `except` showing a page,
+    /// neither erased nor passing through, at its position; and the hero
+    /// when `hero` is given.
+    fn unit_occupants(
+        &self,
+        events: &[WolfMapEvent],
+        except: Option<usize>,
+        hero: Option<&Player>,
+    ) -> Vec<Occupant> {
+        let mut occupants: Vec<Occupant> = (0..events.len())
+            .filter(|&index| Some(index) != except)
+            .filter_map(|index| {
+                let page = self.active_page(events.get(index)?)?;
+                let actor = self.actors.get(index)?;
+                (!actor.is_erased() && !actor.has_option(page_options::PASS_THROUGH)).then(|| {
+                    Occupant {
+                        at: actor.position(),
+                        full_hitbox: actor.has_option(page_options::HITBOX_1X1),
+                        has_graphic: Self::shows_graphic(actor, page),
+                        is_hero: false,
+                    }
+                })
+            })
+            .collect();
+        if let Some(player) = hero
+            && !self.hero.has_option(page_options::PASS_THROUGH)
+        {
+            occupants.push(Occupant {
+                at: Self::hero_position(player),
+                full_hitbox: self.hero_full_hitbox,
+                has_graphic: true,
+                is_hero: true,
+            });
+        }
+        occupants
+    }
+
+    /// Whether `actor` shows a graphic for `page`: a tile chip or a sheet
+    /// (the page's, or route command 44's).
+    fn shows_graphic(actor: &EventActor, page: &WolfEventPage) -> bool {
+        page.graphic_tile_id >= 0 || !actor.sprite_name(page).is_empty()
     }
 
     /// Event `index` as the trigger checks see it, when its active page's
@@ -403,12 +469,18 @@ impl EventRunner {
         let Some(page) = self.active_page(event) else {
             return true;
         };
+        if actor.is_solid(page) {
+            return false;
+        }
+        if self.step_unit == StepUnit::Half {
+            return map.unit_takes_character(actor.position(), actor.step_units);
+        }
         let tile = if actor.body.is_moving {
             (actor.body.target_x, actor.body.target_y)
         } else {
             (actor.body.tile_x, actor.body.tile_y)
         };
-        !actor.is_solid(page) && map.can_land(tile.0, tile.1)
+        map.can_land(tile.0, tile.1)
     }
 
     /// Game.exe's (triggers)`: marks every event whose active page
@@ -428,8 +500,7 @@ impl EventRunner {
     /// Game.exe's: the hero's step toward tile `target` was
     /// refused; marks every player-touch and event-touch event whose area
     /// holds it and that is not on the floor.
-    fn mark_bumped(&mut self, events: &[WolfMapEvent], map: &MapCollision<'_>, target: (i32, i32)) {
-        let target = HalfPoint::of_tile(target.0, target.1);
+    fn mark_bumped(&mut self, events: &[WolfMapEvent], map: &MapCollision<'_>, target: HalfPoint) {
         let touch = [TRIGGER_PLAYER_TOUCH, TRIGGER_EVENT_TOUCH];
         for index in 0..events.len() {
             if let Some((body, _)) = self.trigger_body(events, index, &touch)
@@ -604,6 +675,7 @@ impl EventRunner {
         collision: &MapCollision<'_>,
     ) -> Option<InterpreterSignal> {
         self.sync_actors(events);
+        self.apply_step_units(player);
         self.world.map_info = self.map_info(player, events, collision);
         let control = ControlInput::between(input, &self.previous);
         self.previous = *input;
@@ -813,13 +885,13 @@ impl EventRunner {
     /// player-touch events whose area holds it (with trigger 3),
     /// and every tick it is on a tile, the event-touch ones (trigger 4).
     fn move_hero(&mut self, player: &mut Player, events: &[WolfMapEvent], map: &MapCollision<'_>) {
-        let (was_moving, from) = (player.is_moving, (player.tile_x, player.tile_y));
+        let (was_moving, from) = (player.is_moving, player.position());
         if self.hero.has_forced_route() {
             self.tick_hero(player, events, map);
         } else {
             player.advance_step();
         }
-        let arrived = was_moving && (player.tile_x, player.tile_y) != from;
+        let arrived = was_moving && player.position() != from;
         if self.interpreter.is_running() {
             return;
         }
@@ -860,12 +932,24 @@ impl EventRunner {
             player.reset_animation();
             return;
         }
-        let occupied = self.solid_event_tiles(events);
-        let world = WithOccupants {
-            world: map,
-            occupied: &occupied,
+        let bumped = if self.step_unit == StepUnit::Half {
+            let occupants = self.unit_occupants(events, None, None);
+            let world = UnitOccupants {
+                world: map,
+                occupants: &occupants,
+                mover_is_hero: true,
+                mover_has_graphic: true,
+            };
+            player.walk(input, &world)
+        } else {
+            let occupied = self.solid_event_tiles(events);
+            let world = WithOccupants {
+                world: map,
+                occupied: &occupied,
+            };
+            player.walk(input, &world)
         };
-        if let Some(target) = player.walk(input, &world) {
+        if let Some(target) = bumped {
             self.mark_bumped(events, map, target);
         }
         if control.pressed.action && !player.is_moving {
@@ -888,7 +972,12 @@ impl EventRunner {
     ) {
         self.mark_at_hero(events, player, &[TRIGGER_ACTION_KEY]);
         let facing = player.facing;
-        let front = contact::faced(Self::hero_position(player), facing);
+        let front = contact::faced(
+            Self::hero_position(player),
+            facing,
+            self.step_unit,
+            self.hero_full_hitbox,
+        );
         let sideways = contact::is_sideways(facing);
         let hitbox = self.hero_full_hitbox;
         let first = |runner: &Self, holds: &dyn Fn(&EventBody) -> bool| {
@@ -903,8 +992,15 @@ impl EventRunner {
             self.mark(index);
             return;
         }
-        let (tx, ty) = front.tile();
-        if !map.has_counter(tx, ty) {
+        // The original reads Game.dat settings byte 8 itself: six half
+        // positions with "0.5 Tile", the one tile with "1 Tile".
+        let counter = if self.step_unit == StepUnit::Half {
+            map.has_counter_near(front)
+        } else {
+            let (tx, ty) = front.tile();
+            map.has_counter(tx, ty)
+        };
+        if !counter {
             return;
         }
         let past = contact::past_counter(front, facing);
@@ -928,17 +1024,52 @@ impl EventRunner {
             return;
         };
         let leader = (player.tile_x, player.tile_y);
-        let mut occupied = self.solid_tiles(events, Some(index));
-        occupied.push(leader);
-        occupied.push((player.target_x, player.target_y));
-        let world = WithOccupants {
-            world: map,
-            occupied: &occupied,
-        };
+        if self.step_unit == StepUnit::Half {
+            let occupants = self.unit_occupants(events, Some(index), Some(player));
+            let world = UnitOccupants {
+                world: map,
+                occupants: &occupants,
+                mover_is_hero: false,
+                mover_has_graphic: Self::shows_graphic(&self.actors[index], page),
+            };
+            self.tick_actor(index, page, player, events, map, &world, autonomous);
+        } else {
+            let mut occupied = self.solid_tiles(events, Some(index));
+            occupied.push(leader);
+            occupied.push((player.target_x, player.target_y));
+            let world = WithOccupants {
+                world: map,
+                occupied: &occupied,
+            };
+            self.tick_actor(index, page, player, events, map, &world, autonomous);
+        }
+        // .: a step refused, or tried by a page with a range,
+        // checks for the hero where it leads.
+        let ranged = page.contact_width != 0 || page.contact_height != 0;
+        if let Some(attempt) = self.actors[index].take_step_attempt()
+            && (attempt.refused || ranged)
+        {
+            self.mark_if_touching(events, map, player, index, attempt.target);
+        }
+    }
+
+    /// One frame of actor `index` showing `page`, its steps tested
+    /// against `world`.
+    #[allow(clippy::too_many_arguments)]
+    fn tick_actor<C: CollisionWorld>(
+        &mut self,
+        index: usize,
+        page: &WolfEventPage,
+        player: &Player,
+        events: &[WolfMapEvent],
+        map: &MapCollision<'_>,
+        world: &C,
+        autonomous: bool,
+    ) {
         let context = RouteContext {
             map,
-            world: &world,
-            leader,
+            world,
+            leader: (player.tile_x, player.tile_y),
             hero: Self::hero_position(player),
             settings: self.character_settings,
         };
@@ -948,15 +1079,6 @@ impl EventRunner {
         };
         let mut host = RouteWorld::new(&mut self.world, &mut self.route_sounds, scope);
         self.actors[index].tick(page, &context, &mut host, autonomous);
-        // .: a step refused, or tried by a page with a range,
-        // checks for the hero where it leads.
-        let ranged = page.contact_width != 0 || page.contact_height != 0;
-        if let Some(attempt) = self.actors[index].take_step_attempt()
-            && (attempt.refused || ranged)
-        {
-            let at = self.actors[index].shifted(attempt.target.0, attempt.target.1);
-            self.mark_if_touching(events, map, player, index, at);
-        }
     }
 
     /// Hands the routes of command 201 to their characters. A map event
@@ -982,14 +1104,36 @@ impl EventRunner {
         if !self.hero.has_forced_route() {
             return;
         }
-        let occupied = self.solid_event_tiles(events);
-        let world = WithOccupants {
-            world: map,
-            occupied: &occupied,
-        };
+        if self.step_unit == StepUnit::Half {
+            let occupants = self.unit_occupants(events, None, None);
+            let world = UnitOccupants {
+                world: map,
+                occupants: &occupants,
+                mover_is_hero: true,
+                mover_has_graphic: true,
+            };
+            self.tick_hero_with(player, map, &world);
+        } else {
+            let occupied = self.solid_event_tiles(events);
+            let world = WithOccupants {
+                world: map,
+                occupied: &occupied,
+            };
+            self.tick_hero_with(player, map, &world);
+        }
+    }
+
+    /// One frame of the hero's forced route, its steps tested against
+    /// `world`.
+    fn tick_hero_with<C: CollisionWorld>(
+        &mut self,
+        player: &mut Player,
+        map: &MapCollision<'_>,
+        world: &C,
+    ) {
         let context = RouteContext {
             map,
-            world: &world,
+            world,
             leader: (player.tile_x, player.tile_y),
             hero: Self::hero_position(player),
             settings: self.character_settings,
@@ -1565,6 +1709,80 @@ mod tests {
         assert_eq!(runner.tick(&mut player, &press, &events, &world), None);
         assert_eq!(runner.tick(&mut player, &press, &events, &world), None);
         assert!(!runner.is_busy(), "a wall is no counter");
+    }
+
+    #[test]
+    fn half_tile_movement_steps_half_tiles_in_half_the_ticks() {
+        // with "0.5 Tile" movement a step moves one unit, and the
+        // drawn position covers it in half a tile's time.
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let mut runner = EventRunner::new();
+        runner.step_unit = StepUnit::Half;
+        runner.hero_full_hitbox = true;
+        let mut player = Player::new(2, 2);
+        let right = held(Some(Direction::Right), false);
+        runner.tick(&mut player, &right, &[], &world);
+        assert_eq!(player.target_position(), HalfPoint { x: 5, y: 4 });
+        assert_eq!(player.step_duration, DEFAULT_WALK_TICKS / 2);
+        let idle = held(None, false);
+        for _ in 0..DEFAULT_WALK_TICKS / 2 {
+            runner.tick(&mut player, &idle, &[], &world);
+        }
+        assert!(!player.is_moving);
+        assert_eq!(player.position(), HalfPoint { x: 5, y: 4 });
+        assert_eq!((player.tile_x, player.half), (2, (1, 0)));
+        // Drawn half a tile right of tile 2.
+        assert_eq!(player.render_position(16.0), (40.0, 32.0));
+        // The wall at (6, 2): the feet reach x = 10 at the most (columns
+        // 10, 11 on tile 5), then the next half step is refused.
+        let steps = hold_for(&mut runner, &mut player, right, &[], &world, 60);
+        assert_eq!(steps, (5, 2));
+        assert_eq!(player.position(), HalfPoint { x: 10, y: 4 });
+        // Whole-tile movement is unchanged.
+        let mut whole = EventRunner::new();
+        let mut player = Player::new(2, 2);
+        whole.tick(&mut player, &right, &[], &world);
+        assert_eq!(player.target_position(), HalfPoint { x: 6, y: 4 });
+        assert_eq!(player.step_duration, DEFAULT_WALK_TICKS);
+    }
+
+    #[test]
+    fn half_tile_action_key_reads_six_counter_positions() {
+        // a desk at (4, 3) and a clerk at (5, 2). From tile (5, 4)
+        // facing up, the faced position (10, 6) is over tile (5, 3), not
+        // the desk; Game.exe's six-point test (settings byte
+        // 8 = 0) also reads x − 1, on the desk, and reaches past it.
+        const DESK: u32 = 2;
+        let mut tiles = vec![0; 81];
+        tiles[3 * 9 + 4] = DESK;
+        let map = map(9, 9, &[&tiles]);
+        let tileset = tileset(&[(DESK, ALL_BLOCKED | passability::COUNTER)]);
+        let world = MapCollision::new(&map, &tileset);
+        let events = [visible(test_event(
+            0,
+            5,
+            2,
+            TRIGGER_ACTION_KEY,
+            vec![message("Welcome!")],
+        ))];
+        let mut whole = EventRunner::new();
+        whole.hero_full_hitbox = true;
+        let mut player = Player::new(5, 4);
+        player.facing = Direction::Up;
+        let press = held(None, true);
+        whole.tick(&mut player, &press, &events, &world);
+        whole.tick(&mut player, &press, &events, &world);
+        assert!(!whole.is_busy(), "whole tiles: no counter in front");
+        let mut half = EventRunner::new();
+        half.step_unit = StepUnit::Half;
+        half.hero_full_hitbox = true;
+        let mut player = Player::new(5, 4);
+        player.facing = Direction::Up;
+        assert_eq!(
+            talk(&mut half, &mut player, &events, &world),
+            shown("Welcome!")
+        );
     }
 
     #[test]

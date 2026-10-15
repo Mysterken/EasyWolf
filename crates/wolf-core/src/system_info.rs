@@ -21,6 +21,7 @@
 use wolf_parsers::WolfGameDat;
 
 use crate::actor::CharacterSettings;
+use crate::contact::StepUnit;
 use crate::variables::VariableStore;
 
 /// Game.exe 3.691's version as system variable 115 reports it: the file
@@ -127,6 +128,12 @@ impl Default for SystemInfo {
 }
 
 impl SystemInfo {
+    /// How far the game's characters step: [`Self::movement_unit`] read
+    /// as Game.exe reads settings byte 8 (`1 + (byte == 1)`).
+    pub fn step_unit(&self) -> StepUnit {
+        StepUnit::from_settings_byte(u8::try_from(self.movement_unit).unwrap_or(0))
+    }
+
     /// The values `game` gives, defaults where it is too short.
     ///
     /// The multiplier stays 1: Game.exe sets 2 behind opaque predicates whose condition is not confirmed.
@@ -229,6 +236,7 @@ mod tests {
     #[test]
     fn reads_the_sample_games_values() {
         let info = SystemInfo::from_game_dat(&sample_game());
+        assert_eq!(info.step_unit(), StepUnit::Half, "\"0.5 Tile\"");
         assert_eq!(
             info,
             SystemInfo {

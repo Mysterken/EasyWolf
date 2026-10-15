@@ -6,13 +6,14 @@ use std::time::Instant;
 
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalSize};
-use winit::event::WindowEvent;
+use winit::event::{Ime, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::window::{Window, WindowAttributes, WindowId};
 
 use crate::engine::EngineHost;
 use crate::input_map::InputMap;
 use crate::scaler::scale_framebuffer;
+use crate::text_entry::{EntryKey, entry_key};
 use crate::timestep::FixedTimestep;
 
 type Surface = softbuffer::Surface<Arc<Window>, Arc<Window>>;
@@ -90,7 +91,10 @@ pub struct DesktopApp {
 }
 
 impl DesktopApp {
-    pub fn new(host: EngineHost, title: String, fps: u32, scale: u32) -> Self {
+    /// The windowed host: keyboard inputs (command 122 source 3) open the
+    /// input box and wait for the player.
+    pub fn new(mut host: EngineHost, title: String, fps: u32, scale: u32) -> Self {
+        host.interactive_text_input = true;
         Self {
             host,
             input_map: InputMap::new(),
@@ -139,8 +143,19 @@ impl ApplicationHandler for DesktopApp {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::KeyboardInput { event, .. } => {
-                self.input_map.handle_key(event.physical_key, event.state);
+                // The input box takes the presses while it is open; releases
+                // still reach the gamepad map so no key stays held.
+                if self.host.text_entry.is_some() && event.state.is_pressed() {
+                    if let Some(key) =
+                        entry_key(&event.logical_key, event.text.as_deref(), event.repeat)
+                    {
+                        self.host.text_entry_key(key);
+                    }
+                } else {
+                    self.input_map.handle_key(event.physical_key, event.state);
+                }
             }
+            WindowEvent::Ime(Ime::Commit(text)) => self.host.text_entry_key(EntryKey::Text(text)),
             // Releases are not delivered while unfocused; never leave keys stuck.
             WindowEvent::Focused(focused) => {
                 if !focused {
@@ -172,9 +187,19 @@ impl ApplicationHandler for DesktopApp {
         };
         let ticks = self.timestep.advance(Instant::now());
         if ticks > 0 {
+            let typing = self.host.text_entry.is_some();
             self.host.input = self.input_map.snapshot;
             for _ in 0..ticks {
                 self.host.step();
+            }
+            // An input box opened: keys held until now are let go, and the
+            // input method may compose text for it.
+            let opened = self.host.text_entry.is_some();
+            if opened != typing {
+                if opened {
+                    self.input_map.release_all();
+                }
+                presenter.window.set_ime_allowed(opened);
             }
             presenter.window.request_redraw();
         }

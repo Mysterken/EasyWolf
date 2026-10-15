@@ -23,7 +23,9 @@ mod test_support;
 
 pub use camera::Camera2D;
 pub use color::Color;
-pub use dialog::{ChoiceLayout, DialogLayout, render_choices, render_dialog, wrap_text};
+pub use dialog::{
+    ChoiceLayout, DialogLayout, render_choices, render_dialog, render_text_entry, wrap_text,
+};
 pub use entity::{EntityGraphic, RenderEntity, depth_sorted, event_entities, render_entities};
 pub use error::RenderError;
 pub use font::{GLYPH_SIZE, draw_text};
@@ -40,5 +42,5 @@ pub use tilemap::{
     AUTOTILE_ROWS, BASE_TILESET_COLUMNS, StarFilter, TileMapView, render_autotile, render_layer,
 };
 pub use tone::{apply_screen_flash, apply_screen_tone};
-pub use transition::apply_transition;
+pub use transition::{apply_rule_transition, apply_transition, rule_coverage};
 pub use zoom::apply_map_zoom;

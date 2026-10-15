@@ -7,8 +7,9 @@
 //! - kind `-2` reloads the transition image already chosen and keeps the
 //!   frames and the wait flag;
 //! - other negative kinds draw no image (the editor shows "[Instant]");
-//! - kind `n >= 0` loads the image named by `SysDataBase` row `n` (the
-//!   list reads with `0xb`; not decoded here).
+//! - kind `n >= 0` loads the image named by row `n` of `SysDataBase` type
+//!   11 "Transition Types" ((0xb, n, 0)`, field 0 "Filename
+//!   (Monochrome)"; [`crate::EventWorld::transition_image_file`]).
 //!
 //! Commands 161 and 162 drive the transition object (see
 //! [`ScreenTransition`]): 161 freezes the screen on the frame shown, 162
@@ -16,6 +17,10 @@
 
 /// Kind `-2`: keep the transition set before, reloading its image.
 pub const KEEP_TRANSITION: i32 = -2;
+
+/// `SysDataBase` type "Transition Types", whose rows name the rule images
+/// of command 160 (reads it with `0xb`).
+pub const TRANSITION_IMAGE_TYPE: i32 = 11;
 
 /// How later screen transitions are drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -85,8 +90,8 @@ pub struct TransitionOverlay {
     /// The frozen frame's alpha, `drawn · 255 / total`.
     pub alpha: u8,
     /// The `SysDataBase` row of the transition image (`None`: a plain
-    /// crossfade). Game.exe blends through the image (`DrawBlendGraph`,
-    /// border `255 - alpha`); not drawn yet.
+    /// crossfade). Game.exe blends through the image (the
+    /// blend graph at border `255 - alpha`, border range 64).
     pub image: Option<i32>,
 }
 

@@ -160,8 +160,9 @@ const TOWARD_HERO_RANGE: i64 = 20;
 /// Game.exe position units per step: 1, or 2 when Game.dat
 /// settings byte 8 is 1 (boot default 0, Sample Game 0), set
 /// again on every page switch; route commands 48 / 49 set 1 / 2. Steps and
-/// jumps both move by it, so it only shows in a jump's length; the engine
-/// moves whole tiles whatever it is.
+/// jumps both move by it: with whole-tile movement (the engine's default) it
+/// only shows in a jump's length; with the game's unit
+/// ([`crate::StepUnit::Half`]) steps move by it too.
 const DEFAULT_STEP_UNITS: i32 = 1;
 /// Added to a jump's distance in its duration.
 const JUMP_FRAMES_BASE: i32 = 15;
@@ -344,7 +345,8 @@ struct Erase {
 /// where it leads and whether the map or a character refused it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StepAttempt {
-    pub target: (i32, i32),
+    /// Where the step leads, in half tiles (less the event's shift).
+    pub target: HalfPoint,
     pub refused: bool,
 }
 
@@ -508,17 +510,21 @@ impl EventActor {
     /// it is stepping to (a step moves the position at once and the drawing
     /// follows), less its half-tile shift.
     pub fn position(&self) -> HalfPoint {
-        let (x, y) = if self.body.is_moving {
-            (self.body.target_x, self.body.target_y)
+        let at = if self.body.is_moving {
+            self.body.target_position()
         } else {
-            (self.body.tile_x, self.body.tile_y)
+            self.body.position()
         };
-        self.shifted(x, y)
+        self.shifted_point(at)
     }
 
     /// Tile `(x, y)` in half tiles, less the event's half-tile shift.
     pub fn shifted(&self, x: i32, y: i32) -> HalfPoint {
-        let at = HalfPoint::of_tile(x, y);
+        self.shifted_point(HalfPoint::of_tile(x, y))
+    }
+
+    /// The body's position `at`, less the event's half-tile shift.
+    fn shifted_point(&self, at: HalfPoint) -> HalfPoint {
         HalfPoint {
             x: at.x.saturating_sub(self.shift.0),
             y: at.y.saturating_sub(self.shift.1),
@@ -1255,12 +1261,9 @@ impl EventActor {
             self.face(direction);
             self.idle_frames = 0;
         }
-        let (dx, dy) = direction.to_delta();
+        let units = self.body.step_units.unwrap_or(contact::STEP_UNITS);
         self.attempt = Some(StepAttempt {
-            target: (
-                self.body.tile_x.saturating_add(dx),
-                self.body.tile_y.saturating_add(dy),
-            ),
+            target: self.shifted_point(self.body.position().toward_units(direction, units)),
             refused: !started,
         });
         started

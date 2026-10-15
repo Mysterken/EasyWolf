@@ -59,7 +59,7 @@ use crate::string_command::{
 };
 use crate::system_info::is_read_only_system;
 use crate::text_codes::{ExpandedText, expand, expand_regex_values, expand_values};
-use crate::transition::{ScreenTransition, Transition};
+use crate::transition::{ScreenTransition, TRANSITION_IMAGE_TYPE, Transition};
 use crate::variables::{
     COMMON_SELF_STRINGS, CommonSelf, CommonSelves, Comparison, EventScope, VarRef, VariableStore,
 };
@@ -355,6 +355,11 @@ pub struct EraseRequest {
 
 /// System string 33, "[RO] Playing BGM File".
 pub const SYSTEM_STRING_PLAYING_BGM: u32 = 33;
+/// System string 68, "Current Keyboard Input Text": the text of the
+/// keyboard input box (command 122 source 3) while the event waits on it,
+/// copied each frame (→; the system string
+/// switch reads it there, case 68).
+pub const SYSTEM_STRING_KEYBOARD_INPUT: u32 = 68;
 
 impl EventWorld {
     /// Records the music playing, as events read it: its BGM list row
@@ -364,6 +369,25 @@ impl EventWorld {
     /// provisional).
     pub fn set_playing_bgm(&mut self, number: Option<i32>, file: &str) {
         record_playing_bgm(&mut self.playing_bgm, &mut self.variables, number, file);
+    }
+
+    /// The file of transition image `row`: `SysDataBase` type 11
+    /// "Transition Types", field 0 "Filename (Monochrome)", as command 160
+    /// loads it ((0xb, row, 0)` on ). `None`
+    /// for a missing row or an empty name.
+    pub fn transition_image_file(&self, row: i32) -> Option<String> {
+        let address = DbAddress {
+            type_name: None,
+            type_index: TRANSITION_IMAGE_TYPE,
+            data_name: None,
+            data_index: row,
+            field_name: None,
+            field_index: 0,
+        };
+        match self.databases.get(DbKind::System, &address)? {
+            DbCell::Str(file) if !file.is_empty() => Some(file),
+            _ => None,
+        }
     }
 }
 
@@ -919,7 +943,11 @@ impl EventInterpreter {
             event.key_wait = None;
             input.pressed = InputSnapshot::NONE;
         } else if let Some(wait) = &event.text_wait {
+            // system string 68 mirrors the box each frame;
             // the input ends, then the event goes on this frame.
+            variables
+                .system_strings
+                .insert(SYSTEM_STRING_KEYBOARD_INPUT, text_input.typed().to_owned());
             let answer = text_input.take_answer()?;
             let frame = event.frames.last_mut()?;
             let mut scope = Scope {
@@ -3630,6 +3658,36 @@ mod tests {
             Some(InterpreterSignal::Completed)
         );
         assert_eq!(world.variables.string(0), "Hero");
+    }
+
+    #[test]
+    fn system_string_68_mirrors_the_input_box_while_it_runs() {
+        // Game.exe copies the box into system string 68 every frame
+        // the event waits, the last text staying after the end.
+        let input = command(122, &[3_000_000, 0x2003, 30]);
+        let (mut interpreter, mut world) = run(&[input]);
+        world.variables.set_string(3_000_000, "Ed");
+        world.text_input.set_typed("ignored: no input open");
+        assert_eq!(world.text_input.typed(), "");
+        interpreter.resume(NONE, &mut world);
+        assert_eq!(world.text_input.typed(), "Ed", "the initial text (0x2000)");
+        interpreter.resume(NONE, &mut world);
+        let sys68 = |world: &EventWorld| {
+            world
+                .variables
+                .system_string(SYSTEM_STRING_KEYBOARD_INPUT)
+                .to_owned()
+        };
+        assert_eq!(sys68(&world), "Ed");
+        world.text_input.set_typed("Edy");
+        interpreter.resume(NONE, &mut world);
+        assert_eq!(sys68(&world), "Edy");
+        world
+            .text_input
+            .answer(TextInputAnswer::Entered("Edy".to_owned()));
+        interpreter.resume(NONE, &mut world);
+        assert_eq!(world.variables.string(0), "Edy");
+        assert_eq!(sys68(&world), "Edy");
     }
 
     #[test]

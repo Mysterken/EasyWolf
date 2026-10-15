@@ -1,7 +1,12 @@
 //! Tile passability: the [`CollisionWorld`] interface and its map-backed implementation.
 
+use wolf_parsers::tileset::passability::{
+    ALL_BLOCKED, COUNTER, DOWN_BLOCKED, LEFT_BLOCKED, MATCH_LAYER_BELOW, QUARTER_TILE,
+    RIGHT_BLOCKED, UP_BLOCKED,
+};
 use wolf_parsers::{WolfMap, WolfTileSet};
 
+use crate::contact::{HalfPoint, UNITS_PER_TILE};
 use crate::direction::Direction;
 
 /// Map tile IDs at or above this value are autotiles. In the WOLF RPG tile
@@ -42,6 +47,15 @@ pub fn is_empty_tile(raw: u32, layer: usize) -> bool {
     }
 }
 
+/// A character taking a step in Game.exe's half-tile units.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mover {
+    /// Position units per step: 1 or 2.
+    pub units: i32,
+    /// "1x1 Hitbox".
+    pub full_hitbox: bool,
+}
+
 /// Answers whether a character may take one step on a tile grid.
 pub trait CollisionWorld {
     /// Returns true if a character can exit `(from_x, from_y)` in `direction`
@@ -51,6 +65,15 @@ pub trait CollisionWorld {
     /// Returns true if a character can land on `(x, y)` without walking
     /// there: the end of a jump (route command 21).
     fn can_land(&self, x: i32, y: i32) -> bool;
+
+    /// Whether `mover` at `from` (half tiles) may step `mover.units` units
+    /// toward `direction`: Game.exe's . Worlds that do
+    /// not model half tiles answer for the tile holding `from`.
+    fn is_unit_step_open(&self, from: HalfPoint, direction: Direction, mover: Mover) -> bool {
+        let _ = mover;
+        let (x, y) = from.tile();
+        self.is_passable(x, y, direction)
+    }
 }
 
 /// Collision world backed by a [`WolfMap`] and its [`WolfTileSet`].
@@ -181,6 +204,202 @@ impl<'a> MapCollision<'a> {
         })
     }
 
+    /// Game.exe's with "0.5 Tile" movement: whether a
+    /// tile of any layer at one of the six half positions `(x + {−1, 0,
+    /// 1}, y + {0, 1})` around `at` has the counter attribute. Each layer
+    /// reads all six through (wrapping, empty tiles included).
+    pub fn has_counter_near(&self, at: HalfPoint) -> bool {
+        let points = [
+            (at.x, at.y),
+            (at.x - 1, at.y),
+            (at.x + 1, at.y),
+            (at.x, at.y + 1),
+            (at.x - 1, at.y + 1),
+            (at.x + 1, at.y + 1),
+        ];
+        (0..self.map.layer_count as usize).rev().any(|layer| {
+            points.iter().any(|&(x, y)| {
+                self.unit_tile_flags(x, y, layer)
+                    .is_some_and(|flags| flags & COUNTER != 0)
+            })
+        })
+    }
+
+    /// Game.exe's: the passability slot of the tile under half
+    /// position `(x, y)` on `layer` (the position halved, wrapping around
+    /// the map): `raw / 100000 − 1` for autotiles, `raw + 32` for base tiles,
+    /// read as a signed number (an unset `-1` is slot 31). `None` off the
+    /// layers.
+    fn unit_tile_slot(&self, x: i32, y: i32, layer: usize) -> Option<i64> {
+        let width = i32::try_from(self.map.width).ok().filter(|&w| w > 0)?;
+        let height = i32::try_from(self.map.height).ok().filter(|&h| h > 0)?;
+        let column = x.rem_euclid(width * UNITS_PER_TILE) / UNITS_PER_TILE;
+        let row = y.rem_euclid(height * UNITS_PER_TILE) / UNITS_PER_TILE;
+        let cell = self.cell_index(column, row)?;
+        let stride = (self.map.width as usize).checked_mul(self.map.height as usize)?;
+        let raw = *self
+            .map
+            .tiles
+            .get(layer.checked_mul(stride)?.checked_add(cell)?)?;
+        let raw = i64::from(raw.cast_signed());
+        let base = i64::from(AUTOTILE_ID_BASE);
+        Some(if raw >= base {
+            raw / base - 1
+        } else {
+            raw + BASE_TILE_SLOT_OFFSET as i64
+        })
+    }
+
+    /// The flags of [`Self::unit_tile_slot`]; `None` for a slot the
+    /// tileset does not define (Game.exe refuses those steps).
+    fn unit_tile_flags(&self, x: i32, y: i32, layer: usize) -> Option<u32> {
+        let slot = usize::try_from(self.unit_tile_slot(x, y, layer)?).ok()?;
+        self.tileset.passability_flags.get(slot).copied()
+    }
+
+    /// Game.exe's: half position `(x, y)` is on the map, `y` one
+    /// unit above it allowed for a 1x1 hitbox (no looping maps).
+    fn unit_in_bounds(&self, x: i32, y: i32, full_hitbox: bool) -> bool {
+        let width = i32::try_from(self.map.width).unwrap_or(0);
+        let height = i32::try_from(self.map.height).unwrap_or(0);
+        (0..width * UNITS_PER_TILE - 1).contains(&x)
+            && (-i32::from(full_hitbox)..height * UNITS_PER_TILE - 1).contains(&y)
+    }
+
+    /// Game.exe's (x, y, dir, …, units, hitbox)`: the
+    /// tiles under a character at half position `(x, y)` let it leave
+    /// (or, called with the opposite direction at the destination, enter)
+    /// toward numpad direction `dir`. It reads the character's feet: the
+    /// half row `y + 1`, in both half columns `x` and `x + 1`. In each
+    /// column, from the top layer down (empty slot 0 skipped), the first
+    /// tile without "match layer below" decides:
+    /// - a quarter tile (`0x20`) refuses with `units == 2` and any of its
+    ///   four low bits, else when the quarter the half position falls in is
+    ///   set (`1` lower right, `2` lower left, `4` upper right, `8` upper
+    ///   left);
+    /// - another tile refuses when fully blocked (`0xF`), and for a step
+    ///   that crosses one of its edges when that edge is blocked: with
+    ///   `units == 2` always; with `units == 1` only where the half
+    ///   position lies on the tile's edge (left / right: by `x`'s parity
+    ///   and the column; down: even `y`; up: odd `y`).
+    ///
+    /// Diagonal directions test only what Game.exe's bit table gives them
+    /// (`1 << (dir / 2 − 1)`); direction 0 tests only full blocks.
+    pub fn unit_tiles_open(&self, x: i32, y: i32, dir: i32, units: i32, full_hitbox: bool) -> bool {
+        if !self.unit_in_bounds(x, y, full_hitbox) {
+            return false;
+        }
+        let row = y + 1;
+        let shift = dir / 2 - 1;
+        let dir_bit = if (0..4).contains(&shift) {
+            1u32 << shift
+        } else {
+            0
+        };
+        let x_odd = x % 2 == 1;
+        let x_even = x & 1 == 0;
+        let layers = self.map.layer_count as usize;
+        for column in 0..2 {
+            let cx = x + column;
+            let Some(mut layer) = layers.checked_sub(1) else {
+                continue;
+            };
+            loop {
+                let mut slot = self.unit_tile_slot(cx, row, layer);
+                while slot == Some(0) && layer >= 1 {
+                    layer -= 1;
+                    slot = self.unit_tile_slot(cx, row, layer);
+                }
+                let Some(flags) = slot
+                    .and_then(|slot| usize::try_from(slot).ok())
+                    .and_then(|slot| self.tileset.passability_flags.get(slot).copied())
+                else {
+                    return false;
+                };
+                if flags & QUARTER_TILE != 0 {
+                    if units == 2 && flags & ALL_BLOCKED != 0 {
+                        return false;
+                    }
+                    let quarter = match (cx % 2 == 1, row % 2 == 1) {
+                        (false, true) => LEFT_BLOCKED,
+                        (false, false) => UP_BLOCKED,
+                        (true, false) => RIGHT_BLOCKED,
+                        (true, true) => DOWN_BLOCKED,
+                    };
+                    if flags & quarter != 0 {
+                        return false;
+                    }
+                } else {
+                    let edge = match (dir, column) {
+                        (6, 0) => flags & RIGHT_BLOCKED != 0 && x_odd,
+                        (4, 1) => flags & LEFT_BLOCKED != 0 && x_odd,
+                        _ => false,
+                    };
+                    if edge {
+                        return false;
+                    }
+                    let blocked = if flags & dir_bit == 0 || units != 1 {
+                        units == 2
+                            && match dir {
+                                2 => flags & DOWN_BLOCKED != 0,
+                                8 => flags & UP_BLOCKED != 0,
+                                4 => flags & LEFT_BLOCKED != 0,
+                                6 => flags & RIGHT_BLOCKED != 0,
+                                _ => false,
+                            }
+                    } else {
+                        match dir {
+                            6 => column == 0 && flags & RIGHT_BLOCKED != 0 && x_even,
+                            4 => column == 0 && flags & LEFT_BLOCKED != 0 && x_even,
+                            2 => y & 1 == 0 && flags & DOWN_BLOCKED != 0,
+                            8 => y % 2 == 1 && flags & UP_BLOCKED != 0,
+                            _ => false,
+                        }
+                    };
+                    if blocked || flags & ALL_BLOCKED == ALL_BLOCKED {
+                        return false;
+                    }
+                }
+                if flags & MATCH_LAYER_BELOW == 0 || layer == 0 {
+                    break;
+                }
+                layer -= 1;
+            }
+        }
+        true
+    }
+
+    /// Game.exe's tile part of : the destination is on
+    /// the map (`x` in `0..2W − 1`, `y` in `−hitbox..2H − 1`), the tiles
+    /// let the character leave ([`Self::unit_tiles_open`] with `dir`) and
+    /// enter (at the destination with `10 − dir`). A 1x1 character moving
+    /// one unit at a time then tests the same from one unit higher: its
+    /// upper half too.
+    fn unit_step_tiles_open(&self, from: HalfPoint, direction: Direction, mover: Mover) -> bool {
+        let dir = i32::from(direction as u8);
+        let rows = if mover.units == 1 && mover.full_hitbox {
+            2
+        } else {
+            1
+        };
+        (0..rows).all(|lift| {
+            let at = HalfPoint {
+                x: from.x,
+                y: from.y - lift,
+            };
+            let to = at.toward_units(direction, mover.units);
+            self.unit_in_bounds(to.x, to.y, mover.full_hitbox)
+                && self.unit_tiles_open(at.x, at.y, dir, mover.units, mover.full_hitbox)
+                && self.unit_tiles_open(to.x, to.y, 10 - dir, mover.units, mover.full_hitbox)
+        })
+    }
+
+    /// Whether half position `at` takes a character: Game.exe's floor test (x, y, 0, …, units + 1, 0)` with
+    /// half-tile movement.
+    pub fn unit_takes_character(&self, at: HalfPoint, units: i32) -> bool {
+        self.unit_tiles_open(at.x, at.y, 0, units + 1, false)
+    }
+
     /// Whether `(x, y)` is on the map and its tile stack takes a landing
     /// character: Game.exe's tile check with direction 0. From the top layer down, a tile blocked on all four
     /// edges refuses, even when it matches the layer below; the first tile
@@ -241,6 +460,92 @@ impl CollisionWorld for MapCollision<'_> {
 
     fn can_land(&self, x: i32, y: i32) -> bool {
         self.landing_open(x, y)
+    }
+
+    fn is_unit_step_open(&self, from: HalfPoint, direction: Direction, mover: Mover) -> bool {
+        self.unit_step_tiles_open(from, direction, mover)
+    }
+}
+
+/// A character in another's way, in Game.exe's half-tile units.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Occupant {
+    /// Its position (where a step under way leads).
+    pub at: HalfPoint,
+    /// "1x1 Hitbox".
+    pub full_hitbox: bool,
+    /// Whether it shows a graphic (a sheet or a tile chip).
+    pub has_graphic: bool,
+    /// The hero rather than a map event.
+    pub is_hero: bool,
+}
+
+/// `world` with the characters standing in a mover's way, as
+/// tests them after the tiles, for movement in half-tile units.
+/// A character is in the way of a destination `T` when its `x` is within
+/// one unit of `T.x` and its `y` equals `T.y`, or with its 1x1 hitbox
+/// `T.y + 1` (it also holds the half row above its feet); a map event also
+/// at `T.y − 1` when a 1x1 mover moves two units.
+///
+/// The hero is stopped only by events with a graphic; a map event by any
+/// event, and by the hero only when it shows a graphic itself.
+/// Pass-through characters and erased events are left out of
+/// [`Self::occupants`] by the caller.
+#[derive(Debug, Clone, Copy)]
+pub struct UnitOccupants<'a, C> {
+    pub world: &'a C,
+    pub occupants: &'a [Occupant],
+    /// The mover is the hero.
+    pub mover_is_hero: bool,
+    /// The mover shows a graphic.
+    pub mover_has_graphic: bool,
+}
+
+impl<C: CollisionWorld> UnitOccupants<'_, C> {
+    fn in_the_way(&self, to: HalfPoint, mover: Mover) -> bool {
+        self.occupants.iter().any(|other| {
+            let rows = other.at.y == to.y
+                || (other.full_hitbox
+                    && (other.at.y == to.y + 1
+                        || (!other.is_hero
+                            && mover.units == 2
+                            && mover.full_hitbox
+                            && other.at.y == to.y - 1)));
+            let blocks = if self.mover_is_hero {
+                other.has_graphic
+            } else {
+                !other.is_hero || self.mover_has_graphic
+            };
+            rows && (other.at.x - to.x).abs() <= 1 && blocks
+        })
+    }
+}
+
+impl<C: CollisionWorld> CollisionWorld for UnitOccupants<'_, C> {
+    fn is_passable(&self, from_x: i32, from_y: i32, direction: Direction) -> bool {
+        self.world.is_passable(from_x, from_y, direction)
+    }
+
+    fn can_land(&self, x: i32, y: i32) -> bool {
+        self.world.can_land(x, y)
+    }
+
+    fn is_unit_step_open(&self, from: HalfPoint, direction: Direction, mover: Mover) -> bool {
+        if !self.world.is_unit_step_open(from, direction, mover) {
+            return false;
+        }
+        let rows = if mover.units == 1 && mover.full_hitbox {
+            2
+        } else {
+            1
+        };
+        (0..rows).all(|lift| {
+            let at = HalfPoint {
+                x: from.x,
+                y: from.y - lift,
+            };
+            !self.in_the_way(at.toward_units(direction, mover.units), mover)
+        })
     }
 }
 
@@ -656,5 +961,169 @@ mod tests {
         assert!(!passable(&open, (2, 2), DownRight));
         assert!(!passable(&open, (i32::MAX, 0), DownRight));
         assert!(!passable(&open, (i32::MIN, i32::MIN), UpLeft));
+    }
+
+    fn half(full_hitbox: bool) -> Mover {
+        Mover {
+            units: 1,
+            full_hitbox,
+        }
+    }
+
+    fn at(x: i32, y: i32) -> HalfPoint {
+        HalfPoint { x, y }
+    }
+
+    #[test]
+    fn half_steps_test_both_feet_columns() {
+        //→: a 4 x 3 floor with a wall at
+        // tile (2, 1). A character reads its feet's half row, both columns.
+        let mut ground = vec![FLOOR; 12];
+        ground[4 + 2] = WALL;
+        let map = map(4, 3, &[&ground]);
+        let tileset = test_tileset();
+        let world = MapCollision::new(&map, &tileset);
+        // On tile (1, 1): half a step right puts the right column on the wall.
+        assert!(!world.is_unit_step_open(at(2, 2), Direction::Right, half(false)));
+        // Half a tile up, the feet are still in row 1.
+        assert!(!world.is_unit_step_open(at(2, 1), Direction::Right, half(false)));
+        // A row higher, the way is open, and half a tile further too.
+        assert!(world.is_unit_step_open(at(2, 0), Direction::Right, half(false)));
+        assert!(world.is_unit_step_open(at(3, 0), Direction::Right, half(false)));
+        // Half a tile down, the feet are in row 2: open beside the wall...
+        assert!(world.is_unit_step_open(at(2, 3), Direction::Right, half(false)));
+        // ...unless a 1x1 character also tests its upper half (row 1).
+        assert!(!world.is_unit_step_open(at(2, 3), Direction::Right, half(true)));
+        // The map's edge: x below 2W − 1, y below 2H − 1, y ≥ −1 with a
+        // 1x1 hitbox.
+        assert!(!world.is_unit_step_open(at(6, 0), Direction::Right, half(false)));
+        assert!(world.is_unit_step_open(at(0, 1), Direction::Up, half(false)));
+        assert!(!world.is_unit_step_open(at(0, 0), Direction::Up, half(false)));
+    }
+
+    #[test]
+    fn half_steps_cross_blocked_edges_only_at_the_tile_boundary() {
+        // A ledge (down edge blocked) at tile (1, 1).
+        let mut ground = vec![FLOOR; 9];
+        ground[3 + 1] = LEDGE;
+        let map = map(3, 3, &[&ground]);
+        let tileset = test_tileset();
+        let world = MapCollision::new(&map, &tileset);
+        // Feet in the ledge's lower half (y = 2): stepping down crosses its
+        // bottom edge.
+        assert!(!world.is_unit_step_open(at(2, 2), Direction::Down, half(false)));
+        // Feet in its upper half (y = 1): the step stays inside the tile.
+        assert!(world.is_unit_step_open(at(2, 1), Direction::Down, half(false)));
+        // A whole step crosses the edge too.
+        let whole = Mover {
+            units: 2,
+            full_hitbox: false,
+        };
+        assert!(!world.is_unit_step_open(at(2, 2), Direction::Down, whole));
+        assert!(world.is_unit_step_open(at(2, 2), Direction::Right, whole));
+    }
+
+    #[test]
+    fn quarter_tiles_block_by_quarter() {
+        // Tile (2, 1) blocks its lower right quarter only (`0x20 | 1`).
+        const QUARTERED: u32 = 6;
+        let mut ground = [FLOOR; 12];
+        ground[4 + 2] = QUARTERED;
+        let map = map(4, 3, &[&ground]);
+        let tileset = tileset(&[(QUARTERED, QUARTER_TILE | DOWN_BLOCKED)]);
+        let world = MapCollision::new(&map, &tileset);
+        // Feet over its left half (columns 3, 4): open.
+        assert!(world.is_unit_step_open(at(2, 2), Direction::Right, half(false)));
+        // Columns 4, 5: the lower right quarter refuses.
+        assert!(!world.is_unit_step_open(at(3, 2), Direction::Right, half(false)));
+        // In the upper half row (feet row 2 = its top) both halves are open.
+        assert!(world.is_unit_step_open(at(3, 1), Direction::Right, half(false)));
+        // Whole steps refuse any quarter tile with a low bit set.
+        let whole = Mover {
+            units: 2,
+            full_hitbox: false,
+        };
+        assert!(!world.is_unit_step_open(at(2, 2), Direction::Right, whole));
+    }
+
+    #[test]
+    fn counters_near_a_half_position_read_six_points() {
+        //with settings byte 8 = 0: (x + {−1, 0, 1},
+        // y + {0, 1}).
+        const DESK: u32 = 7;
+        let mut ground = vec![FLOOR; 16];
+        ground[4 + 1] = DESK;
+        let map = map(4, 4, &[&ground]);
+        let tileset = tileset(&[(DESK, ALL_BLOCKED | passability::COUNTER)]);
+        let world = MapCollision::new(&map, &tileset);
+        // The faced position on tile (2, 1) also reads x − 1, on the desk.
+        assert!(world.has_counter_near(at(4, 2)));
+        assert!(!world.has_counter(2, 1));
+        // y + 1 reaches the row below a position half a tile up.
+        assert!(world.has_counter_near(at(2, 1)));
+        assert!(!world.has_counter_near(at(6, 2)));
+        assert!(!world.has_counter_near(at(2, 4)));
+    }
+
+    #[test]
+    fn characters_in_the_way_of_a_half_step() {
+        let ground = vec![FLOOR; 40];
+        let map = map(8, 5, &[&ground]);
+        let tileset = test_tileset();
+        let open = MapCollision::new(&map, &tileset);
+        let event = |x, y, full_hitbox, has_graphic| Occupant {
+            at: at(x, y),
+            full_hitbox,
+            has_graphic,
+            is_hero: false,
+        };
+        let others = [event(6, 2, false, true), event(10, 2, false, false)];
+        let hero = UnitOccupants {
+            world: &open,
+            occupants: &others,
+            mover_is_hero: true,
+            mover_has_graphic: true,
+        };
+        // Within one unit of x: in the way.
+        assert!(hero.is_unit_step_open(at(3, 2), Direction::Right, half(false)));
+        assert!(!hero.is_unit_step_open(at(4, 2), Direction::Right, half(false)));
+        // A graphic-less event does not stop the hero...
+        assert!(hero.is_unit_step_open(at(8, 2), Direction::Right, half(false)));
+        // ...but stops another event.
+        let npc = UnitOccupants {
+            mover_is_hero: false,
+            ..hero
+        };
+        assert!(!npc.is_unit_step_open(at(8, 2), Direction::Right, half(false)));
+        // Rows: only the same y, or y + 1 for a 1x1 event.
+        assert!(hero.is_unit_step_open(at(5, 1), Direction::Right, half(false)));
+        let tall = [event(6, 3, true, true)];
+        let below = UnitOccupants {
+            occupants: &tall,
+            ..hero
+        };
+        assert!(!below.is_unit_step_open(at(5, 2), Direction::Right, half(false)));
+        // The hero stops an event only when the event shows a graphic; a
+        // 1x1 hero also holds the half row above its feet.
+        let hero_there = [Occupant {
+            at: at(6, 3),
+            full_hitbox: true,
+            has_graphic: true,
+            is_hero: true,
+        }];
+        let ghost = UnitOccupants {
+            world: &open,
+            occupants: &hero_there,
+            mover_is_hero: false,
+            mover_has_graphic: false,
+        };
+        assert!(ghost.is_unit_step_open(at(5, 3), Direction::Right, half(false)));
+        let walker = UnitOccupants {
+            mover_has_graphic: true,
+            ..ghost
+        };
+        assert!(!walker.is_unit_step_open(at(5, 3), Direction::Right, half(false)));
+        assert!(!walker.is_unit_step_open(at(5, 2), Direction::Right, half(false)));
+        assert!(walker.is_unit_step_open(at(5, 4), Direction::Right, half(false)));
     }
 }
