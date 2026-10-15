@@ -33,6 +33,7 @@ use wolf_parsers::map::{WolfEventPage, WolfMapEvent, page_options};
 use wolf_parsers::{MovementRoute, RouteCommand};
 
 use crate::animation::idle_column;
+use crate::character_effect::CharacterEffects;
 use crate::collision::{CollisionWorld, MapCollision};
 use crate::contact::{self, HalfPoint, UNITS_PER_TILE};
 use crate::direction::Direction;
@@ -329,6 +330,9 @@ pub struct EventActor {
     /// Command 173 "Erase Event" under way or done;
     /// cleared only by a map load.
     erase: Option<Erase>,
+    /// Flash and shake (command 290 on a character), stepped by
+    /// the [`crate::EventRunner`] after the character moves.
+    pub effects: CharacterEffects,
 }
 
 /// A map event being erased (command 173): Game.exe's countdown, total and starting opacity, and the
@@ -392,6 +396,7 @@ impl EventActor {
             turned_on_start: false,
             saved_facing: None,
             erase: None,
+            effects: CharacterEffects::default(),
         }
     }
 

@@ -3,6 +3,7 @@
 use crate::color::Color;
 use crate::error::RenderError;
 use crate::framebuffer::FrameBuffer;
+use crate::tone::toned;
 
 /// A rectangle in texture pixel space.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -91,6 +92,21 @@ impl Texture {
         src: Rect,
         opacity: u8,
     ) {
+        self.blit_rect_toned(dest, dest_x, dest_y, src, opacity, [0; 3]);
+    }
+
+    /// Like [`Self::blit_rect_with_opacity`], each source pixel drawn with
+    /// tone `offsets` first (red, green, blue, `0` unchanged; see
+    /// [`crate::tone::apply_screen_tone`]).
+    pub fn blit_rect_toned(
+        &self,
+        dest: &mut FrameBuffer,
+        dest_x: i32,
+        dest_y: i32,
+        src: Rect,
+        opacity: u8,
+        offsets: [i32; 3],
+    ) {
         if opacity == 0 {
             return;
         }
@@ -106,8 +122,15 @@ impl Texture {
         for row in 0..copy_h {
             let (sy, dy) = (src.y + skip_y + row, start_y + row);
             for col in 0..copy_w {
-                let color = with_opacity(self.get_pixel(src.x + skip_x + col, sy), opacity);
-                dest.blend_pixel(to_i32(start_x + col), to_i32(dy), color);
+                let mut color = self.get_pixel(src.x + skip_x + col, sy);
+                if offsets != [0; 3] {
+                    color = toned(color, offsets);
+                }
+                dest.blend_pixel(
+                    to_i32(start_x + col),
+                    to_i32(dy),
+                    with_opacity(color, opacity),
+                );
             }
         }
     }

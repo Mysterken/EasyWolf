@@ -38,6 +38,7 @@ use crate::audio::{
     AudioRequest, BGM_LIST_TYPE, BgmChange, BgmTrack, SE_LIST_TYPE, SoundEffect, bgm_pitch_percent,
     bgm_volume_percent, list_entry, map_music, pan_factor, parse_audio_spec,
 };
+use crate::character_effect::{CharacterEffect, CharacterEffectRequest};
 use crate::common_event::{CommonEventDef, CommonEvents, MAX_NUMBER_ARGS, MAX_STRING_ARGS};
 use crate::database::{Databases, DbAddress, DbCell, DbKind};
 use crate::input::InputSnapshot;
@@ -53,7 +54,7 @@ use crate::picture::{
 use crate::picture_effect::PictureEffect;
 use crate::random::{RandomSource, SeededRandom};
 use crate::save::{DEFAULT_SAVE_PATH, SYSTEM_SAVE_READ_CHECK, SaveData, Saves};
-use crate::screen::{MapZoom, ScreenTone};
+use crate::screen::{MapZoom, ScreenShake, ScreenTone};
 use crate::string_command::{
     SpecialSources, StringServices, TextInput, TextInputAnswer, TextInputRequest, decode_file,
     encode_file, may_save_to, run_special_command,
@@ -176,8 +177,12 @@ pub const OPCODE_SOUND: u32 = 140;
 /// Command 150: show, move or erase pictures (see [`picture_command`]).
 pub const OPCODE_PICTURE: u32 = 150;
 /// Command 290: picture, character, map or mask effects (picture effects,
-/// see [`effect_command`], and the map's zoom, see [`map_zoom_command`]).
+/// see [`effect_command`], character flash and shake, see
+/// [`character_effect_command`], and the map's zoom, see
+/// [`map_zoom_command`]).
 pub const OPCODE_EFFECT: u32 = 290;
+/// Command 280: shake the screen (see [`screen_shake_command`]).
+pub const OPCODE_SCREEN_SHAKE: u32 = 280;
 /// Command 99: an editor checkpoint ("[Special] Checkpoint"). Game.exe's
 /// dispatcher has no case for it and moves on.
 pub const OPCODE_CHECKPOINT: u32 = 99;
@@ -298,6 +303,9 @@ pub struct EventWorld {
     /// The map's zoom (command 290, target 2), ticked by the
     /// [`crate::EventRunner`] before the events run.
     pub map_zoom: MapZoom,
+    /// The screen shake (command 280), ticked by the
+    /// [`crate::EventRunner`] before the map's zoom.
+    pub screen_shake: ScreenShake,
     /// The party's sprites (command 270).
     pub party: Party,
     /// Music, background sound and sound effect stops events asked for
@@ -342,6 +350,9 @@ pub struct EventWorld {
     /// Erases command 173 asked for, oldest first, applied by the
     /// [`crate::EventRunner`] before anything reads them.
     pub erase_requests: Vec<EraseRequest>,
+    /// Flashes and shakes command 290 gave characters, oldest first,
+    /// applied by the [`crate::EventRunner`] before anything steps them.
+    pub character_effects: Vec<CharacterEffectRequest>,
 }
 
 /// A map event command 173 erases.
@@ -949,6 +960,7 @@ impl EventInterpreter {
             metrics,
             screen_tone,
             map_zoom,
+            screen_shake,
             party,
             audio_requests,
             zero_volume_is_full,
@@ -964,6 +976,7 @@ impl EventInterpreter {
             text_input,
             map_event_names,
             erase_requests,
+            character_effects,
         } = world;
         // A message dismissed this call (or closed by `answer_prompt`) stays
         // up if a choice follows it.
@@ -1143,10 +1156,33 @@ impl EventInterpreter {
                     {
                         map_zoom.change(x, y, percent, frames);
                         true
+                    } else if let Some((target, effect)) =
+                        character_effect_command(command, &scope, event.scope)
+                    {
+                        // A character that is not there takes nothing.
+                        character_effects
+                            .extend(target.map(|target| CharacterEffectRequest { target, effect }));
+                        true
                     } else {
                         false
                     }
                 }
+                OPCODE_SCREEN_SHAKE => match screen_shake_command(command, &scope) {
+                    Some(ShakeCommand::Start {
+                        horizontal,
+                        strength,
+                        speed,
+                        frames,
+                    }) => {
+                        screen_shake.start(horizontal, strength, speed, frames);
+                        true
+                    }
+                    Some(ShakeCommand::Stop) => {
+                        screen_shake.stop();
+                        true
+                    }
+                    None => false,
+                },
                 OPCODE_DATABASE => apply_database_operation(command, &mut scope, databases),
                 OPCODE_TRANSFER => {
                     if let Some(signal) = transfer_signal(command) {
@@ -3131,6 +3167,101 @@ fn map_zoom_command(command: &EventCommand, scope: &Scope<'_>) -> Option<[i32; 4
     let percent = value(6)?.max(1);
     let (x, y) = (value(4)?, value(5)?);
     Some([x, y, percent, frames])
+}
+
+/// Header bits 0..4 of command 290: a character.
+const EFFECT_TARGET_CHARACTER: i32 = 1;
+/// Character IDs `-7..=-3` name the followers, which are not simulated.
+const FOLLOWERS: std::ops::RangeInclusive<i32> = -7..=-3;
+
+/// Command 290 on a character, resolved in `scope` for the event running
+/// as `running`: the character, `None` when the ID names none (Game.exe
+/// then does nothing), and the effect; `None` for other targets and the
+/// forms not decoded. Confirmed in Game.exe (see
+/// [`crate::character_effect`]):, reached from the handler when header bits 0..4 are `1`.
+///
+/// `[header, frames, character, _, p1, p2, p3]`, each resolved as a
+/// reference; the character as command 201's
+/// ([`route_target`]). Header bits 4..12: `0`
+/// flash, `frames` long, red / green / blue `p1..p3` in `-100..=100`; `1` shake, `frames` per half swing (at least 1), `(p1,
+/// p2)` pixels, `p3` half swings. Sample Game `SampleMapA`
+/// event 14 "Effect Lady": `[1, 40, -1, 0, 100, 100, 100]` and `[17, 1,
+/// -1, 0, 2, 0, 100]`.
+///
+/// Not decoded: the other types (2..=19, 50..=52) and effects on the
+/// followers.
+fn character_effect_command(
+    command: &EventCommand,
+    scope: &Scope<'_>,
+    running: EventScope,
+) -> Option<(Option<RouteTarget>, CharacterEffect)> {
+    let args = &command.int_args;
+    let header = *args.first()?;
+    if header & 0x0F != EFFECT_TARGET_CHARACTER {
+        return None;
+    }
+    let value = |index: usize| args.get(index).map(|&raw| scope.get_int(raw));
+    let character = value(2)?;
+    if FOLLOWERS.contains(&character) {
+        return None;
+    }
+    let frames = value(1)?;
+    let (p1, p2, p3) = (value(4)?, value(5)?, value(6)?);
+    let effect = match (header & EFFECT_TYPE_MASK) >> 4 {
+        0 => CharacterEffect::Flash {
+            color: [p1, p2, p3],
+            frames,
+        },
+        1 => CharacterEffect::Shake {
+            x: p1,
+            y: p2,
+            times: p3,
+            half_period: frames,
+        },
+        _ => return None,
+    };
+    Some((route_target(character, running), effect))
+}
+
+/// What a command 280 does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShakeCommand {
+    /// Modes 0 (vertical) and 1 (horizontal): [`ScreenShake::start`].
+    Start {
+        horizontal: bool,
+        strength: i32,
+        speed: i32,
+        frames: i32,
+    },
+    /// Mode 2: [`ScreenShake::stop`].
+    Stop,
+}
+
+/// Header bits 8..12 of command 280: the mode.
+const SHAKE_VERTICAL: i32 = 0;
+const SHAKE_HORIZONTAL: i32 = 1;
+const SHAKE_STOP: i32 = 2;
+
+/// Command 280 "Shake Screen", resolved in `scope`: `None` for modes 3 and
+/// up, which Game.exe does nothing for. Confirmed in Game.exe: `[header, frames]`; header bits 0..4 the strength (editor
+/// "Power 1..7" = 0..6), bits 4..8 the speed ("Speed 1 (Slow)..7 (Fast)" =
+/// 0..6), bits 8..12 the mode ("Vert. Shake; Horz. Shake; Stop Shake").
+/// Only the start reads `frames`, resolved as a reference.
+/// Sample Game `SampleMapA` event 14 "Effect Lady" line 16: `[68, 30]`, a
+/// vertical shake of strength 4 and speed 4 for 30 frames.
+fn screen_shake_command(command: &EventCommand, scope: &Scope<'_>) -> Option<ShakeCommand> {
+    let header = *command.int_args.first()?;
+    let mode = (header >> 8) & 0x0F;
+    match mode {
+        SHAKE_VERTICAL | SHAKE_HORIZONTAL => Some(ShakeCommand::Start {
+            horizontal: mode == SHAKE_HORIZONTAL,
+            strength: header & 0x0F,
+            speed: (header >> 4) & 0x0F,
+            frames: scope.get_int(*command.int_args.get(1)?),
+        }),
+        SHAKE_STOP => Some(ShakeCommand::Stop),
+        _ => None,
+    }
 }
 
 /// Command 150, resolved in `scope`: `None` for the forms not decoded.
@@ -5906,7 +6037,7 @@ mod tests {
             command(290, &[16, 0, 22, 21, 200, -100, -100]),
             // A checkpoint does nothing.
             command(99, &[0]),
-            // Character effects are not decoded.
+            // Character effect type 8 (pattern switching) is not decoded.
             command(290, &[129, 0, -2, 0, 1, 0, 0]),
             // The map's zoom: 200 % around V[66], 120, at once; a zoom
             // below 1 % is 1 %. Map type 1 does not exist.
@@ -5932,6 +6063,104 @@ mod tests {
             .map(|c| (c.opcode, c.index))
             .collect();
         assert_eq!(skipped, [(290, 3), (290, 6)]);
+    }
+
+    /// Runs `commands` in `SCOPE` to the end; returns the skipped
+    /// commands' `(opcode, index)`.
+    fn skipped_running(world: &mut EventWorld, commands: &[EventCommand]) -> Vec<(u32, usize)> {
+        let mut interpreter = EventInterpreter::new();
+        interpreter.start(SCOPE, commands);
+        while interpreter.resume(NONE, world) != Some(InterpreterSignal::Completed) {}
+        interpreter
+            .take_unsupported()
+            .iter()
+            .map(|c| (c.opcode, c.index))
+            .collect()
+    }
+
+    #[test]
+    fn screen_shake_commands_start_and_stop() {
+        let mut world = EventWorld::default();
+        // SampleMapA event 14 line 16: strength 4, speed 4, mode 0
+        // (vertical), 30 frames.
+        assert_eq!(skipped_running(&mut world, &[command(280, &[68, 30])]), []);
+        world.screen_shake.tick();
+        world.screen_shake.tick();
+        assert_eq!(world.screen_shake.offset(16), (0, 25));
+        // Mode 1 shakes horizontally beside it; its frames are a reference.
+        world.variables.set_int(SCOPE, 2_000_003, 30);
+        let horizontal = command(280, &[0x144, 2_000_003]);
+        assert_eq!(skipped_running(&mut world, &[horizontal]), []);
+        world.screen_shake.tick();
+        assert_eq!(world.screen_shake.offset(16), (12, 12));
+        // Mode 2 stops both: each settles back to 0. Mode 3 does nothing.
+        let stop = command(280, &[0x200]);
+        assert_eq!(
+            skipped_running(&mut world, &[stop, command(280, &[0x344, 30])]),
+            [(280, 1)]
+        );
+        for _ in 0..3 {
+            world.screen_shake.tick();
+        }
+        assert!(world.screen_shake.is_still());
+    }
+
+    #[test]
+    fn character_effect_commands_name_their_characters() {
+        let mut world = EventWorld::default();
+        world.variables.set_int(SCOPE, 2_000_004, 12);
+        let commands = [
+            // SampleMapA event 14 lines 4 and 7, on the event itself.
+            command(290, &[1, 40, -1, 0, 100, 100, 100]),
+            command(290, &[17, 1, -1, 0, 2, 0, 100]),
+            // The hero, frames from V[4]; map event 7.
+            command(290, &[1, 2_000_004, -2, 0, -150, 0, 50]),
+            command(290, &[17, 0, 7, 0, 0, 3, 2]),
+            // Below -7 names nobody: nothing happens.
+            command(290, &[1, 5, -8, 0, 0, 0, 0]),
+            // Followers and type 2 (shift position) are not decoded.
+            command(290, &[1, 5, -3, 0, 0, 0, 0]),
+            command(290, &[33, 5, -2, 0, 4, 4, 0]),
+        ];
+        assert_eq!(skipped_running(&mut world, &commands), [(290, 5), (290, 6)]);
+        let this = RouteTarget::Event(SCOPE.event_id);
+        assert_eq!(
+            world.character_effects,
+            [
+                CharacterEffectRequest {
+                    target: this,
+                    effect: CharacterEffect::Flash {
+                        color: [100; 3],
+                        frames: 40,
+                    },
+                },
+                CharacterEffectRequest {
+                    target: this,
+                    effect: CharacterEffect::Shake {
+                        x: 2,
+                        y: 0,
+                        times: 100,
+                        half_period: 1,
+                    },
+                },
+                CharacterEffectRequest {
+                    target: RouteTarget::Hero,
+                    effect: CharacterEffect::Flash {
+                        color: [-150, 0, 50],
+                        frames: 12,
+                    },
+                },
+                CharacterEffectRequest {
+                    target: RouteTarget::Event(7),
+                    effect: CharacterEffect::Shake {
+                        x: 0,
+                        y: 3,
+                        times: 2,
+                        half_period: 0,
+                    },
+                },
+            ]
+        );
     }
 
     #[test]

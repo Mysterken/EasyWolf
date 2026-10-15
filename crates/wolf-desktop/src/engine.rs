@@ -1403,6 +1403,99 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Talks to `SampleMapA` event 14 "Effect Lady" at (19, 23) and picks
+    /// choice `choice` (0-based: Flash, Shake, Zoom in, Unzoom, Shake the
+    /// screen); returns on the tick the pick reaches the event.
+    fn pick_effect(host: &mut EngineHost, choice: usize) {
+        host.player.warp(19, 24);
+        host.player.facing = Direction::Up;
+        press_action(host);
+        for _ in 0..10 {
+            if host.events.interpreter.choices().is_some() {
+                break;
+            }
+            press_action(host);
+        }
+        assert!(host.events.interpreter.choices().is_some(), "the choices");
+        for _ in 0..choice {
+            host.input = InputSnapshot {
+                down: true,
+                ..InputSnapshot::default()
+            };
+            host.step();
+            host.input = InputSnapshot::default();
+            host.step();
+        }
+        host.input = InputSnapshot {
+            action: true,
+            ..InputSnapshot::default()
+        };
+        host.step();
+        host.input = InputSnapshot::default();
+    }
+
+    #[test]
+    fn sample_game_effect_lady_flashes_and_shakes() {
+        // SampleMapA event 14 "Effect Lady": choice 1 waits 5 frames and
+        // runs `290 [1, 40, -1, 0, 100, 100, 100]` (line 4), choice 2
+        // `290 [17, 1, -1, 0, 2, 0, 100]` (line 7), choice 5 `280 [68, 30]`
+        // (line 16), a vertical screen shake.
+        let Some(mut host) = sample_host() else {
+            return;
+        };
+        let lady = event_index(&host, 14);
+        let effects = |host: &EngineHost| host.events.actors[lady].effects;
+
+        pick_effect(&mut host, 0);
+        let mut tints = Vec::new();
+        for _ in 0..80 {
+            host.step();
+            if let Some(tint) = effects(&host).flash_tint() {
+                if tints.is_empty() {
+                    host.render();
+                }
+                tints.push(tint[0]);
+            }
+        }
+        assert_eq!(tints.len(), 40, "flash: {tints:?}");
+        assert_eq!((tints[0], tints[1], tints[39]), (254, 247, 5));
+
+        pick_effect(&mut host, 1);
+        let mut offsets = Vec::new();
+        for _ in 0..260 {
+            host.step();
+            offsets.push(effects(&host).offset());
+        }
+        let shaken: Vec<_> = offsets.iter().filter(|&&o| o != (0, 0)).collect();
+        assert_eq!(shaken.len(), 100, "one frame at the top of each swing");
+        assert!(shaken.iter().all(|&&(x, y)| x.abs() == 2 && y == 0));
+        assert!(effects(&host).is_idle());
+
+        pick_effect(&mut host, 4);
+        let tile = i32::try_from(host.tile_size).unwrap();
+        let mut screen = Vec::new();
+        for _ in 0..60 {
+            host.step();
+            let offset = host.events.world.screen_shake.offset(tile);
+            if offset != (0, 0) && screen.is_empty() {
+                host.render();
+            }
+            screen.push(offset);
+        }
+        assert!(screen.iter().all(|&(x, _)| x == 0), "vertical only");
+        let peak = screen.iter().map(|&(_, y)| y.abs()).max().unwrap();
+        assert_eq!(peak, 2 * tile * 1638 / 2048, "{screen:?}");
+        assert!(host.events.world.screen_shake.is_still());
+        assert!(
+            host.skipped.is_empty(),
+            "skipped: {:?}",
+            host.skipped
+                .iter()
+                .map(|c| host.describe(c))
+                .collect::<Vec<_>>()
+        );
+    }
+
     #[test]
     fn sample_game_allies_hp_recovers_to_full_at_boot() {
         let Some(mut host) = sample_host() else {

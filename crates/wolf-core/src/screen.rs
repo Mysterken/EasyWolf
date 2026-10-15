@@ -1,5 +1,6 @@
-//! Screen color tone and flash (command 151), confirmed in Game.exe (stepped ), and map zoom
-//! (command 290, target 2;, see [`MapZoom`]).
+//! Screen color tone and flash (command 151), confirmed in Game.exe (stepped ), map zoom (command
+//! 290, target 2;, see [`MapZoom`]) and the screen shake
+//! (command 280;, see [`ScreenShake`]).
 //!
 //! A tone is one offset per channel, red, green, blue: `-255` removes the
 //! channel, `0` leaves it, positive values brighten it. Command 151 gives
@@ -227,6 +228,146 @@ impl MapZoom {
     }
 }
 
+/// A shake that never counts down: Game.exe leaves frame counts of
+/// 100,000 or more as they are.
+const ENDLESS_SHAKE: i32 = 100_000;
+/// Fixed-point scale of a shake's offset: `tile size × offset / 2048`
+/// pixels.
+const SHAKE_UNITS_PER_TILE_PIXEL: i32 = 2048;
+
+/// One axis of the screen shake (command 280), as Game.exe keeps it on the
+/// map object.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct ShakeAxis {
+    /// `2^strength`.
+    amplitude: i32,
+    /// `2^speed`.
+    speed: i32,
+    /// Frames left; `frames + 1` at the start.
+    remaining: i32,
+    /// The offset in fixed point ([`SHAKE_UNITS_PER_TILE_PIXEL`]).
+    offset: i32,
+    /// `1` or `-1` while shaking; `0` before the first shake.
+    direction: i32,
+}
+
+impl ShakeAxis {
+    /// amplitude and speed are `pow(2.0, n)`, truncated; the
+    /// direction turns positive; the offset is kept.
+    fn start(&mut self, strength: i32, speed: i32, frames: i32) {
+        self.amplitude = power_of_two(strength);
+        self.speed = power_of_two(speed);
+        self.remaining = frames.wrapping_add(1);
+        self.direction = 1;
+    }
+
+    /// One frame of (Game.exe divides the step by its frame-skip
+    /// divisor, 1 at full speed, not modelled).
+    fn tick(&mut self) {
+        if self.remaining <= 0 && self.offset == 0 {
+            return;
+        }
+        let step = self
+            .speed
+            .wrapping_mul(self.amplitude)
+            .wrapping_mul(self.direction)
+            .wrapping_shl(6)
+            / 10;
+        let moved = self.offset.wrapping_add(step);
+        // On the last frame, and after a stop, the shake settles: an offset
+        // that would reach or cross 0 stops at 0.
+        self.offset = if self.remaining <= 1 && moved.wrapping_mul(self.offset) <= 0 {
+            0
+        } else {
+            moved
+        };
+        let limit = self.amplitude.wrapping_shl(7);
+        if self.offset > limit {
+            self.direction = -1;
+        }
+        if self.offset < self.amplitude.wrapping_neg().wrapping_shl(7) {
+            self.direction = 1;
+        }
+        if (1..ENDLESS_SHAKE).contains(&self.remaining) {
+            self.remaining -= 1;
+        }
+    }
+
+    /// The offset in pixels for tiles of `tile_size` pixels, truncated
+    /// toward 0.
+    fn pixels(&self, tile_size: i32) -> i32 {
+        tile_size.wrapping_mul(self.offset) / SHAKE_UNITS_PER_TILE_PIXEL
+    }
+}
+
+/// `pow(2.0, n)` truncated to an integer, for `n` in `0..=15`.
+fn power_of_two(n: i32) -> i32 {
+    1_i32.checked_shl(n.unsigned_abs()).unwrap_or(0)
+}
+
+/// The screen shake (command 280), confirmed in Game.exe: the handler, the setter and the per-frame step in
+/// the map update (before the map's zoom and the
+/// events)..
+///
+/// The vertical and horizontal shakes are separate (mode 0 "Vert. Shake"
+/// moves the screen up and down, mode 1 "Horz. Shake" left and right) and
+/// can run together. Each axis swings its offset by `2^speed × 2^strength
+/// × 64 / 10` units a frame (truncated) and turns back once beyond
+/// `±2^strength × 128`; the map and its characters are drawn
+/// `tile size × offset / 2048` pixels away (kept and added to every character's screen position). With 16-pixel tiles a strength of `s` reaches about `2^s`
+/// pixels.
+///
+/// A shake lasts its frames + 1; on its last frame, and on every frame
+/// after a stop (mode 2 zeroes both axes' frames but not their offsets),
+/// the offset settles: a step that would reach or cross 0 leaves it at 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ScreenShake {
+    /// Mode 1's axis (offset).
+    horizontal: ShakeAxis,
+    /// Mode 0's axis (offset).
+    vertical: ShakeAxis,
+}
+
+impl ScreenShake {
+    /// Starts a vertical (`horizontal` false) or horizontal shake of
+    /// `2^strength` and `2^speed` for `frames + 1` frames; the
+    /// offset carries on from where it is.
+    pub fn start(&mut self, horizontal: bool, strength: i32, speed: i32, frames: i32) {
+        let axis = if horizontal {
+            &mut self.horizontal
+        } else {
+            &mut self.vertical
+        };
+        axis.start(strength, speed, frames);
+    }
+
+    /// Mode 2: both shakes stop counting and settle back to 0.
+    pub fn stop(&mut self) {
+        self.horizontal.remaining = 0;
+        self.vertical.remaining = 0;
+    }
+
+    /// Advances one frame.
+    pub fn tick(&mut self) {
+        self.horizontal.tick();
+        self.vertical.tick();
+    }
+
+    /// Pixels the map and its characters are drawn away from their place,
+    /// right and down, for tiles of `tile_size` pixels.
+    pub fn offset(&self, tile_size: i32) -> (i32, i32) {
+        (
+            self.horizontal.pixels(tile_size),
+            self.vertical.pixels(tile_size),
+        )
+    }
+
+    /// True when nothing is shaken.
+    pub fn is_still(&self) -> bool {
+        self.horizontal.offset == 0 && self.vertical.offset == 0
+    }
+}
+
 /// `to - (to - from) × remaining / total`, truncated; `to` when `total` is 0.
 fn eased(to: i32, from: i32, remaining: i32, total: i32) -> i32 {
     if total == 0 {
@@ -377,5 +518,87 @@ mod tests {
         tone.tick();
         assert_eq!(tone.flash_overlay(), None, "0 frames show nothing");
         assert!(tone.is_neutral());
+    }
+
+    /// Offsets in pixels for 16-pixel tiles, one per tick.
+    fn shake_offsets(shake: &mut ScreenShake, ticks: usize) -> Vec<(i32, i32)> {
+        (0..ticks)
+            .map(|_| {
+                shake.tick();
+                shake.offset(16)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn screen_shakes_swing_and_settle_on_the_last_frame() {
+        // SampleMapA event 14 "Effect Lady" line 16: `280 [68, 30]`,
+        // strength 4, speed 4, mode 0 (vertical), 30 frames: 31 frames of
+        // 1,638-unit steps turning back beyond 2,048.
+        let mut shake = ScreenShake::default();
+        shake.start(false, 4, 4, 30);
+        assert!(shake.is_still(), "nothing moves before the first frame");
+        let swing = [12, 25, 12, 0, -12, -25, -12, 0];
+        let offsets = shake_offsets(&mut shake, 33);
+        for (tick, &(x, y)) in offsets.iter().enumerate().take(30) {
+            assert_eq!((x, y), (0, swing[tick % 8]), "tick {}", tick + 1);
+        }
+        // Frame 31 is the last: a step toward 0 that does not reach it is
+        // taken; the next one would cross 0 and stops there.
+        assert_eq!(offsets[30], (0, -12));
+        assert_eq!(offsets[31..], [(0, 0), (0, 0)]);
+        assert!(shake.is_still());
+        // Larger tiles shake further: 32 × 3,276 / 2,048.
+        shake.start(true, 4, 4, 30);
+        shake.tick();
+        shake.tick();
+        assert_eq!(shake.offset(32), (51, 0));
+    }
+
+    #[test]
+    fn screen_shakes_stop_by_settling_and_run_on_both_axes() {
+        let mut shake = ScreenShake::default();
+        shake.start(true, 4, 4, 100);
+        shake.start(false, 2, 1, 100);
+        shake.tick();
+        shake.tick();
+        // Vertical: 2 × 4 × 64 / 10 = 51 a frame.
+        assert_eq!(shake.offset(16), (25, 0));
+        assert_eq!(shake.offset(2048), (3276, 102));
+        // Mode 2 zeroes the frames; each axis keeps stepping until a step
+        // would reach or cross 0.
+        shake.stop();
+        shake.tick();
+        assert_eq!(shake.offset(2048), (1638, 153));
+        shake.tick();
+        assert_eq!(shake.offset(2048), (0, 204));
+        shake.tick();
+        assert_eq!(shake.offset(2048), (0, 255), "still heading away");
+        for _ in 0..3 {
+            shake.tick();
+        }
+        // The vertical axis turns back only beyond 4 × 128 = 512, then
+        // settles on the way down.
+        assert!(!shake.is_still());
+        for _ in 0..30 {
+            shake.tick();
+        }
+        assert!(shake.is_still());
+        // A shake of 0 frames lasts one frame, which settles at once.
+        shake.start(true, 9, 9, 0);
+        shake.tick();
+        assert!(shake.is_still());
+    }
+
+    #[test]
+    fn endless_screen_shakes_keep_their_frames() {
+        let mut shake = ScreenShake::default();
+        shake.start(true, 0, 0, 99_999);
+        // 1 × 1 × 64 / 10 = 6 a frame; frames 100,000 never count down.
+        for _ in 0..1_000 {
+            shake.tick();
+        }
+        assert!(!shake.is_still());
+        assert_eq!(shake.horizontal.remaining, 100_000);
     }
 }
