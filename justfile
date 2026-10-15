@@ -37,6 +37,11 @@ wasm-check:
 web *DATA:
     crates/wolf-web/build.sh {{DATA}}
 
+# Build the browser client and serve it on http://127.0.0.1:PORT/ (DATA as in `web`)
+web-serve PORT="8080" *DATA: (web DATA)
+    @echo "Serving the browser client on http://127.0.0.1:{{PORT}}/ (Ctrl+C stops)"
+    python3 -m http.server --directory crates/wolf-web --bind 127.0.0.1 {{PORT}}
+
 # Build the desktop executable in debug mode
 build:
     cargo build --workspace
