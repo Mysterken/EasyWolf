@@ -1,0 +1,654 @@
+//! Platform-independent game runner: simulation tick and frame rendering,
+//! over a [`GameFiles`] `Data` folder.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+use wolf_core::audio::{map_bgm, map_bgm_number};
+use wolf_core::event::UNKNOWN_MAP_ID;
+use wolf_core::interpreter::TRANSFER_TARGET_HERO;
+use wolf_core::picture::{Metrics, PictureMetrics, PictureSource};
+use wolf_core::{
+    AudioEngine, AudioMixer, BgmTrack, Direction, EventRunner, ExpandedText, InputSnapshot,
+    InterpreterSignal, MapCollision, NullAudio, Player, SYSTEM_WINDOW_ACTIVE, SaveFiles, Saves,
+    StepUnit, StringHost, StringServices, TextInputAnswer, UnsupportedCommand,
+};
+use wolf_parsers::{WolfMap, WolfTileSet};
+use wolf_render::{
+    Camera2D, Color, FrameBuffer, RenderEntity, Scene, Texture, TileMapView, apply_map_zoom,
+    apply_rule_transition, apply_screen_flash, apply_screen_tone, apply_transition, event_entities,
+    render_choices, render_dialog, render_pictures, render_scene, render_text_entry,
+};
+
+use crate::assets::{AssetLoader, LoadedGame, MapAssets, load_picture_texture};
+use crate::files::GameFiles;
+use crate::text_entry::{EntryKey, TextEntry};
+
+/// Simulation ticks each autotile animation frame is shown for.
+pub const TICKS_PER_AUTOTILE_FRAME: u32 = 16;
+/// Ticks the message window's continue marker stays shown, then hidden.
+pub const TICKS_PER_INDICATOR_BLINK: u64 = 30;
+
+/// Why a map transfer was not carried out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransferError {
+    /// The game runs on synthetic assets, with no maps to load.
+    NoDataDirectory,
+    /// Map `map_id` could not be resolved, read or parsed.
+    MapNotFound { map_id: u32 },
+    /// `(x, y)` lies outside the destination map.
+    OutOfBounds { map_id: u32, x: i32, y: i32 },
+}
+
+/// Picture sizes for command 124: images read from the game's `Data`
+/// folder (once each), text laid out as the renderer draws it.
+struct FileMetrics {
+    files: Option<Rc<dyn GameFiles>>,
+    image_sizes: RefCell<HashMap<String, Option<(u32, u32)>>>,
+}
+
+impl PictureMetrics for FileMetrics {
+    fn image_size(&self, file: &str) -> Option<(u32, u32)> {
+        if let Some(&size) = self.image_sizes.borrow().get(file) {
+            return size;
+        }
+        let size = self
+            .files
+            .as_deref()
+            .and_then(|files| load_picture_texture(files, file))
+            .map(|texture| (texture.width, texture.height));
+        self.image_sizes.borrow_mut().insert(file.to_owned(), size);
+        size
+    }
+
+    fn text_size(&self, text: &ExpandedText) -> (u32, u32) {
+        wolf_render::picture::text_size(text)
+    }
+}
+
+/// All game state of the vertical slice. Hosts set [`EngineHost::input`],
+/// call [`EngineHost::step`] at the fixed tick rate, and present
+/// [`EngineHost::framebuffer`] after [`EngineHost::render`].
+pub struct EngineHost {
+    pub player: Player,
+    pub map: WolfMap,
+    pub tileset: WolfTileSet,
+    pub base_texture: Texture,
+    /// Autotile images by autotile number - 1.
+    pub autotile_textures: Vec<Option<Texture>>,
+    /// Animation frame drawn for every autotile: advances once every
+    /// [`TICKS_PER_AUTOTILE_FRAME`] ticks of [`EngineHost::tick_count`].
+    pub autotile_frame: u32,
+    /// Simulation ticks run by [`EngineHost::step`], wrapping on overflow.
+    pub tick_count: u64,
+    pub player_texture: Texture,
+    /// The party leader's sprite file the player texture was loaded from
+    /// (command 270); empty until events set one.
+    leader_sprite: String,
+    /// Character sheets of the map's events, by page `graphic_name`.
+    pub event_textures: HashMap<String, Texture>,
+    pub camera: Camera2D,
+    /// The frame at the game's logical resolution.
+    pub framebuffer: FrameBuffer,
+    /// Input applied on the next [`EngineHost::step`].
+    pub input: InputSnapshot,
+    pub tile_size: u32,
+    pub clear_color: Color,
+    /// Map events started by the player, and the one running.
+    pub events: EventRunner,
+    /// The `Data` folder maps and images are loaded from as the game runs;
+    /// `None` for a synthetic game.
+    pub files: Option<Rc<dyn GameFiles>>,
+    /// Plays sound effects and music; silent ([`NullAudio`]) until a host
+    /// installs a backend with [`EngineHost::set_audio`].
+    pub audio: Box<dyn AudioEngine>,
+    /// Times music fades, background sounds and delayed sound effects
+    /// (command 140, map music) for [`Self::audio`].
+    pub mixer: AudioMixer,
+    /// Images of the pictures shown so far, by file name.
+    pub picture_textures: HashMap<String, Texture>,
+    /// Picture files that failed to load, so they are tried once.
+    missing_pictures: HashSet<String>,
+    /// Every command events skipped, in the order first met; each is also
+    /// logged once to stderr.
+    pub skipped: Vec<UnsupportedCommand>,
+    /// The frame shown when command 161 froze the screen: shown
+    /// while frozen, then laid over the scene while command 162 fades it.
+    frozen_frame: Option<FrameBuffer>,
+    /// Rule images of command 160 by file, `None` for files that failed to
+    /// load (tried once; the transition is then a crossfade).
+    transition_images: HashMap<String, Option<Texture>>,
+    /// What a keyboard input (command 122 source 3) gets without the input
+    /// box ([`Self::interactive_text_input`] off, as in headless runs): this
+    /// text, or a cancel when `None` (the default).
+    pub text_input_answer: Option<String>,
+    /// Whether keyboard inputs open [`Self::text_entry`] and wait for the
+    /// player (the windowed host) instead of [`Self::text_input_answer`].
+    pub interactive_text_input: bool,
+    /// The input box while a keyboard input waits on the player.
+    pub text_entry: Option<TextEntry>,
+    /// The game's "Default Character Movement Unit" (Game.dat settings
+    /// byte 8), run only after [`Self::use_game_step_unit`].
+    game_step_unit: StepUnit,
+}
+
+impl EngineHost {
+    /// Places the player at `loaded.player_start` and aims the camera at it.
+    pub fn new(loaded: LoadedGame) -> Self {
+        let player = Player::new(loaded.player_start.0, loaded.player_start.1);
+        let mut host = Self {
+            player,
+            map: loaded.map,
+            tileset: loaded.tileset,
+            base_texture: loaded.base_texture,
+            autotile_textures: loaded.autotile_textures,
+            autotile_frame: 0,
+            tick_count: 0,
+            player_texture: loaded.player_texture,
+            leader_sprite: String::new(),
+            event_textures: loaded.event_textures,
+            camera: Camera2D::new(loaded.resolution_width, loaded.resolution_height),
+            framebuffer: FrameBuffer::new(loaded.resolution_width, loaded.resolution_height),
+            input: InputSnapshot::default(),
+            tile_size: loaded.tile_size,
+            clear_color: Color::BLACK,
+            events: EventRunner::new(),
+            files: loaded.files,
+            audio: Box::new(NullAudio),
+            mixer: AudioMixer::new(),
+            picture_textures: HashMap::new(),
+            missing_pictures: HashSet::new(),
+            skipped: Vec::new(),
+            text_input_answer: None,
+            interactive_text_input: false,
+            text_entry: None,
+            game_step_unit: loaded.system_info.step_unit(),
+            frozen_frame: None,
+            transition_images: HashMap::new(),
+        };
+        host.events.map_id = loaded.map_id.unwrap_or(UNKNOWN_MAP_ID);
+        loaded.system_info.apply(&mut host.events.world.variables);
+        host.events.hero_full_hitbox = loaded.system_info.hero_full_hitbox;
+        host.events.character_settings = loaded.system_info.character_settings;
+        host.events.world.zero_volume_is_full = loaded.system_info.zero_volume_is_full;
+        host.events.world.databases = loaded.databases;
+        host.events.world.common_events = loaded.common_events;
+        host.events.world.metrics = Metrics::new(Rc::new(FileMetrics {
+            files: host.files.clone(),
+            image_sizes: RefCell::new(HashMap::new()),
+        }));
+        host.events.reset_actors(&host.map.events);
+        if let Some(map_id) = loaded.map_id
+            && let Some(bgm) = map_bgm(&host.events.world.databases, map_id)
+        {
+            let number = map_bgm_number(&host.events.world.databases, map_id);
+            host.events.world.set_playing_bgm(number, &bgm.file);
+            host.mixer.play_bgm_now(host.audio.as_ref(), bgm);
+        }
+        host.update_camera();
+        host
+    }
+
+    /// Advances the simulation by one tick: autotile animation clock, map
+    /// events or player movement (see [`EventRunner::tick`]), hero transfers,
+    /// then camera.
+    pub fn step(&mut self) {
+        self.tick_count = self.tick_count.wrapping_add(1);
+        // Keeping the low 32 bits is harmless: the renderer wraps the frame
+        // at each image's frame count.
+        #[allow(clippy::cast_possible_truncation)]
+        let frame = (self.tick_count / u64::from(TICKS_PER_AUTOTILE_FRAME)) as u32;
+        self.autotile_frame = frame;
+        let world = MapCollision::new(&self.map, &self.tileset);
+        // The input box takes the keys while it is open.
+        let input = if self.text_entry.is_some() {
+            InputSnapshot::default()
+        } else {
+            self.input
+        };
+        let signal = self
+            .events
+            .tick(&mut self.player, &input, &self.map.events, &world);
+        match signal {
+            Some(InterpreterSignal::MapTransfer {
+                target: TRANSFER_TARGET_HERO,
+                map_id,
+                x,
+                y,
+                ..
+            }) => {
+                if let Err(error) = self.transfer(map_id, x, y) {
+                    eprintln!("warning: map transfer skipped: {error:?}");
+                }
+            }
+            // Command 220 loaded a save: the hero goes where it was saved.
+            Some(InterpreterSignal::GameLoaded {
+                map_id,
+                x,
+                y,
+                direction,
+            }) => {
+                if let Err(error) = self.transfer(map_id, x, y) {
+                    eprintln!("warning: loaded position skipped: {error:?}");
+                }
+                if let Some(facing) = Direction::from_numpad(direction) {
+                    self.player.facing = facing;
+                }
+            }
+            _ => {}
+        }
+        self.answer_text_input();
+        for sound in self.events.take_sounds() {
+            self.mixer.play_sound(sound);
+        }
+        for request in std::mem::take(&mut self.events.world.audio_requests) {
+            self.mixer.request(self.audio.as_ref(), request);
+        }
+        // The sound object's frame, after the events.
+        self.mixer.tick(self.audio.as_ref());
+        self.capture_frozen_frame();
+        self.load_transition_image();
+        self.load_leader_sprite();
+        for command in self.events.take_unsupported() {
+            eprintln!("warning: skipped {}", self.describe(&command));
+            self.skipped.push(command);
+        }
+        self.load_picture_textures();
+        self.update_camera();
+    }
+
+    /// `command` with where it is: the common event's name, or the map
+    /// event.
+    pub fn describe(&self, command: &UnsupportedCommand) -> String {
+        let place = match command.common_event {
+            Some(id) => {
+                let name = self.events.world.common_events.get(id);
+                format!(
+                    "common event {id} \"{}\"",
+                    name.map_or("?", |c| c.name.as_str())
+                )
+            }
+            None => format!(
+                "map {} event {}",
+                command.scope.map_id, command.scope.event_id
+            ),
+        };
+        format!(
+            "command {} {:?} at line {} of {place}",
+            command.opcode, command.int_args, command.index
+        )
+    }
+
+    /// Moves the characters in the game's own unit: half tiles
+    /// when Game.dat settings byte 8 is not 1, as in the Sample Game. The
+    /// engine moves whole tiles until this is called.
+    pub fn use_game_step_unit(&mut self) {
+        self.events.step_unit = self.game_step_unit;
+    }
+
+    /// Answers a keyboard input the events wait on: through the input box
+    /// when [`Self::interactive_text_input`], else with
+    /// [`Self::text_input_answer`] at once.
+    fn answer_text_input(&mut self) {
+        let Some(request) = self.events.world.text_input.request() else {
+            self.text_entry = None;
+            return;
+        };
+        if !self.interactive_text_input {
+            let answer = self
+                .text_input_answer
+                .clone()
+                .map_or(TextInputAnswer::Cancelled, TextInputAnswer::Entered);
+            self.events.world.text_input.answer(answer);
+            return;
+        }
+        let entry = self
+            .text_entry
+            .get_or_insert_with(|| TextEntry::new(request));
+        self.events.world.text_input.set_typed(entry.text());
+    }
+
+    /// A key or typed text for the open input box; ignored without one.
+    /// Enter answers the input with the text, Escape cancels it when the
+    /// command allows (flag `0x1000`).
+    pub fn text_entry_key(&mut self, key: EntryKey) {
+        let Some(entry) = self.text_entry.as_mut() else {
+            return;
+        };
+        let answer = entry.apply(key);
+        self.events.world.text_input.set_typed(entry.text());
+        if let Some(answer) = answer {
+            self.events.world.text_input.answer(answer);
+            self.text_entry = None;
+        }
+    }
+
+    /// Loads the rule image command 160 chose (Game.exe loads it with the
+    /// command), once per file.
+    fn load_transition_image(&mut self) {
+        let world = &self.events.world;
+        let rows = [
+            world.transition.image,
+            world.screen_transition.overlay().and_then(|o| o.image),
+        ];
+        let Some(files) = self.files.as_deref() else {
+            return;
+        };
+        for file in rows
+            .into_iter()
+            .flatten()
+            .filter_map(|row| world.transition_image_file(row))
+        {
+            if let std::collections::hash_map::Entry::Vacant(slot) =
+                self.transition_images.entry(file)
+            {
+                let texture = load_picture_texture(files, slot.key());
+                if texture.is_none() {
+                    eprintln!("warning: transition image {:?} not found", slot.key());
+                }
+                slot.insert(texture);
+            }
+        }
+    }
+
+    /// Keeps the frame last drawn when the screen freezes (Game.exe copies
+    /// the screen), until the transition that follows ends.
+    fn capture_frozen_frame(&mut self) {
+        let screen = &self.events.world.screen_transition;
+        if !screen.frozen && !screen.is_running() {
+            self.frozen_frame = None;
+        } else if self.frozen_frame.is_none() {
+            self.frozen_frame = Some(self.framebuffer.clone());
+        }
+    }
+
+    /// Draws the player with the party leader's sprite (command 270) when
+    /// events change it. An empty leader slot (between "Erase All Members"
+    /// and the next insert) keeps the current sprite.
+    fn load_leader_sprite(&mut self) {
+        let leader = self.events.world.party.leader();
+        if leader.is_empty() || leader == self.leader_sprite {
+            return;
+        }
+        self.leader_sprite = leader.to_owned();
+        let Some(files) = self.files.as_deref() else {
+            return;
+        };
+        match load_picture_texture(files, leader) {
+            Some(texture) => self.player_texture = texture,
+            None => eprintln!("warning: leader sprite {leader:?} not found"),
+        }
+    }
+
+    /// Loads the image of every shown picture not loaded yet.
+    fn load_picture_textures(&mut self) {
+        let Some(files) = self.files.as_deref() else {
+            return;
+        };
+        for (_, picture) in self.events.world.pictures.iter() {
+            // Game.exe draws these names of windows itself.
+            if let PictureSource::Window { file, .. } = &picture.source
+                && wolf_render::picture::shape(file).is_some()
+            {
+                continue;
+            }
+            let Some(file) = picture.source.file() else {
+                continue;
+            };
+            if self.picture_textures.contains_key(file) || self.missing_pictures.contains(file) {
+                continue;
+            }
+            match load_picture_texture(files, file) {
+                Some(texture) => {
+                    self.picture_textures.insert(file.to_owned(), texture);
+                }
+                None => {
+                    eprintln!("warning: picture {file:?} not found");
+                    self.missing_pictures.insert(file.to_owned());
+                }
+            }
+        }
+    }
+
+    /// Moves the player to `(x, y)` on map `map_id`, loading the map with its
+    /// tileset and images from [`Self::files`]. On error nothing changes.
+    pub fn transfer(&mut self, map_id: u32, x: i32, y: i32) -> Result<(), TransferError> {
+        let files = self
+            .files
+            .as_deref()
+            .ok_or(TransferError::NoDataDirectory)?;
+        let map = AssetLoader::load_map_by_id(files, map_id)
+            .ok_or(TransferError::MapNotFound { map_id })?;
+        let inside = |pos: i32, len: u32| u32::try_from(pos).is_ok_and(|pos| pos < len);
+        if !inside(x, map.width) || !inside(y, map.height) {
+            return Err(TransferError::OutOfBounds { map_id, x, y });
+        }
+        let MapAssets {
+            tileset,
+            base_texture,
+            autotile_textures,
+            event_textures,
+        } = AssetLoader::load_map_assets(files, &map, &mut Vec::new());
+        self.map = map;
+        self.tileset = tileset;
+        self.base_texture = base_texture;
+        self.autotile_textures = autotile_textures;
+        self.event_textures = event_textures;
+        self.events.map_id = map_id;
+        self.events.reset_actors(&self.map.events);
+        let number = map_bgm_number(&self.events.world.databases, map_id);
+        self.change_bgm(map_bgm(&self.events.world.databases, map_id), number);
+        self.player.warp(x, y);
+        self.update_camera();
+        Ok(())
+    }
+
+    /// Installs `audio` and starts the current map's music on it.
+    pub fn set_audio(&mut self, audio: Box<dyn AudioEngine>) {
+        self.audio = audio;
+        if let Some(bgm) = self.mixer.bgm() {
+            self.audio.play_bgm(bgm);
+        }
+    }
+
+    /// Installs the game folder (the parent of `Data`; event paths read
+    /// `Data/...`): save files for commands 220..222 and command 122's text
+    /// files. Without one, saves and text files are missing.
+    pub fn set_game_folder<F: SaveFiles + StringHost + 'static>(&mut self, folder: Rc<F>) {
+        self.events.world.strings = StringServices::new(folder.clone());
+        self.events.world.saves = Saves::new(folder);
+    }
+
+    /// Sets system variable 111 "Window Active?", which events cannot write.
+    pub fn set_window_active(&mut self, active: bool) {
+        self.events
+            .world
+            .variables
+            .system
+            .insert(SYSTEM_WINDOW_ACTIVE, i32::from(active));
+    }
+
+    /// Switches to `bgm` (BGM list row `number`, if from the list) unless it
+    /// is already playing; `None` (a map that names no music) keeps the
+    /// current track.
+    fn change_bgm(&mut self, bgm: Option<BgmTrack>, number: Option<i32>) {
+        let Some(bgm) = bgm else {
+            return;
+        };
+        if self.mixer.bgm() != Some(&bgm) {
+            self.events.world.set_playing_bgm(number, &bgm.file);
+            self.mixer.play_bgm_now(self.audio.as_ref(), bgm);
+        }
+    }
+
+    /// Composites the current state into [`EngineHost::framebuffer`]: the
+    /// map's events as shown by their active page, and the player, which is
+    /// drawn over events on its own row, zoomed and toned; then the
+    /// pictures, in ascending ID; then the screen flash (command 151 bit
+    /// 24); then the message and choice windows, if any.
+    pub fn render(&mut self) {
+        // A frozen screen is not drawn: the frame kept shows.
+        if self.events.world.screen_transition.frozen
+            && let Some(frozen) = &self.frozen_frame
+        {
+            self.framebuffer.clone_from(frozen);
+            return;
+        }
+        let events = &self.events;
+        let mut entities = event_entities(
+            &self.map.events,
+            &self.events.actors,
+            |event| events.shown_page_index(event),
+            &self.event_textures,
+            self.tile_size,
+            self.tick_count,
+        );
+        entities.push(RenderEntity::player(
+            &self.player,
+            &self.player_texture,
+            self.tile_size,
+        ));
+        let scene = Scene {
+            tilemap: TileMapView {
+                map: &self.map,
+                tileset: &self.tileset,
+                texture: &self.base_texture,
+                autotile_textures: &self.autotile_textures,
+                autotile_frame: self.autotile_frame,
+                tile_size: self.tile_size,
+            },
+            entities: &entities,
+        };
+        render_scene(
+            &mut self.framebuffer,
+            &self.camera,
+            &scene,
+            self.clear_color,
+        );
+        let zoom = &self.events.world.map_zoom;
+        apply_map_zoom(&mut self.framebuffer, zoom.center(), zoom.percent());
+        apply_screen_tone(
+            &mut self.framebuffer,
+            self.events.world.screen_tone.offsets(),
+        );
+        #[allow(clippy::cast_possible_truncation)]
+        let scroll = (self.camera.x as i32, self.camera.y as i32);
+        render_pictures(
+            &mut self.framebuffer,
+            &self.events.world.pictures,
+            &self.picture_textures,
+            scroll,
+        );
+        if let Some((color, alpha)) = self.events.world.screen_tone.flash_overlay() {
+            apply_screen_flash(&mut self.framebuffer, color, alpha);
+        }
+        // Command 162: the frozen frame fades out over the
+        // scene, evenly or through command 160's rule image.
+        if let (Some(overlay), Some(frozen)) = (
+            self.events.world.screen_transition.overlay(),
+            &self.frozen_frame,
+        ) {
+            let images = &self.transition_images;
+            let rule = overlay
+                .image
+                .and_then(|row| self.events.world.transition_image_file(row))
+                .and_then(|file| images.get(&file)?.as_ref());
+            match rule {
+                Some(rule) => {
+                    apply_rule_transition(&mut self.framebuffer, frozen, rule, overlay.alpha);
+                }
+                None => apply_transition(&mut self.framebuffer, frozen, overlay.alpha),
+            }
+        }
+        let message = self.events.message();
+        let choices = self.events.interpreter.choices();
+        if let Some(text) = message {
+            // The continue marker only blinks while the message waits alone.
+            let blink = (self.tick_count / TICKS_PER_INDICATOR_BLINK).is_multiple_of(2);
+            render_dialog(&mut self.framebuffer, text, blink && choices.is_none());
+        }
+        if let Some(prompt) = choices {
+            render_choices(
+                &mut self.framebuffer,
+                &prompt.options,
+                prompt.cursor,
+                message,
+            );
+        }
+        if let Some(entry) = &self.text_entry {
+            let hint = if entry.is_cancellable() {
+                "Enter: OK  Esc: Cancel"
+            } else {
+                "Enter: OK"
+            };
+            let blink = (self.tick_count / TICKS_PER_INDICATOR_BLINK).is_multiple_of(2);
+            render_text_entry(
+                &mut self.framebuffer,
+                hint,
+                entry.text(),
+                entry.cursor(),
+                blink,
+            );
+        }
+    }
+
+    /// Centers the camera on the middle of the player's tile.
+    fn update_camera(&mut self) {
+        let tile = self.tile_size as f32;
+        let (x, y) = self.player.render_position(tile);
+        self.camera.update(
+            x + tile / 2.0,
+            y + tile / 2.0,
+            self.map.width as f32 * tile,
+            self.map.height as f32 * tile,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::files::MemoryFiles;
+    use pretty_assertions::assert_eq;
+
+    #[test]
+    fn synthetic_games_run_without_files() {
+        let mut host = EngineHost::new(AssetLoader::load_from(None));
+        assert_eq!((host.player.tile_x, host.player.tile_y), (10, 7));
+        host.input.right = true;
+        for _ in 0..wolf_core::DEFAULT_WALK_TICKS {
+            host.step();
+        }
+        host.input.right = false;
+        host.step(); // released: the step completes
+        assert_eq!(host.player.tile_x, 11);
+        host.render();
+        assert_eq!(
+            (host.framebuffer.width, host.framebuffer.height),
+            (320, 240)
+        );
+        assert_eq!(host.transfer(0, 1, 1), Err(TransferError::NoDataDirectory));
+    }
+
+    #[test]
+    fn transfers_read_maps_from_the_files() {
+        let mut files = MemoryFiles::new();
+        let blank = std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../wolf-parsers/tests/fixtures/blank_project/Data/MapData/SampleMap.mps"),
+        )
+        .unwrap();
+        files.insert("MapData/Map007.mps", blank);
+        let mut game = AssetLoader::load_from(None);
+        game.files = Some(Rc::new(files));
+        let mut host = EngineHost::new(game);
+        assert_eq!(host.transfer(7, 3, 4), Ok(()));
+        assert_eq!((host.player.tile_x, host.player.tile_y), (3, 4));
+        assert_eq!(host.events.map_id, 7);
+        assert_eq!(
+            host.transfer(8, 0, 0),
+            Err(TransferError::MapNotFound { map_id: 8 })
+        );
+    }
+}

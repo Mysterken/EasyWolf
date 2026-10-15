@@ -8,6 +8,7 @@ rust-version.workspace = true
 wolf-core = { path = "../wolf-core" }
 wolf-parsers = { path = "../wolf-parsers" }
 wolf-render = { path = "../wolf-render" }
+wolf-host = { path = "../wolf-host" }
 # Linux needs at least one windowing backend; with default features off, winit
 # refuses to build without x11 or wayland. These are winit's defaults minus
 # wayland-csd-adwaita (client-side decorations), whose subsurfaces are the

@@ -2464,6 +2464,17 @@ dependencies = [
  "softbuffer",
  "winit",
  "wolf-core",
+ "wolf-host",
+ "wolf-parsers",
+ "wolf-render",
+]
+
+[[package]]
+name = "wolf-host"
+version = "0.1.0"
+dependencies = [
+ "pretty_assertions",
+ "wolf-core",
  "wolf-parsers",
  "wolf-render",
 ]
@@ -2493,6 +2504,16 @@ dependencies = [
 [[package]]
 name = "wolf-web"
 version = "0.1.0"
+dependencies = [
+ "js-sys",
+ "pretty_assertions",
+ "wasm-bindgen",
+ "web-sys",
+ "wolf-core",
+ "wolf-host",
+ "wolf-parsers",
+ "wolf-render",
+]
 
 [[package]]
 name = "x11-dl"

@@ -1,0 +1,129 @@
+<!doctype html>
+<!-- crates/wolf-web/index.html -->
+<!--
+  EasyWolf browser runner. Build with `crates/wolf-web/build.sh [DATA_DIR]`,
+  then serve this folder over HTTP (for example
+  `python3 -m http.server -d crates/wolf-web 8080`).
+
+  The game is read from `game/`: `game/manifest.json` lists the files of
+  `game/Data/` to fetch. Another folder can be named with `?game=URL/`;
+  `?unit=game` moves characters in the game's own unit (half tiles in the
+  Sample Game). Without a manifest the synthetic room runs.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <link rel="icon" href="data:,">
+  <title>EasyWolf</title>
+  <style>
+    :root {
+      --backdrop: #000;
+      --status-text: #c8c8d0;
+      --status-error: #ff8a80;
+    }
+
+    html,
+    body {
+      margin: 0;
+      height: 100%;
+      overflow: hidden;
+      background: var(--backdrop);
+    }
+
+    /* The canvas runs at the game's resolution; CSS scales it to the
+       viewport, keeping its aspect ratio (letterbox or pillarbox) and its
+       pixels sharp. */
+    #wolf-canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+      width: 100dvw;
+      height: 100dvh;
+      object-fit: contain;
+      image-rendering: pixelated;
+      background: var(--backdrop);
+      outline: none;
+      touch-action: none;
+    }
+
+    #status {
+      position: fixed;
+      inset: auto 0 1.5rem;
+      margin: 0;
+      text-align: center;
+      font: 0.875rem/1.4 system-ui, sans-serif;
+      color: var(--status-text);
+      pointer-events: none;
+    }
+
+    #status[data-error] {
+      color: var(--status-error);
+    }
+  </style>
+</head>
+<body>
+  <canvas id="wolf-canvas" width="320" height="240" tabindex="0"
+          aria-label="EasyWolf game screen"></canvas>
+  <p id="status" role="status">Loading…</p>
+
+  <script type="module">
+    import init, { WebGame } from "./pkg/wolf_web.js";
+
+    const status = document.getElementById("status");
+    const params = new URLSearchParams(location.search);
+    const gameUrl = new URL(params.get("game") ?? "game/", location.href);
+    /** Requests in flight at once while fetching the Data folder. */
+    const PARALLEL_FETCHES = 16;
+
+    const show = (text) => { status.textContent = text; };
+
+    /** A Data-relative path as a URL under `game/Data/`. */
+    const dataUrl = (path) =>
+      new URL("Data/" + path.split("/").map(encodeURIComponent).join("/"), gameUrl);
+
+    /** The manifest's file list, or none when there is no manifest. */
+    async function listFiles() {
+      const response = await fetch(new URL("manifest.json", gameUrl));
+      if (!response.ok) return [];
+      const files = await response.json();
+      if (!Array.isArray(files)) throw new Error("manifest.json is not a list of paths");
+      return files;
+    }
+
+    /** Fetches every file into `game`, a few at a time. */
+    async function fetchFiles(game, files) {
+      let next = 0;
+      let done = 0;
+      const worker = async () => {
+        while (next < files.length) {
+          const path = files[next++];
+          const response = await fetch(dataUrl(path));
+          if (!response.ok) throw new Error(`${path}: HTTP ${response.status}`);
+          game.add_file(path, new Uint8Array(await response.arrayBuffer()));
+          show(`Loading game data… ${++done} / ${files.length}`);
+        }
+      };
+      await Promise.all(Array.from({ length: PARALLEL_FETCHES }, worker));
+    }
+
+    try {
+      await init();
+      const game = new WebGame();
+      const files = await listFiles();
+      if (files.length === 0) {
+        console.info(`EasyWolf: no ${new URL("manifest.json", gameUrl)}; running the synthetic room`);
+      }
+      await fetchFiles(game, files);
+      if (params.get("unit") === "game") game.use_game_step_unit();
+      game.start("wolf-canvas");
+      status.hidden = true;
+    } catch (error) {
+      console.error(error);
+      status.dataset.error = "";
+      show(`EasyWolf failed to start: ${error.message ?? error}`);
+    }
+  </script>
+</body>
+</html>
