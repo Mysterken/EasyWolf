@@ -37,8 +37,9 @@ pub use audio::{
     AudioEngine, AudioMixer, AudioRequest, BgmChange, BgmTrack, NullAudio, RecordingAudio,
     SoundEffect,
 };
-pub use collision::{CollisionWorld, MapCollision, is_empty_tile};
+pub use collision::{CollisionWorld, MapCollision, Mover, Occupant, UnitOccupants, is_empty_tile};
 pub use common_event::{CommonEventDef, CommonEvents, StartCondition, Trigger};
+pub use contact::{HalfPoint, StepUnit};
 pub use database::{Databases, DbCell, DbKind};
 pub use direction::Direction;
 pub use event::{EventRunner, TRIGGER_ACTION_KEY, TRIGGER_PLAYER_TOUCH};

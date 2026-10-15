@@ -12,16 +12,17 @@ use wolf_core::picture::{Metrics, PictureMetrics, PictureSource};
 use wolf_core::{
     AudioEngine, AudioMixer, BgmTrack, Direction, EventRunner, ExpandedText, InputSnapshot,
     InterpreterSignal, MapCollision, NullAudio, Player, SYSTEM_WINDOW_ACTIVE, SaveFiles, Saves,
-    StringHost, StringServices, TextInputAnswer, UnsupportedCommand,
+    StepUnit, StringHost, StringServices, TextInputAnswer, UnsupportedCommand,
 };
 use wolf_parsers::{WolfMap, WolfTileSet};
 use wolf_render::{
     Camera2D, Color, FrameBuffer, RenderEntity, Scene, Texture, TileMapView, apply_map_zoom,
-    apply_screen_flash, apply_screen_tone, apply_transition, event_entities, render_choices,
-    render_dialog, render_pictures, render_scene,
+    apply_rule_transition, apply_screen_flash, apply_screen_tone, apply_transition, event_entities,
+    render_choices, render_dialog, render_pictures, render_scene, render_text_entry,
 };
 
 use crate::asset_loader::{AssetLoader, LoadedGame, MapAssets, load_picture_texture};
+use crate::text_entry::{EntryKey, TextEntry};
 
 /// Simulation ticks each autotile animation frame is shown for.
 pub const TICKS_PER_AUTOTILE_FRAME: u32 = 16;
@@ -164,9 +165,21 @@ pub struct EngineHost {
     /// The frame shown when command 161 froze the screen: shown
     /// while frozen, then laid over the scene while command 162 fades it.
     frozen_frame: Option<FrameBuffer>,
-    /// What a keyboard input (command 122 source 3) gets: this text, or a
-    /// cancel when `None` (the default; the desktop has no input box yet).
+    /// Rule images of command 160 by file, `None` for files that failed to
+    /// load (tried once; the transition is then a crossfade).
+    transition_images: HashMap<String, Option<Texture>>,
+    /// What a keyboard input (command 122 source 3) gets without the input
+    /// box ([`Self::interactive_text_input`] off, as in headless runs): this
+    /// text, or a cancel when `None` (the default).
     pub text_input_answer: Option<String>,
+    /// Whether keyboard inputs open [`Self::text_entry`] and wait for the
+    /// player (the windowed host) instead of [`Self::text_input_answer`].
+    pub interactive_text_input: bool,
+    /// The input box while a keyboard input waits on the player.
+    pub text_entry: Option<TextEntry>,
+    /// The game's "Default Character Movement Unit" (Game.dat settings
+    /// byte 8), run only after [`Self::use_game_step_unit`].
+    game_step_unit: StepUnit,
 }
 
 impl EngineHost {
@@ -197,7 +210,11 @@ impl EngineHost {
             missing_pictures: HashSet::new(),
             skipped: Vec::new(),
             text_input_answer: None,
+            interactive_text_input: false,
+            text_entry: None,
+            game_step_unit: loaded.system_info.step_unit(),
             frozen_frame: None,
+            transition_images: HashMap::new(),
         };
         host.events.map_id = loaded.map_id.unwrap_or(UNKNOWN_MAP_ID);
         loaded.system_info.apply(&mut host.events.world.variables);
@@ -240,9 +257,15 @@ impl EngineHost {
         let frame = (self.tick_count / u64::from(TICKS_PER_AUTOTILE_FRAME)) as u32;
         self.autotile_frame = frame;
         let world = MapCollision::new(&self.map, &self.tileset);
+        // The input box takes the keys while it is open.
+        let input = if self.text_entry.is_some() {
+            InputSnapshot::default()
+        } else {
+            self.input
+        };
         let signal = self
             .events
-            .tick(&mut self.player, &self.input, &self.map.events, &world);
+            .tick(&mut self.player, &input, &self.map.events, &world);
         match signal {
             Some(InterpreterSignal::MapTransfer {
                 target: TRANSFER_TARGET_HERO,
@@ -271,13 +294,7 @@ impl EngineHost {
             }
             _ => {}
         }
-        if self.events.world.text_input.request().is_some() {
-            let answer = self
-                .text_input_answer
-                .clone()
-                .map_or(TextInputAnswer::Cancelled, TextInputAnswer::Entered);
-            self.events.world.text_input.answer(answer);
-        }
+        self.answer_text_input();
         for sound in self.events.take_sounds() {
             self.mixer.play_sound(sound);
         }
@@ -287,6 +304,7 @@ impl EngineHost {
         // The sound object's frame, after the events.
         self.mixer.tick(self.audio.as_ref());
         self.capture_frozen_frame();
+        self.load_transition_image();
         self.load_leader_sprite();
         for command in self.events.take_unsupported() {
             eprintln!("warning: skipped {}", self.describe(&command));
@@ -316,6 +334,78 @@ impl EngineHost {
             "command {} {:?} at line {} of {place}",
             command.opcode, command.int_args, command.index
         )
+    }
+
+    /// Moves the characters in the game's own unit: half tiles
+    /// when Game.dat settings byte 8 is not 1, as in the Sample Game. The
+    /// engine moves whole tiles until this is called.
+    pub fn use_game_step_unit(&mut self) {
+        self.events.step_unit = self.game_step_unit;
+    }
+
+    /// Answers a keyboard input the events wait on: through the input box
+    /// when [`Self::interactive_text_input`], else with
+    /// [`Self::text_input_answer`] at once.
+    fn answer_text_input(&mut self) {
+        let Some(request) = self.events.world.text_input.request() else {
+            self.text_entry = None;
+            return;
+        };
+        if !self.interactive_text_input {
+            let answer = self
+                .text_input_answer
+                .clone()
+                .map_or(TextInputAnswer::Cancelled, TextInputAnswer::Entered);
+            self.events.world.text_input.answer(answer);
+            return;
+        }
+        let entry = self
+            .text_entry
+            .get_or_insert_with(|| TextEntry::new(request));
+        self.events.world.text_input.set_typed(entry.text());
+    }
+
+    /// A key or typed text for the open input box; ignored without one.
+    /// Enter answers the input with the text, Escape cancels it when the
+    /// command allows (flag `0x1000`).
+    pub fn text_entry_key(&mut self, key: EntryKey) {
+        let Some(entry) = self.text_entry.as_mut() else {
+            return;
+        };
+        let answer = entry.apply(key);
+        self.events.world.text_input.set_typed(entry.text());
+        if let Some(answer) = answer {
+            self.events.world.text_input.answer(answer);
+            self.text_entry = None;
+        }
+    }
+
+    /// Loads the rule image command 160 chose (Game.exe loads it with the
+    /// command), once per file.
+    fn load_transition_image(&mut self) {
+        let world = &self.events.world;
+        let rows = [
+            world.transition.image,
+            world.screen_transition.overlay().and_then(|o| o.image),
+        ];
+        let Some(dir) = self.data_dir.as_deref() else {
+            return;
+        };
+        for file in rows
+            .into_iter()
+            .flatten()
+            .filter_map(|row| world.transition_image_file(row))
+        {
+            if let std::collections::hash_map::Entry::Vacant(slot) =
+                self.transition_images.entry(file)
+            {
+                let texture = load_picture_texture(dir, slot.key());
+                if texture.is_none() {
+                    eprintln!("warning: transition image {:?} not found", slot.key());
+                }
+                slot.insert(texture);
+            }
+        }
     }
 
     /// Keeps the frame last drawn when the screen freezes (Game.exe copies
@@ -502,12 +592,22 @@ impl EngineHost {
             apply_screen_flash(&mut self.framebuffer, color, alpha);
         }
         // Command 162: the frozen frame fades out over the
-        // scene; image transitions are drawn as a crossfade (provisional).
+        // scene, evenly or through command 160's rule image.
         if let (Some(overlay), Some(frozen)) = (
             self.events.world.screen_transition.overlay(),
             &self.frozen_frame,
         ) {
-            apply_transition(&mut self.framebuffer, frozen, overlay.alpha);
+            let images = &self.transition_images;
+            let rule = overlay
+                .image
+                .and_then(|row| self.events.world.transition_image_file(row))
+                .and_then(|file| images.get(&file)?.as_ref());
+            match rule {
+                Some(rule) => {
+                    apply_rule_transition(&mut self.framebuffer, frozen, rule, overlay.alpha);
+                }
+                None => apply_transition(&mut self.framebuffer, frozen, overlay.alpha),
+            }
         }
         let message = self.events.message();
         let choices = self.events.interpreter.choices();
@@ -522,6 +622,21 @@ impl EngineHost {
                 &prompt.options,
                 prompt.cursor,
                 message,
+            );
+        }
+        if let Some(entry) = &self.text_entry {
+            let hint = if entry.is_cancellable() {
+                "Enter: OK  Esc: Cancel"
+            } else {
+                "Enter: OK"
+            };
+            let blink = (self.tick_count / TICKS_PER_INDICATOR_BLINK).is_multiple_of(2);
+            render_text_entry(
+                &mut self.framebuffer,
+                hint,
+                entry.text(),
+                entry.cursor(),
+                blink,
             );
         }
     }
@@ -812,6 +927,65 @@ mod tests {
         let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../wolf-parsers/tests/fixtures/blank_project/Data");
         EngineHost::new(AssetLoader::load_from(Some(&dir)))
+    }
+
+    #[test]
+    fn keyboard_input_box_takes_typed_text() {
+        // SampleMapA event 7 line 38's form: `[S0, 0x1003, 30]`, then a
+        // message showing the string.
+        let mut host = synthetic_host();
+        host.interactive_text_input = true;
+        let (px, py) = (host.player.tile_x, host.player.tile_y);
+        let input = EventCommand {
+            command_type: 122,
+            int_args: vec![3_000_000, 0x1003, 30],
+            branch_depth: 0,
+            str_args: Vec::new(),
+            route: None,
+        };
+        add_script(
+            &mut host,
+            px,
+            py + 1,
+            0,
+            vec![input, message_command("\\s[0]")],
+        );
+        host.map.events.last_mut().unwrap().pages[0].graphic_tile_id = 0;
+        press_action(&mut host);
+        assert!(host.text_entry.is_some(), "the box opened");
+        // The box takes the keys: held arrows do not walk the hero.
+        host.input = InputSnapshot {
+            left: true,
+            ..InputSnapshot::default()
+        };
+        host.text_entry_key(EntryKey::Text("Taro".to_owned()));
+        for _ in 0..20 {
+            host.step();
+        }
+        assert_eq!((host.player.tile_x, host.player.tile_y), (px, py));
+        assert_eq!(
+            host.events.world.variables.system_string(68),
+            "Taro",
+            "system string 68 mirrors the box"
+        );
+        host.render();
+        let line_y = host.framebuffer.height - 4 - (2 * 10 + 12) + 6 + 10 + 3;
+        assert_eq!(
+            host.framebuffer.get_pixel(4 + 6 + 4 * 8, line_y),
+            Some(wolf_render::dialog::DIALOG_TEXT),
+            "the cursor after \"Taro\""
+        );
+        host.input = InputSnapshot::default();
+        // Flag 0x1000: Escape would cancel; Enter answers.
+        assert!(
+            host.text_entry
+                .as_ref()
+                .is_some_and(TextEntry::is_cancellable)
+        );
+        host.text_entry_key(EntryKey::Submit);
+        assert!(host.text_entry.is_none());
+        host.step();
+        assert_eq!(host.events.message(), Some("Taro"));
     }
 
     #[test]
@@ -1533,6 +1707,45 @@ mod tests {
     }
 
     #[test]
+    fn sample_game_transitions_wipe_through_the_rule_image() {
+        // SysDataBase type 11 "Transition Types" row 0 "Horizontal Fade". A 160 of kind 0 then 161 / 162 wipes through it.
+        let Some(mut host) = sample_host() else {
+            return;
+        };
+        assert_eq!(
+            host.events.world.transition_image_file(0).as_deref(),
+            Some("SystemFile/Transition_Fade.png")
+        );
+        assert_eq!(host.events.world.transition_image_file(99), None);
+        host.events.world.transition.set(0, 20, false);
+        host.render();
+        assert!(host.events.world.screen_transition.prepare());
+        host.step();
+        let frozen = host.framebuffer.clone();
+        let settings = host.events.world.transition;
+        assert!(host.events.world.screen_transition.execute(&settings));
+        // Turn the scene white so the wipe shows where it reached.
+        host.map.layer_count = 0;
+        host.clear_color = Color::rgb(255, 255, 255);
+        let mut drawn = Vec::new();
+        while host.events.world.screen_transition.is_running() {
+            host.step();
+            host.render();
+            let row = host.framebuffer.width as usize * (host.framebuffer.height as usize / 2);
+            let line = &host.framebuffer.pixels[row..row + host.framebuffer.width as usize];
+            let frozen_line = &frozen.pixels[row..row + frozen.width as usize];
+            drawn.push(line.iter().zip(frozen_line).filter(|(a, b)| a == b).count());
+        }
+        // A horizontal wipe, not a crossfade: part of the line still shows
+        // the frozen frame unchanged midway, and less of it as it goes on.
+        let width = host.framebuffer.width as usize;
+        assert!(drawn.len() >= 10, "drawn: {drawn:?}");
+        let middle = drawn[drawn.len() / 2];
+        assert!(middle > 0 && middle < width, "drawn: {drawn:?}");
+        assert!(drawn.windows(2).all(|w| w[1] <= w[0]), "drawn: {drawn:?}");
+    }
+
+    #[test]
     fn sample_game_recoverer_flashes_the_screen() {
         // Dungeon event 1 "Recoverer" line 4: `151 [0x0196C896, 20]`, the
         // flash (bit 24) of 150 %, 200 %, 150 % over 20 frames: white,
@@ -1635,6 +1848,52 @@ mod tests {
             "still running with nothing reported: {:?}",
             call_stack(&host)
         );
+    }
+
+    #[test]
+    fn sample_game_half_tile_movement_is_opt_in() {
+        // the Sample Game's Game.dat settings byte 8 is 0, "0.5
+        // Tile". The host moves whole tiles until it opts in.
+        let Some(mut host) = sample_host() else {
+            return;
+        };
+        assert_eq!(host.events.step_unit, StepUnit::Whole);
+        host.use_game_step_unit();
+        assert_eq!(host.events.step_unit, StepUnit::Half);
+        host.transfer(1, 15, 21).unwrap();
+        walk(&mut host, Direction::Left, DEFAULT_WALK_TICKS / 2 + 1);
+        assert_eq!(
+            host.player.position(),
+            wolf_core::HalfPoint { x: 29, y: 42 },
+            "half a tile left"
+        );
+        // The Innkeeper (30, 17) behind the counter (29..=31, 18), from
+        // (30, 19) facing up.
+        host.transfer(1, 30, 19).unwrap();
+        host.player.facing = Direction::Up;
+        press_action(&mut host);
+        assert!(host.events.is_busy(), "the Innkeeper's event starts");
+    }
+
+    #[test]
+    fn sample_game_dungeon_chest_battle_runs_with_half_tiles() {
+        let Some(mut host) = sample_host() else {
+            return;
+        };
+        host.use_game_step_unit();
+        host.transfer(3, 7, 6).unwrap();
+        host.player.facing = Direction::Up;
+        press_action(&mut host);
+        assert!(host.events.is_busy(), "the chest's event starts");
+        let run = drive(&mut host, 40_000);
+        eprintln!(
+            "half-tile Dungeon chest run: completed {} after {} ticks, skipped {}",
+            run.completed,
+            run.ticks,
+            host.skipped.len()
+        );
+        assert!(run.completed, "the battle ends");
+        assert!(host.skipped.is_empty());
     }
 
     /// Steps walked back and forth on `SampleMapB`'s encounter zone, with

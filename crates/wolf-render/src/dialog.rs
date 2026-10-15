@@ -217,6 +217,57 @@ pub fn render_choices(
 }
 
 /// A filled, bordered box.
+/// The keyboard input box the desktop host shows for command 122's
+/// keyboard input (source 3): a two-line window where the message window
+/// sits, `hint` above the typed `text`, and a bar cursor before the
+/// `cursor`-th character when `show_cursor`. A text wider than the box
+/// scrolls to keep the cursor in view.
+///
+/// Game.exe's own code draws no such box (it keeps the text in system
+/// string 68, for the game to show); this is the host's.
+pub fn render_text_entry(
+    dest: &mut FrameBuffer,
+    hint: &str,
+    text: &str,
+    cursor: usize,
+    show_cursor: bool,
+) {
+    let frame = 2 * (DIALOG_MARGIN + DIALOG_PADDING);
+    let Some(columns) = dest
+        .width
+        .checked_sub(frame)
+        .map(|w| (w / GLYPH_SIZE) as usize)
+    else {
+        return;
+    };
+    let height = 2 * LINE_HEIGHT + 2 * DIALOG_PADDING;
+    if columns < 2 || dest.height < height + 2 * DIALOG_MARGIN {
+        return;
+    }
+    let (x, y) = (
+        to_i32(DIALOG_MARGIN),
+        to_i32(dest.height - DIALOG_MARGIN - height),
+    );
+    draw_box(dest, x, y, dest.width - 2 * DIALOG_MARGIN, height);
+    let padding = to_i32(DIALOG_PADDING);
+    let hint: String = hint.chars().take(columns).collect();
+    draw_text(dest, x + padding, y + padding + 1, &hint, DIALOG_TEXT);
+    // One column stays free for the cursor at the end.
+    let chars: Vec<char> = text.chars().collect();
+    let cursor = cursor.min(chars.len());
+    let first = (cursor + 1).saturating_sub(columns);
+    let shown: String = chars.iter().skip(first).take(columns).collect();
+    let line_y = y + padding + to_i32(LINE_HEIGHT) + 1;
+    draw_text(dest, x + padding, line_y, &shown, DIALOG_TEXT);
+    if show_cursor {
+        let column = i32::try_from(cursor - first).unwrap_or(0);
+        let cursor_x = x + padding + column * to_i32(GLYPH_SIZE);
+        for row in -1..to_i32(GLYPH_SIZE) + 1 {
+            dest.blend_pixel(cursor_x, line_y + row, DIALOG_TEXT);
+        }
+    }
+}
+
 fn draw_box(dest: &mut FrameBuffer, x: i32, y: i32, width: u32, height: u32) {
     let (right, bottom) = (x + to_i32(width) - 1, y + to_i32(height) - 1);
     for py in y..=bottom {
@@ -377,5 +428,27 @@ mod tests {
         let mut fb = FrameBuffer::new(320, 240);
         render_choices(&mut fb, &[], 0, None);
         assert!(fb.pixels.iter().all(|&p| p == Color::BLACK));
+    }
+
+    #[test]
+    fn text_entry_box_shows_the_text_and_scrolls_to_the_cursor() {
+        let mut fb = FrameBuffer::new(120, 80);
+        render_text_entry(&mut fb, "Enter: OK", "abc", 3, true);
+        let height = 2 * LINE_HEIGHT + 2 * DIALOG_PADDING;
+        let top = 80 - DIALOG_MARGIN - height;
+        // The box sits at the bottom, over the margin's width.
+        assert_eq!(fb.get_pixel(DIALOG_MARGIN, top), Some(DIALOG_BORDER));
+        assert_eq!(fb.get_pixel(DIALOG_MARGIN, top - 1), Some(Color::BLACK));
+        // The cursor bar after the third character.
+        let cursor_x = DIALOG_MARGIN + DIALOG_PADDING + 3 * GLYPH_SIZE;
+        let line_y = top + DIALOG_PADDING + LINE_HEIGHT + 1;
+        assert_eq!(fb.get_pixel(cursor_x, line_y + 2), Some(DIALOG_TEXT));
+        // A long text scrolls: the cursor stays inside the box.
+        let mut long = FrameBuffer::new(120, 80);
+        let text = "x".repeat(40);
+        render_text_entry(&mut long, "", &text, 40, true);
+        let columns = (120 - 2 * (DIALOG_MARGIN + DIALOG_PADDING)) / GLYPH_SIZE;
+        let last_x = DIALOG_MARGIN + DIALOG_PADDING + (columns - 1) * GLYPH_SIZE;
+        assert_eq!(long.get_pixel(last_x, line_y + 2), Some(DIALOG_TEXT));
     }
 }

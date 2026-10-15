@@ -1,6 +1,7 @@
 //! Player entity: grid movement, sub-tile interpolation, and the walking animation cycle.
 
-use crate::collision::CollisionWorld;
+use crate::collision::{CollisionWorld, Mover};
+use crate::contact::{HalfPoint, STEP_UNITS, UNITS_PER_TILE};
 use crate::direction::Direction;
 use crate::input::InputSnapshot;
 
@@ -19,13 +20,30 @@ pub(crate) const ANIM_SEQUENCE: [u8; 4] = [1, 0, 1, 2];
 /// Movement is tile-locked: a step starts only from rest on a tile, runs for
 /// `step_duration` ticks, and always completes. Holding a direction chains the
 /// next step on the arrival tick, so continuous movement never pauses.
+///
+/// With [`Self::step_units`] set the character moves in Game.exe's units of
+/// half a tile instead: it may stand half a tile right of or below
+/// its tile ([`Self::half`]), steps by that many units, and asks
+/// [`CollisionWorld::is_unit_step_open`] (Game.exe's).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Player {
+    /// The tile holding the position (Game.exe's position halved).
     pub tile_x: i32,
     pub tile_y: i32,
     /// Destination of the current step; equals the tile position when idle.
     pub target_x: i32,
     pub target_y: i32,
+    /// Units (0 or 1) the position lies right of / below [`Self::tile_x`]
+    /// / [`Self::tile_y`]; always 0 with whole-tile movement.
+    pub half: (i32, i32),
+    /// The same for the step's destination.
+    pub target_half: (i32, i32),
+    /// Game.exe's position units per step (1 or 2), when the
+    /// character moves in half-tile units; `None` (the default) for the
+    /// engine's whole-tile movement.
+    pub step_units: Option<i32>,
+    /// "1x1 Hitbox", for the half-tile passability test.
+    pub full_hitbox: bool,
     pub facing: Direction,
     pub is_moving: bool,
     /// Ticks elapsed in the current step, `0..step_duration`.
@@ -42,6 +60,10 @@ impl Player {
             tile_y,
             target_x: tile_x,
             target_y: tile_y,
+            half: (0, 0),
+            target_half: (0, 0),
+            step_units: None,
+            full_hitbox: false,
             facing: Direction::Down,
             is_moving: false,
             step_progress: 0,
@@ -62,14 +84,72 @@ impl Player {
 
     /// Pixel position for rendering, interpolated between tiles while moving.
     pub fn render_position(&self, tile_size: f32) -> (f32, f32) {
-        let (x, y) = (self.tile_x as f32, self.tile_y as f32);
+        let unit = tile_size / UNITS_PER_TILE as f32;
+        let at = self.position();
+        let (x, y) = (at.x as f32, at.y as f32);
         if !self.is_moving || self.step_duration == 0 {
-            return (x * tile_size, y * tile_size);
+            return (x * unit, y * unit);
         }
+        let to = self.target_position();
         let t = f32::from(self.step_progress) / f32::from(self.step_duration);
-        let px = x + (self.target_x - self.tile_x) as f32 * t;
-        let py = y + (self.target_y - self.tile_y) as f32 * t;
-        (px * tile_size, py * tile_size)
+        let px = x + (to.x - at.x) as f32 * t;
+        let py = y + (to.y - at.y) as f32 * t;
+        (px * unit, py * unit)
+    }
+
+    /// The position in half tiles: the tile and the half-tile offset.
+    pub fn position(&self) -> HalfPoint {
+        Self::point(self.tile_x, self.tile_y, self.half)
+    }
+
+    /// Where the step under way leads (the position at rest).
+    pub fn target_position(&self) -> HalfPoint {
+        Self::point(self.target_x, self.target_y, self.target_half)
+    }
+
+    /// Places the player at rest at `at`, in half tiles.
+    pub fn warp_to(&mut self, at: HalfPoint) {
+        self.warp(
+            at.x.div_euclid(UNITS_PER_TILE),
+            at.y.div_euclid(UNITS_PER_TILE),
+        );
+        self.half = (
+            at.x.rem_euclid(UNITS_PER_TILE),
+            at.y.rem_euclid(UNITS_PER_TILE),
+        );
+        self.target_half = self.half;
+    }
+
+    fn point(x: i32, y: i32, half: (i32, i32)) -> HalfPoint {
+        HalfPoint {
+            x: x.saturating_mul(UNITS_PER_TILE).saturating_add(half.0),
+            y: y.saturating_mul(UNITS_PER_TILE).saturating_add(half.1),
+        }
+    }
+
+    fn set_target(&mut self, to: HalfPoint) {
+        self.target_x = to.x.div_euclid(UNITS_PER_TILE);
+        self.target_y = to.y.div_euclid(UNITS_PER_TILE);
+        self.target_half = (
+            to.x.rem_euclid(UNITS_PER_TILE),
+            to.y.rem_euclid(UNITS_PER_TILE),
+        );
+    }
+
+    /// How the half-tile passability test sees this character.
+    fn mover(&self, units: i32) -> Mover {
+        Mover {
+            units,
+            full_hitbox: self.full_hitbox,
+        }
+    }
+
+    /// Ticks a step of `units` takes when a whole tile takes `duration`:
+    /// the drawn position moves the same distance per frame whatever the
+    /// unit, so half a tile takes half as long.
+    fn unit_duration(duration: u8, units: i32) -> u8 {
+        let scaled = i32::from(duration) * units / STEP_UNITS;
+        u8::try_from(scaled.max(1)).unwrap_or(u8::MAX)
     }
 
     /// Places the player at rest on tile `(x, y)`, keeping its facing.
@@ -78,6 +158,8 @@ impl Player {
         self.tile_y = y;
         self.target_x = x;
         self.target_y = y;
+        self.half = (0, 0);
+        self.target_half = (0, 0);
         self.is_moving = false;
         self.step_progress = 0;
         self.anim_index = 0;
@@ -95,20 +177,18 @@ impl Player {
 
     /// The input half of a tick: at rest on a tile (possibly just arrived),
     /// starts the next step if a direction is held, so a held key chains
-    /// steps with no idle tick. Returns the tile the held direction faces
-    /// when the step straight there is blocked (Game.exe checks the
-    /// player-touch events there), even if
-    /// a diagonal then slides along the wall.
+    /// steps with no idle tick. Returns the position (half tiles) the held
+    /// direction faces when the step straight there is blocked (Game.exe
+    /// checks the player-touch events there), even if a diagonal then slides along the wall.
     pub fn walk<C: CollisionWorld>(
         &mut self,
         input: &InputSnapshot,
         collision: &C,
-    ) -> Option<(i32, i32)> {
+    ) -> Option<HalfPoint> {
         let mut bumped = None;
         if let Some(direction) = input.direction().filter(|_| !self.is_moving) {
-            let (dx, dy) = direction.to_delta();
-            if !collision.is_passable(self.tile_x, self.tile_y, direction) {
-                bumped = self.tile_x.checked_add(dx).zip(self.tile_y.checked_add(dy));
+            if !self.step_open(direction, collision) {
+                bumped = Some(self.step_target(direction));
             }
             self.try_step(direction, input.run, collision);
         }
@@ -131,9 +211,27 @@ impl Player {
         }
         self.tile_x = self.target_x;
         self.tile_y = self.target_y;
+        self.half = self.target_half;
         self.is_moving = false;
         self.step_progress = 0;
         true
+    }
+
+    /// Where a step toward `direction` leads, in half tiles.
+    pub fn step_target(&self, direction: Direction) -> HalfPoint {
+        self.position()
+            .toward_units(direction, self.step_units.unwrap_or(STEP_UNITS))
+    }
+
+    /// Whether a step toward `direction` is open: the whole-tile test, or
+    /// Game.exe's in half-tile units.
+    fn step_open<C: CollisionWorld>(&self, direction: Direction, collision: &C) -> bool {
+        match self.step_units {
+            None => collision.is_passable(self.tile_x, self.tile_y, direction),
+            Some(units) => {
+                collision.is_unit_step_open(self.position(), direction, self.mover(units))
+            }
+        }
     }
 
     /// Starts a step of `duration` ticks toward `direction` when `collision`
@@ -144,20 +242,16 @@ impl Player {
         duration: u8,
         collision: &C,
     ) -> bool {
-        let (dx, dy) = direction.to_delta();
-        let (Some(target_x), Some(target_y)) =
-            (self.tile_x.checked_add(dx), self.tile_y.checked_add(dy))
-        else {
-            return false;
-        };
-        if self.is_moving || !collision.is_passable(self.tile_x, self.tile_y, direction) {
+        if self.is_moving || !self.step_open(direction, collision) {
             return false;
         }
-        self.target_x = target_x;
-        self.target_y = target_y;
+        self.set_target(self.step_target(direction));
         self.is_moving = true;
         self.step_progress = 0;
-        self.step_duration = duration.max(1);
+        self.step_duration = match self.step_units {
+            None => duration.max(1),
+            Some(units) => Self::unit_duration(duration, units),
+        };
         true
     }
 
@@ -186,24 +280,20 @@ impl Player {
             .components()
             .map(|(horizontal, vertical)| [vertical, horizontal]);
         let mut candidates = std::iter::once(direction).chain(slides.into_iter().flatten());
-        let Some((target_x, target_y)) = candidates.find_map(|step| {
-            let (dx, dy) = step.to_delta();
-            let target_x = self.tile_x.checked_add(dx)?;
-            let target_y = self.tile_y.checked_add(dy)?;
-            collision
-                .is_passable(self.tile_x, self.tile_y, step)
-                .then_some((target_x, target_y))
-        }) else {
+        let Some(step) = candidates.find(|&step| self.step_open(step, collision)) else {
             return;
         };
-        self.target_x = target_x;
-        self.target_y = target_y;
+        self.set_target(self.step_target(step));
         self.is_moving = true;
         self.step_progress = 0;
-        self.step_duration = if run {
+        let duration = if run {
             DEFAULT_SPRINT_TICKS
         } else {
             DEFAULT_WALK_TICKS
+        };
+        self.step_duration = match self.step_units {
+            None => duration,
+            Some(units) => Self::unit_duration(duration, units),
         };
     }
 }
@@ -500,12 +590,15 @@ mod tests {
             walls: vec![(2, 1), (2, 2)],
         };
         let mut player = Player::new(1, 1);
-        assert_eq!(player.walk(&hold(Direction::Right), &world), Some((2, 1)));
+        assert_eq!(
+            player.walk(&hold(Direction::Right), &world),
+            Some(HalfPoint::of_tile(2, 1))
+        );
         assert!(!player.is_moving);
         // A diagonal into the wall slides down, and still reports the wall.
         assert_eq!(
             player.walk(&hold(Direction::DownRight), &world),
-            Some((2, 2))
+            Some(HalfPoint::of_tile(2, 2))
         );
         assert_eq!(
             (player.is_moving, player.target_x, player.target_y),

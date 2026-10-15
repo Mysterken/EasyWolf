@@ -5,10 +5,12 @@
 //! placed on tile `(x, y)` stands at `(2x, 2y)`, half a tile up or left
 //! with the page options "Half-Tile Up" / "Half-Tile Left".
 //! A step moves units: 1, or 2 when Game.dat settings byte 8
-//! ("Default Character Movement Unit") is 1, "1 Tile". The engine moves whole tiles, so it runs the checks as
-//! Game.exe does with that setting: [`STEP_UNITS`] is 2 and the faced and
-//! counter positions are whole tiles away. The half-tile forms (a step of
-//! 1, 's six-point counter test) are and not modelled.
+//! ("Default Character Movement Unit") is 1, "1 Tile". By default the engine moves whole tiles ([`StepUnit::Whole`],
+//! [`STEP_UNITS`] = 2), as Game.exe does with that setting; a host may run
+//! the game's own unit instead ([`StepUnit::from_settings_byte`]),
+//! and then [`StepUnit::Half`] steps move one unit, the faced position is
+//! one unit away ([`faced`]) and the counter test reads six half positions
+//! ([`crate::MapCollision::has_counter_near`]).
 //!
 //! An event's contact area comes from its page's "range" bytes (`+1` width,
 //! `+2` height, [`WolfEventPage::contact_width`] /
@@ -30,6 +32,38 @@ pub const UNITS_PER_TILE: i32 = 2;
 /// Position units the engine's characters move per step: Game.exe's with "1 Tile" movement.
 pub const STEP_UNITS: i32 = 2;
 
+/// Position units a character moves per step (as in the original).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StepUnit {
+    /// "0.5 Tile": one unit per step.
+    Half,
+    /// "1 Tile": two units per step (the engine's default).
+    #[default]
+    Whole,
+}
+
+impl StepUnit {
+    /// The unit of Game.dat settings byte 8 "Default Character Movement
+    /// Unit": `1 + (byte == 1)`, so 1 is "1 Tile" and every
+    /// other value "0.5 Tile".
+    pub fn from_settings_byte(byte: u8) -> Self {
+        if byte == 1 { Self::Whole } else { Self::Half }
+    }
+
+    /// The unit of `units` (route commands 48 / 49 set 1 / 2).
+    pub fn from_units(units: i32) -> Self {
+        if units == 1 { Self::Half } else { Self::Whole }
+    }
+
+    /// Position units per step: 1 or 2.
+    pub fn units(self) -> i32 {
+        match self {
+            Self::Half => 1,
+            Self::Whole => STEP_UNITS,
+        }
+    }
+}
+
 /// A position in Game.exe's half-tile units.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct HalfPoint {
@@ -50,6 +84,15 @@ impl HalfPoint {
     pub fn toward(self, direction: Direction, steps: i32) -> Self {
         let (dx, dy) = direction.to_delta();
         let units = STEP_UNITS.saturating_mul(steps);
+        Self {
+            x: self.x.saturating_add(dx.saturating_mul(units)),
+            y: self.y.saturating_add(dy.saturating_mul(units)),
+        }
+    }
+
+    /// The position `units` units toward `direction`.
+    pub fn toward_units(self, direction: Direction, units: i32) -> Self {
+        let (dx, dy) = direction.to_delta();
         Self {
             x: self.x.saturating_add(dx.saturating_mul(units)),
             y: self.y.saturating_add(dy.saturating_mul(units)),
@@ -174,10 +217,15 @@ impl EventBody {
 }
 
 /// The position checks in front of the hero at `hero`: one step
-/// toward `facing` ([`STEP_UNITS`]; facing up a 1x1 hero always looks 2
-/// units up, which is the same step).
-pub fn faced(hero: HalfPoint, facing: Direction) -> HalfPoint {
-    hero.toward(facing, 1)
+/// of `unit` toward `facing`, except that a hero with a 1x1 hitbox facing
+/// up (7, 8, 9) always looks 2 units up. Not modelled: the
+/// pixel offsets it adds for left / up facings.
+pub fn faced(hero: HalfPoint, facing: Direction, unit: StepUnit, full_hitbox: bool) -> HalfPoint {
+    let mut front = hero.toward_units(facing, unit.units());
+    if full_hitbox && facing.to_delta().1 < 0 {
+        front.y = hero.y.saturating_sub(UNITS_PER_TILE);
+    }
+    front
 }
 
 /// Whether `facing` is left or right (numpad 4 / 6): only then does the
@@ -236,14 +284,57 @@ mod tests {
     #[test]
     fn faced_and_counter_positions_are_whole_tiles_ahead() {
         let hero = HalfPoint::of_tile(30, 19);
-        let front = faced(hero, Direction::Up);
+        let front = faced(hero, Direction::Up, StepUnit::Whole, true);
         assert_eq!(front.tile(), (30, 18));
         assert_eq!(past_counter(front, Direction::Up).tile(), (30, 17));
         let innkeeper = body(30, 17, 0x23, (0, 0));
         assert!(!innkeeper.holds_faced(front, true, false));
         assert!(innkeeper.holds_past_counter(past_counter(front, Direction::Up)));
-        let diagonal = faced(hero, Direction::UpRight);
+        let diagonal = faced(hero, Direction::UpRight, StepUnit::Whole, true);
         assert_eq!(diagonal.tile(), (31, 18));
+    }
+
+    #[test]
+    fn half_tile_steps_face_one_unit_ahead_but_a_1x1_hero_looks_up_two() {
+        // F = H + d·step; up with a 1x1 hitbox, −2.
+        assert_eq!(StepUnit::from_settings_byte(0), StepUnit::Half);
+        assert_eq!(StepUnit::from_settings_byte(1), StepUnit::Whole);
+        assert_eq!(StepUnit::from_settings_byte(7), StepUnit::Half);
+        let hero = HalfPoint { x: 61, y: 38 };
+        let half = StepUnit::Half;
+        assert_eq!(
+            faced(hero, Direction::Left, half, true),
+            HalfPoint { x: 60, y: 38 }
+        );
+        assert_eq!(
+            faced(hero, Direction::Down, half, true),
+            HalfPoint { x: 61, y: 39 }
+        );
+        assert_eq!(
+            faced(hero, Direction::Up, half, false),
+            HalfPoint { x: 61, y: 37 }
+        );
+        assert_eq!(
+            faced(hero, Direction::Up, half, true),
+            HalfPoint { x: 61, y: 36 }
+        );
+        assert_eq!(
+            faced(hero, Direction::UpLeft, half, true),
+            HalfPoint { x: 60, y: 36 }
+        );
+        // Past a counter stays 2 units further along the facing.
+        let front = faced(hero, Direction::Up, half, true);
+        assert_eq!(
+            past_counter(front, Direction::Up),
+            HalfPoint { x: 61, y: 34 }
+        );
+        // An event a tile below a half-step hero is only in reach once the
+        // hero stands half a tile closer (no event hitbox).
+        let below = body(30, 20, 0, (0, 0));
+        let far = faced(HalfPoint { x: 60, y: 38 }, Direction::Down, half, true);
+        assert!(!below.holds_faced(far, true, false));
+        let near = faced(HalfPoint { x: 60, y: 39 }, Direction::Down, half, true);
+        assert!(below.holds_faced(near, true, false));
     }
 
     #[test]

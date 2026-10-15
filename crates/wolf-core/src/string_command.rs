@@ -115,6 +115,8 @@ pub enum TextInputAnswer {
 pub struct TextInput {
     request: Option<TextInputRequest>,
     answer: Option<TextInputAnswer>,
+    /// The text in the input box so far (`DxLib`'s input buffer).
+    typed: String,
 }
 
 impl TextInput {
@@ -130,7 +132,23 @@ impl TextInput {
         }
     }
 
+    /// The text typed so far: system string 68 "Current Keyboard Input
+    /// Text" while the input runs.
+    pub fn typed(&self) -> &str {
+        &self.typed
+    }
+
+    /// The host's input box now holds `text`; ignored when no input is
+    /// open. Game.exe copies the box into system string 68 every frame the
+    /// event waits, before testing for the end.
+    pub fn set_typed(&mut self, text: &str) {
+        if self.request.is_some() {
+            text.clone_into(&mut self.typed);
+        }
+    }
+
     pub(crate) fn open(&mut self, request: TextInputRequest) {
+        self.typed = request.initial.clone().unwrap_or_default();
         self.request = Some(request);
         self.answer = None;
     }
