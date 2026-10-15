@@ -1,27 +1,96 @@
 // crates/wolf-web/src/folder.rs
 //! The game folder in the browser: save files (commands 220..222) and
-//! command 122's text files, kept in memory for the page's lifetime. Reads
-//! under `Data/` fall through to the fetched `Data` folder.
+//! command 122's text files. Written files are kept in memory and in the
+//! browser's `localStorage` ([`LocalStorage`]), so saves outlive the page;
+//! without storage (disabled, or full) they last until the page closes.
+//! Reads under `Data/` fall through to the fetched `Data` folder.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::fmt::{self, Write as _};
 use std::rc::Rc;
 
 use wolf_core::{SaveFiles, StringHost};
 use wolf_host::GameFiles;
 
+/// Prefix of the storage key of a written file; the folder path follows,
+/// such as `easywolf:save:Save/SaveData01.sav`.
+pub const STORAGE_KEY_PREFIX: &str = "easywolf:save:";
+
+/// Where written files persist: string values by key, as `localStorage`
+/// holds them.
+pub trait SaveStore: fmt::Debug {
+    fn get(&self, key: &str) -> Option<String>;
+    /// Stores `value` at `key`; false when the store refuses it (full).
+    fn set(&self, key: &str, value: &str) -> bool;
+}
+
+/// The page's `localStorage`.
+#[derive(Debug)]
+pub struct LocalStorage {
+    storage: web_sys::Storage,
+    /// A refused write was warned of; later ones are not.
+    warned: Cell<bool>,
+}
+
+impl LocalStorage {
+    /// The window's `localStorage`, or `None` when the browser has it off
+    /// (the getter throws or returns `null`).
+    pub fn open() -> Option<Self> {
+        let storage = web_sys::window()?.local_storage().ok().flatten()?;
+        Some(Self {
+            storage,
+            warned: Cell::new(false),
+        })
+    }
+}
+
+impl SaveStore for LocalStorage {
+    fn get(&self, key: &str) -> Option<String> {
+        self.storage.get_item(key).ok().flatten()
+    }
+
+    fn set(&self, key: &str, value: &str) -> bool {
+        let stored = self.storage.set_item(key, value).is_ok();
+        if !stored && !self.warned.replace(true) {
+            web_sys::console::warn_1(
+                &format!(
+                    "EasyWolf: localStorage refused {key} (full, or private browsing); \
+                     saves last until the page closes"
+                )
+                .into(),
+            );
+        }
+        stored
+    }
+}
+
 /// The folder's files written so far, over the read-only `Data` folder.
 #[derive(Debug, Default)]
 pub struct WebFolder {
     data: Option<Rc<dyn GameFiles>>,
+    /// Written files, and those read back from [`Self::store`].
     written: RefCell<HashMap<String, Vec<u8>>>,
+    /// Keeps written files across page loads; `None`: memory only.
+    store: Option<Box<dyn SaveStore>>,
 }
 
 impl WebFolder {
+    /// A folder whose writes last until the page closes.
     pub fn new(data: Option<Rc<dyn GameFiles>>) -> Self {
         Self {
             data,
             written: RefCell::default(),
+            store: None,
+        }
+    }
+
+    /// Keeps written files in `store` too, and reads them back from it.
+    #[must_use]
+    pub fn with_store(self, store: Box<dyn SaveStore>) -> Self {
+        Self {
+            store: Some(store),
+            ..self
         }
     }
 
@@ -30,6 +99,10 @@ impl WebFolder {
         if let Some(bytes) = self.written.borrow().get(&path) {
             return Some(bytes.clone());
         }
+        if let Some(bytes) = self.stored(&path) {
+            self.written.borrow_mut().insert(path, bytes.clone());
+            return Some(bytes);
+        }
         let (top, rest) = path.split_once('/')?;
         if !top.eq_ignore_ascii_case("Data") {
             return None;
@@ -37,13 +110,57 @@ impl WebFolder {
         self.data.as_ref()?.read(rest)
     }
 
+    /// The file at folder path `path` in the store; a value that is not
+    /// hex counts as missing.
+    fn stored(&self, path: &str) -> Option<Vec<u8>> {
+        let hex = self.store.as_ref()?.get(&storage_key(path))?;
+        decode_hex(&hex)
+    }
+
+    /// Writes to memory, then to the store. A store that refuses the file
+    /// does not fail the write: it lasts until the page closes.
     fn write_path(&self, file: &str, bytes: &[u8]) -> bool {
         let Some(path) = folder_path(file) else {
             return false;
         };
+        if let Some(store) = &self.store {
+            store.set(&storage_key(&path), &encode_hex(bytes));
+        }
         self.written.borrow_mut().insert(path, bytes.to_vec());
         true
     }
+}
+
+/// The storage key of folder path `path`.
+pub fn storage_key(path: &str) -> String {
+    format!("{STORAGE_KEY_PREFIX}{path}")
+}
+
+/// `bytes` as lowercase hex, two characters a byte.
+pub fn encode_hex(bytes: &[u8]) -> String {
+    let mut hex = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        // Writing to a String cannot fail.
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
+
+/// The bytes of [`encode_hex`]'s `hex` (either case); `None` when it has
+/// an odd length or a character that is not a hex digit.
+pub fn decode_hex(hex: &str) -> Option<Vec<u8>> {
+    let (pairs, rest) = hex.as_bytes().as_chunks::<2>();
+    if !rest.is_empty() {
+        return None;
+    }
+    let digit = |c: u8| char::from(c).to_digit(16);
+    pairs
+        .iter()
+        .map(|&[high, low]| {
+            let byte = digit(high)? << 4 | digit(low)?;
+            u8::try_from(byte).ok()
+        })
+        .collect()
 }
 
 /// `file` as a key of the folder, `/`-separated; refused like the
@@ -90,6 +207,99 @@ mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
     use wolf_host::MemoryFiles;
+
+    /// A [`SaveStore`] in memory, shared by its clones; `full` refuses
+    /// every write.
+    #[derive(Debug, Clone, Default)]
+    struct MemoryStore {
+        values: Rc<RefCell<HashMap<String, String>>>,
+        full: bool,
+    }
+
+    impl SaveStore for MemoryStore {
+        fn get(&self, key: &str) -> Option<String> {
+            self.values.borrow().get(key).cloned()
+        }
+
+        fn set(&self, key: &str, value: &str) -> bool {
+            if self.full {
+                return false;
+            }
+            self.values
+                .borrow_mut()
+                .insert(key.to_owned(), value.to_owned());
+            true
+        }
+    }
+
+    #[test]
+    fn hex_round_trips_every_byte() {
+        let bytes: Vec<u8> = (0..=u8::MAX).collect();
+        let hex = encode_hex(&bytes);
+        assert_eq!(hex.len(), 512);
+        assert_eq!(&hex[..8], "00010203");
+        assert_eq!(&hex[hex.len() - 4..], "feff");
+        assert_eq!(decode_hex(&hex), Some(bytes));
+        assert_eq!(encode_hex(b""), "");
+        assert_eq!(decode_hex(""), Some(Vec::new()));
+        assert_eq!(decode_hex("DEADbeef"), Some(vec![0xde, 0xad, 0xbe, 0xef]));
+        for bad in ["0", "abc", "zz", "0g", "+1", " 1", "é0"] {
+            assert_eq!(decode_hex(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn saves_persist_across_folders_on_one_store() {
+        let store = MemoryStore::default();
+        let first = WebFolder::new(None).with_store(Box::new(store.clone()));
+        assert!(SaveFiles::write(
+            &first,
+            r"Save\SaveData01.sav",
+            &[0x00, 0x7f, 0xff]
+        ));
+        assert_eq!(
+            store.get("easywolf:save:Save/SaveData01.sav").as_deref(),
+            Some("007fff")
+        );
+        // The next page load: a new folder reads the save back and keeps it.
+        let second = WebFolder::new(None).with_store(Box::new(store.clone()));
+        assert_eq!(
+            SaveFiles::read(&second, "Save/SaveData01.sav").as_deref(),
+            Some(&[0x00, 0x7f, 0xff][..])
+        );
+        store.values.borrow_mut().clear();
+        assert_eq!(
+            SaveFiles::read(&second, "Save/SaveData01.sav").as_deref(),
+            Some(&[0x00, 0x7f, 0xff][..]),
+            "cached in memory"
+        );
+        // Text files written by command 122 persist the same way.
+        assert!(second.write_file("Data/Text/Log.txt", b"hi"));
+        assert_eq!(
+            store.get("easywolf:save:Data/Text/Log.txt").as_deref(),
+            Some("6869")
+        );
+    }
+
+    #[test]
+    fn a_full_or_corrupt_store_falls_back_to_memory() {
+        let full = MemoryStore {
+            full: true,
+            ..MemoryStore::default()
+        };
+        let folder = WebFolder::new(None).with_store(Box::new(full.clone()));
+        assert!(SaveFiles::write(&folder, "Save/SaveData02.sav", b"x"));
+        assert_eq!(
+            SaveFiles::read(&folder, "Save/SaveData02.sav").as_deref(),
+            Some(&b"x"[..])
+        );
+        assert!(full.values.borrow().is_empty());
+        // A value that is not hex reads as no file.
+        let corrupt = MemoryStore::default();
+        corrupt.set("easywolf:save:Save/SaveData03.sav", "not hex");
+        let folder = WebFolder::new(None).with_store(Box::new(corrupt));
+        assert_eq!(SaveFiles::read(&folder, "Save/SaveData03.sav"), None);
+    }
 
     fn folder() -> WebFolder {
         let mut data = MemoryFiles::new();
