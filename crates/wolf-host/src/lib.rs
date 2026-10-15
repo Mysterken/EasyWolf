@@ -12,6 +12,6 @@ pub mod files;
 pub mod text_entry;
 
 pub use assets::{AssetLoader, LoadedGame, MapAssets};
-pub use engine::{EngineHost, TransferError};
+pub use engine::{EngineHost, TransferError, WarningSink};
 pub use files::{GameFiles, MemoryFiles};
 pub use text_entry::{EntryKey, TextEntry};

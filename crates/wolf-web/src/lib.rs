@@ -6,11 +6,17 @@
 //! calls [`WebGame::start`]. From then on `requestAnimationFrame` ticks the
 //! game at its own rate ([`clock::TickClock`]), each frame is copied to the
 //! canvas ([`canvas::CanvasPresenter`]), and `keydown` / `keyup` on the
-//! window drive the game keys ([`input::KeyMap`]) and the input box.
+//! window drive the game keys ([`input::KeyMap`]) and the input box. The
+//! page's touch gamepad presses buttons through [`WebRunner::touch`].
 //!
-//! Without files the game is the synthetic room. There is no audio yet,
-//! and saves last until the page is closed ([`folder::WebFolder`]).
+//! Audio plays through Web Audio ([`audio::WebAudio`]) once the page gets a
+//! key, click or touch; MIDI music waits for the SoundFont the page fetches
+//! ([`WebRunner::set_soundfont`]). Saves persist in `localStorage`
+//! ([`folder::WebFolder`]). The engine's warnings go to the console.
+//!
+//! Without files the game is the synthetic room.
 
+pub mod audio;
 pub mod canvas;
 pub mod clock;
 pub mod folder;
@@ -20,13 +26,14 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use wasm_bindgen::prelude::*;
-use web_sys::{Document, HtmlCanvasElement, KeyboardEvent, Window};
+use web_sys::{Document, Event, HtmlCanvasElement, KeyboardEvent, Window};
 use wolf_core::SeededRandom;
 use wolf_host::{AssetLoader, EngineHost, GameFiles, MemoryFiles};
 
+use crate::audio::WebAudio;
 use crate::canvas::CanvasPresenter;
 use crate::clock::TickClock;
-use crate::folder::WebFolder;
+use crate::folder::{LocalStorage, WebFolder};
 use crate::input::{KeyMap, entry_key};
 
 /// The game before it starts: the `Data` folder as the page fetched it.
@@ -64,8 +71,9 @@ impl WebGame {
     }
 
     /// Boots the game on `<canvas id="{canvas_id}">` and runs it until the
-    /// page closes. Sets the document title to the game's.
-    pub fn start(self, canvas_id: &str) -> Result<(), JsValue> {
+    /// page closes. Sets the document title to the game's. The runner it
+    /// returns takes the touch gamepad's buttons and the SoundFont.
+    pub fn start(self, canvas_id: &str) -> Result<WebRunner, JsValue> {
         let window = web_sys::window().ok_or("no window")?;
         let document = window.document().ok_or("no document")?;
         let canvas: HtmlCanvasElement = document
@@ -93,7 +101,18 @@ impl WebGame {
         document.set_title(&loaded.title);
         let fps = loaded.fps;
         let mut host = EngineHost::new(loaded);
-        host.set_game_folder(Rc::new(WebFolder::new(files)));
+        host.set_warning_sink(Box::new(audio::warn));
+        let folder = WebFolder::new(files.clone());
+        let folder = match LocalStorage::open() {
+            Some(storage) => folder.with_store(Box::new(storage)),
+            None => {
+                audio::warn("no localStorage; saves last until the page closes");
+                folder
+            }
+        };
+        host.set_game_folder(Rc::new(folder));
+        let web_audio = WebAudio::new(files);
+        host.set_audio(Box::new(web_audio.clone()));
         host.interactive_text_input = true;
         // A new run rolls new numbers; Date.now() is whole milliseconds.
         #[allow(clippy::cast_possible_truncation)]
@@ -115,9 +134,44 @@ impl WebGame {
             clock: TickClock::new(fps),
             presenter,
             document,
+            audio: web_audio.clone(),
         }));
         listen(&window, &runner)?;
-        run_frames(&window, runner)
+        run_frames(&window, runner.clone())?;
+        Ok(WebRunner {
+            runner,
+            audio: web_audio,
+        })
+    }
+}
+
+/// The game once started, for the page: touch gamepad buttons and the
+/// SoundFont.
+#[wasm_bindgen]
+pub struct WebRunner {
+    runner: Rc<RefCell<Runner>>,
+    audio: WebAudio,
+}
+
+#[wasm_bindgen]
+impl WebRunner {
+    /// Presses or releases the touch gamepad's `button` (`up`, `down`,
+    /// `left`, `right`, `confirm`, `cancel`, `sub`, `dash`); false for a
+    /// name it does not have.
+    pub fn touch(&self, button: &str, pressed: bool) -> bool {
+        self.audio.resume();
+        self.runner.borrow_mut().keys.touch(button, pressed)
+    }
+
+    /// Plays MIDI music through the SoundFont (`.sf2`) `bytes`; a track
+    /// waiting for it starts.
+    pub fn set_soundfont(&self, bytes: &[u8]) {
+        self.audio.set_soundfont(bytes);
+    }
+
+    /// There is no SoundFont: MIDI music is skipped, with one warning.
+    pub fn no_soundfont(&self) {
+        self.audio.soundfont_missing();
     }
 }
 
@@ -128,18 +182,21 @@ struct Runner {
     clock: TickClock,
     presenter: CanvasPresenter,
     document: Document,
+    audio: WebAudio,
 }
 
 impl Runner {
     /// Runs the ticks due at `now` (a `requestAnimationFrame` timestamp)
-    /// and presents the frame if any ran.
+    /// and presents the frame if any ran; MIDI music is rendered ahead
+    /// every frame.
     fn frame(&mut self, now: f64) {
         let ticks = self.clock.advance(now);
         if ticks == 0 {
+            self.audio.pump();
             return;
         }
         let typing = self.host.text_entry.is_some();
-        self.host.input = self.keys.snapshot;
+        self.host.input = self.keys.snapshot();
         for _ in 0..ticks {
             self.host.step();
         }
@@ -147,6 +204,7 @@ impl Runner {
         if !typing && self.host.text_entry.is_some() {
             self.keys.release_all();
         }
+        self.audio.pump();
         self.host.render();
         if let Err(error) = self.presenter.present(&self.host.framebuffer) {
             web_sys::console::error_1(&error);
@@ -156,6 +214,9 @@ impl Runner {
     /// The input box takes the presses while it is open; releases still
     /// reach the key map so no key stays held.
     fn key(&mut self, event: &KeyboardEvent, pressed: bool) {
+        if pressed {
+            self.audio.resume();
+        }
         let bound = if pressed && self.host.text_entry.is_some() {
             let edit = entry_key(&event.key(), event.repeat());
             let used = edit.is_some();
@@ -197,7 +258,7 @@ impl Runner {
     }
 }
 
-/// Attaches the keyboard and focus listeners to `window`. They live as
+/// Attaches the keyboard, gesture and focus listeners to `window`. They live as
 /// long as the page.
 fn listen(window: &Window, runner: &Rc<RefCell<Runner>>) -> Result<(), JsValue> {
     for (name, pressed) in [("keydown", true), ("keyup", false)] {
@@ -205,6 +266,13 @@ fn listen(window: &Window, runner: &Rc<RefCell<Runner>>) -> Result<(), JsValue> 
         let listener = Closure::<dyn FnMut(KeyboardEvent)>::new(move |event: KeyboardEvent| {
             runner.borrow_mut().key(&event, pressed);
         });
+        window.add_event_listener_with_callback(name, listener.as_ref().unchecked_ref())?;
+        listener.forget();
+    }
+    // Browsers let audio start on these gestures only (`keydown` above too).
+    for name in ["pointerdown", "pointerup", "touchend", "click"] {
+        let audio = runner.borrow().audio.clone();
+        let listener = Closure::<dyn FnMut(Event)>::new(move |_: Event| audio.resume());
         window.add_event_listener_with_callback(name, listener.as_ref().unchecked_ref())?;
         listener.forget();
     }

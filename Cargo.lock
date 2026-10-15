@@ -2506,7 +2506,9 @@ name = "wolf-web"
 version = "0.1.0"
 dependencies = [
  "js-sys",
+ "lewton",
  "pretty_assertions",
+ "rustysynth",
  "wasm-bindgen",
  "web-sys",
  "wolf-core",

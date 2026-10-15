@@ -30,6 +30,16 @@ pub const TICKS_PER_AUTOTILE_FRAME: u32 = 16;
 /// Ticks the message window's continue marker stays shown, then hidden.
 pub const TICKS_PER_INDICATOR_BLINK: u64 = 30;
 
+/// Where [`EngineHost`] sends its warnings (skipped commands, missing
+/// images, failed transfers), one message at a time, without the
+/// `warning: ` prefix.
+pub type WarningSink = Box<dyn Fn(&str)>;
+
+/// The default [`WarningSink`]: `warning: <message>` on stderr.
+fn warn_to_stderr(message: &str) {
+    eprintln!("warning: {message}");
+}
+
 /// Why a map transfer was not carried out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransferError {
@@ -111,8 +121,10 @@ pub struct EngineHost {
     /// Picture files that failed to load, so they are tried once.
     missing_pictures: HashSet<String>,
     /// Every command events skipped, in the order first met; each is also
-    /// logged once to stderr.
+    /// warned of once.
     pub skipped: Vec<UnsupportedCommand>,
+    /// Receives the warnings; stderr until [`Self::set_warning_sink`].
+    warn: WarningSink,
     /// The frame shown when command 161 froze the screen: shown
     /// while frozen, then laid over the scene while command 162 fades it.
     frozen_frame: Option<FrameBuffer>,
@@ -160,6 +172,7 @@ impl EngineHost {
             picture_textures: HashMap::new(),
             missing_pictures: HashSet::new(),
             skipped: Vec::new(),
+            warn: Box::new(warn_to_stderr),
             text_input_answer: None,
             interactive_text_input: false,
             text_entry: None,
@@ -219,7 +232,7 @@ impl EngineHost {
                 ..
             }) => {
                 if let Err(error) = self.transfer(map_id, x, y) {
-                    eprintln!("warning: map transfer skipped: {error:?}");
+                    (self.warn)(&format!("map transfer skipped: {error:?}"));
                 }
             }
             // Command 220 loaded a save: the hero goes where it was saved.
@@ -230,7 +243,7 @@ impl EngineHost {
                 direction,
             }) => {
                 if let Err(error) = self.transfer(map_id, x, y) {
-                    eprintln!("warning: loaded position skipped: {error:?}");
+                    (self.warn)(&format!("loaded position skipped: {error:?}"));
                 }
                 if let Some(facing) = Direction::from_numpad(direction) {
                     self.player.facing = facing;
@@ -251,7 +264,7 @@ impl EngineHost {
         self.load_transition_image();
         self.load_leader_sprite();
         for command in self.events.take_unsupported() {
-            eprintln!("warning: skipped {}", self.describe(&command));
+            (self.warn)(&format!("skipped {}", self.describe(&command)));
             self.skipped.push(command);
         }
         self.load_picture_textures();
@@ -345,7 +358,7 @@ impl EngineHost {
             {
                 let texture = load_picture_texture(files, slot.key());
                 if texture.is_none() {
-                    eprintln!("warning: transition image {:?} not found", slot.key());
+                    (self.warn)(&format!("transition image {:?} not found", slot.key()));
                 }
                 slot.insert(texture);
             }
@@ -377,7 +390,7 @@ impl EngineHost {
         };
         match load_picture_texture(files, leader) {
             Some(texture) => self.player_texture = texture,
-            None => eprintln!("warning: leader sprite {leader:?} not found"),
+            None => (self.warn)(&format!("leader sprite {leader:?} not found")),
         }
     }
 
@@ -404,7 +417,7 @@ impl EngineHost {
                     self.picture_textures.insert(file.to_owned(), texture);
                 }
                 None => {
-                    eprintln!("warning: picture {file:?} not found");
+                    (self.warn)(&format!("picture {file:?} not found"));
                     self.missing_pictures.insert(file.to_owned());
                 }
             }
@@ -442,6 +455,12 @@ impl EngineHost {
         self.player.warp(x, y);
         self.update_camera();
         Ok(())
+    }
+
+    /// Sends the warnings to `sink` instead of stderr (the browser's
+    /// console, where stderr is discarded).
+    pub fn set_warning_sink(&mut self, sink: WarningSink) {
+        self.warn = sink;
     }
 
     /// Installs `audio` and starts the current map's music on it.
@@ -629,6 +648,24 @@ mod tests {
             (320, 240)
         );
         assert_eq!(host.transfer(0, 1, 1), Err(TransferError::NoDataDirectory));
+    }
+
+    #[test]
+    fn warnings_reach_the_installed_sink() {
+        let mut game = AssetLoader::load_from(None);
+        game.files = Some(Rc::new(MemoryFiles::new()));
+        let mut host = EngineHost::new(game);
+        let warnings = Rc::new(RefCell::new(Vec::new()));
+        let sink = warnings.clone();
+        host.set_warning_sink(Box::new(move |message| {
+            sink.borrow_mut().push(message.to_owned());
+        }));
+        assert!(host.events.world.party.insert(1, "CharaChip/Nope.png"));
+        host.step();
+        assert_eq!(
+            *warnings.borrow(),
+            ["leader sprite \"CharaChip/Nope.png\" not found"]
+        );
     }
 
     #[test]

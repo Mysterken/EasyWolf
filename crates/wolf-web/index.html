@@ -9,11 +9,19 @@
   `game/Data/` to fetch. Another folder can be named with `?game=URL/`;
   `?unit=game` moves characters in the game's own unit (half tiles in the
   Sample Game). Without a manifest the synthetic room runs.
+
+  MIDI music plays through the SoundFont at `game/soundfont.sf2` (build.sh
+  links one), or the one `?soundfont=URL` names (`?soundfont=` for none);
+  it is fetched once the game runs. Audio starts on the first key, click
+  or touch, as browsers require.
+
+  On touch screens a gamepad overlays the game: a D-pad (left) and Z
+  (confirm), X (cancel / menu), C (sub) and Shift (dash) on the right.
 -->
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark">
   <link rel="icon" href="data:,">
   <title>EasyWolf</title>
@@ -22,6 +30,12 @@
       --backdrop: #000;
       --status-text: #c8c8d0;
       --status-error: #ff8a80;
+      --pad-fill: rgb(255 255 255 / 0.16);
+      --pad-held: rgb(255 255 255 / 0.42);
+      --pad-edge: rgb(255 255 255 / 0.38);
+      --pad-label: rgb(255 255 255 / 0.85);
+      --pad-gap: 16px;
+      --pad-size: min(38vmin, 176px);
     }
 
     html,
@@ -30,6 +44,9 @@
       height: 100%;
       overflow: hidden;
       background: var(--backdrop);
+      /* A game page: no pinch zoom, double-tap zoom or pull to refresh. */
+      touch-action: none;
+      overscroll-behavior: none;
     }
 
     /* The canvas runs at the game's resolution; CSS scales it to the
@@ -61,12 +78,117 @@
     #status[data-error] {
       color: var(--status-error);
     }
+
+    /* The touch gamepad: shown on touch screens (a coarse pointer, or once
+       the page is touched), hidden where a mouse is the pointer. */
+    #touch-pad {
+      display: none;
+    }
+
+    @media (pointer: coarse) {
+      #touch-pad {
+        display: block;
+      }
+    }
+
+    :root[data-touch] #touch-pad {
+      display: block;
+    }
+
+    #touch-pad,
+    #touch-pad * {
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    .pad-cluster {
+      position: fixed;
+      bottom: calc(var(--pad-gap) + env(safe-area-inset-bottom));
+      width: var(--pad-size);
+      aspect-ratio: 1;
+    }
+
+    /* One touch area; the arm under the finger is worked out from the
+       touch's angle, so a thumb can slide between directions. */
+    .dpad {
+      left: calc(var(--pad-gap) + env(safe-area-inset-left));
+      display: grid;
+      grid-template: repeat(3, 1fr) / repeat(3, 1fr);
+    }
+
+    .dpad-arm {
+      background: var(--pad-fill);
+      border: 1px solid var(--pad-edge);
+      display: grid;
+      place-items: center;
+      color: var(--pad-label);
+      font: 600 calc(var(--pad-size) / 9) / 1 system-ui, sans-serif;
+    }
+
+    .dpad-arm[data-arm="up"] { grid-area: 1 / 2; border-radius: 8px 8px 0 0; }
+    .dpad-arm[data-arm="left"] { grid-area: 2 / 1; border-radius: 8px 0 0 8px; }
+    .dpad-arm[data-arm="right"] { grid-area: 2 / 3; border-radius: 0 8px 8px 0; }
+    .dpad-arm[data-arm="down"] { grid-area: 3 / 2; border-radius: 0 0 8px 8px; }
+
+    .dpad-hub {
+      grid-area: 2 / 2;
+      background: var(--pad-fill);
+    }
+
+    .dpad[data-dir="up"] [data-arm="up"],
+    .dpad[data-dir="down"] [data-arm="down"],
+    .dpad[data-dir="left"] [data-arm="left"],
+    .dpad[data-dir="right"] [data-arm="right"] {
+      background: var(--pad-held);
+    }
+
+    .buttons {
+      right: calc(var(--pad-gap) + env(safe-area-inset-right));
+      display: grid;
+      grid-template: repeat(2, 1fr) / repeat(2, 1fr);
+      gap: 10%;
+    }
+
+    .buttons button {
+      margin: 0;
+      padding: 0;
+      border: 1px solid var(--pad-edge);
+      border-radius: 50%;
+      background: var(--pad-fill);
+      color: var(--pad-label);
+      font: 600 calc(var(--pad-size) / 8) / 1 system-ui, sans-serif;
+    }
+
+    .buttons button[data-held] {
+      background: var(--pad-held);
+    }
   </style>
 </head>
 <body>
   <canvas id="wolf-canvas" width="320" height="240" tabindex="0"
           aria-label="EasyWolf game screen"></canvas>
   <p id="status" role="status">Loading…</p>
+
+  <!-- Touch alternatives to the keyboard keys; out of the tab order and
+       hidden from assistive technology, which use the keyboard. -->
+  <div id="touch-pad" aria-hidden="true">
+    <div class="pad-cluster dpad" data-dpad>
+      <span class="dpad-arm" data-arm="up">▲</span>
+      <span class="dpad-arm" data-arm="left">◀</span>
+      <span class="dpad-hub"></span>
+      <span class="dpad-arm" data-arm="right">▶</span>
+      <span class="dpad-arm" data-arm="down">▼</span>
+    </div>
+    <div class="pad-cluster buttons">
+      <button type="button" tabindex="-1" data-button="sub">C</button>
+      <button type="button" tabindex="-1" data-button="cancel">X</button>
+      <button type="button" tabindex="-1" data-button="dash">⇧</button>
+      <button type="button" tabindex="-1" data-button="confirm">Z</button>
+    </div>
+  </div>
 
   <script type="module">
     import init, { WebGame } from "./pkg/wolf_web.js";
@@ -76,6 +198,11 @@
     const gameUrl = new URL(params.get("game") ?? "game/", location.href);
     /** Requests in flight at once while fetching the Data folder. */
     const PARALLEL_FETCHES = 16;
+    /** The SoundFont's URL; empty for none. */
+    const soundfontUrl = params.get("soundfont") ?? new URL("soundfont.sf2", gameUrl).href;
+    /** Touches nearer the D-pad's center than this share of its width
+        press no direction. */
+    const DPAD_DEAD_ZONE = 0.12;
 
     const show = (text) => { status.textContent = text; };
 
@@ -108,6 +235,82 @@
       await Promise.all(Array.from({ length: PARALLEL_FETCHES }, worker));
     }
 
+    /** Fetches the SoundFont for MIDI music in the background; music
+        that waits for it starts once it is loaded. */
+    async function loadSoundFont(runner) {
+      if (soundfontUrl === "") {
+        runner.no_soundfont();
+        return;
+      }
+      const url = new URL(soundfontUrl, location.href);
+      try {
+        const response = await fetch(url);
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        runner.set_soundfont(new Uint8Array(await response.arrayBuffer()));
+        console.info(`EasyWolf: SoundFont ${url} loaded`);
+      } catch (error) {
+        console.info(`EasyWolf: no SoundFont at ${url} (${error.message ?? error})`);
+        runner.no_soundfont();
+      }
+    }
+
+    /** Drives the game's keys from the touch gamepad. Listeners are not
+        passive, so the touches neither scroll nor zoom the page. */
+    function attachTouchPad(runner) {
+      const active = { passive: false };
+      addEventListener("touchstart", () => { document.documentElement.dataset.touch = ""; },
+                       { once: true, passive: true });
+
+      const dpad = document.querySelector("[data-dpad]");
+      let heldDirection = null;
+      const hold = (direction) => {
+        if (direction === heldDirection) return;
+        if (heldDirection) runner.touch(heldDirection, false);
+        if (direction) runner.touch(direction, true);
+        heldDirection = direction;
+        dpad.dataset.dir = direction ?? "";
+      };
+      /** The arm a touch points at, by its larger axis from the center. */
+      const direction = (touch) => {
+        const box = dpad.getBoundingClientRect();
+        const dx = touch.clientX - (box.left + box.width / 2);
+        const dy = touch.clientY - (box.top + box.height / 2);
+        if (Math.hypot(dx, dy) < box.width * DPAD_DEAD_ZONE) return null;
+        if (Math.abs(dx) > Math.abs(dy)) return dx > 0 ? "right" : "left";
+        return dy > 0 ? "down" : "up";
+      };
+      const trackDpad = (event) => {
+        event.preventDefault();
+        // The latest finger on the pad steers.
+        const touch = event.targetTouches[event.targetTouches.length - 1];
+        hold(touch ? direction(touch) : null);
+      };
+      for (const type of ["touchstart", "touchmove", "touchend", "touchcancel"]) {
+        dpad.addEventListener(type, trackDpad, active);
+      }
+
+      const buttons = document.querySelectorAll("#touch-pad [data-button]");
+      for (const button of buttons) {
+        const trackButton = (event) => {
+          event.preventDefault();
+          // Held while any finger that started on it is down.
+          const held = event.targetTouches.length > 0;
+          button.toggleAttribute("data-held", held);
+          runner.touch(button.dataset.button, held);
+        };
+        for (const type of ["touchstart", "touchend", "touchcancel"]) {
+          button.addEventListener(type, trackButton, active);
+        }
+      }
+
+      // The game lets go of every key when the page loses focus.
+      addEventListener("blur", () => {
+        heldDirection = null;
+        dpad.dataset.dir = "";
+        for (const button of buttons) button.removeAttribute("data-held");
+      });
+    }
+
     try {
       await init();
       const game = new WebGame();
@@ -117,8 +320,11 @@
       }
       await fetchFiles(game, files);
       if (params.get("unit") === "game") game.use_game_step_unit();
-      game.start("wolf-canvas");
+      const runner = game.start("wolf-canvas");
       status.hidden = true;
+      attachTouchPad(runner);
+      if (files.length === 0) runner.no_soundfont();
+      else loadSoundFont(runner);
     } catch (error) {
       console.error(error);
       status.dataset.error = "";
