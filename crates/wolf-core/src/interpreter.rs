@@ -49,6 +49,10 @@ use crate::picture_effect::PictureEffect;
 use crate::random::{RandomSource, SeededRandom};
 use crate::save::{DEFAULT_SAVE_PATH, Saves};
 use crate::screen::{MapZoom, ScreenTone};
+use crate::string_command::{
+    SpecialSources, StringServices, TextInput, TextInputAnswer, TextInputRequest, decode_file,
+    encode_file, may_save_to, run_special_command,
+};
 use crate::text_codes::{ExpandedText, expand, expand_regex_values, expand_values};
 use crate::transition::Transition;
 use crate::variables::{
@@ -87,6 +91,18 @@ const STRING_REMOVE_ALL: i32 = 0x800;
 const STRING_REPLACE: i32 = 0x900;
 const STRING_CUT_UP_TO: i32 = 0xA00;
 const STRING_CUT_AFTER: i32 = 0xB00;
+/// Load File: the source names the file.
+const STRING_LOAD_FILE: i32 = 0x500;
+/// Save to File: the destination's text goes to the file the source names.
+const STRING_SAVE_FILE: i32 = 0x600;
+/// The special command `<<NAME>>` of the source (→).
+const STRING_SPECIAL: i32 = 0x40200;
+/// Command 122 source 3: keyboard input.
+const STRING_SOURCE_KEYBOARD: i32 = 3;
+/// Command 122 flag: keyboard input ends on the cancel key.
+const STRING_INPUT_CANCELLABLE: i32 = 0x1000;
+/// Command 122 flag: keyboard input starts with the destination's text.
+const STRING_INPUT_INITIAL_TEXT: i32 = 0x2000;
 /// Command 122 flags: the destination is the variable the given one holds.
 const STRING_INDIRECT_DEST: i32 = 0x10;
 /// What "Cut Up To" / "Cut After" leave when the source is not found.
@@ -111,6 +127,11 @@ pub const OPCODE_READ_SAVE: u32 = 221;
 /// Command 211: mark a map event to start, or reserve a common event to run
 /// as the next main event.
 pub const OPCODE_RESERVE_EVENT: u32 = 211;
+/// Command 230, "Non-Running Events Movement ON": map events go on moving by
+/// their move type while a main event runs (Game.exe sets ).
+pub const OPCODE_EVENTS_MOVE_ON: u32 = 230;
+/// Command 231, "Non-Running Events Movement OFF" (clears it).
+pub const OPCODE_EVENTS_MOVE_OFF: u32 = 231;
 /// Command 211 targets below this are map event IDs.
 const RESERVE_COMMON_BASE: i32 = 500_000;
 /// Command 211 targets from this on are relative to the running common
@@ -273,6 +294,17 @@ pub struct EventWorld {
     /// applied by the [`crate::EventRunner`] (Game.exe sets at
     /// once; nothing reads the marks before the runner applies these).
     pub start_requests: Vec<u32>,
+    /// Map events move by their move type while a main event runs
+    /// (commands 230 / 231, Game.exe; off at boot).
+    pub events_move_during_main: bool,
+    /// Text files and speech for command 122, installed by the host.
+    pub strings: StringServices,
+    /// Command 122's keyboard input, which the host answers.
+    pub text_input: TextInput,
+    /// The map events of the map shown, `(id, name)` in map order, set by
+    /// the [`crate::EventRunner`] when the map loads (122's special
+    /// commands look them up).
+    pub map_event_names: Vec<(u32, String)>,
 }
 
 /// System string 33, "[RO] Playing BGM File".
@@ -415,6 +447,17 @@ struct RunningEvent {
     route_wait: Option<RouteTarget>,
     /// A command 202 waiting for every forced route to end.
     all_routes_wait: bool,
+    /// A command 122 waiting for its keyboard input.
+    text_wait: Option<TextWait>,
+}
+
+/// A command 122 keyboard input under way: the
+/// variable the text goes to and what the command stored
+/// there, which the text is appended to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TextWait {
+    dest: i32,
+    stored: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -701,6 +744,7 @@ impl EventInterpreter {
             key_wait: None,
             route_wait: None,
             all_routes_wait: false,
+            text_wait: None,
         });
     }
 
@@ -764,6 +808,10 @@ impl EventInterpreter {
             routes_running: _,
             reserved_common_event,
             start_requests,
+            events_move_during_main,
+            strings,
+            text_input,
+            map_event_names,
         } = world;
         // A message dismissed this call (or closed by `answer_prompt`) stays
         // up if a choice follows it.
@@ -797,6 +845,22 @@ impl EventInterpreter {
             scope.set_int(key.dest, code);
             event.key_wait = None;
             input.pressed = InputSnapshot::NONE;
+        } else if let Some(wait) = &event.text_wait {
+            // the input ends, then the event goes on this frame.
+            let answer = text_input.take_answer()?;
+            let frame = event.frames.last_mut()?;
+            let mut scope = Scope {
+                vars: variables,
+                cself: cself_of(common_selves, frame.common_event),
+                event: event.scope,
+            };
+            let value = match answer {
+                // `\x01` bytes are dropped from the typed text.
+                TextInputAnswer::Entered(text) => wait.stored.clone() + &text.replace('\u{1}', ""),
+                TextInputAnswer::Cancelled => wait.stored.clone(),
+            };
+            store_string_result(&mut scope, wait.dest, &value);
+            event.text_wait = None;
         }
 
         for _ in 0..MAX_COMMANDS_PER_RESUME {
@@ -851,7 +915,29 @@ impl EventInterpreter {
                     target.is_some()
                 }
                 OPCODE_VARIABLE => apply_variable_operation(command, &mut scope, random),
-                OPCODE_STRING => apply_string_operation(command, &mut scope, databases),
+                OPCODE_STRING
+                    if command.int_args.get(1).copied().unwrap_or(0) & 0x0F
+                        == STRING_SOURCE_KEYBOARD =>
+                {
+                    match open_text_input(command, &mut scope) {
+                        Some((wait, request)) => {
+                            event.text_wait = Some(wait);
+                            text_input.open(request);
+                            // The input holds the event from this frame on.
+                            return None;
+                        }
+                        None => false,
+                    }
+                }
+                OPCODE_STRING => {
+                    let sources = SpecialSources {
+                        common_events,
+                        map_events: map_event_names,
+                        databases,
+                        host: strings,
+                    };
+                    apply_string_operation(command, &mut scope, &sources)
+                }
                 OPCODE_KEY_INPUT => match KeyInput::decode(&command.int_args) {
                     Some(key) if key.wait => {
                         let code = key.code(&input.pressed);
@@ -990,6 +1076,11 @@ impl EventInterpreter {
                     }
                     None => false,
                 },
+                OPCODE_EVENTS_MOVE_ON | OPCODE_EVENTS_MOVE_OFF => {
+                    *events_move_during_main = command.command_type == OPCODE_EVENTS_MOVE_ON;
+                    // The dispatcher goes on to: the turn ends.
+                    return None;
+                }
                 OPCODE_READ_SAVE => {
                     if read_save_command(command, &mut scope, saves) {
                         // Game.exe ends the event's turn after 221.
@@ -1718,7 +1809,7 @@ fn operand(scope: &Scope<'_>, raw: i32) -> i32 {
 
 /// `text` as C's `atoi` reads it: leading white space, an optional sign,
 /// then digits up to the first other character; 0 without digits.
-fn parse_leading_int(text: &str) -> i32 {
+pub(crate) fn parse_leading_int(text: &str) -> i32 {
     let text = text.trim_start();
     let (negative, digits) = match text.as_bytes().first() {
         Some(b'-') => (true, &text[1..]),
@@ -1842,13 +1933,36 @@ fn apply_variable_operation(
 ///
 /// `flags & 0x40F00` is the operation ([`string_result`]); `0x10` makes
 /// the destination the variable `dest`'s value names. The result is
-/// stored in `dest`: as a string, or, for a number variable,
-/// read with `atoi`. The cutting operations also store what is
-/// left in a source variable. Other operations (files, folder
-/// lists, the `0x40000` forms), keyboard input (source 3) and the `\`
-/// markers Game.exe puts in place before searching are not
-/// modelled; such commands are skipped (false).
-fn apply_string_operation(command: &EventCommand, scope: &mut Scope<'_>, dbs: &Databases) -> bool {
+/// stored in `dest` ([`store_string_result`]): as a string,
+/// or, for a number variable, read with `atoi`. The cutting
+/// operations also store what is left in a source variable.
+///
+/// Three operations reach beyond the variables:
+/// - `0x40200`: the source must start `<<` (else it becomes `<<Error>>
+///   Missing "<<"`, a line break and the source, with an error window
+///   not shown); the special command handler replaces it
+///   ([`run_special_command`]); then (version 340 and up) its value codes
+///   are expanded again, and it is stored;
+/// - Load File `0x500`: the file the source names, decoded by the fourth
+///   number ([`decode_file`]) and value-expanded, is stored; a file the
+///   host does not have leaves the destination as it was. A
+///   name starting `<<` goes to the special commands in Game.exe under a
+///   test not confirmed: skipped;
+/// - Save to File `0x600`: the destination's text is written to the file
+///   the source names ([`encode_file`]), unless [`may_save_to`] refuses
+///   it; nothing is stored.
+///
+/// Not modelled (the command is skipped, false): the file list and the
+/// encrypted forms, the other `0x40000` forms, special commands the
+/// engine does not know, and the `\` markers Game.exe puts in place before
+/// searching. Source 3 (keyboard input) is
+/// [`open_text_input`]'s.
+fn apply_string_operation(
+    command: &EventCommand,
+    scope: &mut Scope<'_>,
+    sources: &SpecialSources<'_>,
+) -> bool {
+    let dbs = sources.databases;
     let (Some(&dest), Some(flags)) = (command.int_args.first(), command.int_args.get(1).copied())
     else {
         return false;
@@ -1861,10 +1975,13 @@ fn apply_string_operation(command: &EventCommand, scope: &mut Scope<'_>, dbs: &D
             | STRING_COPY_FIRST_LINE
             | STRING_CUT_FIRST_LINE
             | STRING_CUT_FIRST_CHARACTER
+            | STRING_LOAD_FILE
+            | STRING_SAVE_FILE
             | STRING_REMOVE_ALL
             | STRING_REPLACE
             | STRING_CUT_UP_TO
             | STRING_CUT_AFTER
+            | STRING_SPECIAL
     ) {
         return false;
     }
@@ -1904,11 +2021,16 @@ fn apply_string_operation(command: &EventCommand, scope: &mut Scope<'_>, dbs: &D
         }
         _ => return false,
     };
-    // `+=`, Remove All, Replace and the cuts by a string read the
-    // destination first; the result is appended to it.
+    // `+=`, Save to File, Remove All, Replace and the cuts by a string read
+    // the destination first; the result is appended to it.
     let reads_dest = matches!(
         operation,
-        STRING_APPEND | STRING_REMOVE_ALL | STRING_REPLACE | STRING_CUT_UP_TO | STRING_CUT_AFTER
+        STRING_APPEND
+            | STRING_SAVE_FILE
+            | STRING_REMOVE_ALL
+            | STRING_REPLACE
+            | STRING_CUT_UP_TO
+            | STRING_CUT_AFTER
     );
     let current = if reads_dest {
         match scope.get_string(dest) {
@@ -1918,15 +2040,101 @@ fn apply_string_operation(command: &EventCommand, scope: &mut Scope<'_>, dbs: &D
     } else {
         String::new()
     };
-    let replacement = literal(scope, 1);
-    let (value, rest) = string_result(operation, current, source, &replacement);
-    if let (Some(rest), Some(origin)) = (rest, origin) {
-        scope.set_string(origin, &rest);
-    }
-    if !scope.set_string(dest, &value) {
-        scope.set_int(dest, parse_leading_int(&value));
-    }
+    // The fourth number: a file's encoding.
+    let encoding = command.int_args.get(3).copied().unwrap_or(0);
+    let expanded = |scope: &Scope<'_>, text: &str| {
+        expand_values(text, |name, arg| scope.value(dbs, name, arg))
+    };
+    let value = match operation {
+        STRING_SPECIAL => {
+            let answer = if source.starts_with("<<") {
+                match run_special_command(&source, sources) {
+                    Some(answer) => answer,
+                    None => return false,
+                }
+            } else {
+                format!("<<Error>> Missing \"<<\"\n{source}")
+            };
+            current + &expanded(scope, &answer)
+        }
+        STRING_LOAD_FILE => {
+            if source.starts_with("<<") {
+                return false;
+            }
+            let Some(bytes) = sources.host.read_file(&source) else {
+                return true;
+            };
+            current + &expanded(scope, &decode_file(&bytes, encoding))
+        }
+        STRING_SAVE_FILE => {
+            if may_save_to(&source) {
+                sources
+                    .host
+                    .write_file(&source, &encode_file(&current, encoding));
+            }
+            return true;
+        }
+        _ => {
+            let replacement = literal(scope, 1);
+            let (value, rest) = string_result(operation, current, source, &replacement);
+            if let (Some(rest), Some(origin)) = (rest, origin) {
+                scope.set_string(origin, &rest);
+            }
+            value
+        }
+    };
+    store_string_result(scope, dest, &value);
     true
+}
+
+/// Command 122's store: `value` into the string `dest`
+/// refers to, or `atoi(value)` into a number variable.
+fn store_string_result(scope: &mut Scope<'_>, dest: i32, value: &str) {
+    if !scope.set_string(dest, value) {
+        scope.set_int(dest, parse_leading_int(value));
+    }
+}
+
+/// Command 122 with source 3, keyboard input, for `=` and `+=`: the destination (`0x10`: the one its value
+/// names) gets what the operation makes of an empty source, its text
+/// before (`+=`) or nothing (`=`); the input opens, and the event waits
+/// until the host answers ([`TextInput`]), then the typed text is appended
+/// (a cancel leaves it). The third number is the length (a variable's
+/// value when it refers to one); flag `0x1000` lets the cancel key end the
+/// input, `0x2000` shows the destination's text first. `None` (skipped)
+/// for the other operations, which Game.exe would also run on the empty
+/// source.
+fn open_text_input(
+    command: &EventCommand,
+    scope: &mut Scope<'_>,
+) -> Option<(TextWait, TextInputRequest)> {
+    let (&dest, &flags) = (command.int_args.first()?, command.int_args.get(1)?);
+    let operation = flags & STRING_OPERATION;
+    if !matches!(operation, STRING_ASSIGN | STRING_APPEND) {
+        return None;
+    }
+    let dest = if flags & STRING_INDIRECT_DEST != 0 {
+        variable_named_by(scope, dest)
+    } else {
+        dest
+    };
+    let before = scope.get_string(dest);
+    let stored = if operation == STRING_APPEND {
+        before.clone()?
+    } else {
+        String::new()
+    };
+    let max_chars = command
+        .int_args
+        .get(2)
+        .map_or(0, |&raw| operand(scope, raw));
+    let request = TextInputRequest {
+        max_chars,
+        initial: (flags & STRING_INPUT_INITIAL_TEXT != 0).then(|| before.unwrap_or_default()),
+        cancellable: flags & STRING_INPUT_CANCELLABLE != 0,
+    };
+    store_string_result(scope, dest, &stored);
+    Some((TextWait { dest, stored }, request))
 }
 
 /// The variable a reference names: the value of variable `raw`, or `raw`
@@ -3011,6 +3219,154 @@ mod tests {
         interpreter.start(SCOPE, &[clear, append("x"), append("y")]);
         interpreter.resume(NONE, &mut vars);
         assert_eq!(vars.variables.string(0), "xy");
+    }
+
+    #[test]
+    fn keyboard_input_waits_for_the_host_and_appends_or_cancels() {
+        // SampleMapA event 7 line 38: `[S0, 0x1003, 30]`, then a message.
+        let input = command(122, &[3_000_000, 0x1003, 30]);
+        let then = message("done");
+        let (mut interpreter, mut world) = run(&[input.clone(), then.clone()]);
+        world.variables.set_string(3_000_000, "old");
+        assert_eq!(interpreter.resume(NONE, &mut world), None);
+        assert_eq!(
+            world.text_input.request(),
+            Some(&TextInputRequest {
+                max_chars: 30,
+                initial: None,
+                cancellable: true,
+            })
+        );
+        assert_eq!(world.variables.string(0), "", "`=` stores the empty source");
+        // Unanswered: the event waits.
+        assert_eq!(interpreter.resume(NONE, &mut world), None);
+        world
+            .text_input
+            .answer(TextInputAnswer::Entered("Taro\u{1}".to_owned()));
+        assert_eq!(
+            interpreter.resume(NONE, &mut world),
+            Some(InterpreterSignal::ShowMessage("done".to_owned())),
+            "the event goes on in the same turn"
+        );
+        assert_eq!(world.variables.string(0), "Taro");
+        assert_eq!(world.text_input.request(), None);
+        // `+=` with the initial text shown (0x2000), cancelled: the text
+        // before stays.
+        let append = command(122, &[3_000_000, 0x2103, 8]);
+        let (mut interpreter, mut world) = run(&[append]);
+        world.variables.set_string(3_000_000, "Hero");
+        interpreter.resume(NONE, &mut world);
+        let request = world.text_input.request().cloned();
+        assert_eq!(
+            request.map(|r| (r.initial, r.cancellable)),
+            Some((Some("Hero".to_owned()), false))
+        );
+        world.text_input.answer(TextInputAnswer::Cancelled);
+        assert_eq!(
+            interpreter.resume(NONE, &mut world),
+            Some(InterpreterSignal::Completed)
+        );
+        assert_eq!(world.variables.string(0), "Hero");
+    }
+
+    #[test]
+    fn special_commands_answer_into_strings_and_numbers() {
+        // SampleMapA event 19 (Taiga): `[S0, 0x40200, 0]`.
+        let special = |dest: i32, text: &str| EventCommand {
+            str_args: vec![WolfString::new(text)],
+            ..command(122, &[dest, 0x40200, 0])
+        };
+        let lookup = "<<GET_COMMONEVENT_ID_FROM_NAME>>■Switch Pixel Movement";
+        let (mut interpreter, mut world) = run(&[
+            special(3_000_000, lookup),
+            special(2_000_000, lookup),
+            special(3_000_001, "<<GET_MAPEVENT_ID_FROM_NAME>>Taiga"),
+            special(3_000_002, "<<GET_STRING_BYTE_COUNT>>abc"),
+            special(3_000_003, "no command"),
+        ]);
+        world.common_events = CommonEvents::new(&[test_common_event(
+            126,
+            "■Switch Pixel Movement",
+            0,
+            0,
+            None,
+            vec![],
+        )]);
+        world.map_event_names = vec![(19, "Taiga".to_owned())];
+        interpreter.resume(NONE, &mut world);
+        assert_eq!(world.variables.string(0), "126");
+        assert_eq!(world.variables.get_int(SCOPE, 2_000_000), 126, "atoi");
+        assert_eq!(world.variables.string(1), "19");
+        assert_eq!(world.variables.string(2), "3");
+        assert_eq!(
+            world.variables.string(3),
+            "<<Error>> Missing \"<<\"\nno command"
+        );
+        assert!(interpreter.take_unsupported().is_empty());
+    }
+
+    #[test]
+    fn speech_without_a_voice_leaves_its_text() {
+        // SampleMapA event 23 (Voice Synth Witch): no speech host, so the
+        // command's text stays in the variable, and nothing is skipped.
+        let text = "<<MS_VOICE_PLAY/SPEED=1/VOL=100/VOICE=Microsoft Zira Desktop - English (United States)>>Hi there!";
+        let speak = EventCommand {
+            str_args: vec![WolfString::new(text)],
+            ..command(122, &[3_000_000, 0x40200, 0])
+        };
+        let (mut interpreter, mut world) = run(&[speak]);
+        interpreter.resume(NONE, &mut world);
+        assert_eq!(world.variables.string(0), text);
+        assert!(interpreter.take_unsupported().is_empty());
+    }
+
+    /// Files in memory.
+    #[derive(Default)]
+    struct MemoryFiles(std::cell::RefCell<std::collections::HashMap<String, Vec<u8>>>);
+
+    impl crate::string_command::StringHost for MemoryFiles {
+        fn read_file(&self, path: &str) -> Option<Vec<u8>> {
+            self.0.borrow().get(path).cloned()
+        }
+
+        fn write_file(&self, path: &str, bytes: &[u8]) -> bool {
+            self.0.borrow_mut().insert(path.to_owned(), bytes.to_vec());
+            true
+        }
+    }
+
+    #[test]
+    fn files_load_into_and_save_from_string_variables() {
+        let named = |op: i32, dest: i32, file: &str| EventCommand {
+            str_args: vec![WolfString::new(file)],
+            ..command(122, &[dest, op, 0])
+        };
+        let files = Rc::new(MemoryFiles::default());
+        let (mut interpreter, mut world) = run(&[
+            named(0x600, 3_000_000, "Save/note.txt"),
+            named(0x600, 3_000_000, "../escape.txt"),
+            named(0x500, 3_000_001, "Save/note.txt"),
+            named(0x500, 3_000_002, "Save/missing.txt"),
+        ]);
+        world.strings = StringServices::new(files.clone());
+        world.variables.set_string(3_000_000, "line \\v[3]");
+        world.variables.set_string(3_000_002, "kept");
+        world.variables.set_int(SCOPE, 2_000_003, 7);
+        interpreter.resume(NONE, &mut world);
+        let stored = files.0.borrow();
+        assert_eq!(
+            stored.get("Save/note.txt").map(Vec::as_slice),
+            Some(&b"line \\v[3]"[..])
+        );
+        assert!(!stored.contains_key("../escape.txt"), "refused");
+        // Loading expands the value codes; a missing file changes nothing.
+        assert_eq!(world.variables.string(1), "line 7");
+        assert_eq!(world.variables.string(2), "kept");
+        assert_eq!(
+            world.variables.string(0),
+            "line \\v[3]",
+            "saving stores nothing"
+        );
     }
 
     #[test]

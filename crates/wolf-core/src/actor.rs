@@ -20,6 +20,14 @@
 //! index on and run the next command in the same frame, unless
 //! a wait was set. Reaching the end of the list (index = length) repeats
 //! the route, ending the frame, or ends it.
+//!
+//! Each frame the map update moves the character
+//! (which also runs a forced route), then, unless a main event
+//! runs (command 230 lets them go on), moves it by its page's move type
+//! once its move frequency allows: the custom route, random moves or moves toward the hero. The frequency is a
+//! frame count: it counts up at rest, is 0 between tiles, and
+//! steps and turns reset it; the page moves once it is above
+//! `20 * frequency^2`.
 
 use wolf_parsers::map::{WolfEventPage, WolfMapEvent, page_options};
 use wolf_parsers::{MovementRoute, RouteCommand};
@@ -33,6 +41,10 @@ use crate::player::Player;
 
 /// Page move type running [`WolfEventPage::route`] ("Custom").
 pub const MOVE_TYPE_CUSTOM: u8 = 1;
+/// Page move type "Random".
+pub const MOVE_TYPE_RANDOM: u8 = 2;
+/// Page move type "Toward Leader": toward the hero.
+pub const MOVE_TYPE_TOWARD_HERO: u8 = 3;
 
 /// Route option: start over after the last command ("Repeat Actions").
 pub const ROUTE_REPEAT: u8 = 0x01;
@@ -139,10 +151,12 @@ pub mod route {
 /// Provisional: standard (3) matches the hero's 8-tick walk; the doubling
 /// per level is not confirmed.
 const MOVE_SPEED_TICKS: [u8; 7] = [64, 32, 16, 8, 4, 2, 1];
-/// Ticks between route commands by move frequency `0..=6` ("0: Every
-/// Frame" .. "6: Extra Long"). Provisional beyond `0`, the only value the
-/// Sample Game's routes use.
-const MOVE_FREQUENCY_TICKS: [u32; 7] = [0, 4, 8, 16, 32, 64, 128];
+/// Frames per squared move frequency the page waits at rest before it
+/// moves (it moves once).
+const FREQUENCY_FRAMES: i32 = 20;
+/// "Toward Leader" heads for the hero only within this many half tiles,
+/// `|dx| + |dy|`; farther, it moves at random.
+const TOWARD_HERO_RANGE: i64 = 20;
 /// Game.exe position units per step: 1, or 2 when Game.dat
 /// settings byte 8 is 1 (boot default 0, Sample Game 0), set
 /// again on every page switch; route commands 48 / 49 set 1 / 2. Steps and
@@ -281,6 +295,10 @@ pub struct EventActor {
     pub sprite: Option<String>,
     route_index: usize,
     wait: u32,
+    /// Frames since the character last stepped or turned (Game.exe's): counted up at rest and on the frame a step arrives, 0
+    /// between tiles; the page moves once it is above
+    /// `20 * move_frequency^2`.
+    idle_frames: i32,
     /// Frames left of a jump (route command 21); the route waits for it.
     jump: u32,
     finished: bool,
@@ -338,6 +356,7 @@ impl EventActor {
             sprite: None,
             route_index: 0,
             wait: 0,
+            idle_frames: 0,
             jump: 0,
             finished: false,
             forced: None,
@@ -547,30 +566,63 @@ impl EventActor {
         }
     }
 
-    /// Advances one tick: a step under way moves on; at rest on a tile, the
-    /// forced route, or else a "Custom" page's route, runs its commands
-    /// (several instant ones per tick), then waits per its move frequency.
+    /// One frame of the event in the map update (Game.exe ). First the body: a step or a jump under way
+    /// moves on, the move frequency timer counts, a route wait counts down,
+    /// and at rest on a tile a forced route runs (not on the frame its wait
+    /// ran out). Then, when `autonomous` (no main event runs, or command
+    /// 230 let events move during one) and the timer is above
+    /// `20 * move_frequency^2`, the page's move type moves it: "Custom" runs
+    /// the route the character holds (the forced route while one runs, as
+    /// Game.exe keeps it in the same list), "Random" and "Toward Leader"
+    /// move as [`Self::move_randomly`] and [`Self::move_toward_hero`].
     pub fn tick<C: CollisionWorld>(
         &mut self,
         page: &WolfEventPage,
         context: &RouteContext<'_, C>,
         host: &mut impl RouteHost,
+        autonomous: bool,
     ) {
-        self.advance(Some(page), context, host);
+        self.update_body();
+        // a wait counted down this frame holds the forced route
+        // until the next.
+        let waited = self.wait > 0;
+        if waited {
+            self.wait -= 1;
+        }
+        if !waited && self.at_rest() {
+            self.run_forced(context, host);
+        }
+        let frequency = i32::from(self.move_frequency);
+        let threshold = FREQUENCY_FRAMES
+            .saturating_mul(frequency)
+            .saturating_mul(frequency);
+        if !autonomous || self.idle_frames <= threshold {
+            return;
+        }
+        match page.move_type {
+            MOVE_TYPE_CUSTOM => {
+                // The runner returns while a step, a jump or a
+                // wait runs.
+                if !self.at_rest() || self.wait > 0 {
+                    return;
+                }
+                if self.forced.is_some() {
+                    self.run_forced(context, host);
+                } else {
+                    self.run_page_route(page, context, host);
+                }
+            }
+            MOVE_TYPE_RANDOM => self.move_randomly(context, host),
+            MOVE_TYPE_TOWARD_HERO => self.move_toward_hero(context, host),
+            _ => {}
+        }
     }
 
-    /// [`Self::tick`] for the hero, which has only forced routes.
+    /// One frame for the hero, which has only forced routes: a step under
+    /// way moves on; at rest on a tile, after any wait or jump, the forced
+    /// route runs.
     pub fn tick_hero<C: CollisionWorld>(
         &mut self,
-        context: &RouteContext<'_, C>,
-        host: &mut impl RouteHost,
-    ) {
-        self.advance(None, context, host);
-    }
-
-    fn advance<C: CollisionWorld>(
-        &mut self,
-        page: Option<&WolfEventPage>,
         context: &RouteContext<'_, C>,
         host: &mut impl RouteHost,
     ) {
@@ -580,8 +632,6 @@ impl EventActor {
             }
             self.body.reset_animation();
         }
-        // Game.exe counts a jump down each frame and runs no
-        // route command while it lasts.
         if self.jump > 0 {
             self.jump -= 1;
             if self.jump > 0 {
@@ -592,24 +642,64 @@ impl EventActor {
             self.wait -= 1;
             return;
         }
-        if let Some(mut forced) = self.forced.take() {
-            let flags = forced.route.flags;
-            let end = self.follow(
-                &forced.route.commands,
-                flags,
-                &mut forced.index,
-                context,
-                host,
-            );
-            // Without "Repeat", the end of a forced route ends it.
-            if !end || flags & ROUTE_REPEAT != 0 {
-                self.forced = Some(forced);
+        self.run_forced(context, host);
+    }
+
+    /// The movement part of: a jump counts down, a
+    /// step moves on, and the move frequency timer counts up at
+    /// rest and on the frame a step arrives and is
+    /// 0 between tiles.
+    fn update_body(&mut self) {
+        if self.jump > 0 {
+            self.jump -= 1;
+        } else if self.body.is_moving {
+            if self.body.advance_step() {
+                self.body.reset_animation();
+                self.idle_frames = self.idle_frames.saturating_add(1);
+            } else {
+                self.idle_frames = 0;
             }
-            return;
+        } else {
+            self.idle_frames = self.idle_frames.saturating_add(1);
         }
-        let Some(page) = page.filter(|page| page.move_type == MOVE_TYPE_CUSTOM) else {
+    }
+
+    /// On a tile with no jump under way (the runners' entry test).
+    fn at_rest(&self) -> bool {
+        !self.body.is_moving && self.jump == 0
+    }
+
+    /// One frame of the forced route, if any; one that ends
+    /// without "Repeat" gives the page's route back.
+    fn run_forced<C: CollisionWorld>(
+        &mut self,
+        context: &RouteContext<'_, C>,
+        host: &mut impl RouteHost,
+    ) {
+        let Some(mut forced) = self.forced.take() else {
             return;
         };
+        let flags = forced.route.flags;
+        let end = self.follow(
+            &forced.route.commands,
+            flags,
+            &mut forced.index,
+            context,
+            host,
+        );
+        if !end || flags & ROUTE_REPEAT != 0 {
+            self.forced = Some(forced);
+        }
+    }
+
+    /// One frame of the page's custom route; it stays at its end once it
+    /// ends without "Repeat".
+    fn run_page_route<C: CollisionWorld>(
+        &mut self,
+        page: &WolfEventPage,
+        context: &RouteContext<'_, C>,
+        host: &mut impl RouteHost,
+    ) {
         if self.finished {
             return;
         }
@@ -622,10 +712,137 @@ impl EventActor {
         self.route_index = index;
     }
 
+    /// Move type "Random": `random % 6` below 4 takes a
+    /// random step (route command 16), 4 a step forward, 5 waits again (the timer back to 0). Steps that cannot
+    /// be made do not turn the character, and the timer stays, so it tries
+    /// again next frame.
+    pub fn move_randomly<C: CollisionWorld>(
+        &mut self,
+        context: &RouteContext<'_, C>,
+        host: &mut impl RouteHost,
+    ) {
+        match host.random() % 6 {
+            0..=3 => {
+                self.random_step(context, host);
+            }
+            4 => {
+                self.try_step(self.body.facing, false, context);
+            }
+            _ => self.idle_frames = 0,
+        }
+    }
+
+    /// Move type "Toward Leader": within 20 half tiles of the
+    /// hero (`|dx| + |dy|`), `random % 6` below 4 steps toward the hero
+    /// ([`Self::step_toward_hero`]), 4 takes a random step, 5 a step
+    /// forward; farther away, a random step. Not modelled: the shorter way
+    /// round on looping maps.
+    pub fn move_toward_hero<C: CollisionWorld>(
+        &mut self,
+        context: &RouteContext<'_, C>,
+        host: &mut impl RouteHost,
+    ) {
+        let here = self.position();
+        let distance = (i64::from(here.x) - i64::from(context.hero.x)).abs()
+            + (i64::from(here.y) - i64::from(context.hero.y)).abs();
+        if distance >= TOWARD_HERO_RANGE {
+            self.random_step(context, host);
+            return;
+        }
+        match host.random() % 6 {
+            0..=3 => {
+                self.step_toward_hero(context, host);
+            }
+            4 => {
+                self.random_step(context, host);
+            }
+            _ => {
+                self.try_step(self.body.facing, false, context);
+            }
+        }
+    }
+
+    /// Random Move: a step the setting's random direction
+    /// picks ([`random_direction`]), not turning when it cannot be made.
+    /// True when a step started.
+    fn random_step<C: CollisionWorld>(
+        &mut self,
+        context: &RouteContext<'_, C>,
+        host: &mut impl RouteHost,
+    ) -> bool {
+        random_direction(host.random(), context.settings.directions)
+            .is_some_and(|direction| self.try_step(direction, false, context))
+    }
+
+    /// A step toward the hero (route command 17 and "Toward Leader"), from the offset `(dx, dy)` of the event's position less
+    /// the hero's, in half tiles; none when they are the same. With eight
+    /// directions: straight along the one axis that is off, else the
+    /// diagonal toward the hero. With four: along the longer axis (a tie
+    /// is broken by `random & 1`: 0 favours the horizontal), and if that
+    /// step cannot be made, along the other axis when it is off. Each step
+    /// turns first, even when it cannot be made. True when a step started.
+    fn step_toward_hero<C: CollisionWorld>(
+        &mut self,
+        context: &RouteContext<'_, C>,
+        host: &mut impl RouteHost,
+    ) -> bool {
+        let here = self.position();
+        let dx = i64::from(here.x) - i64::from(context.hero.x);
+        let dy = i64::from(here.y) - i64::from(context.hero.y);
+        if dx == 0 && dy == 0 {
+            return false;
+        }
+        // The event right of the hero (dx > 0) steps left, below it up.
+        let horizontal = if dx < 1 {
+            Direction::Right
+        } else {
+            Direction::Left
+        };
+        let vertical = if dy < 1 {
+            Direction::Down
+        } else {
+            Direction::Up
+        };
+        match context.settings.directions {
+            8 => {
+                let direction = match (dx != 0, dy != 0) {
+                    (false, _) => vertical,
+                    (true, false) => horizontal,
+                    (true, true) => match (dx < 1, dy < 1) {
+                        (true, true) => Direction::DownRight,
+                        (true, false) => Direction::UpRight,
+                        (false, true) => Direction::DownLeft,
+                        (false, false) => Direction::UpLeft,
+                    },
+                };
+                self.try_step(direction, true, context)
+            }
+            4 => {
+                let (mut ax, mut ay) = (dx.abs(), dy.abs());
+                if ax == ay {
+                    if host.random() & 1 == 0 {
+                        ax += 1;
+                    } else {
+                        ay += 1;
+                    }
+                }
+                let (first, second, second_off) = if ax > ay {
+                    (horizontal, vertical, dy != 0)
+                } else {
+                    (vertical, horizontal, dx != 0)
+                };
+                self.try_step(first, true, context)
+                    || (second_off && self.try_step(second, true, context))
+            }
+            _ => false,
+        }
+    }
+
     /// One frame of the route runner over `commands` from `index`: runs
     /// commands until one ends the frame. True when it reached the end of
     /// the list (`index` back to 0 with "Repeat"); a route ending this way
-    /// spends the frame on it.
+    /// spends the frame on it, and one ending without "Repeat"
+    /// sets the move frequency timer back to 0.
     fn follow<C: CollisionWorld>(
         &mut self,
         commands: &[RouteCommand],
@@ -634,33 +851,23 @@ impl EventActor {
         context: &RouteContext<'_, C>,
         host: &mut impl RouteHost,
     ) -> bool {
-        let mut ran = false;
-        let end = loop {
+        loop {
             let Some(command) = commands.get(*index) else {
                 if flags & ROUTE_REPEAT != 0 {
                     *index = 0;
+                } else {
+                    self.idle_frames = 0;
                 }
-                break true;
+                return true;
             };
             let outcome = self.run(command, flags, context, host);
             if outcome != Outcome::Retry {
                 *index += 1;
-                ran = true;
             }
             if outcome != Outcome::Next || self.wait > 0 {
-                break false;
+                return false;
             }
-        };
-        if ran {
-            self.wait_after_command();
         }
-        end
-    }
-
-    /// The pause after a frame's route commands, per the move frequency.
-    fn wait_after_command(&mut self) {
-        let level = usize::from(self.move_frequency).min(MOVE_FREQUENCY_TICKS.len() - 1);
-        self.wait = self.wait.max(MOVE_FREQUENCY_TICKS[level]);
     }
 
     /// Runs `command`.
@@ -694,20 +901,24 @@ impl EventActor {
                 Outcome::Done
             }
             route::RANDOM_MOVE => {
-                let started = random_direction(host.random(), context.settings.directions)
-                    .is_some_and(|direction| self.try_step(direction, context));
+                let started = self.random_step(context, host);
                 moved(started)
             }
-            route::MOVE_TOWARD_LEADER | route::MOVE_AWAY_FROM_LEADER => {
+            route::MOVE_TOWARD_LEADER => {
+                let started = self.step_toward_hero(context, host);
+                // done once a step got under way, or with "Skip";
+                // at the hero's position there is nothing to do.
+                if self.position() == context.hero {
+                    Outcome::Done
+                } else {
+                    moved(started)
+                }
+            }
+            route::MOVE_AWAY_FROM_LEADER => {
                 let Some(toward) = toward(here, context.leader) else {
                     return Outcome::Done;
                 };
-                let direction = if command.id == route::MOVE_TOWARD_LEADER {
-                    toward
-                } else {
-                    toward.opposite()
-                };
-                done(self.step(direction, flags, context))
+                done(self.step(toward.opposite(), flags, context))
             }
             route::STEP_FORWARD => done(self.step(self.body.facing, flags, context)),
             route::JUMP => {
@@ -849,7 +1060,7 @@ impl EventActor {
                     return Outcome::Done;
                 }
                 let stepped = auto_move_step(context.map, here, goal)
-                    .is_some_and(|direction| self.try_step(direction, context));
+                    .is_some_and(|direction| self.try_step(direction, true, context));
                 // Runs until it arrives; only "Skip" drops a stuck one.
                 done(!stepped && skip)
             }
@@ -913,6 +1124,7 @@ impl EventActor {
         let moved = (x, y) != (self.body.tile_x, self.body.tile_y);
         self.body.warp(x, y);
         self.saved_facing = None;
+        self.idle_frames = 0;
         let squared = ux.wrapping_mul(ux).wrapping_add(uy.wrapping_mul(uy));
         // `cvttsd2si` of the square root: a wrapped negative sum is NaN,
         // which converts to `i32::MIN`.
@@ -925,10 +1137,12 @@ impl EventActor {
         moved || self.jump > 0
     }
 
-    /// Turns to `direction` unless the direction is fixed.
+    /// Turns to `direction` unless the direction is fixed; a turn sets the
+    /// move frequency timer back to 0 (route commands 8..=15).
     fn face(&mut self, direction: Direction) {
         if !self.has_option(page_options::FIXED_DIRECTION) {
             self.body.facing = direction;
+            self.idle_frames = 0;
         }
     }
 
@@ -940,19 +1154,32 @@ impl EventActor {
         flags: u8,
         context: &RouteContext<'_, C>,
     ) -> bool {
-        self.try_step(direction, context) || flags & ROUTE_SKIP != 0
+        self.try_step(direction, true, context) || flags & ROUTE_SKIP != 0
     }
 
+    /// A step toward `direction` (Game.exe's step functions..
+    /// and..): with `turn_first` (their argument 1, the move
+    /// commands) the character turns before the test, so it turns even when
+    /// the step cannot be made; without (random moves and steps forward) it
+    /// turns only with the step. A step that starts resets the move
+    /// frequency timer. True when it started.
     fn try_step<C: CollisionWorld>(
         &mut self,
         direction: Direction,
+        turn_first: bool,
         context: &RouteContext<'_, C>,
     ) -> bool {
-        self.face(direction);
+        if turn_first {
+            self.face(direction);
+        }
         let level = usize::from(self.move_speed).min(MOVE_SPEED_TICKS.len() - 1);
         let started = self
             .body
             .begin_step(direction, MOVE_SPEED_TICKS[level], context.world);
+        if started {
+            self.face(direction);
+            self.idle_frames = 0;
+        }
         let (dx, dy) = direction.to_delta();
         self.attempt = Some(StepAttempt {
             target: (
@@ -1113,7 +1340,7 @@ mod tests {
         let tiles = MapCollision::new(&m, &t);
         let context = context(&tiles, leader);
         for _ in 0..ticks {
-            actor.tick(&event.pages[0], &context, host);
+            actor.tick(&event.pages[0], &context, host, true);
         }
     }
 
@@ -1179,9 +1406,10 @@ mod tests {
 
     #[test]
     fn waits_count_frames() {
-        // "Wait 5": five idle ticks after its own, then the next command.
+        // "Wait 5" in a page's route: the original counts it down before the
+        // runner looks, so the next command runs on the fifth frame after.
         let (event, mut actor) = walker(1, 1, vec![cmd(47, &[5]), cmd(3, &[])], 0);
-        run(&mut actor, &event, (8, 8), 6);
+        run(&mut actor, &event, (8, 8), 5);
         assert!(!actor.body.is_moving);
         run(&mut actor, &event, (8, 8), 1);
         assert!(actor.body.is_moving);
@@ -1222,6 +1450,11 @@ mod tests {
         assert_eq!(actor.body.facing, Direction::Down, "no turn in place");
         run(&mut actor, &event, (8, 8), 11);
         assert!(!actor.body.is_moving, "still in the air");
+        // Landed: the jump set the move frequency timer to 0 and the air
+        // frames did not count, so the page waits one frame at rest.
+        run(&mut actor, &event, (8, 8), 1);
+        assert_eq!(actor.jump, 0);
+        assert!(!actor.body.is_moving, "the timer is still 0");
         run(&mut actor, &event, (8, 8), 1);
         assert!(actor.body.is_moving, "the next command ran");
         assert_eq!(actor.body.facing, Direction::Right);
@@ -1442,7 +1675,7 @@ mod tests {
             ..context(&tiles, hero)
         };
         for _ in 0..ticks {
-            actor.tick(&event.pages[0], &context, host);
+            actor.tick(&event.pages[0], &context, host, true);
         }
     }
 
@@ -1505,11 +1738,11 @@ mod tests {
 
     #[test]
     fn a_wait_ends_the_chain() {
-        // "Wait 3" stops the frame; the opacity changes four frames later.
+        // "Wait 3" stops the frame; the opacity changes three frames later.
         let (event, mut actor) = walker(1, 1, vec![cmd(47, &[V1]), cmd(45, &[10])], 0);
         let mut host = TestHost::default();
         host.vars.insert(V1, 3);
-        run_with(&mut actor, &event, (8, 8), 4, &mut host);
+        run_with(&mut actor, &event, (8, 8), 3, &mut host);
         assert_eq!(actor.opacity, 255);
         run_with(&mut actor, &event, (8, 8), 1, &mut host);
         assert_eq!(actor.opacity, 10);
@@ -1771,7 +2004,12 @@ mod tests {
             route: forced(0, vec![cmd(21, &[0, 0])]),
             index: 0,
         });
-        actor.tick(&event.pages[0], &context(&tiles, (8, 8)), &mut DetachedHost);
+        actor.tick(
+            &event.pages[0],
+            &context(&tiles, (8, 8)),
+            &mut DetachedHost,
+            true,
+        );
         actor.restore_facing();
         assert_eq!(actor.body.facing, Direction::Up, "jumped");
         // With a fixed direction it neither turns nor comes back.
@@ -1784,5 +2022,171 @@ mod tests {
         actor.options |= page_options::FIXED_DIRECTION;
         actor.restore_facing();
         assert_eq!(actor.body.facing, Direction::Right);
+    }
+
+    /// An event at `(x, y)` with move type `move_type` and move frequency
+    /// `frequency`, facing down.
+    fn mover(x: i32, y: i32, move_type: u8, frequency: u8) -> (WolfMapEvent, EventActor) {
+        let mut event = test_event(0, x, y, 0, Vec::new());
+        let page = &mut event.pages[0];
+        page.graphic_name = wolf_parsers::WolfString::new("CharaChip/Npc.png");
+        page.move_type = move_type;
+        page.movement_settings = [3, 3, frequency];
+        let mut actor = EventActor::new(&event);
+        actor.show_page(Some(0), event.pages.first());
+        (event, actor)
+    }
+
+    #[test]
+    fn random_pages_move_once_twenty_frequency_squared_frames_pass() {
+        // Frequency 3: 180 frames at rest are not enough (`> 20 * 3 * 3`).
+        // Roll 0 (`% 6` below 4) takes a random step; its direction roll 0
+        // is down.
+        let (event, mut actor) = mover(2, 2, MOVE_TYPE_RANDOM, 3);
+        run(&mut actor, &event, (8, 8), 180);
+        assert!(!actor.body.is_moving);
+        run(&mut actor, &event, (8, 8), 1);
+        assert!(actor.body.is_moving);
+        assert_eq!(actor.body.target_y, 3);
+        // Frequency 0 moves on the first frame at rest.
+        let (event, mut actor) = mover(2, 2, MOVE_TYPE_RANDOM, 0);
+        run(&mut actor, &event, (8, 8), 1);
+        assert!(actor.body.is_moving);
+    }
+
+    #[test]
+    fn random_pages_wait_again_or_step_forward_by_the_roll() {
+        // Roll 5 starts the wait over; roll 4 steps forward (facing left).
+        let (event, mut actor) = mover(2, 2, MOVE_TYPE_RANDOM, 1);
+        actor.body.facing = Direction::Left;
+        let mut host = TestHost {
+            rolls: vec![5, 4],
+            ..TestHost::default()
+        };
+        run_with(&mut actor, &event, (8, 8), 21, &mut host);
+        assert_eq!(host.rolls, [4], "one roll at frame 21");
+        assert!(!actor.body.is_moving, "waits again");
+        run_with(&mut actor, &event, (8, 8), 20, &mut host);
+        assert!(!actor.body.is_moving);
+        run_with(&mut actor, &event, (8, 8), 1, &mut host);
+        assert!(actor.body.is_moving);
+        assert_eq!(
+            (actor.body.target_x, actor.body.facing),
+            (1, Direction::Left)
+        );
+    }
+
+    #[test]
+    fn blocked_random_steps_neither_turn_nor_wait_again() {
+        // Left of the wall at (4, 4): roll 0, then direction 2 (right).
+        let (event, mut actor) = mover(3, 4, MOVE_TYPE_RANDOM, 0);
+        let mut host = TestHost {
+            rolls: vec![0, 2, 0, 2],
+            ..TestHost::default()
+        };
+        run_with(&mut actor, &event, (8, 8), 1, &mut host);
+        assert!(!actor.body.is_moving);
+        assert_eq!(actor.body.facing, Direction::Down, "no turn");
+        // The timer stayed above the threshold: it tries again next frame.
+        run_with(&mut actor, &event, (8, 8), 1, &mut host);
+        assert!(host.rolls.is_empty());
+    }
+
+    #[test]
+    fn toward_hero_pages_head_for_the_hero_only_when_near() {
+        // The hero 3 tiles right (6 half tiles): roll 0 steps toward it.
+        let (event, mut actor) = mover(2, 2, MOVE_TYPE_TOWARD_HERO, 0);
+        run(&mut actor, &event, (5, 2), 1);
+        assert_eq!(
+            (actor.body.target_x, actor.body.facing),
+            (3, Direction::Right)
+        );
+        // 10 tiles away (20 half tiles): a random step, whose direction
+        // roll 1 is left.
+        let (event, mut actor) = mover(2, 2, MOVE_TYPE_TOWARD_HERO, 0);
+        let mut host = TestHost {
+            rolls: vec![1],
+            ..TestHost::default()
+        };
+        run_with(&mut actor, &event, (7, 7), 1, &mut host);
+        assert_eq!(actor.body.target_x, 1);
+        // Near, roll 4 is a random step and roll 5 a step forward.
+        let (event, mut actor) = mover(2, 2, MOVE_TYPE_TOWARD_HERO, 0);
+        let mut host = TestHost {
+            rolls: vec![5],
+            ..TestHost::default()
+        };
+        run_with(&mut actor, &event, (5, 2), 1, &mut host);
+        assert_eq!((actor.body.target_x, actor.body.target_y), (2, 3));
+    }
+
+    #[test]
+    fn toward_hero_steps_turn_first_and_try_the_other_axis() {
+        // Left of the wall at (4, 4), the hero up and right: the longer
+        // horizontal step is blocked but turns the event, then it steps up.
+        let (event, mut actor) = mover(3, 4, MOVE_TYPE_TOWARD_HERO, 0);
+        run(&mut actor, &event, (6, 3), 1);
+        assert_eq!((actor.body.target_x, actor.body.target_y), (3, 3));
+        assert_eq!(actor.body.facing, Direction::Up);
+        // A tie (one tile each way) is broken by `random & 1`: 1 favours
+        // the vertical.
+        let (event, mut actor) = mover(2, 2, MOVE_TYPE_TOWARD_HERO, 0);
+        let mut host = TestHost {
+            rolls: vec![0, 1],
+            ..TestHost::default()
+        };
+        run_with(&mut actor, &event, (3, 3), 1, &mut host);
+        assert_eq!((actor.body.target_x, actor.body.target_y), (2, 3));
+        // Eight directions: the diagonal toward the hero.
+        let (event, mut actor) = mover(2, 2, MOVE_TYPE_TOWARD_HERO, 0);
+        run_settings(
+            &mut actor,
+            &event,
+            (5, 3),
+            EIGHT,
+            1,
+            &mut TestHost::default(),
+        );
+        assert_eq!((actor.body.target_x, actor.body.target_y), (3, 3));
+        assert_eq!(actor.body.facing, Direction::DownRight);
+    }
+
+    #[test]
+    fn autonomous_movement_waits_while_the_main_event_runs() {
+        let (event, mut actor) = mover(2, 2, MOVE_TYPE_RANDOM, 0);
+        let (m, t) = floor();
+        let tiles = MapCollision::new(&m, &t);
+        let context = context(&tiles, (8, 8));
+        for _ in 0..30 {
+            actor.tick(&event.pages[0], &context, &mut DetachedHost, false);
+        }
+        assert!(!actor.body.is_moving);
+        actor.tick(&event.pages[0], &context, &mut DetachedHost, true);
+        assert!(actor.body.is_moving, "the timer kept counting");
+    }
+
+    #[test]
+    fn route_frequencies_gate_custom_routes_but_not_forced_ones() {
+        // A custom route at frequency 1 waits 20 frames after each turn.
+        let (mut event, mut actor) = walker(2, 2, vec![cmd(9, &[]), cmd(10, &[])], ROUTE_REPEAT);
+        event.pages[0].movement_settings = [3, 3, 1];
+        actor.page = None;
+        actor.show_page(Some(0), event.pages.first());
+        run(&mut actor, &event, (8, 8), 21);
+        assert_eq!(actor.body.facing, Direction::Left);
+        run(&mut actor, &event, (8, 8), 20);
+        assert_eq!(actor.body.facing, Direction::Left);
+        run(&mut actor, &event, (8, 8), 1);
+        assert_eq!(actor.body.facing, Direction::Right);
+        // A forced route runs every frame whatever the page's frequency.
+        actor.force_route(MovementRoute {
+            unknown: [0; 5],
+            flags: 0,
+            commands: vec![cmd(11, &[]), cmd(8, &[])],
+        });
+        run(&mut actor, &event, (8, 8), 1);
+        assert_eq!(actor.body.facing, Direction::Up);
+        run(&mut actor, &event, (8, 8), 1);
+        assert_eq!(actor.body.facing, Direction::Down);
     }
 }

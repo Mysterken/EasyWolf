@@ -77,6 +77,12 @@ pub fn decode_shift_jis(bytes: &[u8]) -> String {
     WolfString::decode(bytes, WolfEncoding::ShiftJis).0
 }
 
+/// Encodes `text` as Shift-JIS (`CP932`); characters it cannot hold become
+/// numeric character references, as `encoding_rs` writes them.
+pub fn encode_shift_jis(text: &str) -> Vec<u8> {
+    SHIFT_JIS.encode(text).0.into_owned()
+}
+
 /// Decodes UTF-8 bytes, stripping a single trailing null terminator if present.
 pub fn decode_utf8(bytes: &[u8]) -> String {
     WolfString::decode(bytes, WolfEncoding::Utf8).0
