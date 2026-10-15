@@ -56,5 +56,5 @@ pub use string_command::{
 };
 pub use system_info::{GAME_EXE_VERSION, SYSTEM_WINDOW_ACTIVE, SystemInfo};
 pub use text_codes::{Align, ExpandedText, LayoutCode, TextLine, TextSpan};
-pub use transition::Transition;
+pub use transition::{ScreenTransition, Transition, TransitionOverlay};
 pub use variables::{CommonSelf, CommonSelves, EventScope, VarRef, VariableStore};

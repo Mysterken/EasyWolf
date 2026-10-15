@@ -5,8 +5,9 @@
 //! transfers (130), key input (123), pictures (150), picture effects (290),
 //! information reads (124: the leader's position, the playing BGM, picture
 //! state), background music (140), the screen color tone (151), the
-//! party's sprites (270), transition settings (160), move routes (201),
-//! waits for every move route (202) and reading saved variables (221).
+//! party's sprites (270), transition settings (160) and transitions (161,
+//! 162), erasing events (173), move routes (201), waits for every move
+//! route (202) and reading saved variables (221).
 //!
 //! Branches are flat command runs, nested by `branch_depth`. A condition or
 //! choice at depth `d` is followed, at depth `d`, by its case markers (`401`
@@ -54,7 +55,7 @@ use crate::string_command::{
     encode_file, may_save_to, run_special_command,
 };
 use crate::text_codes::{ExpandedText, expand, expand_regex_values, expand_values};
-use crate::transition::Transition;
+use crate::transition::{ScreenTransition, Transition};
 use crate::variables::{
     COMMON_SELF_STRINGS, CommonSelf, CommonSelves, Comparison, EventScope, VarRef, VariableStore,
 };
@@ -118,6 +119,11 @@ pub const OPCODE_SCREEN_TONE: u32 = 151;
 pub const OPCODE_PARTY: u32 = 270;
 /// Command 160: set how later screen transitions are drawn.
 pub const OPCODE_TRANSITION: u32 = 160;
+/// Command 161, "Prepare Transition (Stop Screen)": freeze the screen.
+pub const OPCODE_PREPARE_TRANSITION: u32 = 161;
+/// Command 162, "Execute Transition": fade from the frozen screen to the
+/// scene.
+pub const OPCODE_EXECUTE_TRANSITION: u32 = 162;
 /// Command 201: give a character a move route.
 pub const OPCODE_MOVE_ROUTE: u32 = 201;
 /// Command 202: wait until no character runs a move route of command 201.
@@ -166,6 +172,8 @@ pub const OPCODE_LOOP_BREAK: u32 = 171;
 pub const OPCODE_LOOP_CONTINUE: u32 = 176;
 /// Command 172: abort the running event (a common event returns to its caller).
 pub const OPCODE_ABORT: u32 = 172;
+/// Command 173: erase a map event, at once or fading out (Game.exe; see [`erase_command`]).
+pub const OPCODE_ERASE_EVENT: u32 = 173;
 /// Command 179: loop `int_args[0]` times.
 pub const OPCODE_LOOP_COUNT: u32 = 179;
 /// Command 180: wait `int_args[0]` ticks.
@@ -278,6 +286,9 @@ pub struct EventWorld {
     pub bgm_change: Option<BgmChange>,
     /// How screen transitions are drawn (command 160).
     pub transition: Transition,
+    /// The screen frozen or fading (commands 161 / 162), ticked by the
+    /// [`crate::EventRunner`] after the windows.
+    pub screen_transition: ScreenTransition,
     /// The save files command 221 reads, installed by the host.
     pub saves: Saves,
     /// Routes given by command 201, not yet applied by the
@@ -305,6 +316,20 @@ pub struct EventWorld {
     /// the [`crate::EventRunner`] when the map loads (122's special
     /// commands look them up).
     pub map_event_names: Vec<(u32, String)>,
+    /// Erases command 173 asked for, oldest first, applied by the
+    /// [`crate::EventRunner`] before anything reads them.
+    pub erase_requests: Vec<EraseRequest>,
+}
+
+/// A map event command 173 erases.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EraseRequest {
+    pub event_id: u32,
+    /// Frames of the fade; 0 erases on the next map update.
+    pub frames: i32,
+    /// For the running event itself, the map it runs on: the erase is
+    /// dropped when another map is shown.
+    pub map_id: Option<u32>,
 }
 
 /// System string 33, "[RO] Playing BGM File".
@@ -773,6 +798,10 @@ impl EventInterpreter {
             event.wait -= 1;
             return None;
         }
+        // A transition with "(Wait)" holds every interpreter.
+        if world.screen_transition.holds_events(&world.transition) {
+            return None;
+        }
         if let Some(target) = event.route_wait {
             let pending = world.move_routes.iter().any(|m| m.target == target);
             if pending || world.routes_running.contains(&target) {
@@ -803,6 +832,7 @@ impl EventInterpreter {
             party,
             bgm_change,
             transition,
+            screen_transition,
             saves,
             move_routes,
             routes_running: _,
@@ -812,6 +842,7 @@ impl EventInterpreter {
             strings,
             text_input,
             map_event_names,
+            erase_requests,
         } = world;
         // A message dismissed this call (or closed by `answer_prompt`) stays
         // up if a choice follows it.
@@ -1033,6 +1064,19 @@ impl EventInterpreter {
                     }
                     false
                 }
+                OPCODE_PREPARE_TRANSITION | OPCODE_EXECUTE_TRANSITION => {
+                    let started = if command.command_type == OPCODE_PREPARE_TRANSITION {
+                        screen_transition.prepare()
+                    } else {
+                        screen_transition.execute(transition)
+                    };
+                    if !started {
+                        // A transition is drawing: run it again next frame.
+                        frame.pc = at;
+                    }
+                    // The turn ends, as after command 160.
+                    return None;
+                }
                 OPCODE_TRANSITION => match transition_command(command, &scope) {
                     Some((kind, frames, wait)) => {
                         transition.set(kind, frames, wait);
@@ -1113,6 +1157,28 @@ impl EventInterpreter {
                     frame.pc = commands.len();
                     true
                 }
+                OPCODE_ERASE_EVENT => match erase_command(command, &scope) {
+                    Some(EraseTarget::Other(request)) => {
+                        erase_requests.extend(request);
+                        // The original moves past the command; the turn ends.
+                        return None;
+                    }
+                    Some(EraseTarget::This(request)) => {
+                        erase_requests.push(request);
+                        // The end marker, as command 172 runs it.
+                        frame.pc = commands.len();
+                        true
+                    }
+                    Some(EraseTarget::NoEvent) => {
+                        // No map event to erase: Game.exe leaves the command
+                        // to run again next frame (and shows an error when a
+                        // common event runs it).
+                        frame.pc = at;
+                        report(&mut self.unsupported, &mut self.reported, command, location);
+                        return None;
+                    }
+                    None => false,
+                },
                 OPCODE_JUMP_TO_LABEL => match find_label(command, &commands, &scope, databases) {
                     Some(target) => {
                         frame
@@ -2476,6 +2542,50 @@ fn route_target(id: i32, running: EventScope) -> Option<RouteTarget> {
         -1 => (running.event_id != NO_MAP_EVENT).then_some(RouteTarget::Event(running.event_id)),
         _ => u32::try_from(id).ok().map(RouteTarget::Event),
     }
+}
+
+/// What a command 173 erases.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EraseTarget {
+    /// The map event running the command.
+    This(EraseRequest),
+    /// The map event the target names, if it is one (`None`: a negative
+    /// ID, which names none).
+    Other(Option<EraseRequest>),
+    /// The running event itself, when no map event runs it.
+    NoEvent,
+}
+
+/// Command 173 "Erase Event" (Game.exe ): `[target,
+/// frames]`. A literal target of -1 or below is the running event; any other target is resolved as a
+/// reference and names a map event of the current map. `frames` is
+/// resolved too, a negative count reading as 0.
+fn erase_command(command: &EventCommand, scope: &Scope<'_>) -> Option<EraseTarget> {
+    let &raw = command.int_args.first()?;
+    let frames = command
+        .int_args
+        .get(1)
+        .map_or(0, |&frames| scope.get_int(frames).max(0));
+    if raw <= -1 {
+        let running = scope.event;
+        return Some(if running.event_id == NO_MAP_EVENT {
+            EraseTarget::NoEvent
+        } else {
+            EraseTarget::This(EraseRequest {
+                event_id: running.event_id,
+                frames,
+                map_id: Some(running.map_id),
+            })
+        });
+    }
+    let request = u32::try_from(scope.get_int(raw))
+        .ok()
+        .map(|event_id| EraseRequest {
+            event_id,
+            frames,
+            map_id: None,
+        });
+    Some(EraseTarget::Other(request))
 }
 
 /// Command 221 (Game.exe): `[dest, file, var, flags]`. `file`
@@ -5091,6 +5201,7 @@ mod tests {
                 page,
                 trigger: 1,
                 range: (2, 0),
+                erased: false,
             }),
         };
         MapInfo {
@@ -5467,5 +5578,74 @@ mod tests {
         // No common events: the clamp gives -1, and `% 500000` 499999.
         assert_eq!(reserve_target(600_101, None, 0), CommonEvent(499_999));
         assert_eq!(reserve_target(i32::MAX, Some(1), 3), CommonEvent(2));
+    }
+
+    #[test]
+    fn erase_event_targets_and_frames() {
+        // `173 [V0, V1]`: the target and frames resolve; negative frames
+        // count as 0; the turn ends after an erase of another event.
+        let mut world = EventWorld::default();
+        world.variables.globals.insert(0, 12);
+        world.variables.globals.insert(1, -5);
+        let mut interpreter = EventInterpreter::new();
+        interpreter.start(
+            SCOPE,
+            &[
+                command(OPCODE_ERASE_EVENT, &[2_000_000, 2_000_001]),
+                command(OPCODE_ERASE_EVENT, &[2_000_001, 4]),
+                command(OPCODE_ERASE_EVENT, &[-1, 30]),
+                add(0, 1),
+            ],
+        );
+        assert_eq!(interpreter.resume(NONE, &mut world), None);
+        assert_eq!(
+            world.erase_requests,
+            [EraseRequest {
+                event_id: 12,
+                frames: 0,
+                map_id: None
+            }]
+        );
+        // A negative resolved target names no event.
+        assert_eq!(interpreter.resume(NONE, &mut world), None);
+        assert_eq!(world.erase_requests.len(), 1);
+        // -1 is the running event, which ends there.
+        assert_eq!(
+            interpreter.resume(NONE, &mut world),
+            Some(InterpreterSignal::Completed)
+        );
+        assert_eq!(
+            world.erase_requests[1],
+            EraseRequest {
+                event_id: SCOPE.event_id,
+                frames: 30,
+                map_id: Some(SCOPE.map_id)
+            }
+        );
+        assert_eq!(v(&world, 0), 12, "ended before the 121");
+    }
+
+    #[test]
+    fn erasing_itself_without_a_map_event_holds_the_command() {
+        // A common event a trigger started has no map event (is
+        // -1): Game.exe runs the command again each frame.
+        let erase = test_common_event(4, "Erase", 0, 0, None, vec![command(173, &[-1, 0])]);
+        let events = CommonEvents::new(&[erase]);
+        let mut world = EventWorld {
+            common_events: events.clone(),
+            ..EventWorld::default()
+        };
+        let mut interpreter = EventInterpreter::new();
+        let scope = EventScope {
+            map_id: 1,
+            event_id: NO_MAP_EVENT,
+        };
+        interpreter.start_common(scope, events.get(4).unwrap());
+        for _ in 0..3 {
+            assert_eq!(interpreter.resume(NONE, &mut world), None);
+        }
+        assert!(interpreter.is_running());
+        assert!(world.erase_requests.is_empty());
+        assert_eq!(interpreter.take_unsupported().len(), 1, "reported once");
     }
 }

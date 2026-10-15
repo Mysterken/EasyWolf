@@ -211,11 +211,50 @@ impl EventRunner {
 
     /// The page `event` currently shows, if any.
     pub fn active_page<'e>(&self, event: &'e WolfMapEvent) -> Option<&'e WolfEventPage> {
-        event.pages.get(active_page_index(
-            event,
-            &self.world.variables,
-            self.map_id,
-        )?)
+        event.pages.get(self.shown_page_index(event)?)
+    }
+
+    /// Index of the page `event` shows: the highest whose conditions hold
+    /// ([`active_page_index`]), except for an event command 173 reached: one being erased keeps the page it showed (adjusted version
+    /// 323 or more,: no page switch while), an
+    /// erased one shows none until the map loads.
+    pub fn shown_page_index(&self, event: &WolfMapEvent) -> Option<usize> {
+        match self.actor_of(event) {
+            Some(actor) if actor.is_erasing() => actor.page,
+            _ => active_page_index(event, &self.world.variables, self.map_id),
+        }
+    }
+
+    /// The actor of `event`, found by its ID.
+    fn actor_of(&self, event: &WolfMapEvent) -> Option<&EventActor> {
+        self.actors
+            .iter()
+            .find(|actor| actor.event_id == Some(event.id))
+    }
+
+    /// Whether event `index` may start or be marked: not reached by
+    /// command 173 (Game.exe tests in every trigger check, 's command 211 marks and the parallel page).
+    fn may_start(&self, index: usize) -> bool {
+        self.actors
+            .get(index)
+            .is_none_or(|actor| !actor.is_erasing())
+    }
+
+    /// Applies the erases command 173 asked for (Game.exe writes the event
+    /// at once; nothing reads it before these are applied): a map event of
+    /// the current map starts fading ([`EventActor::erase`]). A request for
+    /// the running event's own map that is no longer shown is dropped.
+    fn apply_erase_requests(&mut self, events: &[WolfMapEvent]) {
+        for request in std::mem::take(&mut self.world.erase_requests) {
+            if request.map_id.is_some_and(|map| map != self.map_id) {
+                continue;
+            }
+            if let Some(index) = events.iter().position(|event| event.id == request.event_id)
+                && let Some(actor) = self.actors.get_mut(index)
+            {
+                actor.erase(request.frames);
+            }
+        }
     }
 
     /// Places one actor per event of a newly loaded map at its map position,
@@ -254,9 +293,11 @@ impl EventRunner {
         if self.marks.len() != events.len() {
             self.marks = vec![false; events.len()];
         }
-        for (actor, event) in self.actors.iter_mut().zip(events) {
-            let index = active_page_index(event, &self.world.variables, self.map_id);
-            actor.show_page(index, index.and_then(|i| event.pages.get(i)));
+        for (i, event) in events.iter().enumerate() {
+            let index = self.shown_page_index(event);
+            if let Some(actor) = self.actors.get_mut(i) {
+                actor.show_page(index, index.and_then(|i| event.pages.get(i)));
+            }
         }
     }
 
@@ -302,6 +343,7 @@ impl EventRunner {
                         page: actor.page.filter(|_| page.is_some()),
                         trigger: page.map_or(0, |p| p.trigger_type),
                         range: page.map_or((0, 0), |p| (p.contact_width, p.contact_height)),
+                        erased: actor.is_erased(),
                     }),
                 }
             })
@@ -335,7 +377,7 @@ impl EventRunner {
     ) -> Option<(EventBody, u8)> {
         let page = self.active_page(events.get(index)?)?;
         let actor = self.actors.get(index)?;
-        (triggers.contains(&page.trigger_type) && !actor.is_jumping())
+        (triggers.contains(&page.trigger_type) && !actor.is_jumping() && !actor.is_erasing())
             .then(|| (EventBody::new(actor.position(), page), page.trigger_type))
     }
 
@@ -418,8 +460,10 @@ impl EventRunner {
     /// checks where it stands (in the map update,
     /// adjusted version 340 or more).
     /// The map update's pass over the map events (→ per event, in map order): each
-    /// event moves ([`Self::move_actor`]), checks for the hero where it
-    /// stands (event touch), then runs its parallel page. Autonomous movement waits while the main event runs
+    /// event takes its erase step (command 173,
+    /// [`EventActor::step_erase`]), moves ([`Self::move_actor`]), checks
+    /// for the hero where it stands (event touch), then runs its
+    /// parallel page unless command 173 reached it. Autonomous movement waits while the main event runs
     /// (system variable 13) unless command 230 let events move. Returns the first map transfer a parallel page asked
     /// for.
     fn update_map_events(
@@ -435,17 +479,20 @@ impl EventRunner {
         let mut transfer = None;
         for (index, event) in events.iter().enumerate() {
             if index < self.actors.len() {
+                self.actors[index].step_erase();
                 self.move_actor(index, player, events, map, autonomous);
                 let at = self.actors[index].position();
                 self.mark_if_touching(events, map, player, index, at);
             }
             if let Some(page) = pages.iter().find(|page| page.event_id == event.id)
+                && self.may_start(index)
                 && let Some(signal) =
                     self.parallel_events
                         .run_page(page, control, &mut self.world, self.map_id)
             {
                 transfer.get_or_insert(signal);
             }
+            self.apply_erase_requests(events);
         }
         transfer
     }
@@ -462,10 +509,11 @@ impl EventRunner {
     /// further down the list waits for a touched one.
     pub fn find_marked_event(&self, events: &[WolfMapEvent]) -> Option<usize> {
         events.iter().enumerate().position(|(index, event)| {
-            self.marks.get(index).copied().unwrap_or(false)
-                || self
-                    .active_page(event)
-                    .is_some_and(|page| page.trigger_type == TRIGGER_AUTORUN)
+            self.may_start(index)
+                && (self.marks.get(index).copied().unwrap_or(false)
+                    || self
+                        .active_page(event)
+                        .is_some_and(|page| page.trigger_type == TRIGGER_AUTORUN))
         })
     }
 
@@ -481,13 +529,15 @@ impl EventRunner {
     /// index with its active page, and only if none is marked
     /// the first autorun common event whose condition holds. An autorun
     /// event's mark is not cleared when it starts, so it starts again each
-    /// time it ends while its page is shown. Events being erased are skipped (erasing is not modelled). The hero's
+    /// time it ends while its page is shown. Events command 173 reached are skipped. The hero's
     /// action-key and touch marks compete with these by map order, see
     /// [`Self::find_marked_event`].
     pub fn find_autorun_event(&self, events: &[WolfMapEvent]) -> Option<usize> {
-        events.iter().position(|event| {
-            self.active_page(event)
-                .is_some_and(|page| page.trigger_type == TRIGGER_AUTORUN)
+        events.iter().enumerate().position(|(index, event)| {
+            self.may_start(index)
+                && self
+                    .active_page(event)
+                    .is_some_and(|page| page.trigger_type == TRIGGER_AUTORUN)
         })
     }
 
@@ -495,8 +545,10 @@ impl EventRunner {
     fn parallel_pages<'e>(&self, events: &'e [WolfMapEvent]) -> Vec<ParallelPage<'e>> {
         events
             .iter()
-            .filter_map(|event| {
-                let index = active_page_index(event, &self.world.variables, self.map_id)?;
+            .enumerate()
+            .filter(|&(index, _)| self.may_start(index))
+            .filter_map(|(_, event)| {
+                let index = self.shown_page_index(event)?;
                 let page = event.pages.get(index)?;
                 (page.trigger_type == TRIGGER_PARALLEL).then_some(ParallelPage {
                     event_id: event.id,
@@ -532,7 +584,8 @@ impl EventRunner {
     ///    the press that closes a window never reaches the action key;
     /// 6. pictures advance ([`crate::picture::Pictures::tick`]), so a move
     ///    started this tick takes its first step this tick; then the screen
-    ///    tone and flash.
+    ///    tone and flash; then the transition of
+    ///    command 162 counts down.
     pub fn tick(
         &mut self,
         player: &mut Player,
@@ -566,7 +619,9 @@ impl EventRunner {
             control
         };
         let signal = self.run_main_event(main_control, player, events);
+        self.apply_erase_requests(events);
         let common_parallel = self.parallel.tick(control, &mut self.world, self.map_id);
+        self.apply_erase_requests(events);
         let background = map_parallel.or(common_parallel);
         self.start_move_routes(events);
         self.apply_start_requests(events);
@@ -584,6 +639,8 @@ impl EventRunner {
         self.world.routes_running = self.routes_running(events);
         self.world.pictures.tick();
         self.world.screen_tone.tick();
+        // The transition countdown after the windows.
+        self.world.screen_transition.tick();
         match signal {
             Some(InterpreterSignal::MapTransfer { .. }) => signal,
             _ => background.or(signal),
@@ -651,6 +708,7 @@ impl EventRunner {
         player: &Player,
         events: &[WolfMapEvent],
     ) -> Option<Option<InterpreterSignal>> {
+        self.apply_erase_requests(events);
         self.apply_start_requests(events);
         if let Some(id) = self.world.reserved_common_event.take() {
             let hero_triggers = [
@@ -697,12 +755,13 @@ impl EventRunner {
     }
 
     /// The marks command 211 asked for: each named map event that shows a
-    /// page (a page's command list always holds Game.exe's end marker;
-    /// erasing is not modelled) is marked to start.
+    /// page (a page's command list always holds Game.exe's end marker) and
+    /// is not being erased is marked to start.
     fn apply_start_requests(&mut self, events: &[WolfMapEvent]) {
         for id in std::mem::take(&mut self.world.start_requests) {
             if let Some(index) = events.iter().position(|event| event.id == id)
                 && self.active_page(&events[index]).is_some()
+                && self.may_start(index)
             {
                 self.mark(index);
             }
@@ -2363,5 +2422,181 @@ mod tests {
             shown("Auto")
         );
         assert_eq!(runner.actors[0].body.facing, Direction::Left);
+    }
+
+    /// Command 121 adding `by` to `V[n]`.
+    fn add(n: i32, by: i32) -> wolf_parsers::EventCommand {
+        command(121, &[2_000_000 + n, by, 0, 0x100])
+    }
+
+    #[test]
+    fn erased_events_fade_out_stop_starting_and_come_back_on_map_load() {
+        // Event 3 erases event 7 over 4 frames (`173 [7, 4]`).
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let events = [
+            visible(test_event(
+                3,
+                4,
+                5,
+                TRIGGER_ACTION_KEY,
+                vec![command(173, &[7, 4]), command(211, &[7])],
+            )),
+            visible(test_event(
+                7,
+                5,
+                4,
+                TRIGGER_ACTION_KEY,
+                vec![message("Seven")],
+            )),
+        ];
+        let mut runner = runner_with(&[]);
+        runner.reset_actors(&events);
+        let mut player = Player::new(4, 4);
+        assert_eq!(talk(&mut runner, &mut player, &events, &world), None);
+        assert!(runner.actors[1].is_erasing());
+        assert_eq!(runner.actors[1].opacity, 255, "4 · 255 / 4");
+        // The map update of each later frame steps the fade
+        // (`start · remaining / total`); 211 marks nothing meanwhile.
+        let idle = held(None, false);
+        let mut opacities = Vec::new();
+        for _ in 0..4 {
+            runner.tick(&mut player, &idle, &events, &world);
+            opacities.push(runner.actors[1].opacity);
+        }
+        assert_eq!(opacities, [191, 127, 63, 0]);
+        assert!(!runner.is_busy(), "211 marked nothing");
+        assert!(runner.active_page(&events[1]).is_some(), "still shown");
+        assert!(runner.solid_event_tiles(&events).contains(&(5, 4)));
+        // Facing it, the action key starts nothing.
+        player.facing = Direction::Right;
+        let start = |runner: &mut EventRunner, player: &mut Player| {
+            runner.tick(player, &idle, &events, &world);
+            talk(runner, player, &events, &world)
+        };
+        assert!(runner.actors[1].is_erasing() && !runner.actors[1].is_erased());
+        assert_eq!(start(&mut runner, &mut player), None);
+        assert!(!runner.is_busy());
+        // At 0 the next map update erased it: no page, not solid.
+        assert!(runner.actors[1].is_erased());
+        assert_eq!(runner.active_page(&events[1]), None);
+        assert!(!runner.solid_event_tiles(&events).contains(&(5, 4)));
+        assert_eq!(start(&mut runner, &mut player), None);
+        // Loading the map again brings it back.
+        runner.reset_actors(&events);
+        assert!(!runner.actors[1].is_erasing());
+        runner.tick(&mut player, &idle, &events, &world);
+        assert_eq!(
+            talk(&mut runner, &mut player, &events, &world),
+            shown("Seven")
+        );
+    }
+
+    #[test]
+    fn events_erasing_themselves_end_and_never_restart() {
+        // An autorun event erasing itself at once (`173 [-1, 0]`): the event
+        // ends there, its opacity is 0 at once, and it is not
+        // started again while its page holds.
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let events = [visible(test_event(
+            3,
+            1,
+            1,
+            TRIGGER_AUTORUN,
+            vec![add(1, 1), command(173, &[-1, 0]), add(2, 1)],
+        ))];
+        let mut runner = runner_with(&[]);
+        runner.reset_actors(&events);
+        let mut player = Player::new(4, 4);
+        let idle = held(None, false);
+        assert_eq!(
+            runner.tick(&mut player, &idle, &events, &world),
+            Some(InterpreterSignal::Completed)
+        );
+        assert_eq!((v(&runner, 1), v(&runner, 2)), (1, 0), "ended at 173");
+        assert_eq!(runner.actors[0].opacity, 0);
+        for _ in 0..5 {
+            runner.tick(&mut player, &idle, &events, &world);
+        }
+        assert_eq!(v(&runner, 1), 1, "never restarted");
+        assert!(runner.actors[0].is_erased());
+    }
+
+    #[test]
+    fn erasing_stops_a_parallel_page() {
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        // Event 3 counts each frame and erases itself on its third pass.
+        let events = [test_event(
+            3,
+            1,
+            1,
+            TRIGGER_PARALLEL,
+            vec![
+                add(1, 1),
+                command(111, &[1, 2_000_001, 3, 2]),
+                at(0, command(401, &[1])),
+                at(1, command(173, &[-1, 2])),
+                at(1, command(0, &[])),
+                at(0, command(499, &[])),
+            ],
+        )];
+        let mut runner = runner_with(&[]);
+        runner.reset_actors(&events);
+        let mut player = Player::new(4, 4);
+        for _ in 0..8 {
+            runner.tick(&mut player, &held(None, false), &events, &world);
+        }
+        assert_eq!(v(&runner, 1), 3, "no pass after the erase");
+        assert!(runner.actors[0].is_erased());
+    }
+
+    #[test]
+    fn transitions_freeze_then_fade_holding_waiting_events() {
+        // 160 sets 3 frames with "(Wait)" (bit 16), 161 freezes, 162 fades:
+        // each ends the turn; the event idles until the fade has ended.
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let events = [test_event(
+            3,
+            1,
+            1,
+            TRIGGER_AUTORUN,
+            vec![
+                command(160, &[-1, 0x1_0003]),
+                command(161, &[]),
+                command(162, &[]),
+                add(1, 1),
+                command(173, &[-1, 0]),
+            ],
+        )];
+        let mut runner = runner_with(&[]);
+        runner.reset_actors(&events);
+        let mut player = Player::new(4, 4);
+        let idle = held(None, false);
+        let mut states = Vec::new();
+        for _ in 0..7 {
+            let signal = runner.tick(&mut player, &idle, &events, &world);
+            let screen = runner.world.screen_transition;
+            states.push((
+                screen.frozen,
+                screen.overlay().map(|o| o.alpha),
+                v(&runner, 1),
+                signal == Some(InterpreterSignal::Completed),
+            ));
+        }
+        assert_eq!(
+            states,
+            [
+                (false, None, 0, false),     // 160
+                (true, None, 0, false),      // 161: frozen
+                (false, Some(85), 0, false), // 162: drawn 1 of 3
+                (false, Some(0), 0, false),  // held
+                (false, None, 0, false),     // held; the fade ends
+                (false, None, 1, true),      // goes on
+                (false, None, 1, false),
+            ]
+        );
     }
 }
