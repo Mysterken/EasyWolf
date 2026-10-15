@@ -1,5 +1,7 @@
 //! Desktop audio through `rodio`: sound effects and looping background
-//! music (Ogg, or MIDI through a SoundFont) from the game's `Data` directory.
+//! music and sounds (Ogg, or MIDI through a SoundFont) from the game's
+//! `Data` directory. Fades come from [`wolf_core::AudioMixer`] as sink
+//! volumes.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -32,6 +34,11 @@ struct Output {
     _stream: OutputStream,
     handle: OutputStreamHandle,
     bgm: RefCell<Option<Sink>>,
+    /// One looping sink per BGS channel.
+    bgs: RefCell<HashMap<i32, Sink>>,
+    /// Sound effects still playing, with their channel, so a stop can
+    /// reach them.
+    sounds: RefCell<Vec<(i32, Sink)>>,
 }
 
 /// Plays audio on the default output device, or nothing when there is none
@@ -58,6 +65,8 @@ impl DesktopAudio {
                 _stream: stream,
                 handle,
                 bgm: RefCell::new(None),
+                bgs: RefCell::new(HashMap::new()),
+                sounds: RefCell::new(Vec::new()),
             }),
             Err(error) => {
                 eprintln!("warning: no audio output ({error}); running silent");
@@ -135,7 +144,33 @@ impl DesktopAudio {
                 }
             }
         };
-        Some(Box::new(source.amplify(bgm.volume).speed(bgm.pitch)))
+        let source = source.amplify(bgm.volume).speed(bgm.pitch);
+        let source: BgmSource = match u64::try_from(bgm.start) {
+            Ok(ms @ 1..) if !is_midi(&bgm.file) => {
+                Box::new(source.skip_duration(std::time::Duration::from_millis(ms)))
+            }
+            _ => Box::new(source),
+        };
+        if bgm.pan == 0.0 || is_midi(&bgm.file) {
+            return Some(source);
+        }
+        let (left, right) = pan_gains(bgm.pan);
+        Some(Box::new(ChannelVolume::new(source, vec![left, right])))
+    }
+
+    /// A sink playing `bgm` looped on `output`, or `None` (reported).
+    fn music_sink(&self, output: &Output, bgm: &BgmTrack) -> Option<Sink> {
+        let source = self.bgm_source(bgm)?;
+        match Sink::try_new(&output.handle) {
+            Ok(sink) => {
+                sink.append(source);
+                Some(sink)
+            }
+            Err(error) => {
+                self.report(&bgm.file, &error.to_string());
+                None
+            }
+        }
     }
 
     /// The MIDI file at `relative` as a looping source. WOLF plays MIDI
@@ -213,8 +248,14 @@ impl AudioEngine for DesktopAudio {
             .amplify(sound.volume)
             .speed(sound.pitch);
         let panned = ChannelVolume::new(source, vec![left, right]);
-        if let Err(error) = output.handle.play_raw(panned) {
-            self.report(&sound.file, &error.to_string());
+        match Sink::try_new(&output.handle) {
+            Ok(sink) => {
+                sink.append(panned);
+                let mut sounds = output.sounds.borrow_mut();
+                sounds.retain(|(_, sink)| !sink.empty());
+                sounds.push((sound.channel, sink));
+            }
+            Err(error) => self.report(&sound.file, &error.to_string()),
         }
     }
 
@@ -223,15 +264,52 @@ impl AudioEngine for DesktopAudio {
             return;
         };
         self.stop_bgm();
-        let Some(source) = self.bgm_source(bgm) else {
+        *output.bgm.borrow_mut() = self.music_sink(output, bgm);
+    }
+
+    fn set_bgm_level(&self, level: f32) {
+        if let Some(output) = &self.output
+            && let Some(sink) = output.bgm.borrow().as_ref()
+        {
+            sink.set_volume(level);
+        }
+    }
+
+    fn play_bgs(&self, channel: i32, bgs: &BgmTrack) {
+        let Some(output) = &self.output else {
             return;
         };
-        match Sink::try_new(&output.handle) {
-            Ok(sink) => {
-                sink.append(source);
-                *output.bgm.borrow_mut() = Some(sink);
-            }
-            Err(error) => self.report(&bgm.file, &error.to_string()),
+        self.stop_bgs(channel);
+        if let Some(sink) = self.music_sink(output, bgs) {
+            output.bgs.borrow_mut().insert(channel, sink);
+        }
+    }
+
+    fn set_bgs_level(&self, channel: i32, level: f32) {
+        if let Some(output) = &self.output
+            && let Some(sink) = output.bgs.borrow().get(&channel)
+        {
+            sink.set_volume(level);
+        }
+    }
+
+    fn stop_bgs(&self, channel: i32) {
+        if let Some(output) = &self.output
+            && let Some(sink) = output.bgs.borrow_mut().remove(&channel)
+        {
+            sink.stop();
+        }
+    }
+
+    fn stop_sounds(&self, channel: Option<i32>) {
+        if let Some(output) = &self.output {
+            output.sounds.borrow_mut().retain(|(sound_channel, sink)| {
+                let stop = channel.is_none_or(|channel| channel == *sound_channel);
+                if stop {
+                    sink.stop();
+                }
+                !stop && !sink.empty()
+            });
         }
     }
 
@@ -274,12 +352,7 @@ mod tests {
     }
 
     fn sound(file: &str) -> SoundEffect {
-        SoundEffect {
-            file: file.to_owned(),
-            volume: 1.0,
-            pitch: 1.0,
-            pan: 0.0,
-        }
+        SoundEffect::from_percents(file.to_owned(), 100, 100, 0.0)
     }
 
     #[test]
@@ -295,11 +368,12 @@ mod tests {
         let audio = DesktopAudio::silent(None);
         assert!(!audio.has_output());
         audio.play_sound(&sound("SE/Nope.ogg"));
-        audio.play_bgm(&BgmTrack {
-            file: "BGM/Nope.ogg".to_owned(),
-            volume: 1.0,
-            pitch: 1.0,
-        });
+        audio.play_bgm(&track("BGM/Nope.ogg"));
+        audio.set_bgm_level(0.5);
+        audio.play_bgs(1, &track("BGS/Nope.ogg"));
+        audio.set_bgs_level(1, 0.5);
+        audio.stop_bgs(1);
+        audio.stop_sounds(None);
         audio.stop_bgm();
         assert!(audio.decode("SE/Nope.ogg", "SE").is_none());
         // A directory without the file, a non-audio file, and MIDI.
@@ -315,11 +389,7 @@ mod tests {
     }
 
     fn track(file: &str) -> BgmTrack {
-        BgmTrack {
-            file: file.to_owned(),
-            volume: 1.0,
-            pitch: 1.0,
-        }
+        BgmTrack::from_percents(file.to_owned(), 100, 100)
     }
 
     #[test]
@@ -412,11 +482,11 @@ mod tests {
         };
         let audio = DesktopAudio::silent(Some(dir));
         let source = audio
-            .bgm_source(&BgmTrack {
-                file: "SE/System_Get2_wolf.ogg".to_owned(),
-                volume: 0.5,
-                pitch: 2.0,
-            })
+            .bgm_source(&BgmTrack::from_percents(
+                "SE/System_Get2_wolf.ogg".to_owned(),
+                50,
+                200,
+            ))
             .expect("Ogg source");
         assert_eq!(source.total_duration(), None, "looped");
         assert!(source.take(44_100 * 2 * 5).count() == 44_100 * 2 * 5);

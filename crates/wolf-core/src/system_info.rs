@@ -64,6 +64,9 @@ const SETTING_DEFAULT_HITBOX: usize = 9;
 const SETTING_SPRITE_DIRECTIONS: usize = 1;
 /// `Game.dat` settings byte holding "Character Movement Direction" (4 or 8;, read by random moves and faces).
 const SETTING_MOVE_DIRECTIONS: usize = 2;
+/// Game.dat settings byte 39, read through by command 140: when
+/// 1, a sound's volume of 0 plays at 100 %.
+const SETTING_ZERO_VOLUME_IS_FULL: usize = 39;
 /// System variable 156 "Character Movement Unit".
 const SYSTEM_MOVEMENT_UNIT: u32 = 156;
 
@@ -94,6 +97,9 @@ pub struct SystemInfo {
     /// Diagonal sprites and movement directions (not system variables),
     /// for the characters' routes ([`crate::actor`]).
     pub character_settings: CharacterSettings,
+    /// Game.dat settings byte 39 is 1: command 140 plays a volume of 0 at
+    /// 100 % (not a system variable).
+    pub zero_volume_is_full: bool,
 }
 
 impl Default for SystemInfo {
@@ -115,6 +121,7 @@ impl Default for SystemInfo {
             // Provisional: Game.exe's values for settings bytes 1 and 2
             // before Game.dat is read are not confirmed.
             character_settings: CharacterSettings::default(),
+            zero_volume_is_full: false,
         }
     }
 }
@@ -147,6 +154,8 @@ impl SystemInfo {
                 directions: setting(SETTING_MOVE_DIRECTIONS)
                     .unwrap_or(defaults.character_settings.directions),
             },
+            zero_volume_is_full: setting(SETTING_ZERO_VOLUME_IS_FULL)
+                .map_or(defaults.zero_volume_is_full, |b| b == 1),
             ..defaults
         }
     }
@@ -237,6 +246,7 @@ mod tests {
                     diagonal_sprites: true,
                     directions: 8,
                 },
+                zero_volume_is_full: false,
             }
         );
     }

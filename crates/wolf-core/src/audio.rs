@@ -1,7 +1,15 @@
-//! Audio requests (sound effects and background music) and the platform
-//! trait that plays them. No audio I/O happens here.
+//! Audio requests (sound effects, background music and background sounds),
+//! the mixer that times them, and the platform trait that plays them. No
+//! audio I/O happens here.
+//!
+//! Command 140 (Game.exe ) asks for music (BGM),
+//! background sounds (BGS, one track per channel) and sound effects (SE).
+//! The [`AudioMixer`] carries them out on an [`AudioEngine`] frame by frame
+//! as Game.exe's sound object does (its frame update): music fades in and out over `fade + 1` frames, sound effects
+//! wait their delay, and stops reach a channel.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use crate::database::{Databases, DbAddress, DbCell, DbKind};
@@ -27,39 +35,75 @@ pub struct SoundEffect {
     pub pitch: f32,
     /// `-1.0` left to `1.0` right.
     pub pan: f32,
+    /// Frames before it plays (command 140 `int_args[1]` for sound
+    /// effects; the editor's "Delay"): 0 plays on the frame asked.
+    pub delay: u32,
+    /// The channel a stop names (command 140 `int_args[6]`; 0 by default).
+    pub channel: i32,
 }
 
 impl SoundEffect {
     /// The effect `file` at WOLF's `volume` / `pitch` percentages (gain up
-    /// to 2, speed 0.5 to 2) and `pan` (`-1.0` to `1.0`).
+    /// to 2, speed 0.5 to 2) and `pan` (`-1.0` to `1.0`), at once on
+    /// channel 0.
     pub fn from_percents(file: String, volume: i32, pitch: i32, pan: f32) -> Self {
         Self {
             file,
             volume: percent(volume, 2.0),
             pitch: percent(pitch, 2.0).max(0.5),
             pan,
+            delay: 0,
+            channel: 0,
         }
     }
 }
 
-/// A looping background music track.
+/// A looping music track (BGM, or a BGS channel's sound).
 #[derive(Debug, Clone, PartialEq)]
 pub struct BgmTrack {
     pub file: String,
     pub volume: f32,
     pub pitch: f32,
+    /// `-1.0` left to `1.0` right (command 140 `int_args[7]`; the editor
+    /// notes it does nothing for MIDI).
+    pub pan: f32,
+    /// Where playback starts, in ms (ticks for MIDI; `int_args[3]`).
+    pub start: i32,
 }
 
-/// A change of background music asked for by an event (command 140), for
-/// the host to carry out. Percentages as the command gives them.
+impl BgmTrack {
+    /// `file` at WOLF's `volume` / `pitch` percentages (gain and speed up
+    /// to 4), centered, from its start.
+    pub fn from_percents(file: String, volume: i32, pitch: i32) -> Self {
+        Self {
+            file,
+            volume: percent(volume, 4.0),
+            pitch: percent(pitch, 4.0),
+            pan: 0.0,
+            start: 0,
+        }
+    }
+}
+
+/// A music change asked for by an event (command 140) for the BGM or a BGS
+/// channel. Percentages as the command gives them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BgmChange {
     Play {
         file: String,
         volume: i32,
         pitch: i32,
+        /// Fade-in frames (`int_args[1]`); the fade takes `fade + 1`
+        /// frames.
+        fade: i32,
+        /// `int_args[3]`, ms (MIDI: ticks).
+        start: i32,
+        /// `int_args[7]`, -255 left .. 255 right.
+        pan: i32,
     },
-    Stop,
+    /// Row -1 (`0xFFFF` in the header): fade out over `fade + 1` frames,
+    /// then stop.
+    Stop { fade: i32 },
 }
 
 impl BgmChange {
@@ -70,23 +114,61 @@ impl BgmChange {
                 file,
                 volume,
                 pitch,
+                start,
+                pan,
+                ..
             } => Some(BgmTrack {
-                file: file.clone(),
-                volume: percent(*volume, 4.0),
-                pitch: percent(*pitch, 4.0),
+                pan: pan_factor(*pan),
+                start: *start,
+                ..BgmTrack::from_percents(file.clone(), *volume, *pitch)
             }),
-            Self::Stop => None,
+            Self::Stop { .. } => None,
+        }
+    }
+
+    /// The frames of the fade (`int_args[1]`).
+    pub fn fade(&self) -> i32 {
+        match self {
+            Self::Play { fade, .. } | Self::Stop { fade } => *fade,
         }
     }
 }
 
+/// What command 140 asks of the sound object, besides sound effects to
+/// play ([`SoundEffect`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AudioRequest {
+    /// Play or stop the BGM.
+    Bgm(BgmChange),
+    /// Play or stop BGS channel `channel` (`int_args[8]`, 0 by default; a
+    /// stop on -1 stops every channel).
+    Bgs { channel: i32, change: BgmChange },
+    /// Stop the sound effects of `channel` (-1: all) after `delay` frames.
+    StopSounds { channel: i32, delay: u32 },
+}
+
+/// WOLF's pan, -255 (left) .. 255 (right), as `-1.0 ..= 1.0`.
+pub fn pan_factor(pan: i32) -> f32 {
+    (pan as f32 / 255.0).clamp(-1.0, 1.0)
+}
+
 /// Plays audio for the engine. Implementations decide how (or whether);
-/// calls must not block.
+/// calls must not block. The music methods beyond the BGM's play / stop
+/// have no-op defaults, for engines that do not play them.
 pub trait AudioEngine {
     fn play_sound(&self, sound: &SoundEffect);
     /// Replaces the playing track (if any) with `bgm`, looping.
     fn play_bgm(&self, bgm: &BgmTrack);
     fn stop_bgm(&self);
+    /// The BGM's fade level, `0.0 ..= 1.0`, on top of its volume.
+    fn set_bgm_level(&self, _level: f32) {}
+    /// Replaces BGS channel `channel`'s track with `bgs`, looping.
+    fn play_bgs(&self, _channel: i32, _bgs: &BgmTrack) {}
+    /// BGS channel `channel`'s fade level.
+    fn set_bgs_level(&self, _channel: i32, _level: f32) {}
+    fn stop_bgs(&self, _channel: i32) {}
+    /// Stops the sound effects playing on `channel` (`None`: all).
+    fn stop_sounds(&self, _channel: Option<i32>) {}
 }
 
 /// An [`AudioEngine`] that plays nothing.
@@ -107,6 +189,14 @@ pub struct AudioLog {
     pub bgm: Option<BgmTrack>,
     /// Every track started, in order.
     pub bgm_history: Vec<BgmTrack>,
+    /// Every BGM fade level set, in order.
+    pub bgm_levels: Vec<f32>,
+    /// The BGS tracks playing, by channel.
+    pub bgs: BTreeMap<i32, BgmTrack>,
+    /// Every BGS fade level set, `(channel, level)`, in order.
+    pub bgs_levels: Vec<(i32, f32)>,
+    /// Every sound effect stop, by channel (`None`: all).
+    pub sound_stops: Vec<Option<i32>>,
 }
 
 /// An [`AudioEngine`] that plays nothing and records every request; clones
@@ -140,6 +230,273 @@ impl AudioEngine for RecordingAudio {
     fn stop_bgm(&self) {
         self.log.borrow_mut().bgm = None;
     }
+
+    fn set_bgm_level(&self, level: f32) {
+        self.log.borrow_mut().bgm_levels.push(level);
+    }
+
+    fn play_bgs(&self, channel: i32, bgs: &BgmTrack) {
+        self.log.borrow_mut().bgs.insert(channel, bgs.clone());
+    }
+
+    fn set_bgs_level(&self, channel: i32, level: f32) {
+        self.log.borrow_mut().bgs_levels.push((channel, level));
+    }
+
+    fn stop_bgs(&self, channel: i32) {
+        self.log.borrow_mut().bgs.remove(&channel);
+    }
+
+    fn stop_sounds(&self, channel: Option<i32>) {
+        self.log.borrow_mut().sound_stops.push(channel);
+    }
+}
+
+/// A fade of a music channel's level: `from + (to − from) · step / total`
+/// after each frame's step.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Fade {
+    from: f32,
+    to: f32,
+    step: i32,
+    total: i32,
+}
+
+impl Fade {
+    fn level(&self) -> f32 {
+        let total = self.total.max(1) as f32;
+        self.from + (self.to - self.from) * self.step as f32 / total
+    }
+}
+
+/// A playing music channel (the BGM or one BGS channel).
+#[derive(Debug, Clone, PartialEq)]
+struct Music {
+    track: BgmTrack,
+    level: f32,
+    fade: Option<Fade>,
+    /// Fading out to a stop.
+    stopping: bool,
+}
+
+/// Which music channel a call is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Channel {
+    Bgm,
+    Bgs(i32),
+}
+
+impl Channel {
+    fn play(self, engine: &dyn AudioEngine, track: &BgmTrack) {
+        match self {
+            Self::Bgm => engine.play_bgm(track),
+            Self::Bgs(channel) => engine.play_bgs(channel, track),
+        }
+    }
+
+    fn set_level(self, engine: &dyn AudioEngine, level: f32) {
+        match self {
+            Self::Bgm => engine.set_bgm_level(level),
+            Self::Bgs(channel) => engine.set_bgs_level(channel, level),
+        }
+    }
+
+    fn stop(self, engine: &dyn AudioEngine) {
+        match self {
+            Self::Bgm => engine.stop_bgm(),
+            Self::Bgs(channel) => engine.stop_bgs(channel),
+        }
+    }
+}
+
+/// A sound effect, or a stop, waiting for its delay.
+#[derive(Debug, Clone, PartialEq)]
+enum Cue {
+    Play(SoundEffect),
+    Stop(i32),
+}
+
+/// Times the requests of command 140 and carries them out on an
+/// [`AudioEngine`] (Game.exe's sound object ).
+///
+/// - Music: a track equal to the one playing is not started
+///   again. Another track starts at level 0 and fades in over `fade + 1`
+///   frames, the first step on the frame
+///   asked; a stop fades the level out the same way, then stops. The level
+///   is linear (provisional: the volume step's operands are not
+///   all confirmed). BGS channels (`int_args[8]`) are independent; a stop on
+///   channel -1 stops them all.
+/// - Sound effects (queue ): each
+///   frame plays those whose delay is 0, then counts the others down, so a
+///   delay of `n` plays `n` frames after the frame asked. A stop with a
+///   delay waits in the same queue; without one it stops at once.
+///
+/// Call [`Self::tick`] once per frame, after the frame's requests.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AudioMixer {
+    bgm: Option<Music>,
+    bgs: BTreeMap<i32, Music>,
+    queue: Vec<(u32, Cue)>,
+}
+
+impl AudioMixer {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The BGM playing (fading out included), if any.
+    pub fn bgm(&self) -> Option<&BgmTrack> {
+        self.bgm.as_ref().map(|music| &music.track)
+    }
+
+    /// The track of BGS channel `channel`, if any.
+    pub fn bgs(&self, channel: i32) -> Option<&BgmTrack> {
+        self.bgs.get(&channel).map(|music| &music.track)
+    }
+
+    /// Plays `track` as the BGM at full level at once, unless it is
+    /// already playing (map music).
+    pub fn play_bgm_now(&mut self, engine: &dyn AudioEngine, track: BgmTrack) {
+        Self::start(&mut self.bgm, Channel::Bgm, engine, track, 0);
+    }
+
+    /// Queues `sound` for its delay.
+    pub fn play_sound(&mut self, sound: SoundEffect) {
+        self.queue.push((sound.delay, Cue::Play(sound)));
+    }
+
+    /// Carries out `request`.
+    pub fn request(&mut self, engine: &dyn AudioEngine, request: AudioRequest) {
+        match request {
+            AudioRequest::Bgm(change) => {
+                Self::change(&mut self.bgm, Channel::Bgm, engine, &change);
+            }
+            AudioRequest::Bgs {
+                channel: -1,
+                change: change @ BgmChange::Stop { .. },
+            } => {
+                let channels: Vec<i32> = self.bgs.keys().copied().collect();
+                for channel in channels {
+                    self.change_bgs(engine, channel, &change);
+                }
+            }
+            AudioRequest::Bgs { channel, change } => self.change_bgs(engine, channel, &change),
+            AudioRequest::StopSounds { channel, delay: 0 } => {
+                engine.stop_sounds((channel != -1).then_some(channel));
+            }
+            AudioRequest::StopSounds { channel, delay } => {
+                self.queue.push((delay, Cue::Stop(channel)));
+            }
+        }
+    }
+
+    /// One frame: the sound effects whose delay is over play,
+    /// the others count down; each fade takes a step.
+    pub fn tick(&mut self, engine: &dyn AudioEngine) {
+        let mut waiting = Vec::with_capacity(self.queue.len());
+        for (delay, cue) in std::mem::take(&mut self.queue) {
+            match (delay, cue) {
+                (0, Cue::Play(sound)) => engine.play_sound(&sound),
+                (0, Cue::Stop(channel)) => engine.stop_sounds((channel != -1).then_some(channel)),
+                (delay, cue) => waiting.push((delay - 1, cue)),
+            }
+        }
+        self.queue = waiting;
+        Self::step(&mut self.bgm, Channel::Bgm, engine);
+        let channels: Vec<i32> = self.bgs.keys().copied().collect();
+        for channel in channels {
+            let mut slot = self.bgs.remove(&channel);
+            Self::step(&mut slot, Channel::Bgs(channel), engine);
+            if let Some(music) = slot {
+                self.bgs.insert(channel, music);
+            }
+        }
+    }
+
+    fn change_bgs(&mut self, engine: &dyn AudioEngine, channel: i32, change: &BgmChange) {
+        let mut slot = self.bgs.remove(&channel);
+        Self::change(&mut slot, Channel::Bgs(channel), engine, change);
+        if let Some(music) = slot {
+            self.bgs.insert(channel, music);
+        }
+    }
+
+    fn change(
+        slot: &mut Option<Music>,
+        channel: Channel,
+        engine: &dyn AudioEngine,
+        change: &BgmChange,
+    ) {
+        match change.track() {
+            Some(track) => Self::start(slot, channel, engine, track, change.fade()),
+            None => {
+                let Some(music) = slot.as_mut() else {
+                    return;
+                };
+                music.stopping = true;
+                music.fade = Some(Fade {
+                    from: music.level,
+                    to: 0.0,
+                    step: 0,
+                    total: change.fade().max(0).saturating_add(1),
+                });
+            }
+        }
+    }
+
+    fn start(
+        slot: &mut Option<Music>,
+        channel: Channel,
+        engine: &dyn AudioEngine,
+        track: BgmTrack,
+        fade: i32,
+    ) {
+        if let Some(music) = slot.as_mut()
+            && music.track == track
+            && !music.stopping
+        {
+            return;
+        }
+        let total = fade.max(0).saturating_add(1);
+        // A fade of one frame reaches its level on the frame asked.
+        let level = if total == 1 { 1.0 } else { 0.0 };
+        channel.play(engine, &track);
+        if level < 1.0 {
+            channel.set_level(engine, level);
+        }
+        *slot = Some(Music {
+            track,
+            level,
+            fade: (total > 1).then_some(Fade {
+                from: 0.0,
+                to: 1.0,
+                step: 0,
+                total,
+            }),
+            stopping: false,
+        });
+    }
+
+    fn step(slot: &mut Option<Music>, channel: Channel, engine: &dyn AudioEngine) {
+        let Some(music) = slot.as_mut() else {
+            return;
+        };
+        let Some(fade) = music.fade.as_mut() else {
+            return;
+        };
+        fade.step += 1;
+        music.level = fade.level();
+        let done = fade.step >= fade.total;
+        if done {
+            music.fade = None;
+        }
+        if done && music.stopping {
+            channel.stop(engine);
+            *slot = None;
+        } else {
+            channel.set_level(engine, music.level);
+        }
+    }
 }
 
 /// WOLF's percentages as factors: `percent / 100`, clamped to `0..=max`.
@@ -167,11 +524,7 @@ pub fn map_bgm(databases: &Databases, map_id: u32) -> Option<BgmTrack> {
     } else {
         return None;
     };
-    (!file.is_empty()).then(|| BgmTrack {
-        file,
-        volume: percent(volume, 4.0),
-        pitch: percent(pitch, 4.0),
-    })
+    (!file.is_empty()).then(|| BgmTrack::from_percents(file, volume, pitch))
 }
 
 /// The BGM list row map `map_id` plays, when its settings pick one from
@@ -263,6 +616,8 @@ mod tests {
                 file: "BGM/Field01_Juno.mid".to_owned(),
                 volume: 1.0,
                 pitch: 1.0,
+                pan: 0.0,
+                start: 0,
             })
         );
         // Map 1: list row 1 (110 %, 90 %).
@@ -272,6 +627,8 @@ mod tests {
                 file: "BGM/Battle.ogg".to_owned(),
                 volume: 1.1,
                 pitch: 0.9,
+                pan: 0.0,
+                start: 0,
             })
         );
         // Map 2: -1, no change; map 9: no row; no system database.
@@ -301,17 +658,8 @@ mod tests {
     fn recording_audio_shares_its_log() {
         let audio = RecordingAudio::new();
         let engine: Box<dyn AudioEngine> = Box::new(audio.clone());
-        let sound = SoundEffect {
-            file: "SE/a.ogg".to_owned(),
-            volume: 1.0,
-            pitch: 1.0,
-            pan: 0.0,
-        };
-        let track = BgmTrack {
-            file: "BGM/b.ogg".to_owned(),
-            volume: 0.8,
-            pitch: 1.0,
-        };
+        let sound = SoundEffect::from_percents("SE/a.ogg".to_owned(), 100, 100, 0.0);
+        let track = BgmTrack::from_percents("BGM/b.ogg".to_owned(), 80, 100);
         engine.play_sound(&sound);
         engine.play_bgm(&track);
         let log = audio.log();
@@ -322,5 +670,116 @@ mod tests {
         engine.stop_bgm();
         assert_eq!(audio.log().bgm, None);
         assert_eq!(audio.log().bgm_history, vec![track]);
+    }
+
+    fn play(file: &str, fade: i32) -> BgmChange {
+        BgmChange::Play {
+            file: file.to_owned(),
+            volume: 100,
+            pitch: 100,
+            fade,
+            start: 0,
+            pan: 0,
+        }
+    }
+
+    #[test]
+    fn music_fades_in_and_out_over_fade_plus_one_frames() {
+        let audio = RecordingAudio::new();
+        let mut mixer = AudioMixer::new();
+        // Fade 3: 4 steps, the first on the frame asked.
+        mixer.request(&audio, AudioRequest::Bgm(play("BGM/a.ogg", 3)));
+        for _ in 0..5 {
+            mixer.tick(&audio);
+        }
+        let log = audio.log();
+        assert_eq!(log.bgm.as_ref().map(|t| t.file.as_str()), Some("BGM/a.ogg"));
+        assert_eq!(log.bgm_levels, [0.0, 0.25, 0.5, 0.75, 1.0]);
+        // The same track again is not restarted.
+        mixer.request(&audio, AudioRequest::Bgm(play("BGM/a.ogg", 3)));
+        assert_eq!(audio.log().bgm_history.len(), 1);
+        // A stop over 1 frame: 2 steps, then the track stops.
+        mixer.request(&audio, AudioRequest::Bgm(BgmChange::Stop { fade: 1 }));
+        mixer.tick(&audio);
+        assert_eq!(audio.log().bgm_levels.last(), Some(&0.5));
+        assert!(audio.log().bgm.is_some());
+        mixer.tick(&audio);
+        assert_eq!(audio.log().bgm, None);
+        assert_eq!(mixer.bgm(), None);
+        // Without a fade a track plays at full level at once.
+        mixer.request(&audio, AudioRequest::Bgm(play("BGM/b.ogg", 0)));
+        mixer.tick(&audio);
+        assert_eq!(audio.log().bgm_levels.len(), 6, "no level set");
+        mixer.request(&audio, AudioRequest::Bgm(BgmChange::Stop { fade: 0 }));
+        mixer.tick(&audio);
+        assert_eq!(audio.log().bgm, None, "stopped on the frame asked");
+    }
+
+    #[test]
+    fn background_sound_channels_are_independent() {
+        let audio = RecordingAudio::new();
+        let mut mixer = AudioMixer::new();
+        let bgs = |channel, change| AudioRequest::Bgs { channel, change };
+        mixer.request(&audio, bgs(0, play("BGS/rain.ogg", 0)));
+        mixer.request(&audio, bgs(2, play("BGS/river.ogg", 0)));
+        mixer.request(&audio, AudioRequest::Bgm(play("BGM/a.ogg", 0)));
+        mixer.tick(&audio);
+        let files = |log: &AudioLog| -> Vec<(i32, String)> {
+            log.bgs.iter().map(|(&c, t)| (c, t.file.clone())).collect()
+        };
+        assert_eq!(
+            files(&audio.log()),
+            [(0, "BGS/rain.ogg".into()), (2, "BGS/river.ogg".into())]
+        );
+        // Stopping channel 2 leaves channel 0 and the BGM.
+        mixer.request(&audio, bgs(2, BgmChange::Stop { fade: 0 }));
+        mixer.tick(&audio);
+        assert_eq!(files(&audio.log()), [(0, "BGS/rain.ogg".into())]);
+        assert!(audio.log().bgm.is_some());
+        // Channel -1 stops every channel.
+        mixer.request(&audio, bgs(5, play("BGS/wind.ogg", 0)));
+        mixer.request(&audio, bgs(-1, BgmChange::Stop { fade: 0 }));
+        mixer.tick(&audio);
+        assert!(audio.log().bgs.is_empty());
+        assert_eq!(mixer.bgs(0), None);
+        assert!(audio.log().bgm.is_some());
+    }
+
+    #[test]
+    fn sound_effects_wait_their_delay_and_stops_name_channels() {
+        let audio = RecordingAudio::new();
+        let mut mixer = AudioMixer::new();
+        let effect = |file: &str, delay| SoundEffect {
+            delay,
+            channel: 1,
+            ..SoundEffect::from_percents(file.to_owned(), 100, 100, 0.0)
+        };
+        mixer.play_sound(effect("SE/now.ogg", 0));
+        mixer.play_sound(effect("SE/later.ogg", 2));
+        let mut played = Vec::new();
+        for _ in 0..3 {
+            mixer.tick(&audio);
+            played.push(audio.log().sounds.len());
+        }
+        // Delay 2 plays two frames after the frame asked.
+        assert_eq!(played, [1, 1, 2]);
+        mixer.request(
+            &audio,
+            AudioRequest::StopSounds {
+                channel: 1,
+                delay: 0,
+            },
+        );
+        mixer.request(
+            &audio,
+            AudioRequest::StopSounds {
+                channel: -1,
+                delay: 1,
+            },
+        );
+        assert_eq!(audio.log().sound_stops, [Some(1)], "at once");
+        mixer.tick(&audio);
+        mixer.tick(&audio);
+        assert_eq!(audio.log().sound_stops, [Some(1), None]);
     }
 }

@@ -10,7 +10,7 @@ use wolf_core::event::UNKNOWN_MAP_ID;
 use wolf_core::interpreter::TRANSFER_TARGET_HERO;
 use wolf_core::picture::{Metrics, PictureMetrics, PictureSource};
 use wolf_core::{
-    AudioEngine, BgmTrack, EventRunner, ExpandedText, InputSnapshot, InterpreterSignal,
+    AudioEngine, AudioMixer, BgmTrack, EventRunner, ExpandedText, InputSnapshot, InterpreterSignal,
     MapCollision, NullAudio, Player, SYSTEM_WINDOW_ACTIVE, StringHost, StringServices,
     TextInputAnswer, UnsupportedCommand,
 };
@@ -123,8 +123,9 @@ pub struct EngineHost {
     /// Plays sound effects and music; silent ([`NullAudio`]) until a host
     /// installs a backend with [`EngineHost::set_audio`].
     pub audio: Box<dyn AudioEngine>,
-    /// The current map's background music, if its settings name one.
-    pub bgm: Option<BgmTrack>,
+    /// Times music fades, background sounds and delayed sound effects
+    /// (command 140, map music) for [`Self::audio`].
+    pub mixer: AudioMixer,
     /// Images of the pictures shown so far, by file name.
     pub picture_textures: HashMap<String, Texture>,
     /// Picture files that failed to load, so they are tried once.
@@ -163,7 +164,7 @@ impl EngineHost {
             events: EventRunner::new(),
             data_dir: loaded.data_dir,
             audio: Box::new(NullAudio),
-            bgm: None,
+            mixer: AudioMixer::new(),
             picture_textures: HashMap::new(),
             missing_pictures: HashSet::new(),
             skipped: Vec::new(),
@@ -174,6 +175,7 @@ impl EngineHost {
         loaded.system_info.apply(&mut host.events.world.variables);
         host.events.hero_full_hitbox = loaded.system_info.hero_full_hitbox;
         host.events.character_settings = loaded.system_info.character_settings;
+        host.events.world.zero_volume_is_full = loaded.system_info.zero_volume_is_full;
         host.events.world.databases = loaded.databases;
         host.events.world.common_events = loaded.common_events;
         host.events.world.metrics = Metrics::new(Rc::new(DesktopMetrics {
@@ -186,12 +188,12 @@ impl EngineHost {
             }));
         }
         host.events.reset_actors(&host.map.events);
-        if let Some(map_id) = loaded.map_id {
-            host.bgm = map_bgm(&host.events.world.databases, map_id);
-            if let Some(bgm) = &host.bgm {
-                let number = map_bgm_number(&host.events.world.databases, map_id);
-                host.events.world.set_playing_bgm(number, &bgm.file);
-            }
+        if let Some(map_id) = loaded.map_id
+            && let Some(bgm) = map_bgm(&host.events.world.databases, map_id)
+        {
+            let number = map_bgm_number(&host.events.world.databases, map_id);
+            host.events.world.set_playing_bgm(number, &bgm.file);
+            host.mixer.play_bgm_now(host.audio.as_ref(), bgm);
         }
         host.update_camera();
         host
@@ -230,11 +232,13 @@ impl EngineHost {
             self.events.world.text_input.answer(answer);
         }
         for sound in self.events.take_sounds() {
-            self.audio.play_sound(&sound);
+            self.mixer.play_sound(sound);
         }
-        if let Some(change) = self.events.world.bgm_change.take() {
-            self.play_event_bgm(change.track());
+        for request in std::mem::take(&mut self.events.world.audio_requests) {
+            self.mixer.request(self.audio.as_ref(), request);
         }
+        // The sound object's frame, after the events.
+        self.mixer.tick(self.audio.as_ref());
         self.capture_frozen_frame();
         self.load_leader_sprite();
         for command in self.events.take_unsupported() {
@@ -265,22 +269,6 @@ impl EngineHost {
             "command {} {:?} at line {} of {place}",
             command.opcode, command.int_args, command.index
         )
-    }
-
-    /// Carries out an event's music change (command 140): plays `track`
-    /// unless it is already playing, or stops the music (`None`).
-    fn play_event_bgm(&mut self, track: Option<BgmTrack>) {
-        match track {
-            Some(track) if self.bgm.as_ref() != Some(&track) => {
-                self.audio.play_bgm(&track);
-                self.bgm = Some(track);
-            }
-            Some(_) => {}
-            None => {
-                self.audio.stop_bgm();
-                self.bgm = None;
-            }
-        }
     }
 
     /// Keeps the frame last drawn when the screen freezes (Game.exe copies
@@ -378,7 +366,7 @@ impl EngineHost {
     /// Installs `audio` and starts the current map's music on it.
     pub fn set_audio(&mut self, audio: Box<dyn AudioEngine>) {
         self.audio = audio;
-        if let Some(bgm) = &self.bgm {
+        if let Some(bgm) = self.mixer.bgm() {
             self.audio.play_bgm(bgm);
         }
     }
@@ -399,10 +387,9 @@ impl EngineHost {
         let Some(bgm) = bgm else {
             return;
         };
-        if self.bgm.as_ref() != Some(&bgm) {
-            self.audio.play_bgm(&bgm);
+        if self.mixer.bgm() != Some(&bgm) {
             self.events.world.set_playing_bgm(number, &bgm.file);
-            self.bgm = Some(bgm);
+            self.mixer.play_bgm_now(self.audio.as_ref(), bgm);
         }
     }
 
@@ -1647,7 +1634,7 @@ mod tests {
     #[test]
     fn synthetic_games_are_silent() {
         let mut host = synthetic_host();
-        assert_eq!(host.bgm, None);
+        assert_eq!(host.mixer.bgm(), None);
         let audio = wolf_core::RecordingAudio::new();
         host.set_audio(Box::new(audio.clone()));
         host.step();
