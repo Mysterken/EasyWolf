@@ -110,14 +110,51 @@ const GLYPHS: [[u8; 8]; 95] = [
     [0x6E, 0x3B, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00], // ~
 ];
 
-/// The 8 rows of `c`'s glyph; characters outside `' '..='~'` use
-/// [`REPLACEMENT_CHAR`].
+/// Number of non-ASCII BMP glyphs in the embedded Misaki Gothic font.
+const MISAKI_GLYPH_COUNT: usize = 7076;
+
+/// Embedded Misaki Gothic 8x8 font binary data:
+/// - First `MISAKI_GLYPH_COUNT * 2` bytes: sorted `u16` Unicode codepoints (little-endian).
+/// - Next `MISAKI_GLYPH_COUNT * 8` bytes: `[u8; 8]` bitmap rows (bit 0 leftmost).
+static MISAKI_DATA: &[u8] = include_bytes!("misaki_gothic.bin");
+
+/// Binary searches for `c` in the Misaki Japanese font table.
+fn misaki_glyph(c: char) -> Option<&'static [u8; 8]> {
+    let cp = u16::try_from(u32::from(c)).ok()?;
+    let mut left = 0;
+    let mut right = MISAKI_GLYPH_COUNT;
+    while left < right {
+        let mid = left + (right - left) / 2;
+        let mid_cp = u16::from_le_bytes([MISAKI_DATA[mid * 2], MISAKI_DATA[mid * 2 + 1]]);
+        if mid_cp < cp {
+            left = mid + 1;
+        } else if mid_cp > cp {
+            right = mid;
+        } else {
+            let offset = MISAKI_GLYPH_COUNT * 2 + mid * 8;
+            let slice: &'static [u8; 8] = MISAKI_DATA[offset..offset + 8].try_into().ok()?;
+            return Some(slice);
+        }
+    }
+    None
+}
+
+/// The 8 rows of `c`'s glyph. Printable ASCII (`' '..='~'`) is looked up
+/// in `O(1)`. Japanese CJK characters (Hiragana, Katakana, Kanji, fullwidth symbols)
+/// are resolved from the built-in Misaki 8x8 font via binary search.
+/// Characters outside these sets fall back to [`REPLACEMENT_CHAR`].
 pub fn glyph(c: char) -> &'static [u8; 8] {
     let index = u32::from(c)
         .checked_sub(u32::from(' '))
         .and_then(|i| usize::try_from(i).ok())
         .and_then(|i| GLYPHS.get(i));
-    index.unwrap_or(&GLYPHS[usize::from(b'?' - b' ')])
+    if let Some(g) = index {
+        return g;
+    }
+    if let Some(g) = misaki_glyph(c) {
+        return g;
+    }
+    &GLYPHS[usize::from(b'?' - b' ')]
 }
 
 /// Draws `c` with its top-left at `(x, y)`; set pixels are blended in
@@ -209,10 +246,20 @@ mod tests {
 
     #[test]
     fn replaces_unsupported_characters() {
-        for c in ['\n', '\u{7f}', 'é', '♪', 'あ', '\0'] {
+        for c in ['\n', '\0', '\u{10ffff}'] {
             assert_eq!(glyph(c), glyph('?'), "{c:?}");
         }
         assert_ne!(glyph('~'), glyph('?'));
+    }
+
+    #[test]
+    fn renders_japanese_cjk_glyphs() {
+        for c in [
+            'あ', 'ア', '漢', '攻', '撃', '防', '御', '道', '具', '逃', '走', '。', '、', '「',
+            '」',
+        ] {
+            assert_ne!(glyph(c), glyph('?'), "glyph for {c} must be supported");
+        }
     }
 
     #[test]

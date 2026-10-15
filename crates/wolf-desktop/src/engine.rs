@@ -1402,4 +1402,40 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn sample_game_allies_hp_recovers_to_full_at_boot() {
+        let Some(mut host) = sample_host() else {
+            return;
+        };
+        let hp_addr = wolf_core::database::DbAddress {
+            type_name: Some("Allies"),
+            type_index: 0,
+            data_name: None,
+            data_index: 12,
+            field_name: Some("HP"),
+            field_index: 6,
+        };
+        // In CDataBase.dat, Wolfarl (row 12) is stored with HP = 0, Max HP = 50.
+        // CE 48 "Base System Auto-Init" runs on boot, queries Data Count (data_index -1)
+        // of Allies DB, and recovers HP/SP to full for all characters.
+        assert_eq!(
+            host.events
+                .world
+                .databases
+                .get(wolf_core::DbKind::Variable, &hp_addr),
+            Some(wolf_core::DbCell::Int(0))
+        );
+        for _ in 0..10 {
+            host.step();
+        }
+        // Recovered to 60 (50 base + 10 equipment bonus) by tick 6.
+        assert_eq!(
+            host.events
+                .world
+                .databases
+                .get(wolf_core::DbKind::Variable, &hp_addr),
+            Some(wolf_core::DbCell::Int(60))
+        );
+    }
 }

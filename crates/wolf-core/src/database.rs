@@ -1,6 +1,6 @@
 //! The three game databases at runtime, read and written by command 250.
 
-use wolf_parsers::{DbDataEntry, DbType, DbValueIndex, WolfDatabase, WolfString};
+use wolf_parsers::{DbDataEntry, DbValueIndex, WolfDatabase, WolfString};
 
 /// Rows a variable database type can grow to on write. The Sample Game's
 /// inventory type ("┣ Owned Items") stores 10 rows while its items reach
@@ -122,6 +122,24 @@ impl Databases {
 
     /// The cell at `address`, or `None` when it does not exist.
     pub fn get(&self, kind: DbKind, address: &DbAddress<'_>) -> Option<DbCell> {
+        let database = self.database(kind)?;
+        let index = |raw: i32| usize::try_from(raw).ok();
+        if address.type_index == -1 && address.type_name.is_none() {
+            return Some(DbCell::Int(
+                i32::try_from(database.types.len()).unwrap_or(0),
+            ));
+        }
+        let type_index = find_name(address.type_name, database.types.iter().map(|t| &t.name))
+            .or_else(|| index(address.type_index))?;
+        let db_type = database.types.get(type_index)?;
+        if address.data_index == -1 && address.data_name.is_none() {
+            return Some(DbCell::Int(i32::try_from(db_type.data.len()).unwrap_or(0)));
+        }
+        if address.field_index == -1 && address.field_name.is_none() {
+            return Some(DbCell::Int(
+                i32::try_from(db_type.fields.len()).unwrap_or(0),
+            ));
+        }
         let (t, d, f) = self.locate(kind, address)?;
         let db_type = self.database(kind)?.types.get(t)?;
         let field = db_type.fields.get(f)?;
@@ -144,8 +162,45 @@ impl Databases {
     }
 
     /// Stores `cell` at `address`; false (and nothing changes) when the cell
-    /// does not exist or holds the other kind of value.
+    /// does not exist or holds the other kind of value. Special operations:
+    /// - `data_index == -2`: Reset Type (resets all rows of that type to defaults)
+    /// - `field_index == -2`: Reset Data (resets all fields of that row to defaults)
     pub fn set(&mut self, kind: DbKind, address: &DbAddress<'_>, cell: DbCell) -> bool {
+        let database = match self.database_mut(kind) {
+            Some(db) => db,
+            None => return false,
+        };
+        let index = |raw: i32| usize::try_from(raw).ok();
+        let type_index = match find_name(address.type_name, database.types.iter().map(|t| &t.name))
+            .or_else(|| index(address.type_index))
+        {
+            Some(i) => i,
+            None => return false,
+        };
+        let db_type = match database.types.get_mut(type_index) {
+            Some(t) => t,
+            None => return false,
+        };
+        if address.data_index == -2 && address.data_name.is_none() {
+            for row in &mut db_type.data {
+                reset_entry(&db_type.fields, row);
+            }
+            return true;
+        }
+        if address.field_index == -2 && address.field_name.is_none() {
+            let data_index =
+                match find_name(address.data_name, db_type.data.iter().map(|d| &d.name))
+                    .or_else(|| index(address.data_index))
+                {
+                    Some(i) => i,
+                    None => return false,
+                };
+            if let Some(row) = row_mut(&mut db_type.data, &db_type.fields, data_index) {
+                reset_entry(&db_type.fields, row);
+                return true;
+            }
+            return false;
+        }
         let Some((t, d, f)) = self.locate(kind, address) else {
             return false;
         };
@@ -155,7 +210,7 @@ impl Databases {
         let Some(value_index) = db_type.fields.get(f).map(|field| field.value_index) else {
             return false;
         };
-        let Some(row) = row_mut(db_type, d) else {
+        let Some(row) = row_mut(&mut db_type.data, &db_type.fields, d) else {
             return false;
         };
         match (value_index, cell) {
@@ -172,6 +227,25 @@ impl Databases {
     }
 }
 
+/// Resets all values in `row` to the default values of `fields`.
+fn reset_entry(fields: &[wolf_parsers::DbFieldSchema], row: &mut DbDataEntry) {
+    for field in fields {
+        match field.value_index {
+            DbValueIndex::Int(slot) => {
+                if let Some(val) = row.int_values.get_mut(slot) {
+                    *val = i32::from_ne_bytes(field.default_value.to_ne_bytes());
+                }
+            }
+            DbValueIndex::String(slot) => {
+                if let Some(val) = row.string_values.get_mut(slot) {
+                    *val = WolfString::default();
+                }
+            }
+            DbValueIndex::Unassigned => {}
+        }
+    }
+}
+
 /// Position of `name` (when given) among `names`.
 fn find_name<'a>(
     name: Option<&str>,
@@ -181,12 +255,16 @@ fn find_name<'a>(
     names.position(|candidate| candidate.as_str() == name)
 }
 
-/// Row `index` of `db_type`, growing the type with default rows up to it.
-fn row_mut(db_type: &mut DbType, index: usize) -> Option<&mut DbDataEntry> {
-    while db_type.data.len() <= index {
+/// Row `index` of `data`, growing with default rows up to it.
+fn row_mut<'a>(
+    data: &'a mut Vec<DbDataEntry>,
+    fields: &[wolf_parsers::DbFieldSchema],
+    index: usize,
+) -> Option<&'a mut DbDataEntry> {
+    while data.len() <= index {
         let mut int_values = Vec::new();
         let mut string_values = Vec::new();
-        for field in &db_type.fields {
+        for field in fields {
             match field.value_index {
                 DbValueIndex::Int(slot) => {
                     if int_values.len() <= slot {
@@ -202,13 +280,13 @@ fn row_mut(db_type: &mut DbType, index: usize) -> Option<&mut DbDataEntry> {
                 DbValueIndex::Unassigned => {}
             }
         }
-        db_type.data.push(DbDataEntry {
+        data.push(DbDataEntry {
             name: WolfString::default(),
             int_values,
             string_values,
         });
     }
-    db_type.data.get_mut(index)
+    data.get_mut(index)
 }
 
 #[cfg(test)]
@@ -284,5 +362,70 @@ mod tests {
             dbs.get(DbKind::User, &renamed),
             Some(DbCell::Str("Stone".into()))
         );
+    }
+
+    #[test]
+    fn queries_counts_and_resets() {
+        let mut dbs = databases();
+        // Query type count (-1 type_index, no name)
+        let type_count = DbAddress {
+            type_name: None,
+            type_index: -1,
+            data_name: None,
+            data_index: 0,
+            field_name: None,
+            field_index: 0,
+        };
+        assert_eq!(dbs.get(DbKind::Variable, &type_count), Some(DbCell::Int(2)));
+
+        // Query data count (-1 data_index)
+        let data_count = DbAddress {
+            type_name: Some("Owned Items"),
+            type_index: 0,
+            data_name: None,
+            data_index: -1,
+            field_name: None,
+            field_index: 0,
+        };
+        assert_eq!(dbs.get(DbKind::Variable, &data_count), Some(DbCell::Int(2)));
+
+        // Query field count (-1 field_index)
+        let field_count = DbAddress {
+            type_name: Some("Owned Items"),
+            type_index: 0,
+            data_name: None,
+            data_index: 0,
+            field_name: None,
+            field_index: -1,
+        };
+        assert_eq!(
+            dbs.get(DbKind::Variable, &field_count),
+            Some(DbCell::Int(1))
+        );
+
+        // Reset data row (field_index == -2)
+        let row0_reset = DbAddress {
+            type_name: Some("Owned Items"),
+            type_index: 0,
+            data_name: None,
+            data_index: 1,
+            field_name: None,
+            field_index: -2,
+        };
+        assert!(dbs.set(DbKind::Variable, &row0_reset, DbCell::Int(0)));
+        let item1 = at("Owned Items", 1, "Owned Quantity");
+        // Reset to default (0)
+        assert_eq!(dbs.get(DbKind::Variable, &item1), Some(DbCell::Int(0)));
+
+        // Reset type (data_index == -2)
+        let type_reset = DbAddress {
+            type_name: Some("Owned Items"),
+            type_index: 0,
+            data_name: None,
+            data_index: -2,
+            field_name: None,
+            field_index: 0,
+        };
+        assert!(dbs.set(DbKind::Variable, &type_reset, DbCell::Int(0)));
     }
 }
