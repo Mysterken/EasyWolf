@@ -1076,7 +1076,7 @@ impl EventInterpreter {
                 }
                 OPCODE_PICTURE => match picture_command(command, &scope, databases) {
                     Some(picture) => {
-                        pictures.apply(picture);
+                        pictures.apply_measured(picture, metrics.get());
                         true
                     }
                     None => false,
@@ -3070,15 +3070,20 @@ fn map_zoom_command(command: &EventCommand, scope: &Scope<'_>) -> Option<[i32; 4
 /// variable `int_args[11]`), bits 8..12 the blend mode (`0xF` same), bits
 /// 12..16 the anchor ([`Anchor::from_code`]), bit 16 relative position, bits
 /// 20..24 the zoom mode (`3` separate width and height, `4` same), bit 24 a
-/// range of IDs, bit 25 linked to the map scroll, bit 26 free transform (not
-/// decoded).
+/// range of IDs, bit 25 linked to the map scroll, bit 26 free transform.
 ///
 /// Show and move: `[header, id, ticks, divisions or window width, divisions
 /// or window height, pattern, opacity, x, y, zoom, angle, string variable,
-/// color flags, delay, last ID, red, green, blue, zoom height]`, trailing
-/// arguments optional. Every value resolves as a reference; `-1000000`
-/// keeps the current value. Erase: `[header, id, ticks, delay, _, last
-/// ID]`. Reset delay: `[header, id, last ID]`.
+/// color flags, delay, last ID, red, green, blue, zoom height, x2, y2, x3,
+/// y3, x4, y4]`, trailing arguments optional. Every value resolves as a
+/// reference; `-1000000` keeps the current value. Erase: `[header, id,
+/// ticks, delay, _, last ID]`. Reset delay: `[header, id, last ID]`.
+///
+/// Free transform (Game.exe show, move): the
+/// corners are top-left `[7, 8]`, top-right `[19, 20]`, bottom-left `[21,
+/// 22]`, bottom-right `[23, 24]`, taken as they are (no "same"); zoom and
+/// angle stay. Only file shows test the bit; a move carries the corners
+/// and [`crate::picture::Pictures`] applies them to file pictures only.
 ///
 /// A move keeps the anchor (provisional: the Sample Game's moves carry anchor
 /// 0 on pictures shown centered). Pictures never make the event wait.
@@ -3089,9 +3094,6 @@ fn picture_command(
 ) -> Option<PictureCommand> {
     let args = &command.int_args;
     let header = *args.first()?;
-    if header & PICTURE_FREE_TRANSFORM != 0 {
-        return None;
-    }
     let arg = |i: usize| args.get(i).map(|&raw| scope.get_int(raw));
     let keep = |i: usize| arg(i).filter(|&value| value != SAME);
     let ticks = |i: usize| keep(i).map_or(0, |t| u32::try_from(t).unwrap_or(0));
@@ -3100,8 +3102,22 @@ fn picture_command(
     let last = |i: usize| if range { keep(i).unwrap_or(id) } else { id };
     let (ids, delay, action) = match header & 0x0F {
         op @ (0 | 1) => {
-            let zoom = keep(9);
+            let show_type = (header >> 4) & 0x0F;
+            let file_type = op == 0 && matches!(show_type, 0 | 1);
+            let free_transform = if header & PICTURE_FREE_TRANSFORM != 0 && (op == 1 || file_type) {
+                let corner = |x: usize, y: usize| Some((arg(x)?, arg(y)?));
+                Some([
+                    corner(7, 8)?,
+                    corner(19, 20)?,
+                    corner(21, 22)?,
+                    corner(23, 24)?,
+                ])
+            } else {
+                None
+            };
+            let zoom = keep(9).filter(|_| free_transform.is_none());
             let (zoom_width, zoom_height) = match (header >> 20) & 0x0F {
+                _ if free_transform.is_some() => (None, None),
                 ZOOM_SAME => (None, None),
                 ZOOM_SEPARATE => (zoom, keep(18)),
                 _ => (zoom, zoom),
@@ -3110,8 +3126,6 @@ fn picture_command(
                 .get(12)
                 .is_some_and(|flags| flags >> 24 == COLORS_GIVEN);
             let percent = |i: usize| keep(i).unwrap_or(crate::picture::FULL_PERCENT);
-            let show_type = (header >> 4) & 0x0F;
-            let file_type = op == 0 && matches!(show_type, 0 | 1);
             let size = |i: usize| keep(i).map(|n| u32::try_from(n.max(1)).unwrap_or(1));
             let change = PictureChange {
                 anchor: (op == 0)
@@ -3128,8 +3142,9 @@ fn picture_command(
                 relative: header & PICTURE_RELATIVE != 0,
                 zoom_width,
                 zoom_height,
-                angle: keep(10),
+                angle: keep(10).filter(|_| free_transform.is_none()),
                 color: colors_given.then(|| [percent(15), percent(16), percent(17)]),
+                free_transform,
                 link_to_scroll: header & PICTURE_LINK_TO_SCROLL != 0,
                 duration: ticks(2),
             };
@@ -5732,6 +5747,53 @@ mod tests {
         let skipped = interpreter.take_unsupported();
         assert_eq!(skipped.len(), 1);
         assert_eq!((skipped[0].opcode, skipped[0].index), (124, 11));
+    }
+
+    #[test]
+    fn free_transform_pictures_take_their_corners_and_read_them_back() {
+        use crate::picture::Corners;
+        let mut world = EventWorld {
+            metrics: Metrics::new(Rc::new(TestMetrics)),
+            ..EventWorld::default()
+        };
+        world.variables.set_int(SCOPE, 2_000_040, 90);
+        // Show (header bit 26, file): top-left `[7, 8]` (`V[40]` = 90),
+        // top-right `[19, 20]`, bottom-left `[21, 22]`, bottom-right
+        // `[23, 24]`; zoom 200 and angle 450 are left alone.
+        let mut show = vec![0x0400_0000, 3, 0, 1, 1, 1, 255, 10, 20, 200, 450];
+        show.extend([0, 0, 0, 3, 100, 100, 100, 100]);
+        show.extend([2_000_040, 30, 20, 120, 100, 120]);
+        let read = |dest: i32, field: i32| command(124, &[2_000_000 + dest, 0x4000, 3, field]);
+        let mut commands = vec![picture(&show, "Picture/A.png")];
+        commands.extend((13..=20).map(|field| read(field, field)));
+        commands.extend([read(0, 0), read(1, 1), read(6, 6), read(11, 11)]);
+        let world = run_to_end(&commands, world);
+        let corners: Corners = [(10, 20), (90, 30), (20, 120), (100, 120)];
+        let shown = world.pictures.get(3).unwrap();
+        assert_eq!(shown.look.free_transform, Some(corners));
+        let v = |n| world.variables.get_int(SCOPE, 2_000_000 + n);
+        let fields: Vec<i32> = (13..=20).map(v).collect();
+        assert_eq!(fields, [10, 20, 90, 30, 20, 120, 100, 120]);
+        // X and Y: the middle of the corners; angle and zoom untouched.
+        assert_eq!((v(0), v(1)), (220 / 4, 290 / 4));
+        assert_eq!((v(6), v(11)), (0, 100));
+
+        // A relative move (bit 16) adds to the current corners.
+        let mut moved = vec![0x0401_0001, 3, 0, 0, 0, SAME, SAME, -10, 0, SAME, SAME];
+        moved.extend([0, 0, 0, 3, 100, 100, 100, 100]);
+        moved.extend([0, 5, 0, 0, 10, 10]);
+        let world = run_to_end(&[picture(&moved, "")], world);
+        assert_eq!(
+            world.pictures.get(3).unwrap().look.free_transform,
+            Some([(0, 20), (90, 35), (20, 120), (110, 130)])
+        );
+
+        // Text pictures do not test the bit: shown as usual.
+        let mut text = vec![0x0400_0020, 4, 0, 0, 0, 1, 255, 7, 8, 100, 0];
+        text.extend([0; 14]);
+        let world = run_to_end(&[picture(&text, "Hi")], world);
+        let text = world.pictures.get(4).unwrap();
+        assert_eq!((text.look.x, text.look.free_transform), (7, None));
     }
 
     #[test]

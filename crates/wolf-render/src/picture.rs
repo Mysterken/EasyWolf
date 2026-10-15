@@ -16,14 +16,15 @@
 //! and shake, command 290), and drawn with its opacity, its effect tint
 //! added to each channel, and its blend mode (add, subtract and multiply
 //! weighted by the pixel's alpha; Game.exe's exact formulas are not confirmed).
-//! File pictures turn by their angle about the center of their anchored box
-//! ([`draw_rotated`]). Not drawn yet: the angle of text pictures, the
+//! File and text pictures turn by their angle about the center of their
+//! anchored box ([`draw_rotated`]); free-transform file pictures stretch
+//! their cell to their four corners ([`draw_quad`]). Not drawn yet: the
 //! picture's own color (except on shapes), and text zoom. A file whose
 //! image is not loaded is skipped.
 
 use std::collections::HashMap;
 
-use wolf_core::picture::{Anchor, BlendMode, Picture, PictureSource, Pictures};
+use wolf_core::picture::{Anchor, BlendMode, Corners, Picture, PictureSource, Pictures};
 use wolf_core::text_codes::ExpandedText;
 
 use crate::color::Color;
@@ -220,16 +221,18 @@ pub fn draw_picture(
         tint: picture.effects.tint(),
         blend: picture.blend,
     };
+    // From picture coordinates to the frame: the effect offset, less the
+    // camera for pictures linked to the map scroll.
     let (shift_x, shift_y) = picture.effects.offset();
-    let (x, y) = (
-        look.x.saturating_add(shift_x),
-        look.y.saturating_add(shift_y),
-    );
-    let (x, y) = if picture.link_to_scroll {
-        (x.saturating_sub(scroll.0), y.saturating_sub(scroll.1))
-    } else {
-        (x, y)
+    let to_frame = |(px, py): (i32, i32)| {
+        let (px, py) = (px.saturating_add(shift_x), py.saturating_add(shift_y));
+        if picture.link_to_scroll {
+            (px.saturating_sub(scroll.0), py.saturating_sub(scroll.1))
+        } else {
+            (px, py)
+        }
     };
+    let (x, y) = to_frame((look.x, look.y));
     let zoom = |size: u32, percent: i32| {
         let scaled = i64::from(size) * i64::from(percent.max(0)) / 100;
         u32::try_from(scaled).unwrap_or(0)
@@ -240,6 +243,10 @@ pub fn draw_picture(
                 return;
             };
             let cell = pattern_cell(texture, picture.divisions, picture.pattern);
+            if let Some(corners) = look.free_transform {
+                draw_quad(dest, texture, cell, corners.map(to_frame), paint);
+                return;
+            }
             let (w, h) = (
                 zoom(cell.width, look.zoom_width),
                 zoom(cell.height, look.zoom_height),
@@ -280,6 +287,22 @@ pub fn draw_picture(
         PictureSource::Text(text) => {
             let laid_out = layout(text);
             let (w, h) = (laid_out.width, laid_out.height);
+            if look.angle % FULL_TURN != 0 && w > 0 && h > 0 {
+                // Text zoom is not drawn, so the turn is unscaled as well.
+                let turn = Rotation {
+                    pivot: rotation_pivot(picture.anchor, (x, y), (w, h), (100, 100)),
+                    scale: (1.0, 1.0),
+                    angle: look.angle,
+                };
+                draw_rotated(
+                    dest,
+                    &text_texture(&laid_out),
+                    Rect::new(0, 0, w, h),
+                    turn,
+                    paint,
+                );
+                return;
+            }
             let (dx, dy) = picture.anchor.top_left_offset(to_i32(w), to_i32(h));
             draw_text_box(dest, &laid_out, x + dx, y + dy, paint);
         }
@@ -308,6 +331,25 @@ fn draw_text_box(dest: &mut FrameBuffer, laid_out: &TextLayout, x: i32, y: i32, 
             glyph.scale,
             color,
         );
+    }
+}
+
+/// The glyphs of `laid_out` in white on a transparent image its size, for
+/// turning (`pictures.md` §12): tint, opacity and blend apply when it is
+/// drawn.
+fn text_texture(laid_out: &TextLayout) -> Texture {
+    let mut canvas = FrameBuffer::new(laid_out.width, laid_out.height);
+    canvas.clear(Color::TRANSPARENT);
+    let paint = Paint {
+        opacity: u8::MAX,
+        tint: [0; 3],
+        blend: BlendMode::Normal,
+    };
+    draw_text_box(&mut canvas, laid_out, 0, 0, paint);
+    Texture {
+        width: canvas.width,
+        height: canvas.height,
+        pixels: canvas.pixels,
     }
 }
 
@@ -467,6 +509,96 @@ fn draw_rotated(
             paint.put(dest, col, row, texel);
         }
     }
+}
+
+/// Draws `src` of `texture` stretched to the quad `corners` (top-left,
+/// top-right, bottom-left, bottom-right in frame pixels), as Game.exe's
+/// free-transform pictures (`0x988989`: `DxLib`'s `DrawModiGraphF`). The quad is two triangles, top-left / top-right /
+/// bottom-right and top-left / bottom-right / bottom-left, each mapping
+/// the cell affinely from its corners. Each frame pixel whose center lies
+/// in one (edges included, the shared diagonal drawn once) takes the
+/// source pixel it maps to (nearest neighbour), clipped to the frame.
+///
+/// Provisional: `DxLib`'s split diagonal, edge rule and filtering are not
+/// confirmed.
+fn draw_quad(dest: &mut FrameBuffer, texture: &Texture, src: Rect, corners: Corners, paint: Paint) {
+    if src.width == 0 || src.height == 0 {
+        return;
+    }
+    let point = corners.map(|(cx, cy)| (f64::from(cx), f64::from(cy)));
+    let [top_left, top_right, bottom_left, bottom_right] = point;
+    let (w, h) = (f64::from(src.width), f64::from(src.height));
+    let triangles = [
+        [
+            (top_left, (0.0, 0.0)),
+            (top_right, (w, 0.0)),
+            (bottom_right, (w, h)),
+        ],
+        [
+            (top_left, (0.0, 0.0)),
+            (bottom_right, (w, h)),
+            (bottom_left, (0.0, h)),
+        ],
+    ];
+    let span = |pick: fn(&(i32, i32)) -> i32, limit: u32| {
+        let low = corners.iter().map(pick).min().unwrap_or(0).max(0);
+        let high = corners
+            .iter()
+            .map(pick)
+            .max()
+            .unwrap_or(0)
+            .min(to_i32(limit));
+        low..high
+    };
+    let rows = span(|corner| corner.1, dest.height);
+    let columns = span(|corner| corner.0, dest.width);
+    for row in rows {
+        let py = f64::from(row) + 0.5;
+        for col in columns.clone() {
+            let px = f64::from(col) + 0.5;
+            let Some((u, v)) = triangles
+                .iter()
+                .find_map(|&triangle| texture_point(triangle, (px, py)))
+            else {
+                continue;
+            };
+            let clamp = |value: f64, size: u32| {
+                u32::try_from(trunc_to_i32(value))
+                    .unwrap_or(0)
+                    .min(size - 1)
+            };
+            let texel =
+                texture.get_pixel(src.x + clamp(u, src.width), src.y + clamp(v, src.height));
+            paint.put(dest, col, row, texel);
+        }
+    }
+}
+
+/// Where frame point `p` falls in the texture through `triangle` (frame
+/// corner, texture corner): its barycentric weights applied to the texture
+/// corners, or `None` outside the triangle (edges included) or for a flat
+/// one.
+fn texture_point(triangle: [((f64, f64), (f64, f64)); 3], p: (f64, f64)) -> Option<(f64, f64)> {
+    // Slack for points on an edge, against rounding.
+    const EDGE: f64 = 1e-9;
+    let [(a, ta), (b, tb), (c, tc)] = triangle;
+    let cross = |o: (f64, f64), q: (f64, f64), r: (f64, f64)| {
+        (q.0 - o.0) * (r.1 - o.1) - (q.1 - o.1) * (r.0 - o.0)
+    };
+    let area = cross(a, b, c);
+    if area == 0.0 {
+        return None;
+    }
+    // `p = a + s (b - a) + t (c - a)`.
+    let s = cross(a, p, c) / area;
+    let t = cross(a, b, p) / area;
+    if s < -EDGE || t < -EDGE || s + t > 1.0 + EDGE {
+        return None;
+    }
+    Some((
+        ta.0 + s * (tb.0 - ta.0) + t * (tc.0 - ta.0),
+        ta.1 + s * (tb.1 - ta.1) + t * (tc.1 - ta.1),
+    ))
 }
 
 /// `value` truncated toward zero, saturating at `i32`'s bounds (NaN is 0),
@@ -1483,6 +1615,102 @@ mod tests {
         assert_eq!(row, [255, 192, 128, 64]);
         let column: Vec<u8> = (0..3).map(|y| fb.get_pixel(6, y).unwrap().g).collect();
         assert_eq!(column, [0, 85, 170]);
+    }
+
+    /// `numbered()` stretched to `corners` on a black 12 x 12 frame.
+    fn quad(corners: Corners) -> FrameBuffer {
+        let images = textures(&[("n.png", numbered())]);
+        let mut pictures = Pictures::new();
+        let change = PictureChange {
+            free_transform: Some(corners),
+            ..PictureChange::default()
+        };
+        show(&mut pictures, 1, file("n.png"), change);
+        let mut fb = FrameBuffer::new(12, 12);
+        render_pictures(&mut fb, &pictures, &images, (0, 0));
+        fb
+    }
+
+    #[test]
+    fn free_transform_stretches_the_cell_to_its_corners() {
+        // Twice the 4 x 2 image's size: each texel covers 2 x 2 pixels.
+        let fb = quad([(2, 2), (10, 2), (2, 6), (10, 6)]);
+        for (x, y) in [(2, 2), (3, 3), (9, 5), (6, 4)] {
+            let expected = texel(
+                u8::try_from((x - 2) / 2).unwrap(),
+                u8::try_from((y - 2) / 2).unwrap(),
+            );
+            assert_eq!(fb.get_pixel(x, y), Some(expected), "({x}, {y})");
+        }
+        assert_eq!(drawn_box(&fb), (2, 2, 10, 6));
+        // A parallelogram leaning right: frame (u + v, v), affine.
+        let fb = quad([(0, 0), (4, 0), (2, 2), (6, 2)]);
+        assert_eq!(fb.get_pixel(1, 0), Some(texel(1, 0)));
+        assert_eq!(fb.get_pixel(3, 1), Some(texel(2, 1)));
+        assert_eq!(fb.get_pixel(5, 1), Some(texel(3, 1)));
+        assert_eq!(fb.get_pixel(0, 1), Some(Color::BLACK), "left of the lean");
+        assert_eq!(fb.get_pixel(5, 0), Some(Color::BLACK));
+    }
+
+    #[test]
+    fn free_transform_quads_draw_their_diagonal_once_and_clip() {
+        let images = textures(&[("red.png", solid(2, 2, Color::RED))]);
+        let mut pictures = Pictures::new();
+        // Linked to the scroll: (3, 3)..(7, 7) on the map, (-1, -1)..(3, 3)
+        // on the frame; half opacity shows a second pass on the diagonal.
+        let change = PictureChange {
+            free_transform: Some([(3, 3), (7, 3), (3, 7), (7, 7)]),
+            opacity: Some(128),
+            link_to_scroll: true,
+            ..PictureChange::default()
+        };
+        show(&mut pictures, 1, file("red.png"), change);
+        let mut fb = FrameBuffer::new(8, 8);
+        fb.clear(Color::rgb(0, 0, 200));
+        render_pictures(&mut fb, &pictures, &images, (4, 4));
+        let first = fb.get_pixel(0, 0).unwrap();
+        assert_ne!(first, Color::rgb(0, 0, 200));
+        for (x, y) in [(1, 1), (2, 2), (0, 2), (2, 0)] {
+            assert_eq!(fb.get_pixel(x, y), Some(first), "({x}, {y})");
+        }
+        assert_eq!(fb.get_pixel(3, 3), Some(Color::rgb(0, 0, 200)));
+    }
+
+    /// "II" in a text picture centered at (20, 20) with `angle` and
+    /// `opacity` on a black 40 x 40 frame.
+    fn turned_text(angle: i32, opacity: i32) -> FrameBuffer {
+        let mut pictures = Pictures::new();
+        let change = PictureChange {
+            anchor: Some(Anchor::Center),
+            angle: Some(angle),
+            opacity: Some(opacity),
+            ..at(20, 20)
+        };
+        let text = expand("II", |_, _| None);
+        show(&mut pictures, 1, PictureSource::Text(text), change);
+        let mut fb = FrameBuffer::new(40, 40);
+        render_pictures(&mut fb, &pictures, &HashMap::new(), (0, 0));
+        fb
+    }
+
+    #[test]
+    fn text_pictures_turn_about_their_box_center() {
+        let plain = turned_text(0, 255);
+        let (left, top, right, bottom) = drawn_box(&plain);
+        // A quarter turn clockwise: the lit area's width and height swap.
+        let quarter = turned_text(900, 255);
+        let (l, t, r, b) = drawn_box(&quarter);
+        assert_eq!((r - l, b - t), (bottom - top, right - left));
+        // The 16 x 8 box turns about (20, 20): it stays within 16 rows.
+        assert!(t >= 12 && b <= 28, "{:?}", (l, t, r, b));
+        // Whole turns keep the axis-aligned drawing.
+        for angle in [3600, -3600, 7200] {
+            assert_eq!(turned_text(angle, 255), plain, "{angle}");
+        }
+        // Opacity still applies to the turned text.
+        let faded = turned_text(900, 128);
+        let lit = faded.pixels.iter().find(|&&c| c != Color::BLACK).unwrap();
+        assert!(lit.r > 100 && lit.r < 160, "{lit:?}");
     }
 
     #[test]

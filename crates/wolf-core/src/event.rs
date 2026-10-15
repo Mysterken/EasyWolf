@@ -725,7 +725,7 @@ impl EventRunner {
             self.interpreter.answer_prompt(control);
         }
         self.world.routes_running = self.routes_running(events);
-        self.world.pictures.tick();
+        self.world.pictures.tick_measured(self.world.metrics.get());
         self.world.screen_tone.tick();
         // The transition countdown after the windows.
         self.world.screen_transition.tick();
