@@ -7,7 +7,9 @@
 //! game at its own rate ([`clock::TickClock`]), each frame is copied to the
 //! canvas ([`canvas::CanvasPresenter`]), and `keydown` / `keyup` on the
 //! window drive the game keys ([`input::KeyMap`]) and the input box. The
-//! page's touch gamepad presses buttons through [`WebRunner::touch`].
+//! page's touch gamepad presses buttons through [`WebRunner::touch`], and
+//! connected gamepads are polled on every frame that runs ticks
+//! ([`input::gamepad_snapshot`]).
 //!
 //! Audio plays through Web Audio ([`audio::WebAudio`]) once the page gets a
 //! key, click or touch; MIDI music waits for the SoundFont the page fetches
@@ -27,15 +29,18 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use wasm_bindgen::prelude::*;
-use web_sys::{Document, Event, HtmlCanvasElement, KeyboardEvent, Window};
-use wolf_core::SeededRandom;
+use web_sys::{
+    Document, Event, Gamepad, GamepadButton, GamepadMappingType, HtmlCanvasElement, KeyboardEvent,
+    Navigator, Window,
+};
+use wolf_core::{InputSnapshot, SeededRandom};
 use wolf_host::{AssetLoader, EngineHost, GameFiles, MemoryFiles};
 
 use crate::audio::WebAudio;
 use crate::canvas::CanvasPresenter;
 use crate::clock::TickClock;
 use crate::folder::{LocalStorage, WebFolder};
-use crate::input::{KeyMap, entry_key};
+use crate::input::{KeyMap, either, entry_key, gamepad_snapshot};
 
 /// The game before it starts: the `Data` folder as the page fetched it.
 #[wasm_bindgen]
@@ -137,6 +142,7 @@ impl WebGame {
             clock: TickClock::new(fps),
             presenter,
             document,
+            navigator: window.navigator(),
             audio: web_audio.clone(),
         }));
         listen(&window, &runner)?;
@@ -185,6 +191,7 @@ struct Runner {
     clock: TickClock,
     presenter: CanvasPresenter,
     document: Document,
+    navigator: Navigator,
     audio: WebAudio,
 }
 
@@ -199,6 +206,7 @@ impl Runner {
             return;
         }
         let typing = self.host.text_entry.is_some();
+        self.keys.set_gamepad(poll_gamepads(&self.navigator));
         self.host.input = self.keys.snapshot();
         for _ in 0..ticks {
             self.host.step();
@@ -259,6 +267,36 @@ impl Runner {
         }
         self.host.set_window_active(focused);
     }
+}
+
+/// The game keys held on the connected gamepads with the standard mapping;
+/// other mappings and `getGamepads()` errors (a page the permissions policy
+/// denies gamepads) hold none.
+fn poll_gamepads(navigator: &Navigator) -> InputSnapshot {
+    let Ok(pads) = navigator.get_gamepads() else {
+        return InputSnapshot::default();
+    };
+    pads.iter()
+        .filter_map(|pad| pad.dyn_into::<Gamepad>().ok())
+        .filter(|pad| pad.connected() && pad.mapping() == GamepadMappingType::Standard)
+        .map(|pad| {
+            let buttons: Vec<bool> = pad
+                .buttons()
+                .iter()
+                .map(|button| {
+                    button
+                        .dyn_into::<GamepadButton>()
+                        .is_ok_and(|button| button.pressed())
+                })
+                .collect();
+            let axes: Vec<f64> = pad
+                .axes()
+                .iter()
+                .map(|axis| axis.as_f64().unwrap_or(0.0))
+                .collect();
+            gamepad_snapshot(&buttons, &axes)
+        })
+        .fold(InputSnapshot::default(), either)
 }
 
 /// Attaches the keyboard, gesture and focus listeners to `window`. They live as

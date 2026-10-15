@@ -1,6 +1,6 @@
 // crates/wolf-web/src/input.rs
-//! Browser keyboard events and the page's touch gamepad to
-//! [`InputSnapshot`], and keys to input box edits.
+//! Browser keyboard events, the page's touch gamepad and connected
+//! gamepads to [`InputSnapshot`], and keys to input box edits.
 //!
 //! Game keys are matched on the DOM `KeyboardEvent.code` (the physical key,
 //! so AZERTY and QWERTY play alike), with the desktop's bindings:
@@ -18,7 +18,22 @@
 //!
 //! The touch gamepad (`index.html`) names its buttons: `up`, `down`,
 //! `left`, `right`, `confirm` (Z), `cancel` (X), `sub` (C) and `dash`
-//! (Shift). A game key is held while a key or a button holds it.
+//! (Shift).
+//!
+//! Gamepads with the W3C "standard" mapping are polled each frame
+//! ([`gamepad_snapshot`]):
+//!
+//! | Standard button / axis                  | Field    |
+//! | --------------------------------------- | -------- |
+//! | 12 / 13 / 14 / 15 (D-pad), left stick   | `up` / `down` / `left` / `right` |
+//! | 0 (A, Cross)                            | `action` |
+//! | 1 (B, Circle)                           | `cancel` |
+//! | 2 (X, Square)                           | `sub`    |
+//! | 4 / 6 (L1 / L2)                         | `run`    |
+//!
+//! The left stick (axes 0 and 1) holds a direction past
+//! [`STICK_DEAD_ZONE`]. A game key is held while a key, a touch button or
+//! a gamepad holds it.
 //!
 //! The input box (command 122 source 3) reads `KeyboardEvent.key`, the
 //! character the layout types.
@@ -26,11 +41,60 @@
 use wolf_core::InputSnapshot;
 use wolf_host::EntryKey;
 
-/// Tracks held game keys, from the keyboard and the touch gamepad.
+/// How far the left stick must lean (of 1.0) to hold a direction.
+pub const STICK_DEAD_ZONE: f64 = 0.3;
+
+/// Standard-mapping buttons ("standard" `Gamepad.mapping`).
+const PAD_A: usize = 0;
+const PAD_B: usize = 1;
+const PAD_X: usize = 2;
+const PAD_L1: usize = 4;
+const PAD_L2: usize = 6;
+const PAD_UP: usize = 12;
+const PAD_DOWN: usize = 13;
+const PAD_LEFT: usize = 14;
+const PAD_RIGHT: usize = 15;
+
+/// The game keys a standard-mapping gamepad holds: `buttons` are the
+/// `pressed` flags of `Gamepad.buttons`, `axes` its `axes` (left stick x,
+/// y first, -1 left / up). Missing buttons and axes are released.
+pub fn gamepad_snapshot(buttons: &[bool], axes: &[f64]) -> InputSnapshot {
+    let button = |index: usize| buttons.get(index).copied().unwrap_or(false);
+    let axis = |index: usize| axes.get(index).copied().filter(|v| v.is_finite());
+    let leans = |index: usize, sign: f64| axis(index).is_some_and(|v| v * sign > STICK_DEAD_ZONE);
+    InputSnapshot {
+        up: button(PAD_UP) || leans(1, -1.0),
+        down: button(PAD_DOWN) || leans(1, 1.0),
+        left: button(PAD_LEFT) || leans(0, -1.0),
+        right: button(PAD_RIGHT) || leans(0, 1.0),
+        action: button(PAD_A),
+        cancel: button(PAD_B),
+        run: button(PAD_L1) || button(PAD_L2),
+        sub: button(PAD_X),
+    }
+}
+
+/// The game keys held in `a` or in `b`.
+pub fn either(a: InputSnapshot, b: InputSnapshot) -> InputSnapshot {
+    InputSnapshot {
+        up: a.up || b.up,
+        down: a.down || b.down,
+        left: a.left || b.left,
+        right: a.right || b.right,
+        action: a.action || b.action,
+        cancel: a.cancel || b.cancel,
+        run: a.run || b.run,
+        sub: a.sub || b.sub,
+    }
+}
+
+/// Tracks held game keys, from the keyboard, the touch gamepad and the
+/// connected gamepads.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct KeyMap {
     keys: InputSnapshot,
     touch: InputSnapshot,
+    pad: InputSnapshot,
 }
 
 impl KeyMap {
@@ -38,19 +102,9 @@ impl KeyMap {
         Self::default()
     }
 
-    /// The game keys held by either the keyboard or the touch gamepad.
+    /// The game keys held by the keyboard, the touch gamepad or a gamepad.
     pub fn snapshot(&self) -> InputSnapshot {
-        let (k, t) = (self.keys, self.touch);
-        InputSnapshot {
-            up: k.up || t.up,
-            down: k.down || t.down,
-            left: k.left || t.left,
-            right: k.right || t.right,
-            action: k.action || t.action,
-            cancel: k.cancel || t.cancel,
-            run: k.run || t.run,
-            sub: k.sub || t.sub,
-        }
+        either(either(self.keys, self.touch), self.pad)
     }
 
     /// Records a press or release of the key at DOM `code`; true when the
@@ -89,6 +143,12 @@ impl KeyMap {
         };
         *field = pressed;
         true
+    }
+
+    /// Sets the keys the connected gamepads hold, as last polled; it
+    /// replaces the previous poll and leaves keyboard and touch holds alone.
+    pub fn set_gamepad(&mut self, held: InputSnapshot) {
+        self.pad = held;
     }
 
     /// Releases every key and button, e.g. when the page loses focus and
@@ -235,6 +295,74 @@ mod tests {
         map.handle("KeyZ", false);
         assert!(map.snapshot().action, "the button still holds it");
         map.touch("left", true);
+        map.release_all();
+        assert_eq!(map.snapshot(), InputSnapshot::default());
+    }
+
+    fn pad(pressed: &[usize]) -> Vec<bool> {
+        (0..17).map(|i| pressed.contains(&i)).collect()
+    }
+
+    #[test]
+    fn gamepad_buttons_map_like_their_keys() {
+        for (button, code) in [
+            (12, "ArrowUp"),
+            (13, "ArrowDown"),
+            (14, "ArrowLeft"),
+            (15, "ArrowRight"),
+            (0, "KeyZ"),
+            (1, "KeyX"),
+            (2, "KeyC"),
+            (4, "ShiftLeft"),
+            (6, "ShiftLeft"),
+        ] {
+            assert_eq!(
+                gamepad_snapshot(&pad(&[button]), &[0.0; 4]),
+                field_for(code),
+                "button {button}"
+            );
+        }
+        for unbound in [3, 5, 7, 8, 9, 10, 11, 16] {
+            assert_eq!(
+                gamepad_snapshot(&pad(&[unbound]), &[]),
+                InputSnapshot::default(),
+                "button {unbound}"
+            );
+        }
+        assert_eq!(gamepad_snapshot(&[], &[]), InputSnapshot::default());
+    }
+
+    #[test]
+    fn the_left_stick_leans_past_the_dead_zone() {
+        let stick = |x: f64, y: f64| gamepad_snapshot(&[], &[x, y, 0.0, 0.0]);
+        assert_eq!(stick(-1.0, 0.0), field_for("ArrowLeft"));
+        assert_eq!(stick(0.31, 0.0), field_for("ArrowRight"));
+        assert_eq!(stick(0.0, -0.5), field_for("ArrowUp"));
+        assert_eq!(stick(0.0, 0.9), field_for("ArrowDown"));
+        for rest in [(0.3, 0.0), (-0.3, 0.3), (0.29, -0.29), (f64::NAN, 0.0)] {
+            assert_eq!(stick(rest.0, rest.1), InputSnapshot::default(), "{rest:?}");
+        }
+        let diagonal = stick(0.7, 0.7);
+        assert!(diagonal.right && diagonal.down && !diagonal.up && !diagonal.left);
+        // The right stick (axes 2, 3) holds nothing.
+        let right_stick = gamepad_snapshot(&[], &[0.0, 0.0, 1.0, 1.0]);
+        assert_eq!(right_stick, InputSnapshot::default());
+    }
+
+    #[test]
+    fn gamepad_holds_merge_with_keys_and_touch() {
+        let mut map = KeyMap::new();
+        map.set_gamepad(gamepad_snapshot(&pad(&[0, 14]), &[]));
+        map.handle("KeyZ", true);
+        map.touch("left", true);
+        map.handle("KeyZ", false);
+        map.touch("left", false);
+        let held = map.snapshot();
+        assert!(held.action && held.left, "the gamepad still holds them");
+        map.handle("KeyX", true);
+        map.set_gamepad(InputSnapshot::default());
+        assert_eq!(map.snapshot(), field_for("KeyX"), "the key still holds it");
+        map.set_gamepad(gamepad_snapshot(&pad(&[1]), &[]));
         map.release_all();
         assert_eq!(map.snapshot(), InputSnapshot::default());
     }
