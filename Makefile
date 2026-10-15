@@ -1,4 +1,9 @@
-.PHONY: all check fmt fmt-check lint test test-fixtures wasm-check web build clean help
+# The game the browser client is built with: the Sample Game when present.
+DATA ?= $(wildcard .targets/wolf_game/Data)
+# Port of the local web server (bound to 127.0.0.1 only).
+WEB_PORT ?= 8080
+
+.PHONY: all check fmt fmt-check lint test test-fixtures wasm-check web web-serve build clean help
 
 all: check
 
@@ -12,6 +17,8 @@ help:
 	@echo "  make test-fixtures  - Run wolf-parsers fixture tests"
 	@echo "  make wasm-check     - Check wolf-core, wolf-host and wolf-web for wasm32"
 	@echo "  make web [DATA=dir] - Build the browser client (crates/wolf-web/pkg)"
+	@echo "  make web-serve      - Build it and serve it on http://127.0.0.1:$(WEB_PORT)/"
+	@echo "                       (DATA=dir, WEB_PORT=port; DATA defaults to the Sample Game)"
 	@echo "  make build          - Build workspace in debug mode"
 	@echo "  make clean          - Remove cargo build artifacts"
 
@@ -38,6 +45,10 @@ wasm-check:
 
 web:
 	crates/wolf-web/build.sh $(DATA)
+
+web-serve: web
+	@echo "Serving the browser client on http://127.0.0.1:$(WEB_PORT)/ (Ctrl+C stops)"
+	python3 -m http.server --directory crates/wolf-web --bind 127.0.0.1 $(WEB_PORT)
 
 build:
 	cargo build --workspace
