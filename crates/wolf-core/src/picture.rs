@@ -217,6 +217,11 @@ pub struct Picture {
     pub look: PictureLook,
     /// Command 290 effects: offset and tint drawn over the look.
     pub effects: PictureEffects,
+    /// Drawing order (command 290 type 28):
+    /// pictures draw by ascending `(z_order, id)` (the comparator), so a higher value draws above. 0 for a new picture (an
+    /// erase removes the picture; Game.exe's instant erase clears it); a show over a shown picture and a move keep it (neither
+    /// writes).
+    pub z_order: i32,
     motion: Option<Motion>,
     /// Removed when its motion ends.
     erasing: bool,
@@ -446,7 +451,8 @@ pub enum PictureAction {
     ResetDelay,
 }
 
-/// Every picture, by ID, drawn in ascending ID order.
+/// Every picture, by ID, drawn by ascending `(z_order, id)`
+/// ([`Picture::z_order`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Pictures {
     shown: BTreeMap<i32, Picture>,
@@ -471,7 +477,8 @@ impl Pictures {
         self.shown.len()
     }
 
-    /// Pictures in drawing order: ascending ID.
+    /// Pictures by ascending ID; the renderer orders them by
+    /// [`Picture::z_order`] first.
     pub fn iter(&self) -> impl Iterator<Item = (i32, &Picture)> {
         self.shown.iter().map(|(&id, picture)| (id, picture))
     }
@@ -525,7 +532,10 @@ impl Pictures {
             }
             PictureAction::Effect(effect) => {
                 for picture in self.shown.range_mut(lo..=hi).map(|(_, p)| p) {
-                    picture.effects.apply(effect);
+                    match effect {
+                        PictureEffect::ZOrder(z_order) => picture.z_order = z_order,
+                        _ => picture.effects.apply(effect),
+                    }
                 }
             }
             PictureAction::ResetDelay => {
@@ -576,6 +586,7 @@ impl Pictures {
                     link_to_scroll: false,
                     look: PictureLook { opacity: 0, ..full },
                     effects: PictureEffects::default(),
+                    z_order: 0,
                     motion: None,
                     erasing: false,
                 };
@@ -751,6 +762,8 @@ pub mod picture_field {
     /// bottom-left (17, 18), bottom-right (19, 20).
     pub const TOP_LEFT_X: i32 = 13;
     pub const BOTTOM_RIGHT_Y: i32 = 20;
+    /// The drawing order, [`super::Picture::z_order`] (case 22).
+    pub const Z_ORDER: i32 = 22;
 }
 
 /// What field `field` of command 124 reads from `picture` (`None`: no
@@ -770,12 +783,13 @@ pub mod picture_field {
 /// - "Picture in Use?": 1;
 /// - 13..=20, the free transform corners ([`Picture::corner_field`]): -1
 ///   when the picture has none (clear);
-/// - "String Display Done?": -1 for file and window pictures (set only by the string picture, is clear).
+/// - "String Display Done?": -1 for file and window pictures (set only by the string picture, is clear);
+/// - 22, the Z-order ([`Picture::z_order`]).
 ///
 /// `None` (not answered) for mouse hover (a hit test at the mouse
 /// position), a string picture's "String Display Done?" (its
 /// letters shown so far against its length,; gradual display is
-/// not modelled), fields after 20, and for
+/// not modelled), field 21 and fields after 22, and for
 /// sizes the host cannot measure (no [`PictureMetrics`], or an image that
 /// does not load).
 pub fn picture_info(
@@ -785,7 +799,7 @@ pub fn picture_info(
 ) -> Option<i32> {
     use picture_field::{
         ANGLE, BOTTOM_RIGHT_Y, HEIGHT, IN_USE, OPACITY, PATTERN, SCALE, SCALE_HEIGHT, SCALE_WIDTH,
-        STRING_DONE, TOP_LEFT_X, WIDTH, X, Y,
+        STRING_DONE, TOP_LEFT_X, WIDTH, X, Y, Z_ORDER,
     };
     let Some(picture) = picture else {
         return Some(if field == IN_USE { 0 } else { -1 });
@@ -812,6 +826,7 @@ pub fn picture_info(
         TOP_LEFT_X..=BOTTOM_RIGHT_Y => {
             picture.corner_field(usize::try_from(field - TOP_LEFT_X).unwrap_or(0))
         }
+        Z_ORDER => picture.z_order,
         _ => return None,
     })
 }
@@ -899,6 +914,32 @@ mod tests {
 
     fn look(pictures: &Pictures, id: i32) -> PictureLook {
         pictures.get(id).unwrap().look
+    }
+
+    #[test]
+    fn z_order_survives_shows_and_moves_until_erased() {
+        let mut pictures = Pictures::new();
+        pictures.apply(show(5, 10, 20));
+        assert_eq!(pictures.get(5).unwrap().z_order, 0, "a new picture");
+        pictures.apply(PictureCommand {
+            ids: (4, 6),
+            delay: 0,
+            action: PictureAction::Effect(PictureEffect::ZOrder(3)),
+        });
+        assert_eq!(pictures.get(4), None, "not shown: not created");
+        let x = |x| PictureChange {
+            x: Some(x),
+            ..PictureChange::default()
+        };
+        // Neither a move (command 150) nor a show over the picture writes
+        // Game.exe's.
+        pictures.apply(moved(5, x(30)));
+        pictures.apply(show(5, 0, 0));
+        assert_eq!(pictures.get(5).unwrap().z_order, 3);
+        // Erased and shown again: a new picture.
+        pictures.apply(erase((5, 5), 0));
+        pictures.apply(show(5, 0, 0));
+        assert_eq!(pictures.get(5).unwrap().z_order, 0);
     }
 
     #[test]

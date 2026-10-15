@@ -32,6 +32,17 @@ pub const COMMON_SELF_COUNT: usize = 100;
 /// keeps the item name in `C[8]`; string arguments arrive in `C[5..]`).
 pub const COMMON_SELF_STRINGS: std::ops::Range<usize> = 5..10;
 
+/// System variable 95, "Playing BGM Volume (%)": Game.exe's , written when music
+/// starts ([`crate::audio::bgm_volume_percent`]).
+pub const SYSTEM_BGM_VOLUME: u32 = 95;
+/// System variable 96, "Playing BGM Tempo/Pitch (%)": the sound object's , 100 from
+/// its constructor, written when music starts
+/// ([`crate::audio::bgm_pitch_percent`]).
+pub const SYSTEM_BGM_PITCH: u32 = 96;
+/// What [`SYSTEM_BGM_VOLUME`] and [`SYSTEM_BGM_PITCH`] read before any
+/// music sets them.
+const FULL_PERCENT: i32 = 100;
+
 const LITERAL_LIMIT: i32 = 1_000_000;
 const SELF_BASE: i32 = 1_100_000;
 const COMMON_SELF_BASE: i32 = 1_600_000;
@@ -100,7 +111,8 @@ pub struct EventScope {
     pub event_id: u32,
 }
 
-/// Every variable table. Unset entries read as 0 (numbers) or `""` (strings).
+/// Every variable table. Unset entries read as 0 (numbers) or `""`
+/// (strings), but for two system variables ([`VariableStore::system_var`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct VariableStore {
     /// Normal variables `V[n]`.
@@ -128,7 +140,7 @@ impl VariableStore {
             VarRef::Literal(value) => value,
             VarRef::SelfVar(n) => self.self_var(scope, n),
             VarRef::Normal(n) => self.globals.get(&n).copied().unwrap_or(0),
-            VarRef::System(n) => self.system.get(&n).copied().unwrap_or(0),
+            VarRef::System(n) => self.system_var(n),
             VarRef::String(_)
             | VarRef::SystemString(_)
             | VarRef::CommonSelf(_)
@@ -172,6 +184,17 @@ impl VariableStore {
             .and_then(|vars| vars.get(n))
             .copied()
             .unwrap_or(0)
+    }
+
+    /// System variable `n`: unset entries read as 0, except the playing
+    /// music's volume and pitch ([`SYSTEM_BGM_VOLUME`],
+    /// [`SYSTEM_BGM_PITCH`]), which read as 100 %.
+    pub fn system_var(&self, n: u32) -> i32 {
+        let unset = match n {
+            SYSTEM_BGM_VOLUME | SYSTEM_BGM_PITCH => FULL_PERCENT,
+            _ => 0,
+        };
+        self.system.get(&n).copied().unwrap_or(unset)
     }
 
     /// String variable `S[n]`.
@@ -359,6 +382,20 @@ mod tests {
         for raw in [1_000_000, 1_600_100, 2_100_000, 9_180_007, i32::MAX] {
             assert_eq!(VarRef::decode(raw), VarRef::Unsupported(raw));
         }
+    }
+
+    #[test]
+    fn bgm_volume_and_pitch_read_100_until_set() {
+        // System variables 95 / 96; other system variables read 0.
+        let mut vars = VariableStore::new();
+        assert_eq!(vars.get_int(SCOPE, 9_000_095), 100);
+        assert_eq!(vars.get_int(SCOPE, 9_000_096), 100);
+        assert_eq!(vars.get_int(SCOPE, 9_000_097), 0);
+        assert!(vars.set_int(SCOPE, 9_000_095, 60));
+        assert!(vars.set_int(SCOPE, 9_000_096, 0));
+        assert_eq!(vars.get_int(SCOPE, 9_000_095), 60);
+        assert_eq!(vars.get_int(SCOPE, 9_000_096), 0, "set, not unset");
+        assert_eq!(vars.system_var(SYSTEM_BGM_VOLUME), 60);
     }
 
     #[test]
