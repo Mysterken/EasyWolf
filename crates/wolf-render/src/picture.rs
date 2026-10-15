@@ -16,12 +16,14 @@
 //! and shake, command 290), and drawn with its opacity, its effect tint
 //! added to each channel, and its blend mode (add, subtract and multiply
 //! weighted by the pixel's alpha; Game.exe's exact formulas are not confirmed).
-//! Not drawn yet: angle, the picture's own color (except on shapes), and
-//! text zoom. A file whose image is not loaded is skipped.
+//! File pictures turn by their angle about the center of their anchored box
+//! ([`draw_rotated`]). Not drawn yet: the angle of text pictures, the
+//! picture's own color (except on shapes), and text zoom. A file whose
+//! image is not loaded is skipped.
 
 use std::collections::HashMap;
 
-use wolf_core::picture::{BlendMode, Picture, PictureSource, Pictures};
+use wolf_core::picture::{Anchor, BlendMode, Picture, PictureSource, Pictures};
 use wolf_core::text_codes::ExpandedText;
 
 use crate::color::Color;
@@ -176,6 +178,14 @@ fn atoi(bytes: &[u8]) -> i32 {
         });
     if negative { -value } else { value }
 }
+/// Angles (tenths of a degree) that are whole turns take Game.exe's
+/// axis-aligned path (the angle is not moving and
+/// `angle % 3600 == 0`).
+const FULL_TURN: i32 = 3600;
+/// Radians per tenth of a degree, Game.exe's constant (a little
+/// below π / 1800).
+const RADIANS_PER_TENTH: f64 = 0.001_745_329_251_944_444_6;
+
 /// Text color of text pictures.
 pub const PICTURE_TEXT: Color = Color::WHITE;
 
@@ -234,6 +244,17 @@ pub fn draw_picture(
                 zoom(cell.width, look.zoom_width),
                 zoom(cell.height, look.zoom_height),
             );
+            if look.angle % FULL_TURN != 0 {
+                let zoom = (look.zoom_width, look.zoom_height);
+                let scale = |percent: i32| f64::from(percent.max(0)) * 0.01;
+                let turn = Rotation {
+                    pivot: rotation_pivot(picture.anchor, (x, y), (cell.width, cell.height), zoom),
+                    scale: (scale(zoom.0), scale(zoom.1)),
+                    angle: look.angle,
+                };
+                draw_rotated(dest, texture, cell, turn, paint);
+                return;
+            }
             let (dx, dy) = picture.anchor.top_left_offset(to_i32(w), to_i32(h));
             draw_scaled(dest, texture, cell, x + dx, y + dy, (w, h), paint);
         }
@@ -336,6 +357,125 @@ fn draw_scaled(
             );
         }
     }
+}
+
+/// How a file picture is rotated: the arguments of `DrawRotaGraph3` (`DxLib`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Rotation {
+    /// Frame point the image's middle pixel `(w / 2, h / 2)` goes to.
+    pivot: (i32, i32),
+    /// Width and height factors.
+    scale: (f64, f64),
+    /// Tenths of a degree, clockwise on screen.
+    angle: i32,
+}
+
+/// Frame point a rotated file picture turns about: the center of its
+/// anchored box (Game.exe, then
+/// for version 2.30 and later), computed in floating point and truncated
+/// toward zero. `cell` is the image cell, `zoom` its width and height
+/// percentages.
+///
+/// The centered-top and centered-bottom anchors take a detour: Game.exe
+/// first places their box's left edge at `x`, then adds a half size
+/// truncated on its own (`(int)(-w / 2)`, `(int)(h / 2)`), so odd sizes
+/// round differently from the other anchors.
+fn rotation_pivot(
+    anchor: Anchor,
+    (x, y): (i32, i32),
+    cell: (u32, u32),
+    zoom: (i32, i32),
+) -> (i32, i32) {
+    let half = |size: u32, percent: i32| f64::from(size) * 0.5 * f64::from(percent.max(0)) / 100.0;
+    let (half_w, half_h) = (half(cell.0, zoom.0), half(cell.1, zoom.1));
+    let (x, y) = (f64::from(x), f64::from(y));
+    let (cx, cy) = match anchor {
+        Anchor::TopLeft => (x + half_w, y + half_h),
+        Anchor::Center => (x, y),
+        Anchor::BottomLeft => (x + half_w, y - half_h),
+        Anchor::TopRight => (x - half_w, y + half_h),
+        Anchor::BottomRight => (x - half_w, y - half_h),
+        Anchor::TopCenter => (x + half_w + (-half_w).trunc(), y + half_h.trunc()),
+        Anchor::BottomCenter => (
+            x + half_w + (-half_w).trunc(),
+            y - 2.0 * half_h + half_h.trunc(),
+        ),
+    };
+    (trunc_to_i32(cx), trunc_to_i32(cy))
+}
+
+/// Draws `src` of `texture` turned by `rotation` (`DxLib`'s
+/// `DrawRotaGraph3`): the image's pixel `(w / 2, h / 2)` (halves truncated)
+/// lands on the pivot, offsets from it are scaled, then turned clockwise.
+/// Each frame pixel whose center maps back inside `src` takes the source
+/// pixel it lands on (nearest neighbour; provisional, `DxLib`'s rasterizer is
+/// not confirmed), clipped to the frame.
+fn draw_rotated(
+    dest: &mut FrameBuffer,
+    texture: &Texture,
+    src: Rect,
+    rotation: Rotation,
+    paint: Paint,
+) {
+    let Rotation {
+        pivot,
+        scale: (scale_x, scale_y),
+        angle,
+    } = rotation;
+    if src.width == 0 || src.height == 0 || scale_x <= 0.0 || scale_y <= 0.0 {
+        return;
+    }
+    let (sin, cos) = (f64::from(angle) * RADIANS_PER_TENTH).sin_cos();
+    let (w, h) = (f64::from(src.width), f64::from(src.height));
+    let origin = (f64::from(src.width / 2), f64::from(src.height / 2));
+    let (px, py) = (f64::from(pivot.0), f64::from(pivot.1));
+    // The four corners on the frame: `x' = x + dx cos - dy sin`,
+    // `y' = y + dx sin + dy cos` with `dx`, `dy` the scaled offsets.
+    let corners = [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)].map(|(u, v)| {
+        let (dx, dy) = ((u - origin.0) * scale_x, (v - origin.1) * scale_y);
+        (px + dx * cos - dy * sin, py + dx * sin + dy * cos)
+    });
+    let span = |pick: fn(&(f64, f64)) -> f64, limit: u32| {
+        let low = corners.iter().map(pick).fold(f64::INFINITY, f64::min);
+        let high = corners.iter().map(pick).fold(f64::NEG_INFINITY, f64::max);
+        let low = trunc_to_i32(low.floor()).max(0);
+        let high = trunc_to_i32(high.ceil()).min(to_i32(limit));
+        low..high
+    };
+    let rows = span(|corner| corner.1, dest.height);
+    let columns = span(|corner| corner.0, dest.width);
+    for row in rows {
+        let ry = f64::from(row) + 0.5 - py;
+        for col in columns.clone() {
+            let rx = f64::from(col) + 0.5 - px;
+            // The inverse turn, then the inverse scale.
+            let u = (rx * cos + ry * sin) / scale_x + origin.0;
+            let v = (ry * cos - rx * sin) / scale_y + origin.1;
+            if !(0.0..w).contains(&u) || !(0.0..h).contains(&v) {
+                continue;
+            }
+            let (Ok(sx), Ok(sy)) = (
+                u32::try_from(trunc_to_i32(u)),
+                u32::try_from(trunc_to_i32(v)),
+            ) else {
+                continue;
+            };
+            let texel = texture.get_pixel(
+                src.x + sx.min(src.width - 1),
+                src.y + sy.min(src.height - 1),
+            );
+            paint.put(dest, col, row, texel);
+        }
+    }
+}
+
+/// `value` truncated toward zero, saturating at `i32`'s bounds (NaN is 0),
+/// as Game.exe's `cvttss2si` casts.
+fn trunc_to_i32(value: f64) -> i32 {
+    // `as` from a float truncates and saturates, which is the intent.
+    #[allow(clippy::cast_possible_truncation)]
+    let truncated = value as i32;
+    truncated
 }
 
 /// Draws `texture` as a window of `size` at `(x, y)`: cut into 3 x 3 equal
@@ -891,6 +1031,158 @@ mod tests {
         for (x, y) in [(5, 8), (14, 8), (6, 7), (6, 12)] {
             assert_eq!(fb.get_pixel(x, y), Some(Color::BLACK), "({x}, {y})");
         }
+    }
+
+    /// A 4 x 2 image whose pixel `(x, y)` is `rgb(10 + 60x, 10 + 100y, 7)`.
+    fn numbered() -> Texture {
+        let pixels = (0..2)
+            .flat_map(|y| (0..4).map(move |x| texel(x, y)))
+            .collect();
+        Texture::from_rgba(4, 2, pixels).unwrap()
+    }
+
+    fn texel(x: u8, y: u8) -> Color {
+        Color::rgb(10 + 60 * x, 10 + 100 * y, 7)
+    }
+
+    /// `numbered()` drawn with `anchor` at `(x, y)` and `angle` on a black
+    /// 24 x 24 frame.
+    fn turned(anchor: Anchor, (x, y): (i32, i32), angle: i32) -> FrameBuffer {
+        let images = textures(&[("n.png", numbered())]);
+        let mut pictures = Pictures::new();
+        let change = PictureChange {
+            anchor: Some(anchor),
+            angle: Some(angle),
+            ..at(x, y)
+        };
+        show(&mut pictures, 1, file("n.png"), change);
+        let mut fb = FrameBuffer::new(24, 24);
+        render_pictures(&mut fb, &pictures, &images, (0, 0));
+        fb
+    }
+
+    /// The smallest box `(left, top, right, bottom)`, exclusive, around the
+    /// non-black pixels.
+    fn drawn_box(fb: &FrameBuffer) -> (u32, u32, u32, u32) {
+        let mut found = (u32::MAX, u32::MAX, 0, 0);
+        for y in 0..fb.height {
+            for x in 0..fb.width {
+                if fb.get_pixel(x, y) != Some(Color::BLACK) {
+                    found = (
+                        found.0.min(x),
+                        found.1.min(y),
+                        found.2.max(x + 1),
+                        found.3.max(y + 1),
+                    );
+                }
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn a_quarter_turn_swaps_width_and_height_clockwise() {
+        // Top-left anchor: the 4 x 2 box at (10, 10) turns about its center
+        // (12, 11) into a 2 x 4 box.
+        let fb = turned(Anchor::TopLeft, (10, 10), 900);
+        assert_eq!(drawn_box(&fb), (11, 9, 13, 13));
+        // Clockwise: the top-left pixel goes to the top-right corner, the
+        // bottom-right one to the bottom-left.
+        assert_eq!(fb.get_pixel(12, 9), Some(texel(0, 0)));
+        assert_eq!(fb.get_pixel(11, 9), Some(texel(0, 1)));
+        assert_eq!(fb.get_pixel(12, 12), Some(texel(3, 0)));
+        assert_eq!(fb.get_pixel(11, 12), Some(texel(3, 1)));
+        // A quarter turn the other way mirrors that.
+        let back = turned(Anchor::TopLeft, (10, 10), -900);
+        assert_eq!(drawn_box(&back), (11, 9, 13, 13));
+        assert_eq!(back.get_pixel(11, 12), Some(texel(0, 0)));
+        assert_eq!(back.get_pixel(12, 9), Some(texel(3, 1)));
+    }
+
+    #[test]
+    fn a_half_turn_inverts_the_image_in_place() {
+        let fb = turned(Anchor::TopLeft, (10, 10), 1800);
+        assert_eq!(drawn_box(&fb), (10, 10, 14, 12));
+        for y in 0..2 {
+            for x in 0..4 {
+                assert_eq!(
+                    fb.get_pixel(13 - u32::from(x), 11 - u32::from(y)),
+                    Some(texel(x, y)),
+                    "({x}, {y})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn whole_turns_draw_like_no_angle() {
+        let plain = turned(Anchor::TopLeft, (10, 10), 0);
+        assert_eq!(plain.get_pixel(10, 10), Some(texel(0, 0)));
+        for angle in [3600, -3600, 7200] {
+            assert_eq!(turned(Anchor::TopLeft, (10, 10), angle), plain, "{angle}");
+        }
+    }
+
+    #[test]
+    fn rotation_pivots_on_the_anchored_box_center() {
+        // Centered: the pivot is the anchor point itself.
+        let fb = turned(Anchor::Center, (10, 10), 900);
+        assert_eq!(drawn_box(&fb), (9, 8, 11, 12));
+        assert_eq!(fb.get_pixel(10, 8), Some(texel(0, 0)));
+        // Bottom-center: the box above (10, 10), center (10, 9).
+        let fb = turned(Anchor::BottomCenter, (10, 10), 900);
+        assert_eq!(drawn_box(&fb), (9, 7, 11, 11));
+        assert_eq!(fb.get_pixel(10, 7), Some(texel(0, 0)));
+        // Half a turn keeps every anchor's box where it was.
+        for (anchor, at) in [
+            (Anchor::TopLeft, (6, 8)),
+            (Anchor::Center, (8, 9)),
+            (Anchor::BottomCenter, (8, 10)),
+            (Anchor::BottomRight, (10, 10)),
+        ] {
+            let fb = turned(anchor, at, 1800);
+            assert_eq!(drawn_box(&fb), (6, 8, 10, 10), "{anchor:?}");
+        }
+    }
+
+    #[test]
+    fn rotation_pivot_follows_game_exe_rounding() {
+        // An odd 5 x 3 box: centered-top / bottom anchors truncate their
+        // half sizes on their own.
+        let pivot = |anchor, at| rotation_pivot(anchor, at, (5, 3), (100, 100));
+        assert_eq!(pivot(Anchor::TopLeft, (10, 10)), (12, 11));
+        assert_eq!(pivot(Anchor::BottomRight, (10, 10)), (7, 8));
+        assert_eq!(pivot(Anchor::TopCenter, (10, 10)), (10, 11));
+        assert_eq!(pivot(Anchor::BottomCenter, (10, 10)), (10, 8));
+        // Truncation is toward zero, as `cvttss2si`.
+        assert_eq!(pivot(Anchor::TopLeft, (-4, -4)), (-1, -2));
+        // Zoom scales the box first.
+        let zoomed = rotation_pivot(Anchor::TopLeft, (0, 0), (4, 2), (200, 300));
+        assert_eq!(zoomed, (4, 3));
+    }
+
+    #[test]
+    fn rotated_pictures_clip_at_the_frame_and_keep_their_paint() {
+        let images = textures(&[("n.png", numbered())]);
+        let mut pictures = Pictures::new();
+        let change = PictureChange {
+            angle: Some(450),
+            opacity: Some(128),
+            zoom_width: Some(300),
+            zoom_height: Some(300),
+            blend: BlendMode::from_code(1),
+            ..at(-6, -3)
+        };
+        show(&mut pictures, 1, file("n.png"), change);
+        let mut fb = FrameBuffer::new(8, 8);
+        fb.clear(Color::rgb(0, 0, 100));
+        render_pictures(&mut fb, &pictures, &images, (0, 0));
+        // Around the pivot (0, 0), half of the 12 x 6 image lands on the
+        // frame, added at half strength.
+        let at_pivot = fb.get_pixel(0, 0).unwrap();
+        assert_ne!(at_pivot, Color::rgb(0, 0, 100));
+        assert!(at_pivot.b > 100 && at_pivot.b < 110, "{at_pivot:?}");
+        assert_eq!(fb.get_pixel(7, 7), Some(Color::rgb(0, 0, 100)));
     }
 
     #[test]

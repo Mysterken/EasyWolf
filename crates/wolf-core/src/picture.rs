@@ -127,7 +127,7 @@ pub struct PictureLook {
     /// Percent.
     pub zoom_width: i32,
     pub zoom_height: i32,
-    /// Tenths of a degree (not drawn yet).
+    /// Tenths of a degree, clockwise (drawn on file pictures).
     pub angle: i32,
     /// Red, green, blue percentages (100 unchanged).
     pub color: [i32; 3],
