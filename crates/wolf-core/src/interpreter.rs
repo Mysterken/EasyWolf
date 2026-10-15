@@ -33,7 +33,9 @@ use regex::Regex;
 use wolf_parsers::EventCommand;
 
 use crate::actor::{MoveRoute, ROUTE_WAIT, RouteTarget};
-use crate::audio::{BGM_LIST_TYPE, BgmChange, SE_LIST_TYPE, SoundEffect, list_entry};
+use crate::audio::{
+    AudioRequest, BGM_LIST_TYPE, BgmChange, SE_LIST_TYPE, SoundEffect, list_entry, pan_factor,
+};
 use crate::common_event::{CommonEventDef, CommonEvents, MAX_NUMBER_ARGS, MAX_STRING_ARGS};
 use crate::database::{Databases, DbAddress, DbCell, DbKind};
 use crate::input::InputSnapshot;
@@ -153,7 +155,8 @@ const TRANSITION_WAIT: i32 = 0x1_0000;
 const READ_SAVE_INDIRECT: i32 = 0x01;
 /// Command 130: transfer a character to a map position.
 pub const OPCODE_TRANSFER: u32 = 130;
-/// Command 140: sound (only sound effects are decoded, see [`sound_effect`]).
+/// Command 140: music, background sounds and sound effects (see
+/// [`sound_command`]).
 pub const OPCODE_SOUND: u32 = 140;
 /// Command 150: show, move or erase pictures (see [`picture_command`]).
 pub const OPCODE_PICTURE: u32 = 150;
@@ -282,8 +285,13 @@ pub struct EventWorld {
     pub map_zoom: MapZoom,
     /// The party's sprites (command 270).
     pub party: Party,
-    /// A music change events asked for (command 140), taken by the host.
-    pub bgm_change: Option<BgmChange>,
+    /// Music, background sound and sound effect stops events asked for
+    /// (command 140), oldest first, taken by the host for its
+    /// [`crate::audio::AudioMixer`].
+    pub audio_requests: Vec<AudioRequest>,
+    /// Game.dat settings byte 39 is 1: command 140 plays a volume of 0 at
+    /// 100 %, set by the host from [`crate::SystemInfo`].
+    pub zero_volume_is_full: bool,
     /// How screen transitions are drawn (command 160).
     pub transition: Transition,
     /// The screen frozen or fading (commands 161 / 162), ticked by the
@@ -830,7 +838,8 @@ impl EventInterpreter {
             screen_tone,
             map_zoom,
             party,
-            bgm_change,
+            audio_requests,
+            zero_volume_is_full,
             transition,
             screen_transition,
             saves,
@@ -1029,22 +1038,29 @@ impl EventInterpreter {
                     }
                     false
                 }
-                OPCODE_SOUND => match sound_command(command, &scope, databases) {
-                    Some(Sound::Effect(sound)) => {
-                        self.sounds.push(sound);
-                        true
+                OPCODE_SOUND => {
+                    match sound_command(command, &scope, databases, *zero_volume_is_full) {
+                        Some(Sound::Effect(sound)) => {
+                            self.sounds.push(sound);
+                            true
+                        }
+                        Some(Sound::Music(change, number)) => {
+                            let file = match &change {
+                                BgmChange::Play { file, .. } => file.clone(),
+                                BgmChange::Stop { .. } => String::new(),
+                            };
+                            record_playing_bgm(playing_bgm, scope.vars, number, &file);
+                            audio_requests.push(AudioRequest::Bgm(change));
+                            true
+                        }
+                        Some(Sound::Request(request)) => {
+                            audio_requests.push(request);
+                            true
+                        }
+                        Some(Sound::Nothing) => true,
+                        None => false,
                     }
-                    Some(Sound::Music(change, number)) => {
-                        let file = match &change {
-                            BgmChange::Play { file, .. } => file.clone(),
-                            BgmChange::Stop => String::new(),
-                        };
-                        record_playing_bgm(playing_bgm, scope.vars, number, &file);
-                        *bgm_change = Some(change);
-                        true
-                    }
-                    None => false,
-                },
+                }
                 OPCODE_SCREEN_TONE => match screen_tone_command(command, &scope) {
                     Some((flash, percent, frames)) => {
                         if flash {
@@ -2402,83 +2418,155 @@ fn string_op(op: i32, current: String, text: &str) -> Option<DbCell> {
 /// What a command 140 asks for.
 enum Sound {
     Effect(SoundEffect),
-    /// A music change, with the BGM list row now playing (`None`: not a
+    /// A BGM change, with the BGM list row now playing (`None`: not a
     /// list row).
     Music(BgmChange, Option<i32>),
+    /// A BGS change or a stop of sound effects.
+    Request(AudioRequest),
+    /// Nothing the engine does: preloading (action 1), freeing (2, 3), a
+    /// row below -1.
+    Nothing,
 }
 
-/// Command 140 "play" in the forms decoded, confirmed in Game.exe; `None` for the others.
+/// Command 140 header bits 0..4: the action ("Playback; Preload to Memory;
+/// Manually Free Memory (SE Only); Unload All Unused Sounds").
+const SOUND_PLAY: i32 = 0;
+/// Command 140 header bits 4..8: the kind.
+const SOUND_BGM: i32 = 0;
+const SOUND_BGS: i32 = 1;
+const SOUND_SE: i32 = 2;
+/// System database type listing background sounds.
+const BGS_LIST_TYPE: i32 = 2;
+/// The row number `0xFFFF` stands for -1.
+const SOUND_ROW_NONE: i32 = 0xFFFF;
+
+/// Command 140, confirmed in Game.exe; `None`
+/// for a row the list does not have.
 ///
-/// `int_args[0]`: bits 0..4 the action (`0` play; `1` and `2` are other
-/// calls, not decoded), bits 4..8 the kind (`0`
-/// BGM, `2` sound effect; `1` BGS is not decoded), bits 24..28 the source:
+/// `int_args[0]`: bits 0..4 the action, bits 4..8 the kind (0 BGM, 1 BGS,
+/// 2 SE), bits 24..28 the source. Arguments resolve as references; those
+/// past the command's end read 0.
 ///
-/// - `0`: row `(int_args[0] >> 8) & 0xFFFF` of the system database's list;
-/// - `1`: row `int_args[2]` (CE 188 restores the battle's BGM from `C[3]`);
-/// - `2`: the file `str_args[0]`, value codes expanded (common events pass
-///   `\cself[9]`), with `int_args[4]` volume % and `int_args[5]` pitch %.
-///
-/// A list row plays with the row's volume and pitch. Row `0xFFFF` is -1;
-/// for music, a negative row stops it, and the row
-/// becomes what command 124 reads as the playing BGM. Sound
-/// effects take `int_args[7]`, when present, as the pan, `-255` left to
-/// `255` right (Sample Game "Panning Parrot" sweeps it). Every argument
-/// resolves as a reference.
-///
-/// Not modelled: `int_args[1]` (passed on with the sound: fade or delay
-/// frames), `int_args[3]` and `int_args[6]`, and the Game.dat setting
-/// (byte 39) that reads a file's volume or pitch 0 as 100.
-fn sound_command(command: &EventCommand, scope: &Scope<'_>, dbs: &Databases) -> Option<Sound> {
+/// - Source 0: row `(int_args[0] >> 8) & 0xFFFF`; source 1: row
+///   `int_args[2]` (with action 2, row -1 does nothing);
+///   source 2: the file `str_args[0]`, value codes expanded, volume
+///   `int_args[4]` (0 reads 100 when Game.dat settings byte 39 is 1),
+///   pitch `int_args[5]` (0 reads 100); other sources: row -1.
+/// - `int_args[1]`: the fade frames of music, the delay of a sound effect;
+///   `int_args[3]` the start position (ms, MIDI ticks); `int_args[7]` the
+///   pan (-255 .. 255); `int_args[8]` the BGS channel, `int_args[6]` the SE
+///   channel (for a file of music, `int_args[6]` is its loop start, not
+///   played here).
+/// - Only action 0 plays; actions 1..3 manage sound memory,
+///   which the engine does not.
+/// - Row `0xFFFF` is -1. Music row -1 fades out and stops; a lower row
+///   changes nothing (Game.exe records it as the playing number). A sound
+///   effect row of -1 or below stops the effects of its channel (-1: all)
+///   after its delay.
+/// - A list row plays with the row's volume and pitch, a pitch of 0
+///   reading 100 and a volume of 0 reading 100 under settings byte 39
+///   (confirmed for the BGM list, applied to the BGS
+///   and SE lists alike, provisional).
+fn sound_command(
+    command: &EventCommand,
+    scope: &Scope<'_>,
+    dbs: &Databases,
+    zero_volume_is_full: bool,
+) -> Option<Sound> {
     let args = &command.int_args;
     let header = *args.first()?;
-    if header & 0x0F != 0 {
-        return None;
-    }
-    let kind = (header >> 4) & 0x0F;
-    let list_type = match kind {
-        0 => BGM_LIST_TYPE,
-        2 => SE_LIST_TYPE,
-        _ => return None,
-    };
+    let (action, kind, source) = (header & 0x0F, (header >> 4) & 0x0F, (header >> 24) & 0x0F);
     let arg = |i: usize| args.get(i).map_or(0, |&raw| scope.get_int(raw));
-    let row = |number: i32| if number == 0xFFFF { -1 } else { number };
-    let (file, volume, pitch, number) = match (header >> 24) & 0x0F {
+    let full_if_zero = |percent: i32, rule: bool| if percent == 0 && rule { 100 } else { percent };
+    let channel = match kind {
+        SOUND_BGS => arg(8),
+        SOUND_SE => arg(6),
+        _ => 0,
+    };
+    let (file, volume, pitch, number) = match source {
         2 => {
             let raw = command.str_args.first().map_or("", |s| s.as_str());
             let file = expand_values(raw, |name, arg| scope.value(dbs, name, arg));
-            (file, arg(4), arg(5), None)
+            let volume = full_if_zero(arg(4), zero_volume_is_full);
+            (Some(file), volume, full_if_zero(arg(5), true), None)
         }
-        source @ (0 | 1) => {
-            let number = row(if source == 0 {
-                (header >> 8) & 0xFFFF
-            } else {
-                arg(2)
+        0 => (None, 0, 0, Some((header >> 8) & 0xFFFF)),
+        1 => (None, 0, 0, Some(arg(2))),
+        _ => (None, 0, 0, Some(-1)),
+    };
+    if action != SOUND_PLAY {
+        return Some(Sound::Nothing);
+    }
+    let number = number.map(|n| if n == SOUND_ROW_NONE { -1 } else { n });
+    let (fade, start, pan) = (arg(1), arg(3), arg(7));
+    let (file, volume, pitch) = match (file, number) {
+        (Some(file), _) => (file, volume, pitch),
+        (None, Some(-1)) => {
+            let stop = BgmChange::Stop { fade };
+            return Some(match kind {
+                SOUND_BGM => Sound::Music(stop, None),
+                SOUND_BGS => Sound::Request(AudioRequest::Bgs {
+                    channel,
+                    change: stop,
+                }),
+                SOUND_SE => Sound::Request(AudioRequest::StopSounds {
+                    channel,
+                    delay: u32::try_from(fade).unwrap_or(0),
+                }),
+                _ => Sound::Nothing,
             });
-            if kind == 0 && number < 0 {
-                return Some(Sound::Music(BgmChange::Stop, None));
-            }
-            let (file, volume, pitch) = list_entry(dbs, list_type, number)?;
-            (file, volume, pitch, Some(number))
         }
-        _ => return None,
+        (None, Some(n)) if n < -1 => {
+            return Some(if kind == SOUND_SE {
+                Sound::Request(AudioRequest::StopSounds {
+                    channel,
+                    delay: u32::try_from(fade).unwrap_or(0),
+                })
+            } else {
+                Sound::Nothing
+            });
+        }
+        (None, n) => {
+            let list = match kind {
+                SOUND_BGM => BGM_LIST_TYPE,
+                SOUND_BGS => BGS_LIST_TYPE,
+                SOUND_SE => SE_LIST_TYPE,
+                _ => return Some(Sound::Nothing),
+            };
+            let (file, volume, pitch) = list_entry(dbs, list, n?)?;
+            (
+                file,
+                full_if_zero(volume, zero_volume_is_full),
+                full_if_zero(pitch, true),
+            )
+        }
     };
     if file.is_empty() {
         return None;
     }
-    if kind == 0 {
-        let change = BgmChange::Play {
-            file,
-            volume,
-            pitch,
-        };
-        return Some(Sound::Music(change, number));
-    }
-    Some(Sound::Effect(SoundEffect::from_percents(
+    let change = BgmChange::Play {
         file,
         volume,
         pitch,
-        (arg(7) as f32 / 255.0).clamp(-1.0, 1.0),
-    )))
+        fade,
+        start,
+        pan,
+    };
+    match kind {
+        SOUND_BGM => Some(Sound::Music(change, number)),
+        SOUND_BGS => Some(Sound::Request(AudioRequest::Bgs { channel, change })),
+        SOUND_SE => {
+            let BgmChange::Play { file, .. } = change else {
+                return None;
+            };
+            Some(Sound::Effect(SoundEffect {
+                delay: u32::try_from(fade).unwrap_or(0),
+                channel,
+                ..SoundEffect::from_percents(file, volume, pitch, pan_factor(pan))
+            }))
+        }
+        _ => Some(Sound::Nothing),
+    }
 }
 
 /// Command 151 header bit: "(Flash)".
@@ -4254,19 +4342,22 @@ mod tests {
         world.variables.set_int(SCOPE, 1_100_000, -255);
         world.variables.set_int(SCOPE, 2_000_000, 1);
         interpreter.resume(NONE, &mut world);
-        let effect = |file: &str, volume, pitch, pan| SoundEffect {
+        let effect = |file: &str, volume, pitch, pan, delay| SoundEffect {
             file: file.to_owned(),
             volume,
             pitch,
             pan,
+            delay,
+            channel: 0,
         };
         assert_eq!(
             interpreter.take_sounds(),
             [
-                effect("SE/System_Get2_wolf.ogg", 1.0, 1.0, 0.0),
-                effect("SE/Effect_Bomb1_panop.ogg", 0.6, 0.7, 0.0),
-                effect("SystemFile/SE_Cursor.ogg", 0.5, 1.2, -1.0),
-                effect("SystemFile/SE_Cursor.ogg", 0.5, 1.2, 0.0),
+                effect("SE/System_Get2_wolf.ogg", 1.0, 1.0, 0.0, 0),
+                effect("SE/Effect_Bomb1_panop.ogg", 0.6, 0.7, 0.0, 0),
+                effect("SystemFile/SE_Cursor.ogg", 0.5, 1.2, -1.0, 0),
+                // `int_args[1]` is a sound effect's delay.
+                effect("SystemFile/SE_Cursor.ogg", 0.5, 1.2, 0.0, 9),
             ]
         );
         assert!(interpreter.take_sounds().is_empty());
@@ -4288,20 +4379,27 @@ mod tests {
             };
             let world = run_to_end(&[command], world);
             let file33 = world.variables.system_string(33).to_owned();
-            (world.bgm_change, world.playing_bgm, file33)
+            let change = world.audio_requests.into_iter().find_map(|r| match r {
+                AudioRequest::Bgm(change) => Some(change),
+                _ => None,
+            });
+            (change, world.playing_bgm, file33)
         };
-        let play = |file: &str, volume, pitch| {
+        let play = |file: &str, volume, pitch, fade| {
             Some(BgmChange::Play {
                 file: file.to_owned(),
                 volume,
                 pitch,
+                fade,
+                start: 0,
+                pan: 0,
             })
         };
         // Source 0: row 1 in header bits 8..24 (SampleMapA event 13).
         assert_eq!(
             music(&[0x100, 10, 0, 0], ""),
             (
-                play("BGM/Battle.ogg", 110, 90),
+                play("BGM/Battle.ogg", 110, 90, 10),
                 Some(1),
                 "BGM/Battle.ogg".into()
             )
@@ -4310,7 +4408,7 @@ mod tests {
         assert_eq!(
             music(&[0x0100_0000, 0, 2_000_000, 0], ""),
             (
-                play("BGM/Town.ogg", 80, 100),
+                play("BGM/Town.ogg", 80, 100, 0),
                 Some(0),
                 "BGM/Town.ogg".into()
             )
@@ -4319,7 +4417,7 @@ mod tests {
         assert_eq!(
             music(&[0x0200_0000, 0, 0, 0, 2_000_001, 100, 0], "\\s[0]"),
             (
-                play("BGM/Dungeon02_Koya.mid", 80, 100),
+                play("BGM/Dungeon02_Koya.mid", 80, 100, 0),
                 None,
                 "BGM/Dungeon02_Koya.mid".into()
             )
@@ -4327,9 +4425,9 @@ mod tests {
         // Row 0xFFFF is -1: stop.
         assert_eq!(
             music(&[0x00FF_FF00, 10, 0, 0], ""),
-            (Some(BgmChange::Stop), None, String::new())
+            (Some(BgmChange::Stop { fade: 10 }), None, String::new())
         );
-        // A row the list does not have, and BGS, are skipped.
+        // A row the list does not have is skipped; BGS is not a BGM.
         assert_eq!(music(&[0x900, 0, 0, 0], "").0, None);
         assert_eq!(music(&[0x110, 0, 0, 0], "").0, None);
     }
@@ -5647,5 +5745,80 @@ mod tests {
         assert!(interpreter.is_running());
         assert!(world.erase_requests.is_empty());
         assert_eq!(interpreter.take_unsupported().len(), 1, "reported once");
+    }
+
+    #[test]
+    fn sound_command_forms_of_the_trace() {
+        // BGS on channel `int_args[8]`, SE delay `[1]` / channel
+        // `[6]` / pan `[7]`, stops by row -1, settings byte 39, actions
+        // 1..3 doing nothing the engine models.
+        let sound = |args: &[i32], file: &str| EventCommand {
+            str_args: vec![WolfString::new(file)],
+            ..command(140, args)
+        };
+        let commands = [
+            // BGS file on channel 3, fade 20, start 500 ms, pan -255.
+            sound(
+                &[0x0200_0010, 20, 0, 500, 70, 0, 0, -255, 3],
+                "BGS/rain.ogg",
+            ),
+            // BGS row 0xFFFF on channel -1: stop every channel over 5.
+            sound(&[0x00FF_FF10, 5, 0, 0, 0, 0, 0, 0, -1], ""),
+            // SE file, delay `C`-like 4 frames, channel 2, pan 255; volume
+            // 0 under settings byte 39.
+            sound(
+                &[0x0200_0020, 4, 0, 0, 0, 0, 2, 255],
+                "SE/Effect_Healing1_panop.ogg",
+            ),
+            // SE row -1 by `int_args[2]`: stop channel 2 after 1 frame.
+            sound(&[0x0100_0020, 1, -1, 0, 0, 0, 2], ""),
+            // Preload, free, unload: nothing to do, not skipped.
+            sound(&[0x0200_0021, 0, 0, 0, 100, 100], "SE/a.ogg"),
+            sound(&[0x0100_0022, 0, -1, 0], ""),
+            sound(&[0x0000_0003, 0, 0, 0], ""),
+            // A BGM row below -1 changes nothing.
+            sound(&[0x0100_0000, 0, -5, 0], ""),
+        ];
+        let (mut interpreter, mut world) = run(&commands);
+        world.zero_volume_is_full = true;
+        interpreter.resume(NONE, &mut world);
+        assert_eq!(
+            world.audio_requests,
+            [
+                AudioRequest::Bgs {
+                    channel: 3,
+                    change: BgmChange::Play {
+                        file: "BGS/rain.ogg".into(),
+                        volume: 70,
+                        pitch: 100,
+                        fade: 20,
+                        start: 500,
+                        pan: -255,
+                    },
+                },
+                AudioRequest::Bgs {
+                    channel: -1,
+                    change: BgmChange::Stop { fade: 5 },
+                },
+                AudioRequest::StopSounds {
+                    channel: 2,
+                    delay: 1
+                },
+            ]
+        );
+        assert_eq!(
+            interpreter.take_sounds(),
+            [SoundEffect {
+                delay: 4,
+                channel: 2,
+                ..SoundEffect::from_percents("SE/Effect_Healing1_panop.ogg".into(), 100, 100, 1.0)
+            }]
+        );
+        assert!(interpreter.take_unsupported().is_empty());
+        // Without byte 39 a volume of 0 stays 0; pitch 0 reads 100 anyway.
+        let (mut interpreter, mut world) = run(&[sound(&[0x0200_0020, 0, 0, 0, 0, 0], "SE/a.ogg")]);
+        interpreter.resume(NONE, &mut world);
+        let quiet = interpreter.take_sounds();
+        assert_eq!((quiet[0].volume, quiet[0].pitch), (0.0, 1.0));
     }
 }

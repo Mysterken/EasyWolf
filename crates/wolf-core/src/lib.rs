@@ -33,7 +33,10 @@ pub mod variables;
 mod test_support;
 
 pub use animation::event_sheet_column;
-pub use audio::{AudioEngine, BgmTrack, NullAudio, RecordingAudio, SoundEffect};
+pub use audio::{
+    AudioEngine, AudioMixer, AudioRequest, BgmChange, BgmTrack, NullAudio, RecordingAudio,
+    SoundEffect,
+};
 pub use collision::{CollisionWorld, MapCollision, is_empty_tile};
 pub use common_event::{CommonEventDef, CommonEvents, StartCondition, Trigger};
 pub use database::{Databases, DbCell, DbKind};
