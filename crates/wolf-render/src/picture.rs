@@ -190,16 +190,19 @@ const RADIANS_PER_TENTH: f64 = 0.001_745_329_251_944_444_6;
 /// Text color of text pictures.
 pub const PICTURE_TEXT: Color = Color::WHITE;
 
-/// Draws every picture of `pictures` onto `dest`, lowest ID first. Images
-/// come from `textures`, keyed by file name; `scroll` is the camera's
-/// top-left, for pictures linked to the map scroll.
+/// Draws every picture of `pictures` onto `dest` by ascending
+/// `(z_order, id)`, as Game.exe sorts them (the comparator ): a higher Z-order draws above, and among equal Z-orders the
+/// higher ID. Images come from `textures`, keyed by file name; `scroll` is
+/// the camera's top-left, for pictures linked to the map scroll.
 pub fn render_pictures(
     dest: &mut FrameBuffer,
     pictures: &Pictures,
     textures: &HashMap<String, Texture>,
     scroll: (i32, i32),
 ) {
-    for (_, picture) in pictures.iter() {
+    let mut ordered: Vec<(i32, &Picture)> = pictures.iter().collect();
+    ordered.sort_by_key(|&(id, picture)| (picture.z_order, id));
+    for (_, picture) in ordered {
         draw_picture(dest, picture, textures, scroll);
     }
 }
@@ -1094,6 +1097,39 @@ mod tests {
         // +254 red clamps to 255, -254 blue clamps to 0.
         assert_eq!(fb.get_pixel(4, 3), Some(Color::rgb(255, 100, 0)));
         assert_eq!(fb.get_pixel(5, 4), Some(Color::rgb(255, 100, 0)));
+    }
+
+    #[test]
+    fn z_order_draws_over_higher_ids() {
+        // SampleMapA event 20: pictures 10, 11 and 12 overlap; 290 type 28
+        // lifts 10 (Z-order 1) over 11 and 12 (Z-order 0),.
+        let images = textures(&[
+            ("red.png", solid(4, 4, Color::rgb(255, 0, 0))),
+            ("green.png", solid(4, 4, Color::rgb(0, 255, 0))),
+            ("blue.png", solid(4, 4, Color::rgb(0, 0, 255))),
+        ]);
+        let mut pictures = Pictures::new();
+        show(&mut pictures, 10, file("red.png"), at(0, 0));
+        show(&mut pictures, 11, file("green.png"), at(1, 0));
+        show(&mut pictures, 12, file("blue.png"), at(2, 0));
+        let drawn = |pictures: &Pictures| {
+            let mut fb = FrameBuffer::new(8, 4);
+            render_pictures(&mut fb, pictures, &images, (0, 0));
+            [1, 2, 4, 5].map(|x| fb.get_pixel(x, 0).unwrap())
+        };
+        let (red, green, blue) = (
+            Color::rgb(255, 0, 0),
+            Color::rgb(0, 255, 0),
+            Color::rgb(0, 0, 255),
+        );
+        // Equal Z-orders: the higher ID on top.
+        assert_eq!(drawn(&pictures), [green, blue, blue, blue]);
+        effect(&mut pictures, 10, PictureEffect::ZOrder(1));
+        assert_eq!(drawn(&pictures), [red, red, blue, blue]);
+        // A negative Z-order goes under every picture at 0.
+        effect(&mut pictures, 10, PictureEffect::ZOrder(0));
+        effect(&mut pictures, 12, PictureEffect::ZOrder(-1));
+        assert_eq!(drawn(&pictures), [green, green, green, blue]);
     }
 
     #[test]

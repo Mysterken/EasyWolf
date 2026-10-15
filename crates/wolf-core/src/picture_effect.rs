@@ -1,5 +1,6 @@
 //! Picture effects (command 290, target "Picture"): flash, color, position
-//! shift, shake and blinking, layered over a picture's own look.
+//! shift, shake and blinking, layered over a picture's own look, and the
+//! drawing order.
 //!
 //! Confirmed in Game.exe: the setter (one call per picture in the
 //! ID range), the per-frame countdown, and the draw-time sums. Colors are kept as Game.exe keeps them, `0..=200` per
@@ -33,6 +34,10 @@ pub enum PictureEffect {
         interval: u32,
         auto_flash: bool,
     },
+    /// Type 28 ("Change Z-Order"): the picture's drawing order, kept on the
+    /// picture ([`crate::picture::Picture::z_order`]) rather than among its
+    /// effects. Game.exe stores `p1` at the picture's .
+    ZOrder(i32),
 }
 
 /// Neutral channel value.
@@ -281,6 +286,8 @@ impl PictureEffects {
                     auto_flash,
                 };
             }
+            // Set on the picture by [`crate::picture::Pictures`].
+            PictureEffect::ZOrder(_) => {}
         }
     }
 

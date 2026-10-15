@@ -509,6 +509,26 @@ pub fn percent(value: i32, max: f32) -> f32 {
 /// pitch\r\n..." in the "BGM Filename" field) or a row of the BGM list.
 /// `None` for other numbers (no change), missing rows or empty names.
 pub fn map_bgm(databases: &Databases, map_id: u32) -> Option<BgmTrack> {
+    let music = map_music(databases, map_id)?;
+    Some(BgmTrack::from_percents(
+        music.file,
+        music.volume,
+        music.pitch,
+    ))
+}
+
+/// The music a map's settings name, percentages as written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MapMusic {
+    pub file: String,
+    pub volume: i32,
+    pub pitch: i32,
+    /// The BGM list row, or `None` for a file named in the settings.
+    pub number: Option<i32>,
+}
+
+/// [`map_bgm`] with the list row and the percentages as written.
+pub fn map_music(databases: &Databases, map_id: u32) -> Option<MapMusic> {
     let row = i32::try_from(map_id).ok()?;
     let number = match system_cell(databases, MAP_SETTINGS_TYPE, row, 1)? {
         DbCell::Int(n) => n,
@@ -530,7 +550,26 @@ pub fn map_bgm(databases: &Databases, map_id: u32) -> Option<BgmTrack> {
     } else {
         return None;
     };
-    (!file.is_empty()).then(|| BgmTrack::from_percents(file, volume, pitch))
+    (!file.is_empty()).then(|| MapMusic {
+        file,
+        volume,
+        pitch,
+        number: (number >= 0).then_some(number),
+    })
+}
+
+/// System variable 95 once new music starts at `volume` %: a volume of 0
+/// reads 100, whatever settings byte 39 says (Game.exe stores
+/// the BGM row's volume field, 0 → 100, for MIDI and for other files; a file by name plays from a row it
+/// registers).
+pub fn bgm_volume_percent(volume: i32) -> i32 {
+    if volume == 0 { 100 } else { volume }
+}
+
+/// System variable 96 once new music starts at `pitch` %: 0 or less reads
+/// 100 (for audio files). MIDI takes only 0 to 100, keeping a negative pitch, which is not modelled.
+pub fn bgm_pitch_percent(pitch: i32) -> i32 {
+    if pitch <= 0 { 100 } else { pitch }
 }
 
 /// The BGM list row map `map_id` plays, when its settings pick one from

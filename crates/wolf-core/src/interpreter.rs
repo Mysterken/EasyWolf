@@ -35,8 +35,8 @@ use wolf_parsers::EventCommand;
 
 use crate::actor::{MoveRoute, ROUTE_WAIT, RouteTarget};
 use crate::audio::{
-    AudioRequest, BGM_LIST_TYPE, BgmChange, SE_LIST_TYPE, SoundEffect, list_entry, pan_factor,
-    parse_audio_spec,
+    AudioRequest, BGM_LIST_TYPE, BgmChange, BgmTrack, SE_LIST_TYPE, SoundEffect, bgm_pitch_percent,
+    bgm_volume_percent, list_entry, map_music, pan_factor, parse_audio_spec,
 };
 use crate::common_event::{CommonEventDef, CommonEvents, MAX_NUMBER_ARGS, MAX_STRING_ARGS};
 use crate::database::{Databases, DbAddress, DbCell, DbKind};
@@ -62,7 +62,8 @@ use crate::system_info::is_read_only_system;
 use crate::text_codes::{ExpandedText, expand, expand_regex_values, expand_values};
 use crate::transition::{ScreenTransition, TRANSITION_IMAGE_TYPE, Transition};
 use crate::variables::{
-    COMMON_SELF_STRINGS, CommonSelf, CommonSelves, Comparison, EventScope, VarRef, VariableStore,
+    COMMON_SELF_STRINGS, CommonSelf, CommonSelves, Comparison, EventScope, SYSTEM_BGM_PITCH,
+    SYSTEM_BGM_VOLUME, VarRef, VariableStore,
 };
 
 /// Command 101: show a message, then wait for confirm.
@@ -372,6 +373,31 @@ impl EventWorld {
         record_playing_bgm(&mut self.playing_bgm, &mut self.variables, number, file);
     }
 
+    /// Starts map `map_id`'s music as Game.exe's map load does: records it as playing and sets system variables 95 / 96
+    /// ([`record_bgm_levels`]), then 95 once more to the volume the map
+    /// gives: a file's volume line (100 without one), or the
+    /// list row's volume, 0 reading 100 only under settings byte 39. Returns the track for the host's mixer;
+    /// `None` (and nothing changed) when the map names no music.
+    ///
+    /// Not modelled: a map whose number stops the music (-1) leaves 95, the last volume played.
+    pub fn start_map_bgm(&mut self, map_id: u32) -> Option<BgmTrack> {
+        let music = map_music(&self.databases, map_id)?;
+        let levels = (music.volume, music.pitch);
+        let vars = &mut self.variables;
+        record_bgm_levels(vars, self.playing_bgm, music.number, &music.file, levels);
+        let volume = match music.number {
+            Some(_) if music.volume == 0 && self.zero_volume_is_full => 100,
+            _ => music.volume,
+        };
+        vars.system.insert(SYSTEM_BGM_VOLUME, volume);
+        self.set_playing_bgm(music.number, &music.file);
+        Some(BgmTrack::from_percents(
+            music.file,
+            music.volume,
+            music.pitch,
+        ))
+    }
+
     /// The file of transition image `row`: `SysDataBase` type 11
     /// "Transition Types", field 0 "Filename (Monochrome)", as command 160
     /// loads it ((0xb, row, 0)` on ). `None`
@@ -390,6 +416,34 @@ impl EventWorld {
             _ => None,
         }
     }
+}
+
+/// System variables 95 / 96 for music starting at `levels` (volume %,
+/// pitch %), from BGM list row `number` or, for `None`, from a file by
+/// name; call it before recording the music as playing. Game.exe:
+///
+/// - the list row already playing changes neither;
+/// - the file already playing is changed in place : 95 and 96 take the levels as given;
+/// - other music: [`bgm_volume_percent`] and [`bgm_pitch_percent`] of the
+///   levels.
+///
+/// A stop changes neither.
+fn record_bgm_levels(
+    variables: &mut VariableStore,
+    playing_bgm: Option<i32>,
+    number: Option<i32>,
+    file: &str,
+    (volume, pitch): (i32, i32),
+) {
+    let (volume, pitch) = match number {
+        Some(_) if number == playing_bgm => return,
+        None if !file.is_empty() && variables.system_string(SYSTEM_STRING_PLAYING_BGM) == file => {
+            (volume, pitch)
+        }
+        _ => (bgm_volume_percent(volume), bgm_pitch_percent(pitch)),
+    };
+    variables.system.insert(SYSTEM_BGM_VOLUME, volume);
+    variables.system.insert(SYSTEM_BGM_PITCH, pitch);
 }
 
 /// [`EventWorld::set_playing_bgm`] on the parts of a world.
@@ -680,7 +734,7 @@ impl Scope<'_> {
         let index = usize::try_from(n).ok()?;
         match name {
             "v" => Some(self.vars.globals.get(&n).copied().unwrap_or(0).to_string()),
-            "sys" => Some(self.vars.system.get(&n).copied().unwrap_or(0).to_string()),
+            "sys" => Some(self.vars.system_var(n).to_string()),
             "self" => Some(self.vars.self_var(self.event, index).to_string()),
             "s" => Some(self.vars.string(n).to_owned()),
             "cself" => {
@@ -1108,7 +1162,22 @@ impl EventInterpreter {
                         }
                         Some(Sound::Music(change, number)) => {
                             let file = match &change {
-                                BgmChange::Play { file, .. } => file.clone(),
+                                BgmChange::Play {
+                                    file,
+                                    volume,
+                                    pitch,
+                                    ..
+                                } => {
+                                    let levels = (*volume, *pitch);
+                                    record_bgm_levels(
+                                        scope.vars,
+                                        *playing_bgm,
+                                        number,
+                                        file,
+                                        levels,
+                                    );
+                                    file.clone()
+                                }
                                 BgmChange::Stop { .. } => String::new(),
                             };
                             record_playing_bgm(playing_bgm, scope.vars, number, &file);
@@ -2986,10 +3055,12 @@ const COLORS_GIVEN: i32 = 2;
 /// - `2` shift position to `(p1, p2)` (final values);
 /// - `3` shake by `(p1, p2)` pixels for `p3` half swings, `duration` frames
 ///   per half swing;
-/// - `5` blink A and `6` blink B: color `p1..p3` every `duration` frames.
+/// - `5` blink A and `6` blink B: color `p1..p3` every `duration` frames;
+/// - `28` change Z-order to `p1` (Sample Game
+///   `SampleMapA` event 20: `[448, 0, 10, 10, 1, 0, 0]`).
 ///
-/// Zoom (4), auto scale (7), pattern switching (8..10) and the later types
-/// are not decoded. Game.exe divides durations of 2 or more by its frame
+/// Zoom (4), auto scale (7), pattern switching (8..10) and the other later
+/// types are not decoded. Game.exe divides durations of 2 or more by its frame
 /// skip divisor (1 at full speed), not modelled.
 fn effect_command(command: &EventCommand, scope: &Scope<'_>) -> Option<PictureCommand> {
     let args = &command.int_args;
@@ -3022,6 +3093,7 @@ fn effect_command(command: &EventCommand, scope: &Scope<'_>) -> Option<PictureCo
             interval: duration,
             auto_flash: kind == 6,
         },
+        28 => PictureEffect::ZOrder(p1),
         _ => return None,
     };
     Some(PictureCommand {
@@ -6359,5 +6431,181 @@ mod tests {
         let (mut interpreter, mut world) = run(&[command(220, &[2, 1])]);
         interpreter.resume(NONE, &mut world);
         assert_eq!(interpreter.take_unsupported().len(), 1);
+    }
+
+    /// System variables 95 / 96 ("Playing BGM Volume / Tempo/Pitch (%)").
+    fn bgm_levels(world: &EventWorld) -> (i32, i32) {
+        (
+            world.variables.get_int(SCOPE, 9_000_095),
+            world.variables.get_int(SCOPE, 9_000_096),
+        )
+    }
+
+    #[test]
+    fn bgm_commands_set_the_playing_volume_and_pitch() {
+        // 140 records the music it starts in system variables 95
+        // and 96 (Game.exe ).
+        let bgm = |int_args: &[i32], file: &str| EventCommand {
+            str_args: vec![WolfString::new(file)],
+            ..command(140, int_args)
+        };
+        let mut world = EventWorld::default();
+        world.databases.system = Some(crate::test_support::test_system_database());
+        assert_eq!(bgm_levels(&world), (100, 100), "before any music");
+        // List row 1 "BGM/Battle.ogg" (110 %, 90 %).
+        let mut world = run_to_end(&[bgm(&[0x100, 0, 0, 0], "")], world);
+        assert_eq!(bgm_levels(&world), (110, 90));
+        // The row playing again changes neither.
+        world.variables.set_int(SCOPE, 9_000_095, 50);
+        let world = run_to_end(&[bgm(&[0x100, 0, 0, 0], "")], world);
+        assert_eq!(bgm_levels(&world), (50, 90));
+        // A file at 80 % volume, 120 % pitch.
+        let file = |volume, pitch| bgm(&[0x0200_0000, 0, 0, 0, volume, pitch, 0], "BGM/x.ogg");
+        let world = run_to_end(&[file(80, 120)], world);
+        assert_eq!(bgm_levels(&world), (80, 120));
+        // The same file is changed in place: the levels as given, a
+        // volume of 0 too (the pitch of 0 reads 100 before).
+        let world = run_to_end(&[file(0, 0)], world);
+        assert_eq!(bgm_levels(&world), (0, 100));
+        // A stop changes neither.
+        let world = run_to_end(&[bgm(&[0x00FF_FF00, 0, 0, 0], "")], world);
+        assert_eq!(bgm_levels(&world), (0, 100));
+        // New music at volume 0 reads 100 (settings byte 39 or not).
+        let world = run_to_end(
+            &[bgm(&[0x0200_0000, 0, 0, 0, 0, 70, 0], "BGM/y.ogg")],
+            world,
+        );
+        assert_eq!(bgm_levels(&world), (100, 70));
+        // Events may write both (setter cases 95 and 96).
+        let mut world = world;
+        assert!(world.variables.set_int(SCOPE, 9_000_096, 150));
+        assert_eq!(bgm_levels(&world), (100, 150));
+    }
+
+    #[test]
+    fn map_music_sets_the_playing_volume_and_pitch() {
+        // Game.exe's map load: the music as 140 starts it,
+        // then 95 once more to the map's volume.
+        let mut world = EventWorld::default();
+        world.databases.system = Some(crate::test_support::test_system_database());
+        // Map 1: BGM list row 1 (110 %, 90 %).
+        let battle = world.start_map_bgm(1).unwrap();
+        assert_eq!(
+            (battle.file.as_str(), battle.volume),
+            ("BGM/Battle.ogg", 1.1)
+        );
+        assert_eq!(bgm_levels(&world), (110, 90));
+        assert_eq!(world.playing_bgm, Some(1));
+        assert_eq!(world.variables.system_string(33), "BGM/Battle.ogg");
+        // Back on a map with the row playing: 95 is the row's volume again,
+        // 96 stays.
+        world.variables.set_int(SCOPE, 9_000_095, 40);
+        world.variables.set_int(SCOPE, 9_000_096, 70);
+        assert!(world.start_map_bgm(1).is_some());
+        assert_eq!(bgm_levels(&world), (110, 70));
+        // Map 0: a file by name, "BGM/Field01_Juno.mid" at 100 % / 100 %.
+        assert!(world.start_map_bgm(0).is_some());
+        assert_eq!(bgm_levels(&world), (100, 100));
+        assert_eq!(world.playing_bgm, None);
+        // Map 2 names no music (-1): nothing changes.
+        world.variables.set_int(SCOPE, 9_000_095, 30);
+        assert_eq!(world.start_map_bgm(2), None);
+        assert_eq!(bgm_levels(&world), (30, 100));
+        assert_eq!(world.variables.system_string(33), "BGM/Field01_Juno.mid");
+    }
+
+    #[test]
+    fn battle_end_restores_the_music_at_its_volume() {
+        // CE 188 "X◆Battle Process": lines 12 / 13 keep system variables 95
+        // / 96 in C99 / C98 and line 11 the file (system string 33) in C9;
+        // line 238 plays the file back with them. Reading 0 there muted the
+        // music after every battle.
+        let restore = EventCommand {
+            str_args: vec![WolfString::new("\\cself[9]")],
+            ..command(140, &[0x0200_0000, 0, 0, 0, 1_600_099, 1_600_098, 0])
+        };
+        let battle = test_common_event(
+            188,
+            "X◆Battle Process",
+            0,
+            0,
+            None,
+            vec![
+                command(124, &[1_600_025, 0x3000, 1]),
+                command(122, &[1_600_009, 1, 9_900_033]),
+                command(121, &[1_600_099, 9_000_095, 0, 0]),
+                command(121, &[1_600_098, 9_000_096, 0, 0]),
+                // The battle's music: list row 0, "BGM/Town.ogg" (80 %).
+                command(140, &[0x0100_0000, 0, 0, 0]),
+                restore,
+            ],
+        );
+        for (map_id, file, volume, pitch) in [
+            (0, "BGM/Field01_Juno.mid", 100, 100),
+            (1, "BGM/Battle.ogg", 110, 90),
+        ] {
+            let events = CommonEvents::new(std::slice::from_ref(&battle));
+            let mut world = EventWorld {
+                common_events: events.clone(),
+                ..EventWorld::default()
+            };
+            world.databases.system = Some(crate::test_support::test_system_database());
+            world.start_map_bgm(map_id).unwrap();
+            let mut interpreter = EventInterpreter::new();
+            interpreter.start_common(SCOPE, events.get(188).unwrap());
+            assert_eq!(
+                interpreter.resume(NONE, &mut world),
+                Some(InterpreterSignal::Completed)
+            );
+            let music: Vec<_> = world
+                .audio_requests
+                .iter()
+                .filter_map(|request| match request {
+                    AudioRequest::Bgm(BgmChange::Play {
+                        file,
+                        volume,
+                        pitch,
+                        ..
+                    }) => Some((file.as_str(), *volume, *pitch)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                music,
+                [("BGM/Town.ogg", 80, 100), (file, volume, pitch)],
+                "map {map_id}"
+            );
+            assert_eq!(bgm_levels(&world), (volume, pitch));
+            assert!(interpreter.take_unsupported().is_empty());
+        }
+    }
+
+    #[test]
+    fn picture_z_order_is_set_by_effect_28_and_read_by_field_22() {
+        // SampleMapA event 20: `[448, 0, 10, 10, 1, 0, 0]` lifts picture 10
+        // over 11 and 12.
+        let mut world = EventWorld::default();
+        let show = |id| picture(&[0x20, id, 0, 0, 0, 1, 255, 40, 30], "x");
+        let commands = [
+            show(10),
+            show(11),
+            show(12),
+            command(290, &[448, 0, 10, 10, 1, 0, 0]),
+            // A range, from variables: pictures 11..12 to -2.
+            command(121, &[2_000_001, 11, 0, 0]),
+            command(121, &[2_000_002, -2, 0, 0]),
+            command(290, &[448, 0, 2_000_001, 12, 2_000_002, 0, 0]),
+            command(124, &[2_000_010, 0x4000, 10, 22]),
+            command(124, &[2_000_011, 0x4000, 11, 22]),
+            // No picture 13: -1.
+            command(124, &[2_000_013, 0x4000, 13, 22]),
+        ];
+        let mut interpreter = EventInterpreter::new();
+        interpreter.start(SCOPE, &commands);
+        interpreter.resume(NONE, &mut world);
+        let z = |id| world.pictures.get(id).map(|p| p.z_order);
+        assert_eq!((z(10), z(11), z(12)), (Some(1), Some(-2), Some(-2)));
+        assert_eq!((v(&world, 10), v(&world, 11), v(&world, 13)), (1, -2, -1));
+        assert!(interpreter.take_unsupported().is_empty());
     }
 }

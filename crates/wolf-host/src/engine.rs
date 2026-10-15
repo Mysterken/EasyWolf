@@ -5,12 +5,11 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use wolf_core::audio::{map_bgm, map_bgm_number};
 use wolf_core::event::UNKNOWN_MAP_ID;
 use wolf_core::interpreter::TRANSFER_TARGET_HERO;
 use wolf_core::picture::{Metrics, PictureMetrics, PictureSource};
 use wolf_core::{
-    AudioEngine, AudioMixer, BgmTrack, Direction, EventRunner, ExpandedText, InputSnapshot,
+    AudioEngine, AudioMixer, Direction, EventRunner, ExpandedText, InputSnapshot,
     InterpreterSignal, MapCollision, NullAudio, Player, SYSTEM_WINDOW_ACTIVE, SaveFiles, Saves,
     StepUnit, StringHost, StringServices, TextInputAnswer, UnsupportedCommand,
 };
@@ -193,10 +192,8 @@ impl EngineHost {
         }));
         host.events.reset_actors(&host.map.events);
         if let Some(map_id) = loaded.map_id
-            && let Some(bgm) = map_bgm(&host.events.world.databases, map_id)
+            && let Some(bgm) = host.events.world.start_map_bgm(map_id)
         {
-            let number = map_bgm_number(&host.events.world.databases, map_id);
-            host.events.world.set_playing_bgm(number, &bgm.file);
             host.mixer.play_bgm_now(host.audio.as_ref(), bgm);
         }
         host.update_camera();
@@ -450,8 +447,7 @@ impl EngineHost {
         self.event_textures = event_textures;
         self.events.map_id = map_id;
         self.events.reset_actors(&self.map.events);
-        let number = map_bgm_number(&self.events.world.databases, map_id);
-        self.change_bgm(map_bgm(&self.events.world.databases, map_id), number);
+        self.change_bgm(map_id);
         self.player.warp(x, y);
         self.update_camera();
         Ok(())
@@ -488,15 +484,13 @@ impl EngineHost {
             .insert(SYSTEM_WINDOW_ACTIVE, i32::from(active));
     }
 
-    /// Switches to `bgm` (BGM list row `number`, if from the list) unless it
-    /// is already playing; `None` (a map that names no music) keeps the
-    /// current track.
-    fn change_bgm(&mut self, bgm: Option<BgmTrack>, number: Option<i32>) {
-        let Some(bgm) = bgm else {
+    /// Switches to map `map_id`'s music unless it is already playing; a
+    /// map that names no music keeps the current track.
+    fn change_bgm(&mut self, map_id: u32) {
+        let Some(bgm) = self.events.world.start_map_bgm(map_id) else {
             return;
         };
         if self.mixer.bgm() != Some(&bgm) {
-            self.events.world.set_playing_bgm(number, &bgm.file);
             self.mixer.play_bgm_now(self.audio.as_ref(), bgm);
         }
     }
