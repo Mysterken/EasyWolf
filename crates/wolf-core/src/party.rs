@@ -15,6 +15,11 @@ pub struct Party {
 }
 
 impl Party {
+    /// The party with `sprites`, by slot.
+    pub fn from_sprites(sprites: [String; PARTY_SLOTS]) -> Self {
+        Self { sprites }
+    }
+
     /// The sprite file of slot `slot` (0 the leader), `""` when unused.
     pub fn sprite(&self, slot: usize) -> &str {
         self.sprites.get(slot).map_or("", String::as_str)

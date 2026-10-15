@@ -10,9 +10,9 @@ use wolf_core::event::UNKNOWN_MAP_ID;
 use wolf_core::interpreter::TRANSFER_TARGET_HERO;
 use wolf_core::picture::{Metrics, PictureMetrics, PictureSource};
 use wolf_core::{
-    AudioEngine, AudioMixer, BgmTrack, EventRunner, ExpandedText, InputSnapshot, InterpreterSignal,
-    MapCollision, NullAudio, Player, SYSTEM_WINDOW_ACTIVE, StringHost, StringServices,
-    TextInputAnswer, UnsupportedCommand,
+    AudioEngine, AudioMixer, BgmTrack, Direction, EventRunner, ExpandedText, InputSnapshot,
+    InterpreterSignal, MapCollision, NullAudio, Player, SYSTEM_WINDOW_ACTIVE, SaveFiles, Saves,
+    StringHost, StringServices, TextInputAnswer, UnsupportedCommand,
 };
 use wolf_parsers::{WolfMap, WolfTileSet};
 use wolf_render::{
@@ -49,6 +49,34 @@ struct DesktopFiles {
 impl DesktopFiles {
     fn path(&self, file: &str) -> PathBuf {
         self.game_dir.join(file.replace('\\', "/"))
+    }
+}
+
+/// Save files (commands 220..222) under the game folder: a name that is
+/// absolute, names a drive (`:`) or steps up (`..`) is refused.
+impl SaveFiles for DesktopFiles {
+    fn read(&self, file: &str) -> Option<Vec<u8>> {
+        std::fs::read(self.save_path(file)?).ok()
+    }
+
+    fn write(&self, file: &str, bytes: &[u8]) -> bool {
+        let Some(path) = self.save_path(file) else {
+            return false;
+        };
+        path.parent()
+            .is_none_or(|dir| std::fs::create_dir_all(dir).is_ok())
+            && std::fs::write(path, bytes).is_ok()
+    }
+}
+
+impl DesktopFiles {
+    fn save_path(&self, file: &str) -> Option<PathBuf> {
+        let relative = PathBuf::from(file.replace('\\', "/"));
+        let inside = !file.contains(':')
+            && relative
+                .components()
+                .all(|part| matches!(part, std::path::Component::Normal(_)));
+        inside.then(|| self.game_dir.join(relative))
     }
 }
 
@@ -183,9 +211,11 @@ impl EngineHost {
             image_sizes: RefCell::new(HashMap::new()),
         }));
         if let Some(game_dir) = host.data_dir.as_deref().and_then(Path::parent) {
-            host.events.world.strings = StringServices::new(Rc::new(DesktopFiles {
+            let files = Rc::new(DesktopFiles {
                 game_dir: game_dir.to_path_buf(),
-            }));
+            });
+            host.events.world.strings = StringServices::new(files.clone());
+            host.events.world.saves = Saves::new(files);
         }
         host.events.reset_actors(&host.map.events);
         if let Some(map_id) = loaded.map_id
@@ -213,16 +243,33 @@ impl EngineHost {
         let signal = self
             .events
             .tick(&mut self.player, &self.input, &self.map.events, &world);
-        if let Some(InterpreterSignal::MapTransfer {
-            target: TRANSFER_TARGET_HERO,
-            map_id,
-            x,
-            y,
-            ..
-        }) = signal
-            && let Err(error) = self.transfer(map_id, x, y)
-        {
-            eprintln!("warning: map transfer skipped: {error:?}");
+        match signal {
+            Some(InterpreterSignal::MapTransfer {
+                target: TRANSFER_TARGET_HERO,
+                map_id,
+                x,
+                y,
+                ..
+            }) => {
+                if let Err(error) = self.transfer(map_id, x, y) {
+                    eprintln!("warning: map transfer skipped: {error:?}");
+                }
+            }
+            // Command 220 loaded a save: the hero goes where it was saved.
+            Some(InterpreterSignal::GameLoaded {
+                map_id,
+                x,
+                y,
+                direction,
+            }) => {
+                if let Err(error) = self.transfer(map_id, x, y) {
+                    eprintln!("warning: loaded position skipped: {error:?}");
+                }
+                if let Some(facing) = Direction::from_numpad(direction) {
+                    self.player.facing = facing;
+                }
+            }
+            _ => {}
         }
         if self.events.world.text_input.request().is_some() {
             let answer = self
@@ -1654,5 +1701,24 @@ mod tests {
         assert_eq!(audio.log().bgm_history.len(), 1);
         host.transfer(3, 7, 27).unwrap();
         assert_eq!(audio.log().bgm_history.len(), 2);
+    }
+
+    #[test]
+    fn save_files_stay_in_the_game_folder() {
+        let dir = std::env::temp_dir().join(format!("easywolf-saves-{}", std::process::id()));
+        let files = DesktopFiles {
+            game_dir: dir.clone(),
+        };
+        assert!(SaveFiles::write(&files, "Save\\SaveData01.sav", b"bytes"));
+        assert_eq!(
+            SaveFiles::read(&files, "Save/SaveData01.sav").as_deref(),
+            Some(&b"bytes"[..])
+        );
+        assert!(dir.join("Save/SaveData01.sav").is_file(), "folder created");
+        for outside in ["../x.sav", "Save/../../x.sav", "/tmp/x.sav", "C:/x.sav"] {
+            assert!(!SaveFiles::write(&files, outside, b"x"), "{outside}");
+            assert_eq!(SaveFiles::read(&files, outside), None, "{outside}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

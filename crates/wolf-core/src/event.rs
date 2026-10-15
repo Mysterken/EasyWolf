@@ -97,6 +97,16 @@ pub fn active_page_index(event: &WolfMapEvent, vars: &VariableStore, map_id: u32
         .find(|&i| page_conditions_hold(&event.pages[i], vars, scope))
 }
 
+/// Whether the main event's `signal` moves the hero to another place (a
+/// transfer, a loaded save): it wins over the background events' signals
+/// and ends the chaining of events.
+fn takes_the_host(signal: Option<&InterpreterSignal>) -> bool {
+    matches!(
+        signal,
+        Some(InterpreterSignal::MapTransfer { .. } | InterpreterSignal::GameLoaded { .. })
+    )
+}
+
 /// Starts map events from player input and runs them, with the variables,
 /// databases and common events they use ([`EventWorld`]), beside the
 /// parallel common events.
@@ -620,7 +630,13 @@ impl EventRunner {
         };
         let signal = self.run_main_event(main_control, player, events);
         self.apply_erase_requests(events);
-        let common_parallel = self.parallel.tick(control, &mut self.world, self.map_id);
+        // A load stops the frame's other interpreters.
+        let loaded = matches!(signal, Some(InterpreterSignal::GameLoaded { .. }));
+        let common_parallel = if loaded {
+            None
+        } else {
+            self.parallel.tick(control, &mut self.world, self.map_id)
+        };
         self.apply_erase_requests(events);
         let background = map_parallel.or(common_parallel);
         self.start_move_routes(events);
@@ -641,9 +657,10 @@ impl EventRunner {
         self.world.screen_tone.tick();
         // The transition countdown after the windows.
         self.world.screen_transition.tick();
-        match signal {
-            Some(InterpreterSignal::MapTransfer { .. }) => signal,
-            _ => background.or(signal),
+        if takes_the_host(signal.as_ref()) {
+            signal
+        } else {
+            background.or(signal)
         }
     }
 
@@ -676,7 +693,7 @@ impl EventRunner {
             None
         };
         while !self.interpreter.is_running()
-            && !matches!(signal, Some(InterpreterSignal::MapTransfer { .. }))
+            && !takes_the_host(signal.as_ref())
             && self.interpreter.executed().saturating_sub(first) < self.frame_command_limit
         {
             let Some(started) = self.start_next(player, events) else {
@@ -2598,5 +2615,44 @@ mod tests {
                 (false, None, 1, false),
             ]
         );
+    }
+
+    #[test]
+    fn loading_a_save_ends_the_event_and_moves_the_hero() {
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let memory = crate::save::MemorySaves::new();
+        let mut saved = crate::save::SaveData {
+            map_id: 4,
+            position: (2, 3),
+            direction: 8,
+            ..crate::save::SaveData::default()
+        };
+        saved.variables.globals.insert(5, 1);
+        crate::save::SaveFiles::write(&memory, "Save/SaveData01.sav", &saved.to_bytes());
+        let events = [test_event(
+            3,
+            1,
+            1,
+            TRIGGER_AUTORUN,
+            vec![command(220, &[1, 1]), add(1, 1)],
+        )];
+        let mut runner = runner_with(&[]);
+        runner.world.saves = crate::save::Saves::new(Rc::new(memory));
+        // The load runs a transition with command 160's settings.
+        runner.world.transition.set(-1, 20, false);
+        runner.reset_actors(&events);
+        let mut player = Player::new(4, 4);
+        assert_eq!(
+            runner.tick(&mut player, &held(None, false), &events, &world),
+            Some(InterpreterSignal::GameLoaded {
+                map_id: 4,
+                x: 2,
+                y: 3,
+                direction: 8
+            })
+        );
+        assert_eq!((v(&runner, 5), v(&runner, 1)), (1, 0));
+        assert!(runner.world.screen_transition.is_running());
     }
 }

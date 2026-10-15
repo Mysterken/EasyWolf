@@ -72,7 +72,10 @@ impl ParallelCommonEvents {
             .collect();
         let mut transfer = None;
         for event in events {
-            let run = self.runs.entry(event.id).or_default();
+            let run = self
+                .runs
+                .entry(event.id)
+                .or_insert_with(EventInterpreter::parallel);
             if !run.is_running() {
                 if !event.may_start(&world.variables, &world.common_selves, scope) {
                     continue;
@@ -194,7 +197,7 @@ impl ParallelMapEvents {
         let (_, run) = self
             .runs
             .entry(page.event_id)
-            .or_insert_with(|| (page.page, EventInterpreter::new()));
+            .or_insert_with(|| (page.page, EventInterpreter::parallel()));
         if !run.is_running() {
             let scope = EventScope {
                 map_id,

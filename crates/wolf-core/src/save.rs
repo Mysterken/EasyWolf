@@ -1,29 +1,44 @@
-//! Reading saved variables without loading the save (command 221).
+//! Save files: the game saved and loaded by command 220, one variable read
+//! from a save by command 221 and written into one by command 222.
 //!
-//! Game.exe opens the save file named by the command, and reads one
-//! variable from the variables stored in it (numbers, the original
-//! strings). A file that is missing reads as 0 or `""`. The engine writes no
-//! save files yet; a host that can read them installs a [`SaveFiles`].
+//! Game.exe names a save file from a slot and a path (`"%s%.2i.sav"`,
+//! [`save_file_name`]) and keeps its whole state in it (writes,
+//! The original reads). The engine keeps a [`SaveData`] snapshot instead, in
+//! its own format ([`SaveData::to_bytes`]); Game.exe's `.sav` layout is not
+//! confirmed, so neither engine can read the other's files. The host stores
+//! the bytes ([`SaveFiles`]); without one, every save file is missing.
+//!
+//! - 221 reads a number or a string from a save:
+//!   0 or `""` when the file is missing, the slot is negative, or the
+//!   variable is a self variable.
+//! - 222 writes one into a save that exists, and
+//!   refuses the same variables; a missing file is not created.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::rc::Rc;
 
-/// The file 221 reads when no file name is given: slot `n` is
+use crate::party::{PARTY_SLOTS, Party};
+use crate::variables::{
+    COMMON_SELF_COUNT, COMMON_SELF_STRINGS, CommonSelves, EventScope, SELF_VARIABLE_COUNT, VarRef,
+    VariableStore,
+};
+
+/// The file 221 / 222 / 220 use when no file name is given: slot `n` is
 /// `Save/SaveData<nn>.sav`.
 pub const DEFAULT_SAVE_PATH: &str = "Save/SaveData";
 
-/// Save files the host can read.
+/// The save files the host keeps, as bytes.
 pub trait SaveFiles {
-    /// The number variable `var` (a variable reference, as in the event)
-    /// stored in `file`; `None` when there is no such file.
-    fn int(&self, file: &str, var: i32) -> Option<i32>;
-    /// The string variable `var` stored in `file`; `None` when there is no
-    /// such file.
-    fn string(&self, file: &str, var: i32) -> Option<String>;
+    /// The bytes of `file`; `None` when there is no such file.
+    fn read(&self, file: &str) -> Option<Vec<u8>>;
+    /// Replaces `file` with `bytes`, creating it; false when it cannot.
+    fn write(&self, file: &str, bytes: &[u8]) -> bool;
 }
 
 /// The host's [`SaveFiles`], if it installed one; without one, every save
-/// file is missing. It holds no game state, so any two compare equal.
+/// file is missing and nothing is written. It holds no game state, so any
+/// two compare equal.
 #[derive(Clone, Default)]
 pub struct Saves(Option<Rc<dyn SaveFiles>>);
 
@@ -32,29 +47,70 @@ impl Saves {
         Self(Some(files))
     }
 
-    /// Number variable `var` of the save file for `slot` and `path`
-    /// ([`save_file_name`]). A negative slot, a missing file, and the self
-    /// variables of map events (`1100000+`) and common events
-    /// (`1600000+`) read as 0.
+    /// The save of `slot` and `path` ([`save_file_name`]), if the file is
+    /// there and holds a save.
+    pub fn load(&self, slot: i32, path: &str) -> Option<SaveData> {
+        let file = save_file_name(slot, path)?;
+        SaveData::from_bytes(&self.0.as_ref()?.read(&file)?)
+    }
+
+    /// Writes `data` as the save of `slot` and `path`; false for a
+    /// negative slot or when the host cannot write.
+    pub fn save(&self, slot: i32, path: &str, data: &SaveData) -> bool {
+        let (Some(file), Some(files)) = (save_file_name(slot, path), self.0.as_ref()) else {
+            return false;
+        };
+        files.write(&file, &data.to_bytes())
+    }
+
+    /// Number variable `var` of the save of `slot` and `path`. A negative
+    /// slot, a missing file, and the self variables of map events
+    /// (`1100000+`) and common events (`1600000+`) read as 0.
     pub fn int(&self, slot: i32, path: &str, var: i32) -> i32 {
         if is_map_self(var) || is_common_self(var) {
             return 0;
         }
-        save_file_name(slot, path)
-            .and_then(|file| self.0.as_ref()?.int(&file, var))
-            .unwrap_or(0)
+        self.load(slot, path)
+            .map_or(0, |data| data.variables.get_int(SAVE_SCOPE, var))
     }
 
-    /// String variable `var` of the save file for `slot` and `path`. A
-    /// negative slot (Game.exe also shows an error), a missing file, and
-    /// the common self variables read as `""`.
+    /// String variable `var` of the save of `slot` and `path`. A negative
+    /// slot (Game.exe also shows an error), a missing file, and the common
+    /// self variables read as `""`.
     pub fn string(&self, slot: i32, path: &str, var: i32) -> String {
         if is_common_self(var) {
             return String::new();
         }
-        save_file_name(slot, path)
-            .and_then(|file| self.0.as_ref()?.string(&file, var))
-            .unwrap_or_default()
+        self.load(slot, path)
+            .map_or_else(String::new, |data| data.string(var))
+    }
+
+    /// Command 222 with a number: sets variable `var` of the save of `slot`
+    /// and `path` to `value`. False (nothing written) for a missing file, a
+    /// negative slot, self variables and variables
+    /// events cannot write.
+    pub fn set_int(&self, slot: i32, path: &str, var: i32, value: i32) -> bool {
+        if is_map_self(var) || is_common_self(var) {
+            return false;
+        }
+        self.update(slot, path, |data| {
+            data.variables.set_int(SAVE_SCOPE, var, value)
+        })
+    }
+
+    /// Command 222 with a string: sets string variable `var` of the save.
+    pub fn set_string(&self, slot: i32, path: &str, var: i32, value: &str) -> bool {
+        if is_map_self(var) || is_common_self(var) {
+            return false;
+        }
+        self.update(slot, path, |data| data.variables.set_string(var, value))
+    }
+
+    fn update(&self, slot: i32, path: &str, change: impl FnOnce(&mut SaveData) -> bool) -> bool {
+        let Some(mut data) = self.load(slot, path) else {
+            return false;
+        };
+        change(&mut data) && self.save(slot, path, &data)
     }
 }
 
@@ -76,6 +132,13 @@ impl PartialEq for Saves {
 
 impl Eq for Saves {}
 
+/// Self variables are never read or written through a save, so any scope
+/// serves for the rest.
+const SAVE_SCOPE: EventScope = EventScope {
+    map_id: 0,
+    event_id: 0,
+};
+
 /// The save file Game.exe opens for `slot`: `path` itself for slot 0,
 /// `path` and the slot as two digits plus `.sav` above (`"%s%.2i.sav"`); `None` for a negative slot. Game.exe compares the names
 /// in lower case.
@@ -95,22 +158,261 @@ fn is_common_self(var: i32) -> bool {
     (1_600_000..1_700_000).contains(&var)
 }
 
+/// What a save holds (the engine's format, not Game.exe's): the variables
+/// (normal, string, system, system strings, every map event's self
+/// variables), every common event's self variables, the party's sprites,
+/// where the hero stands, and the music playing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SaveData {
+    pub variables: VariableStore,
+    pub common_selves: CommonSelves,
+    pub party: Party,
+    pub map_id: u32,
+    /// The hero's tile.
+    pub position: (i32, i32),
+    /// The hero's facing, numpad 1..9.
+    pub direction: u8,
+    /// The BGM list row playing, if the music is from the list.
+    pub bgm_number: Option<i32>,
+    /// The music file playing (system string 33), `""` for none.
+    pub bgm_file: String,
+}
+
+/// The first bytes of an engine save, then its format version.
+const MAGIC: &[u8; 8] = b"EWSAVE\0\x01";
+
+impl SaveData {
+    /// String variable `var` (`S[n]`, or system string `n`).
+    pub fn string(&self, var: i32) -> String {
+        match VarRef::decode(var) {
+            VarRef::String(n) => self.variables.string(n).to_owned(),
+            VarRef::SystemString(n) => self.variables.system_string(n).to_owned(),
+            _ => String::new(),
+        }
+    }
+
+    /// The save as bytes: [`MAGIC`], then little-endian fields, maps in key
+    /// order.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = Writer(MAGIC.to_vec());
+        let vars = &self.variables;
+        out.ints(&vars.globals);
+        out.strings(&vars.strings);
+        out.ints(&vars.system);
+        out.strings(&vars.system_strings);
+        let mut selves: Vec<_> = vars.self_vars.iter().collect();
+        selves.sort_unstable_by_key(|&(&key, _)| key);
+        out.count(selves.len());
+        for (&(map, event), values) in selves {
+            out.u32(map);
+            out.u32(event);
+            values.iter().for_each(|&value| out.i32(value));
+        }
+        let mut commons: Vec<_> = self.common_selves.iter().collect();
+        commons.sort_unstable_by_key(|&(id, _)| id);
+        out.count(commons.len());
+        for (id, cself) in commons {
+            out.u32(id);
+            for n in 0..COMMON_SELF_COUNT {
+                if COMMON_SELF_STRINGS.contains(&n) {
+                    out.string(cself.string(n));
+                } else {
+                    out.i32(cself.int(n));
+                }
+            }
+        }
+        (0..PARTY_SLOTS).for_each(|slot| out.string(self.party.sprite(slot)));
+        out.u32(self.map_id);
+        out.i32(self.position.0);
+        out.i32(self.position.1);
+        out.0.push(self.direction);
+        out.i32(self.bgm_number.unwrap_or(-1));
+        out.0.push(u8::from(self.bgm_number.is_some()));
+        out.string(&self.bgm_file);
+        out.0
+    }
+
+    /// The save `bytes` hold; `None` when they are not an engine save or
+    /// are cut short.
+    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        let mut input = Reader(bytes.strip_prefix(MAGIC.as_slice())?);
+        let mut variables = VariableStore {
+            globals: input.ints()?,
+            strings: input.strings()?,
+            system: input.ints()?,
+            system_strings: input.strings()?,
+            self_vars: HashMap::new(),
+        };
+        for _ in 0..input.u32()? {
+            let key = (input.u32()?, input.u32()?);
+            let mut values = [0; SELF_VARIABLE_COUNT];
+            for value in &mut values {
+                *value = input.i32()?;
+            }
+            variables.self_vars.insert(key, values);
+        }
+        let mut common_selves = CommonSelves::default();
+        for _ in 0..input.u32()? {
+            let cself = common_selves.get_mut(input.u32()?);
+            for n in 0..COMMON_SELF_COUNT {
+                if COMMON_SELF_STRINGS.contains(&n) {
+                    cself.set_string(n, &input.string()?);
+                } else {
+                    cself.set_int(n, input.i32()?);
+                }
+            }
+        }
+        let mut sprites: [String; PARTY_SLOTS] = Default::default();
+        for sprite in &mut sprites {
+            *sprite = input.string()?;
+        }
+        let map_id = input.u32()?;
+        let position = (input.i32()?, input.i32()?);
+        let direction = input.u8()?;
+        let number = input.i32()?;
+        let bgm_number = (input.u8()? != 0).then_some(number);
+        let bgm_file = input.string()?;
+        input.0.is_empty().then_some(Self {
+            variables,
+            common_selves,
+            party: Party::from_sprites(sprites),
+            map_id,
+            position,
+            direction,
+            bgm_number,
+            bgm_file,
+        })
+    }
+}
+
+struct Writer(Vec<u8>);
+
+impl Writer {
+    fn u32(&mut self, value: u32) {
+        self.0.extend_from_slice(&value.to_le_bytes());
+    }
+
+    fn i32(&mut self, value: i32) {
+        self.0.extend_from_slice(&value.to_le_bytes());
+    }
+
+    fn count(&mut self, n: usize) {
+        self.u32(u32::try_from(n).unwrap_or(u32::MAX));
+    }
+
+    fn string(&mut self, text: &str) {
+        self.count(text.len());
+        self.0.extend_from_slice(text.as_bytes());
+    }
+
+    fn ints(&mut self, map: &HashMap<u32, i32>) {
+        let mut entries: Vec<_> = map.iter().collect();
+        entries.sort_unstable();
+        self.count(entries.len());
+        for (&key, &value) in entries {
+            self.u32(key);
+            self.i32(value);
+        }
+    }
+
+    fn strings(&mut self, map: &HashMap<u32, String>) {
+        let mut entries: Vec<_> = map.iter().collect();
+        entries.sort_unstable();
+        self.count(entries.len());
+        for (&key, value) in entries {
+            self.u32(key);
+            self.string(value);
+        }
+    }
+}
+
+struct Reader<'a>(&'a [u8]);
+
+impl Reader<'_> {
+    fn take(&mut self, n: usize) -> Option<&[u8]> {
+        let (head, rest) = self.0.split_at_checked(n)?;
+        self.0 = rest;
+        Some(head)
+    }
+
+    fn u8(&mut self) -> Option<u8> {
+        self.take(1).map(|bytes| bytes[0])
+    }
+
+    fn u32(&mut self) -> Option<u32> {
+        Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
+    }
+
+    fn i32(&mut self) -> Option<i32> {
+        Some(i32::from_le_bytes(self.take(4)?.try_into().ok()?))
+    }
+
+    fn string(&mut self) -> Option<String> {
+        let len = usize::try_from(self.u32()?).ok()?;
+        String::from_utf8(self.take(len)?.to_vec()).ok()
+    }
+
+    fn ints(&mut self) -> Option<HashMap<u32, i32>> {
+        (0..self.u32()?)
+            .map(|_| Some((self.u32()?, self.i32()?)))
+            .collect()
+    }
+
+    fn strings(&mut self) -> Option<HashMap<u32, String>> {
+        (0..self.u32()?)
+            .map(|_| Some((self.u32()?, self.string()?)))
+            .collect()
+    }
+}
+
+/// [`SaveFiles`] in memory, shared between clones: for tests and hosts
+/// without storage.
+#[derive(Debug, Clone, Default)]
+pub struct MemorySaves {
+    files: Rc<std::cell::RefCell<HashMap<String, Vec<u8>>>>,
+}
+
+impl MemorySaves {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The bytes of `file`, if written.
+    pub fn file(&self, file: &str) -> Option<Vec<u8>> {
+        self.files.borrow().get(file).cloned()
+    }
+}
+
+impl SaveFiles for MemorySaves {
+    fn read(&self, file: &str) -> Option<Vec<u8>> {
+        self.file(file)
+    }
+
+    fn write(&self, file: &str, bytes: &[u8]) -> bool {
+        self.files
+            .borrow_mut()
+            .insert(file.to_owned(), bytes.to_vec());
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
 
-    /// `Save/System.sav`, where every number is 4 and every string "Hero".
-    struct OneFile;
+    /// A save holding `V[0] = 4` and `S[0] = "Hero"`.
+    fn saved() -> SaveData {
+        let mut data = SaveData::default();
+        data.variables.globals.insert(0, 4);
+        data.variables.strings.insert(0, "Hero".into());
+        data
+    }
 
-    impl SaveFiles for OneFile {
-        fn int(&self, file: &str, _var: i32) -> Option<i32> {
-            (file == "Save/System.sav").then_some(4)
-        }
-
-        fn string(&self, file: &str, _var: i32) -> Option<String> {
-            (file == "Save/System.sav").then(|| "Hero".into())
-        }
+    fn files_with(file: &str, data: &SaveData) -> (MemorySaves, Saves) {
+        let memory = MemorySaves::new();
+        memory.write(file, &data.to_bytes());
+        (memory.clone(), Saves::new(Rc::new(memory)))
     }
 
     #[test]
@@ -135,13 +437,18 @@ mod tests {
         let saves = Saves::default();
         assert_eq!(saves.int(0, "Save/System.sav", 2_000_000), 0);
         assert_eq!(saves.string(0, "Save/System.sav", 3_000_000), "");
-        let saves = Saves::new(Rc::new(OneFile));
+        assert!(!saves.set_int(0, "Save/System.sav", 2_000_000, 1));
+        let (_, saves) = files_with("Save/System.sav", &saved());
         assert_eq!(saves.int(1, DEFAULT_SAVE_PATH, 2_000_000), 0);
+        assert!(
+            !saves.set_int(1, DEFAULT_SAVE_PATH, 2_000_000, 1),
+            "not created"
+        );
     }
 
     #[test]
     fn present_files_are_read() {
-        let saves = Saves::new(Rc::new(OneFile));
+        let (_, saves) = files_with("Save/System.sav", &saved());
         assert_eq!(saves.int(0, "Save/System.sav", 2_000_000), 4);
         assert_eq!(saves.string(0, "Save/System.sav", 3_000_000), "Hero");
         // Self variables are never read from the file.
@@ -149,5 +456,50 @@ mod tests {
         assert_eq!(saves.int(0, "Save/System.sav", 1_600_000), 0);
         assert_eq!(saves.string(0, "Save/System.sav", 1_600_005), "");
         assert_eq!(saves.int(-1, "Save/System.sav", 2_000_000), 0);
+    }
+
+    #[test]
+    fn writes_change_one_variable_of_an_existing_save() {
+        let (memory, saves) = files_with("Save/SaveData02.sav", &saved());
+        assert!(saves.set_int(2, DEFAULT_SAVE_PATH, 2_000_003, -7));
+        assert!(saves.set_string(2, DEFAULT_SAVE_PATH, 3_000_001, "Inn"));
+        assert_eq!(saves.int(2, DEFAULT_SAVE_PATH, 2_000_003), -7);
+        assert_eq!(saves.int(2, DEFAULT_SAVE_PATH, 2_000_000), 4, "kept");
+        assert_eq!(saves.string(2, DEFAULT_SAVE_PATH, 3_000_001), "Inn");
+        // Self variables, read-only system variables and a negative slot
+        // write nothing.
+        let before = memory.file("Save/SaveData02.sav");
+        assert!(!saves.set_int(2, DEFAULT_SAVE_PATH, 1_100_000, 1));
+        assert!(!saves.set_int(2, DEFAULT_SAVE_PATH, 1_600_000, 1));
+        assert!(!saves.set_int(2, DEFAULT_SAVE_PATH, 9_000_111, 1));
+        assert!(!saves.set_int(-2, DEFAULT_SAVE_PATH, 2_000_000, 1));
+        assert_eq!(memory.file("Save/SaveData02.sav"), before);
+    }
+
+    #[test]
+    fn saves_round_trip_every_part() {
+        let mut data = saved();
+        data.variables.system.insert(25, 3);
+        data.variables.system_strings.insert(33, "BGM/a.mid".into());
+        data.variables
+            .self_vars
+            .insert((2, 5), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+        data.common_selves.get_mut(48).set_int(20, 9);
+        data.common_selves.get_mut(48).set_string(5, "Save/x.sav");
+        data.party.insert(1, "CharaChip/hero.png");
+        data.map_id = 3;
+        data.position = (7, -1);
+        data.direction = 6;
+        data.bgm_number = Some(1);
+        data.bgm_file = "BGM/a.mid".into();
+        let bytes = data.to_bytes();
+        assert_eq!(SaveData::from_bytes(&bytes), Some(data.clone()));
+        assert_eq!(data.to_bytes(), bytes, "the same bytes each time");
+        // Not a save, cut short, or with bytes left over.
+        assert_eq!(SaveData::from_bytes(b"WOLFSAVE"), None);
+        assert_eq!(SaveData::from_bytes(&bytes[..bytes.len() - 1]), None);
+        let mut longer = bytes;
+        longer.push(0);
+        assert_eq!(SaveData::from_bytes(&longer), None);
     }
 }
