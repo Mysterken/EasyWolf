@@ -162,14 +162,21 @@ impl TextInput {
     }
 }
 
-/// `<<MS_VOICE_PLAY/SPEED=s/VOL=v/VOICE=name>>text`: the text
-/// after `>>`, and the options given.
+/// `<<MS_VOICE_PLAY/SPEED=s/VOL=v/VOICE=name/ABS>>text`: the text after `>>`, and the options given. Game.exe
+/// speaks at speed 0 and volume 100 when an option is missing, as SAPI's rate (-10..=10) and volume (clamped to 0..=100,
+/// boosted ×0.01 above 100). It stops the voice still
+/// speaking first and plays the new one without waiting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SpeechRequest<'a> {
     pub text: &'a str,
+    /// Spoken by the first voice whose name contains it (`wcsstr`); the default voice when none does, or when it is empty.
     pub voice: Option<&'a str>,
     pub speed: Option<i32>,
     pub volume: Option<i32>,
+    /// `/ABS`: the volume as given; without it Game.exe scales it by the
+    /// SE master volume (). The engine has no
+    /// master volume, so both are the same for now.
+    pub absolute: bool,
 }
 
 /// What the special command handler reads besides its text.
@@ -266,7 +273,10 @@ pub fn run_special_command(text: &str, sources: &SpecialSources<'_>) -> Option<S
     }
     if let Some(rest) = text.strip_prefix(SPEECH) {
         let request = speech_request(rest);
-        return Some(if sources.host.speak(&request) {
+        // Nothing to say renders no sound: the empty buffer fails the
+        // command.
+        let spoken = !request.text.is_empty() && sources.host.speak(&request);
+        return Some(if spoken {
             "1".to_owned()
         } else {
             text.to_owned()
@@ -328,19 +338,27 @@ fn is_number_field(rest: &str, databases: &Databases) -> String {
     if is_string { "0" } else { "1" }.to_owned()
 }
 
-/// The options after `<<MS_VOICE_PLAY` and the text after `>>`: `/SPEED=`
-/// and `/VOL=` read with `atoi`, `/VOICE=` up to the next `/` or `>>`.
-/// Provisional: Game.exe's exact option parsing and its
-/// defaults are not confirmed past the keys it searches.
+/// The options after `<<MS_VOICE_PLAY` and the text after `>>`. Each key is searched from the start of the
+/// whole command, the spoken text included: `/SPEED=` and `/VOL=` read
+/// with `atoi`, `/VOICE=` up to the next `/` or `>>` after it (or the
+/// end), and `/ABS` anywhere.
 fn speech_request(rest: &str) -> SpeechRequest<'_> {
-    let (options, text) = rest.split_once(COMMAND_END).unwrap_or((rest, ""));
-    let after = |key: &str| options.find(key).map(|at| &options[at + key.len()..]);
-    let voice = after("/VOICE=").map(|value| value.split('/').next().unwrap_or(value));
+    let text = rest.split_once(COMMAND_END).map_or("", |(_, text)| text);
+    let after = |key: &str| rest.find(key).map(|at| &rest[at + key.len()..]);
+    let voice = after("/VOICE=").map(|value| {
+        let end = [value.find('/'), value.find(COMMAND_END)]
+            .into_iter()
+            .flatten()
+            .min()
+            .unwrap_or(value.len());
+        &value[..end]
+    });
     SpeechRequest {
         text,
         voice,
         speed: after("/SPEED=").map(parse_leading_int),
         volume: after("/VOL=").map(parse_leading_int),
+        absolute: rest.contains("/ABS"),
     }
 }
 
@@ -542,8 +560,8 @@ mod tests {
         );
     }
 
-    /// What a speech request asked: text, voice, speed, volume.
-    type Spoken = (String, Option<String>, Option<i32>, Option<i32>);
+    /// What a speech request asked: text, voice, speed, volume, `/ABS`.
+    type Spoken = (String, Option<String>, Option<i32>, Option<i32>, bool);
 
     /// A host that speaks and keeps files in memory.
     #[derive(Default)]
@@ -570,6 +588,7 @@ mod tests {
                 request.voice.map(str::to_owned),
                 request.speed,
                 request.volume,
+                request.absolute,
             ));
             true
         }
@@ -602,8 +621,58 @@ mod tests {
                 Some("Microsoft Zira Desktop - English (United States)".to_owned()),
                 Some(1),
                 Some(100),
+                false,
             )
         );
+        // Nothing to say: no sound, so the text stays and nothing is asked.
+        let silent = "<<MS_VOICE_PLAY/VOL=100>>";
+        assert_eq!(
+            run_special_command(silent, &sources).as_deref(),
+            Some(silent)
+        );
+        assert_eq!(host.spoken.borrow().len(), 1);
+    }
+
+    #[test]
+    fn speech_options_parse_from_the_whole_command() {
+        let request =
+            |text: &'static str| speech_request(text.strip_prefix("<<MS_VOICE_PLAY").unwrap());
+        assert_eq!(
+            request("<<MS_VOICE_PLAY/SPEED=1/VOL=80/VOICE=Haruka/ABS>>Text"),
+            SpeechRequest {
+                text: "Text",
+                voice: Some("Haruka"),
+                speed: Some(1),
+                volume: Some(80),
+                absolute: true,
+            }
+        );
+        // Missing options are left to the host's defaults (speed 0, volume
+        // 100); a voice ends at `>>`.
+        assert_eq!(
+            request("<<MS_VOICE_PLAY/VOICE=Microsoft Haruka Desktop - Japanese>>こんにちは"),
+            SpeechRequest {
+                text: "こんにちは",
+                voice: Some("Microsoft Haruka Desktop - Japanese"),
+                speed: None,
+                volume: None,
+                absolute: false,
+            }
+        );
+        // Game.exe searches every key from the command's start (
+        // finds `/ABS` from 0), so keys in the spoken text count too.
+        assert_eq!(
+            request("<<MS_VOICE_PLAY>>Say /ABS /VOL=30 /VOICE=Zira/x"),
+            SpeechRequest {
+                text: "Say /ABS /VOL=30 /VOICE=Zira/x",
+                voice: Some("Zira"),
+                speed: None,
+                volume: Some(30),
+                absolute: true,
+            }
+        );
+        assert_eq!(request("<<MS_VOICE_PLAY/VOICE=>>Hi").voice, Some(""));
+        assert_eq!(request("<<MS_VOICE_PLAY/SPEED=-3x>>Hi").speed, Some(-3));
     }
 
     #[test]
