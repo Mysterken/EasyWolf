@@ -710,8 +710,8 @@ impl EventRunner {
         let prompt_open = self.interpreter.has_prompt();
         let main_control = if prompt_open {
             ControlInput {
-                held: control.held,
                 pressed: InputSnapshot::NONE,
+                ..control
             }
         } else {
             control

@@ -17,21 +17,27 @@
 //!   keys above, `1` the keyboard, `2` a pad; the basic keys are not read
 //!   for another device, whose reader gives the code;
 //! - bit 12: one key, whose code is `int_args[2]` (resolved once), for the keyboard or pad device;
-//! - bits 16..20: what of a key is read; `0` and `1` (held) only, for the
-//!   keyboard and the pad (read both alike).
+//! - bits 16..20: what of a key is read ([`KeyRead`]): `0` and `1`
+//!   held, `2` pressed, `3` released (for the basic keys, for the keyboard,
+//!   for the pad).
 //!
 //! A poll stores the code of a held key, or 0 when none is ("key input is 0"
 //! when neither confirm nor cancel is held). Directions use numpad codes;
 //! keyboard keys are `100 +` their `DirectInput` code and pad buttons
-//! `300 +` their number.
+//! `300 +` their number. The basic keys are read before the directions, confirm before cancel before sub.
+//!
+//! A wait reads each frame at the event's turn
+//! (→) until a key answers, and the turn ends on that
+//! frame too: the event goes on on the next ([`KeyInput::wait_code`]).
 //!
 //! Not supported (the command is skipped and its variable reads 0): the
-//! mouse, stick and touch devices (3 and up), a wait for a keyboard or pad
-//! key, a single basic key, and the other reads of bits 16..20 (just
-//! pressed, just released, frames held). The Sample Game uses none.
+//! mouse, stick and touch devices (3 and up), a single basic key, and read
+//! 4, the frames a key has been held (..: where Game.exe counts them is not confirmed). The Sample Game
+//! uses none.
 
 use crate::direction::Direction;
 use crate::input::InputSnapshot;
+use crate::interpreter::ControlInput;
 
 /// Code stored for the confirm key.
 pub const KEY_CONFIRM: i32 = 10;
@@ -49,6 +55,8 @@ const SINGLE_KEY_FLAG: i32 = 0x1000;
 /// The bits [`KeyInput::decode`] reads: the low byte, the device (8..12),
 /// [`SINGLE_KEY_FLAG`] and the read (16..20).
 const KNOWN_FLAGS: i32 = 0xF_1FFF;
+/// Read 4 (bits 16..20): the frames a key has been held.
+const READ_FRAMES_HELD: i32 = 4;
 
 /// Keyboard keys are `100 +` their `DirectInput` code.
 const KEYBOARD_CODE_BASE: i32 = 100;
@@ -61,6 +69,32 @@ const KEYBOARD_SCANNED: std::ops::RangeInclusive<u8> = 0x02..=0x92;
 /// to 15).
 const PAD_CODE_FIRST: i32 = 301;
 const PAD_BUTTONS: i32 = 15;
+
+/// What of a key a command reads (bits 16..20).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyRead {
+    /// Reads 0 and 1: held; a wait takes a new
+    /// press.
+    Held,
+    /// Read 2: pressed this frame. The direction
+    /// modes of several keys read their code when it changed since the
+    /// frame before.
+    Pressed,
+    /// Read 3: released this frame. The direction
+    /// modes of several keys read the code released when none is held now.
+    Released,
+}
+
+impl KeyRead {
+    fn from_code(code: i32) -> Option<Self> {
+        match code {
+            0 | 1 => Some(Self::Held),
+            2 => Some(Self::Pressed),
+            3 => Some(Self::Released),
+            _ => None,
+        }
+    }
+}
 
 /// The device a command reads (bits 8..12).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,6 +141,11 @@ impl DirectionKeys {
         })
     }
 
+    /// One key: up, down, left or right only.
+    fn is_single_key(self) -> bool {
+        matches!(self, Self::Up | Self::Down | Self::Left | Self::Right)
+    }
+
     /// The numpad code of the direction `keys` hold that this mode reads.
     ///
     /// Provisional (not confirmed in Game.exe): a 4-direction read of a held
@@ -145,6 +184,7 @@ pub struct KeyInput {
     pub sub: bool,
     /// Wait until one of the keys is pressed, instead of reading them once.
     pub wait: bool,
+    pub read: KeyRead,
     pub device: KeyDevice,
 }
 
@@ -158,16 +198,20 @@ impl KeyInput {
             return None;
         }
         let wait = flags & WAIT_FLAG != 0;
-        let read = (flags >> 16) & 0x0F;
+        let read_code = (flags >> 16) & 0x0F;
+        if read_code == READ_FRAMES_HELD {
+            return None;
+        }
+        let read = KeyRead::from_code(read_code)?;
         // The original reads the key only with at least three arguments.
         let key = int_args
             .get(2)
             .filter(|_| flags & SINGLE_KEY_FLAG != 0)
             .map(|&raw| resolve(raw));
         let device = match (flags >> 8) & 0x0F {
-            0 if key.is_none() && read == 0 => KeyDevice::Basic,
-            1 if !wait && read <= 1 => KeyDevice::Keyboard { key },
-            2 if !wait && read <= 1 => KeyDevice::Pad { key },
+            0 if key.is_none() => KeyDevice::Basic,
+            1 => KeyDevice::Keyboard { key },
+            2 => KeyDevice::Pad { key },
             _ => return None,
         };
         Some(Self {
@@ -177,72 +221,166 @@ impl KeyInput {
             cancel: flags & CANCEL_FLAG != 0,
             sub: flags & SUB_FLAG != 0,
             wait,
+            read,
             device,
         })
     }
 
-    /// The code of the key this command reads in `keys`, or 0 when none.
-    ///
-    /// Provisional (not confirmed in Game.exe): with several basic keys,
-    /// confirm wins over cancel, cancel over sub, and sub over a direction.
-    pub fn code(&self, keys: &InputSnapshot) -> i32 {
+    /// The code a poll (no wait) stores for `input`, or 0 when no key
+    /// answers.
+    pub fn poll(&self, input: &ControlInput) -> i32 {
+        self.read_code(input, None)
+    }
+
+    /// The code that answers a wait in `input`, or 0 to keep waiting.
+    /// `first` is the command's own frame, on which the
+    /// keyboard and pad reads first note the keys already down
+    /// (with `cl = 1`).
+    pub fn wait_code(&self, input: &ControlInput, first: bool) -> i32 {
+        self.read_code(input, Some(first))
+    }
+
+    /// The key read, `wait` being `Some(first)` for a wait.
+    fn read_code(&self, input: &ControlInput, wait: Option<bool>) -> i32 {
         match self.device {
-            KeyDevice::Basic => self.basic_code(keys),
-            KeyDevice::Keyboard { key } => keyboard_code(keys, key),
-            KeyDevice::Pad { key } => pad_code(keys, key),
+            KeyDevice::Basic => self.basic_code(input, wait.is_some()),
+            KeyDevice::Keyboard { key } => keyboard_code(input, key, self.read, wait),
+            KeyDevice::Pad { key } => pad_code(input, key, self.read, wait),
         }
     }
 
-    fn basic_code(&self, keys: &InputSnapshot) -> i32 {
-        let buttons = [
-            (self.confirm && keys.action, KEY_CONFIRM),
-            (self.cancel && keys.cancel, KEY_CANCEL),
-            (self.sub && keys.sub, KEY_SUB),
+    /// The basic keys: a held read waits for a
+    /// press; the pressed and released reads are the same
+    /// either way.
+    fn basic_code(&self, input: &ControlInput, wait: bool) -> i32 {
+        let released = input.previous.pressed_since(&input.held);
+        let read = |key: KeyOf| match self.read {
+            KeyRead::Held if wait => key(&input.pressed),
+            KeyRead::Held => key(&input.held),
+            KeyRead::Pressed => key(&input.pressed),
+            KeyRead::Released => key(&released),
+        };
+        let buttons: [(bool, KeyOf, i32); 3] = [
+            (self.confirm, |k| k.action, KEY_CONFIRM),
+            (self.cancel, |k| k.cancel, KEY_CANCEL),
+            (self.sub, |k| k.sub, KEY_SUB),
         ];
         buttons
             .iter()
-            .find_map(|&(held, code)| held.then_some(code))
-            .or_else(|| self.directions.code(keys))
+            .find_map(|&(on, key, code)| (on && read(key)).then_some(code))
+            .or_else(|| self.direction_code(input, &released, wait))
             .unwrap_or(0)
     }
-}
 
-/// A keyboard read (held): a key code from 100 to 355 is that
-/// key alone, its code if held; any other reads the first key held of
-/// [`KEYBOARD_SCANNED`], less [`KEYBOARD_SKIPPED`].
-fn keyboard_code(keys: &InputSnapshot, key: Option<i32>) -> i32 {
-    let single = key
-        .and_then(|key| u8::try_from(key.wrapping_sub(KEYBOARD_CODE_BASE)).ok())
-        .map(|code| (code, keys.keys.is_held(code)));
-    match single {
-        Some((code, true)) => KEYBOARD_CODE_BASE + i32::from(code),
-        Some((_, false)) => 0,
-        None => KEYBOARD_SCANNED
-            .filter(|code| !KEYBOARD_SKIPPED.contains(code))
-            .find(|&code| keys.keys.is_held(code))
-            .map_or(0, |code| KEYBOARD_CODE_BASE + i32::from(code)),
+    fn direction_code(
+        &self,
+        input: &ControlInput,
+        released: &InputSnapshot,
+        wait: bool,
+    ) -> Option<i32> {
+        let directions = self.directions;
+        match self.read {
+            KeyRead::Held if wait => directions.code(&input.pressed),
+            KeyRead::Held => directions.code(&input.held),
+            KeyRead::Pressed if directions.is_single_key() => directions.code(&input.pressed),
+            KeyRead::Pressed => {
+                let now = directions.code(&input.held);
+                (now != directions.code(&input.previous)).then_some(now)?
+            }
+            KeyRead::Released if directions.is_single_key() => directions.code(released),
+            KeyRead::Released => match directions.code(&input.held) {
+                None => directions.code(&input.previous),
+                Some(_) => None,
+            },
+        }
     }
 }
 
-/// A pad read (held): a code from 301 to 320 is that button
-/// alone (316..320 name none and read 0), its code if held; any other reads
-/// the first button held, from button 1.
-fn pad_code(keys: &InputSnapshot, key: Option<i32>) -> i32 {
-    let held = |code: i32| {
-        (PAD_CODE_FIRST..PAD_CODE_FIRST + PAD_BUTTONS).contains(&code)
-            && keys.pad_buttons & (1 << (code - PAD_CODE_FIRST)) != 0
+/// Reads one key of a snapshot.
+type KeyOf = fn(&InputSnapshot) -> bool;
+
+/// Whether key `code`'s state in `now` after `before` is what `read` looks
+/// for: held, pressed or released. A wait's held read takes a press
+/// (a key down the frame before is passed over).
+fn key_matches(read: KeyRead, now: bool, before: bool, wait: bool) -> bool {
+    match read {
+        KeyRead::Held if wait => now && !before,
+        KeyRead::Held => now,
+        KeyRead::Pressed => now && !before,
+        KeyRead::Released => !now && before,
+    }
+}
+
+/// A keyboard read: a key code from 100 to 355 is that key
+/// alone, its code if it matches; any other reads the first key of
+/// [`KEYBOARD_SCANNED`] that matches, less [`KEYBOARD_SKIPPED`]. A wait
+/// for any key also passes over a key down the frame before (so a release
+/// never answers it) and, on the command's own frame, the
+/// first key pressed on it, which the command noted.
+fn keyboard_code(input: &ControlInput, key: Option<i32>, read: KeyRead, wait: Option<bool>) -> i32 {
+    let state = |code: u8| {
+        (
+            input.held.keys.is_held(code),
+            input.previous.keys.is_held(code),
+        )
+    };
+    let matches = |code: u8| {
+        let (now, before) = state(code);
+        key_matches(read, now, before, wait.is_some())
+    };
+    let single = key.and_then(|key| u8::try_from(key.wrapping_sub(KEYBOARD_CODE_BASE)).ok());
+    if let Some(code) = single {
+        return if matches(code) {
+            KEYBOARD_CODE_BASE + i32::from(code)
+        } else {
+            0
+        };
+    }
+    let mut scanned = KEYBOARD_SCANNED.filter(|code| !KEYBOARD_SKIPPED.contains(code));
+    let noted = (wait == Some(true))
+        .then(|| {
+            scanned.clone().find(|&code| {
+                let (now, before) = state(code);
+                now && !before
+            })
+        })
+        .flatten();
+    scanned
+        .find(|&code| matches(code) && (wait.is_none() || (!state(code).1 && Some(code) != noted)))
+        .map_or(0, |code| KEYBOARD_CODE_BASE + i32::from(code))
+}
+
+/// A pad read: a code from 301 to 320 is that button alone
+/// (316..320 name none and read 0), its code if it matches; any other
+/// reads the first button that matches, from button 1. A held read's wait
+/// for any button passes over the buttons down on the command's own frame
+/// (noted as a mask).
+fn pad_code(input: &ControlInput, key: Option<i32>, read: KeyRead, wait: Option<bool>) -> i32 {
+    let bit = |code: i32| 1u16 << (code - PAD_CODE_FIRST);
+    let matches = |code: i32| {
+        (PAD_CODE_FIRST..PAD_CODE_FIRST + PAD_BUTTONS).contains(&code) && {
+            let now = input.held.pad_buttons & bit(code) != 0;
+            let before = input.previous.pad_buttons & bit(code) != 0;
+            key_matches(read, now, before, wait.is_some())
+        }
     };
     match key.filter(|key| (PAD_CODE_FIRST..=320).contains(key)) {
         Some(code) => {
-            if held(code) {
+            if matches(code) {
                 code
             } else {
                 0
             }
         }
-        None => (PAD_CODE_FIRST..PAD_CODE_FIRST + PAD_BUTTONS)
-            .find(|&code| held(code))
-            .unwrap_or(0),
+        None => {
+            let noted = match (wait, read) {
+                (Some(true), KeyRead::Held) => input.held.pad_buttons,
+                _ => 0,
+            };
+            (PAD_CODE_FIRST..PAD_CODE_FIRST + PAD_BUTTONS)
+                .find(|&code| matches(code) && noted & bit(code) == 0)
+                .unwrap_or(0)
+        }
     }
 }
 
@@ -254,6 +392,13 @@ mod tests {
     /// Decodes with variable references reading as themselves.
     fn decode(int_args: &[i32]) -> Option<KeyInput> {
         KeyInput::decode(int_args, |raw| raw)
+    }
+
+    impl KeyInput {
+        /// A poll of `keys`, held since the frame before.
+        fn code(&self, keys: &InputSnapshot) -> i32 {
+            self.poll(&ControlInput::between(keys, keys))
+        }
     }
 
     fn keys(f: impl FnOnce(&mut InputSnapshot)) -> InputSnapshot {
@@ -275,6 +420,7 @@ mod tests {
                 cancel: true,
                 sub: false,
                 wait: true,
+                read: KeyRead::Held,
                 device: KeyDevice::Basic,
             }
         );
@@ -300,13 +446,15 @@ mod tests {
         // is a variable reference, resolved once.
         let ctrl = KeyInput::decode(&[1_600_004, 4352, 1_600_001], |_| 129).unwrap();
         assert_eq!(ctrl.device, KeyDevice::Keyboard { key: Some(129) });
-        // Not supported: mouse, a wait on the keyboard, a single basic key,
-        // "just pressed", unknown bits; bad directions; too few arguments.
+        // Not supported: mouse, a single basic key, read 4 (frames held)
+        // and the reads past it, unknown bits; bad directions; too few
+        // arguments.
         for args in [
             &[1, 0x300][..],
-            &[1, 0x180],
             &[1, 0x1000, 10],
-            &[1, 0x2_0100],
+            &[1, 0x4_0100],
+            &[1, 0x4_0010],
+            &[1, 0x5_0010],
             &[1, 0x2000],
             &[1, 9],
             &[1],
@@ -410,5 +558,85 @@ mod tests {
         assert_eq!(read(6, |k| k.left = true), 0);
         // Buttons come before directions.
         assert_eq!(read(0x31, |k| (k.up, k.action) = (true, true)), KEY_CONFIRM);
+    }
+
+    /// The frame holding `now` after one holding `before`.
+    fn frame(before: InputSnapshot, now: InputSnapshot) -> ControlInput {
+        ControlInput::between(&now, &before)
+    }
+
+    #[test]
+    fn reads_two_and_three_take_presses_and_releases() {
+        // confirm pressed, then released.
+        let up = keys(|k| k.up = true);
+        let confirm = keys(|k| k.action = true);
+        let none = InputSnapshot::NONE;
+        let pressed = decode(&[0, 0x2_0010]).unwrap();
+        let released = decode(&[0, 0x3_0010]).unwrap();
+        assert_eq!(pressed.read, KeyRead::Pressed);
+        assert_eq!(pressed.poll(&frame(none, confirm)), KEY_CONFIRM);
+        assert_eq!(pressed.poll(&frame(confirm, confirm)), 0, "held on");
+        assert_eq!(released.poll(&frame(confirm, confirm)), 0);
+        assert_eq!(released.poll(&frame(confirm, none)), KEY_CONFIRM);
+        // Four directions read their code when it changes, and
+        // the code let go when none is held.
+        let right = keys(|k| k.right = true);
+        let four_pressed = decode(&[0, 0x2_0001]).unwrap();
+        assert_eq!(four_pressed.poll(&frame(none, up)), 8);
+        assert_eq!(four_pressed.poll(&frame(up, up)), 0);
+        assert_eq!(four_pressed.poll(&frame(up, right)), 6, "changed");
+        let four_released = decode(&[0, 0x3_0001]).unwrap();
+        assert_eq!(four_released.poll(&frame(up, none)), 8);
+        assert_eq!(four_released.poll(&frame(up, right)), 0, "one still held");
+        // A single direction reads its own key's press or release.
+        let up_only = decode(&[0, 0x3_0003]).unwrap();
+        assert_eq!(up_only.poll(&frame(up, none)), 8);
+        assert_eq!(up_only.poll(&frame(right, none)), 0);
+        // Keyboard and pad reads alike.
+        let z = keys(|k| k.keys.set(0x2C, true));
+        let any_key_pressed = decode(&[0, 0x2_0100]).unwrap();
+        assert_eq!(any_key_pressed.poll(&frame(none, z)), 144);
+        assert_eq!(any_key_pressed.poll(&frame(z, z)), 0);
+        let ctrl_released = decode(&[0, 0x3_1100, 129]).unwrap();
+        let ctrl = keys(|k| k.keys.set(0x1D, true));
+        assert_eq!(ctrl_released.poll(&frame(ctrl, none)), 129);
+        assert_eq!(ctrl_released.poll(&frame(none, ctrl)), 0);
+        let button = keys(|k| k.pad_buttons = 0b10);
+        let any_button_released = decode(&[0, 0x3_0200]).unwrap();
+        assert_eq!(any_button_released.poll(&frame(button, none)), 302);
+        assert_eq!(any_button_released.poll(&frame(none, button)), 0);
+    }
+
+    #[test]
+    fn keyboard_and_pad_waits_take_a_new_press() {
+        let z = keys(|k| k.keys.set(0x2C, true));
+        let zx = keys(|k| {
+            k.keys.set(0x2C, true);
+            k.keys.set(0x2D, true);
+        });
+        let none = InputSnapshot::NONE;
+        let any_key = decode(&[0, 0x180]).unwrap();
+        assert!(any_key.wait);
+        // The first key pressed on the command's own frame is noted and
+        // passed over; one pressed with it answers.
+        assert_eq!(any_key.wait_code(&frame(none, z), true), 0);
+        assert_eq!(any_key.wait_code(&frame(none, zx), true), 145, "X");
+        // Later, a key held from before does not answer; a new one does.
+        assert_eq!(any_key.wait_code(&frame(z, z), false), 0);
+        assert_eq!(any_key.wait_code(&frame(none, z), false), 144);
+        // A release never answers a wait for any key.
+        let any_released = decode(&[0, 0x3_0180]).unwrap();
+        assert_eq!(any_released.wait_code(&frame(z, none), false), 0);
+        // One key answers its own press, even on the command's frame.
+        let ctrl = keys(|k| k.keys.set(0x1D, true));
+        let ctrl_wait = decode(&[0, 0x1180, 129]).unwrap();
+        assert_eq!(ctrl_wait.wait_code(&frame(none, ctrl), true), 129);
+        assert_eq!(ctrl_wait.wait_code(&frame(ctrl, ctrl), false), 0);
+        // Pad: the buttons down on the command's frame are passed over.
+        let button = keys(|k| k.pad_buttons = 0b1);
+        let any_button = decode(&[0, 0x280]).unwrap();
+        assert_eq!(any_button.wait_code(&frame(none, button), true), 0);
+        assert_eq!(any_button.wait_code(&frame(button, button), false), 0);
+        assert_eq!(any_button.wait_code(&frame(none, button), false), 301);
     }
 }

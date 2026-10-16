@@ -261,12 +261,14 @@ const CONDITION_ELSE_FLAG: i32 = 0x10;
 /// Call header bit: the last argument is the return value's destination.
 const CALL_RETURN_FLAG: i32 = 0x0100_0000;
 
-/// The buttons of one tick: those held, and those pressed (held now, not
-/// on the tick before).
+/// The buttons of one tick: those held, those pressed (held now, not on
+/// the tick before), and those held on the tick before (for command 123's
+/// released reads).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ControlInput {
     pub held: InputSnapshot,
     pub pressed: InputSnapshot,
+    pub previous: InputSnapshot,
 }
 
 impl ControlInput {
@@ -283,6 +285,7 @@ impl ControlInput {
         Self {
             held: keys,
             pressed: keys,
+            previous: InputSnapshot::NONE,
         }
     }
 
@@ -291,6 +294,7 @@ impl ControlInput {
         Self {
             held: *now,
             pressed: now.pressed_since(before),
+            previous: *before,
         }
     }
 
@@ -1081,19 +1085,20 @@ impl EventInterpreter {
             dismissed = event.message.take();
             input.pressed = InputSnapshot::NONE;
         } else if let Some(key) = event.key_wait {
-            let code = key.code(&input.pressed);
-            if code == 0 {
-                return None;
+            // the wait reads the keys at the event's turn, and
+            // the turn ends there, answered or not.
+            let code = key.wait_code(&input, false);
+            if code != 0 {
+                let frame = event.frames.last_mut()?;
+                let mut scope = Scope {
+                    vars: variables,
+                    cself: cself_of(common_selves, frame.common_event),
+                    event: event.scope,
+                };
+                scope.set_int(key.dest, code);
+                event.key_wait = None;
             }
-            let frame = event.frames.last_mut()?;
-            let mut scope = Scope {
-                vars: variables,
-                cself: cself_of(common_selves, frame.common_event),
-                event: event.scope,
-            };
-            scope.set_int(key.dest, code);
-            event.key_wait = None;
-            input.pressed = InputSnapshot::NONE;
+            return None;
         } else if let Some(wait) = &event.text_wait {
             // system string 68 mirrors the box each frame;
             // the input ends, then the event goes on this frame.
@@ -1205,18 +1210,20 @@ impl EventInterpreter {
                 }
                 OPCODE_KEY_INPUT => {
                     match KeyInput::decode(&command.int_args, |raw| scope.get_int(raw)) {
+                        // The original sets the wait and returns 1; the next
+                        // check reads the keys at once and
+                        // ends the turn, answered or not.
                         Some(key) if key.wait => {
-                            let code = key.code(&input.pressed);
+                            let code = key.wait_code(&input, true);
                             if code == 0 {
                                 event.key_wait = Some(key);
-                                return None;
+                            } else {
+                                scope.set_int(key.dest, code);
                             }
-                            scope.set_int(key.dest, code);
-                            input.pressed = InputSnapshot::NONE;
-                            true
+                            return None;
                         }
                         Some(key) => {
-                            scope.set_int(key.dest, key.code(&input.held));
+                            scope.set_int(key.dest, key.poll(&input));
                             true
                         }
                         None => {
@@ -6005,10 +6012,7 @@ mod tests {
     }
 
     fn held(keys: InputSnapshot) -> ControlInput {
-        ControlInput {
-            held: keys,
-            pressed: InputSnapshot::NONE,
-        }
+        ControlInput::between(&keys, &keys)
     }
 
     #[test]
@@ -6060,10 +6064,21 @@ mod tests {
         for input in still {
             assert_eq!(interpreter.resume(input, &mut world), None, "{input:?}");
         }
+        // The press answers it and the turn ends there; the
+        // event goes on next frame.
         let cancel = ControlInput::press(keys(|k| k.cancel = true));
-        assert_eq!(interpreter.resume(cancel, &mut world), shown("after"));
-        assert_eq!(world.variables.get_int(SCOPE, 2_000_000), 11);
+        assert_eq!(interpreter.resume(cancel, &mut world), None);
         assert!(!interpreter.is_waiting_for_key());
+        assert_eq!(interpreter.resume(NONE, &mut world), shown("after"));
+        assert_eq!(world.variables.get_int(SCOPE, 2_000_000), 11);
+        // Pressed on the command's own frame, the key answers at once, and
+        // the turn ends all the same.
+        let (mut interpreter, mut world) =
+            run(&[command(123, &[2_000_001, 176]), message("after")]);
+        assert_eq!(interpreter.resume(cancel, &mut world), None);
+        assert!(!interpreter.is_waiting_for_key());
+        assert_eq!(world.variables.get_int(SCOPE, 2_000_001), 11);
+        assert_eq!(interpreter.resume(NONE, &mut world), shown("after"));
     }
 
     #[test]
@@ -6081,11 +6096,10 @@ mod tests {
         assert!(interpreter.is_waiting_for_key());
         let held_confirm = held(keys(|k| k.action = true));
         assert_eq!(interpreter.resume(held_confirm, &mut world), None);
-        assert_eq!(
-            interpreter.resume(ControlInput::CONFIRM, &mut world),
-            shown("after")
-        );
+        assert!(interpreter.is_waiting_for_key());
+        assert_eq!(interpreter.resume(ControlInput::CONFIRM, &mut world), None);
         assert_eq!(world.variables.get_int(SCOPE, 2_000_001), 10);
+        assert_eq!(interpreter.resume(NONE, &mut world), shown("after"));
     }
 
     #[test]
