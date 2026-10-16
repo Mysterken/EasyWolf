@@ -26,10 +26,13 @@
 //!   pen and line unchanged;
 //! - a ruby (`\r[base,ruby]`) lays its base
 //!   out character by character, each moving the pen by its width less the
-//!   letter spacing, never back; its ruby, in a
-//!   font half the size (at least 1) and the `\cR` color (row
-//!   13 of `SysDataBase` type 12 by default), is centered over the base
-//!   (`(base - ruby) × 0.5`) and stands on the base's top; the pen ends past the wider of the two.
+//!   letter spacing, never back; its ruby, in the
+//!   font size `\fR` last set (code `0x2c`, read for the ruby's font), else half the base's (at least 1,
+//!   provisional: Game.exe starts from system variable 23 "Ruby Font Size", whose default is not confirmed), and the `\cR` color (row 13
+//!   of `SysDataBase` type 12 by default), measured without the letter
+//!   spacing, is centered over the base (`(base - ruby) ×
+//!   0.5`) and stands on the base's top; the pen
+//!   ends past the wider of the two.
 //!
 //! The built-in font has one 8 x 8 face. A font size draws it scaled by
 //! `size / 8` (at least 1), and fonts smaller than a glyph are laid out as
@@ -177,6 +180,8 @@ struct Pen {
     icon_size: i32,
     /// `\cR`: the rubies' color.
     ruby_color: i32,
+    /// `\fR`: the rubies' font size, `None` before any.
+    ruby_size: Option<i32>,
 }
 
 impl Pen {
@@ -209,6 +214,7 @@ pub fn layout_with_images(
         line_height: 0,
         icon_size: DEFAULT_ICON_SIZE,
         ruby_color: DEFAULT_RUBY_COLOR,
+        ruby_size: None,
     };
     let mut extents = vec![LineExtent::default(); text.lines.len()];
     // Pen positions and the line of each character and image, before
@@ -258,7 +264,7 @@ pub fn layout_with_images(
                     let base_top = pen
                         .y
                         .saturating_add(pen.line_height - glyph_height(pen.font));
-                    let scale = glyph_scale((pen.font / 2).max(1));
+                    let scale = glyph_scale(pen.ruby_size.unwrap_or((pen.font / 2).max(1)));
                     let ruby_glyph = to_i32(GLYPH_SIZE.saturating_mul(scale));
                     let count = i32::try_from(ruby.chars().count()).unwrap_or(i32::MAX);
                     let ruby_width = ruby_glyph.saturating_mul(count);
@@ -280,6 +286,7 @@ pub fn layout_with_images(
                 }
                 TextSpan::Code(code) => apply(*code, &mut pen, extent),
                 &TextSpan::Format(FormatCode::RubyColor(row)) => pen.ruby_color = row,
+                &TextSpan::Format(FormatCode::RubyFontSize(size)) => pen.ruby_size = Some(size),
                 TextSpan::Control(_) | TextSpan::Format(_) => {}
                 TextSpan::Image(image) => {
                     image_span += 1;
@@ -427,7 +434,7 @@ fn layout_size(size: i32) -> i32 {
 }
 
 /// How many times larger than 8 x 8 a font size draws the built-in glyphs.
-fn glyph_scale(font: i32) -> u32 {
+pub(crate) fn glyph_scale(font: i32) -> u32 {
     u32::try_from(font)
         .map_or(1, |font| font / GLYPH_SIZE)
         .max(1)
@@ -616,6 +623,21 @@ mod tests {
         assert_eq!(colors, [DEFAULT_RUBY_COLOR, 2]);
         let text = laid_out("<C>\\r[a,b]\nabcd");
         assert_eq!(text.rubies[0].x, 12);
+    }
+
+    #[test]
+    fn ruby_font_size_and_letter_spacing() {
+        // `\fR` sets the ruby's size for the rubies after it,
+        // whatever the base's font.
+        let text = laid_out("\\f[32]\\r[ab,c]\\fR[8]\\r[ab,c]\\fR[24]\\r[a,b]");
+        let rubies: Vec<(i32, i32, u32)> =
+            text.rubies.iter().map(|r| (r.x, r.y, r.scale)).collect();
+        assert_eq!(rubies, [(24, -16, 2), (64 + 28, -8, 1), (128 + 4, -24, 3)]);
+        // The ruby is measured without the letter spacing:
+        // a base of two 6-pixel advances under a 16-pixel ruby.
+        let text = laid_out("\\-[2]\\r[ab,cd]e");
+        assert_eq!(text.rubies[0].x, -2);
+        assert_eq!(positions(&text)[2], ('e', 16, 0));
     }
 
     #[test]

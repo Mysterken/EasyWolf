@@ -6,6 +6,7 @@
 use std::cmp::Ordering;
 
 use crate::direction::Direction;
+use crate::key_input::DirectionKeys;
 
 /// Keyboard keys by `DirectInput` scan code (`DIK_*`, `dinput.h`): bit `n`
 /// is key `n`. Command 123's keyboard device reads them.
@@ -218,32 +219,31 @@ impl InputSnapshot {
     }
 }
 
-/// The most frames a key's count reaches (`0x77359400`).
-pub const MAX_HELD_FRAMES: u32 = 2_000_000_000;
 /// Pad buttons Game.exe counts (16 dwords).
 const COUNTED_PAD_BUTTONS: usize = 16;
 
 /// How many frames each key has been held, as Game.exe counts them every
 /// frame in `Input::update` for
 /// command 123's read 4: 1 on the first frame a key is held, one more on
-/// each frame after (at most [`MAX_HELD_FRAMES`]), 0 on the first frame it
-/// is not.
+/// each frame after (a 32-bit `inc` with no cap,: it wraps past `i32::MAX`), 0 on the first frame it is not.
 ///
-/// A diagonal counts while both its keys are held ([`InputSnapshot::is_held`];
-/// which held keys Game.exe counts for its diagonals, is
-/// not confirmed).
+/// The eight direction counters are one per direction mode of command 123
+/// (read through the mode's table ), each going on its own: "4-Dir", "8-Dir", "Up/Down" and
+/// "Left/Right" count while that mode reads a direction ([`DirectionKeys::is_held`]), the
+/// single keys while their key is held, whatever
+/// else is held.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HeldFrames {
     /// Confirm, cancel and sub.
-    pub confirm: u32,
-    pub cancel: u32,
-    pub sub: u32,
-    /// Each direction, in [`Direction::ALL`]'s order.
-    directions: [u32; 8],
+    pub confirm: i32,
+    pub cancel: i32,
+    pub sub: i32,
+    /// Each direction mode, in [`DirectionKeys::COUNTED`]'s order.
+    directions: [i32; 8],
     /// Each keyboard key by `DirectInput` code.
-    keys: [u32; 256],
+    keys: [i32; 256],
     /// Pad buttons 1 to 16.
-    pad_buttons: [u32; COUNTED_PAD_BUTTONS],
+    pad_buttons: [i32; COUNTED_PAD_BUTTONS],
 }
 
 impl HeldFrames {
@@ -259,18 +259,14 @@ impl HeldFrames {
 
     /// Counts one frame holding `keys`.
     pub fn update(&mut self, keys: &InputSnapshot) {
-        fn count(frames: &mut u32, held: bool) {
-            *frames = if held {
-                frames.saturating_add(1).min(MAX_HELD_FRAMES)
-            } else {
-                0
-            };
+        fn count(frames: &mut i32, held: bool) {
+            *frames = if held { frames.wrapping_add(1) } else { 0 };
         }
         count(&mut self.confirm, keys.action);
         count(&mut self.cancel, keys.cancel);
         count(&mut self.sub, keys.sub);
-        for (frames, direction) in self.directions.iter_mut().zip(Direction::ALL) {
-            count(frames, keys.is_held(direction));
+        for (frames, mode) in self.directions.iter_mut().zip(DirectionKeys::COUNTED) {
+            count(frames, mode.is_held(keys));
         }
         for (frames, code) in self.keys.iter_mut().zip(0..=u8::MAX) {
             count(frames, keys.keys.is_held(code));
@@ -280,26 +276,24 @@ impl HeldFrames {
         }
     }
 
-    /// Frames `direction`'s key has been held.
-    pub fn direction(&self, direction: Direction) -> u32 {
-        Direction::ALL
+    /// Frames direction mode `mode` has read a direction; 0 for
+    /// [`DirectionKeys::None`].
+    pub fn directions(&self, mode: DirectionKeys) -> i32 {
+        DirectionKeys::COUNTED
             .iter()
-            .position(|&d| d == direction)
-            .map_or(0, |index| self.directions[index])
-    }
-
-    /// The most frames any direction has been held.
-    pub fn any_direction(&self) -> u32 {
-        self.directions.iter().copied().max().unwrap_or(0)
+            .position(|&counted| counted == mode)
+            .and_then(|index| self.directions.get(index))
+            .copied()
+            .unwrap_or(0)
     }
 
     /// Frames keyboard key `code` (`DirectInput`) has been held.
-    pub fn key(&self, code: u8) -> u32 {
+    pub fn key(&self, code: u8) -> i32 {
         self.keys[usize::from(code)]
     }
 
     /// Frames pad button `button` (1 to 16) has been held; 0 for any other.
-    pub fn pad_button(&self, button: usize) -> u32 {
+    pub fn pad_button(&self, button: usize) -> i32 {
         button
             .checked_sub(1)
             .and_then(|index| self.pad_buttons.get(index))
@@ -347,34 +341,33 @@ mod tests {
             frames.update(&keys);
         }
         assert_eq!((frames.confirm, frames.key(0x2C)), (5, 5));
-        assert_eq!(
-            (
-                frames.direction(Direction::Down),
-                frames.direction(Direction::DownRight),
-                frames.direction(Direction::Up)
-            ),
-            (5, 5, 0)
-        );
-        // Letting go of right: the diagonal is no longer held.
+        // Holding down and right: every mode reading it counts,
+        // the single keys on their own.
+        let modes =
+            |frames: &HeldFrames| DirectionKeys::COUNTED.map(|mode| frames.directions(mode));
+        // 4-Dir, 8-Dir, Up, Down, Left, Right, Up/Down, Left/Right.
+        assert_eq!(modes(&frames), [5, 5, 0, 5, 0, 5, 5, 5]);
+        assert_eq!(frames.directions(DirectionKeys::None), 0);
+        // Letting go of right: its counters start over, the others go on.
         keys.right = false;
         keys.action = false;
         frames.update(&keys);
         assert_eq!(frames.confirm, 0, "released: 0 at once");
-        assert_eq!(
-            (
-                frames.direction(Direction::Down),
-                frames.direction(Direction::DownRight),
-                frames.direction(Direction::Right),
-            ),
-            (6, 0, 0)
-        );
-        assert_eq!(frames.any_direction(), 6);
-        // The count stops at 2,000,000,000.
-        frames.confirm = MAX_HELD_FRAMES - 1;
+        assert_eq!(modes(&frames), [6, 6, 0, 6, 0, 0, 6, 0]);
+        // Left and right together read no horizontal direction: the
+        // single keys count, Left/Right does not.
+        keys.left = true;
+        keys.right = true;
+        frames.update(&keys);
+        assert_eq!(modes(&frames), [7, 7, 0, 7, 1, 1, 7, 0]);
+        // The count has no cap: a 32-bit `inc`.
+        frames.confirm = 2_000_000_000;
         keys.action = true;
         frames.update(&keys);
+        assert_eq!(frames.confirm, 2_000_000_001);
+        frames.confirm = i32::MAX;
         frames.update(&keys);
-        assert_eq!(frames.confirm, MAX_HELD_FRAMES);
+        assert_eq!(frames.confirm, i32::MIN);
     }
 
     fn held(directions: &[Direction]) -> InputSnapshot {

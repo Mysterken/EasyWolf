@@ -8,6 +8,7 @@
 
 use wolf_parsers::{WolfEncoding, encoded_len};
 
+use crate::audio::{SoundEffect, message_sound};
 use crate::system_info::DEFAULT_MESSAGE_SPEED;
 use crate::text_codes::{
     DialogControl, ExpandedText, FormatCode, InlineImage, LayoutCode, TextSpan, expand,
@@ -78,17 +79,19 @@ const FRAME_STEP: f64 = 1.0;
 /// in the table at `0xc2e000`).
 const MARKER_BYTES: u32 = 3;
 /// Bytes of a marker with three argument bytes (`01 05 <code>`, 6 in all):
-/// `\f`, `\m`, `\c`, `\i`, `\iS`, `\mx`, `\my`, `\ax`, `\ay`, ....
+/// `\f`, `\m`, `\i`, `\iS`, `\mx`, `\my`, `\ax`, `\ay`, ....
 const NUMERIC_MARKER_BYTES: u32 = 6;
+/// `\c` and `\sp`, with four argument bytes (`01 06 02`,
+/// `01 06 0c`; the decoder replaces 7 bytes).
+const WIDE_MARKER_BYTES: u32 = 7;
 /// `\-` (`01 03 07`, one argument byte).
 const SPACING_MARKER_BYTES: u32 = 4;
 /// `\font` and `\space` (`01 04 11`, `01 04 12`, two argument bytes).
 const SHORT_MARKER_BYTES: u32 = 5;
-/// `\se[` (`01 06 2a`, four argument bytes).
-const SOUND_MARKER_BYTES: u32 = 7;
-/// What `\img[` / `\imgS[` adds to its path's bytes: the 3-byte prefix
-/// (`01 02 17`, `01 02 22`) and the closing `]`.
-const IMAGE_MARKER_BYTES: u32 = 4;
+/// What `\se[`, `\img[` and `\imgS[` add to their text's bytes: the 3-byte
+/// prefix (`01 02 2a`, `01 02 17`, `01 02 22`) and the
+/// closing `]`.
+const TEXT_MARKER_BYTES: u32 = 4;
 
 /// The bytes of the marker a layout code compiles to (§2.5 of ).
 fn layout_marker_bytes(code: LayoutCode) -> u32 {
@@ -105,9 +108,10 @@ fn layout_marker_bytes(code: LayoutCode) -> u32 {
     }
 }
 
-/// The bytes of the marker a formatting code compiles to. `\sp`
-/// is not in the confirmed table: provisionally a numeric marker.
-fn format_marker_bytes(code: &FormatCode) -> u32 {
+/// The bytes of the marker a formatting code compiles to;
+/// `\se`'s are its file's and [`TEXT_MARKER_BYTES`] (adds each
+/// byte up to the `]`).
+fn format_marker_bytes(code: &FormatCode, text_bytes: impl Fn(&str) -> u32) -> u32 {
     match code {
         FormatCode::Border(_)
         | FormatCode::Instant(_)
@@ -115,12 +119,11 @@ fn format_marker_bytes(code: &FormatCode) -> u32 {
         | FormatCode::Shadow(_)
         | FormatCode::Align(_) => MARKER_BYTES,
         FormatCode::Font(_) => SHORT_MARKER_BYTES,
-        FormatCode::Sound(_) => SOUND_MARKER_BYTES,
-        FormatCode::Color(_)
-        | FormatCode::RubyColor(_)
+        FormatCode::Sound(file) => TEXT_MARKER_BYTES.saturating_add(text_bytes(file)),
+        FormatCode::Color(_) | FormatCode::Speed(_) => WIDE_MARKER_BYTES,
+        FormatCode::RubyColor(_)
         | FormatCode::RubyFontSize(_)
         | FormatCode::FontSizeUp(_)
-        | FormatCode::Speed(_)
         | FormatCode::BorderWidth(_)
         | FormatCode::BorderColor(_)
         | FormatCode::ShadowColor(_)
@@ -135,10 +138,12 @@ enum Piece {
     /// one-byte character drawing nothing.
     Char { bytes: u32, glyph: bool },
     /// A marker (`0x01 <length> <code> <arguments>`): a layout code, an
-    /// image, a ruby's start or a message control.
+    /// image, a sound (its index in [`ShownMessage`]'s sounds), a ruby's
+    /// start or a message control.
     Marker {
         bytes: u32,
         image: bool,
+        sound: Option<usize>,
         control: Option<DialogControl>,
     },
     /// A ruby's `,ruby]`, after its base: plain text in the compiled
@@ -163,9 +168,9 @@ impl Piece {
     /// one-byte character, then its code adds all its bytes back (`add, 3`, and each code its arguments'): it
     /// needs one unit more than the pieces before it and takes none.
     ///
-    /// A ruby's text, provisionally (how the draw steps over it is not
-    /// confirmed), shows with the last character of its base and takes
-    /// nothing, its bytes all added back.
+    /// A ruby's text shows with the last character of its base and takes
+    /// nothing: the draw runs no typewriter test over `,ruby]` and adds its
+    /// bytes back.
     fn units(self, units: u64) -> (u64, u64) {
         match self {
             Self::Char { bytes, .. } => {
@@ -186,8 +191,8 @@ impl Piece {
     }
 }
 
-/// The pieces of `lines` in order.
-fn pieces(lines: &ExpandedText, encoding: WolfEncoding) -> Vec<Piece> {
+/// The pieces of `lines` in order, and the sounds their `\se` markers play.
+fn pieces(lines: &ExpandedText, encoding: WolfEncoding) -> (Vec<Piece>, Vec<Option<SoundEffect>>) {
     let char_piece = |c: char| Piece::Char {
         bytes: u32::try_from(encoded_len(c, encoding)).unwrap_or(2),
         glyph: true,
@@ -202,9 +207,11 @@ fn pieces(lines: &ExpandedText, encoding: WolfEncoding) -> Vec<Piece> {
     let marker = |bytes: u32, image: bool, control: Option<DialogControl>| Piece::Marker {
         bytes,
         image,
+        sound: None,
         control,
     };
     let mut pieces = Vec::new();
+    let mut sounds = Vec::new();
     for (index, line) in lines.lines.iter().enumerate() {
         if index > 0 {
             pieces.push(Piece::Char {
@@ -227,13 +234,26 @@ fn pieces(lines: &ExpandedText, encoding: WolfEncoding) -> Vec<Piece> {
                     pieces.push(marker(layout_marker_bytes(*code), false, None))
                 }
                 TextSpan::Format(code) => {
-                    pieces.push(marker(format_marker_bytes(code), false, None))
+                    let bytes = format_marker_bytes(code, text_bytes);
+                    let sound = match code {
+                        FormatCode::Sound(file) => {
+                            sounds.push(message_sound(file));
+                            Some(sounds.len() - 1)
+                        }
+                        _ => None,
+                    };
+                    pieces.push(Piece::Marker {
+                        bytes,
+                        image: false,
+                        sound,
+                        control: None,
+                    });
                 }
                 TextSpan::Image(InlineImage::Icon(_)) => {
                     pieces.push(marker(NUMERIC_MARKER_BYTES, true, None));
                 }
                 TextSpan::Image(InlineImage::File(path)) => {
-                    let bytes = IMAGE_MARKER_BYTES.saturating_add(text_bytes(path));
+                    let bytes = TEXT_MARKER_BYTES.saturating_add(text_bytes(path));
                     pieces.push(marker(bytes, true, None));
                 }
                 TextSpan::Control(control) => {
@@ -242,7 +262,7 @@ fn pieces(lines: &ExpandedText, encoding: WolfEncoding) -> Vec<Piece> {
             }
         }
     }
-    pieces
+    (pieces, sounds)
 }
 
 /// A message as the window shows it (Game.exe's message window: update, draw, codes ).
@@ -257,6 +277,10 @@ fn pieces(lines: &ExpandedText, encoding: WolfEncoding) -> Vec<Piece> {
 /// confirm or cancel key, and `\^` closes the window without
 /// a key once all is shown.
 ///
+/// A `\se[file]` plays its sound once, on the first draw that reaches it: the window keeps the markers it played (by
+/// position), and the measuring pass ('s flag off)
+/// only preloads the file.
+///
 /// The text is all shown when the position and the bytes the last draw
 /// added back reach the compiled text's size, so a
 /// fast message counts as shown while a `\.` still holds the end of it.
@@ -268,6 +292,11 @@ pub struct ShownMessage {
     /// The expanded lines ([`display_lines_with`]), for the window.
     pub lines: ExpandedText,
     pieces: Vec<Piece>,
+    /// What each `\se` plays, and whether it has played.
+    sounds: Vec<Option<SoundEffect>>,
+    played: Vec<bool>,
+    /// Sounds played and not yet taken ([`Self::take_sounds`]).
+    playing: Vec<SoundEffect>,
     /// The compiled text's size in bytes.
     size: u64,
     /// `speed / 30`.
@@ -300,12 +329,14 @@ impl ShownMessage {
         typewriter: Typewriter,
     ) -> Self {
         let lines = display_lines_with(raw, substitute);
-        let pieces = pieces(&lines, typewriter.encoding);
+        let (pieces, sounds) = pieces(&lines, typewriter.encoding);
         let size = pieces.iter().map(|piece| u64::from(piece.bytes())).sum();
         let mut message = Self {
             text: lines.plain(),
             lines,
             pieces,
+            played: vec![false; sounds.len()],
+            sounds,
             size,
             step: f64::from(typewriter.speed) * FRAME_STEP / 30.0,
             ..Self::default()
@@ -365,8 +396,20 @@ impl ShownMessage {
             match piece {
                 Piece::Char { glyph, .. } => reveal.chars += usize::from(glyph),
                 Piece::RubyText { .. } => {}
-                Piece::Marker { image, control, .. } => {
+                Piece::Marker {
+                    image,
+                    sound,
+                    control,
+                    ..
+                } => {
                     reveal.images += usize::from(image);
+                    if let Some(index) = sound
+                        && let Some(played) = self.played.get_mut(index)
+                        && !std::mem::replace(played, true)
+                        && let Some(Some(effect)) = self.sounds.get(index)
+                    {
+                        self.playing.push(effect.clone());
+                    }
                     match control {
                         Some(DialogControl::WaitFrames(frames))
                             if self.waited_at.is_none_or(|at| index > at) =>
@@ -408,6 +451,11 @@ impl ShownMessage {
     /// What the window shows of the text.
     pub fn reveal(&self) -> Reveal {
         self.reveal
+    }
+
+    /// The sounds the draws have played since the last call, oldest first.
+    pub fn take_sounds(&mut self) -> Vec<SoundEffect> {
+        std::mem::take(&mut self.playing)
     }
 }
 
@@ -529,7 +577,8 @@ mod tests {
 
     #[test]
     fn markers_count_their_compiled_bytes() {
-        // The table at `0xc2e000`: `01 <n> <code> <arguments>`.
+        // The table at `0xc2e000`: `01 <n> <code>
+        // <arguments>`.
         let size = |raw: &str| shown(raw, Typewriter::default()).size;
         for (raw, bytes) in [
             ("\\E", 3),
@@ -551,7 +600,8 @@ mod tests {
             ("\\space[1]", 5),
             ("\\f[1]", 6),
             ("\\m[1]", 6),
-            ("\\c[1]", 6),
+            ("\\c[1]", 7),
+            ("\\sp[60]", 7),
             ("\\i[1]", 6),
             ("\\iS[1]", 6),
             ("\\mx[1]", 6),
@@ -566,8 +616,9 @@ mod tests {
             ("\\f+[1]", 6),
             ("\\cR[1]", 6),
             ("\\fR[1]", 6),
-            ("\\se[Bell]", 7),
-            // The path's bytes and 4.
+            // The text's bytes and 4.
+            ("\\se[Bell]", 8),
+            ("\\se[<VOL=50>SE/a.ogg]", 20),
             ("\\img[a/b.png]", 11),
             ("\\imgS[a/b.png]", 11),
             // `\r[` (3), the base, then `,ruby]` as text.
@@ -578,6 +629,46 @@ mod tests {
         // Codes take no units: "a\c[1]\E\-[2]b" types like "ab".
         let (chars, _) = chars_per_frame(&mut shown("a\\c[1]\\E\\-[2]b", Typewriter::default()), 1);
         assert_eq!(chars, [0, 2]);
+    }
+
+    #[test]
+    fn sounds_play_once_when_the_typewriter_reaches_them() {
+        // 4 units a frame: the `\se` after "abcd" is reached on frame 2,
+        // the one after "efgh" on frame 3.
+        let mut message = shown(
+            "abcd\\se[SE/a.ogg]efgh\\se[<VOL=50,FREQ=120>SE/b.ogg]",
+            Typewriter::default(),
+        );
+        assert!(message.take_sounds().is_empty(), "nothing before a frame");
+        message.update(false);
+        assert!(message.take_sounds().is_empty());
+        message.update(false);
+        let files = |sounds: Vec<SoundEffect>| -> Vec<(String, f32, f32)> {
+            sounds
+                .into_iter()
+                .map(|sound| (sound.file, sound.volume, sound.pitch))
+                .collect()
+        };
+        assert_eq!(
+            files(message.take_sounds()),
+            [("SE/a.ogg".to_owned(), 1.0, 1.0)]
+        );
+        message.update(false);
+        assert_eq!(
+            files(message.take_sounds()),
+            [("SE/b.ogg".to_owned(), 0.5, 1.2)]
+        );
+        // Each plays once, though every draw reaches it.
+        for _ in 0..5 {
+            message.update(false);
+        }
+        assert!(message.take_sounds().is_empty());
+        // A sound with no file plays nothing; its marker still counts.
+        let mut empty = shown("\\se[]a", Typewriter::default());
+        assert_eq!(empty.size, 5);
+        empty.update(false);
+        assert!(empty.take_sounds().is_empty());
+        assert_eq!(empty.reveal().chars, 1);
     }
 
     #[test]

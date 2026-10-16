@@ -30,12 +30,14 @@
 //! (→) until a key answers, and the turn ends on that
 //! frame too: the event goes on on the next ([`KeyInput::wait_code`]).
 //!
+//! A wait with read 4 answers on the first frame a key read has a count.
+//!
 //! Not supported (the command is skipped and its variable reads 0): the
-//! mouse, stick and touch devices (3 and up), a single basic key, and a
-//! wait with read 4 (not confirmed). The Sample Game uses none.
+//! mouse, stick and touch devices (3 and up) and a single basic key. The
+//! Sample Game uses neither.
 
 use crate::direction::Direction;
-use crate::input::{HeldFrames, InputSnapshot, MAX_HELD_FRAMES};
+use crate::input::{HeldFrames, InputSnapshot};
 use crate::interpreter::ControlInput;
 
 /// Code stored for the confirm key.
@@ -56,6 +58,8 @@ const SINGLE_KEY_FLAG: i32 = 0x1000;
 const KNOWN_FLAGS: i32 = 0xF_1FFF;
 /// Read 4 (bits 16..20): the frames a key has been held.
 const READ_FRAMES_HELD: i32 = 4;
+/// The result every read stores as 0 (`cmp esi, 0x77359400; cmovne` ).
+const NO_KEY_RESULT: i32 = 2_000_000_000;
 
 /// Keyboard keys are `100 +` their `DirectInput` code.
 const KEYBOARD_CODE_BASE: i32 = 100;
@@ -82,7 +86,7 @@ pub enum KeyRead {
     /// Read 3: released this frame. The direction
     /// modes of several keys read the code released when none is held now.
     Released,
-    /// Read 4: the frames a key has been held, at most 2,000,000,000.
+    /// Read 4: the frames a key has been held.
     FramesHeld,
 }
 
@@ -143,6 +147,33 @@ impl DirectionKeys {
         })
     }
 
+    /// The modes Game.exe counts read 4's frames for, in its order
+    /// (the table by mode).
+    pub const COUNTED: [Self; 8] = [
+        Self::Four,
+        Self::Eight,
+        Self::Up,
+        Self::Down,
+        Self::Left,
+        Self::Right,
+        Self::UpDown,
+        Self::LeftRight,
+    ];
+
+    /// True while this mode's read 4 counter counts:
+    /// the single keys while their key is held,
+    /// the others while they read a direction ([`Self::code`]).
+    pub fn is_held(self, keys: &InputSnapshot) -> bool {
+        match self {
+            Self::None => false,
+            Self::Up => keys.up,
+            Self::Down => keys.down,
+            Self::Left => keys.left,
+            Self::Right => keys.right,
+            Self::Four | Self::Eight | Self::UpDown | Self::LeftRight => self.code(keys).is_some(),
+        }
+    }
+
     /// One key: up, down, left or right only.
     fn is_single_key(self) -> bool {
         matches!(self, Self::Up | Self::Down | Self::Left | Self::Right)
@@ -201,9 +232,6 @@ impl KeyInput {
         }
         let wait = flags & WAIT_FLAG != 0;
         let read = KeyRead::from_code((flags >> 16) & 0x0F)?;
-        if wait && read == KeyRead::FramesHeld {
-            return None;
-        }
         // The original reads the key only with at least three arguments.
         let key = int_args
             .get(2)
@@ -244,8 +272,8 @@ impl KeyInput {
     /// The key read, `wait` being `Some(first)` for a wait.
     fn read_code(&self, input: &ControlInput, wait: Option<bool>) -> i32 {
         if self.read == KeyRead::FramesHeld {
-            let frames = self.frames_held(&input.held_frames).min(MAX_HELD_FRAMES);
-            return i32::try_from(frames).unwrap_or(i32::MAX);
+            let frames = self.frames_held(&input.held_frames);
+            return if frames == NO_KEY_RESULT { 0 } else { frames };
         }
         match self.device {
             KeyDevice::Basic => self.basic_code(input, wait.is_some()),
@@ -254,14 +282,15 @@ impl KeyInput {
         }
     }
 
-    /// Read 4: the frames held of the keys read.
+    /// Read 4: the frames held of the keys read, the
+    /// greatest when several are (`cmovg`, counts of 0 or less passed
+    /// over).
     ///
-    /// The basic keys give the most frames of the buttons read and, with
-    /// any direction mode, of every direction (the
-    /// directions are read even when a button is held). The keyboard and
-    /// pad give one key's count; reading any key, the first of the scan
-    /// with a count, provisionally (the scan's read 4 test is not confirmed).
-    fn frames_held(&self, frames: &HeldFrames) -> u32 {
+    /// The basic keys give the most frames of the buttons read and of the
+    /// direction mode's counter (then the table; the directions are read even when a button is held). The
+    /// keyboard and pad give one key's count, or the most frames of the
+    /// keys their scan of any key goes through.
+    fn frames_held(&self, frames: &HeldFrames) -> i32 {
         match self.device {
             KeyDevice::Basic => {
                 let buttons = [
@@ -269,14 +298,11 @@ impl KeyInput {
                     (self.cancel, frames.cancel),
                     (self.sub, frames.sub),
                 ];
-                let directions =
-                    (self.directions != DirectionKeys::None).then(|| frames.any_direction());
                 buttons
                     .iter()
                     .filter_map(|&(on, count)| on.then_some(count))
-                    .chain(directions)
-                    .max()
-                    .unwrap_or(0)
+                    .chain([frames.directions(self.directions)])
+                    .fold(0, i32::max)
             }
             KeyDevice::Keyboard { key } => {
                 match key.and_then(|key| u8::try_from(key.wrapping_sub(KEYBOARD_CODE_BASE)).ok()) {
@@ -284,8 +310,7 @@ impl KeyInput {
                     None => KEYBOARD_SCANNED
                         .filter(|code| !KEYBOARD_SKIPPED.contains(code))
                         .map(|code| frames.key(code))
-                        .find(|&count| count > 0)
-                        .unwrap_or(0),
+                        .fold(0, i32::max),
                 }
             }
             KeyDevice::Pad { key } => {
@@ -296,7 +321,7 @@ impl KeyInput {
                 match key.filter(|key| (PAD_CODE_FIRST..=320).contains(key)) {
                     Some(code) if buttons.contains(&code) => count(code),
                     Some(_) => 0,
-                    None => buttons.map(count).find(|&c| c > 0).unwrap_or(0),
+                    None => buttons.map(count).fold(0, i32::max),
                 }
             }
         }
@@ -508,12 +533,16 @@ mod tests {
             decode(&[1, 0x4_0100]).map(|input| input.read),
             Some(KeyRead::FramesHeld)
         );
-        // Not supported: mouse, a single basic key, a wait with read 4, the
-        // reads past it, unknown bits; bad directions; too few arguments.
+        // A wait with read 4.
+        assert_eq!(
+            decode(&[1, 0x4_0090]).map(|key| (key.wait, key.read)),
+            Some((true, KeyRead::FramesHeld))
+        );
+        // Not supported: mouse, a single basic key, the reads past 4,
+        // unknown bits; bad directions; too few arguments.
         for args in [
             &[1, 0x300][..],
             &[1, 0x1000, 10],
-            &[1, 0x4_0090],
             &[1, 0x5_0010],
             &[1, 0x2000],
             &[1, 9],
@@ -669,17 +698,19 @@ mod tests {
 
     #[test]
     fn read_four_gives_the_frames_held() {
-        let read = |args: &[i32], counted: &[InputSnapshot]| {
+        let input = |counted: &[InputSnapshot]| {
             let mut frames = HeldFrames::NONE;
             for keys in counted {
                 frames.update(keys);
             }
             let now = counted.last().copied().unwrap_or_default();
-            decode(args).unwrap().poll(&ControlInput {
+            ControlInput {
                 held_frames: frames,
                 ..ControlInput::between(&now, &now)
-            })
+            }
         };
+        let read =
+            |args: &[i32], counted: &[InputSnapshot]| decode(args).unwrap().poll(&input(counted));
         let confirm = keys(|k| k.action = true);
         let cancel_up = keys(|k| (k.cancel, k.up) = (true, true));
         let none = InputSnapshot::NONE;
@@ -692,9 +723,15 @@ mod tests {
         assert_eq!(read(&[0, 0x4_0021], &[up, cancel_up, cancel_up]), 3);
         assert_eq!(read(&[0, 0x4_0020], &[up, cancel_up, cancel_up]), 2);
         assert_eq!(read(&[0, 0x4_0010], &[up, cancel_up, cancel_up]), 0);
-        // A keyboard key, any key (the first of the scan with a count) and
-        // a pad button.
+        // The direction mode's own counter: "Up Only" 3, "Left
+        // Only" 0, "Up/Down" 3, "Left/Right" 0.
+        for (mode, frames) in [(3, 3), (5, 0), (7, 3), (8, 0)] {
+            assert_eq!(read(&[0, 0x4_0000 | mode], &[up; 3]), frames, "{mode}");
+        }
+        // A keyboard key, and any key: the most frames of the scan
+        // (`cmovg`), X (3) though Z (2) comes first.
         let z = keys(|k| k.keys.set(0x2C, true));
+        let x = keys(|k| k.keys.set(0x2D, true));
         let zx = keys(|k| {
             k.keys.set(0x2C, true);
             k.keys.set(0x2D, true);
@@ -702,10 +739,32 @@ mod tests {
         assert_eq!(read(&[0, 0x4_1100, 144], &[z, z]), 2);
         assert_eq!(read(&[0, 0x4_1100, 145], &[z, zx]), 1);
         assert_eq!(read(&[0, 0x4_0100], &[z, zx, zx]), 3);
+        assert_eq!(read(&[0, 0x4_0100], &[x, zx, zx]), 3);
+        // A pad button, and any button: the most frames, button 3 (4)
+        // though button 1 (2) comes first.
         let button = keys(|k| k.pad_buttons = 0b100);
+        let buttons = keys(|k| k.pad_buttons = 0b101);
         assert_eq!(read(&[0, 0x4_1200, 303], &[button; 4]), 4);
         assert_eq!(read(&[0, 0x4_0200], &[button; 4]), 4);
         assert_eq!(read(&[0, 0x4_1200, 301], &[button; 4]), 0);
+        assert_eq!(read(&[0, 0x4_0200], &[button, button, buttons, buttons]), 4);
+        // Counter base: pad button 1 is the first counter.
+        let first = keys(|k| k.pad_buttons = 0b1);
+        assert_eq!(read(&[0, 0x4_1200, 301], &[first; 2]), 2);
+        // A count of exactly 2,000,000,000 is stored as 0.
+        let mut long = input(&[confirm]);
+        long.held_frames.confirm = 2_000_000_000;
+        assert_eq!(decode(&[0, 0x4_0010]).unwrap().poll(&long), 0);
+        long.held_frames.confirm = 2_000_000_001;
+        assert_eq!(decode(&[0, 0x4_0010]).unwrap().poll(&long), 2_000_000_001);
+        // A wait with read 4 answers on the first frame a key read has a
+        // count, with that count.
+        let wait = decode(&[0, 0x4_0090]).unwrap();
+        assert_eq!(wait.wait_code(&input(&[none]), true), 0);
+        assert_eq!(wait.wait_code(&input(&[z]), false), 0, "Z is not confirm");
+        assert_eq!(wait.wait_code(&input(&[none, confirm]), false), 1);
+        let any_key = decode(&[0, 0x4_0180]).unwrap();
+        assert_eq!(any_key.wait_code(&input(&[z, z]), true), 2);
     }
 
     #[test]

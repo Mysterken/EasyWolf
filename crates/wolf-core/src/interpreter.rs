@@ -975,11 +975,14 @@ impl EventInterpreter {
         }
         // The message window's frame: its typewriter goes on, a `\!` takes
         // the press, `\^` closes it without one; confirm or cancel answer.
-        if let Some(message) = &mut event.message
-            && message.update(input.pressed.action || input.pressed.cancel)
-        {
-            event.closed = event.message.take();
-            return true;
+        // Its `\se` sounds play as the draw reaches them.
+        if let Some(message) = &mut event.message {
+            let closes = message.update(input.pressed.action || input.pressed.cancel);
+            self.sounds.extend(message.take_sounds());
+            if closes {
+                event.closed = event.message.take();
+                return true;
+            }
         }
         false
     }
@@ -4037,6 +4040,22 @@ mod tests {
         let done = interpreter.resume(ControlInput::CONFIRM, &mut vars);
         assert_eq!(done, Some(InterpreterSignal::Completed));
         assert!(!interpreter.is_running());
+    }
+
+    #[test]
+    fn message_sounds_play_as_the_window_reaches_them() {
+        // the window's frame plays a `\se` once its draw reaches it.
+        let (mut interpreter, mut vars) = run(&[message("Hi\\se[SE/Bell.ogg]!")]);
+        assert_eq!(interpreter.resume(NONE, &mut vars), shown("Hi!"));
+        assert!(interpreter.take_sounds().is_empty(), "nothing drawn yet");
+        assert!(!interpreter.answer_prompt(NONE));
+        let sounds = interpreter.take_sounds();
+        assert_eq!(
+            sounds.iter().map(|s| s.file.as_str()).collect::<Vec<_>>(),
+            ["SE/Bell.ogg"]
+        );
+        assert!(!interpreter.answer_prompt(NONE));
+        assert!(interpreter.take_sounds().is_empty(), "once");
     }
 
     #[test]

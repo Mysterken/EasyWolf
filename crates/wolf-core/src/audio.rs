@@ -641,6 +641,41 @@ pub fn parse_audio_spec(spec: &str) -> Option<AudioSpec> {
     })
 }
 
+/// The sound effect a message's `\se[text]` plays (Game.exe's code `0x2a`), at 100 % volume and pitch unless `text`
+/// opens with a `<VOL=v,FREQ=f>` tag; `None` when it plays nothing.
+///
+/// The tag is read when `text` starts with `<`, holds `VOL=` or `FREQ=`, is at least 5 bytes and holds a `>`: each of
+/// `VOL=` and `FREQ=` found gives the `atoi` of what follows it (CRT), and the file is what follows the first `>`. The file then
+/// goes through like command 140's ([`parse_audio_spec`]): an
+/// empty file plays nothing. Not modelled: the error box for a missing file.
+pub fn message_sound(text: &str) -> Option<SoundEffect> {
+    let mut volume = FULL_PERCENT;
+    let mut pitch = FULL_PERCENT;
+    let mut file = text;
+    let tagged = text.starts_with('<')
+        && (text.contains(VOLUME_TAG) || text.contains(PITCH_TAG))
+        && text.len() >= 5;
+    if let Some(close) = text.find('>').filter(|_| tagged) {
+        let after = |tag: &str| text.find(tag).map(|at| atoi(&text[at + tag.len()..]));
+        volume = after(VOLUME_TAG).unwrap_or(volume);
+        pitch = after(PITCH_TAG).unwrap_or(pitch);
+        file = &text[close + 1..];
+    }
+    let spec = parse_audio_spec(file)?;
+    Some(SoundEffect::from_percents(
+        spec.file,
+        spec.volume.unwrap_or(volume),
+        spec.pitch.unwrap_or(pitch),
+        0.0,
+    ))
+}
+
+/// The tags of a message sound's volume and pitch.
+const VOLUME_TAG: &str = "VOL=";
+const PITCH_TAG: &str = "FREQ=";
+/// A message sound's volume and pitch without a tag.
+const FULL_PERCENT: i32 = 100;
+
 /// The C runtime's `atoi`: leading white space, a sign, then decimal
 /// digits up to the first other character; 0 without digits, clamped to
 /// the `i32` range.
@@ -698,6 +733,33 @@ mod tests {
             pitch,
             loop_start,
         })
+    }
+
+    #[test]
+    fn message_sounds_read_their_volume_and_pitch_tag() {
+        // `<VOL=v,FREQ=f>` before the file, 100 % without it.
+        let sound = |text: &str| message_sound(text).map(|s| (s.file, s.volume, s.pitch));
+        assert_eq!(sound("SE/a.ogg"), Some(("SE/a.ogg".to_owned(), 1.0, 1.0)));
+        assert_eq!(
+            sound("<VOL=50,FREQ=150>SE/a.ogg"),
+            Some(("SE/a.ogg".to_owned(), 0.5, 1.5))
+        );
+        assert_eq!(
+            sound("<FREQ=80>SE/a.ogg"),
+            Some(("SE/a.ogg".to_owned(), 1.0, 0.8))
+        );
+        // No `>`, or neither tag: the whole text is the file.
+        assert_eq!(
+            sound("<VOL=50 SE/a.ogg"),
+            Some(("<VOL=50 SE/a.ogg".to_owned(), 1.0, 1.0))
+        );
+        assert_eq!(
+            sound("<x>SE/a.ogg"),
+            Some(("<x>SE/a.ogg".to_owned(), 1.0, 1.0))
+        );
+        // No file: nothing plays.
+        assert_eq!(sound(""), None);
+        assert_eq!(sound("<VOL=50>"), None);
     }
 
     #[test]
