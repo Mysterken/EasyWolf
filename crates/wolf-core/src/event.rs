@@ -2241,13 +2241,14 @@ mod tests {
             }
         }
         // The step ends on tick 11 before the main event, which runs the
-        // event's 201 that tick and its message on tick 12.
-        assert_eq!(shown_at, Some(12));
+        // event's 201 and its message that tick.
+        assert_eq!(shown_at, Some(11));
         assert_eq!((player.tile_x, player.tile_y), (3, 4));
         assert_eq!(runner.world.routes_running, [RouteTarget::Event(3)]);
-        // Arrived after its 8-tick step; the route ends once the pause of
-        // the page's move frequency (16 ticks) after its command is over.
-        for _ in 0..8 {
+        // Arrived after its 8-tick step from tick 12; the route ends once
+        // the pause of the page's move frequency (16 ticks) after its
+        // command is over.
+        for _ in 0..9 {
             runner.tick(&mut player, &right, &events, &world);
         }
         assert_eq!(runner.event_position(0, &events[0]), (5, 5));
@@ -2779,19 +2780,10 @@ mod tests {
         let mut runner = runner_with(&[reserved]);
         runner.reset_actors(&events);
         let mut player = Player::new(4, 4);
-        assert_eq!(
-            talk(&mut runner, &mut player, &events, &world),
-            None,
-            "211 ends the turn"
-        );
-        let idle = held(None, false);
-        assert_eq!(
-            runner.tick(&mut player, &idle, &events, &world),
-            None,
-            "again"
-        );
+        // Both 211 run on to the message in one turn.
+        assert_eq!(talk(&mut runner, &mut player, &events, &world), shown("A"));
         assert_eq!(runner.world.reserved_common_event, Some(5));
-        assert_eq!(runner.tick(&mut player, &idle, &events, &world), shown("A"));
+        let idle = held(None, false);
         assert_eq!(
             confirm(&mut runner, &mut player, &events, &world),
             shown("Reserved"),
@@ -2832,13 +2824,13 @@ mod tests {
         let mut runner = runner_with(&common);
         runner.reset_actors(&events);
         let mut player = Player::new(4, 4);
-        assert_eq!(talk(&mut runner, &mut player, &events, &world), None);
-        assert_eq!(runner.world.reserved_common_event, Some(11));
-        let idle = held(None, false);
+        // The 211 runs on and the caller ends; the reserved event starts
+        // in the same tick.
         assert_eq!(
-            runner.tick(&mut player, &idle, &events, &world),
+            talk(&mut runner, &mut player, &events, &world),
             shown("Next")
         );
+        assert_eq!(runner.world.reserved_common_event, None);
     }
 
     #[test]
@@ -2867,14 +2859,10 @@ mod tests {
         runner.character_settings.diagonal_sprites = true;
         runner.reset_actors(&events);
         let mut player = Player::new(4, 4);
-        assert_eq!(talk(&mut runner, &mut player, &events, &world), None);
-        // Each 211 ends the event's turn: the other two take a tick each.
-        let idle = held(None, false);
-        for _ in 0..2 {
-            assert_eq!(runner.tick(&mut player, &idle, &events, &world), None);
-        }
+        // The three 211 run in one turn and event 7 starts as
+        // event 3 ends.
         assert_eq!(
-            runner.tick(&mut player, &idle, &events, &world),
+            talk(&mut runner, &mut player, &events, &world),
             shown("Seven")
         );
         assert_eq!(runner.interpreter.event_id(), Some(7));
@@ -3056,8 +3044,9 @@ mod tests {
 
     #[test]
     fn transitions_freeze_then_fade_holding_waiting_events() {
-        // 160 sets 3 frames with "(Wait)" (bit 16), 161 freezes, 162 fades:
-        // each ends the turn; the event idles until the fade has ended.
+        // 160 sets 3 frames with "(Wait)" (bit 16), 161 freezes, 162 fades,
+        // all in one turn; the next command's check holds the
+        // event until the fade has ended.
         let (map, tileset) = floor();
         let world = MapCollision::new(&map, &tileset);
         let events = [test_event(
@@ -3078,7 +3067,7 @@ mod tests {
         let mut player = Player::new(4, 4);
         let idle = held(None, false);
         let mut states = Vec::new();
-        for _ in 0..7 {
+        for _ in 0..5 {
             let signal = runner.tick(&mut player, &idle, &events, &world);
             let screen = runner.world.screen_transition;
             states.push((
@@ -3091,9 +3080,7 @@ mod tests {
         assert_eq!(
             states,
             [
-                (false, None, 0, false),     // 160
-                (true, None, 0, false),      // 161: frozen
-                (false, Some(85), 0, false), // 162: drawn 1 of 3
+                (false, Some(85), 0, false), // 160, 161, 162: drawn 1 of 3
                 (false, Some(0), 0, false),  // held
                 (false, None, 0, false),     // held; the fade ends
                 (false, None, 1, true),      // goes on

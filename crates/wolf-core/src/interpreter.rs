@@ -615,6 +615,58 @@ struct RunningEvent {
     text_wait: Option<TextWait>,
 }
 
+impl RunningEvent {
+    /// Game.exe's checks before each command: a
+    /// command 180 wait counts down, and a transition with "(Wait)", a 201
+    /// route wait or a 202 wait for every route holds the event. True when
+    /// the event's turn ends here.
+    fn is_held(&mut self, holds: &Holds<'_>) -> bool {
+        // A transition with "(Wait)" holds every interpreter.
+        if holds.transition {
+            return true;
+        }
+        if let Some(target) = self.route_wait {
+            let pending = holds.move_routes.iter().any(|m| m.target == target);
+            if pending || holds.routes_running.contains(&target) {
+                return true;
+            }
+            self.route_wait = None;
+        }
+        // Game.exe checks the hero, the followers and every map event for a
+        // forced route.
+        if self.all_routes_wait {
+            if !holds.move_routes.is_empty() || !holds.routes_running.is_empty() {
+                return true;
+            }
+            self.all_routes_wait = false;
+        }
+        // the wait counts down and the turn ends.
+        if self.wait > 0 {
+            self.wait -= 1;
+            return true;
+        }
+        false
+    }
+}
+
+/// What [`RunningEvent::is_held`] reads of the world.
+struct Holds<'a> {
+    /// A transition holds the events ([`ScreenTransition::holds_events`]).
+    transition: bool,
+    move_routes: &'a [MoveRoute],
+    routes_running: &'a [RouteTarget],
+}
+
+impl<'a> Holds<'a> {
+    fn of(world: &'a EventWorld) -> Self {
+        Self {
+            transition: world.screen_transition.holds_events(&world.transition),
+            move_routes: &world.move_routes,
+            routes_running: &world.routes_running,
+        }
+    }
+}
+
 /// A command 122 keyboard input under way: the
 /// variable the text goes to and what the command stored
 /// there, which the text is appended to.
@@ -957,28 +1009,8 @@ impl EventInterpreter {
     ) -> Option<InterpreterSignal> {
         let mut input = input;
         let event = self.running.as_mut()?;
-        if event.wait > 0 {
-            event.wait -= 1;
+        if event.is_held(&Holds::of(world)) {
             return None;
-        }
-        // A transition with "(Wait)" holds every interpreter.
-        if world.screen_transition.holds_events(&world.transition) {
-            return None;
-        }
-        if let Some(target) = event.route_wait {
-            let pending = world.move_routes.iter().any(|m| m.target == target);
-            if pending || world.routes_running.contains(&target) {
-                return None;
-            }
-            event.route_wait = None;
-        }
-        // Game.exe checks the hero, the followers and every map event for a
-        // forced route.
-        if event.all_routes_wait {
-            if !world.move_routes.is_empty() || !world.routes_running.is_empty() {
-                return None;
-            }
-            event.all_routes_wait = false;
         }
         let EventWorld {
             variables,
@@ -1000,7 +1032,7 @@ impl EventInterpreter {
             screen_transition,
             saves,
             move_routes,
-            routes_running: _,
+            routes_running,
             reserved_common_event,
             start_requests,
             events_move_during_main,
@@ -1066,7 +1098,18 @@ impl EventInterpreter {
             event.text_wait = None;
         }
 
-        for _ in 0..MAX_COMMANDS_PER_RESUME {
+        for run in 0..MAX_COMMANDS_PER_RESUME {
+            // The checks run again before each command (loops
+            // back to them): a 201 or 202 wait, a 162 with "(Wait)" or a
+            // 180 holds the event as soon as it is set.
+            let holds = Holds {
+                transition: screen_transition.holds_events(transition),
+                move_routes,
+                routes_running,
+            };
+            if run > 0 && event.is_held(&holds) {
+                return None;
+            }
             self.executed = self.executed.saturating_add(1);
             let depth = event.frames.len();
             let Some(frame) = event.frames.last_mut() else {
@@ -1298,18 +1341,14 @@ impl EventInterpreter {
                         } else {
                             screen_tone.change(percent, frames);
                         }
-                        // Game.exe ends the event's turn after 151.
-                        return None;
+                        // The original returns 1 on every path: the event
+                        // goes on in the same frame.
+                        true
                     }
                     None => false,
                 },
-                OPCODE_PARTY => {
-                    if apply_party_command(command, &scope, party) {
-                        // Game.exe ends the event's turn after 270.
-                        return None;
-                    }
-                    false
-                }
+                // The original returns 1: the event goes on.
+                OPCODE_PARTY => apply_party_command(command, &scope, party),
                 OPCODE_PREPARE_TRANSITION | OPCODE_EXECUTE_TRANSITION => {
                     let started = if command.command_type == OPCODE_PREPARE_TRANSITION {
                         screen_transition.prepare()
@@ -1317,17 +1356,20 @@ impl EventInterpreter {
                         screen_transition.execute(transition)
                     };
                     if !started {
-                        // A transition is drawing: run it again next frame.
+                        // A transition is drawing: the original returns 0,
+                        // and the command runs again next frame.
                         frame.pc = at;
+                        return None;
                     }
-                    // The turn ends, as after command 160.
-                    return None;
+                    // Started, the handler returns 1 and the event goes on; a 162 with "(Wait)" holds it at the next
+                    // command's check.
+                    true
                 }
                 OPCODE_TRANSITION => match transition_command(command, &scope) {
                     Some((kind, frames, wait)) => {
+                        // The original stores the settings and returns 1.
                         transition.set(kind, frames, wait);
-                        // Game.exe ends the event's turn after 160.
-                        return None;
+                        true
                     }
                     None => false,
                 },
@@ -1342,15 +1384,18 @@ impl EventInterpreter {
                                 route: route.clone(),
                             });
                         }
-                        // Game.exe ends the event's turn after 201.
-                        return None;
+                        // The original returns 1: the event goes on, held at
+                        // the next command's check by a wait.
+                        true
                     }
                     _ => false,
                 },
                 OPCODE_WAIT_ROUTES => {
+                    // The original sets the flag and returns 1; the next
+                    // command's check holds the event while a
+                    // route runs.
                     event.all_routes_wait = true;
-                    // The original sets the flag; the event's turn ends.
-                    return None;
+                    true
                 }
                 OPCODE_RESERVE_EVENT => match command.int_args.first() {
                     Some(&raw) => {
@@ -1361,24 +1406,26 @@ impl EventInterpreter {
                             EventTarget::CommonEvent(id) => *reserved_common_event = Some(id),
                             EventTarget::None => {}
                         }
-                        // Game.exe ends the event's turn after 211.
-                        return None;
+                        // The original returns 1 on every path.
+                        true
                     }
                     None => false,
                 },
                 OPCODE_EVENTS_MOVE_ON | OPCODE_EVENTS_MOVE_OFF => {
+                    //return 1: the event goes on.
                     *events_move_during_main = command.command_type == OPCODE_EVENTS_MOVE_ON;
-                    // The dispatcher goes on to: the turn ends.
-                    return None;
+                    true
                 }
                 // The original returns 1 through, and the caller steps on in the same frame.
                 OPCODE_READ_SAVE => read_save_command(command, &mut scope, saves),
                 OPCODE_WRITE_SAVE => {
+                    // The original returns 1: the event goes on.
                     if write_save_command(command, &scope, saves) {
                         self.executed = self.executed.saturating_add(WRITE_SAVE_COMMAND_COST);
-                        return None;
+                        true
+                    } else {
+                        false
                     }
-                    false
                 }
                 OPCODE_SAVE_LOAD => match command.int_args[..] {
                     [SAVE_MODE_SAVE, file, ..] => {
@@ -1398,17 +1445,21 @@ impl EventInterpreter {
                                 .to_owned(),
                         };
                         saves.save(slot, &path, &data);
-                        return None;
+                        // The original returns 1 on every path.
+                        true
                     }
                     [SAVE_MODE_LOAD, _, ..] if self.parallel => {
                         // an error window; nothing loads.
                         report(&mut self.unsupported, &mut self.reported, command, location);
-                        return None;
+                        true
                     }
                     [SAVE_MODE_LOAD, file, ..] => {
                         let (slot, path) = save_target(&scope, file);
-                        // A missing save loads nothing; the turn ends.
-                        let data = saves.load(slot, &path)?;
+                        // A missing save loads nothing, and the event goes
+                        // on.
+                        let Some(data) = saves.load(slot, &path) else {
+                            continue;
+                        };
                         let signal = InterpreterSignal::GameLoaded {
                             map_id: data.map_id,
                             x: data.position.0,
@@ -1439,9 +1490,10 @@ impl EventInterpreter {
                         .int_args
                         .first()
                         .map_or(0, |&raw| scope.get_int(raw));
-                    if let Ok(ticks @ 1..) = u32::try_from(ticks) {
-                        event.wait = ticks - 1;
-                        return None;
+                    // The original sets the count and returns 1; the next
+                    // command's check counts it down.
+                    if let Ok(ticks) = u32::try_from(ticks) {
+                        event.wait = ticks;
                     }
                     true
                 }
@@ -5142,11 +5194,11 @@ mod tests {
     }
 
     #[test]
-    fn screen_tone_commands_change_the_tone_and_end_the_turn() {
+    fn screen_tone_commands_change_the_tone_and_run_on() {
         // Sample Game Dungeon event 3: 30 %, 30 %, 40 % over 15 frames.
+        // The original returns 1 on every path: the event goes on.
         let commands = [command(151, &[0x0028_1E1E, 15]), message("after")];
         let (mut interpreter, mut world) = run(&commands);
-        assert_eq!(interpreter.resume(NONE, &mut world), None, "turn ended");
         assert_eq!(interpreter.resume(NONE, &mut world), shown("after"));
         for _ in 0..17 {
             world.screen_tone.tick();
@@ -5163,15 +5215,14 @@ mod tests {
         world.screen_tone.tick();
         assert_eq!(world.screen_tone.offsets(), [-255, 0, 127]);
         // Bit 24 flashes (SampleMapA event 1 "Innkeeper" line 4), leaving
-        // the tone, and ends the turn too.
+        // the tone, and runs on too.
         let commands = [command(151, &[0x0196_C896, 20]), message("after")];
         let (mut interpreter, mut world) = run(&commands);
-        assert_eq!(interpreter.resume(NONE, &mut world), None, "turn ended");
+        assert_eq!(interpreter.resume(NONE, &mut world), shown("after"));
         assert!(interpreter.take_unsupported().is_empty());
         let mut flashed = ScreenTone::default();
         flashed.flash([150, 200, 150], 20);
         assert_eq!(world.screen_tone, flashed);
-        assert_eq!(interpreter.resume(NONE, &mut world), shown("after"));
         // Its colors may be references as well.
         let mut world = EventWorld::default();
         world.variables.set_int(SCOPE, 2_000_000, 40);
@@ -5208,11 +5259,11 @@ mod tests {
         ];
         let mut interpreter = EventInterpreter::new();
         interpreter.start(SCOPE, &commands);
-        let mut turns = 0;
-        while interpreter.resume(NONE, &mut world) != Some(InterpreterSignal::Completed) {
-            turns += 1;
-        }
-        assert_eq!(turns, 4, "each decoded 270 ends the turn");
+        // The original returns 1: all of them run in one turn.
+        assert_eq!(
+            interpreter.resume(NONE, &mut world),
+            Some(InterpreterSignal::Completed)
+        );
         assert_eq!(world.party.leader(), "CharaChip/Special_Wolfarl.png");
         assert_eq!(world.party.sprite(1), "CharaChip/Follower.png");
         assert_eq!(world.party.sprite(2), "");
@@ -5222,18 +5273,18 @@ mod tests {
     }
 
     #[test]
-    fn transition_commands_keep_the_settings_and_end_the_turn() {
+    fn transition_commands_keep_the_settings_and_run_on() {
         // Sample Game CE 48 line 162: no image, 10 frames, "(Wait)".
+        // The original stores them and returns 1.
         let commands = [command(160, &[-1, 0x0001_000A]), message("after")];
         let (mut interpreter, mut world) = run(&commands);
-        assert_eq!(interpreter.resume(NONE, &mut world), None, "turn ended");
+        assert_eq!(interpreter.resume(NONE, &mut world), shown("after"));
         let expected = Transition {
             image: None,
             frames: 10,
             wait: true,
         };
         assert_eq!(world.transition, expected);
-        assert_eq!(interpreter.resume(NONE, &mut world), shown("after"));
         // A third argument gives the frames from a variable; the kind is
         // read as written; -2 keeps the settings.
         let mut world = EventWorld::default();
@@ -5257,25 +5308,25 @@ mod tests {
     }
 
     #[test]
-    fn move_routes_name_their_character_and_end_the_turn() {
+    fn move_routes_name_their_character_and_run_on() {
         // Sample Game CE 48 line 163: the hero's move speed set to 3, Skip.
         let speed = move_route(-2, 0x02, &[(29, &[3])]);
         let commands = [
             speed.clone(),
             move_route(-1, 0x02, &[(26, &[])]),
             move_route(5, 0x01, &[]),
-            // A follower and no character: nothing, but the turn ends.
+            // A follower and no character: nothing.
             move_route(-3, 0x02, &[]),
             move_route(-8, 0x02, &[]),
         ];
         let mut interpreter = EventInterpreter::new();
         interpreter.start(SCOPE, &commands);
         let mut world = EventWorld::default();
-        let mut turns = 0;
-        while interpreter.resume(NONE, &mut world) != Some(InterpreterSignal::Completed) {
-            turns += 1;
-        }
-        assert_eq!(turns, 5, "each 201 ends the turn");
+        // The original returns 1: all of them run in one turn.
+        assert_eq!(
+            interpreter.resume(NONE, &mut world),
+            Some(InterpreterSignal::Completed)
+        );
         let targets: Vec<_> = world.move_routes.iter().map(|m| m.target).collect();
         assert_eq!(
             targets,
@@ -5305,9 +5356,11 @@ mod tests {
 
     #[test]
     fn move_routes_with_wait_hold_the_event_until_they_end() {
+        // The route is given and the next command's check holds the event.
         let commands = [move_route(3, 0x04, &[(19, &[])]), message("after")];
         let (mut interpreter, mut world) = run(&commands);
         assert_eq!(interpreter.resume(NONE, &mut world), None);
+        assert_eq!(world.move_routes.len(), 1);
         assert_eq!(interpreter.resume(NONE, &mut world), None, "not applied");
         // The runner applied it and the route runs.
         world.move_routes.clear();
@@ -5315,10 +5368,9 @@ mod tests {
         assert_eq!(interpreter.resume(NONE, &mut world), None, "running");
         world.routes_running = vec![RouteTarget::Hero];
         assert_eq!(interpreter.resume(NONE, &mut world), shown("after"));
-        // Without the flag the event goes on at once.
+        // Without the flag the event goes on in the same turn.
         let commands = [move_route(3, 0x02, &[(19, &[])]), message("after")];
         let (mut interpreter, mut world) = run(&commands);
-        interpreter.resume(NONE, &mut world);
         assert_eq!(interpreter.resume(NONE, &mut world), shown("after"));
     }
 
@@ -5331,13 +5383,10 @@ mod tests {
             message("after"),
         ];
         let (mut interpreter, mut world) = run(&commands);
+        // 201 and 202 run in one turn; 202's flag holds the event at the
+        // next command's check.
         assert_eq!(interpreter.resume(NONE, &mut world), None);
-        assert_eq!(world.move_routes.len(), 1, "201 ran and ended the turn");
-        assert_eq!(
-            interpreter.resume(NONE, &mut world),
-            None,
-            "202 ends it too"
-        );
+        assert_eq!(world.move_routes.len(), 1, "201 ran");
         assert_eq!(interpreter.resume(NONE, &mut world), None, "not applied");
         // Applied: any character's forced route holds it, not only the
         // one given by this event.
@@ -5348,9 +5397,8 @@ mod tests {
         assert_eq!(interpreter.resume(NONE, &mut world), None, "another one");
         world.routes_running.clear();
         assert_eq!(interpreter.resume(NONE, &mut world), shown("after"));
-        // With no route at all it still ends the turn once.
+        // With no route at all the event goes on in the same turn.
         let (mut interpreter, mut world) = run(&[command(202, &[]), message("after")]);
-        assert_eq!(interpreter.resume(NONE, &mut world), None);
         assert_eq!(interpreter.resume(NONE, &mut world), shown("after"));
         assert_eq!(interpreter.take_unsupported(), []);
     }
@@ -7038,9 +7086,8 @@ mod tests {
                 pan: 0,
             })]
         );
-        // A missing save loads nothing; the event goes on next turn.
+        // A missing save loads nothing; the event goes on in the same turn.
         let (mut interpreter, mut world) = run(&[command(220, &[1, 5]), add(1, 1)]);
-        assert_eq!(interpreter.resume(NONE, &mut world), None);
         assert_eq!(
             interpreter.resume(NONE, &mut world),
             Some(InterpreterSignal::Completed)
@@ -7095,12 +7142,12 @@ mod tests {
         };
         let mut interpreter = EventInterpreter::parallel();
         interpreter.start(SCOPE, &[command(220, &[1, 1]), add(1, 1)]);
-        assert_eq!(interpreter.resume(NONE, &mut world), None);
-        assert_eq!(interpreter.take_unsupported().len(), 1, "an error window");
+        // The handler still returns 1: the event goes on.
         assert_eq!(
             interpreter.resume(NONE, &mut world),
             Some(InterpreterSignal::Completed)
         );
+        assert_eq!(interpreter.take_unsupported().len(), 1, "an error window");
         // Replay (mode 2) is not modelled.
         let (mut interpreter, mut world) = run(&[command(220, &[2, 1])]);
         interpreter.resume(NONE, &mut world);

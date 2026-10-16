@@ -620,10 +620,19 @@ mod tests {
         Some(host)
     }
 
+    /// Runs the game's first tick if it has not run: CE 48's set-up, whose
+    /// hero route (line 163, the move speed) takes that tick's input.
+    fn settle_boot(host: &mut EngineHost) {
+        if host.tick_count == 0 {
+            host.step();
+        }
+    }
+
     /// Faces `facing` at `(x, y)`, presses confirm, then keeps pressing it
     /// (picking the first choice) until the event ends. Returns the
     /// messages and choice prompts shown, in order.
     fn interact(host: &mut EngineHost, x: i32, y: i32, facing: Direction) -> Vec<String> {
+        settle_boot(host);
         host.player.warp(x, y);
         host.player.facing = facing;
         let mut transcript = Vec::new();
@@ -1429,6 +1438,7 @@ mod tests {
         let Some(mut host) = sample_host() else {
             return;
         };
+        settle_boot(&mut host);
         host.transfer(3, 7, 6).unwrap();
         host.player.facing = Direction::Up;
         press_action(&mut host);
@@ -1770,6 +1780,7 @@ mod tests {
         assert_eq!(host.events.step_unit, StepUnit::Whole);
         host.use_game_step_unit();
         assert_eq!(host.events.step_unit, StepUnit::Half);
+        settle_boot(&mut host);
         host.transfer(1, 15, 21).unwrap();
         walk(&mut host, Direction::Left, DEFAULT_WALK_TICKS / 2 + 1);
         assert_eq!(
@@ -1791,6 +1802,7 @@ mod tests {
             return;
         };
         host.use_game_step_unit();
+        settle_boot(&mut host);
         host.transfer(3, 7, 6).unwrap();
         host.player.facing = Direction::Up;
         press_action(&mut host);
