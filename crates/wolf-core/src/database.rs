@@ -10,6 +10,13 @@ use wolf_parsers::{DbDataEntry, DbValueIndex, WolfDatabase, WolfString};
 /// count. Provisional: not confirmed in Game.exe.
 pub const VARIABLE_DB_MAX_ROWS: usize = 10_000;
 
+/// A data or field index of `-1` in a read: the type's row or field count.
+const DB_COUNT: i32 = -1;
+/// `SysDataBase` types BGM, BGS and SE lists, whose row count reads 10
+/// less.
+const SYSTEM_SOUND_LISTS: std::ops::RangeInclusive<usize> = 1..=3;
+const SYSTEM_SOUND_LIST_RESERVED_ROWS: usize = 10;
+
 /// Which database a command addresses: bits 8..12 of 250's flags.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DbKind {
@@ -141,24 +148,30 @@ impl Databases {
     }
 
     /// The cell at `address`, or `None` when it does not exist.
+    ///
+    /// A field of `-1` reads the type's field count, else a
+    /// data of `-1` its row count (`SysDataBase` types 1..=3,
+    /// the BGM / BGS / SE lists, 10 rows less), as command 250's reads do
+    /// (Game.exe → ). A type of `-1` names no
+    /// type: Game.exe shows an error.
     pub fn get(&self, kind: DbKind, address: &DbAddress<'_>) -> Option<DbCell> {
         let database = self.database(kind)?;
         let index = |raw: i32| usize::try_from(raw).ok();
-        if address.type_index == -1 && address.type_name.is_none() {
-            return Some(DbCell::Int(
-                i32::try_from(database.types.len()).unwrap_or(0),
-            ));
-        }
         let type_index = find_name(address.type_name, database.types.iter().map(|t| &t.name))
             .or_else(|| index(address.type_index))?;
         let db_type = database.types.get(type_index)?;
-        if address.data_index == -1 && address.data_name.is_none() {
-            return Some(DbCell::Int(i32::try_from(db_type.data.len()).unwrap_or(0)));
+        let count = |n: usize| Some(DbCell::Int(i32::try_from(n).unwrap_or(i32::MAX)));
+        if address.field_index == DB_COUNT && address.field_name.is_none() {
+            return count(db_type.fields.len());
         }
-        if address.field_index == -1 && address.field_name.is_none() {
-            return Some(DbCell::Int(
-                i32::try_from(db_type.fields.len()).unwrap_or(0),
-            ));
+        if address.data_index == DB_COUNT && address.data_name.is_none() {
+            let reserved = match kind {
+                DbKind::System if SYSTEM_SOUND_LISTS.contains(&type_index) => {
+                    SYSTEM_SOUND_LIST_RESERVED_ROWS
+                }
+                _ => 0,
+            };
+            return count(db_type.data.len().saturating_sub(reserved));
         }
         let (t, d, f) = self.locate(kind, address)?;
         let db_type = self.database(kind)?.types.get(t)?;
@@ -411,41 +424,43 @@ mod tests {
     #[test]
     fn queries_counts() {
         let dbs = databases();
-        // Query type count (-1 type_index, no name)
-        let type_count = DbAddress {
-            type_name: None,
-            type_index: -1,
-            data_name: None,
-            data_index: 0,
-            field_name: None,
-            field_index: 0,
-        };
-        assert_eq!(dbs.get(DbKind::Variable, &type_count), Some(DbCell::Int(2)));
-
-        // Query data count (-1 data_index)
-        let data_count = DbAddress {
+        let owned = |data: i32, field: i32| DbAddress {
             type_name: Some("Owned Items"),
             type_index: 0,
             data_name: None,
-            data_index: -1,
+            data_index: data,
             field_name: None,
-            field_index: 0,
+            field_index: field,
         };
-        assert_eq!(dbs.get(DbKind::Variable, &data_count), Some(DbCell::Int(2)));
-
-        // Query field count (-1 field_index)
-        let field_count = DbAddress {
-            type_name: Some("Owned Items"),
-            type_index: 0,
-            data_name: None,
-            data_index: 0,
-            field_name: None,
-            field_index: -1,
-        };
+        // Data -1: the rows; field -1: the fields, also when both are -1.
         assert_eq!(
-            dbs.get(DbKind::Variable, &field_count),
+            dbs.get(DbKind::Variable, &owned(-1, 0)),
+            Some(DbCell::Int(2))
+        );
+        assert_eq!(
+            dbs.get(DbKind::Variable, &owned(0, -1)),
             Some(DbCell::Int(1))
         );
+        assert_eq!(
+            dbs.get(DbKind::Variable, &owned(-1, -1)),
+            Some(DbCell::Int(1))
+        );
+        // A type of -1 names no type.
+        let no_type = DbAddress {
+            type_name: None,
+            type_index: -1,
+            ..owned(-1, 0)
+        };
+        assert_eq!(dbs.get(DbKind::Variable, &no_type), None);
+        // SysDataBase types 1..=3 (the sound lists) count 10 rows less.
+        let system = Databases::new(None, None, Some(test_database()));
+        let rows = |type_index| DbAddress {
+            type_name: None,
+            type_index,
+            ..owned(-1, 0)
+        };
+        assert_eq!(system.get(DbKind::System, &rows(0)), Some(DbCell::Int(2)));
+        assert_eq!(system.get(DbKind::System, &rows(1)), Some(DbCell::Int(0)));
     }
 
     #[test]
