@@ -14,10 +14,10 @@ use wolf_core::system_info::{
     SYSTEM_MESSAGE_WINDOW_Y, SYSTEM_SHOW_CHOICE_WINDOW,
 };
 use wolf_core::{
-    AudioEngine, AudioMixer, Direction, EventRunner, ExpandedText, InlineImage, InputSnapshot,
-    InterpreterSignal, MapCollision, NullAudio, Player, SYSTEM_WINDOW_ACTIVE, SaveFiles, Saves,
-    ScreenCapture, StepUnit, StringHost, StringServices, SystemInfo, TextInputAnswer, TextSpan,
-    UnsupportedCommand,
+    AudioEngine, AudioMixer, Direction, EventRunner, ExpandedText, HalfPoint, InlineImage,
+    InputSnapshot, InterpreterSignal, MapCollision, NullAudio, Player, SYSTEM_WINDOW_ACTIVE,
+    SaveFiles, Saves, ScreenCapture, StepUnit, StringHost, StringServices, SystemInfo,
+    TextInputAnswer, TextSpan, UnsupportedCommand,
 };
 use wolf_parsers::{WolfMap, WolfTileSet};
 use wolf_render::{
@@ -338,7 +338,7 @@ impl EngineHost {
                 direction,
                 ..
             }) => {
-                if let Err(error) = self.transfer(map_id, x, y) {
+                if let Err(error) = self.transfer_to(map_id, HalfPoint { x, y }) {
                     (self.warn)(&format!("map transfer skipped: {error:?}"));
                 }
                 if let Some(facing) = direction.and_then(Direction::from_numpad) {
@@ -675,9 +675,16 @@ impl EngineHost {
         }
     }
 
-    /// Moves the player to `(x, y)` on map `map_id`, loading the map with its
-    /// tileset and images from [`Self::files`]. On error nothing changes.
+    /// Moves the player to tile `(x, y)` on map `map_id`, loading the map
+    /// with its tileset and images from [`Self::files`]. On error nothing
+    /// changes.
     pub fn transfer(&mut self, map_id: u32, x: i32, y: i32) -> Result<(), TransferError> {
+        self.transfer_to(map_id, HalfPoint::of_tile(x, y))
+    }
+
+    /// [`Self::transfer`] to `at`, in half tiles (command 130).
+    pub fn transfer_to(&mut self, map_id: u32, at: HalfPoint) -> Result<(), TransferError> {
+        let (x, y) = (at.x.div_euclid(2), at.y.div_euclid(2));
         let files = self
             .files
             .as_deref()
@@ -702,7 +709,7 @@ impl EngineHost {
         self.events.map_id = map_id;
         self.events.reset_actors(&self.map.events);
         self.change_bgm(map_id);
-        self.player.warp(x, y);
+        self.player.warp_to(at);
         self.update_camera();
         Ok(())
     }
