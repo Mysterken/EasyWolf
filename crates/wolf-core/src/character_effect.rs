@@ -16,8 +16,14 @@
 //! brightness `255 + o` (at most 255) and, for positive offsets, a second
 //! additive pass; [`CharacterEffects::flash_tint`] gives `o`. The shake's
 //! offset is added to the character's screen position.
+//!
+//! Types 7..=16 change the character's settings instead
+//! ([`CharacterChange`]); types 2..=6, 17..=19 and 50..=52 are not
+//! emulated. The followers (`-7..=-3`) take every type in Game.exe (their
+//! slots); the engine has no followers, so nothing happens.
 
 use crate::actor::RouteTarget;
+use crate::direction::Direction;
 
 /// A shake of this many half swings or more never ends.
 const ENDLESS_SHAKE: i32 = 100_000;
@@ -47,6 +53,42 @@ pub enum CharacterEffect {
         times: i32,
         half_period: i32,
     },
+}
+
+/// A setting command 290 changes on a character (types 7..=16 through the
+/// jump table ). Types 8 and 10..=14 read `int_args[4]`
+/// as it is (not as a reference), clamped to `0..=1`; the others resolve
+/// their arguments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CharacterChange {
+    /// Type 7: pixel movement (int_args[4],
+    /// int_args[5])`, see [`crate::Player::pixel_move`]. The Sample Game's
+    /// CE 39 "■Switch Pixel Movement" moves the hero this way.
+    PixelMove { x: i32, y: i32 },
+    /// Type 8:, animate as if walking while at
+    /// rest ([`crate::Player::walking_pose`]). CE 39 sets it on the hero and
+    /// the followers while a direction key is held.
+    WalkingPose(bool),
+    /// Type 9: the facing, numpad 1..=9 but 5 (other
+    /// values change nothing).
+    Facing(Direction),
+    /// Types 10..=14: the route options of
+    /// commands 32..=41, on or off: idle animation, walk animation, fixed direction, pass-through, above
+    /// characters. CE 39 fixes the hero's direction (type 12).
+    Option { option: u8, on: bool },
+    /// Type 15: the move speed, clamped to `0..=6`.
+    MoveSpeed(u8),
+    /// Type 16: the move frequency, clamped to
+    /// `0..=6`.
+    MoveFrequency(u8),
+}
+
+/// A setting command 290 changed on a character, applied by the
+/// [`crate::EventRunner`] with the map at hand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CharacterChangeRequest {
+    pub target: RouteTarget,
+    pub change: CharacterChange,
 }
 
 /// An effect command 290 gave a character, applied by the

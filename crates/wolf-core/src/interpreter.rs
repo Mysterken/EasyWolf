@@ -38,11 +38,15 @@ use crate::audio::{
     AudioRequest, BGM_LIST_TYPE, BgmChange, BgmTrack, SE_LIST_TYPE, SoundEffect, bgm_pitch_percent,
     bgm_volume_percent, list_entry, map_music, pan_factor, parse_audio_spec,
 };
-use crate::character_effect::{CharacterEffect, CharacterEffectRequest};
+use crate::character_effect::{
+    CharacterChange, CharacterChangeRequest, CharacterEffect, CharacterEffectRequest,
+};
 use crate::common_event::{CommonEventDef, CommonEvents, MAX_NUMBER_ARGS, MAX_STRING_ARGS};
 use crate::database::{Databases, DbAddress, DbCell, DbKind};
+use crate::direction::Direction;
 use crate::input::InputSnapshot;
 use crate::key_input::KeyInput;
+use crate::key_permissions::KeyPermissions;
 use crate::map_info::{CharacterLookup, MapInfo};
 use crate::message::display_text_with;
 use crate::parallel::NO_MAP_EVENT;
@@ -66,6 +70,7 @@ use crate::variables::{
     COMMON_SELF_STRINGS, CommonSelf, CommonSelves, Comparison, EventScope, SYSTEM_BGM_PITCH,
     SYSTEM_BGM_VOLUME, VarRef, VariableStore,
 };
+use wolf_parsers::map::page_options;
 
 /// Command 101: show a message, then wait for confirm.
 pub const OPCODE_MESSAGE: u32 = 101;
@@ -181,6 +186,9 @@ pub const OPCODE_PICTURE: u32 = 150;
 /// [`character_effect_command`], and the map's zoom, see
 /// [`map_zoom_command`]).
 pub const OPCODE_EFFECT: u32 = 290;
+/// Command 126: enable or disable basic keys (see
+/// [`KeyPermissions::apply`]).
+pub const OPCODE_KEY_PERMISSIONS: u32 = 126;
 /// Command 280: shake the screen (see [`screen_shake_command`]).
 pub const OPCODE_SCREEN_SHAKE: u32 = 280;
 /// Command 99: an editor checkpoint ("[Special] Checkpoint"). Game.exe's
@@ -350,6 +358,12 @@ pub struct EventWorld {
     /// Flashes and shakes command 290 gave characters, oldest first,
     /// applied by the [`crate::EventRunner`] before anything steps them.
     pub character_effects: Vec<CharacterEffectRequest>,
+    /// Settings command 290 changed on characters (types 7..=16), oldest
+    /// first, applied by the [`crate::EventRunner`] with the map at hand.
+    pub character_changes: Vec<CharacterChangeRequest>,
+    /// The basic keys command 126 lets through, for the hero and for the
+    /// choice window.
+    pub key_permissions: KeyPermissions,
 }
 
 /// A map event command 173 erases.
@@ -974,12 +988,14 @@ impl EventInterpreter {
             map_event_names,
             erase_requests,
             character_effects,
+            character_changes,
+            key_permissions,
         } = world;
         // A message dismissed this call (or closed by `answer_prompt`) stays
         // up if a choice follows it.
         let mut dismissed = event.closed.take();
         if let Some(prompt) = &mut event.choice {
-            let target = answer_choice(prompt, input)?;
+            let target = answer_choice(prompt, key_permissions.key_input.filter_control(input))?;
             let at = prompt.at;
             event.choice = None;
             event.message = None;
@@ -1153,17 +1169,31 @@ impl EventInterpreter {
                     {
                         map_zoom.change(x, y, percent, frames);
                         true
-                    } else if let Some((target, effect)) =
+                    } else if let Some(found) =
                         character_effect_command(command, &scope, event.scope)
                     {
                         // A character that is not there takes nothing.
-                        character_effects
-                            .extend(target.map(|target| CharacterEffectRequest { target, effect }));
+                        if let Some((target, effect)) = found {
+                            match effect {
+                                CharacterCommand::Effect(effect) => {
+                                    character_effects
+                                        .push(CharacterEffectRequest { target, effect });
+                                }
+                                CharacterCommand::Change(change) => {
+                                    character_changes
+                                        .push(CharacterChangeRequest { target, change });
+                                }
+                            }
+                        }
                         true
                     } else {
                         false
                     }
                 }
+                OPCODE_KEY_PERMISSIONS => command
+                    .int_args
+                    .first()
+                    .is_some_and(|&raw| key_permissions.apply(raw)),
                 OPCODE_SCREEN_SHAKE => match screen_shake_command(command, &scope) {
                     Some(ShakeCommand::Start {
                         horizontal,
@@ -3208,27 +3238,39 @@ const EFFECT_TARGET_CHARACTER: i32 = 1;
 /// Character IDs `-7..=-3` name the followers, which are not simulated.
 const FOLLOWERS: std::ops::RangeInclusive<i32> = -7..=-3;
 
+/// What a command 290 does to a character.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CharacterCommand {
+    Effect(CharacterEffect),
+    Change(CharacterChange),
+}
+
 /// Command 290 on a character, resolved in `scope` for the event running
-/// as `running`: the character, `None` when the ID names none (Game.exe
-/// then does nothing), and the effect; `None` for other targets and the
-/// forms not decoded. Confirmed in Game.exe (see
+/// as `running`: the character and what happens to it, `Some(None)` when
+/// nothing does (an ID naming no character, a follower, which the engine
+/// does not simulate, or a facing out of range); `None` for other targets
+/// and the types not decoded. Confirmed in Game.exe (see
 /// [`crate::character_effect`]):, reached from the handler when header bits 0..4 are `1`.
 ///
-/// `[header, frames, character, _, p1, p2, p3]`, each resolved as a
-/// reference; the character as command 201's
-/// ([`route_target`]). Header bits 4..12: `0`
-/// flash, `frames` long, red / green / blue `p1..p3` in `-100..=100`; `1` shake, `frames` per half swing (at least 1), `(p1,
-/// p2)` pixels, `p3` half swings. Sample Game `SampleMapA`
-/// event 14 "Effect Lady": `[1, 40, -1, 0, 100, 100, 100]` and `[17, 1,
-/// -1, 0, 2, 0, 100]`.
+/// `[header, frames, character, _, p1, p2, p3]`; the character as command
+/// 201's ([`route_target`]). Header bits 4..12:
+/// - `0` flash, `frames` long, red / green / blue `p1..p3` in
+///   `-100..=100`; `1` shake, `frames` per half swing (at
+///   least 1), `(p1, p2)` pixels, `p3` half swings; every
+///   argument resolved as a reference. Sample Game `SampleMapA` event 14
+///   "Effect Lady": `[1, 40, -1, 0, 100, 100, 100]` and `[17, 1, -1, 0, 2,
+///   0, 100]`;
+/// - `7..=16` a [`CharacterChange`] from `p1` (and `p2`). Sample Game CE 39
+///   "■Switch Pixel Movement": `[113, 0, -2, 0, C17, C18, 0]` (pixel
+///   movement), `[129, 0, -3, 0, 1, 0, 0]` (walking pose on a follower),
+///   `[193, 0, -2, 0, 1, 0, 0]` (fixed direction).
 ///
-/// Not decoded: the other types (2..=19, 50..=52) and effects on the
-/// followers.
+/// Not decoded: types 2..=6, 17..=19 and 50..=52.
 fn character_effect_command(
     command: &EventCommand,
     scope: &Scope<'_>,
     running: EventScope,
-) -> Option<(Option<RouteTarget>, CharacterEffect)> {
+) -> Option<Option<(RouteTarget, CharacterCommand)>> {
     let args = &command.int_args;
     let header = *args.first()?;
     if header & 0x0F != EFFECT_TARGET_CHARACTER {
@@ -3236,25 +3278,57 @@ fn character_effect_command(
     }
     let value = |index: usize| args.get(index).map(|&raw| scope.get_int(raw));
     let character = value(2)?;
-    if FOLLOWERS.contains(&character) {
-        return None;
-    }
-    let frames = value(1)?;
-    let (p1, p2, p3) = (value(4)?, value(5)?, value(6)?);
+    // `int_args[4]` as it is, clamped to 0..=1 (types 8, 10..=14).
+    let flag = || args.get(4).map(|&raw| raw.clamp(0, 1) != 0);
+    let level = |index| value(index).map(|v| u8::try_from(v.clamp(0, 6)).unwrap_or(0));
     let effect = match (header & EFFECT_TYPE_MASK) >> 4 {
-        0 => CharacterEffect::Flash {
-            color: [p1, p2, p3],
-            frames,
-        },
-        1 => CharacterEffect::Shake {
-            x: p1,
-            y: p2,
-            times: p3,
-            half_period: frames,
-        },
+        0 => CharacterCommand::Effect(CharacterEffect::Flash {
+            color: [value(4)?, value(5)?, value(6)?],
+            frames: value(1)?,
+        }),
+        1 => CharacterCommand::Effect(CharacterEffect::Shake {
+            x: value(4)?,
+            y: value(5)?,
+            times: value(6)?,
+            half_period: value(1)?,
+        }),
+        7 => CharacterCommand::Change(CharacterChange::PixelMove {
+            x: value(4)?,
+            y: value(5)?,
+        }),
+        8 => CharacterCommand::Change(CharacterChange::WalkingPose(flag()?)),
+        9 => {
+            let facing = u8::try_from(value(4)?)
+                .ok()
+                .filter(|&key| key != 5)
+                .and_then(Direction::from_numpad);
+            // Out of range, Game.exe changes nothing.
+            let Some(facing) = facing else {
+                return Some(None);
+            };
+            CharacterCommand::Change(CharacterChange::Facing(facing))
+        }
+        kind @ 10..=14 => {
+            let option = [
+                page_options::IDLE_ANIMATION,
+                page_options::WALK_ANIMATION,
+                page_options::FIXED_DIRECTION,
+                page_options::PASS_THROUGH,
+                page_options::ABOVE_CHARACTERS,
+            ][usize::try_from(kind - 10).ok()?];
+            CharacterCommand::Change(CharacterChange::Option {
+                option,
+                on: flag()?,
+            })
+        }
+        15 => CharacterCommand::Change(CharacterChange::MoveSpeed(level(4)?)),
+        16 => CharacterCommand::Change(CharacterChange::MoveFrequency(level(4)?)),
         _ => return None,
     };
-    Some((route_target(character, running), effect))
+    if FOLLOWERS.contains(&character) {
+        return Some(None);
+    }
+    Some(route_target(character, running).map(|target| (target, effect)))
 }
 
 /// What a command 280 does.
@@ -6140,8 +6214,8 @@ mod tests {
             command(290, &[16, 0, 22, 21, 200, -100, -100]),
             // A checkpoint does nothing.
             command(99, &[0]),
-            // Character effect type 8 (pattern switching) is not decoded.
-            command(290, &[129, 0, -2, 0, 1, 0, 0]),
+            // Character effect type 2 (shift position) is not decoded.
+            command(290, &[33, 0, -2, 0, 4, 4, 0]),
             // The map's zoom: 200 % around V[66], 120, at once; a zoom
             // below 1 % is 1 %. Map type 1 does not exist.
             command(290, &[2, 0, 0, 0, 2_000_066, 120, 200]),
@@ -6209,6 +6283,82 @@ mod tests {
     }
 
     #[test]
+    fn character_changes_read_their_arguments_as_game_exe_does() {
+        use CharacterChange::{Facing, MoveFrequency, MoveSpeed, Option, PixelMove, WalkingPose};
+        let mut world = EventWorld::default();
+        world.variables.set_int(SCOPE, 2_000_017, -3);
+        world.variables.set_int(SCOPE, 2_000_018, 7);
+        let commands = [
+            // CE 39 line 130: pixel movement by references.
+            command(290, &[113, 0, -2, 0, 2_000_017, 2_000_018, 0]),
+            // CE 39 line 160: the walking pose, on the hero and a follower.
+            command(290, &[129, 0, -2, 0, 1, 0, 0]),
+            command(290, &[129, 0, -3, 0, 1, 0, 0]),
+            // Facing left; 5 and 10 change nothing.
+            command(290, &[145, 0, 4, 0, 4, 0, 0]),
+            command(290, &[145, 0, 4, 0, 5, 0, 0]),
+            command(290, &[145, 0, 4, 0, 10, 0, 0]),
+            // CE 39 line 140: fixed direction. Types 8 and 10..=14 take
+            // int_args[4] as it is, clamped: V[17] reads 1, -4 reads 0.
+            command(290, &[193, 0, -2, 0, 1, 0, 0]),
+            command(290, &[209, 0, -1, 0, 2_000_017, 0, 0]),
+            command(290, &[161, 0, -1, 0, -4, 0, 0]),
+            // Speed and frequency resolve, clamped to 0..=6.
+            command(290, &[241, 0, -2, 0, 2_000_018, 0, 0]),
+            command(290, &[257, 0, -2, 0, 2_000_017, 0, 0]),
+        ];
+        assert_eq!(skipped_running(&mut world, &commands), []);
+        let this = RouteTarget::Event(SCOPE.event_id);
+        let changes: Vec<_> = world
+            .character_changes
+            .iter()
+            .map(|request| (request.target, request.change))
+            .collect();
+        assert_eq!(
+            changes,
+            [
+                (RouteTarget::Hero, PixelMove { x: -3, y: 7 }),
+                (RouteTarget::Hero, WalkingPose(true)),
+                (RouteTarget::Event(4), Facing(Direction::Left)),
+                (
+                    RouteTarget::Hero,
+                    Option {
+                        option: page_options::FIXED_DIRECTION,
+                        on: true
+                    }
+                ),
+                (
+                    this,
+                    Option {
+                        option: page_options::PASS_THROUGH,
+                        on: true
+                    }
+                ),
+                (
+                    this,
+                    Option {
+                        option: page_options::IDLE_ANIMATION,
+                        on: false
+                    }
+                ),
+                (RouteTarget::Hero, MoveSpeed(6)),
+                (RouteTarget::Hero, MoveFrequency(0)),
+            ]
+        );
+    }
+
+    #[test]
+    fn command_126_sets_the_key_permissions() {
+        let mut world = EventWorld::default();
+        let commands = [command(126, &[496]), command(126, &[0x1000_0001])];
+        assert_eq!(skipped_running(&mut world, &commands), [(126, 1)]);
+        assert!(!world.key_permissions.movement.left);
+        assert!(world.key_permissions.key_input.left);
+        assert_eq!(skipped_running(&mut world, &[command(126, &[240])]), []);
+        assert_eq!(world.key_permissions, KeyPermissions::default());
+    }
+
+    #[test]
     fn character_effect_commands_name_their_characters() {
         let mut world = EventWorld::default();
         world.variables.set_int(SCOPE, 2_000_004, 12);
@@ -6221,11 +6371,12 @@ mod tests {
             command(290, &[17, 0, 7, 0, 0, 3, 2]),
             // Below -7 names nobody: nothing happens.
             command(290, &[1, 5, -8, 0, 0, 0, 0]),
-            // Followers and type 2 (shift position) are not decoded.
+            // The followers are not simulated: nothing happens. Type 2
+            // (shift position) is not decoded.
             command(290, &[1, 5, -3, 0, 0, 0, 0]),
             command(290, &[33, 5, -2, 0, 4, 4, 0]),
         ];
-        assert_eq!(skipped_running(&mut world, &commands), [(290, 5), (290, 6)]);
+        assert_eq!(skipped_running(&mut world, &commands), [(290, 6)]);
         let this = RouteTarget::Event(SCOPE.event_id);
         assert_eq!(
             world.character_effects,

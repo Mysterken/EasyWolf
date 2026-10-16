@@ -1360,6 +1360,79 @@ mod tests {
     }
 
     #[test]
+    fn sample_game_taiga_switches_pixel_movement_on() {
+        // SampleMapA event 19 "Taiga" (11, 20): the first choice turns CE 39
+        // "■Switch Pixel Movement" on. Its parallel loop disables the
+        // direction keys for movement (126 `[496]`) and moves the hero by
+        // pixels itself (290 type 7), accelerating toward the held
+        // key.
+        let Some(mut host) = sample_host() else {
+            return;
+        };
+        for _ in 0..10 {
+            host.step();
+        }
+        host.player.warp(11, 21);
+        host.player.facing = Direction::Up;
+        press_action(&mut host);
+        assert!(host.events.is_busy(), "Taiga talks");
+        // Confirm every other tick while a window is open picks the first
+        // choice and closes the messages; stop once the conversation ends.
+        let mut messages = Vec::new();
+        for tick in 0..600 {
+            let window =
+                host.events.message().is_some() || host.events.interpreter.choices().is_some();
+            host.input = InputSnapshot {
+                action: window && tick % 2 == 0,
+                ..InputSnapshot::default()
+            };
+            host.step();
+            if let Some(text) = host.events.message()
+                && messages.last() != Some(&text.to_owned())
+            {
+                messages.push(text.to_owned());
+            }
+            if !host.events.is_busy() {
+                break;
+            }
+        }
+        host.input = InputSnapshot::default();
+        assert!(
+            messages.iter().any(|line| line.contains("move by pixels")),
+            "{messages:?}"
+        );
+        for _ in 0..5 {
+            host.step();
+        }
+        assert_eq!(
+            host.events.world.common_selves.int(39, 99),
+            1,
+            "CE 39 is on"
+        );
+        assert!(!host.events.world.key_permissions.movement.right);
+        let start = host.player.render_position(16.0);
+        host.input = InputSnapshot {
+            right: true,
+            ..InputSnapshot::default()
+        };
+        for _ in 0..30 {
+            host.step();
+        }
+        let moved = host.player.render_position(16.0);
+        assert!(moved.0 > start.0, "from {start:?} to {moved:?}");
+        assert_eq!(moved.1, start.1);
+        assert!(!host.player.is_moving, "no tile steps");
+        assert!(
+            host.skipped.iter().all(|c| ![126, 290].contains(&c.opcode)),
+            "skipped: {:?}",
+            host.skipped
+                .iter()
+                .map(|c| host.describe(c))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
     fn sample_game_half_tile_movement_is_opt_in() {
         // the Sample Game's Game.dat settings byte 8 is 0, "0.5
         // Tile". The host moves whole tiles until it opts in.

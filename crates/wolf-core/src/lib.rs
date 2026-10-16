@@ -13,6 +13,7 @@ pub mod event;
 pub mod input;
 pub mod interpreter;
 pub mod key_input;
+pub mod key_permissions;
 pub mod map_info;
 pub mod message;
 pub mod parallel;
@@ -38,7 +39,10 @@ pub use audio::{
     AudioEngine, AudioMixer, AudioRequest, BgmChange, BgmTrack, NullAudio, RecordingAudio,
     SoundEffect,
 };
-pub use character_effect::{CharacterEffect, CharacterEffectRequest, CharacterEffects};
+pub use character_effect::{
+    CharacterChange, CharacterChangeRequest, CharacterEffect, CharacterEffectRequest,
+    CharacterEffects,
+};
 pub use collision::{CollisionWorld, MapCollision, Mover, Occupant, UnitOccupants, is_empty_tile};
 pub use common_event::{CommonEventDef, CommonEvents, StartCondition, Trigger};
 pub use contact::{HalfPoint, StepUnit};
@@ -51,6 +55,7 @@ pub use interpreter::{
     UnsupportedCommand,
 };
 pub use key_input::KeyInput;
+pub use key_permissions::{KeyMask, KeyPermissions};
 pub use map_info::{CharacterInfo, EventInfo, MapInfo};
 pub use parallel::{NO_MAP_EVENT, ParallelCommonEvents};
 pub use picture::{Anchor, BlendMode, Picture, PictureLook, PictureSource, Pictures};

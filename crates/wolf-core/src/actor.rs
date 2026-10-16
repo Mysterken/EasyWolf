@@ -561,10 +561,11 @@ impl EventActor {
     }
 
     /// The sheet column to draw on tick `tick`: the walk cycle while
-    /// stepping with "Walk Animation", the idle cycle while standing with
-    /// "Idle Animation", else [`Self::pattern`].
+    /// stepping (or in the walking pose, command 290 type 8) with "Walk
+    /// Animation", the idle cycle while standing with "Idle Animation", else
+    /// [`Self::pattern`].
     pub fn sheet_column(&self, tick: u64) -> usize {
-        if self.body.is_moving {
+        if self.body.is_moving || self.body.walking_pose {
             if self.has_option(page_options::WALK_ANIMATION) {
                 return self.body.animation_column();
             }
