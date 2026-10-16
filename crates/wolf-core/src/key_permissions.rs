@@ -80,6 +80,7 @@ impl KeyMask {
             held: self.filter(control.held),
             pressed: self.filter(control.pressed),
             previous: self.filter(control.previous),
+            ..control
         }
     }
 

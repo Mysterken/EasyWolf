@@ -16,16 +16,18 @@
 //! colors of the Sample Game's `WindowBase.png`. adds Game.exe's continue icon, Data 0 `Text_Pause` drawn while the message waits for the confirm key
 //! ([`continue_icon_position`], [`ContinueIconState`]), and the choice
 //! window's placement, margins, cursor
-//! box and fade ([`ChoiceFade`]).
+//! box and fade ([`ChoiceFade`]). draws the rubies of `\r[base,ruby]` over their base
+//! ([`crate::text_layout`]) once the typewriter has shown the base, in their
+//! `SysDataBase` type 12 "Text Colors" row ([`WindowSkin::text_colors`]).
 
 use wolf_core::message::Reveal;
 use wolf_core::picture::BlendMode;
 use wolf_core::text_codes::{
-    DialogControl, ExpandedText, InlineImage, LayoutCode, TextLine, TextSpan,
+    DialogControl, ExpandedText, FormatCode, InlineImage, LayoutCode, TextLine, TextSpan,
 };
 
 use crate::color::Color;
-use crate::font::{GLYPH_SIZE, draw_char, draw_text};
+use crate::font::{GLYPH_SIZE, draw_char, draw_char_scaled, draw_text};
 use crate::framebuffer::FrameBuffer;
 use crate::picture::{InlineImages, draw_window_image, image_size};
 use crate::text_layout::{DEFAULT_ICON_SIZE, DEFAULT_LINE_SPACING, TextLayout, layout_with_images};
@@ -52,7 +54,7 @@ pub const DIALOG_TEXT: Color = Color::WHITE;
 pub const INDICATOR_SIZE: u32 = 5;
 
 /// The images of `SysDataBase` type 10 "Window Images" the windows are drawn
-/// with.
+/// with, and the colors of type 12 "Text Colors".
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WindowSkin {
     /// Data 1 "Choice Window" (`SystemFile/WindowBase.png`).
@@ -67,6 +69,20 @@ pub struct WindowSkin {
     pub pause: Option<Texture>,
     /// Data 0's "Vertical Divisions", at least 1.
     pub pause_frames: u32,
+    /// Type 12 "Text Colors", by row (the rubies' row 13, `\cR[n]` row
+    /// `n`); a row not here draws in [`DIALOG_TEXT`].
+    pub text_colors: Vec<Color>,
+}
+
+impl WindowSkin {
+    /// The color of row `row` of type 12 "Text Colors".
+    pub fn text_color(&self, row: i32) -> Color {
+        usize::try_from(row)
+            .ok()
+            .and_then(|row| self.text_colors.get(row))
+            .copied()
+            .unwrap_or(DIALOG_TEXT)
+    }
 }
 
 /// What the message and choice windows are drawn with.
@@ -355,6 +371,13 @@ enum Piece {
     IconSize(i32),
     /// A message control, no width.
     Control(DialogControl),
+    /// A ruby and its base, kept on one row.
+    Ruby {
+        base: String,
+        ruby: String,
+    },
+    /// `\cR`, no width.
+    RubyColor(i32),
 }
 
 impl Piece {
@@ -362,15 +385,23 @@ impl Piece {
         match self {
             Self::Char(_) => GLYPH_SIZE,
             Self::Image(_, width) => *width,
-            Self::IconSize(_) | Self::Control(_) => 0,
+            // The default font's rubies draw as wide as its characters.
+            Self::Ruby { base, ruby } => {
+                let chars = base.chars().count().max(ruby.chars().count());
+                u32::try_from(chars)
+                    .unwrap_or(u32::MAX)
+                    .saturating_mul(GLYPH_SIZE)
+            }
+            Self::IconSize(_) | Self::Control(_) | Self::RubyColor(_) => 0,
         }
     }
 }
 
 /// The lines of `text` wrapped to `width` pixels as [`wrap_text`] wraps
 /// characters, icons and images as wide as their image (`\isize`
-/// applied), left aligned. Icons and images that did not load and layout
-/// codes other than `\isize` are left out.
+/// applied), and rubies as wide as the wider of base and ruby, left
+/// aligned. Icons and images that did not load and the codes other than
+/// `\isize` and `\cR` are left out.
 fn wrap_lines(
     text: &ExpandedText,
     width: u32,
@@ -382,10 +413,13 @@ fn wrap_lines(
         let mut pieces = Vec::new();
         for span in &line.spans {
             match span {
-                TextSpan::Text(text) | TextSpan::Ruby { base: text, .. } => {
-                    pieces.extend(text.chars().map(Piece::Char));
-                }
+                TextSpan::Text(text) => pieces.extend(text.chars().map(Piece::Char)),
+                TextSpan::Ruby { base, ruby } => pieces.push(Piece::Ruby {
+                    base: base.clone(),
+                    ruby: ruby.clone(),
+                }),
                 &TextSpan::Control(control) => pieces.push(Piece::Control(control)),
+                &TextSpan::Format(FormatCode::RubyColor(row)) => pieces.push(Piece::RubyColor(row)),
                 TextSpan::Image(image) => {
                     if let Some((w, _)) = image_size(image) {
                         let scaled = i64::from(w) * i64::from(percent.max(0)) / 100;
@@ -397,7 +431,7 @@ fn wrap_lines(
                     percent = size;
                     pieces.push(Piece::IconSize(size));
                 }
-                TextSpan::Code(_) => {}
+                TextSpan::Code(_) | TextSpan::Format(_) => {}
             }
         }
         for row in wrap_pieces(pieces, width) {
@@ -442,6 +476,16 @@ fn text_line(row: &[Piece]) -> TextLine {
     let mut line = TextLine::default();
     for piece in row {
         match *piece {
+            Piece::Ruby { ref base, ref ruby } => {
+                line.text.push_str(base);
+                line.spans.push(TextSpan::Ruby {
+                    base: base.clone(),
+                    ruby: ruby.clone(),
+                });
+            }
+            Piece::RubyColor(row) => line
+                .spans
+                .push(TextSpan::Format(FormatCode::RubyColor(row))),
             Piece::Char(c) => {
                 line.text.push(c);
                 match line.spans.last_mut() {
@@ -534,6 +578,13 @@ pub fn render_message(
             glyph.c,
             DIALOG_TEXT,
         );
+    }
+    // Each ruby in one pass, once its base is shown.
+    for ruby in layout.text.shown_rubies(shown) {
+        let color = style.skin.text_color(ruby.color);
+        for (c, gx, gy) in ruby.glyphs() {
+            draw_char_scaled(dest, text_x + gx, text_y + gy, c, ruby.scale, color);
+        }
     }
 
     let Some(waiting) = waiting else {
@@ -887,7 +938,10 @@ mod tests {
         cursor_frames: 1,
         pause: None,
         pause_frames: 1,
+        text_colors: Vec::new(),
     };
+    /// [`NO_SKIN`], borrowed for any lifetime.
+    static PLAIN_SKIN: WindowSkin = NO_SKIN;
     /// The Sample Game's defaults: Sys 2 -1, Sys 5 160, Sys 6 68.
     const WAITING: ContinueLook = ContinueLook {
         placement: ContinueIconPlacement {
@@ -904,7 +958,7 @@ mod tests {
 
     fn plain_style(images: &InlineImages) -> WindowStyle<'_> {
         WindowStyle {
-            skin: &NO_SKIN,
+            skin: &PLAIN_SKIN,
             images,
         }
     }
@@ -1055,6 +1109,68 @@ mod tests {
         assert_eq!(at(4, 230), cell(2, 0));
         assert_eq!(at(315, 235), cell(2, 2));
         assert_eq!(fb.get_pixel(160, 193), Some(Color::BLACK));
+    }
+
+    #[test]
+    fn rubies_draw_over_their_base_in_their_text_color() {
+        // Row 13 (the default) red, row 2 green: "a" at (10, 201), its ruby
+        // a line's glyph above it, drawn once "a" shows.
+        let red = Color::rgb(255, 0, 0);
+        let skin = WindowSkin {
+            text_colors: [vec![DIALOG_TEXT; 13], vec![red]].concat(),
+            ..NO_SKIN
+        };
+        assert_eq!(skin.text_color(2), DIALOG_TEXT);
+        assert_eq!(skin.text_color(13), red);
+        assert_eq!(skin.text_color(-1), DIALOG_TEXT, "no such row");
+        let images = no_images();
+        let style = WindowStyle {
+            skin: &skin,
+            images: &images,
+        };
+        let ruby_pixels = |fb: &FrameBuffer, color: Color| {
+            (10..18)
+                .flat_map(|x| (193..201).map(move |y| (x, y)))
+                .filter(|&(x, y)| fb.get_pixel(x, y) == Some(color))
+                .count()
+        };
+        let draw = |raw: &str, chars: usize| {
+            let mut fb = FrameBuffer::new(320, 240);
+            let shown = Reveal { chars, images: 0 };
+            render_message(&mut fb, &text(raw), Some(shown), None, style);
+            fb
+        };
+        assert_eq!(ruby_pixels(&draw("\\r[a,b]", 0), red), 0, "not yet");
+        assert!(ruby_pixels(&draw("\\r[a,b]", 1), red) > 0);
+        let mut green = skin.clone();
+        green.text_colors[2] = GREEN;
+        let mut fb = FrameBuffer::new(320, 240);
+        let style = WindowStyle {
+            skin: &green,
+            images: &images,
+        };
+        render_dialog(&mut fb, &text("\\cR[2]\\r[a,b]"), None, style);
+        assert!(ruby_pixels(&fb, GREEN) > 0);
+        assert_eq!(ruby_pixels(&fb, red), 0);
+    }
+
+    #[test]
+    fn rubies_wrap_as_one_piece_as_wide_as_the_wider_part() {
+        // 8 columns: "abcde" then a ruby 4 wide over "f" goes to the next
+        // row whole.
+        let lines = wrap_lines(&text("abcde\\r[f,wxyz]g"), 64, &|_| None);
+        let rows: Vec<&str> = lines.iter().map(|line| line.text.as_str()).collect();
+        assert_eq!(rows, ["abcde", "fg"]);
+        assert_eq!(
+            lines[1].spans,
+            [
+                TextSpan::Ruby {
+                    base: "f".to_owned(),
+                    ruby: "wxyz".to_owned()
+                },
+                TextSpan::Text("g".to_owned())
+            ]
+        );
     }
 
     #[test]

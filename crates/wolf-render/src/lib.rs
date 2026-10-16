@@ -41,7 +41,7 @@ pub use sprite::{
     SPRITE_SHEET_COLS, SPRITE_SHEET_COLS_8DIR, SPRITE_SHEET_ROWS, SheetFacing, draw_player,
     sheet_columns,
 };
-pub use text_layout::{PlacedGlyph, PlacedImage, TextLayout};
+pub use text_layout::{PlacedGlyph, PlacedImage, PlacedRuby, TextLayout};
 pub use texture::{Rect, Texture};
 pub use tilemap::{
     AUTOTILE_ROWS, BASE_TILESET_COLUMNS, StarFilter, TileMapView, render_autotile, render_layer,

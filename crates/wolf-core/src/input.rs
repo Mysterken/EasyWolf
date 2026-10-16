@@ -218,10 +218,164 @@ impl InputSnapshot {
     }
 }
 
+/// The most frames a key's count reaches (`0x77359400`).
+pub const MAX_HELD_FRAMES: u32 = 2_000_000_000;
+/// Pad buttons Game.exe counts (16 dwords).
+const COUNTED_PAD_BUTTONS: usize = 16;
+
+/// How many frames each key has been held, as Game.exe counts them every
+/// frame in `Input::update` for
+/// command 123's read 4: 1 on the first frame a key is held, one more on
+/// each frame after (at most [`MAX_HELD_FRAMES`]), 0 on the first frame it
+/// is not.
+///
+/// A diagonal counts while both its keys are held ([`InputSnapshot::is_held`];
+/// which held keys Game.exe counts for its diagonals, is
+/// not confirmed).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeldFrames {
+    /// Confirm, cancel and sub.
+    pub confirm: u32,
+    pub cancel: u32,
+    pub sub: u32,
+    /// Each direction, in [`Direction::ALL`]'s order.
+    directions: [u32; 8],
+    /// Each keyboard key by `DirectInput` code.
+    keys: [u32; 256],
+    /// Pad buttons 1 to 16.
+    pad_buttons: [u32; COUNTED_PAD_BUTTONS],
+}
+
+impl HeldFrames {
+    /// Nothing held yet.
+    pub const NONE: Self = Self {
+        confirm: 0,
+        cancel: 0,
+        sub: 0,
+        directions: [0; 8],
+        keys: [0; 256],
+        pad_buttons: [0; COUNTED_PAD_BUTTONS],
+    };
+
+    /// Counts one frame holding `keys`.
+    pub fn update(&mut self, keys: &InputSnapshot) {
+        fn count(frames: &mut u32, held: bool) {
+            *frames = if held {
+                frames.saturating_add(1).min(MAX_HELD_FRAMES)
+            } else {
+                0
+            };
+        }
+        count(&mut self.confirm, keys.action);
+        count(&mut self.cancel, keys.cancel);
+        count(&mut self.sub, keys.sub);
+        for (frames, direction) in self.directions.iter_mut().zip(Direction::ALL) {
+            count(frames, keys.is_held(direction));
+        }
+        for (frames, code) in self.keys.iter_mut().zip(0..=u8::MAX) {
+            count(frames, keys.keys.is_held(code));
+        }
+        for (index, frames) in self.pad_buttons.iter_mut().enumerate() {
+            count(frames, keys.pad_buttons & (1 << index) != 0);
+        }
+    }
+
+    /// Frames `direction`'s key has been held.
+    pub fn direction(&self, direction: Direction) -> u32 {
+        Direction::ALL
+            .iter()
+            .position(|&d| d == direction)
+            .map_or(0, |index| self.directions[index])
+    }
+
+    /// The most frames any direction has been held.
+    pub fn any_direction(&self) -> u32 {
+        self.directions.iter().copied().max().unwrap_or(0)
+    }
+
+    /// Frames keyboard key `code` (`DirectInput`) has been held.
+    pub fn key(&self, code: u8) -> u32 {
+        self.keys[usize::from(code)]
+    }
+
+    /// Frames pad button `button` (1 to 16) has been held; 0 for any other.
+    pub fn pad_button(&self, button: usize) -> u32 {
+        button
+            .checked_sub(1)
+            .and_then(|index| self.pad_buttons.get(index))
+            .copied()
+            .unwrap_or(0)
+    }
+}
+
+impl Default for HeldFrames {
+    fn default() -> Self {
+        Self::NONE
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn held_frames_start_at_one_and_reset_on_release() {
+        let mut frames = HeldFrames::NONE;
+        let mut keys = InputSnapshot {
+            action: true,
+            down: true,
+            right: true,
+            pad_buttons: 1 << 15,
+            ..InputSnapshot::NONE
+        };
+        keys.keys.set(0x2C, true);
+        frames.update(&keys);
+        assert_eq!(
+            (
+                frames.confirm,
+                frames.cancel,
+                frames.key(0x2C),
+                frames.key(0x2D)
+            ),
+            (1, 0, 1, 0)
+        );
+        assert_eq!((frames.pad_button(16), frames.pad_button(1)), (1, 0));
+        assert_eq!(frames.pad_button(0), 0);
+        assert_eq!(frames.pad_button(17), 0);
+        for _ in 0..4 {
+            frames.update(&keys);
+        }
+        assert_eq!((frames.confirm, frames.key(0x2C)), (5, 5));
+        assert_eq!(
+            (
+                frames.direction(Direction::Down),
+                frames.direction(Direction::DownRight),
+                frames.direction(Direction::Up)
+            ),
+            (5, 5, 0)
+        );
+        // Letting go of right: the diagonal is no longer held.
+        keys.right = false;
+        keys.action = false;
+        frames.update(&keys);
+        assert_eq!(frames.confirm, 0, "released: 0 at once");
+        assert_eq!(
+            (
+                frames.direction(Direction::Down),
+                frames.direction(Direction::DownRight),
+                frames.direction(Direction::Right),
+            ),
+            (6, 0, 0)
+        );
+        assert_eq!(frames.any_direction(), 6);
+        // The count stops at 2,000,000,000.
+        frames.confirm = MAX_HELD_FRAMES - 1;
+        keys.action = true;
+        frames.update(&keys);
+        frames.update(&keys);
+        assert_eq!(frames.confirm, MAX_HELD_FRAMES);
+    }
 
     fn held(directions: &[Direction]) -> InputSnapshot {
         let mut input = InputSnapshot::default();

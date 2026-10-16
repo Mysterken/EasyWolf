@@ -44,7 +44,7 @@ use crate::character_effect::{
 use crate::common_event::{CommonEventDef, CommonEvents, MAX_NUMBER_ARGS, MAX_STRING_ARGS};
 use crate::database::{Databases, DbAddress, DbCell, DbKind};
 use crate::direction::Direction;
-use crate::input::InputSnapshot;
+use crate::input::{HeldFrames, InputSnapshot};
 use crate::key_input::KeyInput;
 use crate::key_permissions::KeyPermissions;
 use crate::map_info::{CharacterLookup, MapInfo};
@@ -263,12 +263,13 @@ const CALL_RETURN_FLAG: i32 = 0x0100_0000;
 
 /// The buttons of one tick: those held, those pressed (held now, not on
 /// the tick before), and those held on the tick before (for command 123's
-/// released reads).
+/// released reads), with how long each has been held (for its read 4).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ControlInput {
     pub held: InputSnapshot,
     pub pressed: InputSnapshot,
     pub previous: InputSnapshot,
+    pub held_frames: HeldFrames,
 }
 
 impl ControlInput {
@@ -280,21 +281,24 @@ impl ControlInput {
         ..InputSnapshot::NONE
     });
 
-    /// `keys`, all pressed this tick.
+    /// `keys`, all pressed this tick (no frames counted).
     pub const fn press(keys: InputSnapshot) -> Self {
         Self {
             held: keys,
             pressed: keys,
             previous: InputSnapshot::NONE,
+            held_frames: HeldFrames::NONE,
         }
     }
 
-    /// The tick holding `now` after a tick holding `before`.
+    /// The tick holding `now` after a tick holding `before` (no frames
+    /// counted).
     pub fn between(now: &InputSnapshot, before: &InputSnapshot) -> Self {
         Self {
             held: *now,
             pressed: now.pressed_since(before),
             previous: *before,
+            held_frames: HeldFrames::NONE,
         }
     }
 

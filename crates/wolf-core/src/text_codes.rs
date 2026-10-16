@@ -13,18 +13,22 @@
 //!   `\my[n]` shifts, `\ax[n]`, `\ay[n]` positions, `\sp[n]` speed,
 //!   `\space[n]` line height, `\isize[n]` icon size, `\E` / `\N` borders,
 //!   `\A+` / `\A-` anti-aliasing, and the display controls `\>`, `\<`;
+//!   also, from the editor's help and Game.exe's marker table (`0xc2e000`), `\cR[n]` ruby color, `\fR[n]` ruby size, `\f+[n]`, `\wE[n]`,
+//!   `\cE[n]`, `\cS[n]`, `\bx[n]`, `\sh+` / `\sh-` and `\se[file]`;
 //! - the message controls `\.` (wait 16 frames), `\!` (wait for a key) and
 //!   `\^` (close without one), kept as [`TextSpan::Control`];
 //! - `\i[n]` / `\iS[n]` show icon `n` and `\img[path]` / `\imgS[path]` the
 //!   image `path` (kept as [`TextSpan::Image`]);
-//! - `\r[base,ruby]` shows its base, kept with its ruby as
-//!   [`TextSpan::Ruby`] (the ruby is not drawn yet); `\\` is a backslash;
+//! - `\r[base,ruby]` shows its base with the ruby over it, kept as
+//!   [`TextSpan::Ruby`]; `\\` is a backslash;
 //! - `<L>`, `<C>`, `<R>` align the text after them (kept as
 //!   [`ExpandedText`] line alignment).
 //!
 //! The codes that place text, `\f`, `\m`, `\-`, `\space`, `\ax`, `\ay`,
 //! `\mx`, `\my` and `\isize`, are also kept in order among each line's
-//! [`TextSpan`]s for the renderer's layout, with the icons and images.
+//! [`TextSpan`]s for the renderer's layout, with the icons and images. The other formatting
+//! codes and the alignment tags are kept there too ([`TextSpan::Format`]):
+//! each compiles to a marker the message typewriter counts.
 //!
 //! Escapes not in the list, and value codes the caller cannot resolve, stay
 //! as written.
@@ -38,12 +42,22 @@ const VALUE_CODES: [&str; 9] = [
     "v", "s", "sys", "sysS", "self", "cself", "udb", "cdb", "sdb",
 ];
 /// Escapes that take a bracketed argument and display nothing.
-const BRACKETED_FORMATTING: [&str; 16] = [
+const BRACKETED_FORMATTING: [&str; 23] = [
     "f", "m", "c", "font", "-", "mx", "my", "ax", "ay", "sp", "space", "i", "iS", "isize", "img",
-    "imgS",
+    "imgS", "cR", "fR", "wE", "cE", "cS", "bx", "se",
 ];
-/// Single-character escapes that display nothing.
-const BARE_FORMATTING: [char; 4] = ['>', '<', 'E', 'N'];
+/// Escapes without an argument that display nothing, as written after the
+/// backslash.
+const BARE_FORMATTING: [(&str, FormatCode); 8] = [
+    ("E", FormatCode::Border(true)),
+    ("N", FormatCode::Border(false)),
+    (">", FormatCode::Instant(true)),
+    ("<", FormatCode::Instant(false)),
+    ("A+", FormatCode::AntiAlias(true)),
+    ("A-", FormatCode::AntiAlias(false)),
+    ("sh+", FormatCode::Shadow(true)),
+    ("sh-", FormatCode::Shadow(false)),
+];
 /// `\.`'s wait.
 pub const DOT_WAIT_FRAMES: u32 = 16;
 /// Passes resolving nested value codes, innermost first.
@@ -110,6 +124,77 @@ impl LayoutCode {
     }
 }
 
+/// A formatting code the layout does not place text by: it draws nothing,
+/// and is kept in its place for the typewriter, which counts the marker it
+/// compiles to, and for the ruby's color. Described as the editor's
+/// "Special Character List" does; only [`Self::RubyColor`] is applied.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FormatCode {
+    /// `\c[n]`: text color, row `n` of `SysDataBase` type 12 "Text Colors".
+    Color(i32),
+    /// `\cR[n]`: the ruby color, row `n` of type 12 (default row 13, "[Sys]
+    /// Ruby Text").
+    RubyColor(i32),
+    /// `\fR[n]`: the ruby font size.
+    RubyFontSize(i32),
+    /// `\f+[n]`: adds `n` to the font size.
+    FontSizeUp(i32),
+    /// `\font[n]`: sub-font `n` (0 the default).
+    Font(i32),
+    /// `\sp[n]`: typing speed, `n` characters a second.
+    Speed(i32),
+    /// `\wE[n]`: a border `n` pixels thick.
+    BorderWidth(i32),
+    /// `\cE[n]`: the border color, row `n` of type 12.
+    BorderColor(i32),
+    /// `\cS[n]`: the shadow color, row `n` of type 12.
+    ShadowColor(i32),
+    /// `\bx[n]`: the lines after this one start at `x = n`.
+    LineStartX(i32),
+    /// `\se[file]`: plays the sound effect `file`.
+    Sound(String),
+    /// `\E` / `\N`: borders on the following text, or none.
+    Border(bool),
+    /// `\>` / `\<`: the rest of the line shows at once, or stops doing so.
+    Instant(bool),
+    /// `\A+` / `\A-`: anti-aliasing on or off.
+    AntiAlias(bool),
+    /// `\sh+` / `\sh-` (code `0x28` / `0x29`, not described).
+    Shadow(bool),
+    /// `<L>`, `<C>`, `<R>`: the alignment tag (applied as the line's
+    /// [`TextLine::align`]).
+    Align(Align),
+}
+
+impl FormatCode {
+    /// The code `\name[arg]`, if it is one.
+    fn parse(name: &str, arg: &str) -> Option<Self> {
+        let value = atoi(arg);
+        Some(match name {
+            "c" => Self::Color(value),
+            "cR" => Self::RubyColor(value),
+            "fR" => Self::RubyFontSize(value),
+            "font" => Self::Font(value),
+            "sp" => Self::Speed(value),
+            "wE" => Self::BorderWidth(value),
+            "cE" => Self::BorderColor(value),
+            "cS" => Self::ShadowColor(value),
+            "bx" => Self::LineStartX(value),
+            "se" => Self::Sound(arg.to_owned()),
+            _ => return None,
+        })
+    }
+
+    /// The escape without an argument at the start of `after` (the text
+    /// after a backslash), and its length.
+    fn bare(after: &str) -> Option<(Self, usize)> {
+        BARE_FORMATTING
+            .iter()
+            .find(|(escape, _)| after.starts_with(escape))
+            .map(|(escape, code)| (code.clone(), escape.len()))
+    }
+}
+
 /// An image drawn in a text, placed like a character: sized by `\isize`,
 /// standing on the bottom of its line, the pen moved by its width less the
 /// letter spacing.
@@ -147,6 +232,8 @@ pub enum TextSpan {
     Image(InlineImage),
     /// A message control: no text, no width.
     Control(DialogControl),
+    /// Any other formatting code: no text, no width.
+    Format(FormatCode),
     /// `\r[base,ruby]`: `base`, with `ruby` over it.
     Ruby {
         base: String,
@@ -259,12 +346,16 @@ pub fn expand(raw: &str, value: impl Fn(&str, &str) -> Option<String>) -> Expand
         for span in parse_line(line) {
             match span {
                 TextSpan::Text(text) => {
-                    let (text, tag) = take_alignment_tags(&text);
-                    if let Some(tag) = tag {
-                        line_align.get_or_insert(tag.0);
-                        align = tag.1;
+                    for piece in split_alignment_tags(&text) {
+                        match piece {
+                            Err(tag) => {
+                                line_align.get_or_insert(tag);
+                                align = tag;
+                                spans.push(TextSpan::Format(FormatCode::Align(tag)));
+                            }
+                            Ok(text) => push_text(&mut spans, text),
+                        }
                     }
-                    push_text(&mut spans, &text);
                 }
                 code => spans.push(code),
             }
@@ -273,7 +364,10 @@ pub fn expand(raw: &str, value: impl Fn(&str, &str) -> Option<String>) -> Expand
             .iter()
             .filter_map(|span| match span {
                 TextSpan::Text(text) | TextSpan::Ruby { base: text, .. } => Some(text.as_str()),
-                TextSpan::Code(_) | TextSpan::Image(_) | TextSpan::Control(_) => None,
+                TextSpan::Code(_)
+                | TextSpan::Image(_)
+                | TextSpan::Control(_)
+                | TextSpan::Format(_) => None,
             })
             .collect();
         lines.push(TextLine {
@@ -296,14 +390,14 @@ fn push_text(spans: &mut Vec<TextSpan>, text: &str) {
     }
 }
 
-/// `text` without its `<L>`, `<C>`, `<R>` tags, with the first and the last
-/// tag found.
-fn take_alignment_tags(text: &str) -> (String, Option<(Align, Align)>) {
-    let mut out = String::with_capacity(text.len());
-    let mut found: Option<(Align, Align)> = None;
+/// `text` split at its `<L>`, `<C>`, `<R>` tags, in order: the text
+/// between them (`Ok`) and the tags (`Err`).
+fn split_alignment_tags(text: &str) -> Vec<Result<&str, Align>> {
+    let mut pieces = Vec::new();
+    let mut start = 0;
     let mut rest = text;
     while let Some(index) = rest.find('<') {
-        out.push_str(&rest[..index]);
+        let at = text.len() - rest.len() + index;
         let tail = &rest[index..];
         let tag = [
             ("<L>", Align::Left),
@@ -314,18 +408,16 @@ fn take_alignment_tags(text: &str) -> (String, Option<(Align, Align)>) {
         .find(|(tag, _)| tail.starts_with(tag));
         rest = match tag {
             Some((tag, tag_align)) => {
-                let first = found.map_or(tag_align, |(first, _)| first);
-                found = Some((first, tag_align));
+                pieces.push(Ok(&text[start..at]));
+                pieces.push(Err(tag_align));
+                start = at + tag.len();
                 &tail[tag.len()..]
             }
-            None => {
-                out.push('<');
-                &tail[1..]
-            }
+            None => &tail[1..],
         };
     }
-    out.push_str(rest);
-    (out, found)
+    pieces.push(Ok(&text[start..]));
+    pieces
 }
 
 /// `raw` with its value codes replaced by `value(name, arg)` where that
@@ -411,19 +503,37 @@ fn parse_line(line: &str) -> Vec<TextSpan> {
                 out.push('\\');
                 &after[1..]
             }
-            Some(c) if BARE_FORMATTING.contains(&c) => &after[c.len_utf8()..],
+            _ if FormatCode::bare(after).is_some() => {
+                let (code, len) = FormatCode::bare(after).expect("checked");
+                push_text(&mut spans, &out);
+                out.clear();
+                spans.push(TextSpan::Format(code));
+                &after[len..]
+            }
             Some(c) if DialogControl::from_escape(c).is_some() => {
                 push_text(&mut spans, &out);
                 out.clear();
                 spans.extend(DialogControl::from_escape(c).map(TextSpan::Control));
                 &after[c.len_utf8()..]
             }
-            Some('A') if after[1..].starts_with(['+', '-']) => &after[2..],
+            _ if after.starts_with("f+[") => match bracketed_arg(&after[2..]) {
+                Some((arg, tail)) => {
+                    push_text(&mut spans, &out);
+                    out.clear();
+                    spans.push(TextSpan::Format(FormatCode::FontSizeUp(atoi(arg))));
+                    tail
+                }
+                None => {
+                    out.push('\\');
+                    after
+                }
+            },
             _ => match bracketed(after) {
                 Some((name, arg, tail)) if BRACKETED_FORMATTING.contains(&name) => {
                     let span = LayoutCode::parse(name, arg)
                         .map(TextSpan::Code)
-                        .or_else(|| TextSpan::image(name, arg));
+                        .or_else(|| TextSpan::image(name, arg))
+                        .or_else(|| FormatCode::parse(name, arg).map(TextSpan::Format));
                     if let Some(span) = span {
                         push_text(&mut spans, &out);
                         out.clear();
@@ -484,14 +594,22 @@ fn bracketed(text: &str) -> Option<(&str, &str, &str)> {
         text.bytes().take_while(u8::is_ascii_alphabetic).count()
     };
     let (name, after) = text.split_at(name_len);
-    let inner = after.strip_prefix('[')?;
+    if name.is_empty() {
+        return None;
+    }
+    let (arg, tail) = bracketed_arg(after)?;
+    Some((name, arg, tail))
+}
+
+/// Splits `[arg]tail` into its parts. The argument ends at the `]`
+/// matching its `[`.
+fn bracketed_arg(text: &str) -> Option<(&str, &str)> {
+    let inner = text.strip_prefix('[')?;
     let mut depth = 0usize;
     for (index, c) in inner.char_indices() {
         match c {
             '[' => depth += 1,
-            ']' if depth == 0 => {
-                return (!name.is_empty()).then(|| (name, &inner[..index], &inner[index + 1..]));
-            }
+            ']' if depth == 0 => return Some((&inner[..index], &inner[index + 1..])),
             ']' => depth -= 1,
             _ => {}
         }
@@ -585,6 +703,7 @@ mod tests {
                 spans: vec![
                     TextSpan::Code(LayoutCode::FontSize(12)),
                     TextSpan::Code(LayoutCode::LineSpacing(0)),
+                    TextSpan::Format(FormatCode::Align(Align::Center)),
                     TextSpan::Text("C5".to_owned()),
                 ],
             }]
@@ -615,6 +734,63 @@ mod tests {
             plain("<C>Sound Position|\u{25cf}"),
             "Sound Position|\u{25cf}"
         );
+    }
+
+    #[test]
+    fn formatting_codes_are_kept_as_formats() {
+        use FormatCode::*;
+        let codes = |raw: &str| -> Vec<TextSpan> { expand(raw, values).lines[0].spans.clone() };
+        // The editor's "Special Character List" forms.
+        assert_eq!(
+            codes("\\cR[3]\\fR[10]\\f+[2]\\wE[1]\\cE[4]\\cS[5]\\bx[16]\\sp[60]\\se[Bell]\\E\\N"),
+            [
+                RubyColor(3),
+                RubyFontSize(10),
+                FontSizeUp(2),
+                BorderWidth(1),
+                BorderColor(4),
+                ShadowColor(5),
+                LineStartX(16),
+                Speed(60),
+                Sound("Bell".to_owned()),
+                Border(true),
+                Border(false),
+            ]
+            .map(TextSpan::Format)
+        );
+        assert_eq!(
+            codes("\\>\\<\\A+\\A-\\sh+\\sh-<L>"),
+            [
+                Instant(true),
+                Instant(false),
+                AntiAlias(true),
+                AntiAlias(false),
+                Shadow(true),
+                Shadow(false),
+                Align(super::Align::Left),
+            ]
+            .map(TextSpan::Format)
+        );
+        // Tags split the text where they stand; the line takes the first,
+        // the next lines the last.
+        let text = expand("a<C>b<R>c\nd", values);
+        assert_eq!(
+            text.lines[0].spans,
+            [
+                TextSpan::Text("a".to_owned()),
+                TextSpan::Format(Align(super::Align::Center)),
+                TextSpan::Text("b".to_owned()),
+                TextSpan::Format(Align(super::Align::Right)),
+                TextSpan::Text("c".to_owned()),
+            ]
+        );
+        assert_eq!(text.lines[0].text, "abc");
+        assert_eq!(
+            [text.lines[0].align, text.lines[1].align],
+            [super::Align::Center, super::Align::Right]
+        );
+        // Malformed forms stay as written.
+        assert_eq!(plain("\\f+2 \\sh"), "\\f+2 \\sh");
     }
 
     #[test]
@@ -655,6 +831,7 @@ mod tests {
                     align: Align::Left,
                     spans: vec![
                         TextSpan::Code(FontSize(6)),
+                        TextSpan::Format(FormatCode::Border(true)),
                         text_span("HP"),
                         TextSpan::Code(PenX(42))
                     ],
@@ -662,19 +839,28 @@ mod tests {
                 TextLine {
                     text: "0".to_owned(),
                     align: Align::Right,
-                    spans: [LetterSpacing(1), FontSize(8), PenY(0), MoveY(-2)]
-                        .map(TextSpan::Code)
+                    spans: [TextSpan::Format(FormatCode::Align(Align::Right))]
                         .into_iter()
+                        .chain(
+                            [LetterSpacing(1), FontSize(8), PenY(0), MoveY(-2)].map(TextSpan::Code),
+                        )
                         .chain([text_span("0"), TextSpan::Code(MoveY(2))])
                         .collect(),
                 },
             ]
         );
-        // Other formatting codes drop out without splitting the text.
+        // The other formatting codes are kept in their places too.
         let line = &expand("a\\c[2]b\\mx[3]\\font[1]c", values).lines[0];
         assert_eq!(
             line.spans,
-            [text_span("ab"), TextSpan::Code(MoveX(3)), text_span("c")]
+            [
+                text_span("a"),
+                TextSpan::Format(FormatCode::Color(2)),
+                text_span("b"),
+                TextSpan::Code(MoveX(3)),
+                TextSpan::Format(FormatCode::Font(1)),
+                text_span("c")
+            ]
         );
         // Arguments read like atoi, pen moves within ±5000.
         let codes = |raw: &str| -> Vec<TextSpan> { expand(raw, values).lines[0].spans.clone() };
