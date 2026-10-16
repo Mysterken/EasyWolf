@@ -3,9 +3,10 @@
 //! The Base System opens a message with an `@<number>` line naming a face
 //! graphic; the rest goes through the shared text-code expander
 //! ([`crate::text_codes`]), which resolves value codes through the caller
-//! ([`display_text_with`]) and removes formatting codes.
+//! ([`display_text_with`]) and removes formatting codes. The window draws
+//! the expanded lines ([`display_lines_with`]), icons included.
 
-use crate::text_codes::expand;
+use crate::text_codes::{ExpandedText, expand};
 
 /// The message as plain display text: `\r\n` read as `\n`, a leading
 /// `@<digits>` face line removed, and formatting escapes stripped (ruby text
@@ -17,13 +18,42 @@ pub fn display_text(raw: &str) -> String {
 /// Like [`display_text`], with each value code `\name[arg]` replaced by
 /// `substitute(name, arg)` when that returns a value.
 pub fn display_text_with(raw: &str, substitute: impl Fn(&str, &str) -> Option<String>) -> String {
+    display_lines_with(raw, substitute).plain()
+}
+
+/// Like [`display_text_with`], as expanded lines: the text with its layout
+/// codes and icons ([`crate::text_codes::TextSpan`]).
+pub fn display_lines_with(
+    raw: &str,
+    substitute: impl Fn(&str, &str) -> Option<String>,
+) -> ExpandedText {
     let text = raw.replace("\r\n", "\n");
     let body = match text.split_once('\n') {
         Some((first, rest)) if is_face_line(first) => rest,
         None if is_face_line(&text) => "",
         _ => text.as_str(),
     };
-    expand(body, substitute).plain()
+    expand(body, substitute)
+}
+
+/// A message as the window shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ShownMessage {
+    /// The plain text ([`display_text_with`]).
+    pub text: String,
+    /// The expanded lines ([`display_lines_with`]), for the window.
+    pub lines: ExpandedText,
+}
+
+impl ShownMessage {
+    /// `raw` as shown, its value codes resolved by `substitute`.
+    pub fn new(raw: &str, substitute: impl Fn(&str, &str) -> Option<String>) -> Self {
+        let lines = display_lines_with(raw, substitute);
+        Self {
+            text: lines.plain(),
+            lines,
+        }
+    }
 }
 
 /// `@` followed by one or more ASCII digits and nothing else.

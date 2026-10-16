@@ -16,7 +16,14 @@
 //! - a line is aligned within the widest line: shifted by
 //!   `(widest - width) × align / 2`, align 0 left, 1 center, 2 right;
 //! - a character sits on the bottom of its line: smaller fonts are moved
-//!   down by `line height - font size`.
+//!   down by `line height - font size`;
+//! - an icon (`\i[n]`) goes through the characters' path
+//!   (then): its image size times the
+//!   `\isize` percentage (default 100) over 100, it raises the line's height
+//!   to its own, sits on the line's bottom (top at `pen y + line height -
+//!   height`), and moves the pen by its width less the letter
+//!   spacing. An icon whose image did not load is
+//!   skipped, pen and line unchanged.
 //!
 //! The built-in font has one 8 x 8 face. A font size draws it scaled by
 //! `size / 8` (at least 1), and fonts smaller than a glyph are laid out as
@@ -35,6 +42,8 @@ pub const DEFAULT_FONT_SIZE: i32 = 8;
 /// `Game.dat`; which setting text pictures use is open): the gap between
 /// dialog lines, [`crate::dialog::LINE_HEIGHT`] less a glyph.
 pub const DEFAULT_LINE_SPACING: i32 = 2;
+/// Icon size before any `\isize`, in percent of the image.
+pub const DEFAULT_ICON_SIZE: i32 = 100;
 /// Font sizes Game.exe accepts (version 2.20 and later, screen
 /// multiplier 1).
 const FONT_SIZES: std::ops::RangeInclusive<i32> = 4..=128;
@@ -50,10 +59,24 @@ pub struct PlacedGlyph {
     pub scale: u32,
 }
 
-/// A text laid out: its characters and its size.
+/// One icon placed by [`layout_with_icons`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlacedIcon {
+    /// The icon number (`BasicData/icon<id>.png`).
+    pub id: u32,
+    /// Top-left of the icon, relative to the text's top-left.
+    pub x: i32,
+    pub y: i32,
+    /// The size it is drawn at (the image's, scaled by `\isize`).
+    pub width: u32,
+    pub height: u32,
+}
+
+/// A text laid out: its characters, its icons and its size.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TextLayout {
     pub glyphs: Vec<PlacedGlyph>,
+    pub icons: Vec<PlacedIcon>,
     pub width: u32,
     pub height: u32,
 }
@@ -75,8 +98,10 @@ struct Pen {
     font: i32,
     letter_spacing: i32,
     line_spacing: Option<i32>,
-    /// The line's height so far: its largest font, or `\m`.
+    /// The line's height so far: its largest font or icon, or `\m`.
     line_height: i32,
+    /// `\isize`: icons' size in percent of their image.
+    icon_size: i32,
 }
 
 impl Pen {
@@ -87,8 +112,19 @@ impl Pen {
     }
 }
 
-/// Places every character of `text`.
+/// Places every character of `text`; its icons are skipped (see
+/// [`layout_with_icons`]).
 pub fn layout(text: &ExpandedText) -> TextLayout {
+    layout_with_icons(text, |_| None)
+}
+
+/// Places every character and icon of `text`. `icon_size` gives the image
+/// size of an icon, `None` when its image is missing (the icon is then
+/// skipped, as Game.exe skips icons it has no image of).
+pub fn layout_with_icons(
+    text: &ExpandedText,
+    icon_size: impl Fn(u32) -> Option<(u32, u32)>,
+) -> TextLayout {
     let mut pen = Pen {
         x: 0,
         y: 0,
@@ -96,10 +132,13 @@ pub fn layout(text: &ExpandedText) -> TextLayout {
         letter_spacing: 0,
         line_spacing: None,
         line_height: 0,
+        icon_size: DEFAULT_ICON_SIZE,
     };
     let mut extents = vec![LineExtent::default(); text.lines.len()];
-    // Pen positions and the line of each character, before alignment.
+    // Pen positions and the line of each character and icon, before
+    // alignment.
     let mut placed = Vec::new();
+    let mut placed_icons = Vec::new();
     for (index, (line, extent)) in text.lines.iter().zip(&mut extents).enumerate() {
         if index > 0 {
             let height = if pen.line_height == 0 {
@@ -136,6 +175,31 @@ pub fn layout(text: &ExpandedText) -> TextLayout {
                     }
                 }
                 TextSpan::Code(code) => apply(*code, &mut pen, extent),
+                &TextSpan::Icon(id) => {
+                    let Some(image) = icon_size(id) else {
+                        continue;
+                    };
+                    let (width, height) = (
+                        scaled(image.0, pen.icon_size),
+                        scaled(image.1, pen.icon_size),
+                    );
+                    pen.line_height = pen.line_height.max(height);
+                    placed_icons.push((
+                        index,
+                        PlacedIcon {
+                            id,
+                            x: pen.x,
+                            y: pen.y.saturating_add(pen.line_height - height),
+                            width: u32::try_from(width).unwrap_or(0),
+                            height: u32::try_from(height).unwrap_or(0),
+                        },
+                    ));
+                    pen.x = pen
+                        .x
+                        .saturating_add(width)
+                        .saturating_sub(pen.letter_spacing);
+                    pen.record(extent);
+                }
             }
         }
     }
@@ -146,24 +210,32 @@ pub fn layout(text: &ExpandedText) -> TextLayout {
         .max()
         .unwrap_or(0)
         .max(0);
+    // Each line is shifted within the widest.
+    let shift = |index: usize| {
+        let free = width.saturating_sub(extents[index].width);
+        match text.lines[index].align {
+            Align::Left => 0,
+            Align::Center => free / 2,
+            Align::Right => free,
+        }
+    };
     let glyphs = placed
         .into_iter()
-        .map(|(index, glyph)| {
-            let line = &text.lines[index];
-            let free = width.saturating_sub(extents[index].width);
-            let shift = match line.align {
-                Align::Left => 0,
-                Align::Center => free / 2,
-                Align::Right => free,
-            };
-            PlacedGlyph {
-                x: glyph.x.saturating_add(shift),
-                ..glyph
-            }
+        .map(|(index, glyph)| PlacedGlyph {
+            x: glyph.x.saturating_add(shift(index)),
+            ..glyph
+        })
+        .collect();
+    let icons = placed_icons
+        .into_iter()
+        .map(|(index, icon)| PlacedIcon {
+            x: icon.x.saturating_add(shift(index)),
+            ..icon
         })
         .collect();
     TextLayout {
         glyphs,
+        icons,
         width: u32::try_from(width).unwrap_or(0),
         height: u32::try_from(height).unwrap_or(0),
     }
@@ -195,7 +267,16 @@ fn apply(code: LayoutCode, pen: &mut Pen, extent: &mut LineExtent) {
             pen.record(extent);
             pen.y = pen.y.saturating_add(dy);
         }
+        LayoutCode::IconSize(percent) => pen.icon_size = percent,
     }
+}
+
+/// `size` pixels at `percent`, as Game.exe scales icons (`size × percent /
+/// 100`, toward zero). A negative percentage draws nothing here (Game.exe's
+/// negative sizes are not confirmed).
+fn scaled(size: u32, percent: i32) -> i32 {
+    let pixels = i64::from(size) * i64::from(percent.max(0)) / 100;
+    i32::try_from(pixels).unwrap_or(i32::MAX)
 }
 
 /// A font size as laid out: within Game.exe's sizes, and at least one
@@ -282,6 +363,57 @@ mod tests {
         let text = laid_out("abcd\\ax[0]x\n<R>y");
         assert_eq!(text.width, 32);
         assert_eq!(positions(&text)[4..], [('x', 0, 0), ('y', 24, 10)]);
+    }
+
+    /// Every icon is 12 x 12, as the Sample Game's, except icon 7 (missing).
+    fn with_icons(raw: &str) -> TextLayout {
+        let size = |id: u32| (id != 7).then_some((12, 12));
+        layout_with_icons(&expand(raw, |_, _| None), size)
+    }
+
+    #[test]
+    fn icons_advance_and_sit_on_the_line_bottom() {
+        // "A", the 12 x 12 book icon, then "B": the icon makes the line 12
+        // tall; "A" was placed while it was 8, "B" sits on the bottom.
+        let text = with_icons("A\\i[2]B\nC");
+        assert_eq!(positions(&text), [('A', 0, 0), ('B', 20, 4), ('C', 0, 14)]);
+        assert_eq!(
+            text.icons,
+            [PlacedIcon {
+                id: 2,
+                x: 8,
+                y: 0,
+                width: 12,
+                height: 12
+            }]
+        );
+        assert_eq!((text.width, text.height), (28, 22));
+        // Letter spacing shortens the icon's advance too; on a 16-pixel line
+        // the icon sits 4 pixels down.
+        let text = with_icons("\\f[16]\\-[2]A\\i[2]B");
+        assert_eq!(text.icons[0].x, 14);
+        assert_eq!(text.icons[0].y, 4);
+        assert_eq!(text.glyphs[1].x, 24);
+    }
+
+    #[test]
+    fn icon_size_scales_and_missing_icons_are_skipped() {
+        let text = with_icons("\\isize[50]\\i[2]a\\isize[200]\\i[3]");
+        let sizes: Vec<(i32, u32, u32)> = text
+            .icons
+            .iter()
+            .map(|i| (i.x, i.width, i.height))
+            .collect();
+        assert_eq!(sizes, [(0, 6, 6), (14, 24, 24)]);
+        assert_eq!(text.height, 24);
+        // No image: no icon, no advance.
+        let text = with_icons("a\\i[7]b");
+        assert_eq!((text.icons.len(), text.glyphs[1].x), (0, 8));
+        // Plain layout knows no icon images.
+        assert_eq!(laid_out("a\\i[2]b").icons, []);
+        // Icons are aligned with their line.
+        let text = with_icons("<R>\\i[2]\nabcd");
+        assert_eq!(text.icons[0].x, 20);
     }
 
     #[test]

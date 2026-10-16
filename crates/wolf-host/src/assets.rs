@@ -10,13 +10,13 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
 
-use wolf_core::{CommonEvents, Databases, SystemInfo};
+use wolf_core::{CommonEvents, Databases, SystemInfo, icon_file};
 use wolf_parsers::tileset::passability::{ALL_BLOCKED, STAR_ABOVE};
 use wolf_parsers::{
     WolfCommonEventData, WolfDatabase, WolfGameDat, WolfMap, WolfString, WolfTileSet,
     WolfTileSetData,
 };
-use wolf_render::{BASE_TILESET_COLUMNS, Color, Texture};
+use wolf_render::{BASE_TILESET_COLUMNS, Color, Texture, WindowSkin};
 
 use crate::files::{GameFiles, data_path, join};
 
@@ -612,6 +612,46 @@ pub fn load_shadow_textures(data: &dyn GameFiles, databases: &Databases) -> Vec<
             load_picture_texture(data, file)
         })
         .collect()
+}
+
+/// System database type "Window Images": Data 0 the message
+/// continue icon, Data 1 the choice window, Data 2 the choice cursor; field
+/// 0 the file, field 1 the vertical divisions.
+const WINDOW_IMAGES_TYPE: usize = 10;
+const CHOICE_WINDOW_ROW: usize = 1;
+const CHOICE_CURSOR_ROW: usize = 2;
+
+/// The window images of `databases`' system database, as the choice window
+/// loads them ((10, 1)` and `(10, 2)`, the cursor's
+/// divisions (10, 2, 1)`, at least 1); an empty name or an image
+/// that does not load leaves the window drawn without it.
+pub fn load_window_skin(data: &dyn GameFiles, databases: &Databases) -> WindowSkin {
+    let Some(images) = databases
+        .system
+        .as_ref()
+        .and_then(|db| db.types.get(WINDOW_IMAGES_TYPE))
+    else {
+        return WindowSkin::default();
+    };
+    let image = |row| {
+        let file = images.get_string(row, 0).filter(|file| !file.is_empty())?;
+        load_picture_texture(data, file)
+    };
+    WindowSkin {
+        window: image(CHOICE_WINDOW_ROW),
+        cursor: image(CHOICE_CURSOR_ROW),
+        cursor_frames: images
+            .get_int(CHOICE_CURSOR_ROW, 1)
+            .and_then(|frames| u32::try_from(frames).ok())
+            .unwrap_or(1)
+            .max(1),
+    }
+}
+
+/// The image of icon `id`, `BasicData/icon<id>.png` (at least 3 digits); `None` when it does not load, and Game.exe then
+/// draws no icon.
+pub fn load_icon_texture(data: &dyn GameFiles, id: u32) -> Option<Texture> {
+    load_picture_texture(data, &icon_file(id))
 }
 
 /// Where a new game starts: the map ID and tile of the system database's

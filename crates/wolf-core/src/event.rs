@@ -18,6 +18,7 @@ use crate::interpreter::{
     ControlInput, EventInterpreter, EventWorld, InterpreterSignal, UnsupportedCommand,
 };
 use crate::map_info::{CharacterInfo, EventInfo, MapInfo};
+use crate::message::ShownMessage;
 use crate::parallel::{
     NO_MAP_EVENT, ParallelCommonEvents, ParallelMapEvents, ParallelPage, trigger_scope,
 };
@@ -210,6 +211,11 @@ impl EventRunner {
     /// The message shown by the running event, if any.
     pub fn message(&self) -> Option<&str> {
         self.interpreter.message()
+    }
+
+    /// [`Self::message`] with its expanded lines, for the message window.
+    pub fn shown_message(&self) -> Option<&ShownMessage> {
+        self.interpreter.shown_message()
     }
 
     /// The sound effects requested since the last call: the main event's,

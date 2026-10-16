@@ -424,7 +424,7 @@ mod tests {
         assert_eq!(host.events.message(), Some("Yuichi\n  Hi!"));
         host.render();
         let border = host.framebuffer.get_pixel(4, 194);
-        assert_eq!(border, Some(wolf_render::dialog::DIALOG_BORDER));
+        assert_eq!(border, Some(wolf_render::dialog::WINDOW_OUTER));
 
         // Movement is locked while the message is up.
         walk(&mut host, Direction::Right, 20);
@@ -610,10 +610,64 @@ mod tests {
         assert!(host.events.interpreter.choices().is_some());
         host.render();
         // Message window at y 194; the 2-row choice window ends 2 px above.
-        let border = wolf_render::dialog::DIALOG_BORDER;
+        let border = wolf_render::dialog::WINDOW_OUTER;
         assert_eq!(host.framebuffer.get_pixel(4, 194), Some(border));
         assert_eq!(host.framebuffer.get_pixel(315, 191), Some(border));
         assert_eq!(host.framebuffer.get_pixel(315, 160), Some(border));
+    }
+
+    /// The Sample Game's windows: the choice window and cursor
+    /// images of `SysDataBase` type 10, and `SampleMapA`'s icon showcase drawn
+    /// with its 12 x 12 icons.
+    #[test]
+    fn sample_game_windows_draw_their_images_and_icons() {
+        let Some(mut host) = sample_host() else {
+            return;
+        };
+        let size = |texture: Option<&Texture>| texture.map(|t| (t.width, t.height));
+        assert_eq!(size(host.window_skin.window.as_ref()), Some((18, 18)));
+        assert_eq!(size(host.window_skin.cursor.as_ref()), Some((12, 12)));
+        assert_eq!(host.window_skin.cursor_frames, 1);
+        let raw = host
+            .map
+            .events
+            .iter()
+            .flat_map(|event| &event.pages)
+            .flat_map(|page| &page.commands)
+            .filter(|command| command.command_type == 101)
+            .filter_map(|command| command.str_args.first())
+            .map(WolfString::as_str)
+            .find(|text| text.contains("0-9 \\i[0]\\i[1]"))
+            .expect("the icon showcase")
+            .to_owned();
+        let message = wolf_core::message::ShownMessage::new(&raw, |_, _| None);
+        host.load_icons(&message.lines);
+        for id in 0..10 {
+            assert_eq!(size(host.icon_textures.get(&id)), Some((12, 12)), "{id}");
+        }
+        // Icon 0 is drawn as its image, after "0-9 " on the first line.
+        let icons = &host.icon_textures;
+        let icon_size = |id| wolf_render::picture::icon_size(icons, id);
+        let layout = wolf_render::DialogLayout::new(320, 240, &message.lines, icon_size).unwrap();
+        let first = layout.text.icons[0];
+        assert_eq!((first.id, first.x, first.y), (0, 32, 0));
+        let mut fb = wolf_render::FrameBuffer::new(320, 240);
+        let style = wolf_render::WindowStyle {
+            skin: &host.window_skin,
+            icons,
+        };
+        wolf_render::render_dialog(&mut fb, &message.lines, false, style);
+        let image = &icons[&0];
+        let origin = (layout.x + 6 + 32, layout.y + 7);
+        let mut opaque = 0;
+        for (index, &color) in (0u32..).zip(&image.pixels) {
+            let (x, y) = (index % 12, index / 12);
+            if color.a == 255 {
+                assert_eq!(fb.get_pixel(origin.0 + x, origin.1 + y), Some(color));
+                opaque += 1;
+            }
+        }
+        assert!(opaque > 0);
     }
 
     /// Runs `commands` as a map event until it ends, confirming every

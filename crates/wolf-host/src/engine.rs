@@ -11,18 +11,19 @@ use wolf_core::picture::{Metrics, PictureMetrics, PictureSource};
 use wolf_core::{
     AudioEngine, AudioMixer, Direction, EventRunner, ExpandedText, InputSnapshot,
     InterpreterSignal, MapCollision, NullAudio, Player, SYSTEM_WINDOW_ACTIVE, SaveFiles, Saves,
-    StepUnit, StringHost, StringServices, TextInputAnswer, UnsupportedCommand,
+    StepUnit, StringHost, StringServices, TextInputAnswer, TextSpan, UnsupportedCommand,
 };
 use wolf_parsers::{WolfMap, WolfTileSet};
 use wolf_render::{
-    Camera2D, Color, FrameBuffer, RenderEntity, Scene, Shadow, Texture, TileMapView,
-    apply_map_zoom, apply_rule_transition, apply_screen_flash, apply_screen_tone, apply_transition,
-    event_entities, render_choices, render_dialog, render_pictures, render_scene,
-    render_text_entry,
+    Camera2D, Color, CursorLook, CursorPulse, FrameBuffer, RenderEntity, Scene, Shadow, Texture,
+    TileMapView, WindowSkin, WindowStyle, apply_map_zoom, apply_rule_transition,
+    apply_screen_flash, apply_screen_tone, apply_transition, event_entities, render_choices,
+    render_dialog, render_pictures, render_scene, render_text_entry,
 };
 
 use crate::assets::{
-    AssetLoader, LoadedGame, MapAssets, load_picture_texture, load_shadow_textures,
+    AssetLoader, LoadedGame, MapAssets, load_icon_texture, load_picture_texture,
+    load_shadow_textures, load_window_skin,
 };
 use crate::files::GameFiles;
 use crate::text_entry::{EntryKey, TextEntry};
@@ -31,6 +32,10 @@ use crate::text_entry::{EntryKey, TextEntry};
 pub const TICKS_PER_AUTOTILE_FRAME: u32 = 16;
 /// Ticks the message window's continue marker stays shown, then hidden.
 pub const TICKS_PER_INDICATOR_BLINK: u64 = 30;
+/// System variable 22 "Choice Cursor Blend Mode (0: Normal / 1: Add)"
+/// (stores it clamped to `0..=3`; the choice
+/// window adds the cursor when it is not 0).
+pub const SYSTEM_CURSOR_BLEND: u32 = 22;
 
 /// Where [`EngineHost`] sends its warnings (skipped commands, missing
 /// images, failed transfers), one message at a time, without the
@@ -58,6 +63,23 @@ pub enum TransferError {
 struct FileMetrics {
     files: Option<Rc<dyn GameFiles>>,
     image_sizes: RefCell<HashMap<String, Option<(u32, u32)>>>,
+    icon_sizes: RefCell<HashMap<u32, Option<(u32, u32)>>>,
+}
+
+impl FileMetrics {
+    /// The image size of icon `id`, read once.
+    fn icon_size(&self, id: u32) -> Option<(u32, u32)> {
+        if let Some(&size) = self.icon_sizes.borrow().get(&id) {
+            return size;
+        }
+        let size = self
+            .files
+            .as_deref()
+            .and_then(|files| load_icon_texture(files, id))
+            .map(|texture| (texture.width, texture.height));
+        self.icon_sizes.borrow_mut().insert(id, size);
+        size
+    }
 }
 
 impl PictureMetrics for FileMetrics {
@@ -75,8 +97,19 @@ impl PictureMetrics for FileMetrics {
     }
 
     fn text_size(&self, text: &ExpandedText) -> (u32, u32) {
-        wolf_render::picture::text_size(text)
+        wolf_render::picture::text_size(text, |id| self.icon_size(id))
     }
+}
+
+/// The icon numbers of `text` (`\i[n]`), in order.
+fn icon_ids(text: &ExpandedText) -> impl Iterator<Item = u32> + '_ {
+    text.lines
+        .iter()
+        .flat_map(|line| &line.spans)
+        .filter_map(|span| match span {
+            &TextSpan::Icon(id) => Some(id),
+            _ => None,
+        })
 }
 
 /// All game state of the vertical slice. Hosts set [`EngineHost::input`],
@@ -125,6 +158,14 @@ pub struct EngineHost {
     pub picture_textures: HashMap<String, Texture>,
     /// Picture files that failed to load, so they are tried once.
     missing_pictures: HashSet<String>,
+    /// The message and choice windows' images (`SysDataBase` type 10).
+    pub window_skin: WindowSkin,
+    /// The choice cursor's pulse, stepped every tick.
+    cursor_pulse: CursorPulse,
+    /// Icon images (`\i[n]`) of the texts shown so far, by icon number.
+    pub icon_textures: HashMap<u32, Texture>,
+    /// Icons whose image failed to load, so they are tried once.
+    missing_icons: HashSet<u32>,
     /// Every command events skipped, in the order first met; each is also
     /// warned of once.
     pub skipped: Vec<UnsupportedCommand>,
@@ -177,6 +218,10 @@ impl EngineHost {
             mixer: AudioMixer::new(),
             picture_textures: HashMap::new(),
             missing_pictures: HashSet::new(),
+            window_skin: WindowSkin::default(),
+            cursor_pulse: CursorPulse::default(),
+            icon_textures: HashMap::new(),
+            missing_icons: HashSet::new(),
             skipped: Vec::new(),
             warn: Box::new(warn_to_stderr),
             text_input_answer: None,
@@ -197,7 +242,11 @@ impl EngineHost {
         host.events.world.metrics = Metrics::new(Rc::new(FileMetrics {
             files: host.files.clone(),
             image_sizes: RefCell::new(HashMap::new()),
+            icon_sizes: RefCell::new(HashMap::new()),
         }));
+        if let Some(files) = host.files.as_deref() {
+            host.window_skin = load_window_skin(files, &host.events.world.databases);
+        }
         if loaded.system_info.shadows
             && let Some(files) = host.files.as_deref()
         {
@@ -278,6 +327,10 @@ impl EngineHost {
             self.skipped.push(command);
         }
         self.load_picture_textures();
+        self.load_shown_icons();
+        // The choice window's update runs every frame (from the
+        // main loop), shown or not.
+        self.cursor_pulse.step(self.window_skin.cursor_frames);
         self.update_camera();
     }
 
@@ -434,6 +487,63 @@ impl EngineHost {
         }
     }
 
+    /// Loads the icons of the message and the text pictures shown.
+    fn load_shown_icons(&mut self) {
+        let message = self.events.shown_message().map(|message| &message.lines);
+        let pictures = self
+            .events
+            .world
+            .pictures
+            .iter()
+            .filter_map(|(_, picture)| match &picture.source {
+                PictureSource::Text(text) => Some(text),
+                _ => None,
+            });
+        let ids: Vec<u32> = message
+            .into_iter()
+            .chain(pictures)
+            .flat_map(icon_ids)
+            .collect();
+        self.load_icon_ids(ids);
+    }
+
+    /// Loads the image of every icon of `text` not loaded or tried yet.
+    pub fn load_icons(&mut self, text: &ExpandedText) {
+        let ids: Vec<u32> = icon_ids(text).collect();
+        self.load_icon_ids(ids);
+    }
+
+    fn load_icon_ids(&mut self, ids: Vec<u32>) {
+        let Some(files) = self.files.as_deref() else {
+            return;
+        };
+        for id in ids {
+            if self.icon_textures.contains_key(&id) || self.missing_icons.contains(&id) {
+                continue;
+            }
+            match load_icon_texture(files, id) {
+                Some(texture) => {
+                    self.icon_textures.insert(id, texture);
+                }
+                None => {
+                    (self.warn)(&format!("icon {id} not found"));
+                    self.missing_icons.insert(id);
+                }
+            }
+        }
+    }
+
+    /// How the choice cursor is drawn this frame.
+    fn cursor_look(&self) -> CursorLook {
+        let frames = self.window_skin.cursor_frames;
+        let blend = self.events.world.variables.system_var(SYSTEM_CURSOR_BLEND);
+        CursorLook {
+            opacity: self.cursor_pulse.opacity(),
+            frame: self.cursor_pulse.frame(frames),
+            additive: blend != 0,
+        }
+    }
+
     /// Moves the player to `(x, y)` on map `map_id`, loading the map with its
     /// tileset and images from [`Self::files`]. On error nothing changes.
     pub fn transfer(&mut self, map_id: u32, x: i32, y: i32) -> Result<(), TransferError> {
@@ -581,6 +691,7 @@ impl EngineHost {
             &mut self.framebuffer,
             &self.events.world.pictures,
             &self.picture_textures,
+            &self.icon_textures,
             scroll,
         );
         if let Some((color, alpha)) = self.events.world.screen_tone.flash_overlay() {
@@ -604,12 +715,22 @@ impl EngineHost {
                 None => apply_transition(&mut self.framebuffer, frozen, overlay.alpha),
             }
         }
-        let message = self.events.message();
+        let look = self.cursor_look();
+        let message = self.events.shown_message().map(|message| &message.lines);
         let choices = self.events.interpreter.choices();
+        let style = WindowStyle {
+            skin: &self.window_skin,
+            icons: &self.icon_textures,
+        };
         if let Some(text) = message {
             // The continue marker only blinks while the message waits alone.
             let blink = (self.tick_count / TICKS_PER_INDICATOR_BLINK).is_multiple_of(2);
-            render_dialog(&mut self.framebuffer, text, blink && choices.is_none());
+            render_dialog(
+                &mut self.framebuffer,
+                text,
+                blink && choices.is_none(),
+                style,
+            );
         }
         if let Some(prompt) = choices {
             render_choices(
@@ -617,6 +738,8 @@ impl EngineHost {
                 &prompt.options,
                 prompt.cursor,
                 message,
+                style,
+                look,
             );
         }
         if let Some(entry) = &self.text_entry {
@@ -632,6 +755,7 @@ impl EngineHost {
                 entry.text(),
                 entry.cursor(),
                 blink,
+                &self.window_skin,
             );
         }
     }
