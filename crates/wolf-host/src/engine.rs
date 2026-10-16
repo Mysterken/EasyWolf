@@ -25,7 +25,7 @@ use wolf_render::{
     ContinueIconState, ContinueLook, CursorLook, CursorPulse, FrameBuffer, InlineImages,
     RenderEntity, Scene, Shadow, Texture, TileMapView, WindowSkin, WindowStyle, apply_map_zoom,
     apply_rule_transition, apply_screen_flash, apply_screen_tone, apply_transition, event_entities,
-    render_choices, render_dialog, render_pictures, render_scene, render_text_entry,
+    render_choices, render_message, render_pictures, render_scene, render_text_entry,
 };
 
 use crate::assets::{
@@ -840,20 +840,28 @@ impl EngineHost {
         let look = self.choice_look();
         let placement = self.choice_placement();
         let continue_look = self.continue_look();
-        let message = self.events.shown_message().map(|message| &message.lines);
+        let message = self.events.shown_message();
         let choices = self.events.interpreter.choices();
         let style = WindowStyle {
             skin: &self.window_skin,
             images: &self.inline_images,
         };
-        if let Some(text) = message {
+        if let Some(message) = message {
             // The continue icon shows while the message waits alone for
-            // the confirm key; without Text_Pause
-            // the engine's triangle blinks instead.
+            // the confirm key: at a `\!` or once
+            // all is shown; without Text_Pause the engine's
+            // triangle blinks instead.
             let blink = self.window_skin.pause.is_some()
                 || (self.tick_count / TICKS_PER_INDICATOR_BLINK).is_multiple_of(2);
-            let waiting = (blink && choices.is_none()).then_some(continue_look);
-            render_dialog(&mut self.framebuffer, text, waiting, style);
+            let waiting =
+                (blink && choices.is_none() && message.waits_for_key()).then_some(continue_look);
+            render_message(
+                &mut self.framebuffer,
+                &message.lines,
+                message.shown_controls(),
+                waiting,
+                style,
+            );
         }
         if let Some(prompt) = choices {
             render_choices(

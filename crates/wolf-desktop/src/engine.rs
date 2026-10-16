@@ -1636,6 +1636,58 @@ mod tests {
     }
 
     #[test]
+    fn sample_game_professor_message_controls() {
+        // SampleMapA "Professor" (event 7) lines 53, 55 and 56: `\!` stops
+        // the message until confirm; line 55's `\.`s wait and its `\^`
+        // closes it without a key, on to line 56.
+        let Some(mut host) = sample_host() else {
+            return;
+        };
+        for _ in 0..10 {
+            host.step();
+        }
+        let professor = host.map.events.iter().find(|e| e.id == 7).unwrap();
+        let lines: Vec<EventCommand> = [53, 55, 56]
+            .iter()
+            .map(|&i| professor.pages[0].commands[i].clone())
+            .collect();
+        let scope = wolf_core::EventScope {
+            map_id: host.events.map_id,
+            event_id: 999,
+        };
+        host.events.interpreter.start(scope, &lines);
+        host.step();
+        let shown = |host: &EngineHost| {
+            let message = host.events.shown_message().unwrap();
+            (message.shown_controls(), message.waits_for_key())
+        };
+        assert!(host.events.message().unwrap().ends_with("Like this."));
+        assert_eq!(shown(&host), (Some(0), true), "stopped at \\!");
+        for _ in 0..30 {
+            host.step();
+        }
+        assert_eq!(shown(&host), (Some(0), true), "until confirm");
+        press_action(&mut host);
+        assert_eq!(shown(&host), (None, true), "all shown");
+        press_action(&mut host);
+        assert_eq!(host.events.message(), Some("Professor Rocks!"));
+        let mut steps = 0;
+        while host.events.message() == Some("Professor Rocks!") {
+            host.step();
+            steps += 1;
+            assert!(steps < 200, "closes by itself");
+        }
+        assert!(steps > 5 * 16, "five 1/4-second waits: {steps}");
+        // The event goes on with line 56 on the next tick.
+        host.step();
+        assert!(
+            host.events
+                .message()
+                .is_some_and(|m| m.starts_with("Well, you get the idea."))
+        );
+    }
+
+    #[test]
     fn sample_game_taiga_switches_pixel_movement_on() {
         // SampleMapA event 19 "Taiga" (11, 20): the first choice turns CE 39
         // "■Switch Pixel Movement" on. Its parallel loop disables the

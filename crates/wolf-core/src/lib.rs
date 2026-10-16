@@ -67,7 +67,8 @@ pub use string_command::{
 };
 pub use system_info::{GAME_EXE_VERSION, SYSTEM_WINDOW_ACTIVE, SystemInfo};
 pub use text_codes::{
-    Align, ExpandedText, InlineImage, LayoutCode, MAX_ICON_ID, TextLine, TextSpan, icon_file,
+    Align, DialogControl, ExpandedText, InlineImage, LayoutCode, MAX_ICON_ID, TextLine, TextSpan,
+    icon_file,
 };
 pub use transition::{ScreenCapture, ScreenTransition, Transition, TransitionOverlay};
 pub use variables::{CommonSelf, CommonSelves, EventScope, VarRef, VariableStore};

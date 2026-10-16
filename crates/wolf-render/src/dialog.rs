@@ -19,7 +19,9 @@
 //! box and fade ([`ChoiceFade`]).
 
 use wolf_core::picture::BlendMode;
-use wolf_core::text_codes::{ExpandedText, InlineImage, LayoutCode, TextLine, TextSpan};
+use wolf_core::text_codes::{
+    DialogControl, ExpandedText, InlineImage, LayoutCode, TextLine, TextSpan,
+};
 
 use crate::color::Color;
 use crate::font::{GLYPH_SIZE, draw_char, draw_text};
@@ -350,6 +352,8 @@ enum Piece {
     Image(InlineImage, u32),
     /// `\isize`, no width.
     IconSize(i32),
+    /// A message control, no width.
+    Control(DialogControl),
 }
 
 impl Piece {
@@ -357,7 +361,7 @@ impl Piece {
         match self {
             Self::Char(_) => GLYPH_SIZE,
             Self::Image(_, width) => *width,
-            Self::IconSize(_) => 0,
+            Self::IconSize(_) | Self::Control(_) => 0,
         }
     }
 }
@@ -377,7 +381,10 @@ fn wrap_lines(
         let mut pieces = Vec::new();
         for span in &line.spans {
             match span {
-                TextSpan::Text(text) => pieces.extend(text.chars().map(Piece::Char)),
+                TextSpan::Text(text) | TextSpan::Ruby { base: text, .. } => {
+                    pieces.extend(text.chars().map(Piece::Char));
+                }
+                &TextSpan::Control(control) => pieces.push(Piece::Control(control)),
                 TextSpan::Image(image) => {
                     if let Some((w, _)) = image_size(image) {
                         let scaled = i64::from(w) * i64::from(percent.max(0)) / 100;
@@ -443,6 +450,7 @@ fn text_line(row: &[Piece]) -> TextLine {
             }
             Piece::Image(ref image, _) => line.spans.push(TextSpan::Image(image.clone())),
             Piece::IconSize(size) => line.spans.push(TextSpan::Code(LayoutCode::IconSize(size))),
+            Piece::Control(control) => line.spans.push(TextSpan::Control(control)),
         }
     }
     line
@@ -472,6 +480,18 @@ pub fn render_dialog(
     waiting: Option<ContinueLook>,
     style: WindowStyle<'_>,
 ) {
+    render_message(dest, text, None, waiting, style);
+}
+
+/// [`render_dialog`] with the text shown only up to message control
+/// `shown` (`None`: all of it), where the message's display stops. The window keeps the size of the whole text.
+pub fn render_message(
+    dest: &mut FrameBuffer,
+    text: &ExpandedText,
+    shown: Option<usize>,
+    waiting: Option<ContinueLook>,
+    style: WindowStyle<'_>,
+) {
     let images = style.images;
     let Some(layout) = DialogLayout::new(dest.width, dest.height, text, |image| {
         image_size(images, image)
@@ -487,7 +507,8 @@ pub fn render_dialog(
 
     let padding = to_i32(DIALOG_PADDING);
     let (text_x, text_y) = (x + padding, y + padding + 1);
-    for icon in &layout.text.images {
+    let (glyphs, icons) = layout.text.shown(shown);
+    for icon in icons {
         if let Some(texture) = images.get(&icon.image) {
             let (left, top) = (text_x + icon.x, text_y + icon.y);
             texture.blit_rect_stretched(
@@ -503,7 +524,7 @@ pub fn render_dialog(
             );
         }
     }
-    for glyph in &layout.text.glyphs {
+    for glyph in glyphs {
         draw_char(
             dest,
             text_x + glyph.x,
