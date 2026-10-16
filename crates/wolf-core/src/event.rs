@@ -962,6 +962,14 @@ impl EventRunner {
             player.reset_animation();
             return;
         }
+        // A transition that holds the events holds the hero's walking and action key too.
+        if self
+            .world
+            .screen_transition
+            .holds_events(&self.world.transition)
+        {
+            return;
+        }
         // Directions and the action key command 126 disabled for movement
         // do nothing: no step, no turn (`0x9d6bff`..), no check. A diagonal keeps its enabled part (..).
         let movement = self.world.key_permissions.movement;
@@ -2297,6 +2305,7 @@ mod tests {
             x: 12,
             y: 24,
             flags: 16,
+            direction: None,
         };
         assert_eq!(signals, vec![expected]);
         assert_eq!((player.tile_y, player.is_moving), (3, false));
@@ -2727,6 +2736,7 @@ mod tests {
                 x: 7,
                 y: 2,
                 flags: 0,
+                direction: None,
             })
         );
         assert_eq!(

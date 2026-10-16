@@ -483,6 +483,41 @@ mod tests {
     }
 
     #[test]
+    fn transfers_with_a_fade_pass_through_the_cleared_screen() {
+        // Command 130 mode 2 (flags 32, the Dungeon Door's): the frame shown
+        // fades out over the cleared screen while the event waits, then the
+        // cleared screen fades out over the new map.
+        let mut host = fixture_host();
+        let mut fade = transfer_command(0, 3, 4);
+        fade.int_args[4] = 32;
+        fade.int_args.push(8);
+        add_script(&mut host, 10, 10, 1, vec![fade, message_command("after")]);
+        host.events.world.transition = wolf_core::Transition {
+            image: None,
+            frames: 4,
+            wait: false,
+        };
+        let red = Color::rgb(255, 0, 0);
+        host.framebuffer.clear(red);
+        let mut frames = Vec::new();
+        for _ in 0..8 {
+            host.step();
+            host.render();
+            let pixel = host.framebuffer.get_pixel(0, 0).unwrap();
+            frames.push((pixel.r, host.events.message().is_some()));
+        }
+        assert_eq!((host.player.tile_x, host.player.tile_y), (3, 4));
+        assert_eq!(host.player.facing, Direction::Up, "int_args[5] = 8");
+        // Red over black at 2/4, 1/4, 0/4; then black over the map at
+        // 4/4, 2/4, 1/4, 0/4. The message waits for the first run.
+        let reds: Vec<u8> = frames.iter().map(|&(r, _)| r).collect();
+        assert_eq!(&reds[..4], [127, 63, 0, 0]);
+        let shown: Vec<bool> = frames.iter().map(|&(_, shown)| shown).collect();
+        assert_eq!(shown, [false, false, false, false, true, true, true, true]);
+        assert!(!host.events.world.screen_transition.is_running());
+    }
+
+    #[test]
     fn touch_transfer_events_move_the_player() {
         let mut host = fixture_host();
         // The blank project starts at (0, 0); walk up from mid-map.
@@ -532,6 +567,29 @@ mod tests {
             host.event_textures
                 .contains_key("CharaChip/Animal_Dog1_pochi.png")
         );
+        // Mode 1 (flags 16): SampleMapA fades out over SampleMapB, in CE
+        // 48's 10 frames with "(Wait)" (line 162), which hold the hero.
+        let screen = &host.events.world.screen_transition;
+        assert!(screen.is_running() && !screen.hides_scene());
+        assert_eq!(
+            (
+                host.events.world.transition.frames,
+                host.events.world.transition.wait
+            ),
+            (10, true)
+        );
+        let mut held = 0;
+        while host.events.world.screen_transition.is_running() {
+            host.input = InputSnapshot {
+                down: true,
+                ..InputSnapshot::default()
+            };
+            host.step();
+            assert_eq!(host.player.tile_y, 24, "held");
+            held += 1;
+        }
+        host.input = InputSnapshot::default();
+        assert!(held < 10, "{held}");
         // "Transfer to A" at (11, 26) covers x 9..=13 of row 26.
         walk(&mut host, Direction::Down, 2 * DEFAULT_WALK_TICKS + 2);
         assert_eq!(

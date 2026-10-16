@@ -16,7 +16,7 @@ use wolf_core::system_info::{
 use wolf_core::{
     AudioEngine, AudioMixer, Direction, EventRunner, ExpandedText, InlineImage, InputSnapshot,
     InterpreterSignal, MapCollision, NullAudio, Player, SYSTEM_WINDOW_ACTIVE, SaveFiles, Saves,
-    StepUnit, StringHost, StringServices, SystemInfo, TextInputAnswer, TextSpan,
+    ScreenCapture, StepUnit, StringHost, StringServices, SystemInfo, TextInputAnswer, TextSpan,
     UnsupportedCommand,
 };
 use wolf_parsers::{WolfMap, WolfTileSet};
@@ -328,15 +328,21 @@ impl EngineHost {
             .events
             .tick(&mut self.player, &input, &self.map.events, &world);
         match signal {
+            // The interpreter started the transfer's transition;
+            // the frame shown before the move is copied below.
             Some(InterpreterSignal::MapTransfer {
                 target: TRANSFER_TARGET_HERO,
                 map_id,
                 x,
                 y,
+                direction,
                 ..
             }) => {
                 if let Err(error) = self.transfer(map_id, x, y) {
                     (self.warn)(&format!("map transfer skipped: {error:?}"));
+                }
+                if let Some(facing) = direction.and_then(Direction::from_numpad) {
+                    self.player.facing = facing;
                 }
             }
             // Command 220 loaded a save: the hero goes where it was saved.
@@ -477,14 +483,46 @@ impl EngineHost {
         }
     }
 
+    /// Commands 130 and 162: the frozen frame fades out over
+    /// the framebuffer, evenly or through command 160's rule image.
+    fn draw_transition(&mut self) {
+        let (Some(overlay), Some(frozen)) = (
+            self.events.world.screen_transition.overlay(),
+            &self.frozen_frame,
+        ) else {
+            return;
+        };
+        let images = &self.transition_images;
+        let rule = overlay
+            .image
+            .and_then(|row| self.events.world.transition_image_file(row))
+            .and_then(|file| images.get(&file)?.as_ref());
+        match rule {
+            Some(rule) => {
+                apply_rule_transition(&mut self.framebuffer, frozen, rule, overlay.alpha);
+            }
+            None => apply_transition(&mut self.framebuffer, frozen, overlay.alpha),
+        }
+    }
+
     /// Keeps the frame last drawn when the screen freezes (Game.exe copies
     /// the screen), until the transition that follows ends.
+    /// Command 130 copies the frame shown at its start, and mode 2's second
+    /// run the cleared screen.
     fn capture_frozen_frame(&mut self) {
-        let screen = &self.events.world.screen_transition;
-        if !screen.frozen && !screen.is_running() {
-            self.frozen_frame = None;
-        } else if self.frozen_frame.is_none() {
-            self.frozen_frame = Some(self.framebuffer.clone());
+        let screen = &mut self.events.world.screen_transition;
+        match screen.take_capture() {
+            Some(ScreenCapture::Shown) => self.frozen_frame = Some(self.framebuffer.clone()),
+            Some(ScreenCapture::Cleared) => {
+                let mut cleared = self.framebuffer.clone();
+                cleared.clear(self.clear_color);
+                self.frozen_frame = Some(cleared);
+            }
+            None if !screen.frozen && !screen.is_running() => self.frozen_frame = None,
+            None if self.frozen_frame.is_none() => {
+                self.frozen_frame = Some(self.framebuffer.clone());
+            }
+            None => {}
         }
     }
 
@@ -725,6 +763,14 @@ impl EngineHost {
             self.framebuffer.clone_from(frozen);
             return;
         }
+        // Command 130 mode 2's first run: nothing but the
+        // transition, over the cleared screen (the engine's clear color;
+        // provisional, Game.exe's clear was not confirmed).
+        if self.events.world.screen_transition.hides_scene() {
+            self.framebuffer.clear(self.clear_color);
+            self.draw_transition();
+            return;
+        }
         let events = &self.events;
         let mut entities = event_entities(
             &self.map.events,
@@ -790,24 +836,7 @@ impl EngineHost {
         if let Some((color, alpha)) = self.events.world.screen_tone.flash_overlay() {
             apply_screen_flash(&mut self.framebuffer, color, alpha);
         }
-        // Command 162: the frozen frame fades out over the
-        // scene, evenly or through command 160's rule image.
-        if let (Some(overlay), Some(frozen)) = (
-            self.events.world.screen_transition.overlay(),
-            &self.frozen_frame,
-        ) {
-            let images = &self.transition_images;
-            let rule = overlay
-                .image
-                .and_then(|row| self.events.world.transition_image_file(row))
-                .and_then(|file| images.get(&file)?.as_ref());
-            match rule {
-                Some(rule) => {
-                    apply_rule_transition(&mut self.framebuffer, frozen, rule, overlay.alpha);
-                }
-                None => apply_transition(&mut self.framebuffer, frozen, overlay.alpha),
-            }
-        }
+        self.draw_transition();
         let look = self.choice_look();
         let placement = self.choice_placement();
         let continue_look = self.continue_look();

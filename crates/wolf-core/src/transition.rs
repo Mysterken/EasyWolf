@@ -68,12 +68,33 @@ const COUNTDOWN_FLOOR: i32 = -10;
 ///   162 of `n` frames draws `n - 1` blended frames and ends on the
 ///   `n`-th, counting its own.
 /// - While a transition draws and command 160 asked to wait,
-///   every event interpreter idles.
+///   every event interpreter idles, and the hero neither
+///   walks nor checks the action key.
+/// - Command 130 with transition mode 1 or 2 copies
+///   the screen and starts drawing as 162 does, unless a transition draws.
+///   Mode 2 also sets ("fade"): the run hides the scene
+///   (only the transition is drawn, over the cleared screen)
+///   and holds events and the hero like "(Wait)". When it ends, the flag clears, the cleared screen is copied and a
+///   second run of the same length fades it out over the new map.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ScreenTransition {
     /// "Prepare Transition": the screen shows the frame frozen by 161.
     pub frozen: bool,
+    /// Command 130 mode 2: the first of two runs is drawing.
+    map_transfer_wait: bool,
+    /// What the host must copy into the frozen frame this frame.
+    capture: Option<ScreenCapture>,
     run: Option<TransitionRun>,
+}
+
+/// A copy of the screen the transition object takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScreenCapture {
+    /// The frame last shown (command 130's start).
+    Shown,
+    /// The cleared screen, with nothing drawn (command 130 mode 2's second
+    /// run).
+    Cleared,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,13 +150,42 @@ impl ScreenTransition {
         self.run.is_some()
     }
 
-    /// Whether event interpreters idle this frame: a transition draws and
-    /// command 160 set "(Wait)".
-    pub fn holds_events(&self, settings: &Transition) -> bool {
-        settings.wait && self.is_running()
+    /// Command 130 with transition mode 1 (`wait` false) or 2 (`wait`
+    /// true), with the settings of command 160. Mode 2's flag is set even
+    /// while a transition draws; then nothing else changes.
+    pub fn start_map_transfer(&mut self, settings: &Transition, wait: bool) {
+        self.map_transfer_wait |= wait;
+        if self.run.is_some() {
+            return;
+        }
+        self.frozen = false;
+        self.capture = Some(ScreenCapture::Shown);
+        self.run = Some(TransitionRun {
+            remaining: settings.frames,
+            drawn: settings.frames,
+            total: settings.frames,
+            image: settings.image,
+        });
     }
 
-    /// One frame: the countdown, then the draw's end test.
+    /// Whether event interpreters idle this frame: a transition draws and
+    /// command 160 set "(Wait)", or command 130 mode 2's first run draws.
+    pub fn holds_events(&self, settings: &Transition) -> bool {
+        self.is_running() && (settings.wait || self.map_transfer_wait)
+    }
+
+    /// Whether the scene, pictures and windows are left undrawn this frame: command 130 mode 2's flag is set.
+    pub fn hides_scene(&self) -> bool {
+        self.map_transfer_wait
+    }
+
+    /// The copy of the screen the host must take into the frozen frame
+    /// this frame, once.
+    pub fn take_capture(&mut self) -> Option<ScreenCapture> {
+        self.capture.take()
+    }
+
+    /// One frame: the countdown, then the draw's end test, where command 130 mode 2 starts its second run.
     pub fn tick(&mut self) {
         let Some(run) = self.run.as_mut() else {
             return;
@@ -143,7 +193,15 @@ impl ScreenTransition {
         run.remaining = run.remaining.saturating_sub(1).max(COUNTDOWN_FLOOR);
         run.drawn = run.remaining.saturating_sub(1).max(COUNTDOWN_FLOOR);
         if run.drawn < 0 || run.total <= 0 {
-            self.run = None;
+            if self.map_transfer_wait {
+                self.map_transfer_wait = false;
+                self.frozen = false;
+                self.capture = Some(ScreenCapture::Cleared);
+                run.remaining = run.total;
+                run.drawn = run.total;
+            } else {
+                self.run = None;
+            }
         }
     }
 
@@ -238,5 +296,61 @@ mod tests {
         assert!(screen.execute(&instant));
         screen.tick();
         assert!(!screen.is_running());
+    }
+
+    #[test]
+    fn map_transfers_fade_directly_or_through_the_cleared_screen() {
+        let settings = Transition {
+            image: None,
+            frames: 3,
+            wait: false,
+        };
+        // Mode 1: the shown frame fades over the new map; events go on.
+        let mut screen = ScreenTransition::default();
+        screen.start_map_transfer(&settings, false);
+        assert_eq!(screen.take_capture(), Some(ScreenCapture::Shown));
+        assert_eq!(screen.take_capture(), None, "taken once");
+        assert!(!screen.holds_events(&settings) && !screen.hides_scene());
+        let mut alphas = Vec::new();
+        for _ in 0..3 {
+            screen.tick();
+            alphas.push(screen.overlay().map(|o| o.alpha));
+        }
+        assert_eq!(alphas, [Some(85), Some(0), None]);
+        // Mode 2: a first run over the cleared screen holds the events,
+        // then a second fades the cleared screen out over the new map.
+        screen.start_map_transfer(&settings, true);
+        assert_eq!(screen.take_capture(), Some(ScreenCapture::Shown));
+        let mut frames = Vec::new();
+        for _ in 0..6 {
+            screen.tick();
+            frames.push((
+                screen.overlay().map(|o| o.alpha),
+                screen.hides_scene(),
+                screen.holds_events(&settings),
+                screen.take_capture(),
+            ));
+        }
+        assert_eq!(
+            frames,
+            [
+                (Some(85), true, true, None),
+                (Some(0), true, true, None),
+                (Some(255), false, false, Some(ScreenCapture::Cleared)),
+                (Some(85), false, false, None),
+                (Some(0), false, false, None),
+                (None, false, false, None),
+            ]
+        );
+        // While a transition draws, mode 2 only sets its flag: the
+        // running one gets a second run.
+        assert!(screen.execute(&settings));
+        screen.start_map_transfer(&settings, true);
+        assert_eq!(screen.take_capture(), None);
+        for _ in 0..3 {
+            screen.tick();
+        }
+        assert_eq!(screen.take_capture(), Some(ScreenCapture::Cleared));
+        assert!(screen.is_running());
     }
 }
