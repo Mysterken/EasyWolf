@@ -591,6 +591,29 @@ pub fn load_picture_texture(data: &dyn GameFiles, file: &str) -> Option<Texture>
     first_parsed(data, [data_path(file)], png)
 }
 
+/// System database type "Shadow Sprites": one image file per shadow number.
+const SHADOW_SPRITES_TYPE: usize = 9;
+
+/// The shadow images of `databases`' system database (type 9 "Shadow
+/// Sprites", field 0 "Filename"), by shadow number, as the character
+/// graphics load them; `None` for an empty name ("No
+/// Shadow") or an image that does not load.
+pub fn load_shadow_textures(data: &dyn GameFiles, databases: &Databases) -> Vec<Option<Texture>> {
+    let Some(shadows) = databases
+        .system
+        .as_ref()
+        .and_then(|db| db.types.get(SHADOW_SPRITES_TYPE))
+    else {
+        return Vec::new();
+    };
+    (0..shadows.data.len())
+        .map(|row| {
+            let file = shadows.get_string(row, 0).filter(|file| !file.is_empty())?;
+            load_picture_texture(data, file)
+        })
+        .collect()
+}
+
 /// Where a new game starts: the map ID and tile of the system database's
 /// "Starting Position" (type 7 "Position List", row 0), as Game.exe's
 /// new-game setup reads them (map ID to, X and Y

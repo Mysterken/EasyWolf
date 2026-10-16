@@ -26,7 +26,9 @@ pub use color::Color;
 pub use dialog::{
     ChoiceLayout, DialogLayout, render_choices, render_dialog, render_text_entry, wrap_text,
 };
-pub use entity::{EntityGraphic, RenderEntity, depth_sorted, event_entities, render_entities};
+pub use entity::{
+    EntityGraphic, RenderEntity, Shadow, depth_sorted, event_entities, render_entities,
+};
 pub use error::RenderError;
 pub use font::{GLYPH_SIZE, draw_text};
 pub use framebuffer::FrameBuffer;

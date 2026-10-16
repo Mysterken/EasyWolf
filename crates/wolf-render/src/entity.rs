@@ -9,7 +9,7 @@ use wolf_parsers::map::{WolfEventPage, WolfMapEvent};
 
 use crate::camera::Camera2D;
 use crate::framebuffer::FrameBuffer;
-use crate::sprite::{SheetFacing, draw_sheet_frame};
+use crate::sprite::{SheetFacing, columns_frame_rect, draw_sheet_frame, sheet_columns};
 use crate::texture::Texture;
 use crate::tilemap::tile_source_rect;
 
@@ -27,6 +27,17 @@ pub enum EntityGraphic<'a> {
     Tile(u32),
 }
 
+/// A character's shadow: the cell of `texture` at the
+/// character's own frame, cut into the character sheet's columns, drawn
+/// under it on the ground (Game.exe's).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shadow<'a> {
+    /// The shadow sheet, a `SysDataBase` type 9 "Shadow Sprites" row.
+    pub texture: &'a Texture,
+    /// Pixels off the ground (route command 58), which shrink it.
+    pub height: i32,
+}
+
 /// A player or map event to draw in the entity pass.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RenderEntity<'a> {
@@ -39,6 +50,12 @@ pub struct RenderEntity<'a> {
     /// Tone offsets the graphic is drawn with: red, green, blue, `0`
     /// unchanged (the character flash, command 290).
     pub tint: [i32; 3],
+    /// Pixels the graphic is drawn above `world_y`: a jump's arc and the
+    /// height off the ground ([`EventActor::lift`]). The depth
+    /// order and the shadow stay on the ground.
+    pub lift: f32,
+    /// The shadow drawn under a sheet graphic, if it casts one.
+    pub shadow: Option<Shadow<'a>>,
 }
 
 impl<'a> RenderEntity<'a> {
@@ -55,6 +72,21 @@ impl<'a> RenderEntity<'a> {
             },
             opacity: u8::MAX,
             tint: [0; 3],
+            lift: 0.0,
+            shadow: None,
+        }
+    }
+
+    /// This entity lifted `lift` pixels (see [`Self::lift`]) and casting
+    /// `shadow`.
+    #[must_use]
+    pub fn with_lift_and_shadow(self, lift: i32, shadow: Option<Shadow<'a>>) -> Self {
+        #[allow(clippy::cast_precision_loss)]
+        let lift = lift as f32;
+        Self {
+            lift,
+            shadow,
+            ..self
         }
     }
 
@@ -84,11 +116,16 @@ impl<'a> RenderEntity<'a> {
     /// A page with a sheet name draws that sheet (and nothing when the sheet
     /// is not in `textures`); one without draws base tile `graphic_tile_id`
     /// when it is not negative. Pages with neither show nothing: `None`.
+    ///
+    /// A sheet casts the shadow of the page's shadow number, a row of
+    /// `shadows` (`0xFF`, a missing row or image: none), lifted with the
+    /// actor's [`EventActor::lift`] and its height.
     pub fn from_event_page(
         event: &WolfMapEvent,
         page: &WolfEventPage,
         actor: Option<&EventActor>,
         textures: &'a HashMap<String, Texture>,
+        shadows: &'a [Option<Texture>],
         tile_size: u32,
         tick: u64,
     ) -> Option<Self> {
@@ -116,13 +153,25 @@ impl<'a> RenderEntity<'a> {
             .map_or((event.x as f32 * tile, event.y as f32 * tile), |actor| {
                 actor.body.render_position(tile)
             });
+        let shadow = matches!(graphic, EntityGraphic::Sheet { .. })
+            .then(|| shadows.get(usize::from(page.shadow_graphic))?.as_ref())
+            .flatten()
+            .map(|texture| Shadow {
+                texture,
+                height: actor.map_or(0, |actor| actor.height),
+            });
+        let tile_px = i32::try_from(tile_size).unwrap_or(i32::MAX);
+        let lift = actor.map_or(0, |actor| actor.lift(tile_px));
         let entity = Self {
             world_x,
             world_y,
             graphic,
             opacity: actor.map_or(page.opacity, |actor| actor.opacity),
             tint: [0; 3],
-        };
+            lift: 0.0,
+            shadow: None,
+        }
+        .with_lift_and_shadow(lift, shadow);
         Some(actor.map_or(entity, |actor| entity.with_effects(&actor.effects)))
     }
 
@@ -141,6 +190,7 @@ pub fn event_entities<'a>(
     actors: &[EventActor],
     active_page: impl Fn(&WolfMapEvent) -> Option<usize>,
     textures: &'a HashMap<String, Texture>,
+    shadows: &'a [Option<Texture>],
     tile_size: u32,
     tick: u64,
 ) -> Vec<RenderEntity<'a>> {
@@ -150,7 +200,7 @@ pub fn event_entities<'a>(
         .filter_map(|(index, event)| {
             let page = event.pages.get(active_page(event)?)?;
             let actor = actors.get(index);
-            RenderEntity::from_event_page(event, page, actor, textures, tile_size, tick)
+            RenderEntity::from_event_page(event, page, actor, textures, shadows, tile_size, tick)
         })
         .collect()
 }
@@ -167,7 +217,8 @@ pub fn depth_sorted<'e, 'a>(
     sorted
 }
 
-/// Draws one entity. Tile graphics are cut from `tileset`, the base tileset image.
+/// Draws one entity: its shadow, then its graphic, [`RenderEntity::lift`]
+/// pixels up. Tile graphics are cut from `tileset`, the base tileset image.
 pub fn draw_entity(
     dest: &mut FrameBuffer,
     camera: &Camera2D,
@@ -175,10 +226,12 @@ pub fn draw_entity(
     tileset: &Texture,
     tile_size: u32,
 ) {
+    draw_shadow(dest, camera, entity, tile_size);
     match entity.graphic {
         EntityGraphic::Sheet { .. } => draw_sheet_frame(dest, camera, entity, tile_size),
         EntityGraphic::Tile(tile_id) => {
-            let (screen_x, screen_y) = camera.world_to_screen(entity.world_x, entity.world_y);
+            let (screen_x, screen_y) =
+                camera.world_to_screen(entity.world_x, entity.world_y - entity.lift);
             let source = tile_source_rect(tile_id, tile_size);
             tileset.blit_rect_toned(
                 dest,
@@ -190,6 +243,54 @@ pub fn draw_entity(
             );
         }
     }
+}
+
+/// Draws `entity`'s shadow, if it casts one (Game.exe ): the shadow sheet's cell at the character's frame, cut into the
+/// character sheet's columns; half its width `hw` and its height `ch`,
+/// centered under the feet (the tile's bottom middle,: no jump arc, no height). A height `h` off the ground shrinks
+/// it: `min(4 hw / 5, h / 4)` off each side, `min(ch, h / 8)` off the top
+/// and `min(hw / 2, h / 8)` off the bottom. Drawn with the character's
+/// opacity.
+///
+/// Not modelled: the third of the opacity on a "bush" tile
+/// and the character's blend mode.
+fn draw_shadow(
+    dest: &mut FrameBuffer,
+    camera: &Camera2D,
+    entity: &RenderEntity<'_>,
+    tile_size: u32,
+) {
+    let (
+        Some(shadow),
+        EntityGraphic::Sheet {
+            texture,
+            column,
+            facing,
+        },
+    ) = (entity.shadow, entity.graphic)
+    else {
+        return;
+    };
+    let columns = sheet_columns(texture.width, texture.height);
+    let sheet = shadow.texture;
+    let Some(cell) = columns_frame_rect(sheet.width, sheet.height, columns, column, facing) else {
+        return;
+    };
+    let half_width = i32::try_from(cell.width / 2).unwrap_or(i32::MAX);
+    let height = i32::try_from(cell.height).unwrap_or(i32::MAX);
+    let h = shadow.height.max(0);
+    let side = (half_width.saturating_mul(4) / 5).min(h / 4);
+    let top = height.min(h / 8);
+    let bottom = (half_width / 2).min(h / 8);
+    let tile = tile_size as f32;
+    let (x, y) = camera.world_to_screen(entity.world_x + tile / 2.0, entity.world_y + tile);
+    let rect = (
+        x - half_width + side,
+        y - height + top,
+        x + half_width - side,
+        y - bottom,
+    );
+    sheet.blit_rect_stretched(dest, rect, cell, entity.opacity);
 }
 
 /// Draws `entities` in [`depth_sorted`] order.
@@ -234,6 +335,8 @@ mod tests {
             },
             opacity: u8::MAX,
             tint: [0; 3],
+            lift: 0.0,
+            shadow: None,
         }
     }
 
@@ -292,7 +395,7 @@ mod tests {
         // Invisible trigger: no tile, no sheet.
         let event = test_event(0, 1, 1, vec![test_page(-1, "")]);
         assert_eq!(
-            RenderEntity::from_event_page(&event, &event.pages[0], None, &textures, TILE, 0),
+            RenderEntity::from_event_page(&event, &event.pages[0], None, &textures, &[], TILE, 0),
             None
         );
         // A sheet that was not loaded, and an event without pages.
@@ -304,6 +407,7 @@ mod tests {
                 &[],
                 FIRST_PAGE,
                 &textures,
+                &[],
                 TILE,
                 0
             )
@@ -322,7 +426,7 @@ mod tests {
             test_event(0, 2, 3, vec![npc, test_page(-1, "")]),
             test_event(1, 5, 0, vec![test_page(862, ""), test_page(870, "")]),
         ];
-        let entities = event_entities(&events, &[], FIRST_PAGE, &textures, TILE, 0);
+        let entities = event_entities(&events, &[], FIRST_PAGE, &textures, &[], TILE, 0);
         assert_eq!(entities.len(), 2);
         assert_eq!((entities[0].world_x, entities[0].world_y), (8.0, 12.0));
         assert_eq!(entities[0].opacity, 128);
@@ -341,7 +445,7 @@ mod tests {
         let chest = test_event(0, 1, 1, vec![test_page(862, ""), test_page(870, "")]);
         let events = std::slice::from_ref(&chest);
         let tile = |page: Option<usize>| {
-            event_entities(events, &[], |_| page, &textures, TILE, 0)
+            event_entities(events, &[], |_| page, &textures, &[], TILE, 0)
                 .first()
                 .map(|e| e.graphic)
         };
@@ -364,7 +468,7 @@ mod tests {
             vec![test_page(-1, "CharaChip/Npc.png")],
         )];
         let column = |tick| {
-            let entities = event_entities(&events, &[], FIRST_PAGE, &textures, TILE, tick);
+            let entities = event_entities(&events, &[], FIRST_PAGE, &textures, &[], TILE, tick);
             match entities[0].graphic {
                 EntityGraphic::Sheet { column, .. } => column,
                 EntityGraphic::Tile(_) => panic!("expected a sheet graphic"),
@@ -422,6 +526,7 @@ mod tests {
             std::slice::from_ref(&actor),
             FIRST_PAGE,
             &textures,
+            &[],
             TILE,
             0,
         );
@@ -468,6 +573,7 @@ mod tests {
             &[],
             FIRST_PAGE,
             &textures,
+            &[],
             TILE,
             0,
         );
@@ -489,6 +595,7 @@ mod tests {
             &[],
             FIRST_PAGE,
             &textures,
+            &[],
             TILE,
             0,
         );
@@ -536,6 +643,110 @@ mod tests {
         assert_eq!(
             crate::sprite::facing_frame_rect(72, 128, column, facing),
             Some(Rect::new(24, 32, 24, 32))
+        );
+    }
+
+    /// Tiles and sheet cells of the shadow tests.
+    const T: u32 = 16;
+
+    /// A 3 x 4 sheet of `T` x `T` cells: `color` on the cells' last
+    /// `rows` rows, transparent above.
+    fn bar_sheet(color: Color, rows: u32) -> Texture {
+        let (w, h) = (3 * T, 4 * T);
+        let pixels = (0..w * h)
+            .map(|i| {
+                let y = (i / w) % T;
+                if y >= T - rows {
+                    color
+                } else {
+                    Color::TRANSPARENT
+                }
+            })
+            .collect();
+        Texture::from_rgba(w, h, pixels).unwrap()
+    }
+
+    fn sheet_at<'a>(texture: &'a Texture, shadow: &'a Texture, height: i32) -> RenderEntity<'a> {
+        RenderEntity {
+            world_x: 0.0,
+            world_y: T as f32,
+            graphic: EntityGraphic::Sheet {
+                texture,
+                column: 1,
+                facing: SheetFacing::default(),
+            },
+            opacity: u8::MAX,
+            tint: [0; 3],
+            lift: 0.0,
+            shadow: Some(Shadow {
+                texture: shadow,
+                height,
+            }),
+        }
+    }
+
+    /// The pixels of `fb` holding `color`, as `(x, y)`.
+    fn covered(fb: &FrameBuffer, color: Color) -> Vec<(u32, u32)> {
+        (0..fb.height)
+            .flat_map(|y| (0..fb.width).map(move |x| (x, y)))
+            .filter(|&(x, y)| fb.get_pixel(x, y) == Some(color))
+            .collect()
+    }
+
+    /// The smallest and largest coordinates of `pixels`.
+    fn bounds(pixels: &[(u32, u32)]) -> Option<((u32, u32), (u32, u32))> {
+        let xs = pixels.iter().map(|&(x, _)| x);
+        let ys = pixels.iter().map(|&(_, y)| y);
+        Some((
+            (xs.clone().min()?, ys.clone().min()?),
+            (xs.max()?, ys.max()?),
+        ))
+    }
+
+    #[test]
+    fn lifted_entities_draw_higher_over_their_grounded_shadow() {
+        let tiles = solid_tiles_texture(T);
+        // The character: a red bar 12 rows tall; the shadow: 2 blue rows.
+        let sheet = bar_sheet(Color::RED, 12);
+        let shade = bar_sheet(Color::BLUE, 2);
+        let camera = Camera2D::new(T, 3 * T);
+        let entity = sheet_at(&sheet, &shade, 0);
+        // At rest the sprite covers the shadow.
+        let mut fb = FrameBuffer::new(T, 3 * T);
+        render_entities(&mut fb, &camera, &[entity], &tiles, T);
+        assert_eq!(covered(&fb, Color::BLUE), []);
+        // Lifted 5 pixels: the sprite rises, the shadow stays on the
+        // ground (the tile's last two rows), and so does the depth.
+        let lifted = entity.with_lift_and_shadow(5, entity.shadow);
+        assert_eq!(lifted.bottom_y(T), entity.bottom_y(T));
+        let mut fb = FrameBuffer::new(T, 3 * T);
+        render_entities(&mut fb, &camera, &[lifted], &tiles, T);
+        assert_eq!(
+            bounds(&covered(&fb, Color::BLUE)),
+            Some(((0, 2 * T - 2), (T - 1, 2 * T - 1)))
+        );
+        assert_eq!(
+            bounds(&covered(&fb, Color::RED)),
+            Some(((0, T + 4 - 5), (T - 1, 2 * T - 1 - 5)))
+        );
+    }
+
+    #[test]
+    fn height_shrinks_the_shadow() {
+        let tiles = solid_tiles_texture(T);
+        let sheet = bar_sheet(Color::TRANSPARENT, 0);
+        // A shadow covering its whole cell.
+        let shade = bar_sheet(Color::BLUE, T);
+        let camera = Camera2D::new(T, 2 * T);
+        // Half width 8, height 16 off the ground: min(32 / 5, 16 / 4) = 4
+        // off each side, min(16, 2) = 2 off the top, min(4, 2) = 2 off the
+        // bottom: x 4..12, y 2..14 of the tile above the feet.
+        let entity = sheet_at(&sheet, &shade, 16);
+        let mut fb = FrameBuffer::new(T, 2 * T);
+        render_entities(&mut fb, &camera, &[entity], &tiles, T);
+        assert_eq!(
+            bounds(&covered(&fb, Color::BLUE)),
+            Some(((4, T + 2), (11, 2 * T - 3)))
         );
     }
 }
