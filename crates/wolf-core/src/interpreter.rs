@@ -44,7 +44,7 @@ use crate::character_effect::{
 use crate::common_event::{CommonEventDef, CommonEvents, MAX_NUMBER_ARGS, MAX_STRING_ARGS};
 use crate::database::{Databases, DbAddress, DbCell, DbKind};
 use crate::direction::Direction;
-use crate::input::{DirectionCodes, DirectionState, HeldFrames, InputSnapshot};
+use crate::input::{DirectionCodes, DirectionState, HeldFrames, InputSnapshot, WaitCodes};
 use crate::key_input::KeyInput;
 use crate::key_permissions::KeyPermissions;
 use crate::map_info::{CharacterLookup, MapInfo};
@@ -275,6 +275,8 @@ pub struct ControlInput {
     pub directions: DirectionCodes,
     /// The tick before's.
     pub previous_directions: DirectionCodes,
+    /// What command 123's waits read ([`WaitCodes`]).
+    pub wait: WaitCodes,
 }
 
 impl ControlInput {
@@ -288,27 +290,48 @@ impl ControlInput {
 
     /// `keys`, all pressed this tick (no frames counted).
     pub const fn press(keys: InputSnapshot) -> Self {
+        let directions = DirectionCodes::from_rest(&keys);
+        let previous_directions = DirectionCodes::from_rest(&InputSnapshot::NONE);
         Self {
             held: keys,
             pressed: keys,
             previous: InputSnapshot::NONE,
             held_frames: HeldFrames::NONE,
-            directions: DirectionCodes::from_rest(&keys),
-            previous_directions: DirectionCodes::from_rest(&InputSnapshot::NONE),
+            directions,
+            previous_directions,
+            wait: WaitCodes::pressed(
+                &keys,
+                &InputSnapshot::NONE,
+                &directions,
+                &previous_directions,
+            ),
         }
     }
 
     /// The tick holding `now` after a tick holding `before`, itself after
-    /// none (no frames counted).
+    /// none (no frames counted, so no repeat).
     pub fn between(now: &InputSnapshot, before: &InputSnapshot) -> Self {
         let first = DirectionState::NONE.next(before, &InputSnapshot::NONE);
+        let directions = first.next(now, before).codes();
+        let previous_directions = first.codes();
         Self {
             held: *now,
             pressed: now.pressed_since(before),
             previous: *before,
             held_frames: HeldFrames::NONE,
-            directions: first.next(now, before).codes(),
-            previous_directions: first.codes(),
+            directions,
+            previous_directions,
+            wait: WaitCodes::pressed(now, before, &directions, &previous_directions),
+        }
+    }
+
+    /// This tick with its presses taken: none pressed, nothing for a wait
+    /// to read.
+    pub const fn without_presses(self) -> Self {
+        Self {
+            pressed: InputSnapshot::NONE,
+            wait: WaitCodes::NONE,
+            ..self
         }
     }
 
@@ -1116,13 +1139,13 @@ impl EventInterpreter {
             if let Some(frame) = event.frames.last_mut() {
                 frame.pc = jump_to_case(&frame.commands, at, Some(target));
             }
-            input.pressed = InputSnapshot::NONE;
+            input = input.without_presses();
         } else if event.message.is_some() {
             if !input.confirm() {
                 return None;
             }
             dismissed = event.message.take();
-            input.pressed = InputSnapshot::NONE;
+            input = input.without_presses();
         } else if let Some(key) = event.key_wait {
             // the wait reads the keys at the event's turn, and
             // the turn ends there, answered or not.
