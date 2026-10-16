@@ -17,6 +17,9 @@
 //! | 118 | Tile Size | `Game.dat` settings byte 0, as `i8` |
 //! | 119 | Screen Resolution Multiplier | global, 1 or 2 |
 //! | 156 | Character Movement Unit (0: 0.5 / 1: 1) | `Game.dat` settings byte 8, as `i8` |
+//!
+//! It also gives the window system variables their starting values
+//! ([`SystemInfo::window_defaults`]), which events can change.
 
 use wolf_parsers::WolfGameDat;
 
@@ -71,8 +74,35 @@ const SETTING_ZERO_VOLUME_IS_FULL: usize = 39;
 /// Game.dat settings byte 5, read through by the character
 /// graphics: when 1, characters cast shadows.
 const SETTING_SHADOWS: usize = 5;
+/// Game.dat settings byte 35, read through by the window
+/// defaults and the choice window's placement:
+/// when 1 they follow the screen size, else the tile size. The
+/// Sample Game's is 1.
+const SETTING_SCREEN_RELATIVE_WINDOWS: usize = 35;
 /// System variable 156 "Character Movement Unit".
 const SYSTEM_MOVEMENT_UNIT: u32 = 156;
+
+/// System variables 1 / 2 "Message Window X / Y" and 3 / 4 "Choice Window
+/// X / Y"; -1 places the window by itself.
+pub const SYSTEM_MESSAGE_WINDOW_X: u32 = 1;
+pub const SYSTEM_MESSAGE_WINDOW_Y: u32 = 2;
+pub const SYSTEM_CHOICE_WINDOW_X: u32 = 3;
+pub const SYSTEM_CHOICE_WINDOW_Y: u32 = 4;
+/// System variables 5 / 6 "Message Continue Icon X / Y" (the editor adds
+/// "Add to Sys1 / Sys2"; the icon's draw reads Sys 5 alone and
+/// adds Sys 6 to Sys 2).
+pub const SYSTEM_CONTINUE_ICON_X: u32 = 5;
+pub const SYSTEM_CONTINUE_ICON_Y: u32 = 6;
+/// System variable 14 "Show Choice Window? (1: ON)".
+pub const SYSTEM_SHOW_CHOICE_WINDOW: u32 = 14;
+/// System variables 26 / 27 "Choice Window X / Y Margin" (setters from version 2.30). The
+/// brief's "Sys 25 / Sys 26" are one off: 25 is "Current Save".
+pub const SYSTEM_CHOICE_MARGIN_X: u32 = 26;
+pub const SYSTEM_CHOICE_MARGIN_Y: u32 = 27;
+/// The adjusted version from which the choice window has margins (`0xe6`).
+pub const CHOICE_MARGIN_VERSION: i32 = 230;
+/// Choice margins below [`CHOICE_MARGIN_VERSION`].
+const NO_CHOICE_MARGIN: i32 = -999;
 
 /// The values behind system variables 111..=119.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,6 +137,9 @@ pub struct SystemInfo {
     /// Game.dat settings byte 5 is 1: characters cast the shadows of
     /// `SysDataBase` type 9 (not a system variable).
     pub shadows: bool,
+    /// Game.dat settings byte 35 is 1: the windows' defaults follow the
+    /// screen size, not the tile size (not a system variable).
+    pub screen_relative_windows: bool,
 }
 
 impl Default for SystemInfo {
@@ -131,6 +164,8 @@ impl Default for SystemInfo {
             zero_volume_is_full: false,
             // Provisional: not confirmed before Game.dat is read.
             shadows: false,
+            // Provisional: not confirmed before Game.dat is read.
+            screen_relative_windows: false,
         }
     }
 }
@@ -172,6 +207,8 @@ impl SystemInfo {
             zero_volume_is_full: setting(SETTING_ZERO_VOLUME_IS_FULL)
                 .map_or(defaults.zero_volume_is_full, |b| b == 1),
             shadows: setting(SETTING_SHADOWS).map_or(defaults.shadows, |b| b == 1),
+            screen_relative_windows: setting(SETTING_SCREEN_RELATIVE_WINDOWS)
+                .map_or(defaults.screen_relative_windows, |b| b == 1),
             ..defaults
         }
     }
@@ -193,6 +230,84 @@ impl SystemInfo {
         for (n, value) in values {
             vars.system.insert(n, value);
         }
+    }
+
+    /// The values Game.exe starts the window system variables with: its
+    /// system variable object's constructor (1..=4;, 14), then once `Game.dat` is read, from the screen (physical size, then divided by the
+    /// multiplier) or the tile size:
+    ///
+    /// | Variable | Screen-relative (byte 35 = 1) | Else |
+    /// |---|---|---|
+    /// | 1..=4 window positions | -1 | -1 |
+    /// | 5 continue icon X | `width / 2` | `10 × tile` |
+    /// | 6 continue icon Y | `trunc(height × 4.3 / 15)` | `trunc(tile × 4.3)` |
+    /// | 14 show choice window | 1 | 1 |
+    /// | 26 / 27 choice margins | `min(width, height) / 30` | `14` |
+    ///
+    /// Below version 2.30 the margins are -999. The Sample Game starts
+    /// with 160, 68 and margins of 8.
+    pub fn window_defaults(&self) -> [(u32, i32); 9] {
+        let m = i64::from(self.resolution_multiplier.max(1));
+        let (width, height) = (
+            i64::from(self.screen_width) * m,
+            i64::from(self.screen_height) * m,
+        );
+        let tile = i64::from(self.tile_size);
+        let (icon_x, icon_y, margin) = if self.screen_relative_windows {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+            let icon_y = (height as f64 * 4.3 / 15.0) as i64;
+            (width / 2 / m, icon_y / m, width.min(height) / 30 / m)
+        } else {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+            let icon_y = (tile as f64 * 4.3) as i64;
+            (10 * tile, icon_y, 14 / m)
+        };
+        let margin = if self.adjusted_version >= CHOICE_MARGIN_VERSION {
+            margin
+        } else {
+            i64::from(NO_CHOICE_MARGIN)
+        };
+        let int = |value: i64| i32::try_from(value).unwrap_or(0);
+        // Game.exe keeps 5 and 6 as 16-bit words.
+        #[allow(clippy::cast_possible_truncation)]
+        let word = |value: i64| i32::from(value as i16);
+        [
+            (SYSTEM_MESSAGE_WINDOW_X, -1),
+            (SYSTEM_MESSAGE_WINDOW_Y, -1),
+            (SYSTEM_CHOICE_WINDOW_X, -1),
+            (SYSTEM_CHOICE_WINDOW_Y, -1),
+            (SYSTEM_CONTINUE_ICON_X, word(icon_x)),
+            (SYSTEM_CONTINUE_ICON_Y, word(icon_y)),
+            (SYSTEM_SHOW_CHOICE_WINDOW, 1),
+            (SYSTEM_CHOICE_MARGIN_X, int(margin)),
+            (SYSTEM_CHOICE_MARGIN_Y, int(margin)),
+        ]
+    }
+
+    /// Writes [`Self::window_defaults`] into `vars`.
+    pub fn apply_window_defaults(&self, vars: &mut VariableStore) {
+        for (n, value) in self.window_defaults() {
+            vars.system.insert(n, value);
+        }
+    }
+
+    /// The point an automatically placed choice window's text is centered
+    /// on (system variables 3 / 4 at -1): `(width / 2, height /
+    /// 5)` when screen-relative, else `(10 × tile, 170)` (the height part
+    /// divided by the multiplier). The Sample Game's is (160, 48).
+    pub fn choice_center(&self) -> (i32, i32) {
+        let m = i64::from(self.resolution_multiplier.max(1));
+        let (width, height) = (
+            i64::from(self.screen_width) * m,
+            i64::from(self.screen_height) * m,
+        );
+        let (x, y) = if self.screen_relative_windows {
+            (width / 2 / m, height / 5 / m)
+        } else {
+            (10 * i64::from(self.tile_size), 170 / m)
+        };
+        let int = |value: i64| i32::try_from(value).unwrap_or(0);
+        (int(x), int(y))
     }
 }
 
@@ -265,8 +380,68 @@ mod tests {
                 },
                 zero_volume_is_full: false,
                 shadows: true,
+                screen_relative_windows: false,
             }
         );
+    }
+
+    /// The Sample Game's 41 settings bytes (byte 35 is 1).
+    fn sample_game_settings() -> Vec<u8> {
+        vec![
+            16, 8, 8, 1, 60, 1, 1, 3, 0, 1, 0, 3, 5, 0, 0, 4, 4, 5, 0, 0, 1, 1, 1, 0, 1, 1, 1, 1,
+            1, 1, 1, 1, 1, 1, 0, 1, 3, 1, 1, 0, 1,
+        ]
+    }
+
+    #[test]
+    fn window_defaults_follow_the_screen_in_the_sample_game() {
+        let mut game = sample_game();
+        game.settings_bytes = sample_game_settings();
+        let info = SystemInfo::from_game_dat(&game);
+        assert!(info.screen_relative_windows);
+        // 320 / 2, trunc(240 × 4.3 / 15) = trunc(68.8), 240 / 30.
+        assert_eq!(
+            info.window_defaults(),
+            [
+                (1, -1),
+                (2, -1),
+                (3, -1),
+                (4, -1),
+                (5, 160),
+                (6, 68),
+                (14, 1),
+                (26, 8),
+                (27, 8),
+            ]
+        );
+        assert_eq!(info.choice_center(), (160, 48));
+        let mut vars = VariableStore::new();
+        info.apply_window_defaults(&mut vars);
+        assert_eq!(vars.get_int(SCOPE, 9_000_002), -1);
+        assert_eq!(vars.get_int(SCOPE, 9_000_026), 8);
+        assert!(vars.set_int(SCOPE, 9_000_026, 3), "events may change them");
+    }
+
+    #[test]
+    fn window_defaults_follow_the_tile_size_otherwise() {
+        let info = SystemInfo {
+            screen_width: 640,
+            screen_height: 480,
+            tile_size: 32,
+            ..SystemInfo::default()
+        };
+        let defaults = info.window_defaults();
+        // 10 × 32, trunc(32 × 4.3) = trunc(137.6), 14.
+        assert_eq!(
+            defaults[4..],
+            [(5, 320), (6, 137), (14, 1), (26, 14), (27, 14)]
+        );
+        assert_eq!(info.choice_center(), (320, 170));
+        let old = SystemInfo {
+            adjusted_version: 229,
+            ..info
+        };
+        assert_eq!(old.window_defaults()[7..], [(26, -999), (27, -999)]);
     }
 
     #[test]

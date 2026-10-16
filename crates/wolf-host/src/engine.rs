@@ -8,21 +8,28 @@ use std::rc::Rc;
 use wolf_core::event::UNKNOWN_MAP_ID;
 use wolf_core::interpreter::TRANSFER_TARGET_HERO;
 use wolf_core::picture::{Metrics, PictureMetrics, PictureSource};
+use wolf_core::system_info::{
+    CHOICE_MARGIN_VERSION, SYSTEM_CHOICE_MARGIN_X, SYSTEM_CHOICE_MARGIN_Y, SYSTEM_CHOICE_WINDOW_X,
+    SYSTEM_CHOICE_WINDOW_Y, SYSTEM_CONTINUE_ICON_X, SYSTEM_CONTINUE_ICON_Y,
+    SYSTEM_MESSAGE_WINDOW_Y, SYSTEM_SHOW_CHOICE_WINDOW,
+};
 use wolf_core::{
-    AudioEngine, AudioMixer, Direction, EventRunner, ExpandedText, InputSnapshot,
+    AudioEngine, AudioMixer, Direction, EventRunner, ExpandedText, InlineImage, InputSnapshot,
     InterpreterSignal, MapCollision, NullAudio, Player, SYSTEM_WINDOW_ACTIVE, SaveFiles, Saves,
-    StepUnit, StringHost, StringServices, TextInputAnswer, TextSpan, UnsupportedCommand,
+    StepUnit, StringHost, StringServices, SystemInfo, TextInputAnswer, TextSpan,
+    UnsupportedCommand,
 };
 use wolf_parsers::{WolfMap, WolfTileSet};
 use wolf_render::{
-    Camera2D, Color, CursorLook, CursorPulse, FrameBuffer, RenderEntity, Scene, Shadow, Texture,
-    TileMapView, WindowSkin, WindowStyle, apply_map_zoom, apply_rule_transition,
-    apply_screen_flash, apply_screen_tone, apply_transition, event_entities, render_choices,
-    render_dialog, render_pictures, render_scene, render_text_entry,
+    Camera2D, ChoiceFade, ChoiceLook, ChoicePlacement, Color, ContinueIconPlacement,
+    ContinueIconState, ContinueLook, CursorLook, CursorPulse, FrameBuffer, InlineImages,
+    RenderEntity, Scene, Shadow, Texture, TileMapView, WindowSkin, WindowStyle, apply_map_zoom,
+    apply_rule_transition, apply_screen_flash, apply_screen_tone, apply_transition, event_entities,
+    render_choices, render_dialog, render_pictures, render_scene, render_text_entry,
 };
 
 use crate::assets::{
-    AssetLoader, LoadedGame, MapAssets, load_icon_texture, load_picture_texture,
+    AssetLoader, LoadedGame, MapAssets, load_inline_image, load_picture_texture,
     load_shadow_textures, load_window_skin,
 };
 use crate::files::GameFiles;
@@ -63,21 +70,21 @@ pub enum TransferError {
 struct FileMetrics {
     files: Option<Rc<dyn GameFiles>>,
     image_sizes: RefCell<HashMap<String, Option<(u32, u32)>>>,
-    icon_sizes: RefCell<HashMap<u32, Option<(u32, u32)>>>,
+    inline_sizes: RefCell<HashMap<InlineImage, Option<(u32, u32)>>>,
 }
 
 impl FileMetrics {
-    /// The image size of icon `id`, read once.
-    fn icon_size(&self, id: u32) -> Option<(u32, u32)> {
-        if let Some(&size) = self.icon_sizes.borrow().get(&id) {
+    /// The size of an icon's or inline image's file, read once.
+    fn inline_size(&self, image: &InlineImage) -> Option<(u32, u32)> {
+        if let Some(&size) = self.inline_sizes.borrow().get(image) {
             return size;
         }
         let size = self
             .files
             .as_deref()
-            .and_then(|files| load_icon_texture(files, id))
+            .and_then(|files| load_inline_image(files, image))
             .map(|texture| (texture.width, texture.height));
-        self.icon_sizes.borrow_mut().insert(id, size);
+        self.inline_sizes.borrow_mut().insert(image.clone(), size);
         size
     }
 }
@@ -97,19 +104,39 @@ impl PictureMetrics for FileMetrics {
     }
 
     fn text_size(&self, text: &ExpandedText) -> (u32, u32) {
-        wolf_render::picture::text_size(text, |id| self.icon_size(id))
+        wolf_render::picture::text_size(text, |image| self.inline_size(image))
     }
 }
 
-/// The icon numbers of `text` (`\i[n]`), in order.
-fn icon_ids(text: &ExpandedText) -> impl Iterator<Item = u32> + '_ {
+/// The icons (`\i[n]`) and images (`\img[path]`) of `text`, in order.
+fn inline_images(text: &ExpandedText) -> impl Iterator<Item = &InlineImage> + '_ {
     text.lines
         .iter()
         .flat_map(|line| &line.spans)
         .filter_map(|span| match span {
-            &TextSpan::Icon(id) => Some(id),
+            TextSpan::Image(image) => Some(image),
             _ => None,
         })
+}
+
+/// The choice margins drawn for games below version 2.30, which start
+/// with -999 (provisional: what 2.30 would start with).
+fn old_choice_margin(info: &SystemInfo) -> (i32, i32) {
+    let info = SystemInfo {
+        adjusted_version: info.adjusted_version.max(CHOICE_MARGIN_VERSION),
+        ..*info
+    };
+    let defaults = info.window_defaults();
+    let margin = |n| {
+        defaults
+            .iter()
+            .find(|&&(var, _)| var == n)
+            .map_or(0, |&(_, value)| value)
+    };
+    (
+        margin(SYSTEM_CHOICE_MARGIN_X),
+        margin(SYSTEM_CHOICE_MARGIN_Y),
+    )
 }
 
 /// All game state of the vertical slice. Hosts set [`EngineHost::input`],
@@ -162,10 +189,21 @@ pub struct EngineHost {
     pub window_skin: WindowSkin,
     /// The choice cursor's pulse, stepped every tick.
     cursor_pulse: CursorPulse,
-    /// Icon images (`\i[n]`) of the texts shown so far, by icon number.
-    pub icon_textures: HashMap<u32, Texture>,
-    /// Icons whose image failed to load, so they are tried once.
-    missing_icons: HashSet<u32>,
+    /// The choice window's fade, stepped every tick.
+    choice_fade: ChoiceFade,
+    /// The continue icon's animation, stepped every tick.
+    continue_icon: ContinueIconState,
+    /// Where automatic choice windows are centered
+    /// ([`SystemInfo::choice_center`]).
+    choice_center: (i32, i32),
+    /// The choice margins drawn below version 2.30, whose own geometry is
+    /// not confirmed (provisional: the 2.30 defaults).
+    old_choice_margin: (i32, i32),
+    /// Icon (`\i[n]`) and inline (`\img[path]`) images of the texts shown
+    /// so far.
+    pub inline_images: InlineImages,
+    /// Icons and images that failed to load, so they are tried once.
+    missing_images: HashSet<InlineImage>,
     /// Every command events skipped, in the order first met; each is also
     /// warned of once.
     pub skipped: Vec<UnsupportedCommand>,
@@ -220,8 +258,12 @@ impl EngineHost {
             missing_pictures: HashSet::new(),
             window_skin: WindowSkin::default(),
             cursor_pulse: CursorPulse::default(),
-            icon_textures: HashMap::new(),
-            missing_icons: HashSet::new(),
+            choice_fade: ChoiceFade::default(),
+            continue_icon: ContinueIconState::default(),
+            choice_center: loaded.system_info.choice_center(),
+            old_choice_margin: old_choice_margin(&loaded.system_info),
+            inline_images: InlineImages::new(),
+            missing_images: HashSet::new(),
             skipped: Vec::new(),
             warn: Box::new(warn_to_stderr),
             text_input_answer: None,
@@ -233,6 +275,9 @@ impl EngineHost {
         };
         host.events.map_id = loaded.map_id.unwrap_or(UNKNOWN_MAP_ID);
         loaded.system_info.apply(&mut host.events.world.variables);
+        loaded
+            .system_info
+            .apply_window_defaults(&mut host.events.world.variables);
         host.events.hero_full_hitbox = loaded.system_info.hero_full_hitbox;
         host.events.tile_size = i32::try_from(loaded.tile_size).unwrap_or(i32::MAX);
         host.events.character_settings = loaded.system_info.character_settings;
@@ -242,7 +287,7 @@ impl EngineHost {
         host.events.world.metrics = Metrics::new(Rc::new(FileMetrics {
             files: host.files.clone(),
             image_sizes: RefCell::new(HashMap::new()),
-            icon_sizes: RefCell::new(HashMap::new()),
+            inline_sizes: RefCell::new(HashMap::new()),
         }));
         if let Some(files) = host.files.as_deref() {
             host.window_skin = load_window_skin(files, &host.events.world.databases);
@@ -327,10 +372,14 @@ impl EngineHost {
             self.skipped.push(command);
         }
         self.load_picture_textures();
-        self.load_shown_icons();
+        self.load_shown_images();
         // The choice window's update runs every frame (from the
-        // main loop), shown or not.
+        // main loop), shown or not, then the message window's.
         self.cursor_pulse.step(self.window_skin.cursor_frames);
+        let show_window = self.system_var(SYSTEM_SHOW_CHOICE_WINDOW);
+        let choosing = self.events.interpreter.choices().is_some();
+        self.choice_fade.step(choosing, show_window);
+        self.continue_icon.step(self.window_skin.pause_frames);
         self.update_camera();
     }
 
@@ -487,8 +536,9 @@ impl EngineHost {
         }
     }
 
-    /// Loads the icons of the message and the text pictures shown.
-    fn load_shown_icons(&mut self) {
+    /// Loads the icons and images of the message and the text pictures
+    /// shown.
+    fn load_shown_images(&mut self) {
         let message = self.events.shown_message().map(|message| &message.lines);
         let pictures = self
             .events
@@ -499,48 +549,91 @@ impl EngineHost {
                 PictureSource::Text(text) => Some(text),
                 _ => None,
             });
-        let ids: Vec<u32> = message
+        let images: Vec<InlineImage> = message
             .into_iter()
             .chain(pictures)
-            .flat_map(icon_ids)
+            .flat_map(inline_images)
+            .cloned()
             .collect();
-        self.load_icon_ids(ids);
+        self.load_inline_images(images);
     }
 
-    /// Loads the image of every icon of `text` not loaded or tried yet.
-    pub fn load_icons(&mut self, text: &ExpandedText) {
-        let ids: Vec<u32> = icon_ids(text).collect();
-        self.load_icon_ids(ids);
+    /// Loads every icon and image of `text` not loaded or tried yet.
+    pub fn load_images(&mut self, text: &ExpandedText) {
+        let images: Vec<InlineImage> = inline_images(text).cloned().collect();
+        self.load_inline_images(images);
     }
 
-    fn load_icon_ids(&mut self, ids: Vec<u32>) {
+    fn load_inline_images(&mut self, images: Vec<InlineImage>) {
         let Some(files) = self.files.as_deref() else {
             return;
         };
-        for id in ids {
-            if self.icon_textures.contains_key(&id) || self.missing_icons.contains(&id) {
+        for image in images {
+            if self.inline_images.contains_key(&image) || self.missing_images.contains(&image) {
                 continue;
             }
-            match load_icon_texture(files, id) {
+            match load_inline_image(files, &image) {
                 Some(texture) => {
-                    self.icon_textures.insert(id, texture);
+                    self.inline_images.insert(image, texture);
                 }
                 None => {
-                    (self.warn)(&format!("icon {id} not found"));
-                    self.missing_icons.insert(id);
+                    let warning = match &image {
+                        InlineImage::Icon(id) => format!("icon {id} not found"),
+                        InlineImage::File(path) => format!("text image {path:?} not found"),
+                    };
+                    (self.warn)(&warning);
+                    self.missing_images.insert(image);
                 }
             }
         }
     }
 
-    /// How the choice cursor is drawn this frame.
-    fn cursor_look(&self) -> CursorLook {
+    fn system_var(&self, n: u32) -> i32 {
+        self.events.world.variables.system_var(n)
+    }
+
+    /// How the choice window is drawn this frame.
+    fn choice_look(&self) -> ChoiceLook {
         let frames = self.window_skin.cursor_frames;
-        let blend = self.events.world.variables.system_var(SYSTEM_CURSOR_BLEND);
-        CursorLook {
-            opacity: self.cursor_pulse.opacity(),
-            frame: self.cursor_pulse.frame(frames),
-            additive: blend != 0,
+        let blend = self.system_var(SYSTEM_CURSOR_BLEND);
+        ChoiceLook {
+            cursor: CursorLook {
+                opacity: self.cursor_pulse.opacity(),
+                frame: self.cursor_pulse.frame(frames),
+                additive: blend != 0,
+            },
+            opacity: self.choice_fade.opacity(),
+            cursor_shown: self.choice_fade.cursor_shown(),
+        }
+    }
+
+    /// Where the choice window goes: system variables 3, 4, 26 and 27.
+    fn choice_placement(&self) -> ChoicePlacement {
+        let margin = if self.system_var(114) >= CHOICE_MARGIN_VERSION {
+            (
+                self.system_var(SYSTEM_CHOICE_MARGIN_X),
+                self.system_var(SYSTEM_CHOICE_MARGIN_Y),
+            )
+        } else {
+            self.old_choice_margin
+        };
+        ChoicePlacement {
+            x: self.system_var(SYSTEM_CHOICE_WINDOW_X),
+            y: self.system_var(SYSTEM_CHOICE_WINDOW_Y),
+            center: self.choice_center,
+            margin,
+        }
+    }
+
+    /// The continue icon drawn this frame: system variables 2, 5 and 6.
+    fn continue_look(&self) -> ContinueLook {
+        ContinueLook {
+            placement: ContinueIconPlacement {
+                window_y: self.system_var(SYSTEM_MESSAGE_WINDOW_Y),
+                x: self.system_var(SYSTEM_CONTINUE_ICON_X),
+                y: self.system_var(SYSTEM_CONTINUE_ICON_Y),
+            },
+            frame: self.continue_icon.frame(self.window_skin.pause_frames),
         }
     }
 
@@ -691,7 +784,7 @@ impl EngineHost {
             &mut self.framebuffer,
             &self.events.world.pictures,
             &self.picture_textures,
-            &self.icon_textures,
+            &self.inline_images,
             scroll,
         );
         if let Some((color, alpha)) = self.events.world.screen_tone.flash_overlay() {
@@ -715,29 +808,30 @@ impl EngineHost {
                 None => apply_transition(&mut self.framebuffer, frozen, overlay.alpha),
             }
         }
-        let look = self.cursor_look();
+        let look = self.choice_look();
+        let placement = self.choice_placement();
+        let continue_look = self.continue_look();
         let message = self.events.shown_message().map(|message| &message.lines);
         let choices = self.events.interpreter.choices();
         let style = WindowStyle {
             skin: &self.window_skin,
-            icons: &self.icon_textures,
+            images: &self.inline_images,
         };
         if let Some(text) = message {
-            // The continue marker only blinks while the message waits alone.
-            let blink = (self.tick_count / TICKS_PER_INDICATOR_BLINK).is_multiple_of(2);
-            render_dialog(
-                &mut self.framebuffer,
-                text,
-                blink && choices.is_none(),
-                style,
-            );
+            // The continue icon shows while the message waits alone for
+            // the confirm key; without Text_Pause
+            // the engine's triangle blinks instead.
+            let blink = self.window_skin.pause.is_some()
+                || (self.tick_count / TICKS_PER_INDICATOR_BLINK).is_multiple_of(2);
+            let waiting = (blink && choices.is_none()).then_some(continue_look);
+            render_dialog(&mut self.framebuffer, text, waiting, style);
         }
         if let Some(prompt) = choices {
             render_choices(
                 &mut self.framebuffer,
                 &prompt.options,
                 prompt.cursor,
-                message,
+                placement,
                 style,
                 look,
             );

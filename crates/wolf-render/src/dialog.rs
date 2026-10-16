@@ -1,6 +1,6 @@
 //! Message window overlay: a box across the bottom of the screen, the
-//! message word-wrapped in the built-in font with its icons, and a
-//! "continue" marker; the choice window above it.
+//! message word-wrapped in the built-in font with its icons and images,
+//! and the continue icon; the choice window.
 //!
 //! Game.exe draws its choice window from `SysDataBase` type 10 "Window
 //! Images": Data 1 "Choice Window" cut into 3 x 3 and
@@ -13,18 +13,19 @@
 //! uses the choice window's image too (Game.exe's own message box drawing
 //! is not confirmed). Without the images (synthetic games, tests) the windows
 //! are a black and a white 1-pixel frame around a translucent blue, the
-//! colors of the Sample Game's `WindowBase.png`.
-
-use std::collections::HashMap;
+//! colors of the Sample Game's `WindowBase.png`. adds Game.exe's continue icon, Data 0 `Text_Pause` drawn while the message waits for the confirm key
+//! ([`continue_icon_position`], [`ContinueIconState`]), and the choice
+//! window's placement, margins, cursor
+//! box and fade ([`ChoiceFade`]).
 
 use wolf_core::picture::BlendMode;
-use wolf_core::text_codes::{ExpandedText, LayoutCode, TextLine, TextSpan};
+use wolf_core::text_codes::{ExpandedText, InlineImage, LayoutCode, TextLine, TextSpan};
 
 use crate::color::Color;
 use crate::font::{GLYPH_SIZE, draw_char, draw_text};
 use crate::framebuffer::FrameBuffer;
-use crate::picture::{draw_window_image, icon_size};
-use crate::text_layout::{DEFAULT_ICON_SIZE, DEFAULT_LINE_SPACING, TextLayout, layout_with_icons};
+use crate::picture::{InlineImages, draw_window_image, image_size};
+use crate::text_layout::{DEFAULT_ICON_SIZE, DEFAULT_LINE_SPACING, TextLayout, layout_with_images};
 use crate::texture::{Rect, Texture};
 
 /// Gap between the box and the screen edges.
@@ -58,14 +59,19 @@ pub struct WindowSkin {
     pub cursor: Option<Texture>,
     /// Data 2's "Vertical Divisions", at least 1.
     pub cursor_frames: u32,
+    /// Data 0 `Text_Pause` (`SystemFile/Text_Pause.png`), the continue
+    /// icon, its frames stacked.
+    pub pause: Option<Texture>,
+    /// Data 0's "Vertical Divisions", at least 1.
+    pub pause_frames: u32,
 }
 
 /// What the message and choice windows are drawn with.
 #[derive(Debug, Clone, Copy)]
 pub struct WindowStyle<'a> {
     pub skin: &'a WindowSkin,
-    /// Icon images by icon number (`\i[n]`).
-    pub icons: &'a HashMap<u32, Texture>,
+    /// The texts' icons (`\i[n]`) and images (`\img[path]`).
+    pub images: &'a InlineImages,
 }
 
 /// The choice cursor's pulse and frame animation, stepped every frame.
@@ -102,6 +108,144 @@ impl CursorPulse {
     }
 }
 
+/// The continue icon's animation, stepped every frame by the message
+/// window's update: a counter modulo 5 x frames;
+/// frame `counter / 5` is drawn, each for 5 frames.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ContinueIconState {
+    counter: u32,
+}
+
+impl ContinueIconState {
+    /// One frame for an icon of `frames` frames (`(counter + 1) % (5 x
+    /// frames)`).
+    pub fn step(&mut self, frames: u32) {
+        self.counter = (self.counter + 1) % (FRAME_TICKS * frames.max(1));
+    }
+
+    /// The frame shown, `0..frames`.
+    pub fn frame(&self, frames: u32) -> u32 {
+        (self.counter / FRAME_TICKS).min(frames.max(1) - 1)
+    }
+}
+
+/// The system variables that place the continue icon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContinueIconPlacement {
+    /// System variable 2 "Message Window Y" (-1: the icon sits on the
+    /// screen's bottom).
+    pub window_y: i32,
+    /// System variable 5 "Message Continue Icon X": the icon's center.
+    pub x: i32,
+    /// System variable 6 "Message Continue Icon Y", added to system
+    /// variable 2 when that is not -1.
+    pub y: i32,
+}
+
+/// The continue icon drawn this frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContinueLook {
+    pub placement: ContinueIconPlacement,
+    /// [`ContinueIconState::frame`].
+    pub frame: u32,
+}
+
+/// Top-left of a `frame` (width, height) continue icon on a `screen`
+/// (multiplier 1): centered on system variable 5; at the
+/// screen's bottom while system variable 2 is -1, else at Sys 2 + Sys 6
+/// kept within `0..=screen height - frame height / 2` (0 when that is
+/// negative). System variable 1 is not read.
+pub fn continue_icon_position(
+    screen: (u32, u32),
+    frame: (u32, u32),
+    placement: ContinueIconPlacement,
+) -> (i32, i32) {
+    let (screen_height, (frame_width, frame_height)) = (to_i32(screen.1), frame);
+    let x = placement.x.wrapping_sub(to_i32(frame_width / 2));
+    let y = if placement.window_y == -1 {
+        screen_height.wrapping_sub(to_i32(frame_height))
+    } else {
+        let lowest = screen_height.wrapping_sub(to_i32(frame_height / 2));
+        placement
+            .window_y
+            .wrapping_add(placement.y)
+            .min(lowest)
+            .max(0)
+    };
+    (x, y)
+}
+
+/// The choice window's fade and whether it is drawn, stepped every frame after the events.
+///
+/// When choices open, system variable 14 "Show Choice
+/// Window?" 0 hides the window and clears the opacity, 1 shows it (other
+/// values keep the last setting). While choices are shown with the window
+/// the opacity rises by 64 a frame to 255, else it falls by 60 to 0. Closing the choices stops the drawing at once
+/// (clears), so the fall shows only as a lower start
+/// when choices open again within 5 frames. The cursor waits for the full
+/// opacity while the window is shown.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ChoiceFade {
+    opacity: u8,
+    window: bool,
+    open: bool,
+}
+
+/// Opacity steps of [`ChoiceFade`].
+const FADE_IN: u8 = 64;
+const FADE_OUT: u8 = 60;
+
+impl ChoiceFade {
+    /// One frame: `open` while choices are shown; `show_window` is system
+    /// variable 14.
+    pub fn step(&mut self, open: bool, show_window: i32) {
+        if open && !self.open {
+            match show_window {
+                0 => (self.window, self.opacity) = (false, 0),
+                1 => self.window = true,
+                _ => {}
+            }
+        }
+        self.open = open;
+        self.opacity = if open && self.window {
+            self.opacity.saturating_add(FADE_IN)
+        } else {
+            self.opacity.saturating_sub(FADE_OUT)
+        };
+    }
+
+    /// The window's and its text's opacity.
+    pub fn opacity(&self) -> u8 {
+        self.opacity
+    }
+
+    /// Whether the cursor is drawn: without the window always, else once
+    /// the window has faded in.
+    pub fn cursor_shown(&self) -> bool {
+        !self.window || self.opacity == u8::MAX
+    }
+}
+
+/// How the choice window is drawn this frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChoiceLook {
+    pub cursor: CursorLook,
+    /// [`ChoiceFade::opacity`].
+    pub opacity: u8,
+    /// [`ChoiceFade::cursor_shown`].
+    pub cursor_shown: bool,
+}
+
+impl Default for ChoiceLook {
+    fn default() -> Self {
+        Self {
+            cursor: CursorLook::default(),
+            opacity: u8::MAX,
+            cursor_shown: true,
+        }
+    }
+}
+
 /// How the choice cursor is drawn this frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CursorLook {
@@ -130,7 +274,7 @@ pub struct DialogLayout {
     pub width: u32,
     pub height: u32,
     /// The wrapped lines that fit in the box, top first, without their
-    /// icons.
+    /// icons and images.
     pub lines: Vec<String>,
     /// The wrapped lines placed, relative to the top-left of the text: one
     /// pixel below the padding.
@@ -141,15 +285,15 @@ impl DialogLayout {
     /// The box for `text` on a `screen_width` x `screen_height` screen: full
     /// width less the margins, as tall as the wrapped text (at least
     /// [`MIN_LINES`] lines) and at most the screen. Lines beyond that are
-    /// dropped. Icons take their image's width and raise their line to
-    /// their height (`icon_size`, see [`layout_with_icons`]); other layout
-    /// codes are not applied. `None` when the screen cannot fit one
+    /// dropped. Icons and images take their width and raise their line to
+    /// their height (`image_size`, see [`layout_with_images`]); other
+    /// layout codes are not applied. `None` when the screen cannot fit one
     /// character.
     pub fn new(
         screen_width: u32,
         screen_height: u32,
         text: &ExpandedText,
-        icon_size: impl Fn(u32) -> Option<(u32, u32)>,
+        image_size: impl Fn(&InlineImage) -> Option<(u32, u32)>,
     ) -> Option<Self> {
         let frame = 2 * (DIALOG_MARGIN + DIALOG_PADDING);
         let text_width = screen_width.checked_sub(frame)?;
@@ -157,16 +301,16 @@ impl DialogLayout {
         if text_width < GLYPH_SIZE || max_lines == 0 {
             return None;
         }
-        let mut lines = wrap_lines(text, text_width, &icon_size);
+        let mut lines = wrap_lines(text, text_width, &image_size);
         // Every line is at least one line height tall.
         lines.truncate(max_lines as usize);
         let max_height = max_lines * LINE_HEIGHT;
         let (laid_out, content) = loop {
-            let laid_out = layout_with_icons(
+            let laid_out = layout_with_images(
                 &ExpandedText {
                     lines: lines.clone(),
                 },
-                &icon_size,
+                &image_size,
             );
             let content = laid_out.height + DEFAULT_LINE_SPACING.unsigned_abs();
             if content <= max_height || lines.len() <= 1 {
@@ -186,7 +330,7 @@ impl DialogLayout {
         })
     }
 
-    /// The box for plain `text`, without icons.
+    /// The box for plain `text`, without icons or images.
     pub fn plain(screen_width: u32, screen_height: u32, text: &str) -> Option<Self> {
         let lines = text
             .split('\n')
@@ -199,33 +343,33 @@ impl DialogLayout {
 }
 
 /// A piece of a line being wrapped.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Piece {
     Char(char),
-    /// An icon with an image, and its width.
-    Icon(u32, u32),
+    /// An icon or image that loaded, and its width.
+    Image(InlineImage, u32),
     /// `\isize`, no width.
     IconSize(i32),
 }
 
 impl Piece {
-    fn width(self) -> u32 {
+    fn width(&self) -> u32 {
         match self {
             Self::Char(_) => GLYPH_SIZE,
-            Self::Icon(_, width) => width,
+            Self::Image(_, width) => *width,
             Self::IconSize(_) => 0,
         }
     }
 }
 
 /// The lines of `text` wrapped to `width` pixels as [`wrap_text`] wraps
-/// characters, icons as wide as their image (`\isize` applied), left
-/// aligned. Icons without an image and layout codes other than `\isize`
-/// are left out.
+/// characters, icons and images as wide as their image (`\isize`
+/// applied), left aligned. Icons and images that did not load and layout
+/// codes other than `\isize` are left out.
 fn wrap_lines(
     text: &ExpandedText,
     width: u32,
-    icon_size: &impl Fn(u32) -> Option<(u32, u32)>,
+    image_size: &impl Fn(&InlineImage) -> Option<(u32, u32)>,
 ) -> Vec<TextLine> {
     let mut percent = DEFAULT_ICON_SIZE;
     let mut lines = Vec::new();
@@ -234,10 +378,11 @@ fn wrap_lines(
         for span in &line.spans {
             match span {
                 TextSpan::Text(text) => pieces.extend(text.chars().map(Piece::Char)),
-                &TextSpan::Icon(id) => {
-                    if let Some((w, _)) = icon_size(id) {
+                TextSpan::Image(image) => {
+                    if let Some((w, _)) = image_size(image) {
                         let scaled = i64::from(w) * i64::from(percent.max(0)) / 100;
-                        pieces.push(Piece::Icon(id, u32::try_from(scaled).unwrap_or(0)));
+                        let scaled = u32::try_from(scaled).unwrap_or(0);
+                        pieces.push(Piece::Image(image.clone(), scaled));
                     }
                 }
                 &TextSpan::Code(LayoutCode::IconSize(size)) => {
@@ -274,7 +419,7 @@ fn wrap_pieces(mut rest: Vec<Piece>, width: u32) -> Vec<Vec<Piece>> {
         }
         let space = rest[..=fits]
             .iter()
-            .rposition(|&piece| piece == Piece::Char(' '));
+            .rposition(|piece| *piece == Piece::Char(' '));
         let (end, skip) = match space {
             Some(index) if index > 0 => (index, 1),
             _ => (fits.max(1), 0),
@@ -287,8 +432,8 @@ fn wrap_pieces(mut rest: Vec<Piece>, width: u32) -> Vec<Vec<Piece>> {
 /// The text line of a wrapped row.
 fn text_line(row: &[Piece]) -> TextLine {
     let mut line = TextLine::default();
-    for &piece in row {
-        match piece {
+    for piece in row {
+        match *piece {
             Piece::Char(c) => {
                 line.text.push(c);
                 match line.spans.last_mut() {
@@ -296,7 +441,7 @@ fn text_line(row: &[Piece]) -> TextLine {
                     _ => line.spans.push(TextSpan::Text(c.to_string())),
                 }
             }
-            Piece::Icon(id, _) => line.spans.push(TextSpan::Icon(id)),
+            Piece::Image(ref image, _) => line.spans.push(TextSpan::Image(image.clone())),
             Piece::IconSize(size) => line.spans.push(TextSpan::Code(LayoutCode::IconSize(size))),
         }
     }
@@ -316,17 +461,21 @@ pub fn wrap_text(text: &str, columns: usize) -> Vec<String> {
         .collect()
 }
 
-/// Draws the message window for `text` over `dest`, with the continue
-/// marker at its bottom-right when `show_indicator` is set (hosts blink it).
+/// Draws the message window for `text` over `dest`, and the continue icon
+/// when `waiting` (the message waits for the confirm key): the skin's
+/// `Text_Pause` frame where Game.exe puts it ([`continue_icon_position`]),
+/// or without one a triangle at the window's bottom-right (hosts blink
+/// it).
 pub fn render_dialog(
     dest: &mut FrameBuffer,
     text: &ExpandedText,
-    show_indicator: bool,
+    waiting: Option<ContinueLook>,
     style: WindowStyle<'_>,
 ) {
-    let icons = style.icons;
-    let Some(layout) = DialogLayout::new(dest.width, dest.height, text, |id| icon_size(icons, id))
-    else {
+    let images = style.images;
+    let Some(layout) = DialogLayout::new(dest.width, dest.height, text, |image| {
+        image_size(images, image)
+    }) else {
         return;
     };
     let (x, y) = (to_i32(layout.x), to_i32(layout.y));
@@ -338,8 +487,8 @@ pub fn render_dialog(
 
     let padding = to_i32(DIALOG_PADDING);
     let (text_x, text_y) = (x + padding, y + padding + 1);
-    for icon in &layout.text.icons {
-        if let Some(texture) = icons.get(&icon.id) {
+    for icon in &layout.text.images {
+        if let Some(texture) = images.get(&icon.image) {
             let (left, top) = (text_x + icon.x, text_y + icon.y);
             texture.blit_rect_stretched(
                 dest,
@@ -364,7 +513,12 @@ pub fn render_dialog(
         );
     }
 
-    if show_indicator {
+    let Some(waiting) = waiting else {
+        return;
+    };
+    if let Some(pause) = &style.skin.pause {
+        draw_continue_icon(dest, pause, style.skin.pause_frames, waiting);
+    } else {
         // A downward triangle: 5, 3, then 1 pixels wide.
         let size = to_i32(INDICATOR_SIZE);
         let left = right - padding - size + 1;
@@ -377,44 +531,100 @@ pub fn render_dialog(
     }
 }
 
-/// Width of the cursor column left of each choice.
-pub const CHOICE_CURSOR_WIDTH: u32 = 10;
-/// Gap between the choice window and the message window below it.
-pub const CHOICE_GAP: u32 = 2;
+/// Draws frame `look.frame` of the continue icon `image` (`frames` frames
+/// stacked) where Game.exe puts it.
+fn draw_continue_icon(dest: &mut FrameBuffer, image: &Texture, frames: u32, look: ContinueLook) {
+    let frames = frames.max(1);
+    let frame_height = image.height / frames;
+    let frame = look.frame.min(frames - 1);
+    let (x, y) = continue_icon_position(
+        (dest.width, dest.height),
+        (image.width, frame_height),
+        look.placement,
+    );
+    image.blit_rect_stretched(
+        dest,
+        (
+            x,
+            y,
+            x.saturating_add(to_i32(image.width)),
+            y.saturating_add(to_i32(frame_height)),
+        ),
+        Rect::new(0, frame * frame_height, image.width, frame_height),
+        u8::MAX,
+    );
+}
+
 /// The selected row without a cursor image.
 pub const CHOICE_HIGHLIGHT: Color = Color::rgba(255, 255, 255, 56);
+/// The most the cursor reaches past the text on each side.
+const CURSOR_MAX_MARGIN: i32 = 4;
+/// Pixels the cursor reaches above and below its row.
+const CURSOR_OVERHANG: i32 = 3;
 
-/// Placement of the choice window.
+/// The system variables and game settings that place the choice window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChoicePlacement {
+    /// System variable 3 "Choice Window X": the text's center x; -1 centers
+    /// it on `center.0`.
+    pub x: i32,
+    /// System variable 4 "Choice Window Y": the text's top; -1 centers it
+    /// on `center.1`.
+    pub y: i32,
+    /// Where automatic windows are centered (`wolf_core`'s
+    /// `SystemInfo::choice_center`).
+    pub center: (i32, i32),
+    /// System variables 26 / 27 "Choice Window X / Y Margin": the window
+    /// reaches this far past the text on each side.
+    pub margin: (i32, i32),
+}
+
+/// Placement of the choice window (version 2.30 and later).
+///
+/// The text block is `W` x `H` (the options in the built-in font, rows
+/// [`LINE_HEIGHT`] apart). Its left is `X = Sys 3 - W / 2` and its top
+/// `Y = Sys 4` (-1: the center point less `W / 2`, `H / 2`).
+/// The window is `(X - Sys 26, Y)`, `W + 2 Sys 26` x `H + 2 Sys 27`, the text drawn at `(X, Y + Sys 27)`. Below 2.30 Game.exe sizes the window from the tile size, not reproduced.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChoiceLayout {
-    pub x: u32,
-    pub y: u32,
-    pub width: u32,
-    pub height: u32,
+    /// The window: left, top, width, height.
+    pub window: (i32, i32, u32, u32),
+    /// Top-left of the text.
+    pub text: (i32, i32),
+    /// Width of the text block.
+    pub text_width: u32,
     /// Index of the first option shown (the list scrolls to keep the cursor
-    /// visible when the options do not all fit).
+    /// visible when the options do not all fit on the screen).
     pub first: usize,
-    /// Options shown, truncated to the window width.
+    /// Options shown, truncated to the screen width.
     pub rows: Vec<String>,
+    /// Left margin as placed: Sys 26.
+    margin_x: i32,
 }
 
 impl ChoiceLayout {
-    /// A right-aligned window as wide as the longest option, standing on
-    /// `bottom` (the screen's bottom margin, or the top of the message
-    /// window), and at most as tall as the space above it. `None` when not
-    /// even one row fits.
-    pub fn new(screen_width: u32, bottom: u32, options: &[String], cursor: usize) -> Option<Self> {
-        let frame = 2 * DIALOG_PADDING + CHOICE_CURSOR_WIDTH;
-        let max_width = screen_width.checked_sub(2 * DIALOG_MARGIN)?;
-        let max_columns = max_width.checked_sub(frame)? / GLYPH_SIZE;
-        let max_rows = bottom.checked_sub(DIALOG_MARGIN + 2 * DIALOG_PADDING)? / LINE_HEIGHT;
+    /// The window for `options` on a `screen_width` x `screen_height`
+    /// screen. Engine limits (not confirmed): the window is kept no wider and
+    /// no taller than the screen, options truncated and the list scrolled to
+    /// the cursor. `None` when not even one character fits.
+    pub fn new(
+        (screen_width, screen_height): (u32, u32),
+        options: &[String],
+        cursor: usize,
+        placement: ChoicePlacement,
+    ) -> Option<Self> {
+        let (margin_x, margin_y) = placement.margin;
+        let frame_x = 2 * margin_x.max(0).unsigned_abs();
+        let frame_y = 2 * margin_y.max(0).unsigned_abs();
+        let max_columns = screen_width.checked_sub(frame_x)? / GLYPH_SIZE;
+        // Rows of 8 pixels, 2 apart: n rows are 10 n - 2 tall.
+        let spacing = DEFAULT_LINE_SPACING.unsigned_abs();
+        let max_rows = (screen_height.checked_sub(frame_y)? + spacing) / LINE_HEIGHT;
         if max_columns == 0 || max_rows == 0 || options.is_empty() {
             return None;
         }
         let longest = options.iter().map(|o| o.chars().count()).max().unwrap_or(0);
-        let columns = u32::try_from(longest)
-            .unwrap_or(u32::MAX)
-            .clamp(1, max_columns);
+        let columns = u32::try_from(longest).unwrap_or(u32::MAX).min(max_columns);
         let shown = u32::try_from(options.len())
             .unwrap_or(u32::MAX)
             .min(max_rows);
@@ -425,61 +635,92 @@ impl ChoiceLayout {
             .take(shown as usize)
             .map(|o| o.chars().take(columns as usize).collect())
             .collect();
-        let (width, height) = (
-            columns * GLYPH_SIZE + frame,
-            shown * LINE_HEIGHT + 2 * DIALOG_PADDING,
-        );
+        let (width, height) = (columns * GLYPH_SIZE, shown * LINE_HEIGHT - spacing);
+        let (w, h) = (to_i32(width), to_i32(height));
+        let left = match placement.x {
+            -1 => placement.center.0,
+            x => x,
+        }
+        .wrapping_sub(w / 2);
+        let top = match placement.y {
+            -1 => placement.center.1.wrapping_sub(h / 2),
+            y => y,
+        };
+        let size = |text: i32, margin: i32| {
+            u32::try_from(text.saturating_add(margin.saturating_mul(2))).unwrap_or(0)
+        };
         Some(Self {
-            x: screen_width - DIALOG_MARGIN - width,
-            y: bottom - height,
-            width,
-            height,
+            window: (
+                left.wrapping_sub(margin_x),
+                top,
+                size(w, margin_x),
+                size(h, margin_y),
+            ),
+            text: (left, top.wrapping_add(margin_y)),
+            text_width: width,
             first,
             rows,
+            margin_x,
         })
+    }
+
+    /// The cursor's box over shown row `row`: past
+    /// the text by `min(Sys 26, 4)` on each side, and 3 pixels above and
+    /// below the row.
+    pub fn cursor_box(&self, row: usize) -> ((i32, i32), (u32, u32)) {
+        let margin = self.margin_x.min(CURSOR_MAX_MARGIN);
+        let row_top = to_i32(LINE_HEIGHT).saturating_mul(i32::try_from(row).unwrap_or(i32::MAX));
+        let width = to_i32(self.text_width).saturating_add(margin.saturating_mul(2));
+        (
+            (
+                self.text.0.wrapping_sub(margin),
+                self.text.1 - CURSOR_OVERHANG + row_top,
+            ),
+            (
+                u32::try_from(width).unwrap_or(0),
+                GLYPH_SIZE + 2 * CURSOR_OVERHANG.unsigned_abs(),
+            ),
+        )
     }
 }
 
-/// Draws the choice window over `dest`: above the message window for
-/// `message` if one is shown, else at the bottom of the screen. The row at
-/// `cursor` is covered by the cursor image as `look` says, or, without one,
-/// highlighted and marked with a right-pointing triangle.
+/// Draws the choice window over `dest` as `look` says: the window and its
+/// options at the fade's opacity, then the row at `cursor` covered by the
+/// cursor image, or without one highlighted.
 pub fn render_choices(
     dest: &mut FrameBuffer,
     options: &[String],
     cursor: usize,
-    message: Option<&ExpandedText>,
+    placement: ChoicePlacement,
     style: WindowStyle<'_>,
-    look: CursorLook,
+    look: ChoiceLook,
 ) {
-    let icons = style.icons;
-    let below = message.and_then(|text| {
-        DialogLayout::new(dest.width, dest.height, text, |id| icon_size(icons, id))
-    });
-    let bottom = match below {
-        Some(below) => below.y.saturating_sub(CHOICE_GAP),
-        None => dest.height.saturating_sub(DIALOG_MARGIN),
-    };
-    let Some(layout) = ChoiceLayout::new(dest.width, bottom, options, cursor) else {
+    let Some(layout) = ChoiceLayout::new((dest.width, dest.height), options, cursor, placement)
+    else {
         return;
     };
-    let (x, y) = (to_i32(layout.x), to_i32(layout.y));
-    draw_window(dest, style.skin, (x, y), (layout.width, layout.height));
-    let padding = to_i32(DIALOG_PADDING);
-    let text_x = x + padding + to_i32(CHOICE_CURSOR_WIDTH);
+    if look.opacity > 0 {
+        let (x, y, width, height) = layout.window;
+        draw_window_faded(dest, style.skin, (x, y), (width, height), look.opacity);
+    }
+    let text_color = Color {
+        a: look.opacity,
+        ..DIALOG_TEXT
+    };
     for (row, (index, line)) in (0..).zip((layout.first..).zip(&layout.rows)) {
-        let row_y = y + padding + row * to_i32(LINE_HEIGHT);
-        if index == cursor {
-            let row_box = (
-                (x + 2, row_y),
-                (layout.width.saturating_sub(4), LINE_HEIGHT),
-            );
+        if index == cursor && look.cursor_shown {
+            let row_box = layout.cursor_box(row);
             match &style.skin.cursor {
-                Some(image) => draw_cursor(dest, image, style.skin.cursor_frames, row_box, look),
-                None => draw_highlight(dest, row_box, padding),
+                Some(image) => {
+                    draw_cursor(dest, image, style.skin.cursor_frames, row_box, look.cursor);
+                }
+                None => draw_highlight(dest, row_box),
             }
         }
-        draw_text(dest, text_x, row_y + 1, line, DIALOG_TEXT);
+        let row_y = layout.text.1 + to_i32(LINE_HEIGHT) * i32::try_from(row).unwrap_or(0);
+        if text_color.a > 0 {
+            draw_text(dest, layout.text.0, row_y, line, text_color);
+        }
     }
 }
 
@@ -505,23 +746,11 @@ fn draw_cursor(
 }
 
 /// The selected row without a cursor image: a translucent white over the
-/// row and a triangle (columns 5, 3 and 1 pixels tall) in the cursor
-/// column.
-fn draw_highlight(
-    dest: &mut FrameBuffer,
-    ((x, y), (w, h)): ((i32, i32), (u32, u32)),
-    padding: i32,
-) {
-    for py in y..y + to_i32(h) {
-        for px in x..x + to_i32(w) {
+/// cursor's box.
+fn draw_highlight(dest: &mut FrameBuffer, ((x, y), (w, h)): ((i32, i32), (u32, u32))) {
+    for py in y..y.saturating_add(to_i32(h)) {
+        for px in x..x.saturating_add(to_i32(w)) {
             dest.blend_pixel(px, py, CHOICE_HIGHLIGHT);
-        }
-    }
-    let center = y + to_i32(h) / 2;
-    for col in 0..3 {
-        let half = 2 - col;
-        for py in center - half..=center + half {
-            dest.blend_pixel(x - 2 + padding + col, py, DIALOG_TEXT);
         }
     }
 }
@@ -583,11 +812,26 @@ pub fn render_text_entry(
 /// window, or without one a black 1-pixel frame, a white one inside it,
 /// and a translucent blue middle.
 pub fn draw_window(dest: &mut FrameBuffer, skin: &WindowSkin, at: (i32, i32), size: (u32, u32)) {
+    draw_window_faded(dest, skin, at, size, u8::MAX);
+}
+
+/// Draws a window like [`draw_window`] at `opacity`.
+fn draw_window_faded(
+    dest: &mut FrameBuffer,
+    skin: &WindowSkin,
+    at: (i32, i32),
+    size: (u32, u32),
+    opacity: u8,
+) {
     if let Some(image) = &skin.window {
         let whole = Rect::new(0, 0, image.width, image.height);
-        draw_window_image(dest, image, whole, at, size, (u8::MAX, BlendMode::Normal));
+        draw_window_image(dest, image, whole, at, size, (opacity, BlendMode::Normal));
         return;
     }
+    let faded = |color: Color| Color {
+        a: u8::try_from(u32::from(color.a) * u32::from(opacity) / 255).unwrap_or(u8::MAX),
+        ..color
+    };
     let (x, y) = at;
     let (right, bottom) = (x + to_i32(size.0) - 1, y + to_i32(size.1) - 1);
     for py in y..=bottom {
@@ -598,7 +842,7 @@ pub fn draw_window(dest: &mut FrameBuffer, skin: &WindowSkin, at: (i32, i32), si
                 1 => WINDOW_INNER,
                 _ => WINDOW_FILL,
             };
-            dest.blend_pixel(px, py, color);
+            dest.blend_pixel(px, py, faded(color));
         }
     }
 }
@@ -618,17 +862,32 @@ mod tests {
         window: None,
         cursor: None,
         cursor_frames: 1,
+        pause: None,
+        pause_frames: 1,
+    };
+    /// The Sample Game's defaults: Sys 2 -1, Sys 5 160, Sys 6 68.
+    const WAITING: ContinueLook = ContinueLook {
+        placement: ContinueIconPlacement {
+            window_y: -1,
+            x: 160,
+            y: 68,
+        },
+        frame: 0,
     };
 
     fn text(raw: &str) -> ExpandedText {
         expand(raw, |_, _| None)
     }
 
-    fn plain_style(icons: &HashMap<u32, Texture>) -> WindowStyle<'_> {
+    fn plain_style(images: &InlineImages) -> WindowStyle<'_> {
         WindowStyle {
             skin: &NO_SKIN,
-            icons,
+            images,
         }
+    }
+
+    fn no_images() -> InlineImages {
+        InlineImages::new()
     }
 
     fn solid(width: u32, height: u32, color: Color) -> Texture {
@@ -681,7 +940,12 @@ mod tests {
         assert_eq!((tiny.width, tiny.height), (20, 22));
         assert_eq!(tiny.lines, vec!["x"]);
         let mut fb = FrameBuffer::new(10, 10);
-        render_dialog(&mut fb, &text("x"), true, plain_style(&HashMap::new()));
+        render_dialog(
+            &mut fb,
+            &text("x"),
+            Some(WAITING),
+            plain_style(&no_images()),
+        );
         assert!(fb.pixels.iter().all(|&p| p == Color::BLACK));
     }
 
@@ -689,7 +953,12 @@ mod tests {
     fn draws_box_text_and_indicator() {
         let mut fb = FrameBuffer::new(320, 240);
         fb.clear(GREEN);
-        render_dialog(&mut fb, &text("I"), true, plain_style(&HashMap::new()));
+        render_dialog(
+            &mut fb,
+            &text("I"),
+            Some(WAITING),
+            plain_style(&no_images()),
+        );
         // A black frame, a white one inside it, translucent blue over the
         // green scene.
         assert_eq!(fb.get_pixel(4, 194), Some(WINDOW_OUTER));
@@ -707,14 +976,15 @@ mod tests {
             text_row,
             [false, true, true, true, true, false, false, false]
         );
-        // Indicator tip, 1 px, above the bottom padding.
+        // Without Text_Pause: the triangle's tip, 1 px, above the bottom
+        // padding.
         let tip = (315 - 6 - 2, 235 - 6);
         assert_eq!(fb.get_pixel(tip.0, tip.1), Some(DIALOG_TEXT));
         assert_eq!(fb.get_pixel(tip.0 + 1, tip.1), Some(fill));
 
         let mut hidden = FrameBuffer::new(320, 240);
         hidden.clear(GREEN);
-        render_dialog(&mut hidden, &text("I"), false, plain_style(&HashMap::new()));
+        render_dialog(&mut hidden, &text("I"), None, plain_style(&no_images()));
         assert_eq!(hidden.get_pixel(tip.0, tip.1), Some(fill));
         // Outside the box nothing changes.
         assert_eq!(hidden.get_pixel(160, 100), Some(GREEN));
@@ -741,12 +1011,12 @@ mod tests {
             ..NO_SKIN
         };
         let mut fb = FrameBuffer::new(320, 240);
-        let icons = HashMap::new();
+        let images = no_images();
         let style = WindowStyle {
             skin: &skin,
-            icons: &icons,
+            images: &images,
         };
-        render_dialog(&mut fb, &text(""), false, style);
+        render_dialog(&mut fb, &text(""), None, style);
         // The box is (4, 194) to (315, 235): 6-pixel corners as drawn, the
         // edges and middle stretched.
         let at = |x, y| fb.get_pixel(x, y).unwrap();
@@ -768,24 +1038,17 @@ mod tests {
     fn icons_sit_in_the_message_line() {
         // Icon 2 a 12 x 12 red square; icon 7 has no image.
         let red = Color::rgb(255, 0, 0);
-        let icons = HashMap::from([(2, solid(12, 12, red))]);
+        let icons = InlineImages::from([(InlineImage::Icon(2), solid(12, 12, red))]);
         let mut fb = FrameBuffer::new(320, 240);
-        render_dialog(
-            &mut fb,
-            &text("A\\i[2]B\\i[7]C"),
-            false,
-            plain_style(&icons),
-        );
+        render_dialog(&mut fb, &text("A\\i[2]B\\i[7]C"), None, plain_style(&icons));
         // The text starts at (10, 201): 'A', the icon at x 18..30 (the line
         // now 12 tall), then 'B' on the line's bottom and 'C' right after
         // it, the missing icon taking no room.
         assert_eq!(fb.get_pixel(18, 201), Some(red));
         assert_eq!(fb.get_pixel(29, 212), Some(red));
         assert_ne!(fb.get_pixel(30, 201), Some(red));
-        let layout = DialogLayout::new(320, 240, &text("A\\i[2]B\\i[7]C"), |id| {
-            icon_size(&icons, id)
-        })
-        .unwrap();
+        let size = |image: &InlineImage| image_size(&icons, image);
+        let layout = DialogLayout::new(320, 240, &text("A\\i[2]B\\i[7]C"), size).unwrap();
         let glyphs: Vec<(char, i32, i32)> =
             layout.text.glyphs.iter().map(|g| (g.c, g.x, g.y)).collect();
         assert_eq!(glyphs, [('A', 0, 0), ('B', 20, 4), ('C', 28, 4)]);
@@ -793,86 +1056,325 @@ mod tests {
         // An icon counts its width when lines wrap: 37 characters (296
         // pixels) and the icon (12) do not fit in 300 pixels.
         let raw = format!("{}\\i[2]x", "y".repeat(37));
-        let layout = DialogLayout::new(320, 240, &text(&raw), |id| icon_size(&icons, id)).unwrap();
+        let layout = DialogLayout::new(320, 240, &text(&raw), size).unwrap();
         assert_eq!(layout.lines, ["y".repeat(37), "x".to_owned()]);
-        assert_eq!(layout.text.icons[0].y, 10);
+        assert_eq!(layout.text.images[0].y, 10);
         // A line raised by an icon pushes the next one down: 12 + 2.
-        let layout =
-            DialogLayout::new(320, 240, &text("\\i[2]\nz"), |id| icon_size(&icons, id)).unwrap();
+        let layout = DialogLayout::new(320, 240, &text("\\i[2]\nz"), size).unwrap();
         assert_eq!(layout.text.glyphs[0].y, 14);
+    }
+
+    #[test]
+    fn images_sit_in_the_message_line_like_icons() {
+        // `\img` at `\isize[50]`: a 20 x 30 green image drawn 10 x 15 on
+        // the line's bottom, after 'A'; it wraps with its width.
+        let images = InlineImages::from([(
+            InlineImage::File("Picture/face.png".to_owned()),
+            solid(20, 30, GREEN),
+        )]);
+        let raw = "A\\isize[50]\\img[Picture/face.png]B\\img[none.png]";
+        let mut fb = FrameBuffer::new(320, 240);
+        render_dialog(&mut fb, &text(raw), None, plain_style(&images));
+        let size = |image: &InlineImage| image_size(&images, image);
+        let layout = DialogLayout::new(320, 240, &text(raw), size).unwrap();
+        assert_eq!(
+            layout.text.images,
+            [crate::PlacedImage {
+                image: InlineImage::File("Picture/face.png".to_owned()),
+                x: 8,
+                y: 0,
+                width: 10,
+                height: 15,
+            }]
+        );
+        // The text starts at (10, 201).
+        assert_eq!(fb.get_pixel(18, 201), Some(GREEN));
+        assert_eq!(fb.get_pixel(27, 215), Some(GREEN));
+        assert_ne!(fb.get_pixel(28, 201), Some(GREEN));
+        assert_eq!(layout.text.glyphs[1].x, 18);
+    }
+
+    #[test]
+    fn the_continue_icon_animates_every_five_frames() {
+        let mut icon = ContinueIconState::default();
+        assert_eq!(icon.frame(6), 0);
+        let frames: Vec<u32> = (0..30)
+            .map(|_| {
+                icon.step(6);
+                icon.frame(6)
+            })
+            .collect();
+        // Counter 1..=29 then 0: frames 0 x 4, 1..=5 x 5 each, then 0.
+        let mut expected = vec![0; 4];
+        for frame in 1..6 {
+            expected.extend([frame; 5]);
+        }
+        expected.push(0);
+        assert_eq!(frames, expected);
+        assert_eq!(icon, ContinueIconState::default(), "30-frame period");
+        // A single-frame (or zero) icon stays on frame 0.
+        icon.step(0);
+        assert_eq!(icon.frame(0), 0);
+    }
+
+    #[test]
+    fn the_continue_icon_is_placed_from_system_variables_2_5_and_6() {
+        let at = |window_y: i32, x: i32, y: i32| {
+            let placement = ContinueIconPlacement { window_y, x, y };
+            continue_icon_position((320, 240), (17, 15), placement)
+        };
+        // Sys 2 = -1: centered on Sys 5 (160 - 17 / 2), on the bottom.
+        assert_eq!(at(-1, 160, 68), (152, 225));
+        assert_eq!(at(-1, 40, 0), (32, 225));
+        // Sys 2 + Sys 6, within 0..=240 - 15 / 2.
+        assert_eq!(at(100, 160, 68), (152, 168));
+        assert_eq!(at(200, 160, 68), (152, 233));
+        assert_eq!(at(-50, 160, 10), (152, 0));
+        // Only -1 is automatic.
+        assert_eq!(at(-2, 160, 68), (152, 66));
+        // A screen shorter than half the frame: 0.
+        let placement = ContinueIconPlacement {
+            window_y: 5,
+            x: 0,
+            y: 0,
+        };
+        assert_eq!(continue_icon_position((8, 4), (17, 15), placement), (-8, 0));
+    }
+
+    /// A 17 x 90 `Text_Pause` of six 15-pixel frames, frame `n` colored
+    /// `(n * 40 + 1, 0, 0)`.
+    fn pause_image() -> Texture {
+        let pixels = (0..17 * 90)
+            .map(|i: u32| Color::rgb(u8::try_from(i / 17 / 15 * 40 + 1).unwrap(), 0, 0))
+            .collect();
+        Texture::from_rgba(17, 90, pixels).unwrap()
+    }
+
+    #[test]
+    fn the_text_pause_frame_is_drawn_while_waiting() {
+        let skin = WindowSkin {
+            pause: Some(pause_image()),
+            pause_frames: 6,
+            ..NO_SKIN
+        };
+        let images = no_images();
+        let style = WindowStyle {
+            skin: &skin,
+            images: &images,
+        };
+        let draw = |waiting: Option<ContinueLook>| {
+            let mut fb = FrameBuffer::new(320, 240);
+            render_dialog(&mut fb, &text("I"), waiting, style);
+            fb
+        };
+        let frame_2 = Color::rgb(81, 0, 0);
+        let fb = draw(Some(ContinueLook {
+            frame: 2,
+            ..WAITING
+        }));
+        // 17 x 15 at (152, 225), over the window's bottom edge.
+        assert_eq!(fb.get_pixel(152, 225), Some(frame_2));
+        assert_eq!(fb.get_pixel(168, 239), Some(frame_2));
+        assert_ne!(fb.get_pixel(151, 225), Some(frame_2));
+        assert_ne!(fb.get_pixel(152, 224), Some(frame_2));
+        // No triangle with the image.
+        assert_ne!(fb.get_pixel(315 - 6 - 2, 235 - 6), Some(DIALOG_TEXT));
+        // Not waiting: no icon.
+        assert_ne!(draw(None).get_pixel(152, 225), Some(frame_2));
     }
 
     fn options(names: &[&str]) -> Vec<String> {
         names.iter().map(|n| (*n).to_owned()).collect()
     }
 
+    /// The Sample Game's: automatic, centered on (160, 48), margins 8.
+    const SAMPLE_PLACEMENT: ChoicePlacement = ChoicePlacement {
+        x: -1,
+        y: -1,
+        center: (160, 48),
+        margin: (8, 8),
+    };
+
     #[test]
-    fn choices_stand_on_the_message_window() {
-        // "Welcome!" fills y 194..236; the choices end 2 px above it.
+    fn the_choice_window_reaches_past_its_text_by_the_margins() {
         let innkeeper = options(&["Full recovery", "Do nothing"]);
-        let layout = ChoiceLayout::new(320, 192, &innkeeper, 0).unwrap();
-        // 13 columns + padding + cursor column: 126 x 32, right-aligned.
-        assert_eq!(
-            (layout.x, layout.y, layout.width, layout.height),
-            (190, 160, 126, 32)
-        );
-        assert_eq!((layout.first, layout.rows), (0, innkeeper.clone()));
-        assert_eq!(ChoiceLayout::new(320, 236, &innkeeper, 1).unwrap().y, 204);
+        let layout = ChoiceLayout::new((320, 240), &innkeeper, 0, SAMPLE_PLACEMENT).unwrap();
+        // Text 13 x 8 = 104 by 2 rows (18): left 160 - 52, top 48 - 9.
+        assert_eq!((layout.text, layout.text_width), ((108, 47), 104));
+        // (X - Sys 26, Y, W + 2 Sys 26, H + 2 Sys 27).
+        assert_eq!(layout.window, (100, 39, 120, 34));
+        assert_eq!((layout.first, &layout.rows), (0, &innkeeper));
+        // The cursor: min(Sys 26, 4) past the text, 3 px above and below.
+        assert_eq!(layout.cursor_box(0), ((104, 44), (112, 14)));
+        assert_eq!(layout.cursor_box(1), ((104, 54), (112, 14)));
+        // Sys 3 centers the text, Sys 4 is its window's top.
+        let placed = ChoicePlacement {
+            x: 200,
+            y: 10,
+            margin: (3, 5),
+            ..SAMPLE_PLACEMENT
+        };
+        let layout = ChoiceLayout::new((320, 240), &innkeeper, 0, placed).unwrap();
+        assert_eq!(layout.window, (145, 10, 110, 28));
+        assert_eq!(layout.text, (148, 15));
+        assert_eq!(layout.cursor_box(1), ((145, 22), (110, 14)));
+        // No margins: the window is the text, the cursor no wider.
+        let tight = ChoicePlacement {
+            margin: (0, 0),
+            ..SAMPLE_PLACEMENT
+        };
+        let layout = ChoiceLayout::new((320, 240), &innkeeper, 0, tight).unwrap();
+        assert_eq!(layout.window, (108, 39, 104, 18));
+        assert_eq!(layout.cursor_box(0), ((108, 36), (104, 14)));
     }
 
     #[test]
     fn choices_scroll_and_truncate() {
         let seven = options(&["a", "b", "c", "d", "e", "f", "g"]);
-        // Room for 3 rows: the cursor's row is the last one shown.
-        let layout = ChoiceLayout::new(320, 50, &seven, 5).unwrap();
+        // 50 - 16 px: room for 3 rows (28 px); the cursor's row is the last
+        // one shown.
+        let layout = ChoiceLayout::new((320, 50), &seven, 5, SAMPLE_PLACEMENT).unwrap();
         assert_eq!((layout.first, layout.rows), (3, options(&["d", "e", "f"])));
-        assert_eq!(ChoiceLayout::new(320, 50, &seven, 0).unwrap().first, 0);
+        let first = |cursor| {
+            ChoiceLayout::new((320, 50), &seven, cursor, SAMPLE_PLACEMENT)
+                .unwrap()
+                .first
+        };
+        assert_eq!(first(0), 0);
+        // (320 - 16) / 8 = 38 columns.
         let long = vec!["x".repeat(100)];
-        let layout = ChoiceLayout::new(320, 236, &long, 0).unwrap();
-        assert_eq!((layout.x, layout.width, layout.rows[0].len()), (6, 310, 36));
-        assert_eq!(ChoiceLayout::new(320, 20, &seven, 0), None);
-        assert_eq!(ChoiceLayout::new(320, 236, &[], 0), None);
-        assert_eq!(ChoiceLayout::new(20, 236, &seven, 0), None);
+        let layout = ChoiceLayout::new((320, 240), &long, 0, SAMPLE_PLACEMENT).unwrap();
+        assert_eq!((layout.window.0, layout.window.2), (0, 320));
+        assert_eq!(layout.rows[0].len(), 38);
+        let none = |screen, options: &[String]| {
+            ChoiceLayout::new(screen, options, 0, SAMPLE_PLACEMENT).is_none()
+        };
+        assert!(none((320, 10), &seven));
+        assert!(none((320, 240), &[]));
+        assert!(none((20, 240), &seven));
     }
 
     #[test]
     fn draws_choices_with_the_cursor_row_marked() {
         let mut fb = FrameBuffer::new(320, 240);
         let innkeeper = options(&["Full recovery", "Do nothing"]);
-        let icons = HashMap::new();
-        let welcome = text("Welcome!");
-        let look = CursorLook::default();
+        let images = no_images();
+        let style = plain_style(&images);
+        let look = ChoiceLook::default();
+        render_choices(&mut fb, &innkeeper, 0, SAMPLE_PLACEMENT, style, look);
+        let fill = WINDOW_FILL.blend_over(Color::BLACK);
+        let highlight = CHOICE_HIGHLIGHT.blend_over(fill);
+        assert_eq!(fb.get_pixel(100, 39), Some(WINDOW_OUTER));
+        assert_eq!(fb.get_pixel(219, 72), Some(WINDOW_OUTER));
+        assert_eq!(fb.get_pixel(101, 40), Some(WINDOW_INNER));
+        // Row 0's cursor box (104..216, 44..58) is highlighted, row 1 not.
+        assert_eq!(fb.get_pixel(104, 44), Some(highlight));
+        assert_eq!(fb.get_pixel(215, 57), Some(highlight));
+        assert_eq!(fb.get_pixel(103, 44), Some(fill));
+        assert_eq!(fb.get_pixel(104, 58), Some(fill));
+        // 'F' row 0 is 0x7F: columns 0..=6 from the text's left at y 47.
+        assert_eq!(fb.get_pixel(108, 47), Some(DIALOG_TEXT));
+        // Nothing to show: nothing drawn.
+        let mut fb = FrameBuffer::new(320, 240);
+        render_choices(&mut fb, &[], 0, SAMPLE_PLACEMENT, style, look);
+        assert!(fb.pixels.iter().all(|&p| p == Color::BLACK));
+    }
+
+    #[test]
+    fn choices_fade_in_before_the_cursor_shows() {
+        let innkeeper = options(&["Full recovery", "Do nothing"]);
+        let images = no_images();
+        let mut fb = FrameBuffer::new(320, 240);
+        let look = ChoiceLook {
+            opacity: 128,
+            cursor_shown: false,
+            ..ChoiceLook::default()
+        };
         render_choices(
             &mut fb,
             &innkeeper,
             0,
-            Some(&welcome),
-            plain_style(&icons),
+            SAMPLE_PLACEMENT,
+            plain_style(&images),
             look,
         );
-        let fill = WINDOW_FILL.blend_over(Color::BLACK);
-        let highlight = CHOICE_HIGHLIGHT.blend_over(fill);
-        assert_eq!(fb.get_pixel(190, 160), Some(WINDOW_OUTER));
-        assert_eq!(fb.get_pixel(315, 191), Some(WINDOW_OUTER));
-        assert_eq!(fb.get_pixel(191, 161), Some(WINDOW_INNER));
-        // Row 0 (y 166..176) is highlighted, row 1 is not.
-        assert_eq!(fb.get_pixel(193, 167), Some(highlight));
-        assert_eq!(fb.get_pixel(193, 177), Some(fill));
-        // The cursor: a 5 px column at x 196 narrowing to 1 px at x 198.
-        for (x, y) in [(196, 169), (196, 173), (198, 171)] {
-            assert_eq!(fb.get_pixel(x, y), Some(DIALOG_TEXT), "({x}, {y})");
-        }
-        assert_eq!(fb.get_pixel(198, 170), Some(highlight));
-        // 'F' row 0 is 0x7F: columns 0..=6 from x 206 on y 167.
-        assert_eq!(fb.get_pixel(206, 167), Some(DIALOG_TEXT));
-        // Without a message the window sits at the bottom.
+        let faded = |color: Color, alpha: u8| Color { a: alpha, ..color }.blend_over(Color::BLACK);
+        assert_eq!(fb.get_pixel(100, 39), Some(faded(WINDOW_OUTER, 128)));
+        // 204 x 128 / 255 = 102; no highlight under the hidden cursor.
+        assert_eq!(fb.get_pixel(104, 44), Some(faded(WINDOW_FILL, 102)));
+        let text = Color {
+            a: 128,
+            ..DIALOG_TEXT
+        };
+        assert_eq!(
+            fb.get_pixel(108, 47),
+            Some(text.blend_over(faded(WINDOW_FILL, 102)))
+        );
+        // Opacity 0: no window and no text, but a cursor still shows when
+        // the window is off.
         let mut fb = FrameBuffer::new(320, 240);
-        render_choices(&mut fb, &innkeeper, 1, None, plain_style(&icons), look);
-        assert_eq!(fb.get_pixel(190, 204), Some(WINDOW_OUTER));
-        // Nothing to show: nothing drawn.
-        let mut fb = FrameBuffer::new(320, 240);
-        render_choices(&mut fb, &[], 0, None, plain_style(&icons), look);
-        assert!(fb.pixels.iter().all(|&p| p == Color::BLACK));
+        let look = ChoiceLook {
+            opacity: 0,
+            ..ChoiceLook::default()
+        };
+        render_choices(
+            &mut fb,
+            &innkeeper,
+            1,
+            SAMPLE_PLACEMENT,
+            plain_style(&images),
+            look,
+        );
+        assert_eq!(fb.get_pixel(100, 39), Some(Color::BLACK));
+        assert_eq!(
+            fb.get_pixel(108, 57),
+            Some(CHOICE_HIGHLIGHT.blend_over(Color::BLACK))
+        );
+    }
+
+    #[test]
+    fn the_choice_fade_rises_by_64_and_falls_by_60() {
+        let mut fade = ChoiceFade::default();
+        let steps = |fade: &mut ChoiceFade, open: bool, n: usize| -> Vec<(u8, bool)> {
+            (0..n)
+                .map(|_| {
+                    fade.step(open, 1);
+                    (fade.opacity(), fade.cursor_shown())
+                })
+                .collect()
+        };
+        assert_eq!(
+            steps(&mut fade, true, 5),
+            [
+                (64, false),
+                (128, false),
+                (192, false),
+                (255, true),
+                (255, true)
+            ]
+        );
+        let falling: Vec<u8> = steps(&mut fade, false, 6).iter().map(|s| s.0).collect();
+        assert_eq!(falling, [195, 135, 75, 15, 0, 0]);
+        // Choices opening again within the fall start where it got to.
+        steps(&mut fade, true, 4);
+        steps(&mut fade, false, 2);
+        assert_eq!(steps(&mut fade, true, 1), [(199, false)]);
+        // System variable 14 at 0 when they open: no window, no fade, and
+        // the cursor at once; a change while they are open waits for the
+        // next opening, and values other than 0 and 1 keep the setting.
+        let mut hidden = ChoiceFade::default();
+        hidden.step(true, 1);
+        hidden.step(false, 1);
+        hidden.step(true, 0);
+        assert_eq!((hidden.opacity(), hidden.cursor_shown()), (0, true));
+        hidden.step(true, 1);
+        assert_eq!((hidden.opacity(), hidden.cursor_shown()), (0, true));
+        hidden.step(false, 1);
+        hidden.step(true, 2);
+        assert_eq!((hidden.opacity(), hidden.cursor_shown()), (0, true));
+        hidden.step(false, 1);
+        hidden.step(true, 1);
+        assert_eq!((hidden.opacity(), hidden.cursor_shown()), (64, false));
     }
 
     #[test]
@@ -882,43 +1384,45 @@ mod tests {
         let mut pixels = vec![red; 144];
         pixels.extend(vec![blue; 144]);
         let skin = WindowSkin {
-            window: None,
             cursor: Some(Texture::from_rgba(12, 24, pixels).unwrap()),
             cursor_frames: 2,
+            ..NO_SKIN
         };
-        let icons = HashMap::new();
+        let images = no_images();
         let style = WindowStyle {
             skin: &skin,
-            icons: &icons,
+            images: &images,
         };
         let innkeeper = options(&["Full recovery", "Do nothing"]);
-        let draw = |look: CursorLook| {
+        let draw = |cursor: CursorLook| {
             let mut fb = FrameBuffer::new(320, 240);
-            render_choices(&mut fb, &innkeeper, 0, None, style, look);
+            let look = ChoiceLook {
+                cursor,
+                ..ChoiceLook::default()
+            };
+            render_choices(&mut fb, &innkeeper, 0, SAMPLE_PLACEMENT, style, look);
             fb
         };
-        // The window is at (190, 204); row 0 spans x 192..314, y 210..220.
+        // Row 0's cursor box spans x 104..216, y 44..58.
         let fill = WINDOW_FILL.blend_over(Color::BLACK);
         let fb = draw(CursorLook::default());
-        assert_eq!(fb.get_pixel(192, 210), Some(red));
-        assert_eq!(fb.get_pixel(313, 219), Some(red));
-        assert_eq!(fb.get_pixel(191, 210), Some(WINDOW_INNER));
-        assert_eq!(fb.get_pixel(200, 221), Some(fill));
-        // No triangle over the image.
-        assert_eq!(fb.get_pixel(196, 215), Some(red));
+        assert_eq!(fb.get_pixel(104, 44), Some(red));
+        assert_eq!(fb.get_pixel(215, 57), Some(red));
+        assert_eq!(fb.get_pixel(103, 44), Some(fill));
+        assert_eq!(fb.get_pixel(104, 58), Some(fill));
         // The second frame, at the pulse's opacity, added.
         let fb = draw(CursorLook {
             frame: 1,
             ..CursorLook::default()
         });
-        assert_eq!(fb.get_pixel(200, 212), Some(blue));
+        assert_eq!(fb.get_pixel(105, 45), Some(blue));
         let fb = draw(CursorLook {
             opacity: 185,
             frame: 1,
             additive: false,
         });
         assert_eq!(
-            fb.get_pixel(200, 212),
+            fb.get_pixel(105, 45),
             Some(Color::rgba(0, 0, 200, 185).blend_over(fill))
         );
         let fb = draw(CursorLook {
@@ -927,7 +1431,7 @@ mod tests {
             additive: true,
         });
         assert_eq!(
-            fb.get_pixel(200, 212).map(|c| (c.r, c.b)),
+            fb.get_pixel(105, 45).map(|c| (c.r, c.b)),
             Some((0, 200 + fill.b))
         );
     }
