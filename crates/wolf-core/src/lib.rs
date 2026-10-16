@@ -49,7 +49,7 @@ pub use contact::{HalfPoint, StepUnit};
 pub use database::{Databases, DbCell, DbKind};
 pub use direction::Direction;
 pub use event::{EventRunner, TRIGGER_ACTION_KEY, TRIGGER_PLAYER_TOUCH};
-pub use input::InputSnapshot;
+pub use input::{InputSnapshot, KeyboardKeys, dik_code};
 pub use interpreter::{
     ChoiceCancel, ChoicePrompt, ControlInput, EventInterpreter, EventWorld, InterpreterSignal,
     UnsupportedCommand,

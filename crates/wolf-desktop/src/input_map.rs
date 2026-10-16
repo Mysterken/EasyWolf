@@ -14,6 +14,9 @@
 //! The Sub key is C: the Base System's key reset writes keyboard code 146
 //! (100 + `DIK_C`) into system variable 54, "Sub (Keyboard)", next to 144 (Z)
 //! for confirm and 145 (X) for cancel.
+//!
+//! Every key with a `DirectInput` code is also held in
+//! [`InputSnapshot::keys`], for command 123's keyboard reads.
 
 use winit::event::ElementState;
 use winit::keyboard::{KeyCode, PhysicalKey};
@@ -38,6 +41,10 @@ impl InputMap {
         };
         let pressed = state.is_pressed();
         let s = &mut self.snapshot;
+        // winit's `KeyCode` names are the DOM `code` names.
+        if let Some(dik) = wolf_core::dik_code(&format!("{code:?}")) {
+            s.keys.set(dik, pressed);
+        }
         let field = match code {
             KeyCode::ArrowUp | KeyCode::KeyW => &mut s.up,
             KeyCode::ArrowDown | KeyCode::KeyS => &mut s.down,
@@ -64,7 +71,7 @@ mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
     use winit::keyboard::NativeKeyCode;
-    use wolf_core::Direction;
+    use wolf_core::{Direction, KeyboardKeys};
 
     fn press(map: &mut InputMap, code: KeyCode) {
         map.handle_key(PhysicalKey::Code(code), ElementState::Pressed);
@@ -74,11 +81,19 @@ mod tests {
         map.handle_key(PhysicalKey::Code(code), ElementState::Released);
     }
 
+    /// `snapshot` without its keyboard keys: the game keys alone.
+    fn buttons(snapshot: InputSnapshot) -> InputSnapshot {
+        InputSnapshot {
+            keys: KeyboardKeys::NONE,
+            ..snapshot
+        }
+    }
+
     /// The single field each key drives, read back from a fresh snapshot.
     fn field_for(code: KeyCode) -> InputSnapshot {
         let mut map = InputMap::new();
         press(&mut map, code);
-        map.snapshot
+        buttons(map.snapshot)
     }
 
     #[test]
@@ -164,7 +179,32 @@ mod tests {
             PhysicalKey::Unidentified(NativeKeyCode::Unidentified),
             ElementState::Pressed,
         );
-        assert_eq!(map.snapshot, InputSnapshot::default());
+        assert_eq!(buttons(map.snapshot), InputSnapshot::default());
+    }
+
+    #[test]
+    fn every_key_is_held_by_its_directinput_code() {
+        // winit's `Debug` names are the DOM codes `dik_code` reads.
+        let mut map = InputMap::new();
+        let codes = [
+            (KeyCode::KeyQ, 0x10),
+            (KeyCode::KeyZ, 0x2C),
+            (KeyCode::F1, 0x3B),
+            (KeyCode::ControlLeft, 0x1D),
+            (KeyCode::ArrowUp, 0xC8),
+            (KeyCode::Numpad5, 0x4C),
+            (KeyCode::SuperLeft, 0xDB),
+        ];
+        for (code, _) in codes {
+            press(&mut map, code);
+        }
+        for (code, dik) in codes {
+            assert!(map.snapshot.keys.is_held(dik), "{code:?}");
+        }
+        release(&mut map, KeyCode::ControlLeft);
+        assert!(!map.snapshot.keys.is_held(0x1D));
+        map.release_all();
+        assert_eq!(map.snapshot.keys, KeyboardKeys::NONE);
     }
 
     #[test]

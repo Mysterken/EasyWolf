@@ -1132,12 +1132,10 @@ mod tests {
         };
         assert_eq!(system(&host, 9), 0);
         host.step();
-        // CE 48 "Base System Auto-Init" reads the last-used save slot first:
-        // its 221 (line 19) ends the first tick.
-        assert_eq!(system(&host, 9), 0);
-        host.step();
-        // The second tick runs "Other Basic Game Settings" (system variables
-        // 9 and 37), then its "finish flag" C[99].
+        // CE 48 "Base System Auto-Init" reads the last-used save slot first
+        // (221, line 19), which does not end the turn: the first
+        // tick goes on to "Other Basic Game Settings" (system variables 9
+        // and 37), then its "finish flag" C[99].
         assert_eq!((system(&host, 9), system(&host, 37)), (500, 2));
         assert_eq!(host.events.world.common_selves.int(48, 99), 1);
         // The read-only system variables from Game.exe and Game.dat.
@@ -1152,6 +1150,11 @@ mod tests {
                 Some(wolf_core::DbCell::Int(10))
             ]
         );
+        // CE 63 "X[Com]Message Window" runs after CE 48 on the same tick and
+        // reads that scale (lines 23-24): the window positions of system
+        // variables 1..6.
+        let windows: Vec<i32> = (1..=6).map(|n| system(&host, n)).collect();
+        assert_eq!(windows, [20, 172, 160, 70, 160, 60]);
         for _ in 0..120 {
             host.step();
         }
@@ -1451,6 +1454,121 @@ mod tests {
         );
         assert!(
             !host.skipped.iter().any(|c| c.opcode == 210),
+            "skipped: {:?}",
+            host.skipped
+                .iter()
+                .map(|c| host.describe(c))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn sample_game_shop_lists_every_item() {
+        // SampleMapB's "Shop" (event 3 at (19, 13)) adds five items; CE 86
+        // "Update Shop Internal Data" converts them in a loop (lines 18..76)
+        // that jumps out to a label (72 -> 179) and back in (299 -> 73)
+        // for each row.
+        let Some(mut host) = sample_boot_host() else {
+            return;
+        };
+        host.transfer(2, 19, 14).unwrap();
+        for _ in 0..30 {
+            host.step();
+        }
+        let press = |host: &mut EngineHost| {
+            host.input = InputSnapshot {
+                action: true,
+                ..InputSnapshot::default()
+            };
+            host.step();
+            host.input = InputSnapshot::default();
+        };
+        host.player.facing = Direction::Up;
+        press(&mut host);
+        for _ in 0..20 {
+            host.step();
+        }
+        assert!(
+            host.events
+                .message()
+                .is_some_and(|m| m.starts_with("Welcome!"))
+        );
+        press(&mut host);
+        for _ in 0..60 {
+            host.step();
+        }
+        let items: Vec<String> = (15_009..=15_013)
+            .filter_map(|id| match &host.events.world.pictures.get(id)?.source {
+                wolf_core::picture::PictureSource::Text(text) => {
+                    text.plain().lines().next().map(str::to_owned)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            items,
+            [
+                "Medicine Bottle",
+                "Mini Blade",
+                "Machine Gun",
+                "Item Bag",
+                "Machine Gun Bullets"
+            ]
+        );
+    }
+
+    #[test]
+    fn sample_game_left_ctrl_turns_save_into_load() {
+        // CE 131 "Execute Save Menu" line 31 polls Left Ctrl alone
+        // (`123 [C4, 0x1100, 129]`): held while Save is picked from
+        // the menu, it opens the Load screen instead (line 35).
+        let Some(mut host) = sample_host() else {
+            return;
+        };
+        for _ in 0..10 {
+            host.step();
+        }
+        let mut ctrl = InputSnapshot::default();
+        ctrl.keys.set(0x1D, true);
+        let press = |host: &mut EngineHost, input: InputSnapshot| {
+            host.input = input;
+            host.step();
+            host.step();
+            host.input = ctrl;
+            for _ in 0..20 {
+                host.step();
+            }
+        };
+        let cancel = InputSnapshot {
+            cancel: true,
+            ..ctrl
+        };
+        let down = InputSnapshot { down: true, ..ctrl };
+        let confirm = InputSnapshot {
+            action: true,
+            ..ctrl
+        };
+        press(&mut host, cancel);
+        for _ in 0..5 {
+            press(&mut host, down);
+        }
+        press(&mut host, confirm);
+        let texts: Vec<String> = host
+            .events
+            .world
+            .pictures
+            .iter()
+            .filter_map(|(_, picture)| match &picture.source {
+                wolf_core::picture::PictureSource::Text(text) => Some(text.plain()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.iter().any(|t| t.contains("Opens the Load screen")),
+            "{texts:?}"
+        );
+        assert!(
+            !host.skipped.iter().any(|c| c.opcode == 123),
             "skipped: {:?}",
             host.skipped
                 .iter()

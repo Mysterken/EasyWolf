@@ -491,16 +491,7 @@ mod tests {
         }
     }
 
-    const IDLE: InputSnapshot = InputSnapshot {
-        up: false,
-        down: false,
-        left: false,
-        right: false,
-        action: false,
-        cancel: false,
-        run: false,
-        sub: false,
-    };
+    const IDLE: InputSnapshot = InputSnapshot::NONE;
 
     fn ticks<C: CollisionWorld>(player: &mut Player, input: InputSnapshot, n: usize, world: &C) {
         for _ in 0..n {

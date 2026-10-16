@@ -59,8 +59,8 @@ impl KeyMask {
         up: true,
     };
 
-    /// `input` with the disabled keys released. The run key is not a
-    /// basic key and stays as it is.
+    /// `input` with the disabled keys released. The run key, the keyboard
+    /// and the pad buttons are not basic keys and stay as they are.
     pub fn filter(&self, input: InputSnapshot) -> InputSnapshot {
         InputSnapshot {
             up: input.up && self.up,
@@ -70,7 +70,7 @@ impl KeyMask {
             action: input.action && self.confirm,
             cancel: input.cancel && self.cancel,
             sub: input.sub && self.sub,
-            run: input.run,
+            ..input
         }
     }
 

@@ -1133,29 +1133,31 @@ impl EventInterpreter {
                     };
                     apply_string_operation(command, &mut scope, &sources)
                 }
-                OPCODE_KEY_INPUT => match KeyInput::decode(&command.int_args) {
-                    Some(key) if key.wait => {
-                        let code = key.code(&input.pressed);
-                        if code == 0 {
-                            event.key_wait = Some(key);
-                            return None;
+                OPCODE_KEY_INPUT => {
+                    match KeyInput::decode(&command.int_args, |raw| scope.get_int(raw)) {
+                        Some(key) if key.wait => {
+                            let code = key.code(&input.pressed);
+                            if code == 0 {
+                                event.key_wait = Some(key);
+                                return None;
+                            }
+                            scope.set_int(key.dest, code);
+                            input.pressed = InputSnapshot::NONE;
+                            true
                         }
-                        scope.set_int(key.dest, code);
-                        input.pressed = InputSnapshot::NONE;
-                        true
-                    }
-                    Some(key) => {
-                        scope.set_int(key.dest, key.code(&input.held));
-                        true
-                    }
-                    None => {
-                        // Read as "no key", so polling loops go on.
-                        if let Some(&dest) = command.int_args.first() {
-                            scope.set_int(dest, 0);
+                        Some(key) => {
+                            scope.set_int(key.dest, key.code(&input.held));
+                            true
                         }
-                        false
+                        None => {
+                            // Read as "no key", so polling loops go on.
+                            if let Some(&dest) = command.int_args.first() {
+                                scope.set_int(dest, 0);
+                            }
+                            false
+                        }
                     }
-                },
+                }
                 OPCODE_VARIABLE_PLUS => {
                     let sources = InfoSources {
                         map: map_info,
@@ -1348,13 +1350,8 @@ impl EventInterpreter {
                     // The dispatcher goes on to: the turn ends.
                     return None;
                 }
-                OPCODE_READ_SAVE => {
-                    if read_save_command(command, &mut scope, saves) {
-                        // Game.exe ends the event's turn after 221.
-                        return None;
-                    }
-                    false
-                }
+                // The original returns 1 through, and the caller steps on in the same frame.
+                OPCODE_READ_SAVE => read_save_command(command, &mut scope, saves),
                 OPCODE_WRITE_SAVE => {
                     if write_save_command(command, &scope, saves) {
                         self.executed = self.executed.saturating_add(WRITE_SAVE_COMMAND_COST);
@@ -1465,10 +1462,7 @@ impl EventInterpreter {
                 },
                 OPCODE_JUMP_TO_LABEL => match find_label(command, &commands, &scope, databases) {
                     Some(target) => {
-                        frame
-                            .loops
-                            .retain(|open| open.opener < target && target <= open.end);
-                        frame.pc = target;
+                        jump_to_label(frame, at, target);
                         true
                     }
                     None => false,
@@ -1740,6 +1734,49 @@ fn find_label(
         .iter()
         .position(|c| c.command_type == OPCODE_LABEL && name(c) == wanted)
         .map(|index| index + 1)
+}
+
+/// A 213 at `at` jumping to `target` (the command after its label), as
+/// The original does: the loop stack pops one loop for each loop
+/// around the jump but not the label (innermost first), then pushes each
+/// loop around the label but not the jump (outermost first). Game.exe
+/// matches loops by their place in the list, not by what ran: a loop
+/// entered this way starts afresh, forever for a 170 (count 2,000,000,000)
+/// and on its last pass for a 179 (count 0, ended by its `498`), whatever
+/// count it had when a jump left it.
+fn jump_to_label(frame: &mut Frame, at: usize, target: usize) {
+    let label = target - 1;
+    let commands = &frame.commands;
+    let around = |opener: usize, end: usize, at: usize| opener < at && at < end;
+    let static_loops: Vec<OpenLoop> = commands
+        .iter()
+        .enumerate()
+        .take(at.max(label))
+        .filter_map(|(opener, command)| {
+            let remaining = match command.command_type {
+                OPCODE_LOOP => None,
+                OPCODE_LOOP_COUNT => Some(1),
+                _ => return None,
+            };
+            let end = loop_end(commands, opener)?;
+            (around(opener, end, at) != around(opener, end, label)).then_some(OpenLoop {
+                opener,
+                end,
+                remaining,
+            })
+        })
+        .collect();
+    for open in static_loops.iter().rev() {
+        if around(open.opener, open.end, at) {
+            frame.loops.pop();
+        }
+    }
+    frame.loops.extend(
+        static_loops
+            .into_iter()
+            .filter(|open| around(open.opener, open.end, label)),
+    );
+    frame.pc = target;
 }
 
 /// Opens the loop at `at`: forever (170, `count` `None`) or `count` times
@@ -5272,12 +5309,8 @@ mod tests {
         interpreter.start(SCOPE, &last_used_slot());
         assert_eq!(
             interpreter.resume(NONE, &mut world),
-            None,
-            "221 ends the turn"
-        );
-        assert_eq!(
-            interpreter.resume(NONE, &mut world),
-            Some(InterpreterSignal::Completed)
+            Some(InterpreterSignal::Completed),
+            "221 does not end the turn"
         );
         assert_eq!(v(&world, 20), 0);
         assert_eq!(world.variables.get_int(SCOPE, 9_000_025), 0);
@@ -6504,6 +6537,64 @@ mod tests {
         assert_eq!(interpreter.resume(NONE, &mut world), shown("done"));
         assert_eq!(world.variables.get_int(SCOPE, 2_000_000), 3);
         // A missing label is skipped and reported.
+        let (mut interpreter, mut world) = run(&[label(213, "nowhere"), message("on")]);
+        assert_eq!(interpreter.resume(NONE, &mut world), shown("on"));
+        assert_eq!(interpreter.take_unsupported().len(), 1);
+    }
+
+    /// `loop` around a subroutine call shaped like CE 86 "Update Shop
+    /// Internal Data" (lines 18..76, 72 → 179, 299 → 73): out of the loop
+    /// to a label after it, then back in.
+    fn subroutine_loop(opener: EventCommand) -> Vec<EventCommand> {
+        vec![
+            opener,
+            at(1, add(0, 1)),
+            // V0 >= 3: break.
+            at(1, command(111, &[1, 2_000_000, 3, 1])),
+            at(1, command(401, &[1])),
+            at(2, command(171, &[])),
+            at(1, command(499, &[])),
+            at(1, label(213, "sub")),
+            at(1, label(212, "back")),
+            at(1, add(2, 1)),
+            command(498, &[]),
+            message("done"),
+            command(172, &[]),
+            label(212, "sub"),
+            add(1, 1),
+            label(213, "back"),
+        ]
+    }
+
+    #[test]
+    fn jumps_back_into_a_loop_enter_it_again() {
+        //pops the loop on the way out and pushes it on
+        // the way back: a 170 loops on, and the shop lists every row.
+        let (mut interpreter, mut world) = run(&subroutine_loop(command(170, &[])));
+        assert_eq!(interpreter.resume(NONE, &mut world), shown("done"));
+        assert_eq!([v(&world, 0), v(&world, 1), v(&world, 2)], [3, 2, 2]);
+        // A 179 entered by a jump has count 0: its `498` ends it, whatever
+        // passes it had left.
+        let (mut interpreter, mut world) = run(&subroutine_loop(command(179, &[5])));
+        assert_eq!(interpreter.resume(NONE, &mut world), shown("done"));
+        assert_eq!([v(&world, 0), v(&world, 1), v(&world, 2)], [1, 1, 1]);
+        // Jumps within one loop leave it alone.
+        let commands = [
+            command(179, &[2]),
+            at(1, label(213, "skip")),
+            at(1, add(0, 1)),
+            at(1, label(212, "skip")),
+            at(1, add(1, 1)),
+            command(498, &[]),
+            message("done"),
+        ];
+        let (mut interpreter, mut world) = run(&commands);
+        assert_eq!(interpreter.resume(NONE, &mut world), shown("done"));
+        assert_eq!([v(&world, 0), v(&world, 1)], [0, 2]);
+    }
+
+    #[test]
+    fn missing_labels_are_skipped() {
         let (mut interpreter, mut world) = run(&[label(213, "nowhere"), message("on")]);
         assert_eq!(interpreter.resume(NONE, &mut world), shown("on"));
         assert_eq!(interpreter.take_unsupported().len(), 1);
