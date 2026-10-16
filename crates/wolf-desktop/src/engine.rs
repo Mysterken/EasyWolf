@@ -484,6 +484,8 @@ mod tests {
     #[test]
     fn touch_transfer_events_move_the_player() {
         let mut host = fixture_host();
+        // The blank project starts at (0, 0); walk up from mid-map.
+        host.player.warp(10, 7);
         let (px, py) = (host.player.tile_x, host.player.tile_y);
         add_script(&mut host, px, py - 1, 3, vec![transfer_command(0, 2, 3)]);
         walk(&mut host, Direction::Up, DEFAULT_WALK_TICKS + 1);
@@ -512,7 +514,8 @@ mod tests {
             return;
         }
         let mut host = desktop_host(load_from(Some(&dir)), Some(&dir));
-        assert_eq!(host.map.events.len(), 24, "starts on SampleMapA");
+        host.transfer(1, 15, 21).unwrap();
+        assert_eq!(host.map.events.len(), 24, "on SampleMapA");
         // CE 48 sets the hero's move speed by a move route (line 163, tick
         // 3), which holds the hero until it ends.
         for _ in 0..4 {
@@ -536,8 +539,10 @@ mod tests {
         );
     }
 
-    /// The Sample Game (`.targets/wolf_game`, not checked in), or `None`.
-    fn sample_host() -> Option<EngineHost> {
+    /// The Sample Game (`.targets/wolf_game`, not checked in) as it boots:
+    /// on its starting position, `TitleMap` (map 0) at (6, 6), before the
+    /// title event's first tick; `None` without the game.
+    fn sample_boot_host() -> Option<EngineHost> {
         let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../.targets/wolf_game/Data");
         if !dir.is_dir() {
@@ -545,6 +550,15 @@ mod tests {
             return None;
         }
         Some(desktop_host(load_from(Some(&dir)), Some(&dir)))
+    }
+
+    /// The Sample Game past its title: where "Start" (`TitleMap` event 0
+    /// line 54) moves the hero, `SampleMapA` (map 1) at (15, 21), without
+    /// the opening scene.
+    fn sample_host() -> Option<EngineHost> {
+        let mut host = sample_boot_host()?;
+        host.transfer(1, 15, 21).ok()?;
+        Some(host)
     }
 
     /// Faces `facing` at `(x, y)`, presses confirm, then keeps pressing it
@@ -1057,13 +1071,18 @@ mod tests {
         // turns two frames apart, then jumps in place; line 63 (202) waits
         // for the route, line 64 waits 7 frames, line 66 talks; line 70
         // zooms back to 100 %.
-        let Some(mut host) = sample_host() else {
+        let Some(mut host) = sample_boot_host() else {
             return;
         };
-        host.transfer(0, 10, 7).unwrap();
+        // The game boots on its starting position (SysDataBase type 7 row
+        // 0).
+        assert_eq!(host.events.map_id, 0, "TitleMap");
+        assert_eq!((host.player.tile_x, host.player.tile_y), (6, 6));
         assert!(!host.events.is_busy(), "nothing runs before the first tick");
         let mut route_ticks = Vec::new();
         let mut turned_at = 0;
+        let mut title_choices = None;
+        let mut messages: Vec<String> = Vec::new();
         let mut first_message = None;
         let mut zoomed_at = None;
         let mut facing = host.player.facing;
@@ -1079,6 +1098,14 @@ mod tests {
             if tick == 0 {
                 assert!(host.events.is_busy(), "the autorun event started");
                 assert_eq!(host.events.interpreter.event_id(), Some(0));
+            }
+            if title_choices.is_none() {
+                title_choices = host.events.interpreter.choices().map(|c| c.options.clone());
+            }
+            if let Some(text) = host.events.message()
+                && messages.last().map(String::as_str) != Some(text)
+            {
+                messages.push(text.to_owned());
             }
             if !host.events.world.routes_running.is_empty() {
                 route_ticks.push(tick);
@@ -1100,7 +1127,18 @@ mod tests {
             }
         }
         assert!(completed, "the title event ends");
+        // Line 44: `102` "<C>Start" "<C>Continue" "<C>Quit".
+        let title_choices = title_choices.expect("the title menu");
+        assert_eq!(title_choices.len(), 3, "{title_choices:?}");
+        for (option, name) in title_choices.iter().zip(["Start", "Continue", "Quit"]) {
+            assert!(option.ends_with(name), "{title_choices:?}");
+        }
+        // Lines 66..69: Wolfarl's four lines, then line 74's controls.
+        assert_eq!(messages.len(), 5, "{messages:?}");
+        assert!(messages[0].contains("Welcome to the world of WOLF RPG Editor!"));
+        assert!(messages[4].contains("Controls"));
         assert_eq!(host.events.map_id, 1, "Start moved to SampleMapA");
+        assert_eq!((host.player.tile_x, host.player.tile_y), (15, 21));
         let route_end = *route_ticks.last().expect("the hero's route ran") + 1;
         // The jump at speed 3 keeps the route going 12 frames after the
         // last turn (and its 2-frame wait), and so the event waiting.

@@ -29,11 +29,12 @@ pub const DEFAULT_TITLE: &str = "EasyWolf - Vertical Slice";
 /// Larger resolutions in Game.dat are treated as corrupt.
 const MAX_RESOLUTION: u32 = 4096;
 
-/// Maps tried first; otherwise the first `.mps` in `MapData/`.
+/// Maps tried first without a starting position (see
+/// [`load_start_position`]); otherwise the first `.mps` in `MapData/`.
 const MAP_CANDIDATES: [&str; 3] = [
+    "MapData/TitleMap.mps",
     "MapData/SampleMapA.mps",
     "MapData/SampleMap.mps",
-    "MapData/TitleMap.mps",
 ];
 /// Map files by ID in the Sample Game, for data without a system database.
 pub const SAMPLE_GAME_MAPS: [&str; 4] = [
@@ -52,6 +53,10 @@ const SYSTEM_DATABASE_FILES: [(&str, &str); 2] = [
 const MAP_SETTINGS_TYPE: usize = 0;
 /// String slot of a map settings row holding the map's file name.
 const MAP_FILENAME_SLOT: usize = 0;
+/// System database type "Position List"; its row 0 is the "Starting
+/// Position": fields map ID, X and Y.
+const POSITION_LIST_TYPE: usize = 7;
+const STARTING_POSITION_ROW: usize = 0;
 
 /// Protagonist sheets tried in order: the Sample Game's heroine Wolfarl, then
 /// the generic hero; otherwise the first PNG in `CharaChip/`.
@@ -155,12 +160,28 @@ impl AssetLoader {
             .filter(|&fps| fps > 0)
             .unwrap_or(DEFAULT_FPS);
 
-        // A synthetic map only makes sense with its own tileset and texture.
-        let real_map = data.and_then(|data| load_map(data).map(|loaded| (data, loaded)));
+        // A new game starts where the system database says; else on the
+        // first map found, at its center. A synthetic map only makes sense
+        // with its own tileset and texture.
+        let start = data.and_then(|data| {
+            let (id, at) = load_start_position(data)?;
+            Some((Self::load_map_by_id(data, id)?, id, at))
+        });
+        let player_start = start.as_ref().map(|&(_, _, at)| at);
+        let real_map = data.and_then(|data| {
+            let loaded = match start {
+                Some((map, id, _)) => (map, Some(id)),
+                None => {
+                    let (map, path) = load_map(data)?;
+                    (map, map_id_for_path(data, &path))
+                }
+            };
+            Some((data, loaded))
+        });
         let mut map_id = None;
         let (map, assets) = match real_map {
-            Some((data, (map, path))) => {
-                map_id = map_id_for_path(data, &path);
+            Some((data, (map, id))) => {
+                map_id = id;
                 let assets = Self::load_map_assets(data, &map, &mut synthetic);
                 (map, assets)
             }
@@ -188,7 +209,7 @@ impl AssetLoader {
             Self::create_synthetic_player_texture(24, 32)
         });
 
-        let player_start = load_player_start(data, &map);
+        let player_start = player_start.unwrap_or_else(|| map_center(&map));
 
         LoadedGame {
             title,
@@ -570,22 +591,23 @@ pub fn load_picture_texture(data: &dyn GameFiles, file: &str) -> Option<Texture>
     first_parsed(data, [data_path(file)], png)
 }
 
-/// Probes `TitleMap.mps` for the game's initial player spawn coordinates
-/// (transfer command 130 targeting the hero), defaults to (15, 21) for
-/// `SampleMapA`, and falls back to the map center.
-pub fn load_player_start(data: Option<&dyn GameFiles>, map: &WolfMap) -> (i32, i32) {
-    if let Some(data) = data {
-        for path in ["MapData/TitleMap.mps", "TitleMap.mps"] {
-            if let Some(bytes) = data.read(path)
-                && let Some(pos) = wolf_parsers::map::find_hero_spawn_in_map_bytes(&bytes)
-            {
-                return pos;
-            }
-        }
-    }
-    if map.name.as_str() == "SampleMapA" {
-        return (15, 21);
-    }
+/// Where a new game starts: the map ID and tile of the system database's
+/// "Starting Position" (type 7 "Position List", row 0), as Game.exe's
+/// new-game setup reads them (map ID to, X and Y
+/// doubled into half tiles, then the map load ). The
+/// Sample Game starts on map 0 `TitleMap.mps` at (6, 6), where the title
+/// event runs by itself.
+pub fn load_start_position(data: &dyn GameFiles) -> Option<(u32, (i32, i32))> {
+    let database = load_system_database(data)?;
+    let positions = database.types.get(POSITION_LIST_TYPE)?;
+    let field = |index| positions.get_int(STARTING_POSITION_ROW, index);
+    let map_id = u32::try_from(field(0)?).ok()?;
+    Some((map_id, (field(1)?, field(2)?)))
+}
+
+/// The center tile of `map`, where a game without a starting position
+/// begins.
+fn map_center(map: &WolfMap) -> (i32, i32) {
     let center = |len: u32| i32::try_from(len / 2).unwrap_or(i32::MAX).max(1);
     (center(map.width), center(map.height))
 }
@@ -656,7 +678,8 @@ mod tests {
         assert_eq!(game.title, "New Game");
         assert_eq!((game.map.width, game.map.height), (20, 15));
         assert_eq!(game.map_id, Some(0));
-        assert_eq!(game.player_start, (10, 7));
+        // SysDatabase type 7 row 0 "Starting Position": map 0 at (0, 0).
+        assert_eq!(game.player_start, (0, 0));
         assert_eq!(game.tileset.passability_flags.len(), 40);
         assert_eq!(game.synthetic, vec!["tileset texture", "player sprite"]);
         let dbs = &game.databases;
@@ -739,11 +762,9 @@ mod tests {
     }
 
     #[test]
-    fn player_start_resolution() {
+    fn games_without_a_starting_position_start_at_the_map_center() {
         let synthetic = AssetLoader::create_synthetic_map(20, 15);
-        assert_eq!(load_player_start(None, &synthetic), (10, 7));
-        let mut sample_a = AssetLoader::create_synthetic_map(40, 30);
-        sample_a.name = WolfString::new("SampleMapA");
-        assert_eq!(load_player_start(None, &sample_a), (15, 21));
+        assert_eq!(map_center(&synthetic), (10, 7));
+        assert_eq!(map_center(&AssetLoader::create_synthetic_map(1, 1)), (1, 1));
     }
 }
