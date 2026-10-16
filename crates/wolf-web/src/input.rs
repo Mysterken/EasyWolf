@@ -35,6 +35,11 @@
 //! [`STICK_DEAD_ZONE`]. A game key is held while a key, a touch button or
 //! a gamepad holds it.
 //!
+//! Command 123's keyboard reads see every key with a `DirectInput` code
+//! ([`wolf_core::dik_code`]); its pad reads see standard buttons 0..=11 as
+//! pad buttons 1..=12 (provisional: how Game.exe (`DxLib`) numbers a pad's
+//! buttons is not confirmed).
+//!
 //! The input box (command 122 source 3) reads `KeyboardEvent.key`, the
 //! character the layout types.
 
@@ -54,6 +59,9 @@ const PAD_UP: usize = 12;
 const PAD_DOWN: usize = 13;
 const PAD_LEFT: usize = 14;
 const PAD_RIGHT: usize = 15;
+/// The standard buttons command 123 reads as pad buttons 1 and up: all but
+/// the D-pad (12..=15) and the home button (16).
+const PAD_NUMBERED: usize = 12;
 
 /// The game keys a standard-mapping gamepad holds: `buttons` are the
 /// `pressed` flags of `Gamepad.buttons`, `axes` its `axes` (left stick x,
@@ -71,6 +79,10 @@ pub fn gamepad_snapshot(buttons: &[bool], axes: &[f64]) -> InputSnapshot {
         cancel: button(PAD_B),
         run: button(PAD_L1) || button(PAD_L2),
         sub: button(PAD_X),
+        keys: wolf_core::KeyboardKeys::NONE,
+        pad_buttons: (0..PAD_NUMBERED)
+            .filter(|&index| button(index))
+            .fold(0, |bits, index| bits | 1 << index),
     }
 }
 
@@ -85,6 +97,8 @@ pub fn either(a: InputSnapshot, b: InputSnapshot) -> InputSnapshot {
         cancel: a.cancel || b.cancel,
         run: a.run || b.run,
         sub: a.sub || b.sub,
+        keys: a.keys.union(&b.keys),
+        pad_buttons: a.pad_buttons | b.pad_buttons,
     }
 }
 
@@ -111,6 +125,9 @@ impl KeyMap {
     /// key is bound (the page then keeps the browser from scrolling with it).
     pub fn handle(&mut self, code: &str, pressed: bool) -> bool {
         let s = &mut self.keys;
+        if let Some(dik) = wolf_core::dik_code(code) {
+            s.keys.set(dik, pressed);
+        }
         let field = match code {
             "ArrowUp" | "KeyW" => &mut s.up,
             "ArrowDown" | "KeyS" => &mut s.down,
@@ -188,10 +205,21 @@ mod tests {
     use pretty_assertions::assert_eq;
     use wolf_core::Direction;
 
+    /// `snapshot`'s game keys alone, without the keyboard keys and pad
+    /// buttons command 123 reads.
+    fn buttons(snapshot: InputSnapshot) -> InputSnapshot {
+        InputSnapshot {
+            keys: wolf_core::KeyboardKeys::NONE,
+            pad_buttons: 0,
+            ..snapshot
+        }
+    }
+
+    /// The game key `code` holds.
     fn field_for(code: &str) -> InputSnapshot {
         let mut map = KeyMap::new();
         assert!(map.handle(code, true), "{code} is bound");
-        map.snapshot()
+        buttons(map.snapshot())
     }
 
     #[test]
@@ -246,7 +274,11 @@ mod tests {
         for code in ["KeyQ", "F5", "Tab", "ControlLeft", ""] {
             assert!(!map.handle(code, true), "{code}");
         }
-        assert_eq!(map.snapshot(), InputSnapshot::default());
+        assert_eq!(buttons(map.snapshot()), InputSnapshot::default());
+        // Command 123 still sees them: Left Ctrl is DIK_LCONTROL.
+        assert!(map.snapshot().keys.is_held(0x1D));
+        map.handle("ControlLeft", false);
+        assert!(!map.snapshot().keys.is_held(0x1D));
     }
 
     #[test]
@@ -317,19 +349,34 @@ mod tests {
             (6, "ShiftLeft"),
         ] {
             assert_eq!(
-                gamepad_snapshot(&pad(&[button]), &[0.0; 4]),
+                buttons(gamepad_snapshot(&pad(&[button]), &[0.0; 4])),
                 field_for(code),
                 "button {button}"
             );
         }
         for unbound in [3, 5, 7, 8, 9, 10, 11, 16] {
             assert_eq!(
-                gamepad_snapshot(&pad(&[unbound]), &[]),
+                buttons(gamepad_snapshot(&pad(&[unbound]), &[])),
                 InputSnapshot::default(),
                 "button {unbound}"
             );
         }
         assert_eq!(gamepad_snapshot(&[], &[]), InputSnapshot::default());
+    }
+
+    #[test]
+    fn gamepad_buttons_are_numbered_for_command_123() {
+        let numbered = |pressed: &[usize]| gamepad_snapshot(&pad(pressed), &[]).pad_buttons;
+        assert_eq!(numbered(&[0]), 0b1, "A is button 1");
+        assert_eq!(numbered(&[3, 11]), 1 << 3 | 1 << 11);
+        assert_eq!(numbered(&[12, 13, 14, 15, 16]), 0, "D-pad and home");
+        let mut map = KeyMap::new();
+        map.set_gamepad(gamepad_snapshot(&pad(&[2]), &[]));
+        map.set_gamepad(either(
+            gamepad_snapshot(&pad(&[2]), &[]),
+            gamepad_snapshot(&pad(&[5]), &[]),
+        ));
+        assert_eq!(map.snapshot().pad_buttons, 1 << 2 | 1 << 5, "pads merge");
     }
 
     #[test]
@@ -361,7 +408,11 @@ mod tests {
         assert!(held.action && held.left, "the gamepad still holds them");
         map.handle("KeyX", true);
         map.set_gamepad(InputSnapshot::default());
-        assert_eq!(map.snapshot(), field_for("KeyX"), "the key still holds it");
+        assert_eq!(
+            buttons(map.snapshot()),
+            field_for("KeyX"),
+            "the key still holds it"
+        );
         map.set_gamepad(gamepad_snapshot(&pad(&[1]), &[]));
         map.release_all();
         assert_eq!(map.snapshot(), InputSnapshot::default());
