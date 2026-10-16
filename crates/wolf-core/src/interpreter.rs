@@ -560,8 +560,13 @@ pub enum InterpreterSignal {
         map_id: u32,
         x: i32,
         y: i32,
-        /// `int_args[4]`, not decoded (`16` and `32` in the Sample Game).
+        /// `int_args[4]`: bits 4..8 are the transition mode, which the
+        /// interpreter has started (`16` and `32` in the Sample Game).
         flags: i32,
+        /// `int_args[5]` resolved, when it is a numpad direction other
+        /// than 5: the facing after the transfer; `None`
+        /// keeps the facing.
+        direction: Option<u8>,
     },
     /// The event ran to its end.
     Completed,
@@ -1226,12 +1231,24 @@ impl EventInterpreter {
                     None => false,
                 },
                 OPCODE_DATABASE => apply_database_operation(command, &mut scope, databases),
-                OPCODE_TRANSFER => {
-                    if let Some(signal) = transfer_signal(command) {
+                OPCODE_TRANSFER => match transfer_signal(command, &scope) {
+                    // a hero transfer runs again next frame
+                    // while a transition draws.
+                    Some(InterpreterSignal::MapTransfer {
+                        target: TRANSFER_TARGET_HERO,
+                        ..
+                    }) if screen_transition.is_running() => {
+                        frame.pc = at;
+                        return None;
+                    }
+                    Some(signal) => {
+                        if let Some(wait) = transfer_transition(command) {
+                            screen_transition.start_map_transfer(transition, wait);
+                        }
                         return Some(signal);
                     }
-                    false
-                }
+                    None => false,
+                },
                 OPCODE_SOUND => {
                     match sound_command(command, &scope, databases, *zero_volume_is_full) {
                         Some(Sound::Effect(sound)) => {
@@ -3695,18 +3712,39 @@ mod system_field {
 /// Sample Game's hero transfers, each of which lands next to the destination
 /// map's way back (for example `[-1, 12, 24, 2, 16]` into `SampleMapB`, whose
 /// "Transfer to A" sits at (11, 26)). Commands with fewer than 4 arguments or
-/// a negative map ID are not understood and yield `None`.
-fn transfer_signal(command: &EventCommand) -> Option<InterpreterSignal> {
+/// a negative map ID are not understood and yield `None`. `int_args[5]`,
+/// when present, is the facing (resolved, kept when it is not
+/// 1..=9 or is 5).
+fn transfer_signal(command: &EventCommand, scope: &Scope<'_>) -> Option<InterpreterSignal> {
     let [target, x, y, map_id, ..] = command.int_args[..] else {
         return None;
     };
+    let direction = command
+        .int_args
+        .get(5)
+        .and_then(|&raw| u8::try_from(scope.get_int(raw)).ok())
+        .filter(|&d| (1..=9).contains(&d) && d != 5);
     Some(InterpreterSignal::MapTransfer {
         target,
         map_id: u32::try_from(map_id).ok()?,
         x,
         y,
         flags: command.int_args.get(4).copied().unwrap_or(0),
+        direction,
     })
+}
+
+/// Command 130's transition: mode `(int_args[4] >> 4)
+/// & 15` 1 copies the screen and fades it out over the new map, 2 fades
+/// out to the cleared screen first, holding the events
+/// ([`ScreenTransition::start_map_transfer`] `wait`); 0 and the others
+/// change maps at once.
+fn transfer_transition(command: &EventCommand) -> Option<bool> {
+    match (command.int_args.get(4)? >> 4) & 0x0F {
+        1 => Some(false),
+        2 => Some(true),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -3834,9 +3872,10 @@ mod tests {
 
     #[test]
     fn extracts_transfer_arguments() {
-        // Sample Game, SampleMapA "Dungeon Door".
+        // Sample Game, SampleMapA "Dungeon Door": mode 2, with the fade.
         let (mut interpreter, mut vars) =
             run(&[command(130, &[-1, 7, 27, 3, 32]), message("after")]);
+        vars.transition.frames = 2;
         assert_eq!(
             interpreter.resume(NONE, &mut vars),
             Some(InterpreterSignal::MapTransfer {
@@ -3845,10 +3884,53 @@ mod tests {
                 x: 7,
                 y: 27,
                 flags: 32,
+                direction: None,
             })
         );
+        assert!(vars.screen_transition.is_running());
+        assert!(vars.screen_transition.holds_events(&vars.transition));
         assert!(interpreter.is_running());
+        // The first run holds the event; the second does not.
+        vars.screen_transition.tick();
+        assert_eq!(interpreter.resume(NONE, &mut vars), None);
+        vars.screen_transition.tick();
+        vars.screen_transition.tick();
         assert_eq!(interpreter.resume(NONE, &mut vars), shown("after"));
+    }
+
+    #[test]
+    fn transfers_set_the_facing_and_wait_for_a_drawing_transition() {
+        let mut vars = EventWorld::default();
+        vars.variables.set_int(SCOPE, 2_000_000, 8);
+        vars.transition.frames = 2;
+        let commands = [
+            // Mode 1, facing up from V0.
+            command(130, &[-1, 1, 2, 4, 16, 2_000_000]),
+            // Facing 5 and 0 keep it.
+            command(130, &[-1, 1, 2, 4, 0, 5]),
+            command(130, &[-1, 1, 2, 4, 0, 0]),
+        ];
+        let mut interpreter = EventInterpreter::new();
+        interpreter.start(SCOPE, &commands);
+        let direction = |signal: Option<InterpreterSignal>| match signal {
+            Some(InterpreterSignal::MapTransfer { direction, .. }) => Some(direction),
+            _ => None,
+        };
+        assert_eq!(
+            direction(interpreter.resume(NONE, &mut vars)),
+            Some(Some(8))
+        );
+        assert!(vars.screen_transition.is_running());
+        assert!(!vars.screen_transition.holds_events(&vars.transition));
+        // The next hero transfer waits for the transition to end.
+        assert_eq!(interpreter.resume(NONE, &mut vars), None);
+        vars.screen_transition.tick();
+        assert_eq!(interpreter.resume(NONE, &mut vars), None);
+        vars.screen_transition.tick();
+        assert!(!vars.screen_transition.is_running());
+        assert_eq!(direction(interpreter.resume(NONE, &mut vars)), Some(None));
+        assert_eq!(direction(interpreter.resume(NONE, &mut vars)), Some(None));
+        assert!(!vars.screen_transition.is_running(), "mode 0: none");
     }
 
     #[test]
@@ -3864,6 +3946,7 @@ mod tests {
                 x: 1,
                 y: 2,
                 flags: 0,
+                direction: None,
             })
         );
         let done = interpreter.resume(NONE, &mut vars);
