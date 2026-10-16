@@ -117,7 +117,8 @@ mod tests {
         );
         assert_eq!(game.title, "New Game");
         assert_eq!((game.map.width, game.map.height), (20, 15));
-        assert_eq!(game.player_start, (10, 7));
+        // SysDatabase type 7 row 0 "Starting Position": map 0 at (0, 0).
+        assert_eq!(game.player_start, (0, 0));
         // The real map and tileset parse; the blank project ships no images.
         assert_eq!(game.tileset.passability_flags.len(), 40);
         assert_eq!(game.synthetic, vec!["tileset texture", "player sprite"]);
