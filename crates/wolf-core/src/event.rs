@@ -13,7 +13,7 @@ use crate::collision::{CollisionWorld, MapCollision, Occupant, UnitOccupants, Wi
 use crate::common_event::{CommonEventDef, Trigger};
 use crate::contact::{self, EventBody, HalfPoint, StepUnit};
 use crate::database::{Databases, DbAddress, DbCell, DbKind};
-use crate::input::{HeldFrames, InputSnapshot};
+use crate::input::{DirectionState, HeldFrames, InputSnapshot};
 use crate::interpreter::{
     ControlInput, EventInterpreter, EventWorld, InterpreterSignal, UnsupportedCommand,
 };
@@ -174,6 +174,8 @@ pub struct EventRunner {
     previous: InputSnapshot,
     /// How long each key has been held, counted every tick.
     held_frames: HeldFrames,
+    /// The direction keys that count, settled every tick.
+    directions: DirectionState,
     /// Sound effects route commands played (46), oldest first.
     route_sounds: Vec<SoundEffect>,
 }
@@ -196,6 +198,7 @@ impl Default for EventRunner {
             marks: Vec::new(),
             previous: InputSnapshot::default(),
             held_frames: HeldFrames::NONE,
+            directions: DirectionState::NONE,
             route_sounds: Vec::new(),
         }
     }
@@ -695,9 +698,14 @@ impl EventRunner {
         self.sync_actors(events);
         self.apply_step_units(player);
         self.world.map_info = self.map_info(player, events, collision);
-        self.held_frames.update(input);
+        let previous_directions = self.directions.codes();
+        self.directions = self.directions.next(input, &self.previous);
+        let directions = self.directions.codes();
+        self.held_frames.update(input, &directions);
         let control = ControlInput {
             held_frames: self.held_frames,
+            directions,
+            previous_directions,
             ..ControlInput::between(input, &self.previous)
         };
         self.previous = *input;

@@ -212,10 +212,144 @@ impl InputSnapshot {
     ///
     /// Each axis nets out on its own (left + right, or up + down, cancel), and
     /// the remaining horizontal and vertical parts combine: a perpendicular
-    /// pair gives a diagonal.
+    /// pair gives a diagonal. The hero walks by it; Game.exe's hero walks by
+    /// [`DirectionCodes`] instead ("8-Dir", "4-Dir"), not reproduced yet.
     pub fn direction(&self) -> Option<Direction> {
         let axis = |negative: bool, positive: bool| i32::from(positive) - i32::from(negative);
         Direction::from_delta(axis(self.left, self.right), axis(self.up, self.down))
+    }
+
+    /// True if `key`'s key (up, down, left or right) is held.
+    const fn holds(&self, key: Direction) -> bool {
+        match key {
+            Direction::Up => self.up,
+            Direction::Down => self.down,
+            Direction::Left => self.left,
+            Direction::Right => self.right,
+            _ => false,
+        }
+    }
+}
+
+/// The direction keys that count, as Game.exe settles them every frame in
+/// `Input::update` from the keys held now
+/// (up, down, left, right) and the frame before
+/// (copied).
+///
+/// Each axis and the four directions together keep one key. The keys are
+/// gone through in order, up, down, left, right; a key pressed this frame
+/// takes over (so, of keys pressed on the same frame, the later one wins:
+/// down over up, right over left, and for the four directions right over
+/// all), a key held keeps what the frame before had, and when the key that
+/// counted is let go the first held key of its fallbacks takes over (for an
+/// axis the other key; for the four directions up → down, left, right;
+/// down → up, left, right; left → right, up, down; right → left, up, down).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DirectionState {
+    /// Up or down.
+    vertical: Option<Direction>,
+    /// Left or right.
+    horizontal: Option<Direction>,
+    /// One of the four.
+    four: Option<Direction>,
+}
+
+impl DirectionState {
+    /// No key counts, as at boot.
+    pub const NONE: Self = Self {
+        vertical: None,
+        horizontal: None,
+        four: None,
+    };
+
+    /// The state after a frame holding `now`, `before` held the frame
+    /// before.
+    pub const fn next(self, now: &InputSnapshot, before: &InputSnapshot) -> Self {
+        use Direction::{Down, Left, Right, Up};
+        let vertical = settle(self.vertical, Up, now, before, &[Down]);
+        let vertical = settle(vertical, Down, now, before, &[Up]);
+        let horizontal = settle(self.horizontal, Left, now, before, &[Right]);
+        let horizontal = settle(horizontal, Right, now, before, &[Left]);
+        let four = settle(self.four, Up, now, before, &[Down, Left, Right]);
+        let four = settle(four, Down, now, before, &[Up, Left, Right]);
+        let four = settle(four, Left, now, before, &[Right, Up, Down]);
+        let four = settle(four, Right, now, before, &[Left, Up, Down]);
+        Self {
+            vertical,
+            horizontal,
+            four,
+        }
+    }
+
+    /// The codes command 123 and the hero read this frame.
+    pub const fn codes(&self) -> DirectionCodes {
+        use Direction::{Down, DownLeft, DownRight, Left, Right, Up, UpLeft, UpRight};
+        let eight = match (self.vertical, self.horizontal) {
+            (Some(Up), Some(Left)) => Some(UpLeft),
+            (Some(Up), Some(Right)) => Some(UpRight),
+            (Some(Down), Some(Left)) => Some(DownLeft),
+            (Some(Down), Some(Right)) => Some(DownRight),
+            (Some(vertical), _) => Some(vertical),
+            (None, horizontal) => horizontal,
+        };
+        DirectionCodes {
+            eight,
+            four: self.four,
+            up_down: self.vertical,
+            left_right: self.horizontal,
+        }
+    }
+}
+
+/// One key of a [`DirectionState`] after the frame's `key`: pressed it
+/// takes over, held it keeps `state`, let go it gives way to the first held
+/// key of `fallbacks` when it was the one that counted (or none did).
+const fn settle(
+    state: Option<Direction>,
+    key: Direction,
+    now: &InputSnapshot,
+    before: &InputSnapshot,
+    fallbacks: &[Direction],
+) -> Option<Direction> {
+    if now.holds(key) {
+        return if before.holds(key) { state } else { Some(key) };
+    }
+    if let Some(counted) = state
+        && counted as u8 != key as u8
+    {
+        return state;
+    }
+    let mut index = 0;
+    while index < fallbacks.len() {
+        if now.holds(fallbacks[index]) {
+            return Some(fallbacks[index]);
+        }
+        index += 1;
+    }
+    None
+}
+
+/// The direction codes of a frame (`Input::update`), each 0 (`None`) when no key counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DirectionCodes {
+    /// "8-Dir": the vertical key, turned
+    /// diagonal by the horizontal one, or the horizontal key alone.
+    pub eight: Option<Direction>,
+    /// "4-Dir".
+    pub four: Option<Direction>,
+    /// "Up/Down".
+    pub up_down: Option<Direction>,
+    /// "Left/Right".
+    pub left_right: Option<Direction>,
+}
+
+impl DirectionCodes {
+    /// The codes of a frame holding `keys` after none held: every key
+    /// pressed at once.
+    pub const fn from_rest(keys: &InputSnapshot) -> Self {
+        DirectionState::NONE
+            .next(keys, &InputSnapshot::NONE)
+            .codes()
     }
 }
 
@@ -257,8 +391,8 @@ impl HeldFrames {
         pad_buttons: [0; COUNTED_PAD_BUTTONS],
     };
 
-    /// Counts one frame holding `keys`.
-    pub fn update(&mut self, keys: &InputSnapshot) {
+    /// Counts one frame holding `keys`, whose direction codes are `codes`.
+    pub fn update(&mut self, keys: &InputSnapshot, codes: &DirectionCodes) {
         fn count(frames: &mut i32, held: bool) {
             *frames = if held { frames.wrapping_add(1) } else { 0 };
         }
@@ -266,7 +400,7 @@ impl HeldFrames {
         count(&mut self.cancel, keys.cancel);
         count(&mut self.sub, keys.sub);
         for (frames, mode) in self.directions.iter_mut().zip(DirectionKeys::COUNTED) {
-            count(frames, mode.is_held(keys));
+            count(frames, mode.is_held(codes, keys));
         }
         for (frames, code) in self.keys.iter_mut().zip(0..=u8::MAX) {
             count(frames, keys.keys.is_held(code));
@@ -313,9 +447,28 @@ mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
 
+    /// Counts frames like `EventRunner::tick`: the codes settle first.
+    struct Counter {
+        frames: HeldFrames,
+        state: DirectionState,
+        before: InputSnapshot,
+    }
+
+    impl Counter {
+        fn update(&mut self, keys: &InputSnapshot) {
+            self.state = self.state.next(keys, &self.before);
+            self.before = *keys;
+            self.frames.update(keys, &self.state.codes());
+        }
+    }
+
     #[test]
     fn held_frames_start_at_one_and_reset_on_release() {
-        let mut frames = HeldFrames::NONE;
+        let mut counter = Counter {
+            frames: HeldFrames::NONE,
+            state: DirectionState::NONE,
+            before: InputSnapshot::NONE,
+        };
         let mut keys = InputSnapshot {
             action: true,
             down: true,
@@ -324,7 +477,8 @@ mod tests {
             ..InputSnapshot::NONE
         };
         keys.keys.set(0x2C, true);
-        frames.update(&keys);
+        counter.update(&keys);
+        let frames = &counter.frames;
         assert_eq!(
             (
                 frames.confirm,
@@ -338,36 +492,38 @@ mod tests {
         assert_eq!(frames.pad_button(0), 0);
         assert_eq!(frames.pad_button(17), 0);
         for _ in 0..4 {
-            frames.update(&keys);
+            counter.update(&keys);
         }
+        let frames = &counter.frames;
         assert_eq!((frames.confirm, frames.key(0x2C)), (5, 5));
         // Holding down and right: every mode reading it counts,
         // the single keys on their own.
         let modes =
             |frames: &HeldFrames| DirectionKeys::COUNTED.map(|mode| frames.directions(mode));
         // 4-Dir, 8-Dir, Up, Down, Left, Right, Up/Down, Left/Right.
-        assert_eq!(modes(&frames), [5, 5, 0, 5, 0, 5, 5, 5]);
+        assert_eq!(modes(frames), [5, 5, 0, 5, 0, 5, 5, 5]);
         assert_eq!(frames.directions(DirectionKeys::None), 0);
-        // Letting go of right: its counters start over, the others go on.
+        // Letting go of right: its counters start over, the others go on
+        // (4-Dir falls back on down).
         keys.right = false;
         keys.action = false;
-        frames.update(&keys);
-        assert_eq!(frames.confirm, 0, "released: 0 at once");
-        assert_eq!(modes(&frames), [6, 6, 0, 6, 0, 0, 6, 0]);
-        // Left and right together read no horizontal direction: the
-        // single keys count, Left/Right does not.
+        counter.update(&keys);
+        assert_eq!(counter.frames.confirm, 0, "released: 0 at once");
+        assert_eq!(modes(&counter.frames), [6, 6, 0, 6, 0, 0, 6, 0]);
+        // Left and right pressed together: right counts, so
+        // Left/Right reads a direction and starts counting too.
         keys.left = true;
         keys.right = true;
-        frames.update(&keys);
-        assert_eq!(modes(&frames), [7, 7, 0, 7, 1, 1, 7, 0]);
+        counter.update(&keys);
+        assert_eq!(modes(&counter.frames), [7, 7, 0, 7, 1, 1, 7, 1]);
         // The count has no cap: a 32-bit `inc`.
-        frames.confirm = 2_000_000_000;
+        counter.frames.confirm = 2_000_000_000;
         keys.action = true;
-        frames.update(&keys);
-        assert_eq!(frames.confirm, 2_000_000_001);
-        frames.confirm = i32::MAX;
-        frames.update(&keys);
-        assert_eq!(frames.confirm, i32::MIN);
+        counter.update(&keys);
+        assert_eq!(counter.frames.confirm, 2_000_000_001);
+        counter.frames.confirm = i32::MAX;
+        counter.update(&keys);
+        assert_eq!(counter.frames.confirm, i32::MIN);
     }
 
     fn held(directions: &[Direction]) -> InputSnapshot {
@@ -485,5 +641,108 @@ mod tests {
         assert!(input.is_held(DownRight) && input.is_held(Down) && input.is_held(Right));
         assert!(!input.is_held(DownLeft) && !input.is_held(UpRight) && !input.is_held(Up));
         assert!(!held(&[Down]).is_held(DownRight));
+    }
+
+    /// The keys named in `held`: `U`, `D`, `L`, `R`.
+    fn arrows(held: &str) -> InputSnapshot {
+        InputSnapshot {
+            up: held.contains('U'),
+            down: held.contains('D'),
+            left: held.contains('L'),
+            right: held.contains('R'),
+            ..InputSnapshot::NONE
+        }
+    }
+
+    /// The codes of each frame holding `frames` in turn, from rest.
+    fn codes(frames: &[&str]) -> Vec<DirectionCodes> {
+        let mut state = DirectionState::NONE;
+        let mut before = InputSnapshot::NONE;
+        frames
+            .iter()
+            .map(|held| {
+                let now = arrows(held);
+                state = state.next(&now, &before);
+                before = now;
+                state.codes()
+            })
+            .collect()
+    }
+
+    /// One code of each frame, as numpad codes (0 for none).
+    fn numpad(frames: &[&str], code: fn(&DirectionCodes) -> Option<Direction>) -> Vec<u8> {
+        codes(frames)
+            .iter()
+            .map(|c| code(c).map_or(0, |d| d as u8))
+            .collect()
+    }
+
+    #[test]
+    fn the_last_key_pressed_wins_an_axis() {
+        //: down pressed while up is held
+        // takes over, up takes back when down is let go; and the other
+        // way round.
+        let up_down = |c: &DirectionCodes| c.up_down;
+        assert_eq!(
+            numpad(&["U", "UD", "UD", "U", ""], up_down),
+            [8, 2, 2, 8, 0]
+        );
+        assert_eq!(numpad(&["D", "UD", "D", "UD"], up_down), [2, 8, 2, 8]);
+        let left_right = |c: &DirectionCodes| c.left_right;
+        assert_eq!(
+            numpad(&["L", "LR", "L", "", "R", "LR", "R"], left_right),
+            [4, 6, 4, 0, 6, 4, 6]
+        );
+        // Pressed on the same frame, the key gone through later wins: down
+        // over up, right over left.
+        assert_eq!(numpad(&["UD", "U"], up_down), [2, 8]);
+        assert_eq!(numpad(&["LR", "L"], left_right), [6, 4]);
+        // An axis keeps its key whatever the other axis does.
+        assert_eq!(numpad(&["U", "UL", "UDL", "DL"], up_down), [8, 8, 2, 2]);
+    }
+
+    #[test]
+    fn eight_dir_turns_the_vertical_key_diagonal() {
+        // up 7 / 8 / 9, down 1 / 2 / 3, else 4 / 6 / 0.
+        let eight = |c: &DirectionCodes| c.eight;
+        let from_rest = |held: &str| DirectionCodes::from_rest(&arrows(held)).eight;
+        let table: Vec<_> = ["", "U", "D", "L", "R", "UL", "UR", "DL", "DR"]
+            .iter()
+            .map(|held| from_rest(held).map_or(0, |d| d as u8))
+            .collect();
+        assert_eq!(table, [0, 8, 2, 4, 6, 7, 9, 1, 3]);
+        // Opposite keys are settled first: up held, then down and left.
+        assert_eq!(numpad(&["U", "UDL", "UL", "L"], eight), [8, 1, 7, 4]);
+    }
+
+    #[test]
+    fn four_dir_takes_the_last_key_pressed() {
+        let four = |c: &DirectionCodes| c.four;
+        // a key pressed takes over, even across
+        // axes; let go, the key it took over from comes back.
+        assert_eq!(numpad(&["U", "UL", "UL", "U"], four), [8, 4, 4, 8]);
+        assert_eq!(numpad(&["L", "UL", "UL", "L"], four), [4, 8, 8, 4]);
+        // Pressed together from rest, the later key in the order up, down,
+        // left, right wins: the horizontal one.
+        assert_eq!(numpad(&["UL"], four), [4]);
+        assert_eq!(numpad(&["DR"], four), [6]);
+        assert_eq!(numpad(&["UDLR"], four), [6]);
+        // Fallbacks when the key that counts is let go: right → left, up,
+        // down; up → down, left, right.
+        assert_eq!(numpad(&["UL", "ULR", "UL"], four), [4, 6, 4]);
+        assert_eq!(numpad(&["LR", "ULR", "LR"], four), [6, 8, 4]);
+        assert_eq!(numpad(&["DR", "D", ""], four), [6, 2, 0]);
+    }
+
+    #[test]
+    fn codes_are_none_at_rest() {
+        assert_eq!(
+            codes(&["", "U", ""]).last(),
+            Some(&DirectionCodes::default())
+        );
+        assert_eq!(
+            DirectionCodes::from_rest(&InputSnapshot::NONE),
+            DirectionCodes::default()
+        );
     }
 }

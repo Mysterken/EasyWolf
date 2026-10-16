@@ -319,6 +319,9 @@ impl TextLine {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ExpandedText {
     pub lines: Vec<TextLine>,
+    /// The rubies' font size before any `\fR`: system variable 23 as the
+    /// text was shown, 0 for none set.
+    pub ruby_size: i32,
 }
 
 impl ExpandedText {
@@ -376,7 +379,10 @@ pub fn expand(raw: &str, value: impl Fn(&str, &str) -> Option<String>) -> Expand
             spans,
         });
     }
-    ExpandedText { lines }
+    ExpandedText {
+        lines,
+        ruby_size: 0,
+    }
 }
 
 /// Appends `text` to the spans, joining it to a text span before it.

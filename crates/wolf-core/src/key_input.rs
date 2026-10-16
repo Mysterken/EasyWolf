@@ -37,7 +37,7 @@
 //! Sample Game uses neither.
 
 use crate::direction::Direction;
-use crate::input::{HeldFrames, InputSnapshot};
+use crate::input::{DirectionCodes, HeldFrames, InputSnapshot};
 use crate::interpreter::ControlInput;
 
 /// Code stored for the confirm key.
@@ -161,17 +161,9 @@ impl DirectionKeys {
     ];
 
     /// True while this mode's read 4 counter counts:
-    /// the single keys while their key is held,
-    /// the others while they read a direction ([`Self::code`]).
-    pub fn is_held(self, keys: &InputSnapshot) -> bool {
-        match self {
-            Self::None => false,
-            Self::Up => keys.up,
-            Self::Down => keys.down,
-            Self::Left => keys.left,
-            Self::Right => keys.right,
-            Self::Four | Self::Eight | Self::UpDown | Self::LeftRight => self.code(keys).is_some(),
-        }
+    /// while it reads a direction in `codes` and `keys` ([`Self::code`]).
+    pub fn is_held(self, codes: &DirectionCodes, keys: &InputSnapshot) -> bool {
+        self.code(codes, keys).is_some()
     }
 
     /// One key: up, down, left or right only.
@@ -179,30 +171,23 @@ impl DirectionKeys {
         matches!(self, Self::Up | Self::Down | Self::Left | Self::Right)
     }
 
-    /// The numpad code of the direction `keys` hold that this mode reads.
-    ///
-    /// Provisional (not confirmed in Game.exe): a 4-direction read of a held
-    /// diagonal reports its vertical part, and each single-axis mode reports
-    /// the matching part of a diagonal.
-    fn code(self, keys: &InputSnapshot) -> Option<i32> {
-        let held = keys.direction()?;
-        let (horizontal, vertical) = match held.components() {
-            Some(parts) => (Some(parts.0), Some(parts.1)),
-            None if matches!(held, Direction::Left | Direction::Right) => (Some(held), None),
-            None => (None, Some(held)),
-        };
-        let pick = match self {
+    /// The numpad code this mode reads: the modes of several keys their
+    /// code of the frame's `codes`, the single keys their own key in `keys`,
+    /// whatever else is held.
+    fn code(self, codes: &DirectionCodes, keys: &InputSnapshot) -> Option<i32> {
+        let key = |held: bool, direction: Direction| held.then_some(direction);
+        let read = match self {
             Self::None => None,
-            Self::Eight => Some(held),
-            Self::Four => vertical.or(horizontal),
-            Self::UpDown => vertical,
-            Self::LeftRight => horizontal,
-            Self::Up => vertical.filter(|&d| d == Direction::Up),
-            Self::Down => vertical.filter(|&d| d == Direction::Down),
-            Self::Left => horizontal.filter(|&d| d == Direction::Left),
-            Self::Right => horizontal.filter(|&d| d == Direction::Right),
+            Self::Four => codes.four,
+            Self::Eight => codes.eight,
+            Self::UpDown => codes.up_down,
+            Self::LeftRight => codes.left_right,
+            Self::Up => key(keys.up, Direction::Up),
+            Self::Down => key(keys.down, Direction::Down),
+            Self::Left => key(keys.left, Direction::Left),
+            Self::Right => key(keys.right, Direction::Right),
         };
-        pick.map(|d| i32::from(d as u8))
+        read.map(|d| i32::from(d as u8))
     }
 }
 
@@ -351,6 +336,9 @@ impl KeyInput {
             .unwrap_or(0)
     }
 
+    /// The direction keys' code. A wait's held read takes the codes of the
+    /// keys pressed this frame, as if pressed from rest (provisional:
+    /// Game.exe reads the codes sets, under a test of `edx`, neither confirmed in full).
     fn direction_code(
         &self,
         input: &ControlInput,
@@ -358,17 +346,22 @@ impl KeyInput {
         wait: bool,
     ) -> Option<i32> {
         let directions = self.directions;
+        let now = || directions.code(&input.directions, &input.held);
+        let before = || directions.code(&input.previous_directions, &input.previous);
         match self.read {
-            KeyRead::Held if wait => directions.code(&input.pressed),
-            KeyRead::Held => directions.code(&input.held),
-            KeyRead::Pressed if directions.is_single_key() => directions.code(&input.pressed),
-            KeyRead::Pressed => {
-                let now = directions.code(&input.held);
-                (now != directions.code(&input.previous)).then_some(now)?
+            KeyRead::Held if wait => {
+                directions.code(&DirectionCodes::from_rest(&input.pressed), &input.pressed)
             }
-            KeyRead::Released if directions.is_single_key() => directions.code(released),
-            KeyRead::Released => match directions.code(&input.held) {
-                None => directions.code(&input.previous),
+            KeyRead::Held => now(),
+            KeyRead::Pressed if directions.is_single_key() => {
+                directions.code(&input.directions, &input.pressed)
+            }
+            KeyRead::Pressed => (now() != before()).then_some(now())?,
+            KeyRead::Released if directions.is_single_key() => {
+                directions.code(&input.directions, released)
+            }
+            KeyRead::Released => match now() {
+                None => before(),
                 Some(_) => None,
             },
             KeyRead::FramesHeld => None,
@@ -468,7 +461,7 @@ fn pad_code(input: &ControlInput, key: Option<i32>, read: KeyRead, wait: Option<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::input::HeldFrames;
+    use crate::input::{DirectionState, HeldFrames};
     use pretty_assertions::assert_eq;
 
     /// Decodes with variable references reading as themselves.
@@ -634,7 +627,9 @@ mod tests {
         let read =
             |flags: i32, f: fn(&mut InputSnapshot)| decode(&[0, flags]).unwrap().code(&keys(f));
         let down_right = |k: &mut InputSnapshot| (k.down, k.right) = (true, true);
-        assert_eq!(read(1, down_right), 2, "4 directions: the vertical part");
+        // Down and right pressed together: right, gone through later,
+        // counts for 4 directions.
+        assert_eq!(read(1, down_right), 6);
         assert_eq!(read(7, down_right), 2);
         assert_eq!(read(8, down_right), 6);
         assert_eq!(read(7, |k| k.left = true), 0, "up/down ignores left");
@@ -652,6 +647,68 @@ mod tests {
     /// The frame holding `now` after one holding `before`.
     fn frame(before: InputSnapshot, now: InputSnapshot) -> ControlInput {
         ControlInput::between(&now, &before)
+    }
+
+    /// The direction codes of each frame holding `frames` in turn, from
+    /// rest.
+    fn settle(frames: &[InputSnapshot]) -> Vec<DirectionCodes> {
+        let mut state = DirectionState::NONE;
+        let mut before = InputSnapshot::NONE;
+        frames
+            .iter()
+            .map(|now| {
+                state = state.next(now, &before);
+                before = *now;
+                state.codes()
+            })
+            .collect()
+    }
+
+    /// The last frame of `frames` held in turn from rest, as the event
+    /// runner hands it to command 123.
+    fn last_frame(frames: &[InputSnapshot]) -> ControlInput {
+        let codes = settle(frames);
+        let at = |index: Option<usize>| index.and_then(|i| frames.get(i)).copied();
+        let last = frames.len().checked_sub(1);
+        let now = at(last).unwrap_or_default();
+        let before = at(last.and_then(|i| i.checked_sub(1))).unwrap_or_default();
+        ControlInput {
+            directions: codes.last().copied().unwrap_or_default(),
+            previous_directions: codes.iter().rev().nth(1).copied().unwrap_or_default(),
+            ..ControlInput::between(&now, &before)
+        }
+    }
+
+    #[test]
+    fn opposite_keys_read_the_last_one_pressed() {
+        // the multi-key modes read the frame's settled codes.
+        let up = keys(|k| k.up = true);
+        let down = keys(|k| k.down = true);
+        let both = keys(|k| (k.up, k.down) = (true, true));
+        let up_left = keys(|k| (k.up, k.left) = (true, true));
+        let poll = |flags: i32, frames: &[InputSnapshot]| {
+            decode(&[0, flags]).unwrap().poll(&last_frame(frames))
+        };
+        // Up/Down: down pressed while up is held reads 2; let go, 8 again.
+        assert_eq!(poll(7, &[up, both]), 2);
+        assert_eq!(poll(7, &[up, both, up]), 8);
+        assert_eq!(poll(7, &[down, both]), 8);
+        // 8 directions: the axes settled first, then combined.
+        let all = keys(|k| (k.up, k.down, k.left) = (true, true, true));
+        assert_eq!(poll(2, &[up, all]), 1);
+        // 4 directions: left pressed while up is held takes over; let go,
+        // up comes back; the other way round.
+        assert_eq!(poll(1, &[up, up_left]), 4);
+        assert_eq!(poll(1, &[up, up_left, up]), 8);
+        assert_eq!(poll(1, &[keys(|k| k.left = true), up_left]), 8);
+        // "Up Only" reads its own key whatever else is held.
+        assert_eq!(poll(3, &[down, both]), 8);
+        assert_eq!(poll(4, &[up, both]), 2);
+        // Read 2: the code when it changed, here from 8 to 2.
+        assert_eq!(poll(0x2_0007, &[up, both]), 2);
+        assert_eq!(poll(0x2_0007, &[up, both, both]), 0);
+        // Read 3: the code let go when none counts any more.
+        assert_eq!(poll(0x3_0007, &[up, both, InputSnapshot::NONE]), 2);
     }
 
     #[test]
@@ -700,8 +757,8 @@ mod tests {
     fn read_four_gives_the_frames_held() {
         let input = |counted: &[InputSnapshot]| {
             let mut frames = HeldFrames::NONE;
-            for keys in counted {
-                frames.update(keys);
+            for (keys, codes) in counted.iter().zip(settle(counted)) {
+                frames.update(keys, &codes);
             }
             let now = counted.last().copied().unwrap_or_default();
             ControlInput {
