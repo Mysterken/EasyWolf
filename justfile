@@ -49,6 +49,10 @@ web-serve PORT="8080" *DATA: (web DATA)
 desktop *DATA:
     cargo run -p wolf-desktop --release -- {{ if DATA == "" { game } else { DATA } }}
 
+# Launch the desktop window in dev mode (debug build: debug assertions, overflow checks, faster to compile) on DATA as in `desktop`
+desktop-dev *DATA:
+    cargo run -p wolf-desktop -- {{ if DATA == "" { game } else { DATA } }}
+
 # Build the desktop executable in debug mode
 build:
     cargo build --workspace
