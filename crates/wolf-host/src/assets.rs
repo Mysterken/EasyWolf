@@ -431,17 +431,17 @@ fn load_database(data: &dyn GameFiles, files: &[(&str, &str)]) -> Option<WolfDat
 /// The user (`DataBase`), variable (`CDataBase`) and system databases; each
 /// is `None` when missing or unparsable.
 pub fn load_databases(data: &dyn GameFiles) -> Databases {
-    Databases {
-        user: load_database(
+    Databases::new(
+        load_database(
             data,
             &[("BasicData/DataBase.project", "BasicData/DataBase.dat")],
         ),
-        variable: load_database(
+        load_database(
             data,
             &[("BasicData/CDataBase.project", "BasicData/CDataBase.dat")],
         ),
-        system: load_system_database(data),
-    }
+        load_system_database(data),
+    )
 }
 
 /// `BasicData/CommonEvent.dat`, or no common events when missing or unparsable.

@@ -56,9 +56,29 @@ pub struct Databases {
     pub user: Option<WolfDatabase>,
     pub variable: Option<WolfDatabase>,
     pub system: Option<WolfDatabase>,
+    /// Rows of each variable database type as loaded (Game.exe's, filled), which a type reset restores.
+    pub variable_rows: Vec<usize>,
 }
 
 impl Databases {
+    /// The three databases, remembering the variable database's row counts.
+    pub fn new(
+        user: Option<WolfDatabase>,
+        variable: Option<WolfDatabase>,
+        system: Option<WolfDatabase>,
+    ) -> Self {
+        let variable_rows = variable
+            .iter()
+            .flat_map(|db| db.types.iter().map(|t| t.data.len()))
+            .collect();
+        Self {
+            user,
+            variable,
+            system,
+            variable_rows,
+        }
+    }
+
     fn database(&self, kind: DbKind) -> Option<&WolfDatabase> {
         match kind {
             DbKind::Variable => self.variable.as_ref(),
@@ -161,46 +181,73 @@ impl Databases {
         }
     }
 
-    /// Stores `cell` at `address`; false (and nothing changes) when the cell
-    /// does not exist or holds the other kind of value. Special operations:
-    /// - `data_index == -2`: Reset Type (resets all rows of that type to defaults)
-    /// - `field_index == -2`: Reset Data (resets all fields of that row to defaults)
-    pub fn set(&mut self, kind: DbKind, address: &DbAddress<'_>, cell: DbCell) -> bool {
-        let database = match self.database_mut(kind) {
-            Some(db) => db,
-            None => return false,
-        };
-        let index = |raw: i32| usize::try_from(raw).ok();
-        let type_index = match find_name(address.type_name, database.types.iter().map(|t| &t.name))
-            .or_else(|| index(address.type_index))
-        {
-            Some(i) => i,
-            None => return false,
-        };
-        let db_type = match database.types.get_mut(type_index) {
-            Some(t) => t,
-            None => return false,
-        };
-        if address.data_index == -2 && address.data_name.is_none() {
-            for row in &mut db_type.data {
-                reset_entry(&db_type.fields, row);
-            }
-            return true;
-        }
-        if address.field_index == -2 && address.field_name.is_none() {
-            let data_index =
-                match find_name(address.data_name, db_type.data.iter().map(|d| &d.name))
-                    .or_else(|| index(address.data_index))
-                {
-                    Some(i) => i,
-                    None => return false,
-                };
-            if let Some(row) = row_mut(&mut db_type.data, &db_type.fields, data_index) {
-                reset_entry(&db_type.fields, row);
-                return true;
-            }
+    /// The index of `address`'s type in `kind`: its name when given and
+    /// found, else its index.
+    pub fn type_index(&self, kind: DbKind, address: &DbAddress<'_>) -> Option<usize> {
+        let database = self.database(kind)?;
+        find_name(address.type_name, database.types.iter().map(|t| &t.name))
+            .or_else(|| usize::try_from(address.type_index).ok())
+    }
+
+    /// The index of `address`'s data (row) in `kind`: its name when given
+    /// and found, else its index.
+    pub fn data_index(&self, kind: DbKind, address: &DbAddress<'_>) -> Option<usize> {
+        let db_type = self
+            .database(kind)?
+            .types
+            .get(self.type_index(kind, address)?)?;
+        find_name(address.data_name, db_type.data.iter().map(|d| &d.name))
+            .or_else(|| usize::try_from(address.data_index).ok())
+    }
+
+    /// Command 250's "reset type" (data `-2`): type `type_index` of
+    /// the variable database gets back the rows it was loaded with
+    /// (default rows added, or the rows past them dropped), then
+    /// every row its field defaults. False when there is no
+    /// such type (Game.exe shows an error).
+    pub fn reset_variable_type(&mut self, type_index: usize) -> bool {
+        let Some(&rows) = self.variable_rows.get(type_index) else {
             return false;
+        };
+        let Some(db_type) = self
+            .variable
+            .as_mut()
+            .and_then(|db| db.types.get_mut(type_index))
+        else {
+            return false;
+        };
+        db_type.data.truncate(rows);
+        if let Some(index) = rows.checked_sub(1) {
+            row_mut(&mut db_type.data, &db_type.fields, index);
         }
+        for row in &mut db_type.data {
+            reset_entry(&db_type.fields, row);
+        }
+        true
+    }
+
+    /// Command 250's "reset data" (field `-2`): row `row` of type
+    /// `type_index` of the variable database gets its field defaults. A row past the last is left alone without a word
+    /// (→: the Sample Game's CE 144 resets enemy slots
+    /// up to 17 in 11-row types). False when there is no such type (Game.exe
+    /// shows an error).
+    pub fn reset_variable_row(&mut self, type_index: usize, row: usize) -> bool {
+        let Some(db_type) = self
+            .variable
+            .as_mut()
+            .and_then(|db| db.types.get_mut(type_index))
+        else {
+            return false;
+        };
+        if let Some(entry) = db_type.data.get_mut(row) {
+            reset_entry(&db_type.fields, entry);
+        }
+        true
+    }
+
+    /// Stores `cell` at `address`; false (and nothing changes) when the cell
+    /// does not exist or holds the other kind of value.
+    pub fn set(&mut self, kind: DbKind, address: &DbAddress<'_>, cell: DbCell) -> bool {
         let Some((t, d, f)) = self.locate(kind, address) else {
             return false;
         };
@@ -227,7 +274,8 @@ impl Databases {
     }
 }
 
-/// Resets all values in `row` to the default values of `fields`.
+/// Resets every value of `row` as Game.exe's does: numbers to
+/// their field's default, strings empty.
 fn reset_entry(fields: &[wolf_parsers::DbFieldSchema], row: &mut DbDataEntry) {
     for field in fields {
         match field.value_index {
@@ -307,11 +355,7 @@ mod tests {
     }
 
     fn databases() -> Databases {
-        Databases {
-            variable: Some(test_database()),
-            user: Some(test_database()),
-            system: None,
-        }
+        Databases::new(Some(test_database()), Some(test_database()), None)
     }
 
     #[test]
@@ -365,8 +409,8 @@ mod tests {
     }
 
     #[test]
-    fn queries_counts_and_resets() {
-        let mut dbs = databases();
+    fn queries_counts() {
+        let dbs = databases();
         // Query type count (-1 type_index, no name)
         let type_count = DbAddress {
             type_name: None,
@@ -402,30 +446,50 @@ mod tests {
             dbs.get(DbKind::Variable, &field_count),
             Some(DbCell::Int(1))
         );
+    }
 
-        // Reset data row (field_index == -2)
-        let row0_reset = DbAddress {
-            type_name: Some("Owned Items"),
-            type_index: 0,
-            data_name: None,
-            data_index: 1,
-            field_name: None,
-            field_index: -2,
+    #[test]
+    fn resets_restore_defaults_and_loaded_rows() {
+        let mut dbs = databases();
+        assert_eq!(dbs.variable_rows, [2, 2]);
+        let price = |dbs: &Databases, row| dbs.variable.as_ref().unwrap().types[1].get_int(row, 1);
+        let name = |dbs: &Databases, row: usize| {
+            dbs.variable.as_ref().unwrap().types[1]
+                .get_string(row, 0)
+                .map(str::to_owned)
         };
-        assert!(dbs.set(DbKind::Variable, &row0_reset, DbCell::Int(0)));
-        let item1 = at("Owned Items", 1, "Owned Quantity");
-        // Reset to default (0)
-        assert_eq!(dbs.get(DbKind::Variable, &item1), Some(DbCell::Int(0)));
+        // A row reset: numbers to their defaults (Price 5), strings empty.
+        assert!(dbs.reset_variable_row(1, 1));
+        assert_eq!(
+            (price(&dbs, 1), name(&dbs, 1)),
+            (Some(5), Some(String::new()))
+        );
+        assert_eq!(
+            (price(&dbs, 0), name(&dbs, 0)),
+            (Some(1), Some("Stone".into()))
+        );
+        // Rows past the stored ones are left alone; missing types fail.
+        assert!(dbs.reset_variable_row(1, 2));
+        assert_eq!(dbs.variable.as_ref().unwrap().types[1].data.len(), 2);
+        assert!(!dbs.reset_variable_row(5, 0));
 
-        // Reset type (data_index == -2)
-        let type_reset = DbAddress {
-            type_name: Some("Owned Items"),
-            type_index: 0,
-            data_name: None,
-            data_index: -2,
-            field_name: None,
-            field_index: 0,
-        };
-        assert!(dbs.set(DbKind::Variable, &type_reset, DbCell::Int(0)));
+        // A type reset drops the rows grown since loading, and resets the
+        // others.
+        let owned = at("Owned Items", 6, "Owned Quantity");
+        assert!(dbs.set(DbKind::Variable, &owned, DbCell::Int(4)));
+        assert_eq!(dbs.variable.as_ref().unwrap().types[0].data.len(), 7);
+        assert!(dbs.reset_variable_type(0));
+        let owned_type = &dbs.variable.as_ref().unwrap().types[0];
+        assert_eq!(owned_type.data.len(), 2);
+        assert_eq!(
+            (owned_type.get_int(0, 0), owned_type.get_int(1, 0)),
+            (Some(0), Some(0))
+        );
+        assert!(!dbs.reset_variable_type(2));
+
+        // A type that lost rows gets them back, with the defaults.
+        dbs.variable.as_mut().unwrap().types[1].data.truncate(1);
+        assert!(dbs.reset_variable_type(1));
+        assert_eq!((price(&dbs, 0), price(&dbs, 1)), (Some(5), Some(5)));
     }
 }
