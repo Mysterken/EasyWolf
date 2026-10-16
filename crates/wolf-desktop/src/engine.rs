@@ -620,6 +620,21 @@ mod tests {
         Some(host)
     }
 
+    /// Steps until the open message's typewriter has shown it all.
+    fn type_out(host: &mut EngineHost) {
+        for _ in 0..1000 {
+            if host
+                .events
+                .shown_message()
+                .is_none_or(wolf_core::message::ShownMessage::is_complete)
+            {
+                return;
+            }
+            host.step();
+        }
+        panic!("the message does not finish typing");
+    }
+
     /// Runs the game's first tick if it has not run: CE 48's set-up, whose
     /// hero route (line 163, the move speed) takes that tick's input.
     fn settle_boot(host: &mut EngineHost) {
@@ -637,6 +652,7 @@ mod tests {
         host.player.facing = facing;
         let mut transcript = Vec::new();
         for _ in 0..200 {
+            type_out(host);
             press_action(host);
             if let Some(prompt) = host.events.interpreter.choices() {
                 transcript.push(format!("[{}]", prompt.options.join(" | ")));
@@ -673,6 +689,7 @@ mod tests {
         );
         host.map.events.last_mut().unwrap().pages[0].graphic_tile_id = 0;
         press_action(&mut host);
+        type_out(&mut host);
         press_action(&mut host);
         assert_eq!(host.events.message(), Some("Well?"));
         assert!(host.events.interpreter.choices().is_some());
@@ -749,7 +766,11 @@ mod tests {
             .find(|text| text.contains("0-9 \\i[0]\\i[1]"))
             .expect("the icon showcase")
             .to_owned();
-        let message = wolf_core::message::ShownMessage::new(&raw, |_, _| None);
+        let message = wolf_core::message::ShownMessage::new(
+            &raw,
+            |_, _| None,
+            wolf_core::message::Typewriter::default(),
+        );
         host.load_images(&message.lines);
         let icon = |id| host.inline_images.get(&InlineImage::Icon(id));
         for id in 0..10 {
@@ -1197,7 +1218,8 @@ mod tests {
                 .variables
                 .get_int(scope(1, 0), 9_000_000 + n)
         };
-        assert_eq!(system(&host, 9), 0);
+        // The message speed starts at Game.exe's value.
+        assert_eq!(system(&host, 9), 120);
         host.step();
         // CE 48 "Base System Auto-Init" reads the last-used save slot first
         // (221, line 19), which does not end the turn: the first
@@ -1669,16 +1691,20 @@ mod tests {
         host.step();
         let shown = |host: &EngineHost| {
             let message = host.events.shown_message().unwrap();
-            (message.shown_controls(), message.waits_for_key())
+            (message.reveal().chars, message.shows_continue_icon())
         };
+        // Line 53 types 16.7 characters a frame (system variable 9 is 500)
+        // up to its `\!`, 62 characters in, where the icon shows.
         assert!(host.events.message().unwrap().ends_with("Like this."));
-        assert_eq!(shown(&host), (Some(0), true), "stopped at \\!");
+        assert_eq!(shown(&host), (0, false), "opened: nothing yet");
+        host.step();
+        assert_eq!(shown(&host), (16, false));
         for _ in 0..30 {
             host.step();
         }
-        assert_eq!(shown(&host), (Some(0), true), "until confirm");
+        assert_eq!(shown(&host), (62, true), "stopped at \\!");
         press_action(&mut host);
-        assert_eq!(shown(&host), (None, true), "all shown");
+        assert_eq!(shown(&host), (72, true), "all shown");
         press_action(&mut host);
         assert_eq!(host.events.message(), Some("Professor Rocks!"));
         let mut steps = 0;
@@ -1687,7 +1713,8 @@ mod tests {
             steps += 1;
             assert!(steps < 200, "closes by itself");
         }
-        assert!(steps > 5 * 16, "five 1/4-second waits: {steps}");
+        // Five `\\.` holds of 16 frames, the typing, then `\\^`.
+        assert_eq!(steps, 83);
         // The event goes on with line 56 on the next tick.
         host.step();
         assert!(

@@ -18,6 +18,7 @@
 //! window's placement, margins, cursor
 //! box and fade ([`ChoiceFade`]).
 
+use wolf_core::message::Reveal;
 use wolf_core::picture::BlendMode;
 use wolf_core::text_codes::{
     DialogControl, ExpandedText, InlineImage, LayoutCode, TextLine, TextSpan,
@@ -483,12 +484,13 @@ pub fn render_dialog(
     render_message(dest, text, None, waiting, style);
 }
 
-/// [`render_dialog`] with the text shown only up to message control
-/// `shown` (`None`: all of it), where the message's display stops. The window keeps the size of the whole text.
+/// [`render_dialog`] with only what the message's typewriter has shown
+/// (`None`: all of it). The window keeps the size of the
+/// whole text.
 pub fn render_message(
     dest: &mut FrameBuffer,
     text: &ExpandedText,
-    shown: Option<usize>,
+    shown: Option<Reveal>,
     waiting: Option<ContinueLook>,
     style: WindowStyle<'_>,
 ) {

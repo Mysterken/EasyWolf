@@ -31,6 +31,7 @@
 //! scaled glyph width. Game.exe measures real fonts instead (not
 //! reproduced).
 
+use wolf_core::message::Reveal;
 use wolf_core::text_codes::{Align, ExpandedText, InlineImage, LayoutCode, TextSpan};
 
 use crate::font::GLYPH_SIZE;
@@ -78,17 +79,22 @@ pub struct TextLayout {
     pub images: Vec<PlacedImage>,
     pub width: u32,
     pub height: u32,
-    /// For each message control (`\.`, `\!`, `\^`), in order: how many
-    /// glyphs and images come before it, to show a message up to it.
-    pub controls: Vec<(usize, usize)>,
+    /// For each image placed, its place among the text's image spans
+    /// (those that did not load are not placed).
+    pub image_spans: Vec<usize>,
 }
 
 impl TextLayout {
-    /// The glyphs and images shown when the display has reached message
-    /// control `shown` (`None`: all of them).
-    pub fn shown(&self, shown: Option<usize>) -> (&[PlacedGlyph], &[PlacedImage]) {
-        match shown.and_then(|n| self.controls.get(n)) {
-            Some(&(glyphs, images)) => (&self.glyphs[..glyphs], &self.images[..images]),
+    /// The glyphs and images a message's typewriter shows (`None`: all of
+    /// them): the first `reveal.chars` characters and the images of the
+    /// first `reveal.images` image spans.
+    pub fn shown(&self, reveal: Option<Reveal>) -> (&[PlacedGlyph], &[PlacedImage]) {
+        match reveal {
+            Some(reveal) => {
+                let glyphs = reveal.chars.min(self.glyphs.len());
+                let images = self.image_spans.partition_point(|&n| n < reveal.images);
+                (&self.glyphs[..glyphs], &self.images[..images])
+            }
             None => (&self.glyphs, &self.images),
         }
     }
@@ -152,7 +158,8 @@ pub fn layout_with_images(
     // alignment.
     let mut placed = Vec::new();
     let mut placed_images = Vec::new();
-    let mut controls = Vec::new();
+    let mut image_spans = Vec::new();
+    let mut image_span = 0;
     for (index, (line, extent)) in text.lines.iter().zip(&mut extents).enumerate() {
         if index > 0 {
             let height = if pen.line_height == 0 {
@@ -190,11 +197,13 @@ pub fn layout_with_images(
                     }
                 }
                 TextSpan::Code(code) => apply(*code, &mut pen, extent),
-                TextSpan::Control(_) => controls.push((placed.len(), placed_images.len())),
+                TextSpan::Control(_) => {}
                 TextSpan::Image(image) => {
+                    image_span += 1;
                     let Some(size) = image_size(image) else {
                         continue;
                     };
+                    image_spans.push(image_span - 1);
                     let (width, height) =
                         (scaled(size.0, pen.icon_size), scaled(size.1, pen.icon_size));
                     pen.line_height = pen.line_height.max(height);
@@ -252,7 +261,7 @@ pub fn layout_with_images(
         images,
         width: u32::try_from(width).unwrap_or(0),
         height: u32::try_from(height).unwrap_or(0),
-        controls,
+        image_spans,
     }
 }
 
@@ -329,14 +338,24 @@ mod tests {
     }
 
     #[test]
-    fn message_controls_mark_how_much_text_shows() {
-        let text = laid_out("Pro\\.fes\\.\\i[1]sor\\^");
+    fn reveals_cut_the_characters_and_image_spans() {
+        let images = |image: &InlineImage| match image {
+            InlineImage::Icon(1) => None,
+            _ => Some((12, 12)),
+        };
+        let text = layout_with_images(&expand("Pro\\.fes\\i[1]\\i[2]sor\\^", |_, _| None), images);
         assert_eq!(positions(&text).len(), 9);
-        assert_eq!(text.controls, [(3, 0), (6, 0), (9, 0)]);
-        let (glyphs, images) = text.shown(Some(1));
-        assert_eq!((glyphs.len(), images.len()), (6, 0));
+        // Icon 1 did not load: icon 2 is the second image span.
+        assert_eq!(text.image_spans, [1]);
+        let shown = |chars, images| {
+            let (glyphs, placed) = text.shown(Some(Reveal { chars, images }));
+            (glyphs.len(), placed.len())
+        };
+        assert_eq!(shown(4, 0), (4, 0));
+        assert_eq!(shown(6, 1), (6, 0), "the missing icon");
+        assert_eq!(shown(6, 2), (6, 1));
+        assert_eq!(shown(50, 50), (9, 1), "past the end");
         assert_eq!(text.shown(None).0.len(), 9);
-        assert_eq!(text.shown(Some(7)).0.len(), 9, "past the last");
         // Controls take no room; a ruby's base is laid out as text.
         assert_eq!(positions(&laid_out("a\\.b")), positions(&laid_out("ab")));
         assert_eq!(

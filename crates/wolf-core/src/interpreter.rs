@@ -31,7 +31,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use regex::Regex;
-use wolf_parsers::EventCommand;
+use wolf_parsers::{EventCommand, WolfEncoding};
 
 use crate::actor::{MoveRoute, ROUTE_WAIT, RouteTarget};
 use crate::audio::{
@@ -48,7 +48,7 @@ use crate::input::InputSnapshot;
 use crate::key_input::KeyInput;
 use crate::key_permissions::KeyPermissions;
 use crate::map_info::{CharacterLookup, MapInfo};
-use crate::message::{ShownMessage, display_text_with};
+use crate::message::{ShownMessage, Typewriter, display_text_with};
 use crate::parallel::NO_MAP_EVENT;
 use crate::party::Party;
 use crate::picture::{
@@ -63,7 +63,7 @@ use crate::string_command::{
     SpecialSources, StringServices, TextInput, TextInputAnswer, TextInputRequest, decode_file,
     encode_file, may_save_to, run_special_command,
 };
-use crate::system_info::is_read_only_system;
+use crate::system_info::{SYSTEM_MESSAGE_SPEED, is_read_only_system};
 use crate::text_codes::{ExpandedText, expand, expand_regex_values, expand_values};
 use crate::transition::{ScreenTransition, TRANSITION_IMAGE_TYPE, Transition};
 use crate::variables::{
@@ -383,6 +383,9 @@ pub struct EventWorld {
     /// The basic keys command 126 lets through, for the hero and for the
     /// choice window.
     pub key_permissions: KeyPermissions,
+    /// The encoding of the game's text, whose bytes the message window's
+    /// typewriter counts.
+    pub text_encoding: WolfEncoding,
 }
 
 /// A map event command 173 erases.
@@ -613,7 +616,7 @@ pub struct EventInterpreter {
     parallel: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 struct RunningEvent {
     scope: EventScope,
     /// The map event's (or triggered common event's) frame, then one per
@@ -798,8 +801,13 @@ impl Scope<'_> {
 
     /// [`Self::text`] with its expanded lines, as the message window shows
     /// it.
-    fn message(&self, raw: &str, dbs: &Databases) -> ShownMessage {
-        ShownMessage::new(raw, |name, arg| self.value(dbs, name, arg))
+    /// The window's typewriter takes system variable 9 as it opens.
+    fn message(&self, raw: &str, dbs: &Databases, encoding: WolfEncoding) -> ShownMessage {
+        let typewriter = Typewriter {
+            speed: self.vars.system_var(SYSTEM_MESSAGE_SPEED),
+            encoding,
+        };
+        ShownMessage::new(raw, |name, arg| self.value(dbs, name, arg), typewriter)
     }
 
     /// `raw` with its text codes expanded, as lines (text pictures).
@@ -961,10 +969,10 @@ impl EventInterpreter {
             }
             return true;
         }
-        // The message window's frame: its display goes on, a `\!` takes
-        // the press, `\^` closes it without one.
+        // The message window's frame: its typewriter goes on, a `\!` takes
+        // the press, `\^` closes it without one; confirm or cancel answer.
         if let Some(message) = &mut event.message
-            && message.update(input.confirm())
+            && message.update(input.pressed.action || input.pressed.cancel)
         {
             event.closed = event.message.take();
             return true;
@@ -1065,6 +1073,7 @@ impl EventInterpreter {
             character_effects,
             character_changes,
             key_permissions,
+            text_encoding,
         } = world;
         // A message dismissed this call (or closed by `answer_prompt`) stays
         // up if a choice follows it.
@@ -1156,7 +1165,7 @@ impl EventInterpreter {
             let supported = match command.command_type {
                 OPCODE_MESSAGE => {
                     let raw = command.str_args.first().map_or("", |s| s.as_str());
-                    let message = scope.message(raw, databases);
+                    let message = scope.message(raw, databases, *text_encoding);
                     let text = message.text.clone();
                     event.message = Some(message);
                     return Some(InterpreterSignal::ShowMessage(text));

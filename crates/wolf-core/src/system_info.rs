@@ -21,7 +21,7 @@
 //! It also gives the window system variables their starting values
 //! ([`SystemInfo::window_defaults`]), which events can change.
 
-use wolf_parsers::WolfGameDat;
+use wolf_parsers::{WolfEncoding, WolfGameDat};
 
 use crate::actor::CharacterSettings;
 use crate::contact::StepUnit;
@@ -95,6 +95,11 @@ pub const SYSTEM_CONTINUE_ICON_X: u32 = 5;
 pub const SYSTEM_CONTINUE_ICON_Y: u32 = 6;
 /// System variable 14 "Show Choice Window? (1: ON)".
 pub const SYSTEM_SHOW_CHOICE_WINDOW: u32 = 14;
+/// 9 "Message Speed (X chars/s)": what the message window's typewriter
+/// adds per frame, over 30.
+pub const SYSTEM_MESSAGE_SPEED: u32 = 9;
+/// System variable 9's value before any event sets it.
+pub const DEFAULT_MESSAGE_SPEED: i32 = 120;
 /// System variables 26 / 27 "Choice Window X / Y Margin" (setters from version 2.30). The
 /// brief's "Sys 25 / Sys 26" are one off: 25 is "Current Save".
 pub const SYSTEM_CHOICE_MARGIN_X: u32 = 26;
@@ -140,6 +145,9 @@ pub struct SystemInfo {
     /// Game.dat settings byte 35 is 1: the windows' defaults follow the
     /// screen size, not the tile size (not a system variable).
     pub screen_relative_windows: bool,
+    /// The encoding of the game's text (Game.dat's mode byte, not a system
+    /// variable), whose bytes the message typewriter counts.
+    pub text_encoding: WolfEncoding,
 }
 
 impl Default for SystemInfo {
@@ -166,6 +174,7 @@ impl Default for SystemInfo {
             shadows: false,
             // Provisional: not confirmed before Game.dat is read.
             screen_relative_windows: false,
+            text_encoding: WolfEncoding::ShiftJis,
         }
     }
 }
@@ -209,6 +218,7 @@ impl SystemInfo {
             shadows: setting(SETTING_SHADOWS).map_or(defaults.shadows, |b| b == 1),
             screen_relative_windows: setting(SETTING_SCREEN_RELATIVE_WINDOWS)
                 .map_or(defaults.screen_relative_windows, |b| b == 1),
+            text_encoding: WolfEncoding::from_is_utf8(game.is_utf8),
             ..defaults
         }
     }
@@ -233,7 +243,7 @@ impl SystemInfo {
     }
 
     /// The values Game.exe starts the window system variables with: its
-    /// system variable object's constructor (1..=4;, 14), then once `Game.dat` is read, from the screen (physical size, then divided by the
+    /// system variable object's constructor (1..=4;, 9;, 14), then once `Game.dat` is read, from the screen (physical size, then divided by the
     /// multiplier) or the tile size:
     ///
     /// | Variable | Screen-relative (byte 35 = 1) | Else |
@@ -241,12 +251,13 @@ impl SystemInfo {
     /// | 1..=4 window positions | -1 | -1 |
     /// | 5 continue icon X | `width / 2` | `10 × tile` |
     /// | 6 continue icon Y | `trunc(height × 4.3 / 15)` | `trunc(tile × 4.3)` |
+    /// | 9 message speed | 120 | 120 |
     /// | 14 show choice window | 1 | 1 |
     /// | 26 / 27 choice margins | `min(width, height) / 30` | `14` |
     ///
     /// Below version 2.30 the margins are -999. The Sample Game starts
     /// with 160, 68 and margins of 8.
-    pub fn window_defaults(&self) -> [(u32, i32); 9] {
+    pub fn window_defaults(&self) -> [(u32, i32); 10] {
         let m = i64::from(self.resolution_multiplier.max(1));
         let (width, height) = (
             i64::from(self.screen_width) * m,
@@ -278,6 +289,7 @@ impl SystemInfo {
             (SYSTEM_CHOICE_WINDOW_Y, -1),
             (SYSTEM_CONTINUE_ICON_X, word(icon_x)),
             (SYSTEM_CONTINUE_ICON_Y, word(icon_y)),
+            (SYSTEM_MESSAGE_SPEED, DEFAULT_MESSAGE_SPEED),
             (SYSTEM_SHOW_CHOICE_WINDOW, 1),
             (SYSTEM_CHOICE_MARGIN_X, int(margin)),
             (SYSTEM_CHOICE_MARGIN_Y, int(margin)),
@@ -381,6 +393,7 @@ mod tests {
                 zero_volume_is_full: false,
                 shadows: true,
                 screen_relative_windows: false,
+                text_encoding: WolfEncoding::Utf8,
             }
         );
     }
@@ -409,6 +422,7 @@ mod tests {
                 (4, -1),
                 (5, 160),
                 (6, 68),
+                (9, 120),
                 (14, 1),
                 (26, 8),
                 (27, 8),
@@ -434,14 +448,14 @@ mod tests {
         // 10 × 32, trunc(32 × 4.3) = trunc(137.6), 14.
         assert_eq!(
             defaults[4..],
-            [(5, 320), (6, 137), (14, 1), (26, 14), (27, 14)]
+            [(5, 320), (6, 137), (9, 120), (14, 1), (26, 14), (27, 14)]
         );
         assert_eq!(info.choice_center(), (320, 170));
         let old = SystemInfo {
             adjusted_version: 229,
             ..info
         };
-        assert_eq!(old.window_defaults()[7..], [(26, -999), (27, -999)]);
+        assert_eq!(old.window_defaults()[8..], [(26, -999), (27, -999)]);
     }
 
     #[test]
