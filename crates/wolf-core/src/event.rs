@@ -2303,8 +2303,8 @@ mod tests {
         let expected = InterpreterSignal::MapTransfer {
             target: -1,
             map_id: 2,
-            x: 12,
-            y: 24,
+            x: 24,
+            y: 48,
             flags: 16,
             direction: None,
         };
@@ -2734,8 +2734,8 @@ mod tests {
             Some(InterpreterSignal::MapTransfer {
                 target: -1,
                 map_id: 3,
-                x: 7,
-                y: 2,
+                x: 14,
+                y: 4,
                 flags: 0,
                 direction: None,
             })

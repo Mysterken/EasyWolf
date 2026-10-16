@@ -298,6 +298,20 @@ pub fn test_system_database() -> WolfDatabase {
                     ("SystemFile/SE_Cursor.ogg", 50, 120),
                 ],
             ),
+            db_type("Type 4", Vec::new(), Vec::new()),
+            db_type("Type 5", Vec::new(), Vec::new()),
+            db_type("Type 6", Vec::new(), Vec::new()),
+            // The Sample Game's position list: the start, then a row whose
+            // map ID is a variable reference (`V[0]`).
+            db_type(
+                "Position List",
+                vec![
+                    field("Map ID", 0, DbValueIndex::Int(0)),
+                    field("X", 0, DbValueIndex::Int(1)),
+                    field("Y", 0, DbValueIndex::Int(2)),
+                ],
+                vec![row(vec![0, 6, 6], &[]), row(vec![2_000_000, 3, 9], &[])],
+            ),
         ],
     }
 }
