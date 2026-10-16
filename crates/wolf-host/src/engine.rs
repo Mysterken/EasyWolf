@@ -282,6 +282,7 @@ impl EngineHost {
         host.events.tile_size = i32::try_from(loaded.tile_size).unwrap_or(i32::MAX);
         host.events.character_settings = loaded.system_info.character_settings;
         host.events.world.zero_volume_is_full = loaded.system_info.zero_volume_is_full;
+        host.events.world.text_encoding = loaded.system_info.text_encoding;
         host.events.world.databases = loaded.databases;
         host.events.world.common_events = loaded.common_events;
         host.events.world.metrics = Metrics::new(Rc::new(FileMetrics {
@@ -854,18 +855,17 @@ impl EngineHost {
             images: &self.inline_images,
         };
         if let Some(message) = message {
-            // The continue icon shows while the message waits alone for
-            // the confirm key: at a `\!` or once
-            // all is shown; without Text_Pause the engine's
-            // triangle blinks instead.
+            // The continue icon shows while the message is alone: from a `\!` or from when all is
+            // shown, until it closes; without Text_Pause
+            // the engine's triangle blinks instead.
             let blink = self.window_skin.pause.is_some()
                 || (self.tick_count / TICKS_PER_INDICATOR_BLINK).is_multiple_of(2);
-            let waiting =
-                (blink && choices.is_none() && message.waits_for_key()).then_some(continue_look);
+            let waiting = (blink && choices.is_none() && message.shows_continue_icon())
+                .then_some(continue_look);
             render_message(
                 &mut self.framebuffer,
                 &message.lines,
-                message.shown_controls(),
+                Some(message.reveal()),
                 waiting,
                 style,
             );

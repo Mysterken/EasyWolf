@@ -1509,6 +1509,23 @@ mod tests {
     /// Presses confirm: the hero's input half (after the main event) marks
     /// the action-key events, and the first one marked starts on the next
     /// tick, whose signal this returns.
+    /// Ticks without keys (at least once) until the open message's
+    /// typewriter has shown it all.
+    fn type_out(
+        runner: &mut EventRunner,
+        player: &mut Player,
+        events: &[WolfMapEvent],
+        world: &MapCollision<'_>,
+    ) {
+        for _ in 0..100 {
+            runner.tick(player, &held(None, false), events, world);
+            if runner.shown_message().is_none_or(ShownMessage::is_complete) {
+                return;
+            }
+        }
+        panic!("the message does not finish typing");
+    }
+
     fn talk(
         runner: &mut EventRunner,
         player: &mut Player,
@@ -1744,6 +1761,7 @@ mod tests {
             shown("under")
         );
         assert_eq!(runner.interpreter.event_id(), Some(1));
+        type_out(&mut runner, &mut player, &events, &world);
         runner.tick(&mut player, &held(None, true), &events, &world);
         let done = runner.tick(&mut player, &release, &events, &world);
         assert_eq!(done, Some(InterpreterSignal::Completed));
@@ -2407,7 +2425,7 @@ mod tests {
             runner.active_page(&events[0]).map(|p| p.graphic_tile_id),
             Some(871)
         );
-        runner.tick(&mut player, &held(None, false), &events, &world);
+        type_out(&mut runner, &mut player, &events, &world);
         runner.tick(&mut player, &held(None, true), &events, &world);
         let done = runner.tick(&mut player, &held(None, false), &events, &world);
         assert_eq!(done, Some(InterpreterSignal::Completed));
@@ -2746,15 +2764,16 @@ mod tests {
         );
     }
 
-    /// Closes the open message (release, then a press the window takes
-    /// after the hero's input) and returns the next tick's signal.
+    /// Closes the open message (release until it is typed out, then a
+    /// press the window takes after the hero's input) and returns the next
+    /// tick's signal.
     fn confirm(
         runner: &mut EventRunner,
         player: &mut Player,
         events: &[WolfMapEvent],
         world: &MapCollision<'_>,
     ) -> Option<InterpreterSignal> {
-        runner.tick(player, &held(None, false), events, world);
+        type_out(runner, player, events, world);
         assert_eq!(runner.tick(player, &held(None, true), events, world), None);
         runner.tick(player, &held(None, false), events, world)
     }

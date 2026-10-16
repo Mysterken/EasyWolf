@@ -83,6 +83,19 @@ pub fn encode_shift_jis(text: &str) -> Vec<u8> {
     SHIFT_JIS.encode(text).0.into_owned()
 }
 
+/// The bytes `c` takes in `encoding`. A character Shift-JIS cannot hold
+/// counts as a double-byte one.
+pub fn encoded_len(c: char, encoding: WolfEncoding) -> usize {
+    match encoding {
+        WolfEncoding::Utf8 => c.len_utf8(),
+        WolfEncoding::ShiftJis => {
+            let mut buf = [0; 4];
+            let (bytes, _, unmappable) = SHIFT_JIS.encode(c.encode_utf8(&mut buf));
+            if unmappable { 2 } else { bytes.len() }
+        }
+    }
+}
+
 /// Decodes UTF-8 bytes, stripping a single trailing null terminator if present.
 pub fn decode_utf8(bytes: &[u8]) -> String {
     WolfString::decode(bytes, WolfEncoding::Utf8).0
@@ -172,6 +185,20 @@ mod tests {
         let s = read(&prefixed(&MAP_SJIS), WolfEncoding::ShiftJis).unwrap();
         assert_eq!(s.as_str(), "マップ");
         assert_eq!(decode_shift_jis(&MAP_SJIS), "マップ");
+    }
+
+    #[test]
+    fn encoded_lengths_follow_the_encoding() {
+        for (c, sjis, utf8) in [
+            ('a', 1, 1),
+            ('あ', 2, 3),
+            ('ｱ', 1, 3),
+            ('é', 2, 2),
+            ('😀', 2, 4),
+        ] {
+            assert_eq!(encoded_len(c, WolfEncoding::ShiftJis), sjis, "{c}");
+            assert_eq!(encoded_len(c, WolfEncoding::Utf8), utf8, "{c}");
+        }
     }
 
     #[test]

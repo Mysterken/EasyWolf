@@ -23,5 +23,5 @@ pub use error::{ParserError, ParserResult};
 pub use game_dat::WolfGameDat;
 pub use map::WolfMap;
 pub use map_tree::{MapTree, MapTreeNode};
-pub use text::{WolfEncoding, WolfString, decode_utf8, read_wolf_bytes};
+pub use text::{WolfEncoding, WolfString, decode_utf8, encoded_len, read_wolf_bytes};
 pub use tileset::{WolfTileSet, WolfTileSetData};
