@@ -754,6 +754,11 @@ mod tests {
         assert_eq!(size(host.window_skin.window.as_ref()), Some((18, 18)));
         assert_eq!(size(host.window_skin.cursor.as_ref()), Some((12, 12)));
         assert_eq!(host.window_skin.cursor_frames, 1);
+        // Type 12 "Text Colors": row 1 "Blue", row 13 "[Sys] Ruby Text".
+        let colors = &host.window_skin.text_colors;
+        assert_eq!(colors.len(), 30);
+        assert_eq!(colors[1], wolf_render::Color::rgb(130, 130, 210));
+        assert_eq!(host.window_skin.text_color(13), wolf_render::Color::WHITE);
         let raw = host
             .map
             .events

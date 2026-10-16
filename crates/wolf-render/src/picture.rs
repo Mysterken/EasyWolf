@@ -337,9 +337,10 @@ pub fn text_size(
     (laid_out.width, laid_out.height)
 }
 
-/// Draws the glyphs, icons and images of `laid_out` with the text's
+/// Draws the glyphs, rubies, icons and images of `laid_out` with the text's
 /// top-left at `(x, y)`. Icons and images keep their colors; the picture's
-/// opacity, tint and blend apply to them as to its images.
+/// opacity, tint and blend apply to them as to its images. Rubies take the
+/// text's color, as `\c` colors are not drawn in pictures either.
 fn draw_text_box(
     dest: &mut FrameBuffer,
     laid_out: &TextLayout,
@@ -375,6 +376,18 @@ fn draw_text_box(
             glyph.scale,
             color,
         );
+    }
+    for ruby in &laid_out.rubies {
+        for (c, gx, gy) in ruby.glyphs() {
+            draw_char_scaled(
+                dest,
+                x.saturating_add(gx),
+                y.saturating_add(gy),
+                c,
+                ruby.scale,
+                color,
+            );
+        }
     }
 }
 

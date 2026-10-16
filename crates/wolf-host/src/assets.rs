@@ -621,20 +621,28 @@ const WINDOW_IMAGES_TYPE: usize = 10;
 const CONTINUE_ICON_ROW: usize = 0;
 const CHOICE_WINDOW_ROW: usize = 1;
 const CHOICE_CURSOR_ROW: usize = 2;
+/// System database type "Text Colors": fields 0..3 red, green, blue
+/// (0..255), one row per `\c[n]` color; row 13 "[Sys] Ruby Text".
+const TEXT_COLORS_TYPE: usize = 12;
 
 /// The window images of `databases`' system database, as the choice window
 /// loads them ((10, 1)` and `(10, 2)`, the cursor's
 /// divisions (10, 2, 1)`, at least 1) and the message window its
 /// continue icon (Data 0, divisions (10, 0,
 /// 1)`, at least 1); an empty name or an image that does not load
-/// leaves the window drawn without it.
+/// leaves the window drawn without it. With them, the text colors
+/// ([`load_text_colors`]).
 pub fn load_window_skin(data: &dyn GameFiles, databases: &Databases) -> WindowSkin {
+    let text_colors = load_text_colors(databases);
     let Some(images) = databases
         .system
         .as_ref()
         .and_then(|db| db.types.get(WINDOW_IMAGES_TYPE))
     else {
-        return WindowSkin::default();
+        return WindowSkin {
+            text_colors,
+            ..WindowSkin::default()
+        };
     };
     let image = |row| {
         let file = images.get_string(row, 0).filter(|file| !file.is_empty())?;
@@ -653,7 +661,29 @@ pub fn load_window_skin(data: &dyn GameFiles, databases: &Databases) -> WindowSk
         cursor_frames: frames(CHOICE_CURSOR_ROW),
         pause: image(CONTINUE_ICON_ROW),
         pause_frames: frames(CONTINUE_ICON_ROW),
+        text_colors,
     }
+}
+
+/// The rows of the system database's type 12 "Text Colors", opaque, each
+/// channel within 0..=255; none without the type.
+pub fn load_text_colors(databases: &Databases) -> Vec<Color> {
+    let Some(colors) = databases
+        .system
+        .as_ref()
+        .and_then(|db| db.types.get(TEXT_COLORS_TYPE))
+    else {
+        return Vec::new();
+    };
+    (0..colors.data.len())
+        .map(|row| {
+            let channel = |field| {
+                let value = colors.get_int(row, field).unwrap_or(0).clamp(0, 255);
+                u8::try_from(value).unwrap_or(u8::MAX)
+            };
+            Color::rgb(channel(0), channel(1), channel(2))
+        })
+        .collect()
 }
 
 /// The image of an icon, `BasicData/icon<id>.png` (at least 3 digits), or of an inline image, its path under `Data`; `None` when it does not load, and Game.exe then draws

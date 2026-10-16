@@ -23,16 +23,22 @@
 //!   to its own, sits on the line's bottom (top at `pen y + line height -
 //!   height`), and moves the pen by its width less the letter
 //!   spacing. An image that did not load is skipped,
-//!   pen and line unchanged.
+//!   pen and line unchanged;
+//! - a ruby (`\r[base,ruby]`) lays its base
+//!   out character by character, each moving the pen by its width less the
+//!   letter spacing, never back; its ruby, in a
+//!   font half the size (at least 1) and the `\cR` color (row
+//!   13 of `SysDataBase` type 12 by default), is centered over the base
+//!   (`(base - ruby) × 0.5`) and stands on the base's top; the pen ends past the wider of the two.
 //!
 //! The built-in font has one 8 x 8 face. A font size draws it scaled by
 //! `size / 8` (at least 1), and fonts smaller than a glyph are laid out as
 //! 8 pixels tall, so lines never overlap; each character advances by the
 //! scaled glyph width. Game.exe measures real fonts instead (not
-//! reproduced).
+//! reproduced). So a ruby over the default font is as large as its base.
 
 use wolf_core::message::Reveal;
-use wolf_core::text_codes::{Align, ExpandedText, InlineImage, LayoutCode, TextSpan};
+use wolf_core::text_codes::{Align, ExpandedText, FormatCode, InlineImage, LayoutCode, TextSpan};
 
 use crate::font::GLYPH_SIZE;
 
@@ -45,6 +51,9 @@ pub const DEFAULT_FONT_SIZE: i32 = 8;
 pub const DEFAULT_LINE_SPACING: i32 = 2;
 /// Icon and image size before any `\isize`, in percent of the image.
 pub const DEFAULT_ICON_SIZE: i32 = 100;
+/// The ruby color before any `\cR`: `SysDataBase` type 12 "Text Colors" row
+/// 13, "[Sys] Ruby Text".
+pub const DEFAULT_RUBY_COLOR: i32 = 13;
 /// Font sizes Game.exe accepts (version 2.20 and later, screen
 /// multiplier 1).
 const FONT_SIZES: std::ops::RangeInclusive<i32> = 4..=128;
@@ -72,11 +81,42 @@ pub struct PlacedImage {
     pub height: u32,
 }
 
+/// The ruby of a `\r[base,ruby]` placed by [`layout`], drawn at once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlacedRuby {
+    pub text: String,
+    /// Top-left of its first glyph, relative to the text's top-left; the
+    /// glyphs follow one another.
+    pub x: i32,
+    pub y: i32,
+    /// How many times larger than 8 x 8 its glyphs are drawn.
+    pub scale: u32,
+    /// Its color: a row of `SysDataBase` type 12 "Text Colors".
+    pub color: i32,
+    /// The glyphs placed before it, its base's included: it shows once
+    /// the typewriter shows them.
+    pub after_glyphs: usize,
+}
+
+impl PlacedRuby {
+    /// Each character of the ruby and its top-left.
+    pub fn glyphs(&self) -> impl Iterator<Item = (char, i32, i32)> + '_ {
+        let advance = to_i32(GLYPH_SIZE.saturating_mul(self.scale));
+        let mut x = self.x;
+        self.text.chars().map(move |c| {
+            let at = x;
+            x = x.saturating_add(advance);
+            (c, at, self.y)
+        })
+    }
+}
+
 /// A text laid out: its characters, its icons and images, and its size.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TextLayout {
     pub glyphs: Vec<PlacedGlyph>,
     pub images: Vec<PlacedImage>,
+    pub rubies: Vec<PlacedRuby>,
     pub width: u32,
     pub height: u32,
     /// For each image placed, its place among the text's image spans
@@ -96,6 +136,20 @@ impl TextLayout {
                 (&self.glyphs[..glyphs], &self.images[..images])
             }
             None => (&self.glyphs, &self.images),
+        }
+    }
+
+    /// The rubies a message's typewriter shows (`None`: all of them): those
+    /// whose base is all shown.
+    pub fn shown_rubies(&self, reveal: Option<Reveal>) -> &[PlacedRuby] {
+        match reveal {
+            Some(reveal) => {
+                let shown = self
+                    .rubies
+                    .partition_point(|ruby| ruby.after_glyphs <= reveal.chars);
+                &self.rubies[..shown]
+            }
+            None => &self.rubies,
         }
     }
 }
@@ -121,6 +175,8 @@ struct Pen {
     line_height: i32,
     /// `\isize`: icons' and images' size in percent of their image.
     icon_size: i32,
+    /// `\cR`: the rubies' color.
+    ruby_color: i32,
 }
 
 impl Pen {
@@ -152,12 +208,14 @@ pub fn layout_with_images(
         line_spacing: None,
         line_height: 0,
         icon_size: DEFAULT_ICON_SIZE,
+        ruby_color: DEFAULT_RUBY_COLOR,
     };
     let mut extents = vec![LineExtent::default(); text.lines.len()];
     // Pen positions and the line of each character and image, before
     // alignment.
     let mut placed = Vec::new();
     let mut placed_images = Vec::new();
+    let mut placed_rubies = Vec::new();
     let mut image_spans = Vec::new();
     let mut image_span = 0;
     for (index, (line, extent)) in text.lines.iter().zip(&mut extents).enumerate() {
@@ -174,30 +232,55 @@ pub fn layout_with_images(
         }
         for span in &line.spans {
             match span {
-                // The ruby over the base is not drawn (not confirmed yet).
-                TextSpan::Text(text) | TextSpan::Ruby { base: text, .. } => {
+                TextSpan::Text(text) => {
                     for c in text.chars() {
-                        pen.line_height = pen.line_height.max(pen.font);
-                        let scale = glyph_scale(pen.font);
-                        let glyph_height = to_i32(GLYPH_SIZE.saturating_mul(scale));
-                        placed.push((
-                            index,
-                            PlacedGlyph {
-                                c,
-                                x: pen.x,
-                                y: pen.y.saturating_add(pen.line_height - glyph_height),
-                                scale,
-                            },
-                        ));
+                        let glyph = place_glyph(&mut pen, c);
+                        placed.push((index, glyph));
                         pen.x = pen
                             .x
-                            .saturating_add(glyph_height)
+                            .saturating_add(glyph_width(glyph))
                             .saturating_sub(pen.letter_spacing);
                         pen.record(extent);
                     }
                 }
+                TextSpan::Ruby { base, ruby } => {
+                    let start = pen.x;
+                    let mut base_width = 0i32;
+                    for c in base.chars() {
+                        let glyph = place_glyph(&mut pen, c);
+                        placed.push((index, glyph));
+                        let advance = glyph_width(glyph).saturating_sub(pen.letter_spacing).max(0);
+                        pen.x = pen.x.saturating_add(advance);
+                        base_width = base_width.saturating_add(advance);
+                        pen.record(extent);
+                    }
+                    pen.line_height = pen.line_height.max(pen.font);
+                    let base_top = pen
+                        .y
+                        .saturating_add(pen.line_height - glyph_height(pen.font));
+                    let scale = glyph_scale((pen.font / 2).max(1));
+                    let ruby_glyph = to_i32(GLYPH_SIZE.saturating_mul(scale));
+                    let count = i32::try_from(ruby.chars().count()).unwrap_or(i32::MAX);
+                    let ruby_width = ruby_glyph.saturating_mul(count);
+                    placed_rubies.push((
+                        index,
+                        PlacedRuby {
+                            text: ruby.clone(),
+                            x: start.saturating_add(base_width.saturating_sub(ruby_width) / 2),
+                            y: base_top.saturating_sub(ruby_glyph),
+                            scale,
+                            color: pen.ruby_color,
+                            after_glyphs: placed.len(),
+                        },
+                    ));
+                    pen.x = pen
+                        .x
+                        .saturating_add(ruby_width.saturating_sub(base_width).max(0));
+                    pen.record(extent);
+                }
                 TextSpan::Code(code) => apply(*code, &mut pen, extent),
-                TextSpan::Control(_) => {}
+                &TextSpan::Format(FormatCode::RubyColor(row)) => pen.ruby_color = row,
+                TextSpan::Control(_) | TextSpan::Format(_) => {}
                 TextSpan::Image(image) => {
                     image_span += 1;
                     let Some(size) = image_size(image) else {
@@ -256,13 +339,46 @@ pub fn layout_with_images(
             ..image
         })
         .collect();
+    let rubies = placed_rubies
+        .into_iter()
+        .map(|(index, ruby)| PlacedRuby {
+            x: ruby.x.saturating_add(shift(index)),
+            ..ruby
+        })
+        .collect();
     TextLayout {
         glyphs,
         images,
+        rubies,
         width: u32::try_from(width).unwrap_or(0),
         height: u32::try_from(height).unwrap_or(0),
         image_spans,
     }
+}
+
+/// Places character `c` at the pen, on the bottom of its line (raised to
+/// the font); the pen does not move.
+fn place_glyph(pen: &mut Pen, c: char) -> PlacedGlyph {
+    pen.line_height = pen.line_height.max(pen.font);
+    let scale = glyph_scale(pen.font);
+    PlacedGlyph {
+        c,
+        x: pen.x,
+        y: pen
+            .y
+            .saturating_add(pen.line_height - glyph_height(pen.font)),
+        scale,
+    }
+}
+
+/// The width of a placed glyph: its scaled glyph's.
+fn glyph_width(glyph: PlacedGlyph) -> i32 {
+    to_i32(GLYPH_SIZE.saturating_mul(glyph.scale))
+}
+
+/// The height of the glyphs a font draws.
+fn glyph_height(font: i32) -> i32 {
+    to_i32(GLYPH_SIZE.saturating_mul(glyph_scale(font)))
 }
 
 /// Applies one layout code, recording the line where Game.exe does.
@@ -449,6 +565,65 @@ mod tests {
         assert_eq!(text.images[0].x, 14);
         assert_eq!(text.images[0].y, 4);
         assert_eq!(text.glyphs[1].x, 24);
+    }
+
+    #[test]
+    fn rubies_are_centered_over_their_base_at_half_size() {
+        // A 32-pixel font: its base "ab" 64 wide, its ruby "c" at 16 (2 x
+        // 8), centered over the base and standing on its top; "d" after the
+        // base.
+        let text = laid_out("\\f[32]\\r[ab,c]d");
+        assert_eq!(positions(&text), [('a', 0, 0), ('b', 32, 0), ('d', 64, 0)]);
+        assert_eq!(
+            text.rubies,
+            [PlacedRuby {
+                text: "c".to_owned(),
+                x: 24,
+                y: -16,
+                scale: 2,
+                color: DEFAULT_RUBY_COLOR,
+                after_glyphs: 2,
+            }]
+        );
+        assert_eq!(
+            text.rubies[0].glyphs().collect::<Vec<_>>(),
+            [('c', 24, -16)]
+        );
+        // A ruby wider than its base: the pen ends past the ruby. The
+        // default font's ruby (4) draws at the built-in glyph's size.
+        let text = laid_out("\\r[a,xyz]b");
+        assert_eq!(positions(&text), [('a', 0, 0), ('b', 24, 0)]);
+        let ruby = &text.rubies[0];
+        assert_eq!((ruby.x, ruby.y, ruby.scale), (-8, -8, 1));
+        assert_eq!(
+            ruby.glyphs().map(|(_, x, _)| x).collect::<Vec<_>>(),
+            [-8, 0, 8]
+        );
+        assert_eq!(text.width, 32);
+        // A base character never moves the pen back, unlike
+        // plain text.
+        let text = laid_out("\\-[10]\\r[ab,c]d");
+        assert_eq!(positions(&text), [('a', 0, 0), ('b', 0, 0), ('d', 8, 0)]);
+        assert_eq!(text.rubies[0].x, -4);
+        assert_eq!(
+            positions(&laid_out("\\-[10]ab")),
+            [('a', 0, 0), ('b', -2, 0)]
+        );
+        // `\cR` colors the rubies after it; rubies are aligned with their
+        // line.
+        let text = laid_out("\\r[a,b]\\cR[2]\\r[c,d]");
+        let colors: Vec<i32> = text.rubies.iter().map(|r| r.color).collect();
+        assert_eq!(colors, [DEFAULT_RUBY_COLOR, 2]);
+        let text = laid_out("<C>\\r[a,b]\nabcd");
+        assert_eq!(text.rubies[0].x, 12);
+    }
+
+    #[test]
+    fn rubies_show_once_their_base_is_shown() {
+        let text = laid_out("x\\r[ab,c]\\r[d,e]");
+        let shown = |chars| text.shown_rubies(Some(Reveal { chars, images: 0 })).len();
+        assert_eq!([shown(0), shown(2), shown(3), shown(4)], [0, 0, 1, 2]);
+        assert_eq!(text.shown_rubies(None).len(), 2);
     }
 
     #[test]

@@ -9,7 +9,9 @@
 use wolf_parsers::{WolfEncoding, encoded_len};
 
 use crate::system_info::DEFAULT_MESSAGE_SPEED;
-use crate::text_codes::{DialogControl, ExpandedText, InlineImage, TextSpan, expand};
+use crate::text_codes::{
+    DialogControl, ExpandedText, FormatCode, InlineImage, LayoutCode, TextSpan, expand,
+};
 
 /// The message as plain display text: `\r\n` read as `\n`, a leading
 /// `@<digits>` face line removed, and formatting escapes stripped (ruby text
@@ -72,13 +74,59 @@ const MAX_POSITION: f64 = 50_000_000.0;
 /// frame skipping).
 const FRAME_STEP: f64 = 1.0;
 /// Bytes of a marker without arguments: `0x01`, its length byte, its code
-/// (`\.`, `\!`, `\^`, `\r`: `01 02 0e`, `01 02 0f`, `01 02 10`, `01 02 09`
+/// (`\.`, `\!`, `\^`, `\r[`: `01 02 0e`, `01 02 0f`, `01 02 10`, `01 02 09`
 /// in the table at `0xc2e000`).
 const MARKER_BYTES: u32 = 3;
-/// Bytes of a layout code or icon marker, provisional: the table's numeric
-/// codes are `01 05 <code>` and three argument bytes (6 in all), but which
-/// code each escape compiles to is not confirmed.
+/// Bytes of a marker with three argument bytes (`01 05 <code>`, 6 in all):
+/// `\f`, `\m`, `\c`, `\i`, `\iS`, `\mx`, `\my`, `\ax`, `\ay`, ....
 const NUMERIC_MARKER_BYTES: u32 = 6;
+/// `\-` (`01 03 07`, one argument byte).
+const SPACING_MARKER_BYTES: u32 = 4;
+/// `\font` and `\space` (`01 04 11`, `01 04 12`, two argument bytes).
+const SHORT_MARKER_BYTES: u32 = 5;
+/// `\se[` (`01 06 2a`, four argument bytes).
+const SOUND_MARKER_BYTES: u32 = 7;
+/// What `\img[` / `\imgS[` adds to its path's bytes: the 3-byte prefix
+/// (`01 02 17`, `01 02 22`) and the closing `]`.
+const IMAGE_MARKER_BYTES: u32 = 4;
+
+/// The bytes of the marker a layout code compiles to (§2.5 of ).
+fn layout_marker_bytes(code: LayoutCode) -> u32 {
+    match code {
+        LayoutCode::LetterSpacing(_) => SPACING_MARKER_BYTES,
+        LayoutCode::LineSpacing(_) => SHORT_MARKER_BYTES,
+        LayoutCode::FontSize(_)
+        | LayoutCode::LineSize(_)
+        | LayoutCode::PenX(_)
+        | LayoutCode::PenY(_)
+        | LayoutCode::MoveX(_)
+        | LayoutCode::MoveY(_)
+        | LayoutCode::IconSize(_) => NUMERIC_MARKER_BYTES,
+    }
+}
+
+/// The bytes of the marker a formatting code compiles to. `\sp`
+/// is not in the confirmed table: provisionally a numeric marker.
+fn format_marker_bytes(code: &FormatCode) -> u32 {
+    match code {
+        FormatCode::Border(_)
+        | FormatCode::Instant(_)
+        | FormatCode::AntiAlias(_)
+        | FormatCode::Shadow(_)
+        | FormatCode::Align(_) => MARKER_BYTES,
+        FormatCode::Font(_) => SHORT_MARKER_BYTES,
+        FormatCode::Sound(_) => SOUND_MARKER_BYTES,
+        FormatCode::Color(_)
+        | FormatCode::RubyColor(_)
+        | FormatCode::RubyFontSize(_)
+        | FormatCode::FontSizeUp(_)
+        | FormatCode::Speed(_)
+        | FormatCode::BorderWidth(_)
+        | FormatCode::BorderColor(_)
+        | FormatCode::ShadowColor(_)
+        | FormatCode::LineStartX(_) => NUMERIC_MARKER_BYTES,
+    }
+}
 
 /// One piece of the compiled text, as the draw pass walks it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,12 +141,17 @@ enum Piece {
         image: bool,
         control: Option<DialogControl>,
     },
+    /// A ruby's `,ruby]`, after its base: plain text in the compiled
+    /// string, drawn at once over the base.
+    RubyText { bytes: u32 },
 }
 
 impl Piece {
     fn bytes(self) -> u32 {
         match self {
-            Self::Char { bytes, .. } | Self::Marker { bytes, .. } => bytes,
+            Self::Char { bytes, .. } | Self::Marker { bytes, .. } | Self::RubyText { bytes } => {
+                bytes
+            }
         }
     }
 
@@ -109,6 +162,10 @@ impl Piece {
     /// less what the draw adds back for it, `max(0, n - 2)`: it takes `min(n, 2)` units. A marker's `0x01` is a
     /// one-byte character, then its code adds all its bytes back (`add, 3`, and each code its arguments'): it
     /// needs one unit more than the pieces before it and takes none.
+    ///
+    /// A ruby's text, provisionally (how the draw steps over it is not
+    /// confirmed), shows with the last character of its base and takes
+    /// nothing, its bytes all added back.
     fn units(self, units: u64) -> (u64, u64) {
         match self {
             Self::Char { bytes, .. } => {
@@ -116,6 +173,7 @@ impl Piece {
                 (units + taken, units + taken)
             }
             Self::Marker { .. } => (units + 1, units),
+            Self::RubyText { .. } => (units, units),
         }
     }
 
@@ -123,7 +181,7 @@ impl Piece {
     fn compensated(self) -> u32 {
         match self {
             Self::Char { bytes, .. } => bytes.saturating_sub(2),
-            Self::Marker { bytes, .. } => bytes,
+            Self::Marker { bytes, .. } | Self::RubyText { bytes } => bytes,
         }
     }
 }
@@ -133,6 +191,13 @@ fn pieces(lines: &ExpandedText, encoding: WolfEncoding) -> Vec<Piece> {
     let char_piece = |c: char| Piece::Char {
         bytes: u32::try_from(encoded_len(c, encoding)).unwrap_or(2),
         glyph: true,
+    };
+    let text_bytes = |text: &str| {
+        let bytes = text
+            .chars()
+            .map(|c| encoded_len(c, encoding))
+            .sum::<usize>();
+        u32::try_from(bytes).unwrap_or(u32::MAX)
     };
     let marker = |bytes: u32, image: bool, control: Option<DialogControl>| Piece::Marker {
         bytes,
@@ -150,22 +215,25 @@ fn pieces(lines: &ExpandedText, encoding: WolfEncoding) -> Vec<Piece> {
         for span in &line.spans {
             match span {
                 TextSpan::Text(text) => pieces.extend(text.chars().map(char_piece)),
-                // Provisional: the ruby's start is a marker and its base
-                // goes on as text; the ruby's own text takes nothing.
-                TextSpan::Ruby { base, .. } => {
+                // `\r[` is a marker, its base text typed out; then `,`,
+                // the ruby and `]`.
+                TextSpan::Ruby { base, ruby } => {
                     pieces.push(marker(MARKER_BYTES, false, None));
                     pieces.extend(base.chars().map(char_piece));
+                    let bytes = text_bytes(ruby).saturating_add(2);
+                    pieces.push(Piece::RubyText { bytes });
                 }
-                TextSpan::Code(_) => pieces.push(marker(NUMERIC_MARKER_BYTES, false, None)),
+                TextSpan::Code(code) => {
+                    pieces.push(marker(layout_marker_bytes(*code), false, None))
+                }
+                TextSpan::Format(code) => {
+                    pieces.push(marker(format_marker_bytes(code), false, None))
+                }
                 TextSpan::Image(InlineImage::Icon(_)) => {
                     pieces.push(marker(NUMERIC_MARKER_BYTES, true, None));
                 }
                 TextSpan::Image(InlineImage::File(path)) => {
-                    let path = path
-                        .chars()
-                        .map(|c| encoded_len(c, encoding))
-                        .sum::<usize>();
-                    let bytes = MARKER_BYTES.saturating_add(u32::try_from(path).unwrap_or(0));
+                    let bytes = IMAGE_MARKER_BYTES.saturating_add(text_bytes(path));
                     pieces.push(marker(bytes, true, None));
                 }
                 TextSpan::Control(control) => {
@@ -296,6 +364,7 @@ impl ShownMessage {
             compensated += u64::from(piece.compensated());
             match piece {
                 Piece::Char { glyph, .. } => reveal.chars += usize::from(glyph),
+                Piece::RubyText { .. } => {}
                 Piece::Marker { image, control, .. } => {
                     reveal.images += usize::from(image);
                     match control {
@@ -456,6 +525,71 @@ mod tests {
                 images: 0
             }
         );
+    }
+
+    #[test]
+    fn markers_count_their_compiled_bytes() {
+        // The table at `0xc2e000`: `01 <n> <code> <arguments>`.
+        let size = |raw: &str| shown(raw, Typewriter::default()).size;
+        for (raw, bytes) in [
+            ("\\E", 3),
+            ("\\N", 3),
+            ("\\<", 3),
+            ("\\>", 3),
+            ("\\.", 3),
+            ("\\!", 3),
+            ("\\^", 3),
+            ("<L>", 3),
+            ("<C>", 3),
+            ("<R>", 3),
+            ("\\A+", 3),
+            ("\\A-", 3),
+            ("\\sh+", 3),
+            ("\\sh-", 3),
+            ("\\-[1]", 4),
+            ("\\font[1]", 5),
+            ("\\space[1]", 5),
+            ("\\f[1]", 6),
+            ("\\m[1]", 6),
+            ("\\c[1]", 6),
+            ("\\i[1]", 6),
+            ("\\iS[1]", 6),
+            ("\\mx[1]", 6),
+            ("\\my[1]", 6),
+            ("\\ax[1]", 6),
+            ("\\ay[1]", 6),
+            ("\\cE[1]", 6),
+            ("\\wE[1]", 6),
+            ("\\cS[1]", 6),
+            ("\\isize[1]", 6),
+            ("\\bx[1]", 6),
+            ("\\f+[1]", 6),
+            ("\\cR[1]", 6),
+            ("\\fR[1]", 6),
+            ("\\se[Bell]", 7),
+            // The path's bytes and 4.
+            ("\\img[a/b.png]", 11),
+            ("\\imgS[a/b.png]", 11),
+            // `\r[` (3), the base, then `,ruby]` as text.
+            ("\\r[あ,a]", 3 + 2 + 3),
+        ] {
+            assert_eq!(size(raw), bytes, "{raw}");
+        }
+        // Codes take no units: "a\c[1]\E\-[2]b" types like "ab".
+        let (chars, _) = chars_per_frame(&mut shown("a\\c[1]\\E\\-[2]b", Typewriter::default()), 1);
+        assert_eq!(chars, [0, 2]);
+    }
+
+    #[test]
+    fn ruby_bases_type_out_and_their_ruby_takes_nothing() {
+        // 4 units a frame: `\r[` is reached after "a"; the base "bcde"
+        // types on; its ruby comes with "e" and adds its bytes back, so
+        // the message is all shown on the frame "f" shows.
+        let mut message = shown("a\\r[bcde,xyz]f", Typewriter::default());
+        assert_eq!(message.text, "abcdef");
+        let (chars, _) = chars_per_frame(&mut message, 2);
+        assert_eq!(chars, [0, 4, 6]);
+        assert!(message.is_complete());
     }
 
     #[test]

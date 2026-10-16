@@ -13,7 +13,7 @@ use crate::collision::{CollisionWorld, MapCollision, Occupant, UnitOccupants, Wi
 use crate::common_event::{CommonEventDef, Trigger};
 use crate::contact::{self, EventBody, HalfPoint, StepUnit};
 use crate::database::{Databases, DbAddress, DbCell, DbKind};
-use crate::input::InputSnapshot;
+use crate::input::{HeldFrames, InputSnapshot};
 use crate::interpreter::{
     ControlInput, EventInterpreter, EventWorld, InterpreterSignal, UnsupportedCommand,
 };
@@ -172,6 +172,8 @@ pub struct EventRunner {
     marks: Vec<bool>,
     /// Buttons of the previous tick, so a held button is one press.
     previous: InputSnapshot,
+    /// How long each key has been held, counted every tick.
+    held_frames: HeldFrames,
     /// Sound effects route commands played (46), oldest first.
     route_sounds: Vec<SoundEffect>,
 }
@@ -193,6 +195,7 @@ impl Default for EventRunner {
             tile_size: DEFAULT_TILE_SIZE,
             marks: Vec::new(),
             previous: InputSnapshot::default(),
+            held_frames: HeldFrames::NONE,
             route_sounds: Vec::new(),
         }
     }
@@ -692,7 +695,11 @@ impl EventRunner {
         self.sync_actors(events);
         self.apply_step_units(player);
         self.world.map_info = self.map_info(player, events, collision);
-        let control = ControlInput::between(input, &self.previous);
+        self.held_frames.update(input);
+        let control = ControlInput {
+            held_frames: self.held_frames,
+            ..ControlInput::between(input, &self.previous)
+        };
         self.previous = *input;
         let active = i32::from(self.interpreter.is_running());
         let scope = trigger_scope(self.map_id);
