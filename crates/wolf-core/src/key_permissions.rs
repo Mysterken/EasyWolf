@@ -74,11 +74,12 @@ impl KeyMask {
         }
     }
 
-    /// [`Self::filter`] on both the held and the pressed keys.
+    /// [`Self::filter`] on the held, pressed and previous keys.
     pub fn filter_control(&self, control: ControlInput) -> ControlInput {
         ControlInput {
             held: self.filter(control.held),
             pressed: self.filter(control.pressed),
+            previous: self.filter(control.previous),
         }
     }
 
