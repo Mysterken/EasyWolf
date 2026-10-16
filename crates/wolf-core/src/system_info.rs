@@ -81,6 +81,8 @@ const SETTING_SHADOWS: usize = 5;
 const SETTING_SCREEN_RELATIVE_WINDOWS: usize = 35;
 /// System variable 156 "Character Movement Unit".
 const SYSTEM_MOVEMENT_UNIT: u32 = 156;
+/// Game.exe's frames a second from which the frame step is 1.
+const BASE_FPS: i32 = 60;
 
 /// System variables 1 / 2 "Message Window X / Y" and 3 / 4 "Choice Window
 /// X / Y"; -1 places the window by itself.
@@ -103,6 +105,19 @@ pub const SYSTEM_KEY_REPEAT_NEXT: u32 = 16;
 /// System variables 15 / 16 before any event sets them.
 pub const DEFAULT_KEY_REPEAT_FIRST: i32 = 16;
 pub const DEFAULT_KEY_REPEAT_NEXT: i32 = 5;
+/// System variables 17 / 18 / 19 "Choice Confirm / Cursor / Cancel SE
+/// (`SysDB` 3)" (setters, stored as given): the rows of the
+/// sound effect list the choice window plays; a
+/// negative row plays nothing.
+pub const SYSTEM_CHOICE_CONFIRM_SE: u32 = 17;
+pub const SYSTEM_CHOICE_CURSOR_SE: u32 = 18;
+pub const SYSTEM_CHOICE_CANCEL_SE: u32 = 19;
+/// System variables 17..=19 before any event sets them.
+pub const DEFAULT_CHOICE_SE: i32 = -1;
+/// The adjusted version from which the choice window reads command 126's
+/// "Key Input" table (`0x16b`,  ). Below it every
+/// key moves and answers the window.
+pub const CHOICE_KEY_INPUT_VERSION: i32 = 363;
 /// System variables 59 / 60 "Repeat Confirm / Cancel Key? (1:ON)"
 /// (setters, 0 at boot), read by command 123's waits.
 pub const SYSTEM_REPEAT_CONFIRM: u32 = 59;
@@ -164,6 +179,23 @@ pub struct SystemInfo {
     /// The encoding of the game's text (Game.dat's mode byte, not a system
     /// variable), whose bytes the message typewriter counts.
     pub text_encoding: WolfEncoding,
+    /// Game.exe's frame step (not a system variable): the
+    /// frames of a 60 frames a second game one frame stands for
+    /// ([`frame_step`]).
+    pub frame_step: u32,
+}
+
+/// The frame step of a game running `fps` frames a second (Game.dat
+/// settings byte 4, `*), as Game.exe computes it once at boot: `60 / fps`, the byte read as an `i8` and taken as 1
+/// below 1. The Sample Game's 60 gives 1, 30 gives 2, 15 gives 4.
+///
+/// Above 60 Game.exe's step is 0, which stops its waits and divides by
+/// zero in the key repeat; the engine keeps the step at 1 or
+/// more.
+pub fn frame_step(fps: u8) -> u32 {
+    let fps = i32::from(fps.cast_signed());
+    let step = BASE_FPS / if fps < 1 { 1 } else { fps };
+    u32::try_from(step).unwrap_or(1).max(1)
 }
 
 impl Default for SystemInfo {
@@ -191,6 +223,8 @@ impl Default for SystemInfo {
             // Provisional: not confirmed before Game.dat is read.
             screen_relative_windows: false,
             text_encoding: WolfEncoding::ShiftJis,
+            //'s value in the image's `.data`.
+            frame_step: 1,
         }
     }
 }
@@ -235,6 +269,7 @@ impl SystemInfo {
             screen_relative_windows: setting(SETTING_SCREEN_RELATIVE_WINDOWS)
                 .map_or(defaults.screen_relative_windows, |b| b == 1),
             text_encoding: WolfEncoding::from_is_utf8(game.is_utf8),
+            frame_step: frame_step(game.fps),
             ..defaults
         }
     }
@@ -310,6 +345,12 @@ impl SystemInfo {
             (SYSTEM_CHOICE_MARGIN_X, int(margin)),
             (SYSTEM_CHOICE_MARGIN_Y, int(margin)),
         ]
+    }
+
+    /// True if the game's choice window lets through only the keys command
+    /// 126 leaves enabled for key input ([`CHOICE_KEY_INPUT_VERSION`]).
+    pub fn choice_reads_key_input(&self) -> bool {
+        self.adjusted_version >= CHOICE_KEY_INPUT_VERSION
     }
 
     /// Writes [`Self::window_defaults`] into `vars`.
@@ -410,8 +451,34 @@ mod tests {
                 shadows: true,
                 screen_relative_windows: false,
                 text_encoding: WolfEncoding::Utf8,
+                frame_step: 1,
             }
         );
+    }
+
+    #[test]
+    fn the_frame_step_is_60_over_the_frames_a_second() {
+        // `60 / fps`, byte 4 read as an `i8`, 1 below
+        // 1 (`jl` keeps `ecx = 1`).
+        assert_eq!([60, 30, 20, 15, 1, 0].map(frame_step), [1, 2, 3, 4, 60, 60]);
+        assert_eq!(frame_step(200), 60, "-56 as an i8");
+        // Game.exe's 0 above 60 is kept at 1.
+        assert_eq!(frame_step(120), 1);
+        let mut game = sample_game();
+        game.fps = 30;
+        assert_eq!(SystemInfo::from_game_dat(&game).frame_step, 2);
+        assert_eq!(SystemInfo::default().frame_step, 1);
+    }
+
+    #[test]
+    fn the_choice_window_reads_key_input_from_version_3_63() {
+        let at = |adjusted_version| SystemInfo {
+            adjusted_version,
+            ..SystemInfo::default()
+        };
+        assert!(at(10_000).choice_reads_key_input(), "the Sample Game's");
+        assert!(at(363).choice_reads_key_input());
+        assert!(!at(362).choice_reads_key_input());
     }
 
     /// The Sample Game's 41 settings bytes (byte 35 is 1).

@@ -708,7 +708,10 @@ impl EventRunner {
         let directions = self.directions.codes();
         self.repeat = self.repeat.next(&directions, &previous_directions);
         self.held_frames.update(input, &directions);
-        let repeat = RepeatSettings::from_system(|n| self.world.variables.system_var(n));
+        let repeat = RepeatSettings::from_system(
+            |n| self.world.variables.system_var(n),
+            self.world.frame_step,
+        );
         let control = ControlInput {
             held_frames: self.held_frames,
             directions,
@@ -763,14 +766,7 @@ impl EventRunner {
         // the press after the hero's input: the closing press never reaches
         // the action-key check, and the event goes on next tick.
         if prompt_open {
-            // The choice window reads the keys command 126 lets through for
-            // key input; the message window reads them all.
-            let control = if self.interpreter.choices().is_some() {
-                self.world.key_permissions.key_input.filter_control(control)
-            } else {
-                control
-            };
-            self.interpreter.answer_prompt(control);
+            self.interpreter.answer_prompt(control, &self.world);
         }
         self.world.routes_running = self.routes_running(events);
         self.world.pictures.tick_measured(self.world.metrics.get());
@@ -2670,6 +2666,43 @@ mod tests {
         assert_eq!(runner.interpreter.choices(), None);
         let picked = runner.tick(&mut player, &held(None, false), &events, &world);
         assert_eq!(picked, shown("No!"));
+    }
+
+    #[test]
+    fn held_choice_cursors_repeat_by_the_key_repeat_and_the_frame_step() {
+        // the cursor reads the 4-dir code with key repeat: the press, then system variable 15's wait (16),
+        // then every 16's (5), both divided by the frame step; each move
+        // plays system variable 18's sound.
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let mut prompt = command(102, &[0x03]);
+        prompt.str_args = ["A", "B", "C"].map(wolf_parsers::WolfString::new).to_vec();
+        let script = vec![prompt, command(499, &[])];
+        let events = [visible(test_event(0, 4, 5, TRIGGER_ACTION_KEY, script))];
+        for (frame_step, ticks, moves) in [(1, 27, 4), (2, 15, 5)] {
+            let mut runner = EventRunner::new();
+            runner.world.frame_step = frame_step;
+            runner.world.databases.system = Some(crate::test_support::test_system_database());
+            runner.world.variables.system.insert(18, 1);
+            let mut player = Player::new(4, 4);
+            talk(&mut runner, &mut player, &events, &world);
+            runner.tick(&mut player, &held(None, false), &events, &world);
+            runner.take_sounds();
+            let down = held(Some(Direction::Down), false);
+            for _ in 0..ticks {
+                runner.tick(&mut player, &down, &events, &world);
+            }
+            // At a step of 1: ticks 0, 16, 21, 26; at 2: 0, 8, 10, 12, 14.
+            let sounds = runner.take_sounds();
+            assert_eq!(sounds.len(), moves, "step {frame_step}");
+            assert!(
+                sounds
+                    .iter()
+                    .all(|s| s.file == "SystemFile/SE_Cursor.ogg" && s.channel == -1)
+            );
+            let cursor = runner.interpreter.choices().map(|p| p.cursor);
+            assert_eq!(cursor, Some(moves % 3), "step {frame_step}");
+        }
     }
 
     // ---- autorun and parallel map events -----------------------------------

@@ -282,6 +282,8 @@ impl EngineHost {
         host.events.tile_size = i32::try_from(loaded.tile_size).unwrap_or(i32::MAX);
         host.events.character_settings = loaded.system_info.character_settings;
         host.events.world.zero_volume_is_full = loaded.system_info.zero_volume_is_full;
+        host.events.world.choice_ignores_key_input = !loaded.system_info.choice_reads_key_input();
+        host.events.world.frame_step = loaded.system_info.frame_step;
         host.events.world.text_encoding = loaded.system_info.text_encoding;
         host.events.world.databases = loaded.databases;
         host.events.world.common_events = loaded.common_events;

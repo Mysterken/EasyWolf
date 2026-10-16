@@ -46,7 +46,7 @@ use crate::database::{Databases, DbAddress, DbCell, DbKind};
 use crate::direction::Direction;
 use crate::input::{DirectionCodes, DirectionState, HeldFrames, InputSnapshot, WaitCodes};
 use crate::key_input::KeyInput;
-use crate::key_permissions::KeyPermissions;
+use crate::key_permissions::{KeyMask, KeyPermissions};
 use crate::map_info::{CharacterLookup, MapInfo};
 use crate::message::{ShownMessage, Typewriter, display_text_with};
 use crate::parallel::NO_MAP_EVENT;
@@ -63,7 +63,10 @@ use crate::string_command::{
     SpecialSources, StringServices, TextInput, TextInputAnswer, TextInputRequest, decode_file,
     encode_file, may_save_to, run_special_command,
 };
-use crate::system_info::{SYSTEM_MESSAGE_SPEED, SYSTEM_RUBY_FONT_SIZE, is_read_only_system};
+use crate::system_info::{
+    SYSTEM_CHOICE_CANCEL_SE, SYSTEM_CHOICE_CONFIRM_SE, SYSTEM_CHOICE_CURSOR_SE,
+    SYSTEM_MESSAGE_SPEED, SYSTEM_RUBY_FONT_SIZE, is_read_only_system,
+};
 use crate::text_codes::{ExpandedText, expand, expand_regex_values, expand_values};
 use crate::transition::{ScreenTransition, TRANSITION_IMAGE_TYPE, Transition};
 use crate::variables::{
@@ -423,6 +426,15 @@ pub struct EventWorld {
     /// The encoding of the game's text, whose bytes the message window's
     /// typewriter counts.
     pub text_encoding: WolfEncoding,
+    /// The game's adjusted version is below 3.63: the choice window lets
+    /// every key through, whatever command 126 set
+    /// ([`crate::system_info::CHOICE_KEY_INPUT_VERSION`]); set by the host
+    /// from [`crate::SystemInfo::choice_reads_key_input`].
+    pub choice_ignores_key_input: bool,
+    /// Game.exe's frame step, by which command 180's
+    /// wait counts down; set by the host from [`crate::SystemInfo`]. 0
+    /// counts as 1.
+    pub frame_step: u32,
 }
 
 /// A map event command 173 erases.
@@ -702,12 +714,77 @@ impl RunningEvent {
             }
             self.all_routes_wait = false;
         }
-        // the wait counts down and the turn ends.
+        // the wait counts down by the frame step and the turn ends.
         if self.wait > 0 {
-            self.wait -= 1;
+            self.wait = self.wait.saturating_sub(holds.frame_step);
             return true;
         }
         false
+    }
+
+    /// The choice window's frame on the open prompt ([`answer_choice`]):
+    /// its sounds join `sounds`, and an answer closes the prompt and the
+    /// message above it and jumps to the branch picked. True if answered.
+    fn answer_choice(
+        &mut self,
+        input: ControlInput,
+        window: &ChoiceWindow<'_>,
+        sounds: &mut Vec<SoundEffect>,
+    ) -> bool {
+        let Some(prompt) = &mut self.choice else {
+            return false;
+        };
+        let input = window.keys.map_or(input, |keys| keys.filter_control(input));
+        let mut played = Vec::new();
+        let target = answer_choice(prompt, input, &mut played);
+        sounds.extend(played.into_iter().filter_map(|n| window.sound(n)));
+        let Some(target) = target else {
+            return false;
+        };
+        let at = prompt.at;
+        self.choice = None;
+        self.message = None;
+        if let Some(frame) = self.frames.last_mut() {
+            frame.pc = jump_to_case(&frame.commands, at, Some(target));
+        }
+        true
+    }
+}
+
+/// What the choice window reads besides the keys.
+struct ChoiceWindow<'a> {
+    /// The keys command 126 lets through for key input, from version 3.63
+    /// ([`crate::system_info::CHOICE_KEY_INPUT_VERSION`]); `None` lets
+    /// every key through.
+    keys: Option<&'a KeyMask>,
+    /// For system variables 17..=19, the rows of its sounds.
+    variables: &'a VariableStore,
+    databases: &'a Databases,
+}
+
+impl<'a> ChoiceWindow<'a> {
+    fn of(world: &'a EventWorld) -> Self {
+        Self {
+            keys: (!world.choice_ignores_key_input).then_some(&world.key_permissions.key_input),
+            variables: &world.variables,
+            databases: &world.databases,
+        }
+    }
+
+    /// The sound system variable `n` names: a row of the sound effect list
+    /// when 0 or more (`test edi, edi; js`) whose file is not
+    /// empty, played centered on channel -1
+    /// ((2, row, 0, 0, -1, 0)`).
+    fn sound(&self, n: u32) -> Option<SoundEffect> {
+        let row = self.variables.system_var(n);
+        if row < 0 {
+            return None;
+        }
+        let (file, volume, pitch) = list_entry(self.databases, SE_LIST_TYPE, row)?;
+        (!file.is_empty()).then(|| SoundEffect {
+            channel: -1,
+            ..SoundEffect::from_percents(file, volume, pitch, 0.0)
+        })
     }
 }
 
@@ -717,6 +794,8 @@ struct Holds<'a> {
     transition: bool,
     move_routes: &'a [MoveRoute],
     routes_running: &'a [RouteTarget],
+    /// [`EventWorld::frame_step`], 1 or more.
+    frame_step: u32,
 }
 
 impl<'a> Holds<'a> {
@@ -725,6 +804,7 @@ impl<'a> Holds<'a> {
             transition: world.screen_transition.holds_events(&world.transition),
             move_routes: &world.move_routes,
             routes_running: &world.routes_running,
+            frame_step: world.frame_step.max(1),
         }
     }
 }
@@ -1003,21 +1083,17 @@ impl EventInterpreter {
     /// windows do in their own update after the hero's (the choice window, the message window ), without running
     /// any command: the event goes on at its next [`Self::resume`]. True if
     /// the prompt was answered.
-    pub fn answer_prompt(&mut self, input: ControlInput) -> bool {
+    ///
+    /// The choice window reads the keys `world`'s command 126 lets through
+    /// for key input, and plays the sounds of its system variables
+    /// 17..=19 ([`answer_choice`]); the message window reads every
+    /// key.
+    pub fn answer_prompt(&mut self, input: ControlInput, world: &EventWorld) -> bool {
         let Some(event) = self.running.as_mut() else {
             return false;
         };
-        if let Some(prompt) = &mut event.choice {
-            let Some(target) = answer_choice(prompt, input) else {
-                return false;
-            };
-            let at = prompt.at;
-            event.choice = None;
-            event.message = None;
-            if let Some(frame) = event.frames.last_mut() {
-                frame.pc = jump_to_case(&frame.commands, at, Some(target));
-            }
-            return true;
+        if event.choice.is_some() {
+            return event.answer_choice(input, &ChoiceWindow::of(world), &mut self.sounds);
         }
         // The message window's frame: its typewriter goes on, a `\!` takes
         // the press, `\^` closes it without one; confirm or cancel answer.
@@ -1127,17 +1203,20 @@ impl EventInterpreter {
             character_changes,
             key_permissions,
             text_encoding,
+            choice_ignores_key_input,
+            frame_step,
         } = world;
         // A message dismissed this call (or closed by `answer_prompt`) stays
         // up if a choice follows it.
         let mut dismissed = event.closed.take();
-        if let Some(prompt) = &mut event.choice {
-            let target = answer_choice(prompt, key_permissions.key_input.filter_control(input))?;
-            let at = prompt.at;
-            event.choice = None;
-            event.message = None;
-            if let Some(frame) = event.frames.last_mut() {
-                frame.pc = jump_to_case(&frame.commands, at, Some(target));
+        if event.choice.is_some() {
+            let window = ChoiceWindow {
+                keys: (!*choice_ignores_key_input).then_some(&key_permissions.key_input),
+                variables,
+                databases,
+            };
+            if !event.answer_choice(input, &window, &mut self.sounds) {
+                return None;
             }
             input = input.without_presses();
         } else if event.message.is_some() {
@@ -1191,6 +1270,7 @@ impl EventInterpreter {
                 transition: screen_transition.holds_events(transition),
                 move_routes,
                 routes_running,
+                frame_step: (*frame_step).max(1),
             };
             if run > 0 && event.is_held(&holds) {
                 return None;
@@ -2045,31 +2125,57 @@ fn choice_prompt(
     })
 }
 
-/// Moves the cursor (wrapping) or picks the branch to take.
-fn answer_choice(prompt: &mut ChoicePrompt, input: ControlInput) -> Option<CaseTarget> {
+/// The choice window's frame, each step
+/// in turn:
+///
+/// 1. up or down, as the 4-dir code with key repeat reads it
+///    ([`WaitCodes::four`], = 8 / 2), moves the cursor,
+///    wrapping (the empty choices are not options: Game.exe skips them), and plays system variable 18's sound, even
+///    when the cursor stays on a single choice;
+/// 2. confirm pressed picks the cursor's branch and plays
+///    17's;
+/// 3. cancel pressed, when the prompt has a cancel
+///    (≠ -1), picks the cancel's branch over a confirm of the
+///    same frame and plays 19's.
+///
+/// `sounds` gets the system variables of the sounds played, in order.
+/// The window's opening fade, which holds the keys until it ends, is not modelled.
+fn answer_choice(
+    prompt: &mut ChoicePrompt,
+    input: ControlInput,
+    sounds: &mut Vec<u32>,
+) -> Option<CaseTarget> {
     let count = prompt.options.len().max(1);
-    let pressed = input.pressed;
-    if pressed.action {
-        let case = prompt.cases.get(prompt.cursor).copied()?;
-        return Some(CaseTarget::Case(case));
+    let moved = match input.wait.four {
+        Some(Direction::Up) => Some((prompt.cursor + count - 1) % count),
+        Some(Direction::Down) => Some((prompt.cursor + 1) % count),
+        _ => None,
+    };
+    if let Some(cursor) = moved {
+        prompt.cursor = cursor;
+        sounds.push(SYSTEM_CHOICE_CURSOR_SE);
     }
-    if pressed.cancel {
-        match prompt.cancel {
-            ChoiceCancel::Branch => return Some(CaseTarget::Cancel),
-            ChoiceCancel::AsChoice(index) => {
-                let case = FIRST_CHOICE_CASE + i32::try_from(index).unwrap_or(0);
-                return Some(CaseTarget::Case(case));
-            }
-            ChoiceCancel::Disabled => {}
-        }
+    let mut target = None;
+    if input.pressed.action
+        && let Some(&case) = prompt.cases.get(prompt.cursor)
+    {
+        target = Some(CaseTarget::Case(case));
+        sounds.push(SYSTEM_CHOICE_CONFIRM_SE);
     }
-    if pressed.down {
-        prompt.cursor = (prompt.cursor + 1) % count;
+    let cancel = match prompt.cancel {
+        ChoiceCancel::Branch => Some(CaseTarget::Cancel),
+        ChoiceCancel::AsChoice(index) => Some(CaseTarget::Case(
+            FIRST_CHOICE_CASE + i32::try_from(index).unwrap_or(0),
+        )),
+        ChoiceCancel::Disabled => None,
+    };
+    if input.pressed.cancel
+        && let Some(cancel) = cancel
+    {
+        target = Some(cancel);
+        sounds.push(SYSTEM_CHOICE_CANCEL_SE);
     }
-    if pressed.up {
-        prompt.cursor = (prompt.cursor + count - 1) % count;
-    }
-    None
+    target
 }
 
 /// Command 111: `int_args[0]` holds the condition count (low nibble) and the
@@ -4094,13 +4200,13 @@ mod tests {
         let (mut interpreter, mut vars) = run(&[message("Hi\\se[SE/Bell.ogg]!")]);
         assert_eq!(interpreter.resume(NONE, &mut vars), shown("Hi!"));
         assert!(interpreter.take_sounds().is_empty(), "nothing drawn yet");
-        assert!(!interpreter.answer_prompt(NONE));
+        assert!(!interpreter.answer_prompt(NONE, &vars));
         let sounds = interpreter.take_sounds();
         assert_eq!(
             sounds.iter().map(|s| s.file.as_str()).collect::<Vec<_>>(),
             ["SE/Bell.ogg"]
         );
-        assert!(!interpreter.answer_prompt(NONE));
+        assert!(!interpreter.answer_prompt(NONE, &vars));
         assert!(interpreter.take_sounds().is_empty(), "once");
     }
 
@@ -5140,6 +5246,181 @@ mod tests {
         assert!(interpreter.choices().is_some());
     }
 
+    /// `four` as the 4-dir wait code with key repeat, nothing pressed.
+    fn four(direction: Direction) -> ControlInput {
+        ControlInput {
+            wait: WaitCodes {
+                four: Some(direction),
+                ..WaitCodes::NONE
+            },
+            ..NONE
+        }
+    }
+
+    /// The innkeeper's prompt open, with SE list rows 0 / 1 for system
+    /// variables `confirm`, `cursor` and `cancel` (17 / 18 / 19).
+    fn innkeeper_prompt(sounds: [(u32, i32); 3]) -> (EventInterpreter, EventWorld) {
+        let (mut interpreter, mut world) = run(&innkeeper());
+        world.databases.system = Some(crate::test_support::test_system_database());
+        for (n, row) in sounds {
+            world.variables.system.insert(n, row);
+        }
+        interpreter.resume(NONE, &mut world);
+        interpreter.resume(ControlInput::CONFIRM, &mut world);
+        assert!(interpreter.choices().is_some());
+        (interpreter, world)
+    }
+
+    fn cursor(interpreter: &EventInterpreter) -> Option<usize> {
+        interpreter.choices().map(|p| p.cursor)
+    }
+
+    fn sound_files(interpreter: &mut EventInterpreter) -> Vec<String> {
+        interpreter
+            .take_sounds()
+            .into_iter()
+            .map(|s| s.file)
+            .collect()
+    }
+
+    #[test]
+    fn choice_cursors_follow_the_repeating_4_dir_code() {
+        // the cursor reads, which the
+        // key repeat sets on the frames a held key repeats, not the raw
+        // presses.
+        let (mut interpreter, mut world) = run(&innkeeper());
+        interpreter.resume(NONE, &mut world);
+        interpreter.resume(ControlInput::CONFIRM, &mut world);
+        let repeated_down = four(Direction::Down);
+        assert_eq!(interpreter.resume(repeated_down, &mut world), None);
+        assert_eq!(cursor(&interpreter), Some(1));
+        assert!(!interpreter.answer_prompt(repeated_down, &world));
+        assert_eq!(cursor(&interpreter), Some(0), "wraps");
+        assert!(!interpreter.answer_prompt(four(Direction::Up), &world));
+        assert_eq!(cursor(&interpreter), Some(1), "wraps back");
+        // A press the code does not read moves nothing; left and right
+        // neither.
+        let raw_only = ControlInput {
+            wait: WaitCodes::NONE,
+            ..DOWN
+        };
+        assert!(!interpreter.answer_prompt(raw_only, &world));
+        assert!(!interpreter.answer_prompt(four(Direction::Left), &world));
+        assert_eq!(cursor(&interpreter), Some(1));
+    }
+
+    #[test]
+    fn choice_cursors_keep_off_the_keys_command_126_disables() {
+        // the "Key
+        // Input" table gates up, down, confirm and cancel.
+        let (mut interpreter, mut world) = run(&innkeeper());
+        interpreter.resume(NONE, &mut world);
+        interpreter.resume(ControlInput::CONFIRM, &mut world);
+        world.key_permissions.key_input.up = false;
+        world.key_permissions.key_input.confirm = false;
+        world.key_permissions.key_input.cancel = false;
+        assert_eq!(interpreter.resume(UP, &mut world), None);
+        assert!(!interpreter.answer_prompt(four(Direction::Up), &world));
+        assert_eq!(cursor(&interpreter), Some(0), "up is disabled");
+        assert!(!interpreter.answer_prompt(four(Direction::Down), &world));
+        assert_eq!(cursor(&interpreter), Some(1), "down is not");
+        assert_eq!(interpreter.resume(ControlInput::CONFIRM, &mut world), None);
+        assert!(!interpreter.answer_prompt(CANCEL, &world));
+        world.key_permissions.key_input.down = false;
+        assert!(!interpreter.answer_prompt(four(Direction::Down), &world));
+        assert_eq!(cursor(&interpreter), Some(1));
+        // Below version 3.63 the
+        // window lets every key through.
+        world.choice_ignores_key_input = true;
+        assert!(!interpreter.answer_prompt(four(Direction::Up), &world));
+        assert_eq!(cursor(&interpreter), Some(0));
+        assert!(interpreter.answer_prompt(ControlInput::CONFIRM, &world));
+        assert_eq!(
+            interpreter.resume(NONE, &mut world),
+            shown("A full recovery it is!")
+        );
+    }
+
+    #[test]
+    fn choices_play_the_sounds_of_system_variables_17_to_19() {
+        // 18 on each move, 17 on confirm, 19 on cancel: SE list rows, centered
+        // on channel -1 ((2, row, 0, 0, -1, 0)`).
+        let (mut interpreter, mut world) = innkeeper_prompt([(17, 0), (18, 1), (19, 1)]);
+        assert!(!interpreter.answer_prompt(four(Direction::Down), &world));
+        let sounds = interpreter.take_sounds();
+        assert_eq!(
+            sounds,
+            [SoundEffect {
+                channel: -1,
+                ..SoundEffect::from_percents("SystemFile/SE_Cursor.ogg".into(), 50, 120, 0.0)
+            }]
+        );
+        assert_eq!(
+            interpreter.resume(ControlInput::CONFIRM, &mut world),
+            shown("Bye"),
+            "\"Do nothing\" picked"
+        );
+        assert_eq!(sound_files(&mut interpreter), ["SystemFile/SE_Enter.ogg"]);
+
+        let (mut interpreter, world) = innkeeper_prompt([(17, 0), (18, 1), (19, 1)]);
+        assert!(interpreter.answer_prompt(CANCEL, &world));
+        assert_eq!(sound_files(&mut interpreter), ["SystemFile/SE_Cursor.ogg"]);
+
+        // A single choice still plays 18 when the cursor stays on it.
+        let single = [choices(0x01, &["Only"]), command(499, &[])];
+        let (mut interpreter, mut world) = run(&single);
+        world.databases.system = Some(crate::test_support::test_system_database());
+        world.variables.system.insert(18, 1);
+        interpreter.resume(NONE, &mut world);
+        assert!(!interpreter.answer_prompt(four(Direction::Up), &world));
+        assert_eq!(cursor(&interpreter), Some(0));
+        assert_eq!(sound_files(&mut interpreter), ["SystemFile/SE_Cursor.ogg"]);
+    }
+
+    #[test]
+    fn choices_play_nothing_for_negative_or_missing_rows() {
+        // 17..=19 start at -1, and a negative row
+        // plays nothing; nor does a row the list lacks.
+        let (mut interpreter, world) = innkeeper_prompt([(17, -1), (18, -5), (19, 9)]);
+        assert_eq!(world.variables.system_var(17), -1);
+        assert!(!interpreter.answer_prompt(four(Direction::Down), &world));
+        assert!(interpreter.answer_prompt(CANCEL, &world));
+        assert!(interpreter.take_sounds().is_empty());
+        let unset = VariableStore::default();
+        assert_eq!([17, 18, 19].map(|n| unset.system_var(n)), [-1; 3]);
+    }
+
+    #[test]
+    fn choices_move_before_confirm_and_cancel_wins_the_same_frame() {
+        // up / down first, then confirm on the new
+        // cursor, then cancel, which overrides a confirm of the same frame.
+        let (mut interpreter, mut world) = innkeeper_prompt([(17, 0), (18, 1), (19, 0)]);
+        let down_and_confirm = ControlInput {
+            wait: four(Direction::Down).wait,
+            ..ControlInput::CONFIRM
+        };
+        assert!(interpreter.answer_prompt(down_and_confirm, &world));
+        assert_eq!(
+            sound_files(&mut interpreter),
+            ["SystemFile/SE_Cursor.ogg", "SystemFile/SE_Enter.ogg"]
+        );
+        assert_eq!(interpreter.resume(NONE, &mut world), shown("Bye"));
+
+        let (mut interpreter, mut world) = innkeeper_prompt([(17, 0), (18, 1), (19, 1)]);
+        let both = ControlInput::press(InputSnapshot {
+            action: true,
+            cancel: true,
+            ..InputSnapshot::NONE
+        });
+        assert!(interpreter.answer_prompt(both, &world));
+        assert_eq!(
+            sound_files(&mut interpreter),
+            ["SystemFile/SE_Enter.ogg", "SystemFile/SE_Cursor.ogg"]
+        );
+        // The cancel picks the second choice, "Do nothing".
+        assert_eq!(interpreter.resume(NONE, &mut world), shown("Bye"));
+    }
+
     #[test]
     fn blank_choices_are_hidden() {
         // Sample Game "Cook (Bakery)": choice 0 is "\s[0]", blank once learned.
@@ -5337,6 +5618,26 @@ mod tests {
         // A wait of 0 does not pause.
         let (mut interpreter, mut world) = run(&[command(180, &[0]), message("now")]);
         assert_eq!(interpreter.resume(NONE, &mut world), shown("now"));
+    }
+
+    #[test]
+    fn waits_count_down_by_the_frame_step() {
+        // `sub eax, `; at 30 frames a second (a step
+        // of 2) a wait of 3 or 4 holds 2 ticks.
+        for frames in [3, 4] {
+            let (mut interpreter, mut world) = run(&[command(180, &[frames]), message("done")]);
+            world.frame_step = 2;
+            for tick in 0..2 {
+                assert_eq!(interpreter.resume(NONE, &mut world), None, "tick {tick}");
+            }
+            assert_eq!(interpreter.resume(NONE, &mut world), shown("done"));
+        }
+        // At 15 (a step of 4), a wait of 5 holds 2.
+        let (mut interpreter, mut world) = run(&[command(180, &[5]), message("done")]);
+        world.frame_step = 4;
+        assert_eq!(interpreter.resume(NONE, &mut world), None);
+        assert_eq!(interpreter.resume(NONE, &mut world), None);
+        assert_eq!(interpreter.resume(NONE, &mut world), shown("done"));
     }
 
     #[test]

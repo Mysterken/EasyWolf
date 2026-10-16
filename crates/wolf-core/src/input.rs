@@ -368,7 +368,7 @@ impl DirectionCodes {
     }
 }
 
-/// Game.exe's key repeat settings, from system variables 15, 16, 59 and 60.
+/// Game.exe's key repeat settings, from system variables 15, 16, 59 and 60, and its frame step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RepeatSettings {
     /// 15 "Direction Key Repeat First Wait (frames)".
@@ -379,6 +379,8 @@ pub struct RepeatSettings {
     pub confirm: i32,
     /// 60 "Repeat Cancel Key? (1:ON)".
     pub cancel: i32,
+    /// The frame step both waits are divided by ([`crate::system_info::frame_step`]).
+    pub frame_step: u32,
 }
 
 impl RepeatSettings {
@@ -388,23 +390,29 @@ impl RepeatSettings {
         next: DEFAULT_KEY_REPEAT_NEXT,
         confirm: 0,
         cancel: 0,
+        frame_step: 1,
     };
 
-    /// The settings in system variables `system_var` reads.
-    pub fn from_system(system_var: impl Fn(u32) -> i32) -> Self {
+    /// The settings in system variables `system_var` reads, at
+    /// `frame_step`.
+    pub fn from_system(system_var: impl Fn(u32) -> i32, frame_step: u32) -> Self {
         Self {
             first: system_var(SYSTEM_KEY_REPEAT_FIRST),
             next: system_var(SYSTEM_KEY_REPEAT_NEXT),
             confirm: system_var(SYSTEM_REPEAT_CONFIRM),
             cancel: system_var(SYSTEM_REPEAT_CANCEL),
+            frame_step,
         }
     }
 
     /// True on the frames a key that has counted `frames` repeats: the first wait's, then every next wait's
-    /// after it. Game.exe divides both waits by its frame step (1 at 60 frames a second, not modelled) and keeps them at 1 or more.
+    /// after it. Both waits are divided by the frame step, then kept at 1
+    /// or more: at 30 frames a second the
+    /// default 16 and 5 wait 8 and 2 frames.
     pub fn repeats(&self, frames: i32) -> bool {
-        let first = self.first.max(1);
-        let next = self.next.max(1);
+        let step = i32::try_from(self.frame_step.max(1)).unwrap_or(i32::MAX);
+        let first = (self.first / step).max(1);
+        let next = (self.next / step).max(1);
         frames == first || (frames > first && (frames - first) % next == 0)
     }
 }
@@ -1076,22 +1084,49 @@ mod tests {
         );
         assert!(!defaults.repeats(i32::MIN));
         // Read from system variables 15, 16, 59 and 60.
-        let read = RepeatSettings::from_system(|n| match n {
-            15 => 8,
-            16 => 3,
-            59 => 1,
-            60 => 2,
-            _ => 0,
-        });
+        let read = RepeatSettings::from_system(
+            |n| match n {
+                15 => 8,
+                16 => 3,
+                59 => 1,
+                60 => 2,
+                _ => 0,
+            },
+            2,
+        );
         assert_eq!(
             read,
             RepeatSettings {
                 first: 8,
                 next: 3,
                 confirm: 1,
-                cancel: 2
+                cancel: 2,
+                frame_step: 2,
             }
         );
+    }
+
+    #[test]
+    fn the_frame_step_divides_both_waits() {
+        // 16 and 5 at a step of 2 (30 frames a
+        // second) wait 8 then every 2; at 4, 4 then every 1 (5 / 4).
+        let at = |frame_step| RepeatSettings {
+            frame_step,
+            ..RepeatSettings::DEFAULT
+        };
+        let repeating = |settings: RepeatSettings| -> Vec<i32> {
+            (0..15).filter(|&f| settings.repeats(f)).collect()
+        };
+        assert_eq!(repeating(at(2)), [8, 10, 12, 14]);
+        assert_eq!(repeating(at(4)), [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
+        // Kept at 1 or more: 1 / 2 is 0.
+        let short = RepeatSettings {
+            first: 1,
+            next: 1,
+            frame_step: 2,
+            ..RepeatSettings::DEFAULT
+        };
+        assert_eq!(repeating(short), (1..15).collect::<Vec<_>>());
     }
 
     #[test]

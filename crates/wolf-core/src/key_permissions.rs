@@ -91,12 +91,23 @@ impl KeyMask {
         }
     }
 
-    /// [`Self::filter`] on the held, pressed and previous keys.
+    /// True if `direction`'s key is enabled; a diagonal needs both.
+    fn allows(&self, direction: Direction) -> bool {
+        self.walkable(direction) == Some(direction)
+    }
+
+    /// [`Self::filter`] on the held, pressed and previous keys, and the
+    /// 4-dir wait code ([`crate::input::WaitCodes::four`]) dropped when its
+    /// key is disabled: the choice window checks the permission of the
+    /// direction the code reads.
     pub fn filter_control(&self, control: ControlInput) -> ControlInput {
+        let mut wait = control.wait;
+        wait.four = wait.four.filter(|&direction| self.allows(direction));
         ControlInput {
             held: self.filter(control.held),
             pressed: self.filter(control.pressed),
             previous: self.filter(control.previous),
+            wait,
             ..control
         }
     }
