@@ -23,7 +23,8 @@
 use std::collections::HashMap;
 
 use crate::system_info::{
-    DEFAULT_KEY_REPEAT_FIRST, DEFAULT_KEY_REPEAT_NEXT, DEFAULT_MESSAGE_SPEED,
+    DEFAULT_CHOICE_SE, DEFAULT_KEY_REPEAT_FIRST, DEFAULT_KEY_REPEAT_NEXT, DEFAULT_MESSAGE_SPEED,
+    SYSTEM_CHOICE_CANCEL_SE, SYSTEM_CHOICE_CONFIRM_SE, SYSTEM_CHOICE_CURSOR_SE,
     SYSTEM_KEY_REPEAT_FIRST, SYSTEM_KEY_REPEAT_NEXT, SYSTEM_MESSAGE_SPEED, is_read_only_system,
 };
 
@@ -193,14 +194,19 @@ impl VariableStore {
     /// music's volume and pitch ([`SYSTEM_BGM_VOLUME`],
     /// [`SYSTEM_BGM_PITCH`]), which read as 100 %, and the message speed
     /// ([`SYSTEM_MESSAGE_SPEED`]) and the key repeat's waits
-    /// ([`SYSTEM_KEY_REPEAT_FIRST`], [`SYSTEM_KEY_REPEAT_NEXT`]), which read
-    /// as Game.exe's constructor sets them, 120, 16 and 5.
+    /// ([`SYSTEM_KEY_REPEAT_FIRST`], [`SYSTEM_KEY_REPEAT_NEXT`]) and the
+    /// choice window's sounds ([`SYSTEM_CHOICE_CONFIRM_SE`] ..
+    /// [`SYSTEM_CHOICE_CANCEL_SE`]), which read as Game.exe's constructor
+    /// sets them, 120, 16, 5 and -1.
     pub fn system_var(&self, n: u32) -> i32 {
         let unset = match n {
             SYSTEM_BGM_VOLUME | SYSTEM_BGM_PITCH => FULL_PERCENT,
             SYSTEM_MESSAGE_SPEED => DEFAULT_MESSAGE_SPEED,
             SYSTEM_KEY_REPEAT_FIRST => DEFAULT_KEY_REPEAT_FIRST,
             SYSTEM_KEY_REPEAT_NEXT => DEFAULT_KEY_REPEAT_NEXT,
+            SYSTEM_CHOICE_CONFIRM_SE | SYSTEM_CHOICE_CURSOR_SE | SYSTEM_CHOICE_CANCEL_SE => {
+                DEFAULT_CHOICE_SE
+            }
             _ => 0,
         };
         self.system.get(&n).copied().unwrap_or(unset)
