@@ -7,6 +7,10 @@ use std::cmp::Ordering;
 
 use crate::direction::Direction;
 use crate::key_input::DirectionKeys;
+use crate::system_info::{
+    DEFAULT_KEY_REPEAT_FIRST, DEFAULT_KEY_REPEAT_NEXT, SYSTEM_KEY_REPEAT_FIRST,
+    SYSTEM_KEY_REPEAT_NEXT, SYSTEM_REPEAT_CANCEL, SYSTEM_REPEAT_CONFIRM,
+};
 
 /// Keyboard keys by `DirectInput` scan code (`DIK_*`, `dinput.h`): bit `n`
 /// is key `n`. Command 123's keyboard device reads them.
@@ -212,8 +216,9 @@ impl InputSnapshot {
     ///
     /// Each axis nets out on its own (left + right, or up + down, cancel), and
     /// the remaining horizontal and vertical parts combine: a perpendicular
-    /// pair gives a diagonal. The hero walks by it; Game.exe's hero walks by
-    /// [`DirectionCodes`] instead ("8-Dir", "4-Dir"), not reproduced yet.
+    /// pair gives a diagonal. [`crate::player::Player::walk`] walks by it;
+    /// the event runner's hero walks by [`DirectionCodes::hero`] instead,
+    /// as Game.exe's does.
     pub fn direction(&self) -> Option<Direction> {
         let axis = |negative: bool, positive: bool| i32::from(positive) - i32::from(negative);
         Direction::from_delta(axis(self.left, self.right), axis(self.up, self.down))
@@ -350,6 +355,211 @@ impl DirectionCodes {
         DirectionState::NONE
             .next(keys, &InputSnapshot::NONE)
             .codes()
+    }
+
+    /// The code the hero walks by: with settings byte
+    /// 2 "Character Movement Direction" at 8 the 8-dir code, at 4 the 4-dir code; with any other value the hero does not walk.
+    pub const fn hero(&self, movement_directions: u8) -> Option<Direction> {
+        match movement_directions {
+            8 => self.eight,
+            4 => self.four,
+            _ => None,
+        }
+    }
+}
+
+/// Game.exe's key repeat settings, from system variables 15, 16, 59 and 60.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RepeatSettings {
+    /// 15 "Direction Key Repeat First Wait (frames)".
+    pub first: i32,
+    /// 16 "Direction Key Repeat Next Wait (frames)".
+    pub next: i32,
+    /// 59 "Repeat Confirm Key? (1:ON)".
+    pub confirm: i32,
+    /// 60 "Repeat Cancel Key? (1:ON)".
+    pub cancel: i32,
+}
+
+impl RepeatSettings {
+    /// As Game.exe's constructor sets them.
+    pub const DEFAULT: Self = Self {
+        first: DEFAULT_KEY_REPEAT_FIRST,
+        next: DEFAULT_KEY_REPEAT_NEXT,
+        confirm: 0,
+        cancel: 0,
+    };
+
+    /// The settings in system variables `system_var` reads.
+    pub fn from_system(system_var: impl Fn(u32) -> i32) -> Self {
+        Self {
+            first: system_var(SYSTEM_KEY_REPEAT_FIRST),
+            next: system_var(SYSTEM_KEY_REPEAT_NEXT),
+            confirm: system_var(SYSTEM_REPEAT_CONFIRM),
+            cancel: system_var(SYSTEM_REPEAT_CANCEL),
+        }
+    }
+
+    /// True on the frames a key that has counted `frames` repeats: the first wait's, then every next wait's
+    /// after it. Game.exe divides both waits by its frame step (1 at 60 frames a second, not modelled) and keeps them at 1 or more.
+    pub fn repeats(&self, frames: i32) -> bool {
+        let first = self.first.max(1);
+        let next = self.next.max(1);
+        frames == first || (frames > first && (frames - first) % next == 0)
+    }
+}
+
+impl Default for RepeatSettings {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// The frames the 8-dir code has kept its direction, for the direction
+/// keys' repeat: one more each
+/// frame, 0 on a frame it reads none or a code other than the frame
+/// before's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DirectionRepeat(i32);
+
+impl DirectionRepeat {
+    /// Nothing held yet.
+    pub const NONE: Self = Self(0);
+
+    /// The count after a frame whose codes are `codes`, `previous` the
+    /// frame before's (a 32-bit `inc`, so it wraps).
+    pub fn next(self, codes: &DirectionCodes, previous: &DirectionCodes) -> Self {
+        if codes.eight.is_none() || codes.eight != previous.eight {
+            Self::NONE
+        } else {
+            Self(self.0.wrapping_add(1))
+        }
+    }
+
+    /// The frames counted.
+    pub const fn frames(self) -> i32 {
+        self.0
+    }
+}
+
+/// What command 123's waits read of a frame's keys (read 0 / 1), as `Input::update` sets it every frame. On a frame the keys repeat
+/// ([`Self::repeated`]), the four direction codes are the frame's
+/// [`DirectionCodes`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct WaitCodes {
+    /// "4-Dir": of up, down, left and right, the last pressed
+    /// this frame (the original is zeroed first, so a frame with no press reads none).
+    pub four: Option<Direction>,
+    /// "8-Dir": the 8-dir code when it differs from the frame
+    /// before's.
+    pub eight: Option<Direction>,
+    /// "Up/Down": the up/down code when its key was pressed
+    /// this frame.
+    pub up_down: Option<Direction>,
+    /// "Left/Right": the left/right code when its key was
+    /// pressed this frame.
+    pub left_right: Option<Direction>,
+    /// Confirm repeats this frame and
+    /// system variable 59 is 1: a wait for confirm takes it
+    /// as a press.
+    pub confirm: bool,
+    /// Cancel repeats and system variable 60 is 1.
+    pub cancel: bool,
+    /// System variable 59 is odd: while confirm is held, a wait that reads
+    /// confirm reads no direction (`test dl, bh`).
+    pub confirm_holds: bool,
+    /// System variable 60 is odd, the same for cancel.
+    pub cancel_holds: bool,
+}
+
+impl WaitCodes {
+    /// Nothing to read.
+    pub const NONE: Self = Self {
+        four: None,
+        eight: None,
+        up_down: None,
+        left_right: None,
+        confirm: false,
+        cancel: false,
+        confirm_holds: false,
+        cancel_holds: false,
+    };
+
+    /// The codes of a frame holding `now` after `before`, whose direction
+    /// codes are `codes` after `previous`, before any repeat.
+    pub const fn pressed(
+        now: &InputSnapshot,
+        before: &InputSnapshot,
+        codes: &DirectionCodes,
+        previous: &DirectionCodes,
+    ) -> Self {
+        use Direction::{Down, Left, Right, Up};
+        const fn fresh(now: &InputSnapshot, before: &InputSnapshot, key: Direction) -> bool {
+            now.holds(key) && !before.holds(key)
+        }
+        let mut four = None;
+        let mut index = 0;
+        let order = [Up, Down, Left, Right];
+        while index < order.len() {
+            if fresh(now, before, order[index]) {
+                four = Some(order[index]);
+            }
+            index += 1;
+        }
+        let same = match (codes.eight, previous.eight) {
+            (Some(a), Some(b)) => a as u8 == b as u8,
+            (None, None) => true,
+            _ => false,
+        };
+        let up_down = match codes.up_down {
+            Some(Up) if fresh(now, before, Up) => Some(Up),
+            Some(Down) if fresh(now, before, Down) => Some(Down),
+            _ => None,
+        };
+        let left_right = match codes.left_right {
+            Some(Left) if fresh(now, before, Left) => Some(Left),
+            Some(Right) if fresh(now, before, Right) => Some(Right),
+            _ => None,
+        };
+        Self {
+            four,
+            eight: if same { None } else { codes.eight },
+            up_down,
+            left_right,
+            ..Self::NONE
+        }
+    }
+
+    /// The codes after the key repeat of `settings`: on a frame the
+    /// direction keys repeat (`repeat`) the four
+    /// codes become `codes`'; confirm and cancel repeat by their own held
+    /// frames in `frames` (counted like
+    /// [`HeldFrames`]).
+    pub fn repeated(
+        self,
+        codes: &DirectionCodes,
+        repeat: DirectionRepeat,
+        frames: &HeldFrames,
+        settings: &RepeatSettings,
+    ) -> Self {
+        let directions = if settings.repeats(repeat.frames()) {
+            Self {
+                four: codes.four,
+                eight: codes.eight,
+                up_down: codes.up_down,
+                left_right: codes.left_right,
+                ..self
+            }
+        } else {
+            self
+        };
+        Self {
+            confirm: settings.confirm == 1 && settings.repeats(frames.confirm),
+            cancel: settings.cancel == 1 && settings.repeats(frames.cancel),
+            confirm_holds: settings.confirm & 1 != 0,
+            cancel_holds: settings.cancel & 1 != 0,
+            ..directions
+        }
     }
 }
 
@@ -643,13 +853,16 @@ mod tests {
         assert!(!held(&[Down]).is_held(DownRight));
     }
 
-    /// The keys named in `held`: `U`, `D`, `L`, `R`.
+    /// The keys named in `held`: `U`, `D`, `L`, `R`, and `Z` for confirm,
+    /// `X` for cancel.
     fn arrows(held: &str) -> InputSnapshot {
         InputSnapshot {
             up: held.contains('U'),
             down: held.contains('D'),
             left: held.contains('L'),
             right: held.contains('R'),
+            action: held.contains('Z'),
+            cancel: held.contains('X'),
             ..InputSnapshot::NONE
         }
     }
@@ -732,6 +945,201 @@ mod tests {
         assert_eq!(numpad(&["UL", "ULR", "UL"], four), [4, 6, 4]);
         assert_eq!(numpad(&["LR", "ULR", "LR"], four), [6, 8, 4]);
         assert_eq!(numpad(&["DR", "D", ""], four), [6, 2, 0]);
+    }
+
+    /// The wait codes of each frame holding `frames` in turn, from rest,
+    /// as `EventRunner::tick` makes them.
+    fn waits(frames: &[&str], settings: &RepeatSettings) -> Vec<WaitCodes> {
+        let mut state = DirectionState::NONE;
+        let mut before = InputSnapshot::NONE;
+        let mut repeat = DirectionRepeat::NONE;
+        let mut held = HeldFrames::NONE;
+        frames
+            .iter()
+            .map(|keys| {
+                let now = arrows(keys);
+                let previous = state.codes();
+                state = state.next(&now, &before);
+                let codes = state.codes();
+                repeat = repeat.next(&codes, &previous);
+                held.update(&now, &codes);
+                let wait = WaitCodes::pressed(&now, &before, &codes, &previous)
+                    .repeated(&codes, repeat, &held, settings);
+                before = now;
+                wait
+            })
+            .collect()
+    }
+
+    /// One wait code of each frame, as numpad codes (0 for none), with
+    /// the default repeat.
+    fn wait_numpad(frames: &[&str], code: fn(&WaitCodes) -> Option<Direction>) -> Vec<u8> {
+        waits(frames, &RepeatSettings::DEFAULT)
+            .iter()
+            .map(|w| code(w).map_or(0, |d| d as u8))
+            .collect()
+    }
+
+    #[test]
+    fn four_dir_wait_takes_this_frames_press() {
+        // The held state is zeroed every frame, so only a
+        // press answers, and a key held on reads none.
+        let four = |w: &WaitCodes| w.four;
+        assert_eq!(
+            wait_numpad(&["U", "U", "UL", "UL", ""], four),
+            [8, 0, 4, 0, 0]
+        );
+        // Pressed together, the later of up, down, left, right.
+        assert_eq!(wait_numpad(&["UL"], four), [4]);
+        assert_eq!(wait_numpad(&["UDLR"], four), [6]);
+        // Letting go changes the 4-dir code back to up, but presses nothing.
+        assert_eq!(wait_numpad(&["U", "UL", "U"], four), [8, 4, 0]);
+    }
+
+    #[test]
+    fn eight_dir_wait_takes_a_changed_code() {
+        // a diagonal held on reads none; letting go
+        // of one half changes the code, which answers.
+        let eight = |w: &WaitCodes| w.eight;
+        assert_eq!(
+            wait_numpad(&["UL", "UL", "U", "U", ""], eight),
+            [7, 0, 8, 0, 0]
+        );
+        assert_eq!(wait_numpad(&["U", "UR"], eight), [8, 9]);
+    }
+
+    #[test]
+    fn axis_waits_take_their_keys_presses() {
+        // the axis code, when its own key was pressed
+        // this frame.
+        let up_down = |w: &WaitCodes| w.up_down;
+        assert_eq!(
+            wait_numpad(&["U", "U", "UD", "UD", "U"], up_down),
+            [8, 0, 2, 0, 0]
+        );
+        assert_eq!(wait_numpad(&["U", "UL"], up_down), [8, 0]);
+        let left_right = |w: &WaitCodes| w.left_right;
+        assert_eq!(
+            wait_numpad(&["L", "LR", "R", "LR"], left_right),
+            [4, 6, 0, 4]
+        );
+    }
+
+    #[test]
+    fn held_directions_repeat_after_the_first_wait_then_every_next() {
+        // the count is 0 on the frame
+        // the 8-dir code changes; it repeats at the first wait, then every
+        // next wait, with all four codes.
+        let settings = RepeatSettings {
+            first: 3,
+            next: 2,
+            ..RepeatSettings::DEFAULT
+        };
+        let held = waits(&["D"; 9], &settings);
+        let four: Vec<u8> = held.iter().map(|w| w.four.map_or(0, |d| d as u8)).collect();
+        assert_eq!(four, [2, 0, 0, 2, 0, 2, 0, 2, 0]);
+        let repeated = &held[3];
+        assert_eq!(
+            (repeated.eight, repeated.up_down, repeated.left_right),
+            (Some(Direction::Down), Some(Direction::Down), None)
+        );
+        // A change of the 8-dir code starts the count over.
+        let turned = waits(&["D", "D", "D", "DR", "DR", "DR", "DR"], &settings);
+        let eight: Vec<u8> = turned
+            .iter()
+            .map(|w| w.eight.map_or(0, |d| d as u8))
+            .collect();
+        assert_eq!(eight, [2, 0, 0, 3, 0, 0, 3]);
+        // Game.exe's defaults (16 / 5): the 17th frame held, then every 5.
+        let four = |w: &WaitCodes| w.four;
+        let defaults = wait_numpad(&["L"; 27], four);
+        let answered: Vec<usize> = (0..defaults.len()).filter(|&i| defaults[i] != 0).collect();
+        assert_eq!(answered, [0, 16, 21, 26]);
+    }
+
+    #[test]
+    fn repeat_waits_are_one_frame_or_more() {
+        // `cmovl` to 1.
+        let settings = RepeatSettings {
+            first: 0,
+            next: -5,
+            ..RepeatSettings::DEFAULT
+        };
+        assert_eq!(
+            [0, 1, 2, 3].map(|frames| settings.repeats(frames)),
+            [false, true, true, true]
+        );
+        let defaults = RepeatSettings::DEFAULT;
+        assert_eq!(
+            [15, 16, 17, 20, 21].map(|frames| defaults.repeats(frames)),
+            [false, true, false, false, true]
+        );
+        assert!(!defaults.repeats(i32::MIN));
+        // Read from system variables 15, 16, 59 and 60.
+        let read = RepeatSettings::from_system(|n| match n {
+            15 => 8,
+            16 => 3,
+            59 => 1,
+            60 => 2,
+            _ => 0,
+        });
+        assert_eq!(
+            read,
+            RepeatSettings {
+                first: 8,
+                next: 3,
+                confirm: 1,
+                cancel: 2
+            }
+        );
+    }
+
+    #[test]
+    fn confirm_and_cancel_repeat_when_their_variable_is_one() {
+        // Read when system variable 59 / 60 is 1; odd, holding the key stops the
+        // directions.
+        let frames = ["ZX"; 21];
+        let repeats = |settings: RepeatSettings| -> Vec<(usize, bool, bool)> {
+            waits(&frames, &settings)
+                .iter()
+                .enumerate()
+                .filter(|(_, w)| w.confirm || w.cancel)
+                .map(|(i, w)| (i, w.confirm, w.cancel))
+                .collect()
+        };
+        let on = RepeatSettings {
+            confirm: 1,
+            cancel: 1,
+            ..RepeatSettings::DEFAULT
+        };
+        assert_eq!(repeats(on), [(15, true, true), (20, true, true)]);
+        let confirm_only = RepeatSettings {
+            confirm: 1,
+            ..RepeatSettings::DEFAULT
+        };
+        assert_eq!(
+            repeats(confirm_only),
+            [(15, true, false), (20, true, false)]
+        );
+        let three = RepeatSettings {
+            confirm: 3,
+            ..RepeatSettings::DEFAULT
+        };
+        assert_eq!(repeats(three), []);
+        let wait = waits(&["Z"], &three)[0];
+        assert!(wait.confirm_holds && !wait.cancel_holds);
+        assert!(!waits(&["Z"], &RepeatSettings::DEFAULT)[0].confirm_holds);
+    }
+
+    #[test]
+    fn the_hero_reads_the_code_of_its_mode() {
+        // settings byte 2 at 8 reads the 8-dir code, at 4 the
+        // 4-dir code; anything else does not walk.
+        let codes = DirectionCodes::from_rest(&arrows("UL"));
+        assert_eq!(codes.hero(8), Some(Direction::UpLeft));
+        assert_eq!(codes.hero(4), Some(Direction::Left));
+        assert_eq!(codes.hero(0), None);
+        assert_eq!(codes.hero(2), None);
     }
 
     #[test]

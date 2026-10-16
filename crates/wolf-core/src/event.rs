@@ -13,7 +13,9 @@ use crate::collision::{CollisionWorld, MapCollision, Occupant, UnitOccupants, Wi
 use crate::common_event::{CommonEventDef, Trigger};
 use crate::contact::{self, EventBody, HalfPoint, StepUnit};
 use crate::database::{Databases, DbAddress, DbCell, DbKind};
-use crate::input::{DirectionState, HeldFrames, InputSnapshot};
+use crate::input::{
+    DirectionRepeat, DirectionState, HeldFrames, InputSnapshot, RepeatSettings, WaitCodes,
+};
 use crate::interpreter::{
     ControlInput, EventInterpreter, EventWorld, InterpreterSignal, UnsupportedCommand,
 };
@@ -176,6 +178,8 @@ pub struct EventRunner {
     held_frames: HeldFrames,
     /// The direction keys that count, settled every tick.
     directions: DirectionState,
+    /// The frames the 8-dir code has kept, for the key repeat.
+    repeat: DirectionRepeat,
     /// Sound effects route commands played (46), oldest first.
     route_sounds: Vec<SoundEffect>,
 }
@@ -199,6 +203,7 @@ impl Default for EventRunner {
             previous: InputSnapshot::default(),
             held_frames: HeldFrames::NONE,
             directions: DirectionState::NONE,
+            repeat: DirectionRepeat::NONE,
             route_sounds: Vec::new(),
         }
     }
@@ -701,11 +706,15 @@ impl EventRunner {
         let previous_directions = self.directions.codes();
         self.directions = self.directions.next(input, &self.previous);
         let directions = self.directions.codes();
+        self.repeat = self.repeat.next(&directions, &previous_directions);
         self.held_frames.update(input, &directions);
+        let repeat = RepeatSettings::from_system(|n| self.world.variables.system_var(n));
         let control = ControlInput {
             held_frames: self.held_frames,
             directions,
             previous_directions,
+            wait: WaitCodes::pressed(input, &self.previous, &directions, &previous_directions)
+                .repeated(&directions, self.repeat, &self.held_frames, &repeat),
             ..ControlInput::between(input, &self.previous)
         };
         self.previous = *input;
@@ -724,10 +733,7 @@ impl EventRunner {
         // hero's input, not here.
         let prompt_open = self.interpreter.has_prompt();
         let main_control = if prompt_open {
-            ControlInput {
-                pressed: InputSnapshot::NONE,
-                ..control
-            }
+            control.without_presses()
         } else {
             control
         };
@@ -985,10 +991,16 @@ impl EventRunner {
         {
             return;
         }
-        // Directions and the action key command 126 disabled for movement
-        // do nothing: no step, no turn (`0x9d6bff`..), no check. A diagonal keeps its enabled part (..).
+        // The hero walks by the settled code of settings byte 2's mode, settled from every key held. Directions and
+        // the action key command 126 disabled for movement do nothing: no
+        // step, no turn (`0x9d6bff`..), no check. A diagonal
+        // keeps its enabled part (..).
         let movement = self.world.key_permissions.movement;
-        let input = &movement.filter(*input);
+        let direction = control
+            .directions
+            .hero(self.character_settings.directions)
+            .and_then(|direction| movement.walkable(direction));
+        let run = movement.filter(*input).run;
         let control = movement.filter_control(control);
         let bumped = if self.step_unit == StepUnit::Half {
             let occupants = self.unit_occupants(events, None, None);
@@ -998,14 +1010,14 @@ impl EventRunner {
                 mover_is_hero: true,
                 mover_has_graphic: true,
             };
-            player.walk(input, &world)
+            player.walk_toward(direction, run, &world)
         } else {
             let occupied = self.solid_event_tiles(events);
             let world = WithOccupants {
                 world: map,
                 occupied: &occupied,
             };
-            player.walk(input, &world)
+            player.walk_toward(direction, run, &world)
         };
         if let Some(target) = bumped {
             self.mark_bumped(events, map, target);
@@ -1687,6 +1699,159 @@ mod tests {
         assert_eq!(talk(&mut runner, &mut player, &events, &world), shown("Hi"));
     }
 
+    /// The direction of the step `player` started, if any.
+    fn step_of(player: &Player) -> Option<Direction> {
+        player
+            .is_moving
+            .then(|| {
+                Direction::from_delta(
+                    player.target_x - player.tile_x,
+                    player.target_y - player.tile_y,
+                )
+            })
+            .flatten()
+    }
+
+    #[test]
+    fn the_hero_walks_by_the_settled_code() {
+        //: settings byte 2 picks the 8-dir or the 4-dir
+        // code, settled from the keys, not the keys netted out.
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let keys = |held: &str| InputSnapshot {
+            up: held.contains('U'),
+            down: held.contains('D'),
+            left: held.contains('L'),
+            right: held.contains('R'),
+            ..InputSnapshot::default()
+        };
+        use Direction::{Down, Left, UpLeft};
+        for (directions, held, step) in [
+            // Up and down pressed together: down, the later key.
+            (8, "UD", Some(Down)),
+            (4, "UD", Some(Down)),
+            (8, "UL", Some(UpLeft)),
+            // 4-Dir from rest: the horizontal key.
+            (4, "UL", Some(Left)),
+            // Neither 8 nor 4: the hero does not walk.
+            (0, "UL", None),
+            (2, "D", None),
+        ] {
+            let mut runner = EventRunner::new();
+            runner.character_settings.directions = directions;
+            let mut player = Player::new(4, 4);
+            runner.tick(&mut player, &keys(held), &[], &world);
+            assert_eq!(step_of(&player), step, "{directions} {held}");
+        }
+        // 4-Dir: up held on, then left pressed: left takes over (no
+        // continuity lock).
+        let mut runner = EventRunner::new();
+        let mut player = Player::new(4, 4);
+        hold_for(&mut runner, &mut player, keys("U"), &[], &world, 1);
+        assert_eq!(step_of(&player), Some(Direction::Up));
+        let ticks = DEFAULT_WALK_TICKS - 1;
+        hold_for(&mut runner, &mut player, keys("U"), &[], &world, ticks);
+        // The step arrives on this tick, and the next starts from (4, 3).
+        runner.tick(&mut player, &keys("UL"), &[], &world);
+        assert_eq!((player.tile_x, player.tile_y), (4, 3));
+        assert_eq!(step_of(&player), Some(Direction::Left));
+    }
+
+    #[test]
+    fn the_hero_walks_the_enabled_half_of_a_diagonal() {
+        // a diagonal with one half disabled for
+        // movement (command 126) walks the other; a cardinal disabled does
+        // nothing, even while the opposite key is held.
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let up_left = InputSnapshot {
+            up: true,
+            left: true,
+            ..InputSnapshot::default()
+        };
+        let left_right = InputSnapshot {
+            left: true,
+            right: true,
+            ..InputSnapshot::default()
+        };
+        let runner = |disabled: i32| {
+            let mut runner = EventRunner::new();
+            runner.character_settings.directions = 8;
+            runner.world.key_permissions.apply(disabled);
+            runner
+        };
+        // Up off (`[0x180]`): up-left walks left.
+        let mut up_off = runner(0x180);
+        let mut player = Player::new(4, 4);
+        up_off.tick(&mut player, &up_left, &[], &world);
+        assert_eq!(
+            (step_of(&player), player.facing),
+            (Some(Direction::Left), Direction::Left)
+        );
+        // Left off: up.
+        let mut left_off = runner(0x120);
+        let mut player = Player::new(4, 4);
+        left_off.tick(&mut player, &up_left, &[], &world);
+        assert_eq!(step_of(&player), Some(Direction::Up));
+        // Both off: nothing.
+        let mut both_off = runner(0x1A0);
+        let mut player = Player::new(4, 4);
+        both_off.tick(&mut player, &up_left, &[], &world);
+        assert_eq!((step_of(&player), player.facing), (None, Direction::Down));
+        // Right off, left and right pressed together: the code is right,
+        // which is off, so the hero neither steps nor turns, though left
+        // is held.
+        let mut right_off = runner(0x140);
+        let mut player = Player::new(4, 4);
+        right_off.tick(&mut player, &left_right, &[], &world);
+        assert_eq!((step_of(&player), player.facing), (None, Direction::Down));
+    }
+
+    #[test]
+    fn key_waits_repeat_by_system_variables_15_and_16() {
+        // An autorun 4-Dir key wait (`123 [V0, 0x81]`) over and over, down
+        // held from the first tick: the press answers, then the repeat at
+        // the first wait (system variable 15) and every next wait (16)
+        // after it.
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let events = [test_event(
+            0,
+            1,
+            1,
+            TRIGGER_AUTORUN,
+            vec![command(123, &[2_000_000, 0x81])],
+        )];
+        let answers = |runner: &mut EventRunner| -> Vec<usize> {
+            let mut player = Player::new(4, 4);
+            // The autorun event starts in its wait; down is pressed next.
+            runner.tick(&mut player, &held(None, false), &events, &world);
+            assert!(runner.is_busy());
+            let down = held(Some(Direction::Down), false);
+            (1..=24)
+                .filter(|_| {
+                    runner.tick(&mut player, &down, &events, &world);
+                    let answered = v(runner, 0) != 0;
+                    runner
+                        .world
+                        .variables
+                        .set_int(trigger_scope(1), 2_000_000, 0);
+                    answered
+                })
+                .collect()
+        };
+        let mut runner = runner_with(&[]);
+        let scope = trigger_scope(1);
+        runner.world.variables.set_int(scope, 9_000_015, 3);
+        runner.world.variables.set_int(scope, 9_000_016, 2);
+        assert_eq!(
+            answers(&mut runner),
+            [1, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24]
+        );
+        // Game.exe's defaults, 16 and 5.
+        assert_eq!(answers(&mut runner_with(&[])), [1, 17, 22]);
+    }
+
     #[test]
     fn character_changes_apply_to_the_hero_and_map_events() {
         let (map, tileset) = floor();
@@ -1909,10 +2074,18 @@ mod tests {
             ..InputSnapshot::default()
         };
         let mut runner = EventRunner::new();
+        runner.character_settings.directions = 8;
         let mut player = Player::new(4, 4);
         runner.tick(&mut player, &up_right, &events, &world);
         assert_eq!((player.target_x, player.target_y), (4, 3));
         assert_eq!(player.facing, Direction::UpRight);
+        // Walking by the 4-dir code, the same keys from rest give
+        // right, the later key: blocked, the hero turns in place.
+        let mut runner = EventRunner::new();
+        let mut player = Player::new(4, 4);
+        runner.tick(&mut player, &up_right, &events, &world);
+        assert!(!player.is_moving);
+        assert_eq!(player.facing, Direction::Right);
     }
 
     #[test]

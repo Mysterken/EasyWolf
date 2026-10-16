@@ -28,7 +28,11 @@
 //!
 //! A wait reads each frame at the event's turn
 //! (→) until a key answers, and the turn ends on that
-//! frame too: the event goes on on the next ([`KeyInput::wait_code`]).
+//! frame too: the event goes on on the next ([`KeyInput::wait_code`]). Its
+//! held read takes the basic keys' presses, and repeats: the direction
+//! modes read [`crate::input::WaitCodes`], which repeat while a
+//! direction is held (system variables 15 / 16), and confirm / cancel
+//! repeat when system variable 59 / 60 is 1.
 //!
 //! A wait with read 4 answers on the first frame a key read has a count.
 //!
@@ -37,7 +41,7 @@
 //! Sample Game uses neither.
 
 use crate::direction::Direction;
-use crate::input::{DirectionCodes, HeldFrames, InputSnapshot};
+use crate::input::{DirectionCodes, HeldFrames, InputSnapshot, WaitCodes};
 use crate::interpreter::ControlInput;
 
 /// Code stored for the confirm key.
@@ -169,6 +173,31 @@ impl DirectionKeys {
     /// One key: up, down, left or right only.
     fn is_single_key(self) -> bool {
         matches!(self, Self::Up | Self::Down | Self::Left | Self::Right)
+    }
+
+    /// The numpad code a wait's held read takes: the modes of several keys their [`WaitCodes`] code, the
+    /// single keys their key pressed this frame or
+    /// held on a frame "4-Dir"'s wait code reads one, whatever else is held. `open`
+    /// is Game.exe's `edx`: when false, only the single keys' presses
+    /// answer.
+    fn wait_code(self, wait: &WaitCodes, input: &ControlInput, open: bool) -> Option<i32> {
+        let (held, pressed) = (&input.held, &input.pressed);
+        let repeated = open && wait.four.is_some();
+        let key = |held: bool, pressed: bool, direction: Direction| {
+            (pressed || (held && repeated)).then_some(direction)
+        };
+        let read = match self {
+            Self::None => None,
+            Self::Four => wait.four.filter(|_| open),
+            Self::Eight => wait.eight.filter(|_| open),
+            Self::UpDown => wait.up_down.filter(|_| open),
+            Self::LeftRight => wait.left_right.filter(|_| open),
+            Self::Up => key(held.up, pressed.up, Direction::Up),
+            Self::Down => key(held.down, pressed.down, Direction::Down),
+            Self::Left => key(held.left, pressed.left, Direction::Left),
+            Self::Right => key(held.right, pressed.right, Direction::Right),
+        };
+        read.map(|d| i32::from(d as u8))
     }
 
     /// The numpad code this mode reads: the modes of several keys their
@@ -313,32 +342,35 @@ impl KeyInput {
     }
 
     /// The basic keys: a held read waits for a
-    /// press; the pressed and released reads are the same
-    /// either way.
+    /// press, or for confirm / cancel a repeat when system
+    /// variable 59 / 60 is 1; the pressed
+    /// and released reads are the same either way.
     fn basic_code(&self, input: &ControlInput, wait: bool) -> i32 {
         let released = input.previous.pressed_since(&input.held);
-        let read = |key: KeyOf| match self.read {
-            KeyRead::Held if wait => key(&input.pressed),
+        let read = |key: KeyOf, repeats: bool| match self.read {
+            KeyRead::Held if wait => key(&input.pressed) || repeats,
             KeyRead::Held => key(&input.held),
             KeyRead::Pressed => key(&input.pressed),
             KeyRead::Released => key(&released),
             KeyRead::FramesHeld => false,
         };
-        let buttons: [(bool, KeyOf, i32); 3] = [
-            (self.confirm, |k| k.action, KEY_CONFIRM),
-            (self.cancel, |k| k.cancel, KEY_CANCEL),
-            (self.sub, |k| k.sub, KEY_SUB),
+        let buttons: [(bool, KeyOf, i32, bool); 3] = [
+            (self.confirm, |k| k.action, KEY_CONFIRM, input.wait.confirm),
+            (self.cancel, |k| k.cancel, KEY_CANCEL, input.wait.cancel),
+            (self.sub, |k| k.sub, KEY_SUB, false),
         ];
         buttons
             .iter()
-            .find_map(|&(on, key, code)| (on && read(key)).then_some(code))
+            .find_map(|&(on, key, code, repeats)| (on && read(key, repeats)).then_some(code))
             .or_else(|| self.direction_code(input, &released, wait))
             .unwrap_or(0)
     }
 
-    /// The direction keys' code. A wait's held read takes the codes of the
-    /// keys pressed this frame, as if pressed from rest (provisional:
-    /// Game.exe reads the codes sets, under a test of `edx`, neither confirmed in full).
+    /// The direction keys' code. A wait's held read takes the frame's
+    /// [`WaitCodes`], unless confirm or
+    /// cancel, read by the command, is held with system variable 59 / 60
+    /// odd (`edx`): then only a single key's press
+    /// answers.
     fn direction_code(
         &self,
         input: &ControlInput,
@@ -350,7 +382,10 @@ impl KeyInput {
         let before = || directions.code(&input.previous_directions, &input.previous);
         match self.read {
             KeyRead::Held if wait => {
-                directions.code(&DirectionCodes::from_rest(&input.pressed), &input.pressed)
+                let wait = &input.wait;
+                let open = !(self.confirm && wait.confirm_holds && input.held.action)
+                    && !(self.cancel && wait.cancel_holds && input.held.cancel);
+                directions.wait_code(wait, input, open)
             }
             KeyRead::Held => now(),
             KeyRead::Pressed if directions.is_single_key() => {
@@ -461,7 +496,7 @@ fn pad_code(input: &ControlInput, key: Option<i32>, read: KeyRead, wait: Option<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::input::{DirectionState, HeldFrames};
+    use crate::input::{DirectionRepeat, DirectionState, HeldFrames, RepeatSettings};
     use pretty_assertions::assert_eq;
 
     /// Decodes with variable references reading as themselves.
@@ -677,6 +712,126 @@ mod tests {
             previous_directions: codes.iter().rev().nth(1).copied().unwrap_or_default(),
             ..ControlInput::between(&now, &before)
         }
+    }
+
+    /// The last frame of `frames` held in turn from rest, with its wait
+    /// codes and frames counted, as the event runner makes it with the
+    /// key repeat `settings`.
+    fn wait_frame(frames: &[InputSnapshot], settings: &RepeatSettings) -> ControlInput {
+        let mut state = DirectionState::NONE;
+        let mut repeat = DirectionRepeat::NONE;
+        let mut held = HeldFrames::NONE;
+        let mut before = InputSnapshot::NONE;
+        let mut control = ControlInput::NONE;
+        for now in frames {
+            let previous = state.codes();
+            state = state.next(now, &before);
+            let codes = state.codes();
+            repeat = repeat.next(&codes, &previous);
+            held.update(now, &codes);
+            control = ControlInput {
+                held_frames: held,
+                directions: codes,
+                previous_directions: previous,
+                wait: WaitCodes::pressed(now, &before, &codes, &previous)
+                    .repeated(&codes, repeat, &held, settings),
+                ..ControlInput::between(now, &before)
+            };
+            before = *now;
+        }
+        control
+    }
+
+    #[test]
+    fn direction_waits_read_the_wait_codes() {
+        // the held read of a wait.
+        let up = keys(|k| k.up = true);
+        let down = keys(|k| k.down = true);
+        let up_down = keys(|k| (k.up, k.down) = (true, true));
+        let up_left = keys(|k| (k.up, k.left) = (true, true));
+        let wait = |mode: i32, frames: &[InputSnapshot]| {
+            decode(&[0, 0x80 | mode])
+                .unwrap()
+                .wait_code(&wait_frame(frames, &RepeatSettings::DEFAULT), false)
+        };
+        // 4-Dir: this frame's press; a key held on does not answer.
+        assert_eq!(wait(1, &[up]), 8);
+        assert_eq!(wait(1, &[up, up]), 0);
+        assert_eq!(wait(1, &[up, up_left]), 4);
+        assert_eq!(wait(1, &[up_left, up]), 0, "a release presses nothing");
+        // 8-Dir: a changed code; a diagonal held on does not answer.
+        assert_eq!(wait(2, &[up_left, up_left]), 0);
+        assert_eq!(wait(2, &[up, up_left]), 7);
+        assert_eq!(wait(2, &[up_left, up]), 8);
+        // Up/Down: the axis code when its key was pressed.
+        assert_eq!(wait(7, &[up, up_down]), 2);
+        assert_eq!(wait(7, &[up, up_down, up]), 0);
+        assert_eq!(wait(7, &[up, up_left]), 0);
+        // Up Only: its press, or held on a frame 4-Dir's wait code reads one.
+        assert_eq!(wait(3, &[up]), 8);
+        assert_eq!(wait(3, &[up, up]), 0);
+        assert_eq!(wait(3, &[up, up_left]), 8);
+        assert_eq!(wait(3, &[down, up_down]), 8);
+        assert_eq!(wait(4, &[up, up_left]), 0);
+        // Held, the direction repeats on the 17th frame (system variables
+        // 15 / 16 at 16 / 5), and every 5th after.
+        assert_eq!(wait(1, &[down; 16]), 0);
+        assert_eq!(wait(1, &[down; 17]), 2);
+        assert_eq!(wait(1, &[down; 22]), 2);
+        assert_eq!(
+            wait(4, &[down; 17]),
+            2,
+            "single keys repeat through 4-Dir's"
+        );
+        assert_eq!(wait(3, &[up_left; 17]), 8);
+        assert_eq!(wait(2, &[up_left; 17]), 7);
+    }
+
+    #[test]
+    fn repeating_confirm_and_cancel_answer_and_hold_the_directions() {
+        // System variable 59 at 1: confirm held answers a wait on its
+        // repeat frames.
+        let confirm = keys(|k| k.action = true);
+        let confirm_down = keys(|k| (k.action, k.down) = (true, true));
+        let cancel = keys(|k| k.cancel = true);
+        let cancel_down = keys(|k| (k.cancel, k.down) = (true, true));
+        let on = RepeatSettings {
+            confirm: 1,
+            cancel: 1,
+            ..RepeatSettings::DEFAULT
+        };
+        let wait = |flags: i32, frames: &[InputSnapshot], settings: &RepeatSettings| {
+            decode(&[0, 0x80 | flags])
+                .unwrap()
+                .wait_code(&wait_frame(frames, settings), false)
+        };
+        assert_eq!(wait(0x10, &[confirm; 15], &on), 0);
+        assert_eq!(wait(0x10, &[confirm; 16], &on), KEY_CONFIRM);
+        assert_eq!(wait(0x10, &[confirm; 16], &RepeatSettings::DEFAULT), 0);
+        // Held with the variable odd, confirm keeps a wait that reads it
+        // from the directions (`edx`) ...
+        assert_eq!(wait(0x11, &[confirm, confirm_down], &on), 0);
+        assert_eq!(
+            wait(0x11, &[confirm, confirm_down], &RepeatSettings::DEFAULT),
+            2
+        );
+        // ... but not a wait that does not read confirm, and not a single
+        // key's press.
+        assert_eq!(wait(0x21, &[confirm, confirm_down], &on), 2);
+        assert_eq!(wait(0x14, &[confirm, confirm_down], &on), 2);
+        // 3 is odd: the directions are held, but confirm does not repeat.
+        let three = RepeatSettings {
+            confirm: 3,
+            ..RepeatSettings::DEFAULT
+        };
+        assert_eq!(wait(0x11, &[confirm, confirm_down], &three), 0);
+        assert_eq!(wait(0x10, &[confirm; 16], &three), 0);
+        // Cancel alike.
+        assert_eq!(wait(0x21, &[cancel, cancel_down], &on), 0);
+        assert_eq!(
+            wait(0x21, &[cancel, cancel_down], &RepeatSettings::DEFAULT),
+            2
+        );
     }
 
     #[test]

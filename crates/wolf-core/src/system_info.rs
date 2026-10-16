@@ -95,6 +95,18 @@ pub const SYSTEM_CONTINUE_ICON_X: u32 = 5;
 pub const SYSTEM_CONTINUE_ICON_Y: u32 = 6;
 /// System variable 14 "Show Choice Window? (1: ON)".
 pub const SYSTEM_SHOW_CHOICE_WINDOW: u32 = 14;
+/// System variables 15 / 16 "Direction Key Repeat First / Next Wait
+/// (frames)" (setters
+/// keep them at 1 or more), read by the key repeat of `Input::update`.
+pub const SYSTEM_KEY_REPEAT_FIRST: u32 = 15;
+pub const SYSTEM_KEY_REPEAT_NEXT: u32 = 16;
+/// System variables 15 / 16 before any event sets them.
+pub const DEFAULT_KEY_REPEAT_FIRST: i32 = 16;
+pub const DEFAULT_KEY_REPEAT_NEXT: i32 = 5;
+/// System variables 59 / 60 "Repeat Confirm / Cancel Key? (1:ON)"
+/// (setters, 0 at boot), read by command 123's waits.
+pub const SYSTEM_REPEAT_CONFIRM: u32 = 59;
+pub const SYSTEM_REPEAT_CANCEL: u32 = 60;
 /// 9 "Message Speed (X chars/s)": what the message window's typewriter
 /// adds per frame, over 30.
 pub const SYSTEM_MESSAGE_SPEED: u32 = 9;

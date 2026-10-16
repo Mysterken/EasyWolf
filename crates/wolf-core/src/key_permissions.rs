@@ -13,6 +13,7 @@
 //! the game; the engine's own save format does not
 //! hold them yet.
 
+use crate::direction::Direction;
 use crate::input::InputSnapshot;
 use crate::interpreter::ControlInput;
 
@@ -58,6 +59,22 @@ impl KeyMask {
         right: true,
         up: true,
     };
+
+    /// The part of `direction` the hero may walk: a cardinal when enabled; a diagonal less its disabled
+    /// halves (down-left with left disabled walks down), none when neither
+    /// half is enabled.
+    pub fn walkable(&self, direction: Direction) -> Option<Direction> {
+        let enabled = |delta: i32, negative: bool, positive: bool| match delta.signum() {
+            -1 if !negative => 0,
+            1 if !positive => 0,
+            _ => delta,
+        };
+        let (dx, dy) = direction.to_delta();
+        Direction::from_delta(
+            enabled(dx, self.left, self.right),
+            enabled(dy, self.up, self.down),
+        )
+    }
 
     /// `input` with the disabled keys released. The run key, the keyboard
     /// and the pad buttons are not basic keys and stay as they are.

@@ -22,7 +22,10 @@
 
 use std::collections::HashMap;
 
-use crate::system_info::{DEFAULT_MESSAGE_SPEED, SYSTEM_MESSAGE_SPEED, is_read_only_system};
+use crate::system_info::{
+    DEFAULT_KEY_REPEAT_FIRST, DEFAULT_KEY_REPEAT_NEXT, DEFAULT_MESSAGE_SPEED,
+    SYSTEM_KEY_REPEAT_FIRST, SYSTEM_KEY_REPEAT_NEXT, SYSTEM_MESSAGE_SPEED, is_read_only_system,
+};
 
 /// Self variables per map event.
 pub const SELF_VARIABLE_COUNT: usize = 10;
@@ -189,12 +192,15 @@ impl VariableStore {
     /// System variable `n`: unset entries read as 0, except the playing
     /// music's volume and pitch ([`SYSTEM_BGM_VOLUME`],
     /// [`SYSTEM_BGM_PITCH`]), which read as 100 %, and the message speed
-    /// ([`SYSTEM_MESSAGE_SPEED`]), which reads as Game.exe's constructor
-    /// sets it, 120.
+    /// ([`SYSTEM_MESSAGE_SPEED`]) and the key repeat's waits
+    /// ([`SYSTEM_KEY_REPEAT_FIRST`], [`SYSTEM_KEY_REPEAT_NEXT`]), which read
+    /// as Game.exe's constructor sets them, 120, 16 and 5.
     pub fn system_var(&self, n: u32) -> i32 {
         let unset = match n {
             SYSTEM_BGM_VOLUME | SYSTEM_BGM_PITCH => FULL_PERCENT,
             SYSTEM_MESSAGE_SPEED => DEFAULT_MESSAGE_SPEED,
+            SYSTEM_KEY_REPEAT_FIRST => DEFAULT_KEY_REPEAT_FIRST,
+            SYSTEM_KEY_REPEAT_NEXT => DEFAULT_KEY_REPEAT_NEXT,
             _ => 0,
         };
         self.system.get(&n).copied().unwrap_or(unset)

@@ -249,12 +249,24 @@ impl Player {
         input: &InputSnapshot,
         collision: &C,
     ) -> Option<HalfPoint> {
+        self.walk_toward(input.direction(), input.run, collision)
+    }
+
+    /// [`Self::walk`] toward `direction`, running when `run`: the event
+    /// runner's hero walks by the frame's settled code
+    /// ([`crate::input::DirectionCodes::hero`]).
+    pub fn walk_toward<C: CollisionWorld>(
+        &mut self,
+        direction: Option<Direction>,
+        run: bool,
+        collision: &C,
+    ) -> Option<HalfPoint> {
         let mut bumped = None;
-        if let Some(direction) = input.direction().filter(|_| !self.is_moving) {
+        if let Some(direction) = direction.filter(|_| !self.is_moving) {
             if !self.step_open(direction, collision) {
                 bumped = Some(self.step_target(direction));
             }
-            self.try_step(direction, input.run, collision);
+            self.try_step(direction, run, collision);
         }
         if !self.is_moving {
             self.reset_animation();
