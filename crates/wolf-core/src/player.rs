@@ -10,6 +10,57 @@ pub const DEFAULT_WALK_TICKS: u8 = 8;
 /// Ticks per tile step when sprinting (at 60 Hz: 15 tiles/s).
 pub const DEFAULT_SPRINT_TICKS: u8 = 4;
 
+/// Half tiles one pixel movement may cross on an axis; Game.exe has no
+/// limit (a huge move on an open loop would never end).
+const PIXEL_MOVE_LIMIT: i32 = 1 << 16;
+
+/// `at` moved `x` / `y` half tiles.
+fn offset(at: HalfPoint, x: i32, y: i32) -> HalfPoint {
+    HalfPoint {
+        x: at.x.saturating_add(x),
+        y: at.y.saturating_add(y),
+    }
+}
+
+/// One axis of [`Player::pixel_move`]: `moved` pixels (not 0) from `at`,
+/// `pixel` pixels already past it, half tiles of `half` pixels. `blocked`
+/// tests the way on from a position, `along` moves one along the axis.
+/// Returns the pixels past the half tile reached. The sign of `moved`
+/// picks the loop, which keeps going with what is left, whatever its sign.
+fn pixel_axis(
+    at: &mut HalfPoint,
+    pixel: i32,
+    moved: i32,
+    half: i32,
+    blocked: &dyn Fn(HalfPoint) -> bool,
+    along: fn(HalfPoint, i32) -> HalfPoint,
+) -> i32 {
+    let forward = moved > 0;
+    let mut left = moved;
+    for _ in 0..PIXEL_MOVE_LIMIT {
+        if blocked(*at) {
+            // Back to the half tile going right / down; at most to it
+            // going left / up.
+            return if forward { 0 } else { pixel + left.max(-pixel) };
+        }
+        let total = pixel.saturating_add(left);
+        if (forward && total < half) || (!forward && total >= 0) {
+            return total;
+        }
+        if forward {
+            *at = along(*at, 1);
+            left -= half;
+        } else {
+            *at = along(*at, -1);
+            left += half;
+        }
+        if left == 0 {
+            break;
+        }
+    }
+    pixel
+}
+
 /// Sprite sheet column of the neutral standing pose.
 const NEUTRAL_COLUMN: usize = 1;
 /// Walking frames by sprite sheet column: neutral, left foot, neutral, right foot.
@@ -44,6 +95,14 @@ pub struct Player {
     pub step_units: Option<i32>,
     /// "1x1 Hitbox", for the half-tile passability test.
     pub full_hitbox: bool,
+    /// Pixels the character stands right of / below its position, each
+    /// less than half a tile (the sub-tile offset): what
+    /// pixel movement ([`Self::pixel_move`]) leaves; `(0, 0)` otherwise.
+    pub pixel: (i32, i32),
+    /// Animates as if walking while at rest (as in the original,
+    /// command 290 type 8): the walk cycle goes on instead of returning to
+    /// the standing pose.
+    pub walking_pose: bool,
     pub facing: Direction,
     pub is_moving: bool,
     /// Ticks elapsed in the current step, `0..step_duration`.
@@ -64,6 +123,8 @@ impl Player {
             target_half: (0, 0),
             step_units: None,
             full_hitbox: false,
+            pixel: (0, 0),
+            walking_pose: false,
             facing: Direction::Down,
             is_moving: false,
             step_progress: 0,
@@ -75,26 +136,29 @@ impl Player {
 
     /// Sprite sheet column to draw (0: left foot, 1: neutral, 2: right foot).
     pub fn animation_column(&self) -> usize {
-        if self.is_moving {
+        if self.is_moving || self.walking_pose {
             usize::from(ANIM_SEQUENCE[self.anim_index % ANIM_SEQUENCE.len()])
         } else {
             NEUTRAL_COLUMN
         }
     }
 
-    /// Pixel position for rendering, interpolated between tiles while moving.
+    /// Pixel position for rendering, interpolated between tiles while
+    /// moving, plus the [`Self::pixel`] offsets.
     pub fn render_position(&self, tile_size: f32) -> (f32, f32) {
         let unit = tile_size / UNITS_PER_TILE as f32;
         let at = self.position();
-        let (x, y) = (at.x as f32, at.y as f32);
-        if !self.is_moving || self.step_duration == 0 {
-            return (x * unit, y * unit);
+        let (mut x, mut y) = (at.x as f32, at.y as f32);
+        if self.is_moving && self.step_duration > 0 {
+            let to = self.target_position();
+            let t = f32::from(self.step_progress) / f32::from(self.step_duration);
+            x += (to.x - at.x) as f32 * t;
+            y += (to.y - at.y) as f32 * t;
         }
-        let to = self.target_position();
-        let t = f32::from(self.step_progress) / f32::from(self.step_duration);
-        let px = x + (to.x - at.x) as f32 * t;
-        let py = y + (to.y - at.y) as f32 * t;
-        (px * unit, py * unit)
+        (
+            x * unit + self.pixel.0 as f32,
+            y * unit + self.pixel.1 as f32,
+        )
     }
 
     /// The position in half tiles: the tile and the half-tile offset.
@@ -255,10 +319,88 @@ impl Player {
         true
     }
 
-    /// Restarts the walk cycle at its neutral pose, as on coming to rest.
+    /// Restarts the walk cycle at its neutral pose, as on coming to rest;
+    /// not while [`Self::walking_pose`] keeps it going.
     pub fn reset_animation(&mut self) {
+        if self.walking_pose {
+            return;
+        }
         self.anim_index = 0;
         self.anim_tick = 0;
+    }
+
+    /// One frame of [`Self::walking_pose`] at rest: the walk cycle goes on
+    /// (a step under way animates itself).
+    pub fn tick_walking_pose(&mut self) {
+        if self.walking_pose && !self.is_moving {
+            self.advance_animation();
+        }
+    }
+
+    /// Command 290 type 7, pixel movement (Game.exe ):
+    /// moves `dx` then `dy` pixels, with tiles of `tile_size` pixels.
+    ///
+    /// The position moves in half tiles (`tile_size / 2` pixels), the rest
+    /// staying in [`Self::pixel`]. Each half-tile crossing is tested with
+    /// Game.exe's passability test for one-unit steps from the
+    /// position reached, toward the move; a character standing some pixels
+    /// into the next row (column) also needs the step down (right) from
+    /// the half tile it moves into. Blocked moving right or down, the
+    /// pixels on that axis are dropped (it moves back to the half tile);
+    /// blocked moving left or up, it moves at most back to the half tile.
+    /// Each loop is Game.exe's own, quirks included: a crossing tests the
+    /// way on before taking the remaining pixels, even when they would not
+    /// reach the next half tile.
+    ///
+    /// A step under way keeps going toward the moved target. Not modelled:
+    /// the moved flags and pixel totals and the hero's scroll (..; the camera
+    /// follows the drawn hero).
+    pub fn pixel_move<C: CollisionWorld>(
+        &mut self,
+        dx: i32,
+        dy: i32,
+        tile_size: i32,
+        collision: &C,
+    ) {
+        let half = tile_size / 2;
+        if half <= 0 {
+            return;
+        }
+        let mover = self.mover(1);
+        let open = |at: HalfPoint, direction| collision.is_unit_step_open(at, direction, mover);
+        let mut at = self.target_position();
+        let (mut sx, mut sy) = self.pixel;
+        // Horizontally, the side test going down;
+        // then vertically, the side test going right.
+        if dx != 0 {
+            let (way, side) = if dx > 0 {
+                (Direction::Right, 1)
+            } else {
+                (Direction::Left, -1)
+            };
+            let blocked = |p: HalfPoint| {
+                !open(p, way) || (!open(offset(p, side, 0), Direction::Down) && sy >= 1)
+            };
+            sx = pixel_axis(&mut at, sx, dx, half, &blocked, |p, n| offset(p, n, 0));
+        }
+        if dy != 0 {
+            let (way, side) = if dy > 0 {
+                (Direction::Down, 1)
+            } else {
+                (Direction::Up, -1)
+            };
+            let blocked = |p: HalfPoint| {
+                !open(p, way) || (!open(offset(p, 0, side), Direction::Right) && sx >= 1)
+            };
+            sy = pixel_axis(&mut at, sy, dy, half, &blocked, |p, n| offset(p, 0, n));
+        }
+        self.pixel = (sx, sy);
+        self.set_target(at);
+        if !self.is_moving {
+            self.tile_x = self.target_x;
+            self.tile_y = self.target_y;
+            self.half = self.target_half;
+        }
     }
 
     /// Two animation frames per step, so a full cycle spans two steps.
@@ -733,5 +875,113 @@ mod tests {
         let mut player = Player::new(1, 0);
         ticks(&mut player, hold(Direction::DownLeft), 20, &world);
         assert_eq!((player.tile_x, player.tile_y), (1, 0));
+    }
+
+    /// Half tiles in a 20 x 20 square with blocked half cells: a step is
+    /// open when the half cell it enters is.
+    struct HalfGrid {
+        walls: Vec<(i32, i32)>,
+    }
+
+    impl CollisionWorld for HalfGrid {
+        fn is_passable(&self, _: i32, _: i32, _: Direction) -> bool {
+            true
+        }
+
+        fn can_land(&self, _: i32, _: i32) -> bool {
+            true
+        }
+
+        fn is_unit_step_open(&self, from: HalfPoint, direction: Direction, _: Mover) -> bool {
+            let to = from.toward_units(direction, 1);
+            (0..20).contains(&to.x)
+                && (0..20).contains(&to.y)
+                && !self.walls.contains(&(to.x, to.y))
+        }
+    }
+
+    /// The position in half tiles and the pixel offsets.
+    fn spot(player: &Player) -> (HalfPoint, (i32, i32)) {
+        (player.position(), player.pixel)
+    }
+
+    fn half(x: i32, y: i32) -> HalfPoint {
+        HalfPoint { x, y }
+    }
+
+    #[test]
+    fn pixel_movement_crosses_half_tiles() {
+        // Tiles of 16 pixels: half tiles of 8 (Game.exe).
+        let world = HalfGrid { walls: Vec::new() };
+        let mut player = Player::new(2, 2);
+        player.pixel_move(5, 0, 16, &world);
+        assert_eq!(spot(&player), (half(4, 4), (5, 0)));
+        assert_eq!(player.render_position(16.0), (37.0, 32.0));
+        // 5 + 5 crosses into the next half tile with 2 pixels left over.
+        player.pixel_move(5, 3, 16, &world);
+        assert_eq!(spot(&player), (half(5, 4), (2, 3)));
+        // Left past the half tile: one half tile back, 8 - 3 + 2 pixels.
+        player.pixel_move(-5, -6, 16, &world);
+        assert_eq!(spot(&player), (half(4, 3), (5, 5)));
+        // Whole half tiles leave the pixels as they were.
+        player.pixel_move(16, 0, 16, &world);
+        assert_eq!(spot(&player), (half(6, 3), (5, 5)));
+        assert_eq!((player.tile_x, player.tile_y, player.half), (3, 1, (0, 1)));
+    }
+
+    #[test]
+    fn blocked_pixel_movement_snaps_back_or_stops_at_the_half_tile() {
+        let world = HalfGrid {
+            walls: vec![(5, 4), (3, 4)],
+        };
+        // Right into a wall: the pixels on that axis are dropped.
+        let mut player = Player::new(2, 2);
+        player.pixel = (3, 0);
+        player.pixel_move(2, 0, 16, &world);
+        assert_eq!(spot(&player), (half(4, 4), (0, 0)));
+        // Left into a wall: at most back to the half tile.
+        player.pixel = (5, 0);
+        player.pixel_move(-7, 0, 16, &world);
+        assert_eq!(spot(&player), (half(4, 4), (0, 0)));
+        player.pixel = (5, 0);
+        player.pixel_move(-2, 0, 16, &world);
+        assert_eq!(spot(&player), (half(4, 4), (3, 0)));
+        // Standing some pixels into the next row, moving right also needs
+        // the step down from the half tile entered: (5, 4) -> (5, 5).
+        let world = HalfGrid {
+            walls: vec![(5, 5)],
+        };
+        let mut player = Player::new(2, 2);
+        player.pixel = (0, 2);
+        player.pixel_move(3, 0, 16, &world);
+        assert_eq!(
+            spot(&player),
+            (half(4, 4), (0, 2)),
+            "blocked by the side test"
+        );
+        player.pixel = (0, 0);
+        player.pixel_move(3, 0, 16, &world);
+        assert_eq!(
+            spot(&player),
+            (half(4, 4), (3, 0)),
+            "no pixels below: no side test"
+        );
+    }
+
+    #[test]
+    fn walking_pose_animates_at_rest() {
+        let mut player = Player::new(2, 2);
+        player.walking_pose = true;
+        let columns: Vec<usize> = (0..12)
+            .map(|_| {
+                player.tick_walking_pose();
+                player.reset_animation();
+                player.animation_column()
+            })
+            .collect();
+        assert!(columns.contains(&0) && columns.contains(&2), "{columns:?}");
+        player.walking_pose = false;
+        player.reset_animation();
+        assert_eq!(player.animation_column(), 1);
     }
 }

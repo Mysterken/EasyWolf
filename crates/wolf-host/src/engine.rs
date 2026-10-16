@@ -182,6 +182,7 @@ impl EngineHost {
         host.events.map_id = loaded.map_id.unwrap_or(UNKNOWN_MAP_ID);
         loaded.system_info.apply(&mut host.events.world.variables);
         host.events.hero_full_hitbox = loaded.system_info.hero_full_hitbox;
+        host.events.tile_size = i32::try_from(loaded.tile_size).unwrap_or(i32::MAX);
         host.events.character_settings = loaded.system_info.character_settings;
         host.events.world.zero_volume_is_full = loaded.system_info.zero_volume_is_full;
         host.events.world.databases = loaded.databases;

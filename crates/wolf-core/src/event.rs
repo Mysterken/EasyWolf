@@ -8,6 +8,7 @@ use wolf_parsers::map::{WolfEventPage, WolfMapEvent, page_options};
 
 use crate::actor::{CharacterSettings, EventActor, RouteContext, RouteHost, RouteTarget};
 use crate::audio::{SE_LIST_TYPE, SoundEffect, list_entry};
+use crate::character_effect::CharacterChange;
 use crate::collision::{CollisionWorld, MapCollision, Occupant, UnitOccupants, WithOccupants};
 use crate::common_event::{CommonEventDef, Trigger};
 use crate::contact::{self, EventBody, HalfPoint, StepUnit};
@@ -161,6 +162,9 @@ pub struct EventRunner {
     /// Commands the main event may run in one tick, chained events
     /// included ([`FRAME_COMMAND_LIMIT`] unless changed).
     pub frame_command_limit: u64,
+    /// Pixels per tile (Game.exe's), for pixel movement
+    /// (command 290 type 7); set by the host, 16 unless changed.
+    pub tile_size: i32,
     /// Start marks (Game.exe's), one per map event in map order:
     /// set by the hero's action-key and touch checks, cleared when the
     /// event starts as the main event.
@@ -185,6 +189,7 @@ impl Default for EventRunner {
             character_settings: CharacterSettings::default(),
             step_unit: StepUnit::Whole,
             frame_command_limit: FRAME_COMMAND_LIMIT,
+            tile_size: DEFAULT_TILE_SIZE,
             marks: Vec::new(),
             previous: InputSnapshot::default(),
             route_sounds: Vec::new(),
@@ -563,6 +568,7 @@ impl EventRunner {
             if index < self.actors.len() {
                 self.actors[index].step_erase();
                 self.move_actor(index, player, events, map, autonomous);
+                self.actors[index].body.tick_walking_pose();
                 self.actors[index].effects.tick();
                 let at = self.actors[index].position();
                 self.mark_if_touching(events, map, player, index, at);
@@ -707,6 +713,7 @@ impl EventRunner {
         let signal = self.run_main_event(main_control, player, events);
         self.apply_erase_requests(events);
         self.apply_character_effects(events);
+        self.apply_character_changes(player, events, collision);
         // A load stops the frame's other interpreters.
         let loaded = matches!(signal, Some(InterpreterSignal::GameLoaded { .. }));
         let common_parallel = if loaded {
@@ -716,6 +723,7 @@ impl EventRunner {
         };
         self.apply_erase_requests(events);
         self.apply_character_effects(events);
+        self.apply_character_changes(player, events, collision);
         let background = map_parallel.or(common_parallel);
         self.start_move_routes(events);
         self.apply_start_requests(events);
@@ -728,6 +736,13 @@ impl EventRunner {
         // the press after the hero's input: the closing press never reaches
         // the action-key check, and the event goes on next tick.
         if prompt_open {
+            // The choice window reads the keys command 126 lets through for
+            // key input; the message window reads them all.
+            let control = if self.interpreter.choices().is_some() {
+                self.world.key_permissions.key_input.filter_control(control)
+            } else {
+                control
+            };
             self.interpreter.answer_prompt(control);
         }
         self.world.routes_running = self.routes_running(events);
@@ -898,6 +913,7 @@ impl EventRunner {
         } else {
             player.advance_step();
         }
+        player.tick_walking_pose();
         self.hero.effects.tick();
         let arrived = was_moving && player.position() != from;
         if self.interpreter.is_running() {
@@ -940,6 +956,11 @@ impl EventRunner {
             player.reset_animation();
             return;
         }
+        // Directions and the action key command 126 disabled for movement
+        // do nothing: no step, no turn (`0x9d6bff`..), no check. A diagonal keeps its enabled part (..).
+        let movement = self.world.key_permissions.movement;
+        let input = &movement.filter(*input);
+        let control = movement.filter_control(control);
         let bumped = if self.step_unit == StepUnit::Half {
             let occupants = self.unit_occupants(events, None, None);
             let world = UnitOccupants {
@@ -1111,6 +1132,84 @@ impl EventRunner {
         for request in std::mem::take(&mut self.world.move_routes) {
             if let Some(actor) = self.character_mut(request.target, events) {
                 actor.force_route(request.route);
+            }
+        }
+    }
+
+    /// Applies the settings command 290 changed on characters,
+    /// on the hero or a map event on the map (others take none): pixel
+    /// movement tested in half tiles against the map and the other
+    /// characters (as Game.exe's with one-unit steps, whatever
+    /// [`Self::step_unit`]), the others at once. Not modelled: a mover's own
+    /// pass-through, which the engine's steps do not model either.
+    fn apply_character_changes(
+        &mut self,
+        player: &mut Player,
+        events: &[WolfMapEvent],
+        map: &MapCollision<'_>,
+    ) {
+        for request in std::mem::take(&mut self.world.character_changes) {
+            let index = match request.target {
+                RouteTarget::Hero => None,
+                RouteTarget::Event(id) => match events.iter().position(|event| event.id == id) {
+                    Some(index) if index < self.actors.len() => Some(index),
+                    _ => continue,
+                },
+            };
+            if let CharacterChange::PixelMove { x, y } = request.change {
+                self.pixel_move(index, x, y, player, events, map);
+                continue;
+            }
+            match index {
+                None => {
+                    change_settings(&mut self.hero, request.change);
+                    change_body(player, request.change);
+                }
+                Some(index) => {
+                    let actor = &mut self.actors[index];
+                    change_settings(actor, request.change);
+                    change_body(&mut actor.body, request.change);
+                }
+            }
+        }
+    }
+
+    /// Moves the hero (`index` `None`) or map event `index` by `(x, y)`
+    /// pixels ([`Player::pixel_move`]).
+    fn pixel_move(
+        &mut self,
+        index: Option<usize>,
+        x: i32,
+        y: i32,
+        player: &mut Player,
+        events: &[WolfMapEvent],
+        map: &MapCollision<'_>,
+    ) {
+        let tile_size = self.tile_size;
+        match index {
+            None => {
+                let occupants = self.unit_occupants(events, None, None);
+                let world = UnitOccupants {
+                    world: map,
+                    occupants: &occupants,
+                    mover_is_hero: true,
+                    mover_has_graphic: true,
+                };
+                player.pixel_move(x, y, tile_size, &world);
+            }
+            Some(index) => {
+                let has_graphic = events
+                    .get(index)
+                    .and_then(|event| self.active_page(event))
+                    .is_some_and(|page| Self::shows_graphic(&self.actors[index], page));
+                let occupants = self.unit_occupants(events, Some(index), Some(player));
+                let world = UnitOccupants {
+                    world: map,
+                    occupants: &occupants,
+                    mover_is_hero: false,
+                    mover_has_graphic: has_graphic,
+                };
+                self.actors[index].body.pixel_move(x, y, tile_size, &world);
             }
         }
     }
@@ -1326,6 +1425,34 @@ impl RouteHost for RouteWorld<'_> {
     }
 }
 
+/// Pixels per tile unless the host says otherwise.
+const DEFAULT_TILE_SIZE: i32 = 16;
+
+/// The route settings of a command 290 change (types 10..=16).
+fn change_settings(actor: &mut EventActor, change: CharacterChange) {
+    match change {
+        CharacterChange::Option { option, on } => {
+            if on {
+                actor.options |= option;
+            } else {
+                actor.options &= !option;
+            }
+        }
+        CharacterChange::MoveSpeed(speed) => actor.move_speed = speed,
+        CharacterChange::MoveFrequency(frequency) => actor.move_frequency = frequency,
+        _ => {}
+    }
+}
+
+/// The body's part of a command 290 change (types 8 and 9).
+fn change_body(body: &mut Player, change: CharacterChange) {
+    match change {
+        CharacterChange::WalkingPose(on) => body.walking_pose = on,
+        CharacterChange::Facing(facing) => body.facing = facing,
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1463,6 +1590,102 @@ mod tests {
         }
         assert_eq!((player.tile_y, player.is_moving), (5, false));
         assert_eq!(talk(&mut runner, &mut player, &events, &world), shown("Hi"));
+    }
+
+    #[test]
+    fn command_126_stops_the_heros_directions_and_action_key() {
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let events = [visible(test_event(
+            0,
+            4,
+            5,
+            TRIGGER_ACTION_KEY,
+            vec![message("Hi")],
+        ))];
+        let mut runner = EventRunner::new();
+        let mut player = Player::new(4, 4);
+        // CE 39 line 53 `[496]`: directions off for movement, so no step
+        // and no turn.
+        assert!(runner.world.key_permissions.apply(496));
+        for _ in 0..3 {
+            runner.tick(
+                &mut player,
+                &held(Some(Direction::Left), false),
+                &events,
+                &world,
+            );
+        }
+        assert_eq!(
+            (player.tile_x, player.is_moving, player.facing),
+            (4, false, Direction::Down)
+        );
+        // Confirm off for movement: the action key marks nothing.
+        assert!(runner.world.key_permissions.apply(0x101));
+        assert_eq!(talk(&mut runner, &mut player, &events, &world), None);
+        assert!(!runner.is_busy());
+        // `[240]` and confirm back on: the hero walks and talks again.
+        runner.world.key_permissions.apply(0xF1);
+        runner.tick(
+            &mut player,
+            &held(Some(Direction::Left), false),
+            &events,
+            &world,
+        );
+        assert!(player.is_moving);
+        for _ in 0..DEFAULT_WALK_TICKS {
+            runner.tick(&mut player, &held(None, false), &events, &world);
+        }
+        player.warp(4, 4);
+        player.facing = Direction::Down;
+        assert_eq!(talk(&mut runner, &mut player, &events, &world), shown("Hi"));
+    }
+
+    #[test]
+    fn character_changes_apply_to_the_hero_and_map_events() {
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let events = [visible(test_event(3, 2, 2, TRIGGER_ACTION_KEY, Vec::new()))];
+        let mut runner = EventRunner::new();
+        let mut player = Player::new(4, 4);
+        runner.tick(&mut player, &held(None, false), &events, &world);
+        let changes = [
+            (
+                RouteTarget::Hero,
+                CharacterChange::PixelMove { x: 11, y: -2 },
+            ),
+            (RouteTarget::Hero, CharacterChange::WalkingPose(true)),
+            (
+                RouteTarget::Event(3),
+                CharacterChange::Facing(Direction::Left),
+            ),
+            (RouteTarget::Event(3), CharacterChange::MoveSpeed(5)),
+            (
+                RouteTarget::Event(3),
+                CharacterChange::Option {
+                    option: page_options::FIXED_DIRECTION,
+                    on: true,
+                },
+            ),
+            // Not on the map: nothing.
+            (RouteTarget::Event(9), CharacterChange::MoveSpeed(1)),
+        ];
+        runner
+            .world
+            .character_changes
+            .extend(changes.map(|(target, change)| {
+                crate::character_effect::CharacterChangeRequest { target, change }
+            }));
+        runner.tick(&mut player, &held(None, false), &events, &world);
+        // 11 pixels right: one half tile (8) and 3 pixels; 2 up: half a
+        // tile up with 6 pixels.
+        assert_eq!(player.position(), HalfPoint { x: 9, y: 7 });
+        assert_eq!(player.pixel, (3, 6));
+        assert!(player.walking_pose);
+        let actor = &runner.actors[0];
+        assert_eq!((actor.body.facing, actor.move_speed), (Direction::Left, 5));
+        assert!(actor.has_option(page_options::FIXED_DIRECTION));
+        assert!(runner.world.character_changes.is_empty());
     }
 
     #[test]
