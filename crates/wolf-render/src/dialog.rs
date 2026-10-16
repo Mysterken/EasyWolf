@@ -30,7 +30,10 @@ use crate::color::Color;
 use crate::font::{GLYPH_SIZE, draw_char, draw_char_scaled, draw_text};
 use crate::framebuffer::FrameBuffer;
 use crate::picture::{InlineImages, draw_window_image, image_size};
-use crate::text_layout::{DEFAULT_ICON_SIZE, DEFAULT_LINE_SPACING, TextLayout, layout_with_images};
+use crate::text_layout::{
+    DEFAULT_FONT_SIZE, DEFAULT_ICON_SIZE, DEFAULT_LINE_SPACING, TextLayout, glyph_scale,
+    layout_with_images,
+};
 use crate::texture::{Rect, Texture};
 
 /// Gap between the box and the screen edges.
@@ -371,13 +374,17 @@ enum Piece {
     IconSize(i32),
     /// A message control, no width.
     Control(DialogControl),
-    /// A ruby and its base, kept on one row.
+    /// A ruby and its base, kept on one row, and the width of a ruby
+    /// character.
     Ruby {
         base: String,
         ruby: String,
+        ruby_glyph: u32,
     },
     /// `\cR`, no width.
     RubyColor(i32),
+    /// `\fR`, no width.
+    RubySize(i32),
 }
 
 impl Piece {
@@ -385,29 +392,32 @@ impl Piece {
         match self {
             Self::Char(_) => GLYPH_SIZE,
             Self::Image(_, width) => *width,
-            // The default font's rubies draw as wide as its characters.
-            Self::Ruby { base, ruby } => {
-                let chars = base.chars().count().max(ruby.chars().count());
-                u32::try_from(chars)
-                    .unwrap_or(u32::MAX)
-                    .saturating_mul(GLYPH_SIZE)
+            Self::Ruby {
+                base,
+                ruby,
+                ruby_glyph,
+            } => {
+                let count = |text: &str| u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
+                let base = count(base).saturating_mul(GLYPH_SIZE);
+                base.max(count(ruby).saturating_mul(*ruby_glyph))
             }
-            Self::IconSize(_) | Self::Control(_) | Self::RubyColor(_) => 0,
+            Self::IconSize(_) | Self::Control(_) | Self::RubyColor(_) | Self::RubySize(_) => 0,
         }
     }
 }
 
 /// The lines of `text` wrapped to `width` pixels as [`wrap_text`] wraps
 /// characters, icons and images as wide as their image (`\isize`
-/// applied), and rubies as wide as the wider of base and ruby, left
-/// aligned. Icons and images that did not load and the codes other than
-/// `\isize` and `\cR` are left out.
+/// applied), and rubies as wide as the wider of base and ruby (`\fR`
+/// applied), left aligned. Icons and images that did not load and the codes
+/// other than `\isize`, `\cR` and `\fR` are left out.
 fn wrap_lines(
     text: &ExpandedText,
     width: u32,
     image_size: &impl Fn(&InlineImage) -> Option<(u32, u32)>,
 ) -> Vec<TextLine> {
     let mut percent = DEFAULT_ICON_SIZE;
+    let mut ruby_glyph = ruby_glyph_width(None);
     let mut lines = Vec::new();
     for line in &text.lines {
         let mut pieces = Vec::new();
@@ -417,9 +427,14 @@ fn wrap_lines(
                 TextSpan::Ruby { base, ruby } => pieces.push(Piece::Ruby {
                     base: base.clone(),
                     ruby: ruby.clone(),
+                    ruby_glyph,
                 }),
                 &TextSpan::Control(control) => pieces.push(Piece::Control(control)),
                 &TextSpan::Format(FormatCode::RubyColor(row)) => pieces.push(Piece::RubyColor(row)),
+                &TextSpan::Format(FormatCode::RubyFontSize(size)) => {
+                    ruby_glyph = ruby_glyph_width(Some(size));
+                    pieces.push(Piece::RubySize(size));
+                }
                 TextSpan::Image(image) => {
                     if let Some((w, _)) = image_size(image) {
                         let scaled = i64::from(w) * i64::from(percent.max(0)) / 100;
@@ -439,6 +454,13 @@ fn wrap_lines(
         }
     }
     lines
+}
+
+/// How wide a ruby character draws in the window's default font, its size
+/// `\fR`'s or half the font's ([`crate::text_layout`]).
+fn ruby_glyph_width(size: Option<i32>) -> u32 {
+    let size = size.unwrap_or((DEFAULT_FONT_SIZE / 2).max(1));
+    GLYPH_SIZE.saturating_mul(glyph_scale(size))
 }
 
 /// `pieces` broken into rows of at most `width` pixels: at the last space
@@ -476,7 +498,9 @@ fn text_line(row: &[Piece]) -> TextLine {
     let mut line = TextLine::default();
     for piece in row {
         match *piece {
-            Piece::Ruby { ref base, ref ruby } => {
+            Piece::Ruby {
+                ref base, ref ruby, ..
+            } => {
                 line.text.push_str(base);
                 line.spans.push(TextSpan::Ruby {
                     base: base.clone(),
@@ -486,6 +510,9 @@ fn text_line(row: &[Piece]) -> TextLine {
             Piece::RubyColor(row) => line
                 .spans
                 .push(TextSpan::Format(FormatCode::RubyColor(row))),
+            Piece::RubySize(size) => line
+                .spans
+                .push(TextSpan::Format(FormatCode::RubyFontSize(size))),
             Piece::Char(c) => {
                 line.text.push(c);
                 match line.spans.last_mut() {
@@ -1170,6 +1197,15 @@ mod tests {
                 },
                 TextSpan::Text("g".to_owned())
             ]
+        );
+        // `\fR` is kept for the layout and widens the rubies after
+        // it: "wx" at 16 pixels a character is 32 wide.
+        let lines = wrap_lines(&text("abcde\\fR[16]\\r[f,wx]g"), 64, &|_| None);
+        let rows: Vec<&str> = lines.iter().map(|line| line.text.as_str()).collect();
+        assert_eq!(rows, ["abcde", "fg"]);
+        assert_eq!(
+            lines[0].spans.last(),
+            Some(&TextSpan::Format(FormatCode::RubyFontSize(16)))
         );
     }
 
