@@ -331,6 +331,7 @@ impl DialogLayout {
             let laid_out = layout_with_images(
                 &ExpandedText {
                     lines: lines.clone(),
+                    ruby_size: text.ruby_size,
                 },
                 &image_size,
             );
@@ -358,9 +359,11 @@ impl DialogLayout {
             .split('\n')
             .map(|line| TextLine::plain(line, Default::default()))
             .collect();
-        Self::new(screen_width, screen_height, &ExpandedText { lines }, |_| {
-            None
-        })
+        let text = ExpandedText {
+            lines,
+            ..ExpandedText::default()
+        };
+        Self::new(screen_width, screen_height, &text, |_| None)
     }
 }
 

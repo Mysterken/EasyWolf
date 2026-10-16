@@ -44,7 +44,7 @@ use crate::character_effect::{
 use crate::common_event::{CommonEventDef, CommonEvents, MAX_NUMBER_ARGS, MAX_STRING_ARGS};
 use crate::database::{Databases, DbAddress, DbCell, DbKind};
 use crate::direction::Direction;
-use crate::input::{HeldFrames, InputSnapshot};
+use crate::input::{DirectionCodes, DirectionState, HeldFrames, InputSnapshot};
 use crate::key_input::KeyInput;
 use crate::key_permissions::KeyPermissions;
 use crate::map_info::{CharacterLookup, MapInfo};
@@ -63,7 +63,7 @@ use crate::string_command::{
     SpecialSources, StringServices, TextInput, TextInputAnswer, TextInputRequest, decode_file,
     encode_file, may_save_to, run_special_command,
 };
-use crate::system_info::{SYSTEM_MESSAGE_SPEED, is_read_only_system};
+use crate::system_info::{SYSTEM_MESSAGE_SPEED, SYSTEM_RUBY_FONT_SIZE, is_read_only_system};
 use crate::text_codes::{ExpandedText, expand, expand_regex_values, expand_values};
 use crate::transition::{ScreenTransition, TRANSITION_IMAGE_TYPE, Transition};
 use crate::variables::{
@@ -263,13 +263,18 @@ const CALL_RETURN_FLAG: i32 = 0x0100_0000;
 
 /// The buttons of one tick: those held, those pressed (held now, not on
 /// the tick before), and those held on the tick before (for command 123's
-/// released reads), with how long each has been held (for its read 4).
+/// released reads), with how long each has been held (for its read 4) and
+/// the direction codes of this tick and the one before.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ControlInput {
     pub held: InputSnapshot,
     pub pressed: InputSnapshot,
     pub previous: InputSnapshot,
     pub held_frames: HeldFrames,
+    /// The direction codes of the keys held ([`DirectionState`]).
+    pub directions: DirectionCodes,
+    /// The tick before's.
+    pub previous_directions: DirectionCodes,
 }
 
 impl ControlInput {
@@ -288,17 +293,22 @@ impl ControlInput {
             pressed: keys,
             previous: InputSnapshot::NONE,
             held_frames: HeldFrames::NONE,
+            directions: DirectionCodes::from_rest(&keys),
+            previous_directions: DirectionCodes::from_rest(&InputSnapshot::NONE),
         }
     }
 
-    /// The tick holding `now` after a tick holding `before` (no frames
-    /// counted).
+    /// The tick holding `now` after a tick holding `before`, itself after
+    /// none (no frames counted).
     pub fn between(now: &InputSnapshot, before: &InputSnapshot) -> Self {
+        let first = DirectionState::NONE.next(before, &InputSnapshot::NONE);
         Self {
             held: *now,
             pressed: now.pressed_since(before),
             previous: *before,
             held_frames: HeldFrames::NONE,
+            directions: first.next(now, before).codes(),
+            previous_directions: first.codes(),
         }
     }
 
@@ -805,18 +815,31 @@ impl Scope<'_> {
 
     /// [`Self::text`] with its expanded lines, as the message window shows
     /// it.
-    /// The window's typewriter takes system variable 9 as it opens.
+    /// The window's typewriter takes system variable 9 as it opens, its rubies system variable 23.
     fn message(&self, raw: &str, dbs: &Databases, encoding: WolfEncoding) -> ShownMessage {
         let typewriter = Typewriter {
             speed: self.vars.system_var(SYSTEM_MESSAGE_SPEED),
             encoding,
         };
-        ShownMessage::new(raw, |name, arg| self.value(dbs, name, arg), typewriter)
+        let mut message =
+            ShownMessage::new(raw, |name, arg| self.value(dbs, name, arg), typewriter);
+        message.lines.ruby_size = self.ruby_size();
+        message
     }
 
-    /// `raw` with its text codes expanded, as lines (text pictures).
+    /// `raw` with its text codes expanded, as lines (text pictures), its
+    /// rubies taking system variable 23.
     fn expanded(&self, raw: &str, dbs: &Databases) -> ExpandedText {
-        expand(raw, |name, arg| self.value(dbs, name, arg))
+        ExpandedText {
+            ruby_size: self.ruby_size(),
+            ..expand(raw, |name, arg| self.value(dbs, name, arg))
+        }
+    }
+
+    /// System variable 23 "Ruby Font Size", as its setter stores it
+    /// (negatives as 0).
+    fn ruby_size(&self) -> i32 {
+        self.vars.system_var(SYSTEM_RUBY_FONT_SIZE).max(0)
     }
 
     /// The value of text code `\name[arg]`: `v`, `s`, `sys`, `self`,
@@ -4056,6 +4079,30 @@ mod tests {
         );
         assert!(!interpreter.answer_prompt(NONE));
         assert!(interpreter.take_sounds().is_empty(), "once");
+    }
+
+    #[test]
+    fn messages_take_the_ruby_size_as_they_open() {
+        // system variable 23 as the window opens,
+        // negatives as 0; 0 until an event sets it.
+        let ruby_size = |set: Option<i32>| {
+            let (mut interpreter, mut vars) = run(&[message("\\r[a,b]")]);
+            if let Some(value) = set {
+                vars.variables.set_int(SCOPE, 9_000_023, value);
+            }
+            interpreter.resume(NONE, &mut vars);
+            let size = interpreter.shown_message().map(|m| m.lines.ruby_size);
+            vars.variables.set_int(SCOPE, 9_000_023, 40);
+            assert_eq!(
+                interpreter.shown_message().map(|m| m.lines.ruby_size),
+                size,
+                "kept while open"
+            );
+            size
+        };
+        assert_eq!(ruby_size(None), Some(0));
+        assert_eq!(ruby_size(Some(12)), Some(12));
+        assert_eq!(ruby_size(Some(-3)), Some(0));
     }
 
     #[test]

@@ -100,6 +100,10 @@ pub const SYSTEM_SHOW_CHOICE_WINDOW: u32 = 14;
 pub const SYSTEM_MESSAGE_SPEED: u32 = 9;
 /// System variable 9's value before any event sets it.
 pub const DEFAULT_MESSAGE_SPEED: i32 = 120;
+/// System variable 23 "Ruby Font Size" (negatives stored as 0): the rubies' size before any `\fR`, taken as a
+/// message window or text opens. Game.exe writes it only through the setter, so
+/// it is 0 until an event sets it.
+pub const SYSTEM_RUBY_FONT_SIZE: u32 = 23;
 /// System variables 26 / 27 "Choice Window X / Y Margin" (setters from version 2.30). The
 /// brief's "Sys 25 / Sys 26" are one off: 25 is "Current Save".
 pub const SYSTEM_CHOICE_MARGIN_X: u32 = 26;
