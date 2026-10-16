@@ -78,6 +78,20 @@ pub struct TextLayout {
     pub images: Vec<PlacedImage>,
     pub width: u32,
     pub height: u32,
+    /// For each message control (`\.`, `\!`, `\^`), in order: how many
+    /// glyphs and images come before it, to show a message up to it.
+    pub controls: Vec<(usize, usize)>,
+}
+
+impl TextLayout {
+    /// The glyphs and images shown when the display has reached message
+    /// control `shown` (`None`: all of them).
+    pub fn shown(&self, shown: Option<usize>) -> (&[PlacedGlyph], &[PlacedImage]) {
+        match shown.and_then(|n| self.controls.get(n)) {
+            Some(&(glyphs, images)) => (&self.glyphs[..glyphs], &self.images[..images]),
+            None => (&self.glyphs, &self.images),
+        }
+    }
 }
 
 /// What Game.exe records of a line.
@@ -138,6 +152,7 @@ pub fn layout_with_images(
     // alignment.
     let mut placed = Vec::new();
     let mut placed_images = Vec::new();
+    let mut controls = Vec::new();
     for (index, (line, extent)) in text.lines.iter().zip(&mut extents).enumerate() {
         if index > 0 {
             let height = if pen.line_height == 0 {
@@ -152,7 +167,8 @@ pub fn layout_with_images(
         }
         for span in &line.spans {
             match span {
-                TextSpan::Text(text) => {
+                // The ruby over the base is not drawn (not confirmed yet).
+                TextSpan::Text(text) | TextSpan::Ruby { base: text, .. } => {
                     for c in text.chars() {
                         pen.line_height = pen.line_height.max(pen.font);
                         let scale = glyph_scale(pen.font);
@@ -174,6 +190,7 @@ pub fn layout_with_images(
                     }
                 }
                 TextSpan::Code(code) => apply(*code, &mut pen, extent),
+                TextSpan::Control(_) => controls.push((placed.len(), placed_images.len())),
                 TextSpan::Image(image) => {
                     let Some(size) = image_size(image) else {
                         continue;
@@ -235,6 +252,7 @@ pub fn layout_with_images(
         images,
         width: u32::try_from(width).unwrap_or(0),
         height: u32::try_from(height).unwrap_or(0),
+        controls,
     }
 }
 
@@ -308,6 +326,23 @@ mod tests {
     /// `(char, x, y)` of each glyph.
     fn positions(layout: &TextLayout) -> Vec<(char, i32, i32)> {
         layout.glyphs.iter().map(|g| (g.c, g.x, g.y)).collect()
+    }
+
+    #[test]
+    fn message_controls_mark_how_much_text_shows() {
+        let text = laid_out("Pro\\.fes\\.\\i[1]sor\\^");
+        assert_eq!(positions(&text).len(), 9);
+        assert_eq!(text.controls, [(3, 0), (6, 0), (9, 0)]);
+        let (glyphs, images) = text.shown(Some(1));
+        assert_eq!((glyphs.len(), images.len()), (6, 0));
+        assert_eq!(text.shown(None).0.len(), 9);
+        assert_eq!(text.shown(Some(7)).0.len(), 9, "past the last");
+        // Controls take no room; a ruby's base is laid out as text.
+        assert_eq!(positions(&laid_out("a\\.b")), positions(&laid_out("ab")));
+        assert_eq!(
+            positions(&laid_out("\\r[ab,x]")),
+            positions(&laid_out("ab"))
+        );
     }
 
     #[test]

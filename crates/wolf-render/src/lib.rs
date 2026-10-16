@@ -26,8 +26,8 @@ pub use color::Color;
 pub use dialog::{
     ChoiceFade, ChoiceLayout, ChoiceLook, ChoicePlacement, ContinueIconPlacement,
     ContinueIconState, ContinueLook, CursorLook, CursorPulse, DialogLayout, WindowSkin,
-    WindowStyle, continue_icon_position, render_choices, render_dialog, render_text_entry,
-    wrap_text,
+    WindowStyle, continue_icon_position, render_choices, render_dialog, render_message,
+    render_text_entry, wrap_text,
 };
 pub use entity::{
     EntityGraphic, RenderEntity, Shadow, depth_sorted, event_entities, render_entities,

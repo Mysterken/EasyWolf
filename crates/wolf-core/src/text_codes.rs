@@ -12,11 +12,13 @@
 //!   line size, `\c[n]` color, `\font[n]`, `\-[n]` letter spacing, `\mx[n]`,
 //!   `\my[n]` shifts, `\ax[n]`, `\ay[n]` positions, `\sp[n]` speed,
 //!   `\space[n]` line height, `\isize[n]` icon size, `\E` / `\N` borders,
-//!   `\A+` / `\A-` anti-aliasing, and the display controls `\!`, `\.`,
-//!   `\^`, `\>`, `\<`;
+//!   `\A+` / `\A-` anti-aliasing, and the display controls `\>`, `\<`;
+//! - the message controls `\.` (wait 16 frames), `\!` (wait for a key) and
+//!   `\^` (close without one), kept as [`TextSpan::Control`];
 //! - `\i[n]` / `\iS[n]` show icon `n` and `\img[path]` / `\imgS[path]` the
 //!   image `path` (kept as [`TextSpan::Image`]);
-//! - `\r[base,ruby]` shows its base; `\\` is a backslash;
+//! - `\r[base,ruby]` shows its base, kept with its ruby as
+//!   [`TextSpan::Ruby`] (the ruby is not drawn yet); `\\` is a backslash;
 //! - `<L>`, `<C>`, `<R>` align the text after them (kept as
 //!   [`ExpandedText`] line alignment).
 //!
@@ -41,7 +43,9 @@ const BRACKETED_FORMATTING: [&str; 16] = [
     "imgS",
 ];
 /// Single-character escapes that display nothing.
-const BARE_FORMATTING: [char; 7] = ['.', '!', '^', '>', '<', 'E', 'N'];
+const BARE_FORMATTING: [char; 4] = ['>', '<', 'E', 'N'];
+/// `\.`'s wait.
+pub const DOT_WAIT_FRAMES: u32 = 16;
 /// Passes resolving nested value codes, innermost first.
 const MAX_VALUE_PASSES: usize = 16;
 /// Game.exe stores pen positions and moves biased by 5000 in `0..=10000`
@@ -141,6 +145,36 @@ pub enum TextSpan {
     Text(String),
     Code(LayoutCode),
     Image(InlineImage),
+    /// A message control: no text, no width.
+    Control(DialogControl),
+    /// `\r[base,ruby]`: `base`, with `ruby` over it.
+    Ruby {
+        base: String,
+        ruby: String,
+    },
+}
+
+/// What a message control does when the message's display reaches it
+/// (Game.exe's code dispatcher ).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DialogControl {
+    /// `\.`: the display waits this many frames.
+    WaitFrames(u32),
+    /// `\!`: the display waits for the confirm key.
+    WaitConfirm,
+    /// `\^`: the window closes once all is shown, without a key.
+    InstantDismiss,
+}
+
+impl DialogControl {
+    fn from_escape(c: char) -> Option<Self> {
+        Some(match c {
+            '.' => Self::WaitFrames(DOT_WAIT_FRAMES),
+            '!' => Self::WaitConfirm,
+            '^' => Self::InstantDismiss,
+            _ => return None,
+        })
+    }
 }
 
 impl TextSpan {
@@ -238,8 +272,8 @@ pub fn expand(raw: &str, value: impl Fn(&str, &str) -> Option<String>) -> Expand
         let text = spans
             .iter()
             .filter_map(|span| match span {
-                TextSpan::Text(text) => Some(text.as_str()),
-                TextSpan::Code(_) | TextSpan::Image(_) => None,
+                TextSpan::Text(text) | TextSpan::Ruby { base: text, .. } => Some(text.as_str()),
+                TextSpan::Code(_) | TextSpan::Image(_) | TextSpan::Control(_) => None,
             })
             .collect();
         lines.push(TextLine {
@@ -378,6 +412,12 @@ fn parse_line(line: &str) -> Vec<TextSpan> {
                 &after[1..]
             }
             Some(c) if BARE_FORMATTING.contains(&c) => &after[c.len_utf8()..],
+            Some(c) if DialogControl::from_escape(c).is_some() => {
+                push_text(&mut spans, &out);
+                out.clear();
+                spans.extend(DialogControl::from_escape(c).map(TextSpan::Control));
+                &after[c.len_utf8()..]
+            }
             Some('A') if after[1..].starts_with(['+', '-']) => &after[2..],
             _ => match bracketed(after) {
                 Some((name, arg, tail)) if BRACKETED_FORMATTING.contains(&name) => {
@@ -392,7 +432,17 @@ fn parse_line(line: &str) -> Vec<TextSpan> {
                     tail
                 }
                 Some(("r", arg, tail)) => {
-                    out.push_str(arg.split_once(',').map_or(arg, |(base, _)| base));
+                    match arg.split_once(',') {
+                        Some((base, ruby)) => {
+                            push_text(&mut spans, &out);
+                            out.clear();
+                            spans.push(TextSpan::Ruby {
+                                base: base.to_owned(),
+                                ruby: ruby.to_owned(),
+                            });
+                        }
+                        None => out.push_str(arg),
+                    }
                     tail
                 }
                 _ => {
@@ -465,6 +515,37 @@ mod tests {
             ("cdb", "18:15:0") => "DB".to_owned(),
             _ => return None,
         })
+    }
+
+    #[test]
+    fn message_controls_and_ruby_are_kept_in_order() {
+        // SampleMapA "Professor": `\.` between the letters, `\^` last.
+        let text = expand("Pro\\.fes\\!sor\\^ \\r[jinsei,life]!", |_, _| None);
+        let line = &text.lines[0];
+        assert_eq!(line.text, "Professor jinsei!");
+        assert_eq!(
+            line.spans,
+            [
+                TextSpan::Text("Pro".to_owned()),
+                TextSpan::Control(DialogControl::WaitFrames(DOT_WAIT_FRAMES)),
+                TextSpan::Text("fes".to_owned()),
+                TextSpan::Control(DialogControl::WaitConfirm),
+                TextSpan::Text("sor".to_owned()),
+                TextSpan::Control(DialogControl::InstantDismiss),
+                TextSpan::Text(" ".to_owned()),
+                TextSpan::Ruby {
+                    base: "jinsei".to_owned(),
+                    ruby: "life".to_owned()
+                },
+                TextSpan::Text("!".to_owned()),
+            ]
+        );
+        // A ruby code without its ruby is its text; `\\.` stays text.
+        let text = expand("\\r[kanji] \\\\.", |_, _| None);
+        assert_eq!(
+            text.lines[0].spans,
+            [TextSpan::Text("kanji \\.".to_owned())]
+        );
     }
 
     #[test]

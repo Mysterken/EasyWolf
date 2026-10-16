@@ -887,7 +887,11 @@ impl EventInterpreter {
             }
             return true;
         }
-        if event.message.is_some() && input.confirm() {
+        // The message window's frame: its display goes on, a `\!` takes
+        // the press, `\^` closes it without one.
+        if let Some(message) = &mut event.message
+            && message.update(input.confirm())
+        {
             event.closed = event.message.take();
             return true;
         }
