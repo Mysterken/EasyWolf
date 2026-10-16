@@ -15,12 +15,15 @@ use wolf_core::{
 };
 use wolf_parsers::{WolfMap, WolfTileSet};
 use wolf_render::{
-    Camera2D, Color, FrameBuffer, RenderEntity, Scene, Texture, TileMapView, apply_map_zoom,
-    apply_rule_transition, apply_screen_flash, apply_screen_tone, apply_transition, event_entities,
-    render_choices, render_dialog, render_pictures, render_scene, render_text_entry,
+    Camera2D, Color, FrameBuffer, RenderEntity, Scene, Shadow, Texture, TileMapView,
+    apply_map_zoom, apply_rule_transition, apply_screen_flash, apply_screen_tone, apply_transition,
+    event_entities, render_choices, render_dialog, render_pictures, render_scene,
+    render_text_entry,
 };
 
-use crate::assets::{AssetLoader, LoadedGame, MapAssets, load_picture_texture};
+use crate::assets::{
+    AssetLoader, LoadedGame, MapAssets, load_picture_texture, load_shadow_textures,
+};
 use crate::files::GameFiles;
 use crate::text_entry::{EntryKey, TextEntry};
 
@@ -97,6 +100,9 @@ pub struct EngineHost {
     leader_sprite: String,
     /// Character sheets of the map's events, by page `graphic_name`.
     pub event_textures: HashMap<String, Texture>,
+    /// Shadow images by shadow number (`SysDataBase` type 9), empty when
+    /// the game casts no shadows (Game.dat settings byte 5).
+    pub shadow_textures: Vec<Option<Texture>>,
     pub camera: Camera2D,
     /// The frame at the game's logical resolution.
     pub framebuffer: FrameBuffer,
@@ -159,6 +165,7 @@ impl EngineHost {
             player_texture: loaded.player_texture,
             leader_sprite: String::new(),
             event_textures: loaded.event_textures,
+            shadow_textures: Vec::new(),
             camera: Camera2D::new(loaded.resolution_width, loaded.resolution_height),
             framebuffer: FrameBuffer::new(loaded.resolution_width, loaded.resolution_height),
             input: InputSnapshot::default(),
@@ -191,6 +198,11 @@ impl EngineHost {
             files: host.files.clone(),
             image_sizes: RefCell::new(HashMap::new()),
         }));
+        if loaded.system_info.shadows
+            && let Some(files) = host.files.as_deref()
+        {
+            host.shadow_textures = load_shadow_textures(files, &host.events.world.databases);
+        }
         host.events.reset_actors(&host.map.events);
         if let Some(map_id) = loaded.map_id
             && let Some(bgm) = host.events.world.start_map_bgm(map_id)
@@ -516,12 +528,26 @@ impl EngineHost {
             &self.events.actors,
             |event| events.shown_page_index(event),
             &self.event_textures,
+            &self.shadow_textures,
             self.tile_size,
             self.tick_count,
         );
+        // The hero's shadow is number 0 (every character's
+        // starts as one zero byte).
+        let hero = &self.events.hero;
+        let shadow = self
+            .shadow_textures
+            .first()
+            .and_then(Option::as_ref)
+            .map(|texture| Shadow {
+                texture,
+                height: hero.height,
+            });
+        let tile_size = i32::try_from(self.tile_size).unwrap_or(i32::MAX);
         entities.push(
             RenderEntity::player(&self.player, &self.player_texture, self.tile_size)
-                .with_effects(&self.events.hero.effects),
+                .with_effects(&hero.effects)
+                .with_lift_and_shadow(hero.lift(tile_size), shadow),
         );
         let scene = Scene {
             tilemap: TileMapView {

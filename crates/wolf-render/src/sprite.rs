@@ -106,6 +106,22 @@ pub fn facing_frame_rect(
     facing: SheetFacing,
 ) -> Option<Rect> {
     let columns = sheet_columns(sheet_width, sheet_height);
+    columns_frame_rect(sheet_width, sheet_height, columns, column, facing)
+}
+
+/// Like [`facing_frame_rect`], for a sheet cut into `columns` columns (3 or
+/// 6) whatever its size: Game.exe cuts a character's shadow sheet into the
+/// character sheet's columns.
+pub fn columns_frame_rect(
+    sheet_width: u32,
+    sheet_height: u32,
+    columns: u32,
+    column: usize,
+    facing: SheetFacing,
+) -> Option<Rect> {
+    if columns == 0 {
+        return None;
+    }
     let frame_w = sheet_width / columns;
     let frame_h = sheet_height / SPRITE_SHEET_ROWS;
     if frame_w == 0 || frame_h == 0 {
@@ -171,8 +187,10 @@ pub(crate) fn draw_sheet_frame(
         return;
     };
     let (offset_x, offset_y) = anchor_offset(tile_size, frame.width, frame.height);
-    let (screen_x, screen_y) =
-        camera.world_to_screen(entity.world_x + offset_x, entity.world_y + offset_y);
+    let (screen_x, screen_y) = camera.world_to_screen(
+        entity.world_x + offset_x,
+        entity.world_y + offset_y - entity.lift,
+    );
     texture.blit_rect_toned(dest, screen_x, screen_y, frame, entity.opacity, entity.tint);
 }
 

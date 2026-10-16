@@ -134,6 +134,40 @@ impl Texture {
             }
         }
     }
+
+    /// Draws the `src` region stretched over the destination rectangle from
+    /// `(x1, y1)` to `(x2, y2)` (right and bottom edges excluded), nearest
+    /// pixel, with every pixel's alpha scaled by `opacity / 255` (`DxLib`'s
+    /// `DrawExtendGraph` in its default nearest mode). An empty rectangle
+    /// draws nothing.
+    pub fn blit_rect_stretched(
+        &self,
+        dest: &mut FrameBuffer,
+        (x1, y1, x2, y2): (i32, i32, i32, i32),
+        src: Rect,
+        opacity: u8,
+    ) {
+        if opacity == 0 || x2 <= x1 || y2 <= y1 || src.width == 0 || src.height == 0 {
+            return;
+        }
+        let (w, h) = (i64::from(x2) - i64::from(x1), i64::from(y2) - i64::from(y1));
+        let visible_x = i64::from(x1).max(0)..i64::from(x2).min(i64::from(dest.width));
+        let visible_y = i64::from(y1).max(0)..i64::from(y2).min(i64::from(dest.height));
+        for dy in visible_y {
+            let sy = (dy - i64::from(y1)) * i64::from(src.height) / h;
+            let sy = src.y + u32::try_from(sy).unwrap_or(0);
+            for dx in visible_x.clone() {
+                let sx = (dx - i64::from(x1)) * i64::from(src.width) / w;
+                let sx = src.x + u32::try_from(sx).unwrap_or(0);
+                let color = with_opacity(self.get_pixel(sx, sy), opacity);
+                dest.blend_pixel(
+                    i32::try_from(dx).unwrap_or(i32::MAX),
+                    i32::try_from(dy).unwrap_or(i32::MAX),
+                    color,
+                );
+            }
+        }
+    }
 }
 
 /// `color` with its alpha scaled by `opacity / 255`, rounded.

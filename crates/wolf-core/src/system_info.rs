@@ -68,6 +68,9 @@ const SETTING_MOVE_DIRECTIONS: usize = 2;
 /// Game.dat settings byte 39, read through by command 140: when
 /// 1, a sound's volume of 0 plays at 100 %.
 const SETTING_ZERO_VOLUME_IS_FULL: usize = 39;
+/// Game.dat settings byte 5, read through by the character
+/// graphics: when 1, characters cast shadows.
+const SETTING_SHADOWS: usize = 5;
 /// System variable 156 "Character Movement Unit".
 const SYSTEM_MOVEMENT_UNIT: u32 = 156;
 
@@ -101,6 +104,9 @@ pub struct SystemInfo {
     /// Game.dat settings byte 39 is 1: command 140 plays a volume of 0 at
     /// 100 % (not a system variable).
     pub zero_volume_is_full: bool,
+    /// Game.dat settings byte 5 is 1: characters cast the shadows of
+    /// `SysDataBase` type 9 (not a system variable).
+    pub shadows: bool,
 }
 
 impl Default for SystemInfo {
@@ -123,6 +129,8 @@ impl Default for SystemInfo {
             // before Game.dat is read are not confirmed.
             character_settings: CharacterSettings::default(),
             zero_volume_is_full: false,
+            // Provisional: not confirmed before Game.dat is read.
+            shadows: false,
         }
     }
 }
@@ -163,6 +171,7 @@ impl SystemInfo {
             },
             zero_volume_is_full: setting(SETTING_ZERO_VOLUME_IS_FULL)
                 .map_or(defaults.zero_volume_is_full, |b| b == 1),
+            shadows: setting(SETTING_SHADOWS).map_or(defaults.shadows, |b| b == 1),
             ..defaults
         }
     }
@@ -255,6 +264,7 @@ mod tests {
                     directions: 8,
                 },
                 zero_volume_is_full: false,
+                shadows: true,
             }
         );
     }

@@ -299,7 +299,8 @@ pub struct EventActor {
     /// Sheet column drawn at rest without idle animation: the
     /// page's frame, or a pattern route command's (50..=52, 56, 57).
     pub pattern: u8,
-    /// Height off the ground (route command 58). Not drawn yet.
+    /// Height off the ground (route command 58): drawn as a
+    /// [`Self::lift`], and shrinking the shadow.
     pub height: i32,
     /// Position units per step (see [`DEFAULT_STEP_UNITS`]).
     pub step_units: i32,
@@ -311,8 +312,11 @@ pub struct EventActor {
     /// between tiles; the page moves once it is above
     /// `20 * move_frequency^2`.
     idle_frames: i32,
-    /// Frames left of a jump (route command 21); the route waits for it.
+    /// Frames left of a jump (route command 21); the route
+    /// waits for it.
     jump: u32,
+    /// Half the frames of the last jump, the top of its arc.
+    jump_half: u32,
     finished: bool,
     /// The route of a command 201, run before the page's.
     forced: Option<ForcedRoute>,
@@ -389,6 +393,7 @@ impl EventActor {
             wait: 0,
             idle_frames: 0,
             jump: 0,
+            jump_half: 0,
             finished: false,
             forced: None,
             shift: (0, 0),
@@ -534,6 +539,29 @@ impl EventActor {
             x: at.x.saturating_sub(self.shift.0),
             y: at.y.saturating_sub(self.shift.1),
         }
+    }
+
+    /// Pixels the character is drawn above its position, for tiles of
+    /// `tile_size` pixels (Game.exe's sprite Y ): the
+    /// jump's arc, `3 * (half^2 - (left - half)^2) / (160 / tile_size)`
+    /// with `half` the jump's half and `left` its frames left, 10 pixels at the top of a 12-frame jump with 16-pixel
+    /// tiles; plus the height off the ground (route command 58).
+    /// Its shadow stays on the ground. In 32-bit arithmetic,
+    /// as Game.exe's; a tile size over 160 lifts by the height alone.
+    pub fn lift(&self, tile_size: i32) -> i32 {
+        let left = i32::try_from(self.jump).unwrap_or(i32::MAX);
+        let half = i32::try_from(self.jump_half).unwrap_or(i32::MAX);
+        let diff = left.wrapping_sub(half);
+        let delta = half
+            .wrapping_mul(half)
+            .wrapping_sub(diff.wrapping_mul(diff));
+        let divisor = if tile_size > 0 { 160 / tile_size } else { 0 };
+        let arc = if divisor > 0 {
+            delta.wrapping_mul(3) / divisor
+        } else {
+            0
+        };
+        arc.wrapping_add(self.height)
     }
 
     /// Whether a jump is under way (Game.exe's): the trigger
@@ -1221,6 +1249,7 @@ impl EventActor {
             .wrapping_add(JUMP_FRAMES_BASE)
             / 2;
         self.jump = u32::try_from(half.wrapping_mul(2)).unwrap_or(0);
+        self.jump_half = u32::try_from(half).unwrap_or(0);
         moved || self.jump > 0
     }
 
@@ -1547,6 +1576,27 @@ mod tests {
         let (event, mut actor) = walker(1, 1, vec![cmd(29, &[6]), cmd(21, &[0, 0])], 0);
         run(&mut actor, &event, (8, 8), 1);
         assert_eq!(actor.jump, 8);
+    }
+
+    #[test]
+    fn jumps_lift_the_drawn_character_along_an_arc() {
+        // SampleMapA event 4 "Field Guy": a 12-frame jump in place. Its
+        // arc rises to 3 * 36 / (160 / 16) = 10
+        // pixels at frame 6 and lands at 0.
+        let (event, mut actor) = walker(1, 1, vec![cmd(21, &[0, 0])], 0);
+        assert_eq!(actor.lift(16), 0);
+        run(&mut actor, &event, (8, 8), 1);
+        let mut arc = vec![actor.lift(16)];
+        for _ in 0..12 {
+            run(&mut actor, &event, (8, 8), 1);
+            arc.push(actor.lift(16));
+        }
+        assert_eq!(arc, [0, 3, 6, 8, 9, 10, 10, 10, 9, 8, 6, 3, 0]);
+        // Landed, the height off the ground (route command 58) alone lifts
+        // it, whatever the tile size.
+        actor.height = 4;
+        assert_eq!(actor.lift(32), 4);
+        assert_eq!(actor.lift(200), 4, "160 / 200 is 0: no arc");
     }
 
     #[test]
