@@ -17,13 +17,13 @@
 //!   `(widest - width) × align / 2`, align 0 left, 1 center, 2 right;
 //! - a character sits on the bottom of its line: smaller fonts are moved
 //!   down by `line height - font size`;
-//! - an icon (`\i[n]`) goes through the characters' path
-//!   (then): its image size times the
+//! - an icon (`\i[n]`) or image (`\img[path]`) goes
+//!   through the characters' path (then): its image size times the
 //!   `\isize` percentage (default 100) over 100, it raises the line's height
 //!   to its own, sits on the line's bottom (top at `pen y + line height -
 //!   height`), and moves the pen by its width less the letter
-//!   spacing. An icon whose image did not load is
-//!   skipped, pen and line unchanged.
+//!   spacing. An image that did not load is skipped,
+//!   pen and line unchanged.
 //!
 //! The built-in font has one 8 x 8 face. A font size draws it scaled by
 //! `size / 8` (at least 1), and fonts smaller than a glyph are laid out as
@@ -31,7 +31,7 @@
 //! scaled glyph width. Game.exe measures real fonts instead (not
 //! reproduced).
 
-use wolf_core::text_codes::{Align, ExpandedText, LayoutCode, TextSpan};
+use wolf_core::text_codes::{Align, ExpandedText, InlineImage, LayoutCode, TextSpan};
 
 use crate::font::GLYPH_SIZE;
 
@@ -42,7 +42,7 @@ pub const DEFAULT_FONT_SIZE: i32 = 8;
 /// `Game.dat`; which setting text pictures use is open): the gap between
 /// dialog lines, [`crate::dialog::LINE_HEIGHT`] less a glyph.
 pub const DEFAULT_LINE_SPACING: i32 = 2;
-/// Icon size before any `\isize`, in percent of the image.
+/// Icon and image size before any `\isize`, in percent of the image.
 pub const DEFAULT_ICON_SIZE: i32 = 100;
 /// Font sizes Game.exe accepts (version 2.20 and later, screen
 /// multiplier 1).
@@ -59,12 +59,11 @@ pub struct PlacedGlyph {
     pub scale: u32,
 }
 
-/// One icon placed by [`layout_with_icons`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PlacedIcon {
-    /// The icon number (`BasicData/icon<id>.png`).
-    pub id: u32,
-    /// Top-left of the icon, relative to the text's top-left.
+/// One icon or image placed by [`layout_with_images`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlacedImage {
+    pub image: InlineImage,
+    /// Top-left of the image, relative to the text's top-left.
     pub x: i32,
     pub y: i32,
     /// The size it is drawn at (the image's, scaled by `\isize`).
@@ -72,11 +71,11 @@ pub struct PlacedIcon {
     pub height: u32,
 }
 
-/// A text laid out: its characters, its icons and its size.
+/// A text laid out: its characters, its icons and images, and its size.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TextLayout {
     pub glyphs: Vec<PlacedGlyph>,
-    pub icons: Vec<PlacedIcon>,
+    pub images: Vec<PlacedImage>,
     pub width: u32,
     pub height: u32,
 }
@@ -98,9 +97,9 @@ struct Pen {
     font: i32,
     letter_spacing: i32,
     line_spacing: Option<i32>,
-    /// The line's height so far: its largest font or icon, or `\m`.
+    /// The line's height so far: its largest font or image, or `\m`.
     line_height: i32,
-    /// `\isize`: icons' size in percent of their image.
+    /// `\isize`: icons' and images' size in percent of their image.
     icon_size: i32,
 }
 
@@ -112,18 +111,18 @@ impl Pen {
     }
 }
 
-/// Places every character of `text`; its icons are skipped (see
-/// [`layout_with_icons`]).
+/// Places every character of `text`; its icons and images are skipped
+/// (see [`layout_with_images`]).
 pub fn layout(text: &ExpandedText) -> TextLayout {
-    layout_with_icons(text, |_| None)
+    layout_with_images(text, |_| None)
 }
 
-/// Places every character and icon of `text`. `icon_size` gives the image
-/// size of an icon, `None` when its image is missing (the icon is then
-/// skipped, as Game.exe skips icons it has no image of).
-pub fn layout_with_icons(
+/// Places every character, icon and image of `text`. `image_size` gives
+/// the size of an icon's or image's file, `None` when it is missing (the
+/// span is then skipped, as Game.exe skips images it could not load).
+pub fn layout_with_images(
     text: &ExpandedText,
-    icon_size: impl Fn(u32) -> Option<(u32, u32)>,
+    image_size: impl Fn(&InlineImage) -> Option<(u32, u32)>,
 ) -> TextLayout {
     let mut pen = Pen {
         x: 0,
@@ -135,10 +134,10 @@ pub fn layout_with_icons(
         icon_size: DEFAULT_ICON_SIZE,
     };
     let mut extents = vec![LineExtent::default(); text.lines.len()];
-    // Pen positions and the line of each character and icon, before
+    // Pen positions and the line of each character and image, before
     // alignment.
     let mut placed = Vec::new();
-    let mut placed_icons = Vec::new();
+    let mut placed_images = Vec::new();
     for (index, (line, extent)) in text.lines.iter().zip(&mut extents).enumerate() {
         if index > 0 {
             let height = if pen.line_height == 0 {
@@ -175,19 +174,17 @@ pub fn layout_with_icons(
                     }
                 }
                 TextSpan::Code(code) => apply(*code, &mut pen, extent),
-                &TextSpan::Icon(id) => {
-                    let Some(image) = icon_size(id) else {
+                TextSpan::Image(image) => {
+                    let Some(size) = image_size(image) else {
                         continue;
                     };
-                    let (width, height) = (
-                        scaled(image.0, pen.icon_size),
-                        scaled(image.1, pen.icon_size),
-                    );
+                    let (width, height) =
+                        (scaled(size.0, pen.icon_size), scaled(size.1, pen.icon_size));
                     pen.line_height = pen.line_height.max(height);
-                    placed_icons.push((
+                    placed_images.push((
                         index,
-                        PlacedIcon {
-                            id,
+                        PlacedImage {
+                            image: image.clone(),
                             x: pen.x,
                             y: pen.y.saturating_add(pen.line_height - height),
                             width: u32::try_from(width).unwrap_or(0),
@@ -226,16 +223,16 @@ pub fn layout_with_icons(
             ..glyph
         })
         .collect();
-    let icons = placed_icons
+    let images = placed_images
         .into_iter()
-        .map(|(index, icon)| PlacedIcon {
-            x: icon.x.saturating_add(shift(index)),
-            ..icon
+        .map(|(index, image)| PlacedImage {
+            x: image.x.saturating_add(shift(index)),
+            ..image
         })
         .collect();
     TextLayout {
         glyphs,
-        icons,
+        images,
         width: u32::try_from(width).unwrap_or(0),
         height: u32::try_from(height).unwrap_or(0),
     }
@@ -271,7 +268,7 @@ fn apply(code: LayoutCode, pen: &mut Pen, extent: &mut LineExtent) {
     }
 }
 
-/// `size` pixels at `percent`, as Game.exe scales icons (`size × percent /
+/// `size` pixels at `percent`, as Game.exe scales icons and images (`size × percent /
 /// 100`, toward zero). A negative percentage draws nothing here (Game.exe's
 /// negative sizes are not confirmed).
 fn scaled(size: u32, percent: i32) -> i32 {
@@ -365,10 +362,14 @@ mod tests {
         assert_eq!(positions(&text)[4..], [('x', 0, 0), ('y', 24, 10)]);
     }
 
-    /// Every icon is 12 x 12, as the Sample Game's, except icon 7 (missing).
+    /// Every icon is 12 x 12, as the Sample Game's, except icon 7 (missing);
+    /// image `face.png` is 20 x 30, other images are missing.
     fn with_icons(raw: &str) -> TextLayout {
-        let size = |id: u32| (id != 7).then_some((12, 12));
-        layout_with_icons(&expand(raw, |_, _| None), size)
+        let size = |image: &InlineImage| match image {
+            &InlineImage::Icon(id) => (id != 7).then_some((12, 12)),
+            InlineImage::File(path) => (path == "face.png").then_some((20, 30)),
+        };
+        layout_with_images(&expand(raw, |_, _| None), size)
     }
 
     #[test]
@@ -378,9 +379,9 @@ mod tests {
         let text = with_icons("A\\i[2]B\nC");
         assert_eq!(positions(&text), [('A', 0, 0), ('B', 20, 4), ('C', 0, 14)]);
         assert_eq!(
-            text.icons,
-            [PlacedIcon {
-                id: 2,
+            text.images,
+            [PlacedImage {
+                image: InlineImage::Icon(2),
                 x: 8,
                 y: 0,
                 width: 12,
@@ -391,8 +392,8 @@ mod tests {
         // Letter spacing shortens the icon's advance too; on a 16-pixel line
         // the icon sits 4 pixels down.
         let text = with_icons("\\f[16]\\-[2]A\\i[2]B");
-        assert_eq!(text.icons[0].x, 14);
-        assert_eq!(text.icons[0].y, 4);
+        assert_eq!(text.images[0].x, 14);
+        assert_eq!(text.images[0].y, 4);
         assert_eq!(text.glyphs[1].x, 24);
     }
 
@@ -400,7 +401,7 @@ mod tests {
     fn icon_size_scales_and_missing_icons_are_skipped() {
         let text = with_icons("\\isize[50]\\i[2]a\\isize[200]\\i[3]");
         let sizes: Vec<(i32, u32, u32)> = text
-            .icons
+            .images
             .iter()
             .map(|i| (i.x, i.width, i.height))
             .collect();
@@ -408,12 +409,37 @@ mod tests {
         assert_eq!(text.height, 24);
         // No image: no icon, no advance.
         let text = with_icons("a\\i[7]b");
-        assert_eq!((text.icons.len(), text.glyphs[1].x), (0, 8));
+        assert_eq!((text.images.len(), text.glyphs[1].x), (0, 8));
         // Plain layout knows no icon images.
-        assert_eq!(laid_out("a\\i[2]b").icons, []);
+        assert_eq!(laid_out("a\\i[2]b").images, []);
         // Icons are aligned with their line.
         let text = with_icons("<R>\\i[2]\nabcd");
-        assert_eq!(text.icons[0].x, 20);
+        assert_eq!(text.images[0].x, 20);
+    }
+
+    #[test]
+    fn images_are_scaled_bottom_aligned_and_advance_like_icons() {
+        // `\img` at 50 %: 10 x 15, raising the 8-pixel line to 15; "b"
+        // sits on its bottom and follows 10 pixels less the letter spacing.
+        let text = with_icons("\\-[1]a\\isize[50]\\img[face.png]b\nc");
+        assert_eq!(
+            text.images,
+            [PlacedImage {
+                image: InlineImage::File("face.png".to_owned()),
+                x: 7,
+                y: 0,
+                width: 10,
+                height: 15,
+            }]
+        );
+        assert_eq!(positions(&text), [('a', 0, 0), ('b', 16, 7), ('c', 0, 17)]);
+        // `pen_y + line_height - height`: an image after a taller font sits
+        // on that line's bottom.
+        let text = with_icons("\\f[32]A\\img[face.png]");
+        assert_eq!((text.images[0].y, text.height), (2, 32));
+        // A missing file is skipped like a missing icon.
+        let text = with_icons("a\\img[none.png]b");
+        assert_eq!((text.images.len(), text.glyphs[1].x), (0, 8));
     }
 
     #[test]

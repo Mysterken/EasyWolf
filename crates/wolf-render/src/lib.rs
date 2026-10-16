@@ -24,8 +24,10 @@ mod test_support;
 pub use camera::Camera2D;
 pub use color::Color;
 pub use dialog::{
-    ChoiceLayout, CursorLook, CursorPulse, DialogLayout, WindowSkin, WindowStyle, render_choices,
-    render_dialog, render_text_entry, wrap_text,
+    ChoiceFade, ChoiceLayout, ChoiceLook, ChoicePlacement, ContinueIconPlacement,
+    ContinueIconState, ContinueLook, CursorLook, CursorPulse, DialogLayout, WindowSkin,
+    WindowStyle, continue_icon_position, render_choices, render_dialog, render_text_entry,
+    wrap_text,
 };
 pub use entity::{
     EntityGraphic, RenderEntity, Shadow, depth_sorted, event_entities, render_entities,
@@ -33,13 +35,13 @@ pub use entity::{
 pub use error::RenderError;
 pub use font::{GLYPH_SIZE, draw_text};
 pub use framebuffer::FrameBuffer;
-pub use picture::{render_pictures, text_size};
+pub use picture::{InlineImages, render_pictures, text_size};
 pub use scene::{Scene, render_scene};
 pub use sprite::{
     SPRITE_SHEET_COLS, SPRITE_SHEET_COLS_8DIR, SPRITE_SHEET_ROWS, SheetFacing, draw_player,
     sheet_columns,
 };
-pub use text_layout::{PlacedGlyph, PlacedIcon, TextLayout};
+pub use text_layout::{PlacedGlyph, PlacedImage, TextLayout};
 pub use texture::{Rect, Texture};
 pub use tilemap::{
     AUTOTILE_ROWS, BASE_TILESET_COLUMNS, StarFilter, TileMapView, render_autotile, render_layer,

@@ -26,12 +26,12 @@
 use std::collections::HashMap;
 
 use wolf_core::picture::{Anchor, BlendMode, Corners, Picture, PictureSource, Pictures};
-use wolf_core::text_codes::ExpandedText;
+use wolf_core::text_codes::{ExpandedText, InlineImage};
 
 use crate::color::Color;
 use crate::font::draw_char_scaled;
 use crate::framebuffer::FrameBuffer;
-use crate::text_layout::{TextLayout, layout_with_icons};
+use crate::text_layout::{TextLayout, layout_with_images};
 use crate::texture::{Rect, Texture};
 
 /// Window file name of a plain rectangle.
@@ -193,20 +193,20 @@ pub const PICTURE_TEXT: Color = Color::WHITE;
 
 /// Draws every picture of `pictures` onto `dest` by ascending
 /// `(z_order, id)`, as Game.exe sorts them (the comparator ): a higher Z-order draws above, and among equal Z-orders the
-/// higher ID. Images come from `textures`, keyed by file name, and text
-/// icons from `icons`, keyed by icon number; `scroll` is the camera's
+/// higher ID. Images come from `textures`, keyed by file name, and the
+/// icons and images of texts from `images`; `scroll` is the camera's
 /// top-left, for pictures linked to the map scroll.
 pub fn render_pictures(
     dest: &mut FrameBuffer,
     pictures: &Pictures,
     textures: &HashMap<String, Texture>,
-    icons: &HashMap<u32, Texture>,
+    images: &InlineImages,
     scroll: (i32, i32),
 ) {
     let mut ordered: Vec<(i32, &Picture)> = pictures.iter().collect();
     ordered.sort_by_key(|&(id, picture)| (picture.z_order, id));
     for (_, picture) in ordered {
-        draw_picture(dest, picture, textures, icons, scroll);
+        draw_picture(dest, picture, textures, images, scroll);
     }
 }
 
@@ -215,7 +215,7 @@ pub fn draw_picture(
     dest: &mut FrameBuffer,
     picture: &Picture,
     textures: &HashMap<String, Texture>,
-    icons: &HashMap<u32, Texture>,
+    images: &InlineImages,
     scroll: (i32, i32),
 ) {
     let look = &picture.look;
@@ -292,7 +292,7 @@ pub fn draw_picture(
             }
         }
         PictureSource::Text(text) => {
-            let laid_out = layout_with_icons(text, |id| icon_size(icons, id));
+            let laid_out = layout_with_images(text, |image| image_size(images, image));
             let (w, h) = (laid_out.width, laid_out.height);
             if look.angle % FULL_TURN != 0 && w > 0 && h > 0 {
                 // Text zoom is not drawn, so the turn is unscaled as well.
@@ -303,7 +303,7 @@ pub fn draw_picture(
                 };
                 draw_rotated(
                     dest,
-                    &text_texture(&laid_out, icons),
+                    &text_texture(&laid_out, images),
                     Rect::new(0, 0, w, h),
                     turn,
                     paint,
@@ -311,36 +311,44 @@ pub fn draw_picture(
                 return;
             }
             let (dx, dy) = picture.anchor.top_left_offset(to_i32(w), to_i32(h));
-            draw_text_box(dest, &laid_out, icons, (x + dx, y + dy), paint);
+            draw_text_box(dest, &laid_out, images, (x + dx, y + dy), paint);
         }
     }
 }
 
-/// The image size of icon `id` in `icons`.
-pub fn icon_size(icons: &HashMap<u32, Texture>, id: u32) -> Option<(u32, u32)> {
-    icons.get(&id).map(|icon| (icon.width, icon.height))
+/// The loaded images of texts' icons (`\i[n]`) and images (`\img[path]`).
+pub type InlineImages = HashMap<InlineImage, Texture>;
+
+/// The size of `image` in `images`, `None` when it is not loaded.
+pub fn image_size(images: &InlineImages, image: &InlineImage) -> Option<(u32, u32)> {
+    images
+        .get(image)
+        .map(|texture| (texture.width, texture.height))
 }
 
 /// Width and height of `text` in the built-in font, as laid out
-/// ([`crate::text_layout`]), its icons sized by `icon_size` (see
-/// [`layout_with_icons`]).
-pub fn text_size(text: &ExpandedText, icon_size: impl Fn(u32) -> Option<(u32, u32)>) -> (u32, u32) {
-    let laid_out = layout_with_icons(text, icon_size);
+/// ([`crate::text_layout`]), its icons and images sized by `image_size`
+/// (see [`layout_with_images`]).
+pub fn text_size(
+    text: &ExpandedText,
+    image_size: impl Fn(&InlineImage) -> Option<(u32, u32)>,
+) -> (u32, u32) {
+    let laid_out = layout_with_images(text, image_size);
     (laid_out.width, laid_out.height)
 }
 
-/// Draws the glyphs and icons of `laid_out` with the text's top-left at
-/// `(x, y)`. Icons keep their colors; the picture's opacity, tint and blend
-/// apply to them as to its images.
+/// Draws the glyphs, icons and images of `laid_out` with the text's
+/// top-left at `(x, y)`. Icons and images keep their colors; the picture's
+/// opacity, tint and blend apply to them as to its images.
 fn draw_text_box(
     dest: &mut FrameBuffer,
     laid_out: &TextLayout,
-    icons: &HashMap<u32, Texture>,
+    images: &InlineImages,
     (x, y): (i32, i32),
     paint: Paint,
 ) {
-    for icon in &laid_out.icons {
-        if let Some(texture) = icons.get(&icon.id) {
+    for icon in &laid_out.images {
+        if let Some(texture) = images.get(&icon.image) {
             let whole = Rect::new(0, 0, texture.width, texture.height);
             let at = (x.saturating_add(icon.x), y.saturating_add(icon.y));
             draw_scaled(
@@ -373,7 +381,7 @@ fn draw_text_box(
 /// The glyphs of `laid_out` in white on a transparent image its size, for
 /// turning (`pictures.md` §12): tint, opacity and blend apply when it is
 /// drawn.
-fn text_texture(laid_out: &TextLayout, icons: &HashMap<u32, Texture>) -> Texture {
+fn text_texture(laid_out: &TextLayout, images: &InlineImages) -> Texture {
     let mut canvas = FrameBuffer::new(laid_out.width, laid_out.height);
     canvas.clear(Color::TRANSPARENT);
     let paint = Paint {
@@ -381,7 +389,7 @@ fn text_texture(laid_out: &TextLayout, icons: &HashMap<u32, Texture>) -> Texture
         tint: [0; 3],
         blend: BlendMode::Normal,
     };
-    draw_text_box(&mut canvas, laid_out, icons, (0, 0), paint);
+    draw_text_box(&mut canvas, laid_out, images, (0, 0), paint);
     Texture {
         width: canvas.width,
         height: canvas.height,
@@ -1849,7 +1857,7 @@ mod tests {
     fn text_pictures_draw_their_icons() {
         // "I", icon 2 (4 x 4 red) at half size, "I": the icon at x 8..10 on
         // the bottom of the 8-pixel line, the second "I" right after it.
-        let icons = HashMap::from([(2, solid(4, 4, Color::RED))]);
+        let icons = HashMap::from([(InlineImage::Icon(2), solid(4, 4, Color::RED))]);
         let mut pictures = Pictures::new();
         let text = expand("I\\isize[50]\\i[2]I\\i[3]", |_, _| None);
         show(&mut pictures, 1, PictureSource::Text(text), at(0, 0));
@@ -1863,7 +1871,7 @@ mod tests {
         assert_eq!(fb.get_pixel(11, 0), Some(PICTURE_TEXT));
         // Command 124's size counts the icon; icon 3 has no image.
         let text = expand("I\\i[2]\\i[3]", |_, _| None);
-        assert_eq!(text_size(&text, |id| icon_size(&icons, id)), (12, 8));
+        assert_eq!(text_size(&text, |image| image_size(&icons, image)), (12, 8));
         assert_eq!(text_size(&text, |_| None), (8, 8));
     }
 

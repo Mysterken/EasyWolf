@@ -76,7 +76,8 @@ mod tests {
     use crate::asset_loader::load_from;
     use pretty_assertions::assert_eq;
     use wolf_core::{
-        CollisionWorld, DEFAULT_WALK_TICKS, Direction, InputSnapshot, MapCollision, StepUnit,
+        CollisionWorld, DEFAULT_WALK_TICKS, Direction, InlineImage, InputSnapshot, MapCollision,
+        StepUnit,
     };
     use wolf_host::assets::SYNTHETIC_STAR_CELL;
     use wolf_host::engine::TICKS_PER_AUTOTILE_FRAME;
@@ -587,7 +588,7 @@ mod tests {
     }
 
     #[test]
-    fn choice_windows_render_over_the_message() {
+    fn choice_windows_render_where_game_exe_centers_them() {
         let mut host = synthetic_host();
         let (px, py) = (host.player.tile_x, host.player.tile_y);
         let mut prompt = EventCommand {
@@ -608,12 +609,53 @@ mod tests {
         press_action(&mut host);
         assert_eq!(host.events.message(), Some("Well?"));
         assert!(host.events.interpreter.choices().is_some());
-        host.render();
-        // Message window at y 194; the 2-row choice window ends 2 px above.
+        // Without Game.dat: centered on (10 x 32, 170) with margins of 14; "Yes" / "No" are 24 x 18, so the window is (294, 161),
+        // 52 x 46, past the screen's right edge.
         let border = wolf_render::dialog::WINDOW_OUTER;
+        host.render();
         assert_eq!(host.framebuffer.get_pixel(4, 194), Some(border));
-        assert_eq!(host.framebuffer.get_pixel(315, 191), Some(border));
-        assert_eq!(host.framebuffer.get_pixel(315, 160), Some(border));
+        // The first frames fade in (64, 128, 192), then 255.
+        assert_ne!(
+            host.framebuffer.get_pixel(294, 161),
+            Some(border),
+            "still fading in"
+        );
+        for _ in 0..3 {
+            host.step();
+        }
+        host.render();
+        assert_eq!(host.framebuffer.get_pixel(294, 161), Some(border));
+        assert_eq!(host.framebuffer.get_pixel(294, 206), Some(border));
+    }
+
+    /// The Sample Game's continue icon and window defaults:
+    /// `Text_Pause.png` (17 x 90, 6 frames) of `SysDataBase` type 10 Data 0,
+    /// and the system variables Game.exe starts with for Game.dat settings
+    /// byte 35 = 1.
+    #[test]
+    fn sample_game_continue_icon_and_window_defaults() {
+        let Some(host) = sample_host() else {
+            return;
+        };
+        let skin = &host.window_skin;
+        let pause = skin.pause.as_ref().expect("Text_Pause.png");
+        assert_eq!((pause.width, pause.height, skin.pause_frames), (17, 90, 6));
+        let vars = &host.events.world.variables;
+        let defaults: Vec<i32> = [1, 2, 3, 4, 5, 6, 14, 26, 27]
+            .iter()
+            .map(|&n| vars.system_var(n))
+            .collect();
+        assert_eq!(defaults, [-1, -1, -1, -1, 160, 68, 1, 8, 8]);
+        let at = wolf_render::continue_icon_position(
+            (320, 240),
+            (17, 15),
+            wolf_render::ContinueIconPlacement {
+                window_y: -1,
+                x: 160,
+                y: 68,
+            },
+        );
+        assert_eq!(at, (152, 225));
     }
 
     /// The Sample Game's windows: the choice window and cursor
@@ -641,23 +683,27 @@ mod tests {
             .expect("the icon showcase")
             .to_owned();
         let message = wolf_core::message::ShownMessage::new(&raw, |_, _| None);
-        host.load_icons(&message.lines);
+        host.load_images(&message.lines);
+        let icon = |id| host.inline_images.get(&InlineImage::Icon(id));
         for id in 0..10 {
-            assert_eq!(size(host.icon_textures.get(&id)), Some((12, 12)), "{id}");
+            assert_eq!(size(icon(id)), Some((12, 12)), "{id}");
         }
         // Icon 0 is drawn as its image, after "0-9 " on the first line.
-        let icons = &host.icon_textures;
-        let icon_size = |id| wolf_render::picture::icon_size(icons, id);
-        let layout = wolf_render::DialogLayout::new(320, 240, &message.lines, icon_size).unwrap();
-        let first = layout.text.icons[0];
-        assert_eq!((first.id, first.x, first.y), (0, 32, 0));
+        let images = &host.inline_images;
+        let image_size = |image: &InlineImage| wolf_render::picture::image_size(images, image);
+        let layout = wolf_render::DialogLayout::new(320, 240, &message.lines, image_size).unwrap();
+        let first = &layout.text.images[0];
+        assert_eq!(
+            (&first.image, first.x, first.y),
+            (&InlineImage::Icon(0), 32, 0)
+        );
         let mut fb = wolf_render::FrameBuffer::new(320, 240);
         let style = wolf_render::WindowStyle {
             skin: &host.window_skin,
-            icons,
+            images,
         };
-        wolf_render::render_dialog(&mut fb, &message.lines, false, style);
-        let image = &icons[&0];
+        wolf_render::render_dialog(&mut fb, &message.lines, None, style);
+        let image = &images[&InlineImage::Icon(0)];
         let origin = (layout.x + 6 + 32, layout.y + 7);
         let mut opaque = 0;
         for (index, &color) in (0u32..).zip(&image.pixels) {
