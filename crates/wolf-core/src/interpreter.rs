@@ -48,7 +48,7 @@ use crate::input::InputSnapshot;
 use crate::key_input::KeyInput;
 use crate::key_permissions::KeyPermissions;
 use crate::map_info::{CharacterLookup, MapInfo};
-use crate::message::display_text_with;
+use crate::message::{ShownMessage, display_text_with};
 use crate::parallel::NO_MAP_EVENT;
 use crate::party::Party;
 use crate::picture::{
@@ -593,10 +593,10 @@ struct RunningEvent {
     /// common event called.
     frames: Vec<Frame>,
     /// The message shown, waiting for confirm (or kept above a choice prompt).
-    message: Option<String>,
+    message: Option<ShownMessage>,
     /// A message [`EventInterpreter::answer_prompt`] closed, kept for a
     /// choice prompt that follows it.
-    closed: Option<String>,
+    closed: Option<ShownMessage>,
     choice: Option<ChoicePrompt>,
     /// Ticks left of a command 180 wait.
     wait: u32,
@@ -717,6 +717,12 @@ impl Scope<'_> {
         display_text_with(raw, |name, arg| self.value(dbs, name, arg))
     }
 
+    /// [`Self::text`] with its expanded lines, as the message window shows
+    /// it.
+    fn message(&self, raw: &str, dbs: &Databases) -> ShownMessage {
+        ShownMessage::new(raw, |name, arg| self.value(dbs, name, arg))
+    }
+
     /// `raw` with its text codes expanded, as lines (text pictures).
     fn expanded(&self, raw: &str, dbs: &Databases) -> ExpandedText {
         expand(raw, |name, arg| self.value(dbs, name, arg))
@@ -824,7 +830,13 @@ impl EventInterpreter {
 
     /// The message on screen, if any.
     pub fn message(&self) -> Option<&str> {
-        self.running.as_ref()?.message.as_deref()
+        self.shown_message().map(|message| message.text.as_str())
+    }
+
+    /// The message on screen with its expanded lines (icons and layout
+    /// codes), if any.
+    pub fn shown_message(&self) -> Option<&ShownMessage> {
+        self.running.as_ref()?.message.as_ref()
     }
 
     /// The open choice prompt, if any.
@@ -1069,8 +1081,9 @@ impl EventInterpreter {
             let supported = match command.command_type {
                 OPCODE_MESSAGE => {
                     let raw = command.str_args.first().map_or("", |s| s.as_str());
-                    let text = scope.text(raw, databases);
-                    event.message = Some(text.clone());
+                    let message = scope.message(raw, databases);
+                    let text = message.text.clone();
+                    event.message = Some(message);
                     return Some(InterpreterSignal::ShowMessage(text));
                 }
                 OPCODE_CHOICES => {

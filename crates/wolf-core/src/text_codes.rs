@@ -8,19 +8,20 @@
 //!   [`expand`]): `\v[n]`, `\s[n]`, `\sys[n]`, `\sysS[n]`, `\self[n]`,
 //!   `\cself[n]`, `\udb[a:b:c]`, `\cdb[a:b:c]`, `\sdb[a:b:c]`. They nest:
 //!   `\f[\cself[18]]` resolves `\cself[18]` first;
-//! - formatting codes, which display nothing: `\f[n]` font size, `\m[n]` line
-//!   size, `\c[n]` color, `\font[n]`, `\-[n]` letter spacing, `\mx[n]`,
+//! - formatting codes, which display no text: `\f[n]` font size, `\m[n]`
+//!   line size, `\c[n]` color, `\font[n]`, `\-[n]` letter spacing, `\mx[n]`,
 //!   `\my[n]` shifts, `\ax[n]`, `\ay[n]` positions, `\sp[n]` speed,
-//!   `\space[n]` line height, `\i[n]` / `\iS[n]` icons, `\img[..]` /
+//!   `\space[n]` line height, `\isize[n]` icon size, `\img[..]` /
 //!   `\imgS[..]` images, `\E` / `\N` borders, `\A+` / `\A-` anti-aliasing,
 //!   and the display controls `\!`, `\.`, `\^`, `\>`, `\<`;
+//! - `\i[n]` / `\iS[n]` show icon `n` (kept as [`TextSpan::Icon`]);
 //! - `\r[base,ruby]` shows its base; `\\` is a backslash;
 //! - `<L>`, `<C>`, `<R>` align the text after them (kept as
 //!   [`ExpandedText`] line alignment).
 //!
 //! The codes that place text, `\f`, `\m`, `\-`, `\space`, `\ax`, `\ay`,
-//! `\mx` and `\my`, are also kept in order among each line's
-//! [`TextSpan`]s for the renderer's layout.
+//! `\mx`, `\my` and `\isize`, are also kept in order among each line's
+//! [`TextSpan`]s for the renderer's layout, with the icons.
 //!
 //! Escapes not in the list, and value codes the caller cannot resolve, stay
 //! as written.
@@ -34,8 +35,9 @@ const VALUE_CODES: [&str; 9] = [
     "v", "s", "sys", "sysS", "self", "cself", "udb", "cdb", "sdb",
 ];
 /// Escapes that take a bracketed argument and display nothing.
-const BRACKETED_FORMATTING: [&str; 15] = [
-    "f", "m", "c", "font", "-", "mx", "my", "ax", "ay", "sp", "space", "i", "iS", "img", "imgS",
+const BRACKETED_FORMATTING: [&str; 16] = [
+    "f", "m", "c", "font", "-", "mx", "my", "ax", "ay", "sp", "space", "i", "iS", "isize", "img",
+    "imgS",
 ];
 /// Single-character escapes that display nothing.
 const BARE_FORMATTING: [char; 7] = ['.', '!', '^', '>', '<', 'E', 'N'];
@@ -44,6 +46,9 @@ const MAX_VALUE_PASSES: usize = 16;
 /// Game.exe stores pen positions and moves biased by 5000 in `0..=10000`
 /// (encoder), so they reach ±5000.
 const MAX_PEN_OFFSET: i32 = 5000;
+/// The largest icon number Game.exe draws (the editor's list
+/// gives `0` to `9999`).
+pub const MAX_ICON_ID: u32 = 9999;
 
 /// Horizontal alignment of a line of text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -74,6 +79,10 @@ pub enum LayoutCode {
     MoveX(i32),
     /// `\my[n]`: the pen moves `n` pixels down (±5000).
     MoveY(i32),
+    /// `\isize[n]`: the following icons are drawn at `n` percent of their
+    /// image size (the editor's "Change Size for \i, \iS, \img, \imgS to
+    /// X%").
+    IconSize(i32),
 }
 
 impl LayoutCode {
@@ -90,16 +99,45 @@ impl LayoutCode {
             "ay" => Self::PenY(pen),
             "mx" => Self::MoveX(pen),
             "my" => Self::MoveY(pen),
+            "isize" => Self::IconSize(value),
             _ => return None,
         })
     }
 }
 
-/// A piece of a line: text to draw, or a code placing what follows.
+/// A piece of a line: text to draw, a code placing what follows, or an
+/// icon.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TextSpan {
     Text(String),
     Code(LayoutCode),
+    /// `\i[n]` or `\iS[n]`: the image `BasicData/icon<n>.png` (`n` at
+    /// least 3 digits, `"icon%03d.png"`), placed like a
+    /// character. `\iS` only draws it without anti-aliasing (the editor's
+    /// "Show Icon Without Anti-Aliasing"), which the built-in renderer never
+    /// uses, so both are this span.
+    Icon(u32),
+}
+
+impl TextSpan {
+    /// The icon code `\name[arg]`, if it is one: its number read like
+    /// `atoi`, within `0..=`[`MAX_ICON_ID`] (Game.exe draws no other
+    /// number).
+    fn icon(name: &str, arg: &str) -> Option<Self> {
+        if !matches!(name, "i" | "iS") {
+            return None;
+        }
+        let id = u32::try_from(atoi(arg))
+            .ok()
+            .filter(|&id| id <= MAX_ICON_ID)?;
+        Some(Self::Icon(id))
+    }
+}
+
+/// The file name of icon `id`, under `Data` (`"icon%03d.png"`,
+/// in `BasicData`).
+pub fn icon_file(id: u32) -> String {
+    format!("BasicData/icon{id:03}.png")
 }
 
 /// One line of expanded text.
@@ -173,7 +211,7 @@ pub fn expand(raw: &str, value: impl Fn(&str, &str) -> Option<String>) -> Expand
             .iter()
             .filter_map(|span| match span {
                 TextSpan::Text(text) => Some(text.as_str()),
-                TextSpan::Code(_) => None,
+                TextSpan::Code(_) | TextSpan::Icon(_) => None,
             })
             .collect();
         lines.push(TextLine {
@@ -297,7 +335,8 @@ fn substitute_values(text: &str, value: &dyn Fn(&str, &str) -> Option<String>) -
     changed.then_some(out)
 }
 
-/// One line's text and layout codes; other formatting codes are dropped.
+/// One line's text, layout codes and icons; other formatting codes are
+/// dropped.
 fn parse_line(line: &str) -> Vec<TextSpan> {
     let mut spans = Vec::new();
     let mut out = String::with_capacity(line.len());
@@ -314,10 +353,13 @@ fn parse_line(line: &str) -> Vec<TextSpan> {
             Some('A') if after[1..].starts_with(['+', '-']) => &after[2..],
             _ => match bracketed(after) {
                 Some((name, arg, tail)) if BRACKETED_FORMATTING.contains(&name) => {
-                    if let Some(code) = LayoutCode::parse(name, arg) {
+                    let span = LayoutCode::parse(name, arg)
+                        .map(TextSpan::Code)
+                        .or_else(|| TextSpan::icon(name, arg));
+                    if let Some(span) = span {
                         push_text(&mut spans, &out);
                         out.clear();
-                        spans.push(TextSpan::Code(code));
+                        spans.push(span);
                     }
                     tail
                 }
@@ -520,7 +562,7 @@ mod tests {
             ]
         );
         // Other formatting codes drop out without splitting the text.
-        let line = &expand("a\\c[2]b\\mx[3]\\i[1]c", values).lines[0];
+        let line = &expand("a\\c[2]b\\mx[3]\\font[1]c", values).lines[0];
         assert_eq!(
             line.spans,
             [text_span("ab"), TextSpan::Code(MoveX(3)), text_span("c")]
@@ -536,6 +578,33 @@ mod tests {
             [TextSpan::Code(LineSize(i32::MAX))]
         );
         assert_eq!(TextLine::plain("", Align::Left).spans, []);
+    }
+
+    #[test]
+    fn icons_are_kept_among_the_spans() {
+        let text_span = |s: &str| TextSpan::Text(s.to_owned());
+        // SampleMapA's Professor: "\i[2]" before the book's name; the text
+        // leaves the icon out.
+        let line = &expand("A \\i[2]Book and \\iS[31]\\isize[50]\\i[\\v[1]]", values).lines[0];
+        assert_eq!(line.text, "A Book and ");
+        assert_eq!(
+            line.spans,
+            [
+                text_span("A "),
+                TextSpan::Icon(2),
+                text_span("Book and "),
+                TextSpan::Icon(31),
+                TextSpan::Code(LayoutCode::IconSize(50)),
+                // `\v[1]` is "V1": atoi reads 0.
+                TextSpan::Icon(0),
+            ]
+        );
+        // Numbers Game.exe does not draw display nothing.
+        let spans = |raw: &str| expand(raw, values).lines[0].spans.clone();
+        assert_eq!(spans("a\\i[10000]\\i[-1]b"), [text_span("ab")]);
+        assert_eq!(spans("\\i[9999]"), [TextSpan::Icon(MAX_ICON_ID)]);
+        assert_eq!(icon_file(2), "BasicData/icon002.png");
+        assert_eq!(icon_file(1234), "BasicData/icon1234.png");
     }
 
     #[test]
