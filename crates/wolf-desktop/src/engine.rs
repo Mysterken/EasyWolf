@@ -1273,6 +1273,55 @@ mod tests {
     }
 
     #[test]
+    fn sample_game_menu_talk_calls_its_common_event() {
+        // The Base System menu's first item, "Talk", is special menu A: CE
+        // 127 "X[Map]Start Menu" line 135 adds 500000 to C[24] (the common
+        // event ID the system settings give) and line 136 calls `[C24, 0]`.
+        let Some(mut host) = sample_host() else {
+            return;
+        };
+        for _ in 0..10 {
+            host.step();
+        }
+        let press = |host: &mut EngineHost, input: InputSnapshot| {
+            host.input = input;
+            host.step();
+            host.step();
+            host.input = InputSnapshot::default();
+            for _ in 0..40 {
+                host.step();
+            }
+        };
+        press(
+            &mut host,
+            InputSnapshot {
+                cancel: true,
+                ..InputSnapshot::default()
+            },
+        );
+        press(
+            &mut host,
+            InputSnapshot {
+                action: true,
+                ..InputSnapshot::default()
+            },
+        );
+        assert!(
+            in_common_event(&host, "Talk Command"),
+            "in {:?}",
+            call_stack(&host)
+        );
+        assert!(
+            !host.skipped.iter().any(|c| c.opcode == 210),
+            "skipped: {:?}",
+            host.skipped
+                .iter()
+                .map(|c| host.describe(c))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
     fn sample_game_half_tile_movement_is_opt_in() {
         // the Sample Game's Game.dat settings byte 8 is 0, "0.5
         // Tile". The host moves whole tiles until it opts in.

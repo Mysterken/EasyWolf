@@ -156,12 +156,12 @@ pub const OPCODE_RESERVE_EVENT: u32 = 211;
 pub const OPCODE_EVENTS_MOVE_ON: u32 = 230;
 /// Command 231, "Non-Running Events Movement OFF" (clears it).
 pub const OPCODE_EVENTS_MOVE_OFF: u32 = 231;
-/// Command 211 targets below this are map event IDs.
-const RESERVE_COMMON_BASE: i32 = 500_000;
-/// Command 211 targets from this on are relative to the running common
-/// event: `600100` is itself.
-const RESERVE_RELATIVE_BASE: i32 = 600_000;
-const RESERVE_RELATIVE_SELF: i32 = 600_100;
+/// Command 210 / 211 targets below this are map event IDs.
+const COMMON_EVENT_BASE: i32 = 500_000;
+/// Command 210 / 211 targets from this on are relative to the running
+/// common event: `600100` is itself.
+const RELATIVE_COMMON_EVENT_BASE: i32 = 600_000;
+const RELATIVE_COMMON_EVENT_SELF: i32 = 600_100;
 /// Command 160 `int_args[1]`: the frames (bits 0..16, unless a third
 /// argument gives them) and "(Wait)" (bit 16).
 const TRANSITION_FRAMES: i32 = 0xFFFF;
@@ -235,9 +235,6 @@ pub const MAX_COMMANDS_PER_RESUME: usize = 100_000;
 const FIRST_CHOICE_CASE: i32 = 2;
 /// Condition header bit adding an else case.
 const CONDITION_ELSE_FLAG: i32 = 0x10;
-/// `210 int_args[0]`: common event `id` is `500000 + id`.
-const COMMON_EVENT_CALL_BASE: i32 = 500_000;
-const COMMON_EVENT_CALL_SPAN: i32 = 100_000;
 /// Call header bit: the last argument is the return value's destination.
 const CALL_RETURN_FLAG: i32 = 0x0100_0000;
 
@@ -1293,10 +1290,10 @@ impl EventInterpreter {
                     Some(&raw) => {
                         let target = scope.get_int(raw);
                         let count = common_events.len();
-                        match reserve_target(target, frame.common_event, count) {
-                            Reservation::MapEvent(id) => start_requests.push(id),
-                            Reservation::CommonEvent(id) => *reserved_common_event = Some(id),
-                            Reservation::None => {}
+                        match event_target(target, frame.common_event, count) {
+                            EventTarget::MapEvent(id) => start_requests.push(id),
+                            EventTarget::CommonEvent(id) => *reserved_common_event = Some(id),
+                            EventTarget::None => {}
                         }
                         // Game.exe ends the event's turn after 211.
                         return None;
@@ -1389,7 +1386,7 @@ impl EventInterpreter {
                 }
                 OPCODE_CALL | OPCODE_CALL_BY_NAME => {
                     let call = (depth < MAX_CALL_DEPTH)
-                        .then(|| call_frame(command, &scope, common_events))
+                        .then(|| call_frame(command, &scope, frame.common_event, common_events))
                         .flatten();
                     let found = call.is_some();
                     event
@@ -1483,18 +1480,19 @@ impl EventInterpreter {
     }
 }
 
-/// What a command 211 asks for.
+/// The event a command 210 calls or a command 211 reserves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Reservation {
-    /// Mark this map event to start.
+enum EventTarget {
+    /// A map event: 211 marks it to start; 210 would run
+    /// its page (not emulated).
     MapEvent(u32),
-    /// Run this common event as the next main event.
+    /// A common event: 211 runs it as the next main event,
+    /// 210 calls it.
     CommonEvent(u32),
     None,
 }
 
-/// Command 211's target, already resolved as a
-/// reference, in the running interpreter whose top frame runs
+/// The target of command 211 or 210, already resolved as a reference, in the running interpreter whose top frame runs
 /// `common_event`, with `count` common events:
 /// - below 500,000: a map event ID (negative IDs name none);
 /// - 500,000 up to 600,000: common event `target % 500000`;
@@ -1502,26 +1500,27 @@ enum Reservation {
 ///   outside one): `current + target - 600100`, clamped to
 ///   `0..=count - 1` (negative first, then the last), then `% 500000`.
 ///
-/// The reservation is not checked against the common events here (Game.exe
-/// checks none at all; the runner starts it only if it exists).
-fn reserve_target(target: i32, common_event: Option<u32>, count: usize) -> Reservation {
-    if target < RESERVE_COMMON_BASE {
-        return u32::try_from(target).map_or(Reservation::None, Reservation::MapEvent);
+/// The common event is not checked against the list here: 211 checks none
+/// at all (the runner starts it only if it exists), 210 shows an error and
+/// calls nothing when it is not below `count` (→).
+fn event_target(target: i32, common_event: Option<u32>, count: usize) -> EventTarget {
+    if target < COMMON_EVENT_BASE {
+        return u32::try_from(target).map_or(EventTarget::None, EventTarget::MapEvent);
     }
-    let id = if target >= RESERVE_RELATIVE_BASE {
+    let id = if target >= RELATIVE_COMMON_EVENT_BASE {
         let current = common_event
             .and_then(|id| i32::try_from(id).ok())
             .unwrap_or(-1);
         let wanted = current
             .wrapping_add(target)
-            .wrapping_sub(RESERVE_RELATIVE_SELF)
+            .wrapping_sub(RELATIVE_COMMON_EVENT_SELF)
             .max(0);
         let last = i32::try_from(count).unwrap_or(i32::MAX).saturating_sub(1);
-        wanted.min(last).wrapping_add(RESERVE_COMMON_BASE)
+        wanted.min(last).wrapping_add(COMMON_EVENT_BASE)
     } else {
         target
     };
-    u32::try_from(id % RESERVE_COMMON_BASE).map_or(Reservation::None, Reservation::CommonEvent)
+    u32::try_from(id % COMMON_EVENT_BASE).map_or(EventTarget::None, EventTarget::CommonEvent)
 }
 
 /// Records `command`, skipped at `location` (`(common event, map event,
@@ -1609,9 +1608,13 @@ impl Call {
     }
 }
 
-/// The frame for a 210 or 300 call, or `None` when the callee is unknown.
+/// The frame for a 210 or 300 call from a frame running `common_event`, or
+/// `None` when the callee is unknown.
 ///
-/// `int_args[1]` packs the call: bits 0..4 the numeric argument count `n`,
+/// 210 names the callee by `int_args[0]`, resolved as a reference and then
+/// as [`event_target`] (Sample Game CE 127 line 136 calls `[C24, 0]` after
+/// adding 500,000 to `C[24]`; CE 75 calls itself with `600100`). Calls to
+/// map events (below 500,000) are not emulated. `int_args[1]` packs the call: bits 0..4 the numeric argument count `n`,
 /// bits 4..8 the string argument count `s`, bit `12 + j` string argument `j`
 /// given literally (in `str_args`, after the callee name for 300) rather
 /// than as a reference, and bit 24 a return destination. `int_args[2..]`
@@ -1619,14 +1622,19 @@ impl Call {
 /// literal) and the destination. Checked against the declared argument
 /// counts of every callee in the Sample Game. Numbers resolve in the
 /// caller's scope; arguments left out take the callee's defaults.
-fn call_frame(command: &EventCommand, caller: &Scope<'_>, events: &CommonEvents) -> Option<Call> {
+fn call_frame(
+    command: &EventCommand,
+    caller: &Scope<'_>,
+    common_event: Option<u32>,
+    events: &CommonEvents,
+) -> Option<Call> {
     let args = &command.int_args;
     let (callee, literal_offset) = if command.command_type == OPCODE_CALL {
-        let id = args.first()?.checked_sub(COMMON_EVENT_CALL_BASE)?;
-        if !(0..COMMON_EVENT_CALL_SPAN).contains(&id) {
+        let target = caller.get_int(*args.first()?);
+        let EventTarget::CommonEvent(id) = event_target(target, common_event, events.len()) else {
             return None;
-        }
-        (events.get(u32::try_from(id).ok()?)?, 0)
+        };
+        (events.get(id)?, 0)
     } else {
         (events.by_name(command.str_args.first()?.as_str())?, 1)
     };
@@ -2586,7 +2594,11 @@ fn apply_database_operation(
         field_index: index(2),
     };
     let op = (flags >> 4) & 0x0F;
-    match ((flags >> 12) & 0x0F, flags & 0x0F) {
+    let mode = (flags >> 12) & 0x0F;
+    if mode == 0 && [args.get(1), args.get(2)].contains(&Some(&DB_RESET)) {
+        return reset_database(&address, kind, dbs);
+    }
+    match (mode, flags & 0x0F) {
         // Read the cell into `value`.
         (1, 0) => {
             let Some(&dest) = args.get(4) else {
@@ -2632,6 +2644,28 @@ fn apply_database_operation(
         _ => return false,
     }
     true
+}
+
+/// Command 250's data or field index meaning "all" in a write.
+const DB_RESET: i32 = -2;
+
+/// A command 250 write whose data or field is `-2` (Game.exe → ): a reset to the field defaults, whatever the value,
+/// operator and field. Data `-2` resets the whole type
+/// ([`Databases::reset_variable_type`]), else field `-2` resets the row
+/// ([`Databases::reset_variable_row`]). Both act on the variable database, at the type index resolved in the database the flags
+/// name. Sample Game CE 82 line 4 `[16, -2, 47, ..]` "empties the shop's
+/// goods"; CE 144 line 11 `[10, C0, -2, ..]` clears a battle slot before
+/// filling it.
+fn reset_database(address: &DbAddress<'_>, kind: DbKind, dbs: &mut Databases) -> bool {
+    let Some(type_index) = dbs.type_index(kind, address) else {
+        return false;
+    };
+    if address.data_index == DB_RESET {
+        dbs.reset_variable_type(type_index)
+    } else {
+        dbs.data_index(kind, address)
+            .is_some_and(|row| dbs.reset_variable_row(type_index, row))
+    }
 }
 
 /// `=` or `+=` (append) on a string cell.
@@ -5247,6 +5281,41 @@ mod tests {
     }
 
     #[test]
+    fn calls_name_the_callee_by_reference_or_relative_offset() {
+        // CE n sets V[n] to 1, but CE 2, which calls its next event the way
+        // the Sample Game's CE 126 reserves CE 127: relative to itself
+        // (600100 is itself).
+        let mark = |id: u32| {
+            let var = 2_000_000 + i32::try_from(id).unwrap();
+            test_common_event(id, "", 0, 0, None, vec![command(121, &[var, 1, 0, 0])])
+        };
+        let relative = test_common_event(2, "", 0, 0, None, vec![command(210, &[600_101, 0])]);
+        let events = vec![mark(0), mark(1), relative, mark(3)];
+        // CE 127 "Start Menu" line 136: the ID is in a variable, already
+        // offset by 500000 (here V[20]).
+        let calls = [
+            command(121, &[2_000_020, 500_001, 0, 0]),
+            command(210, &[2_000_020, 0]),
+            command(210, &[500_000, 0]),
+            command(210, &[500_002, 0]),
+        ];
+        let world = run_to_end(&calls, world_with(events));
+        assert_eq!(
+            [v(&world, 0), v(&world, 1), v(&world, 2), v(&world, 3)],
+            [1, 1, 0, 1]
+        );
+    }
+
+    #[test]
+    fn calls_to_missing_or_map_events_are_skipped() {
+        let events = vec![test_common_event(3, "", 0, 0, None, Vec::new())];
+        let mut world = world_with(events);
+        // No CE 99; map event calls (below 500,000) are not emulated.
+        let calls = [command(210, &[500_099, 0]), command(210, &[-1, 0])];
+        assert_eq!(skipped_running(&mut world, &calls), [(210, 0), (210, 1)]);
+    }
+
+    #[test]
     fn common_self_variables_outlive_the_call() {
         // CE 5 counts its calls in C[20] and returns the count; C[0] is its
         // argument, refreshed by each call.
@@ -5395,11 +5464,11 @@ mod tests {
 
     fn db_world() -> EventWorld {
         EventWorld {
-            databases: crate::database::Databases {
-                variable: Some(test_database()),
-                user: Some(test_database()),
-                system: None,
-            },
+            databases: crate::database::Databases::new(
+                Some(test_database()),
+                Some(test_database()),
+                None,
+            ),
             ..EventWorld::default()
         }
     }
@@ -5448,6 +5517,40 @@ mod tests {
         world.variables.set_int(SCOPE, 2_000_009, 1);
         let world = run_to_end(&[owned(2_000_009, 0x20, 1)], world);
         assert_eq!(quantity(&world, 1), Some(Int(2)));
+    }
+
+    #[test]
+    fn database_writes_to_minus_two_reset_to_defaults() {
+        use crate::database::DbCell::Int;
+        let price = |world: &EventWorld, row| {
+            world.databases.variable.as_ref().unwrap().types[1].get_int(row, 1)
+        };
+        // CE 144 line 11 `[10, C0, -2, 0x10000, ..]`: the field is -2, so
+        // the row goes back to its defaults (Price 5); the value is unused.
+        let row = command(250, &[1, 1, -2, 0, 999]);
+        let world = run_to_end(&[row], db_world());
+        assert_eq!((price(&world, 0), price(&world, 1)), (Some(1), Some(5)));
+        // CE 82 line 4 `[16, -2, 47, 0x10000, C20]`: data -2 resets the
+        // whole type, dropping rows written past the loaded ones, whatever
+        // the field and operator (here `+=`).
+        let commands = [
+            owned(5, 0, 7),
+            command(250, &[1, -2, 1, 0x10, 999]),
+            EventCommand {
+                str_args: ["", "Owned Items"].map(WolfString::new).to_vec(),
+                ..command(250, &[4, -2, 0, 0x10000, 0])
+            },
+        ];
+        let world = run_to_end(&commands, db_world());
+        assert_eq!((price(&world, 0), price(&world, 1)), (Some(5), Some(5)));
+        assert_eq!(quantity(&world, 1), Some(Int(0)));
+        let variable = world.databases.variable.as_ref().unwrap();
+        assert_eq!(variable.types[0].data.len(), 2);
+        // A read of -2 is no reset: it reads nothing.
+        let mut world = db_world();
+        let read = command(250, &[1, 1, -2, 0x1000, 2_000_000]);
+        assert_eq!(skipped_running(&mut world, &[read]), []);
+        assert_eq!(price(&world, 1), Some(8));
     }
 
     #[test]
@@ -6268,25 +6371,25 @@ mod tests {
 
     #[test]
     fn command_211_targets() {
-        use Reservation::{CommonEvent, MapEvent};
+        use EventTarget::{CommonEvent, MapEvent};
         // Map events below 500,000; negative IDs name none.
-        assert_eq!(reserve_target(7, None, 10), MapEvent(7));
-        assert_eq!(reserve_target(-1, Some(3), 10), Reservation::None);
+        assert_eq!(event_target(7, None, 10), MapEvent(7));
+        assert_eq!(event_target(-1, Some(3), 10), EventTarget::None);
         // Common events by ID, not checked against the list.
-        assert_eq!(reserve_target(500_004, None, 10), CommonEvent(4));
-        assert_eq!(reserve_target(599_999, None, 10), CommonEvent(99_999));
+        assert_eq!(event_target(500_004, None, 10), CommonEvent(4));
+        assert_eq!(event_target(599_999, None, 10), CommonEvent(99_999));
         // Relative: 600100 is the running common event (CE 126 opens the
         // menu with 600101, its next one); clamped into the list.
-        assert_eq!(reserve_target(600_101, Some(126), 200), CommonEvent(127));
-        assert_eq!(reserve_target(600_100, Some(126), 200), CommonEvent(126));
-        assert_eq!(reserve_target(600_000, Some(5), 200), CommonEvent(0));
-        assert_eq!(reserve_target(600_150, Some(190), 200), CommonEvent(199));
+        assert_eq!(event_target(600_101, Some(126), 200), CommonEvent(127));
+        assert_eq!(event_target(600_100, Some(126), 200), CommonEvent(126));
+        assert_eq!(event_target(600_000, Some(5), 200), CommonEvent(0));
+        assert_eq!(event_target(600_150, Some(190), 200), CommonEvent(199));
         // Outside a common event the running one is -1.
-        assert_eq!(reserve_target(600_101, None, 200), CommonEvent(0));
-        assert_eq!(reserve_target(600_103, None, 200), CommonEvent(2));
+        assert_eq!(event_target(600_101, None, 200), CommonEvent(0));
+        assert_eq!(event_target(600_103, None, 200), CommonEvent(2));
         // No common events: the clamp gives -1, and `% 500000` 499999.
-        assert_eq!(reserve_target(600_101, None, 0), CommonEvent(499_999));
-        assert_eq!(reserve_target(i32::MAX, Some(1), 3), CommonEvent(2));
+        assert_eq!(event_target(600_101, None, 0), CommonEvent(499_999));
+        assert_eq!(event_target(i32::MAX, Some(1), 3), CommonEvent(2));
     }
 
     #[test]
