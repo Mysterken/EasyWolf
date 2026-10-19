@@ -321,6 +321,14 @@ impl FontEngine {
             .max(self.min_size())
     }
 
+    /// `size` as laid out in a window drawn `scale` times larger than the
+    /// logical screen: the logical size within Game.exe's sizes, times
+    /// `scale`. The UI is drawn at presentation size, so a 16-pixel font is
+    /// 32 pixels there.
+    pub fn scaled_layout_size(&self, size: i32, scale: i32) -> i32 {
+        self.layout_size(size).saturating_mul(scale.max(1))
+    }
+
     /// The font that draws `c` for `slot`: that slot's if it has the glyph,
     /// else the first loaded font that does.
     fn face(&self, slot: usize, c: char) -> Option<(usize, &Font)> {

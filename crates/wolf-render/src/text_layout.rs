@@ -207,6 +207,8 @@ struct LineExtent {
 
 /// The pen and the settings that carry from code to code.
 struct Pen {
+    /// How many times larger than the logical screen the text is drawn.
+    scale: i32,
     x: i32,
     y: i32,
     /// The font size.
@@ -249,17 +251,33 @@ pub fn layout_with_images(
     text: &ExpandedText,
     image_size: impl Fn(&InlineImage) -> Option<(u32, u32)>,
 ) -> TextLayout {
+    layout_with_images_scaled(fonts, text, image_size, 1)
+}
+
+/// [`layout_with_images`] for a window drawn `scale` times larger than the
+/// logical screen: every size in the text, the font sizes, the
+/// spacings, the pen moves, the icon and image sizes and the rubies', is
+/// `scale` times its logical pixels, and the clamp of `\f` applies to the
+/// logical size. At scale 1 it is [`layout_with_images`].
+pub fn layout_with_images_scaled(
+    fonts: &FontEngine,
+    text: &ExpandedText,
+    image_size: impl Fn(&InlineImage) -> Option<(u32, u32)>,
+    scale: u32,
+) -> TextLayout {
+    let scale = i32::try_from(scale.max(1)).unwrap_or(i32::MAX);
     let mut pen = Pen {
+        scale,
         x: 0,
         y: 0,
-        font: fonts.layout_size(fonts.base_size()),
+        font: fonts.scaled_layout_size(fonts.base_size(), scale),
         slot: 0,
         letter_spacing: 0,
         line_spacing: None,
         line_height: 0,
         icon_size: DEFAULT_ICON_SIZE,
         ruby_color: DEFAULT_RUBY_COLOR,
-        ruby_size: text.ruby_size,
+        ruby_size: text.ruby_size.saturating_mul(scale),
         style: GlyphStyle::initial(fonts),
     };
     let mut extents = vec![LineExtent::default(); text.lines.len()];
@@ -277,7 +295,9 @@ pub fn layout_with_images(
             } else {
                 pen.line_height
             };
-            let spacing = pen.line_spacing.unwrap_or(DEFAULT_LINE_SPACING);
+            let spacing = pen
+                .line_spacing
+                .unwrap_or(DEFAULT_LINE_SPACING.saturating_mul(scale));
             pen.x = 0;
             pen.y = pen.y.saturating_add(height).saturating_add(spacing);
             pen.line_height = pen.font;
@@ -351,7 +371,9 @@ pub fn layout_with_images(
                 TextSpan::Code(code) => apply(fonts, *code, &mut pen, extent),
                 &TextSpan::Format(FormatCode::Font(n)) => pen.slot = font_slot(n),
                 &TextSpan::Format(FormatCode::RubyColor(row)) => pen.ruby_color = row,
-                &TextSpan::Format(FormatCode::RubyFontSize(size)) => pen.ruby_size = size,
+                &TextSpan::Format(FormatCode::RubyFontSize(size)) => {
+                    pen.ruby_size = size.saturating_mul(scale);
+                }
                 TextSpan::Format(code) => apply_format(fonts, code, &mut pen),
                 TextSpan::Control(_) => {}
                 TextSpan::Image(image) => {
@@ -360,8 +382,10 @@ pub fn layout_with_images(
                         continue;
                     };
                     image_spans.push(image_span - 1);
-                    let (width, height) =
-                        (scaled(size.0, pen.icon_size), scaled(size.1, pen.icon_size));
+                    let (width, height) = (
+                        scaled(size.0, pen.icon_size).saturating_mul(scale),
+                        scaled(size.1, pen.icon_size).saturating_mul(scale),
+                    );
                     pen.line_height = pen.line_height.max(height);
                     placed_images.push((
                         index,
@@ -459,27 +483,33 @@ pub(crate) fn font_slot(n: i32) -> usize {
 fn apply(fonts: &FontEngine, code: LayoutCode, pen: &mut Pen, extent: &mut LineExtent) {
     match code {
         LayoutCode::FontSize(size) => {
-            pen.font = fonts.layout_size(size);
+            pen.font = fonts.scaled_layout_size(size, pen.scale);
             pen.line_height = pen.line_height.max(pen.font);
         }
-        LayoutCode::LineSize(size) => pen.line_height = fonts.layout_size(size),
-        LayoutCode::LetterSpacing(spacing) => pen.letter_spacing = spacing,
-        LayoutCode::LineSpacing(spacing) => pen.line_spacing = Some(spacing),
+        LayoutCode::LineSize(size) => {
+            pen.line_height = fonts.scaled_layout_size(size, pen.scale);
+        }
+        LayoutCode::LetterSpacing(spacing) => {
+            pen.letter_spacing = spacing.saturating_mul(pen.scale);
+        }
+        LayoutCode::LineSpacing(spacing) => {
+            pen.line_spacing = Some(spacing.saturating_mul(pen.scale));
+        }
         LayoutCode::PenX(x) => {
-            pen.x = x;
+            pen.x = x.saturating_mul(pen.scale);
             pen.record(extent);
         }
         LayoutCode::MoveX(dx) => {
-            pen.x = pen.x.saturating_add(dx);
+            pen.x = pen.x.saturating_add(dx.saturating_mul(pen.scale));
             pen.record(extent);
         }
         LayoutCode::PenY(y) => {
             pen.record(extent);
-            pen.y = y;
+            pen.y = y.saturating_mul(pen.scale);
         }
         LayoutCode::MoveY(dy) => {
             pen.record(extent);
-            pen.y = pen.y.saturating_add(dy);
+            pen.y = pen.y.saturating_add(dy.saturating_mul(pen.scale));
         }
         LayoutCode::IconSize(percent) => pen.icon_size = percent,
     }
@@ -490,7 +520,8 @@ fn apply(fonts: &FontEngine, code: LayoutCode, pen: &mut Pen, extent: &mut LineE
 fn apply_format(fonts: &FontEngine, code: &FormatCode, pen: &mut Pen) {
     match *code {
         FormatCode::FontSizeUp(delta) => {
-            pen.font = fonts.layout_size(pen.font.saturating_add(delta));
+            pen.font =
+                fonts.scaled_layout_size((pen.font / pen.scale).saturating_add(delta), pen.scale);
             pen.line_height = pen.line_height.max(pen.font);
         }
         FormatCode::Border(on) => pen.style.border_width = u8::from(on),

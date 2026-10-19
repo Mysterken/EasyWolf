@@ -63,10 +63,14 @@ const WINDOWS_SANS: [&str; 6] = [
 const SANS_ALIASES: [&str; 4] = ["Liberation Sans", "Arial", "Arimo", "Noto Sans"];
 
 /// Families that draw the kana and kanji Latin fonts lack.
-const JAPANESE_FALLBACKS: [&str; 10] = [
+const JAPANESE_FALLBACKS: [&str; 14] = [
     "Meiryo",
+    "Meiryo UI",
     "Yu Gothic",
     "MS Gothic",
+    "MS PGothic",
+    "MS UI Gothic",
+    "BIZ-UDGothic",
     "Hiragino Sans",
     "Noto Sans CJK JP",
     "Noto Sans JP",
@@ -75,6 +79,12 @@ const JAPANESE_FALLBACKS: [&str; 10] = [
     "TakaoPGothic",
     "VL Gothic",
 ];
+
+/// Where a Unix host mounts the Windows fonts: WSL puts the C: drive at
+/// `/mnt/c`, MSYS-style layouts at `/c`. They give Meiryo, MS Gothic and
+/// BIZ `UDGothic`, whose glyphs would otherwise be the 8 x 8 bitmap font's.
+#[cfg(not(target_arch = "wasm32"))]
+const HOST_WINDOWS_FONT_DIRS: [&str; 2] = ["/mnt/c/Windows/Fonts", "/c/Windows/Fonts"];
 
 /// Japanese family names the editor writes, and the names fonts give
 /// themselves (compared without spaces, in lower case, full-width
@@ -118,12 +128,23 @@ impl FontLibrary {
     }
 
     /// The fonts installed on the host: the platform's font folders and
-    /// fontconfig's.
+    /// fontconfig's, and on a Unix host the Windows fonts a mounted C:
+    /// drive holds ([`HOST_WINDOWS_FONT_DIRS`]).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn system() -> Self {
         let mut library = Self::new();
         library.db.load_system_fonts();
+        library.add_font_dirs(&HOST_WINDOWS_FONT_DIRS.map(std::path::Path::new));
         library
+    }
+
+    /// Adds the `*.ttf`, `*.otf` and `*.ttc` files found under each of
+    /// `dirs`; folders that do not exist add nothing.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn add_font_dirs(&mut self, dirs: &[&std::path::Path]) {
+        for dir in dirs.iter().filter(|dir| dir.is_dir()) {
+            self.db.load_fonts_dir(dir);
+        }
     }
 
     /// The number of faces.
@@ -486,5 +507,53 @@ mod tests {
         );
         assert_eq!(engine.font_name(0), Some("Noto Sans CJK JP"));
         assert_eq!(engine.fallback_name(), None);
+    }
+
+    #[test]
+    fn every_japanese_family_is_a_fallback_for_kana() {
+        // Nothing is named and the primary's stand-ins (Meiryo, Yu Gothic...)
+        // are absent, so no font covers kana; the fallback is the family the
+        // host has.
+        for family in ["BIZ-UDGothic", "MS PGothic", "MS UI Gothic", "Meiryo UI"] {
+            let mut engine = FontEngine::new();
+            let system = library(&[family]);
+            let assigned = assign_fonts(
+                &mut engine,
+                &names(["", "", "", ""]),
+                &FontLibrary::new(),
+                Some(&system),
+            );
+            assert_eq!(
+                assigned,
+                [FontAssignment {
+                    slot: None,
+                    family: family.to_owned()
+                }]
+            );
+            assert!(engine.covers('あ'), "{family}");
+        }
+    }
+
+    #[test]
+    fn windows_font_folders_are_probed_on_unix_hosts() {
+        // WSL mounts the C: drive at /mnt/c, MSYS-style layouts at /c.
+        assert_eq!(
+            HOST_WINDOWS_FONT_DIRS,
+            ["/mnt/c/Windows/Fonts", "/c/Windows/Fonts"]
+        );
+    }
+
+    #[test]
+    fn fonts_are_loaded_from_extra_folders_that_exist() {
+        let dir = std::env::temp_dir().join(format!("easywolf-fonts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("meiryo.ttf"), synthetic_font("Meiryo")).unwrap();
+        std::fs::write(dir.join("notes.txt"), b"not a font").unwrap();
+        let missing = dir.join("absent");
+        let mut library = FontLibrary::new();
+        library.add_font_dirs(&[missing.as_path(), dir.as_path()]);
+        assert_eq!(library.len(), 1);
+        assert_eq!(library.find("Meiryo").unwrap().family, "Meiryo");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
