@@ -9,9 +9,11 @@
 pub mod assets;
 pub mod engine;
 pub mod files;
+pub mod fonts;
 pub mod text_entry;
 
 pub use assets::{AssetLoader, LoadedGame, MapAssets};
 pub use engine::{EngineHost, TransferError, WarningSink};
 pub use files::{GameFiles, MemoryFiles};
+pub use fonts::{FontAssignment, FontFace, FontLibrary, assign_fonts, game_font_library};
 pub use text_entry::{EntryKey, TextEntry};

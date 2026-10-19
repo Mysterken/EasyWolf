@@ -1,5 +1,6 @@
 //! `EasyWolf` software renderer: tilemaps, character sprites and the camera,
-//! composited into a platform-agnostic [`FrameBuffer`].
+//! composited into a platform-agnostic [`FrameBuffer`]; text is rasterized
+//! from TrueType / OpenType fonts by [`FontEngine`].
 
 pub mod camera;
 pub mod color;
@@ -7,6 +8,7 @@ pub mod dialog;
 pub mod entity;
 pub mod error;
 pub mod font;
+pub mod font_engine;
 pub mod framebuffer;
 pub mod picture;
 pub mod scene;
@@ -18,6 +20,8 @@ pub mod tone;
 pub mod transition;
 pub mod zoom;
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_font;
 #[cfg(test)]
 mod test_support;
 
@@ -33,7 +37,8 @@ pub use entity::{
     EntityGraphic, RenderEntity, Shadow, depth_sorted, event_entities, render_entities,
 };
 pub use error::RenderError;
-pub use font::{GLYPH_SIZE, draw_text};
+pub use font::GLYPH_SIZE;
+pub use font_engine::{DEFAULT_BASE_FONT_SIZE, FONT_SLOTS, FontEngine};
 pub use framebuffer::FrameBuffer;
 pub use picture::{InlineImages, render_pictures, text_size};
 pub use scene::{Scene, render_scene};

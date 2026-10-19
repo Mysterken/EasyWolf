@@ -12,7 +12,8 @@ pub trait GameFiles: fmt::Debug {
     fn read(&self, path: &str) -> Option<Vec<u8>>;
 
     /// The paths (each starting with `dir/`) of the entries directly inside
-    /// `dir`, sorted; empty when `dir` does not exist.
+    /// `dir`, sorted; empty when `dir` does not exist. The empty `dir` is the
+    /// folder itself, its entries named without a prefix.
     fn list(&self, dir: &str) -> Vec<String>;
 }
 
@@ -69,7 +70,12 @@ impl GameFiles for MemoryFiles {
 
     /// Files directly inside `dir`, and the first level of its folders.
     fn list(&self, dir: &str) -> Vec<String> {
-        let prefix = format!("{}/", dir.trim_end_matches('/'));
+        let dir = dir.trim_end_matches('/');
+        let prefix = if dir.is_empty() {
+            String::new()
+        } else {
+            format!("{dir}/")
+        };
         let mut entries: Vec<String> = self
             .files
             .range(prefix.clone()..)
@@ -136,5 +142,14 @@ mod tests {
         );
         assert_eq!(files.list("MapData/"), files.list("MapData"));
         assert!(files.list("CharaChip").is_empty());
+    }
+
+    #[test]
+    fn memory_files_list_the_root() {
+        let mut files = MemoryFiles::new();
+        for path in ["B.ttf", "A.ttf", "MapData/C.mps", "MapData/D.mps"] {
+            files.insert(path, Vec::new());
+        }
+        assert_eq!(files.list(""), vec!["A.ttf", "B.ttf", "MapData"]);
     }
 }

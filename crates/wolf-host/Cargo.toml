@@ -8,9 +8,17 @@ rust-version.workspace = true
 wolf-core = { path = "../wolf-core" }
 wolf-parsers = { path = "../wolf-parsers" }
 wolf-render = { path = "../wolf-render" }
+# Font family lookup in game-folder and host fonts; pure Rust.
+fontdb = { version = "0.16", default-features = false, features = ["std"] }
+
+# Host fonts are read from disk (the browser has none): fontdb scans the
+# system font folders and fontconfig's configuration, in pure Rust.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+fontdb = { version = "0.16", features = ["fs", "memmap", "fontconfig"] }
 
 [dev-dependencies]
 pretty_assertions = "1.4"
+wolf-render = { path = "../wolf-render", features = ["test-support"] }
 
 [lints]
 workspace = true
