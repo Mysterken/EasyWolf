@@ -48,6 +48,10 @@ pub fn display_lines_with(
 pub struct Typewriter {
     pub speed: i32,
     pub encoding: WolfEncoding,
+    /// Game.exe's frame step (`60 / fps`, 1 at 60 frames a
+    /// second): the position advances `step × speed / 30` a frame and a
+    /// `\.` counts down by it.
+    pub frame_step: u32,
 }
 
 impl Default for Typewriter {
@@ -56,6 +60,7 @@ impl Default for Typewriter {
         Self {
             speed: DEFAULT_MESSAGE_SPEED,
             encoding: WolfEncoding::ShiftJis,
+            frame_step: 1,
         }
     }
 }
@@ -71,9 +76,6 @@ pub struct Reveal {
 
 /// The typewriter's cap on its position.
 const MAX_POSITION: f64 = 50_000_000.0;
-/// The frame step Game.exe multiplies the speed by (1 without
-/// frame skipping).
-const FRAME_STEP: f64 = 1.0;
 /// Bytes of a marker without arguments: `0x01`, its length byte, its code
 /// (`\.`, `\!`, `\^`, `\r[`: `01 02 0e`, `01 02 0f`, `01 02 10`, `01 02 09`
 /// in the table at `0xc2e000`).
@@ -299,8 +301,10 @@ pub struct ShownMessage {
     playing: Vec<SoundEffect>,
     /// The compiled text's size in bytes.
     size: u64,
-    /// `speed / 30`.
+    /// `frame_step × speed / 30`.
     step: f64,
+    /// The frames `\.`'s wait drops by a frame.
+    frame_step: u32,
     /// The typewriter's position.
     position: f64,
     /// The bytes the last draw added back.
@@ -338,7 +342,8 @@ impl ShownMessage {
             played: vec![false; sounds.len()],
             sounds,
             size,
-            step: f64::from(typewriter.speed) * FRAME_STEP / 30.0,
+            step: f64::from(typewriter.speed) * f64::from(typewriter.frame_step.max(1)) / 30.0,
+            frame_step: typewriter.frame_step.max(1),
             ..Self::default()
         };
         message.draw();
@@ -352,7 +357,8 @@ impl ShownMessage {
             self.position = (self.position + self.step).min(MAX_POSITION);
         }
         if self.wait >= 1 {
-            self.wait -= 1;
+            let step = i32::try_from(self.frame_step.max(1)).unwrap_or(i32::MAX);
+            self.wait = self.wait.saturating_sub(step).max(0);
         }
         if self.confirm {
             self.icon = true;
@@ -443,6 +449,18 @@ impl ShownMessage {
         position.saturating_add(compensated) >= size
     }
 
+    /// A `\!` holds the text until the confirm or cancel key is pressed.
+    pub fn awaits_confirm(&self) -> bool {
+        self.confirm
+    }
+
+    /// One frame of the window with a choice window open below it: the
+    /// typewriter goes on and a `\!` takes the press, but the message never
+    /// closes by itself; the choice's answer closes it.
+    pub fn update_above_choices(&mut self, pressed: bool) {
+        self.update(pressed && self.confirm);
+    }
+
     /// The continue icon shows.
     pub fn shows_continue_icon(&self) -> bool {
         self.icon
@@ -507,6 +525,7 @@ mod tests {
     const SAMPLE: Typewriter = Typewriter {
         speed: 500,
         encoding: WolfEncoding::Utf8,
+        frame_step: 1,
     };
 
     fn shown(raw: &str, typewriter: Typewriter) -> ShownMessage {
@@ -545,6 +564,7 @@ mod tests {
         let utf8 = Typewriter {
             speed: 120,
             encoding: WolfEncoding::Utf8,
+            ..Typewriter::default()
         };
         let mut kana = shown("あいう", utf8);
         let (chars, _) = chars_per_frame(&mut kana, 2);
@@ -708,6 +728,45 @@ mod tests {
         message.update(false);
         assert!(message.is_complete() && message.shows_continue_icon());
         assert!(message.update(true), "a key closes it already");
+    }
+
+    #[test]
+    fn the_frame_step_speeds_the_typewriter_and_shortens_the_pauses() {
+        //: at 30 frames a second a frame
+        // advances twice as far and a `\.` counts down twice as fast.
+        let halved = Typewriter {
+            frame_step: 2,
+            ..Typewriter::default()
+        };
+        // 4 bytes a frame become 8.
+        let (chars, _) = chars_per_frame(&mut shown("Hello, world", halved), 2);
+        assert_eq!(chars, [0, 8, 12]);
+        let mut paused = shown(r"\f[20]Pro\.fes\.sor", SAMPLE);
+        let (full, _) = chars_per_frame(&mut paused, 60);
+        let first = |chars: &[usize], n: usize| chars.iter().position(|&c| c == n);
+        // 16 frames of pause take 16 ticks at the full rate.
+        assert_eq!([first(&full, 3), first(&full, 6)], [Some(1), Some(17)]);
+        let mut paused = shown(
+            r"\f[20]Pro\.fes\.sor",
+            Typewriter {
+                frame_step: 2,
+                ..SAMPLE
+            },
+        );
+        let (half, _) = chars_per_frame(&mut paused, 60);
+        assert_eq!([first(&half, 3), first(&half, 6)], [Some(1), Some(9)]);
+        // A step of 0 acts as 1.
+        let (chars, _) = chars_per_frame(
+            &mut shown(
+                "Hello",
+                Typewriter {
+                    frame_step: 0,
+                    ..Typewriter::default()
+                },
+            ),
+            2,
+        );
+        assert_eq!(chars, [0, 4, 5]);
     }
 
     #[test]

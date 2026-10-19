@@ -93,9 +93,15 @@ impl ScreenTone {
         Some((color, u8::try_from(alpha.clamp(0, 255)).unwrap_or(u8::MAX)))
     }
 
-    /// Advances one frame (Game.exe counts by its frame-skip
-    /// divisor, 1 at full speed, not modelled).
+    /// Advances one frame at the full 60 frames a second.
     pub fn tick(&mut self) {
+        self.tick_by(1);
+    }
+
+    /// Advances one frame: the frames left drop by
+    /// `frame_step`, Game.exe's divisor (`60 / fps`).
+    pub fn tick_by(&mut self, frame_step: u32) {
+        let step = i16::try_from(frame_step.max(1)).unwrap_or(i16::MAX);
         if self.remaining >= 0 {
             let (remaining, total) = (i32::from(self.remaining), i32::from(self.total));
             for i in 0..3 {
@@ -111,11 +117,11 @@ impl ScreenTone {
             self.remaining = if self.remaining == 0 {
                 -1
             } else {
-                (self.remaining - 1).max(0)
+                self.remaining.saturating_sub(step).max(0)
             };
         }
         if self.flash_remaining > 0 {
-            self.flash_remaining -= 1;
+            self.flash_remaining = self.flash_remaining.saturating_sub(step);
         }
     }
 }
@@ -394,6 +400,38 @@ fn low16(value: i32) -> i16 {
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn tone_and_flash_count_down_by_the_frame_step() {
+        // the frames left drop by the frame step, 2 at 30 frames a second.
+        let run = |step: u32, ticks: usize| {
+            let mut tone = ScreenTone::default();
+            tone.change([200, 100, 100], 3);
+            tone.flash([100, 100, 100], 5);
+            for _ in 0..ticks {
+                tone.tick_by(step);
+            }
+            tone
+        };
+        // Four frames of change and six of flash: five and six ticks at a
+        // step of 1, three at a step of 2.
+        let (slow, fast) = (run(1, 3), run(2, 3));
+        assert_eq!(fast.offsets(), [255, 0, 0], "arrived");
+        assert_ne!(slow.offsets(), [255, 0, 0]);
+        assert_eq!(fast.flash_overlay(), None, "flash over");
+        assert!(slow.flash_overlay().is_some());
+        assert_eq!(run(1, 5).offsets(), [255, 0, 0]);
+        assert_eq!(run(1, 6).flash_overlay(), None);
+        // The change's easing is the same, only counted faster.
+        assert_eq!(run(2, 2).offsets(), run(1, 3).offsets());
+        // A step past the frames left stops at the target, not past it.
+        assert_eq!(run(60, 2).offsets(), [255, 0, 0]);
+        assert_eq!(run(1, 1), {
+            let mut once = run(0, 0);
+            once.tick();
+            once
+        });
+    }
 
     #[test]
     fn zoom_eases_from_the_value_shown() {

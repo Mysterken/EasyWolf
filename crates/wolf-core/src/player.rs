@@ -277,11 +277,18 @@ impl Player {
     /// Advances a step under way by one tick, with its walk animation.
     /// Returns true when the step arrived on its target this tick.
     pub fn advance_step(&mut self) -> bool {
+        self.advance_step_by(1)
+    }
+
+    /// [`Self::advance_step`] with the step taking `frame_step` ticks of
+    /// progress at once, Game.exe's `speed × ; the walk animation counts the same.
+    pub fn advance_step_by(&mut self, frame_step: u32) -> bool {
         if !self.is_moving {
             return false;
         }
-        self.step_progress = self.step_progress.saturating_add(1);
-        self.advance_animation();
+        let step = u8::try_from(frame_step.max(1)).unwrap_or(u8::MAX);
+        self.step_progress = self.step_progress.saturating_add(step);
+        self.advance_animation(step);
         if self.step_progress < self.step_duration {
             return false;
         }
@@ -344,8 +351,13 @@ impl Player {
     /// One frame of [`Self::walking_pose`] at rest: the walk cycle goes on
     /// (a step under way animates itself).
     pub fn tick_walking_pose(&mut self) {
+        self.tick_walking_pose_by(1);
+    }
+
+    /// [`Self::tick_walking_pose`] counting `frame_step` animation ticks.
+    pub fn tick_walking_pose_by(&mut self, frame_step: u32) {
         if self.walking_pose && !self.is_moving {
-            self.advance_animation();
+            self.advance_animation(u8::try_from(frame_step.max(1)).unwrap_or(u8::MAX));
         }
     }
 
@@ -416,8 +428,8 @@ impl Player {
     }
 
     /// Two animation frames per step, so a full cycle spans two steps.
-    fn advance_animation(&mut self) {
-        self.anim_tick = self.anim_tick.saturating_add(1);
+    fn advance_animation(&mut self, step: u8) {
+        self.anim_tick = self.anim_tick.saturating_add(step);
         if self.anim_tick >= (self.step_duration / 2).max(1) {
             self.anim_tick = 0;
             self.anim_index = (self.anim_index + 1) % ANIM_SEQUENCE.len();
@@ -509,6 +521,27 @@ mod tests {
         for _ in 0..n {
             player.tick(&input, world);
         }
+    }
+
+    #[test]
+    fn steps_advance_by_the_frame_step() {
+        //: the progress grows by `speed ×.
+        const FLOOR: u32 = 1;
+        let ground = [FLOOR; 16];
+        let m = map(4, 4, &[&ground, &[0; 16], &[u32::MAX; 16]]);
+        let t = tileset(&[(2, ALL_BLOCKED)]);
+        let world = MapCollision::new(&m, &t);
+        let mut player = Player::new(1, 1);
+        assert!(player.begin_step(Direction::Right, 8, &world));
+        assert!(!player.advance_step_by(2));
+        assert_eq!(player.step_progress, 2);
+        assert!(!player.advance_step_by(2) && !player.advance_step_by(2));
+        assert!(player.advance_step_by(2), "four ticks instead of eight");
+        assert_eq!((player.tile_x, player.is_moving), (2, false));
+        // A step of 0 acts as 1.
+        assert!(player.begin_step(Direction::Right, 8, &world));
+        assert!(!player.advance_step_by(0));
+        assert_eq!(player.step_progress, 1);
     }
 
     #[test]

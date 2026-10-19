@@ -731,6 +731,15 @@ impl RunningEvent {
         window: &ChoiceWindow<'_>,
         sounds: &mut Vec<SoundEffect>,
     ) -> bool {
+        // The window reads no keys until the message above it is all shown.
+        if window.typewriter_gate
+            && self
+                .message
+                .as_ref()
+                .is_some_and(|message| !message.is_complete())
+        {
+            return false;
+        }
         let Some(prompt) = &mut self.choice else {
             return false;
         };
@@ -760,14 +769,20 @@ struct ChoiceWindow<'a> {
     /// For system variables 17..=19, the rows of its sounds.
     variables: &'a VariableStore,
     databases: &'a Databases,
+    /// Whether the message above the window must be all shown first. Only
+    /// the frame that runs the message's typewriter ([`ChoiceWindow::of`],
+    /// [`RunningEvent::answer_prompt`]) can wait for it.
+    typewriter_gate: bool,
 }
 
 impl<'a> ChoiceWindow<'a> {
+    /// The window's own frame, after the message above it ran.
     fn of(world: &'a EventWorld) -> Self {
         Self {
             keys: (!world.choice_ignores_key_input).then_some(&world.key_permissions.key_input),
             variables: &world.variables,
             databases: &world.databases,
+            typewriter_gate: true,
         }
     }
 
@@ -919,10 +934,17 @@ impl Scope<'_> {
     /// [`Self::text`] with its expanded lines, as the message window shows
     /// it.
     /// The window's typewriter takes system variable 9 as it opens, its rubies system variable 23.
-    fn message(&self, raw: &str, dbs: &Databases, encoding: WolfEncoding) -> ShownMessage {
+    fn message(
+        &self,
+        raw: &str,
+        dbs: &Databases,
+        encoding: WolfEncoding,
+        frame_step: u32,
+    ) -> ShownMessage {
         let typewriter = Typewriter {
             speed: self.vars.system_var(SYSTEM_MESSAGE_SPEED),
             encoding,
+            frame_step,
         };
         let mut message =
             ShownMessage::new(raw, |name, arg| self.value(dbs, name, arg), typewriter);
@@ -1093,6 +1115,12 @@ impl EventInterpreter {
             return false;
         };
         if event.choice.is_some() {
+            // The message above the choices keeps typing; the window waits
+            // for it.
+            if let Some(message) = &mut event.message {
+                message.update_above_choices(input.pressed.action || input.pressed.cancel);
+                self.sounds.extend(message.take_sounds());
+            }
             return event.answer_choice(input, &ChoiceWindow::of(world), &mut self.sounds);
         }
         // The message window's frame: its typewriter goes on, a `\!` takes
@@ -1210,10 +1238,13 @@ impl EventInterpreter {
         // up if a choice follows it.
         let mut dismissed = event.closed.take();
         if event.choice.is_some() {
+            // No typewriter runs in this call (the runner's tick does, in
+            // `answer_prompt`), so there is nothing to wait for.
             let window = ChoiceWindow {
                 keys: (!*choice_ignores_key_input).then_some(&key_permissions.key_input),
                 variables,
                 databases,
+                typewriter_gate: false,
             };
             if !event.answer_choice(input, &window, &mut self.sounds) {
                 return None;
@@ -1298,8 +1329,24 @@ impl EventInterpreter {
             let supported = match command.command_type {
                 OPCODE_MESSAGE => {
                     let raw = command.str_args.first().map_or("", |s| s.as_str());
-                    let message = scope.message(raw, databases, *text_encoding);
+                    let message = scope.message(raw, databases, *text_encoding, *frame_step);
                     let text = message.text.clone();
+                    // a 101 whose next command is a 102 sets
+                    // that one up at once: the message and the
+                    // choice window are open together.
+                    if let Some(next) = commands.get(at + 1)
+                        && next.command_type == OPCODE_CHOICES
+                        && let Some(prompt) = choice_prompt(next, at + 1, &scope, databases)
+                    {
+                        frame.pc = at + 2;
+                        let signal = InterpreterSignal::ShowChoices {
+                            choices: prompt.options.clone(),
+                            cancel: prompt.cancel,
+                        };
+                        event.message = Some(message);
+                        event.choice = Some(prompt);
+                        return Some(signal);
+                    }
                     event.message = Some(message);
                     return Some(InterpreterSignal::ShowMessage(text));
                 }
@@ -5170,10 +5217,10 @@ mod tests {
     }
 
     #[test]
-    fn choices_open_under_the_message_before_them() {
+    fn choices_open_with_the_message_before_them() {
+        // the 101 sets the 102 after it up at once.
         let (mut interpreter, mut vars) = run(&innkeeper());
-        assert_eq!(interpreter.resume(NONE, &mut vars), shown("Welcome!"));
-        let signal = interpreter.resume(ControlInput::CONFIRM, &mut vars);
+        let signal = interpreter.resume(NONE, &mut vars);
         assert_eq!(
             signal,
             Some(InterpreterSignal::ShowChoices {
@@ -5184,7 +5231,7 @@ mod tests {
         assert_eq!(
             interpreter.message(),
             Some("Welcome!"),
-            "kept above the choices"
+            "shown with the choices"
         );
         assert_eq!(interpreter.choices().map(|p| p.cursor), Some(0));
         assert_eq!(interpreter.resume(NONE, &mut vars), None);
@@ -5202,12 +5249,43 @@ mod tests {
         );
     }
 
+    /// Runs the typewriter of the message above an open choice window to
+    /// its end, as the runner's ticks do.
+    fn finish_typing(interpreter: &mut EventInterpreter, world: &EventWorld) {
+        for _ in 0..100 {
+            if interpreter
+                .shown_message()
+                .is_none_or(crate::message::ShownMessage::is_complete)
+            {
+                return;
+            }
+            interpreter.answer_prompt(NONE, world);
+        }
+        panic!("the message does not finish typing");
+    }
+
+    #[test]
+    fn the_choice_window_reads_no_keys_until_the_message_is_all_shown() {
+        //.
+        let (mut interpreter, mut world) = run(&innkeeper());
+        interpreter.resume(NONE, &mut world);
+        // "Welcome!" shows 4 characters a frame.
+        assert!(!interpreter.answer_prompt(four(Direction::Down), &world));
+        assert_eq!(cursor(&interpreter), Some(0), "still typing");
+        assert!(interpreter.choices().is_some());
+        finish_typing(&mut interpreter, &world);
+        assert!(!interpreter.answer_prompt(four(Direction::Down), &world));
+        assert_eq!(cursor(&interpreter), Some(1), "typed out");
+        assert!(interpreter.answer_prompt(ControlInput::CONFIRM, &world));
+        assert!(interpreter.choices().is_none());
+        assert_eq!(interpreter.message(), None, "the answer closes it");
+    }
+
     #[test]
     fn cancel_follows_the_prompt_rule() {
         // 0x32: cancel = the second choice.
         let (mut interpreter, mut vars) = run(&innkeeper());
         interpreter.resume(NONE, &mut vars);
-        interpreter.resume(ControlInput::CONFIRM, &mut vars);
         assert_eq!(interpreter.resume(CANCEL, &mut vars), shown("Bye"));
 
         // 0x02: cancel runs the 421 case (Sample Game "Yuichi").
@@ -5266,7 +5344,7 @@ mod tests {
             world.variables.system.insert(n, row);
         }
         interpreter.resume(NONE, &mut world);
-        interpreter.resume(ControlInput::CONFIRM, &mut world);
+        finish_typing(&mut interpreter, &world);
         assert!(interpreter.choices().is_some());
         (interpreter, world)
     }
@@ -5290,7 +5368,7 @@ mod tests {
         // presses.
         let (mut interpreter, mut world) = run(&innkeeper());
         interpreter.resume(NONE, &mut world);
-        interpreter.resume(ControlInput::CONFIRM, &mut world);
+        finish_typing(&mut interpreter, &world);
         let repeated_down = four(Direction::Down);
         assert_eq!(interpreter.resume(repeated_down, &mut world), None);
         assert_eq!(cursor(&interpreter), Some(1));
@@ -5315,7 +5393,7 @@ mod tests {
         // Input" table gates up, down, confirm and cancel.
         let (mut interpreter, mut world) = run(&innkeeper());
         interpreter.resume(NONE, &mut world);
-        interpreter.resume(ControlInput::CONFIRM, &mut world);
+        finish_typing(&mut interpreter, &world);
         world.key_permissions.key_input.up = false;
         world.key_permissions.key_input.confirm = false;
         world.key_permissions.key_input.cancel = false;

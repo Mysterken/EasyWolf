@@ -225,6 +225,9 @@ pub struct RouteContext<'a, C> {
     /// being stepped to), which "Face Toward Leader" turns to.
     pub hero: HalfPoint,
     pub settings: CharacterSettings,
+    /// Game.exe's frame step (`60 / fps`): a step's progress,
+    /// a jump, a route wait and the move frequency timer count by it.
+    pub frame_step: u32,
 }
 
 /// What route commands reach beyond the map: variables, random
@@ -697,12 +700,13 @@ impl EventActor {
         host: &mut impl RouteHost,
         autonomous: bool,
     ) {
-        self.update_body();
+        let step = context.frame_step.max(1);
+        self.update_body(step);
         // a wait counted down this frame holds the forced route
         // until the next.
         let waited = self.wait > 0;
         if waited {
-            self.wait -= 1;
+            self.wait = self.wait.saturating_sub(step);
         }
         if !waited && self.at_rest() {
             self.run_forced(context, host);
@@ -741,20 +745,21 @@ impl EventActor {
         context: &RouteContext<'_, C>,
         host: &mut impl RouteHost,
     ) {
+        let step = context.frame_step.max(1);
         if self.body.is_moving {
-            if !self.body.advance_step() {
+            if !self.body.advance_step_by(step) {
                 return;
             }
             self.body.reset_animation();
         }
         if self.jump > 0 {
-            self.jump -= 1;
+            self.jump = self.jump.saturating_sub(step);
             if self.jump > 0 {
                 return;
             }
         }
         if self.wait > 0 {
-            self.wait -= 1;
+            self.wait = self.wait.saturating_sub(step);
             return;
         }
         self.run_forced(context, host);
@@ -764,18 +769,19 @@ impl EventActor {
     /// step moves on, and the move frequency timer counts up at
     /// rest and on the frame a step arrives and is
     /// 0 between tiles.
-    fn update_body(&mut self) {
+    fn update_body(&mut self, step: u32) {
+        let idle = i32::try_from(step).unwrap_or(i32::MAX);
         if self.jump > 0 {
-            self.jump -= 1;
+            self.jump = self.jump.saturating_sub(step);
         } else if self.body.is_moving {
-            if self.body.advance_step() {
+            if self.body.advance_step_by(step) {
                 self.body.reset_animation();
-                self.idle_frames = self.idle_frames.saturating_add(1);
+                self.idle_frames = self.idle_frames.saturating_add(idle);
             } else {
                 self.idle_frames = 0;
             }
         } else {
-            self.idle_frames = self.idle_frames.saturating_add(1);
+            self.idle_frames = self.idle_frames.saturating_add(idle);
         }
     }
 
@@ -1439,6 +1445,7 @@ mod tests {
             leader,
             hero: HalfPoint::of_tile(leader.0, leader.1),
             settings: CharacterSettings::default(),
+            frame_step: 1,
         }
     }
 
@@ -1525,6 +1532,38 @@ mod tests {
         run(&mut actor, &event, (8, 8), 5);
         assert!(!actor.body.is_moving);
         run(&mut actor, &event, (8, 8), 1);
+        assert!(actor.body.is_moving);
+    }
+
+    /// Ticks `actor` `ticks` times at a frame step of `frame_step`.
+    fn run_stepping(actor: &mut EventActor, event: &WolfMapEvent, frame_step: u32, ticks: usize) {
+        let (m, t) = floor();
+        let tiles = MapCollision::new(&m, &t);
+        let context = RouteContext {
+            frame_step,
+            ..context(&tiles, (8, 8))
+        };
+        for _ in 0..ticks {
+            actor.tick(&event.pages[0], &context, &mut DetachedHost, true);
+        }
+    }
+
+    #[test]
+    fn steps_and_route_waits_count_by_the_frame_step() {
+        //: at 30 frames a second a step
+        // gets twice the progress a frame and a wait drops two frames.
+        // Speed 3: 8 ticks a step at the full rate, 4 at a step of 2.
+        let (event, mut actor) = walker(1, 1, vec![cmd(2, &[])], 0);
+        run_stepping(&mut actor, &event, 2, 1 + 3);
+        assert!(actor.body.is_moving, "three of four progress ticks");
+        run_stepping(&mut actor, &event, 2, 1);
+        assert_eq!(at(&actor), (2, 1), "arrived");
+        // "Wait 5" runs the next command on the 6th frame at the full rate
+        // (above), on the 4th at a step of 2.
+        let (event, mut actor) = walker(1, 1, vec![cmd(47, &[5]), cmd(3, &[])], 0);
+        run_stepping(&mut actor, &event, 2, 3);
+        assert!(!actor.body.is_moving);
+        run_stepping(&mut actor, &event, 2, 1);
         assert!(actor.body.is_moving);
     }
 
