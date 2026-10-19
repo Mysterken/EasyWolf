@@ -840,6 +840,7 @@ mod tests {
             skin: &host.window_skin,
             images,
             fonts: &fonts,
+            scale: 1,
         };
         wolf_render::render_dialog(&mut fb, &message.lines, None, style);
         let image = &images[&InlineImage::Icon(0)];

@@ -23,7 +23,7 @@ const FONT_EXTENSIONS: [&str; 3] = ["ttf", "otf", "ttc"];
 /// Families tried for the primary font when the game's is nowhere, the
 /// ones that also draw Japanese first (provisional: what Game.exe shows
 /// without its font is not confirmed).
-const PRIMARY_FALLBACKS: [&str; 17] = [
+const PRIMARY_FALLBACKS: [&str; 19] = [
     "Meiryo",
     "Yu Gothic",
     "MS Gothic",
@@ -36,12 +36,31 @@ const PRIMARY_FALLBACKS: [&str; 17] = [
     "VL Gothic",
     "Droid Sans Fallback",
     "Segoe UI",
-    "DejaVu Sans",
     "Liberation Sans",
     "Arial",
+    "Arimo",
+    "Noto Sans",
+    "DejaVu Sans",
     "Helvetica",
     "Ubuntu",
 ];
+
+/// The Windows sans-serif families (compared by [`family_key`]) whose
+/// absence is made up by [`SANS_ALIASES`].
+const WINDOWS_SANS: [&str; 6] = [
+    "segoeui",
+    "arial",
+    "helvetica",
+    "tahoma",
+    "verdana",
+    "calibri",
+];
+
+/// Stand-ins for a missing Windows sans-serif, the ones with the same
+/// advance widths first (Liberation Sans and Arimo are metric-compatible
+/// with Arial) and the wide `DejaVu Sans` only as a last resort of the
+/// primary font's list.
+const SANS_ALIASES: [&str; 4] = ["Liberation Sans", "Arial", "Arimo", "Noto Sans"];
 
 /// Families that draw the kana and kanji Latin fonts lack.
 const JAPANESE_FALLBACKS: [&str; 10] = [
@@ -220,7 +239,12 @@ pub fn assign_fonts(
     for (slot, name) in names.iter().enumerate() {
         let found = match name.trim() {
             "" => None,
-            name => find(name),
+            name => find(name).or_else(|| {
+                WINDOWS_SANS
+                    .contains(&family_key(name).as_str())
+                    .then(|| SANS_ALIASES.iter().find_map(|family| find(family)))
+                    .flatten()
+            }),
         };
         let found = found.or_else(|| {
             (slot == 0)
@@ -344,6 +368,67 @@ mod tests {
                 .collect::<Vec<_>>(),
             [(Some(0), "Shared"), (Some(1), "Other")]
         );
+    }
+
+    #[test]
+    fn windows_sans_serifs_alias_to_metric_compatible_fonts_before_wide_ones() {
+        // DejaVu Sans is wider than Segoe UI and Arial; Liberation Sans, Arial
+        // itself, Arimo and Noto Sans match them closely.
+        let wanted = |installed: &[&str], asked: &str| {
+            let mut engine = FontEngine::new();
+            assign_fonts(
+                &mut engine,
+                &names([asked, "", "", ""]),
+                &FontLibrary::new(),
+                Some(&library(installed)),
+            );
+            engine.font_name(0).map(str::to_owned)
+        };
+        let dejavu_first = ["DejaVu Sans", "Noto Sans", "Liberation Sans"];
+        assert_eq!(
+            wanted(&dejavu_first, "Segoe UI").as_deref(),
+            Some("Liberation Sans")
+        );
+        assert_eq!(
+            wanted(&dejavu_first, "Arial").as_deref(),
+            Some("Liberation Sans")
+        );
+        assert_eq!(
+            wanted(&["DejaVu Sans", "Noto Sans"], "Segoe UI").as_deref(),
+            Some("Noto Sans")
+        );
+        assert_eq!(
+            wanted(&["DejaVu Sans", "Arimo"], "Tahoma").as_deref(),
+            Some("Arimo")
+        );
+        // An installed Segoe UI is the game's own font.
+        assert_eq!(
+            wanted(&["Liberation Sans", "Segoe UI"], "Segoe UI").as_deref(),
+            Some("Segoe UI")
+        );
+        // Other families do not alias; the stand-ins still prefer the
+        // narrow fonts to DejaVu Sans.
+        assert_eq!(
+            wanted(&["Liberation Sans"], "Comic Sans MS").as_deref(),
+            Some("Liberation Sans")
+        );
+        assert_eq!(
+            wanted(&["DejaVu Sans", "Liberation Sans"], "Comic Sans MS").as_deref(),
+            Some("Liberation Sans")
+        );
+    }
+
+    #[test]
+    fn a_named_sub_font_aliases_too() {
+        let system = library(&["DejaVu Sans", "Liberation Sans"]);
+        let mut engine = FontEngine::new();
+        assign_fonts(
+            &mut engine,
+            &names(["Segoe UI", "Arial", "", ""]),
+            &FontLibrary::new(),
+            Some(&system),
+        );
+        assert_eq!(engine.font_name(1), Some("Liberation Sans"));
     }
 
     #[test]

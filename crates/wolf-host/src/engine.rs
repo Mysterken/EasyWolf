@@ -48,6 +48,11 @@ pub const SYSTEM_CURSOR_BLEND: u32 = 22;
 /// System variable 21 "Text Shadow?": text is drawn with a one-pixel drop
 /// shadow while it is not 0.
 pub const SYSTEM_TEXT_SHADOW: u32 = 21;
+/// The windows' scale over a small game's scene ([`EngineHost::use_high_res_ui`]).
+pub const HIGH_RES_UI_SCALE: u32 = 2;
+/// The largest game [`EngineHost::use_high_res_ui`] enlarges.
+const SMALL_GAME_WIDTH: u32 = 320;
+const SMALL_GAME_HEIGHT: u32 = 240;
 
 /// Where [`EngineHost`] sends its warnings (skipped commands, missing
 /// images, failed transfers), one message at a time, without the
@@ -234,6 +239,12 @@ pub struct EngineHost {
     /// The game's "Default Character Movement Unit" (Game.dat settings
     /// byte 8), run only after [`Self::use_game_step_unit`].
     game_step_unit: StepUnit,
+    /// How many times larger than the scene the windows and their text are
+    /// drawn (1: on the scene itself); see [`Self::use_high_res_ui`].
+    ui_scale: u32,
+    /// The scene enlarged [`Self::ui_scale`] times with the windows drawn
+    /// over it; unused while that is 1.
+    presentation: FrameBuffer,
     /// The fonts text is measured and drawn with; shared with the
     /// picture metrics, which lay texts out as the renderer draws them.
     pub fonts: Rc<RefCell<FontEngine>>,
@@ -291,6 +302,8 @@ impl EngineHost {
             fonts: Rc::new(RefCell::new(
                 FontEngine::new().with_base_size(loaded.fonts.base_size),
             )),
+            ui_scale: 1,
+            presentation: FrameBuffer::new(0, 0),
             font_names: loaded.fonts.names,
             game_fonts: FontLibrary::new(),
             system_fonts: None,
@@ -317,6 +330,9 @@ impl EngineHost {
         }));
         if let Some(files) = host.files.as_deref() {
             host.window_skin = load_window_skin(files, &host.events.world.databases);
+            host.fonts
+                .borrow_mut()
+                .set_palette(host.window_skin.text_colors.clone());
             host.game_fonts = game_font_library(files);
             host.assign_fonts();
         }
@@ -830,19 +846,61 @@ impl EngineHost {
         }
     }
 
+    /// Draws the windows at [`HIGH_RES_UI_SCALE`] times the scene's size
+    /// when the game is no larger than 320 x 240: `Game.exe` blits the
+    /// 320 x 240 scene 2x to its 640 x 480 back buffer and
+    /// draws the message and choice windows and their text there, at the
+    /// window's resolution, so 16-pixel text stays 16 pixels
+    /// instead of becoming 32 blocky ones. Larger games keep one scale.
+    pub fn use_high_res_ui(&mut self) {
+        let small = self.framebuffer.width <= SMALL_GAME_WIDTH
+            && self.framebuffer.height <= SMALL_GAME_HEIGHT;
+        self.set_ui_scale(if small { HIGH_RES_UI_SCALE } else { 1 });
+    }
+
+    /// Draws the windows `scale` times larger than the scene (at least 1);
+    /// [`Self::presentation`] is the frame to show.
+    pub fn set_ui_scale(&mut self, scale: u32) {
+        self.ui_scale = scale.max(1);
+    }
+
+    /// The frame to show: the scene with the windows drawn at their
+    /// resolution ([`Self::framebuffer`] itself at scale 1).
+    pub fn presentation(&self) -> &FrameBuffer {
+        if self.ui_scale > 1 {
+            &self.presentation
+        } else {
+            &self.framebuffer
+        }
+    }
+
     /// Composites the current state into [`EngineHost::framebuffer`]: the
     /// map's events as shown by their active page, and the player, which is
     /// drawn over events on its own row, shaken (commands 280 and 290),
     /// zoomed and toned; then the
     /// pictures, in ascending ID; then the screen flash (command 151 bit
-    /// 24); then the message and choice windows, if any.
+    /// 24); then the message and choice windows, if any, on
+    /// [`Self::presentation`].
     pub fn render(&mut self) {
+        let windows = self.render_scene();
+        if self.ui_scale > 1 {
+            self.framebuffer
+                .upscale_into(self.ui_scale, &mut self.presentation);
+        }
+        if windows {
+            self.render_windows();
+        }
+    }
+
+    /// The scene without the windows. `false` when nothing is to be drawn
+    /// over it: a frozen screen, or a transition's first run.
+    fn render_scene(&mut self) -> bool {
         // A frozen screen is not drawn: the frame kept shows.
         if self.events.world.screen_transition.frozen
             && let Some(frozen) = &self.frozen_frame
         {
             self.framebuffer.clone_from(frozen);
-            return;
+            return false;
         }
         // Command 130 mode 2's first run: nothing but the
         // transition, over the cleared screen (the engine's clear color;
@@ -850,7 +908,7 @@ impl EngineHost {
         if self.events.world.screen_transition.hides_scene() {
             self.framebuffer.clear(self.clear_color);
             self.draw_transition();
-            return;
+            return false;
         }
         let events = &self.events;
         let mut entities = event_entities(
@@ -901,7 +959,7 @@ impl EngineHost {
         );
         self.fonts
             .borrow_mut()
-            .set_text_shadow(self.system_var(SYSTEM_TEXT_SHADOW) != 0);
+            .set_shadow_variable(self.system_var(SYSTEM_TEXT_SHADOW));
         // Not borrowed from `self`, which the transition drawing needs.
         let font_engine = Rc::clone(&self.fonts);
         let fonts = font_engine.borrow();
@@ -925,15 +983,35 @@ impl EngineHost {
             apply_screen_flash(&mut self.framebuffer, color, alpha);
         }
         self.draw_transition();
+        true
+    }
+
+    /// The message and choice windows and the input box, over the frame
+    /// shown.
+    fn render_windows(&mut self) {
+        let scale = self.ui_scale;
+        let mut target = std::mem::replace(
+            if scale > 1 {
+                &mut self.presentation
+            } else {
+                &mut self.framebuffer
+            },
+            FrameBuffer::new(0, 0),
+        );
+        // Not borrowed from `self`, which the window looks need.
+        let font_engine = Rc::clone(&self.fonts);
+        let fonts = font_engine.borrow();
         let look = self.choice_look();
-        let placement = self.choice_placement();
-        let continue_look = self.continue_look();
+        let placement = self.choice_placement().scaled(scale);
+        let mut continue_look = self.continue_look();
+        continue_look.placement = continue_look.placement.scaled(scale);
         let message = self.events.shown_message();
         let choices = self.events.interpreter.choices();
         let style = WindowStyle {
             skin: &self.window_skin,
             images: &self.inline_images,
             fonts: &fonts,
+            scale,
         };
         if let Some(message) = message {
             // The continue icon shows while the message is alone: from a `\!` or from when all is
@@ -944,7 +1022,7 @@ impl EngineHost {
             let waiting = (blink && choices.is_none() && message.shows_continue_icon())
                 .then_some(continue_look);
             render_message(
-                &mut self.framebuffer,
+                &mut target,
                 &message.lines,
                 Some(message.reveal()),
                 waiting,
@@ -953,7 +1031,7 @@ impl EngineHost {
         }
         if let Some(prompt) = choices {
             render_choices(
-                &mut self.framebuffer,
+                &mut target,
                 &prompt.options,
                 prompt.cursor,
                 placement,
@@ -969,15 +1047,22 @@ impl EngineHost {
             };
             let blink = (self.tick_count / TICKS_PER_INDICATOR_BLINK).is_multiple_of(2);
             render_text_entry(
-                &mut self.framebuffer,
+                &mut target,
                 &fonts,
                 hint,
                 entry.text(),
                 entry.cursor(),
                 blink,
                 &self.window_skin,
+                scale,
             );
         }
+        drop(fonts);
+        *(if scale > 1 {
+            &mut self.presentation
+        } else {
+            &mut self.framebuffer
+        }) = target;
     }
 
     /// Centers the camera on the middle of the player's tile.
@@ -998,6 +1083,7 @@ mod tests {
     use super::*;
     use crate::files::MemoryFiles;
     use pretty_assertions::assert_eq;
+    use wolf_core::TextInputRequest;
 
     #[test]
     fn synthetic_games_run_without_files() {
@@ -1108,6 +1194,50 @@ mod tests {
         assert!(
             warnings[1].starts_with("font slot 0 not loaded"),
             "{warnings:?}"
+        );
+    }
+
+    #[test]
+    fn the_scene_is_upscaled_and_the_ui_drawn_at_presentation_size() {
+        let mut host = EngineHost::new(AssetLoader::load_from(None));
+        host.text_entry = Some(TextEntry::new(&TextInputRequest {
+            max_chars: 8,
+            initial: None,
+            cancellable: true,
+        }));
+        host.render();
+        assert_eq!(
+            host.presentation(),
+            &host.framebuffer,
+            "no upscale by default"
+        );
+
+        host.use_high_res_ui();
+        host.render();
+        let (scene, shown) = (&host.framebuffer, host.presentation());
+        assert_eq!((scene.width, scene.height), (320, 240));
+        assert_eq!((shown.width, shown.height), (640, 480));
+        // The scene is enlarged 2x, nearest neighbor, above the windows.
+        for (x, y) in [(0, 0), (160, 100), (319, 3)] {
+            let pixel = scene.get_pixel(x, y);
+            assert_eq!(shown.get_pixel(2 * x, 2 * y), pixel);
+            assert_eq!(shown.get_pixel(2 * x + 1, 2 * y + 1), pixel);
+        }
+        // The input box is at presentation resolution: the outer frame is
+        // 8 pixels in from the edges, and the scene itself has none.
+        let height = 2 * 18 + 2 * 12;
+        let top = 480 - 8 - height;
+        assert_eq!(
+            shown.get_pixel(8, top),
+            Some(wolf_render::dialog::WINDOW_OUTER)
+        );
+        assert_eq!(
+            shown.get_pixel(631, top),
+            Some(wolf_render::dialog::WINDOW_OUTER)
+        );
+        assert_ne!(
+            scene.get_pixel(4, 194),
+            Some(wolf_render::dialog::WINDOW_OUTER)
         );
     }
 

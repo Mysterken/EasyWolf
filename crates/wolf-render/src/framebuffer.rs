@@ -46,6 +46,28 @@ impl FrameBuffer {
         self.index(x, y).and_then(|i| self.pixels.get(i)).copied()
     }
 
+    /// Writes this buffer to `dest` enlarged `factor` times (nearest
+    /// neighbor), resizing `dest` to fit and reusing its allocation.
+    pub fn upscale_into(&self, factor: u32, dest: &mut FrameBuffer) {
+        let factor = factor.max(1);
+        let scale = factor as usize;
+        let (width, height) = (self.width as usize, self.height as usize);
+        dest.width = self.width.saturating_mul(factor);
+        dest.height = self.height.saturating_mul(factor);
+        dest.pixels.clear();
+        dest.pixels.reserve(width * height * scale * scale);
+        for row in self.pixels.chunks_exact(width.max(1)).take(height) {
+            let start = dest.pixels.len();
+            for &pixel in row {
+                dest.pixels.extend(std::iter::repeat_n(pixel, scale));
+            }
+            let end = dest.pixels.len();
+            for _ in 1..scale {
+                dest.pixels.extend_from_within(start..end);
+            }
+        }
+    }
+
     /// Pixels packed as `0xAARRGGBB`, for desktop window presentation.
     pub fn to_argb_u32_vec(&self) -> Vec<u32> {
         self.pixels.iter().map(|c| c.to_u32_argb()).collect()
@@ -80,6 +102,31 @@ mod tests {
         assert_eq!((fb.width, fb.height, fb.pixels.len()), (4, 3, 12));
         assert!(fb.pixels.iter().all(|&p| p == Color::BLACK));
         assert_eq!(FrameBuffer::new(0, 5).pixels.len(), 0);
+    }
+
+    #[test]
+    fn upscaling_repeats_each_pixel_into_a_square() {
+        let mut src = FrameBuffer::new(2, 1);
+        src.set_pixel(1, 0, Color::RED);
+        let mut dest = FrameBuffer::new(0, 0);
+        src.upscale_into(2, &mut dest);
+        assert_eq!((dest.width, dest.height), (4, 2));
+        assert_eq!(
+            dest.pixels,
+            [
+                Color::BLACK,
+                Color::BLACK,
+                Color::RED,
+                Color::RED,
+                Color::BLACK,
+                Color::BLACK,
+                Color::RED,
+                Color::RED,
+            ]
+        );
+        // Factor 1 is a copy, and 0 counts as 1.
+        src.upscale_into(0, &mut dest);
+        assert_eq!(dest, src);
     }
 
     #[test]
