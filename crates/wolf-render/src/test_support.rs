@@ -6,6 +6,8 @@ use wolf_parsers::tileset::passability::STAR_ABOVE;
 use wolf_parsers::{WolfMap, WolfString, WolfTileSet};
 
 use crate::color::Color;
+use crate::font_engine::FontEngine;
+pub use crate::test_font::synthetic_font;
 use crate::texture::Texture;
 use crate::tilemap::{AUTOTILE_ROWS, BASE_TILESET_COLUMNS};
 
@@ -122,4 +124,22 @@ pub fn test_event(id: u32, x: i32, y: i32, pages: Vec<WolfEventPage>) -> WolfMap
         y,
         pages,
     }
+}
+
+/// The built-in bitmap font with 8-pixel text: the 8 x 8 glyph cells most
+/// pixel-exact tests were written for, before fonts and the 16-pixel base
+/// size.
+pub fn bitmap_fonts() -> FontEngine {
+    FontEngine::new().with_base_size(8)
+}
+
+/// [`synthetic_font`] as the primary font and first sub-font, at the Sample
+/// Game's base size, 16.
+pub fn vector_fonts() -> FontEngine {
+    let mut fonts = FontEngine::new();
+    fonts
+        .load_font_bytes(0, &synthetic_font("Primary"))
+        .unwrap();
+    fonts.load_font_bytes(1, &synthetic_font("Sub")).unwrap();
+    fonts
 }

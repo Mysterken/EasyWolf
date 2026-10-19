@@ -15,6 +15,13 @@
   it is fetched once the game runs. Audio starts on the first key, click
   or touch, as browsers require.
 
+  Text is drawn from TrueType / OpenType fonts. The font files in the
+  game's Data folder are used for the families Game.dat names; when the
+  game brings none for its primary font, Noto Sans JP (SIL Open Font
+  License, from jsDelivr) is fetched in the background, or the font
+  `?font=URL` names (`?font=` for none: the built-in bitmap font). Text
+  appears in the bitmap font until the font has loaded.
+
   On touch screens a gamepad overlays the game: a D-pad (left) and Z
   (confirm), X (cancel / menu), C (sub) and Shift (dash) on the right.
 
@@ -203,6 +210,11 @@
     const PARALLEL_FETCHES = 16;
     /** The SoundFont's URL; empty for none. */
     const soundfontUrl = params.get("soundfont") ?? new URL("soundfont.sf2", gameUrl).href;
+    /** The font fetched for games with no font of their own: Noto Sans JP
+        Regular, a Latin and Japanese OpenType font, pinned to a commit of
+        the Noto CJK repository; empty for none. */
+    const fontUrl = params.get("font")
+      ?? "https://cdn.jsdelivr.net/gh/notofonts/noto-cjk@f8d157532fbfaeda587e826d4cd5b21a49186f7c/Sans/SubsetOTF/JP/NotoSansJP-Regular.otf";
     /** Touches nearer the D-pad's center than this share of its width
         press no direction. */
     const DPAD_DEAD_ZONE = 0.12;
@@ -254,6 +266,21 @@
       } catch (error) {
         console.info(`EasyWolf: no SoundFont at ${url} (${error.message ?? error})`);
         runner.no_soundfont();
+      }
+    }
+
+    /** Fetches the primary font in the background unless the game's files
+        gave one; text is in the built-in bitmap font until it arrives. */
+    async function loadFont(runner) {
+      if (fontUrl === "" || runner.has_font(0)) return;
+      const url = new URL(fontUrl, location.href);
+      try {
+        const response = await fetch(url);
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        runner.set_font(0, new Uint8Array(await response.arrayBuffer()));
+        console.info(`EasyWolf: font ${url} loaded`);
+      } catch (error) {
+        console.info(`EasyWolf: no font at ${url} (${error.message ?? error}); using the bitmap font`);
       }
     }
 
@@ -326,6 +353,7 @@
       const runner = game.start("wolf-canvas");
       status.hidden = true;
       attachTouchPad(runner);
+      loadFont(runner);
       if (files.length === 0) runner.no_soundfont();
       else loadSoundFont(runner);
     } catch (error) {

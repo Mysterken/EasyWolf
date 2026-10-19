@@ -70,6 +70,40 @@ pub fn desktop_host(loaded: LoadedGame, data_dir: Option<&Path>) -> EngineHost {
     host
 }
 
+/// The font files (`*.ttf`, `*.otf`, `*.ttc`) directly inside `dir`, with
+/// their bytes, in path order.
+fn font_files_in(dir: &Path) -> Vec<Vec<u8>> {
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension().is_some_and(|extension| {
+                ["ttf", "otf", "ttc"]
+                    .iter()
+                    .any(|known| extension.eq_ignore_ascii_case(known))
+            })
+        })
+        .collect();
+    paths.sort();
+    paths
+        .into_iter()
+        .filter_map(|path| std::fs::read(path).ok())
+        .collect()
+}
+
+/// Gives `host` the fonts around the game, as Game.exe registers them: the
+/// font files in the game folder (the parent of `Data`; the `Data` folder's
+/// own are already loaded), then the installed ones for the families the
+/// game names.
+pub fn load_fonts(host: &mut EngineHost, data_dir: Option<&Path>) {
+    if let Some(game_dir) = data_dir.and_then(Path::parent) {
+        host.add_game_fonts(font_files_in(game_dir));
+    }
+    host.use_system_fonts();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -392,9 +426,11 @@ mod tests {
             "system string 68 mirrors the box"
         );
         host.render();
-        let line_y = host.framebuffer.height - 4 - (2 * 10 + 12) + 6 + 10 + 3;
+        // 16-pixel text (the base size without Game.dat), 18 a line: the
+        // second line of the box, four 16-pixel glyphs in.
+        let line_y = host.framebuffer.height - 4 - (2 * 18 + 12) + 6 + 18 + 3;
         assert_eq!(
-            host.framebuffer.get_pixel(4 + 6 + 4 * 8, line_y),
+            host.framebuffer.get_pixel(4 + 6 + 4 * 16, line_y),
             Some(wolf_render::dialog::DIALOG_TEXT),
             "the cursor after \"Taro\""
         );
@@ -693,14 +729,16 @@ mod tests {
         press_action(&mut host);
         assert_eq!(host.events.message(), Some("Well?"));
         assert!(host.events.interpreter.choices().is_some());
-        // Without Game.dat: centered on (10 x 32, 170) with margins of 14; "Yes" / "No" are 24 x 18, so the window is (294, 161),
-        // 52 x 46, past the screen's right edge.
+        // Without Game.dat: centered on (10 x 32, 170) with margins of 14; in 16-pixel text "Yes" / "No" are 48 x 34 (rows 18
+        // apart), so the window is (282, 153), 76 x 62, past the screen's
+        // right edge.
         let border = wolf_render::dialog::WINDOW_OUTER;
         host.render();
-        assert_eq!(host.framebuffer.get_pixel(4, 194), Some(border));
+        // The message window: three 18-pixel lines and 6 of padding.
+        assert_eq!(host.framebuffer.get_pixel(4, 170), Some(border));
         // The first frames fade in (64, 128, 192), then 255.
         assert_ne!(
-            host.framebuffer.get_pixel(294, 161),
+            host.framebuffer.get_pixel(282, 153),
             Some(border),
             "still fading in"
         );
@@ -708,8 +746,8 @@ mod tests {
             host.step();
         }
         host.render();
-        assert_eq!(host.framebuffer.get_pixel(294, 161), Some(border));
-        assert_eq!(host.framebuffer.get_pixel(294, 206), Some(border));
+        assert_eq!(host.framebuffer.get_pixel(282, 153), Some(border));
+        assert_eq!(host.framebuffer.get_pixel(282, 214), Some(border));
     }
 
     /// The Sample Game's continue icon and window defaults:
@@ -784,20 +822,28 @@ mod tests {
         // Icon 0 is drawn as its image, after "0-9 " on the first line.
         let images = &host.inline_images;
         let image_size = |image: &InlineImage| wolf_render::picture::image_size(images, image);
-        let layout = wolf_render::DialogLayout::new(320, 240, &message.lines, image_size).unwrap();
+        let fonts = host.fonts.borrow();
+        let layout =
+            wolf_render::DialogLayout::new(&fonts, 320, 240, &message.lines, image_size).unwrap();
         let first = &layout.text.images[0];
+        // After "0-9 " in the base size, on the bottom of the line that the
+        // 12-pixel icon is shorter than.
+        let size = fonts.base_size();
+        let before = u32::try_from(fonts.text_width(0, "0-9 ", size)).unwrap();
+        let lift = u32::try_from((size - 12).max(0)).unwrap();
         assert_eq!(
-            (&first.image, first.x, first.y),
-            (&InlineImage::Icon(0), 32, 0)
+            (&first.image, first.x.unsigned_abs(), first.y.unsigned_abs()),
+            (&InlineImage::Icon(0), before, lift)
         );
         let mut fb = wolf_render::FrameBuffer::new(320, 240);
         let style = wolf_render::WindowStyle {
             skin: &host.window_skin,
             images,
+            fonts: &fonts,
         };
         wolf_render::render_dialog(&mut fb, &message.lines, None, style);
         let image = &images[&InlineImage::Icon(0)];
-        let origin = (layout.x + 6 + 32, layout.y + 7);
+        let origin = (layout.x + 6 + before, layout.y + 7 + lift);
         let mut opaque = 0;
         for (index, &color) in (0u32..).zip(&image.pixels) {
             let (x, y) = (index % 12, index / 12);
@@ -2183,5 +2229,28 @@ mod tests {
                 .get(wolf_core::DbKind::Variable, &hp_addr),
             Some(wolf_core::DbCell::Int(60))
         );
+    }
+
+    #[test]
+    fn font_files_come_from_the_game_folder_by_extension() {
+        let dir = std::env::temp_dir().join(format!("easywolf-fonts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Sub")).unwrap();
+        for (name, bytes) in [
+            ("B.TTF", &b"b"[..]),
+            ("a.otf", b"a"),
+            ("c.ttc", b"c"),
+            ("d.fnt", b"d"),
+            ("notes.txt", b"n"),
+            ("Sub/e.ttf", b"e"),
+        ] {
+            std::fs::write(dir.join(name), bytes).unwrap();
+        }
+        assert_eq!(
+            font_files_in(&dir),
+            [b"b".to_vec(), b"a".to_vec(), b"c".to_vec()]
+        );
+        assert!(font_files_in(&dir.join("missing")).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

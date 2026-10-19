@@ -73,6 +73,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let title = loaded.title.clone();
     let fps = loaded.fps;
     let mut host = engine::desktop_host(loaded, data_dir.as_deref());
+    engine::load_fonts(&mut host, data_dir.as_deref());
+    println!("  Fonts:       {}", fonts_summary(&host));
     // A new run rolls new numbers; tests keep the default seed.
     let seed = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -103,4 +105,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut app = DesktopApp::new(host, title, fps, DEFAULT_SCALE);
     EventLoop::new()?.run_app(&mut app)?;
     Ok(())
+}
+
+/// The fonts text is drawn with, for the boot log: each slot's family, the
+/// fallback's, or the built-in bitmap font when none was found.
+fn fonts_summary(host: &wolf_host::EngineHost) -> String {
+    let fonts = host.fonts.borrow();
+    let mut loaded: Vec<String> = fonts
+        .loaded_slots()
+        .into_iter()
+        .map(|slot| format!("{slot}: {}", fonts.font_name(slot).unwrap_or("?")))
+        .collect();
+    if let Some(name) = fonts.fallback_name() {
+        loaded.push(format!("fallback: {name}"));
+    }
+    if loaded.is_empty() {
+        format!(
+            "none found for \"{}\" (built-in bitmap font)",
+            host.font_name(0)
+        )
+    } else {
+        loaded.join(", ")
+    }
 }

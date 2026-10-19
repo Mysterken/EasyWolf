@@ -72,7 +72,14 @@ impl GameFiles for DirFiles {
             .into_iter()
             .flatten()
             .flatten()
-            .map(|entry| format!("{dir}/{}", entry.file_name().to_string_lossy()))
+            .map(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if dir.is_empty() {
+                    name
+                } else {
+                    format!("{dir}/{name}")
+                }
+            })
             .collect();
         entries.sort();
         entries
@@ -102,6 +109,10 @@ mod tests {
         );
         assert!(maps.is_sorted());
         assert!(files.list("NoSuchFolder").is_empty());
+        // The empty folder is the Data folder itself.
+        let root = files.list("");
+        assert!(root.contains(&"MapData".to_owned()), "{root:?}");
+        assert!(root.iter().all(|path| !path.starts_with('/')));
         assert!(files.read("BasicData/Game.dat").is_some());
         assert_eq!(files.read("BasicData/Missing.dat"), None);
     }

@@ -22,10 +22,11 @@ use wolf_core::{
 use wolf_parsers::{WolfMap, WolfTileSet};
 use wolf_render::{
     Camera2D, ChoiceFade, ChoiceLook, ChoicePlacement, Color, ContinueIconPlacement,
-    ContinueIconState, ContinueLook, CursorLook, CursorPulse, FrameBuffer, InlineImages,
-    RenderEntity, Scene, Shadow, Texture, TileMapView, WindowSkin, WindowStyle, apply_map_zoom,
-    apply_rule_transition, apply_screen_flash, apply_screen_tone, apply_transition, event_entities,
-    render_choices, render_message, render_pictures, render_scene, render_text_entry,
+    ContinueIconState, ContinueLook, CursorLook, CursorPulse, FONT_SLOTS, FontEngine, FrameBuffer,
+    InlineImages, RenderEntity, Scene, Shadow, Texture, TileMapView, WindowSkin, WindowStyle,
+    apply_map_zoom, apply_rule_transition, apply_screen_flash, apply_screen_tone, apply_transition,
+    event_entities, render_choices, render_message, render_pictures, render_scene,
+    render_text_entry,
 };
 
 use crate::assets::{
@@ -33,6 +34,7 @@ use crate::assets::{
     load_shadow_textures, load_window_skin,
 };
 use crate::files::GameFiles;
+use crate::fonts::{FontLibrary, assign_fonts, game_font_library};
 use crate::text_entry::{EntryKey, TextEntry};
 
 /// Simulation ticks each autotile animation frame is shown for.
@@ -43,6 +45,9 @@ pub const TICKS_PER_INDICATOR_BLINK: u64 = 30;
 /// (stores it clamped to `0..=3`; the choice
 /// window adds the cursor when it is not 0).
 pub const SYSTEM_CURSOR_BLEND: u32 = 22;
+/// System variable 21 "Text Shadow?": text is drawn with a one-pixel drop
+/// shadow while it is not 0.
+pub const SYSTEM_TEXT_SHADOW: u32 = 21;
 
 /// Where [`EngineHost`] sends its warnings (skipped commands, missing
 /// images, failed transfers), one message at a time, without the
@@ -69,6 +74,7 @@ pub enum TransferError {
 /// folder (once each), text laid out as the renderer draws it.
 struct FileMetrics {
     files: Option<Rc<dyn GameFiles>>,
+    fonts: Rc<RefCell<FontEngine>>,
     image_sizes: RefCell<HashMap<String, Option<(u32, u32)>>>,
     inline_sizes: RefCell<HashMap<InlineImage, Option<(u32, u32)>>>,
 }
@@ -104,7 +110,8 @@ impl PictureMetrics for FileMetrics {
     }
 
     fn text_size(&self, text: &ExpandedText) -> (u32, u32) {
-        wolf_render::picture::text_size(text, |image| self.inline_size(image))
+        let fonts = self.fonts.borrow();
+        wolf_render::picture::text_size(&fonts, text, |image| self.inline_size(image))
     }
 }
 
@@ -227,6 +234,15 @@ pub struct EngineHost {
     /// The game's "Default Character Movement Unit" (Game.dat settings
     /// byte 8), run only after [`Self::use_game_step_unit`].
     game_step_unit: StepUnit,
+    /// The fonts text is measured and drawn with; shared with the
+    /// picture metrics, which lay texts out as the renderer draws them.
+    pub fonts: Rc<RefCell<FontEngine>>,
+    /// The font families `Game.dat` names, by slot.
+    font_names: [String; FONT_SLOTS],
+    /// The fonts of the game's `Data` folder, and the host's once a front
+    /// end asks for them ([`Self::use_system_fonts`]).
+    game_fonts: FontLibrary,
+    system_fonts: Option<FontLibrary>,
 }
 
 impl EngineHost {
@@ -272,6 +288,12 @@ impl EngineHost {
             game_step_unit: loaded.system_info.step_unit(),
             frozen_frame: None,
             transition_images: HashMap::new(),
+            fonts: Rc::new(RefCell::new(
+                FontEngine::new().with_base_size(loaded.fonts.base_size),
+            )),
+            font_names: loaded.fonts.names,
+            game_fonts: FontLibrary::new(),
+            system_fonts: None,
         };
         host.events.map_id = loaded.map_id.unwrap_or(UNKNOWN_MAP_ID);
         loaded.system_info.apply(&mut host.events.world.variables);
@@ -289,11 +311,14 @@ impl EngineHost {
         host.events.world.common_events = loaded.common_events;
         host.events.world.metrics = Metrics::new(Rc::new(FileMetrics {
             files: host.files.clone(),
+            fonts: Rc::clone(&host.fonts),
             image_sizes: RefCell::new(HashMap::new()),
             inline_sizes: RefCell::new(HashMap::new()),
         }));
         if let Some(files) = host.files.as_deref() {
             host.window_skin = load_window_skin(files, &host.events.world.databases);
+            host.game_fonts = game_font_library(files);
+            host.assign_fonts();
         }
         if loaded.system_info.shadows
             && let Some(files) = host.files.as_deref()
@@ -739,6 +764,52 @@ impl EngineHost {
         self.events.world.saves = Saves::new(folder);
     }
 
+    /// Loads the fonts the game names: the game's own, then the host's
+    /// (see [`crate::fonts`]).
+    fn assign_fonts(&mut self) {
+        assign_fonts(
+            &mut self.fonts.borrow_mut(),
+            &self.font_names,
+            &self.game_fonts,
+            self.system_fonts.as_ref(),
+        );
+    }
+
+    /// Makes the host's installed fonts available to the game: slots whose
+    /// family the game folder does not hold are looked up among them.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn use_system_fonts(&mut self) {
+        self.system_fonts = Some(FontLibrary::system());
+        self.assign_fonts();
+    }
+
+    /// Adds font files found outside the `Data` folder (the game folder's
+    /// own) to the game's fonts and loads the families the game names from
+    /// them.
+    pub fn add_game_fonts(&mut self, fonts: impl IntoIterator<Item = Vec<u8>>) {
+        for bytes in fonts {
+            self.game_fonts.add_font_data(bytes);
+        }
+        self.assign_fonts();
+    }
+
+    /// Loads the TrueType or OpenType font in `bytes` into font `slot`
+    /// (`0..=3`: the primary font and the sub-fonts `\font[1..=3]`),
+    /// replacing what the lookup of the game's families put there. A font
+    /// that does not parse is ignored with a warning.
+    pub fn set_font(&mut self, slot: usize, bytes: &[u8]) {
+        let loaded = self.fonts.borrow_mut().load_font_bytes(slot, bytes);
+        if let Err(error) = loaded {
+            (self.warn)(&format!("font slot {slot} not loaded: {error}"));
+        }
+    }
+
+    /// The font family `Game.dat` names for `slot` (`0..=3`); empty when it
+    /// names none.
+    pub fn font_name(&self, slot: usize) -> &str {
+        self.font_names.get(slot).map_or("", String::as_str)
+    }
+
     /// Sets system variable 111 "Window Active?", which events cannot write.
     pub fn set_window_active(&mut self, active: bool) {
         self.events
@@ -828,6 +899,12 @@ impl EngineHost {
             &scene,
             self.clear_color,
         );
+        self.fonts
+            .borrow_mut()
+            .set_text_shadow(self.system_var(SYSTEM_TEXT_SHADOW) != 0);
+        // Not borrowed from `self`, which the transition drawing needs.
+        let font_engine = Rc::clone(&self.fonts);
+        let fonts = font_engine.borrow();
         let zoom = &self.events.world.map_zoom;
         apply_map_zoom(&mut self.framebuffer, zoom.center(), zoom.percent());
         apply_screen_tone(
@@ -838,6 +915,7 @@ impl EngineHost {
         let scroll = (self.camera.x as i32, self.camera.y as i32);
         render_pictures(
             &mut self.framebuffer,
+            &fonts,
             &self.events.world.pictures,
             &self.picture_textures,
             &self.inline_images,
@@ -855,6 +933,7 @@ impl EngineHost {
         let style = WindowStyle {
             skin: &self.window_skin,
             images: &self.inline_images,
+            fonts: &fonts,
         };
         if let Some(message) = message {
             // The continue icon shows while the message is alone: from a `\!` or from when all is
@@ -891,6 +970,7 @@ impl EngineHost {
             let blink = (self.tick_count / TICKS_PER_INDICATOR_BLINK).is_multiple_of(2);
             render_text_entry(
                 &mut self.framebuffer,
+                &fonts,
                 hint,
                 entry.text(),
                 entry.cursor(),
@@ -975,5 +1055,75 @@ mod tests {
             host.transfer(8, 0, 0),
             Err(TransferError::MapNotFound { map_id: 8 })
         );
+    }
+
+    #[test]
+    fn fonts_of_the_data_folder_fill_the_slots_game_dat_names() {
+        use crate::assets::GameFonts;
+        use wolf_render::test_font::synthetic_font;
+        let mut files = MemoryFiles::new();
+        files.insert("Custom.ttf", synthetic_font("Custom Sans"));
+        files.insert("Bold.otf", synthetic_font("Custom Bold"));
+        let mut game = AssetLoader::load_from(None);
+        game.files = Some(Rc::new(files));
+        game.fonts = GameFonts {
+            base_size: 20,
+            names: ["Custom Sans", "Custom Bold", "Not Installed", ""].map(str::to_owned),
+        };
+        let host = EngineHost::new(game);
+        let fonts = host.fonts.borrow();
+        assert_eq!(fonts.base_size(), 20);
+        assert_eq!(fonts.loaded_slots(), [0, 1]);
+        assert_eq!(fonts.font_name(1), Some("Custom Bold"));
+        assert_eq!(host.font_name(2), "Not Installed");
+        assert_eq!(host.font_name(9), "");
+    }
+
+    #[test]
+    fn games_start_at_the_default_base_size_without_fonts() {
+        let host = EngineHost::new(AssetLoader::load_from(None));
+        assert_eq!(host.fonts.borrow().base_size(), 16);
+        assert!(host.fonts.borrow().loaded_slots().is_empty());
+    }
+
+    #[test]
+    fn set_font_replaces_a_slot_and_warns_about_bad_bytes() {
+        use wolf_render::test_font::synthetic_font;
+        let mut host = EngineHost::new(AssetLoader::load_from(None));
+        let warnings = Rc::new(RefCell::new(Vec::new()));
+        let sink = warnings.clone();
+        host.set_warning_sink(Box::new(move |message| {
+            sink.borrow_mut().push(message.to_owned());
+        }));
+        host.set_font(2, &synthetic_font("Injected"));
+        assert_eq!(host.fonts.borrow().font_name(2), Some("Injected"));
+        host.set_font(7, &synthetic_font("Injected"));
+        host.set_font(0, b"junk");
+        let warnings = warnings.borrow();
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(
+            warnings[0].starts_with("font slot 7 not loaded"),
+            "{warnings:?}"
+        );
+        assert!(
+            warnings[1].starts_with("font slot 0 not loaded"),
+            "{warnings:?}"
+        );
+    }
+
+    #[test]
+    fn the_text_shadow_variable_darkens_the_text() {
+        use wolf_render::test_font::synthetic_font;
+        let mut host = EngineHost::new(AssetLoader::load_from(None));
+        host.set_font(0, &synthetic_font("Shadowed"));
+        host.render();
+        assert!(!host.fonts.borrow().text_shadow());
+        host.events
+            .world
+            .variables
+            .system
+            .insert(SYSTEM_TEXT_SHADOW, 1);
+        host.render();
+        assert!(host.fonts.borrow().text_shadow());
     }
 }

@@ -4,9 +4,15 @@ version = "0.1.0"
 edition = "2024"
 rust-version.workspace = true
 
+[features]
+# Test helpers other crates' tests use (a font built in code).
+test-support = []
+
 [dependencies]
 wolf-core = { path = "../wolf-core" }
 wolf-parsers = { path = "../wolf-parsers" }
+# Pure-Rust TrueType/OpenType rasterizer (no FreeType), builds for wasm32.
+fontdue = "0.9"
 image = { version = "0.25", default-features = false, features = ["png"] }
 thiserror = "2.0"
 

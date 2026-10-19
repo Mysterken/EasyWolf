@@ -1,0 +1,405 @@
+//! Finding the fonts a game names.
+//!
+//! `Game.dat` names four font families: the primary font and three
+//! sub-fonts. Game.exe registers the `*.ttf`, `*.otf` and `*.ttc` files of
+//! the game folder and its `Data` folder with Windows (`FindFirstFileW` and
+//! `AddFontResourceExW`), so a family name finds
+//! them before the installed fonts. Here a [`FontLibrary`] holds the
+//! game's fonts, and on platforms with a disk another the host's;
+//! [`assign_fonts`] gives each slot of a [`FontEngine`] the family it names.
+//! A slot whose family is nowhere stays empty and draws as the primary
+//! font, which falls back to a stand-in family; text no font covers is
+//! drawn by the engine's bitmap font.
+//!
+//! Encrypted fonts (`*.ttf.wolfx`) and bitmap fonts (`*.fnt`) are not read.
+
+use wolf_render::{FONT_SLOTS, FontEngine};
+
+use crate::files::GameFiles;
+
+/// File extensions of the fonts a game folder may hold.
+const FONT_EXTENSIONS: [&str; 3] = ["ttf", "otf", "ttc"];
+
+/// Families tried for the primary font when the game's is nowhere, the
+/// ones that also draw Japanese first (provisional: what Game.exe shows
+/// without its font is not confirmed).
+const PRIMARY_FALLBACKS: [&str; 17] = [
+    "Meiryo",
+    "Yu Gothic",
+    "MS Gothic",
+    "Hiragino Sans",
+    "Noto Sans CJK JP",
+    "Noto Sans JP",
+    "IPAexGothic",
+    "IPAGothic",
+    "TakaoPGothic",
+    "VL Gothic",
+    "Droid Sans Fallback",
+    "Segoe UI",
+    "DejaVu Sans",
+    "Liberation Sans",
+    "Arial",
+    "Helvetica",
+    "Ubuntu",
+];
+
+/// Families that draw the kana and kanji Latin fonts lack.
+const JAPANESE_FALLBACKS: [&str; 10] = [
+    "Meiryo",
+    "Yu Gothic",
+    "MS Gothic",
+    "Hiragino Sans",
+    "Noto Sans CJK JP",
+    "Noto Sans JP",
+    "IPAexGothic",
+    "IPAGothic",
+    "TakaoPGothic",
+    "VL Gothic",
+];
+
+/// Japanese family names the editor writes, and the names fonts give
+/// themselves (compared without spaces, in lower case, full-width
+/// characters narrowed).
+const FAMILY_ALIASES: [(&str, &str); 8] = [
+    ("msゴシック", "ms gothic"),
+    ("msPゴシック", "ms pgothic"),
+    ("ms明朝", "ms mincho"),
+    ("msP明朝", "ms pmincho"),
+    ("メイリオ", "meiryo"),
+    ("游ゴシック", "yu gothic"),
+    ("游明朝", "yu mincho"),
+    ("ヒラギノ角ゴ", "hiragino sans"),
+];
+
+/// A font face found by family: the file's bytes, and which face of a
+/// collection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FontFace {
+    pub bytes: Vec<u8>,
+    pub index: u32,
+    /// The family name the face goes by.
+    pub family: String,
+}
+
+/// Font files, searched by family name.
+#[derive(Debug, Clone, Default)]
+pub struct FontLibrary {
+    db: fontdb::Database,
+}
+
+impl FontLibrary {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds every face of the font file `bytes` (a font that does not
+    /// parse adds none).
+    pub fn add_font_data(&mut self, bytes: Vec<u8>) {
+        self.db.load_font_data(bytes);
+    }
+
+    /// The fonts installed on the host: the platform's font folders and
+    /// fontconfig's.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn system() -> Self {
+        let mut library = Self::new();
+        library.db.load_system_fonts();
+        library
+    }
+
+    /// The number of faces.
+    pub fn len(&self) -> usize {
+        self.db.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.db.is_empty()
+    }
+
+    /// The regular face of `family` (the names compare ignoring case and
+    /// spaces, and the editor's Japanese names count), else the closest
+    /// weight and style.
+    pub fn find(&self, family: &str) -> Option<FontFace> {
+        let wanted = family_key(family);
+        if wanted.is_empty() {
+            return None;
+        }
+        let face = self
+            .db
+            .faces()
+            .filter(|face| {
+                face.families
+                    .iter()
+                    .any(|(name, _)| family_key(name) == wanted)
+            })
+            .min_by_key(|face| {
+                (
+                    face.style != fontdb::Style::Normal,
+                    face.stretch != fontdb::Stretch::Normal,
+                    face.weight.0.abs_diff(fontdb::Weight::NORMAL.0),
+                )
+            })?;
+        let name = face.families.first().map(|(name, _)| name.clone())?;
+        self.db.with_face_data(face.id, |bytes, index| FontFace {
+            bytes: bytes.to_vec(),
+            index,
+            family: name,
+        })
+    }
+}
+
+/// `name` as compared: full-width ASCII narrowed, white space dropped, lower
+/// case, the editor's Japanese family names turned into the fonts' own.
+fn family_key(name: &str) -> String {
+    let narrowed: String = name
+        .chars()
+        .map(|c| match u32::from(c) {
+            0xFF01..=0xFF5E => char::from_u32(u32::from(c) - 0xFEE0).unwrap_or(c),
+            _ => c,
+        })
+        .filter(|c| !c.is_whitespace() && *c != '\u{3000}')
+        .collect();
+    let lower = narrowed.to_lowercase();
+    for (japanese, own) in FAMILY_ALIASES {
+        if lower == japanese.to_lowercase() {
+            return own.split_whitespace().collect();
+        }
+    }
+    lower
+}
+
+/// The font files directly inside the game's `Data` folder, sorted.
+pub fn font_file_paths(files: &dyn GameFiles) -> Vec<String> {
+    files
+        .list("")
+        .into_iter()
+        .filter(|path| {
+            path.rsplit_once('.').is_some_and(|(_, extension)| {
+                FONT_EXTENSIONS
+                    .iter()
+                    .any(|known| extension.eq_ignore_ascii_case(known))
+            })
+        })
+        .collect()
+}
+
+/// The fonts of the game's `Data` folder.
+pub fn game_font_library(files: &dyn GameFiles) -> FontLibrary {
+    let mut library = FontLibrary::new();
+    for path in font_file_paths(files) {
+        if let Some(bytes) = files.read(&path) {
+            library.add_font_data(bytes);
+        }
+    }
+    library
+}
+
+/// Which font a slot of the engine got.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FontAssignment {
+    /// The slot, `None` for the engine's fallback font.
+    pub slot: Option<usize>,
+    /// The family loaded.
+    pub family: String,
+}
+
+/// Loads into `engine` the fonts `names` ask for, as Game.exe finds them:
+/// the game's own fonts before the host's. The primary font falls back to a
+/// stand-in family when its own is nowhere, and a fallback font is added for
+/// the Japanese text the loaded fonts lack. Slots whose family is nowhere
+/// are left as they were. Returns what was loaded.
+pub fn assign_fonts(
+    engine: &mut FontEngine,
+    names: &[String; FONT_SLOTS],
+    game: &FontLibrary,
+    system: Option<&FontLibrary>,
+) -> Vec<FontAssignment> {
+    let libraries: Vec<&FontLibrary> = std::iter::once(game).chain(system).collect();
+    let find = |family: &str| libraries.iter().find_map(|library| library.find(family));
+    let mut assigned = Vec::new();
+    for (slot, name) in names.iter().enumerate() {
+        let found = match name.trim() {
+            "" => None,
+            name => find(name),
+        };
+        let found = found.or_else(|| {
+            (slot == 0)
+                .then(|| PRIMARY_FALLBACKS.iter().find_map(|family| find(family)))
+                .flatten()
+        });
+        if let Some(face) = found
+            && engine.load_font_face(slot, &face.bytes, face.index).is_ok()
+        {
+            assigned.push(FontAssignment {
+                slot: Some(slot),
+                family: face.family,
+            });
+        }
+    }
+    if !engine.covers('あ')
+        && let Some(face) = JAPANESE_FALLBACKS.iter().find_map(|family| find(family))
+        && engine.load_fallback_bytes(&face.bytes, face.index).is_ok()
+    {
+        assigned.push(FontAssignment {
+            slot: None,
+            family: face.family,
+        });
+    }
+    assigned
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::files::MemoryFiles;
+    use pretty_assertions::assert_eq;
+    use wolf_render::test_font::synthetic_font;
+
+    fn library(families: &[&str]) -> FontLibrary {
+        let mut library = FontLibrary::new();
+        for family in families {
+            library.add_font_data(synthetic_font(family));
+        }
+        library
+    }
+
+    fn names(names: [&str; FONT_SLOTS]) -> [String; FONT_SLOTS] {
+        names.map(str::to_owned)
+    }
+
+    #[test]
+    fn families_are_found_ignoring_case_spaces_and_editor_spellings() {
+        let library = library(&["Segoe UI", "MS Gothic", "Meiryo"]);
+        assert_eq!(library.len(), 3);
+        assert_eq!(library.find("segoe ui").unwrap().family, "Segoe UI");
+        assert_eq!(library.find("SegoeUI").unwrap().family, "Segoe UI");
+        // The editor writes MS Gothic in full-width letters and katakana.
+        assert_eq!(library.find("ＭＳ ゴシック").unwrap().family, "MS Gothic");
+        assert_eq!(library.find("メイリオ").unwrap().family, "Meiryo");
+        assert_eq!(library.find("Arial Black"), None);
+        assert_eq!(library.find(""), None);
+    }
+
+    #[test]
+    fn font_files_are_found_by_extension_in_the_data_folder() {
+        let mut files = MemoryFiles::new();
+        for path in [
+            "Fonts.TTF",
+            "a.otf",
+            "b.ttc",
+            "c.fnt",
+            "d.ttf.wolfx",
+            "BasicData/e.ttf",
+            "readme.txt",
+        ] {
+            files.insert(path, Vec::new());
+        }
+        assert_eq!(font_file_paths(&files), ["Fonts.TTF", "a.otf", "b.ttc"]);
+        assert!(font_file_paths(&MemoryFiles::new()).is_empty());
+    }
+
+    #[test]
+    fn game_fonts_load_from_the_data_folder() {
+        let mut files = MemoryFiles::new();
+        files.insert("Custom.ttf", synthetic_font("Custom Face"));
+        files.insert("Broken.ttf", b"not a font".to_vec());
+        let library = game_font_library(&files);
+        assert_eq!(library.len(), 1);
+        assert_eq!(library.find("Custom Face").unwrap().index, 0);
+    }
+
+    #[test]
+    fn each_slot_gets_the_family_it_names() {
+        let game = library(&["Primary", "Sub One", "Unused"]);
+        let mut engine = FontEngine::new();
+        let assigned = assign_fonts(
+            &mut engine,
+            &names(["Primary", "sub one", "Missing", ""]),
+            &game,
+            None,
+        );
+        assert_eq!(engine.loaded_slots(), [0, 1]);
+        assert_eq!(engine.font_name(1), Some("Sub One"));
+        assert_eq!(assigned.len(), 2);
+        assert_eq!(assigned[0].slot, Some(0));
+    }
+
+    #[test]
+    fn the_games_fonts_win_over_the_hosts() {
+        let game = library(&["Shared"]);
+        let system = library(&["Shared", "Other"]);
+        let mut engine = FontEngine::new();
+        // Both libraries hold "Shared": it is taken from the game's, and
+        // "Other", which only the host has, from the host's.
+        let assigned = assign_fonts(
+            &mut engine,
+            &names(["Shared", "Other", "", ""]),
+            &game,
+            Some(&system),
+        );
+        assert_eq!(
+            assigned
+                .iter()
+                .map(|a| (a.slot, a.family.as_str()))
+                .collect::<Vec<_>>(),
+            [(Some(0), "Shared"), (Some(1), "Other")]
+        );
+    }
+
+    #[test]
+    fn the_primary_font_falls_back_to_a_stand_in_family() {
+        let system = library(&["DejaVu Sans", "Noto Sans CJK JP"]);
+        let mut engine = FontEngine::new();
+        let assigned = assign_fonts(
+            &mut engine,
+            &names(["Segoe UI", "Arial Black", "", ""]),
+            &FontLibrary::new(),
+            Some(&system),
+        );
+        // Japanese-capable families come first; a missing sub-font stays
+        // empty and draws as the primary.
+        assert_eq!(engine.loaded_slots(), [0]);
+        assert_eq!(engine.font_name(0), Some("Noto Sans CJK JP"));
+        assert_eq!(assigned.len(), 1);
+    }
+
+    #[test]
+    fn nothing_is_loaded_without_fonts() {
+        let mut engine = FontEngine::new();
+        let assigned = assign_fonts(
+            &mut engine,
+            &names(["Segoe UI", "", "", ""]),
+            &FontLibrary::new(),
+            Some(&FontLibrary::new()),
+        );
+        assert_eq!(assigned, []);
+        assert!(engine.loaded_slots().is_empty());
+        assert!(!engine.covers('a'));
+    }
+
+    #[test]
+    fn the_fallback_font_is_added_only_when_no_loaded_font_covers_kana() {
+        // The synthetic fonts all have kana, so a game font that covers it
+        // needs no fallback...
+        let game = library(&["Primary"]);
+        let system = library(&["Noto Sans CJK JP"]);
+        let mut engine = FontEngine::new();
+        assign_fonts(
+            &mut engine,
+            &names(["Primary", "", "", ""]),
+            &game,
+            Some(&system),
+        );
+        assert_eq!(engine.fallback_name(), None);
+        // ...and neither does the stand-in that replaces a missing primary.
+        let mut engine = FontEngine::new();
+        assign_fonts(
+            &mut engine,
+            &names(["Missing", "", "", ""]),
+            &FontLibrary::new(),
+            Some(&system),
+        );
+        assert_eq!(engine.font_name(0), Some("Noto Sans CJK JP"));
+        assert_eq!(engine.fallback_name(), None);
+    }
+}

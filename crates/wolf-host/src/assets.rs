@@ -16,7 +16,9 @@ use wolf_parsers::{
     WolfCommonEventData, WolfDatabase, WolfGameDat, WolfMap, WolfString, WolfTileSet,
     WolfTileSetData,
 };
-use wolf_render::{BASE_TILESET_COLUMNS, Color, Texture, WindowSkin};
+use wolf_render::{
+    BASE_TILESET_COLUMNS, Color, DEFAULT_BASE_FONT_SIZE, FONT_SLOTS, Texture, WindowSkin,
+};
 
 use crate::files::{GameFiles, data_path, join};
 
@@ -77,6 +79,39 @@ pub mod synthetic_tiles {
 /// The cell holding the synthetic map's overhead canopy.
 pub const SYNTHETIC_STAR_CELL: (u32, u32) = (5, 5);
 
+/// The size text starts at and the font families `Game.dat` names:
+/// settings byte 0, then strings 3 (the primary font) and 4..=6 (the
+/// sub-fonts `\font[1..=3]`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GameFonts {
+    pub base_size: u32,
+    pub names: [String; FONT_SLOTS],
+}
+
+impl Default for GameFonts {
+    fn default() -> Self {
+        Self {
+            base_size: DEFAULT_BASE_FONT_SIZE,
+            names: Default::default(),
+        }
+    }
+}
+
+impl GameFonts {
+    fn from_game_dat(game: &WolfGameDat) -> Self {
+        let name = |s: &WolfString| s.as_str().to_owned();
+        Self {
+            base_size: u32::from(game.base_font_size),
+            names: [
+                name(&game.font),
+                name(&game.sub_fonts[0]),
+                name(&game.sub_fonts[1]),
+                name(&game.sub_fonts[2]),
+            ],
+        }
+    }
+}
+
 /// Everything the engine needs to run, real or synthetic.
 #[derive(Debug, Clone)]
 pub struct LoadedGame {
@@ -109,6 +144,8 @@ pub struct LoadedGame {
     /// The read-only system variables 111..=119, from `Game.dat`; the
     /// screen size is the one the game runs at.
     pub system_info: SystemInfo,
+    /// The base font size and the font families the game names.
+    pub fonts: GameFonts,
 }
 
 /// What a map is drawn with besides itself.
@@ -230,6 +267,10 @@ impl AssetLoader {
             files,
             synthetic,
             system_info,
+            fonts: game
+                .as_ref()
+                .map(GameFonts::from_game_dat)
+                .unwrap_or_default(),
         }
     }
 

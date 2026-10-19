@@ -29,7 +29,7 @@ use wolf_core::picture::{Anchor, BlendMode, Corners, Picture, PictureSource, Pic
 use wolf_core::text_codes::{ExpandedText, InlineImage};
 
 use crate::color::Color;
-use crate::font::draw_char_scaled;
+use crate::font_engine::FontEngine;
 use crate::framebuffer::FrameBuffer;
 use crate::text_layout::{TextLayout, layout_with_images};
 use crate::texture::{Rect, Texture};
@@ -198,6 +198,7 @@ pub const PICTURE_TEXT: Color = Color::WHITE;
 /// top-left, for pictures linked to the map scroll.
 pub fn render_pictures(
     dest: &mut FrameBuffer,
+    fonts: &FontEngine,
     pictures: &Pictures,
     textures: &HashMap<String, Texture>,
     images: &InlineImages,
@@ -206,13 +207,14 @@ pub fn render_pictures(
     let mut ordered: Vec<(i32, &Picture)> = pictures.iter().collect();
     ordered.sort_by_key(|&(id, picture)| (picture.z_order, id));
     for (_, picture) in ordered {
-        draw_picture(dest, picture, textures, images, scroll);
+        draw_picture(dest, fonts, picture, textures, images, scroll);
     }
 }
 
 /// Draws one picture.
 pub fn draw_picture(
     dest: &mut FrameBuffer,
+    fonts: &FontEngine,
     picture: &Picture,
     textures: &HashMap<String, Texture>,
     images: &InlineImages,
@@ -292,7 +294,7 @@ pub fn draw_picture(
             }
         }
         PictureSource::Text(text) => {
-            let laid_out = layout_with_images(text, |image| image_size(images, image));
+            let laid_out = layout_with_images(fonts, text, |image| image_size(images, image));
             let (w, h) = (laid_out.width, laid_out.height);
             if look.angle % FULL_TURN != 0 && w > 0 && h > 0 {
                 // Text zoom is not drawn, so the turn is unscaled as well.
@@ -303,7 +305,7 @@ pub fn draw_picture(
                 };
                 draw_rotated(
                     dest,
-                    &text_texture(&laid_out, images),
+                    &text_texture(&laid_out, fonts, images),
                     Rect::new(0, 0, w, h),
                     turn,
                     paint,
@@ -311,7 +313,7 @@ pub fn draw_picture(
                 return;
             }
             let (dx, dy) = picture.anchor.top_left_offset(to_i32(w), to_i32(h));
-            draw_text_box(dest, &laid_out, images, (x + dx, y + dy), paint);
+            draw_text_box(dest, &laid_out, fonts, images, (x + dx, y + dy), paint);
         }
     }
 }
@@ -326,14 +328,15 @@ pub fn image_size(images: &InlineImages, image: &InlineImage) -> Option<(u32, u3
         .map(|texture| (texture.width, texture.height))
 }
 
-/// Width and height of `text` in the built-in font, as laid out
+/// Width and height of `text` in `fonts`, as laid out
 /// ([`crate::text_layout`]), its icons and images sized by `image_size`
 /// (see [`layout_with_images`]).
 pub fn text_size(
+    fonts: &FontEngine,
     text: &ExpandedText,
     image_size: impl Fn(&InlineImage) -> Option<(u32, u32)>,
 ) -> (u32, u32) {
-    let laid_out = layout_with_images(text, image_size);
+    let laid_out = layout_with_images(fonts, text, image_size);
     (laid_out.width, laid_out.height)
 }
 
@@ -344,6 +347,7 @@ pub fn text_size(
 fn draw_text_box(
     dest: &mut FrameBuffer,
     laid_out: &TextLayout,
+    fonts: &FontEngine,
     images: &InlineImages,
     (x, y): (i32, i32),
     paint: Paint,
@@ -368,25 +372,13 @@ fn draw_text_box(
         ..paint.tinted(PICTURE_TEXT)
     };
     for glyph in &laid_out.glyphs {
-        draw_char_scaled(
-            dest,
-            x.saturating_add(glyph.x),
-            y.saturating_add(glyph.y),
-            glyph.c,
-            glyph.scale,
-            color,
-        );
+        let at = (x.saturating_add(glyph.x), y.saturating_add(glyph.y));
+        fonts.draw_glyph(dest, at, glyph.font, glyph.c, glyph.size, color);
     }
     for ruby in &laid_out.rubies {
         for (c, gx, gy) in ruby.glyphs() {
-            draw_char_scaled(
-                dest,
-                x.saturating_add(gx),
-                y.saturating_add(gy),
-                c,
-                ruby.scale,
-                color,
-            );
+            let at = (x.saturating_add(gx), y.saturating_add(gy));
+            fonts.draw_glyph(dest, at, ruby.font, c, ruby.size, color);
         }
     }
 }
@@ -394,7 +386,7 @@ fn draw_text_box(
 /// The glyphs of `laid_out` in white on a transparent image its size, for
 /// turning (`pictures.md` §12): tint, opacity and blend apply when it is
 /// drawn.
-fn text_texture(laid_out: &TextLayout, images: &InlineImages) -> Texture {
+fn text_texture(laid_out: &TextLayout, fonts: &FontEngine, images: &InlineImages) -> Texture {
     let mut canvas = FrameBuffer::new(laid_out.width, laid_out.height);
     canvas.clear(Color::TRANSPARENT);
     let paint = Paint {
@@ -402,7 +394,7 @@ fn text_texture(laid_out: &TextLayout, images: &InlineImages) -> Texture {
         tint: [0; 3],
         blend: BlendMode::Normal,
     };
-    draw_text_box(&mut canvas, laid_out, images, (0, 0), paint);
+    draw_text_box(&mut canvas, laid_out, fonts, images, (0, 0), paint);
     Texture {
         width: canvas.width,
         height: canvas.height,
@@ -1108,6 +1100,7 @@ fn to_i32(value: u32) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::bitmap_fonts as bitmap;
     use pretty_assertions::assert_eq;
     use wolf_core::picture::{Anchor, PictureAction, PictureChange, PictureCommand, PictureSource};
     use wolf_core::picture_effect::PictureEffect;
@@ -1180,7 +1173,14 @@ mod tests {
             },
         );
         let mut fb = FrameBuffer::new(8, 8);
-        render_pictures(&mut fb, &pictures, &images, &HashMap::new(), (0, 0));
+        render_pictures(
+            &mut fb,
+            &bitmap(),
+            &pictures,
+            &images,
+            &HashMap::new(),
+            (0, 0),
+        );
         assert_eq!(fb.get_pixel(0, 0), Some(Color::BLACK), "moved away");
         // +254 red clamps to 255, -254 blue clamps to 0.
         assert_eq!(fb.get_pixel(4, 3), Some(Color::rgb(255, 100, 0)));
@@ -1202,7 +1202,14 @@ mod tests {
         show(&mut pictures, 12, file("blue.png"), at(2, 0));
         let drawn = |pictures: &Pictures| {
             let mut fb = FrameBuffer::new(8, 4);
-            render_pictures(&mut fb, pictures, &images, &HashMap::new(), (0, 0));
+            render_pictures(
+                &mut fb,
+                &bitmap(),
+                pictures,
+                &images,
+                &HashMap::new(),
+                (0, 0),
+            );
             [1, 2, 4, 5].map(|x| fb.get_pixel(x, 0).unwrap())
         };
         let (red, green, blue) = (
@@ -1240,7 +1247,14 @@ mod tests {
             }
             let mut fb = FrameBuffer::new(1, 1);
             fb.clear(base);
-            render_pictures(&mut fb, &pictures, &images, &HashMap::new(), (0, 0));
+            render_pictures(
+                &mut fb,
+                &bitmap(),
+                &pictures,
+                &images,
+                &HashMap::new(),
+                (0, 0),
+            );
             fb.get_pixel(0, 0).unwrap()
         };
         assert_eq!(drawn(1, None), Color::rgb(150, 220, 255), "add");
@@ -1260,7 +1274,14 @@ mod tests {
         show(&mut pictures, 9, file("blue.png"), at(2, 2));
         show(&mut pictures, 3, file("red.png"), at(0, 0));
         let mut fb = FrameBuffer::new(8, 8);
-        render_pictures(&mut fb, &pictures, &images, &HashMap::new(), (0, 0));
+        render_pictures(
+            &mut fb,
+            &bitmap(),
+            &pictures,
+            &images,
+            &HashMap::new(),
+            (0, 0),
+        );
         assert_eq!(fb.get_pixel(0, 0), Some(Color::RED));
         assert_eq!(fb.get_pixel(3, 3), Some(Color::BLUE), "9 over 3");
         assert_eq!(fb.get_pixel(6, 6), Some(Color::BLACK));
@@ -1279,7 +1300,14 @@ mod tests {
         };
         show(&mut pictures, 1, file("face.png"), change);
         let mut fb = FrameBuffer::new(20, 20);
-        render_pictures(&mut fb, &pictures, &images, &HashMap::new(), (0, 0));
+        render_pictures(
+            &mut fb,
+            &bitmap(),
+            &pictures,
+            &images,
+            &HashMap::new(),
+            (0, 0),
+        );
         // 8 x 4 centered on (10, 10): x 6..14, y 8..12, half white.
         let half = fb.get_pixel(6, 8).unwrap();
         assert_eq!((half.r, half.a), (128, 255));
@@ -1313,7 +1341,14 @@ mod tests {
         };
         show(&mut pictures, 1, file("n.png"), change);
         let mut fb = FrameBuffer::new(24, 24);
-        render_pictures(&mut fb, &pictures, &images, &HashMap::new(), (0, 0));
+        render_pictures(
+            &mut fb,
+            &bitmap(),
+            &pictures,
+            &images,
+            &HashMap::new(),
+            (0, 0),
+        );
         fb
     }
 
@@ -1432,7 +1467,14 @@ mod tests {
         show(&mut pictures, 1, file("n.png"), change);
         let mut fb = FrameBuffer::new(8, 8);
         fb.clear(Color::rgb(0, 0, 100));
-        render_pictures(&mut fb, &pictures, &images, &HashMap::new(), (0, 0));
+        render_pictures(
+            &mut fb,
+            &bitmap(),
+            &pictures,
+            &images,
+            &HashMap::new(),
+            (0, 0),
+        );
         // Around the pivot (0, 0), half of the 12 x 6 image lands on the
         // frame, added at half strength.
         let at_pivot = fb.get_pixel(0, 0).unwrap();
@@ -1460,7 +1502,14 @@ mod tests {
         };
         show(&mut pictures, 1, file("sheet.png"), change);
         let mut fb = FrameBuffer::new(4, 2);
-        render_pictures(&mut fb, &pictures, &images, &HashMap::new(), (0, 0));
+        render_pictures(
+            &mut fb,
+            &bitmap(),
+            &pictures,
+            &images,
+            &HashMap::new(),
+            (0, 0),
+        );
         assert_eq!(fb.get_pixel(0, 0), Some(Color::GREEN));
         assert_eq!(fb.get_pixel(2, 0), Some(Color::BLACK), "one cell wide");
     }
@@ -1486,7 +1535,14 @@ mod tests {
         };
         show(&mut pictures, 1, window, at(1, 1));
         let mut fb = FrameBuffer::new(12, 8);
-        render_pictures(&mut fb, &pictures, &images, &HashMap::new(), (0, 0));
+        render_pictures(
+            &mut fb,
+            &bitmap(),
+            &pictures,
+            &images,
+            &HashMap::new(),
+            (0, 0),
+        );
         assert_eq!(fb.get_pixel(1, 1), Some(Color::WHITE));
         assert_eq!(fb.get_pixel(10, 6), Some(Color::WHITE));
         assert_eq!(fb.get_pixel(5, 1), Some(grey));
@@ -1587,7 +1643,14 @@ mod tests {
         };
         show(&mut pictures, 1, window, at(origin.0, origin.1));
         let mut fb = FrameBuffer::new(w, h);
-        render_pictures(&mut fb, &pictures, &HashMap::new(), &HashMap::new(), (0, 0));
+        render_pictures(
+            &mut fb,
+            &bitmap(),
+            &pictures,
+            &HashMap::new(),
+            &HashMap::new(),
+            (0, 0),
+        );
         (0..h)
             .map(|y| {
                 (0..w)
@@ -1704,7 +1767,14 @@ mod tests {
         show(&mut pictures, 2, window("<CIRCLE>", 2, 2), half_red(0, 2));
         show(&mut pictures, 3, window("<TRI-DOWN>", 2, 2), half_red(4, 0));
         let mut fb = FrameBuffer::new(8, 8);
-        render_pictures(&mut fb, &pictures, &HashMap::new(), &HashMap::new(), (0, 0));
+        render_pictures(
+            &mut fb,
+            &bitmap(),
+            &pictures,
+            &HashMap::new(),
+            &HashMap::new(),
+            (0, 0),
+        );
         let pink = Some(Color::rgb(127, 255, 255));
         for (x, y) in [(0, 0), (1, 3), (4, 0)] {
             assert_eq!(fb.get_pixel(x, y), pink, "({x}, {y})");
@@ -1729,7 +1799,14 @@ mod tests {
         show(&mut pictures, 2, window("<GRADX-999-000>", 4, 2), at(0, 4));
         show(&mut pictures, 3, window("<GRADY-000-999>", 1, 3), at(6, 0));
         let mut fb = FrameBuffer::new(8, 8);
-        render_pictures(&mut fb, &pictures, &HashMap::new(), &HashMap::new(), (0, 0));
+        render_pictures(
+            &mut fb,
+            &bitmap(),
+            &pictures,
+            &HashMap::new(),
+            &HashMap::new(),
+            (0, 0),
+        );
         let pink = Some(Color::rgb(127, 255, 255));
         for (x, y) in [(0, 0), (3, 0), (0, 2), (3, 2), (0, 1), (3, 1), (1, 2)] {
             assert_eq!(fb.get_pixel(x, y), pink, "edge ({x}, {y})");
@@ -1751,7 +1828,14 @@ mod tests {
         };
         show(&mut pictures, 1, file("n.png"), change);
         let mut fb = FrameBuffer::new(12, 12);
-        render_pictures(&mut fb, &pictures, &images, &HashMap::new(), (0, 0));
+        render_pictures(
+            &mut fb,
+            &bitmap(),
+            &pictures,
+            &images,
+            &HashMap::new(),
+            (0, 0),
+        );
         fb
     }
 
@@ -1791,7 +1875,14 @@ mod tests {
         show(&mut pictures, 1, file("red.png"), change);
         let mut fb = FrameBuffer::new(8, 8);
         fb.clear(Color::rgb(0, 0, 200));
-        render_pictures(&mut fb, &pictures, &images, &HashMap::new(), (4, 4));
+        render_pictures(
+            &mut fb,
+            &bitmap(),
+            &pictures,
+            &images,
+            &HashMap::new(),
+            (4, 4),
+        );
         let first = fb.get_pixel(0, 0).unwrap();
         assert_ne!(first, Color::rgb(0, 0, 200));
         for (x, y) in [(1, 1), (2, 2), (0, 2), (2, 0)] {
@@ -1813,7 +1904,14 @@ mod tests {
         let text = expand("II", |_, _| None);
         show(&mut pictures, 1, PictureSource::Text(text), change);
         let mut fb = FrameBuffer::new(40, 40);
-        render_pictures(&mut fb, &pictures, &HashMap::new(), &HashMap::new(), (0, 0));
+        render_pictures(
+            &mut fb,
+            &bitmap(),
+            &pictures,
+            &HashMap::new(),
+            &HashMap::new(),
+            (0, 0),
+        );
         fb
     }
 
@@ -1853,7 +1951,14 @@ mod tests {
         };
         show(&mut pictures, 2, PictureSource::Text(text), change);
         let mut fb = FrameBuffer::new(40, 24);
-        render_pictures(&mut fb, &pictures, &HashMap::new(), &HashMap::new(), (0, 0));
+        render_pictures(
+            &mut fb,
+            &bitmap(),
+            &pictures,
+            &HashMap::new(),
+            &HashMap::new(),
+            (0, 0),
+        );
         assert_eq!(fb.get_pixel(3, 3), Some(Color::WHITE));
         // "II" is 16 px wide, right edge at 40: x 24..40. The right-aligned
         // "I" sits in its second cell (x 32..40); "I" lights columns 2..6.
@@ -1875,7 +1980,14 @@ mod tests {
         let text = expand("I\\isize[50]\\i[2]I\\i[3]", |_, _| None);
         show(&mut pictures, 1, PictureSource::Text(text), at(0, 0));
         let mut fb = FrameBuffer::new(24, 8);
-        render_pictures(&mut fb, &pictures, &HashMap::new(), &icons, (0, 0));
+        render_pictures(
+            &mut fb,
+            &bitmap(),
+            &pictures,
+            &HashMap::new(),
+            &icons,
+            (0, 0),
+        );
         assert_eq!(fb.get_pixel(8, 6), Some(Color::RED));
         assert_eq!(fb.get_pixel(9, 7), Some(Color::RED));
         assert_eq!(fb.get_pixel(10, 6), Some(Color::BLACK));
@@ -1884,8 +1996,11 @@ mod tests {
         assert_eq!(fb.get_pixel(11, 0), Some(PICTURE_TEXT));
         // Command 124's size counts the icon; icon 3 has no image.
         let text = expand("I\\i[2]\\i[3]", |_, _| None);
-        assert_eq!(text_size(&text, |image| image_size(&icons, image)), (12, 8));
-        assert_eq!(text_size(&text, |_| None), (8, 8));
+        assert_eq!(
+            text_size(&bitmap(), &text, |image| image_size(&icons, image)),
+            (12, 8)
+        );
+        assert_eq!(text_size(&bitmap(), &text, |_| None), (8, 8));
     }
 
     #[test]
@@ -1898,7 +2013,14 @@ mod tests {
         };
         show(&mut pictures, 1, file("a.png"), change);
         let mut fb = FrameBuffer::new(8, 8);
-        render_pictures(&mut fb, &pictures, &images, &HashMap::new(), (8, 8));
+        render_pictures(
+            &mut fb,
+            &bitmap(),
+            &pictures,
+            &images,
+            &HashMap::new(),
+            (8, 8),
+        );
         assert_eq!(fb.get_pixel(2, 2), Some(Color::RED));
         assert_eq!(fb.get_pixel(1, 1), Some(Color::BLACK));
     }

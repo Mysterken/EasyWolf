@@ -8,6 +8,13 @@ use crate::framebuffer::FrameBuffer;
 /// Glyph width and height in pixels.
 pub const GLYPH_SIZE: u32 = 8;
 
+/// How many times larger than 8 x 8 a font size draws the built-in glyphs.
+pub(crate) fn glyph_scale(font: i32) -> u32 {
+    u32::try_from(font)
+        .map_or(1, |font| font / GLYPH_SIZE)
+        .max(1)
+}
+
 /// The glyph drawn for characters outside printable ASCII.
 pub const REPLACEMENT_CHAR: char = '?';
 
@@ -185,17 +192,6 @@ pub fn draw_char_scaled(dest: &mut FrameBuffer, x: i32, y: i32, c: char, scale: 
     }
 }
 
-/// Draws `text` on one line from `(x, y)`, advancing [`GLYPH_SIZE`] pixels
-/// per character. Newlines are drawn like any other unsupported character.
-pub fn draw_text(dest: &mut FrameBuffer, x: i32, y: i32, text: &str, color: Color) {
-    let advance = i32::try_from(GLYPH_SIZE).unwrap_or(i32::MAX);
-    let mut pen = x;
-    for c in text.chars() {
-        draw_char(dest, pen, y, c, color);
-        pen = pen.saturating_add(advance);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -260,18 +256,5 @@ mod tests {
         ] {
             assert_ne!(glyph(c), glyph('?'), "glyph for {c} must be supported");
         }
-    }
-
-    #[test]
-    fn text_advances_and_clips() {
-        let mut fb = FrameBuffer::new(20, 8);
-        draw_text(&mut fb, -4, 0, "|||", Color::RED);
-        // '|' lights columns 3 and 4 of each cell; the first cell, at -4, is
-        // half off screen.
-        let lit: Vec<u32> = (0..20)
-            .filter(|&x| fb.get_pixel(x, 0) == Some(Color::RED))
-            .collect();
-        assert_eq!(lit, vec![0, 7, 8, 15, 16]);
-        draw_text(&mut fb, i32::MAX - 4, i32::MAX - 4, "far", Color::RED);
     }
 }

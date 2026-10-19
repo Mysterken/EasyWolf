@@ -13,7 +13,9 @@
 //!
 //! Audio plays through Web Audio ([`audio::WebAudio`]) once the page gets a
 //! key, click or touch; MIDI music waits for the SoundFont the page fetches
-//! ([`WebRunner::set_soundfont`]). Saves persist in `localStorage`, one
+//! ([`WebRunner::set_soundfont`]). Text is drawn from TrueType / OpenType
+//! fonts: those in the game's files, and the one the page fetches
+//! ([`WebRunner::set_font`]) when the game brings none. Saves persist in `localStorage`, one
 //! set of keys per game title ([`folder::WebFolder`]); speech commands
 //! speak through the Web Speech API ([`speech`]). The engine's warnings go
 //! to the console.
@@ -156,8 +158,8 @@ impl WebGame {
     }
 }
 
-/// The game once started, for the page: touch gamepad buttons and the
-/// SoundFont.
+/// The game once started, for the page: touch gamepad buttons, the SoundFont
+/// and fonts.
 #[wasm_bindgen]
 pub struct WebRunner {
     runner: Rc<RefCell<Runner>>,
@@ -183,6 +185,20 @@ impl WebRunner {
     /// There is no SoundFont: MIDI music is skipped, with one warning.
     pub fn no_soundfont(&self) {
         self.audio.soundfont_missing();
+    }
+
+    /// Draws text with the TrueType or OpenType font `bytes` in font `slot`
+    /// (`0`: the primary font, `1..=3`: the sub-fonts `\font[n]` selects),
+    /// replacing the game's own for that slot. A font that does not parse,
+    /// or a slot past 3, is warned of on the console.
+    pub fn set_font(&self, slot: usize, bytes: &[u8]) {
+        self.runner.borrow_mut().host.set_font(slot, bytes);
+    }
+
+    /// Whether font `slot` has a font: the game's files held the family
+    /// `Game.dat` names, or [`Self::set_font`] gave one.
+    pub fn has_font(&self, slot: usize) -> bool {
+        self.runner.borrow().host.fonts.borrow().has_font(slot)
     }
 }
 
