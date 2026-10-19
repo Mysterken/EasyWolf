@@ -525,6 +525,28 @@ mod tests {
     }
 
     #[test]
+    fn the_choice_center_is_170_unless_settings_byte_35_is_1() {
+        // loads 0xAA
+        // (170) for any other value; only 1 centers at height / 5. The
+        // Sample Game's byte is 1 (160, 48), so a game with 0 there is the
+        // one that gets 170.
+        let mut game = sample_game();
+        game.settings_bytes = sample_game_settings();
+        assert_eq!(SystemInfo::from_game_dat(&game).choice_center(), (160, 48));
+        game.settings_bytes[35] = 0;
+        let info = SystemInfo::from_game_dat(&game);
+        assert!(!info.screen_relative_windows);
+        assert_eq!(info.choice_center().1, 170);
+        // The height part is divided by the multiplier: 85 logical, 170 at
+        // presentation scale 2 (`ChoicePlacement::scaled`).
+        let doubled = SystemInfo {
+            resolution_multiplier: 2,
+            ..info
+        };
+        assert_eq!(doubled.choice_center().1, 85);
+    }
+
+    #[test]
     fn window_defaults_follow_the_tile_size_otherwise() {
         let info = SystemInfo {
             screen_width: 640,
