@@ -187,11 +187,18 @@ impl ScreenTransition {
 
     /// One frame: the countdown, then the draw's end test, where command 130 mode 2 starts its second run.
     pub fn tick(&mut self) {
+        self.tick_by(1);
+    }
+
+    /// [`Self::tick`] with the countdown falling by `frame_step`
+    /// (`60 / fps`).
+    pub fn tick_by(&mut self, frame_step: u32) {
         let Some(run) = self.run.as_mut() else {
             return;
         };
-        run.remaining = run.remaining.saturating_sub(1).max(COUNTDOWN_FLOOR);
-        run.drawn = run.remaining.saturating_sub(1).max(COUNTDOWN_FLOOR);
+        let step = i32::try_from(frame_step.max(1)).unwrap_or(i32::MAX);
+        run.remaining = run.remaining.saturating_sub(step).max(COUNTDOWN_FLOOR);
+        run.drawn = run.remaining.saturating_sub(step).max(COUNTDOWN_FLOOR);
         if run.drawn < 0 || run.total <= 0 {
             if self.map_transfer_wait {
                 self.map_transfer_wait = false;
@@ -269,6 +276,32 @@ mod tests {
         }
         assert_eq!(alphas, [Some(127), Some(63), Some(0), None]);
         assert!(!screen.is_running());
+    }
+
+    #[test]
+    fn the_countdown_drops_by_the_frame_step() {
+        // both the frames left and the frame drawn
+        // fall . 8 frames at a step of 2 are 4 ticks.
+        let settings = Transition {
+            image: None,
+            frames: 8,
+            wait: true,
+        };
+        let mut screen = ScreenTransition::default();
+        assert!(screen.execute(&settings));
+        let mut alphas = Vec::new();
+        for _ in 0..4 {
+            screen.tick_by(2);
+            alphas.push(screen.overlay().map(|o| o.alpha));
+        }
+        // Drawn 4, 2, 0 of 8, ended on the 4th tick.
+        assert_eq!(alphas, [Some(127), Some(63), Some(0), None]);
+        assert!(!screen.is_running());
+        // A step above the frames ends it at once.
+        let mut quick = ScreenTransition::default();
+        quick.execute(&settings);
+        quick.tick_by(60);
+        assert!(!quick.is_running());
     }
 
     #[test]

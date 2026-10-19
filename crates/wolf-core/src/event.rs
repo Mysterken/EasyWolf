@@ -26,6 +26,7 @@ use crate::parallel::{
 };
 use crate::player::Player;
 use crate::random::{RandomSource, SeededRandom};
+use crate::system_info::{NO_CHOICE_CURSOR, SYSTEM_CHOICE_CURSOR};
 use crate::variables::{Comparison, EventScope, VariableStore};
 
 /// `trigger_type` of events started by the confirm button.
@@ -769,10 +770,24 @@ impl EventRunner {
             self.interpreter.answer_prompt(control, &self.world);
         }
         self.world.routes_running = self.routes_running(events);
-        self.world.pictures.tick_measured(self.world.metrics.get());
-        self.world.screen_tone.tick();
+        // The choice window's cursor row, or -1 without one.
+        let cursor = self
+            .interpreter
+            .choices()
+            .map_or(NO_CHOICE_CURSOR, |prompt| {
+                i32::try_from(prompt.cursor).unwrap_or(i32::MAX)
+            });
+        self.world
+            .variables
+            .system
+            .insert(SYSTEM_CHOICE_CURSOR, cursor);
+        let frame_step = self.world.frame_step.max(1);
+        self.world
+            .pictures
+            .tick_measured_by(self.world.metrics.get(), frame_step);
+        self.world.screen_tone.tick_by(frame_step);
         // The transition countdown after the windows.
-        self.world.screen_transition.tick();
+        self.world.screen_transition.tick_by(frame_step);
         if takes_the_host(signal.as_ref()) {
             signal
         } else {
@@ -934,9 +949,9 @@ impl EventRunner {
         if self.hero.has_forced_route() {
             self.tick_hero(player, events, map);
         } else {
-            player.advance_step();
+            player.advance_step_by(self.world.frame_step);
         }
-        player.tick_walking_pose();
+        player.tick_walking_pose_by(self.world.frame_step);
         self.hero.effects.tick();
         let arrived = was_moving && player.position() != from;
         if self.interpreter.is_running() {
@@ -1138,6 +1153,7 @@ impl EventRunner {
             leader: (player.tile_x, player.tile_y),
             hero: Self::hero_position(player),
             settings: self.character_settings,
+            frame_step: self.world.frame_step,
         };
         let scope = EventScope {
             map_id: self.map_id,
@@ -1301,6 +1317,7 @@ impl EventRunner {
             leader: (player.tile_x, player.tile_y),
             hero: Self::hero_position(player),
             settings: self.character_settings,
+            frame_step: self.world.frame_step,
         };
         let mut host = RouteWorld::new(
             &mut self.world,
@@ -2703,6 +2720,145 @@ mod tests {
             let cursor = runner.interpreter.choices().map(|p| p.cursor);
             assert_eq!(cursor, Some(moves % 3), "step {frame_step}");
         }
+    }
+
+    /// A message followed by a Yes / No choice, as an action-key event.
+    fn asked(question: &str) -> Vec<wolf_parsers::command::EventCommand> {
+        let mut prompt = command(102, &[0x32]);
+        prompt.str_args = ["Yes", "No"].map(wolf_parsers::WolfString::new).to_vec();
+        let mut yes = message("Yes!");
+        yes.branch_depth = 1;
+        let mut no = message("No!");
+        no.branch_depth = 1;
+        vec![
+            message(question),
+            prompt,
+            command(401, &[2]),
+            yes,
+            command(401, &[3]),
+            no,
+            command(499, &[]),
+        ]
+    }
+
+    #[test]
+    fn a_message_before_choices_shows_with_them_and_they_wait_for_the_typewriter() {
+        // a 101 whose next command is a 102 sets that one up at
+        // once, so both windows are open together; the choice window reads
+        // no keys until the message is all shown.
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let events = [visible(test_event(
+            0,
+            4,
+            5,
+            TRIGGER_ACTION_KEY,
+            asked("Stay here a while longer?"),
+        ))];
+        let mut runner = EventRunner::new();
+        let mut player = Player::new(4, 4);
+        let opened = talk(&mut runner, &mut player, &events, &world);
+        assert!(matches!(
+            opened,
+            Some(InterpreterSignal::ShowChoices { .. })
+        ));
+        assert_eq!(runner.message(), Some("Stay here a while longer?"));
+        assert!(!runner.shown_message().unwrap().is_complete());
+        // A press of down while the text types does nothing...
+        let down = held(Some(Direction::Down), false);
+        for _ in 0..3 {
+            runner.tick(&mut player, &down, &events, &world);
+            assert!(!runner.shown_message().unwrap().is_complete());
+            assert_eq!(runner.interpreter.choices().map(|p| p.cursor), Some(0));
+        }
+        // ...and once it is all shown the window answers new presses.
+        type_out(&mut runner, &mut player, &events, &world);
+        runner.tick(&mut player, &held(None, false), &events, &world);
+        runner.tick(&mut player, &down, &events, &world);
+        assert_eq!(runner.interpreter.choices().map(|p| p.cursor), Some(1));
+        runner.tick(&mut player, &held(None, false), &events, &world);
+        runner.tick(&mut player, &held(None, true), &events, &world);
+        assert_eq!(runner.interpreter.choices(), None);
+        assert_eq!(runner.message(), None, "the answer closes the message too");
+        let picked = runner.tick(&mut player, &held(None, false), &events, &world);
+        assert_eq!(picked, shown("No!"));
+    }
+
+    #[test]
+    fn system_variable_20_follows_the_choice_cursor() {
+        //: the cursor row while a choice is
+        // open, -1 before the first one and again after it closes.
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let events = [visible(test_event(
+            0,
+            4,
+            5,
+            TRIGGER_ACTION_KEY,
+            asked("Well?"),
+        ))];
+        let mut runner = EventRunner::new();
+        let mut player = Player::new(4, 4);
+        assert_eq!(runner.world.variables.system_var(20), -1, "at boot");
+        runner.tick(&mut player, &held(None, false), &events, &world);
+        assert_eq!(runner.world.variables.system_var(20), -1, "no window");
+        talk(&mut runner, &mut player, &events, &world);
+        assert_eq!(runner.world.variables.system_var(20), 0, "opened");
+        type_out(&mut runner, &mut player, &events, &world);
+        runner.tick(&mut player, &held(None, false), &events, &world);
+        runner.tick(
+            &mut player,
+            &held(Some(Direction::Down), false),
+            &events,
+            &world,
+        );
+        assert_eq!(runner.world.variables.system_var(20), 1, "moved");
+        runner.tick(&mut player, &held(None, false), &events, &world);
+        runner.tick(&mut player, &held(None, true), &events, &world);
+        assert_eq!(runner.world.variables.system_var(20), -1, "closed");
+    }
+
+    #[test]
+    fn the_frame_step_scales_the_screen_countdowns_the_runner_ticks() {
+        //: at 30 frames a second the screen
+        // tone and the transition finish in half the ticks.
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let idle = |frame_step: u32, ticks: usize| {
+            let mut runner = EventRunner::new();
+            runner.world.frame_step = frame_step;
+            runner.world.screen_tone.change([200, 100, 100], 3);
+            let settings = crate::transition::Transition {
+                image: None,
+                frames: 4,
+                wait: false,
+            };
+            runner.world.screen_transition.execute(&settings);
+            let mut player = Player::new(4, 4);
+            for _ in 0..ticks {
+                runner.tick(&mut player, &held(None, false), &[], &world);
+            }
+            (
+                runner.world.screen_tone.offsets(),
+                runner.world.screen_transition.is_running(),
+            )
+        };
+        assert_eq!(idle(1, 2), ([64, 0, 0], true));
+        assert_eq!(idle(2, 2), ([128, 0, 0], false));
+        assert_eq!(idle(2, 3), ([255, 0, 0], false), "arrived a tick later");
+        assert_eq!(idle(1, 5), ([255, 0, 0], false));
+    }
+
+    #[test]
+    fn events_cannot_write_system_variable_20() {
+        // The setter's case 18 for variable 20 only returns.
+        let mut variables = crate::variables::VariableStore::default();
+        let scope = EventScope {
+            map_id: 1,
+            event_id: 1,
+        };
+        assert!(!variables.set_int(scope, 9_000_020, 5));
+        assert_eq!(variables.system_var(20), -1);
     }
 
     // ---- autorun and parallel map events -----------------------------------

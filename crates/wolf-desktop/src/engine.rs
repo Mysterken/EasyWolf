@@ -725,8 +725,6 @@ mod tests {
         );
         host.map.events.last_mut().unwrap().pages[0].graphic_tile_id = 0;
         press_action(&mut host);
-        type_out(&mut host);
-        press_action(&mut host);
         assert_eq!(host.events.message(), Some("Well?"));
         assert!(host.events.interpreter.choices().is_some());
         // Without Game.dat: centered on (10 x 32, 170) with margins of 14; in 16-pixel text "Yes" / "No" are 48 x 34 (rows 18
@@ -1996,6 +1994,8 @@ mod tests {
             press_action(host);
         }
         assert!(host.events.interpreter.choices().is_some(), "the choices");
+        // The window reads no keys while its message types.
+        type_out(host);
         for _ in 0..choice {
             host.input = InputSnapshot {
                 down: true,
@@ -2123,7 +2123,9 @@ mod tests {
                 "Listen to the English voice"
             ]
         );
-        for _ in 0..prompt.options.len() {
+        let options = prompt.options.len();
+        type_out(host);
+        for _ in 0..options {
             if host.events.interpreter.choices().map(|p| p.cursor) == Some(choice) {
                 break;
             }

@@ -354,12 +354,12 @@ impl Picture {
 
     /// Advances the motion and the effects one tick; true when an erase
     /// finished.
-    fn tick(&mut self) -> bool {
-        self.effects.tick();
+    fn tick(&mut self, step: u32) -> bool {
+        self.effects.tick_by(step);
         let Some(motion) = &mut self.motion else {
             return self.erasing;
         };
-        motion.elapsed += 1;
+        motion.elapsed = motion.elapsed.saturating_add(step);
         self.look = motion
             .from
             .toward(&motion.to, motion.elapsed, motion.duration);
@@ -607,12 +607,19 @@ impl Pictures {
         self.tick_measured(None);
     }
 
+    /// Advances one tick at the full 60 frames a second.
+    pub fn tick_measured(&mut self, metrics: Option<&dyn PictureMetrics>) {
+        self.tick_measured_by(metrics, 1);
+    }
+
     /// Advances one tick: delayed commands whose time came run (sized by
     /// `metrics`), then every motion steps, and finished erases are removed.
-    pub fn tick_measured(&mut self, metrics: Option<&dyn PictureMetrics>) {
+    /// Delays, moves and effects count down by `frame_step`, Game.exe's .
+    pub fn tick_measured_by(&mut self, metrics: Option<&dyn PictureMetrics>, frame_step: u32) {
+        let step = frame_step.max(1);
         let mut due = Vec::new();
         self.pending.retain_mut(|(remaining, command)| {
-            *remaining = remaining.saturating_sub(1);
+            *remaining = remaining.saturating_sub(step);
             if *remaining == 0 {
                 due.push(command.clone());
                 false
@@ -624,7 +631,7 @@ impl Pictures {
             command.delay = 0;
             self.apply_measured(command, metrics);
         }
-        self.shown.retain(|_, picture| !picture.tick());
+        self.shown.retain(|_, picture| !picture.tick(step));
     }
 }
 
@@ -999,6 +1006,44 @@ mod tests {
         pictures.apply(moved(1, step));
         assert_eq!(pictures.get(1).unwrap().target().x, 30);
         assert_eq!(pictures.get(1).unwrap().target().y, 110);
+    }
+
+    #[test]
+    fn moves_delays_and_effects_count_down_by_the_frame_step() {
+        // 30 frames a second halve
+        // every picture countdown.
+        let mut pictures = Pictures::new();
+        pictures.apply(show(1, 0, 100));
+        pictures.apply(moved(
+            1,
+            PictureChange {
+                x: Some(40),
+                duration: 4,
+                ..PictureChange::default()
+            },
+        ));
+        let mut xs = Vec::new();
+        for _ in 0..3 {
+            pictures.tick_measured_by(None, 2);
+            xs.push(look(&pictures, 1).x);
+        }
+        assert_eq!(xs, [20, 40, 40], "four frames in two ticks");
+        assert!(!pictures.get(1).unwrap().is_moving());
+        // A delay of 4 frames runs on the second tick, not the fourth.
+        let mut delayed = erase((1, 1), 0);
+        delayed.delay = 4;
+        pictures.apply(delayed);
+        pictures.tick_measured_by(None, 2);
+        assert!(pictures.get(1).is_some());
+        pictures.tick_measured_by(None, 2);
+        assert!(pictures.get(1).is_none());
+        // A step of 0 counts as 1, as the engine never divides by it.
+        pictures.apply(show(2, 0, 0));
+        pictures.apply(erase((2, 2), 2));
+        pictures.tick_measured_by(None, 0);
+        assert!(pictures.get(2).is_some());
+        pictures.tick_measured_by(None, 0);
+        assert!(pictures.get(2).is_none());
     }
 
     #[test]

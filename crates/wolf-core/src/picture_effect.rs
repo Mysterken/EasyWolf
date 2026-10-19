@@ -120,8 +120,8 @@ impl Ease {
         };
     }
 
-    fn tick(&mut self) {
-        self.remaining = self.remaining.saturating_sub(1);
+    fn tick(&mut self, step: u32) {
+        self.remaining = self.remaining.saturating_sub(step);
     }
 }
 
@@ -136,11 +136,11 @@ struct Shake {
 }
 
 impl Shake {
-    fn tick(&mut self) {
+    fn tick(&mut self, step: u32) {
         if self.times <= 0 {
             return;
         }
-        self.timer = self.timer.saturating_sub(1);
+        self.timer = self.timer.saturating_sub(step);
         if self.timer == 0 {
             // An endless shake alternates between two counts.
             if self.times >= ENDLESS_SHAKE && self.times % 2 == 0 {
@@ -291,13 +291,20 @@ impl PictureEffects {
         }
     }
 
-    /// Advances one frame.
+    /// Advances one frame at the full 60 frames a second.
     pub fn tick(&mut self) {
-        self.flash_remaining = self.flash_remaining.saturating_sub(1);
-        self.color.iter_mut().for_each(Ease::tick);
-        self.shift.0.tick();
-        self.shift.1.tick();
-        self.shake.tick();
+        self.tick_by(1);
+    }
+
+    /// Advances one frame: the countdowns drop by `frame_step`. The blink's phase is not a
+    /// countdown and is not confirmed; it advances one per frame.
+    pub fn tick_by(&mut self, frame_step: u32) {
+        let step = frame_step.max(1);
+        self.flash_remaining = self.flash_remaining.saturating_sub(step);
+        self.color.iter_mut().for_each(|ease| ease.tick(step));
+        self.shift.0.tick(step);
+        self.shift.1.tick(step);
+        self.shake.tick(step);
         self.blink.tick();
     }
 
@@ -415,6 +422,36 @@ mod tests {
         effects.tick();
         assert_eq!(effects.tint(), [254, -127, -127]);
         effects.tick();
+        assert_eq!(effects.tint(), [0; 3]);
+    }
+
+    #[test]
+    fn color_changes_and_flashes_count_down_by_the_frame_step() {
+        //: two frames pass per tick at a step of 2.
+        let mut effects = PictureEffects::default();
+        effects.apply(PictureEffect::AdjustColor {
+            color: color(-100, -100, -100),
+            duration: 4,
+        });
+        effects.tick_by(2);
+        assert_eq!(effects.tint(), [-127; 3], "halfway after two frames");
+        effects.tick_by(2);
+        assert_eq!(effects.tint(), [-254; 3]);
+        let mut effects = PictureEffects::default();
+        effects.apply(PictureEffect::Flash {
+            color: color(200, -100, -100),
+            duration: 4,
+        });
+        effects.tick_by(2);
+        assert_eq!(effects.tint(), [254, -127, -127]);
+        effects.tick_by(2);
+        assert_eq!(effects.tint(), [0; 3]);
+        // Overshooting the frames left settles at the end.
+        effects.apply(PictureEffect::Flash {
+            color: color(200, -100, -100),
+            duration: 1,
+        });
+        effects.tick_by(60);
         assert_eq!(effects.tint(), [0; 3]);
     }
 

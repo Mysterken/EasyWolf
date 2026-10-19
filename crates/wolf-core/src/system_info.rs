@@ -37,11 +37,12 @@ pub const GAME_EXE_VERSION: i32 = 369;
 pub const SYSTEM_WINDOW_ACTIVE: u32 = 111;
 
 /// System variables events cannot write: the editor's `[RO]` entries that
-/// Game.exe's setter has no case for. Its switch covers
+/// Game.exe's setter has no case for (variable 20 "Choice Cursor
+/// Position" maps to a case that only returns). Its switch covers
 /// `0..=150` and drops everything above, so 155..=160 are read-only too.
-pub const READ_ONLY_SYSTEM: [u32; 25] = [
-    24, 31, 32, 39, 43, 44, 45, 46, 47, 108, 111, 112, 114, 115, 116, 117, 118, 119, 143, 155, 156,
-    157, 158, 159, 160,
+pub const READ_ONLY_SYSTEM: [u32; 26] = [
+    20, 24, 31, 32, 39, 43, 44, 45, 46, 47, 108, 111, 112, 114, 115, 116, 117, 118, 119, 143, 155,
+    156, 157, 158, 159, 160,
 ];
 
 /// True if events cannot write system variable `n`.
@@ -110,6 +111,10 @@ pub const DEFAULT_KEY_REPEAT_NEXT: i32 = 5;
 /// sound effect list the choice window plays; a
 /// negative row plays nothing.
 pub const SYSTEM_CHOICE_CONFIRM_SE: u32 = 17;
+/// System variable 20 "Choice Cursor Position (0, 1, 2.. N/A: -1)": the open choice window's cursor row, written every frame and -1 when no window is open (boot default).
+pub const SYSTEM_CHOICE_CURSOR: u32 = 20;
+/// System variable 20 without a choice window.
+pub const NO_CHOICE_CURSOR: i32 = -1;
 pub const SYSTEM_CHOICE_CURSOR_SE: u32 = 18;
 pub const SYSTEM_CHOICE_CANCEL_SE: u32 = 19;
 /// System variables 17..=19 before any event sets them.

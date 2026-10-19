@@ -24,8 +24,9 @@ use std::collections::HashMap;
 
 use crate::system_info::{
     DEFAULT_CHOICE_SE, DEFAULT_KEY_REPEAT_FIRST, DEFAULT_KEY_REPEAT_NEXT, DEFAULT_MESSAGE_SPEED,
-    SYSTEM_CHOICE_CANCEL_SE, SYSTEM_CHOICE_CONFIRM_SE, SYSTEM_CHOICE_CURSOR_SE,
-    SYSTEM_KEY_REPEAT_FIRST, SYSTEM_KEY_REPEAT_NEXT, SYSTEM_MESSAGE_SPEED, is_read_only_system,
+    NO_CHOICE_CURSOR, SYSTEM_CHOICE_CANCEL_SE, SYSTEM_CHOICE_CONFIRM_SE, SYSTEM_CHOICE_CURSOR,
+    SYSTEM_CHOICE_CURSOR_SE, SYSTEM_KEY_REPEAT_FIRST, SYSTEM_KEY_REPEAT_NEXT, SYSTEM_MESSAGE_SPEED,
+    is_read_only_system,
 };
 
 /// Self variables per map event.
@@ -197,7 +198,8 @@ impl VariableStore {
     /// ([`SYSTEM_KEY_REPEAT_FIRST`], [`SYSTEM_KEY_REPEAT_NEXT`]) and the
     /// choice window's sounds ([`SYSTEM_CHOICE_CONFIRM_SE`] ..
     /// [`SYSTEM_CHOICE_CANCEL_SE`]), which read as Game.exe's constructor
-    /// sets them, 120, 16, 5 and -1.
+    /// sets them, 120, 16, 5 and -1, and the choice cursor ([`SYSTEM_CHOICE_CURSOR`]),
+    /// -1 while no choice window is open.
     pub fn system_var(&self, n: u32) -> i32 {
         let unset = match n {
             SYSTEM_BGM_VOLUME | SYSTEM_BGM_PITCH => FULL_PERCENT,
@@ -207,6 +209,7 @@ impl VariableStore {
             SYSTEM_CHOICE_CONFIRM_SE | SYSTEM_CHOICE_CURSOR_SE | SYSTEM_CHOICE_CANCEL_SE => {
                 DEFAULT_CHOICE_SE
             }
+            SYSTEM_CHOICE_CURSOR => NO_CHOICE_CURSOR,
             _ => 0,
         };
         self.system.get(&n).copied().unwrap_or(unset)
