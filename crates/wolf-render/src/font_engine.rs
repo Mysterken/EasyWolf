@@ -25,6 +25,7 @@ use crate::color::Color;
 use crate::error::RenderError;
 use crate::font::{draw_char_scaled, glyph_scale};
 use crate::framebuffer::FrameBuffer;
+use crate::text_layout::GlyphStyle;
 
 /// Fonts `Game.dat` names: the primary font and three sub-fonts.
 pub const FONT_SLOTS: usize = 4;
@@ -41,15 +42,98 @@ const CACHE_LIMIT: usize = 4096;
 /// The fallback font's place in [`FontEngine::fonts`], after the slots.
 const FALLBACK: usize = FONT_SLOTS;
 
-/// A glyph rasterized: its metrics and 8-bit coverage, `width` x `height`,
-/// top row first.
+/// The widest border `\wE` draws.
+pub const MAX_BORDER_WIDTH: u8 = 9;
+
+/// A glyph rasterized: its offset from the pen, size and 8-bit coverage,
+/// `width` x `height`, top row first.
 struct Raster {
-    metrics: Metrics,
+    xmin: i32,
+    ymin: i32,
+    width: usize,
+    height: usize,
     coverage: Vec<u8>,
 }
 
-/// Which font drew a glyph, which character, and how large.
-type GlyphKey = (usize, char, i32);
+impl Raster {
+    fn new(metrics: Metrics, coverage: Vec<u8>) -> Self {
+        Self {
+            xmin: metrics.xmin,
+            ymin: metrics.ymin,
+            width: metrics.width,
+            height: metrics.height,
+            coverage,
+        }
+    }
+
+    /// The glyph grown by `radius` pixels all around: each pixel takes the
+    /// strongest coverage within `radius` of it (a disc), which is the
+    /// outline `\E` draws under the face.
+    fn dilated(&self, radius: u8) -> Self {
+        let r = i32::from(radius);
+        let grow = usize::from(radius);
+        let (width, height) = (self.width + 2 * grow, self.height + 2 * grow);
+        let mut coverage = vec![0u8; width * height];
+        let disc: Vec<(i32, i32)> = (-r..=r)
+            .flat_map(|dy| (-r..=r).map(move |dx| (dx, dy)))
+            .filter(|&(dx, dy)| dx * dx + dy * dy <= r * r)
+            .collect();
+        for (index, &ink) in self.coverage.iter().enumerate() {
+            if ink == 0 {
+                continue;
+            }
+            let (col, row) = (index % self.width, index / self.width);
+            for &(dx, dy) in &disc {
+                // The disc is within `radius`, so the offset cell is inside
+                // the grown bitmap.
+                let x = col + grow.saturating_add_signed(isize::try_from(dx).unwrap_or(0));
+                let y = row + grow.saturating_add_signed(isize::try_from(dy).unwrap_or(0));
+                let slot = &mut coverage[y * width + x];
+                *slot = (*slot).max(ink);
+            }
+        }
+        Self {
+            xmin: self.xmin - r,
+            ymin: self.ymin - r,
+            width,
+            height,
+            coverage,
+        }
+    }
+}
+
+/// Which font drew a glyph, which character, how large, and the radius it
+/// is grown by (0: the glyph itself).
+type GlyphKey = (usize, char, i32, u8);
+
+/// How a glyph is painted: its face, the border under it
+/// (`\E`, `\wE`, `\cE`), the drop shadow under that (`\sh+`, `\cS`), and
+/// whether the edges are smoothed (`\A+` / `\A-`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GlyphPaint {
+    /// The face's color; its alpha scales every pass.
+    pub color: Color,
+    /// The border's width in pixels (at most [`MAX_BORDER_WIDTH`]) and
+    /// color; width 0 draws none.
+    pub border: Option<(u8, Color)>,
+    /// The shadow's color, drawn [`FontEngine::shadow_distance`] pixels
+    /// down and right of the face.
+    pub shadow: Option<Color>,
+    /// Smooth (anti-aliased) edges, else every pixel is covered or not.
+    pub smooth: bool,
+}
+
+impl GlyphPaint {
+    /// A smoothed face in `color` with no border or shadow.
+    pub const fn new(color: Color) -> Self {
+        Self {
+            color,
+            border: None,
+            shadow: None,
+            smooth: true,
+        }
+    }
+}
 
 /// The four fonts of a game and the text drawn with them.
 pub struct FontEngine {
@@ -57,7 +141,10 @@ pub struct FontEngine {
     fonts: [Option<Font>; FONT_SLOTS + 1],
     base_size: i32,
     /// System variable 21 "Text Shadow?".
-    shadow: bool,
+    shadow: i32,
+    /// `SysDataBase` type 12 "Text Colors", by row: what `\cE` and `\cS`
+    /// name.
+    palette: Vec<Color>,
     cache: RefCell<HashMap<GlyphKey, Rc<Raster>>>,
 }
 
@@ -84,7 +171,8 @@ impl FontEngine {
         Self {
             fonts: [None, None, None, None, None],
             base_size: to_i32(DEFAULT_BASE_FONT_SIZE),
-            shadow: false,
+            shadow: 0,
+            palette: Vec::new(),
             cache: RefCell::new(HashMap::new()),
         }
     }
@@ -173,14 +261,48 @@ impl FontEngine {
         self.fonts[FALLBACK].as_ref()?.name()
     }
 
-    /// Whether text is drawn with a drop shadow.
+    /// Whether text casts a shadow unless a `\sh-` says otherwise: system
+    /// variable 21 is above 0.
     pub fn text_shadow(&self) -> bool {
-        self.shadow
+        self.shadow > 0
     }
 
-    /// Turns the text drop shadow on or off (system variable 21).
-    pub fn set_text_shadow(&mut self, on: bool) {
-        self.shadow = on;
+    /// Sets system variable 21 "Text Shadow?".
+    pub fn set_shadow_variable(&mut self, value: i32) {
+        self.shadow = value;
+    }
+
+    /// Sets the colors `\cE` and `\cS` choose from (type 12 "Text Colors").
+    pub fn set_palette(&mut self, colors: Vec<Color>) {
+        self.palette = colors;
+    }
+
+    /// The color of border or shadow color index `row`: black for -1, the
+    /// default, and for a row the palette lacks.
+    pub fn edge_color(&self, row: i32) -> Color {
+        usize::try_from(row)
+            .ok()
+            .and_then(|row| self.palette.get(row))
+            .copied()
+            .unwrap_or(Color::BLACK)
+    }
+
+    /// How `glyph`'s face of `color` is painted: with its border and
+    /// shadow in their palette colors.
+    pub fn paint_for(&self, style: &GlyphStyle, color: Color) -> GlyphPaint {
+        GlyphPaint {
+            color,
+            border: (style.border_width > 0)
+                .then(|| (style.border_width, self.edge_color(style.border_color))),
+            shadow: style.shadow.then(|| self.edge_color(style.shadow_color)),
+            smooth: style.smooth,
+        }
+    }
+
+    /// How far a shadow is offset down and right, whichever way it was
+    /// asked for: system variable 21, at least 1 (`\sh+`).
+    pub fn shadow_distance(&self) -> i32 {
+        self.shadow.max(1)
     }
 
     /// The smallest font size text is laid out at: the vector fonts go down
@@ -237,9 +359,9 @@ impl FontEngine {
     }
 
     /// Draws `c` from `slot` in the cell of size `size` whose top-left is
-    /// `at`, as `color` (its alpha scales the glyph's coverage). With the
-    /// text shadow on, the glyph is first drawn in black one pixel down and
-    /// right.
+    /// `at`, as `color` (its alpha scales the glyph's coverage). With
+    /// system variable 21 above 0 the glyph is first drawn in black that
+    /// many pixels down and right.
     pub fn draw_glyph(
         &self,
         dest: &mut FrameBuffer,
@@ -249,51 +371,82 @@ impl FontEngine {
         size: i32,
         color: Color,
     ) {
-        if self.shadow {
-            let shadow = Color {
-                r: 0,
-                g: 0,
-                b: 0,
-                a: color.a,
-            };
-            self.draw_pass(
-                dest,
-                (at.0.saturating_add(1), at.1.saturating_add(1)),
-                slot,
-                c,
-                size,
-                shadow,
-            );
-        }
-        self.draw_pass(dest, at, slot, c, size, color);
+        let paint = GlyphPaint {
+            shadow: self.text_shadow().then_some(Color::BLACK),
+            ..GlyphPaint::new(color)
+        };
+        self.draw_glyph_painted(dest, at, slot, c, size, &paint);
     }
 
+    /// [`Self::draw_glyph`] as `paint` says: the shadow first, then the
+    /// border, then the face (the shadow of the face
+    /// alone, whether it also follows the border is not confirmed).
+    pub fn draw_glyph_painted(
+        &self,
+        dest: &mut FrameBuffer,
+        at: (i32, i32),
+        slot: usize,
+        c: char,
+        size: i32,
+        paint: &GlyphPaint,
+    ) {
+        let alpha = |color: Color| Color {
+            a: u8::try_from((u32::from(color.a) * u32::from(paint.color.a) + 127) / 255)
+                .unwrap_or(u8::MAX),
+            ..color
+        };
+        if let Some(color) = paint.shadow {
+            let distance = self.shadow_distance();
+            let at = (at.0.saturating_add(distance), at.1.saturating_add(distance));
+            self.draw_pass(dest, at, (slot, c, size), (0, paint.smooth), alpha(color));
+        }
+        if let Some((width, color)) = paint.border
+            && width > 0
+        {
+            let width = width.min(MAX_BORDER_WIDTH);
+            self.draw_pass(
+                dest,
+                at,
+                (slot, c, size),
+                (width, paint.smooth),
+                alpha(color),
+            );
+        }
+        self.draw_pass(dest, at, (slot, c, size), (0, paint.smooth), paint.color);
+    }
+
+    /// One pass of a glyph: `(slot, c, size)` at `(x, y)` grown by `grow`
+    /// pixels, as `color`.
     fn draw_pass(
         &self,
         dest: &mut FrameBuffer,
         (x, y): (i32, i32),
-        slot: usize,
-        c: char,
-        size: i32,
+        (slot, c, size): (usize, char, i32),
+        (grow, smooth): (u8, bool),
         color: Color,
     ) {
         let Some((used, font)) = self.face(slot, c) else {
-            draw_char_scaled(dest, x, y, c, glyph_scale(size), color);
+            if grow == 0 {
+                draw_char_scaled(dest, x, y, c, glyph_scale(size), color);
+            } else {
+                self.draw_bitmap_border(dest, (x, y), c, size, grow, color);
+            }
             return;
         };
-        let raster = self.raster(used, font, c, size);
-        let metrics = raster.metrics;
-        let width = metrics.width.max(1);
-        let left = x.saturating_add(metrics.xmin);
+        let raster = self.raster(used, font, c, size, grow);
+        let left = x.saturating_add(raster.xmin);
         let top = y
             .saturating_add(ascent(font, size))
-            .saturating_sub(metrics.ymin)
-            .saturating_sub(to_i32_usize(metrics.height));
+            .saturating_sub(raster.ymin)
+            .saturating_sub(to_i32_usize(raster.height));
         for (index, &coverage) in raster.coverage.iter().enumerate() {
-            if coverage == 0 {
-                continue;
-            }
-            let (col, row) = (index % width, index / width);
+            let coverage = match (coverage, smooth) {
+                (0, _) => continue,
+                (_, true) => coverage,
+                (c, false) if c >= 128 => u8::MAX,
+                (_, false) => continue,
+            };
+            let (col, row) = (index % raster.width, index / raster.width);
             let alpha = (u32::from(coverage) * u32::from(color.a) + 127) / 255;
             dest.blend_pixel(
                 left.saturating_add(to_i32_usize(col)),
@@ -306,15 +459,49 @@ impl FontEngine {
         }
     }
 
-    /// `c` rasterized at `size` by font `used`, kept for the next frame.
-    fn raster(&self, used: usize, font: &Font, c: char, size: i32) -> Rc<Raster> {
+    /// The border of a bitmap glyph: the glyph drawn at every offset within
+    /// `grow` pixels.
+    fn draw_bitmap_border(
+        &self,
+        dest: &mut FrameBuffer,
+        (x, y): (i32, i32),
+        c: char,
+        size: i32,
+        grow: u8,
+        color: Color,
+    ) {
+        let r = i32::from(grow);
+        for dy in -r..=r {
+            for dx in -r..=r {
+                if dx * dx + dy * dy <= r * r {
+                    draw_char_scaled(
+                        dest,
+                        x.saturating_add(dx),
+                        y.saturating_add(dy),
+                        c,
+                        glyph_scale(size),
+                        color,
+                    );
+                }
+            }
+        }
+    }
+
+    /// `c` rasterized at `size` by font `used` and grown by `grow` pixels,
+    /// kept for the next frame.
+    fn raster(&self, used: usize, font: &Font, c: char, size: i32, grow: u8) -> Rc<Raster> {
         let mut cache = self.cache.borrow_mut();
         if cache.len() >= CACHE_LIMIT {
             cache.clear();
         }
-        Rc::clone(cache.entry((used, c, size)).or_insert_with(|| {
+        Rc::clone(cache.entry((used, c, size, grow)).or_insert_with(|| {
             let (metrics, coverage) = font.rasterize(c, px(size));
-            Rc::new(Raster { metrics, coverage })
+            let plain = Raster::new(metrics, coverage);
+            Rc::new(if grow == 0 {
+                plain
+            } else {
+                plain.dilated(grow)
+            })
         }))
     }
 
@@ -567,7 +754,7 @@ mod tests {
     #[test]
     fn the_shadow_is_drawn_one_pixel_down_and_right_first() {
         let mut fonts = engine();
-        fonts.set_text_shadow(true);
+        fonts.set_shadow_variable(1);
         let mut fb = canvas();
         fonts.draw_glyph(&mut fb, (10, 10), 0, 'm', 32, Color::WHITE);
         let mut plain = canvas();
@@ -581,6 +768,131 @@ mod tests {
         );
         let corner = fb.get_pixel(x1 + 1, y1 + 1).unwrap();
         assert_eq!((corner.r, corner.a > 0), (0, true), "a black shadow");
+    }
+
+    #[test]
+    fn the_shadow_is_offset_by_the_system_variable_at_least_one() {
+        let mut plain = canvas();
+        engine().draw_glyph(&mut plain, (10, 10), 0, 'm', 32, Color::WHITE);
+        let (x0, y0, x1, y1) = ink(&plain).unwrap();
+        for (variable, distance) in [(1, 1), (3, 3), (-4, 0), (0, 0)] {
+            let mut fonts = engine();
+            fonts.set_shadow_variable(variable);
+            let mut fb = canvas();
+            fonts.draw_glyph(&mut fb, (10, 10), 0, 'm', 32, Color::WHITE);
+            assert_eq!(
+                ink(&fb).unwrap(),
+                (x0, y0, x1 + distance, y1 + distance),
+                "variable {variable}"
+            );
+        }
+        // `\sh+` with the variable at 0 still casts one pixel.
+        let mut fonts = engine();
+        fonts.set_shadow_variable(0);
+        assert_eq!((fonts.text_shadow(), fonts.shadow_distance()), (false, 1));
+        let paint = GlyphPaint {
+            shadow: Some(Color::RED),
+            ..GlyphPaint::new(Color::WHITE)
+        };
+        let mut fb = canvas();
+        fonts.draw_glyph_painted(&mut fb, (10, 10), 0, 'm', 32, &paint);
+        assert_eq!(ink(&fb).unwrap(), (x0, y0, x1 + 1, y1 + 1));
+        let corner = fb.get_pixel(x1 + 1, y1 + 1).unwrap();
+        assert_eq!((corner.r, corner.g, corner.b), (255, 0, 0), "its color");
+        assert!(corner.a > 0);
+    }
+
+    #[test]
+    fn a_border_surrounds_the_glyph_by_its_width_in_its_color() {
+        let fonts = engine();
+        let wide = || {
+            let mut fb = FrameBuffer::new(80, 80);
+            fb.clear(Color::TRANSPARENT);
+            fb
+        };
+        let mut plain = wide();
+        fonts.draw_glyph(&mut plain, (20, 20), 0, 'm', 32, Color::WHITE);
+        let (x0, y0, x1, y1) = ink(&plain).unwrap();
+        for width in [1u8, 2, 5] {
+            let paint = GlyphPaint {
+                border: Some((width, Color::BLUE)),
+                ..GlyphPaint::new(Color::WHITE)
+            };
+            let mut fb = wide();
+            fonts.draw_glyph_painted(&mut fb, (20, 20), 0, 'm', 32, &paint);
+            let w = u32::from(width);
+            assert_eq!(
+                ink(&fb).unwrap(),
+                (x0 - w, y0 - w, x1 + w, y1 + w),
+                "width {width}"
+            );
+            // Straight out of the box's edge, the border's color; the
+            // face keeps its own over the middle.
+            let edge = fb.get_pixel(x0 - w, y0 + 8).unwrap();
+            assert_eq!((edge.r, edge.g, edge.b), (0, 0, 255));
+            assert!(edge.a > 0);
+            assert_eq!(
+                fb.get_pixel(x0 + 6, y0 + 8),
+                plain.get_pixel(x0 + 6, y0 + 8)
+            );
+        }
+        // No wider than 9, whatever is asked.
+        let paint = GlyphPaint {
+            border: Some((200, Color::BLUE)),
+            ..GlyphPaint::new(Color::WHITE)
+        };
+        let mut fb = FrameBuffer::new(64, 64);
+        fb.clear(Color::TRANSPARENT);
+        fonts.draw_glyph_painted(&mut fb, (20, 20), 0, 'm', 32, &paint);
+        let mut single = FrameBuffer::new(64, 64);
+        single.clear(Color::TRANSPARENT);
+        fonts.draw_glyph(&mut single, (20, 20), 0, 'm', 32, Color::WHITE);
+        let (sx0, ..) = ink(&single).unwrap();
+        assert_eq!(ink(&fb).unwrap().0, sx0 - 9);
+    }
+
+    #[test]
+    fn a_border_is_not_drawn_with_width_zero_and_sits_over_the_shadow() {
+        let fonts = engine();
+        let paint = GlyphPaint {
+            border: Some((0, Color::BLUE)),
+            ..GlyphPaint::new(Color::WHITE)
+        };
+        let (mut a, mut b) = (canvas(), canvas());
+        fonts.draw_glyph_painted(&mut a, (10, 10), 0, 'm', 32, &paint);
+        fonts.draw_glyph(&mut b, (10, 10), 0, 'm', 32, Color::WHITE);
+        assert_eq!(a, b);
+        // The shadow goes first: the border covers it where they meet.
+        let both = GlyphPaint {
+            border: Some((2, Color::BLUE)),
+            shadow: Some(Color::RED),
+            ..GlyphPaint::new(Color::WHITE)
+        };
+        let mut fb = canvas();
+        engine().draw_glyph_painted(&mut fb, (10, 10), 0, 'm', 32, &both);
+        let (x0, y0, x1, _) = ink(&b).unwrap();
+        // Two pixels of border reach one past the face's right edge fully,
+        // where the red shadow would otherwise show.
+        assert_eq!(fb.get_pixel(x1 + 1, y0 + 8), Some(Color::BLUE));
+        assert_eq!(fb.get_pixel(x0 - 1, y0 + 8), Some(Color::BLUE));
+    }
+
+    #[test]
+    fn without_smoothing_coverage_is_all_or_nothing() {
+        let fonts = engine();
+        let smooth = GlyphPaint::new(Color::WHITE);
+        let sharp = GlyphPaint {
+            smooth: false,
+            ..smooth
+        };
+        let (mut a, mut b) = (canvas(), canvas());
+        // `m` at 31 px: its edges fall between pixels.
+        fonts.draw_glyph_painted(&mut a, (10, 10), 0, 'm', 31, &smooth);
+        fonts.draw_glyph_painted(&mut b, (10, 10), 0, 'm', 31, &sharp);
+        let partial = |fb: &FrameBuffer| fb.pixels.iter().filter(|c| c.a > 0 && c.a < 255).count();
+        assert!(partial(&a) > 0, "smoothing blends the edges");
+        assert_eq!(partial(&b), 0, "thresholded");
+        assert!(b.pixels.iter().any(|c| c.a == 255));
     }
 
     #[test]

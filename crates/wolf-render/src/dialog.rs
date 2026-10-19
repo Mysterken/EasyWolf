@@ -1,5 +1,5 @@
 //! Message window overlay: a box across the bottom of the screen, the
-//! message word-wrapped in the built-in font with its icons and images,
+//! message wrapped by character in the built-in font with its icons and images,
 //! and the continue icon; the choice window.
 //!
 //! Game.exe draws its choice window from `SysDataBase` type 10 "Window
@@ -113,6 +113,11 @@ pub struct WindowStyle<'a> {
     pub images: &'a InlineImages,
     /// The fonts the texts are measured and drawn with.
     pub fonts: &'a FontEngine,
+    /// How many times larger than the game's logical resolution the screen
+    /// drawn on is (1: the logical screen). Game.exe draws its windows and
+    /// text at the window's resolution, not in the 2x upscaled scene: margins, paddings and placements scale with
+    /// it, the font does not.
+    pub scale: u32,
 }
 
 /// The choice cursor's pulse and frame animation, stepped every frame.
@@ -181,6 +186,24 @@ pub struct ContinueIconPlacement {
     /// System variable 6 "Message Continue Icon Y", added to system
     /// variable 2 when that is not -1.
     pub y: i32,
+}
+
+impl ContinueIconPlacement {
+    /// The placement on a screen `scale` times the logical one: the
+    /// coordinates scale, the automatic marker -1 stays.
+    #[must_use]
+    pub fn scaled(self, scale: u32) -> Self {
+        let scale = to_i32(scale.max(1));
+        Self {
+            window_y: if self.window_y == -1 {
+                -1
+            } else {
+                self.window_y.saturating_mul(scale)
+            },
+            x: self.x.saturating_mul(scale),
+            y: self.y.saturating_mul(scale),
+        }
+    }
 }
 
 /// The continue icon drawn this frame.
@@ -337,7 +360,21 @@ impl DialogLayout {
         text: &ExpandedText,
         image_size: impl Fn(&InlineImage) -> Option<(u32, u32)>,
     ) -> Option<Self> {
-        let frame = 2 * (DIALOG_MARGIN + DIALOG_PADDING);
+        Self::scaled(fonts, screen_width, screen_height, text, image_size, 1)
+    }
+
+    /// [`Self::new`] on a screen `scale` times the logical one: the margin
+    /// and padding are that many times larger, the text is not.
+    pub fn scaled(
+        fonts: &FontEngine,
+        screen_width: u32,
+        screen_height: u32,
+        text: &ExpandedText,
+        image_size: impl Fn(&InlineImage) -> Option<(u32, u32)>,
+        scale: u32,
+    ) -> Option<Self> {
+        let (margin, padding) = (DIALOG_MARGIN * scale.max(1), DIALOG_PADDING * scale.max(1));
+        let frame = 2 * (margin + padding);
         let line = line_height_px(fonts);
         let text_width = screen_width.checked_sub(frame)?;
         let max_lines = screen_height.checked_sub(frame)? / line.max(1);
@@ -363,12 +400,11 @@ impl DialogLayout {
             }
             lines.pop();
         };
-        let height =
-            content.clamp(MIN_LINES.min(max_lines) * line, max_height) + 2 * DIALOG_PADDING;
+        let height = content.clamp(MIN_LINES.min(max_lines) * line, max_height) + 2 * padding;
         Some(Self {
-            x: DIALOG_MARGIN,
-            y: screen_height - DIALOG_MARGIN - height,
-            width: screen_width - 2 * DIALOG_MARGIN,
+            x: margin,
+            y: screen_height - margin - height,
+            width: screen_width - 2 * margin,
             height,
             lines: lines.into_iter().map(|line| line.text).collect(),
             text: laid_out,
@@ -417,6 +453,9 @@ enum Piece {
     RubyColor(i32),
     /// `\fR`, no width.
     RubySize(i32),
+    /// A code that sizes or paints the characters after it (`\f`, `\f+`,
+    /// `\E`, `\wE`, `\cE`, `\sh+`, `\cS`, `\A+` and their kin), no width.
+    Style(TextSpan),
 }
 
 impl Piece {
@@ -428,6 +467,7 @@ impl Piece {
             | Self::Control(_)
             | Self::RubyColor(_)
             | Self::RubySize(_)
+            | Self::Style(_)
             | Self::Font(_) => 0,
         }
     }
@@ -437,15 +477,18 @@ impl Piece {
 /// characters (each as wide as its font's advance at the base size, the
 /// sub-font `\font[n]` selected), icons and images as wide as their image
 /// (`\isize` applied), and rubies as wide as the wider of base and ruby
-/// (`\fR` applied), left aligned. Icons and images that did not load and the
-/// codes other than `\isize`, `\cR`, `\fR` and `\font` are left out.
+/// (`\fR` applied), left aligned. A character is as wide as the font and
+/// size the codes before it chose: `\font`, `\f` and `\f+`.
+/// Icons and images that did not load and the codes other than those,
+/// `\isize`, `\cR`, `\fR` and the border, shadow and smoothing codes are
+/// left out.
 fn wrap_lines(
     fonts: &FontEngine,
     text: &ExpandedText,
     width: u32,
     image_size: &impl Fn(&InlineImage) -> Option<(u32, u32)>,
 ) -> Vec<TextLine> {
-    let size = base_text_size(fonts);
+    let mut size = base_text_size(fonts);
     let mut percent = DEFAULT_ICON_SIZE;
     let mut ruby_size = None;
     let mut slot = 0;
@@ -478,6 +521,22 @@ fn wrap_lines(
                     slot = font_slot(n);
                     pieces.push(Piece::Font(n));
                 }
+                &TextSpan::Format(FormatCode::FontSizeUp(delta)) => {
+                    size = fonts.layout_size(size.saturating_add(delta));
+                    pieces.push(Piece::Style(span.clone()));
+                }
+                TextSpan::Format(
+                    FormatCode::Border(_)
+                    | FormatCode::BorderWidth(_)
+                    | FormatCode::BorderColor(_)
+                    | FormatCode::Shadow(_)
+                    | FormatCode::ShadowColor(_)
+                    | FormatCode::AntiAlias(_),
+                ) => pieces.push(Piece::Style(span.clone())),
+                &TextSpan::Code(LayoutCode::FontSize(new)) => {
+                    size = fonts.layout_size(new);
+                    pieces.push(Piece::Style(span.clone()));
+                }
                 TextSpan::Image(image) => {
                     if let Some((w, _)) = image_size(image) {
                         let scaled = i64::from(w) * i64::from(percent.max(0)) / 100;
@@ -504,9 +563,11 @@ fn advance_px(fonts: &FontEngine, slot: usize, c: char, size: i32) -> u32 {
     u32::try_from(fonts.advance(slot, c, size)).unwrap_or(0)
 }
 
-/// `pieces` broken into rows of at most `width` pixels: at the last space
-/// that fits (or the one just past the end; it is dropped), else after the
-/// last piece that fits (at least one).
+/// `pieces` broken into rows of at most `width` pixels, each break right
+/// before the piece that overflows (at least one piece a row). Game.exe adds
+/// each character's advance to the line and breaks when the sum passes the
+/// window's width; it never looks back for a
+/// space.
 fn wrap_pieces(mut rest: Vec<Piece>, width: u32) -> Vec<Vec<Piece>> {
     let mut rows = Vec::new();
     loop {
@@ -522,15 +583,9 @@ fn wrap_pieces(mut rest: Vec<Piece>, width: u32) -> Vec<Vec<Piece>> {
             rows.push(rest);
             return rows;
         }
-        let space = rest[..=fits]
-            .iter()
-            .rposition(|piece| matches!(piece, Piece::Char(' ', _)));
-        let (end, skip) = match space {
-            Some(index) if index > 0 => (index, 1),
-            _ => (fits.max(1), 0),
-        };
+        let end = fits.max(1);
         rows.push(rest[..end].to_vec());
-        rest.drain(..end + skip);
+        rest.drain(..end);
     }
 }
 
@@ -565,14 +620,15 @@ fn text_line(row: &[Piece]) -> TextLine {
             Piece::Image(ref image, _) => line.spans.push(TextSpan::Image(image.clone())),
             Piece::IconSize(size) => line.spans.push(TextSpan::Code(LayoutCode::IconSize(size))),
             Piece::Control(control) => line.spans.push(TextSpan::Control(control)),
+            Piece::Style(ref span) => line.spans.push(span.clone()),
         }
     }
     line
 }
 
 /// Splits `text` at newlines, then wraps each line to at most `columns`
-/// characters, breaking at the last space that fits (which is dropped) or,
-/// for longer words, mid-word. Leading spaces are kept.
+/// characters, breaking before the character that overflows. Spaces are
+/// kept.
 pub fn wrap_text(text: &str, columns: usize) -> Vec<String> {
     let width = u32::try_from(columns.max(1))
         .unwrap_or(u32::MAX)
@@ -613,9 +669,14 @@ pub fn render_message(
     style: WindowStyle<'_>,
 ) {
     let (images, fonts) = (style.images, style.fonts);
-    let Some(layout) = DialogLayout::new(fonts, dest.width, dest.height, text, |image| {
-        image_size(images, image)
-    }) else {
+    let Some(layout) = DialogLayout::scaled(
+        fonts,
+        dest.width,
+        dest.height,
+        text,
+        |image| image_size(images, image),
+        style.scale,
+    ) else {
         return;
     };
     let (x, y) = (to_i32(layout.x), to_i32(layout.y));
@@ -625,7 +686,7 @@ pub fn render_message(
     );
     draw_window(dest, style.skin, (x, y), (layout.width, layout.height));
 
-    let padding = to_i32(DIALOG_PADDING);
+    let padding = to_i32(DIALOG_PADDING * style.scale.max(1));
     let (text_x, text_y) = (x + padding, y + padding + 1);
     let (glyphs, icons) = layout.text.shown(shown);
     for icon in icons {
@@ -646,7 +707,8 @@ pub fn render_message(
     }
     for glyph in glyphs {
         let at = (text_x + glyph.x, text_y + glyph.y);
-        fonts.draw_glyph(dest, at, glyph.font, glyph.c, glyph.size, DIALOG_TEXT);
+        let paint = fonts.paint_for(&glyph.style, DIALOG_TEXT);
+        fonts.draw_glyph_painted(dest, at, glyph.font, glyph.c, glyph.size, &paint);
     }
     // Each ruby in one pass, once its base is shown.
     for ruby in layout.text.shown_rubies(shown) {
@@ -727,6 +789,35 @@ pub struct ChoicePlacement {
     /// System variables 26 / 27 "Choice Window X / Y Margin": the window
     /// reaches this far past the text on each side.
     pub margin: (i32, i32),
+}
+
+impl ChoicePlacement {
+    /// The placement on a screen `scale` times the logical one: the
+    /// coordinates, center and margins scale, the automatic marker -1
+    /// stays.
+    #[must_use]
+    pub fn scaled(self, scale: u32) -> Self {
+        let scale = to_i32(scale.max(1));
+        let at = |value: i32| {
+            if value == -1 {
+                -1
+            } else {
+                value.saturating_mul(scale)
+            }
+        };
+        Self {
+            x: at(self.x),
+            y: at(self.y),
+            center: (
+                self.center.0.saturating_mul(scale),
+                self.center.1.saturating_mul(scale),
+            ),
+            margin: (
+                self.margin.0.saturating_mul(scale),
+                self.margin.1.saturating_mul(scale),
+            ),
+        }
+    }
 }
 
 /// Placement of the choice window (version 2.30 and later).
@@ -942,6 +1033,7 @@ fn draw_highlight(dest: &mut FrameBuffer, ((x, y), (w, h)): ((i32, i32), (u32, u
 ///
 /// Game.exe's own code draws no such box (it keeps the text in system
 /// string 68, for the game to show); this is the host's.
+#[allow(clippy::too_many_arguments)]
 pub fn render_text_entry(
     dest: &mut FrameBuffer,
     fonts: &FontEngine,
@@ -950,22 +1042,21 @@ pub fn render_text_entry(
     cursor: usize,
     show_cursor: bool,
     skin: &WindowSkin,
+    scale: u32,
 ) {
-    let frame = 2 * (DIALOG_MARGIN + DIALOG_PADDING);
+    let (margin, padding) = (DIALOG_MARGIN * scale.max(1), DIALOG_PADDING * scale.max(1));
+    let frame = 2 * (margin + padding);
     let Some(avail) = dest.width.checked_sub(frame) else {
         return;
     };
     let (cell, line) = (base_text_size_px(fonts), line_height_px(fonts));
-    let height = 2 * line + 2 * DIALOG_PADDING;
-    if avail < 2 * cell || dest.height < height + 2 * DIALOG_MARGIN {
+    let height = 2 * line + 2 * padding;
+    if avail < 2 * cell || dest.height < height + 2 * margin {
         return;
     }
-    let (x, y) = (
-        to_i32(DIALOG_MARGIN),
-        to_i32(dest.height - DIALOG_MARGIN - height),
-    );
-    draw_window(dest, skin, (x, y), (dest.width - 2 * DIALOG_MARGIN, height));
-    let (padding, size) = (to_i32(DIALOG_PADDING), to_i32(cell));
+    let (x, y) = (to_i32(margin), to_i32(dest.height - margin - height));
+    draw_window(dest, skin, (x, y), (dest.width - 2 * margin, height));
+    let (padding, size) = (to_i32(padding), to_i32(cell));
     let hint = fit_width(fonts, hint, avail);
     fonts.draw_text(
         dest,
@@ -1083,6 +1174,7 @@ mod tests {
             skin: &PLAIN_SKIN,
             images,
             fonts: fonts(),
+            scale: 1,
         }
     }
 
@@ -1095,19 +1187,20 @@ mod tests {
     }
 
     #[test]
-    fn wraps_at_spaces_and_newlines() {
+    fn wraps_before_the_overflowing_character_and_at_newlines() {
+        // Game.exe breaks before the character that overflows, never at an
+        // earlier space: a leading space stays.
         assert_eq!(
             wrap_text("Hey there, I am Yuichi!", 10),
-            vec!["Hey there,", "I am", "Yuichi!"]
+            vec!["Hey there,", " I am Yuic", "hi!"]
         );
         assert_eq!(wrap_text("a\n\n  b", 10), vec!["a", "", "  b"]);
         assert_eq!(wrap_text("abcdefghij", 4), vec!["abcd", "efgh", "ij"]);
-        // A space just past the limit still breaks there.
-        assert_eq!(wrap_text("abcd efg", 4), vec!["abcd", "efg"]);
+        assert_eq!(wrap_text("abcd efg", 4), vec!["abcd", " efg"]);
         assert_eq!(wrap_text("", 4), vec![""]);
         assert_eq!(wrap_text("ab", 0), vec!["a", "b"]);
         // Columns count characters, not bytes.
-        assert_eq!(wrap_text("→→→ é", 3), vec!["→→→", "é"]);
+        assert_eq!(wrap_text("→→→ é", 3), vec!["→→→", " é"]);
     }
 
     #[test]
@@ -1216,6 +1309,7 @@ mod tests {
             skin: &skin,
             images: &images,
             fonts: fonts(),
+            scale: 1,
         };
         render_dialog(&mut fb, &text(""), None, style);
         // The box is (4, 194) to (315, 235): 6-pixel corners as drawn, the
@@ -1252,6 +1346,7 @@ mod tests {
             skin: &skin,
             images: &images,
             fonts: fonts(),
+            scale: 1,
         };
         let ruby_pixels = |fb: &FrameBuffer, color: Color| {
             (10..18)
@@ -1274,6 +1369,7 @@ mod tests {
             skin: &green,
             images: &images,
             fonts: fonts(),
+            scale: 1,
         };
         render_dialog(&mut fb, &text("\\cR[2]\\r[a,b]"), None, style);
         assert!(ruby_pixels(&fb, GREEN) > 0);
@@ -1437,6 +1533,7 @@ mod tests {
             skin: &skin,
             images: &images,
             fonts: fonts(),
+            scale: 1,
         };
         let draw = |waiting: Option<ContinueLook>| {
             let mut fb = FrameBuffer::new(320, 240);
@@ -1670,6 +1767,7 @@ mod tests {
             skin: &skin,
             images: &images,
             fonts: fonts(),
+            scale: 1,
         };
         let innkeeper = options(&["Full recovery", "Do nothing"]);
         let draw = |cursor: CursorLook| {
@@ -1738,7 +1836,7 @@ mod tests {
     #[test]
     fn text_entry_box_shows_the_text_and_scrolls_to_the_cursor() {
         let mut fb = FrameBuffer::new(120, 80);
-        render_text_entry(&mut fb, &bitmap(), "Enter: OK", "abc", 3, true, &NO_SKIN);
+        render_text_entry(&mut fb, &bitmap(), "Enter: OK", "abc", 3, true, &NO_SKIN, 1);
         let height = 2 * line_height_px(&bitmap()) + 2 * DIALOG_PADDING;
         let top = 80 - DIALOG_MARGIN - height;
         // The box sits at the bottom, over the margin's width.
@@ -1751,7 +1849,7 @@ mod tests {
         // A long text scrolls: the cursor stays inside the box.
         let mut long = FrameBuffer::new(120, 80);
         let text = "x".repeat(40);
-        render_text_entry(&mut long, &bitmap(), "", &text, 40, true, &NO_SKIN);
+        render_text_entry(&mut long, &bitmap(), "", &text, 40, true, &NO_SKIN, 1);
         let columns = (120 - 2 * (DIALOG_MARGIN + DIALOG_PADDING)) / GLYPH_SIZE;
         let last_x = DIALOG_MARGIN + DIALOG_PADDING + (columns - 1) * GLYPH_SIZE;
         assert_eq!(long.get_pixel(last_x, line_y + 2), Some(DIALOG_TEXT));
@@ -1783,6 +1881,143 @@ mod tests {
     }
 
     #[test]
+    fn font_size_codes_change_the_advances_the_message_wraps_by() {
+        let fonts = vector_fonts();
+        let wrapped = |raw: &str| {
+            let layout = DialogLayout::new(&fonts, 320, 240, &text(raw), |_| None).unwrap();
+            let sizes: Vec<i32> = layout.text.glyphs.iter().map(|g| g.size).collect();
+            (layout.lines, sizes)
+        };
+        // 300 pixels: 60 `i` of 5 fit at 16, 30 of 10 at 32.
+        let (lines, sizes) = wrapped(&format!("\\f[32]{}", "i".repeat(40)));
+        assert_eq!(lines, ["i".repeat(30), "i".repeat(10)]);
+        assert!(sizes.iter().all(|&size| size == 32), "{sizes:?}");
+        // Relative: 16 + 16, from the point it is written.
+        let (lines, sizes) = wrapped(&format!("{}\\f+[16]{}", "i".repeat(10), "i".repeat(30)));
+        // 10 x 5 pixels, then the 250 left take 25 of 10.
+        assert_eq!(lines, ["i".repeat(35), "i".repeat(5)]);
+        assert_eq!((sizes[9], sizes[10]), (16, 32));
+        // The size is the same in a row wrapped under it, and clamps at 4.
+        let (_, sizes) = wrapped(&format!("\\f+[-99]{}", "i".repeat(3)));
+        assert_eq!(sizes, [4, 4, 4]);
+    }
+
+    #[test]
+    fn style_codes_survive_wrapping_and_reach_the_drawn_glyphs() {
+        let fonts = vector_fonts();
+        let raw = format!("\\wE[2]\\cS[1]\\A-{}", "m".repeat(30));
+        let layout = DialogLayout::new(&fonts, 320, 240, &text(&raw), |_| None).unwrap();
+        assert_eq!(layout.lines.len(), 2);
+        let last = layout.text.glyphs.last().unwrap().style;
+        assert_eq!(
+            (last.border_width, last.shadow_color, last.smooth),
+            (2, 1, false)
+        );
+
+        let images = no_images();
+        let style = WindowStyle {
+            skin: &PLAIN_SKIN,
+            images: &images,
+            fonts: &fonts,
+            scale: 1,
+        };
+        let draw = |raw: &str| {
+            let mut fb = FrameBuffer::new(320, 240);
+            render_dialog(&mut fb, &text(raw), None, style);
+            fb
+        };
+        let (plain, bordered) = (draw("m"), draw("\\wE[3]m"));
+        let layout = DialogLayout::plain(&fonts, 320, 240, "m").unwrap();
+        let (left, top) = (layout.x + DIALOG_PADDING, layout.y + DIALOG_PADDING + 1);
+        // 'm' at 16 puts ink from about x = 1.6; three pixels of border
+        // darken the window's blue just left of it.
+        let at = |fb: &FrameBuffer| fb.get_pixel(left, top + 8).unwrap();
+        assert!(
+            at(&bordered).b < at(&plain).b,
+            "{:?} {:?}",
+            at(&bordered),
+            at(&plain)
+        );
+    }
+
+    #[test]
+    fn a_scaled_window_doubles_margins_and_padding_but_not_the_font() {
+        let fonts = vector_fonts();
+        // 48 'a' of 8 pixels: 384, too wide for 300, fine within 600.
+        let line = "a".repeat(48);
+        let narrow = DialogLayout::plain(&fonts, 320, 240, &line).unwrap();
+        assert_eq!(narrow.lines.len(), 2);
+        let wide = DialogLayout::scaled(&fonts, 640, 480, &text(&line), |_| None, 2).unwrap();
+        assert_eq!(wide.lines, [line]);
+        // Margin 8, padding 12: 624 across, 600 of text; three 18-pixel
+        // lines of unscaled text and the padding.
+        assert_eq!(
+            (wide.x, wide.y, wide.width, wide.height),
+            (8, 480 - 8 - (3 * 18 + 24), 624, 3 * 18 + 24)
+        );
+        assert!(wide.text.glyphs.iter().all(|glyph| glyph.size == 16));
+        // At scale 1 it is the layout it always was.
+        let one = DialogLayout::scaled(&fonts, 320, 240, &text("a"), |_| None, 1).unwrap();
+        assert_eq!(
+            one,
+            DialogLayout::new(&fonts, 320, 240, &text("a"), |_| None).unwrap()
+        );
+    }
+
+    #[test]
+    fn placements_scale_their_positions_but_keep_the_automatic_markers() {
+        let choice = ChoicePlacement {
+            x: -1,
+            y: 70,
+            center: (160, 120),
+            margin: (8, 6),
+        }
+        .scaled(2);
+        assert_eq!(
+            choice,
+            ChoicePlacement {
+                x: -1,
+                y: 140,
+                center: (320, 240),
+                margin: (16, 12),
+            }
+        );
+        let icon = ContinueIconPlacement {
+            window_y: -1,
+            x: 160,
+            y: 68,
+        }
+        .scaled(2);
+        assert_eq!(
+            icon,
+            ContinueIconPlacement {
+                window_y: -1,
+                x: 320,
+                y: 136,
+            }
+        );
+        assert_eq!(ChoicePlacement { x: 5, ..choice }.scaled(1).x, 5);
+    }
+
+    #[test]
+    fn a_scaled_message_window_is_drawn_at_presentation_size() {
+        let fonts = vector_fonts();
+        let images = no_images();
+        let style = WindowStyle {
+            skin: &PLAIN_SKIN,
+            images: &images,
+            fonts: &fonts,
+            scale: 2,
+        };
+        let mut fb = FrameBuffer::new(640, 480);
+        render_dialog(&mut fb, &text("m"), None, style);
+        let layout = DialogLayout::scaled(&fonts, 640, 480, &text("m"), |_| None, 2).unwrap();
+        assert_eq!(fb.get_pixel(layout.x, layout.y), Some(WINDOW_OUTER));
+        assert_eq!(fb.get_pixel(layout.x + 1, layout.y + 1), Some(WINDOW_INNER));
+        assert_eq!(fb.get_pixel(layout.x - 1, layout.y), Some(Color::BLACK));
+    }
+
+    #[test]
     fn sub_font_markers_survive_wrapping() {
         let fonts = vector_fonts();
         let expanded = text("\\font[1]abc");
@@ -1800,6 +2035,7 @@ mod tests {
             skin: &PLAIN_SKIN,
             images: &images,
             fonts: &fonts,
+            scale: 1,
         };
         let mut fb = FrameBuffer::new(320, 240);
         render_dialog(&mut fb, &text("m"), None, style);
@@ -1845,7 +2081,7 @@ mod tests {
     fn the_text_entry_cursor_follows_proportional_widths() {
         let fonts = vector_fonts();
         let mut fb = FrameBuffer::new(320, 240);
-        render_text_entry(&mut fb, &fonts, "", "mi", 2, true, &NO_SKIN);
+        render_text_entry(&mut fb, &fonts, "", "mi", 2, true, &NO_SKIN, 1);
         // Cursor after 'm' (13) and 'i' (5) in the second line of a box at
         // the screen's bottom.
         let height = 2 * line_height_px(&fonts) + 2 * DIALOG_PADDING;

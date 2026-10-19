@@ -373,7 +373,8 @@ fn draw_text_box(
     };
     for glyph in &laid_out.glyphs {
         let at = (x.saturating_add(glyph.x), y.saturating_add(glyph.y));
-        fonts.draw_glyph(dest, at, glyph.font, glyph.c, glyph.size, color);
+        let paint = fonts.paint_for(&glyph.style, color);
+        fonts.draw_glyph_painted(dest, at, glyph.font, glyph.c, glyph.size, &paint);
     }
     for ruby in &laid_out.rubies {
         for (c, gx, gy) in ruby.glyphs() {

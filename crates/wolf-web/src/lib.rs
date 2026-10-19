@@ -126,6 +126,7 @@ impl WebGame {
         let web_audio = WebAudio::new(files);
         host.set_audio(Box::new(web_audio.clone()));
         host.interactive_text_input = true;
+        host.use_high_res_ui();
         // A new run rolls new numbers; Date.now() is whole milliseconds.
         #[allow(clippy::cast_possible_truncation)]
         let seed = js_sys::Date::now() as u64;
@@ -136,9 +137,9 @@ impl WebGame {
         host.set_window_active(document.has_focus().unwrap_or(true));
         host.render();
 
-        let mut presenter =
-            CanvasPresenter::new(canvas, host.framebuffer.width, host.framebuffer.height)?;
-        presenter.present(&host.framebuffer)?;
+        let shown = host.presentation();
+        let mut presenter = CanvasPresenter::new(canvas, shown.width, shown.height)?;
+        presenter.present(shown)?;
         presenter.canvas().focus()?;
         let runner = Rc::new(RefCell::new(Runner {
             host,
@@ -235,7 +236,7 @@ impl Runner {
         }
         self.audio.pump();
         self.host.render();
-        if let Err(error) = self.presenter.present(&self.host.framebuffer) {
+        if let Err(error) = self.presenter.present(self.host.presentation()) {
             web_sys::console::error_1(&error);
         }
     }

@@ -50,7 +50,7 @@
 use wolf_core::message::Reveal;
 use wolf_core::text_codes::{Align, ExpandedText, FormatCode, InlineImage, LayoutCode, TextSpan};
 
-use crate::font_engine::{FONT_SLOTS, FontEngine};
+use crate::font_engine::{FONT_SLOTS, FontEngine, MAX_BORDER_WIDTH};
 
 /// Pixels added at a line break without `\space` (Game.exe reads it from
 /// `Game.dat`; which setting text pictures use is open): the gap between
@@ -61,6 +61,38 @@ pub const DEFAULT_ICON_SIZE: i32 = 100;
 /// The ruby color before any `\cR`: `SysDataBase` type 12 "Text Colors" row
 /// 13, "[Sys] Ruby Text".
 pub const DEFAULT_RUBY_COLOR: i32 = 13;
+
+/// How a character is painted, set by the codes before it: `\E`
+/// `\N` `\wE` `\cE` (border), `\sh+` `\sh-` `\cS` (shadow), `\A+` `\A-`
+/// (smoothing).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GlyphStyle {
+    /// The border's width, `0..=9`; 0 draws none.
+    pub border_width: u8,
+    /// The border's color: a row of `SysDataBase` type 12 "Text Colors",
+    /// -1 (the default) black (`\cE`).
+    pub border_color: i32,
+    /// Whether the glyph casts a shadow: from system variable 21 above 0,
+    /// switched by `\sh+` and `\sh-`.
+    pub shadow: bool,
+    /// The shadow's color, as [`Self::border_color`] (`\cS`).
+    pub shadow_color: i32,
+    /// Smooth edges (`\A+`, the default) or not (`\A-`).
+    pub smooth: bool,
+}
+
+impl GlyphStyle {
+    /// The style text starts with, its shadow as `fonts` has it.
+    pub fn initial(fonts: &FontEngine) -> Self {
+        Self {
+            border_width: 0,
+            border_color: -1,
+            shadow: fonts.text_shadow(),
+            shadow_color: -1,
+            smooth: true,
+        }
+    }
+}
 
 /// One character placed by [`layout`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +105,8 @@ pub struct PlacedGlyph {
     pub size: i32,
     /// The font slot it is drawn from (`\font[n]`).
     pub font: usize,
+    /// Its border, shadow and smoothing.
+    pub style: GlyphStyle,
 }
 
 /// One icon or image placed by [`layout_with_images`].
@@ -190,6 +224,7 @@ struct Pen {
     /// `\fR`, else system variable 23: the rubies' font size, 0 for half
     /// the base's.
     ruby_size: i32,
+    style: GlyphStyle,
 }
 
 impl Pen {
@@ -225,6 +260,7 @@ pub fn layout_with_images(
         icon_size: DEFAULT_ICON_SIZE,
         ruby_color: DEFAULT_RUBY_COLOR,
         ruby_size: text.ruby_size,
+        style: GlyphStyle::initial(fonts),
     };
     let mut extents = vec![LineExtent::default(); text.lines.len()];
     // Pen positions and the line of each character and image, before
@@ -316,7 +352,8 @@ pub fn layout_with_images(
                 &TextSpan::Format(FormatCode::Font(n)) => pen.slot = font_slot(n),
                 &TextSpan::Format(FormatCode::RubyColor(row)) => pen.ruby_color = row,
                 &TextSpan::Format(FormatCode::RubyFontSize(size)) => pen.ruby_size = size,
-                TextSpan::Control(_) | TextSpan::Format(_) => {}
+                TextSpan::Format(code) => apply_format(fonts, code, &mut pen),
+                TextSpan::Control(_) => {}
                 TextSpan::Image(image) => {
                     image_span += 1;
                     let Some(size) = image_size(image) else {
@@ -404,6 +441,7 @@ fn place_glyph(fonts: &FontEngine, pen: &mut Pen, c: char) -> PlacedGlyph {
             .saturating_add(pen.line_height - fonts.cell_height(pen.slot, c, pen.font)),
         size: pen.font,
         font: pen.slot,
+        style: pen.style,
     }
 }
 
@@ -444,6 +482,27 @@ fn apply(fonts: &FontEngine, code: LayoutCode, pen: &mut Pen, extent: &mut LineE
             pen.y = pen.y.saturating_add(dy);
         }
         LayoutCode::IconSize(percent) => pen.icon_size = percent,
+    }
+}
+
+/// Applies a formatting code that changes how later characters are drawn
+/// or how large (`\f+`).
+fn apply_format(fonts: &FontEngine, code: &FormatCode, pen: &mut Pen) {
+    match *code {
+        FormatCode::FontSizeUp(delta) => {
+            pen.font = fonts.layout_size(pen.font.saturating_add(delta));
+            pen.line_height = pen.line_height.max(pen.font);
+        }
+        FormatCode::Border(on) => pen.style.border_width = u8::from(on),
+        FormatCode::BorderWidth(width) => {
+            pen.style.border_width = u8::try_from(width.clamp(0, i32::from(MAX_BORDER_WIDTH)))
+                .unwrap_or(MAX_BORDER_WIDTH);
+        }
+        FormatCode::BorderColor(row) => pen.style.border_color = row,
+        FormatCode::Shadow(on) => pen.style.shadow = on,
+        FormatCode::ShadowColor(row) => pen.style.shadow_color = row,
+        FormatCode::AntiAlias(on) => pen.style.smooth = on,
+        _ => {}
     }
 }
 
@@ -823,5 +882,75 @@ mod tests {
             ruby.glyphs().collect::<Vec<_>>(),
             [('i', 11, -8), ('i', 13, -8)]
         );
+    }
+
+    /// The style of each glyph of `raw`.
+    fn styles(raw: &str) -> Vec<GlyphStyle> {
+        vector_laid_out(raw)
+            .glyphs
+            .iter()
+            .map(|g| g.style)
+            .collect()
+    }
+
+    #[test]
+    fn glyphs_start_unstyled_and_take_the_shadow_from_system_variable_21() {
+        let plain = GlyphStyle {
+            border_width: 0,
+            border_color: -1,
+            shadow: false,
+            shadow_color: -1,
+            smooth: true,
+        };
+        assert_eq!(styles("a"), [plain]);
+        let mut fonts = vector_fonts();
+        fonts.set_shadow_variable(2);
+        let shadowed = layout(&fonts, &expand("a\\sh-b", |_, _| None));
+        let flags: Vec<bool> = shadowed.glyphs.iter().map(|g| g.style.shadow).collect();
+        assert_eq!(flags, [true, false]);
+    }
+
+    #[test]
+    fn border_codes_set_width_and_color_up_to_nine() {
+        let widths = |raw| -> Vec<u8> { styles(raw).iter().map(|s| s.border_width).collect() };
+        assert_eq!(widths("a\\Eb\\Nc"), [0, 1, 0]);
+        assert_eq!(widths("\\wE[3]a\\wE[12]b\\wE[-4]c\\wE[0]d"), [3, 9, 0, 0]);
+        // `\E` is a border of 1, whatever `\wE` set before.
+        assert_eq!(widths("\\wE[4]a\\Eb"), [4, 1]);
+        let colors: Vec<i32> = styles("a\\cE[7]b").iter().map(|s| s.border_color).collect();
+        assert_eq!(colors, [-1, 7]);
+    }
+
+    #[test]
+    fn shadow_codes_switch_and_color_the_shadow() {
+        let shadows = |raw| -> Vec<bool> { styles(raw).iter().map(|s| s.shadow).collect() };
+        assert_eq!(shadows("a\\sh+b\\sh-c"), [false, true, false]);
+        let colors: Vec<i32> = styles("a\\cS[9]b").iter().map(|s| s.shadow_color).collect();
+        assert_eq!(colors, [-1, 9]);
+    }
+
+    #[test]
+    fn smoothing_codes_toggle_anti_aliasing() {
+        let smooth: Vec<bool> = styles("a\\A-b\\A+c").iter().map(|s| s.smooth).collect();
+        assert_eq!(smooth, [true, false, true]);
+    }
+
+    #[test]
+    fn relative_font_size_adds_to_the_size_within_four_and_128() {
+        let sizes =
+            |raw| -> Vec<i32> { vector_laid_out(raw).glyphs.iter().map(|g| g.size).collect() };
+        assert_eq!(sizes("a\\f+[8]b\\f+[-4]c"), [16, 24, 20]);
+        assert_eq!(sizes("\\f+[-100]a\\f+[500]b"), [4, 128]);
+        // It adds to a size `\f` set, and raises the line.
+        assert_eq!(sizes("\\f[20]a\\f+[2]b"), [20, 22]);
+        let text = vector_laid_out("a\\f+[16]b\nc");
+        assert_eq!(text.glyphs[2].y, 32 + DEFAULT_LINE_SPACING, "line 2");
+        // The bitmap font keeps its glyph-sized floor.
+        let small: Vec<i32> = laid_out("\\f+[-100]a")
+            .glyphs
+            .iter()
+            .map(|g| g.size)
+            .collect();
+        assert_eq!(small, [8]);
     }
 }

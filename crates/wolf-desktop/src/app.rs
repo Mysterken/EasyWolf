@@ -63,7 +63,7 @@ impl Presenter {
             }
         };
         scale_framebuffer(
-            &host.framebuffer,
+            host.presentation(),
             &mut buffer,
             self.size.width,
             self.size.height,
@@ -95,6 +95,7 @@ impl DesktopApp {
     /// input box and wait for the player.
     pub fn new(mut host: EngineHost, title: String, fps: u32, scale: u32) -> Self {
         host.interactive_text_input = true;
+        host.use_high_res_ui();
         Self {
             host,
             input_map: InputMap::new(),
