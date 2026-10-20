@@ -443,8 +443,16 @@ impl FontEngine {
         };
         let raster = self.raster(used, font, c, size, grow);
         let left = x.saturating_add(raster.xmin);
+        // The baseline is the requested font's, so a fallback's glyphs sit on
+        // the line of the text around them.
+        let baseline_font = self
+            .fonts
+            .get(slot)
+            .and_then(Option::as_ref)
+            .or_else(|| self.fonts[0].as_ref())
+            .unwrap_or(font);
         let top = y
-            .saturating_add(ascent(font, size))
+            .saturating_add(ascent(baseline_font, size))
             .saturating_sub(raster.ymin)
             .saturating_sub(to_i32_usize(raster.height));
         for (index, &coverage) in raster.coverage.iter().enumerate() {
@@ -704,6 +712,35 @@ mod tests {
             "bottom edge on the baseline"
         );
         assert!(x0 >= 10 && x1 < 10 + 5, "inside its advance: {x0}..{x1}");
+    }
+
+    #[test]
+    fn a_fallback_glyph_shares_the_primary_fonts_baseline() {
+        // `tmAscent` is the requested font's: `m` from a fallback with a taller ascent sits on the same
+        // baseline as `i` from the primary font, not 1 px lower.
+        use crate::test_font::{TEST_GLYPHS, synthetic_font_with};
+        let mut fonts = FontEngine::new();
+        let only_i = TEST_GLYPHS.iter().copied().filter(|g| g.c == 'i');
+        fonts
+            .load_font_bytes(
+                0,
+                &synthetic_font_with("Primary", &only_i.collect::<Vec<_>>(), 800),
+            )
+            .unwrap();
+        fonts
+            .load_fallback_bytes(&synthetic_font_with("Backup", &TEST_GLYPHS, 900), 0)
+            .unwrap();
+        let bottom = |c| {
+            let mut fb = canvas();
+            fonts.draw_glyph(&mut fb, (10, 10), 0, c, 16, Color::WHITE);
+            ink(&fb).unwrap().3
+        };
+        assert_eq!(bottom('i'), 10 + 13 - 1, "ascent 800: baseline 13");
+        assert_eq!(bottom('m'), bottom('i'), "the fallback's ascent is 900");
+        // With no font in the slot, slot 0's baseline applies.
+        let mut fb = canvas();
+        fonts.draw_glyph(&mut fb, (10, 10), 2, 'm', 16, Color::WHITE);
+        assert_eq!(ink(&fb).unwrap().3, bottom('i'));
     }
 
     #[test]

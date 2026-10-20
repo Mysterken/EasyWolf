@@ -1115,15 +1115,16 @@ impl Paint {
     }
 
     /// `color` with each channel scaled by the brightness
-    /// `color% * 255 / 100 + tint`, clamped to `0..=255`, as `SetDrawBright`
+    /// `color% * 255 / 100 + tint`, clamped to `0..=510`, as `SetDrawBright`
     /// does: a picture of color 0 %
-    /// is black until a blink raises it, and nothing brightens past the
-    /// texture's colour.
+    /// is black until a blink raises it. Brightness above 255 is Game.exe's
+    /// second additive pass, which lifts the
+    /// texture toward white.
     fn tinted(&self, color: Color) -> Color {
         let channel = |value: u8, percent: i32, tint: i32| {
             let base = percent.saturating_mul(255) / 100;
-            let bright = u32::try_from(base.saturating_add(tint).clamp(0, 255)).unwrap_or(0);
-            u8::try_from(u32::from(value) * bright / 255).unwrap_or(u8::MAX)
+            let bright = u32::try_from(base.saturating_add(tint).clamp(0, 510)).unwrap_or(0);
+            u8::try_from((u32::from(value) * bright / 255).min(255)).unwrap_or(u8::MAX)
         };
         Color {
             r: channel(color.r, self.color[0], self.tint[0]),
@@ -1260,9 +1261,10 @@ mod tests {
         );
         assert_eq!(fb.get_pixel(0, 0), Some(Color::BLACK), "moved away");
         // The tint scales the brightness (`SetDrawBright`): +254 red
-        // stays at the texture's 100, -254 blue is 1/255 of it.
-        assert_eq!(fb.get_pixel(4, 3), Some(Color::rgb(100, 100, 0)));
-        assert_eq!(fb.get_pixel(5, 4), Some(Color::rgb(100, 100, 0)));
+        // is 509/255 of the texture's 100 (the part above 255 is the second
+        // additive pass), -254 blue is 1/255 of it.
+        assert_eq!(fb.get_pixel(4, 3), Some(Color::rgb(199, 100, 0)));
+        assert_eq!(fb.get_pixel(5, 4), Some(Color::rgb(199, 100, 0)));
     }
 
     #[test]
@@ -1309,7 +1311,30 @@ mod tests {
     }
 
     #[test]
-    fn a_tint_dims_and_never_brightens() {
+    fn a_blink_over_full_color_brightens_toward_white() {
+        // Game.exe draws the brightness above 255 in a second additive pass: color 100 % with a positive tint
+        // (CE 179's Blink A `[100, 100, 100]`) lifts a texture toward white.
+        let paint = |color: i32, tint: i32| Paint {
+            opacity: u8::MAX,
+            color: [color; 3],
+            tint: [tint; 3],
+            blend: BlendMode::Normal,
+        };
+        let texture = Color::rgb(100, 60, 0);
+        assert_eq!(paint(100, 0).tinted(texture), texture, "at rest");
+        let lit = paint(100, 255).tinted(texture);
+        assert_eq!(lit, Color::rgb(200, 120, 0), "twice the texture");
+        assert_eq!(
+            paint(100, 255).tinted(Color::rgb(200, 255, 0)),
+            Color::rgb(255, 255, 0),
+            "saturating at white"
+        );
+        // Color 0 % has no base to exceed: a full tint is the texture as is.
+        assert_eq!(paint(0, 255).tinted(texture), texture);
+    }
+
+    #[test]
+    fn a_tint_below_full_color_dims() {
         let images = textures(&[("gray.png", solid(2, 2, Color::rgb(100, 100, 100)))]);
         let draw = |tint: [i32; 3]| {
             let mut pictures = Pictures::new();
@@ -1333,7 +1358,6 @@ mod tests {
             );
             fb.get_pixel(0, 0).unwrap()
         };
-        assert_eq!(draw([100, 100, 100]), Color::rgb(100, 100, 100));
         let half = draw([-50, -50, -50]);
         assert!(half.r < 100 && half.r > 0, "{half:?}");
         assert_eq!(draw([-100, -100, -100]), Color::rgb(0, 0, 0));

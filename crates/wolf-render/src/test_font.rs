@@ -61,12 +61,19 @@ pub const TEST_GLYPHS: [TestGlyph; 8] = [
 /// units to the em, ascent 800 and descent 200. Built here so the tests
 /// need no font file.
 pub fn synthetic_font(name: &str) -> Vec<u8> {
+    synthetic_font_with(name, &TEST_GLYPHS, 800)
+}
+
+/// [`synthetic_font`] with only `glyphs` and the given `ascent` (units of
+/// 1000 to the em; the descent is the rest of the em), for tests of fonts
+/// that differ in coverage and baseline.
+pub fn synthetic_font_with(name: &str, glyphs: &[TestGlyph], ascent: i16) -> Vec<u8> {
     let be16 = |v: u16| v.to_be_bytes().to_vec();
-    let glyph_count = u16::try_from(TEST_GLYPHS.len() + 1).unwrap();
+    let glyph_count = u16::try_from(glyphs.len() + 1).unwrap();
     // glyf: glyph 0 (.notdef) is empty; then one box per character.
     let mut glyf = Vec::new();
     let mut loca = vec![0u32];
-    for glyph in TEST_GLYPHS {
+    for glyph in glyphs {
         if glyph.c != ' ' {
             let (left, right) = (100i16, i16::try_from(glyph.advance).unwrap() - 100);
             let (bottom, top) = (glyph.bottom, 700i16);
@@ -113,7 +120,7 @@ pub fn synthetic_font(name: &str) -> Vec<u8> {
     head.extend(be16(0)); // glyph data format
 
     let mut hhea = vec![0, 1, 0, 0];
-    for v in [800i16, -200, 0, 1000, 0, 0, 1000, 1, 0, 0] {
+    for v in [ascent, ascent - 1000, 0, 1000, 0, 0, 1000, 1, 0, 0] {
         hhea.extend(v.to_be_bytes());
     }
     hhea.extend([0; 8]); // reserved
@@ -123,14 +130,14 @@ pub fn synthetic_font(name: &str) -> Vec<u8> {
     let mut maxp = vec![0, 0, 0x50, 0];
     maxp.extend(be16(glyph_count));
     let mut hmtx = vec![0; 4]; // .notdef: advance 0
-    for glyph in TEST_GLYPHS {
+    for glyph in glyphs {
         hmtx.extend(be16(glyph.advance));
         hmtx.extend(be16(100));
     }
 
     // cmap: one format 12 group per character, as a Windows Unicode table.
     // Groups must be sorted by character.
-    let mut sorted: Vec<_> = (1u32..).zip(TEST_GLYPHS).collect();
+    let mut sorted: Vec<_> = (1u32..).zip(glyphs).collect();
     sorted.sort_by_key(|(_, glyph)| glyph.c);
     let mut groups = Vec::new();
     for (index, glyph) in sorted {
@@ -145,7 +152,7 @@ pub fn synthetic_font(name: &str) -> Vec<u8> {
     cmap.extend(12u32.to_be_bytes()); // subtable offset
     cmap.extend(be16(12));
     cmap.extend(be16(0));
-    let group_count = u32::try_from(TEST_GLYPHS.len()).unwrap();
+    let group_count = u32::try_from(glyphs.len()).unwrap();
     cmap.extend((16 + 12 * group_count).to_be_bytes());
     cmap.extend(0u32.to_be_bytes()); // language
     cmap.extend(group_count.to_be_bytes());

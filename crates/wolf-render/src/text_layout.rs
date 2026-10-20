@@ -471,9 +471,18 @@ fn place_glyph(fonts: &FontEngine, pen: &mut Pen, c: char) -> PlacedGlyph {
 /// The least advance of a visible glyph at a presentation scale of 2 or more.
 const MIN_SCALED_ADVANCE: i32 = 3;
 
-/// The width of a placed glyph: its font's advance.
-fn glyph_width(fonts: &FontEngine, glyph: PlacedGlyph) -> i32 {
-    fonts.advance(glyph.font, glyph.c, glyph.size)
+/// The width of a placed glyph: its font's advance plus its border width
+/// (`GetDrawStringWidthToHandle` adds the edge size),
+/// and the scale again for a bordered ASCII space.
+fn glyph_width(fonts: &FontEngine, pen: &Pen, glyph: PlacedGlyph) -> i32 {
+    let advance = fonts.advance(glyph.font, glyph.c, glyph.size);
+    let border = i32::from(glyph.style.border_width);
+    let space_extra = if border > 0 && glyph.c == ' ' {
+        pen.scale
+    } else {
+        0
+    };
+    advance.saturating_add(border).saturating_add(space_extra)
 }
 
 /// The pen's move past a placed glyph: its width less the letter spacing,
@@ -482,7 +491,7 @@ fn glyph_width(fonts: &FontEngine, glyph: PlacedGlyph) -> i32 {
 /// that is narrower): a narrow glyph such as `l` under `\-[1]` at 2x would
 /// otherwise overlap its neighbour.
 fn glyph_advance(fonts: &FontEngine, pen: &Pen, glyph: PlacedGlyph) -> i32 {
-    let width = glyph_width(fonts, glyph);
+    let width = glyph_width(fonts, pen, glyph);
     let half = width.saturating_add(1) / 2;
     let floor = if pen.scale >= 2 && !glyph.c.is_whitespace() {
         half.max(MIN_SCALED_ADVANCE.min(width))
@@ -636,10 +645,11 @@ mod tests {
         // CE 178 line 318 as the battle shows it: "HP", the pen moved to the
         // gauge width 42, then the value on the label's row, right-aligned.
         let text = laid_out("\\f[6]\\EHP\\ax[42]\n<R>\\-[1]\\f[8]\\ay[0]\\my[-2]20\\my[2]");
-        // The value advances 8 - 1 per digit: 14 wide, ending at 42.
+        // A bordered glyph advances its full 8 (the border cancels the
+        // letter spacing): the value is 16 wide, ending at 42.
         assert_eq!(
             positions(&text),
-            [('H', 0, 0), ('P', 8, 0), ('2', 28, -2), ('0', 35, -2)]
+            [('H', 0, 0), ('P', 9, 0), ('2', 26, -2), ('0', 34, -2)]
         );
         // Line 1 is 8 tall; line 2 was last recorded at y -2 (before
         // "\\my[2]").
@@ -650,12 +660,13 @@ mod tests {
     fn line_spacing_and_centering_place_the_enemy_box() {
         // CE 179 lines 197 / 203: name and HP line, centered, no spacing.
         let text = laid_out("\\-[1]<C>\\E\\space[0]\\f[6]Black Dragon\nHP \\font[1]2000");
-        // 12 letters at 7: 84 wide; "HP 2000" is 49, centered: 17 in.
-        assert_eq!((text.width, text.height), (84, 16));
+        // 11 letters at 8 and a space at 9: 97 wide; "HP 2000" is
+        // 57, centered: 20 in.
+        assert_eq!((text.width, text.height), (97, 16));
         let first_of_line_2 = text.glyphs[12];
         assert_eq!(
             (first_of_line_2.c, first_of_line_2.x, first_of_line_2.y),
-            ('H', 17, 8)
+            ('H', 20, 8)
         );
     }
 
@@ -778,6 +789,34 @@ mod tests {
         assert_eq!(tight[1], (advance + 1) / 2);
         // A spacing within the floor is exact.
         assert_eq!(wide("\\-[1]ll")[1], advance - 1);
+    }
+
+    #[test]
+    fn a_bordered_glyph_is_as_wide_as_its_border_and_a_space_two_px_more() {
+        // `GetDrawStringWidthToHandle` adds the edge size, and a
+        // bordered ASCII space adds the scale again: under `\E\-[1]` at 2x the border and the letter spacing
+        // cancel, so "Goblin" keeps its plain advance and only a space grows.
+        let fonts = vector_fonts();
+        let xs = |raw: &str, scale| {
+            layout_with_images_scaled(&fonts, &expand(raw, |_, _| None), |_| None, scale)
+                .glyphs
+                .iter()
+                .map(|g| g.x)
+                .collect::<Vec<_>>()
+        };
+        let plain = xs("l l", 2);
+        let bordered = xs("\\E\\-[1]l l", 2);
+        assert_eq!(bordered[1], plain[1], "visible glyph: advance + 2 - 2");
+        assert_eq!(
+            bordered[2] - bordered[1],
+            plain[2] - plain[1] + 2,
+            "bordered space: advance + 2"
+        );
+        // At scale 1 the border is 1 px and the space grows by 1.
+        let plain = xs("l l", 1);
+        let bordered = xs("\\E\\-[1]l l", 1);
+        assert_eq!(bordered[1], plain[1]);
+        assert_eq!(bordered[2] - bordered[1], plain[2] - plain[1] + 1);
     }
 
     #[test]

@@ -63,14 +63,17 @@ const WINDOWS_SANS: [&str; 7] = [
 /// primary font's list.
 const SANS_ALIASES: [&str; 4] = ["Liberation Sans", "Arial", "Arimo", "Noto Sans"];
 
-/// Families that draw the kana and kanji Latin fonts lack.
-const JAPANESE_FALLBACKS: [&str; 14] = [
-    "Meiryo",
+/// Families that draw the kana and kanji Latin fonts lack, the proportional
+/// UI faces first: Game.exe's wrapping and spacing follow them, not the
+/// full-width book and monospace faces.
+const JAPANESE_FALLBACKS: [&str; 15] = [
+    "Yu Gothic UI",
     "Meiryo UI",
+    "MS UI Gothic",
+    "MS PGothic",
+    "Meiryo",
     "Yu Gothic",
     "MS Gothic",
-    "MS PGothic",
-    "MS UI Gothic",
     "BIZ-UDGothic",
     "Hiragino Sans",
     "Noto Sans CJK JP",
@@ -585,6 +588,46 @@ mod tests {
             );
             assert!(engine.covers('あ'), "{family}");
         }
+    }
+
+    #[test]
+    fn proportional_ui_japanese_fonts_are_preferred_as_fallbacks() {
+        // Game.exe's wrapping and spacing follow the proportional UI faces,
+        // not the full-width book and monospace ones.
+        assert_eq!(
+            JAPANESE_FALLBACKS,
+            [
+                "Yu Gothic UI",
+                "Meiryo UI",
+                "MS UI Gothic",
+                "MS PGothic",
+                "Meiryo",
+                "Yu Gothic",
+                "MS Gothic",
+                "BIZ-UDGothic",
+                "Hiragino Sans",
+                "Noto Sans CJK JP",
+                "Noto Sans JP",
+                "IPAexGothic",
+                "IPAGothic",
+                "TakaoPGothic",
+                "VL Gothic",
+            ]
+        );
+        let system = library(&["Meiryo UI", "Yu Gothic UI"]);
+        let assigned = assign_fonts(
+            &mut FontEngine::new(),
+            &names(["", "", "", ""]),
+            &FontLibrary::new(),
+            Some(&system),
+        );
+        assert_eq!(
+            assigned,
+            [FontAssignment {
+                slot: None,
+                family: "Yu Gothic UI".to_owned()
+            }]
+        );
     }
 
     #[test]

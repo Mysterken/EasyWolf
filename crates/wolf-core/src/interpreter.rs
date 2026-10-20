@@ -3062,9 +3062,10 @@ fn apply_database_operation(
             };
             let cell = match dbs.get(kind, &address) {
                 Some(DbCell::Int(cell)) => assign(op, cell, scope.get_int(raw)).map(DbCell::Int),
-                Some(DbCell::Str(cell)) => scope
-                    .get_string(raw)
-                    .and_then(|text| string_op(op, cell, &text)),
+                Some(DbCell::Str(cell)) => scope.get_string(raw).and_then(|text| {
+                    let text = expand_values(&text, |name, arg| scope.value(dbs, name, arg));
+                    string_op(op, cell, &text)
+                }),
                 None => None,
             };
             if let Some(cell) = cell {
@@ -3074,8 +3075,9 @@ fn apply_database_operation(
         // Write the literal string.
         (0, 2) => {
             let text = command.str_args.first().map_or("", |s| s.as_str());
+            let text = expand_values(text, |name, arg| scope.value(dbs, name, arg));
             if let Some(DbCell::Str(cell)) = dbs.get(kind, &address)
-                && let Some(cell) = string_op(op, cell, text)
+                && let Some(cell) = string_op(op, cell, &text)
             {
                 dbs.set(kind, &address, cell);
             }
@@ -6584,6 +6586,50 @@ mod tests {
         odd.int_args[3] = 0x90000;
         let world = run_to_end(&[system, odd], db_world());
         assert_eq!(quantity(&world, 17), Some(crate::database::DbCell::Int(0)));
+    }
+
+    #[test]
+    fn database_string_writes_expand_value_codes_in_the_callers_scope() {
+        // Sample Game CE 86 line 39 writes " \cself[7]" into a shop item's
+        // string cell: the code is the caller's C[7] ("Gold") at write time,
+        // not the common event that later reads the cell.
+        let mut name = command(250, &[2, 1, 0, 0x51200, 3_000_000]);
+        name.str_args = ["", "Items", "", "Item Name"].map(WolfString::new).to_vec();
+        let mut literal = command(250, &[1, 1, 0, 0x50202]);
+        literal.str_args = [" \\cself[7]", "Items", "", "Item Name"]
+            .map(WolfString::new)
+            .to_vec();
+        let mut copy = command(250, &[1, 0, 0, 0x50200, 3_000_001]);
+        copy.str_args = ["", "Items", "", "Item Name"].map(WolfString::new).to_vec();
+        let set_string = |index: i32, text: &str| EventCommand {
+            str_args: vec![WolfString::new(text)],
+            ..command(122, &[index, 0])
+        };
+        let mut read_copy = name.clone();
+        read_copy.int_args[1] = 0;
+        read_copy.int_args[4] = 3_000_003;
+        let body = vec![
+            set_string(1_600_007, "Gold"),
+            set_string(3_000_001, "<\\cself[7]>"),
+            literal,
+            copy,
+            name,
+            read_copy,
+        ];
+        let events = vec![test_common_event(86, "shop", 0, 0, None, body)];
+        let mut world = world_with(events);
+        world.databases = db_world().databases;
+        let world = run_to_end(&[command(210, &[500_086, 0])], world);
+        assert_eq!(
+            world.variables.string(0),
+            " Gold",
+            "literal write expands \\cself in the caller"
+        );
+        assert_eq!(
+            world.variables.string(3),
+            "<Gold>",
+            "string variable write expands too"
+        );
     }
 
     fn keys(f: impl FnOnce(&mut InputSnapshot)) -> InputSnapshot {
