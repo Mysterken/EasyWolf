@@ -25,6 +25,10 @@
   On touch screens a gamepad overlays the game: a D-pad (left) and Z
   (confirm), X (cancel / menu), C and Shift (both sub) on the right.
 
+  While the game asks for text, a hidden input takes the focus: IME
+  composition works, and touch screens raise their keyboard with Cancel and
+  OK buttons above it in place of the gamepad.
+
   Gamepads with the standard mapping play too: D-pad or left stick to
   move, A / Cross confirm, B / Circle cancel, X / Square / L1 / L2 sub.
 -->
@@ -175,6 +179,66 @@
     .buttons button[data-held] {
       background: var(--pad-held);
     }
+
+    /* The game's input box takes the keyboard through this hidden input,
+       which must stay rendered (not display: none) for touch screens to
+       raise their keyboard for it. 16px stops iOS zooming the page. */
+    #wolf-ime-input {
+      position: fixed;
+      left: 0;
+      bottom: 0;
+      width: 1px;
+      height: 1px;
+      margin: 0;
+      padding: 0;
+      border: 0;
+      opacity: 0;
+      pointer-events: none;
+      font-size: 16px;
+    }
+
+    /* Touch buttons for the input box, which a soft keyboard has no Escape
+       key for; shown on touch screens while the box is open. */
+    #ime-actions {
+      display: none;
+    }
+
+    :root[data-text-entry] #touch-pad {
+      display: none !important;
+    }
+
+    @media (pointer: coarse) {
+      :root[data-text-entry] #ime-actions {
+        display: flex;
+      }
+    }
+
+    :root[data-touch][data-text-entry] #ime-actions {
+      display: flex;
+    }
+
+    #ime-actions {
+      position: fixed;
+      inset: 0 0 auto;
+      justify-content: flex-end;
+      gap: var(--pad-gap);
+      padding: calc(var(--pad-gap) / 2) var(--pad-gap);
+      padding-top: calc(var(--pad-gap) / 2 + env(safe-area-inset-top));
+    }
+
+    #ime-actions button {
+      min-width: 5.5rem;
+      min-height: 2.75rem;
+      margin: 0;
+      padding: 0 1rem;
+      border: 1px solid var(--pad-edge);
+      border-radius: 8px;
+      background: var(--pad-held);
+      color: var(--pad-label);
+      font: 600 1rem/1 system-ui, sans-serif;
+      touch-action: manipulation;
+      -webkit-tap-highlight-color: transparent;
+    }
   </style>
 </head>
 <body>
@@ -198,6 +262,19 @@
       <button type="button" tabindex="-1" data-button="dash">⇧</button>
       <button type="button" tabindex="-1" data-button="confirm">Z</button>
     </div>
+  </div>
+
+  <!-- The focus goes here while the game asks for text: IME composition and
+       touch keyboards need a real input. -->
+  <input id="wolf-ime-input" type="text" autocomplete="off" autocorrect="off"
+         autocapitalize="off" spellcheck="false" enterkeyhint="done"
+         tabindex="-1" aria-hidden="true">
+
+  <!-- Touch alternatives to Escape and Enter for the input box. Pressing a
+       button keeps the keyboard's focus (mousedown is not defaulted). -->
+  <div id="ime-actions" aria-hidden="true">
+    <button type="button" tabindex="-1" data-ime-action="cancel">Cancel</button>
+    <button type="button" tabindex="-1" data-ime-action="submit">OK</button>
   </div>
 
   <script type="module">
@@ -341,6 +418,16 @@
       });
     }
 
+    /** Wires the input box's Cancel and OK buttons. */
+    function attachImeActions(runner) {
+      for (const button of document.querySelectorAll("#ime-actions [data-ime-action]")) {
+        // Not on mousedown / pointerdown: the button must not take the focus
+        // (and so close the keyboard) before the click lands.
+        button.addEventListener("mousedown", (event) => event.preventDefault());
+        button.addEventListener("click", () => runner.text_entry_action(button.dataset.imeAction));
+      }
+    }
+
     try {
       await init();
       const game = new WebGame();
@@ -353,6 +440,7 @@
       const runner = game.start("wolf-canvas");
       status.hidden = true;
       attachTouchPad(runner);
+      attachImeActions(runner);
       loadFont(runner);
       if (files.length === 0) runner.no_soundfont();
       else loadSoundFont(runner);
