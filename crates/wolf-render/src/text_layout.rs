@@ -308,10 +308,7 @@ pub fn layout_with_images_scaled(
                     for c in text.chars() {
                         let glyph = place_glyph(fonts, &mut pen, c);
                         placed.push((index, glyph));
-                        pen.x = pen
-                            .x
-                            .saturating_add(glyph_width(fonts, glyph))
-                            .saturating_sub(pen.letter_spacing);
+                        pen.x = pen.x.saturating_add(glyph_advance(fonts, &pen, glyph));
                         pen.record(extent);
                     }
                 }
@@ -321,9 +318,7 @@ pub fn layout_with_images_scaled(
                     for c in base.chars() {
                         let glyph = place_glyph(fonts, &mut pen, c);
                         placed.push((index, glyph));
-                        let advance = glyph_width(fonts, glyph)
-                            .saturating_sub(pen.letter_spacing)
-                            .max(0);
+                        let advance = glyph_advance(fonts, &pen, glyph);
                         pen.x = pen.x.saturating_add(advance);
                         base_width = base_width.saturating_add(advance);
                         pen.record(extent);
@@ -469,9 +464,28 @@ fn place_glyph(fonts: &FontEngine, pen: &mut Pen, c: char) -> PlacedGlyph {
     }
 }
 
+/// The least advance of a visible glyph at a presentation scale of 2 or more.
+const MIN_SCALED_ADVANCE: i32 = 3;
+
 /// The width of a placed glyph: its font's advance.
 fn glyph_width(fonts: &FontEngine, glyph: PlacedGlyph) -> i32 {
     fonts.advance(glyph.font, glyph.c, glyph.size)
+}
+
+/// The pen's move past a placed glyph: its width less the letter spacing,
+/// but not below half the width (rounded up), nor, for a visible glyph at a
+/// presentation scale of 2 or more, below 3 px (the glyph's own width if
+/// that is narrower): a narrow glyph such as `l` under `\-[1]` at 2x would
+/// otherwise overlap its neighbour.
+fn glyph_advance(fonts: &FontEngine, pen: &Pen, glyph: PlacedGlyph) -> i32 {
+    let width = glyph_width(fonts, glyph);
+    let half = width.saturating_add(1) / 2;
+    let floor = if pen.scale >= 2 && !glyph.c.is_whitespace() {
+        half.max(MIN_SCALED_ADVANCE.min(width))
+    } else {
+        half
+    };
+    width.saturating_sub(pen.letter_spacing).max(floor).max(0)
 }
 
 /// The font slot `\font[n]` selects: `n` within `0..=3`.
@@ -716,14 +730,14 @@ mod tests {
             [-8, 0, 8]
         );
         assert_eq!(text.width, 32);
-        // A base character never moves the pen back, unlike
-        // plain text.
+        // A letter spacing wider than a glyph still advances the pen by half
+        // the glyph, in plain text and in a ruby's base alike.
         let text = laid_out("\\-[10]\\r[ab,c]d");
-        assert_eq!(positions(&text), [('a', 0, 0), ('b', 0, 0), ('d', 8, 0)]);
-        assert_eq!(text.rubies[0].x, -4);
+        assert_eq!(positions(&text), [('a', 0, 0), ('b', 4, 0), ('d', 8, 0)]);
+        assert_eq!(text.rubies[0].x, 0);
         assert_eq!(
             positions(&laid_out("\\-[10]ab")),
-            [('a', 0, 0), ('b', -2, 0)]
+            [('a', 0, 0), ('b', 4, 0)]
         );
         // `\cR` colors the rubies after it; rubies are aligned with their
         // line.
@@ -732,6 +746,26 @@ mod tests {
         assert_eq!(colors, [DEFAULT_RUBY_COLOR, 2]);
         let text = laid_out("<C>\\r[a,b]\nabcd");
         assert_eq!(text.rubies[0].x, 12);
+    }
+
+    #[test]
+    fn letter_spacing_keeps_a_readable_advance() {
+        // \-[n] never takes more than half a glyph's advance.
+        let fonts = vector_fonts();
+        let wide = |raw: &str| {
+            layout(&fonts, &expand(raw, |_, _| None))
+                .glyphs
+                .iter()
+                .map(|g| g.x)
+                .collect::<Vec<_>>()
+        };
+        let plain = wide("ll");
+        let tight = wide("\\-[100]ll");
+        let advance = plain[1];
+        assert!(advance > 0);
+        assert_eq!(tight[1], (advance + 1) / 2);
+        // A spacing within the floor is exact.
+        assert_eq!(wide("\\-[1]ll")[1], advance - 1);
     }
 
     #[test]

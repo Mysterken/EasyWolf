@@ -701,8 +701,6 @@ pub fn render_message(
         to_i32(layout.x + layout.width - 1),
         to_i32(layout.y + layout.height - 1),
     );
-    draw_window(dest, style.skin, (x, y), (layout.width, layout.height));
-
     let padding = to_i32(DIALOG_PADDING * style.scale.max(1));
     let (text_x, text_y) = (x + padding, y + padding + 1);
     let (glyphs, icons) = layout.text.shown(shown);
@@ -1356,15 +1354,12 @@ mod tests {
             Some(WAITING),
             plain_style(&no_images()),
         );
-        // A black frame, a white one inside it, translucent blue over the
-        // green scene.
-        assert_eq!(fb.get_pixel(4, 194), Some(WINDOW_OUTER));
-        assert_eq!(fb.get_pixel(315, 235), Some(WINDOW_OUTER));
-        assert_eq!(fb.get_pixel(5, 195), Some(WINDOW_INNER));
-        assert_eq!(fb.get_pixel(314, 220), Some(WINDOW_INNER));
-        let fill = fb.get_pixel(200, 215).unwrap();
-        assert_eq!(fill, WINDOW_FILL.blend_over(GREEN));
-        assert_eq!(fb.get_pixel(6, 196), Some(fill));
+        // The message draws no window of its own (the Base System's picture
+        // does): the green scene shows through where a frame was.
+        let fill = GREEN;
+        for (x, y) in [(4, 194), (315, 235), (5, 195), (314, 220), (200, 215)] {
+            assert_eq!(fb.get_pixel(x, y), Some(fill), "({x}, {y})");
+        }
         // 'I' row 0 is 0x1E (columns 1..=4) at (10, 201).
         let text_row: Vec<bool> = (10..18)
             .map(|x| fb.get_pixel(x, 201) == Some(DIALOG_TEXT))
@@ -1408,14 +1403,7 @@ mod tests {
             ..NO_SKIN
         };
         let mut fb = FrameBuffer::new(320, 240);
-        let images = no_images();
-        let style = WindowStyle {
-            skin: &skin,
-            images: &images,
-            fonts: fonts(),
-            scale: 1,
-        };
-        render_dialog(&mut fb, &text(""), None, style);
+        draw_window(&mut fb, &skin, (4, 194), (312, 42));
         // The box is (4, 194) to (315, 235): 6-pixel corners as drawn, the
         // edges and middle stretched.
         let at = |x, y| fb.get_pixel(x, y).unwrap();
@@ -2036,6 +2024,7 @@ mod tests {
         };
         let draw = |raw: &str| {
             let mut fb = FrameBuffer::new(320, 240);
+            fb.clear(GREEN);
             render_dialog(&mut fb, &text(raw), None, style);
             fb
         };
@@ -2043,10 +2032,10 @@ mod tests {
         let layout = DialogLayout::plain(&fonts, 320, 240, "m").unwrap();
         let (left, top) = (layout.x + DIALOG_PADDING, layout.y + DIALOG_PADDING + 1);
         // 'm' at 16 puts ink from about x = 1.6; three pixels of border
-        // darken the window's blue just left of it.
+        // darken the scene's green just left of it.
         let at = |fb: &FrameBuffer| fb.get_pixel(left, top + 8).unwrap();
         assert!(
-            at(&bordered).b < at(&plain).b,
+            at(&bordered).g < at(&plain).g,
             "{:?} {:?}",
             at(&bordered),
             at(&plain)
@@ -2322,9 +2311,19 @@ mod tests {
         let mut fb = FrameBuffer::new(640, 480);
         render_dialog(&mut fb, &text("m"), None, style);
         let layout = DialogLayout::scaled(&fonts, 640, 480, &text("m"), |_| None, 2).unwrap();
-        assert_eq!(fb.get_pixel(layout.x, layout.y), Some(WINDOW_OUTER));
-        assert_eq!(fb.get_pixel(layout.x + 1, layout.y + 1), Some(WINDOW_INNER));
-        assert_eq!(fb.get_pixel(layout.x - 1, layout.y), Some(Color::BLACK));
+        // No frame: only the text is drawn, inside the layout.
+        assert_eq!(fb.get_pixel(layout.x, layout.y), Some(Color::BLACK));
+        assert_eq!(fb.get_pixel(layout.x + 1, layout.y + 1), Some(Color::BLACK));
+        let inside = |x: u32, y: u32| {
+            (layout.x..layout.x + layout.width).contains(&x)
+                && (layout.y..layout.y + layout.height).contains(&y)
+        };
+        let ink: Vec<(u32, u32)> = (0..fb.height)
+            .flat_map(|y| (0..fb.width).map(move |x| (x, y)))
+            .filter(|&(x, y)| fb.get_pixel(x, y) == Some(DIALOG_TEXT))
+            .collect();
+        assert!(!ink.is_empty());
+        assert!(ink.iter().all(|&(x, y)| inside(x, y)));
     }
 
     #[test]

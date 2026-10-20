@@ -8,8 +8,7 @@
 //! | Arrow Right / D          | `right`  |
 //! | Z / Enter / Space        | `action` |
 //! | X / Escape               | `cancel` |
-//! | Left / Right Shift       | `run`    |
-//! | C                        | `sub`    |
+//! | C / Left / Right Shift   | `sub`    |
 //!
 //! The Sub key is C: the Base System's key reset writes keyboard code 146
 //! (100 + `DIK_C`) into system variable 54, "Sub (Keyboard)", next to 144 (Z)
@@ -52,8 +51,7 @@ impl InputMap {
             KeyCode::ArrowRight | KeyCode::KeyD => &mut s.right,
             KeyCode::KeyZ | KeyCode::Enter | KeyCode::Space => &mut s.action,
             KeyCode::KeyX | KeyCode::Escape => &mut s.cancel,
-            KeyCode::ShiftLeft | KeyCode::ShiftRight => &mut s.run,
-            KeyCode::KeyC => &mut s.sub,
+            KeyCode::KeyC | KeyCode::ShiftLeft | KeyCode::ShiftRight => &mut s.sub,
             _ => return,
         };
         *field = pressed;
@@ -128,7 +126,7 @@ mod tests {
     }
 
     #[test]
-    fn maps_action_cancel_run_and_sub() {
+    fn maps_action_cancel_and_sub() {
         for code in [KeyCode::KeyZ, KeyCode::Enter, KeyCode::Space] {
             let s = field_for(code);
             assert!(s.action, "{code:?}");
@@ -145,14 +143,11 @@ mod tests {
                 InputSnapshot::default()
             );
         }
-        for code in [KeyCode::ShiftLeft, KeyCode::ShiftRight] {
+        for code in [KeyCode::KeyC, KeyCode::ShiftLeft, KeyCode::ShiftRight] {
             let s = field_for(code);
-            assert!(s.run, "{code:?}");
-            assert_eq!(InputSnapshot { run: false, ..s }, InputSnapshot::default());
+            assert!(s.sub, "{code:?}");
+            assert_eq!(InputSnapshot { sub: false, ..s }, InputSnapshot::default());
         }
-        let s = field_for(KeyCode::KeyC);
-        assert_eq!(InputSnapshot { sub: false, ..s }, InputSnapshot::default());
-        assert!(s.sub);
     }
 
     #[test]
@@ -163,7 +158,7 @@ mod tests {
         press(&mut map, KeyCode::ArrowRight);
         release(&mut map, KeyCode::KeyZ);
         let s = map.snapshot;
-        assert!(s.run && s.right && !s.action);
+        assert!(s.sub && s.right && !s.action);
         // Either binding releases the shared field.
         press(&mut map, KeyCode::KeyD);
         release(&mut map, KeyCode::ArrowRight);

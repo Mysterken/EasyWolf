@@ -157,7 +157,7 @@ pub struct InputSnapshot {
     pub action: bool,
     /// Cancel / menu.
     pub cancel: bool,
-    /// Sprint.
+    /// Sprint. Game.exe has no sprint: the player ignores it.
     pub run: bool,
     /// The Sub key (key code 12 of command 123).
     pub sub: bool,

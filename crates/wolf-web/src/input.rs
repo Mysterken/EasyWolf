@@ -13,8 +13,7 @@
 //! | `ArrowRight` / `KeyD`        | `right`  |
 //! | `KeyZ` / `Enter` / `Space`   | `action` |
 //! | `KeyX` / `Escape`            | `cancel` |
-//! | `ShiftLeft` / `ShiftRight`   | `run`    |
-//! | `KeyC`                       | `sub`    |
+//! | `KeyC` / `ShiftLeft` / `ShiftRight` | `sub` |
 //!
 //! The touch gamepad (`index.html`) names its buttons: `up`, `down`,
 //! `left`, `right`, `confirm` (Z), `cancel` (X), `sub` (C) and `dash`
@@ -28,8 +27,7 @@
 //! | 12 / 13 / 14 / 15 (D-pad), left stick   | `up` / `down` / `left` / `right` |
 //! | 0 (A, Cross)                            | `action` |
 //! | 1 (B, Circle)                           | `cancel` |
-//! | 2 (X, Square)                           | `sub`    |
-//! | 4 / 6 (L1 / L2)                         | `run`    |
+//! | 2 (X, Square), 4 / 6 (L1 / L2)          | `sub`    |
 //!
 //! The left stick (axes 0 and 1) holds a direction past
 //! [`STICK_DEAD_ZONE`]. A game key is held while a key, a touch button or
@@ -77,8 +75,8 @@ pub fn gamepad_snapshot(buttons: &[bool], axes: &[f64]) -> InputSnapshot {
         right: button(PAD_RIGHT) || leans(0, 1.0),
         action: button(PAD_A),
         cancel: button(PAD_B),
-        run: button(PAD_L1) || button(PAD_L2),
-        sub: button(PAD_X),
+        run: false,
+        sub: button(PAD_X) || button(PAD_L1) || button(PAD_L2),
         keys: wolf_core::KeyboardKeys::NONE,
         pad_buttons: (0..PAD_NUMBERED)
             .filter(|&index| button(index))
@@ -135,8 +133,7 @@ impl KeyMap {
             "ArrowRight" | "KeyD" => &mut s.right,
             "KeyZ" | "Enter" | "NumpadEnter" | "Space" => &mut s.action,
             "KeyX" | "Escape" => &mut s.cancel,
-            "ShiftLeft" | "ShiftRight" => &mut s.run,
-            "KeyC" => &mut s.sub,
+            "KeyC" | "ShiftLeft" | "ShiftRight" => &mut s.sub,
             _ => return false,
         };
         *field = pressed;
@@ -155,7 +152,7 @@ impl KeyMap {
             "confirm" => &mut t.action,
             "cancel" => &mut t.cancel,
             "sub" => &mut t.sub,
-            "dash" => &mut t.run,
+            "dash" => &mut t.sub,
             _ => return false,
         };
         *field = pressed;
@@ -241,7 +238,7 @@ mod tests {
     }
 
     #[test]
-    fn maps_action_cancel_run_and_sub() {
+    fn maps_action_cancel_and_sub() {
         for code in ["KeyZ", "Enter", "NumpadEnter", "Space"] {
             let s = field_for(code);
             assert_eq!(
@@ -258,14 +255,11 @@ mod tests {
             );
             assert!(s.cancel, "{code}");
         }
-        for code in ["ShiftLeft", "ShiftRight"] {
+        for code in ["KeyC", "ShiftLeft", "ShiftRight"] {
             let s = field_for(code);
-            assert_eq!(InputSnapshot { run: false, ..s }, InputSnapshot::default());
-            assert!(s.run, "{code}");
+            assert_eq!(InputSnapshot { sub: false, ..s }, InputSnapshot::default());
+            assert!(s.sub, "{code}");
         }
-        let s = field_for("KeyC");
-        assert_eq!(InputSnapshot { sub: false, ..s }, InputSnapshot::default());
-        assert!(s.sub);
     }
 
     #[test]
