@@ -84,6 +84,17 @@ const JAPANESE_FALLBACKS: [&str; 15] = [
     "VL Gothic",
 ];
 
+/// Families that draw symbols Latin and Japanese UI fonts lack, such as the
+/// shop's `✔` (U+2714): Windows links them from Segoe UI Symbol.
+const SYMBOL_FALLBACKS: [&str; 6] = [
+    "Segoe UI Symbol",
+    "DejaVu Sans",
+    "Noto Sans Symbols 2",
+    "Noto Sans Symbols",
+    "Segoe UI Emoji",
+    "Apple Symbols",
+];
+
 /// Where a Unix host mounts the Windows fonts: WSL puts the C: drive at
 /// `/mnt/c`, MSYS-style layouts at `/c`. They give Meiryo, MS Gothic and
 /// BIZ `UDGothic`, whose glyphs would otherwise be the 8 x 8 bitmap font's.
@@ -256,7 +267,7 @@ pub fn game_font_library(files: &dyn GameFiles) -> FontLibrary {
 /// Which font a slot of the engine got.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FontAssignment {
-    /// The slot, `None` for the engine's fallback font.
+    /// The slot, `None` for the engine's fallback fonts (Japanese, symbol).
     pub slot: Option<usize>,
     /// The family loaded.
     pub family: String,
@@ -320,6 +331,17 @@ pub fn assign_fonts(
             family: face.family,
         });
     }
+    if !engine.covers('✔')
+        && let Some(face) = SYMBOL_FALLBACKS.iter().find_map(|family| find(family))
+        && engine
+            .load_symbol_fallback_bytes(&face.bytes, face.index)
+            .is_ok()
+    {
+        assigned.push(FontAssignment {
+            slot: None,
+            family: face.family,
+        });
+    }
     assigned
 }
 
@@ -328,7 +350,7 @@ mod tests {
     use super::*;
     use crate::files::MemoryFiles;
     use pretty_assertions::assert_eq;
-    use wolf_render::test_font::synthetic_font;
+    use wolf_render::test_font::{TestGlyph, synthetic_font, synthetic_font_with};
 
     fn library(families: &[&str]) -> FontLibrary {
         let mut library = FontLibrary::new();
@@ -522,7 +544,9 @@ mod tests {
         // empty and draws as the primary.
         assert_eq!(engine.loaded_slots(), [0]);
         assert_eq!(engine.font_name(0), Some("Noto Sans CJK JP"));
-        assert_eq!(assigned.len(), 1);
+        // (The synthetic DejaVu Sans has no `✔`, so it is also the symbol
+        // fallback; the real one has it.)
+        assert_eq!(assigned.iter().filter(|a| a.slot.is_some()).count(), 1);
     }
 
     #[test]
@@ -628,6 +652,100 @@ mod tests {
                 family: "Yu Gothic UI".to_owned()
             }]
         );
+    }
+
+    /// A font of `family` whose only glyph is `✔`.
+    fn checkmark_font(family: &str) -> Vec<u8> {
+        let glyph = TestGlyph {
+            c: '✔',
+            advance: 1000,
+            bottom: 0,
+        };
+        synthetic_font_with(family, &[glyph], 800)
+    }
+
+    fn symbol_assignments(assigned: &[FontAssignment]) -> Vec<&str> {
+        assigned
+            .iter()
+            .filter(|a| a.slot.is_none())
+            .map(|a| a.family.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn a_symbol_font_supplies_the_shop_checkmark() {
+        assert_eq!(
+            SYMBOL_FALLBACKS,
+            [
+                "Segoe UI Symbol",
+                "DejaVu Sans",
+                "Noto Sans Symbols 2",
+                "Noto Sans Symbols",
+                "Segoe UI Emoji",
+                "Apple Symbols",
+            ]
+        );
+        // CE 86 prints U+2714, which Segoe UI lacks; Windows links it from
+        // Segoe UI Symbol.
+        let mut system = library(&["Segoe UI"]);
+        system.add_font_data(checkmark_font("Segoe UI Symbol"));
+        let mut engine = FontEngine::new();
+        let assigned = assign_fonts(
+            &mut engine,
+            &names(["Segoe UI", "", "", ""]),
+            &FontLibrary::new(),
+            Some(&system),
+        );
+        assert!(!engine.has_font(1));
+        assert_eq!(engine.font_name(0), Some("Segoe UI"));
+        assert!(engine.covers('✔'));
+        assert_eq!(symbol_assignments(&assigned), ["Segoe UI Symbol"]);
+    }
+
+    #[test]
+    fn the_first_listed_symbol_family_is_loaded() {
+        let mut system = FontLibrary::new();
+        system.add_font_data(checkmark_font("Noto Sans Symbols"));
+        system.add_font_data(checkmark_font("DejaVu Sans"));
+        let mut engine = FontEngine::new();
+        let assigned = assign_fonts(
+            &mut engine,
+            &names(["", "", "", ""]),
+            &FontLibrary::new(),
+            Some(&system),
+        );
+        // DejaVu Sans stands in for the primary font and already has it.
+        assert_eq!(engine.font_name(0), Some("DejaVu Sans"));
+        assert_eq!(symbol_assignments(&assigned), Vec::<&str>::new());
+
+        let mut system = FontLibrary::new();
+        system.add_font_data(checkmark_font("Noto Sans Symbols"));
+        system.add_font_data(checkmark_font("Noto Sans Symbols 2"));
+        let mut engine = FontEngine::new();
+        let assigned = assign_fonts(
+            &mut engine,
+            &names(["", "", "", ""]),
+            &FontLibrary::new(),
+            Some(&system),
+        );
+        assert_eq!(symbol_assignments(&assigned), ["Noto Sans Symbols 2"]);
+    }
+
+    #[test]
+    fn no_symbol_font_is_loaded_when_a_font_already_has_the_checkmark() {
+        let mut system = FontLibrary::new();
+        system.add_font_data(checkmark_font("Segoe UI Symbol"));
+        let mut game = FontLibrary::new();
+        game.add_font_data(checkmark_font("Own"));
+        let mut engine = FontEngine::new();
+        let assigned = assign_fonts(
+            &mut engine,
+            &names(["Own", "", "", ""]),
+            &game,
+            Some(&system),
+        );
+        assert_eq!(symbol_assignments(&assigned), Vec::<&str>::new());
+        assert!(engine.covers('✔'));
     }
 
     #[test]

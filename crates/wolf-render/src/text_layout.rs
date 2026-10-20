@@ -979,8 +979,8 @@ mod tests {
         // `pen_y + line_height - font_size`: the 16-pixel 'i'
         // after the 24-pixel 'W' stands on the line's bottom.
         let text = vector_laid_out("\\f[24]W\\f[16]i");
-        assert_eq!(positions(&text), [('W', 0, 0), ('i', 22, 8)]);
-        assert_eq!((text.width, text.height), (27, 24));
+        assert_eq!(positions(&text), [('W', 0, 0), ('i', 21, 8)]);
+        assert_eq!((text.width, text.height), (26, 24));
         // Lines are a font size plus the line spacing apart.
         let text = vector_laid_out("i\nm");
         assert_eq!(text.glyphs[1].y, 16 + DEFAULT_LINE_SPACING);

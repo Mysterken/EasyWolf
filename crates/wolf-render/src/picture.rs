@@ -350,11 +350,14 @@ pub fn draw_picture_scaled(
             let laid_out =
                 layout_with_images_scaled(fonts, text, |image| image_size(images, image), scale);
             let (w, h) = (laid_out.width, laid_out.height);
+            // The box is laid out at the surface's size already: the zoom
+            // is a plain percentage of it.
+            let zoomed = (look.zoom_width, look.zoom_height);
+            let percent = |percent: i32| f64::from(percent.max(0)) * 0.01;
             if look.angle % FULL_TURN != 0 && w > 0 && h > 0 {
-                // Text zoom is not drawn, so the turn is unscaled as well.
                 let turn = Rotation {
-                    pivot: rotation_pivot(picture.anchor, (at_x, at_y), (w, h), (100, 100)),
-                    scale: (1.0, 1.0),
+                    pivot: rotation_pivot(picture.anchor, (at_x, at_y), (w, h), zoomed),
+                    scale: (percent(zoomed.0), percent(zoomed.1)),
                     angle: look.angle,
                 };
                 draw_rotated(
@@ -364,6 +367,29 @@ pub fn draw_picture_scaled(
                     turn,
                     paint,
                 );
+                return;
+            }
+            if zoomed != (FULL_PERCENT, FULL_PERCENT) {
+                let part = |size: u32, percent: i32| {
+                    let scaled = i64::from(size) * i64::from(percent.max(0)) / 100;
+                    u32::try_from(scaled).unwrap_or(0)
+                };
+                let size = (part(w, zoomed.0), part(h, zoomed.1));
+                if size.0 > 0 && size.1 > 0 && w > 0 && h > 0 {
+                    let (dx, dy) = picture
+                        .anchor
+                        .top_left_offset(to_i32(size.0), to_i32(size.1));
+                    let texture = text_texture(&laid_out, fonts, images);
+                    draw_scaled(
+                        dest,
+                        &texture,
+                        Rect::new(0, 0, w, h),
+                        at_x + dx,
+                        at_y + dy,
+                        size,
+                        paint,
+                    );
+                }
                 return;
             }
             let (dx, dy) = picture.anchor.top_left_offset(to_i32(w), to_i32(h));
@@ -2109,6 +2135,100 @@ mod tests {
         let faded = turned_text(900, 128);
         let lit = faded.pixels.iter().find(|&&c| c != Color::BLACK).unwrap();
         assert!(lit.r > 100 && lit.r < 160, "{lit:?}");
+    }
+
+    /// "II" in a text picture centered at (20, 20) with the zoom
+    /// `(width, height)` percent and `angle` on a black 40 x 40 frame.
+    fn zoomed_text(zoom: (i32, i32), angle: i32) -> FrameBuffer {
+        let mut pictures = Pictures::new();
+        let change = PictureChange {
+            anchor: Some(Anchor::Center),
+            angle: Some(angle),
+            zoom_width: Some(zoom.0),
+            zoom_height: Some(zoom.1),
+            ..at(20, 20)
+        };
+        let text = expand("II", |_, _| None);
+        show(&mut pictures, 1, PictureSource::Text(text), change);
+        let mut fb = FrameBuffer::new(40, 40);
+        render_pictures(
+            &mut fb,
+            &bitmap(),
+            &pictures,
+            &HashMap::new(),
+            &HashMap::new(),
+            (0, 0),
+        );
+        fb
+    }
+
+    #[test]
+    fn text_pictures_zoom_horizontally_and_vertically() {
+        // CE 64 shrinks "Machine Gun [49]" to fit with zoom mode 3, and
+        // moves its right tab to meet the zoomed edge.
+        let size = |fb: &FrameBuffer| {
+            let (l, t, r, b) = drawn_box(fb);
+            (r - l, b - t)
+        };
+        let plain = zoomed_text((100, 100), 0);
+        assert_eq!(plain, turned_text(0, 255));
+        let (w, h) = size(&plain);
+        // The 16 x 8 box about (20, 20) stays centered when it is zoomed.
+        let narrow = zoomed_text((50, 100), 0);
+        let (nw, nh) = size(&narrow);
+        assert_eq!(nh, h);
+        assert!(nw < w && nw >= w / 2 - 1, "{nw} of {w}");
+        let (l, _, r, _) = drawn_box(&narrow);
+        assert!(l >= 16 && r <= 24, "{l}..{r}");
+        let tall = zoomed_text((100, 200), 0);
+        let (tw, th) = size(&tall);
+        assert_eq!(tw, w);
+        assert!(th >= 2 * h - 2 && th <= 2 * h + 2, "{th} of {h}");
+        // A zoom of 0 draws nothing.
+        assert_eq!(zoomed_text((0, 100), 0), {
+            let mut fb = FrameBuffer::new(40, 40);
+            fb.clear(Color::BLACK);
+            fb
+        });
+    }
+
+    #[test]
+    fn a_text_picture_zoom_is_a_percentage_of_the_scaled_box() {
+        let mut pictures = Pictures::new();
+        let change = PictureChange {
+            zoom_width: Some(50),
+            ..at(0, 0)
+        };
+        show(
+            &mut pictures,
+            1,
+            PictureSource::Text(expand("II", |_, _| None)),
+            change,
+        );
+        let mut fb = FrameBuffer::new(40, 24);
+        render_pictures_scaled(
+            &mut fb,
+            &bitmap(),
+            &pictures,
+            &HashMap::new(),
+            &HashMap::new(),
+            (0, 0),
+            2,
+        );
+        // The 32 x 16 box at 2 x is halved to 16 wide, not 8.
+        let (_, _, right, bottom) = drawn_box(&fb);
+        assert!(right > 8 && right <= 16, "{right}");
+        assert!(bottom > 8 && bottom <= 16, "{bottom}");
+    }
+
+    #[test]
+    fn turned_text_pictures_keep_their_zoom() {
+        let (l, t, r, b) = drawn_box(&zoomed_text((100, 100), 900));
+        let (zl, zt, zr, zb) = drawn_box(&zoomed_text((200, 100), 900));
+        // Zoomed wider, the quarter turn is that much taller.
+        assert_eq!(zr - zl, r - l);
+        let (height, zoomed) = (b - t, zb - zt);
+        assert!(zoomed >= 2 * height - 2 && zoomed <= 2 * height + 2);
     }
 
     #[test]

@@ -807,10 +807,10 @@ pub fn render_message(
         return;
     };
     if let Some(pause) = &style.skin.pause {
-        draw_continue_icon(dest, pause, style.skin.pause_frames, waiting);
+        draw_continue_icon(dest, pause, style.skin.pause_frames, waiting, style.scale);
     } else {
         // A downward triangle: 5, 3, then 1 pixels wide.
-        let size = to_i32(INDICATOR_SIZE);
+        let size = to_i32(INDICATOR_SIZE.saturating_mul(style.scale.max(1)));
         let left = right - padding - size + 1;
         let top = bottom - padding - size / 2;
         for row in 0..=size / 2 {
@@ -822,23 +822,32 @@ pub fn render_message(
 }
 
 /// Draws frame `look.frame` of the continue icon `image` (`frames` frames
-/// stacked) where Game.exe puts it.
-fn draw_continue_icon(dest: &mut FrameBuffer, image: &Texture, frames: u32, look: ContinueLook) {
+/// stacked) where Game.exe puts it, `scale` times larger on a presentation
+/// surface: Game.exe multiplies the frame's size by the resolution
+/// multiplier.
+fn draw_continue_icon(
+    dest: &mut FrameBuffer,
+    image: &Texture,
+    frames: u32,
+    look: ContinueLook,
+    scale: u32,
+) {
     let frames = frames.max(1);
     let frame_height = image.height / frames;
     let frame = look.frame.min(frames - 1);
-    let (x, y) = continue_icon_position(
-        (dest.width, dest.height),
-        (image.width, frame_height),
-        look.placement,
+    let scale = scale.max(1);
+    let size = (
+        image.width.saturating_mul(scale),
+        frame_height.saturating_mul(scale),
     );
+    let (x, y) = continue_icon_position((dest.width, dest.height), size, look.placement);
     image.blit_rect_stretched(
         dest,
         (
             x,
             y,
-            x.saturating_add(to_i32(image.width)),
-            y.saturating_add(to_i32(frame_height)),
+            x.saturating_add(to_i32(size.0)),
+            y.saturating_add(to_i32(size.1)),
         ),
         Rect::new(0, frame * frame_height, image.width, frame_height),
         u8::MAX,
@@ -1792,6 +1801,66 @@ mod tests {
         assert_ne!(draw(None).get_pixel(152, 225), Some(frame_2));
     }
 
+    #[test]
+    fn the_text_pause_frame_scales_with_the_presentation() {
+        // at 2 x the 17 x 15 frame is drawn 34 x 30.
+        let skin = WindowSkin {
+            pause: Some(pause_image()),
+            pause_frames: 6,
+            ..NO_SKIN
+        };
+        let images = no_images();
+        let style = WindowStyle {
+            skin: &skin,
+            images: &images,
+            fonts: fonts(),
+            scale: 2,
+        };
+        let waiting = ContinueLook {
+            placement: ContinueIconPlacement {
+                window_y: -1,
+                x: 320,
+                y: 136,
+            },
+            frame: 2,
+        };
+        let mut fb = FrameBuffer::new(640, 480);
+        render_dialog(&mut fb, &text("I"), Some(waiting), style);
+        let frame_2 = Color::rgb(81, 0, 0);
+        // Centered on x 320 by its scaled width, standing on the bottom.
+        let painted = |x, y| fb.get_pixel(x, y) == Some(frame_2);
+        assert!(painted(303, 450) && painted(336, 479));
+        assert!(painted(320, 465));
+        assert!(!painted(302, 450) && !painted(337, 450));
+        assert!(!painted(303, 449));
+    }
+
+    #[test]
+    fn the_fallback_indicator_scales_with_the_presentation() {
+        let indicator_width = |scale: u32| {
+            let size = (320 * scale, 240 * scale);
+            let images = no_images();
+            let style = WindowStyle {
+                scale,
+                ..plain_style(&images)
+            };
+            let draw = |waiting| {
+                let mut fb = FrameBuffer::new(size.0, size.1);
+                render_dialog(&mut fb, &text("I"), waiting, style);
+                fb
+            };
+            let (with, without) = (draw(Some(WAITING)), draw(None));
+            let xs: Vec<u32> = (0..size.1)
+                .flat_map(|y| (0..size.0).map(move |x| (x, y)))
+                .filter(|&(x, y)| with.get_pixel(x, y) != without.get_pixel(x, y))
+                .map(|(x, _)| x)
+                .collect();
+            xs.iter().max().unwrap() - xs.iter().min().unwrap() + 1
+        };
+        assert_eq!(indicator_width(1), INDICATOR_SIZE);
+        assert_eq!(indicator_width(2), INDICATOR_SIZE * 2);
+    }
+
     fn options(names: &[&str]) -> Vec<String> {
         names.iter().map(|n| (*n).to_owned()).collect()
     }
@@ -2130,14 +2199,14 @@ mod tests {
             let sizes: Vec<i32> = layout.text.glyphs.iter().map(|g| g.size).collect();
             (layout.lines, sizes)
         };
-        // 284 pixels: 56 `i` of 5 fit at 16, 28 of 10 at 32.
+        // 284 pixels: 56 `i` of 5 fit at 16, 31 of 9 at 32.
         let (lines, sizes) = wrapped(&format!("\\f[32]{}", "i".repeat(40)));
-        assert_eq!(lines, ["i".repeat(28), "i".repeat(12)]);
+        assert_eq!(lines, ["i".repeat(31), "i".repeat(9)]);
         assert!(sizes.iter().all(|&size| size == 32), "{sizes:?}");
         // Relative: 16 + 16, from the point it is written.
         let (lines, sizes) = wrapped(&format!("{}\\f+[16]{}", "i".repeat(10), "i".repeat(30)));
-        // 10 x 5 pixels, then the 234 left take 23 of 10.
-        assert_eq!(lines, ["i".repeat(33), "i".repeat(7)]);
+        // 10 x 5 pixels, then the 234 left take 26 of 9.
+        assert_eq!(lines, ["i".repeat(36), "i".repeat(4)]);
         assert_eq!((sizes[9], sizes[10]), (16, 32));
         // The size is the same in a row wrapped under it, and clamps at 4.
         let (_, sizes) = wrapped(&format!("\\f+[-99]{}", "i".repeat(3)));
