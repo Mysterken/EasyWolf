@@ -17,6 +17,7 @@
 //! | 118 | Tile Size | `Game.dat` settings byte 0, as `i8` |
 //! | 119 | Screen Resolution Multiplier | global, 1 or 2 |
 //! | 156 | Character Movement Unit (0: 0.5 / 1: 1) | `Game.dat` settings byte 8, as `i8` |
+//! | 159 | Choice Separation (px) | `Game.dat` settings byte 12, as `i8` |
 //!
 //! It also gives the window system variables their starting values
 //! ([`SystemInfo::window_defaults`]), which events can change.
@@ -80,8 +81,16 @@ const SETTING_SHADOWS: usize = 5;
 /// when 1 they follow the screen size, else the tile size. The
 /// Sample Game's is 1.
 const SETTING_SCREEN_RELATIVE_WINDOWS: usize = 35;
+/// `Game.dat` settings byte holding "Choice Separation" (sys 159): the gap
+/// between the choice window's rows. The Sample Game's
+/// is 5.
+const SETTING_CHOICE_SEPARATION: usize = 12;
 /// System variable 156 "Character Movement Unit".
 const SYSTEM_MOVEMENT_UNIT: u32 = 156;
+/// System variable 159 "Choice Separation".
+pub const SYSTEM_CHOICE_SEPARATION: u32 = 159;
+/// Choice separation before `Game.dat` is read.
+const DEFAULT_CHOICE_SEPARATION: i32 = 6;
 /// Game.exe's frames a second from which the frame step is 1.
 const BASE_FPS: i32 = 60;
 
@@ -169,6 +178,8 @@ pub struct SystemInfo {
     pub resolution_multiplier: i32,
     /// 156: the characters' movement unit, 0 (half a tile) or 1 (a tile).
     pub movement_unit: i32,
+    /// 159: the pixels between the choice window's rows.
+    pub choice_separation: i32,
     /// The hero's "1x1 Hitbox" (not a system variable): it widens the
     /// trigger checks by half a tile ([`crate::contact`]).
     pub hero_full_hitbox: bool,
@@ -221,6 +232,7 @@ impl Default for SystemInfo {
             tile_size: 32,
             resolution_multiplier: 1,
             movement_unit: 0,
+            choice_separation: DEFAULT_CHOICE_SEPARATION,
             hero_full_hitbox: false,
             // Provisional: Game.exe's values for settings bytes 1 and 2
             // before Game.dat is read are not confirmed.
@@ -263,6 +275,8 @@ impl SystemInfo {
                 .map_or(defaults.tile_size, |b| i32::from(b.cast_signed())),
             movement_unit: setting(SETTING_MOVEMENT_UNIT)
                 .map_or(defaults.movement_unit, |b| i32::from(b.cast_signed())),
+            choice_separation: setting(SETTING_CHOICE_SEPARATION)
+                .map_or(defaults.choice_separation, |b| i32::from(b.cast_signed())),
             hero_full_hitbox: setting(SETTING_DEFAULT_HITBOX)
                 .map_or(defaults.hero_full_hitbox, |b| b == 1),
             character_settings: CharacterSettings {
@@ -283,7 +297,7 @@ impl SystemInfo {
     }
 
     /// Writes the values into `vars`' system variables 111..=119 (113 is
-    /// unused and reads 0) and 156.
+    /// unused and reads 0), 156 and 159.
     pub fn apply(&self, vars: &mut VariableStore) {
         let values = [
             (SYSTEM_WINDOW_ACTIVE, i32::from(self.window_active)),
@@ -295,6 +309,7 @@ impl SystemInfo {
             (118, self.tile_size),
             (119, self.resolution_multiplier),
             (SYSTEM_MOVEMENT_UNIT, self.movement_unit),
+            (SYSTEM_CHOICE_SEPARATION, self.choice_separation),
         ];
         for (n, value) in values {
             vars.system.insert(n, value);
@@ -362,6 +377,11 @@ impl SystemInfo {
             (SYSTEM_CHOICE_MARGIN_X, int(margin)),
             (SYSTEM_CHOICE_MARGIN_Y, int(margin)),
         ]
+    }
+
+    /// 159: the gap between the choice window's rows, in logical pixels.
+    pub fn choice_separation(&self) -> i32 {
+        self.choice_separation
     }
 
     /// True if the game's choice window lets through only the keys command
@@ -459,6 +479,8 @@ mod tests {
                 tile_size: 16,
                 resolution_multiplier: 1,
                 movement_unit: 0,
+                // The ten settings bytes stop short of byte 12.
+                choice_separation: 6,
                 hero_full_hitbox: true,
                 character_settings: CharacterSettings {
                     diagonal_sprites: true,
@@ -504,6 +526,26 @@ mod tests {
             16, 8, 8, 1, 60, 1, 1, 3, 0, 1, 0, 3, 5, 0, 0, 4, 4, 5, 0, 0, 1, 1, 1, 0, 1, 1, 1, 1,
             1, 1, 1, 1, 1, 1, 0, 1, 3, 1, 1, 0, 1,
         ]
+    }
+
+    #[test]
+    fn the_choice_separation_is_settings_byte_12_or_6() {
+        // The Sample Game's byte 12 is 5; a Game.dat without it keeps 6.
+        let mut game = sample_game();
+        game.settings_bytes = sample_game_settings();
+        let info = SystemInfo::from_game_dat(&game);
+        assert_eq!(info.choice_separation(), 5);
+        assert_eq!(
+            SystemInfo::from_game_dat(&sample_game()).choice_separation(),
+            6
+        );
+        assert_eq!(SystemInfo::default().choice_separation(), 6);
+        // System variable 159 reads it, and events cannot write it.
+        let mut vars = VariableStore::new();
+        info.apply(&mut vars);
+        let raw = 9_000_000 + SYSTEM_CHOICE_SEPARATION.cast_signed();
+        assert_eq!(vars.get_int(SCOPE, raw), 5);
+        assert!(!vars.set_int(SCOPE, raw, 7), "159 is read-only");
     }
 
     #[test]

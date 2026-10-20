@@ -10,8 +10,9 @@ use wolf_core::interpreter::TRANSFER_TARGET_HERO;
 use wolf_core::picture::{Metrics, PictureMetrics, PictureSource};
 use wolf_core::system_info::{
     CHOICE_MARGIN_VERSION, SYSTEM_BASE_FONT_SIZE, SYSTEM_CHOICE_MARGIN_X, SYSTEM_CHOICE_MARGIN_Y,
-    SYSTEM_CHOICE_WINDOW_X, SYSTEM_CHOICE_WINDOW_Y, SYSTEM_CONTINUE_ICON_X, SYSTEM_CONTINUE_ICON_Y,
-    SYSTEM_MESSAGE_WINDOW_Y, SYSTEM_SHOW_CHOICE_WINDOW,
+    SYSTEM_CHOICE_SEPARATION, SYSTEM_CHOICE_WINDOW_X, SYSTEM_CHOICE_WINDOW_Y,
+    SYSTEM_CONTINUE_ICON_X, SYSTEM_CONTINUE_ICON_Y, SYSTEM_MESSAGE_WINDOW_Y,
+    SYSTEM_SHOW_CHOICE_WINDOW,
 };
 use wolf_core::{
     AudioEngine, AudioMixer, Direction, EventRunner, ExpandedText, HalfPoint, InlineImage,
@@ -689,7 +690,8 @@ impl EngineHost {
         }
     }
 
-    /// Where the choice window goes: system variables 3, 4, 26 and 27.
+    /// Where the choice window goes and how far apart its rows are: system
+    /// variables 3, 4, 26, 27 and 159.
     fn choice_placement(&self) -> ChoicePlacement {
         let margin = if self.system_var(114) >= CHOICE_MARGIN_VERSION {
             (
@@ -704,6 +706,7 @@ impl EngineHost {
             y: self.system_var(SYSTEM_CHOICE_WINDOW_Y),
             center: self.choice_center,
             margin,
+            separation: self.system_var(SYSTEM_CHOICE_SEPARATION),
         }
     }
 

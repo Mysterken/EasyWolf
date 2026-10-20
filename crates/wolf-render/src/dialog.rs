@@ -786,9 +786,12 @@ fn draw_continue_icon(dest: &mut FrameBuffer, image: &Texture, frames: u32, look
 
 /// The selected row without a cursor image.
 pub const CHOICE_HIGHLIGHT: Color = Color::rgba(255, 255, 255, 56);
-/// The most the cursor reaches past the text on each side.
+/// The most the cursor reaches past the text on each side, in
+/// presentation pixels: Game.exe divides it by the multiplier before its
+/// vertices are multiplied back, so it does not scale.
 const CURSOR_MAX_MARGIN: i32 = 4;
-/// Pixels the cursor reaches above and below its row.
+/// Pixels the cursor reaches above and below its row, fixed in
+/// presentation pixels like [`CURSOR_MAX_MARGIN`].
 const CURSOR_OVERHANG: i32 = 3;
 
 /// The system variables and game settings that place the choice window.
@@ -806,6 +809,9 @@ pub struct ChoicePlacement {
     /// System variables 26 / 27 "Choice Window X / Y Margin": the window
     /// reaches this far past the text on each side.
     pub margin: (i32, i32),
+    /// System variable 159 "Choice Separation": the gap between option
+    /// rows, which replaces the message line spacing.
+    pub separation: i32,
 }
 
 impl ChoicePlacement {
@@ -833,14 +839,15 @@ impl ChoicePlacement {
                 self.margin.0.saturating_mul(scale),
                 self.margin.1.saturating_mul(scale),
             ),
+            separation: self.separation.saturating_mul(scale),
         }
     }
 }
 
 /// Placement of the choice window (version 2.30 and later).
 ///
-/// The text block is `W` x `H` (the options in the built-in font, rows
-/// [`line_height`] apart). Its left is `X = Sys 3 - W / 2` and its top
+/// The text block is `W` x `H` (the options in the built-in font, rows a font
+/// size plus Sys 159 apart). Its left is `X = Sys 3 - W / 2` and its top
 /// `Y = Sys 4` (-1: the center point less `W / 2`, `H / 2`).
 /// The window is `(X - Sys 26, Y)`, `W + 2 Sys 26` x `H + 2 Sys 27`, the text drawn at `(X, Y + Sys 27)`. Below 2.30 Game.exe sizes the window from the tile size, not reproduced.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -864,8 +871,6 @@ pub struct ChoiceLayout {
     /// Distance between rows, and the height of the text on them.
     row_pitch: i32,
     text_height: u32,
-    /// How many times larger than the logical screen the window is drawn.
-    scale: u32,
 }
 
 impl ChoiceLayout {
@@ -885,8 +890,9 @@ impl ChoiceLayout {
 
     /// [`Self::new`] on a screen `scale` times the logical one, with the
     /// `placement` already [`ChoicePlacement::scaled`]: the options are
-    /// drawn at `base font size × scale` on rows `line pitch × scale`
-    /// apart, and the cursor's overhang and margin cap scale, too.
+    /// drawn at `base font size × scale` on rows that far plus the
+    /// `placement`'s separation apart; the cursor keeps its fixed
+    /// presentation metrics.
     pub fn scaled(
         fonts: &FontEngine,
         (screen_width, screen_height): (u32, u32),
@@ -899,12 +905,11 @@ impl ChoiceLayout {
         let frame_x = 2 * margin_x.max(0).unsigned_abs();
         let frame_y = 2 * margin_y.max(0).unsigned_abs();
         let max_width = screen_width.checked_sub(frame_x)?;
-        // Rows of the base size, 2 apart: n rows are n pitches less the gap.
-        let (pitch, cell) = (
-            line_height_px(fonts, scale),
-            base_text_size_px(fonts, scale),
-        );
-        let spacing = DEFAULT_LINE_SPACING.unsigned_abs() * scale.max(1);
+        // Rows of the base size, Sys 159 apart: n rows are n pitches less
+        // the gap after the last one.
+        let cell = base_text_size_px(fonts, scale);
+        let spacing = placement.separation.max(0).unsigned_abs();
+        let pitch = cell.saturating_add(spacing);
         let max_rows = (screen_height.checked_sub(frame_y)? + spacing) / pitch.max(1);
         if max_width < cell || max_rows == 0 || options.is_empty() {
             return None;
@@ -934,7 +939,7 @@ impl ChoiceLayout {
                 (align, u32::try_from(used).unwrap_or(0))
             })
             .collect();
-        let height = shown * pitch - spacing;
+        let height = (shown * pitch).saturating_sub(spacing);
         let (w, h) = (to_i32(width), to_i32(height));
         let left = match placement.x {
             -1 => placement.center.0,
@@ -963,7 +968,6 @@ impl ChoiceLayout {
             margin_x,
             row_pitch: to_i32(pitch),
             text_height: cell,
-            scale: scale.max(1),
         })
     }
 
@@ -986,9 +990,8 @@ impl ChoiceLayout {
     /// the text by `min(Sys 26, 4)` on each side, and 3 pixels above and
     /// below the row.
     pub fn cursor_box(&self, row: usize) -> ((i32, i32), (u32, u32)) {
-        let factor = to_i32(self.scale);
-        let margin = self.margin_x.min(CURSOR_MAX_MARGIN.saturating_mul(factor));
-        let overhang = CURSOR_OVERHANG.saturating_mul(factor);
+        let margin = self.margin_x.min(CURSOR_MAX_MARGIN);
+        let overhang = CURSOR_OVERHANG;
         let row_top = self
             .row_pitch
             .saturating_mul(i32::try_from(row).unwrap_or(i32::MAX));
@@ -1667,12 +1670,15 @@ mod tests {
         names.iter().map(|n| (*n).to_owned()).collect()
     }
 
-    /// The Sample Game's: automatic, centered on (160, 48), margins 8.
+    /// The Sample Game's: automatic, centered on (160, 48), margins 8. Its
+    /// rows are 2 apart so the layouts below stay small; the Sample Game's
+    /// own separation of 5 has its own test.
     const SAMPLE_PLACEMENT: ChoicePlacement = ChoicePlacement {
         x: -1,
         y: -1,
         center: (160, 48),
         margin: (8, 8),
+        separation: 2,
     };
 
     #[test]
@@ -2116,6 +2122,7 @@ mod tests {
             y: 70,
             center: (160, 120),
             margin: (8, 6),
+            separation: 5,
         }
         .scaled(2);
         assert_eq!(
@@ -2125,6 +2132,7 @@ mod tests {
                 y: 140,
                 center: (320, 240),
                 margin: (16, 12),
+                separation: 10,
             }
         );
         let icon = ContinueIconPlacement {
@@ -2158,10 +2166,10 @@ mod tests {
         let height = 2 * 36 - 4;
         assert_eq!(layout.text.0, 320 - to_i32(widest) / 2);
         assert_eq!(layout.text.1, 96 - height / 2 + placement.margin.1);
-        // The cursor overhangs and its margin cap scale, too.
+        // The cursor's overhang and margin cap are fixed presentation pixels.
         let ((_, y), (w, h)) = layout.cursor_box(0);
-        assert_eq!((y, h), (layout.text.1 - 6, 32 + 12));
-        assert_eq!(w, widest + 2 * 8);
+        assert_eq!((y, h), (layout.text.1 - 3, 32 + 6));
+        assert_eq!(w, widest + 2 * 4);
         // Scale 1 is the layout it always was.
         let one = ChoiceLayout::scaled(&fonts, (320, 240), &names, 0, SAMPLE_PLACEMENT, 1);
         assert_eq!(
@@ -2169,6 +2177,38 @@ mod tests {
             ChoiceLayout::new(&fonts, (320, 240), &names, 0, SAMPLE_PLACEMENT)
         );
         assert_eq!(one.unwrap().text_height, 16);
+    }
+
+    #[test]
+    fn choice_rows_are_a_separation_apart_and_the_cursor_keeps_fixed_pixels() {
+        // The Sample Game at 2x: separation 5 -> 10, margins 8 -> 16. Three
+        // rows are three pitches less the last gap, and the window adds two
+        // margins (spec 2.15: 92 + 32 = 124 for 24-pixel text).
+        let fonts = vector_fonts();
+        let names = options(&["Start", "Continue", "Quit"]);
+        let placement = ChoicePlacement {
+            separation: 5,
+            ..SAMPLE_PLACEMENT
+        }
+        .scaled(2);
+        let layout = ChoiceLayout::scaled(&fonts, (640, 480), &names, 0, placement, 2).unwrap();
+        let cell = layout.text_height;
+        let pitch = cell + 10;
+        assert_eq!(layout.row_pitch, to_i32(pitch));
+        assert_eq!(layout.window.3, 3 * pitch - 10 + 32);
+        // The cursor: 3 px above and below the row, 4 px past the text, at
+        // any scale.
+        let ((x, y), (w, h)) = layout.cursor_box(1);
+        assert_eq!(x, layout.text.0 - 4);
+        assert_eq!(y, layout.text.1 + to_i32(pitch) - 3);
+        assert_eq!((w, h), (layout.text_width + 8, cell + 6));
+        // A margin under 4 caps the cursor's reach.
+        let tight = ChoicePlacement {
+            margin: (2, 2),
+            ..placement
+        };
+        let layout = ChoiceLayout::scaled(&fonts, (640, 480), &names, 0, tight, 2).unwrap();
+        assert_eq!(layout.cursor_box(0).0.0, layout.text.0 - 2);
     }
 
     #[test]
@@ -2336,6 +2376,7 @@ mod tests {
             y: 100,
             center: (160, 120),
             margin: (0, 0),
+            separation: 2,
         };
         let layout =
             ChoiceLayout::new(&fonts, (320, 240), &options(&["mm", "iiii"]), 0, placement).unwrap();
