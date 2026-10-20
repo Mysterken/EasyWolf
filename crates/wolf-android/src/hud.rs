@@ -1,0 +1,380 @@
+// crates/wolf-android/src/hud.rs
+//! The on-screen gamepad drawn over the game, straight into softbuffer's
+//! `0x00RRGGBB` pixels: a cross-shaped D-pad and four round buttons, white
+//! and translucent.
+
+use wolf_core::Direction;
+use wolf_render::font::glyph;
+
+use crate::input::{Circle, HudLayout, TouchControl, TouchTracker};
+
+/// Fill of a control nobody touches, as `(r, g, b, a)`.
+const IDLE_FILL: [u8; 4] = [255, 255, 255, 45];
+/// One-pixel border of a control nobody touches.
+const IDLE_BORDER: [u8; 4] = [255, 255, 255, 90];
+/// Fill of a held control.
+const HELD_FILL: [u8; 4] = [255, 255, 255, 120];
+/// Border of a held control.
+const HELD_BORDER: [u8; 4] = [255, 255, 255, 200];
+/// The halo around a held control.
+const GLOW: [u8; 4] = [255, 255, 255, 40];
+/// Button labels.
+const LABEL: [u8; 4] = [255, 255, 255, 170];
+
+/// The label printed on an action button.
+fn label(control: TouchControl) -> char {
+    match control {
+        TouchControl::Confirm => 'Z',
+        TouchControl::Cancel => 'X',
+        TouchControl::Sub => 'C',
+        TouchControl::Dash => 'D',
+        TouchControl::Dpad | TouchControl::GameArea => ' ',
+    }
+}
+
+/// `v` rounded to a whole pixel; screen coordinates fit an `i32` many times over.
+#[allow(clippy::cast_possible_truncation)]
+fn px(v: f64) -> i32 {
+    v.round() as i32
+}
+
+/// A pixel buffer `width` x `height`, `0x00RRGGBB`.
+struct Canvas<'a> {
+    pixels: &'a mut [u32],
+    width: i32,
+    height: i32,
+}
+
+impl Canvas<'_> {
+    /// Blends `rgba` over the pixel at `(x, y)`; outside the canvas it does nothing.
+    fn blend(&mut self, x: i32, y: i32, rgba: [u8; 4]) {
+        if x < 0 || y < 0 || x >= self.width || y >= self.height {
+            return;
+        }
+        #[allow(clippy::cast_sign_loss)]
+        let index = y as usize * self.width as usize + x as usize;
+        if let Some(pixel) = self.pixels.get_mut(index) {
+            *pixel = blend_pixel(*pixel, rgba);
+        }
+    }
+
+    /// Fills the rectangle `[x0, x1) x [y0, y1)`.
+    fn fill_rect(&mut self, (x0, y0, x1, y1): (i32, i32, i32, i32), rgba: [u8; 4]) {
+        for y in y0.max(0)..y1.min(self.height) {
+            for x in x0.max(0)..x1.min(self.width) {
+                self.blend(x, y, rgba);
+            }
+        }
+    }
+
+    /// Outlines the rectangle `[x0, x1) x [y0, y1)` one pixel wide.
+    fn stroke_rect(&mut self, (x0, y0, x1, y1): (i32, i32, i32, i32), rgba: [u8; 4]) {
+        self.fill_rect((x0, y0, x1, y0 + 1), rgba);
+        self.fill_rect((x0, y1 - 1, x1, y1), rgba);
+        self.fill_rect((x0, y0 + 1, x0 + 1, y1 - 1), rgba);
+        self.fill_rect((x1 - 1, y0 + 1, x1, y1 - 1), rgba);
+    }
+
+    /// Fills the disc of `radius` around `(cx, cy)` with a `border` ring one
+    /// pixel wide when given (the ring replaces the fill's edge, not blended
+    /// over it twice).
+    fn disc(&mut self, cx: f64, cy: f64, radius: f64, fill: [u8; 4], border: Option<[u8; 4]>) {
+        let reach = px(radius.ceil()) + 1;
+        let (mid_x, mid_y) = (px(cx), px(cy));
+        for y in mid_y - reach..=mid_y + reach {
+            for x in mid_x - reach..=mid_x + reach {
+                // Pixel centers.
+                let d = (f64::from(x) + 0.5 - cx).hypot(f64::from(y) + 0.5 - cy);
+                if d > radius {
+                    continue;
+                }
+                match border {
+                    Some(color) if d > radius - 1.0 => self.blend(x, y, color),
+                    _ => self.blend(x, y, fill),
+                }
+            }
+        }
+    }
+
+    /// Draws `c` in the 8x8 font, each font pixel `scale` pixels wide, centered on `(cx, cy)`.
+    fn glyph(&mut self, cx: i32, cy: i32, c: char, scale: i32, rgba: [u8; 4]) {
+        let (left, top) = (cx - 4 * scale, cy - 4 * scale);
+        for (row, bits) in (0i32..).zip(glyph(c)) {
+            for col in 0i32..8 {
+                if bits & (1 << col) != 0 {
+                    let origin = (left + col * scale, top + row * scale);
+                    self.fill_rect(
+                        (origin.0, origin.1, origin.0 + scale, origin.1 + scale),
+                        rgba,
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// `rgba` composited over the opaque `0x00RRGGBB` pixel `dst`.
+pub fn blend_pixel(dst: u32, rgba: [u8; 4]) -> u32 {
+    let alpha = u32::from(rgba[3]);
+    let mix = |src: u8, shift: u32| {
+        let below = (dst >> shift) & 0xFF;
+        ((u32::from(src) * alpha + below * (255 - alpha) + 127) / 255) << shift
+    };
+    mix(rgba[0], 16) | mix(rgba[1], 8) | mix(rgba[2], 0)
+}
+
+/// The rectangle of the D-pad's arm toward `direction`, as `(x0, y0, x1, y1)`.
+/// The arms leave a square at the middle free for the hub.
+fn arm(dpad: &Circle, direction: Direction) -> (i32, i32, i32, i32) {
+    let reach = dpad.radius;
+    let half = dpad.radius * 0.25;
+    let (x, y) = (dpad.x, dpad.y);
+    let rect = |x0: f64, y0: f64, x1: f64, y1: f64| (px(x0), px(y0), px(x1), px(y1));
+    match direction {
+        Direction::Up => rect(x - half, y - reach, x + half, y - half),
+        Direction::Down => rect(x - half, y + half, x + half, y + reach),
+        Direction::Left => rect(x - reach, y - half, x - half, y + half),
+        _ => rect(x + half, y - half, x + reach, y + half),
+    }
+}
+
+/// Draws the gamepad for `tracker`'s layout and held controls over the
+/// `width` x `height` pixels in `pixels`. Draws nothing while the gamepad is
+/// off, or if `pixels` is too short for the size.
+pub fn draw_hud(pixels: &mut [u32], width: u32, height: u32, tracker: &TouchTracker) {
+    let Ok((w, h)) = i32::try_from(width).and_then(|w| Ok((w, i32::try_from(height)?))) else {
+        return;
+    };
+    let Some(pixels) = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|len| pixels.get_mut(..len))
+    else {
+        return;
+    };
+    if !tracker.is_enabled() {
+        return;
+    }
+    let mut canvas = Canvas {
+        pixels,
+        width: w,
+        height: h,
+    };
+    draw_dpad(&mut canvas, tracker.layout(), tracker.dpad_direction());
+    for control in TouchControl::BUTTONS {
+        if let Some(circle) = tracker.layout().button(control) {
+            draw_button(
+                &mut canvas,
+                circle,
+                label(control),
+                tracker.is_held(control),
+            );
+        }
+    }
+}
+
+fn draw_dpad(canvas: &mut Canvas, layout: &HudLayout, held: Option<Direction>) {
+    let dpad = &layout.dpad;
+    let glow = px(dpad.radius * 0.05);
+    for direction in [
+        Direction::Up,
+        Direction::Down,
+        Direction::Left,
+        Direction::Right,
+    ] {
+        let rect = arm(dpad, direction);
+        let (fill, border) = if held == Some(direction) {
+            let (x0, y0, x1, y1) = rect;
+            canvas.fill_rect((x0 - glow, y0 - glow, x1 + glow, y1 + glow), GLOW);
+            (HELD_FILL, HELD_BORDER)
+        } else {
+            (IDLE_FILL, IDLE_BORDER)
+        };
+        canvas.fill_rect(rect, fill);
+        canvas.stroke_rect(rect, border);
+    }
+    // The hub where the arms meet.
+    let half = dpad.radius * 0.25;
+    let hub = (
+        px(dpad.x - half),
+        px(dpad.y - half),
+        px(dpad.x + half),
+        px(dpad.y + half),
+    );
+    canvas.fill_rect(hub, IDLE_FILL);
+    canvas.stroke_rect(hub, IDLE_BORDER);
+}
+
+fn draw_button(canvas: &mut Canvas, circle: Circle, label: char, held: bool) {
+    let (fill, border) = if held {
+        canvas.disc(circle.x, circle.y, circle.radius * 1.12, GLOW, None);
+        (HELD_FILL, HELD_BORDER)
+    } else {
+        (IDLE_FILL, IDLE_BORDER)
+    };
+    canvas.disc(circle.x, circle.y, circle.radius, fill, Some(border));
+    let scale = px(circle.radius / 6.0).max(1);
+    canvas.glyph(px(circle.x), px(circle.y), label, scale, LABEL);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    const W: u32 = 1200;
+    const H: u32 = 540;
+    const BACKDROP: u32 = 0x0020_4060;
+
+    fn canvas_pixels() -> Vec<u32> {
+        vec![BACKDROP; (W * H) as usize]
+    }
+
+    fn at(pixels: &[u32], x: f64, y: f64) -> u32 {
+        pixels[usize::try_from(px(y)).unwrap() * W as usize + usize::try_from(px(x)).unwrap()]
+    }
+
+    fn drawn(tracker: &TouchTracker) -> Vec<u32> {
+        let mut pixels = canvas_pixels();
+        draw_hud(&mut pixels, W, H, tracker);
+        pixels
+    }
+
+    #[test]
+    fn blending_mixes_toward_the_color() {
+        assert_eq!(blend_pixel(0x0000_0000, [255, 255, 255, 255]), 0x00FF_FFFF);
+        assert_eq!(blend_pixel(0x0012_3456, [255, 255, 255, 0]), 0x0012_3456);
+        // Half white over black is mid gray, and the top byte stays zero.
+        assert_eq!(blend_pixel(0, [255, 255, 255, 128]), 0x0080_8080);
+        assert_eq!(blend_pixel(0x00FF_0000, [0, 0, 255, 255]), 0x0000_00FF);
+        assert_eq!(blend_pixel(0x00FF_FFFF, [255, 255, 255, 45]), 0x00FF_FFFF);
+    }
+
+    #[test]
+    fn idle_controls_are_translucent_white() {
+        let t = TouchTracker::new(W, H);
+        let pixels = drawn(&t);
+        let c = t.layout().confirm;
+        // The disc's middle is the idle fill over the backdrop (the label may
+        // cover the exact center, so sample beside it).
+        let sample = at(&pixels, c.x + c.radius * 0.6, c.y);
+        assert_eq!(sample, blend_pixel(BACKDROP, IDLE_FILL));
+        // Far from every control the backdrop is untouched.
+        assert_eq!(at(&pixels, f64::from(W) / 2.0, 10.0), BACKDROP);
+        assert_eq!(at(&pixels, 0.0, 0.0), BACKDROP);
+    }
+
+    #[test]
+    fn a_held_button_is_brighter_and_glows() {
+        let mut t = TouchTracker::new(W, H);
+        let c = t.layout().cancel;
+        let idle = drawn(&t);
+        t.press(1, c.x, c.y);
+        let held = drawn(&t);
+        let beside = (c.x + c.radius * 0.6, c.y);
+        assert_eq!(at(&held, beside.0, beside.1), {
+            let glow = blend_pixel(BACKDROP, GLOW);
+            blend_pixel(glow, HELD_FILL)
+        });
+        assert!(at(&held, beside.0, beside.1) > at(&idle, beside.0, beside.1));
+        // The halo reaches past the idle button's edge.
+        let halo = (c.x + c.radius * 1.06, c.y);
+        assert_eq!(at(&idle, halo.0, halo.1), BACKDROP);
+        assert_eq!(at(&held, halo.0, halo.1), blend_pixel(BACKDROP, GLOW));
+        // The other buttons are unchanged.
+        let other = t.layout().dash;
+        let probe = (other.x + other.radius * 0.6, other.y);
+        assert_eq!(at(&held, probe.0, probe.1), at(&idle, probe.0, probe.1));
+    }
+
+    #[test]
+    fn each_button_is_labeled() {
+        let t = TouchTracker::new(W, H);
+        let pixels = drawn(&t);
+        for control in TouchControl::BUTTONS {
+            let c = t.layout().button(control).unwrap();
+            let bright = blend_pixel(blend_pixel(BACKDROP, IDLE_FILL), LABEL);
+            let found = (-8..=8).any(|dy| {
+                (-8..=8).any(|dx| {
+                    at(&pixels, c.x + f64::from(dx), c.y + f64::from(dy)) == bright
+                        || at(
+                            &pixels,
+                            c.x + f64::from(dx) * 2.0,
+                            c.y + f64::from(dy) * 2.0,
+                        ) == bright
+                })
+            });
+            assert!(found, "{control:?} has a label");
+        }
+    }
+
+    #[test]
+    fn the_held_dpad_arm_lights_alone() {
+        let mut t = TouchTracker::new(W, H);
+        let d = t.layout().dpad;
+        t.press(1, d.x + d.radius * 0.6, d.y);
+        let pixels = drawn(&t);
+        let inside = |direction| {
+            let (x0, y0, x1, y1) = arm(&d, direction);
+            at(&pixels, f64::from(x0 + x1) / 2.0, f64::from(y0 + y1) / 2.0)
+        };
+        let glow_then_held = blend_pixel(blend_pixel(BACKDROP, GLOW), HELD_FILL);
+        assert_eq!(inside(Direction::Right), glow_then_held);
+        for other in [Direction::Up, Direction::Down, Direction::Left] {
+            assert_eq!(inside(other), blend_pixel(BACKDROP, IDLE_FILL), "{other:?}");
+        }
+    }
+
+    #[test]
+    fn the_dpad_is_a_cross() {
+        let t = TouchTracker::new(W, H);
+        let pixels = drawn(&t);
+        let d = t.layout().dpad;
+        // Along an axis the arm is drawn; in the corner between arms it is not.
+        assert_ne!(at(&pixels, d.x, d.y - d.radius * 0.6), BACKDROP);
+        assert_eq!(
+            at(&pixels, d.x + d.radius * 0.6, d.y + d.radius * 0.6),
+            BACKDROP
+        );
+    }
+
+    #[test]
+    fn a_hidden_gamepad_draws_nothing() {
+        let mut t = TouchTracker::new(W, H);
+        t.set_enabled(false);
+        assert_eq!(drawn(&t), canvas_pixels());
+    }
+
+    #[test]
+    fn only_the_gamepad_changes() {
+        let t = TouchTracker::new(W, H);
+        let pixels = drawn(&t);
+        let l = t.layout();
+        let reach = |c: &Circle| c.radius * 1.2;
+        let near_control = |x: f64, y: f64| {
+            (x - l.dpad.x).abs().max((y - l.dpad.y).abs()) <= l.dpad.radius + 2.0
+                || TouchControl::BUTTONS.iter().any(|&control| {
+                    let c = l.button(control).unwrap();
+                    (x - c.x).hypot(y - c.y) <= reach(&c)
+                })
+        };
+        for y in 0..H {
+            for x in 0..W {
+                if pixels[(y * W + x) as usize] != BACKDROP {
+                    assert!(near_control(f64::from(x), f64::from(y)), "({x}, {y})");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_short_or_oversized_buffer_is_safe() {
+        let t = TouchTracker::new(W, H);
+        let mut short = vec![BACKDROP; 10];
+        draw_hud(&mut short, W, H, &t);
+        assert_eq!(short, vec![BACKDROP; 10]);
+        draw_hud(&mut [], 0, 0, &t);
+        // Drawing a layout made for another size clips instead of panicking.
+        let mut small = vec![BACKDROP; 100 * 50];
+        draw_hud(&mut small, 100, 50, &TouchTracker::new(W, H));
+    }
+}

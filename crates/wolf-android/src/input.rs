@@ -1,0 +1,664 @@
+// crates/wolf-android/src/input.rs
+//! The on-screen gamepad: multi-finger touches netted into an
+//! [`InputSnapshot`].
+//!
+//! The D-pad sits in the lower-left corner, the four action buttons in a
+//! diamond in the lower-right:
+//!
+//! | Control    | Key   | Snapshot field |
+//! | ---------- | ----- | -------------- |
+//! | D-pad      | arrows | `up` `down` `left` `right` |
+//! | Confirm    | Z     | `action`       |
+//! | Cancel     | X     | `cancel`       |
+//! | Sub        | C     | `sub`          |
+//! | Dash       | Shift | `sub`          |
+//! | Game area  | -     | `action`       |
+//!
+//! Dash drives `sub` like the desktop's Shift: Game.exe has no sprint. Every control also holds its keyboard key in
+//! [`InputSnapshot::keys`] for command 123.
+//!
+//! A touch keeps the control it started on until the finger lifts, so a
+//! thumb drifting off a button does not let go of it. This module knows
+//! nothing of winit or Android: the host feeds it pointer ids and window
+//! pixel positions.
+
+use wolf_core::{Direction, InputSnapshot};
+
+/// Fraction of the D-pad radius, from its center, where no direction is read.
+pub const DEAD_ZONE: f64 = 0.15;
+
+/// The D-pad's radius as a fraction of the shorter screen side.
+const DPAD_RADIUS: f64 = 0.20;
+/// An action button's radius, same unit.
+const BUTTON_RADIUS: f64 = 0.075;
+/// Center distance from the diamond's middle to each button, in button radii.
+const BUTTON_SPACING: f64 = 2.0;
+/// Gap between a control and the screen edge, as a fraction of the shorter side.
+const MARGIN: f64 = 0.04;
+/// A touch within this many button radii of a button's center presses it; the
+/// buttons are `BUTTON_SPACING` radii apart, so the nearest one wins.
+const BUTTON_HIT: f64 = 1.3;
+
+/// What a finger is doing on the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TouchControl {
+    Dpad,
+    /// Action (Z / Enter).
+    Confirm,
+    /// Cancel / menu (X / Escape).
+    Cancel,
+    /// Sub (C).
+    Sub,
+    /// Dash (Shift).
+    Dash,
+    /// A tap on the game itself (advances dialogue).
+    GameArea,
+}
+
+impl TouchControl {
+    /// The four action buttons, in the order the diamond lists them.
+    pub const BUTTONS: [Self; 4] = [Self::Confirm, Self::Cancel, Self::Sub, Self::Dash];
+}
+
+/// A circle on the screen, in window pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Circle {
+    pub x: f64,
+    pub y: f64,
+    pub radius: f64,
+}
+
+impl Circle {
+    fn distance_to(&self, x: f64, y: f64) -> f64 {
+        (x - self.x).hypot(y - self.y)
+    }
+}
+
+/// Where the controls are for a window size.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HudLayout {
+    pub dpad: Circle,
+    pub confirm: Circle,
+    pub cancel: Circle,
+    pub sub: Circle,
+    pub dash: Circle,
+}
+
+impl HudLayout {
+    /// The layout for a `width` x `height` window, sized by its shorter side
+    /// so it fits a phone held either way.
+    pub fn new(width: u32, height: u32) -> Self {
+        let (w, h) = (f64::from(width), f64::from(height));
+        let unit = w.min(h);
+        let margin = unit * MARGIN;
+        let dpad_radius = unit * DPAD_RADIUS;
+        let radius = unit * BUTTON_RADIUS;
+        let spacing = radius * BUTTON_SPACING;
+
+        let dpad = Circle {
+            x: margin + dpad_radius,
+            y: h - margin - dpad_radius,
+            radius: dpad_radius,
+        };
+        // The diamond's middle, `spacing + radius` inside the corner.
+        let (cx, cy) = (w - margin - spacing - radius, h - margin - spacing - radius);
+        let button = |dx: f64, dy: f64| Circle {
+            x: cx + dx * spacing,
+            y: cy + dy * spacing,
+            radius,
+        };
+        Self {
+            dpad,
+            confirm: button(0.0, 1.0),
+            cancel: button(-1.0, 0.0),
+            sub: button(0.0, -1.0),
+            dash: button(1.0, 0.0),
+        }
+    }
+
+    /// The circle drawn for an action button; `None` for the D-pad and the
+    /// game area.
+    pub fn button(&self, control: TouchControl) -> Option<Circle> {
+        match control {
+            TouchControl::Confirm => Some(self.confirm),
+            TouchControl::Cancel => Some(self.cancel),
+            TouchControl::Sub => Some(self.sub),
+            TouchControl::Dash => Some(self.dash),
+            TouchControl::Dpad | TouchControl::GameArea => None,
+        }
+    }
+
+    /// The control a finger landing at `(x, y)` takes hold of.
+    pub fn classify(&self, x: f64, y: f64) -> TouchControl {
+        if self.dpad.distance_to(x, y) <= self.dpad.radius {
+            return TouchControl::Dpad;
+        }
+        TouchControl::BUTTONS
+            .into_iter()
+            .filter_map(|control| {
+                let circle = self.button(control)?;
+                let distance = circle.distance_to(x, y);
+                (distance <= circle.radius * BUTTON_HIT).then_some((distance, control))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map_or(TouchControl::GameArea, |(_, control)| control)
+    }
+
+    /// The direction a finger at `(x, y)` holds on the D-pad: none inside the
+    /// dead zone, else the dominant axis (vertical on a tie). Distance beyond
+    /// the pad's edge does not matter, so a drag can leave the circle.
+    pub fn dpad_direction(&self, x: f64, y: f64) -> Option<Direction> {
+        let (dx, dy) = (x - self.dpad.x, y - self.dpad.y);
+        if dx.hypot(dy) < self.dpad.radius * DEAD_ZONE {
+            return None;
+        }
+        Some(if dx.abs() > dy.abs() {
+            if dx > 0.0 {
+                Direction::Right
+            } else {
+                Direction::Left
+            }
+        } else if dy > 0.0 {
+            Direction::Down
+        } else {
+            Direction::Up
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Touch {
+    id: u64,
+    x: f64,
+    y: f64,
+    control: TouchControl,
+}
+
+/// The fingers on the screen, netted into one gamepad state.
+#[derive(Debug, Clone)]
+pub struct TouchTracker {
+    layout: HudLayout,
+    /// In the order the fingers landed.
+    touches: Vec<Touch>,
+    /// While off (an input box is open), new touches are ignored.
+    enabled: bool,
+}
+
+impl TouchTracker {
+    pub fn new(width: u32, height: u32) -> Self {
+        Self {
+            layout: HudLayout::new(width, height),
+            touches: Vec::new(),
+            enabled: true,
+        }
+    }
+
+    pub fn layout(&self) -> &HudLayout {
+        &self.layout
+    }
+
+    /// Re-lays the controls out for a new window size; fingers keep what
+    /// they hold.
+    pub fn resize(&mut self, width: u32, height: u32) {
+        self.layout = HudLayout::new(width, height);
+    }
+
+    /// Shows or hides the gamepad. Hiding lets go of everything held.
+    pub fn set_enabled(&mut self, enabled: bool) {
+        if !enabled {
+            self.touches.clear();
+        }
+        self.enabled = enabled;
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+
+    /// A finger lands. A repeated id replaces the earlier touch.
+    pub fn press(&mut self, id: u64, x: f64, y: f64) {
+        self.release(id);
+        if self.enabled {
+            let control = self.layout.classify(x, y);
+            self.touches.push(Touch { id, x, y, control });
+        }
+    }
+
+    /// A finger slides. Unknown ids are ignored.
+    pub fn moved(&mut self, id: u64, x: f64, y: f64) {
+        if let Some(touch) = self.touches.iter_mut().find(|touch| touch.id == id) {
+            touch.x = x;
+            touch.y = y;
+        }
+    }
+
+    /// A finger lifts, or the system takes the touch away.
+    pub fn release(&mut self, id: u64) {
+        self.touches.retain(|touch| touch.id != id);
+    }
+
+    /// Lets go of every finger, e.g. when the window goes away and no
+    /// further lift events will arrive.
+    pub fn release_all(&mut self) {
+        self.touches.clear();
+    }
+
+    /// The direction held on the D-pad; with several fingers on it, the one
+    /// that landed first.
+    pub fn dpad_direction(&self) -> Option<Direction> {
+        self.touches
+            .iter()
+            .find(|touch| touch.control == TouchControl::Dpad)
+            .and_then(|touch| self.layout.dpad_direction(touch.x, touch.y))
+    }
+
+    /// True while a finger holds `control`.
+    pub fn is_held(&self, control: TouchControl) -> bool {
+        match control {
+            TouchControl::Dpad => self.dpad_direction().is_some(),
+            _ => self.touches.iter().any(|touch| touch.control == control),
+        }
+    }
+
+    /// The gamepad state: the D-pad's direction and the held buttons, with
+    /// their keyboard keys for command 123.
+    pub fn snapshot(&self) -> InputSnapshot {
+        let direction = self.dpad_direction();
+        let confirm = self.is_held(TouchControl::Confirm) || self.is_held(TouchControl::GameArea);
+        let cancel = self.is_held(TouchControl::Cancel);
+        let sub = self.is_held(TouchControl::Sub);
+        let dash = self.is_held(TouchControl::Dash);
+
+        let mut snapshot = InputSnapshot {
+            up: direction == Some(Direction::Up),
+            down: direction == Some(Direction::Down),
+            left: direction == Some(Direction::Left),
+            right: direction == Some(Direction::Right),
+            action: confirm,
+            cancel,
+            sub: sub || dash,
+            ..InputSnapshot::default()
+        };
+        let keys = [
+            ("ArrowUp", snapshot.up),
+            ("ArrowDown", snapshot.down),
+            ("ArrowLeft", snapshot.left),
+            ("ArrowRight", snapshot.right),
+            ("KeyZ", confirm),
+            ("KeyX", cancel),
+            ("KeyC", sub),
+            ("ShiftLeft", dash),
+        ];
+        for (name, held) in keys {
+            if let Some(dik) = wolf_core::dik_code(name) {
+                snapshot.keys.set(dik, held);
+            }
+        }
+        snapshot
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    /// A 2400 x 1080 landscape phone.
+    const W: u32 = 2400;
+    const H: u32 = 1080;
+
+    fn tracker() -> TouchTracker {
+        TouchTracker::new(W, H)
+    }
+
+    /// A point `dx`, `dy` pixels from the D-pad's center.
+    fn from_dpad(t: &TouchTracker, dx: f64, dy: f64) -> (f64, f64) {
+        let c = t.layout().dpad;
+        (c.x + dx, c.y + dy)
+    }
+
+    fn center(circle: Circle) -> (f64, f64) {
+        (circle.x, circle.y)
+    }
+
+    /// The game keys alone, without the keyboard bits.
+    fn buttons(snapshot: InputSnapshot) -> InputSnapshot {
+        InputSnapshot {
+            keys: InputSnapshot::default().keys,
+            ..snapshot
+        }
+    }
+
+    fn key_held(snapshot: &InputSnapshot, name: &str) -> bool {
+        snapshot.keys.is_held(wolf_core::dik_code(name).unwrap())
+    }
+
+    #[test]
+    fn controls_sit_in_the_lower_corners() {
+        let layout = HudLayout::new(W, H);
+        let (w, h) = (f64::from(W), f64::from(H));
+        assert!(layout.dpad.x < w / 4.0 && layout.dpad.y > h / 2.0);
+        for control in TouchControl::BUTTONS {
+            let c = layout.button(control).unwrap();
+            assert!(c.x > w * 0.75 && c.y > h / 2.0, "{control:?}");
+            assert!(c.x + c.radius <= w && c.y + c.radius <= h, "{control:?}");
+        }
+        assert!(layout.dpad.x - layout.dpad.radius >= 0.0);
+        assert!(layout.dpad.y + layout.dpad.radius <= h);
+    }
+
+    #[test]
+    fn buttons_form_a_diamond() {
+        let l = HudLayout::new(W, H);
+        // Confirm below, Sub above, Cancel left, Dash right of the middle.
+        assert_eq!(l.confirm.x, l.sub.x);
+        assert_eq!(l.cancel.y, l.dash.y);
+        assert!(l.sub.y < l.cancel.y && l.cancel.y < l.confirm.y);
+        assert!(l.cancel.x < l.sub.x && l.sub.x < l.dash.x);
+        let spacing = l.confirm.y - l.cancel.y;
+        assert!((l.dash.x - l.sub.x - spacing).abs() < 1e-9);
+    }
+
+    #[test]
+    fn dpad_reads_the_dominant_axis() {
+        let layout = HudLayout::new(W, H);
+        let at = |dx: f64, dy: f64| layout.dpad_direction(layout.dpad.x + dx, layout.dpad.y + dy);
+        assert_eq!(at(100.0, 0.0), Some(Direction::Right));
+        assert_eq!(at(-100.0, 0.0), Some(Direction::Left));
+        assert_eq!(at(0.0, 100.0), Some(Direction::Down));
+        assert_eq!(at(0.0, -100.0), Some(Direction::Up));
+        // Screen y grows downward; the larger offset decides.
+        assert_eq!(at(100.0, 60.0), Some(Direction::Right));
+        assert_eq!(at(60.0, -100.0), Some(Direction::Up));
+        assert_eq!(at(-60.0, 100.0), Some(Direction::Down));
+        assert_eq!(at(-100.0, -60.0), Some(Direction::Left));
+    }
+
+    #[test]
+    fn dpad_diagonal_tie_goes_vertical() {
+        let layout = HudLayout::new(W, H);
+        let at = |dx: f64, dy: f64| layout.dpad_direction(layout.dpad.x + dx, layout.dpad.y + dy);
+        assert_eq!(at(80.0, 80.0), Some(Direction::Down));
+        assert_eq!(at(80.0, -80.0), Some(Direction::Up));
+        assert_eq!(at(-80.0, 80.0), Some(Direction::Down));
+    }
+
+    #[test]
+    fn dpad_dead_zone_reads_nothing() {
+        let layout = HudLayout::new(W, H);
+        let dead = layout.dpad.radius * DEAD_ZONE;
+        let at = |dx: f64, dy: f64| layout.dpad_direction(layout.dpad.x + dx, layout.dpad.y + dy);
+        assert_eq!(at(0.0, 0.0), None);
+        assert_eq!(at(dead - 1.0, 0.0), None);
+        assert_eq!(at(0.0, -(dead - 1.0)), None);
+        // The radius is measured, not each axis: a corner of the box inside it.
+        let diagonal = (dead - 1.0) * 0.7;
+        assert_eq!(at(diagonal, diagonal), None);
+        // Just past the boundary it reads.
+        assert_eq!(at(dead + 0.5, 0.0), Some(Direction::Right));
+        assert_eq!(at(0.0, dead + 1.0), Some(Direction::Down));
+    }
+
+    #[test]
+    fn dpad_reads_past_its_edge_once_held() {
+        let mut t = tracker();
+        let (x, y) = from_dpad(&t, 10.0, -50.0);
+        t.press(1, x, y);
+        assert_eq!(t.dpad_direction(), Some(Direction::Up));
+        // Dragged far outside the pad: still held, now pointing right.
+        let (x, y) = from_dpad(&t, 900.0, 5.0);
+        t.moved(1, x, y);
+        assert_eq!(t.dpad_direction(), Some(Direction::Right));
+        t.release(1);
+        assert_eq!(t.dpad_direction(), None);
+    }
+
+    #[test]
+    fn dpad_dragged_into_the_dead_zone_lets_go_of_the_direction() {
+        let mut t = tracker();
+        let (x, y) = from_dpad(&t, 100.0, 0.0);
+        t.press(1, x, y);
+        let (x, y) = from_dpad(&t, 1.0, 1.0);
+        t.moved(1, x, y);
+        assert_eq!(buttons(t.snapshot()), InputSnapshot::default());
+        // Still on the pad: sliding back out reads again.
+        let (x, y) = from_dpad(&t, -100.0, 0.0);
+        t.moved(1, x, y);
+        assert_eq!(t.dpad_direction(), Some(Direction::Left));
+    }
+
+    #[test]
+    fn a_touch_in_the_dead_zone_does_not_move_the_hero() {
+        let mut t = tracker();
+        let (x, y) = from_dpad(&t, 3.0, -3.0);
+        t.press(1, x, y);
+        // The finger is on the pad, so it is not a tap on the game either.
+        assert_eq!(t.layout().classify(x, y), TouchControl::Dpad);
+        assert!(!t.is_held(TouchControl::Dpad));
+        assert_eq!(t.snapshot(), InputSnapshot::default());
+    }
+
+    #[test]
+    fn each_button_drives_its_field_and_key() {
+        let cases = [
+            (TouchControl::Confirm, "KeyZ"),
+            (TouchControl::Cancel, "KeyX"),
+            (TouchControl::Sub, "KeyC"),
+            (TouchControl::Dash, "ShiftLeft"),
+        ];
+        for (control, key) in cases {
+            let mut t = tracker();
+            let (x, y) = center(t.layout().button(control).unwrap());
+            t.press(7, x, y);
+            assert!(t.is_held(control), "{control:?}");
+            let s = t.snapshot();
+            assert_eq!(s.action, control == TouchControl::Confirm, "{control:?}");
+            assert_eq!(s.cancel, control == TouchControl::Cancel, "{control:?}");
+            assert_eq!(
+                s.sub,
+                matches!(control, TouchControl::Sub | TouchControl::Dash),
+                "{control:?}"
+            );
+            assert!(key_held(&s, key), "{control:?}");
+            assert!(!s.up && !s.down && !s.left && !s.right, "{control:?}");
+            t.release(7);
+            assert_eq!(t.snapshot(), InputSnapshot::default(), "{control:?}");
+        }
+    }
+
+    #[test]
+    fn sub_and_dash_each_hold_sub_until_both_lift() {
+        let mut t = tracker();
+        let (sx, sy) = center(t.layout().sub);
+        let (dx, dy) = center(t.layout().dash);
+        t.press(1, sx, sy);
+        t.press(2, dx, dy);
+        t.release(1);
+        let s = t.snapshot();
+        assert!(s.sub, "Dash still holds it");
+        assert!(key_held(&s, "ShiftLeft") && !key_held(&s, "KeyC"));
+        t.release(2);
+        assert!(!t.snapshot().sub);
+    }
+
+    #[test]
+    fn a_tap_between_buttons_takes_the_nearest() {
+        let mut t = tracker();
+        let l = *t.layout();
+        // Between Confirm (below) and Cancel (left), nearer Cancel.
+        let x = l.cancel.x + (l.confirm.x - l.cancel.x) * 0.3;
+        let y = l.cancel.y + (l.confirm.y - l.cancel.y) * 0.3;
+        assert_eq!(l.classify(x, y), TouchControl::Cancel);
+        t.press(1, x, y);
+        assert!(t.snapshot().cancel);
+    }
+
+    #[test]
+    fn a_tap_on_the_game_confirms() {
+        let mut t = tracker();
+        t.press(1, f64::from(W) / 2.0, f64::from(H) / 3.0);
+        assert!(t.is_held(TouchControl::GameArea));
+        let s = t.snapshot();
+        assert!(s.action && !s.cancel && !s.sub);
+        assert!(key_held(&s, "KeyZ"));
+        t.release(1);
+        assert_eq!(t.snapshot(), InputSnapshot::default());
+    }
+
+    #[test]
+    fn fingers_net_independently() {
+        let mut t = tracker();
+        let (x, y) = from_dpad(&t, 0.0, -120.0);
+        t.press(10, x, y);
+        let (x, y) = center(t.layout().confirm);
+        t.press(11, x, y);
+        let (x, y) = center(t.layout().dash);
+        t.press(12, x, y);
+        let s = buttons(t.snapshot());
+        assert_eq!(
+            s,
+            InputSnapshot {
+                up: true,
+                action: true,
+                sub: true,
+                ..InputSnapshot::default()
+            }
+        );
+        // Lifting the middle finger leaves the others held.
+        t.release(11);
+        let s = buttons(t.snapshot());
+        assert!(s.up && s.sub && !s.action);
+        t.release(10);
+        t.release(12);
+        assert_eq!(t.snapshot(), InputSnapshot::default());
+    }
+
+    #[test]
+    fn a_finger_keeps_the_control_it_landed_on() {
+        let mut t = tracker();
+        let (x, y) = center(t.layout().cancel);
+        t.press(1, x, y);
+        // Slid off onto the game and over the D-pad: still Cancel.
+        t.moved(1, f64::from(W) / 2.0, 100.0);
+        assert!(t.snapshot().cancel);
+        let (x, y) = from_dpad(&t, 100.0, 0.0);
+        t.moved(1, x, y);
+        let s = buttons(t.snapshot());
+        assert!(s.cancel && !s.right);
+    }
+
+    #[test]
+    fn the_first_finger_on_the_dpad_steers() {
+        let mut t = tracker();
+        let (x, y) = from_dpad(&t, 100.0, 0.0);
+        t.press(5, x, y);
+        let (x, y) = from_dpad(&t, -100.0, 0.0);
+        t.press(6, x, y);
+        assert_eq!(t.dpad_direction(), Some(Direction::Right));
+        t.release(5);
+        assert_eq!(t.dpad_direction(), Some(Direction::Left));
+    }
+
+    #[test]
+    fn dpad_sets_one_direction_and_its_arrow_key() {
+        let mut t = tracker();
+        let (x, y) = from_dpad(&t, -90.0, 10.0);
+        t.press(1, x, y);
+        let s = t.snapshot();
+        assert!(s.left && !s.right && !s.up && !s.down);
+        assert!(key_held(&s, "ArrowLeft") && !key_held(&s, "ArrowRight"));
+    }
+
+    #[test]
+    fn release_and_move_ignore_unknown_fingers() {
+        let mut t = tracker();
+        t.release(99);
+        t.moved(99, 5.0, 5.0);
+        assert_eq!(t.snapshot(), InputSnapshot::default());
+        let (x, y) = center(t.layout().confirm);
+        t.press(1, x, y);
+        t.release(2);
+        assert!(t.snapshot().action);
+    }
+
+    #[test]
+    fn pressing_an_id_again_replaces_the_touch() {
+        let mut t = tracker();
+        let (x, y) = center(t.layout().confirm);
+        t.press(1, x, y);
+        let (x, y) = center(t.layout().cancel);
+        t.press(1, x, y);
+        let s = t.snapshot();
+        assert!(s.cancel && !s.action);
+        t.release(1);
+        assert_eq!(
+            t.snapshot(),
+            InputSnapshot::default(),
+            "one release is enough"
+        );
+    }
+
+    #[test]
+    fn release_all_lets_go_of_everything() {
+        let mut t = tracker();
+        let (x, y) = center(t.layout().confirm);
+        t.press(1, x, y);
+        let (x, y) = from_dpad(&t, 100.0, 0.0);
+        t.press(2, x, y);
+        t.release_all();
+        assert_eq!(t.snapshot(), InputSnapshot::default());
+    }
+
+    #[test]
+    fn disabling_releases_and_ignores_touches() {
+        let mut t = tracker();
+        let (x, y) = center(t.layout().confirm);
+        t.press(1, x, y);
+        t.set_enabled(false);
+        assert!(!t.is_enabled());
+        assert_eq!(t.snapshot(), InputSnapshot::default());
+        t.press(2, x, y);
+        t.press(3, f64::from(W) / 2.0, 100.0);
+        assert_eq!(t.snapshot(), InputSnapshot::default());
+        t.set_enabled(true);
+        t.press(4, x, y);
+        assert!(t.snapshot().action);
+    }
+
+    #[test]
+    fn resizing_relays_the_controls_and_keeps_the_fingers() {
+        let mut t = tracker();
+        let (x, y) = center(t.layout().confirm);
+        t.press(1, x, y);
+        t.resize(1080, 2400);
+        assert_eq!(*t.layout(), HudLayout::new(1080, 2400));
+        assert!(t.snapshot().action);
+    }
+
+    #[test]
+    fn portrait_layout_fits_the_screen() {
+        let l = HudLayout::new(1080, 2400);
+        assert!(l.dpad.x - l.dpad.radius >= 0.0 && l.dpad.y + l.dpad.radius <= 2400.0);
+        for control in TouchControl::BUTTONS {
+            let c = l.button(control).unwrap();
+            assert!(
+                c.x + c.radius <= 1080.0 && c.y + c.radius <= 2400.0,
+                "{control:?}"
+            );
+            assert!(c.x - c.radius >= 0.0, "{control:?}");
+        }
+        // The D-pad and the diamond do not overlap.
+        let (left, right) = (l.dpad.x + l.dpad.radius, l.cancel.x - l.cancel.radius);
+        assert!(left < right);
+    }
+
+    #[test]
+    fn degenerate_window_sizes_do_not_panic() {
+        let mut t = TouchTracker::new(0, 0);
+        t.press(1, 0.0, 0.0);
+        let _ = t.snapshot();
+        t.resize(1, 1);
+        t.press(2, 0.5, 0.5);
+        let _ = t.snapshot();
+    }
+}
