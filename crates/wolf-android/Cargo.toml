@@ -49,8 +49,10 @@ pretty_assertions = "1.4"
 [package.metadata.android]
 package = "com.easywolf.engine"
 apk_label = "EasyWolf"
+
+[package.metadata.android.sdk]
 min_sdk_version = 26
-target_sdk_version = 35
+target_sdk_version = 34
 
 [lints]
 workspace = true
