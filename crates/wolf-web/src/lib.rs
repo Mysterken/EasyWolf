@@ -154,6 +154,7 @@ impl WebGame {
             document,
             ime_input,
             composing: false,
+            just_composed: false,
             entry_open: false,
             navigator: window.navigator(),
             audio: web_audio.clone(),
@@ -226,6 +227,12 @@ impl WebRunner {
     }
 }
 
+/// A zero-width space the hidden `<input>` always holds while it has the
+/// focus. A soft keyboard on Android drops Backspace (no event at all) on an
+/// empty field; with the sentinel in it the deletion is seen as an `input`
+/// event that leaves the field empty.
+const IME_SENTINEL: &str = "\u{200B}";
+
 /// The running game and what it is shown on.
 struct Runner {
     host: EngineHost,
@@ -237,6 +244,10 @@ struct Runner {
     ime_input: HtmlInputElement,
     /// An IME composition is in flight in `ime_input`.
     composing: bool,
+    /// `compositionend` just committed its text: Safari fires one more
+    /// `input` for it, which must not type the text a second time. Cleared by
+    /// that `input`, or at the next frame for browsers that fire none.
+    just_composed: bool,
     /// The page shows the input box as open (see [`Self::sync_text_entry`]).
     entry_open: bool,
     navigator: Navigator,
@@ -248,6 +259,8 @@ impl Runner {
     /// and presents the frame if any ran; MIDI music is rendered ahead
     /// every frame.
     fn frame(&mut self, now: f64) {
+        // Safari's trailing `input` arrives within the `compositionend` task.
+        self.just_composed = false;
         // A key or touch button may have closed the box since the last frame.
         self.sync_text_entry();
         let ticks = self.clock.advance(now);
@@ -279,7 +292,8 @@ impl Runner {
         }
         self.entry_open = open;
         self.composing = false;
-        self.ime_input.set_value("");
+        self.just_composed = false;
+        self.ime_input.set_value(IME_SENTINEL);
         let root = self.document.document_element();
         if open {
             self.keys.release_all();
@@ -459,7 +473,8 @@ fn listen_ime(input: &HtmlInputElement, runner: &Rc<RefCell<Runner>>) -> Result<
             if let Some(edit) = composition_end_edit(event.data().as_deref()) {
                 runner.host.text_entry_key(edit);
             }
-            runner.ime_input.set_value("");
+            runner.just_composed = true;
+            runner.ime_input.set_value(IME_SENTINEL);
         }
     });
     input.add_event_listener_with_callback("compositionend", end.as_ref().unchecked_ref())?;
@@ -468,6 +483,17 @@ fn listen_ime(input: &HtmlInputElement, runner: &Rc<RefCell<Runner>>) -> Result<
     let state = runner.clone();
     let typed = Closure::<dyn FnMut(InputEvent)>::new(move |event: InputEvent| {
         if let Ok(mut runner) = state.try_borrow_mut() {
+            if runner.just_composed {
+                runner.just_composed = false;
+                runner.ime_input.set_value(IME_SENTINEL);
+                return;
+            }
+            // The sentinel is gone: the soft Backspace deleted it.
+            if !runner.composing && runner.ime_input.value().is_empty() {
+                runner.host.text_entry_key(EntryKey::Backspace);
+                runner.ime_input.set_value(IME_SENTINEL);
+                return;
+            }
             let edit = input_event_edit(
                 &event.input_type(),
                 event.data().as_deref(),
@@ -478,12 +504,22 @@ fn listen_ime(input: &HtmlInputElement, runner: &Rc<RefCell<Runner>>) -> Result<
             }
             // While composing the IME owns the text; clearing it would end it.
             if !runner.composing {
-                runner.ime_input.set_value("");
+                runner.ime_input.set_value(IME_SENTINEL);
             }
         }
     });
     input.add_event_listener_with_callback("input", typed.as_ref().unchecked_ref())?;
     typed.forget();
+
+    let state = runner.clone();
+    let blurred = Closure::<dyn FnMut()>::new(move || {
+        if let Ok(mut runner) = state.try_borrow_mut() {
+            runner.composing = false;
+            runner.ime_input.set_value(IME_SENTINEL);
+        }
+    });
+    input.add_event_listener_with_callback("blur", blurred.as_ref().unchecked_ref())?;
+    blurred.forget();
     Ok(())
 }
 
