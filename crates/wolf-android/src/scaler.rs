@@ -1,0 +1,338 @@
+// crates/wolf-android/src/scaler.rs
+//! Letterboxing / pillarboxing of the presentation surface into the screen,
+//! and the blit into softbuffer's `0x00RRGGBB` pixels.
+//!
+//! The scale is the largest whole number that fits both axes. A screen
+//! smaller than the surface scales it down to fit instead, keeping the
+//! aspect ratio. Everything outside the viewport is black.
+
+use wolf_render::{Color, FrameBuffer};
+
+/// Black, for the margins around the viewport.
+pub const MARGIN_PIXEL: u32 = 0;
+
+/// Converts a color to softbuffer's pixel format, `0x00RRGGBB`: the top byte
+/// must be zero, so alpha is dropped (the frame is composited over an opaque
+/// clear).
+pub const fn to_surface_pixel(color: Color) -> u32 {
+    color.to_u32_argb() & 0x00FF_FFFF
+}
+
+/// Where the surface lands on the screen, in screen pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Viewport {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Viewport {
+    /// The viewport of a `src_width` x `src_height` surface on a
+    /// `screen_width` x `screen_height` screen, centered. Empty if either
+    /// size has a zero side.
+    pub fn fit(src_width: u32, src_height: u32, screen_width: u32, screen_height: u32) -> Self {
+        let empty = Self {
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 0,
+        };
+        if src_width == 0 || src_height == 0 || screen_width == 0 || screen_height == 0 {
+            return empty;
+        }
+        let whole = (screen_width / src_width).min(screen_height / src_height);
+        let (width, height) = if whole >= 1 {
+            (src_width * whole, src_height * whole)
+        } else {
+            let ratio = (f64::from(screen_width) / f64::from(src_width))
+                .min(f64::from(screen_height) / f64::from(src_height));
+            (
+                scaled_side(src_width, ratio, screen_width),
+                scaled_side(src_height, ratio, screen_height),
+            )
+        };
+        Self {
+            x: (screen_width - width) / 2,
+            y: (screen_height - height) / 2,
+            width,
+            height,
+        }
+    }
+}
+
+/// `side` scaled by `ratio`, rounded, at least 1 and at most `limit`.
+fn scaled_side(side: u32, ratio: f64, limit: u32) -> u32 {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let scaled = (f64::from(side) * ratio).round() as u32;
+    scaled.clamp(1, limit)
+}
+
+/// Nearest-neighbor scales `src` into the [`Viewport::fit`] of the
+/// `dst_width` x `dst_height` screen held in `dst` and clears the margins to
+/// black. Returns the viewport. Nothing is written if `dst` holds fewer than
+/// `dst_width * dst_height` pixels; an empty or inconsistent `src` only
+/// clears.
+pub fn blit_framebuffer(
+    src: &FrameBuffer,
+    dst: &mut [u32],
+    dst_width: u32,
+    dst_height: u32,
+) -> Viewport {
+    let (dw, dh) = (dst_width as usize, dst_height as usize);
+    let empty = Viewport::fit(0, 0, 0, 0);
+    let Some(dst) = dw.checked_mul(dh).and_then(|len| dst.get_mut(..len)) else {
+        return empty;
+    };
+    dst.fill(MARGIN_PIXEL);
+
+    let (sw, sh) = (src.width as usize, src.height as usize);
+    if src.pixels.len() < sw * sh {
+        return empty;
+    }
+    let viewport = Viewport::fit(src.width, src.height, dst_width, dst_height);
+    if viewport.width == 0 {
+        return viewport;
+    }
+    let (vw, vh) = (viewport.width as usize, viewport.height as usize);
+
+    // The source column under each viewport column, computed once.
+    let columns: Vec<usize> = (0..vw).map(|x| x * sw / vw).collect();
+    let mut previous_row: Option<(usize, usize)> = None;
+    for y in 0..vh {
+        let start = (viewport.y as usize + y) * dw + viewport.x as usize;
+        let sy = y * sh / vh;
+        // Rows that repeat the previous source row are copied, not recomputed.
+        if let Some((prev_start, prev_sy)) = previous_row
+            && prev_sy == sy
+        {
+            dst.copy_within(prev_start..prev_start + vw, start);
+            continue;
+        }
+        let src_row = &src.pixels[sy * sw..(sy + 1) * sw];
+        for (out, &sx) in dst[start..start + vw].iter_mut().zip(&columns) {
+            *out = to_surface_pixel(src_row[sx]);
+        }
+        previous_row = Some((start, sy));
+    }
+    viewport
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    const GARBAGE: u32 = 0xDEAD_BEEF;
+
+    /// A 2 x 2 source: red, green / blue, white.
+    fn quad() -> FrameBuffer {
+        let mut fb = FrameBuffer::new(2, 2);
+        fb.pixels = vec![Color::RED, Color::GREEN, Color::BLUE, Color::WHITE];
+        fb
+    }
+
+    fn blitted(src: &FrameBuffer, w: u32, h: u32) -> Vec<u32> {
+        let mut dst = vec![GARBAGE; (w * h) as usize];
+        blit_framebuffer(src, &mut dst, w, h);
+        dst
+    }
+
+    const R: u32 = to_surface_pixel(Color::RED);
+    const G: u32 = to_surface_pixel(Color::GREEN);
+    const B: u32 = to_surface_pixel(Color::BLUE);
+    const W: u32 = to_surface_pixel(Color::WHITE);
+    const M: u32 = MARGIN_PIXEL;
+
+    fn vp(x: u32, y: u32, width: u32, height: u32) -> Viewport {
+        Viewport {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    #[test]
+    fn surface_pixels_have_a_zero_top_byte() {
+        assert_eq!(R, 0x00FF_0000);
+        assert_eq!(W, 0x00FF_FFFF);
+        assert_eq!(to_surface_pixel(Color::rgba(1, 2, 3, 0x80)), 0x0001_0203);
+    }
+
+    #[test]
+    fn the_exact_size_fills_the_screen() {
+        assert_eq!(Viewport::fit(640, 480, 640, 480), vp(0, 0, 640, 480));
+        assert_eq!(Viewport::fit(640, 480, 1280, 960), vp(0, 0, 1280, 960));
+    }
+
+    #[test]
+    fn pillarboxes_a_wide_screen() {
+        // 2400 x 1080: 3 fits across but only 2 down.
+        assert_eq!(Viewport::fit(640, 480, 2400, 1080), vp(560, 60, 1280, 960));
+        // 1920 x 1080 (16:9).
+        assert_eq!(Viewport::fit(640, 480, 1920, 1080), vp(320, 60, 1280, 960));
+    }
+
+    #[test]
+    fn letterboxes_a_tall_screen() {
+        // 1080 x 2400: only 1 fits across.
+        assert_eq!(Viewport::fit(640, 480, 1080, 2400), vp(220, 960, 640, 480));
+        // 1440 x 3200: 2 fits across, 6 down.
+        assert_eq!(Viewport::fit(640, 480, 1440, 3200), vp(80, 1120, 1280, 960));
+    }
+
+    #[test]
+    fn the_scale_is_the_smaller_whole_factor() {
+        for (sw, sh) in [(800, 600), (1366, 768), (2560, 1440), (3840, 2160)] {
+            let v = Viewport::fit(640, 480, sw, sh);
+            let whole = (sw / 640).min(sh / 480);
+            assert_eq!((v.width, v.height), (640 * whole, 480 * whole), "{sw}x{sh}");
+            assert_eq!(v.x, (sw - v.width) / 2);
+            assert_eq!(v.y, (sh - v.height) / 2);
+        }
+    }
+
+    #[test]
+    fn a_small_screen_scales_down_to_fit() {
+        // 320 x 240: exactly half.
+        assert_eq!(Viewport::fit(640, 480, 320, 240), vp(0, 0, 320, 240));
+        // 400 x 300 is 4:3, 0.625x.
+        assert_eq!(Viewport::fit(640, 480, 400, 300), vp(0, 0, 400, 300));
+        // 600 x 200: the height limits it to 0.4166..x, centered across.
+        let v = Viewport::fit(640, 480, 600, 200);
+        assert_eq!((v.width, v.height), (267, 200));
+        assert_eq!((v.x, v.y), (166, 0));
+        // Narrow and tall: the width limits it.
+        let v = Viewport::fit(640, 480, 300, 1000);
+        assert_eq!((v.width, v.height), (300, 225));
+        assert_eq!((v.x, v.y), (0, 387));
+    }
+
+    #[test]
+    fn a_scaled_down_viewport_never_leaves_the_screen() {
+        for sw in 1..70 {
+            for sh in 1..70 {
+                let v = Viewport::fit(640, 480, sw, sh);
+                assert!(v.width >= 1 && v.height >= 1, "{sw}x{sh}");
+                assert!(v.x + v.width <= sw && v.y + v.height <= sh, "{sw}x{sh}");
+            }
+        }
+    }
+
+    #[test]
+    fn empty_sizes_give_an_empty_viewport() {
+        let none = vp(0, 0, 0, 0);
+        assert_eq!(Viewport::fit(0, 480, 100, 100), none);
+        assert_eq!(Viewport::fit(640, 0, 100, 100), none);
+        assert_eq!(Viewport::fit(640, 480, 0, 100), none);
+        assert_eq!(Viewport::fit(640, 480, 100, 0), none);
+    }
+
+    #[test]
+    fn integer_2x_scale_copies_pixels() {
+        #[rustfmt::skip]
+        let expected = vec![
+            R, R, G, G,
+            R, R, G, G,
+            B, B, W, W,
+            B, B, W, W,
+        ];
+        assert_eq!(blitted(&quad(), 4, 4), expected);
+    }
+
+    #[test]
+    fn centers_with_pillarboxing() {
+        // 6 x 4: scale 2, a 4 x 4 image with one black column each side.
+        #[rustfmt::skip]
+        let expected = vec![
+            M, R, R, G, G, M,
+            M, R, R, G, G, M,
+            M, B, B, W, W, M,
+            M, B, B, W, W, M,
+        ];
+        assert_eq!(blitted(&quad(), 6, 4), expected);
+    }
+
+    #[test]
+    fn centers_with_letterboxing() {
+        // 4 x 6: scale 2, a 4 x 4 image with one black row above and below.
+        #[rustfmt::skip]
+        let expected = vec![
+            M, M, M, M,
+            R, R, G, G,
+            R, R, G, G,
+            B, B, W, W,
+            B, B, W, W,
+            M, M, M, M,
+        ];
+        assert_eq!(blitted(&quad(), 4, 6), expected);
+    }
+
+    #[test]
+    fn returns_the_viewport_it_drew() {
+        let mut dst = vec![GARBAGE; 24];
+        assert_eq!(blit_framebuffer(&quad(), &mut dst, 6, 4), vp(1, 0, 4, 4));
+    }
+
+    #[test]
+    fn scales_down_by_sampling() {
+        // A 4 x 4 source in a 2 x 2 screen: the top-left pixel of each quadrant.
+        let mut src = FrameBuffer::new(4, 4);
+        for (i, p) in src.pixels.iter_mut().enumerate() {
+            *p = Color::rgb(u8::try_from(i).unwrap(), 0, 0);
+        }
+        let pixel = |i: u8| to_surface_pixel(Color::rgb(i, 0, 0));
+        assert_eq!(
+            blitted(&src, 2, 2),
+            vec![pixel(0), pixel(2), pixel(8), pixel(10)]
+        );
+    }
+
+    #[test]
+    fn zero_dimensions_are_safe() {
+        blit_framebuffer(&quad(), &mut [], 0, 0);
+        blit_framebuffer(&quad(), &mut [], 0, 10);
+        blit_framebuffer(&quad(), &mut [], 10, 0);
+        // An empty source only clears the destination.
+        let empty = FrameBuffer::new(0, 0);
+        assert_eq!(blitted(&empty, 3, 2), vec![M; 6]);
+    }
+
+    #[test]
+    fn short_destination_is_left_untouched() {
+        let mut dst = vec![GARBAGE; 15];
+        blit_framebuffer(&quad(), &mut dst, 4, 4);
+        assert!(dst.iter().all(|&p| p == GARBAGE));
+        // A longer slice is only written up to width * height.
+        let mut dst = vec![GARBAGE; 17];
+        blit_framebuffer(&quad(), &mut dst, 4, 4);
+        assert_eq!(dst[16], GARBAGE);
+        assert_eq!(dst[15], W);
+    }
+
+    #[test]
+    fn inconsistent_source_only_clears() {
+        let mut src = quad();
+        src.pixels.pop();
+        assert_eq!(blitted(&src, 4, 4), vec![M; 16]);
+    }
+
+    #[test]
+    fn a_phone_sized_blit_fills_exactly_the_viewport() {
+        let mut src = FrameBuffer::new(640, 480);
+        src.pixels.fill(Color::WHITE);
+        let (w, h) = (2400, 1080);
+        let mut dst = vec![GARBAGE; (w * h) as usize];
+        let v = blit_framebuffer(&src, &mut dst, w, h);
+        assert_eq!(v, vp(560, 60, 1280, 960));
+        for y in 0..h {
+            for x in 0..w {
+                let inside =
+                    (v.x..v.x + v.width).contains(&x) && (v.y..v.y + v.height).contains(&y);
+                let expected = if inside { W } else { M };
+                assert_eq!(dst[(y * w + x) as usize], expected, "({x}, {y})");
+            }
+        }
+    }
+}
