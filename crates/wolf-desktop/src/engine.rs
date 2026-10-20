@@ -453,6 +453,21 @@ mod tests {
     }
 
     #[test]
+    fn command_175_asks_the_shell_to_quit() {
+        let mut host = synthetic_host();
+        let (px, py) = (host.player.tile_x, host.player.tile_y);
+        let end = EventCommand {
+            command_type: 175,
+            ..message_command("")
+        };
+        add_script(&mut host, px, py + 1, 0, vec![end]);
+        host.map.events.last_mut().unwrap().pages[0].graphic_tile_id = 0;
+        assert!(!host.should_exit);
+        press_action(&mut host);
+        assert!(host.should_exit);
+    }
+
+    #[test]
     fn talking_to_an_npc_shows_its_messages() {
         let mut host = synthetic_host();
         let (px, py) = (host.player.tile_x, host.player.tile_y);

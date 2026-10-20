@@ -11,8 +11,8 @@ use wolf_core::picture::{Metrics, PictureMetrics, PictureSource};
 use wolf_core::system_info::{
     CHOICE_MARGIN_VERSION, SYSTEM_BASE_FONT_SIZE, SYSTEM_CHOICE_MARGIN_X, SYSTEM_CHOICE_MARGIN_Y,
     SYSTEM_CHOICE_SEPARATION, SYSTEM_CHOICE_WINDOW_X, SYSTEM_CHOICE_WINDOW_Y,
-    SYSTEM_CONTINUE_ICON_X, SYSTEM_CONTINUE_ICON_Y, SYSTEM_MESSAGE_WINDOW_Y,
-    SYSTEM_SHOW_CHOICE_WINDOW,
+    SYSTEM_CONTINUE_ICON_X, SYSTEM_CONTINUE_ICON_Y, SYSTEM_MESSAGE_WINDOW_X,
+    SYSTEM_MESSAGE_WINDOW_Y, SYSTEM_SHOW_CHOICE_WINDOW,
 };
 use wolf_core::{
     AudioEngine, AudioMixer, Direction, EventRunner, ExpandedText, HalfPoint, InlineImage,
@@ -24,10 +24,10 @@ use wolf_parsers::{WolfMap, WolfTileSet};
 use wolf_render::{
     Camera2D, ChoiceFade, ChoiceLook, ChoicePlacement, Color, ContinueIconPlacement,
     ContinueIconState, ContinueLook, CursorLook, CursorPulse, FONT_SLOTS, FontEngine, FrameBuffer,
-    InlineImages, RenderEntity, Scene, Shadow, Texture, TileMapView, WindowSkin, WindowStyle,
-    apply_map_zoom, apply_rule_transition, apply_screen_flash, apply_screen_tone, apply_transition,
-    event_entities, render_choices, render_message, render_pictures_scaled, render_scene,
-    render_text_entry,
+    InlineImages, MessageOrigin, RenderEntity, Scene, Shadow, Texture, TileMapView, WindowSkin,
+    WindowStyle, apply_map_zoom, apply_rule_transition, apply_screen_flash, apply_screen_tone,
+    apply_transition, event_entities, render_choices, render_message, render_pictures_scaled,
+    render_scene, render_text_entry,
 };
 
 use crate::assets::{
@@ -237,6 +237,8 @@ pub struct EngineHost {
     pub interactive_text_input: bool,
     /// The input box while a keyboard input waits on the player.
     pub text_entry: Option<TextEntry>,
+    /// Command 175 ended the game: the platform shell quits.
+    pub should_exit: bool,
     /// The game's "Default Character Movement Unit" (Game.dat settings
     /// byte 8), run only after [`Self::use_game_step_unit`].
     game_step_unit: StepUnit,
@@ -297,6 +299,7 @@ impl EngineHost {
             text_input_answer: None,
             interactive_text_input: false,
             text_entry: None,
+            should_exit: false,
             game_step_unit: loaded.system_info.step_unit(),
             frozen_frame: None,
             transition_images: HashMap::new(),
@@ -404,6 +407,8 @@ impl EngineHost {
                     self.player.facing = facing;
                 }
             }
+            // Command 175: Game.exe sets its termination flag.
+            Some(InterpreterSignal::ExitGame) => self.should_exit = true,
             _ => {}
         }
         self.answer_text_input();
@@ -720,6 +725,14 @@ impl EngineHost {
             center: self.choice_center,
             margin,
             separation: self.system_var(SYSTEM_CHOICE_SEPARATION),
+        }
+    }
+
+    /// Where the message text starts: system variables 1 and 2.
+    fn message_origin(&self) -> MessageOrigin {
+        MessageOrigin {
+            x: self.system_var(SYSTEM_MESSAGE_WINDOW_X),
+            y: self.system_var(SYSTEM_MESSAGE_WINDOW_Y),
         }
     }
 
@@ -1064,7 +1077,7 @@ impl EngineHost {
             render_message(
                 &mut target,
                 &message.lines,
-                Some(message.reveal()),
+                (Some(message.reveal()), self.message_origin()),
                 waiting,
                 style,
             );

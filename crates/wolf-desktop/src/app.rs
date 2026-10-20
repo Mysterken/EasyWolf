@@ -204,6 +204,10 @@ impl ApplicationHandler for DesktopApp {
             }
             presenter.window.request_redraw();
         }
+        if self.host.should_exit {
+            event_loop.exit();
+            return;
+        }
         event_loop.set_control_flow(ControlFlow::WaitUntil(self.timestep.next_tick()));
     }
 }
