@@ -764,7 +764,7 @@ impl EventRunner {
         // still waiting (left over at the frame limit, or marked by a
         // parallel event) holds the hero too.
         let busy = self.main_event_pending(events);
-        self.steer_hero(player, busy, control, input, events, collision);
+        self.steer_hero(player, busy, control, events, collision);
         // The choice and message windows close on
         // the press after the hero's input: the closing press never reaches
         // the action-key check, and the event goes on next tick.
@@ -799,10 +799,12 @@ impl EventRunner {
     }
 
     /// Sets system variable 12 "Message Showing?" from the open
-    /// windows: Game.exe reads it live, so the parallel events
-    /// see a window from the tick it opens until the tick it closes.
+    /// message: Game.exe reads it live, so the parallel events
+    /// see a message from the tick it opens until the tick it closes. Only
+    /// `MessageWindow::update` writes it: a choice prompt does
+    /// not.
     fn update_message_showing(&mut self) {
-        let showing = self.interpreter.has_prompt() || self.interpreter.message().is_some();
+        let showing = self.interpreter.message().is_some();
         self.world
             .variables
             .system
@@ -997,7 +999,6 @@ impl EventRunner {
         player: &mut Player,
         busy: bool,
         control: ControlInput,
-        input: &InputSnapshot,
         events: &[WolfMapEvent],
         map: &MapCollision<'_>,
     ) {
@@ -1025,7 +1026,6 @@ impl EventRunner {
             .directions
             .hero(self.character_settings.directions)
             .and_then(|direction| movement.walkable(direction));
-        let run = movement.filter(*input).run;
         let control = movement.filter_control(control);
         let bumped = if self.step_unit == StepUnit::Half {
             let occupants = self.unit_occupants(events, None, None);
@@ -1035,14 +1035,14 @@ impl EventRunner {
                 mover_is_hero: true,
                 mover_has_graphic: true,
             };
-            player.walk_toward(direction, run, &world)
+            player.walk_toward(direction, &world)
         } else {
             let occupied = self.solid_event_tiles(events);
             let world = WithOccupants {
                 world: map,
                 occupied: &occupied,
             };
-            player.walk_toward(direction, run, &world)
+            player.walk_toward(direction, &world)
         };
         if let Some(target) = bumped {
             self.mark_bumped(events, map, target);
@@ -3142,6 +3142,35 @@ mod tests {
             (showing(&runner), runner.world.variables.system_var(13)),
             (0, 0)
         );
+    }
+
+    #[test]
+    fn system_variable_12_ignores_a_choice_prompt() {
+        // Only a message writes "Message Showing?": the
+        // title screen's choices must not wake the message-window picture.
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let mut prompt = command(102, &[0x32]);
+        prompt.str_args = ["Yes", "No"].map(wolf_parsers::WolfString::new).to_vec();
+        let script = vec![
+            prompt,
+            command(401, &[2]),
+            command(401, &[3]),
+            command(499, &[]),
+        ];
+        let events = [visible(test_event(0, 4, 5, TRIGGER_ACTION_KEY, script))];
+        let mut runner = EventRunner::new();
+        let mut player = Player::new(4, 4);
+        let started = talk(&mut runner, &mut player, &events, &world);
+        assert!(matches!(
+            started,
+            Some(InterpreterSignal::ShowChoices { .. })
+        ));
+        for _ in 0..3 {
+            runner.tick(&mut player, &held(None, false), &events, &world);
+        }
+        assert!(runner.interpreter.has_prompt());
+        assert_eq!(runner.world.variables.system_var(12), 0);
     }
 
     #[test]

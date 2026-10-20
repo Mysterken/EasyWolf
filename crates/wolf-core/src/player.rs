@@ -7,7 +7,8 @@ use crate::input::InputSnapshot;
 
 /// Ticks per tile step when walking (at 60 Hz: 7.5 tiles/s).
 pub const DEFAULT_WALK_TICKS: u8 = 8;
-/// Ticks per tile step when sprinting (at 60 Hz: 15 tiles/s).
+/// Ticks per tile step when sprinting (at 60 Hz: 15 tiles/s). Game.exe has no
+/// sprint, so no input selects it; kept for API compatibility.
 pub const DEFAULT_SPRINT_TICKS: u8 = 4;
 
 /// Half tiles one pixel movement may cross on an axis; Game.exe has no
@@ -249,16 +250,15 @@ impl Player {
         input: &InputSnapshot,
         collision: &C,
     ) -> Option<HalfPoint> {
-        self.walk_toward(input.direction(), input.run, collision)
+        self.walk_toward(input.direction(), collision)
     }
 
-    /// [`Self::walk`] toward `direction`, running when `run`: the event
+    /// [`Self::walk`] toward `direction`: the event
     /// runner's hero walks by the frame's settled code
     /// ([`crate::input::DirectionCodes::hero`]).
     pub fn walk_toward<C: CollisionWorld>(
         &mut self,
         direction: Option<Direction>,
-        run: bool,
         collision: &C,
     ) -> Option<HalfPoint> {
         let mut bumped = None;
@@ -266,7 +266,7 @@ impl Player {
             if !self.step_open(direction, collision) {
                 bumped = Some(self.step_target(direction));
             }
-            self.try_step(direction, run, collision);
+            self.try_step(direction, collision);
         }
         if !self.is_moving {
             self.reset_animation();
@@ -440,7 +440,7 @@ impl Player {
     /// turns the player in place. A blocked diagonal slides along whichever
     /// of its cardinal parts is open (vertical first), still facing the
     /// diagonal (Game.exe walks the diagonal sprite along the wall).
-    fn try_step<C: CollisionWorld>(&mut self, direction: Direction, run: bool, collision: &C) {
+    fn try_step<C: CollisionWorld>(&mut self, direction: Direction, collision: &C) {
         self.facing = direction;
         let slides = direction
             .components()
@@ -452,14 +452,9 @@ impl Player {
         self.set_target(self.step_target(step));
         self.is_moving = true;
         self.step_progress = 0;
-        let duration = if run {
-            DEFAULT_SPRINT_TICKS
-        } else {
-            DEFAULT_WALK_TICKS
-        };
         self.step_duration = match self.step_units {
-            None => duration,
-            Some(units) => Self::unit_duration(duration, units),
+            None => DEFAULT_WALK_TICKS,
+            Some(units) => Self::unit_duration(DEFAULT_WALK_TICKS, units),
         };
     }
 }
@@ -599,16 +594,16 @@ mod tests {
     }
 
     #[test]
-    fn sprint_halves_step_duration() {
+    fn run_input_does_not_speed_up_steps() {
         let world = open_grid();
         let mut player = Player::new(2, 2);
-        let sprint = InputSnapshot {
+        let run = InputSnapshot {
             run: true,
             ..hold(Direction::Right)
         };
-        player.tick(&sprint, &world);
-        assert_eq!(player.step_duration, DEFAULT_SPRINT_TICKS);
-        ticks(&mut player, IDLE, usize::from(DEFAULT_SPRINT_TICKS), &world);
+        player.tick(&run, &world);
+        assert_eq!(player.step_duration, DEFAULT_WALK_TICKS);
+        ticks(&mut player, IDLE, usize::from(DEFAULT_WALK_TICKS), &world);
         assert_eq!((player.tile_x, player.is_moving), (3, false));
     }
 

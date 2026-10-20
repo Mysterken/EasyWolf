@@ -47,9 +47,10 @@ const PRIMARY_FALLBACKS: [&str; 19] = [
 
 /// The Windows sans-serif families (compared by [`family_key`]) whose
 /// absence is made up by [`SANS_ALIASES`].
-const WINDOWS_SANS: [&str; 6] = [
+const WINDOWS_SANS: [&str; 7] = [
     "segoeui",
     "arial",
+    "arialblack",
     "helvetica",
     "tahoma",
     "verdana",
@@ -446,6 +447,21 @@ mod tests {
         assign_fonts(
             &mut engine,
             &names(["Segoe UI", "Arial", "", ""]),
+            &FontLibrary::new(),
+            Some(&system),
+        );
+        assert_eq!(engine.font_name(1), Some("Liberation Sans"));
+    }
+
+    #[test]
+    fn arial_black_falls_back_to_a_metric_compatible_arial() {
+        // a sub-font "Arial Black" absent from the host draws in
+        // Arial's stand-in rather than the primary font.
+        let system = library(&["Noto Sans CJK JP", "Liberation Sans"]);
+        let mut engine = FontEngine::new();
+        assign_fonts(
+            &mut engine,
+            &names(["Segoe UI", "Arial Black", "", ""]),
             &FontLibrary::new(),
             Some(&system),
         );

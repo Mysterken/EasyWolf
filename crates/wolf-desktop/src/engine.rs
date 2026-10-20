@@ -465,8 +465,9 @@ mod tests {
         press_action(&mut host);
         assert_eq!(host.events.message(), Some("Yuichi\n  Hi!"));
         host.render();
+        // The message window draws no frame: the Base System's picture does.
         let border = host.framebuffer.get_pixel(4, 194);
-        assert_eq!(border, Some(wolf_render::dialog::WINDOW_OUTER));
+        assert_ne!(border, Some(wolf_render::dialog::WINDOW_OUTER));
 
         // Movement is locked while the message is up.
         walk(&mut host, Direction::Right, 20);
@@ -737,8 +738,8 @@ mod tests {
         // right edge.
         let border = wolf_render::dialog::WINDOW_OUTER;
         host.render();
-        // The message window: three 18-pixel lines and 6 of padding.
-        assert_eq!(host.framebuffer.get_pixel(4, 170), Some(border));
+        // The message window draws no frame.
+        assert_ne!(host.framebuffer.get_pixel(4, 170), Some(border));
         // The first frames fade in (64, 128, 192), then 255.
         assert_ne!(
             host.framebuffer.get_pixel(282, 153),

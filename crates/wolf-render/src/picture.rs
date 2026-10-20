@@ -1106,10 +1106,12 @@ impl Paint {
         self.tint == [0; 3] && self.blend == BlendMode::Normal
     }
 
-    /// `color` with the tint added to each channel.
+    /// `color` with each channel scaled by the brightness `255 + tint`,
+    /// clamped to `0..=255`, as `SetDrawBright` does: a tint never brightens past the texture's colour.
     fn tinted(&self, color: Color) -> Color {
         let channel = |value: u8, tint: i32| {
-            u8::try_from((i32::from(value) + tint).clamp(0, 255)).unwrap_or(u8::MAX)
+            let bright = u32::try_from((255 + tint).clamp(0, 255)).unwrap_or(0);
+            u8::try_from(u32::from(value) * bright / 255).unwrap_or(u8::MAX)
         };
         Color {
             r: channel(color.r, self.tint[0]),
@@ -1245,9 +1247,41 @@ mod tests {
             (0, 0),
         );
         assert_eq!(fb.get_pixel(0, 0), Some(Color::BLACK), "moved away");
-        // +254 red clamps to 255, -254 blue clamps to 0.
-        assert_eq!(fb.get_pixel(4, 3), Some(Color::rgb(255, 100, 0)));
-        assert_eq!(fb.get_pixel(5, 4), Some(Color::rgb(255, 100, 0)));
+        // The tint scales the brightness (`SetDrawBright`): +254 red
+        // stays at the texture's 100, -254 blue is 1/255 of it.
+        assert_eq!(fb.get_pixel(4, 3), Some(Color::rgb(100, 100, 0)));
+        assert_eq!(fb.get_pixel(5, 4), Some(Color::rgb(100, 100, 0)));
+    }
+
+    #[test]
+    fn a_tint_dims_and_never_brightens() {
+        let images = textures(&[("gray.png", solid(2, 2, Color::rgb(100, 100, 100)))]);
+        let draw = |tint: [i32; 3]| {
+            let mut pictures = Pictures::new();
+            show(&mut pictures, 1, file("gray.png"), at(0, 0));
+            effect(
+                &mut pictures,
+                1,
+                PictureEffect::AdjustColor {
+                    color: tint.map(PictureEffect::channel),
+                    duration: 0,
+                },
+            );
+            let mut fb = FrameBuffer::new(8, 8);
+            render_pictures(
+                &mut fb,
+                &bitmap(),
+                &pictures,
+                &images,
+                &HashMap::new(),
+                (0, 0),
+            );
+            fb.get_pixel(0, 0).unwrap()
+        };
+        assert_eq!(draw([100, 100, 100]), Color::rgb(100, 100, 100));
+        let half = draw([-50, -50, -50]);
+        assert!(half.r < 100 && half.r > 0, "{half:?}");
+        assert_eq!(draw([-100, -100, -100]), Color::rgb(0, 0, 0));
     }
 
     #[test]
