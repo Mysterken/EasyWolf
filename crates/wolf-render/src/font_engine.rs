@@ -257,6 +257,19 @@ impl FontEngine {
         self.face(0, c).is_some()
     }
 
+    /// The distinct printable characters of `text` no loaded font has a
+    /// glyph for, in the order first met: the ones drawn by the bitmap font
+    /// or as `?`.
+    pub fn uncovered_chars(&self, text: &str) -> Vec<char> {
+        let mut uncovered = Vec::new();
+        for c in text.chars() {
+            if !c.is_control() && !self.covers(c) && !uncovered.contains(&c) {
+                uncovered.push(c);
+            }
+        }
+        uncovered
+    }
+
     /// The slots holding fonts, in order.
     pub fn loaded_slots(&self) -> Vec<usize> {
         (0..FONT_SLOTS)
@@ -660,6 +673,15 @@ mod tests {
         // `z` is in no loaded font: the bitmap font's, scaled by 16 / 8.
         assert_eq!(fonts.advance(0, 'z', 16), 16);
         assert_eq!(fonts.advance(0, 'あ', 16), 16);
+    }
+
+    #[test]
+    fn uncovered_chars_lists_each_missing_glyph_once_in_order() {
+        let fonts = engine();
+        assert!(fonts.uncovered_chars("mim Wi\n").is_empty());
+        assert!(fonts.uncovered_chars("").is_empty());
+        // Control characters need no glyph.
+        assert_eq!(fonts.uncovered_chars("m\tz✔z q✔\ni"), ['z', '✔', 'q']);
     }
 
     #[test]

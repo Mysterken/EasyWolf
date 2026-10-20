@@ -20,9 +20,11 @@ use crate::files::GameFiles;
 /// File extensions of the fonts a game folder may hold.
 const FONT_EXTENSIONS: [&str; 3] = ["ttf", "otf", "ttc"];
 
-/// The weight of the primary font and the Japanese fallbacks: system variable 125
-/// defaults to 5, which GDI matches as `lfWeight` 500 and so to the
-/// Semibold face of a family that has one (`seguisb.ttf`).
+/// The weight of the primary font: system variable 125 defaults to 5, which
+/// GDI matches as `lfWeight` 500 and so to the Semibold face of a family that
+/// has one (`seguisb.ttf`). The Japanese fallbacks stay Regular: GDI
+/// font linking of Segoe UI points to `YuGothR.ttc` and `meiryo.ttc`, whose
+/// Regular faces are narrower than Yu Gothic UI Semibold.
 pub const DEFAULT_UI_FONT_WEIGHT: fontdb::Weight = fontdb::Weight::SEMIBOLD;
 
 /// Families tried for the primary font when the game's is nowhere, the
@@ -106,6 +108,39 @@ const SYMBOL_FALLBACKS: [&str; 6] = [
 #[cfg(not(target_arch = "wasm32"))]
 const HOST_WINDOWS_FONT_DIRS: [&str; 2] = ["/mnt/c/Windows/Fonts", "/c/Windows/Fonts"];
 
+/// The files of a Windows font folder the games and the fallback tables
+/// name. Scanning the whole folder (hundreds of files, ~500 MB) over WSL's
+/// 9P bridge takes ~15 s, so [`FontLibrary::system`] reads only these and
+/// scans a folder in full when none of them is there.
+#[cfg(not(target_arch = "wasm32"))]
+const HOST_WINDOWS_FONT_FILES: [&str; 25] = [
+    "segoeui.ttf",
+    "seguisb.ttf",
+    "segoeuib.ttf",
+    "segoeuii.ttf",
+    "seguisym.ttf",
+    "seguiemj.ttf",
+    "arial.ttf",
+    "arialbd.ttf",
+    "ariali.ttf",
+    "ariblk.ttf",
+    "tahoma.ttf",
+    "tahomabd.ttf",
+    "verdana.ttf",
+    "verdanab.ttf",
+    "calibri.ttf",
+    "calibrib.ttf",
+    "YuGothR.ttc",
+    "YuGothM.ttc",
+    "YuGothB.ttc",
+    "meiryo.ttc",
+    "meiryob.ttc",
+    "msgothic.ttc",
+    "msmincho.ttc",
+    "BIZ-UDGothicR.ttc",
+    "BIZ-UDGothicB.ttc",
+];
+
 /// Japanese family names the editor writes, and the names fonts give
 /// themselves (compared without spaces, in lower case, full-width
 /// characters narrowed).
@@ -149,13 +184,41 @@ impl FontLibrary {
 
     /// The fonts installed on the host: the platform's font folders and
     /// fontconfig's, and on a Unix host the Windows fonts a mounted C:
-    /// drive holds ([`HOST_WINDOWS_FONT_DIRS`]).
+    /// drive holds ([`HOST_WINDOWS_FONT_FILES`] of [`HOST_WINDOWS_FONT_DIRS`]).
+    /// The library is indexed once per process and cloned on later calls.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn system() -> Self {
-        let mut library = Self::new();
-        library.db.load_system_fonts();
-        library.add_font_dirs(&HOST_WINDOWS_FONT_DIRS.map(std::path::Path::new));
-        library
+        static SYSTEM: std::sync::OnceLock<FontLibrary> = std::sync::OnceLock::new();
+        SYSTEM
+            .get_or_init(|| {
+                let mut library = Self::new();
+                library.db.load_system_fonts();
+                for dir in HOST_WINDOWS_FONT_DIRS
+                    .map(std::path::Path::new)
+                    .iter()
+                    .filter(|dir| dir.is_dir())
+                {
+                    library.add_known_windows_fonts(dir);
+                }
+                library
+            })
+            .clone()
+    }
+
+    /// Adds the known files of a Windows font folder, or the whole folder
+    /// when it holds none of them.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn add_known_windows_fonts(&mut self, dir: &std::path::Path) {
+        let mut found = false;
+        for file in HOST_WINDOWS_FONT_FILES {
+            let path = dir.join(file);
+            if path.is_file() {
+                found |= self.db.load_font_file(&path).is_ok();
+            }
+        }
+        if !found {
+            self.db.load_fonts_dir(dir);
+        }
     }
 
     /// Adds the `*.ttf`, `*.otf` and `*.ttc` files found under each of
@@ -347,7 +410,7 @@ pub fn assign_fonts(
     if !engine.covers('あ')
         && let Some(face) = JAPANESE_FALLBACKS
             .iter()
-            .find_map(|family| find_weighted(family, DEFAULT_UI_FONT_WEIGHT))
+            .find_map(|family| find_weighted(family, fontdb::Weight::NORMAL))
         && engine.load_fallback_bytes(&face.bytes, face.index).is_ok()
     {
         assigned.push(FontAssignment {
@@ -811,6 +874,38 @@ mod tests {
             Some(&system),
         );
         assert_eq!(engine.text_width(0, line, 24), width(&semibold));
+        assert_ne!(width(&semibold), width(&regular));
+    }
+
+    #[test]
+    fn the_japanese_fallback_is_loaded_in_the_regular_weight() {
+        // GDI font linking of Segoe UI points to the Regular faces of Yu
+        // Gothic UI; its Semibold is wider and overflows CE 143's 584 px
+        // lines.
+        let system = FontLibrary::system();
+        let (Some(regular), Some(semibold)) = (
+            system.find("Yu Gothic UI"),
+            system.find_with_weight("Yu Gothic UI", DEFAULT_UI_FONT_WEIGHT),
+        ) else {
+            return; // no Windows fonts on this host
+        };
+        if regular.bytes == semibold.bytes {
+            return; // the host has no Semibold face
+        }
+        let line = "\u{3000}ユーザデータベースのタイプ「防具」が更新されていません。";
+        let width = |face: &FontFace| {
+            let mut engine = FontEngine::new();
+            engine.load_font_face(0, &face.bytes, face.index).unwrap();
+            engine.text_width(0, line, 24)
+        };
+        let mut engine = FontEngine::new();
+        assign_fonts(
+            &mut engine,
+            &names(["Segoe UI", "", "", ""]),
+            &FontLibrary::new(),
+            Some(&system),
+        );
+        assert_eq!(engine.text_width(0, line, 24), width(&regular));
         assert_ne!(width(&semibold), width(&regular));
     }
 
