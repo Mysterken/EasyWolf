@@ -37,6 +37,11 @@ pub const GAME_EXE_VERSION: i32 = 369;
 /// to date.
 pub const SYSTEM_WINDOW_ACTIVE: u32 = 111;
 
+/// System variable 125 "Font Thickness (1-10)": the
+/// `Thick` every text window hands `DxLib`, which Windows sees as a font
+/// weight of `Thick * 100`. Writes clamp to `1..=10`.
+pub const SYSTEM_FONT_THICKNESS: u32 = 125;
+
 /// System variable 12 "Message Showing? (1: Yes)": 1
 /// while a message or choice window is open, kept by the
 /// [`crate::EventRunner`].
@@ -334,10 +339,11 @@ impl SystemInfo {
     /// | 9 message speed | 120 | 120 |
     /// | 14 show choice window | 1 | 1 |
     /// | 26 / 27 choice margins | `min(width, height) / 30` | `14` |
+    /// | 125 font thickness | 5 | 5 |
     ///
     /// Below version 2.30 the margins are -999. The Sample Game starts
     /// with 160, 68, a base font size of 12 and margins of 8.
-    pub fn window_defaults(&self) -> [(u32, i32); 11] {
+    pub fn window_defaults(&self) -> [(u32, i32); 12] {
         let m = i64::from(self.resolution_multiplier.max(1));
         let (width, height) = (
             i64::from(self.screen_width) * m,
@@ -381,6 +387,7 @@ impl SystemInfo {
             (SYSTEM_SHOW_CHOICE_WINDOW, 1),
             (SYSTEM_CHOICE_MARGIN_X, int(margin)),
             (SYSTEM_CHOICE_MARGIN_Y, int(margin)),
+            (SYSTEM_FONT_THICKNESS, 5),
         ]
     }
 
@@ -574,6 +581,7 @@ mod tests {
                 (14, 1),
                 (26, 8),
                 (27, 8),
+                (125, 5),
             ]
         );
         assert_eq!(info.choice_center(), (160, 48));
@@ -582,6 +590,16 @@ mod tests {
         assert_eq!(vars.get_int(SCOPE, 9_000_002), -1);
         assert_eq!(vars.get_int(SCOPE, 9_000_026), 8);
         assert!(vars.set_int(SCOPE, 9_000_026, 3), "events may change them");
+    }
+
+    #[test]
+    fn font_thickness_defaults_to_5() {
+        //.
+        let info = SystemInfo::default();
+        assert!(info.window_defaults().contains(&(SYSTEM_FONT_THICKNESS, 5)));
+        let mut vars = VariableStore::new();
+        info.apply_window_defaults(&mut vars);
+        assert_eq!(vars.get_int(SCOPE, 9_000_125), 5);
     }
 
     #[test]
@@ -625,7 +643,8 @@ mod tests {
                 (9, 120),
                 (14, 1),
                 (26, 14),
-                (27, 14)
+                (27, 14),
+                (125, 5)
             ]
         );
         assert_eq!(info.choice_center(), (320, 170));
@@ -633,7 +652,7 @@ mod tests {
             adjusted_version: 229,
             ..info
         };
-        assert_eq!(old.window_defaults()[9..], [(26, -999), (27, -999)]);
+        assert_eq!(old.window_defaults()[9..11], [(26, -999), (27, -999)]);
     }
 
     #[test]

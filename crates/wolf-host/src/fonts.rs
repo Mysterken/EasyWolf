@@ -20,6 +20,11 @@ use crate::files::GameFiles;
 /// File extensions of the fonts a game folder may hold.
 const FONT_EXTENSIONS: [&str; 3] = ["ttf", "otf", "ttc"];
 
+/// The weight of the primary font and the Japanese fallbacks: system variable 125
+/// defaults to 5, which GDI matches as `lfWeight` 500 and so to the
+/// Semibold face of a family that has one (`seguisb.ttf`).
+pub const DEFAULT_UI_FONT_WEIGHT: fontdb::Weight = fontdb::Weight::SEMIBOLD;
+
 /// Families tried for the primary font when the game's is nowhere, the
 /// ones that also draw Japanese first (provisional: what Game.exe shows
 /// without its font is not confirmed).
@@ -178,6 +183,12 @@ impl FontLibrary {
         self.find_near(family, fontdb::Weight::NORMAL)
     }
 
+    /// The face of `family` closest to `weight`, as GDI matches a font by
+    /// its `lfWeight`.
+    pub fn find_with_weight(&self, family: &str, weight: fontdb::Weight) -> Option<FontFace> {
+        self.find_near(family, weight)
+    }
+
     /// The heaviest face of `family`: the closest weight to black. A host
     /// without "Arial Black" stands in its sans families' bold faces for it.
     pub fn find_heavy(&self, family: &str) -> Option<FontFace> {
@@ -285,9 +296,20 @@ pub fn assign_fonts(
     system: Option<&FontLibrary>,
 ) -> Vec<FontAssignment> {
     let libraries: Vec<&FontLibrary> = std::iter::once(game).chain(system).collect();
-    let find = |family: &str| libraries.iter().find_map(|library| library.find(family));
+    let find_weighted = |family: &str, weight: fontdb::Weight| {
+        libraries
+            .iter()
+            .find_map(|library| library.find_with_weight(family, weight))
+    };
     let mut assigned = Vec::new();
     for (slot, name) in names.iter().enumerate() {
+        // Only the primary font takes the UI weight; the sub-fonts stay regular.
+        let weight = if slot == 0 {
+            DEFAULT_UI_FONT_WEIGHT
+        } else {
+            fontdb::Weight::NORMAL
+        };
+        let find = |family: &str| find_weighted(family, weight);
         let found = match name.trim() {
             "" => None,
             name => find(name).or_else(|| {
@@ -323,7 +345,9 @@ pub fn assign_fonts(
         }
     }
     if !engine.covers('あ')
-        && let Some(face) = JAPANESE_FALLBACKS.iter().find_map(|family| find(family))
+        && let Some(face) = JAPANESE_FALLBACKS
+            .iter()
+            .find_map(|family| find_weighted(family, DEFAULT_UI_FONT_WEIGHT))
         && engine.load_fallback_bytes(&face.bytes, face.index).is_ok()
     {
         assigned.push(FontAssignment {
@@ -332,7 +356,9 @@ pub fn assign_fonts(
         });
     }
     if !engine.covers('✔')
-        && let Some(face) = SYMBOL_FALLBACKS.iter().find_map(|family| find(family))
+        && let Some(face) = SYMBOL_FALLBACKS
+            .iter()
+            .find_map(|family| find_weighted(family, fontdb::Weight::NORMAL))
         && engine
             .load_symbol_fallback_bytes(&face.bytes, face.index)
             .is_ok()
@@ -755,6 +781,37 @@ mod tests {
             HOST_WINDOWS_FONT_DIRS,
             ["/mnt/c/Windows/Fonts", "/c/Windows/Fonts"]
         );
+    }
+
+    #[test]
+    fn the_primary_font_is_loaded_in_the_semibold_weight() {
+        // SysVar 125 = 5 reaches GDI as `lfWeight` 500, which picks
+        // `seguisb.ttf` for Segoe UI.
+        let system = FontLibrary::system();
+        let (Some(regular), Some(semibold)) = (
+            system.find("Segoe UI"),
+            system.find_with_weight("Segoe UI", DEFAULT_UI_FONT_WEIGHT),
+        ) else {
+            return; // no Windows fonts on this host
+        };
+        if regular.bytes == semibold.bytes {
+            return; // the host has no Semibold face
+        }
+        let line = "make any sound. I'm sorry if you didn't hear anything.";
+        let width = |face: &FontFace| {
+            let mut engine = FontEngine::new();
+            engine.load_font_face(0, &face.bytes, face.index).unwrap();
+            engine.text_width(0, line, 24)
+        };
+        let mut engine = FontEngine::new();
+        assign_fonts(
+            &mut engine,
+            &names(["Segoe UI", "", "", ""]),
+            &FontLibrary::new(),
+            Some(&system),
+        );
+        assert_eq!(engine.text_width(0, line, 24), width(&semibold));
+        assert_ne!(width(&semibold), width(&regular));
     }
 
     #[test]
