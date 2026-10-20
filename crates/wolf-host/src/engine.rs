@@ -26,7 +26,7 @@ use wolf_render::{
     ContinueIconState, ContinueLook, CursorLook, CursorPulse, FONT_SLOTS, FontEngine, FrameBuffer,
     InlineImages, RenderEntity, Scene, Shadow, Texture, TileMapView, WindowSkin, WindowStyle,
     apply_map_zoom, apply_rule_transition, apply_screen_flash, apply_screen_tone, apply_transition,
-    event_entities, render_choices, render_message, render_pictures, render_scene,
+    event_entities, render_choices, render_message, render_pictures_scaled, render_scene,
     render_text_entry,
 };
 
@@ -542,11 +542,14 @@ impl EngineHost {
             .image
             .and_then(|row| self.events.world.transition_image_file(row))
             .and_then(|file| images.get(&file)?.as_ref());
+        let shown = if self.ui_scale > 1 {
+            &mut self.presentation
+        } else {
+            &mut self.framebuffer
+        };
         match rule {
-            Some(rule) => {
-                apply_rule_transition(&mut self.framebuffer, frozen, rule, overlay.alpha);
-            }
-            None => apply_transition(&mut self.framebuffer, frozen, overlay.alpha),
+            Some(rule) => apply_rule_transition(shown, frozen, rule, overlay.alpha),
+            None => apply_transition(shown, frozen, overlay.alpha),
         }
     }
 
@@ -555,17 +558,27 @@ impl EngineHost {
     /// Command 130 copies the frame shown at its start, and mode 2's second
     /// run the cleared screen.
     fn capture_frozen_frame(&mut self) {
+        // The frame shown, at its resolution; before the first
+        // render the presentation is not drawn yet.
+        if self.ui_scale > 1 && self.presentation.width == 0 {
+            self.upscale_scene();
+        }
+        let shown = if self.ui_scale > 1 {
+            &self.presentation
+        } else {
+            &self.framebuffer
+        };
         let screen = &mut self.events.world.screen_transition;
         match screen.take_capture() {
-            Some(ScreenCapture::Shown) => self.frozen_frame = Some(self.framebuffer.clone()),
+            Some(ScreenCapture::Shown) => self.frozen_frame = Some(shown.clone()),
             Some(ScreenCapture::Cleared) => {
-                let mut cleared = self.framebuffer.clone();
+                let mut cleared = shown.clone();
                 cleared.clear(self.clear_color);
                 self.frozen_frame = Some(cleared);
             }
             None if !screen.frozen && !screen.is_running() => self.frozen_frame = None,
             None if self.frozen_frame.is_none() => {
-                self.frozen_frame = Some(self.framebuffer.clone());
+                self.frozen_frame = Some(shown.clone());
             }
             None => {}
         }
@@ -885,24 +898,34 @@ impl EngineHost {
     /// 24); then the message and choice windows, if any, on
     /// [`Self::presentation`].
     pub fn render(&mut self) {
-        let windows = self.render_scene();
-        if self.ui_scale > 1 {
-            self.framebuffer
-                .upscale_into(self.ui_scale, &mut self.presentation);
-        }
-        if windows {
+        if self.render_scene() {
             self.render_windows();
         }
     }
 
-    /// The scene without the windows. `false` when nothing is to be drawn
-    /// over it: a frozen screen, or a transition's first run.
+    /// Enlarges the scene into [`Self::presentation`] when the windows are
+    /// drawn larger than it: what is drawn from here on, the
+    /// pictures included, is at presentation resolution.
+    fn upscale_scene(&mut self) {
+        if self.ui_scale > 1 {
+            self.framebuffer
+                .upscale_into(self.ui_scale, &mut self.presentation);
+        }
+    }
+
+    /// The scene without the windows, on the frame shown. `false` when
+    /// nothing is to be drawn over it: a frozen screen, or a transition's
+    /// first run.
     fn render_scene(&mut self) -> bool {
         // A frozen screen is not drawn: the frame kept shows.
         if self.events.world.screen_transition.frozen
             && let Some(frozen) = &self.frozen_frame
         {
-            self.framebuffer.clone_from(frozen);
+            if self.ui_scale > 1 {
+                self.presentation.clone_from(frozen);
+            } else {
+                self.framebuffer.clone_from(frozen);
+            }
             return false;
         }
         // Command 130 mode 2's first run: nothing but the
@@ -910,6 +933,7 @@ impl EngineHost {
         // provisional, Game.exe's clear was not confirmed).
         if self.events.world.screen_transition.hides_scene() {
             self.framebuffer.clear(self.clear_color);
+            self.upscale_scene();
             self.draw_transition();
             return false;
         }
@@ -972,18 +996,27 @@ impl EngineHost {
             &mut self.framebuffer,
             self.events.world.screen_tone.offsets(),
         );
+        // Game.exe draws the pictures on its presentation surface: their text is rasterized at its size there.
+        self.upscale_scene();
+        let scale = self.ui_scale;
+        let shown = if scale > 1 {
+            &mut self.presentation
+        } else {
+            &mut self.framebuffer
+        };
         #[allow(clippy::cast_possible_truncation)]
         let scroll = (self.camera.x as i32, self.camera.y as i32);
-        render_pictures(
-            &mut self.framebuffer,
+        render_pictures_scaled(
+            shown,
             &fonts,
             &self.events.world.pictures,
             &self.picture_textures,
             &self.inline_images,
             scroll,
+            scale,
         );
         if let Some((color, alpha)) = self.events.world.screen_tone.flash_overlay() {
-            apply_screen_flash(&mut self.framebuffer, color, alpha);
+            apply_screen_flash(shown, color, alpha);
         }
         self.draw_transition();
         true
@@ -1266,6 +1299,65 @@ mod tests {
             scene.get_pixel(4, 194),
             Some(wolf_render::dialog::WINDOW_OUTER)
         );
+    }
+
+    /// Shows a 4 x 4 white square picture at (5, 5).
+    fn show_square(host: &mut EngineHost) {
+        use wolf_core::picture::{PictureAction, PictureChange, PictureCommand, PictureSource};
+        host.events.world.pictures.apply(PictureCommand {
+            ids: (1, 1),
+            delay: 0,
+            action: PictureAction::Show {
+                source: PictureSource::Window {
+                    file: "<SQUARE>".to_owned(),
+                    width: 4,
+                    height: 4,
+                },
+                change: PictureChange {
+                    x: Some(5),
+                    y: Some(5),
+                    ..PictureChange::default()
+                },
+            },
+        });
+    }
+
+    #[test]
+    fn pictures_are_drawn_on_the_presentation_at_its_scale() {
+        let mut host = EngineHost::new(AssetLoader::load_from(None));
+        host.use_high_res_ui();
+        show_square(&mut host);
+        host.render();
+        let white = Some(Color::WHITE);
+        let shown = host.presentation();
+        assert_eq!((shown.width, shown.height), (640, 480));
+        // 10..18 on the 2x surface, not the 5..9 enlarged afterwards from a
+        // scene that held them.
+        assert_eq!(shown.get_pixel(10, 10), white);
+        assert_eq!(shown.get_pixel(17, 17), white);
+        assert_ne!(shown.get_pixel(18, 10), white);
+        assert_ne!(host.framebuffer.get_pixel(6, 6), white, "not in the scene");
+
+        let mut plain = EngineHost::new(AssetLoader::load_from(None));
+        show_square(&mut plain);
+        plain.render();
+        assert_eq!(plain.presentation().get_pixel(5, 5), white);
+        assert_ne!(plain.presentation().get_pixel(9, 5), white);
+    }
+
+    #[test]
+    fn the_frozen_screen_keeps_the_pictures_at_presentation_size() {
+        let mut host = EngineHost::new(AssetLoader::load_from(None));
+        host.use_high_res_ui();
+        show_square(&mut host);
+        host.render();
+        host.events.world.screen_transition.frozen = true;
+        host.capture_frozen_frame();
+        host.events.world.pictures = Default::default();
+        host.render();
+        let shown = host.presentation();
+        assert_eq!((shown.width, shown.height), (640, 480));
+        assert_eq!(shown.get_pixel(10, 10), Some(Color::WHITE));
     }
 
     #[test]
