@@ -258,13 +258,11 @@ impl SaveData {
     /// are cut short.
     pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
         let mut input = Reader(bytes.strip_prefix(MAGIC.as_slice())?);
-        let mut variables = VariableStore {
-            globals: input.ints()?,
-            strings: input.strings()?,
-            system: input.ints()?,
-            system_strings: input.strings()?,
-            self_vars: HashMap::new(),
-        };
+        let mut variables = VariableStore::new();
+        variables.globals = input.ints()?;
+        variables.strings = input.strings()?;
+        variables.system = input.ints()?;
+        variables.system_strings = input.strings()?;
         for _ in 0..input.u32()? {
             let key = (input.u32()?, input.u32()?);
             let mut values = [0; SELF_VARIABLE_COUNT];

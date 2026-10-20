@@ -12,6 +12,7 @@
 //! | `2_000_000 + n` | normal variable `V[n]` (`SysDataBase` type 14, row 0 "Cook Appears" is `2000000`) |
 //! | `3_000_000 + n` | string variable `S[n]` (type 4) |
 //! | `9_000_000 + n` | system variable `n` (type 6, row 2 "Message Window Y" is `9000002`) |
+//! | `9_180_000 + 10 * c + f` | field `f` of character `c` (0 the hero, 1..=5 the followers), see [`HeroFields`] |
 //! | `9_900_000 + n` | system string `n` (`Editor.Lang.SystemString.txt`; CE 188 copies `9900033` "[RO] Playing BGM File") |
 //!
 //! Common self variables belong to their common event ([`CommonSelves`]),
@@ -21,6 +22,8 @@
 //! event info) are not supported: they read as 0 and cannot be written.
 
 use std::collections::HashMap;
+
+use crate::direction::Direction;
 
 use crate::system_info::{
     DEFAULT_CHOICE_SE, DEFAULT_KEY_REPEAT_FIRST, DEFAULT_KEY_REPEAT_NEXT, DEFAULT_MESSAGE_SPEED,
@@ -55,6 +58,11 @@ const NORMAL_BASE: i32 = 2_000_000;
 const STRING_BASE: i32 = 3_000_000;
 const SYSTEM_BASE: i32 = 9_000_000;
 const SYSTEM_STRING_BASE: i32 = 9_900_000;
+const CHARACTER_BASE: i32 = 9_180_000;
+/// Width of the character range: 10 fields for each of 10 characters.
+const CHARACTER_SPAN: i32 = 100;
+/// Fields per character in the character range.
+const CHARACTER_FIELDS: usize = 10;
 /// Width of the normal, string and system ranges.
 const RANGE_SPAN: i32 = 100_000;
 
@@ -71,6 +79,12 @@ pub enum VarRef {
     System(u32),
     /// System string `n`.
     SystemString(u32),
+    /// Field `field` (`0..10`) of character `character` (`0..10`; 0 the
+    /// hero, 1..=5 the followers): Game.exe's .
+    Character {
+        character: usize,
+        field: usize,
+    },
     /// A reference outside the supported ranges.
     Unsupported(i32),
 }
@@ -105,6 +119,13 @@ impl VarRef {
         if let Some(n) = offset(SYSTEM_STRING_BASE, RANGE_SPAN) {
             return Self::SystemString(n);
         }
+        if let Some(n) = offset(CHARACTER_BASE, CHARACTER_SPAN) {
+            let n = n as usize;
+            return Self::Character {
+                character: n / CHARACTER_FIELDS,
+                field: n % CHARACTER_FIELDS,
+            };
+        }
         Self::Unsupported(raw)
     }
 }
@@ -114,6 +135,31 @@ impl VarRef {
 pub struct EventScope {
     pub map_id: u32,
     pub event_id: u32,
+}
+
+/// The hero's fields as the character variables read them, kept up to
+/// date by the [`crate::EventRunner`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HeroFields {
+    /// Field 0 and 1: the tile holding the position.
+    pub tile: (i32, i32),
+    /// Field 2 and 3: the position in half tiles.
+    pub position: (i32, i32),
+    /// Field 4: the height off the ground.
+    pub height: i32,
+    /// Field 6: the facing, numpad 1..=9.
+    pub facing: i32,
+    /// Field 7 and 8: the sub-tile pixel offset.
+    pub pixel: (i32, i32),
+}
+
+/// A character variable write for the hero, applied by the
+/// [`crate::EventRunner`] to the player.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeroWrite {
+    Facing(Direction),
+    PixelX(i32),
+    PixelY(i32),
 }
 
 /// Every variable table. Unset entries read as 0 (numbers) or `""`
@@ -131,6 +177,12 @@ pub struct VariableStore {
     pub system_strings: HashMap<u32, String>,
     /// Self variables, keyed by `(map_id, event_id)`.
     pub self_vars: HashMap<(u32, u32), [i32; SELF_VARIABLE_COUNT]>,
+    /// The hero as the character variables read it; not saved, the runner
+    /// refreshes it every tick.
+    pub hero: HeroFields,
+    /// Writes to the hero's character variables, oldest first, taken by the
+    /// runner.
+    hero_writes: Vec<HeroWrite>,
 }
 
 impl VariableStore {
@@ -146,6 +198,7 @@ impl VariableStore {
             VarRef::SelfVar(n) => self.self_var(scope, n),
             VarRef::Normal(n) => self.globals.get(&n).copied().unwrap_or(0),
             VarRef::System(n) => self.system_var(n),
+            VarRef::Character { character, field } => self.character_field(character, field),
             VarRef::String(_)
             | VarRef::SystemString(_)
             | VarRef::CommonSelf(_)
@@ -173,6 +226,9 @@ impl VariableStore {
             VarRef::System(n) => {
                 self.system.insert(n, value);
             }
+            VarRef::Character { character, field } => {
+                return self.set_character_field(character, field, value);
+            }
             VarRef::Literal(_)
             | VarRef::String(_)
             | VarRef::SystemString(_)
@@ -180,6 +236,61 @@ impl VariableStore {
             | VarRef::Unsupported(_) => return false,
         }
         true
+    }
+
+    /// Field `field` of character `character`. Only the hero is kept (as
+    /// [`crate::map_info::CharacterLookup::Follower`] says, the core keeps no
+    /// follower on the map): the others read 0, as do field 5 (the shadow
+    /// pattern byte) and the unused field 9.
+    fn character_field(&self, character: usize, field: usize) -> i32 {
+        if character != 0 {
+            return 0;
+        }
+        let hero = &self.hero;
+        match field {
+            0 => hero.tile.0,
+            1 => hero.tile.1,
+            2 => hero.position.0,
+            3 => hero.position.1,
+            4 => hero.height,
+            6 => hero.facing,
+            7 => hero.pixel.0,
+            8 => hero.pixel.1,
+            _ => 0,
+        }
+    }
+
+    /// Writes the hero's facing (field 6, clamped to `1..=9` where 5 and no
+    /// direction change nothing) or pixel offset (fields 7 and 8), queued
+    /// for the runner. False for the other fields and characters.
+    fn set_character_field(&mut self, character: usize, field: usize, value: i32) -> bool {
+        if character != 0 {
+            return false;
+        }
+        let write = match field {
+            6 => {
+                let key = u8::try_from(value.clamp(1, 9)).unwrap_or(2);
+                match Direction::from_numpad(key) {
+                    Some(facing) => HeroWrite::Facing(facing),
+                    None => return true,
+                }
+            }
+            7 => HeroWrite::PixelX(value),
+            8 => HeroWrite::PixelY(value),
+            _ => return false,
+        };
+        match write {
+            HeroWrite::Facing(facing) => self.hero.facing = i32::from(facing as u8),
+            HeroWrite::PixelX(x) => self.hero.pixel.0 = x,
+            HeroWrite::PixelY(y) => self.hero.pixel.1 = y,
+        }
+        self.hero_writes.push(write);
+        true
+    }
+
+    /// The hero writes made since the last call, oldest first.
+    pub fn take_hero_writes(&mut self) -> Vec<HeroWrite> {
+        std::mem::take(&mut self.hero_writes)
     }
 
     /// Self variable `n` of `scope`'s event (0 when unset or out of range).
@@ -397,9 +508,64 @@ mod tests {
         assert_eq!(VarRef::decode(9_100_000), VarRef::Unsupported(9_100_000));
         assert_eq!(VarRef::decode(1_600_000), VarRef::CommonSelf(0));
         assert_eq!(VarRef::decode(1_600_099), VarRef::CommonSelf(99));
-        for raw in [1_000_000, 1_600_100, 2_100_000, 9_180_007, i32::MAX] {
+        assert_eq!(
+            VarRef::decode(9_180_006),
+            VarRef::Character {
+                character: 0,
+                field: 6
+            }
+        );
+        assert_eq!(
+            VarRef::decode(9_180_058),
+            VarRef::Character {
+                character: 5,
+                field: 8
+            }
+        );
+        for raw in [1_000_000, 1_600_100, 2_100_000, 9_180_100, i32::MAX] {
             assert_eq!(VarRef::decode(raw), VarRef::Unsupported(raw));
         }
+    }
+
+    #[test]
+    fn character_variables_read_and_write_the_hero_fields() {
+        // 9,180,000 + character * 10 + field.
+        let mut vars = VariableStore::new();
+        vars.hero = HeroFields {
+            tile: (4, 5),
+            position: (9, 11),
+            height: 3,
+            facing: 8,
+            pixel: (-2, 7),
+        };
+        let read = |vars: &VariableStore, field: i32| vars.get_int(SCOPE, 9_180_000 + field);
+        let fields: Vec<i32> = (0..9).map(|field| read(&vars, field)).collect();
+        assert_eq!(fields, [4, 5, 9, 11, 3, 0, 8, -2, 7]);
+        assert_eq!(read(&vars, 9), 0);
+        // Followers are not kept: they read 0 and take no writes.
+        assert_eq!(vars.get_int(SCOPE, 9_180_016), 0);
+        assert!(!vars.set_int(SCOPE, 9_180_016, 4));
+
+        assert!(vars.set_int(SCOPE, 9_180_006, 6));
+        assert!(vars.set_int(SCOPE, 9_180_007, 0));
+        assert!(vars.set_int(SCOPE, 9_180_008, 3));
+        assert_eq!((read(&vars, 6), read(&vars, 7), read(&vars, 8)), (6, 0, 3));
+        assert_eq!(
+            vars.take_hero_writes(),
+            [
+                HeroWrite::Facing(Direction::Right),
+                HeroWrite::PixelX(0),
+                HeroWrite::PixelY(3)
+            ]
+        );
+        assert!(vars.take_hero_writes().is_empty());
+        // The position fields are the runner's to move.
+        assert!(!vars.set_int(SCOPE, 9_180_000, 1));
+        assert_eq!(read(&vars, 0), 4);
+        // A direction the facing cannot take (5, or none) changes nothing.
+        assert!(vars.set_int(SCOPE, 9_180_006, 5));
+        assert_eq!(read(&vars, 6), 6);
+        assert!(vars.take_hero_writes().is_empty());
     }
 
     #[test]

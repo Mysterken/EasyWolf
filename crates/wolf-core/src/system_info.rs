@@ -37,6 +37,11 @@ pub const GAME_EXE_VERSION: i32 = 369;
 /// to date.
 pub const SYSTEM_WINDOW_ACTIVE: u32 = 111;
 
+/// System variable 12 "Message Showing? (1: Yes)": 1
+/// while a message or choice window is open, kept by the
+/// [`crate::EventRunner`].
+pub const SYSTEM_MESSAGE_SHOWING: u32 = 12;
+
 /// System variables events cannot write: the editor's `[RO]` entries that
 /// Game.exe's setter has no case for (variable 20 "Choice Cursor
 /// Position" maps to a case that only returns). Its switch covers

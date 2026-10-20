@@ -40,7 +40,7 @@ pub use error::RenderError;
 pub use font::GLYPH_SIZE;
 pub use font_engine::{DEFAULT_BASE_FONT_SIZE, FONT_SLOTS, FontEngine};
 pub use framebuffer::FrameBuffer;
-pub use picture::{InlineImages, render_pictures, text_size};
+pub use picture::{InlineImages, render_pictures, render_pictures_scaled, text_size};
 pub use scene::{Scene, render_scene};
 pub use sprite::{
     SPRITE_SHEET_COLS, SPRITE_SHEET_COLS_8DIR, SPRITE_SHEET_ROWS, SheetFacing, draw_player,

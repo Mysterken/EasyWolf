@@ -31,7 +31,7 @@ use wolf_core::text_codes::{ExpandedText, InlineImage};
 use crate::color::Color;
 use crate::font_engine::FontEngine;
 use crate::framebuffer::FrameBuffer;
-use crate::text_layout::{TextLayout, layout_with_images};
+use crate::text_layout::{TextLayout, layout_with_images, layout_with_images_scaled};
 use crate::texture::{Rect, Texture};
 
 /// Window file name of a plain rectangle.
@@ -204,10 +204,30 @@ pub fn render_pictures(
     images: &InlineImages,
     scroll: (i32, i32),
 ) {
+    render_pictures_scaled(dest, fonts, pictures, textures, images, scroll, 1);
+}
+
+/// [`render_pictures`] onto a surface `scale` times larger than the screen
+/// the pictures are placed on: Game.exe draws every picture on its
+/// presentation surface. Coordinates
+/// and sizes are scaled; text is laid out at `scale` times its font size
+/// and spacing and its glyphs drawn at that size, not enlarged afterwards;
+/// the corners of window pictures are `scale` times their cells. The
+/// outlines of shapes are `scale` pixels thick, except those of circles
+/// and triangles, which stay a pixel wide (provisional).
+pub fn render_pictures_scaled(
+    dest: &mut FrameBuffer,
+    fonts: &FontEngine,
+    pictures: &Pictures,
+    textures: &HashMap<String, Texture>,
+    images: &InlineImages,
+    scroll: (i32, i32),
+    scale: u32,
+) {
     let mut ordered: Vec<(i32, &Picture)> = pictures.iter().collect();
     ordered.sort_by_key(|&(id, picture)| (picture.z_order, id));
     for (_, picture) in ordered {
-        draw_picture(dest, fonts, picture, textures, images, scroll);
+        draw_picture_scaled(dest, fonts, picture, textures, images, scroll, scale);
     }
 }
 
@@ -220,6 +240,22 @@ pub fn draw_picture(
     images: &InlineImages,
     scroll: (i32, i32),
 ) {
+    draw_picture_scaled(dest, fonts, picture, textures, images, scroll, 1);
+}
+
+/// [`draw_picture`] onto a surface `scale` times larger ([`render_pictures_scaled`]).
+pub fn draw_picture_scaled(
+    dest: &mut FrameBuffer,
+    fonts: &FontEngine,
+    picture: &Picture,
+    textures: &HashMap<String, Texture>,
+    images: &InlineImages,
+    scroll: (i32, i32),
+    scale: u32,
+) {
+    let scale = scale.max(1);
+    let factor = to_i32(scale);
+    let grow = |(px, py): (i32, i32)| (px.saturating_mul(factor), py.saturating_mul(factor));
     let look = &picture.look;
     let opacity = u8::try_from(look.opacity.clamp(0, 255)).unwrap_or(u8::MAX);
     if opacity == 0 {
@@ -242,9 +278,11 @@ pub fn draw_picture(
         }
     };
     let (x, y) = to_frame((look.x, look.y));
+    // Where the picture is on the surface drawn on.
+    let (at_x, at_y) = grow((x, y));
     let zoom = |size: u32, percent: i32| {
         let scaled = i64::from(size) * i64::from(percent.max(0)) / 100;
-        u32::try_from(scaled).unwrap_or(0)
+        u32::try_from(scaled).unwrap_or(0).saturating_mul(scale)
     };
     match &picture.source {
         PictureSource::File(file) => {
@@ -253,7 +291,13 @@ pub fn draw_picture(
             };
             let cell = pattern_cell(texture, picture.divisions, picture.pattern);
             if let Some(corners) = look.free_transform {
-                draw_quad(dest, texture, cell, corners.map(to_frame), paint);
+                draw_quad(
+                    dest,
+                    texture,
+                    cell,
+                    corners.map(|c| grow(to_frame(c))),
+                    paint,
+                );
                 return;
             }
             let (w, h) = (
@@ -262,17 +306,22 @@ pub fn draw_picture(
             );
             if look.angle % FULL_TURN != 0 {
                 let zoom = (look.zoom_width, look.zoom_height);
-                let scale = |percent: i32| f64::from(percent.max(0)) * 0.01;
+                let percent = |percent: i32| f64::from(percent.max(0)) * 0.01 * f64::from(scale);
                 let turn = Rotation {
-                    pivot: rotation_pivot(picture.anchor, (x, y), (cell.width, cell.height), zoom),
-                    scale: (scale(zoom.0), scale(zoom.1)),
+                    pivot: grow(rotation_pivot(
+                        picture.anchor,
+                        (x, y),
+                        (cell.width, cell.height),
+                        zoom,
+                    )),
+                    scale: (percent(zoom.0), percent(zoom.1)),
                     angle: look.angle,
                 };
                 draw_rotated(dest, texture, cell, turn, paint);
                 return;
             }
             let (dx, dy) = picture.anchor.top_left_offset(to_i32(w), to_i32(h));
-            draw_scaled(dest, texture, cell, x + dx, y + dy, (w, h), paint);
+            draw_scaled(dest, texture, cell, at_x + dx, at_y + dy, (w, h), paint);
         }
         PictureSource::Window {
             file,
@@ -286,20 +335,21 @@ pub fn draw_picture(
             let (dx, dy) = picture
                 .anchor
                 .top_left_offset(to_i32(size.0), to_i32(size.1));
-            let (left, top) = (x + dx, y + dy);
+            let (left, top) = (at_x + dx, at_y + dy);
             if let Some(shape) = shape(file) {
-                draw_shape(dest, shape, (left, top), size, look.color, paint);
+                draw_shape(dest, shape, (left, top), size, look.color, (paint, scale));
             } else if let Some(texture) = textures.get(file) {
-                draw_window(dest, texture, left, top, size, paint);
+                draw_window(dest, texture, (left, top), size, (paint, scale));
             }
         }
         PictureSource::Text(text) => {
-            let laid_out = layout_with_images(fonts, text, |image| image_size(images, image));
+            let laid_out =
+                layout_with_images_scaled(fonts, text, |image| image_size(images, image), scale);
             let (w, h) = (laid_out.width, laid_out.height);
             if look.angle % FULL_TURN != 0 && w > 0 && h > 0 {
                 // Text zoom is not drawn, so the turn is unscaled as well.
                 let turn = Rotation {
-                    pivot: rotation_pivot(picture.anchor, (x, y), (w, h), (100, 100)),
+                    pivot: rotation_pivot(picture.anchor, (at_x, at_y), (w, h), (100, 100)),
                     scale: (1.0, 1.0),
                     angle: look.angle,
                 };
@@ -313,7 +363,14 @@ pub fn draw_picture(
                 return;
             }
             let (dx, dy) = picture.anchor.top_left_offset(to_i32(w), to_i32(h));
-            draw_text_box(dest, &laid_out, fonts, images, (x + dx, y + dy), paint);
+            draw_text_box(
+                dest,
+                &laid_out,
+                fonts,
+                images,
+                (at_x + dx, at_y + dy),
+                paint,
+            );
         }
     }
 }
@@ -667,13 +724,12 @@ fn trunc_to_i32(value: f64) -> i32 {
 fn draw_window(
     dest: &mut FrameBuffer,
     texture: &Texture,
-    x: i32,
-    y: i32,
+    at: (i32, i32),
     size: (u32, u32),
-    paint: Paint,
+    (paint, scale): (Paint, u32),
 ) {
     let whole = Rect::new(0, 0, texture.width, texture.height);
-    draw_window_cell(dest, texture, whole, (x, y), size, paint);
+    draw_window_cell(dest, texture, whole, (at, size), (paint, scale));
 }
 
 /// Draws the `cell` of `texture` as a window of `size` with its top-left
@@ -692,7 +748,7 @@ pub(crate) fn draw_window_image(
         tint: [0; 3],
         blend,
     };
-    draw_window_cell(dest, texture, cell, at, size, paint);
+    draw_window_cell(dest, texture, cell, (at, size), (paint, 1));
 }
 
 /// The `cell` of `texture` cut into 3 x 3 equal parts (a third of its width
@@ -703,26 +759,27 @@ fn draw_window_cell(
     dest: &mut FrameBuffer,
     texture: &Texture,
     cell: Rect,
-    (x, y): (i32, i32),
-    size: (u32, u32),
-    paint: Paint,
+    ((x, y), size): ((i32, i32), (u32, u32)),
+    (paint, scale): (Paint, u32),
 ) {
     let (cw, ch) = (cell.width / 3, cell.height / 3);
+    // The corners' size on the surface: a cell, `scale` times.
+    let (dcw, dch) = (cw.saturating_mul(scale), ch.saturating_mul(scale));
     let (w, h) = size;
-    if cw == 0 || ch == 0 || w < 2 * cw || h < 2 * ch {
+    if cw == 0 || ch == 0 || w < 2 * dcw || h < 2 * dch {
         draw_scaled(dest, texture, cell, x, y, size, paint);
         return;
     }
     // Source and destination spans of the three columns and rows.
     let columns = [
-        (0, cw, 0, cw),
-        (cw, cw, cw, w - 2 * cw),
-        (2 * cw, cw, w - cw, cw),
+        (0, cw, 0, dcw),
+        (cw, cw, dcw, w - 2 * dcw),
+        (2 * cw, cw, w - dcw, dcw),
     ];
     let rows = [
-        (0, ch, 0, ch),
-        (ch, ch, ch, h - 2 * ch),
-        (2 * ch, ch, h - ch, ch),
+        (0, ch, 0, dch),
+        (ch, ch, dch, h - 2 * dch),
+        (2 * ch, ch, h - dch, dch),
     ];
     for &(sy, sh, dy, dh) in &rows {
         for &(sx, sw, dx, dw) in &columns {
@@ -745,7 +802,7 @@ fn draw_shape(
     (x, y): (i32, i32),
     size: (u32, u32),
     percent: [i32; 3],
-    paint: Paint,
+    (paint, scale): (Paint, u32),
 ) {
     let color = |rgb: [u8; 3]| {
         let scale = |channel: u8, percent: i32| {
@@ -767,7 +824,10 @@ fn draw_shape(
     let mut plot = |px: i32, py: i32| paint.put(dest, px, py, white);
     match shape {
         Shape::Square { filled: true } => fill_rect(dest, x, y, size, white, paint),
-        Shape::Line { width } => draw_line(dest, (x, y), (right, bottom), width, white, paint),
+        Shape::Line { width } => {
+            let width = width.saturating_mul(to_i32(scale));
+            draw_line(dest, (x, y), (right, bottom), width, white, paint);
+        }
         Shape::Circle { filled } => {
             // center and radii halved toward zero.
             let center = (halfway(x, right), halfway(y, bottom));
@@ -797,14 +857,16 @@ fn draw_shape(
             direction: None, ..
         } => {}
         Shape::Square { filled: false } => {
+            // The outline is `scale` pixels thick, inside the box.
+            let (t_w, t_h) = (scale.min(w), scale.min(h));
             let (right, bottom) = (
-                x.saturating_add(to_i32(w) - 1),
-                y.saturating_add(to_i32(h) - 1),
+                x.saturating_add(to_i32(w - t_w)),
+                y.saturating_add(to_i32(h - t_h)),
             );
-            fill_rect(dest, x, y, (w, 1), white, paint);
-            fill_rect(dest, x, bottom, (w, 1), white, paint);
-            fill_rect(dest, x, y, (1, h), white, paint);
-            fill_rect(dest, right, y, (1, h), white, paint);
+            fill_rect(dest, x, y, (w, t_h), white, paint);
+            fill_rect(dest, x, bottom, (w, t_h), white, paint);
+            fill_rect(dest, x, y, (t_w, h), white, paint);
+            fill_rect(dest, right, y, (t_w, h), white, paint);
         }
         Shape::GradientX(first, second) => {
             for i in 0..w {
@@ -2002,6 +2064,121 @@ mod tests {
             (12, 8)
         );
         assert_eq!(text_size(&bitmap(), &text, |_| None), (8, 8));
+    }
+
+    /// Draws `pictures` onto a `size` buffer at presentation `scale`.
+    fn render_scaled(
+        pictures: &Pictures,
+        textures: &HashMap<String, Texture>,
+        icons: &InlineImages,
+        size: (u32, u32),
+        scale: u32,
+    ) -> FrameBuffer {
+        let mut fb = FrameBuffer::new(size.0, size.1);
+        render_pictures_scaled(&mut fb, &bitmap(), pictures, textures, icons, (0, 0), scale);
+        fb
+    }
+
+    #[test]
+    fn scaled_file_pictures_are_placed_and_zoomed_by_the_scale() {
+        // A 2 x 2 red image at (3, 3) fills 6..10 on a 2x surface.
+        let images = textures(&[("a.png", solid(2, 2, Color::RED))]);
+        let mut pictures = Pictures::new();
+        show(&mut pictures, 1, file("a.png"), at(3, 3));
+        let fb = render_scaled(&pictures, &images, &HashMap::new(), (16, 16), 2);
+        let red = |x: u32, y: u32| fb.get_pixel(x, y) == Some(Color::RED);
+        assert!(red(6, 6) && red(9, 9));
+        assert!(!red(5, 6) && !red(10, 6) && !red(6, 10));
+    }
+
+    #[test]
+    fn scaled_window_pictures_keep_their_frame_in_scaled_cells() {
+        // A 3 x 3 skin of one pixel per cell, as a 6 x 6 window at (1, 1):
+        // on a 2x surface the corner cells are 2 pixels, the middle 8.
+        let mut skin = vec![Color::WHITE; 9];
+        skin[0] = Color::RED;
+        skin[4] = Color::GREEN;
+        let images = textures(&[("w.png", Texture::from_rgba(3, 3, skin).unwrap())]);
+        let window = PictureSource::Window {
+            file: "w.png".to_owned(),
+            width: 6,
+            height: 6,
+        };
+        let mut pictures = Pictures::new();
+        show(&mut pictures, 1, window, at(1, 1));
+        let fb = render_scaled(&pictures, &images, &HashMap::new(), (16, 16), 2);
+        assert_eq!(fb.get_pixel(2, 2), Some(Color::RED));
+        assert_eq!(fb.get_pixel(3, 3), Some(Color::RED));
+        assert_eq!(fb.get_pixel(4, 4), Some(Color::GREEN));
+        assert_eq!(fb.get_pixel(1, 1), Some(Color::BLACK));
+    }
+
+    #[test]
+    fn scaled_shapes_and_lines_grow_with_the_scale() {
+        let shape = |name: &str, width, height| PictureSource::Window {
+            file: name.to_owned(),
+            width,
+            height,
+        };
+        let mut pictures = Pictures::new();
+        show(&mut pictures, 1, shape(SQUARE, 4, 4), at(1, 1));
+        show(&mut pictures, 2, shape("<SQUARE>FRAME", 6, 6), at(8, 8));
+        let fb = render_scaled(&pictures, &HashMap::new(), &HashMap::new(), (32, 32), 2);
+        let white = |x: u32, y: u32| fb.get_pixel(x, y) == Some(Color::WHITE);
+        assert!(white(2, 2) && white(9, 9));
+        assert!(!white(1, 2) && !white(10, 2) && !white(2, 10));
+        // The outline is as thick as the scale, around the 12 x 12 box.
+        assert!(white(16, 16) && white(17, 17) && white(16, 27));
+        assert!(!white(18, 18), "hollow");
+    }
+
+    #[test]
+    fn scaled_text_pictures_are_laid_out_at_presentation_size() {
+        // "I" at (2, 1): its cell is 8 x 8 at scale 1 and 16 x 16 at (4, 2)
+        // at scale 2, drawn glyph by glyph there, not enlarged afterwards.
+        let mut pictures = Pictures::new();
+        let text = expand("I", |_, _| None);
+        show(&mut pictures, 1, PictureSource::Text(text), at(2, 1));
+        let ink = |fb: &FrameBuffer| {
+            let lit: Vec<(u32, u32)> = (0..fb.height)
+                .flat_map(|y| (0..fb.width).map(move |x| (x, y)))
+                .filter(|&(x, y)| fb.get_pixel(x, y) == Some(PICTURE_TEXT))
+                .collect();
+            let bound = |pick: fn(&(u32, u32)) -> u32| {
+                (
+                    lit.iter().map(pick).min().unwrap(),
+                    lit.iter().map(pick).max().unwrap(),
+                )
+            };
+            (bound(|p| p.0), bound(|p| p.1))
+        };
+        let one = render_scaled(&pictures, &HashMap::new(), &HashMap::new(), (32, 32), 1);
+        let two = render_scaled(&pictures, &HashMap::new(), &HashMap::new(), (32, 32), 2);
+        let (x1, y1) = ink(&one);
+        let (x2, y2) = ink(&two);
+        assert!(x1.0 >= 2 && x1.1 < 10 && y1.0 >= 1 && y1.1 < 9);
+        assert!(x2.0 >= 4 && x2.1 < 20 && y2.0 >= 2 && y2.1 < 18);
+        assert!(x2.1 - x2.0 > x1.1 - x1.0, "wider glyph, not just moved");
+        assert!(y2.1 - y2.0 > y1.1 - y1.0, "taller glyph, not just moved");
+    }
+
+    #[test]
+    fn scaled_text_pictures_anchor_by_their_scaled_size() {
+        // Right-anchored at 8: the 8-pixel cell ends at 8 on a 1x surface,
+        // the 16-pixel one at 16 on a 2x surface.
+        let mut pictures = Pictures::new();
+        let text = expand("I", |_, _| None);
+        let change = PictureChange {
+            anchor: Some(Anchor::TopRight),
+            ..at(8, 0)
+        };
+        show(&mut pictures, 1, PictureSource::Text(text), change);
+        let fb = render_scaled(&pictures, &HashMap::new(), &HashMap::new(), (32, 16), 2);
+        let lit = |x0: u32, x1: u32| {
+            (x0..x1).any(|x| (0..16).any(|y| fb.get_pixel(x, y) == Some(PICTURE_TEXT)))
+        };
+        assert!(lit(0, 16));
+        assert!(!lit(16, 32));
     }
 
     #[test]

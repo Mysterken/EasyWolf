@@ -26,8 +26,8 @@ use crate::parallel::{
 };
 use crate::player::Player;
 use crate::random::{RandomSource, SeededRandom};
-use crate::system_info::{NO_CHOICE_CURSOR, SYSTEM_CHOICE_CURSOR};
-use crate::variables::{Comparison, EventScope, VariableStore};
+use crate::system_info::{NO_CHOICE_CURSOR, SYSTEM_CHOICE_CURSOR, SYSTEM_MESSAGE_SHOWING};
+use crate::variables::{Comparison, EventScope, HeroFields, HeroWrite, VariableStore};
 
 /// `trigger_type` of events started by the confirm button.
 pub const TRIGGER_ACTION_KEY: u8 = 0;
@@ -702,6 +702,7 @@ impl EventRunner {
         collision: &MapCollision<'_>,
     ) -> Option<InterpreterSignal> {
         self.sync_actors(events);
+        self.sync_hero_variables(player);
         self.apply_step_units(player);
         self.world.map_info = self.map_info(player, events, collision);
         let previous_directions = self.directions.codes();
@@ -742,6 +743,7 @@ impl EventRunner {
             control
         };
         let signal = self.run_main_event(main_control, player, events);
+        self.update_message_showing();
         self.apply_erase_requests(events);
         self.apply_character_effects(events);
         self.apply_character_changes(player, events, collision);
@@ -770,6 +772,7 @@ impl EventRunner {
             self.interpreter.answer_prompt(control, &self.world);
         }
         self.world.routes_running = self.routes_running(events);
+        self.update_message_showing();
         // The choice window's cursor row, or -1 without one.
         let cursor = self
             .interpreter
@@ -793,6 +796,17 @@ impl EventRunner {
         } else {
             background.or(signal)
         }
+    }
+
+    /// Sets system variable 12 "Message Showing?" from the open
+    /// windows: Game.exe reads it live, so the parallel events
+    /// see a window from the tick it opens until the tick it closes.
+    fn update_message_showing(&mut self) {
+        let showing = self.interpreter.has_prompt() || self.interpreter.message().is_some();
+        self.world
+            .variables
+            .system
+            .insert(SYSTEM_MESSAGE_SHOWING, i32::from(showing));
     }
 
     /// Runs the main event, or starts one: the first marked or autorun map
@@ -1201,6 +1215,7 @@ impl EventRunner {
         events: &[WolfMapEvent],
         map: &MapCollision<'_>,
     ) {
+        self.apply_hero_writes(player);
         for request in std::mem::take(&mut self.world.character_changes) {
             let index = match request.target {
                 RouteTarget::Hero => None,
@@ -1223,6 +1238,33 @@ impl EventRunner {
                     change_settings(actor, request.change);
                     change_body(&mut actor.body, request.change);
                 }
+            }
+        }
+        self.sync_hero_variables(player);
+    }
+
+    /// Shows the player's fields to the character variables
+    /// (`9180000..=9180009`).
+    fn sync_hero_variables(&mut self, player: &Player) {
+        let position = player.position();
+        self.world.variables.hero = HeroFields {
+            tile: (player.tile_x, player.tile_y),
+            position: (position.x, position.y),
+            height: self.hero.height,
+            facing: i32::from(player.facing as u8),
+            pixel: player.pixel,
+        };
+    }
+
+    /// Applies the writes events made to the hero's character variables:
+    /// the facing, and the pixel offset set as it is (not moved to, as
+    /// command 290's pixel movement does).
+    fn apply_hero_writes(&mut self, player: &mut Player) {
+        for write in self.world.variables.take_hero_writes() {
+            match write {
+                HeroWrite::Facing(facing) => player.facing = facing,
+                HeroWrite::PixelX(x) => player.pixel.0 = x,
+                HeroWrite::PixelY(y) => player.pixel.1 = y,
             }
         }
     }
@@ -3059,6 +3101,86 @@ mod tests {
         hold_for(&mut runner, &mut player, left, &[], &world, 2);
         assert!(!runner.is_busy() && player.is_moving);
         assert_eq!(v(&runner, 0), 11);
+    }
+
+    #[test]
+    fn system_variable_12_follows_the_open_message() {
+        // "Message Showing?" is 1 from the tick a message opens
+        // until the tick it closes, and "Event Active?" holds meanwhile.
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let mut runner = runner_with(&[]);
+        let events = [visible(test_event(
+            3,
+            4,
+            5,
+            TRIGGER_ACTION_KEY,
+            vec![message("Hi")],
+        ))];
+        let mut player = Player::new(4, 4);
+        let (none, confirm) = (held(None, false), held(None, true));
+        let showing = |runner: &EventRunner| runner.world.variables.system_var(12);
+
+        runner.tick(&mut player, &none, &events, &world);
+        assert_eq!(showing(&runner), 0);
+        runner.tick(&mut player, &confirm, &events, &world);
+        assert_eq!(
+            runner.tick(&mut player, &none, &events, &world),
+            shown("Hi")
+        );
+        assert_eq!(showing(&runner), 1, "the tick the message opens");
+        runner.tick(&mut player, &none, &events, &world);
+        assert_eq!(showing(&runner), 1);
+        assert_eq!(runner.world.variables.system_var(13), 1);
+        // The press closes the window within its tick.
+        runner.tick(&mut player, &confirm, &events, &world);
+        assert_eq!(showing(&runner), 0, "the tick the window closes");
+        runner.tick(&mut player, &none, &events, &world);
+        runner.tick(&mut player, &none, &events, &world);
+        assert!(!runner.is_busy());
+        assert_eq!(
+            (showing(&runner), runner.world.variables.system_var(13)),
+            (0, 0)
+        );
+    }
+
+    #[test]
+    fn character_variables_move_the_hero() {
+        // Sample Game CE 39 turns the hero by writing 9180006 and clears its
+        // pixel offset through 9180007; the hero's fields read back.
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let mut runner = runner_with(&[]);
+        let events = [visible(test_event(
+            3,
+            4,
+            5,
+            TRIGGER_ACTION_KEY,
+            vec![
+                command(121, &[9_180_006, 6, 0, 0]),
+                command(121, &[9_180_007, 1, 0, 0]),
+                command(121, &[9_180_008, -1, 0, 0]),
+                command(121, &[2_000_005, 9_180_000, 0, 0]),
+                command(121, &[2_000_006, 9_180_001, 0, 0]),
+                command(121, &[2_000_007, 9_180_006, 0, 0]),
+                command(121, &[2_000_008, 9_180_007, 0, 0]),
+            ],
+        ))];
+        let mut player = Player::new(4, 4);
+        let (none, confirm) = (held(None, false), held(None, true));
+        runner.tick(&mut player, &confirm, &events, &world);
+        for _ in 0..3 {
+            runner.tick(&mut player, &none, &events, &world);
+        }
+        assert!(!runner.is_busy());
+        assert_eq!((v(&runner, 5), v(&runner, 6)), (4, 4), "the hero's tile");
+        assert_eq!((v(&runner, 7), v(&runner, 8)), (6, 1), "read back at once");
+        assert_eq!(player.facing, Direction::Right);
+        assert_eq!(player.pixel, (1, -1));
+        // The fields follow the player on.
+        player.facing = Direction::Up;
+        runner.tick(&mut player, &none, &events, &world);
+        assert_eq!(runner.world.variables.hero.facing, 8);
     }
 
     #[test]

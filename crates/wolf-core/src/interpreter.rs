@@ -48,7 +48,7 @@ use crate::input::{DirectionCodes, DirectionState, HeldFrames, InputSnapshot, Wa
 use crate::key_input::KeyInput;
 use crate::key_permissions::{KeyMask, KeyPermissions};
 use crate::map_info::{CharacterLookup, MapInfo};
-use crate::message::{ShownMessage, Typewriter, display_text_with};
+use crate::message::{ShownMessage, Typewriter, display_lines_with};
 use crate::parallel::NO_MAP_EVENT;
 use crate::party::Party;
 use crate::picture::{
@@ -67,7 +67,7 @@ use crate::system_info::{
     SYSTEM_CHOICE_CANCEL_SE, SYSTEM_CHOICE_CONFIRM_SE, SYSTEM_CHOICE_CURSOR_SE,
     SYSTEM_MESSAGE_SPEED, SYSTEM_RUBY_FONT_SIZE, is_read_only_system,
 };
-use crate::text_codes::{ExpandedText, expand, expand_regex_values, expand_values};
+use crate::text_codes::{Align, ExpandedText, expand, expand_regex_values, expand_values};
 use crate::transition::{ScreenTransition, TRANSITION_IMAGE_TYPE, Transition};
 use crate::variables::{
     COMMON_SELF_STRINGS, CommonSelf, CommonSelves, Comparison, EventScope, SYSTEM_BGM_PITCH,
@@ -926,12 +926,12 @@ impl Scope<'_> {
     }
 
     /// `raw` as message text: its face line dropped and its text codes
-    /// expanded ([`Self::value`]).
-    fn text(&self, raw: &str, dbs: &Databases) -> String {
-        display_text_with(raw, |name, arg| self.value(dbs, name, arg))
+    /// expanded ([`Self::value`]), a line's alignment kept.
+    fn text_lines(&self, raw: &str, dbs: &Databases) -> ExpandedText {
+        display_lines_with(raw, |name, arg| self.value(dbs, name, arg))
     }
 
-    /// [`Self::text`] with its expanded lines, as the message window shows
+    /// [`Self::text_lines`] as the message window shows
     /// it.
     /// The window's typewriter takes system variable 9 as it opens, its rubies system variable 23.
     fn message(
@@ -2146,7 +2146,9 @@ fn skip_block(commands: &[EventCommand], opener: usize) -> usize {
 /// nibble) and the cancel rule (high nibble); `str_args` the choice texts.
 /// Choices whose text is empty once substituted are hidden ("If the string is
 /// blank, it won't be displayed in the choices", Sample Game "Cook"); `None`
-/// when none is left. Alignment tags (`<C>`, `<L>`, `<R>`) are dropped.
+/// when none is left. A choice keeps the alignment of its first line as a
+/// `<C>` or `<R>` tag (left is the default): the window places the row
+/// by it.
 fn choice_prompt(
     command: &EventCommand,
     at: usize,
@@ -2157,9 +2159,14 @@ fn choice_prompt(
     let count = usize::try_from(header & 0x0F).unwrap_or(0);
     let (mut options, mut cases) = (Vec::new(), Vec::new());
     for (case, raw) in (FIRST_CHOICE_CASE..).zip(command.str_args.iter().take(count)) {
-        let text = scope.text(raw.as_str(), dbs);
+        let expanded = scope.text_lines(raw.as_str(), dbs);
+        let text = expanded.plain();
         if !text.is_empty() {
-            options.push(text);
+            options.push(match expanded.lines.first().map(|line| line.align) {
+                Some(Align::Center) => format!("<C>{text}"),
+                Some(Align::Right) => format!("<R>{text}"),
+                _ => text,
+            });
             cases.push(case);
         }
     }
@@ -5318,7 +5325,11 @@ mod tests {
         let options = interpreter.choices().map(|p| p.options.clone());
         assert_eq!(
             options,
-            Some(vec!["Start".into(), "Continue".into(), "Quit".into()])
+            Some(vec![
+                "<C>Start".into(),
+                "<C>Continue".into(),
+                "<C>Quit".into()
+            ])
         );
         assert_eq!(interpreter.resume(CANCEL, &mut vars), None);
         assert!(interpreter.choices().is_some());
@@ -5497,6 +5508,29 @@ mod tests {
         );
         // The cancel picks the second choice, "Do nothing".
         assert_eq!(interpreter.resume(NONE, &mut world), shown("Bye"));
+    }
+
+    #[test]
+    fn choices_keep_their_alignment_tags() {
+        // The Title menu's "<C>Start" rows: the window places a row
+        // by its tag, so the choice keeps it; left is the default and stays
+        // untagged. A tag over blank text is still blank.
+        let prompt = [
+            choices(0x04, &["<C>Start", "<R>Quit", "<L>Load", "<C>"]),
+            command(401, &[2]),
+            command(499, &[]),
+        ];
+        let (mut interpreter, mut vars) = run(&prompt);
+        interpreter.resume(NONE, &mut vars);
+        let options = interpreter.choices().map(|p| p.options.clone());
+        assert_eq!(
+            options,
+            Some(vec![
+                "<C>Start".to_owned(),
+                "<R>Quit".to_owned(),
+                "Load".to_owned()
+            ])
+        );
     }
 
     #[test]
