@@ -448,11 +448,12 @@ impl FontEngine {
             .saturating_sub(raster.ymin)
             .saturating_sub(to_i32_usize(raster.height));
         for (index, &coverage) in raster.coverage.iter().enumerate() {
-            let coverage = match (coverage, smooth) {
-                (0, _) => continue,
-                (_, true) => coverage,
-                (c, false) if c >= 128 => u8::MAX,
-                (_, false) => continue,
+            let coverage = match (coverage, smooth, grow > 0) {
+                (0, _, _) => continue,
+                (_, true, _) => coverage,
+                (_, false, true) => u8::MAX,
+                (c, false, false) if c >= 64 => u8::MAX,
+                (_, false, false) => continue,
             };
             let (col, row) = (index % raster.width, index / raster.width);
             let alpha = (u32::from(coverage) * u32::from(color.a) + 127) / 255;

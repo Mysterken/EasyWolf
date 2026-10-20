@@ -31,6 +31,7 @@ use wolf_core::picture::{
 use wolf_core::text_codes::{ExpandedText, InlineImage};
 
 use crate::color::Color;
+use crate::dialog::WindowSkin;
 use crate::font_engine::FontEngine;
 use crate::framebuffer::FrameBuffer;
 use crate::text_layout::{TextLayout, layout_with_images, layout_with_images_scaled};
@@ -431,9 +432,18 @@ fn draw_text_box(
         a: paint.opacity,
         ..paint.tinted(PICTURE_TEXT)
     };
+    let skin = WindowSkin::default();
     for glyph in &laid_out.glyphs {
         let at = (x.saturating_add(glyph.x), y.saturating_add(glyph.y));
-        let paint = fonts.paint_for(&glyph.style, color);
+        let face = if glyph.style.font_color == 0 {
+            color
+        } else {
+            Color {
+                a: paint.opacity,
+                ..paint.tinted(skin.text_color(glyph.style.font_color))
+            }
+        };
+        let paint = fonts.paint_for(&glyph.style, face);
         fonts.draw_glyph_painted(dest, at, glyph.font, glyph.c, glyph.size, &paint);
     }
     for ruby in &laid_out.rubies {

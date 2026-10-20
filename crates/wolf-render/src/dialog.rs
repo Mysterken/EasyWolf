@@ -78,7 +78,7 @@ pub const MIN_LINES: u32 = 3;
 pub const MESSAGE_TEXT_WIDTH: u32 = 284;
 /// Where the text starts in the message picture, from its left and top,
 /// before the presentation scale.
-pub const MESSAGE_TEXT_INSET: (u32, u32) = (8, 6);
+pub const MESSAGE_TEXT_INSET: (u32, u32) = (0, 2);
 /// The text's distance from the screen's bottom while system variable 2 is
 /// -1, before the presentation scale: the 68-pixel picture less the inset.
 pub const MESSAGE_TEXT_FROM_BOTTOM: u32 = 62;
@@ -2214,9 +2214,9 @@ mod tests {
 
     #[test]
     fn message_text_starts_at_system_variables_1_and_2() {
-        // CE 63 of the Sample Game: Sys 1 = 20, Sys 2 = 172 at 2x are the
-        // message picture's corner; the text is 16 and 12 pixels inside it
-        // and 568 wide.
+        // CE 63 of the Sample Game: Sys 1 = 20, Sys 2 = 172 at 2x already
+        // include the picture's margins, so the text starts at (40, 348), 568
+        // wide, its first glyph row at 349.
         let fonts = vector_fonts();
         let anchored = |raw: &str, x, y| {
             let origin = MessageOrigin { x, y };
@@ -2224,7 +2224,7 @@ mod tests {
         };
         let set = anchored("a", 20, 172);
         let (text_x, text_y) = (set.x + 12, set.y + 12 + 1);
-        assert_eq!((text_x, text_y, set.width - 24), (56, 356, 568));
+        assert_eq!((text_x, text_y, set.width - 24), (40, 348, 568));
         // -1 centers the text and puts it 124 pixels above the bottom.
         let unset = anchored("a", -1, -1);
         assert_eq!((unset.x + 12, unset.y + 13), (36, 356));

@@ -3041,9 +3041,17 @@ fn apply_database_operation(
                         scope.set_int(dest, result);
                     }
                 }
-                Some(DbCell::Str(cell)) if op == 0 => {
-                    scope.set_string(dest, &cell);
-                }
+                Some(DbCell::Str(cell)) => match op {
+                    0 => {
+                        scope.set_string(dest, &cell);
+                    }
+                    1 => {
+                        let mut current = scope.get_string(dest).unwrap_or_default();
+                        current.push_str(&cell);
+                        scope.set_string(dest, &current);
+                    }
+                    _ => {}
+                },
                 _ => {}
             }
         }
@@ -6563,6 +6571,12 @@ mod tests {
         };
         world = run_to_end(&[write, append, read_row_0], world);
         assert_eq!(world.variables.string(1), "Bread Roll");
+        // Reading with op 1 appends the cell to the variable (Sample Game CE 185
+        // appends an ally's title to its name).
+        let mut append_read = command(250, &[2, 1, 0, 0x51210, 3_000_001]);
+        append_read.str_args = ["", "Items", "", "Item Name"].map(WolfString::new).to_vec();
+        let world = run_to_end(&[append_read], world);
+        assert_eq!(world.variables.string(1), "Bread RollHerb");
         // Not loaded (system database) or undecoded flags: nothing happens.
         let mut system = owned(17, 0, 5);
         system.int_args[3] = 0x51100;
