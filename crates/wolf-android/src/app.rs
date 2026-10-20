@@ -20,6 +20,7 @@ use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowAttributes, WindowId};
 use wolf_host::{EngineHost, EntryKey};
 
+use crate::audio::AudioControl;
 use crate::hud::draw_hud;
 use crate::input::TouchTracker;
 use crate::scaler::blit_framebuffer;
@@ -102,6 +103,8 @@ pub struct MobileApp {
     back_held: bool,
     timestep: FixedTimestep,
     presenter: Option<Presenter>,
+    /// Pauses the host's audio while the activity is in the background.
+    audio: AudioControl,
 }
 
 impl MobileApp {
@@ -116,7 +119,13 @@ impl MobileApp {
             back_held: false,
             timestep: FixedTimestep::new(fps, Instant::now()),
             presenter: None,
+            audio: AudioControl::default(),
         }
+    }
+
+    /// Pauses `audio` on `Suspended` and resumes it on `Resumed`.
+    pub fn set_audio_control(&mut self, audio: AudioControl) {
+        self.audio = audio;
     }
 
     pub fn host(&self) -> &EngineHost {
@@ -210,6 +219,7 @@ impl MobileApp {
         self.back_held = false;
         self.host.set_window_active(false);
         self.host.input = wolf_core::InputSnapshot::default();
+        self.audio.pause();
     }
 
     fn resume(&mut self, window: Arc<Window>) -> Result<(), softbuffer::SoftBufferError> {
@@ -222,6 +232,7 @@ impl MobileApp {
             .set_ime_allowed(self.host.text_entry.is_some());
         self.presenter = Some(presenter);
         self.host.set_window_active(true);
+        self.audio.resume();
         self.timestep.reset(Instant::now());
         Ok(())
     }

@@ -8,9 +8,11 @@
 //! lifecycle logic run under `cargo test`.
 
 pub mod app;
+pub mod audio;
 pub mod files;
 pub mod hud;
 pub mod input;
+pub mod midi;
 pub mod scaler;
 pub mod text_entry;
 pub mod timestep;
@@ -27,6 +29,7 @@ mod entry {
     use wolf_host::{AssetLoader, EngineHost, GameFiles};
 
     use crate::app::MobileApp;
+    use crate::audio::AndroidAudio;
     use crate::files::{ApkFiles, DirFiles, GameFolder, find_sideloaded_data, font_files_in};
 
     /// The game's files: a sideloaded `Data` folder, else the APK's assets;
@@ -48,9 +51,12 @@ mod entry {
 
     pub fn run(app: AndroidApp) -> Result<(), Box<dyn Error>> {
         let (files, data_dir) = find_game(&app);
+        let audio = AndroidAudio::new(files.clone(), data_dir.as_deref());
+        let audio_control = audio.control();
         let loaded = AssetLoader::load_from(files);
         let fps = loaded.fps;
         let mut host = EngineHost::new(loaded);
+        host.set_audio(Box::new(audio));
         // Saves live in the app's private storage, whatever the game's source.
         if let Some(dir) = app.internal_data_path() {
             host.set_game_folder(Rc::new(GameFolder::new(dir)));
@@ -68,6 +74,7 @@ mod entry {
         host.events.world.random = wolf_core::SeededRandom::new(seed);
 
         let mut mobile = MobileApp::new(host, fps);
+        mobile.set_audio_control(audio_control);
         let event_loop = EventLoop::builder().with_android_app(app).build()?;
         event_loop.run_app(&mut mobile)?;
         Ok(())
