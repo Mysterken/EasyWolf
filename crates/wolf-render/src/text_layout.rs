@@ -542,9 +542,16 @@ fn apply_format(fonts: &FontEngine, code: &FormatCode, pen: &mut Pen) {
                 fonts.scaled_layout_size((pen.font / pen.scale).saturating_add(delta), pen.scale);
             pen.line_height = pen.line_height.max(pen.font);
         }
-        FormatCode::Border(on) => pen.style.border_width = u8::from(on),
+        FormatCode::Border(on) => {
+            pen.style.border_width = if on {
+                u8::try_from(pen.scale).unwrap_or(1).min(MAX_BORDER_WIDTH)
+            } else {
+                0
+            };
+        }
         FormatCode::BorderWidth(width) => {
-            pen.style.border_width = u8::try_from(width.clamp(0, i32::from(MAX_BORDER_WIDTH)))
+            let scaled = width.saturating_mul(pen.scale);
+            pen.style.border_width = u8::try_from(scaled.clamp(0, i32::from(MAX_BORDER_WIDTH)))
                 .unwrap_or(MAX_BORDER_WIDTH);
         }
         FormatCode::Color(row) => pen.style.font_color = row,
