@@ -2219,6 +2219,188 @@ mod tests {
         );
     }
 
+    /// The static `Command 101` messages of the Sample Game's maps and
+    /// common events with their places; the ones with variable codes are
+    /// left out.
+    fn static_dialogues(dir: &std::path::Path) -> Vec<(String, String)> {
+        use wolf_parsers::{WolfCommonEventData, WolfMap};
+        let dynamic = [
+            "\\v[", "\\s[", "\\cself[", "\\cdb[", "\\udb[", "\\sdb[", "\\sys[", "\\self[",
+        ];
+        let mut found = Vec::new();
+        let mut keep = |place: String, command: &EventCommand| {
+            let raw = command.str_args.first().map_or("", |s| s.as_str());
+            if command.command_type == 101 && !dynamic.iter().any(|code| raw.contains(code)) {
+                found.push((place, raw.to_owned()));
+            }
+        };
+        let mut maps: Vec<_> = std::fs::read_dir(dir.join("MapData"))
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("mps"))
+            })
+            .collect();
+        maps.sort();
+        for path in maps {
+            let map = WolfMap::from_bytes(&std::fs::read(&path).unwrap()).unwrap();
+            let file = path.file_name().unwrap().to_string_lossy().into_owned();
+            for event in &map.events {
+                for (p, page) in event.pages.iter().enumerate() {
+                    for (c, command) in page.commands.iter().enumerate() {
+                        keep(
+                            format!("{file} event {} page {p} command {c}", event.id),
+                            command,
+                        );
+                    }
+                }
+            }
+        }
+        let common = std::fs::read(dir.join("BasicData/CommonEvent.dat")).unwrap();
+        for event in WolfCommonEventData::from_bytes(&common).unwrap().events {
+            for (c, command) in event.commands.iter().enumerate() {
+                keep(format!("CE {} command {c}", event.id), command);
+            }
+        }
+        found
+    }
+
+    /// Where the Sample Game's dialogue text starts (system variables 1 and
+    /// 2, 20 and 172 on the 320 x 240 screen).
+    const SAMPLE_MESSAGE_ORIGIN: wolf_render::MessageOrigin =
+        wolf_render::MessageOrigin { x: 20, y: 172 };
+
+    /// The first and last column of the dialogue's text (`x` in 24..616)
+    /// whose pixels in rows `top..bottom` are bright text, not window.
+    fn text_ink(frame: &wolf_render::FrameBuffer, top: u32, bottom: u32) -> Option<(u32, u32)> {
+        let bright = |x: u32| {
+            (top..bottom).any(|y| {
+                frame
+                    .get_pixel(x, y)
+                    .is_some_and(|c| u32::from(c.r) + u32::from(c.g) + u32::from(c.b) > 3 * 200)
+            })
+        };
+        let columns: Vec<u32> = (24..616).filter(|&x| bright(x)).collect();
+        Some((*columns.first()?, *columns.last()?))
+    }
+
+    #[test]
+    fn sample_game_static_dialogues_do_not_wrap_past_author_newlines() {
+        // every fixed message of the game fits the 584-pixel text
+        // width without wrapping past its own line breaks, in glyphs the
+        // host fonts cover, and the Voice Synth Witch's longest line ends
+        // just short of the dialogue's right border.
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.targets/wolf_game/Data");
+        if !dir.is_dir() {
+            eprintln!("skipped: {} not found", dir.display());
+            return;
+        }
+        let mut host = desktop_host(load_from(Some(&dir)), Some(&dir));
+        load_fonts(&mut host, Some(&dir));
+        host.use_high_res_ui();
+        let segoe = host.fonts.borrow().font_name(0) == Some("Segoe UI");
+        let messages = static_dialogues(&dir);
+        assert!(messages.len() > 150, "{} messages", messages.len());
+        {
+            let mut fonts = host.fonts.borrow_mut();
+            fonts.set_base_size(12);
+            let mut wrapped = Vec::new();
+            let mut uncovered = Vec::new();
+            for (place, raw) in &messages {
+                let text = wolf_core::text_codes::expand(raw, |_, _| None);
+                let layout = wolf_render::DialogLayout::anchored(
+                    &fonts,
+                    (640, 480),
+                    &text,
+                    |_| None,
+                    (2, SAMPLE_MESSAGE_ORIGIN),
+                )
+                .unwrap_or_else(|| panic!("{place} does not fit the screen"));
+                if layout.lines.len() > raw.split('\n').count() {
+                    wrapped.push(format!("{place}: {:?}", layout.lines));
+                }
+                if segoe {
+                    uncovered.extend(fonts.uncovered_chars(&text.plain()));
+                }
+            }
+            assert!(wrapped.is_empty(), "wrapped past a newline: {wrapped:#?}");
+            assert!(uncovered.is_empty(), "no glyph for {uncovered:?}");
+        }
+
+        // The Voice Synth Witch (SampleMapA event 23, command 12 is the
+        // English branch's second message).
+        host.transfer(1, 15, 21).unwrap();
+        settle_boot(&mut host);
+        host.player.warp(23, 26);
+        host.player.facing = Direction::Up;
+        for _ in 0..10 {
+            if host.events.interpreter.choices().is_some() {
+                break;
+            }
+            press_action(&mut host);
+        }
+        type_out(&mut host);
+        host.input = InputSnapshot {
+            down: true,
+            ..InputSnapshot::default()
+        };
+        host.step();
+        host.input = InputSnapshot::default();
+        host.step();
+        let mut shown = None;
+        for _ in 0..20 {
+            press_action(&mut host);
+            if host
+                .events
+                .message()
+                .is_some_and(|m| m.contains("make any sound"))
+            {
+                shown = Some(());
+                break;
+            }
+        }
+        assert!(shown.is_some(), "the witch's second message");
+        type_out(&mut host);
+        host.render();
+        let message = host.events.shown_message().unwrap().lines.clone();
+        let fonts = host.fonts.borrow();
+        let layout = wolf_render::DialogLayout::anchored(
+            &fonts,
+            (640, 480),
+            &message,
+            |_| None,
+            (2, SAMPLE_MESSAGE_ORIGIN),
+        )
+        .unwrap();
+        assert_eq!(layout.lines.len(), 3, "{:?}", layout.lines);
+        let line = "make any sound. I'm sorry if you didn't hear anything.";
+        assert_eq!(layout.lines[2], line);
+        let width = fonts.text_width(0, line, 24);
+        assert!(width <= 584, "{width}px");
+        let system = wolf_host::FontLibrary::system();
+        let semibold = match (
+            system.find("Segoe UI"),
+            system.find_with_weight("Segoe UI", wolf_host::fonts::DEFAULT_UI_FONT_WEIGHT),
+        ) {
+            (Some(regular), Some(semibold)) => regular.bytes != semibold.bytes,
+            _ => false,
+        };
+        if semibold {
+            assert_eq!(width, 576);
+            let rows = layout.text.glyphs.iter().map(|g| g.y).max().unwrap();
+            let top = u32::try_from(i64::from(layout.y) + 12 + 1 + i64::from(rows)).unwrap();
+            let (first, last) =
+                text_ink(host.presentation(), top, top + 24).expect("line 3 has visible ink");
+            assert!((40..=44).contains(&first), "ink starts at {first}");
+            assert!((610..=615).contains(&last), "ink ends at {last}");
+        }
+        assert!(host.missing_pictures().is_empty());
+        assert!(host.missing_images().is_empty());
+    }
+
     #[test]
     fn sample_game_allies_hp_recovers_to_full_at_boot() {
         let Some(mut host) = sample_host() else {

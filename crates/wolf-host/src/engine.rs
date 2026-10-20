@@ -855,6 +855,16 @@ impl EngineHost {
         self.font_names.get(slot).map_or("", String::as_str)
     }
 
+    /// The picture files that failed to load.
+    pub fn missing_pictures(&self) -> &HashSet<String> {
+        &self.missing_pictures
+    }
+
+    /// The icons and text images that failed to load.
+    pub fn missing_images(&self) -> &HashSet<InlineImage> {
+        &self.missing_images
+    }
+
     /// Sets system variable 111 "Window Active?", which events cannot write.
     pub fn set_window_active(&mut self, active: bool) {
         self.events
