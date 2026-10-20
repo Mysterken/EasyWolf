@@ -6,8 +6,10 @@
 //! calls [`WebGame::start`]. From then on `requestAnimationFrame` ticks the
 //! game at its own rate ([`clock::TickClock`]), each frame is copied to the
 //! canvas ([`canvas::CanvasPresenter`]), and `keydown` / `keyup` on the
-//! window drive the game keys ([`input::KeyMap`]) and the input box. The
-//! page's touch gamepad presses buttons through [`WebRunner::touch`], and
+//! window drive the game keys ([`input::KeyMap`]) and the input box. While
+//! the input box is open a hidden `<input>` takes the focus, so IME
+//! composition works and touch screens raise their on-screen keyboard
+//! ([`input::input_event_edit`]). The page's touch gamepad presses buttons through [`WebRunner::touch`], and
 //! connected gamepads are polled on every frame that runs ticks
 //! ([`input::gamepad_snapshot`]).
 //!
@@ -34,17 +36,19 @@ use std::rc::Rc;
 
 use wasm_bindgen::prelude::*;
 use web_sys::{
-    Document, Event, Gamepad, GamepadButton, GamepadMappingType, HtmlCanvasElement, KeyboardEvent,
-    Navigator, Window,
+    CompositionEvent, Document, Event, Gamepad, GamepadButton, GamepadMappingType,
+    HtmlCanvasElement, HtmlInputElement, InputEvent, KeyboardEvent, Navigator, Window,
 };
 use wolf_core::{InputSnapshot, SeededRandom};
-use wolf_host::{AssetLoader, EngineHost, GameFiles, MemoryFiles};
+use wolf_host::{AssetLoader, EngineHost, EntryKey, GameFiles, MemoryFiles};
 
 use crate::audio::WebAudio;
 use crate::canvas::CanvasPresenter;
 use crate::clock::TickClock;
 use crate::folder::{LocalStorage, WebFolder};
-use crate::input::{KeyMap, either, entry_key, gamepad_snapshot};
+use crate::input::{
+    KeyMap, composition_end_edit, either, entry_key, gamepad_snapshot, input_event_edit,
+};
 
 /// The game before it starts: the `Data` folder as the page fetched it.
 #[wasm_bindgen]
@@ -141,12 +145,16 @@ impl WebGame {
         let mut presenter = CanvasPresenter::new(canvas, shown.width, shown.height)?;
         presenter.present(shown)?;
         presenter.canvas().focus()?;
+        let ime_input = ime_input(&document)?;
         let runner = Rc::new(RefCell::new(Runner {
             host,
             keys: KeyMap::new(),
             clock: TickClock::new(fps),
             presenter,
             document,
+            ime_input,
+            composing: false,
+            entry_open: false,
             navigator: window.navigator(),
             audio: web_audio.clone(),
         }));
@@ -175,6 +183,21 @@ impl WebRunner {
     pub fn touch(&self, button: &str, pressed: bool) -> bool {
         self.audio.resume();
         self.runner.borrow_mut().keys.touch(button, pressed)
+    }
+
+    /// Applies a touch button of the input box (`submit`, `cancel`,
+    /// `backspace`), which a touch screen's keyboard may lack; false for a
+    /// name it does not have.
+    pub fn text_entry_action(&self, action: &str) -> bool {
+        let key = match action {
+            "submit" => EntryKey::Submit,
+            "cancel" => EntryKey::Cancel,
+            "backspace" => EntryKey::Backspace,
+            _ => return false,
+        };
+        self.audio.resume();
+        self.runner.borrow_mut().host.text_entry_key(key);
+        true
     }
 
     /// Plays MIDI music through the SoundFont (`.sf2`) `bytes`; a track
@@ -210,6 +233,12 @@ struct Runner {
     clock: TickClock,
     presenter: CanvasPresenter,
     document: Document,
+    /// The hidden `<input>` that has the focus while the input box is open.
+    ime_input: HtmlInputElement,
+    /// An IME composition is in flight in `ime_input`.
+    composing: bool,
+    /// The page shows the input box as open (see [`Self::sync_text_entry`]).
+    entry_open: bool,
     navigator: Navigator,
     audio: WebAudio,
 }
@@ -219,21 +248,19 @@ impl Runner {
     /// and presents the frame if any ran; MIDI music is rendered ahead
     /// every frame.
     fn frame(&mut self, now: f64) {
+        // A key or touch button may have closed the box since the last frame.
+        self.sync_text_entry();
         let ticks = self.clock.advance(now);
         if ticks == 0 {
             self.audio.pump();
             return;
         }
-        let typing = self.host.text_entry.is_some();
         self.keys.set_gamepad(poll_gamepads(&self.navigator));
         self.host.input = self.keys.snapshot();
         for _ in 0..ticks {
             self.host.step();
         }
-        // An input box opened: keys held until now are let go.
-        if !typing && self.host.text_entry.is_some() {
-            self.keys.release_all();
-        }
+        self.sync_text_entry();
         self.audio.pump();
         self.host.render();
         if let Err(error) = self.presenter.present(self.host.presentation()) {
@@ -241,13 +268,46 @@ impl Runner {
         }
     }
 
+    /// Moves the page along with the input box. Opened: keys held until now
+    /// are let go, the touch gamepad gives way to the box's buttons, and the
+    /// hidden `<input>` takes the focus (which raises a touch screen's
+    /// keyboard). Closed: the canvas has the focus again.
+    fn sync_text_entry(&mut self) {
+        let open = self.host.text_entry.is_some();
+        if open == self.entry_open {
+            return;
+        }
+        self.entry_open = open;
+        self.composing = false;
+        self.ime_input.set_value("");
+        let root = self.document.document_element();
+        if open {
+            self.keys.release_all();
+            if let Some(root) = root {
+                let _ = root.set_attribute("data-text-entry", "");
+            }
+            let _ = self.ime_input.focus();
+        } else {
+            if let Some(root) = root {
+                let _ = root.remove_attribute("data-text-entry");
+            }
+            let _ = self.ime_input.blur();
+            let _ = self.presenter.canvas().focus();
+        }
+    }
+
     /// The input box takes the presses while it is open; releases still
-    /// reach the key map so no key stays held.
+    /// reach the key map so no key stays held. A press the IME is working on
+    /// is left to it: its text arrives with `compositionend`.
     fn key(&mut self, event: &KeyboardEvent, pressed: bool) {
         if pressed {
             self.audio.resume();
         }
-        let bound = if pressed && self.host.text_entry.is_some() {
+        let typing = pressed && self.host.text_entry.is_some();
+        if typing && (event.is_composing() || event.key() == "Process") {
+            return;
+        }
+        let bound = if typing {
             let edit = entry_key(&event.key(), event.repeat());
             let used = edit.is_some();
             if let Some(edit) = edit {
@@ -257,7 +317,9 @@ impl Runner {
         } else {
             self.keys.handle(&event.code(), pressed)
         };
-        if bound && self.owns_keys() {
+        // The hidden `<input>` has the focus while typing; the key must not
+        // reach it as well, or `input` would type it a second time.
+        if bound && (typing || self.owns_keys()) {
             event.prevent_default();
         }
     }
@@ -336,12 +398,92 @@ fn listen(window: &Window, runner: &Rc<RefCell<Runner>>) -> Result<(), JsValue> 
         window.add_event_listener_with_callback(name, listener.as_ref().unchecked_ref())?;
         listener.forget();
     }
+    listen_ime(&runner.borrow().ime_input, runner)?;
     for (name, focused) in [("focus", true), ("blur", false)] {
         let runner = runner.clone();
         let listener = Closure::<dyn FnMut()>::new(move || runner.borrow_mut().focus(focused));
         window.add_event_listener_with_callback(name, listener.as_ref().unchecked_ref())?;
         listener.forget();
     }
+    Ok(())
+}
+
+/// The hidden `<input id="wolf-ime-input">` of the page, or one made here.
+/// It must be rendered (not `display: none`) for touch screens to raise their
+/// keyboard for it, so it is only made invisible.
+fn ime_input(document: &Document) -> Result<HtmlInputElement, JsValue> {
+    if let Some(found) = document.get_element_by_id("wolf-ime-input") {
+        return Ok(found.dyn_into()?);
+    }
+    let input: HtmlInputElement = document.create_element("input")?.dyn_into()?;
+    input.set_id("wolf-ime-input");
+    input.set_type("text");
+    for (name, value) in [
+        ("autocomplete", "off"),
+        ("autocorrect", "off"),
+        ("autocapitalize", "off"),
+        ("spellcheck", "false"),
+        ("enterkeyhint", "done"),
+        ("aria-hidden", "true"),
+        ("tabindex", "-1"),
+        (
+            "style",
+            "position:fixed;left:0;bottom:0;width:1px;height:1px;opacity:0;\
+             pointer-events:none;border:0;padding:0;font-size:16px",
+        ),
+    ] {
+        input.set_attribute(name, value)?;
+    }
+    document.body().ok_or("no body")?.append_child(&input)?;
+    Ok(input)
+}
+
+/// Attaches the composition and `input` listeners of the hidden `<input>`:
+/// what an IME or a touch screen's keyboard types reaches the input box
+/// there. A listener that finds the runner busy (the focus moved inside a
+/// frame) skips its event.
+fn listen_ime(input: &HtmlInputElement, runner: &Rc<RefCell<Runner>>) -> Result<(), JsValue> {
+    let state = runner.clone();
+    let start = Closure::<dyn FnMut(CompositionEvent)>::new(move |_: CompositionEvent| {
+        if let Ok(mut runner) = state.try_borrow_mut() {
+            runner.composing = true;
+        }
+    });
+    input.add_event_listener_with_callback("compositionstart", start.as_ref().unchecked_ref())?;
+    start.forget();
+
+    let state = runner.clone();
+    let end = Closure::<dyn FnMut(CompositionEvent)>::new(move |event: CompositionEvent| {
+        if let Ok(mut runner) = state.try_borrow_mut() {
+            runner.composing = false;
+            if let Some(edit) = composition_end_edit(event.data().as_deref()) {
+                runner.host.text_entry_key(edit);
+            }
+            runner.ime_input.set_value("");
+        }
+    });
+    input.add_event_listener_with_callback("compositionend", end.as_ref().unchecked_ref())?;
+    end.forget();
+
+    let state = runner.clone();
+    let typed = Closure::<dyn FnMut(InputEvent)>::new(move |event: InputEvent| {
+        if let Ok(mut runner) = state.try_borrow_mut() {
+            let edit = input_event_edit(
+                &event.input_type(),
+                event.data().as_deref(),
+                runner.composing,
+            );
+            if let Some(edit) = edit {
+                runner.host.text_entry_key(edit);
+            }
+            // While composing the IME owns the text; clearing it would end it.
+            if !runner.composing {
+                runner.ime_input.set_value("");
+            }
+        }
+    });
+    input.add_event_listener_with_callback("input", typed.as_ref().unchecked_ref())?;
+    typed.forget();
     Ok(())
 }
 

@@ -196,6 +196,36 @@ pub fn entry_key(key: &str, repeat: bool) -> Option<EntryKey> {
     }
 }
 
+/// The edit a DOM `input` event (`inputType`, `data`) makes to the input
+/// box: what a mobile soft keyboard sends instead of key presses. None while
+/// an IME composition is in flight (its text arrives at `compositionend`,
+/// see [`composition_end_edit`]) and for input types the box has no edit for.
+pub fn input_event_edit(
+    input_type: &str,
+    data: Option<&str>,
+    is_composing: bool,
+) -> Option<EntryKey> {
+    if is_composing {
+        return None;
+    }
+    match input_type {
+        "insertText" => data
+            .filter(|text| !text.is_empty())
+            .map(|text| EntryKey::Text(text.to_owned())),
+        "deleteContentBackward" => Some(EntryKey::Backspace),
+        "deleteContentForward" => Some(EntryKey::Delete),
+        "insertLineBreak" | "insertParagraph" => Some(EntryKey::Submit),
+        _ => None,
+    }
+}
+
+/// The edit a DOM `compositionend` event makes: the text the IME committed,
+/// if any.
+pub fn composition_end_edit(data: Option<&str>) -> Option<EntryKey> {
+    data.filter(|text| !text.is_empty())
+        .map(|text| EntryKey::Text(text.to_owned()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -431,5 +461,60 @@ mod tests {
         for named in ["Shift", "F1", "Tab", "Dead", "Unidentified", ""] {
             assert_eq!(entry_key(named, false), None, "{named}");
         }
+    }
+
+    #[test]
+    fn input_event_edit_handles_text_backspace_and_submit() {
+        let typed = |text: &str| Some(EntryKey::Text(text.to_owned()));
+        assert_eq!(
+            input_event_edit("insertText", Some("Taro"), false),
+            typed("Taro")
+        );
+        assert_eq!(input_event_edit("insertText", Some(""), false), None);
+        assert_eq!(input_event_edit("insertText", None, false), None);
+        assert_eq!(
+            input_event_edit("deleteContentBackward", None, false),
+            Some(EntryKey::Backspace)
+        );
+        assert_eq!(
+            input_event_edit("deleteContentForward", None, false),
+            Some(EntryKey::Delete)
+        );
+        for submit in ["insertLineBreak", "insertParagraph"] {
+            assert_eq!(
+                input_event_edit(submit, None, false),
+                Some(EntryKey::Submit),
+                "{submit}"
+            );
+        }
+        assert_eq!(input_event_edit("historyUndo", None, false), None);
+    }
+
+    #[test]
+    fn input_events_wait_for_the_composition_to_end() {
+        for (input_type, data) in [
+            ("insertText", Some("a")),
+            ("insertCompositionText", Some("あ")),
+            ("deleteContentBackward", None),
+            ("deleteContentForward", None),
+            ("insertLineBreak", None),
+            ("insertParagraph", None),
+        ] {
+            assert_eq!(
+                input_event_edit(input_type, data, true),
+                None,
+                "{input_type}"
+            );
+        }
+    }
+
+    #[test]
+    fn composition_end_edit_commits_text() {
+        assert_eq!(
+            composition_end_edit(Some("勇者")),
+            Some(EntryKey::Text("勇者".to_owned()))
+        );
+        assert_eq!(composition_end_edit(Some("")), None);
+        assert_eq!(composition_end_edit(None), None);
     }
 }
