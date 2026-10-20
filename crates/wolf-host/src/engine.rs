@@ -9,8 +9,8 @@ use wolf_core::event::UNKNOWN_MAP_ID;
 use wolf_core::interpreter::TRANSFER_TARGET_HERO;
 use wolf_core::picture::{Metrics, PictureMetrics, PictureSource};
 use wolf_core::system_info::{
-    CHOICE_MARGIN_VERSION, SYSTEM_CHOICE_MARGIN_X, SYSTEM_CHOICE_MARGIN_Y, SYSTEM_CHOICE_WINDOW_X,
-    SYSTEM_CHOICE_WINDOW_Y, SYSTEM_CONTINUE_ICON_X, SYSTEM_CONTINUE_ICON_Y,
+    CHOICE_MARGIN_VERSION, SYSTEM_BASE_FONT_SIZE, SYSTEM_CHOICE_MARGIN_X, SYSTEM_CHOICE_MARGIN_Y,
+    SYSTEM_CHOICE_WINDOW_X, SYSTEM_CHOICE_WINDOW_Y, SYSTEM_CONTINUE_ICON_X, SYSTEM_CONTINUE_ICON_Y,
     SYSTEM_MESSAGE_WINDOW_Y, SYSTEM_SHOW_CHOICE_WINDOW,
 };
 use wolf_core::{
@@ -1000,6 +1000,10 @@ impl EngineHost {
         );
         // Not borrowed from `self`, which the window looks need.
         let font_engine = Rc::clone(&self.fonts);
+        // The windows start their text at system variable 8, not at
+        // `Game.dat`'s base font size.
+        let base_size = u32::try_from(self.system_var(SYSTEM_BASE_FONT_SIZE)).unwrap_or(0);
+        font_engine.borrow_mut().set_base_size(base_size);
         let fonts = font_engine.borrow();
         let look = self.choice_look();
         let placement = self.choice_placement().scaled(scale);
@@ -1170,6 +1174,26 @@ mod tests {
         let host = EngineHost::new(AssetLoader::load_from(None));
         assert_eq!(host.fonts.borrow().base_size(), 16);
         assert!(host.fonts.borrow().loaded_slots().is_empty());
+    }
+
+    #[test]
+    fn windows_start_their_text_at_system_variable_8() {
+        // `Game.dat`'s base font size (20) is not what windows use: they
+        // read system variable 8, 12 on the default 320 x 240 screen, as
+        // events set it.
+        let mut game = AssetLoader::load_from(None);
+        game.fonts.base_size = 20;
+        let mut host = EngineHost::new(game);
+        assert_eq!(host.fonts.borrow().base_size(), 20);
+        host.render_windows();
+        assert_eq!(host.fonts.borrow().base_size(), 12);
+        host.events
+            .world
+            .variables
+            .system
+            .insert(SYSTEM_BASE_FONT_SIZE, 22);
+        host.render_windows();
+        assert_eq!(host.fonts.borrow().base_size(), 22);
     }
 
     #[test]

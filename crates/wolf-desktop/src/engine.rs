@@ -121,7 +121,12 @@ mod tests {
     use wolf_render::{Color, Texture};
 
     fn synthetic_host() -> EngineHost {
-        EngineHost::new(AssetLoader::load_from(None))
+        let mut host = EngineHost::new(AssetLoader::load_from(None));
+        // Windows start their text at system variable 8 (12 on this
+        // 320 x 240 screen); the layouts these tests pin down were
+        // measured with 16-pixel text.
+        host.events.world.variables.system.insert(8, 16);
+        host
     }
 
     /// A synthetic host on a 40 x 30 map, larger than the 320 x 240 viewport.
