@@ -206,6 +206,8 @@ pub const OPCODE_LOOP_BREAK: u32 = 171;
 pub const OPCODE_LOOP_CONTINUE: u32 = 176;
 /// Command 172: abort the running event (a common event returns to its caller).
 pub const OPCODE_ABORT: u32 = 172;
+/// Game End: quits the game.
+pub const OPCODE_END_GAME: u32 = 175;
 /// Command 173: erase a map event, at once or fading out (Game.exe; see [`erase_command`]).
 pub const OPCODE_ERASE_EVENT: u32 = 173;
 /// Command 179: loop `int_args[0]` times.
@@ -642,6 +644,8 @@ pub enum InterpreterSignal {
         /// keeps the facing.
         direction: Option<u8>,
     },
+    /// Command 175 ended the game: the event's list is cleared and the host quits (sets the termination flag).
+    ExitGame,
     /// The event ran to its end.
     Completed,
 }
@@ -1722,7 +1726,15 @@ impl EventInterpreter {
                 }
                 OPCODE_CALL | OPCODE_CALL_BY_NAME => {
                     let call = (depth < MAX_CALL_DEPTH)
-                        .then(|| call_frame(command, &scope, frame.common_event, common_events))
+                        .then(|| {
+                            call_frame(
+                                command,
+                                &scope,
+                                databases,
+                                frame.common_event,
+                                common_events,
+                            )
+                        })
                         .flatten();
                     let found = call.is_some();
                     event
@@ -1733,6 +1745,11 @@ impl EventInterpreter {
                 OPCODE_ABORT => {
                     frame.pc = commands.len();
                     true
+                }
+                OPCODE_END_GAME => {
+                    // the list is cleared as an end marker does, then the termination flag is set.
+                    self.running = None;
+                    return Some(InterpreterSignal::ExitGame);
                 }
                 OPCODE_ERASE_EVENT => match erase_command(command, &scope) {
                     Some(EraseTarget::Other(request)) => {
@@ -1954,10 +1971,12 @@ impl Call {
 /// then holds `n` numbers, `s` string references (placeholders when
 /// literal) and the destination. Checked against the declared argument
 /// counts of every callee in the Sample Game. Numbers resolve in the
-/// caller's scope; arguments left out take the callee's defaults.
+/// caller's scope, as do the value codes of literal strings; arguments left
+/// out take the callee's defaults.
 fn call_frame(
     command: &EventCommand,
     caller: &Scope<'_>,
+    dbs: &Databases,
     common_event: Option<u32>,
     events: &CommonEvents,
 ) -> Option<Call> {
@@ -1986,10 +2005,13 @@ fn call_frame(
     for j in 0..strings.min(MAX_STRING_ARGS) {
         let literal = header & (1 << (12 + j)) != 0;
         let text = if literal {
+            // The original runs a literal through the value-code expander in the caller's scope, so "\\cself[9]?" reaches the
+            // callee as "Skills?". Formatting codes stay for the
+            // callee to show.
             command
                 .str_args
                 .get(literal_offset + j)
-                .map(|s| s.as_str().to_owned())
+                .map(|s| expand_values(s.as_str(), |name, arg| caller.value(dbs, name, arg)))
         } else {
             values
                 .get(numbers + j)
@@ -6188,6 +6210,19 @@ mod tests {
         );
     }
 
+    #[test]
+    fn command_175_ends_the_game_and_the_event() {
+        let mut world = EventWorld::default();
+        let mut interpreter = EventInterpreter::new();
+        interpreter.start(SCOPE, &[command(OPCODE_END_GAME, &[]), add(1, 100)]);
+        assert_eq!(
+            interpreter.resume(NONE, &mut world),
+            Some(InterpreterSignal::ExitGame)
+        );
+        assert!(!interpreter.is_running());
+        assert_eq!(v(&world, 1), 0, "nothing runs after the end");
+    }
+
     // ---- common events -----------------------------------------------------
 
     fn world_with(events: Vec<wolf_parsers::CommonEvent>) -> EventWorld {
@@ -6324,6 +6359,23 @@ mod tests {
         assert_eq!(
             messages_with(&[literal, by_reference], world),
             ["Herb x7 (1)", "Bread x2 (1)"]
+        );
+    }
+
+    #[test]
+    fn literal_string_arguments_expand_in_the_callers_scope() {
+        // Outer (CE 1, one string) passes "\\cself[5]!" to Say (CE 3);
+        // Say's own C[5] is its argument, so only an expansion in Outer's
+        // scope gives "Herb!".
+        let say = test_common_event(3, "Say", 0, 1, None, vec![message("\\cself[5]")]);
+        let mut pass = command(300, &[0, 0x1010]);
+        pass.str_args = vec![WolfString::new("Say"), WolfString::new("\\cself[5]!")];
+        let outer = test_common_event(1, "Outer", 0, 1, None, vec![pass]);
+        let mut call = command(210, &[500_001, 0x1010]);
+        call.str_args = vec![WolfString::new("Herb")];
+        assert_eq!(
+            messages_with(&[call], world_with(vec![outer, say])),
+            ["Herb!"]
         );
     }
 

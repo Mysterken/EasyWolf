@@ -161,6 +161,20 @@ impl FontLibrary {
     /// spaces, and the editor's Japanese names count), else the closest
     /// weight and style.
     pub fn find(&self, family: &str) -> Option<FontFace> {
+        self.find_near(family, fontdb::Weight::NORMAL)
+    }
+
+    /// The heaviest face of `family`: the closest weight to black. A host
+    /// without "Arial Black" stands in its sans families' bold faces for it.
+    pub fn find_heavy(&self, family: &str) -> Option<FontFace> {
+        self.find_near(family, fontdb::Weight::BLACK)
+    }
+
+    /// The face of `family` closest to `weight`, upright and of normal width
+    /// first. A face is also found by its PostScript name without hyphens,
+    /// as `Arial-Black` for "Arial Black": `ariblk.ttf` lists it under that
+    /// name.
+    fn find_near(&self, family: &str, weight: fontdb::Weight) -> Option<FontFace> {
         let wanted = family_key(family);
         if wanted.is_empty() {
             return None;
@@ -172,12 +186,13 @@ impl FontLibrary {
                 face.families
                     .iter()
                     .any(|(name, _)| family_key(name) == wanted)
+                    || family_key(&face.post_script_name.replace(['-', '_'], "")) == wanted
             })
             .min_by_key(|face| {
                 (
                     face.style != fontdb::Style::Normal,
                     face.stretch != fontdb::Stretch::Normal,
-                    face.weight.0.abs_diff(fontdb::Weight::NORMAL.0),
+                    face.weight.0.abs_diff(weight.0),
                 )
             })?;
         let name = face.families.first().map(|(name, _)| name.clone())?;
@@ -262,9 +277,20 @@ pub fn assign_fonts(
         let found = match name.trim() {
             "" => None,
             name => find(name).or_else(|| {
+                let key = family_key(name);
+                // Arial Black is Arial in its heaviest weight.
+                let heavy = key == "arialblack";
                 WINDOWS_SANS
-                    .contains(&family_key(name).as_str())
-                    .then(|| SANS_ALIASES.iter().find_map(|family| find(family)))
+                    .contains(&key.as_str())
+                    .then(|| {
+                        SANS_ALIASES.iter().find_map(|family| {
+                            if heavy {
+                                libraries.iter().find_map(|l| l.find_heavy(family))
+                            } else {
+                                find(family)
+                            }
+                        })
+                    })
                     .flatten()
             }),
         };
@@ -451,6 +477,17 @@ mod tests {
             Some(&system),
         );
         assert_eq!(engine.font_name(1), Some("Liberation Sans"));
+    }
+
+    #[test]
+    fn a_face_is_also_found_by_its_postscript_name() {
+        // `ariblk.ttf` is "Arial Black" by its PostScript name "Arial-Black";
+        // the synthetic font has the one name for both.
+        let library = library(&["Arial-Black", "Segoe UI"]);
+        assert_eq!(library.find("Arial Black").unwrap().family, "Arial-Black");
+        assert_eq!(library.find("arial-black").unwrap().family, "Arial-Black");
+        assert_eq!(library.find("Arial"), None);
+        assert_eq!(library.find("Segoe UI").unwrap().family, "Segoe UI");
     }
 
     #[test]

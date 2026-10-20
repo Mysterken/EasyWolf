@@ -25,7 +25,9 @@
 
 use std::collections::HashMap;
 
-use wolf_core::picture::{Anchor, BlendMode, Corners, Picture, PictureSource, Pictures};
+use wolf_core::picture::{
+    Anchor, BlendMode, Corners, FULL_PERCENT, Picture, PictureSource, Pictures,
+};
 use wolf_core::text_codes::{ExpandedText, InlineImage};
 
 use crate::color::Color;
@@ -263,6 +265,7 @@ pub fn draw_picture_scaled(
     }
     let paint = Paint {
         opacity,
+        color: look.color,
         tint: picture.effects.tint(),
         blend: picture.blend,
     };
@@ -337,7 +340,7 @@ pub fn draw_picture_scaled(
                 .top_left_offset(to_i32(size.0), to_i32(size.1));
             let (left, top) = (at_x + dx, at_y + dy);
             if let Some(shape) = shape(file) {
-                draw_shape(dest, shape, (left, top), size, look.color, (paint, scale));
+                draw_shape(dest, shape, (left, top), size, (paint, scale));
             } else if let Some(texture) = textures.get(file) {
                 draw_window(dest, texture, (left, top), size, (paint, scale));
             }
@@ -449,6 +452,7 @@ fn text_texture(laid_out: &TextLayout, fonts: &FontEngine, images: &InlineImages
     canvas.clear(Color::TRANSPARENT);
     let paint = Paint {
         opacity: u8::MAX,
+        color: [FULL_PERCENT; 3],
         tint: [0; 3],
         blend: BlendMode::Normal,
     };
@@ -733,8 +737,8 @@ fn draw_window(
 }
 
 /// Draws the `cell` of `texture` as a window of `size` with its top-left
-/// at `(x, y)`, with `opacity` and `blend` (the message and choice windows,
-/// [`crate::dialog`]).
+/// at `(x, y)`, with `opacity` and `blend` (the choice window,
+/// [`crate::dialog`]), its corners `scale` times the cell's.
 pub(crate) fn draw_window_image(
     dest: &mut FrameBuffer,
     texture: &Texture,
@@ -742,13 +746,15 @@ pub(crate) fn draw_window_image(
     at: (i32, i32),
     size: (u32, u32),
     (opacity, blend): (u8, BlendMode),
+    scale: u32,
 ) {
     let paint = Paint {
         opacity,
+        color: [FULL_PERCENT; 3],
         tint: [0; 3],
         blend,
     };
-    draw_window_cell(dest, texture, cell, (at, size), (paint, 1));
+    draw_window_cell(dest, texture, cell, (at, size), (paint, scale));
 }
 
 /// The `cell` of `texture` cut into 3 x 3 equal parts (a third of its width
@@ -790,9 +796,8 @@ fn draw_window_cell(
     }
 }
 
-/// Draws `shape` over the window at `(x, y)` of `size`, each channel scaled
-/// by the picture's color percentage (provisional: Game.exe's draw-bright
-/// for shapes is not confirmed). Game.exe hands lines, ellipses and triangles
+/// Draws `shape` over the window at `(x, y)` of `size`, brightened by the
+/// paint's color percentage and tint like any picture. Game.exe hands lines, ellipses and triangles
 /// to its draw library with the corners `(x, y)` and `(x + w, y + h)`; the
 /// pixels those cover are not confirmed (see [`plot_line`], [`fill_ellipse`],
 /// [`fill_triangle`]).
@@ -801,19 +806,9 @@ fn draw_shape(
     shape: Shape,
     (x, y): (i32, i32),
     size: (u32, u32),
-    percent: [i32; 3],
     (paint, scale): (Paint, u32),
 ) {
-    let color = |rgb: [u8; 3]| {
-        let scale = |channel: u8, percent: i32| {
-            u8::try_from(i32::from(channel) * percent.clamp(0, 100) / 100).unwrap_or(u8::MAX)
-        };
-        Color::rgb(
-            scale(rgb[0], percent[0]),
-            scale(rgb[1], percent[1]),
-            scale(rgb[2], percent[2]),
-        )
-    };
+    let color = |[r, g, b]: [u8; 3]| Color::rgb(r, g, b);
     let white = color([u8::MAX; 3]);
     let (w, h) = size;
     let (right, bottom) = (x.saturating_add(to_i32(w)), y.saturating_add(to_i32(h)));
@@ -1095,7 +1090,10 @@ fn with_opacity(color: Color, opacity: u8) -> Color {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Paint {
     opacity: u8,
-    /// Added to red, green and blue (effect tint, `0..=255` scale).
+    /// The picture's red, green and blue percentages ([`FULL_PERCENT`]
+    /// unchanged): its base brightness.
+    color: [i32; 3],
+    /// Added to the base brightness (effect tint, `0..=255` scale).
     tint: [i32; 3],
     blend: BlendMode,
 }
@@ -1103,20 +1101,24 @@ struct Paint {
 impl Paint {
     /// Plain source-over drawing, without tint.
     fn is_plain(&self) -> bool {
-        self.tint == [0; 3] && self.blend == BlendMode::Normal
+        self.color == [FULL_PERCENT; 3] && self.tint == [0; 3] && self.blend == BlendMode::Normal
     }
 
-    /// `color` with each channel scaled by the brightness `255 + tint`,
-    /// clamped to `0..=255`, as `SetDrawBright` does: a tint never brightens past the texture's colour.
+    /// `color` with each channel scaled by the brightness
+    /// `color% * 255 / 100 + tint`, clamped to `0..=255`, as `SetDrawBright`
+    /// does: a picture of color 0 %
+    /// is black until a blink raises it, and nothing brightens past the
+    /// texture's colour.
     fn tinted(&self, color: Color) -> Color {
-        let channel = |value: u8, tint: i32| {
-            let bright = u32::try_from((255 + tint).clamp(0, 255)).unwrap_or(0);
+        let channel = |value: u8, percent: i32, tint: i32| {
+            let base = percent.saturating_mul(255) / 100;
+            let bright = u32::try_from(base.saturating_add(tint).clamp(0, 255)).unwrap_or(0);
             u8::try_from(u32::from(value) * bright / 255).unwrap_or(u8::MAX)
         };
         Color {
-            r: channel(color.r, self.tint[0]),
-            g: channel(color.g, self.tint[1]),
-            b: channel(color.b, self.tint[2]),
+            r: channel(color.r, self.color[0], self.tint[0]),
+            g: channel(color.g, self.color[1], self.tint[1]),
+            b: channel(color.b, self.color[2], self.tint[2]),
             a: color.a,
         }
     }
@@ -1251,6 +1253,49 @@ mod tests {
         // stays at the texture's 100, -254 blue is 1/255 of it.
         assert_eq!(fb.get_pixel(4, 3), Some(Color::rgb(100, 100, 0)));
         assert_eq!(fb.get_pixel(5, 4), Some(Color::rgb(100, 100, 0)));
+    }
+
+    #[test]
+    fn a_picture_color_is_the_base_brightness_a_blink_raises() {
+        // CE 94's cursor: color 0 %, additive. At rest it adds nothing; a
+        // positive tint (Blink A) lifts it from black up to the texture.
+        let images = textures(&[("gray.png", solid(1, 1, Color::rgb(100, 100, 100)))]);
+        let base = Color::rgb(50, 120, 200);
+        let drawn = |color: Option<[i32; 3]>, tint: Option<[i32; 3]>| {
+            let mut pictures = Pictures::new();
+            let change = PictureChange {
+                blend: BlendMode::from_code(1),
+                color,
+                ..at(0, 0)
+            };
+            show(&mut pictures, 1, file("gray.png"), change);
+            if let Some(color) = tint {
+                effect(
+                    &mut pictures,
+                    1,
+                    PictureEffect::AdjustColor { color, duration: 0 },
+                );
+            }
+            let mut fb = FrameBuffer::new(1, 1);
+            fb.clear(base);
+            render_pictures(
+                &mut fb,
+                &bitmap(),
+                &pictures,
+                &images,
+                &HashMap::new(),
+                (0, 0),
+            );
+            fb.get_pixel(0, 0).unwrap()
+        };
+        let black = Some([0; 3]);
+        assert_eq!(drawn(black, None), base, "unselected: invisible");
+        let lit = drawn(black, Some(channels(50, 50, 50)));
+        assert!(lit.r > base.r && lit.r < base.r + 100, "{lit:?}");
+        let full = drawn(black, Some(channels(100, 100, 100)));
+        assert_eq!(full, Color::rgb(149, 219, 255));
+        // Half color is half the texture.
+        assert_eq!(drawn(Some([50; 3]), None), Color::rgb(99, 169, 249));
     }
 
     #[test]

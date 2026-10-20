@@ -354,6 +354,10 @@ fn run_frames(window: &Window, runner: Rc<RefCell<Runner>>) -> Result<(), JsValu
     let frame_window = window.clone();
     *callback.borrow_mut() = Some(Closure::new(move |now: f64| {
         runner.borrow_mut().frame(now);
+        // Command 175 ended the game: no further frames.
+        if runner.borrow().host.should_exit {
+            return;
+        }
         if let Some(next) = next.borrow().as_ref()
             && let Err(error) = frame_window.request_animation_frame(next.as_ref().unchecked_ref())
         {

@@ -64,9 +64,12 @@ pub const DEFAULT_RUBY_COLOR: i32 = 13;
 
 /// How a character is painted, set by the codes before it: `\E`
 /// `\N` `\wE` `\cE` (border), `\sh+` `\sh-` `\cS` (shadow), `\A+` `\A-`
-/// (smoothing).
+/// (smoothing), and `\c` the face color.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GlyphStyle {
+    /// The face color: a row of `SysDataBase` type 12 "Text Colors", 0 (the
+    /// default) its first row (`\c[n]`).
+    pub font_color: i32,
     /// The border's width, `0..=9`; 0 draws none.
     pub border_width: u8,
     /// The border's color: a row of `SysDataBase` type 12 "Text Colors",
@@ -85,6 +88,7 @@ impl GlyphStyle {
     /// The style text starts with, its shadow as `fonts` has it.
     pub fn initial(fonts: &FontEngine) -> Self {
         Self {
+            font_color: 0,
             border_width: 0,
             border_color: -1,
             shadow: fonts.text_shadow(),
@@ -543,6 +547,7 @@ fn apply_format(fonts: &FontEngine, code: &FormatCode, pen: &mut Pen) {
             pen.style.border_width = u8::try_from(width.clamp(0, i32::from(MAX_BORDER_WIDTH)))
                 .unwrap_or(MAX_BORDER_WIDTH);
         }
+        FormatCode::Color(row) => pen.style.font_color = row,
         FormatCode::BorderColor(row) => pen.style.border_color = row,
         FormatCode::Shadow(on) => pen.style.shadow = on,
         FormatCode::ShadowColor(row) => pen.style.shadow_color = row,
@@ -961,6 +966,7 @@ mod tests {
     #[test]
     fn glyphs_start_unstyled_and_take_the_shadow_from_system_variable_21() {
         let plain = GlyphStyle {
+            font_color: 0,
             border_width: 0,
             border_color: -1,
             shadow: false,
@@ -973,6 +979,15 @@ mod tests {
         let shadowed = layout(&fonts, &expand("a\\sh-b", |_, _| None));
         let flags: Vec<bool> = shadowed.glyphs.iter().map(|g| g.style.shadow).collect();
         assert_eq!(flags, [true, false]);
+    }
+
+    #[test]
+    fn color_codes_set_the_face_color_of_the_glyphs_after_them() {
+        let colors: Vec<i32> = styles("a\\c[1]b\\c[0]c")
+            .iter()
+            .map(|s| s.font_color)
+            .collect();
+        assert_eq!(colors, [0, 1, 0]);
     }
 
     #[test]

@@ -103,12 +103,16 @@ pub fn active_page_index(event: &WolfMapEvent, vars: &VariableStore, map_id: u32
 }
 
 /// Whether the main event's `signal` moves the hero to another place (a
-/// transfer, a loaded save): it wins over the background events' signals
-/// and ends the chaining of events.
+/// transfer, a loaded save) or ends the game (command 175): it wins
+/// over the background events' signals and ends the chaining of events.
 fn takes_the_host(signal: Option<&InterpreterSignal>) -> bool {
     matches!(
         signal,
-        Some(InterpreterSignal::MapTransfer { .. } | InterpreterSignal::GameLoaded { .. })
+        Some(
+            InterpreterSignal::MapTransfer { .. }
+                | InterpreterSignal::GameLoaded { .. }
+                | InterpreterSignal::ExitGame
+        )
     )
 }
 
