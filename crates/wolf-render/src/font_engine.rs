@@ -41,6 +41,11 @@ const CACHE_LIMIT: usize = 4096;
 
 /// The fallback font's place in [`FontEngine::fonts`], after the slots.
 const FALLBACK: usize = FONT_SLOTS;
+/// The symbol fallback font's place, after the fallback font: it draws
+/// what neither the slots nor the fallback have, such as `✔` (U+2714).
+const SYMBOL_FALLBACK: usize = FONT_SLOTS + 1;
+/// The slots, the fallback and the symbol fallback.
+const TOTAL_SLOTS: usize = FONT_SLOTS + 2;
 
 /// The widest border `\wE` draws.
 pub const MAX_BORDER_WIDTH: u8 = 9;
@@ -137,8 +142,8 @@ impl GlyphPaint {
 
 /// The four fonts of a game and the text drawn with them.
 pub struct FontEngine {
-    /// The slots, then the fallback font.
-    fonts: [Option<Font>; FONT_SLOTS + 1],
+    /// The slots, then the fallback font and the symbol fallback font.
+    fonts: [Option<Font>; TOTAL_SLOTS],
     base_size: i32,
     /// System variable 21 "Text Shadow?".
     shadow: i32,
@@ -169,7 +174,7 @@ impl FontEngine {
     /// [`DEFAULT_BASE_FONT_SIZE`].
     pub fn new() -> Self {
         Self {
-            fonts: [None, None, None, None, None],
+            fonts: [None, None, None, None, None, None],
             base_size: to_i32(DEFAULT_BASE_FONT_SIZE),
             shadow: 0,
             palette: Vec::new(),
@@ -218,6 +223,17 @@ impl FontEngine {
     /// `\font[n]` selects it.
     pub fn load_fallback_bytes(&mut self, bytes: &[u8], index: u32) -> Result<(), RenderError> {
         self.load_into(FALLBACK, bytes, index)
+    }
+
+    /// Loads face `index` of `bytes` as the symbol fallback font, searched
+    /// after the fallback font: it draws the symbols (`✔`, `■`) the other
+    /// fonts lack, as Windows font linking finds them in Segoe UI Symbol.
+    pub fn load_symbol_fallback_bytes(
+        &mut self,
+        bytes: &[u8],
+        index: u32,
+    ) -> Result<(), RenderError> {
+        self.load_into(SYMBOL_FALLBACK, bytes, index)
     }
 
     fn load_into(&mut self, place: usize, bytes: &[u8], index: u32) -> Result<(), RenderError> {
@@ -330,20 +346,22 @@ impl FontEngine {
     }
 
     /// The font that draws `c` for `slot`: that slot's if it has the glyph,
-    /// else the first loaded font that does.
+    /// else the first loaded font that does, the fallbacks last.
     fn face(&self, slot: usize, c: char) -> Option<(usize, &Font)> {
         std::iter::once(slot)
-            .chain(0..=FALLBACK)
+            .chain(0..TOTAL_SLOTS)
             .filter_map(|s| Some((s, self.fonts.get(s)?.as_ref()?)))
             .find(|(_, font)| font.lookup_glyph_index(c) != 0)
     }
 
     /// How far drawing `c` at `size` moves the pen, in pixels: the vector
-    /// font's advance rounded (`GetDrawStringWidthToHandle`),
-    /// else the bitmap glyph's scaled width.
+    /// font's advance as `DxLib` measures it, else the bitmap glyph's scaled
+    /// width. `DxLib` asks GDI for the glyph at four times the size and
+    /// divides the integer cell advance: `(round(4 * advance) + 1) / 4`, so a fraction from .50 up to .625 rounds
+    /// down.
     pub fn advance(&self, slot: usize, c: char, size: i32) -> i32 {
         match self.face(slot, c) {
-            Some((_, font)) => round_px(font.metrics(c, px(size)).advance_width),
+            Some((_, font)) => (round_px(font.metrics(c, px(size) * 4.0).advance_width) + 1) / 4,
             None => bitmap_advance(size),
         }
     }
@@ -578,6 +596,7 @@ fn to_i32_usize(value: usize) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_font::{TestGlyph, synthetic_font_with};
     use crate::test_support::synthetic_font;
     use pretty_assertions::assert_eq;
 
@@ -630,7 +649,8 @@ mod tests {
         assert_eq!(fonts.advance(0, 'm', 16), 13);
         assert_eq!(fonts.advance(0, 'W', 16), 14);
         assert!(fonts.advance(0, 'i', 16) < fonts.advance(0, 'm', 16));
-        assert_eq!(fonts.advance(0, 'm', 32), 26);
+        // 25.6 at 32 px: the 4x cell is 102, and (102 + 1) / 4 is 25.
+        assert_eq!(fonts.advance(0, 'm', 32), 25);
         assert_eq!(fonts.text_width(0, "mim", 16), 13 + 5 + 13);
     }
 
@@ -665,6 +685,74 @@ mod tests {
         assert!(fonts.loaded_slots().is_empty());
         assert!(!fonts.has_font(FONT_SLOTS));
         assert!(fonts.load_fallback_bytes(b"junk", 0).is_err());
+    }
+
+    #[test]
+    fn a_symbol_fallback_draws_what_no_slot_or_fallback_has() {
+        let glyph = |c, advance| TestGlyph {
+            c,
+            advance,
+            bottom: 0,
+        };
+        let mut fonts = FontEngine::new();
+        assert!(!fonts.covers('✔'));
+        fonts
+            .load_symbol_fallback_bytes(
+                &synthetic_font_with("Symbols", &[glyph('✔', 1000), glyph('m', 500)], 800),
+                0,
+            )
+            .unwrap();
+        assert!(fonts.covers('✔'));
+        assert!(!fonts.covers('z'));
+        assert_eq!(fonts.advance(0, '✔', 16), 16);
+        assert_eq!(fonts.advance(3, '✔', 16), 16);
+        // It is no slot and not the Japanese fallback.
+        assert!(fonts.loaded_slots().is_empty());
+        assert_eq!(fonts.fallback_name(), None);
+        assert!(!fonts.has_font(SYMBOL_FALLBACK));
+        assert!(fonts.load_symbol_fallback_bytes(b"junk", 0).is_err());
+        // The Japanese fallback is searched first, then the symbol font.
+        fonts
+            .load_fallback_bytes(&synthetic_font("Backup"), 0)
+            .unwrap();
+        assert_eq!(fonts.advance(0, 'm', 16), 13);
+        assert_eq!(fonts.advance(0, '✔', 16), 16);
+        // A slot's own font wins over both.
+        fonts.load_font_bytes(0, &synthetic_font("Own")).unwrap();
+        assert_eq!(fonts.advance(0, 'm', 16), 13);
+    }
+
+    #[test]
+    fn the_advance_is_dxlibs_four_times_supersampled_integer() {
+        // 274 units of 1000 at 24 px is 6.576: the 4x cell is 26.3, so
+        // 26, and (26 + 1) / 4 = 6, where plain rounding gives 7.
+        let mut fonts = FontEngine::new();
+        fonts
+            .load_font_bytes(
+                0,
+                &synthetic_font_with(
+                    "Frac",
+                    &[
+                        TestGlyph {
+                            c: 'e',
+                            advance: 274,
+                            bottom: 0,
+                        },
+                        TestGlyph {
+                            c: 'n',
+                            advance: 560,
+                            bottom: 0,
+                        },
+                    ],
+                    800,
+                ),
+            )
+            .unwrap();
+        assert_eq!(fonts.advance(0, 'e', 24), 6);
+        // 13.44 -> 4x 53.76 -> 54; 55 / 4 = 13.
+        assert_eq!(fonts.advance(0, 'n', 24), 13);
+        // 0.625 and above still rounds up: 560 units at 25 px is 14.0.
+        assert_eq!(fonts.advance(0, 'n', 25), 14);
     }
 
     #[test]

@@ -87,6 +87,8 @@ pub const OPCODE_STRING_CONDITION: u32 = 112;
 pub const OPCODE_COMMENT: u32 = 103;
 /// Command 106: debug text, shown only in the editor's debug window.
 pub const OPCODE_DEBUG_TEXT: u32 = 106;
+/// Command 107: clear the editor's debug window.
+pub const OPCODE_CLEAR_DEBUG_TEXT: u32 = 107;
 /// Command 121: integer variable operation.
 pub const OPCODE_VARIABLE: u32 = 121;
 /// Command 122: string variable operation.
@@ -1818,8 +1820,13 @@ impl EventInterpreter {
                     frame.pc = jump_to_case(&commands, at, None);
                     true
                 }
-                OPCODE_BLANK | OPCODE_COMMENT | OPCODE_DEBUG_TEXT | OPCODE_BRANCH_END
-                | OPCODE_LABEL | OPCODE_CHECKPOINT => true,
+                OPCODE_BLANK
+                | OPCODE_COMMENT
+                | OPCODE_DEBUG_TEXT
+                | OPCODE_CLEAR_DEBUG_TEXT
+                | OPCODE_BRANCH_END
+                | OPCODE_LABEL
+                | OPCODE_CHECKPOINT => true,
                 _ => false,
             };
             if !supported {
@@ -3549,6 +3556,8 @@ const PICTURE_FREE_TRANSFORM: i32 = 0x0400_0000;
 /// Header bits 20..24 of a show or move: the zoom mode.
 const ZOOM_SEPARATE: i32 = 3;
 const ZOOM_SAME: i32 = 4;
+/// `int_args[12]` bits 24..32: keep the picture's color.
+const COLOR_SAME: i32 = 1;
 /// `int_args[12]` bits 24..32: explicit colors in `int_args[15..18]`.
 const COLORS_GIVEN: i32 = 2;
 
@@ -3844,10 +3853,13 @@ fn picture_command(
                 ZOOM_SEPARATE => (zoom, keep(18)),
                 _ => (zoom, zoom),
             };
-            let colors_given = args
-                .get(12)
-                .is_some_and(|flags| flags >> 24 == COLORS_GIVEN);
             let percent = |i: usize| keep(i).unwrap_or(crate::picture::FULL_PERCENT);
+            // Without color flags the color is white again: only `COLOR_SAME` keeps the picture's.
+            let color = match args.get(12).map(|flags| flags >> 24) {
+                Some(COLOR_SAME) => None,
+                Some(COLORS_GIVEN) => Some([percent(15), percent(16), percent(17)]),
+                _ => Some([crate::picture::FULL_PERCENT; 3]),
+            };
             let size = |i: usize| keep(i).map(|n| u32::try_from(n.max(1)).unwrap_or(1));
             let change = PictureChange {
                 anchor: (op == 0)
@@ -3865,7 +3877,7 @@ fn picture_command(
                 zoom_width,
                 zoom_height,
                 angle: keep(10).filter(|_| free_transform.is_none()),
-                color: colors_given.then(|| [percent(15), percent(16), percent(17)]),
+                color,
                 free_transform,
                 link_to_scroll: header & PICTURE_LINK_TO_SCROLL != 0,
                 duration: ticks(2),
@@ -6846,6 +6858,49 @@ mod tests {
         assert_eq!(world.pictures.get(7).unwrap().look.x, 10);
         let world = run_to_end(&[command(150, &[16_777_218, 7, 0, 0, 0, 8])], world);
         assert!(world.pictures.is_empty());
+    }
+
+    #[test]
+    fn editor_debug_commands_are_silent_no_ops() {
+        // CE 112 "Create Equipment List" runs 107 at line 11: only set a flag and report success.
+        let mut world = EventWorld::default();
+        let commands = [command(106, &[]), command(107, &[])];
+        let mut interpreter = EventInterpreter::new();
+        interpreter.start(SCOPE, &commands);
+        while interpreter.resume(NONE, &mut world) != Some(InterpreterSignal::Completed) {}
+        assert!(interpreter.take_unsupported().is_empty());
+        assert_eq!((OPCODE_DEBUG_TEXT, OPCODE_CLEAR_DEBUG_TEXT), (106, 107));
+    }
+
+    #[test]
+    fn a_shown_picture_is_white_unless_the_color_is_given_or_kept() {
+        // CE 93: an empty slot shows 12040 + slot in [60, 60, 100]; the
+        // equipped item shows the same picture with 11 arguments and is
+        // white again.
+        let blue = [
+            32, 12_040, 0, 1, 1, 1, 255, 0, 0, 100, 0, 0, 33_554_432, 0, 0, 60, 60, 100,
+        ];
+        let white = [32, 12_040, 0, 1, 1, 1, 255, 0, 0, 100, 0];
+        let same = [32, 12_040, 0, 1, 1, 1, 255, 0, 0, 100, 0, 0, 16_777_216, 0];
+        let color = |world: &EventWorld| {
+            let shown = world.pictures.get(12_040).unwrap();
+            (shown.look.color, shown.target().color)
+        };
+        let world = world_after(&[picture(&blue, "Hi")]);
+        assert_eq!(color(&world), ([60, 60, 100], [60, 60, 100]));
+        // Omitted, or a color flag of 0: reset to white.
+        let world = run_to_end(&[picture(&white, "Hi")], world);
+        assert_eq!(color(&world), ([100; 3], [100; 3]));
+        let world = world_after(&[picture(&blue, "Hi"), picture(&white, "Hi")]);
+        assert_eq!(color(&world).1, [100; 3]);
+        let zero_flag = [
+            32, 12_040, 0, 1, 1, 1, 255, 0, 0, 100, 0, 0, 0, 0, 0, 60, 60, 100,
+        ];
+        let world = world_after(&[picture(&blue, "Hi"), picture(&zero_flag, "Hi")]);
+        assert_eq!(color(&world).1, [100; 3]);
+        // COLOR_SAME keeps what the picture had.
+        let world = world_after(&[picture(&blue, "Hi"), picture(&same, "Hi")]);
+        assert_eq!(color(&world).1, [60, 60, 100]);
     }
 
     #[test]

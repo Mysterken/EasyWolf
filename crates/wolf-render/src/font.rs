@@ -158,10 +158,24 @@ pub fn glyph(c: char) -> &'static [u8; 8] {
     if let Some(g) = index {
         return g;
     }
+    if let Some(g) = symbol_glyph(c) {
+        return g;
+    }
     if let Some(g) = misaki_glyph(c) {
         return g;
     }
     &GLYPHS[usize::from(b'?' - b' ')]
+}
+
+/// The symbols the shop screens print (Common Event 86: `✔ Can Equip`,
+/// `× Cannot Equip`, `■ Equipped`) that the game's fonts may lack.
+const fn symbol_glyph(c: char) -> Option<&'static [u8; 8]> {
+    match c {
+        '\u{2713}' | '\u{2714}' => Some(&[0x00, 0x01, 0x03, 0x86, 0xdc, 0x78, 0x30, 0x00]),
+        '\u{d7}' => Some(&[0x00, 0x42, 0x24, 0x18, 0x18, 0x24, 0x42, 0x00]),
+        '\u{25a0}' => Some(&[0x00, 0x7e, 0x7e, 0x7e, 0x7e, 0x7e, 0x7e, 0x00]),
+        _ => None,
+    }
 }
 
 /// Draws `c` with its top-left at `(x, y)`; set pixels are blended in
@@ -246,6 +260,36 @@ mod tests {
             assert_eq!(glyph(c), glyph('?'), "{c:?}");
         }
         assert_ne!(glyph('~'), glyph('?'));
+    }
+
+    #[test]
+    fn draws_the_shop_symbols_instead_of_a_question_mark() {
+        // CE 86 builds "× Cannot Equip", "✔ Can Equip" and "■ Equipped".
+        assert_eq!(
+            rendered('✔'),
+            vec![
+                "........", "#.......", "##......", ".##....#", "..###.##", "...####.", "....##..",
+                "........",
+            ]
+        );
+        assert_eq!(glyph('✓'), glyph('✔'));
+        assert_eq!(
+            rendered('×'),
+            vec![
+                "........", ".#....#.", "..#..#..", "...##...", "...##...", "..#..#..", ".#....#.",
+                "........",
+            ]
+        );
+        assert_eq!(
+            rendered('■'),
+            vec![
+                "........", ".######.", ".######.", ".######.", ".######.", ".######.", ".######.",
+                "........",
+            ]
+        );
+        for c in ['✔', '✓', '×', '■'] {
+            assert_ne!(glyph(c), glyph('?'), "{c}");
+        }
     }
 
     #[test]
