@@ -28,8 +28,8 @@ use crate::direction::Direction;
 use crate::system_info::{
     DEFAULT_CHOICE_SE, DEFAULT_KEY_REPEAT_FIRST, DEFAULT_KEY_REPEAT_NEXT, DEFAULT_MESSAGE_SPEED,
     NO_CHOICE_CURSOR, SYSTEM_CHOICE_CANCEL_SE, SYSTEM_CHOICE_CONFIRM_SE, SYSTEM_CHOICE_CURSOR,
-    SYSTEM_CHOICE_CURSOR_SE, SYSTEM_KEY_REPEAT_FIRST, SYSTEM_KEY_REPEAT_NEXT, SYSTEM_MESSAGE_SPEED,
-    is_read_only_system,
+    SYSTEM_CHOICE_CURSOR_SE, SYSTEM_FONT_THICKNESS, SYSTEM_KEY_REPEAT_FIRST,
+    SYSTEM_KEY_REPEAT_NEXT, SYSTEM_MESSAGE_SPEED, is_read_only_system,
 };
 
 /// Self variables per map event.
@@ -224,6 +224,12 @@ impl VariableStore {
             }
             VarRef::System(n) if is_read_only_system(n) => return false,
             VarRef::System(n) => {
+                // the font thickness stays in 1..=10.
+                let value = if n == SYSTEM_FONT_THICKNESS {
+                    value.clamp(1, 10)
+                } else {
+                    value
+                };
                 self.system.insert(n, value);
             }
             VarRef::Character { character, field } => {
@@ -490,6 +496,19 @@ mod tests {
         map_id: 1,
         event_id: 12,
     };
+
+    #[test]
+    fn writes_to_font_thickness_clamp_to_1_through_10() {
+        // `cmovg` clamps to 1, then to 10.
+        let mut vars = VariableStore::new();
+        for (written, stored) in [(7, 7), (0, 1), (-3, 1), (1, 1), (10, 10), (99, 10)] {
+            assert!(vars.set_int(SCOPE, 9_000_125, written));
+            assert_eq!(vars.get_int(SCOPE, 9_000_125), stored, "wrote {written}");
+        }
+        // Other system variables are stored as written.
+        assert!(vars.set_int(SCOPE, 9_000_126, 99));
+        assert_eq!(vars.get_int(SCOPE, 9_000_126), 99);
+    }
 
     #[test]
     fn decodes_reference_ranges() {
