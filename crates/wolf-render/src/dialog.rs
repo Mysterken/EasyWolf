@@ -23,7 +23,7 @@
 use wolf_core::message::Reveal;
 use wolf_core::picture::BlendMode;
 use wolf_core::text_codes::{
-    DialogControl, ExpandedText, FormatCode, InlineImage, LayoutCode, TextLine, TextSpan,
+    Align, DialogControl, ExpandedText, FormatCode, InlineImage, LayoutCode, TextLine, TextSpan,
 };
 
 use crate::color::Color;
@@ -854,8 +854,11 @@ pub struct ChoiceLayout {
     /// Index of the first option shown (the list scrolls to keep the cursor
     /// visible when the options do not all fit on the screen).
     pub first: usize,
-    /// Options shown, truncated to the screen width.
+    /// Options shown, truncated to the screen width, without their
+    /// `<L>` / `<C>` / `<R>` tags.
     pub rows: Vec<String>,
+    /// Each shown row's alignment tag and width, for [`Self::row_x`].
+    row_places: Vec<(Align, u32)>,
     /// Left margin as placed: Sys 26.
     margin_x: i32,
     /// Distance between rows, and the height of the text on them.
@@ -906,9 +909,10 @@ impl ChoiceLayout {
         if max_width < cell || max_rows == 0 || options.is_empty() {
             return None;
         }
+        let options: Vec<(Align, String)> = options.iter().map(|o| split_align(o)).collect();
         let longest = options
             .iter()
-            .map(|o| u32::try_from(fonts.text_width(0, o, to_i32(cell))).unwrap_or(0))
+            .map(|(_, o)| u32::try_from(fonts.text_width(0, o, to_i32(cell))).unwrap_or(0))
             .max()
             .unwrap_or(0);
         let width = longest.min(max_width);
@@ -916,11 +920,19 @@ impl ChoiceLayout {
             .unwrap_or(u32::MAX)
             .min(max_rows);
         let first = cursor.saturating_sub(shown as usize - 1);
-        let rows = options
+        let (aligns, rows): (Vec<Align>, Vec<String>) = options
             .iter()
             .skip(first)
             .take(shown as usize)
-            .map(|o| fit_width(fonts, o, width, to_i32(cell)))
+            .map(|(align, o)| (*align, fit_width(fonts, o, width, to_i32(cell))))
+            .unzip();
+        let row_places = aligns
+            .into_iter()
+            .zip(&rows)
+            .map(|(align, row)| {
+                let used = fonts.text_width(0, row, to_i32(cell));
+                (align, u32::try_from(used).unwrap_or(0))
+            })
             .collect();
         let height = shown * pitch - spacing;
         let (w, h) = (to_i32(width), to_i32(height));
@@ -947,11 +959,27 @@ impl ChoiceLayout {
             text_width: width,
             first,
             rows,
+            row_places,
             margin_x,
             row_pitch: to_i32(pitch),
             text_height: cell,
             scale: scale.max(1),
         })
+    }
+
+    /// Left of shown row `row`'s text: the block's left, or for a `<C>` /
+    /// `<R>` option the row centered / right aligned within the block.
+    pub fn row_x(&self, row: usize) -> i32 {
+        let left = self.text.0;
+        let Some(&(align, used)) = self.row_places.get(row) else {
+            return left;
+        };
+        let spare = to_i32(self.text_width.saturating_sub(used));
+        match align {
+            Align::Left => left,
+            Align::Center => left.wrapping_add(spare / 2),
+            Align::Right => left.wrapping_add(spare),
+        }
     }
 
     /// The cursor's box over shown row `row`: past
@@ -1021,9 +1049,35 @@ pub fn render_choices(
         let row_y = layout.text.1 + layout.row_pitch * i32::try_from(row).unwrap_or(0);
         if text_color.a > 0 {
             let size = to_i32(layout.text_height);
-            fonts.draw_text(dest, (layout.text.0, row_y), line, size, text_color);
+            fonts.draw_text(dest, (layout.row_x(row), row_y), line, size, text_color);
         }
     }
+}
+
+/// `option` without its `<L>`, `<C>` and `<R>` tags, and the alignment the
+/// last of them asks for (left without any).
+fn split_align(option: &str) -> (Align, String) {
+    const TAGS: [(&str, Align); 3] = [
+        ("<L>", Align::Left),
+        ("<C>", Align::Center),
+        ("<R>", Align::Right),
+    ];
+    let mut align = Align::Left;
+    let mut text = String::with_capacity(option.len());
+    let mut rest = option;
+    while let Some(c) = rest.chars().next() {
+        match TAGS.iter().find(|(tag, _)| rest.starts_with(tag)) {
+            Some(&(tag, tag_align)) => {
+                align = tag_align;
+                rest = &rest[tag.len()..];
+            }
+            None => {
+                text.push(c);
+                rest = &rest[c.len_utf8()..];
+            }
+        }
+    }
+    (align, text)
 }
 
 /// The longest start of `text` at `size` that is at most `width` pixels wide.
@@ -2115,6 +2169,61 @@ mod tests {
             ChoiceLayout::new(&fonts, (320, 240), &names, 0, SAMPLE_PLACEMENT)
         );
         assert_eq!(one.unwrap().text_height, 16);
+    }
+
+    #[test]
+    fn aligned_options_lose_their_tag_and_sit_within_the_text_block() {
+        // `<C>`, `<R>` and `<L>` before an option place its row within the
+        // block as wide as the widest option; the tag is neither measured nor
+        // drawn.
+        let fonts = vector_fonts();
+        let names = options(&["<C>ii", "mmmm", "<R>ii", "<L>ii"]);
+        let layout = ChoiceLayout::new(&fonts, (320, 240), &names, 0, SAMPLE_PLACEMENT).unwrap();
+        assert_eq!(layout.rows, ["ii", "mmmm", "ii", "ii"]);
+        let wide = u32::try_from(fonts.text_width(0, "mmmm", 16)).unwrap();
+        let narrow = u32::try_from(fonts.text_width(0, "ii", 16)).unwrap();
+        assert_eq!(layout.text_width, wide);
+        assert!(narrow < wide);
+        let left = layout.text.0;
+        assert_eq!(layout.row_x(0), left + to_i32(wide - narrow) / 2);
+        assert_eq!(layout.row_x(1), left);
+        assert_eq!(layout.row_x(2), left + to_i32(wide - narrow));
+        assert_eq!(layout.row_x(3), left);
+    }
+
+    #[test]
+    fn a_centered_option_is_drawn_centered() {
+        let fonts = vector_fonts();
+        let images = no_images();
+        let ink_left = |names: &[&str]| {
+            let style = WindowStyle {
+                skin: &PLAIN_SKIN,
+                images: &images,
+                fonts: &fonts,
+                scale: 1,
+            };
+            let mut fb = FrameBuffer::new(320, 240);
+            let look = ChoiceLook {
+                opacity: 255,
+                cursor_shown: false,
+                ..ChoiceLook::default()
+            };
+            render_choices(&mut fb, &options(names), 0, SAMPLE_PLACEMENT, style, look);
+            // The first row's leftmost text pixel.
+            let layout =
+                ChoiceLayout::new(&fonts, (320, 240), &options(names), 0, SAMPLE_PLACEMENT)
+                    .unwrap();
+            let (top, height) = (layout.text.1, to_i32(layout.text_height));
+            (0..fb.width).find(|&x| {
+                (top..top + height).any(|y| fb.get_pixel(x, y.unsigned_abs()) == Some(DIALOG_TEXT))
+            })
+        };
+        let left = ink_left(&["ii", "mmmm"]).unwrap();
+        let centered = ink_left(&["<C>ii", "mmmm"]).unwrap();
+        assert!(centered > left + 4, "{left} {centered}");
+        // The tag itself is never drawn: a lone tagged option is the same
+        // as an untagged one.
+        assert_eq!(ink_left(&["<C>ii"]), ink_left(&["ii"]));
     }
 
     #[test]

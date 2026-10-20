@@ -98,6 +98,9 @@ pub const SYSTEM_CONTINUE_ICON_X: u32 = 5;
 pub const SYSTEM_CONTINUE_ICON_Y: u32 = 6;
 /// System variable 14 "Show Choice Window? (1: ON)".
 pub const SYSTEM_SHOW_CHOICE_WINDOW: u32 = 14;
+/// System variable 8 "Base Font Size": the size message and choice windows
+/// start their text at (pushes ).
+pub const SYSTEM_BASE_FONT_SIZE: u32 = 8;
 /// System variables 15 / 16 "Direction Key Repeat First / Next Wait
 /// (frames)" (setters
 /// keep them at 1 or more), read by the key repeat of `Input::update`.
@@ -307,13 +310,14 @@ impl SystemInfo {
     /// | 1..=4 window positions | -1 | -1 |
     /// | 5 continue icon X | `width / 2` | `10 × tile` |
     /// | 6 continue icon Y | `trunc(height × 4.3 / 15)` | `trunc(tile × 4.3)` |
+    /// | 8 base font size | `width >= 800`: 28, `>= 640`: 22, else 12 | same |
     /// | 9 message speed | 120 | 120 |
     /// | 14 show choice window | 1 | 1 |
     /// | 26 / 27 choice margins | `min(width, height) / 30` | `14` |
     ///
     /// Below version 2.30 the margins are -999. The Sample Game starts
-    /// with 160, 68 and margins of 8.
-    pub fn window_defaults(&self) -> [(u32, i32); 10] {
+    /// with 160, 68, a base font size of 12 and margins of 8.
+    pub fn window_defaults(&self) -> [(u32, i32); 11] {
         let m = i64::from(self.resolution_multiplier.max(1));
         let (width, height) = (
             i64::from(self.screen_width) * m,
@@ -334,6 +338,13 @@ impl SystemInfo {
         } else {
             i64::from(NO_CHOICE_MARGIN)
         };
+        // by the screen width as drawn, before the
+        // multiplier (`idiv`).
+        let base_font_size = match self.screen_width {
+            800.. => 28,
+            640..=799 => 22,
+            _ => 12,
+        };
         let int = |value: i64| i32::try_from(value).unwrap_or(0);
         // Game.exe keeps 5 and 6 as 16-bit words.
         #[allow(clippy::cast_possible_truncation)]
@@ -345,6 +356,7 @@ impl SystemInfo {
             (SYSTEM_CHOICE_WINDOW_Y, -1),
             (SYSTEM_CONTINUE_ICON_X, word(icon_x)),
             (SYSTEM_CONTINUE_ICON_Y, word(icon_y)),
+            (SYSTEM_BASE_FONT_SIZE, base_font_size),
             (SYSTEM_MESSAGE_SPEED, DEFAULT_MESSAGE_SPEED),
             (SYSTEM_SHOW_CHOICE_WINDOW, 1),
             (SYSTEM_CHOICE_MARGIN_X, int(margin)),
@@ -510,6 +522,7 @@ mod tests {
                 (4, -1),
                 (5, 160),
                 (6, 68),
+                (8, 12),
                 (9, 120),
                 (14, 1),
                 (26, 8),
@@ -558,14 +571,44 @@ mod tests {
         // 10 × 32, trunc(32 × 4.3) = trunc(137.6), 14.
         assert_eq!(
             defaults[4..],
-            [(5, 320), (6, 137), (9, 120), (14, 1), (26, 14), (27, 14)]
+            [
+                (5, 320),
+                (6, 137),
+                (8, 22),
+                (9, 120),
+                (14, 1),
+                (26, 14),
+                (27, 14)
+            ]
         );
         assert_eq!(info.choice_center(), (320, 170));
         let old = SystemInfo {
             adjusted_version: 229,
             ..info
         };
-        assert_eq!(old.window_defaults()[8..], [(26, -999), (27, -999)]);
+        assert_eq!(old.window_defaults()[9..], [(26, -999), (27, -999)]);
+    }
+
+    #[test]
+    fn the_base_font_size_follows_the_screen_width() {
+        // width >= 800 is 28, >= 640 is 22, else 12;
+        // the width is the physical one divided by the multiplier.
+        let size = |width| {
+            let info = SystemInfo {
+                screen_width: width,
+                ..SystemInfo::default()
+            };
+            let defaults = info.window_defaults();
+            defaults
+                .iter()
+                .find(|&&(n, _)| n == SYSTEM_BASE_FONT_SIZE)
+                .map(|&(_, value)| value)
+        };
+        assert_eq!(size(320), Some(12));
+        assert_eq!(size(639), Some(12));
+        assert_eq!(size(640), Some(22));
+        assert_eq!(size(799), Some(22));
+        assert_eq!(size(800), Some(28));
     }
 
     #[test]
