@@ -32,7 +32,7 @@
 use wolf_parsers::map::{WolfEventPage, WolfMapEvent, page_options};
 use wolf_parsers::{MovementRoute, RouteCommand};
 
-use crate::animation::idle_column;
+use crate::animation::{IDLE_ACCUMULATION, idle_pattern, idle_threshold, next_cycle_index};
 use crate::character_effect::CharacterEffects;
 use crate::collision::{CollisionWorld, MapCollision, PassThrough};
 use crate::contact::{self, HalfPoint, UNITS_PER_TILE};
@@ -284,7 +284,7 @@ enum Outcome {
 }
 
 /// A map event's live state.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct EventActor {
     /// The map event's ID; `None` for the hero.
     pub event_id: Option<u32>,
@@ -315,6 +315,12 @@ pub struct EventActor {
     /// between tiles; the page moves once it is above
     /// `20 * move_frequency^2`.
     idle_frames: i32,
+    /// Idle animation progress: what a standing character adds
+    /// each frame, passing the animation frequency's threshold takes the
+    /// next pattern and starts over.
+    accumulator: f64,
+    /// Step of the idle cycle (`0..4`).
+    cycle_index: u8,
     /// Frames left of a jump (route command 21); the route
     /// waits for it.
     jump: u32,
@@ -395,6 +401,8 @@ impl EventActor {
             route_index: 0,
             wait: 0,
             idle_frames: 0,
+            accumulator: 0.0,
+            cycle_index: 0,
             jump: 0,
             jump_half: 0,
             finished: false,
@@ -481,6 +489,7 @@ impl EventActor {
             return;
         }
         self.page = index;
+        self.reset_idle_animation();
         self.route_index = 0;
         self.wait = 0;
         self.finished = false;
@@ -595,13 +604,13 @@ impl EventActor {
     /// stepping (or in the walking pose, command 290 type 8) with "Walk
     /// Animation", the idle cycle while standing with "Idle Animation", else
     /// [`Self::pattern`].
-    pub fn sheet_column(&self, tick: u64) -> usize {
+    pub fn sheet_column(&self) -> usize {
         if self.body.is_moving || self.body.walking_pose {
             if self.has_option(page_options::WALK_ANIMATION) {
                 return self.body.animation_column();
             }
         } else if self.has_option(page_options::IDLE_ANIMATION) {
-            return idle_column(self.animation_frequency, tick);
+            return idle_pattern(self.pattern, self.cycle_index);
         }
         usize::from(self.pattern)
     }
@@ -794,7 +803,30 @@ impl EventActor {
             }
         } else {
             self.idle_frames = self.idle_frames.saturating_add(idle);
+            self.update_idle_animation(step);
         }
+    }
+
+    /// The idle animation of a character at rest: with "Idle Animation" the accumulator gains
+    /// `0.75` per frame, and above the animation frequency's threshold the
+    /// cycle takes its next step and the accumulator starts over; without
+    /// it, the cycle is back at the base pattern.
+    fn update_idle_animation(&mut self, step: u32) {
+        if !self.has_option(page_options::IDLE_ANIMATION) {
+            self.reset_idle_animation();
+            return;
+        }
+        self.accumulator += IDLE_ACCUMULATION * f64::from(step);
+        if self.accumulator > idle_threshold(self.animation_frequency) {
+            self.cycle_index = next_cycle_index(self.cycle_index);
+            self.accumulator = 0.0;
+        }
+    }
+
+    /// The idle animation back at its base pattern and no progress.
+    fn reset_idle_animation(&mut self) {
+        self.cycle_index = 0;
+        self.accumulator = 0.0;
     }
 
     /// On a tile with no jump under way (the runners' entry test).
@@ -1141,6 +1173,9 @@ impl EventActor {
                     self.options |= option;
                 } else {
                     self.options &= !option;
+                    if option == page_options::IDLE_ANIMATION {
+                        self.reset_idle_animation();
+                    }
                 }
                 Outcome::Next
             }
@@ -1826,18 +1861,111 @@ mod tests {
 
     #[test]
     fn walking_and_idle_columns() {
-        let (event, mut actor) = walker(1, 1, vec![cmd(47, &[100]), cmd(2, &[])], 0);
+        let (event, mut actor) = walker(1, 1, vec![cmd(47, &[1000]), cmd(2, &[])], 0);
         let page = &event.pages[0];
-        // Standing with idle animation (0x23): the idle cycle.
-        assert_eq!(actor.sheet_column(0), 1);
-        assert_eq!(actor.sheet_column(30), 0);
+        // Standing with idle animation: the neutral pattern first.
+        assert_eq!(actor.sheet_column(), 1);
         // Walking with walk animation: the walk cycle.
-        run(&mut actor, &event, (8, 8), 103);
-        assert!(actor.body.is_moving);
-        assert_eq!(actor.sheet_column(0), actor.body.animation_column());
+        actor.body.is_moving = true;
+        assert_eq!(actor.sheet_column(), actor.body.animation_column());
+        actor.body.is_moving = false;
         // Neither animation: the page's frame.
         actor.options = 0;
-        assert_eq!(actor.sheet_column(30), usize::from(page.frame));
+        assert_eq!(actor.sheet_column(), usize::from(page.frame));
+    }
+
+    /// The sheet columns of `actor` after each of `ticks` ticks.
+    fn idle_columns(actor: &mut EventActor, event: &WolfMapEvent, ticks: usize) -> Vec<usize> {
+        (0..ticks)
+            .map(|_| {
+                run(actor, event, (8, 8), 1);
+                actor.sheet_column()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn idle_animation_steps_to_pattern_two_first() {
+        // Frequency 3: threshold 16, passed once 22 ticks add 0.75 each
+        // (16.5), and the accumulator starts over after each step.
+        let (event, mut actor) = walker(1, 1, vec![cmd(47, &[1000])], 0);
+        let columns = idle_columns(&mut actor, &event, 88);
+        let changes: Vec<(usize, usize)> = columns
+            .windows(2)
+            .enumerate()
+            .filter(|(_, pair)| pair[0] != pair[1])
+            .map(|(tick, pair)| (tick + 2, pair[1]))
+            .collect();
+        // Tick numbers are 1-based; neutral, right foot, neutral, left foot,
+        // neutral.
+        assert_eq!(changes, [(22, 2), (44, 1), (66, 0), (88, 1)]);
+    }
+
+    #[test]
+    fn idle_animation_threshold_follows_the_frequency() {
+        // (frequency, ticks of 0.75 to pass its threshold 0 / 6 / 10 / 16 /
+        // 24 / 60 / 84 strictly).
+        let ticks = [(0, 1), (1, 9), (2, 14), (3, 22), (4, 33), (5, 81), (6, 113)];
+        for (frequency, ticks) in ticks {
+            let (event, mut actor) = walker(1, 1, vec![cmd(47, &[1000])], 0);
+            actor.animation_frequency = frequency;
+            let columns = idle_columns(&mut actor, &event, ticks);
+            assert_eq!(columns[ticks - 1], 2, "frequency {frequency}");
+            if ticks > 1 {
+                assert_eq!(columns[ticks - 2], 1, "frequency {frequency}");
+            }
+        }
+        // Out-of-range frequencies clamp to the slowest.
+        let (event, mut actor) = walker(1, 1, vec![cmd(47, &[1000])], 0);
+        actor.animation_frequency = 200;
+        assert_eq!(idle_columns(&mut actor, &event, 113).pop(), Some(2));
+    }
+
+    #[test]
+    fn idle_animation_off_resets_and_restarts_from_neutral() {
+        let (event, mut actor) = walker(1, 1, vec![cmd(47, &[1000])], 0);
+        actor.animation_frequency = 2;
+        run(&mut actor, &event, (8, 8), 14);
+        assert_eq!(actor.sheet_column(), 2);
+        actor.options &= !page_options::IDLE_ANIMATION;
+        run(&mut actor, &event, (8, 8), 1);
+        assert_eq!(actor.sheet_column(), 1, "back to the base pattern");
+        // On again: the accumulator and the cycle start from zero.
+        actor.options |= page_options::IDLE_ANIMATION;
+        run(&mut actor, &event, (8, 8), 13);
+        assert_eq!(actor.sheet_column(), 1);
+        run(&mut actor, &event, (8, 8), 1);
+        assert_eq!(actor.sheet_column(), 2);
+    }
+
+    #[test]
+    fn route_option_off_resets_the_idle_cycle() {
+        // Idle on, 14 ticks to pattern 2, then Option Off (33).
+        let route = vec![cmd(47, &[20]), cmd(33, &[]), cmd(47, &[1000])];
+        let (event, mut actor) = walker(1, 1, route, 0);
+        actor.animation_frequency = 2;
+        run(&mut actor, &event, (8, 8), 18);
+        assert_eq!(actor.sheet_column(), 2);
+        run(&mut actor, &event, (8, 8), 10);
+        assert!(!actor.has_option(page_options::IDLE_ANIMATION));
+        assert_eq!(actor.sheet_column(), 1);
+    }
+
+    #[test]
+    fn route_toggled_idle_animation_breathes_from_its_own_start() {
+        // Event 12 of a v2.x Wolf game's nursery (rabbit): idle off, move
+        // frequency 3 (the route starts once the rest timer passes 180),
+        // WAIT 50, Option On, WAIT 50, Option Off.
+        let route = vec![cmd(47, &[50]), cmd(32, &[]), cmd(47, &[50]), cmd(33, &[])];
+        let (event, mut actor) = walker(1, 1, route, 0);
+        actor.options = 0x24;
+        actor.animation_frequency = 2;
+        actor.move_frequency = 3;
+        let columns = idle_columns(&mut actor, &event, 300);
+        assert_eq!(columns[240], 1, "idle animation still off or just on");
+        assert_eq!(columns[250], 2, "first step is pattern 2");
+        assert_eq!(columns[255], 2, "held for one more interval");
+        assert_eq!(columns[299], 1, "idle animation off again");
     }
 
     /// A [`RouteHost`] whose random values, variables, sounds and sprites
@@ -1949,12 +2077,12 @@ mod tests {
         run_with(&mut actor, &event, (8, 8), 1, &mut host);
         assert_eq!(actor.pattern, 4);
         assert_eq!(
-            actor.sheet_column(0),
+            actor.sheet_column(),
             1,
             "the page's idle animation still runs"
         );
         actor.options = 0;
-        assert_eq!(actor.sheet_column(0), 4);
+        assert_eq!(actor.sheet_column(), 4);
         assert_eq!(actor.sprite_name(&event.pages[0]), "CharaChip/Npc.png");
     }
 

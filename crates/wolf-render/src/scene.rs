@@ -213,8 +213,7 @@ mod tests {
         ];
         let player = Player::new(0, 0);
         let sheet = player_sheet();
-        let mut entities =
-            event_entities(&events, &[], |_| Some(0), &textures, &[], TILE, 0, false);
+        let mut entities = event_entities(&events, &[], |_| Some(0), &textures, &[], TILE, false);
         assert_eq!(entities.len(), 2, "the blank page is skipped");
         entities.push(RenderEntity::player(&player, &sheet, TILE));
         let scene = Scene {
