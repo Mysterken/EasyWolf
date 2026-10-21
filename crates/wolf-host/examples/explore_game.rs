@@ -1,0 +1,1066 @@
+// crates/wolf-host/examples/explore_game.rs
+//! Autonomous game explorer: a headless bot that boots a game, answers its
+//! title prompts, walks its maps toward every event it can reach, reads the
+//! dialogue and logs the room-to-room transitions it finds.
+//!
+//! ```text
+//! cargo run -p wolf-host --example explore_game -- [--target sample|mf|madfather|v3|mayoroba|v2|v224]
+//!     [--data-dir DIR] [--max-ticks N] [--max-maps N] [--prologue skip|view]
+//!     [--save-renders [DIR]]
+//! ```
+//!
+//! Each map is searched breadth-first over the tiles the hero can stand on
+//! (events that are solid block the way). Events that start on the confirm
+//! key are reached from an adjacent tile and pressed; events that start on
+//! touch (doors, exits) are walked into. Messages are read to the end,
+//! choices are answered by policy, and the scene invariants are checked on
+//! every tick: no skipped opcode, no missing picture or inline image, no
+//! forced route that never ends, no event that never ends. Exits with 1 when
+//! one fails.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use wolf_core::message::ShownMessage;
+use wolf_core::path::auto_move_step;
+use wolf_core::{Direction, InputSnapshot, MapCollision, TRIGGER_ACTION_KEY, TRIGGER_PLAYER_TOUCH};
+use wolf_host::{AssetLoader, EngineHost, GameFiles, open_dir_files};
+use wolf_render::FrameBuffer;
+
+const TARGETS_DIR: &str = ".targets";
+/// Target aliases and the `.targets/` folder each names.
+const TARGETS: [(&str, &str); 7] = [
+    ("sample", "wolf_game"),
+    ("mf", "mad_father"),
+    ("madfather", "mad_father"),
+    ("v3", "wolf_game_v3"),
+    ("mayoroba", "mayoroba"),
+    ("v2", "wolf_game"),
+    ("v224", "wolf_game_v224"),
+];
+
+const DEFAULT_MAX_TICKS: u64 = 3000;
+const DEFAULT_MAX_MAPS: usize = 5;
+
+/// Consecutive idle ticks on arrival before the bot plans: lets the transfer
+/// fade finish and any autorun event start.
+const SETTLE_TICKS: u32 = 30;
+/// Consecutive ticks a forced route may run under a busy event (Command 202
+/// waits for it) before the wait counts as hung.
+const ROUTE_TICK_LIMIT: u32 = 600;
+/// Consecutive ticks an event may run before it counts as hung.
+const EVENT_TICK_LIMIT: u32 = 6000;
+/// Ticks a single tile step may take before the hero counts as blocked.
+const STEP_TICK_LIMIT: u32 = 60;
+/// Ticks the bot spends on one target before giving it up.
+const TARGET_TICK_LIMIT: u64 = 900;
+/// Blocked steps toward one target before giving it up.
+const TARGET_BLOCK_LIMIT: u32 = 3;
+/// Ticks a capture of the last map may wait for the scene to settle.
+const GOAL_GRACE_TICKS: u64 = 120;
+/// Ticks a confirmed choice prompt may take to close.
+const CHOICE_CLOSE_TICKS: u32 = 10;
+/// Ticks the typewriter may take to show a message.
+const TYPE_TICK_LIMIT: u32 = 1000;
+/// The same prompt answered this many times in a row moves on to the next
+/// option, so a "try again?" loop cannot hold the bot.
+const CHOICE_REPEATS_PER_OPTION: u32 = 2;
+
+type Run<T = ()> = Result<T, Stop>;
+type Tile = (i32, i32);
+/// The tiles the hero can walk to, each with the tile before it on a
+/// shortest path (the hero's own maps to itself).
+type Reach = HashMap<Tile, Tile>;
+
+/// Why the exploration ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Stop {
+    /// `--max-maps` distinct maps were reached.
+    Complete,
+    /// `--max-ticks` ticks were simulated.
+    OutOfTicks,
+    /// Nothing reachable is left to try.
+    Exhausted,
+    /// A scene invariant failed.
+    Failure,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Prologue {
+    Skip,
+    View,
+}
+
+struct Options {
+    /// The alias, when the target was chosen by name.
+    target: Option<String>,
+    data_dir: PathBuf,
+    max_ticks: u64,
+    max_maps: usize,
+    prologue: Prologue,
+    save_renders: Option<PathBuf>,
+}
+
+fn usage() -> String {
+    "usage: explore_game [--target sample|mf|madfather|v3|mayoroba|v2|v224] [--data-dir DIR] \
+     [--max-ticks N] [--max-maps N] [--prologue skip|view] [--save-renders [DIR]]"
+        .to_owned()
+}
+
+fn target_dir(alias: &str) -> Result<PathBuf, String> {
+    TARGETS
+        .iter()
+        .find(|(name, _)| *name == alias)
+        .map(|(_, folder)| Path::new(TARGETS_DIR).join(folder))
+        .ok_or_else(|| format!("unknown target '{alias}'\n{}", usage()))
+}
+
+/// `--flag [value]`: the value of `--save-renders` is optional, a following
+/// flag is not one. Every other flag needs its value.
+fn parse_options(args: &[String]) -> Result<Options, String> {
+    let mut target = None;
+    let mut data_dir = None;
+    let mut max_ticks = DEFAULT_MAX_TICKS;
+    let mut max_maps = DEFAULT_MAX_MAPS;
+    let mut prologue = Prologue::Skip;
+    let mut save_renders: Option<Option<PathBuf>> = None;
+    let mut args = args.iter().peekable();
+    while let Some(flag) = args.next() {
+        if flag == "--save-renders" {
+            save_renders = Some(
+                args.next_if(|next| !next.starts_with("--"))
+                    .map(PathBuf::from),
+            );
+            continue;
+        }
+        if flag == "-h" || flag == "--help" {
+            return Err(usage());
+        }
+        let known = [
+            "--target",
+            "--data-dir",
+            "--max-ticks",
+            "--max-maps",
+            "--prologue",
+        ];
+        if !known.contains(&flag.as_str()) {
+            return Err(format!("unknown argument {flag:?}\n{}", usage()));
+        }
+        let value = args.next().ok_or_else(|| format!("{flag} needs a value"))?;
+        match flag.as_str() {
+            "--target" => target = Some(value.clone()),
+            "--data-dir" => data_dir = Some(PathBuf::from(value)),
+            "--max-ticks" => {
+                max_ticks = value
+                    .parse()
+                    .map_err(|_| format!("bad tick count '{value}'"))?;
+            }
+            "--max-maps" => {
+                max_maps = value
+                    .parse()
+                    .map_err(|_| format!("bad map count '{value}'"))?;
+            }
+            _ => {
+                prologue = match value.as_str() {
+                    "skip" => Prologue::Skip,
+                    "view" => Prologue::View,
+                    other => return Err(format!("bad prologue policy '{other}' (skip|view)")),
+                };
+            }
+        }
+    }
+    let target = match (&data_dir, target) {
+        (Some(_), _) => None,
+        (None, Some(alias)) => Some(alias),
+        (None, None) => Some(
+            if target_dir("mf")?.join("Data").is_dir() {
+                "mf"
+            } else {
+                "sample"
+            }
+            .to_owned(),
+        ),
+    };
+    let data_dir = match (data_dir, &target) {
+        (Some(dir), _) => dir,
+        (None, Some(alias)) => target_dir(alias)?.join("Data"),
+        (None, None) => unreachable!("a target is chosen whenever there is no data dir"),
+    };
+    // The game's folder is the parent of its `Data` folder.
+    let save_renders = save_renders.map(|dir| {
+        dir.unwrap_or_else(|| {
+            data_dir
+                .parent()
+                .unwrap_or(Path::new("."))
+                .join("renders/explorer")
+        })
+    });
+    Ok(Options {
+        target,
+        data_dir,
+        max_ticks,
+        max_maps,
+        prologue,
+        save_renders,
+    })
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let options = match parse_options(&args) {
+        Ok(options) => options,
+        Err(why) => {
+            eprintln!("{why}");
+            return ExitCode::from(2);
+        }
+    };
+    if !options.data_dir.is_dir() {
+        eprintln!("data folder {} not found", options.data_dir.display());
+        return ExitCode::from(2);
+    }
+    let started = Instant::now();
+    let mut bot = Bot::new(options);
+    let stop = bot.explore();
+    bot.print(&stop, started.elapsed());
+    if bot.failure.is_none() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The bot's records
+// ---------------------------------------------------------------------------
+
+/// A map the bot has stood on.
+struct MapVisit {
+    id: u32,
+    name: String,
+    first_tick: u64,
+    /// Tiles the hero could reach, the most any plan on this map found.
+    reachable: usize,
+    /// Events that started while the bot was on this map.
+    events: usize,
+    rendered: bool,
+}
+
+struct Transition {
+    tick: u64,
+    from: u32,
+    to: u32,
+    /// Where the hero arrived.
+    at: (i32, i32),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Kind {
+    /// Started on the confirm key: pressed from a neighbouring tile.
+    Action,
+    /// Started on player touch: walked into.
+    Portal,
+}
+
+/// An event page worth trying; each is tried once per map.
+type TargetKey = (u32, usize, Kind);
+
+/// What the bot learned about a map, kept for when it returns.
+#[derive(Default)]
+struct MapState {
+    tried: HashSet<TargetKey>,
+    /// Tiles the hero failed to enter although the tiles said they were open.
+    blocked: HashSet<(i32, i32)>,
+}
+
+/// The target being walked to.
+struct Active {
+    key: TargetKey,
+    /// The tile to stand on.
+    stand: (i32, i32),
+    /// The way from `stand` to the event.
+    toward: Direction,
+    started: u64,
+    blocks: u32,
+}
+
+#[derive(Default)]
+struct Seen {
+    skipped: usize,
+}
+
+struct Bot {
+    options: Options,
+    host: EngineHost,
+    files: Rc<dyn GameFiles>,
+    title: String,
+    ticks: u64,
+    visits: Vec<MapVisit>,
+    states: HashMap<u32, MapState>,
+    transitions: Vec<Transition>,
+    map: u32,
+    active: Option<Active>,
+    seen: Seen,
+    failure: Option<String>,
+    /// Ticks in a row nothing ran and the hero stood still.
+    idle_streak: u32,
+    was_busy: bool,
+    route_streak: u32,
+    busy_streak: u32,
+    /// The tick the last of `--max-maps` maps was entered.
+    goal_tick: Option<u64>,
+    messages: usize,
+    choices_answered: usize,
+    /// The last prompt answered and how many times in a row.
+    last_prompt: (String, u32),
+}
+
+impl Bot {
+    fn new(options: Options) -> Self {
+        let files = open_dir_files(&options.data_dir);
+        let loaded = AssetLoader::load_from(Some(Rc::clone(&files)));
+        let title = loaded.title.clone();
+        let mut host = EngineHost::new(loaded);
+        host.use_system_fonts();
+        host.use_high_res_ui();
+        let map = host.events.map_id;
+        let mut bot = Self {
+            options,
+            host,
+            files,
+            title,
+            ticks: 0,
+            visits: Vec::new(),
+            states: HashMap::new(),
+            transitions: Vec::new(),
+            map,
+            active: None,
+            seen: Seen::default(),
+            failure: None,
+            idle_streak: 0,
+            was_busy: false,
+            route_streak: 0,
+            busy_streak: 0,
+            goal_tick: None,
+            messages: 0,
+            choices_answered: 0,
+            last_prompt: (String::new(), 0),
+        };
+        bot.visit(map);
+        bot
+    }
+
+    // -----------------------------------------------------------------------
+    // The exploration loop
+    // -----------------------------------------------------------------------
+
+    fn explore(&mut self) -> Stop {
+        match self.run() {
+            Err(stop) => stop,
+            Ok(()) => unreachable!("the exploration loop only ends in a stop"),
+        }
+    }
+
+    fn run(&mut self) -> Run {
+        loop {
+            if self.host.events.interpreter.choices().is_some() {
+                self.answer_choice()?;
+            } else if self.host.events.shown_message().is_some() {
+                self.read_message()?;
+            } else if self.host.events.interpreter.is_waiting_for_key() {
+                self.tap(action())?;
+            } else if self.host.events.is_busy()
+                || self.host.player.is_moving
+                || self.idle_streak < SETTLE_TICKS
+            {
+                self.tick()?;
+            } else {
+                self.arrived()?;
+                self.act()?;
+            }
+        }
+    }
+
+    /// The hero has stood still on a quiet map for a while: capture the map
+    /// once, and stop if the goal was met on arrival.
+    fn arrived(&mut self) -> Run {
+        self.arrived_now();
+        if self.goal_tick.is_some() {
+            return Err(Stop::Complete);
+        }
+        Ok(())
+    }
+
+    /// One step of the plan: choose a target, walk toward it, or interact.
+    fn act(&mut self) -> Run {
+        let (reach, obstacles) = self.reach();
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|a| self.ticks.saturating_sub(a.started) > TARGET_TICK_LIMIT)
+        {
+            self.give_up("took too long");
+        }
+        if self.active.is_none() {
+            self.active = self.plan(&reach);
+        }
+        let Some(active) = self.active.as_ref() else {
+            return Err(Stop::Exhausted);
+        };
+        let (stand, toward, key) = (active.stand, active.toward, active.key);
+        let here = (self.host.player.tile_x, self.host.player.tile_y);
+        if here != stand {
+            return self.walk_toward(stand, &reach, &obstacles);
+        }
+        // Standing on the tile: do what the target is for.
+        self.active = None;
+        self.state().tried.insert(key);
+        match key.2 {
+            Kind::Action => {
+                self.face(toward)?;
+                self.tap(action())
+            }
+            Kind::Portal => self.step(toward).map(drop),
+        }
+    }
+
+    fn give_up(&mut self, why: &str) {
+        if let Some(active) = self.active.take() {
+            let key = active.key;
+            println!(
+                "[tick {}] Map {}: gave up on event {} ({why})",
+                self.ticks, self.map, key.0
+            );
+            self.state().tried.insert(key);
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Reachability and planning
+    // -----------------------------------------------------------------------
+
+    /// The tiles the hero can walk to, each with the tile before it on a
+    /// shortest path (the hero's own maps to itself), and the tiles that
+    /// block the way. Solid events block, as do tiles the hero was stopped
+    /// at; the map's tiles decide the rest ([`MapCollision::is_fully_passable`]).
+    fn reach(&mut self) -> (Reach, HashSet<Tile>) {
+        let mut obstacles: HashSet<(i32, i32)> = self
+            .host
+            .events
+            .solid_event_tiles(&self.host.map.events)
+            .into_iter()
+            .collect();
+        obstacles.extend(self.state().blocked.iter().copied());
+        let collision = MapCollision::new(&self.host.map, &self.host.tileset);
+        let start = (self.host.player.tile_x, self.host.player.tile_y);
+        let mut parent = HashMap::from([(start, start)]);
+        let mut queue = VecDeque::from([start]);
+        while let Some(tile) = queue.pop_front() {
+            for direction in Direction::CARDINAL {
+                let (dx, dy) = direction.to_delta();
+                let next = (tile.0.saturating_add(dx), tile.1.saturating_add(dy));
+                if !parent.contains_key(&next)
+                    && !obstacles.contains(&next)
+                    && collision.is_fully_passable(next.0, next.1)
+                {
+                    parent.insert(next, tile);
+                    queue.push_back(next);
+                }
+            }
+        }
+        if let Some(visit) = self.visits.iter_mut().find(|v| v.id == self.map) {
+            visit.reachable = visit.reachable.max(parent.len());
+        }
+        (parent, obstacles)
+    }
+
+    /// The number of steps from the hero to each tile of `reach`.
+    fn distances(reach: &Reach, start: (i32, i32)) -> HashMap<(i32, i32), u32> {
+        let mut distance = HashMap::new();
+        for &tile in reach.keys() {
+            let mut steps = 0_u32;
+            let mut at = tile;
+            while at != start {
+                at = reach[&at];
+                steps += 1;
+            }
+            distance.insert(tile, steps);
+        }
+        distance
+    }
+
+    /// The nearest untried event: confirm-key events first, then exits.
+    fn plan(&mut self, reach: &Reach) -> Option<Active> {
+        let start = (self.host.player.tile_x, self.host.player.tile_y);
+        let distance = Self::distances(reach, start);
+        let tried = self.states.entry(self.map).or_default().tried.clone();
+        let events = &self.host.events;
+        let mut best: [Option<(u32, Active)>; 2] = [None, None];
+        for (index, event) in self.host.map.events.iter().enumerate() {
+            let Some(page_index) = events.shown_page_index(event) else {
+                continue;
+            };
+            let Some(page) = event.pages.get(page_index) else {
+                continue;
+            };
+            let kind = match page.trigger_type {
+                TRIGGER_ACTION_KEY => Kind::Action,
+                TRIGGER_PLAYER_TOUCH => Kind::Portal,
+                _ => continue,
+            };
+            let key = (event.id, page_index, kind);
+            if page.commands.is_empty() || tried.contains(&key) {
+                continue;
+            }
+            let at = events.event_position(index, event);
+            // Where the hero may stand, nearest first: beside the event
+            // (facing it), or on a walk-through event's own tile.
+            let mut stands: Vec<((i32, i32), Direction)> = Direction::CARDINAL
+                .iter()
+                .map(|&toward| {
+                    let (dx, dy) = toward.to_delta();
+                    ((at.0 - dx, at.1 - dy), toward)
+                })
+                .collect();
+            if kind == Kind::Portal {
+                stands.push((at, Direction::Down));
+            }
+            let nearest = stands
+                .into_iter()
+                .filter_map(|(stand, toward)| Some((*distance.get(&stand)?, stand, toward)))
+                .min_by_key(|&(steps, ..)| steps);
+            let Some((steps, stand, toward)) = nearest else {
+                continue;
+            };
+            // Standing on the exit already: only leaving and re-entering
+            // would trigger it.
+            if kind == Kind::Portal && stand == start && stand == at {
+                continue;
+            }
+            let slot = &mut best[usize::from(kind == Kind::Portal)];
+            if slot
+                .as_ref()
+                .is_none_or(|(best_steps, _)| steps < *best_steps)
+            {
+                *slot = Some((
+                    steps,
+                    Active {
+                        key,
+                        stand,
+                        toward,
+                        started: self.ticks,
+                        blocks: 0,
+                    },
+                ));
+            }
+        }
+        let [action, portal] = best;
+        let (_, active) = action.or(portal)?;
+        println!(
+            "[tick {}] Map {}: heading for {} event {} at {:?} (stand on {:?})",
+            self.ticks,
+            self.map,
+            match active.key.2 {
+                Kind::Action => "confirm-key",
+                Kind::Portal => "touch",
+            },
+            active.key.0,
+            self.event_tile(active.key.0),
+            active.stand,
+        );
+        Some(active)
+    }
+
+    fn event_tile(&self, id: u32) -> Option<(i32, i32)> {
+        let index = self.host.map.events.iter().position(|e| e.id == id)?;
+        Some(
+            self.host
+                .events
+                .event_position(index, &self.host.map.events[index]),
+        )
+    }
+
+    // -----------------------------------------------------------------------
+    // Moving
+    // -----------------------------------------------------------------------
+
+    /// One tile toward `stand`: the engine's own Auto Move step, unless that
+    /// walks into an obstacle (it ignores events), then the bot's path.
+    fn walk_toward(
+        &mut self,
+        stand: (i32, i32),
+        reach: &Reach,
+        obstacles: &HashSet<(i32, i32)>,
+    ) -> Run {
+        let here = (self.host.player.tile_x, self.host.player.tile_y);
+        let engine_step = {
+            let collision = MapCollision::new(&self.host.map, &self.host.tileset);
+            auto_move_step(&collision, here, stand).filter(|direction| {
+                let (dx, dy) = direction.to_delta();
+                !obstacles.contains(&(here.0 + dx, here.1 + dy))
+            })
+        };
+        let direction = engine_step.or_else(|| {
+            // The tile on the way from `here` is the one whose parent is `here`.
+            reach.contains_key(&stand).then_some(())?;
+            let mut at = stand;
+            while reach[&at] != here {
+                at = reach[&at];
+            }
+            Direction::from_delta(at.0 - here.0, at.1 - here.1)
+        });
+        let Some(direction) = direction else {
+            self.give_up("no way there");
+            return Ok(());
+        };
+        if self.step(direction)? {
+            return Ok(());
+        }
+        let (dx, dy) = direction.to_delta();
+        let blocked = (here.0 + dx, here.1 + dy);
+        self.state().blocked.insert(blocked);
+        if let Some(active) = self.active.as_mut() {
+            active.blocks += 1;
+            if active.blocks >= TARGET_BLOCK_LIMIT {
+                self.give_up("blocked");
+            }
+        }
+        Ok(())
+    }
+
+    /// Holds `direction` until the hero begins a step or an event starts (a
+    /// held key chains steps, so it is released as the step begins), then
+    /// lets the step end. `false` when the hero never moved.
+    fn step(&mut self, direction: Direction) -> Run<bool> {
+        let begun = self.hold_until(direction, |host| {
+            host.player.is_moving || host.events.is_busy()
+        })?;
+        if begun {
+            while self.host.player.is_moving {
+                self.tick()?;
+            }
+        }
+        Ok(begun)
+    }
+
+    /// Turns the hero toward `direction`; a solid event only turns it.
+    fn face(&mut self, direction: Direction) -> Run {
+        if self.host.player.facing == direction {
+            return Ok(());
+        }
+        self.hold_until(direction, |host| host.player.facing == direction)?;
+        self.tick()
+    }
+
+    /// Holds `direction` up to [`STEP_TICK_LIMIT`] ticks until `done` holds.
+    fn hold_until(
+        &mut self,
+        direction: Direction,
+        done: impl Fn(&EngineHost) -> bool,
+    ) -> Run<bool> {
+        self.host.input = held(direction);
+        let mut reached = false;
+        for _ in 0..STEP_TICK_LIMIT {
+            if let Err(stop) = self.tick() {
+                self.host.input = InputSnapshot::default();
+                return Err(stop);
+            }
+            if done(&self.host) {
+                reached = true;
+                break;
+            }
+        }
+        self.host.input = InputSnapshot::default();
+        Ok(reached)
+    }
+
+    /// A key press: one tick down, one tick up.
+    fn tap(&mut self, input: InputSnapshot) -> Run {
+        self.host.input = input;
+        let down = self.tick();
+        self.host.input = InputSnapshot::default();
+        down?;
+        self.tick()
+    }
+
+    // -----------------------------------------------------------------------
+    // Dialogue and choices
+    // -----------------------------------------------------------------------
+
+    /// Lets the typewriter finish the open message, then dismisses it.
+    fn read_message(&mut self) -> Run {
+        for _ in 0..TYPE_TICK_LIMIT {
+            if self
+                .host
+                .events
+                .shown_message()
+                .is_none_or(ShownMessage::is_complete)
+            {
+                break;
+            }
+            self.tick()?;
+        }
+        if self.host.events.shown_message().is_some() {
+            self.messages += 1;
+            self.tap(action())?;
+        }
+        Ok(())
+    }
+
+    /// Picks an option by policy and confirms it.
+    fn answer_choice(&mut self) -> Run {
+        let Some(prompt) = self.host.events.interpreter.choices() else {
+            return Ok(());
+        };
+        let options = prompt.options.clone();
+        let key = options.join("|");
+        if self.last_prompt.0 == key {
+            self.last_prompt.1 += 1;
+        } else {
+            self.last_prompt = (key, 0);
+        }
+        let wanted = self.choose(&options);
+        println!(
+            "[tick {}] Map {}: choice {:?} -> {:?}",
+            self.ticks,
+            self.map,
+            options,
+            options.get(wanted)
+        );
+        // The cursor wraps; at most one lap reaches any option.
+        for _ in 0..=options.len() {
+            let Some(prompt) = self.host.events.interpreter.choices() else {
+                return Ok(());
+            };
+            if prompt.cursor == wanted {
+                break;
+            }
+            self.tap(held(Direction::Down))?;
+        }
+        self.choices_answered += 1;
+        self.tap(action())?;
+        // The prompt closes a tick or two after the confirm; the same
+        // prompt still open then is the answer being taken, not a new one.
+        for _ in 0..CHOICE_CLOSE_TICKS {
+            if self.host.events.interpreter.choices().is_none() {
+                break;
+            }
+            self.tick()?;
+        }
+        Ok(())
+    }
+
+    /// The option to answer: the prologue prompt by policy, else the first,
+    /// moving on after the same prompt keeps coming back.
+    fn choose(&self, options: &[String]) -> usize {
+        let lower: Vec<String> = options.iter().map(|o| o.to_lowercase()).collect();
+        let skip = |text: &str| text.contains("skip") || text.contains("スキップ");
+        let view = |text: &str| text.contains("view") || text.contains("見");
+        let by_policy = lower.iter().position(|text| match self.options.prologue {
+            Prologue::Skip => skip(text),
+            Prologue::View => view(text) && !skip(text),
+        });
+        by_policy.unwrap_or_else(|| {
+            let lap = (self.last_prompt.1 / CHOICE_REPEATS_PER_OPTION) as usize;
+            lap % options.len().max(1)
+        })
+    }
+
+    // -----------------------------------------------------------------------
+    // Ticks, invariants and bookkeeping
+    // -----------------------------------------------------------------------
+
+    /// One simulation tick, then the invariants and the map bookkeeping.
+    fn tick(&mut self) -> Run {
+        if self.failure.is_some() {
+            return Err(Stop::Failure);
+        }
+        if self.ticks >= self.options.max_ticks {
+            return Err(Stop::OutOfTicks);
+        }
+        self.host.step();
+        self.ticks += 1;
+
+        let busy = self.host.events.is_busy();
+        if busy && !self.was_busy {
+            self.visit_mut().events += 1;
+        }
+        self.was_busy = busy;
+        let still = !busy && !self.host.player.is_moving;
+        self.idle_streak = if still { self.idle_streak + 1 } else { 0 };
+
+        if self.host.events.map_id != self.map {
+            self.changed_map();
+        }
+        self.check_invariants(busy);
+        if self.failure.is_some() {
+            return Err(Stop::Failure);
+        }
+        // The last map is in: a capture waits for the scene to settle, but
+        // not through a cutscene.
+        match self.goal_tick {
+            Some(entered)
+                if self.options.save_renders.is_none()
+                    || self.ticks - entered >= GOAL_GRACE_TICKS =>
+            {
+                self.arrived_now();
+                Err(Stop::Complete)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Captures the current map's frame if that has not been done.
+    fn arrived_now(&mut self) {
+        let Some(index) = self.visits.iter().position(|v| v.id == self.map) else {
+            return;
+        };
+        if !self.visits[index].rendered {
+            self.visits[index].rendered = true;
+            if let Some(dir) = self.options.save_renders.clone() {
+                self.capture(&dir, index);
+            }
+        }
+        drop(self.reach());
+    }
+
+    fn visit_mut(&mut self) -> &mut MapVisit {
+        let index = self
+            .visits
+            .iter()
+            .position(|v| v.id == self.map)
+            .expect("the current map was visited");
+        &mut self.visits[index]
+    }
+
+    fn state(&mut self) -> &mut MapState {
+        self.states.entry(self.map).or_default()
+    }
+
+    fn visit(&mut self, id: u32) {
+        if self.visits.iter().all(|v| v.id != id) {
+            self.visits.push(MapVisit {
+                id,
+                name: AssetLoader::map_file_name(&*self.files, id)
+                    .unwrap_or_else(|| self.host.map.name.as_str().to_owned()),
+                first_tick: self.ticks,
+                reachable: 0,
+                events: 0,
+                rendered: false,
+            });
+        }
+    }
+
+    fn changed_map(&mut self) {
+        let from = self.map;
+        let to = self.host.events.map_id;
+        let at = (self.host.player.tile_x, self.host.player.tile_y);
+        self.map = to;
+        self.visit(to);
+        self.transitions.push(Transition {
+            tick: self.ticks,
+            from,
+            to,
+            at,
+        });
+        let name = self.visit_mut().name.clone();
+        println!(
+            "[tick {}] Map {from} -> Map {to} ({name}) at ({}, {})",
+            self.ticks, at.0, at.1
+        );
+        self.active = None;
+        self.idle_streak = 0;
+        if self.visits.len() >= self.options.max_maps {
+            self.goal_tick = Some(self.ticks);
+        }
+    }
+
+    fn check_invariants(&mut self, busy: bool) {
+        let mut faults = Vec::new();
+
+        let skipped: Vec<String> = self.host.skipped[self.seen.skipped..]
+            .iter()
+            .map(|command| self.host.describe(command))
+            .collect();
+        self.seen.skipped = self.host.skipped.len();
+        if !skipped.is_empty() {
+            faults.push(format!("skipped opcode {skipped:?}"));
+        }
+
+        let mut pictures: Vec<&String> = self.host.missing_pictures().iter().collect();
+        pictures.sort();
+        if !pictures.is_empty() {
+            faults.push(format!("missing pictures {pictures:?}"));
+        }
+        let mut images: Vec<String> = self
+            .host
+            .missing_images()
+            .iter()
+            .map(|image| format!("{image:?}"))
+            .collect();
+        images.sort();
+        if !images.is_empty() {
+            faults.push(format!("missing images {images:?}"));
+        }
+
+        let routes = self.running_routes();
+        self.route_streak = if busy && !routes.is_empty() {
+            self.route_streak + 1
+        } else {
+            0
+        };
+        if self.route_streak >= ROUTE_TICK_LIMIT {
+            faults.push(format!(
+                "route wait hung for {ROUTE_TICK_LIMIT} ticks (routes {routes:?})"
+            ));
+        }
+        self.busy_streak = if busy { self.busy_streak + 1 } else { 0 };
+        if self.busy_streak >= EVENT_TICK_LIMIT {
+            faults.push(format!("event never ended in {EVENT_TICK_LIMIT} ticks"));
+        }
+
+        if !faults.is_empty() {
+            self.failure = Some(format!(
+                "tick {}, Map {} at ({}, {}): {}",
+                self.ticks,
+                self.map,
+                self.host.player.tile_x,
+                self.host.player.tile_y,
+                faults.join("; ")
+            ));
+        }
+    }
+
+    /// The map events with a forced route running (the hero counts as 0).
+    fn running_routes(&self) -> Vec<u32> {
+        let events = &self.host.events;
+        let hero = events.hero.has_forced_route().then_some(0);
+        let actors = events
+            .actors
+            .iter()
+            .filter(|actor| actor.has_forced_route())
+            .filter_map(|actor| actor.event_id);
+        hero.into_iter().chain(actors).collect()
+    }
+
+    // -----------------------------------------------------------------------
+    // Output
+    // -----------------------------------------------------------------------
+
+    fn capture(&mut self, dir: &Path, index: usize) {
+        self.host.render();
+        let visit = &self.visits[index];
+        let name = format!("map{:03}_{}.png", visit.id, sanitize(&visit.name));
+        let path = dir.join(name);
+        match save_png(&path, self.host.presentation()) {
+            Ok(()) => println!("[tick {}] saved {}", self.ticks, path.display()),
+            Err(why) => eprintln!("could not save the render: {why}"),
+        }
+    }
+
+    fn print(&self, stop: &Stop, elapsed: Duration) {
+        let seconds = elapsed.as_secs_f64().max(1e-9);
+        let label = self.options.target.as_deref().unwrap_or("custom");
+        println!("\n=== Autonomous Exploration Summary ===");
+        println!(
+            "[TARGET] {} [{label}] ({})",
+            self.title,
+            self.options.data_dir.display()
+        );
+        println!(
+            "[TICKS] {} simulation ticks in {:.1}s ({:.0} FPS)",
+            self.ticks,
+            seconds,
+            self.ticks as f64 / seconds
+        );
+        println!("[MAPS VISITED] {} distinct maps:", self.visits.len());
+        for visit in &self.visits {
+            println!(
+                "  * Map {} ({}) -> {} reachable tiles, {} events triggered (first at tick {})",
+                visit.id, visit.name, visit.reachable, visit.events, visit.first_tick
+            );
+        }
+        println!("[TRANSITIONS]");
+        if self.transitions.is_empty() {
+            println!("  * none");
+        }
+        for t in &self.transitions {
+            println!(
+                "  * Map {} -> Map {} at ({}, {}) (tick {})",
+                t.from, t.to, t.at.0, t.at.1, t.tick
+            );
+        }
+        println!(
+            "[DIALOGUE] {} message(s) read, {} choice(s) answered",
+            self.messages, self.choices_answered
+        );
+        println!("[INVARIANTS]");
+        println!("  * Skipped opcodes: {}", self.host.skipped.len());
+        println!(
+            "  * Missing assets: {}",
+            self.host.missing_pictures().len() + self.host.missing_images().len()
+        );
+        println!(
+            "  * Route wait hangs: {}",
+            usize::from(self.route_streak >= ROUTE_TICK_LIMIT)
+        );
+        match (&self.failure, stop) {
+            (Some(why), _) => println!("[STATUS] FAILURE - {why}"),
+            (None, Stop::Complete) => {
+                println!("[STATUS] SUCCESS - All quality gates passed!");
+            }
+            (None, Stop::OutOfTicks) => println!(
+                "[STATUS] SUCCESS - tick budget spent with {} of {} maps discovered; all quality gates passed",
+                self.visits.len(),
+                self.options.max_maps
+            ),
+            (None, _) => println!(
+                "[STATUS] SUCCESS - nothing reachable left to try with {} of {} maps discovered; all quality gates passed",
+                self.visits.len(),
+                self.options.max_maps
+            ),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Input and images
+// ---------------------------------------------------------------------------
+
+fn action() -> InputSnapshot {
+    InputSnapshot {
+        action: true,
+        ..InputSnapshot::default()
+    }
+}
+
+fn held(direction: Direction) -> InputSnapshot {
+    let mut input = InputSnapshot::default();
+    match direction {
+        Direction::Up => input.up = true,
+        Direction::Down => input.down = true,
+        Direction::Left => input.left = true,
+        _ => input.right = true,
+    }
+    input
+}
+
+/// A file-name-safe form of a map name.
+fn sanitize(name: &str) -> String {
+    name.chars()
+        .map(|c| if c.is_alphanumeric() { c } else { '_' })
+        .collect()
+}
+
+fn save_png(path: &Path, frame: &FrameBuffer) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("{}: {error}", parent.display()))?;
+    }
+    image::RgbaImage::from_raw(frame.width, frame.height, frame.to_rgba_bytes())
+        .ok_or("a frame holds width x height pixels")?
+        .save(path)
+        .map_err(|error| format!("{}: {error}", path.display()))
+}
