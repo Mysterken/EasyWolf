@@ -43,6 +43,36 @@ impl Party {
         true
     }
 
+    /// Sets the sprite at `position` without moving the others (a v2.x Wolf game's
+    /// operation 2). False outside `1..=6`.
+    pub fn set(&mut self, position: i32, file: &str) -> bool {
+        let Some(slot) = slot_of(position) else {
+            return false;
+        };
+        self.sprites[slot] = file.to_owned();
+        true
+    }
+
+    /// Empties the slot at `position` (operation 0). False
+    /// outside `1..=6`.
+    pub fn remove(&mut self, position: i32) -> bool {
+        self.set(position, "")
+    }
+
+    /// Empties every slot holding `file` (operation 3).
+    pub fn remove_matching(&mut self, file: &str) {
+        for sprite in self.sprites.iter_mut().filter(|sprite| *sprite == file) {
+            sprite.clear();
+        }
+    }
+
+    /// Moves the members toward the leader's slot in their order, leaving
+    /// the empty slots at the end ("Push Members to Front").
+    pub fn push_to_front(&mut self) {
+        // A stable sort on "is empty" keeps the members' order.
+        self.sprites.sort_by_key(String::is_empty);
+    }
+
     /// Empties every slot, the leader's included ("Erase All Members").
     pub fn erase_all(&mut self) {
         self.sprites = Default::default();
@@ -87,5 +117,20 @@ mod tests {
         party.erase_all();
         assert_eq!(party, Party::default());
         assert_eq!(party.leader(), "");
+    }
+
+    #[test]
+    fn set_remove_and_remove_matching_keep_the_other_slots() {
+        let mut party = Party::from_sprites(["A", "B", "A", "", "", ""].map(str::to_owned));
+        assert!(party.set(2, "Z"));
+        assert_eq!(party.sprite(1), "Z");
+        assert_eq!(party.sprite(0), "A", "nothing shifts");
+        assert!(party.remove(1));
+        assert_eq!((party.leader(), party.sprite(2)), ("", "A"));
+        party.remove_matching("A");
+        assert_eq!((party.sprite(1), party.sprite(2)), ("Z", ""));
+        for position in [0, 7, -1] {
+            assert!(!party.set(position, "x") && !party.remove(position));
+        }
     }
 }

@@ -47,6 +47,7 @@ use crate::direction::Direction;
 use crate::input::{DirectionCodes, DirectionState, HeldFrames, InputSnapshot, WaitCodes};
 use crate::key_input::KeyInput;
 use crate::key_permissions::{KeyMask, KeyPermissions};
+use crate::map_edit::{ChipOverwrite, literal_chip_slot, slot_tile};
 use crate::map_info::{CharacterLookup, MapInfo};
 use crate::message::{ShownMessage, Typewriter, display_lines_with};
 use crate::parallel::NO_MAP_EVENT;
@@ -58,14 +59,15 @@ use crate::picture::{
 use crate::picture_effect::PictureEffect;
 use crate::random::{RandomSource, SeededRandom};
 use crate::save::{DEFAULT_SAVE_PATH, SYSTEM_SAVE_READ_CHECK, SaveData, Saves};
-use crate::screen::{MapZoom, ScreenShake, ScreenTone};
+use crate::screen::{MapZoom, ScreenScroll, ScreenShake, ScreenTone};
 use crate::string_command::{
     SpecialSources, StringServices, TextInput, TextInputAnswer, TextInputRequest, decode_file,
     encode_file, may_save_to, run_special_command,
 };
 use crate::system_info::{
     SYSTEM_CHOICE_CANCEL_SE, SYSTEM_CHOICE_CONFIRM_SE, SYSTEM_CHOICE_CURSOR_SE,
-    SYSTEM_MESSAGE_SPEED, SYSTEM_RUBY_FONT_SIZE, is_read_only_system,
+    SYSTEM_MESSAGE_SHOWING, SYSTEM_MESSAGE_SPEED, SYSTEM_RUBY_FONT_SIZE, SYSTEM_TILE_SIZE,
+    is_read_only_system,
 };
 use crate::text_codes::{Align, ExpandedText, expand, expand_regex_values, expand_values};
 use crate::transition::{ScreenTransition, TRANSITION_IMAGE_TYPE, Transition};
@@ -226,6 +228,20 @@ pub const OPCODE_CALL: u32 = 210;
 pub const OPCODE_DATABASE: u32 = 250;
 /// Command 300: call a common event by the name in `str_args[0]`.
 pub const OPCODE_CALL_BY_NAME: u32 = 300;
+/// Command 105: close the message window.
+pub const OPCODE_FORCE_CLOSE_MESSAGE: u32 = 105;
+/// Command 174: back to the title screen.
+pub const OPCODE_RETURN_TO_TITLE: u32 = 174;
+/// Command 177: stop the updates of everything but pictures.
+pub const OPCODE_STOP_NON_PIC: u32 = 177;
+/// Command 178: resume them.
+pub const OPCODE_RESUME_NON_PIC: u32 = 178;
+/// Command 240, which Game.exe's dispatcher passes over.
+pub const OPCODE_DEPRECATED_240: u32 = 240;
+/// Command 242: overwrite a rectangle of map tiles.
+pub const OPCODE_OVERWRITE_MAP_CHIPS: u32 = 242;
+/// Command 281: scroll the screen, lock it or return it to the hero.
+pub const OPCODE_SCROLL_SCREEN: u32 = 281;
 /// A case of a condition (case `n` for its `n`-th condition) or a choice
 /// (case `i + 2` for choice `i`).
 pub const OPCODE_CASE: u32 = 401;
@@ -439,6 +455,37 @@ pub struct EventWorld {
     /// wait counts down; set by the host from [`crate::SystemInfo`]. 0
     /// counts as 1.
     pub frame_step: u32,
+    /// Command 105 ran: the message window closes, whichever event opened
+    /// it. The [`crate::EventRunner`] closes the main event's message
+    /// after the parallel events ran and clears this.
+    pub close_message_request: bool,
+    /// The screen scroll (command 281), ticked by the
+    /// [`crate::EventRunner`] with the map's zoom.
+    pub screen_scroll: ScreenScroll,
+    /// Rectangles of map tiles command 242 overwrote, oldest first, which
+    /// the host applies to its map ([`crate::map_edit::TileGrid::overwrite`]).
+    pub map_chip_overwrites: Vec<ChipOverwrite>,
+}
+
+impl EventWorld {
+    /// Back to boot values (command 174), keeping what the host
+    /// installed: the common events, the saves, the string services, the
+    /// measuring of images and text, and the settings it took from the
+    /// system information. The databases stay too: the host reloads them.
+    pub fn reset_game(&mut self) {
+        *self = Self {
+            common_events: std::mem::take(&mut self.common_events),
+            databases: std::mem::take(&mut self.databases),
+            saves: std::mem::take(&mut self.saves),
+            strings: std::mem::take(&mut self.strings),
+            metrics: self.metrics.clone(),
+            zero_volume_is_full: self.zero_volume_is_full,
+            text_encoding: self.text_encoding,
+            choice_ignores_key_input: self.choice_ignores_key_input,
+            frame_step: self.frame_step,
+            ..Self::default()
+        };
+    }
 }
 
 /// A map event command 173 erases.
@@ -648,6 +695,11 @@ pub enum InterpreterSignal {
     },
     /// Command 175 ended the game: the event's list is cleared and the host quits (sets the termination flag).
     ExitGame,
+    /// Command 174 sent the game back to the title screen: the
+    /// event's list is cleared and the host resets the game to its boot
+    /// state (clears the running flag; the main
+    /// loop then restarts).
+    ReturnToTitle,
     /// The event ran to its end.
     Completed,
 }
@@ -693,6 +745,8 @@ struct RunningEvent {
     all_routes_wait: bool,
     /// A command 122 waiting for its keyboard input.
     text_wait: Option<TextWait>,
+    /// A command 281 waiting for its scroll to stop.
+    scroll_wait: bool,
 }
 
 impl RunningEvent {
@@ -719,6 +773,13 @@ impl RunningEvent {
                 return true;
             }
             self.all_routes_wait = false;
+        }
+        // A command 281 with "(Wait)" holds until the scroll stops.
+        if self.scroll_wait {
+            if holds.scroll_moving {
+                return true;
+            }
+            self.scroll_wait = false;
         }
         // the wait counts down by the frame step and the turn ends.
         if self.wait > 0 {
@@ -817,6 +878,8 @@ struct Holds<'a> {
     routes_running: &'a [RouteTarget],
     /// [`EventWorld::frame_step`], 1 or more.
     frame_step: u32,
+    /// A timed scroll is under way ([`ScreenScroll::is_moving`]).
+    scroll_moving: bool,
 }
 
 impl<'a> Holds<'a> {
@@ -826,6 +889,7 @@ impl<'a> Holds<'a> {
             move_routes: &world.move_routes,
             routes_running: &world.routes_running,
             frame_step: world.frame_step.max(1),
+            scroll_moving: world.screen_scroll.is_moving(),
         }
     }
 }
@@ -1100,6 +1164,15 @@ impl EventInterpreter {
         std::mem::take(&mut self.unsupported)
     }
 
+    /// Closes the message on screen without an answer (command 105, run by
+    /// any event), so the event goes on at its next [`Self::resume`]. A
+    /// choice prompt below it stays open. True if a message was closed.
+    pub fn force_close_message(&mut self) -> bool {
+        self.running
+            .as_mut()
+            .is_some_and(|event| event.message.take().is_some())
+    }
+
     /// True while a message or choice prompt waits for an answer.
     pub fn has_prompt(&self) -> bool {
         self.running
@@ -1178,6 +1251,7 @@ impl EventInterpreter {
             route_wait: None,
             all_routes_wait: false,
             text_wait: None,
+            scroll_wait: false,
         });
     }
 
@@ -1239,6 +1313,9 @@ impl EventInterpreter {
             text_encoding,
             choice_ignores_key_input,
             frame_step,
+            close_message_request,
+            screen_scroll,
+            map_chip_overwrites,
         } = world;
         // A message dismissed this call (or closed by `answer_prompt`) stays
         // up if a choice follows it.
@@ -1308,6 +1385,7 @@ impl EventInterpreter {
                 move_routes,
                 routes_running,
                 frame_step: (*frame_step).max(1),
+                scroll_moving: screen_scroll.is_moving(),
             };
             if run > 0 && event.is_held(&holds) {
                 return None;
@@ -1726,6 +1804,14 @@ impl EventInterpreter {
                     }
                     true
                 }
+                OPCODE_CALL_BY_NAME
+                    if (depth < MAX_CALL_DEPTH)
+                        && !named_event_exists(command, &scope, databases, common_events) =>
+                {
+                    // a name that matches no common event is
+                    // passed over without an error.
+                    true
+                }
                 OPCODE_CALL | OPCODE_CALL_BY_NAME => {
                     let call = (depth < MAX_CALL_DEPTH)
                         .then(|| {
@@ -1746,6 +1832,38 @@ impl EventInterpreter {
                 }
                 OPCODE_ABORT => {
                     frame.pc = commands.len();
+                    true
+                }
+                OPCODE_OVERWRITE_MAP_CHIPS => {
+                    map_chip_overwrites.extend(overwrite_command(command, &scope));
+                    command.int_args.len() >= OVERWRITE_ARGS
+                }
+                OPCODE_SCROLL_SCREEN => {
+                    let applied = scroll_screen(command, &scope, screen_scroll);
+                    // The hold starts at the next command's checks.
+                    event.scroll_wait = applied == Some(true);
+                    applied.is_some()
+                }
+                OPCODE_FORCE_CLOSE_MESSAGE => {
+                    // The original closes the one message window, whoever
+                    // opened it: this event's is dropped here, the main
+                    // event's by the runner.
+                    event.message = None;
+                    *close_message_request = true;
+                    variables.system.insert(SYSTEM_MESSAGE_SHOWING, 0);
+                    true
+                }
+                OPCODE_RETURN_TO_TITLE => {
+                    // the list is cleared as an end marker
+                    // does; the host restarts the game.
+                    if event.text_wait.is_some() {
+                        text_input.close();
+                    }
+                    self.running = None;
+                    return Some(InterpreterSignal::ReturnToTitle);
+                }
+                OPCODE_STOP_NON_PIC | OPCODE_RESUME_NON_PIC | OPCODE_DEPRECATED_240 => {
+                    //only flip the flag, which nothing in the core reads.
                     true
                 }
                 OPCODE_END_GAME => {
@@ -1980,6 +2098,106 @@ impl Call {
 /// counts of every callee in the Sample Game. Numbers resolve in the
 /// caller's scope, as do the value codes of literal strings; arguments left
 /// out take the callee's defaults.
+/// Command 242's arguments: layer, x, y, width, height, chip.
+const OVERWRITE_ARGS: usize = 6;
+
+/// Command 242: the rectangle to overwrite, or
+/// `None` when the layer is not 1..=3 or the rectangle is empty, where Game.exe passes the command over.
+///
+/// A chip given as a number (below 1,000,000) is an editor chip number,
+/// converted to a slot by [`literal_chip_slot`]; one given as
+/// a variable is the slot itself.
+fn overwrite_command(command: &EventCommand, scope: &Scope<'_>) -> Option<ChipOverwrite> {
+    let &[layer, x, y, width, height, chip, ..] = command.int_args.as_slice() else {
+        return None;
+    };
+    let layer = usize::try_from(scope.get_int(layer).checked_sub(1)?)
+        .ok()
+        .filter(|&layer| layer < OVERWRITE_LAYERS)?;
+    let (width, height) = (scope.get_int(width), scope.get_int(height));
+    if width <= 0 || height <= 0 {
+        return None;
+    }
+    let slot = if chip < LITERAL_LIMIT {
+        literal_chip_slot(chip)
+    } else {
+        scope.get_int(chip)
+    };
+    Some(ChipOverwrite {
+        layer,
+        x: scope.get_int(x),
+        y: scope.get_int(y),
+        width,
+        height,
+        tile: slot_tile(slot)?,
+    })
+}
+
+/// The layers of a map.
+const OVERWRITE_LAYERS: usize = 3;
+/// References start here; below is a literal.
+const LITERAL_LIMIT: i32 = 1_000_000;
+
+/// Command 281: `[header, x, y]`. Header bits 0..4
+/// pick the operation (0 scroll by `(x, y)`, 1 back to the hero, 2 lock, 3
+/// unlock), bits 4..8 the speed (8 is instant), bit 8 "(Wait)", bit 9 pixels
+/// instead of tiles. `Some(true)` if the event should wait for the scroll,
+/// `None` for the operations not decoded.
+fn scroll_screen(
+    command: &EventCommand,
+    scope: &Scope<'_>,
+    scroll: &mut ScreenScroll,
+) -> Option<bool> {
+    let &[header, x, y, ..] = command.int_args.as_slice() else {
+        return None;
+    };
+    let speed = (header >> 4) & 0x0F;
+    let wait = header & SCROLL_WAIT_FLAG != 0;
+    match header & 0x0F {
+        0 => {
+            let (x, y) = (scope.get_int(x), scope.get_int(y));
+            let unit = if header & SCROLL_PIXELS_FLAG != 0 {
+                1
+            } else {
+                match scope.vars.system_var(SYSTEM_TILE_SIZE) {
+                    size if size > 0 => size,
+                    _ => DEFAULT_TILE_SIZE,
+                }
+            };
+            scroll.scroll_by(x.wrapping_mul(unit), y.wrapping_mul(unit), speed);
+        }
+        1 => scroll.return_to_hero(speed),
+        2 => scroll.lock(),
+        3 => scroll.unlock(),
+        _ => return None,
+    }
+    Some(wait && scroll.is_moving())
+}
+
+/// Command 281 header bit 8: wait for the scroll to end.
+const SCROLL_WAIT_FLAG: i32 = 0x100;
+/// Command 281 header bit 9: the amounts are pixels, not tiles.
+const SCROLL_PIXELS_FLAG: i32 = 0x200;
+/// The tile size of a game whose system variable 118 was never set.
+const DEFAULT_TILE_SIZE: i32 = 16;
+
+/// The name command 300 calls, its value codes expanded in the caller's
+/// scope: "Room\\v[1]" calls "Room2" when V[1] is 2.
+fn called_name(command: &EventCommand, caller: &Scope<'_>, dbs: &Databases) -> Option<String> {
+    let raw = command.str_args.first()?.as_str();
+    Some(expand_values(raw, |name, arg| caller.value(dbs, name, arg)))
+}
+
+/// Whether command 300's expanded name matches a common event.
+fn named_event_exists(
+    command: &EventCommand,
+    caller: &Scope<'_>,
+    dbs: &Databases,
+    events: &CommonEvents,
+) -> bool {
+    called_name(command, caller, dbs).is_some_and(|name| events.by_name(&name).is_some())
+}
+
 fn call_frame(
     command: &EventCommand,
     caller: &Scope<'_>,
@@ -1995,7 +2213,7 @@ fn call_frame(
         };
         (events.get(id)?, 0)
     } else {
-        (events.by_name(command.str_args.first()?.as_str())?, 1)
+        (events.by_name(&called_name(command, caller, dbs)?)?, 1)
     };
     let header = args.get(1).copied().unwrap_or(0);
     let numbers = usize::try_from(header & 0x0F).unwrap_or(0);
@@ -3522,20 +3740,48 @@ fn apply_party_command(command: &EventCommand, scope: &Scope<'_>, party: &mut Pa
     let Some(&header) = args.first() else {
         return false;
     };
+    // The sprite of operations 1..=3: the literal, or with bit 0x100 the
+    // string `int_args[2]` refers to.
+    let sprite = || {
+        if header & 0x100 == 0 {
+            command.str_args.first().map(|s| s.as_str().to_owned())
+        } else {
+            args.get(2).and_then(|&raw| scope.get_string(raw))
+        }
+    };
     match (header & 0x0F, (header >> 4) & 0x0F) {
+        // Remove (a v2.x Wolf game ).
+        (0, _) => args
+            .get(1)
+            .is_some_and(|&position| party.remove(scope.get_int(position))),
         (1, _) => {
             let Some(&position) = args.get(1) else {
                 return false;
             };
-            let file = if header & 0x100 == 0 {
-                command.str_args.first().map(|s| s.as_str().to_owned())
-            } else {
-                args.get(2).and_then(|&raw| scope.get_string(raw))
-            };
-            file.is_some_and(|file| party.insert(scope.get_int(position), &file))
+            sprite().is_some_and(|file| party.insert(scope.get_int(position), &file))
         }
+        // Replace the sprite at a position (..`0x0046632`).
+        (2, _) => {
+            let Some(&position) = args.get(1) else {
+                return false;
+            };
+            sprite().is_some_and(|file| party.set(scope.get_int(position), &file))
+        }
+        // Remove the members with a sprite.
+        (3, _) => sprite().is_some_and(|file| {
+            party.remove_matching(&file);
+            true
+        }),
+        // Follower operations, which the engine does not simulate: synchro
+        // on / off (3, 4), follower transparency (5, 6), following on / off
+        // (9, 10).
+        (4, 3..=6 | 9 | 10) => true,
         (4, 1) => {
             party.erase_all();
+            true
+        }
+        (4, 0) => {
+            party.push_to_front();
             true
         }
         (4, 2) => true,
@@ -5978,8 +6224,8 @@ mod tests {
             literal,
             // CE 39: warp the followers to the leader.
             command(270, &[36]),
-            // Remove (0) is skipped.
-            command(270, &[0, 1]),
+            // "Save Party Members" (party operation 7) is skipped.
+            command(270, &[0x74]),
         ];
         let mut interpreter = EventInterpreter::new();
         interpreter.start(SCOPE, &commands);
@@ -5994,6 +6240,51 @@ mod tests {
         let skipped = interpreter.take_unsupported();
         assert_eq!(skipped.len(), 1);
         assert_eq!(skipped[0].index, 4);
+    }
+
+    #[test]
+    fn party_remove_replace_and_remove_by_sprite() {
+        // a v2.x Wolf game: 0 empties the slot at
+        // the position, 2 sets it without moving the others (`[2, 1]` swaps
+        // the hero's sheet all over the game), 3 empties every slot holding
+        // the sprite; the follower operations 3..=6, 9 and 10 change nothing
+        // here.
+        let mut world = EventWorld::default();
+        for (position, file) in [(1, "C.png"), (1, "B.png"), (1, "A.png")] {
+            world.party.insert(position, file);
+        }
+        let sprite = |n: i32, file: &str| EventCommand {
+            str_args: vec![WolfString::new(file)],
+            ..command(270, &[n, 1])
+        };
+        let commands = [
+            sprite(2, "Run.png"),
+            command(270, &[0, 2]),
+            EventCommand {
+                str_args: vec![WolfString::new("C.png")],
+                ..command(270, &[3])
+            },
+            command(270, &[0x54]),
+            command(270, &[0x64]),
+            command(270, &[0x34]),
+            command(270, &[0x44]),
+            command(270, &[0x94]),
+            command(270, &[0xA4]),
+        ];
+        let mut interpreter = EventInterpreter::new();
+        interpreter.start(SCOPE, &commands);
+        assert_eq!(
+            interpreter.resume(NONE, &mut world),
+            Some(InterpreterSignal::Completed)
+        );
+        assert_eq!(interpreter.take_unsupported(), []);
+        let slots: Vec<&str> = (0..6).map(|i| world.party.sprite(i)).collect();
+        assert_eq!(slots, ["Run.png", "", "", "", "", ""]);
+        // A position outside 1..=6 is passed over.
+        let mut interpreter = EventInterpreter::new();
+        interpreter.start(SCOPE, &[command(270, &[0, 7])]);
+        interpreter.resume(NONE, &mut world);
+        assert_eq!(interpreter.take_unsupported().len(), 1);
     }
 
     #[test]
@@ -6979,6 +7270,7 @@ mod tests {
                 range: (2, 0),
                 erased: false,
             }),
+            ..CharacterInfo::default()
         };
         MapInfo {
             map_id: 3,
@@ -6987,8 +7279,10 @@ mod tests {
                 position: HalfPoint::of_tile(7, 11),
                 direction: 8,
                 event: None,
+                ..CharacterInfo::default()
             },
             events: vec![event(7, 9, 6, Some(0)), event(12, 4, 4, None)],
+            ..MapInfo::default()
         }
     }
 
@@ -7038,9 +7332,9 @@ mod tests {
                 // No event 99: -1; past the field switch: 0.
                 read(15, 99, 0),
                 read(16, -2, 31),
-                // Skipped: a follower, the hero's screen X.
+                // Skipped: a follower, the hero's height off the ground.
                 read(17, -3, 0),
-                read(18, -2, 6),
+                read(18, -2, 4),
             ],
             19,
         );
@@ -8182,5 +8476,223 @@ mod tests {
         assert_eq!((z(10), z(11), z(12)), (Some(1), Some(-2), Some(-2)));
         assert_eq!((v(&world, 10), v(&world, 11), v(&world, 13)), (1, -2, -1));
         assert!(interpreter.take_unsupported().is_empty());
+    }
+
+    // ---- a v2.x Wolf game (WOLF v2.0x) commands: --------------------------
+
+    #[test]
+    fn calls_by_name_expand_the_name_and_skip_missing_events() {
+        // CE 4 "Room2" sets V[5]. `300 "Room\v[1]"` reaches it through V[1] = 2;
+        // `300 "Gone"` names no event: Game.exe goes on without an error, where a missing 210 target is skipped.
+        let events = vec![test_common_event(
+            4,
+            "Room2",
+            0,
+            0,
+            None,
+            vec![command(121, &[2_000_005, 1, 0, 0])],
+        )];
+        let by_name = |name: &str| EventCommand {
+            str_args: vec![WolfString::new(name)],
+            ..command(300, &[0, 0])
+        };
+        let mut world = world_with(events);
+        world.variables.set_int(SCOPE, 2_000_001, 2);
+        let commands = [by_name("Room\\v[1]"), by_name("Gone"), by_name("Room9")];
+        assert_eq!(skipped_running(&mut world, &commands), []);
+        assert_eq!(v(&world, 5), 1);
+    }
+
+    #[test]
+    fn force_close_message_ends_the_open_message() {
+        let (mut interpreter, mut world) =
+            run(&[message("Hello"), command(OPCODE_FORCE_CLOSE_MESSAGE, &[0])]);
+        assert_eq!(interpreter.resume(NONE, &mut world), shown("Hello"));
+        world
+            .variables
+            .system
+            .insert(crate::system_info::SYSTEM_MESSAGE_SHOWING, 1);
+        // A parallel event's 105 reaches this interpreter through the world.
+        let mut other = EventInterpreter::parallel();
+        other.start(SCOPE, &[command(OPCODE_FORCE_CLOSE_MESSAGE, &[0])]);
+        assert_eq!(
+            other.resume(NONE, &mut world),
+            Some(InterpreterSignal::Completed)
+        );
+        assert!(std::mem::take(&mut world.close_message_request));
+        assert_eq!(world.variables.system_var(12), 0);
+        assert!(interpreter.force_close_message());
+        assert_eq!(interpreter.message(), None);
+        // The event goes on without a confirm.
+        assert_eq!(
+            interpreter.resume(NONE, &mut world),
+            Some(InterpreterSignal::Completed)
+        );
+        assert!(!interpreter.force_close_message(), "no message to close");
+    }
+
+    #[test]
+    fn return_to_title_ends_the_event_and_signals_the_host() {
+        let commands = [
+            message("Game over"),
+            command(OPCODE_RETURN_TO_TITLE, &[0]),
+            command(121, &[2_000_000, 1, 0, 0]),
+        ];
+        let (mut interpreter, mut world) = run(&commands[1..]);
+        assert_eq!(
+            interpreter.resume(NONE, &mut world),
+            Some(InterpreterSignal::ReturnToTitle)
+        );
+        assert!(!interpreter.is_running());
+        assert_eq!(v(&world, 0), 0, "the list is cleared");
+        assert!(interpreter.take_unsupported().is_empty());
+    }
+
+    #[test]
+    fn non_picture_updates_and_command_240_run_on() {
+        // 177 / 178 set Game.exe's flag and return 1; 240 is the
+        // dispatcher's default continuation.
+        let commands = [
+            command(OPCODE_STOP_NON_PIC, &[0]),
+            command(OPCODE_RESUME_NON_PIC, &[0]),
+            command(OPCODE_DEPRECATED_240, &[0]),
+            command(121, &[2_000_000, 1, 0, 0]),
+        ];
+        let mut world = EventWorld::default();
+        assert_eq!(skipped_running(&mut world, &commands), []);
+        assert_eq!(v(&world, 0), 1);
+    }
+
+    #[test]
+    fn party_push_to_front_packs_the_members() {
+        let world = EventWorld {
+            party: Party::from_sprites(["", "A.png", "", "B.png", "", "C.png"].map(str::to_owned)),
+            ..EventWorld::default()
+        };
+        let world = run_to_end(&[command(270, &[4])], world);
+        let slots: Vec<&str> = (0..6).map(|i| world.party.sprite(i)).collect();
+        assert_eq!(slots, ["A.png", "B.png", "C.png", "", "", ""]);
+    }
+
+    #[test]
+    fn scroll_screen_adds_tiles_or_pixels() {
+        // a v2.x Wolf game `[384, 0, -2]`: speed 8 (instant), "(Wait)", 2 tiles up.
+        let mut world = EventWorld::default();
+        world.variables.system.insert(118, 32);
+        let world = run_to_end(
+            &[
+                command(OPCODE_SCROLL_SCREEN, &[0x180, 1, -2]),
+                // Pixels (header bit 9), instant.
+                command(OPCODE_SCROLL_SCREEN, &[0x280, 5, -3]),
+            ],
+            world,
+        );
+        assert_eq!(world.screen_scroll.offset(), (37, -67));
+        assert!(!world.screen_scroll.is_moving());
+    }
+
+    #[test]
+    fn scroll_screen_with_wait_holds_the_event_until_it_stops() {
+        // Speed 1 is a pixel a frame; 3 pixels take 3 frames.
+        let commands = [
+            command(OPCODE_SCROLL_SCREEN, &[0x310, 0, 3]),
+            command(121, &[2_000_000, 1, 0, 0]),
+        ];
+        let (mut interpreter, mut world) = run(&commands);
+        assert_eq!(interpreter.resume(NONE, &mut world), None);
+        assert!(world.screen_scroll.is_moving());
+        for _ in 0..2 {
+            world.screen_scroll.tick();
+            assert_eq!(interpreter.resume(NONE, &mut world), None, "still moving");
+        }
+        assert_eq!(v(&world, 0), 0);
+        world.screen_scroll.tick();
+        assert_eq!(
+            interpreter.resume(NONE, &mut world),
+            Some(InterpreterSignal::Completed)
+        );
+        assert_eq!((v(&world, 0), world.screen_scroll.offset()), (1, (0, 3)));
+
+        // Without the wait flag the event runs on while the screen moves.
+        let commands = [
+            command(OPCODE_SCROLL_SCREEN, &[0x210, 0, 3]),
+            command(121, &[2_000_000, 1, 0, 0]),
+        ];
+        let world = run_to_end(&commands, EventWorld::default());
+        assert_eq!(v(&world, 0), 1);
+        assert!(world.screen_scroll.is_moving());
+    }
+
+    #[test]
+    fn scroll_screen_locks_unlocks_and_returns_to_the_hero() {
+        let mut world = EventWorld::default();
+        let commands = [
+            command(OPCODE_SCROLL_SCREEN, &[0x282, 0, 0]),
+            command(OPCODE_SCROLL_SCREEN, &[0x280, 0, 8]),
+        ];
+        let mut interpreter = EventInterpreter::new();
+        interpreter.start(SCOPE, &commands);
+        interpreter.resume(NONE, &mut world);
+        assert!(world.screen_scroll.is_locked());
+        assert_eq!(world.screen_scroll.offset(), (0, 8));
+        let unlock = [command(OPCODE_SCROLL_SCREEN, &[3, 0, 0])];
+        let world = run_to_end(&unlock, world);
+        assert!(!world.screen_scroll.is_locked());
+        assert_eq!(
+            world.screen_scroll.offset(),
+            (0, 8),
+            "unlock keeps the shift"
+        );
+        let back = [command(OPCODE_SCROLL_SCREEN, &[0x181, 0, -3])];
+        let world = run_to_end(&back, world);
+        assert_eq!(world.screen_scroll.offset(), (0, 0));
+    }
+
+    #[test]
+    fn scroll_screen_skips_the_modes_it_does_not_know() {
+        let mut world = EventWorld::default();
+        let commands = [command(OPCODE_SCROLL_SCREEN, &[4, 0, 0])];
+        assert_eq!(skipped_running(&mut world, &commands), [(281, 0)]);
+    }
+
+    #[test]
+    fn overwrite_map_chips_queues_the_rectangle_for_the_host() {
+        // a v2.x Wolf game `[2, 14, 4, 1, 3, 0]` (erase) and `[2, 14, 4, 1, 1, 77]`:
+        // the layer counts from 1, a literal chip converts.
+        let overwrite = |layer, x, y, w, h, tile| ChipOverwrite {
+            layer,
+            x,
+            y,
+            width: w,
+            height: h,
+            tile,
+        };
+        let commands = [
+            command(OPCODE_OVERWRITE_MAP_CHIPS, &[2, 14, 4, 1, 3, 0]),
+            command(OPCODE_OVERWRITE_MAP_CHIPS, &[2, 14, 4, 1, 1, 77]),
+            // The place and size by reference (V[1] = 5, V[2] = 2), and the
+            // internal slot 17 from a variable (V[0]): base tile 1.
+            command(
+                OPCODE_OVERWRITE_MAP_CHIPS,
+                &[3, 2_000_001, 0, 2_000_002, 1, 2_000_000],
+            ),
+            // Layers 0 and 4 do not exist; an empty rectangle fills nothing.
+            command(OPCODE_OVERWRITE_MAP_CHIPS, &[0, 1, 1, 1, 1, 0]),
+            command(OPCODE_OVERWRITE_MAP_CHIPS, &[4, 1, 1, 1, 1, 0]),
+            command(OPCODE_OVERWRITE_MAP_CHIPS, &[1, 1, 1, 0, 1, 0]),
+        ];
+        let mut world = EventWorld::default();
+        world.variables.set_int(SCOPE, 2_000_000, 17);
+        world.variables.set_int(SCOPE, 2_000_001, 5);
+        world.variables.set_int(SCOPE, 2_000_002, 2);
+        assert_eq!(skipped_running(&mut world, &commands), []);
+        assert_eq!(
+            world.map_chip_overwrites,
+            [
+                overwrite(1, 14, 4, 1, 3, 104_444),
+                overwrite(1, 14, 4, 1, 1, 69),
+                overwrite(2, 5, 0, 2, 1, 1),
+            ]
+        );
     }
 }

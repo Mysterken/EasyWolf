@@ -6,6 +6,7 @@ pub mod common_event;
 pub mod database;
 pub mod error;
 pub mod game_dat;
+mod legacy_cipher;
 pub mod map;
 pub mod map_tree;
 pub mod text;

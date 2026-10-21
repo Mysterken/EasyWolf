@@ -16,11 +16,14 @@ use binrw::{BinRead, Endian};
 
 use crate::bounded::read_count;
 use crate::error::{ParserError, ParserResult};
+use crate::legacy_cipher::deobfuscate;
 use crate::text::{WolfEncoding, WolfString, read_wolf_bytes};
 
 pub const GAME_DAT_MAGIC_PREFIX: [u8; 8] = [0x57, 0x00, 0x00, 0x4F, 0x4C, 0x00, 0x46, 0x4D];
 pub const GAME_DAT_MODE_UTF8: u8 = 0x55;
 pub const GAME_DAT_FOOTER_BYTE: u8 = 0xC4;
+/// Footer bytes of the older formats: `0xC2` (v2.0x), `0xC3` (v2.1x).
+pub const GAME_DAT_MIN_FOOTER_BYTE: u8 = 0xC2;
 
 /// Upper bounds on the length fields, rejecting corrupt files before allocating.
 const MAX_SETTINGS_LEN: usize = 4096;
@@ -38,6 +41,8 @@ pub struct WolfGameDat {
     pub settings_bytes: Vec<u8>,
     pub fps: u8,
     pub base_font_size: u8,
+    /// Tile edge in pixels (`settings_bytes[0]`: 16, 32 or 40).
+    pub tile_size: u8,
     pub title: WolfString,
     pub magic_string: WolfString,
     /// Raw bytes of string 2, without its trailing null. Kept undecoded because
@@ -64,6 +69,11 @@ pub struct WolfGameDat {
 
 impl WolfGameDat {
     pub fn from_bytes(bytes: &[u8]) -> ParserResult<Self> {
+        let mut header = [0u8; 10];
+        header[1..9].copy_from_slice(&GAME_DAT_MAGIC_PREFIX);
+        if let Some(plain) = deobfuscate(bytes, [0, 8, 6], header) {
+            return Self::from_reader(&mut Cursor::new(plain));
+        }
         let mut cursor = Cursor::new(bytes);
         Self::from_reader(&mut cursor)
     }
@@ -95,6 +105,7 @@ impl WolfGameDat {
         reader.read_exact(&mut settings_bytes)?;
 
         let base_font_size = settings_bytes.first().copied().unwrap_or(16);
+        let tile_size = base_font_size;
         let fps = settings_bytes.get(4).copied().unwrap_or(60);
 
         let encoding = WolfEncoding::from_is_utf8(is_utf8);
@@ -125,8 +136,15 @@ impl WolfGameDat {
             .map(|_| u16::read_le(reader))
             .collect::<Result<Vec<_>, _>>()?;
 
-        let resolution_width = words.get(16).map_or(320, |&w| u32::from(w));
-        let resolution_height = words.get(17).map_or(240, |&w| u32::from(w));
+        // v2.0x files carry no resolution words: Game.exe derives the screen
+        // from the tile size.
+        let (default_width, default_height) = match tile_size {
+            32 => (640, 480),
+            40 => (800, 600),
+            _ => (320, 240),
+        };
+        let resolution_width = words.get(16).map_or(default_width, |&w| u32::from(w));
+        let resolution_height = words.get(17).map_or(default_height, |&w| u32::from(w));
 
         let int_offset1 = u32::read_le(reader)?;
         let int_offset2 = u32::read_le(reader)?;
@@ -139,10 +157,10 @@ impl WolfGameDat {
                 details: "Missing footer byte (unexpected EOF)".into(),
             });
         };
-        if footer_byte != GAME_DAT_FOOTER_BYTE {
+        if !(GAME_DAT_MIN_FOOTER_BYTE..=GAME_DAT_FOOTER_BYTE).contains(&footer_byte) {
             return Err(ParserError::InvalidMagic {
                 file: FILE,
-                expected: format!("{GAME_DAT_FOOTER_BYTE:#04X}"),
+                expected: format!("{GAME_DAT_MIN_FOOTER_BYTE:#04X}..={GAME_DAT_FOOTER_BYTE:#04X}"),
                 found: format!("{footer_byte:#04X}"),
             });
         }
@@ -152,6 +170,7 @@ impl WolfGameDat {
             settings_bytes,
             fps,
             base_font_size,
+            tile_size,
             title,
             magic_string,
             decrypt_key,
@@ -235,6 +254,39 @@ mod tests {
         assert_eq!((game.resolution_width, game.resolution_height), (640, 480));
         assert_eq!((game.int_offset1, game.int_offset2), (11, 22));
         assert_eq!(game.payload, vec![0xAA, 0xBB, 0xCC]);
+    }
+
+    /// [`minimal_game_dat`] as a v2.0x file: tile size `tile`, no resolution
+    /// words, footer `0xC2`.
+    fn v2_game_dat(tile: u8) -> Vec<u8> {
+        let mut b = minimal_game_dat();
+        b[14] = tile; // settings byte 0
+        // Word count 18 -> 16: drop the two resolution words.
+        let words_at = 14 + 5 + 4 + (4 + 6) + (4 + 1) + (4 + 3) + (4 + 5) + 4 + 4;
+        b[words_at..words_at + 4].copy_from_slice(&u32le(16));
+        b.drain(words_at + 4 + 32..words_at + 4 + 36);
+        *b.last_mut().unwrap() = GAME_DAT_MIN_FOOTER_BYTE;
+        b
+    }
+
+    #[test]
+    fn v2_resolution_follows_the_tile_size() {
+        for (tile, size) in [(32, (640, 480)), (40, (800, 600)), (16, (320, 240))] {
+            let game = WolfGameDat::from_bytes(&v2_game_dat(tile)).unwrap();
+            assert_eq!(game.tile_size, tile);
+            assert_eq!(game.words.len(), 16);
+            assert_eq!((game.resolution_width, game.resolution_height), size);
+            assert_eq!(game.footer_byte, GAME_DAT_MIN_FOOTER_BYTE);
+        }
+    }
+
+    #[test]
+    fn accepts_the_intermediate_footer_and_keeps_explicit_resolution() {
+        let mut bytes = minimal_game_dat();
+        *bytes.last_mut().unwrap() = 0xC3;
+        let game = WolfGameDat::from_bytes(&bytes).unwrap();
+        assert_eq!((game.resolution_width, game.resolution_height), (640, 480));
+        assert_eq!(game.tile_size, 12);
     }
 
     #[test]

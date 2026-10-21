@@ -82,7 +82,10 @@ impl ParallelCommonEvents {
                 }
                 run.start_common(scope, &event);
             }
-            if let Some(signal @ InterpreterSignal::MapTransfer { .. }) = run.resume(input, world) {
+            if let Some(
+                signal @ (InterpreterSignal::MapTransfer { .. } | InterpreterSignal::ReturnToTitle),
+            ) = run.resume(input, world)
+            {
                 transfer.get_or_insert(signal);
             }
         }
@@ -206,7 +209,9 @@ impl ParallelMapEvents {
             run.start(scope, page.commands);
         }
         match run.resume(input, world) {
-            signal @ Some(InterpreterSignal::MapTransfer { .. }) => signal,
+            signal @ Some(
+                InterpreterSignal::MapTransfer { .. } | InterpreterSignal::ReturnToTitle,
+            ) => signal,
             _ => None,
         }
     }

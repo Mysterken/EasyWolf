@@ -66,6 +66,13 @@ pub trait CollisionWorld {
     /// there: the end of a jump (route command 21).
     fn can_land(&self, x: i32, y: i32) -> bool;
 
+    /// Whether `(x, y)` is a tile of the map: all a pass-through character
+    /// is held by. Worlds without edges answer true.
+    fn on_map(&self, x: i32, y: i32) -> bool {
+        let _ = (x, y);
+        true
+    }
+
     /// Whether `mover` at `from` (half tiles) may step `mover.units` units
     /// toward `direction`: Game.exe's . Worlds that do
     /// not model half tiles answer for the tile holding `from`.
@@ -168,6 +175,37 @@ impl<'a> MapCollision<'a> {
                 false
             }
         }
+    }
+
+    /// The tag number under a character standing at half-tile position
+    /// `(x, y)`: of the two tiles a half-tile apart
+    /// on the row below its position, the higher layer with a tag gives the
+    /// larger of the two tags; 0 when no layer has one.
+    pub fn tile_tag(&self, x: i32, y: i32) -> u8 {
+        let row = y.wrapping_add(1).div_euclid(2);
+        let columns = [x.div_euclid(2), x.wrapping_add(1).div_euclid(2)];
+        (0..self.map.layer_count as usize)
+            .rev()
+            .map(|layer| {
+                columns
+                    .iter()
+                    .filter_map(|&column| self.tag_at(layer, column, row))
+                    .max()
+                    .unwrap_or(0)
+            })
+            .find(|&tag| tag > 0)
+            .unwrap_or(0)
+    }
+
+    /// The tag number of the tile at `(x, y)` on `layer`.
+    fn tag_at(&self, layer: usize, x: i32, y: i32) -> Option<u8> {
+        let cell = self.cell_index(x, y)?;
+        let stride = (self.map.width as usize).checked_mul(self.map.height as usize)?;
+        let raw = *self
+            .map
+            .tiles
+            .get(layer.checked_mul(stride)?.checked_add(cell)?)?;
+        self.tileset.tag_number(Self::tile_slot(raw))
     }
 
     /// Whether `(x, y)` is on the map and open on all four edges: the tiles
@@ -462,6 +500,10 @@ impl CollisionWorld for MapCollision<'_> {
         self.landing_open(x, y)
     }
 
+    fn on_map(&self, x: i32, y: i32) -> bool {
+        self.cell_index(x, y).is_some()
+    }
+
     fn is_unit_step_open(&self, from: HalfPoint, direction: Direction, mover: Mover) -> bool {
         self.unit_step_tiles_open(from, direction, mover)
     }
@@ -530,6 +572,10 @@ impl<C: CollisionWorld> CollisionWorld for UnitOccupants<'_, C> {
         self.world.can_land(x, y)
     }
 
+    fn on_map(&self, x: i32, y: i32) -> bool {
+        self.world.on_map(x, y)
+    }
+
     fn is_unit_step_open(&self, from: HalfPoint, direction: Direction, mover: Mover) -> bool {
         if !self.world.is_unit_step_open(from, direction, mover) {
             return false;
@@ -578,6 +624,39 @@ impl<C: CollisionWorld> CollisionWorld for WithOccupants<'_, C> {
 
     fn can_land(&self, x: i32, y: i32) -> bool {
         self.world.can_land(x, y) && self.is_free(x, y)
+    }
+
+    fn on_map(&self, x: i32, y: i32) -> bool {
+        self.world.on_map(x, y)
+    }
+}
+
+/// `world` for a pass-through character (option ): the
+/// tiles and the characters in the way are ignored, only the map's edge
+/// refuses a step.
+#[derive(Debug, Clone, Copy)]
+pub struct PassThrough<'a, C> {
+    pub world: &'a C,
+}
+
+impl<C: CollisionWorld> CollisionWorld for PassThrough<'_, C> {
+    fn is_passable(&self, from_x: i32, from_y: i32, direction: Direction) -> bool {
+        let (dx, dy) = direction.to_delta();
+        self.world
+            .on_map(from_x.saturating_add(dx), from_y.saturating_add(dy))
+    }
+
+    fn can_land(&self, x: i32, y: i32) -> bool {
+        self.world.on_map(x, y)
+    }
+
+    fn on_map(&self, x: i32, y: i32) -> bool {
+        self.world.on_map(x, y)
+    }
+
+    fn is_unit_step_open(&self, from: HalfPoint, direction: Direction, mover: Mover) -> bool {
+        let (x, y) = from.toward_units(direction, mover.units).tile();
+        self.world.on_map(x, y)
     }
 }
 
@@ -630,6 +709,26 @@ mod tests {
         assert_eq!(MapCollision::tile_slot(200_000), 1);
         assert_eq!(MapCollision::tile_slot(3_100_046), 30);
         assert_eq!(MapCollision::tile_slot(3_200_000), 31);
+    }
+
+    #[test]
+    fn tile_tags_come_from_the_top_layer_with_one_at_the_feet() {
+        //: the highest layer with a tag wins; of the two
+        // tiles a half-tile apart under the feet, the larger tag counts.
+        let mut tileset = test_tileset();
+        tileset.tag_numbers[BASE_TILE_SLOT_OFFSET + 2] = 5;
+        tileset.tag_numbers[BASE_TILE_SLOT_OFFSET + 3] = 9;
+        tileset.tag_numbers[1] = 4; // autotile group 2
+        // Row 1 is the one under the feet at half row 2.
+        let layer0 = [FLOOR, FLOOR, FLOOR, 2, 3, 3];
+        let layer1 = [FLOOR, FLOOR, FLOOR, NO_TILE, NO_TILE, 200_000];
+        let m = map(3, 2, &[&layer0, &layer1]);
+        let world = MapCollision::new(&m, &tileset);
+        assert_eq!(world.tile_tag(0, 2), 5, "layer 0 shows through");
+        assert_eq!(world.tile_tag(1, 2), 9, "the larger of two tiles");
+        assert_eq!(world.tile_tag(4, 2), 4, "layer 1 beats layer 0's 9");
+        assert_eq!(world.tile_tag(0, 0), 0, "no tag");
+        assert_eq!((world.tile_tag(-10, 2), world.tile_tag(0, 10)), (0, 0));
     }
 
     #[test]

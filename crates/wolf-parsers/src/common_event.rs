@@ -20,11 +20,16 @@ use crate::bounded::{read_count, read_lz4_envelope};
 use crate::command::{CommandFooter, Payload, read_command, read_i32s, read_str, read_strs};
 pub use crate::command::{EventCommand, MovementRoute, ROUTE_COMMAND_TERMINATOR, RouteCommand};
 use crate::error::{ParserError, ParserResult};
+use crate::legacy_cipher::{deobfuscate, plain_header};
 use crate::text::{WolfEncoding, WolfString};
 
 pub const COMMON_EVENT_MAGIC: [u8; 9] = [0x57, 0x00, 0x00, 0x4F, 0x4C, 0x00, 0x46, 0x43, 0x00];
 pub const COMMON_EVENT_MAGIC_MODE_INDEX: usize = 5;
 pub const COMMON_EVENT_MODE_UTF8_BYTE: u8 = 0x55;
+/// Oldest version read: the v2.0x format, whose commands carry no footer byte.
+pub const MIN_COMMON_EVENT_VERSION: u8 = 0x8F;
+/// First version whose commands end with a `0x00` footer byte.
+const FOOTERED_COMMAND_VERSION: u8 = 0x90;
 pub const COMMON_EVENT_COMPRESSED_VERSION: u8 = 0x93;
 pub const COMMON_EVENT_HEADER_BYTE: u8 = 0x8E;
 pub const COMMON_EVENT_SEP1: u8 = 0x8F;
@@ -111,6 +116,9 @@ pub struct WolfCommonEventData {
 
 impl WolfCommonEventData {
     pub fn from_bytes(bytes: &[u8]) -> ParserResult<Self> {
+        if let Some(plain) = deobfuscate(bytes, [0, 3, 9], plain_header(COMMON_EVENT_MAGIC)) {
+            return Self::from_reader(&mut Cursor::new(plain));
+        }
         let mut cursor = Cursor::new(bytes);
         Self::from_reader(&mut cursor)
     }
@@ -142,6 +150,17 @@ impl WolfCommonEventData {
         let encoding = WolfEncoding::from_is_utf8(is_utf8);
 
         let version = u8::read_le(reader)?;
+        if version < MIN_COMMON_EVENT_VERSION {
+            return Err(ParserError::Unsupported {
+                file: FILE,
+                details: format!("CommonEvent version {version:#04X} is older than supported"),
+            });
+        }
+        let command_footer = if version < FOOTERED_COMMAND_VERSION {
+            CommandFooter::Absent
+        } else {
+            CommandFooter::Present
+        };
         let payload = if version == COMMON_EVENT_COMPRESSED_VERSION {
             read_lz4_envelope(reader, FILE)?
         } else {
@@ -153,11 +172,18 @@ impl WolfCommonEventData {
         let p = &mut Cursor::new(payload.as_slice());
         let event_count = read_count(p, FILE, "common event count", MAX_COMMON_EVENTS)?;
         let events = (0..event_count)
-            .map(|_| read_event(p, encoding))
+            .map(|_| read_event(p, encoding, command_footer))
             .collect::<ParserResult<Vec<_>>>()?;
 
         let footer_byte = u8::read_le(p)?;
-        expect_byte(footer_byte, COMMON_EVENT_FOOTER_BYTE)?;
+        // The spec also lists a 0x91 footer for versions 0x90 / 0x91; the
+        // existing fixtures only show 0x92 there, so that stays the only one.
+        let expected_footer = if version == MIN_COMMON_EVENT_VERSION {
+            MIN_COMMON_EVENT_VERSION
+        } else {
+            COMMON_EVENT_FOOTER_BYTE
+        };
+        expect_byte(footer_byte, expected_footer)?;
 
         Ok(Self {
             is_utf8,
@@ -175,7 +201,11 @@ impl WolfCommonEventData {
     }
 }
 
-fn read_event(p: &mut Payload<'_>, encoding: WolfEncoding) -> ParserResult<CommonEvent> {
+fn read_event(
+    p: &mut Payload<'_>,
+    encoding: WolfEncoding,
+    command_footer: CommandFooter,
+) -> ParserResult<CommonEvent> {
     expect_byte(u8::read_le(p)?, COMMON_EVENT_HEADER_BYTE)?;
 
     let id = u32::read_le(p)?;
@@ -188,7 +218,7 @@ fn read_event(p: &mut Payload<'_>, encoding: WolfEncoding) -> ParserResult<Commo
 
     let command_count = read_count(p, FILE, "command count", MAX_COMMANDS)?;
     let commands = (0..command_count)
-        .map(|_| read_command(p, FILE, encoding, CommandFooter::Present))
+        .map(|_| read_command(p, FILE, encoding, command_footer))
         .collect::<ParserResult<Vec<_>>>()?;
 
     let description = read_str(p, encoding)?;
@@ -405,6 +435,71 @@ mod tests {
 
     fn utf8_file() -> (Vec<u8>, Offsets) {
         build(COMMON_EVENT_MODE_UTF8_BYTE, "マップ".as_bytes(), true)
+    }
+
+    /// A v2.0x (`0x8F`) file: one Shift-JIS event with a single opcode-101
+    /// command that has no footer byte, ending in the 0x8F marker.
+    fn v2_file() -> Vec<u8> {
+        let mut b = vec![0x00];
+        b.extend(COMMON_EVENT_MAGIC);
+        b.push(MIN_COMMON_EVENT_VERSION);
+        b.extend(u32le(1));
+        b.push(COMMON_EVENT_HEADER_BYTE);
+        b.extend(u32le(3));
+        b.push(0x01);
+        b.extend(i32le(0));
+        b.extend(i32le(0));
+        b.extend([0, 0]);
+        b.extend(wolf_str(b"Title"));
+        b.extend(u32le(1));
+        b.push(2);
+        b.extend(u32le(101));
+        b.extend(i32le(42));
+        b.extend([1, 0]);
+        b.push(ROUTE_ABSENT); // no footer byte follows
+        b.extend(wolf_str(b""));
+        b.extend(wolf_str(b""));
+        b.push(COMMON_EVENT_SEP1);
+        b.extend([0; 4 * 5]); // five empty counted lists
+        b.push(COMMON_EVENT_SEP2);
+        b.extend(u32le(0));
+        for _ in 0..CSELF_COUNT {
+            b.extend(wolf_str(b""));
+        }
+        b.push(COMMON_EVENT_SEP3);
+        b.extend(wolf_str(b""));
+        b.push(COMMON_EVENT_SEP3);
+        b.push(MIN_COMMON_EVENT_VERSION);
+        b
+    }
+
+    #[test]
+    fn parses_v2_commands_without_footer_and_the_0x8f_end_marker() {
+        let data = WolfCommonEventData::from_bytes(&v2_file()).unwrap();
+        assert_eq!(data.footer_byte, MIN_COMMON_EVENT_VERSION);
+        assert_eq!(data.events[0].commands.len(), 1);
+        assert_eq!(data.events[0].commands[0].command_type, 101);
+        assert_eq!(data.events[0].commands[0].int_args, vec![42]);
+    }
+
+    #[test]
+    fn v2_file_rejects_the_v3_end_marker() {
+        let mut bytes = v2_file();
+        *bytes.last_mut().unwrap() = COMMON_EVENT_FOOTER_BYTE;
+        assert!(matches!(
+            WolfCommonEventData::from_bytes(&bytes),
+            Err(ParserError::InvalidMagic { .. })
+        ));
+    }
+
+    #[test]
+    fn rejects_versions_older_than_0x8f() {
+        let mut bytes = v2_file();
+        bytes[HEADER_LEN - 1] = MIN_COMMON_EVENT_VERSION - 1;
+        assert!(matches!(
+            WolfCommonEventData::from_bytes(&bytes),
+            Err(ParserError::Unsupported { .. })
+        ));
     }
 
     fn compress(file: &[u8]) -> Vec<u8> {
