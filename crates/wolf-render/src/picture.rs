@@ -325,6 +325,9 @@ pub fn draw_picture_scaled(
                 return;
             }
             let (dx, dy) = picture.anchor.top_left_offset(to_i32(w), to_i32(h));
+            if misses_frame(dest, (at_x + dx, at_y + dy), (w, h)) {
+                return;
+            }
             draw_scaled(dest, texture, cell, at_x + dx, at_y + dy, (w, h), paint);
         }
         PictureSource::Window {
@@ -342,7 +345,9 @@ pub fn draw_picture_scaled(
             let (left, top) = (at_x + dx, at_y + dy);
             if let Some(shape) = shape(file) {
                 draw_shape(dest, shape, (left, top), size, (paint, scale));
-            } else if let Some(texture) = textures.get(file) {
+            } else if let Some(texture) = textures.get(file)
+                && !misses_frame(dest, (left, top), size)
+            {
                 draw_window(dest, texture, (left, top), size, (paint, scale));
             }
         }
@@ -403,6 +408,21 @@ pub fn draw_picture_scaled(
             );
         }
     }
+}
+
+/// Whether a `size` box with its top-left at `at` shares no pixel with
+/// `dest`, so that drawing it, however stretched, changes nothing. Only for
+/// pictures that stay inside their box: file images and windows, not shapes
+/// (a wide line leaves its corners) or text (a glyph's border, shadow and
+/// ruby leave its layout box).
+fn misses_frame(dest: &FrameBuffer, (x, y): (i32, i32), (w, h): (u32, u32)) -> bool {
+    let (x, y) = (i64::from(x), i64::from(y));
+    w == 0
+        || h == 0
+        || x + i64::from(w) <= 0
+        || y + i64::from(h) <= 0
+        || x >= i64::from(dest.width)
+        || y >= i64::from(dest.height)
 }
 
 /// The loaded images of texts' icons (`\i[n]`) and images (`\img[path]`).
@@ -2434,5 +2454,103 @@ mod tests {
         );
         assert_eq!(fb.get_pixel(2, 2), Some(Color::RED));
         assert_eq!(fb.get_pixel(1, 1), Some(Color::BLACK));
+    }
+
+    #[test]
+    fn a_box_misses_the_frame_only_when_it_shares_no_pixel() {
+        let fb = FrameBuffer::new(10, 8);
+        let misses = |at, size| misses_frame(&fb, at, size);
+        // Inside, and touching the frame by one pixel on each side.
+        assert!(!misses((0, 0), (10, 8)));
+        assert!(!misses((9, 7), (5, 5)));
+        assert!(!misses((-4, -4), (5, 5)));
+        assert!(!misses((-100, 3), (101, 1)));
+        // Beside it: the box's edge is exclusive, the frame's too.
+        assert!(misses((10, 0), (3, 3)));
+        assert!(misses((0, 8), (3, 3)));
+        assert!(misses((-5, 0), (5, 3)));
+        assert!(misses((0, -5), (3, 5)));
+        // Nothing to draw.
+        assert!(misses((2, 2), (0, 4)));
+        assert!(misses((2, 2), (4, 0)));
+        // Far away, and past what an `i32` edge can hold.
+        assert!(misses((i32::MAX, i32::MAX), (u32::MAX, u32::MAX)));
+        assert!(misses((i32::MIN, 0), (u32::MAX / 2, 3)));
+        assert!(!misses((i32::MIN, 0), (u32::MAX, 3)));
+    }
+
+    #[test]
+    fn pictures_clipped_by_the_frame_draw_what_a_larger_canvas_shows() {
+        // A frame drawn on directly against the middle of a larger canvas
+        // the same pictures were placed on: skipping what lies outside must
+        // not lose a pixel of what reaches in.
+        let skin = Texture::from_rgba(
+            3,
+            3,
+            (0..9u8)
+                .map(|i| Color::rgb(30 * i + 10, 255 - 20 * i, 90))
+                .collect(),
+        )
+        .unwrap();
+        let images = textures(&[("face.png", numbered()), ("skin.png", skin)]);
+        let (frame, pad) = ((12u32, 9u32), 30i32);
+        let anchors = [Anchor::TopLeft, Anchor::Center, Anchor::BottomRight];
+        for scale in [1u32, 2] {
+            for (zoom, opacity) in [(100, 255), (350, 128)] {
+                for anchor in anchors {
+                    for window in [false, true] {
+                        for x in (-14..28).step_by(3) {
+                            for y in (-12..24).step_by(5) {
+                                let change = |x: i32, y: i32| PictureChange {
+                                    anchor: Some(anchor),
+                                    zoom_width: Some(zoom),
+                                    zoom_height: Some(zoom),
+                                    opacity: Some(opacity),
+                                    ..at(x, y)
+                                };
+                                let source = if window {
+                                    PictureSource::Window {
+                                        file: "skin.png".to_owned(),
+                                        width: 7,
+                                        height: 5,
+                                    }
+                                } else {
+                                    file("face.png")
+                                };
+                                let render = |size: (u32, u32), shift: i32| {
+                                    let mut pictures = Pictures::new();
+                                    show(
+                                        &mut pictures,
+                                        1,
+                                        source.clone(),
+                                        change(x + shift, y + shift),
+                                    );
+                                    render_scaled(&pictures, &images, &HashMap::new(), size, scale)
+                                };
+                                let small = render((frame.0 * scale, frame.1 * scale), 0);
+                                let big = render(
+                                    (
+                                        (frame.0 + 2 * pad as u32) * scale,
+                                        (frame.1 + 2 * pad as u32) * scale,
+                                    ),
+                                    pad,
+                                );
+                                let offset = pad as u32 * scale;
+                                for py in 0..small.height {
+                                    for px in 0..small.width {
+                                        assert_eq!(
+                                            small.get_pixel(px, py),
+                                            big.get_pixel(px + offset, py + offset),
+                                            "scale {scale} zoom {zoom} {anchor:?} window {window} \
+                                             at ({x}, {y}) pixel ({px}, {py})"
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
