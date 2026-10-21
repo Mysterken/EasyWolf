@@ -2,27 +2,30 @@
 //! Full-map offline exporter: composites a whole `.mps` map into one PNG.
 //!
 //! ```text
-//! cargo run -p wolf-host --example render_map -- [OPTIONS] <MAP>
+//! cargo run -p wolf-host --example render_map -- [OPTIONS] [<MAP>]
 //!     [--target sample|mf|madfather|v3|mayoroba|v2|v224] [--data-dir DIR]
-//!     [-o FILE] [--no-events] [--layer all|0|1|2|ground|overhead]
-//!     [--grid] [--collision] [--autotile-frame N]
+//!     [--all] [-o PATH] [--events|--no-events]
+//!     [--layer all|0|1|2|ground|overhead] [--grid] [--collision]
+//!     [--autotile-frame N]
 //! ```
 //!
 //! `<MAP>` is a map ID (`3`) or a file under `MapData/` (`003子供部屋.mps`,
-//! `TitleMap`). The map is drawn in one pass through a camera as large as the
-//! map: ground tiles, event sprites in depth order, then the overhead (star
-//! and triangle) tiles. Events show their first page, as placed in the editor.
-//! `--layer` draws a single pass without events.
+//! `TitleMap`); `--all` exports every `.mps` in `MapData/` instead, and `-o`
+//! then names the destination folder. The map is drawn in one pass through a
+//! camera as large as the map: the panorama, ground tiles, then the overhead
+//! (star and triangle) tiles, which is the editor's Tile Mode. `--events`
+//! also draws the events' first pages in depth order, between the two tile
+//! passes. `--layer` draws a single pass without events.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use wolf_core::MapCollision;
-use wolf_host::{AssetLoader, GameFiles, MapAssets, open_dir_files};
+use wolf_host::{AssetLoader, GameFiles, LoadedGame, MapAssets, assets, open_dir_files};
 use wolf_parsers::WolfMap;
 use wolf_render::entity::{event_entities, render_entities};
 use wolf_render::tilemap::{StarFilter, TileMapView, render_layer};
-use wolf_render::{Camera2D, Color, FrameBuffer};
+use wolf_render::{Camera2D, Color, FrameBuffer, render_panorama};
 
 const TARGETS_DIR: &str = ".targets";
 /// Target aliases and the `.targets/` folder each names.
@@ -61,7 +64,10 @@ impl Pass {
 }
 
 struct Options {
-    map: String,
+    /// The map to export; `None` with `all`.
+    map: Option<String>,
+    /// Export every map in `MapData/`.
+    all: bool,
     /// The target alias, for the default output folder.
     target: Option<String>,
     data_dir: PathBuf,
@@ -75,8 +81,8 @@ struct Options {
 
 fn usage() -> String {
     "usage: render_map [--target sample|mf|madfather|v3|mayoroba|v2|v224] [--data-dir DIR] \
-     [-o FILE] [--no-events] [--layer all|0|1|2|ground|overhead] [--grid] [--collision] \
-     [--autotile-frame N] <MAP>"
+     [--all] [-o PATH] [--events|--no-events] [--layer all|0|1|2|ground|overhead] [--grid] \
+     [--collision] [--autotile-frame N] <MAP>|--all"
         .to_owned()
 }
 
@@ -94,7 +100,9 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Options, String> {
     let mut target = None;
     let mut data_dir = None;
     let mut output = None;
-    let mut events = true;
+    // Off by default: the editor's Tile Mode shows the bare tilemap.
+    let mut events = false;
+    let mut all = false;
     let mut pass = Pass::All;
     let mut grid = false;
     let mut collision = false;
@@ -107,6 +115,8 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Options, String> {
             "--target" => target = Some(value(&mut args, &arg)?),
             "--data-dir" => data_dir = Some(PathBuf::from(value(&mut args, &arg)?)),
             "-o" | "--output" => output = Some(PathBuf::from(value(&mut args, &arg)?)),
+            "--all" => all = true,
+            "--events" => events = true,
             "--no-events" => events = false,
             "--layer" => {
                 let text = value(&mut args, &arg)?;
@@ -128,7 +138,9 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Options, String> {
             _ => return Err(format!("unexpected argument '{arg}'\n{}", usage())),
         }
     }
-    let map = map.ok_or_else(usage)?;
+    if map.is_none() && !all {
+        return Err(usage());
+    }
     let target = match (&data_dir, target) {
         (Some(_), _) => None,
         (None, Some(alias)) => Some(alias),
@@ -148,6 +160,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Options, String> {
     };
     Ok(Options {
         map,
+        all,
         target,
         data_dir,
         output,
@@ -159,31 +172,49 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Options, String> {
     })
 }
 
-/// The map `arg` names: a map ID, else a file in `MapData/`.
-fn load_map_arg(files: &dyn GameFiles, arg: &str) -> Result<WolfMap, String> {
+/// The map `arg` names, with its ID: a map ID, else a file in `MapData/`.
+fn load_map_arg(files: &dyn GameFiles, arg: &str) -> Result<(WolfMap, Option<u32>), String> {
     if let Ok(id) = arg.parse::<u32>() {
-        return AssetLoader::load_map_by_id(files, id)
-            .ok_or_else(|| format!("no map with ID {id}"));
+        let map =
+            AssetLoader::load_map_by_id(files, id).ok_or_else(|| format!("no map with ID {id}"))?;
+        return Ok((map, Some(id)));
     }
     let name = arg.replace('\\', "/");
     let name = name.strip_prefix("MapData/").unwrap_or(&name);
     let candidates = [format!("MapData/{name}"), format!("MapData/{name}.mps")];
-    let bytes = candidates
+    let (path, bytes) = candidates
         .iter()
-        .find_map(|path| files.read(path))
+        .find_map(|path| Some((path, files.read(path)?)))
         .ok_or_else(|| format!("no map file '{}' in MapData/", candidates.join("' or '")))?;
-    WolfMap::from_bytes(&bytes).map_err(|error| format!("cannot parse map '{arg}': {error:?}"))
+    let map = WolfMap::from_bytes(&bytes)
+        .map_err(|error| format!("cannot parse map '{arg}': {error:?}"))?;
+    Ok((map, resolve_map_id(files, path)))
 }
 
-fn default_output(options: &Options) -> PathBuf {
-    let stem = Path::new(&options.map)
-        .file_stem()
-        .map_or_else(|| options.map.clone(), |s| s.to_string_lossy().into_owned());
-    let folder = match &options.target {
+/// The ID of the map file at `path`: the one the system database's map
+/// settings name, else its place in the Sample Game's layout.
+fn resolve_map_id(files: &dyn GameFiles, path: &str) -> Option<u32> {
+    assets::map_id_for_path(files, path).or_else(|| {
+        let index = assets::SAMPLE_GAME_MAPS
+            .iter()
+            .position(|sample| sample.eq_ignore_ascii_case(path))?;
+        u32::try_from(index).ok()
+    })
+}
+
+/// The folder exports go to: `-o`, else the target's `renders/maps/`.
+fn output_folder(options: &Options) -> PathBuf {
+    match &options.target {
         Some(alias) => target_dir(alias).unwrap_or_default().join("renders/maps"),
         None => PathBuf::from("renders/maps"),
-    };
-    folder.join(format!("{stem}.png"))
+    }
+}
+
+fn default_output(options: &Options, map_arg: &str) -> PathBuf {
+    let stem = Path::new(map_arg)
+        .file_stem()
+        .map_or_else(|| map_arg.to_owned(), |s| s.to_string_lossy().into_owned());
+    output_folder(options).join(format!("{stem}.png"))
 }
 
 fn draw_tile_overlay(fb: &mut FrameBuffer, col: u32, row: u32, tile_size: u32, color: Color) {
@@ -230,20 +261,20 @@ fn draw_grid(fb: &mut FrameBuffer, tile_size: u32) {
     }
 }
 
-fn run(options: &Options) -> Result<PathBuf, String> {
-    if !options.data_dir.is_dir() {
-        return Err(format!(
-            "data directory {} not found",
-            options.data_dir.display()
-        ));
-    }
-    let files = open_dir_files(&options.data_dir);
-    let map = load_map_arg(&*files, &options.map)?;
+/// Draws `map` into one full-size image and writes it to `output`; returns
+/// the size summary for the progress line.
+fn render_map(
+    options: &Options,
+    files: &dyn GameFiles,
+    game: &LoadedGame,
+    map: &WolfMap,
+    map_id: Option<u32>,
+    output: &Path,
+) -> Result<String, String> {
     // The tile size and sprite cut are the game's settings, not the map's.
-    let game = AssetLoader::load_from(Some(files.clone()));
     let tile_size = game.tile_size;
     let mut missing = Vec::new();
-    let assets = AssetLoader::load_map_assets(&*files, &map, tile_size, &mut missing);
+    let assets = AssetLoader::load_map_assets(files, map, tile_size, &mut missing);
     for what in &missing {
         eprintln!("warning: {what} missing; using a synthetic stand-in");
     }
@@ -257,7 +288,7 @@ fn run(options: &Options) -> Result<PathBuf, String> {
     // At the origin the camera shows every tile, so one pass draws the map.
     let camera = Camera2D::new(full_width, full_height);
     let view = TileMapView {
-        map: &map,
+        map,
         tileset: &assets.tileset,
         texture: &assets.base_texture,
         autotile_textures: &assets.autotile_textures,
@@ -265,6 +296,20 @@ fn run(options: &Options) -> Result<PathBuf, String> {
         tile_size,
     };
     let layers = map.layer_count as usize;
+
+    // The panorama lies beneath the ground tiles, so only the passes that
+    // draw layer 0 show it.
+    if matches!(options.pass, Pass::All | Pass::Ground | Pass::Layer(0)) {
+        let panorama = map_id.and_then(|id| wolf_core::map_panorama(&game.databases, id));
+        if let Some(Some(spec)) = panorama {
+            match assets::load_picture_texture(files, &spec.file) {
+                Some(texture) => {
+                    render_panorama(&mut fb, &texture, 0.0, 0.0, 0.0, 0.0, spec.scroll_flag);
+                }
+                None => eprintln!("warning: panorama {} missing; left blank", spec.file),
+            }
+        }
+    }
 
     let ground = |fb: &mut FrameBuffer, filter| {
         (0..layers).for_each(|layer| render_layer(fb, &camera, &view, layer, filter));
@@ -299,16 +344,12 @@ fn run(options: &Options) -> Result<PathBuf, String> {
         }
     }
     if options.collision {
-        draw_collision(&mut fb, &map, &assets, tile_size);
+        draw_collision(&mut fb, map, &assets, tile_size);
     }
     if options.grid {
         draw_grid(&mut fb, tile_size);
     }
 
-    let output = options
-        .output
-        .clone()
-        .unwrap_or_else(|| default_output(options));
     if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)
             .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
@@ -316,15 +357,90 @@ fn run(options: &Options) -> Result<PathBuf, String> {
     let image = image::RgbaImage::from_raw(full_width, full_height, fb.to_rgba_bytes())
         .ok_or("framebuffer size does not match its pixels")?;
     image
-        .save(&output)
+        .save(output)
         .map_err(|error| format!("cannot write {}: {error}", output.display()))?;
-    println!(
-        "{}: {}x{} tiles of {tile_size}px, {full_width}x{full_height} px",
-        output.display(),
-        map.width,
-        map.height
-    );
-    Ok(output)
+    Ok(format!(
+        "{}x{} tiles of {tile_size}px, {full_width}x{full_height} px",
+        map.width, map.height
+    ))
+}
+
+/// The paths of every map file in `MapData/`, in a fixed order.
+fn map_paths(files: &dyn GameFiles) -> Vec<String> {
+    let mut paths: Vec<String> = files
+        .list("MapData")
+        .into_iter()
+        .filter(|path| path.to_ascii_lowercase().ends_with(".mps"))
+        .collect();
+    paths.sort();
+    paths
+}
+
+/// Exports every map in `MapData/` into one folder; maps that fail are
+/// reported and skipped, and make the run fail at the end.
+fn run_all(options: &Options, files: &dyn GameFiles, game: &LoadedGame) -> Result<(), String> {
+    let paths = map_paths(files);
+    if paths.is_empty() {
+        return Err("no .mps files in MapData/".to_owned());
+    }
+    let folder = options
+        .output
+        .clone()
+        .unwrap_or_else(|| output_folder(options));
+    std::fs::create_dir_all(&folder)
+        .map_err(|error| format!("cannot create {}: {error}", folder.display()))?;
+    let mut failed = 0;
+    for (index, path) in paths.iter().enumerate() {
+        let stem = Path::new(path)
+            .file_stem()
+            .map_or_else(|| path.clone(), |s| s.to_string_lossy().into_owned());
+        let output = folder.join(format!("{stem}.png"));
+        let progress = format!("[{}/{}] {}", index + 1, paths.len(), output.display());
+        let rendered = files
+            .read(path)
+            .ok_or_else(|| "cannot read the file".to_owned())
+            .and_then(|bytes| {
+                WolfMap::from_bytes(&bytes).map_err(|error| format!("cannot parse: {error:?}"))
+            })
+            .and_then(|map| {
+                let map_id = resolve_map_id(files, path);
+                render_map(options, files, game, &map, map_id, &output)
+            });
+        match rendered {
+            Ok(summary) => println!("{progress}: {summary}"),
+            Err(message) => {
+                eprintln!("{progress}: error: {message}");
+                failed += 1;
+            }
+        }
+    }
+    if failed == 0 {
+        Ok(())
+    } else {
+        Err(format!("{failed} of {} maps failed", paths.len()))
+    }
+}
+
+fn run(options: &Options) -> Result<(), String> {
+    if !options.data_dir.is_dir() {
+        return Err(format!(
+            "data directory {} not found",
+            options.data_dir.display()
+        ));
+    }
+    let files = open_dir_files(&options.data_dir);
+    let game = AssetLoader::load_from(Some(files.clone()));
+    let Some(map_arg) = options.map.as_deref().filter(|_| !options.all) else {
+        return run_all(options, &*files, &game);
+    };
+    let (map, map_id) = load_map_arg(&*files, map_arg)?;
+    let output = options
+        .output
+        .clone()
+        .unwrap_or_else(|| default_output(options, map_arg));
+    let summary = render_map(options, &*files, &game, &map, map_id, &output)?;
+    println!("{}: {summary}", output.display());
+    Ok(())
 }
 
 fn main() -> ExitCode {
@@ -336,7 +452,7 @@ fn main() -> ExitCode {
         }
     };
     match run(&options) {
-        Ok(_) => ExitCode::SUCCESS,
+        Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("error: {message}");
             ExitCode::FAILURE
