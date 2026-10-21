@@ -8,7 +8,7 @@
 //!
 //! Mode A lays one text out as the Sample Game's message window does at
 //! 640 x 480 and prints, per line, the words' advances, the clearance to the
-//! wrap width and the ink it really draws. Mode B (`make audit`) audits the
+//! wrap width and the ink it really draws. Mode B (`just audit`) audits the
 //! whole game in four layers (static dialogue corpus, headless gameplay
 //! walkthrough, scene-graph invariants, audio and speech assets) and exits
 //! with 1 if any check fails.
