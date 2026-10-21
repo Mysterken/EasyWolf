@@ -408,7 +408,6 @@ fn render_map(
                     &assets.event_textures,
                     &[],
                     tile_size,
-                    0,
                     game.system_info.character_settings.diagonal_sprites,
                 );
                 render_entities(&mut fb, &camera, &entities, &assets.base_texture, tile_size);

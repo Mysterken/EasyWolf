@@ -1097,7 +1097,6 @@ impl EngineHost {
             &self.event_textures,
             &self.shadow_textures,
             self.tile_size,
-            self.tick_count,
             diagonal_sprites,
         );
         // The hero's shadow is number 0 (every character's

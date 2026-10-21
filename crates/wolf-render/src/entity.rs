@@ -119,7 +119,7 @@ impl<'a> RenderEntity<'a> {
         }
     }
 
-    /// `event` drawn as `page` on tick `tick`, with its character sheet
+    /// `event` drawn as `page`, with its character sheet
     /// looked up by name in `textures`. With `actor`, its live sheet
     /// ([`EventActor::sprite_name`]), position, facing, column
     /// ([`EventActor::sheet_column`]), opacity and effects
@@ -141,7 +141,6 @@ impl<'a> RenderEntity<'a> {
         textures: &'a HashMap<String, Texture>,
         shadows: &'a [Option<Texture>],
         tile_size: u32,
-        tick: u64,
     ) -> Option<Self> {
         let name = actor.map_or_else(
             || page.graphic_name.as_str(),
@@ -152,10 +151,7 @@ impl<'a> RenderEntity<'a> {
         } else {
             EntityGraphic::Sheet {
                 texture: textures.get(name)?,
-                column: actor.map_or_else(
-                    || event_sheet_column(page, tick),
-                    |actor| actor.sheet_column(tick),
-                ),
+                column: actor.map_or_else(|| event_sheet_column(page), EventActor::sheet_column),
                 facing: actor.map_or_else(
                     || SheetFacing::from_numpad(page.direction),
                     |actor| actor.body.facing.into(),
@@ -197,7 +193,7 @@ impl<'a> RenderEntity<'a> {
 }
 
 /// Every event of `events` that shows a graphic on its active page, in event
-/// order, as shown on tick `tick`. `active_page` picks each event's page
+/// order. `active_page` picks each event's page
 /// index (`None`: hidden); `actors[i]`, when present, is event `i`'s live
 /// state. `diagonal_sprites` says how the sheets are cut
 /// ([`RenderEntity::diagonal_sprites`]).
@@ -209,7 +205,6 @@ pub fn event_entities<'a>(
     textures: &'a HashMap<String, Texture>,
     shadows: &'a [Option<Texture>],
     tile_size: u32,
-    tick: u64,
     diagonal_sprites: bool,
 ) -> Vec<RenderEntity<'a>> {
     events
@@ -218,7 +213,7 @@ pub fn event_entities<'a>(
         .filter_map(|(index, event)| {
             let page = event.pages.get(active_page(event)?)?;
             let actor = actors.get(index);
-            RenderEntity::from_event_page(event, page, actor, textures, shadows, tile_size, tick)
+            RenderEntity::from_event_page(event, page, actor, textures, shadows, tile_size)
                 .map(|entity| entity.with_diagonal_sprites(diagonal_sprites))
         })
         .collect()
@@ -415,7 +410,7 @@ mod tests {
         // Invisible trigger: no tile, no sheet.
         let event = test_event(0, 1, 1, vec![test_page(-1, "")]);
         assert_eq!(
-            RenderEntity::from_event_page(&event, &event.pages[0], None, &textures, &[], TILE, 0),
+            RenderEntity::from_event_page(&event, &event.pages[0], None, &textures, &[], TILE),
             None
         );
         // A sheet that was not loaded, and an event without pages.
@@ -429,7 +424,6 @@ mod tests {
                 &textures,
                 &[],
                 TILE,
-                0,
                 false
             )
             .is_empty()
@@ -447,7 +441,7 @@ mod tests {
             test_event(0, 2, 3, vec![npc, test_page(-1, "")]),
             test_event(1, 5, 0, vec![test_page(862, ""), test_page(870, "")]),
         ];
-        let entities = event_entities(&events, &[], FIRST_PAGE, &textures, &[], TILE, 0, false);
+        let entities = event_entities(&events, &[], FIRST_PAGE, &textures, &[], TILE, false);
         assert_eq!(entities.len(), 2);
         assert_eq!((entities[0].world_x, entities[0].world_y), (8.0, 12.0));
         assert_eq!(entities[0].opacity, 128);
@@ -466,7 +460,7 @@ mod tests {
         let chest = test_event(0, 1, 1, vec![test_page(862, ""), test_page(870, "")]);
         let events = std::slice::from_ref(&chest);
         let tile = |page: Option<usize>| {
-            event_entities(events, &[], |_| page, &textures, &[], TILE, 0, false)
+            event_entities(events, &[], |_| page, &textures, &[], TILE, false)
                 .first()
                 .map(|e| e.graphic)
         };
@@ -477,27 +471,19 @@ mod tests {
     }
 
     #[test]
-    fn idle_animated_sheets_step_with_the_tick() {
+    fn sheets_without_an_actor_show_the_page_frame() {
         let mut textures = HashMap::new();
         textures.insert("CharaChip/Npc.png".to_owned(), solid_sheet(Color::RED));
-        // Sample Game NPCs: idle animation on (0x23), standard frequency
-        // (30 ticks per pattern).
-        let events = [test_event(
-            0,
-            0,
-            0,
-            vec![test_page(-1, "CharaChip/Npc.png")],
-        )];
-        let column = |tick| {
-            let entities =
-                event_entities(&events, &[], FIRST_PAGE, &textures, &[], TILE, tick, false);
-            match entities[0].graphic {
-                EntityGraphic::Sheet { column, .. } => column,
-                EntityGraphic::Tile(_) => panic!("expected a sheet graphic"),
-            }
-        };
-        let columns: Vec<usize> = (0..4).map(|n| column(n * 30)).collect();
-        assert_eq!(columns, [1, 0, 1, 2]);
+        // The idle animation lives in the event's actor: without one, even
+        // a page with "Idle Animation" (0x23) holds its frame.
+        let mut page = test_page(-1, "CharaChip/Npc.png");
+        page.frame = 1;
+        let events = [test_event(0, 0, 0, vec![page])];
+        let entities = event_entities(&events, &[], FIRST_PAGE, &textures, &[], TILE, false);
+        match entities[0].graphic {
+            EntityGraphic::Sheet { column, .. } => assert_eq!(column, 1),
+            EntityGraphic::Tile(_) => panic!("expected a sheet graphic"),
+        }
     }
 
     #[test]
@@ -550,7 +536,6 @@ mod tests {
             &textures,
             &[],
             TILE,
-            0,
             false,
         );
         // At the top of the swing, 2 pixels right; the flash at 2 of 4
@@ -598,7 +583,6 @@ mod tests {
             &textures,
             &[],
             TILE,
-            0,
             false,
         );
         let mut fb = FrameBuffer::new(2 * TILE, TILE);
@@ -621,7 +605,6 @@ mod tests {
             &textures,
             &[],
             TILE,
-            0,
             false,
         );
         let mut fb = FrameBuffer::new(TILE, TILE);

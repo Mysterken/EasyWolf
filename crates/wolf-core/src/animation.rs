@@ -1,87 +1,92 @@
 //! Character sheet animation of map events: the sheet column each page
-//! shows on a given tick.
+//! shows, and the idle animation's timing.
 
-use wolf_parsers::map::{WolfEventPage, page_options};
+use wolf_parsers::map::WolfEventPage;
 
-use crate::player::ANIM_SEQUENCE;
+/// What a standing character with "Idle Animation" adds to its accumulator
+/// per frame step (Game.exe, the double at `ds:).
+pub(crate) const IDLE_ACCUMULATION: f64 = 0.75;
 
-/// Ticks each pattern of an idle (stepping in place) animation is shown, by
-/// the page's animation frequency `0..=6`.
-///
-/// Observed in Game.exe, not confirmed: lower values step faster (the
-/// Inn Cat, 1, outpaces the Professor, 3), and a standard NPC (3) takes
-/// about one foot step per second, so 30 ticks per pattern and a 2-second
-/// cycle. The doubling between levels is unverified.
-const IDLE_PATTERN_TICKS: [u64; 7] = [4, 8, 15, 30, 60, 120, 240];
+/// The accumulator value a standing character must pass to take its next
+/// idle pattern, by animation frequency `0..=6` (the table at
+/// `ds:, compared ).
+const IDLE_THRESHOLDS: [f64; 7] = [0.0, 6.0, 10.0, 16.0, 24.0, 60.0, 84.0];
 
-/// The sheet column `page` shows on tick `tick`: with "Idle Animation" on,
-/// the walk cycle (neutral, left foot, neutral, right foot) at the page's
-/// animation frequency; otherwise the page's fixed `frame`. Every event
-/// shares the clock, so equal frequencies step together.
-pub fn event_sheet_column(page: &WolfEventPage, tick: u64) -> usize {
-    if !page.has_option(page_options::IDLE_ANIMATION) {
-        return usize::from(page.frame);
-    }
-    idle_column(page.animation_frequency(), tick)
+/// Steps of the idle cycle: neutral, then pattern 2, neutral,
+/// pattern 0 for a base pattern of 1.
+const IDLE_CYCLE: u8 = 4;
+
+/// The accumulator value above which animation frequency `frequency`
+/// (clamped to `0..=6`) takes its next idle pattern.
+pub(crate) fn idle_threshold(frequency: u8) -> f64 {
+    IDLE_THRESHOLDS[usize::from(frequency).min(IDLE_THRESHOLDS.len() - 1)]
 }
 
-/// The idle cycle's column on tick `tick` at animation frequency
-/// `frequency` (clamped to `0..=6`).
-pub(crate) fn idle_column(frequency: u8, tick: u64) -> usize {
-    let level = usize::from(frequency).min(IDLE_PATTERN_TICKS.len() - 1);
-    let pattern = tick / IDLE_PATTERN_TICKS[level];
-    let len = ANIM_SEQUENCE.len() as u64;
-    // The remainder is below the sequence length, so it fits a usize.
-    #[allow(clippy::cast_possible_truncation)]
-    usize::from(ANIM_SEQUENCE[(pattern % len) as usize])
+/// The idle cycle step after `cycle_index`.
+pub(crate) fn next_cycle_index(cycle_index: u8) -> u8 {
+    (cycle_index + 1) % IDLE_CYCLE
+}
+
+/// The sheet column at idle cycle step `cycle_index` for a character whose
+/// base pattern is `base`: `base + step` for the first two
+/// steps, `base + 2 - step` for the others, so 1 -> 2 -> 1 -> 0 from base 1.
+///
+/// A base outside the 3-pattern sheet (`0..=2`) cycles around the neutral
+/// column 1, and the result stays on the sheet.
+pub(crate) fn idle_pattern(base: u8, cycle_index: u8) -> usize {
+    let base = if base > 2 { 1 } else { i32::from(base) };
+    let step = i32::from(cycle_index % IDLE_CYCLE);
+    let pattern = if step < 2 {
+        base + step
+    } else {
+        base + 2 - step
+    };
+    // Clamped to the sheet's columns, so it fits a usize.
+    #[allow(clippy::cast_sign_loss)]
+    {
+        pattern.clamp(0, 2) as usize
+    }
+}
+
+/// The sheet column `page` shows before its character has any state of its
+/// own: its fixed `frame`. A standing character animates from its actor
+/// (`EventActor::sheet_column`).
+pub fn event_sheet_column(page: &WolfEventPage) -> usize {
+    usize::from(page.frame)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::test_event;
     use pretty_assertions::assert_eq;
 
-    fn page(flags: u8, frequency: u8, frame: u8) -> WolfEventPage {
-        let mut page = test_event(0, 0, 0, 0, Vec::new()).pages.remove(0);
-        page.flags = flags;
-        page.movement_settings[0] = frequency;
-        page.frame = frame;
-        page
-    }
-
-    fn columns(page: &WolfEventPage, ticks: impl Iterator<Item = u64>) -> Vec<usize> {
-        ticks.map(|tick| event_sheet_column(page, tick)).collect()
+    #[test]
+    fn thresholds_follow_the_traced_table() {
+        let table: Vec<f64> = (0..=6).map(idle_threshold).collect();
+        assert_eq!(table, [0.0, 6.0, 10.0, 16.0, 24.0, 60.0, 84.0]);
+        assert_eq!(idle_threshold(200), 84.0, "clamped to the slowest");
     }
 
     #[test]
-    fn idle_animation_steps_through_the_walk_cycle() {
-        // Standard frequency (3): 30 ticks per pattern, neutral first, so
-        // one foot step per second at 60 FPS.
-        let npc = page(0x23, 3, 1);
-        assert_eq!(columns(&npc, (0..150).step_by(30)), [1, 0, 1, 2, 1]);
-        assert_eq!(columns(&npc, 0..30), [1; 30]);
-        // Frequency 1 (the Inn Cat): a shorter interval, 8 ticks.
-        let quick = page(0x23, 1, 1);
-        assert_eq!(columns(&quick, (0..40).step_by(8)), [1, 0, 1, 2, 1]);
+    fn the_cycle_from_the_neutral_base_steps_to_pattern_two_first() {
+        let columns: Vec<usize> = (0..8).map(|step| idle_pattern(1, step)).collect();
+        assert_eq!(columns, [1, 2, 1, 0, 1, 2, 1, 0]);
+        let steps: Vec<u8> = (0..5)
+            .scan(0, |i, _| {
+                let now = *i;
+                *i = next_cycle_index(*i);
+                Some(now)
+            })
+            .collect();
+        assert_eq!(steps, [0, 1, 2, 3, 0]);
     }
 
     #[test]
-    fn lower_frequencies_step_faster() {
-        assert!(IDLE_PATTERN_TICKS.windows(2).all(|w| w[0] < w[1]));
-    }
-
-    #[test]
-    fn without_idle_animation_the_page_frame_holds() {
-        let chest = page(0x24, 3, 1);
-        assert_eq!(columns(&chest, 0..100), [1; 100]);
-        let apples = page(0x24, 3, 0);
-        assert_eq!(event_sheet_column(&apples, 57), 0);
-        // Out-of-range frequencies clamp to the slowest.
-        let odd = page(0x01, 200, 1);
-        assert_eq!(
-            columns(&odd, [0, 239, 240, 480, 720].into_iter()),
-            [1, 1, 0, 1, 2]
-        );
+    fn the_cycle_stays_on_the_sheet() {
+        for base in 0..=255 {
+            for step in 0..4 {
+                assert!(idle_pattern(base, step) <= 2, "base {base}, step {step}");
+            }
+        }
     }
 }
