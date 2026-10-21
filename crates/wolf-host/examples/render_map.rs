@@ -25,7 +25,7 @@ use wolf_host::{AssetLoader, GameFiles, LoadedGame, MapAssets, assets, open_dir_
 use wolf_parsers::WolfMap;
 use wolf_render::entity::{event_entities, render_entities};
 use wolf_render::tilemap::{StarFilter, TileMapView, render_layer};
-use wolf_render::{Camera2D, Color, FrameBuffer, render_panorama};
+use wolf_render::{Camera2D, Color, FrameBuffer, Rect, render_panorama};
 
 const TARGETS_DIR: &str = ".targets";
 /// Target aliases and the `.targets/` folder each names.
@@ -38,6 +38,15 @@ const TARGETS: [(&str, &str); 7] = [
     ("v2", "wolf_game"),
     ("v224", "wolf_game_v224"),
 ];
+
+/// Where a game keeps its title artwork, in the order they are tried.
+const TITLE_GRAPHICS: [&str; 3] = [
+    "SystemFile/TitleGraphic.png",
+    "SystemGraphic/TitleGraphic.png",
+    "Picture/SPE_TitleB.png",
+];
+/// Map file stems of the title screen's map, compared ignoring case.
+const TITLE_MAPS: [&str; 2] = ["TitleMap", "タイトル"];
 
 const GRID_COLOR: Color = Color::rgba(255, 255, 255, 48);
 const SOLID_COLOR: Color = Color::rgba(255, 0, 0, 72);
@@ -261,6 +270,30 @@ fn draw_grid(fb: &mut FrameBuffer, tile_size: u32) {
     }
 }
 
+/// Whether `path` (or a map name) is the title screen's map.
+fn is_title_map(path: &str) -> bool {
+    let name = path.replace('\\', "/");
+    let name = name.rsplit('/').next().unwrap_or(&name);
+    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+    TITLE_MAPS
+        .iter()
+        .any(|title| title.eq_ignore_ascii_case(stem))
+}
+
+/// Draws the game's title artwork at the top-left of `fb`; false when the
+/// game has none.
+fn draw_title_graphic(fb: &mut FrameBuffer, files: &dyn GameFiles) -> bool {
+    let Some(texture) = TITLE_GRAPHICS
+        .iter()
+        .find_map(|file| assets::load_picture_texture(files, file))
+    else {
+        return false;
+    };
+    let size = Rect::new(0, 0, texture.width, texture.height);
+    texture.blit_rect(fb, 0, 0, size);
+    true
+}
+
 /// Draws `map` into one full-size image and writes it to `output`; returns
 /// the size summary for the progress line.
 fn render_map(
@@ -269,6 +302,7 @@ fn render_map(
     game: &LoadedGame,
     map: &WolfMap,
     map_id: Option<u32>,
+    title_map: bool,
     output: &Path,
 ) -> Result<String, String> {
     // The tile size and sprite cut are the game's settings, not the map's.
@@ -311,6 +345,9 @@ fn render_map(
         }
     }
 
+    // A title map shows the game's title artwork under whatever tiles it has.
+    let mut title_drawn = title_map && draw_title_graphic(&mut fb, files);
+
     let ground = |fb: &mut FrameBuffer, filter| {
         (0..layers).for_each(|layer| render_layer(fb, &camera, &view, layer, filter));
     };
@@ -342,6 +379,13 @@ fn render_map(
                 render_layer(&mut fb, &camera, &view, layer, filter);
             }
         }
+    }
+    // Blank tile chips would export as a black box: show the title artwork.
+    if !title_drawn && fb.pixels.iter().all(|&pixel| pixel == Color::BLACK) {
+        title_drawn = draw_title_graphic(&mut fb, files);
+    }
+    if title_drawn {
+        eprintln!("note: drew the game's title graphic");
     }
     if options.collision {
         draw_collision(&mut fb, map, &assets, tile_size);
@@ -376,8 +420,8 @@ fn map_paths(files: &dyn GameFiles) -> Vec<String> {
     paths
 }
 
-/// Exports every map in `MapData/` into one folder; maps that fail are
-/// reported and skipped, and make the run fail at the end.
+/// Exports every map in `MapData/` into one folder; empty placeholder maps are
+/// skipped, and maps that fail are reported and make the run fail at the end.
 fn run_all(options: &Options, files: &dyn GameFiles, game: &LoadedGame) -> Result<(), String> {
     let paths = map_paths(files);
     if paths.is_empty() {
@@ -403,8 +447,20 @@ fn run_all(options: &Options, files: &dyn GameFiles, game: &LoadedGame) -> Resul
                 WolfMap::from_bytes(&bytes).map_err(|error| format!("cannot parse: {error:?}"))
             })
             .and_then(|map| {
+                if map.width == 0 || map.height == 0 {
+                    // A deleted editor placeholder, not a failure.
+                    return Ok("skipped (empty 0x0 map)".to_owned());
+                }
                 let map_id = resolve_map_id(files, path);
-                render_map(options, files, game, &map, map_id, &output)
+                render_map(
+                    options,
+                    files,
+                    game,
+                    &map,
+                    map_id,
+                    is_title_map(path),
+                    &output,
+                )
             });
         match rendered {
             Ok(summary) => println!("{progress}: {summary}"),
@@ -438,7 +494,8 @@ fn run(options: &Options) -> Result<(), String> {
         .output
         .clone()
         .unwrap_or_else(|| default_output(options, map_arg));
-    let summary = render_map(options, &*files, &game, &map, map_id, &output)?;
+    let title_map = is_title_map(map_arg);
+    let summary = render_map(options, &*files, &game, &map, map_id, title_map, &output)?;
     println!("{}: {summary}", output.display());
     Ok(())
 }
