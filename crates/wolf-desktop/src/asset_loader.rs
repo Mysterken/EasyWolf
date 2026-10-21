@@ -58,8 +58,9 @@ pub fn load_from(data_dir: Option<&Path>) -> LoadedGame {
 
 /// The files of `data_dir`: the loose files first, then each `*.wolf` archive
 /// in it ([`wolf_host::open_dir_files`]). A `.wolf` archive file given as
-/// `data_dir` is the whole tree, mounted as the root; one that cannot be read
-/// serves nothing.
+/// `data_dir` is mounted as the root; beside `Data.wolf` the sibling `*.wolf`
+/// archives are mounted too (`SE.wolf` as `SE/…`), while any other archive
+/// stands alone. One that cannot be read serves nothing.
 pub fn open_files(data_dir: &Path) -> Rc<dyn GameFiles> {
     if data_dir.is_file() {
         return wolf_host::open_archive_files(data_dir)
@@ -419,6 +420,82 @@ mod tests {
         assert_eq!(game.synthetic, loose.synthetic);
         assert_eq!(game.player_start, loose.player_start);
         let _ = std::fs::remove_dir_all(&only);
+    }
+
+    /// a v2.x Wolf game's `Data.wolf` and a Wolf game's `SE.wolf` (`.targets`, not
+    /// checked in), if both are present.
+    #[cfg(unix)]
+    fn archive_pair() -> Option<(PathBuf, PathBuf)> {
+        let targets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets");
+        let data = targets.join("mad_father/Data.wolf");
+        let sound = targets.join("mayoroba/Data/SE.wolf");
+        if data.is_file() && sound.is_file() {
+            return Some((data, sound));
+        }
+        eprintln!(
+            "skipped: {} or {} not found",
+            data.display(),
+            sound.display()
+        );
+        None
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn data_wolf_path_also_mounts_sibling_archives() {
+        let Some((data, sound)) = archive_pair() else {
+            return;
+        };
+        let dir = scratch_dir("siblings");
+        std::os::unix::fs::symlink(&data, dir.join("data.WOLF")).unwrap();
+        std::os::unix::fs::symlink(&sound, dir.join("SE.wolf")).unwrap();
+        let files = open_files(&dir.join("data.WOLF"));
+        assert!(files.read("BasicData/Game.dat").is_some());
+        let sound = "SE/BGS_Amusementpark_Outside.ogg";
+        assert!(
+            files
+                .read(sound)
+                .expect("sibling SE.wolf")
+                .starts_with(b"OggS")
+        );
+        assert!(files.list("SE").contains(&sound.to_owned()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn relative_data_wolf_path_mounts_the_root_once() {
+        let Some((data, sound)) = archive_pair() else {
+            return;
+        };
+        let dir = scratch_dir("relative-data-wolf");
+        std::os::unix::fs::symlink(&data, dir.join("Data.wolf")).unwrap();
+        std::os::unix::fs::symlink(&sound, dir.join("SE.wolf")).unwrap();
+        let files = wolf_host::open_archive_files(&dir.join("Data.wolf")).unwrap();
+        let listed = files.list("");
+        assert_eq!(listed.iter().filter(|p| *p == "BasicData").count(), 1);
+        assert!(listed.contains(&"SE".to_owned()), "{listed:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn custom_archive_path_mounts_only_itself() {
+        let Some((data, sound)) = archive_pair() else {
+            return;
+        };
+        let dir = scratch_dir("custom-archive");
+        std::os::unix::fs::symlink(&data, dir.join("Data.wolf")).unwrap();
+        std::os::unix::fs::symlink(&sound, dir.join("Custom.wolf")).unwrap();
+        let files = open_files(&dir.join("Custom.wolf"));
+        assert!(files.read("BGS_Amusementpark_Outside.ogg").is_some());
+        assert_eq!(
+            files.read("BasicData/Game.dat"),
+            None,
+            "no sibling Data.wolf"
+        );
+        assert_eq!(files.read("Custom/BGS_Amusementpark_Outside.ogg"), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// a Wolf game keeps its sound effects in `Data/SE.wolf` (`.targets/mayoroba`,
