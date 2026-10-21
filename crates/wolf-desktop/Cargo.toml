@@ -20,6 +20,10 @@ winit = { version = "0.30", default-features = false, features = [
     "wayland-dlopen",
 ] }
 softbuffer = "0.4"
+# GPU presentation (Vulkan, Metal, DX12): uploads the frame as a texture and
+# scales it with a fullscreen pass. Desktop only; the core crates never see it.
+wgpu = "24"
+bytemuck = { version = "1.19", features = ["derive"] }
 # Audio output; Ogg Vorbis only (the Sample Game's sound effects). On Linux
 # this needs the ALSA development package (libasound2-dev) and pkg-config.
 rodio = { version = "0.20", default-features = false, features = ["vorbis", "wav", "minimp3"] }
