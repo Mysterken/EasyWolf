@@ -4212,8 +4212,12 @@ mod info_flags {
     pub const CLAMP: i32 = 0x01;
     /// Store into the variable whose reference `dest` holds.
     pub const DEST_INDIRECT: i32 = 0x10;
+    /// Coordinates are in half tiles.
+    pub const HALF_UNIT: i32 = 0x20;
+    /// What the map coordinate source reads, bits 16..20.
+    pub const SUB_MODE_MASK: i32 = 0x000F_0000;
     /// Every bit Game.exe reads.
-    pub const KNOWN: i32 = 0xFF11;
+    pub const KNOWN: i32 = 0x000F_FF31;
 }
 
 /// An indirect 124 destination below the references names `V[n]`.
@@ -4243,7 +4247,7 @@ fn apply_info_operation(
     if !(1..=4).contains(&source) {
         return true;
     }
-    let Some(value) = info_value(source, rest, scope, sources) else {
+    let Some(value) = info_value(header, rest, scope, sources) else {
         return false;
     };
     let target = if header & info_flags::DEST_INDIRECT != 0 {
@@ -4267,7 +4271,7 @@ fn apply_info_operation(
     true
 }
 
-/// The value command 124 reads for source `source` (header bits 12..16,
+/// The value command 124 reads for the source in `header` (bits 12..16,
 /// Game.exe table) from arguments `args` (those after the
 /// header; the field is read as is):
 ///
@@ -4281,19 +4285,25 @@ fn apply_info_operation(
 ///   "This Map Event ID (In Common, Caller's ID)" (the interpreter's, -1 outside a map event's scope), `15` / `16` the map's width
 ///   / height, `17` "This Common Event ID" (-1 outside a common
 ///   event); fields above 35 (and below 0) read 0;
+/// - `2` map coordinates `[x, y]`, both read as references, halved when
+///   the header has [`info_flags::HALF_UNIT`]; the
+///   sub-mode in bits 16..20: `0` the terrain tag, `1`
+///   the ID of the map event on the tile (-1 for none), `3` the passability
+///   (0 open, 1 blocked), `8..=10` the tile ID of layer 0..2. A tile ID off
+///   the map or its layers, and the other sub-modes, read nothing;
 /// - `4` picture `[id, field]`, the ID read as a reference: [`picture_info`].
 ///
-/// `None` for source 2 (map position), the followers, and the
+/// `None` for the followers, and the
 /// fields that need state the core does not keep (BGS, sound positions and
 /// lengths, the mouse, the main event's ID and line, memory).
 fn info_value(
-    source: i32,
+    header: i32,
     args: &[i32],
     scope: &Scope<'_>,
     sources: &InfoSources<'_>,
 ) -> Option<i32> {
     let map = sources.map;
-    match (source, args) {
+    match ((header >> 12) & 0x0F, args) {
         (1, &[character, field, ..]) => {
             let id = scope.get_int(scope.get_int(character));
             match map.character(id, sources.this_event) {
@@ -4312,6 +4322,22 @@ fn info_value(
                 system_field::MAP_HEIGHT => Some(map.size.1),
                 system_field::THIS_COMMON_EVENT => or_none(sources.common_event),
                 _ if !(0..=system_field::LAST).contains(&field) => Some(0),
+                _ => None,
+            }
+        }
+        (2, &[raw_x, raw_y, ..]) => {
+            let (mut x, mut y) = (scope.get_int(raw_x), scope.get_int(raw_y));
+            if header & info_flags::HALF_UNIT != 0 {
+                (x, y) = (x.div_euclid(2), y.div_euclid(2));
+            }
+            match (header & info_flags::SUB_MODE_MASK) >> 16 {
+                0 => Some(map.terrain_tag(x, y)),
+                1 => Some(
+                    map.event_at(x, y)
+                        .map_or(-1, |id| i32::try_from(id).unwrap_or(-1)),
+                ),
+                3 => Some(i32::from(!map.is_tile_passable(x, y))),
+                layer @ 8..=10 => map.tile_id(x, y, usize::try_from(layer - 8).ok()?),
                 _ => None,
             }
         }
@@ -7392,8 +7418,13 @@ mod tests {
     /// Runs `commands` as event 7 on [`info_map`]; returns `V[0..n]` and the
     /// indices of the commands skipped.
     fn read_info(commands: &[EventCommand], n: i32) -> (Vec<i32>, Vec<usize>) {
+        read_info_on(info_map(), commands, n)
+    }
+
+    /// Like [`read_info`], on `map`.
+    fn read_info_on(map: MapInfo, commands: &[EventCommand], n: i32) -> (Vec<i32>, Vec<usize>) {
         let mut world = EventWorld {
-            map_info: info_map(),
+            map_info: map,
             ..EventWorld::default()
         };
         world.variables.set_int(SCOPE, 2_000_090, 12);
@@ -7452,6 +7483,76 @@ mod tests {
             ]
         );
         assert_eq!(skipped, [17, 18]);
+    }
+
+    /// [`info_map`] with a 4 x 3 grid of 2 layers: tile `100 + cell` on
+    /// layer 0, `7` on layer 1 at (1, 1) only, tag 3 at (1, 1), a wall at
+    /// (2, 1); event 7 stands on tile (4, 3) off the grid, and event 12 on
+    /// (2, 2) is solid.
+    fn gridded_info_map() -> MapInfo {
+        use crate::map_info::MapGrid;
+        let mut tiles: Vec<u32> = (0..12).map(|cell| 100 + cell).collect();
+        tiles.extend((0..12).map(|cell| if cell == 5 { 7 } else { 0 }));
+        let mut tags = vec![0; 12];
+        tags[5] = 3;
+        let mut passable = vec![true; 12];
+        passable[6] = false;
+        let mut map = info_map();
+        map.events[1].position = crate::contact::HalfPoint::of_tile(3, 0);
+        map.events[1].solid = true;
+        map.grid = std::sync::Arc::new(MapGrid {
+            size: (4, 3),
+            layers: 2,
+            tiles,
+            tags,
+            passable,
+        });
+        map
+    }
+
+    #[test]
+    fn info_reads_map_coordinates() {
+        // Header: source 2 (`0x2000`) with the sub-mode in bits 16..20.
+        let read = |i: i32, sub_mode: i32, x, y| {
+            command(124, &[2_000_000 + i, 0x2000 | (sub_mode << 16), x, y])
+        };
+        let (values, skipped) = read_info_on(
+            gridded_info_map(),
+            &[
+                read(0, 0, 1, 1),   // terrain tag
+                read(1, 0, 0, 0),   // no tag
+                read(2, 1, 3, 0),   // event 12 stands there
+                read(3, 1, 0, 2),   // nobody
+                read(4, 3, 0, 0),   // open
+                read(5, 3, 2, 1),   // wall
+                read(6, 3, 3, 0),   // solid event
+                read(7, 3, 9, 9),   // off the map
+                read(8, 8, 1, 1),   // layer 0 tile
+                read(9, 9, 1, 1),   // layer 1 tile
+                read(10, 10, 1, 1), // no third layer: skipped
+                read(11, 2, 1, 1),  // sub-mode 2: skipped
+            ],
+            12,
+        );
+        assert_eq!(values[..10], [3, 0, 12, -1, 0, 1, 1, 1, 105, 7]);
+        assert_eq!(skipped, [10, 11]);
+    }
+
+    #[test]
+    fn info_reads_map_coordinates_in_half_tiles_through_references() {
+        // `0x0020` halves the coordinates; they are references like any
+        // other (`V[90]` is 12, so (12 / 2, ..) is off this 4 x 3 grid).
+        let (values, skipped) = read_info_on(
+            gridded_info_map(),
+            &[
+                command(124, &[2_000_000, 0x2000 | (8 << 16) | 0x20, 2, 2]),
+                command(124, &[2_000_001, 0x2000 | (8 << 16), 2_000_090, 0]),
+            ],
+            2,
+        );
+        // The second tile is off the grid: no tile ID, the command skipped.
+        assert_eq!(values, [105, 0]);
+        assert_eq!(skipped, [1]);
     }
 
     #[test]

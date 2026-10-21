@@ -13,6 +13,7 @@ use rodio::source::ChannelVolume;
 use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink, Source};
 use rustysynth::{MidiFile, MidiFileLoopType};
 use wolf_core::{AudioEngine, BgmTrack, SoundEffect};
+use wolf_host::resolve_ignoring_case;
 
 use crate::midi::{MidiSource, SoundFontLoader, find_soundfont};
 
@@ -109,14 +110,24 @@ impl DesktopAudio {
     }
 
     /// The file `relative` names: `Data/<relative>` (WOLF `\\` separators
-    /// allowed), else its file name inside `Data/<fallback>/`.
+    /// allowed), else its file name inside `Data/<fallback>/`. Each is
+    /// tried as spelled, then ignoring case: the game's paths come from a
+    /// case-insensitive Windows disk.
     pub fn resolve(&self, relative: &str, fallback: &str) -> Option<PathBuf> {
         let dir = self.data_dir.as_deref()?;
         let normalized = relative.replace('\\', "/");
-        let file_name = Path::new(&normalized).file_name()?;
-        [dir.join(&normalized), dir.join(fallback).join(file_name)]
+        let file_name = Path::new(&normalized).file_name()?.to_str()?;
+        let in_fallback = format!("{fallback}/{file_name}");
+        [normalized.as_str(), in_fallback.as_str()]
             .into_iter()
+            .map(|path| dir.join(path))
             .find(|path| path.is_file())
+            .or_else(|| {
+                [normalized.as_str(), in_fallback.as_str()]
+                    .into_iter()
+                    .filter_map(|path| resolve_ignoring_case(dir, path))
+                    .find(|path| path.is_file())
+            })
     }
 
     /// The decoded file at `relative`, or `None` (reported once) when it is
@@ -449,6 +460,27 @@ mod tests {
         );
         assert_eq!(audio.resolve("System_Get2_wolf.ogg", "SE"), Some(get));
         assert_eq!(audio.resolve("SE/Nope.ogg", "SE"), None);
+    }
+
+    #[test]
+    fn resolves_files_ignoring_case() {
+        // The game's paths come from a case-insensitive Windows disk: `SE/足音.OGG` finds `se/足音.ogg`, in `Data/` or in the
+        // fallback folder.
+        let dir = std::env::temp_dir().join(format!("easywolf-case-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("se")).unwrap();
+        std::fs::create_dir_all(dir.join("BGM")).unwrap();
+        std::fs::write(dir.join("se/Step.ogg"), b"x").unwrap();
+        std::fs::write(dir.join("BGM/Theme.OGG"), b"x").unwrap();
+        let audio = DesktopAudio::silent(Some(dir.clone()));
+        let step = Some(dir.join("se/Step.ogg"));
+        assert_eq!(audio.resolve("SE/STEP.ogg", "SE"), step);
+        assert_eq!(audio.resolve(r"SE\step.OGG", "SE"), step);
+        assert_eq!(audio.resolve("step.ogg", "SE"), step, "fallback folder");
+        let theme = Some(dir.join("BGM/Theme.OGG"));
+        assert_eq!(audio.resolve("bgm/theme.ogg", "BGM"), theme);
+        assert_eq!(audio.resolve("SE/Nope.ogg", "SE"), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

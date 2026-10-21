@@ -56,6 +56,9 @@ pub struct RenderEntity<'a> {
     pub lift: f32,
     /// The shadow drawn under a sheet graphic, if it casts one.
     pub shadow: Option<Shadow<'a>>,
+    /// Character sheets hold the diagonal facings in 6 columns
+    /// ([`sheet_columns`]): Game.dat's settings byte 1 is 8.
+    pub diagonal_sprites: bool,
 }
 
 impl<'a> RenderEntity<'a> {
@@ -74,6 +77,17 @@ impl<'a> RenderEntity<'a> {
             tint: [0; 3],
             lift: 0.0,
             shadow: None,
+            diagonal_sprites: false,
+        }
+    }
+
+    /// This entity with its sheet cut as the game's settings say
+    /// ([`Self::diagonal_sprites`]).
+    #[must_use]
+    pub fn with_diagonal_sprites(self, diagonal_sprites: bool) -> Self {
+        Self {
+            diagonal_sprites,
+            ..self
         }
     }
 
@@ -170,6 +184,7 @@ impl<'a> RenderEntity<'a> {
             tint: [0; 3],
             lift: 0.0,
             shadow: None,
+            diagonal_sprites: false,
         }
         .with_lift_and_shadow(lift, shadow);
         Some(actor.map_or(entity, |actor| entity.with_effects(&actor.effects)))
@@ -184,7 +199,9 @@ impl<'a> RenderEntity<'a> {
 /// Every event of `events` that shows a graphic on its active page, in event
 /// order, as shown on tick `tick`. `active_page` picks each event's page
 /// index (`None`: hidden); `actors[i]`, when present, is event `i`'s live
-/// state.
+/// state. `diagonal_sprites` says how the sheets are cut
+/// ([`RenderEntity::diagonal_sprites`]).
+#[allow(clippy::too_many_arguments)]
 pub fn event_entities<'a>(
     events: &[WolfMapEvent],
     actors: &[EventActor],
@@ -193,6 +210,7 @@ pub fn event_entities<'a>(
     shadows: &'a [Option<Texture>],
     tile_size: u32,
     tick: u64,
+    diagonal_sprites: bool,
 ) -> Vec<RenderEntity<'a>> {
     events
         .iter()
@@ -201,6 +219,7 @@ pub fn event_entities<'a>(
             let page = event.pages.get(active_page(event)?)?;
             let actor = actors.get(index);
             RenderEntity::from_event_page(event, page, actor, textures, shadows, tile_size, tick)
+                .map(|entity| entity.with_diagonal_sprites(diagonal_sprites))
         })
         .collect()
 }
@@ -271,7 +290,7 @@ fn draw_shadow(
     else {
         return;
     };
-    let columns = sheet_columns(texture.width, texture.height);
+    let columns = sheet_columns(texture.width, entity.diagonal_sprites);
     let sheet = shadow.texture;
     let Some(cell) = columns_frame_rect(sheet.width, sheet.height, columns, column, facing) else {
         return;
@@ -337,6 +356,7 @@ mod tests {
             tint: [0; 3],
             lift: 0.0,
             shadow: None,
+            diagonal_sprites: false,
         }
     }
 
@@ -409,7 +429,8 @@ mod tests {
                 &textures,
                 &[],
                 TILE,
-                0
+                0,
+                false
             )
             .is_empty()
         );
@@ -426,7 +447,7 @@ mod tests {
             test_event(0, 2, 3, vec![npc, test_page(-1, "")]),
             test_event(1, 5, 0, vec![test_page(862, ""), test_page(870, "")]),
         ];
-        let entities = event_entities(&events, &[], FIRST_PAGE, &textures, &[], TILE, 0);
+        let entities = event_entities(&events, &[], FIRST_PAGE, &textures, &[], TILE, 0, false);
         assert_eq!(entities.len(), 2);
         assert_eq!((entities[0].world_x, entities[0].world_y), (8.0, 12.0));
         assert_eq!(entities[0].opacity, 128);
@@ -445,7 +466,7 @@ mod tests {
         let chest = test_event(0, 1, 1, vec![test_page(862, ""), test_page(870, "")]);
         let events = std::slice::from_ref(&chest);
         let tile = |page: Option<usize>| {
-            event_entities(events, &[], |_| page, &textures, &[], TILE, 0)
+            event_entities(events, &[], |_| page, &textures, &[], TILE, 0, false)
                 .first()
                 .map(|e| e.graphic)
         };
@@ -468,7 +489,8 @@ mod tests {
             vec![test_page(-1, "CharaChip/Npc.png")],
         )];
         let column = |tick| {
-            let entities = event_entities(&events, &[], FIRST_PAGE, &textures, &[], TILE, tick);
+            let entities =
+                event_entities(&events, &[], FIRST_PAGE, &textures, &[], TILE, tick, false);
             match entities[0].graphic {
                 EntityGraphic::Sheet { column, .. } => column,
                 EntityGraphic::Tile(_) => panic!("expected a sheet graphic"),
@@ -529,6 +551,7 @@ mod tests {
             &[],
             TILE,
             0,
+            false,
         );
         // At the top of the swing, 2 pixels right; the flash at 2 of 4
         // frames: -25 and 50 steps, × 2.55.
@@ -576,6 +599,7 @@ mod tests {
             &[],
             TILE,
             0,
+            false,
         );
         let mut fb = FrameBuffer::new(2 * TILE, TILE);
         render_entities(
@@ -598,6 +622,7 @@ mod tests {
             &[],
             TILE,
             0,
+            false,
         );
         let mut fb = FrameBuffer::new(TILE, TILE);
         render_entities(&mut fb, &Camera2D::new(TILE, TILE), &entities, &tiles, TILE);
@@ -641,7 +666,7 @@ mod tests {
         };
         assert_eq!((column, facing), (1, SheetFacing::cardinal(1)));
         assert_eq!(
-            crate::sprite::facing_frame_rect(72, 128, column, facing),
+            crate::sprite::facing_frame_rect(72, 128, column, facing, false),
             Some(Rect::new(24, 32, 24, 32))
         );
     }
@@ -682,6 +707,7 @@ mod tests {
                 texture: shadow,
                 height,
             }),
+            diagonal_sprites: false,
         }
     }
 

@@ -3,6 +3,7 @@
 //! autorun and parallel common events, and locks player movement meanwhile.
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use wolf_parsers::map::{WolfEventPage, WolfMapEvent, page_options};
 
@@ -19,7 +20,7 @@ use crate::input::{
 use crate::interpreter::{
     ControlInput, EventInterpreter, EventWorld, InterpreterSignal, UnsupportedCommand,
 };
-use crate::map_info::{CharacterInfo, EventInfo, MapInfo};
+use crate::map_info::{CharacterInfo, EventInfo, MapGrid, MapInfo};
 use crate::message::ShownMessage;
 use crate::parallel::{
     NO_MAP_EVENT, ParallelCommonEvents, ParallelMapEvents, ParallelPage, trigger_scope,
@@ -60,6 +61,11 @@ pub const FRAME_COMMAND_LIMIT: u64 = 5_000_000;
 /// 1 while the main event runs. Sample Game CE 126 ignores the menu key
 /// while it is set.
 pub const SYSTEM_EVENT_ACTIVE: i32 = 9_000_013;
+
+/// System variable 35, "Hero Moving? (1=YES)": 1 while the hero is between
+/// tiles. Sample Game-era footsteps (a v2.x Wolf game CE 25)
+/// test it.
+const SYSTEM_HERO_MOVING: u32 = 35;
 
 /// Low nibble of a page condition operator: the condition is in use.
 const CONDITION_ENABLED_MASK: u8 = 0x0F;
@@ -201,6 +207,9 @@ pub struct EventRunner {
     repeat: DirectionRepeat,
     /// Sound effects route commands played (46), oldest first.
     route_sounds: Vec<SoundEffect>,
+    /// The current map's tiles for command 124, rebuilt when the
+    /// map's tile IDs change.
+    grid: Arc<MapGrid>,
 }
 
 impl Default for EventRunner {
@@ -224,6 +233,7 @@ impl Default for EventRunner {
             directions: DirectionState::NONE,
             repeat: DirectionRepeat::NONE,
             route_sounds: Vec::new(),
+            grid: Arc::default(),
         }
     }
 }
@@ -393,6 +403,7 @@ impl EventRunner {
             lift: self.hero.lift(tile_size),
             shadow: 0,
             tile_tag: i32::from(collision.tile_tag(hero_position.x, hero_position.y)),
+            solid: false,
         };
         let events = self
             .actors
@@ -414,6 +425,7 @@ impl EventRunner {
                     lift: actor.lift(tile_size),
                     shadow: page.map_or(0, |p| shadow_number(p.shadow_graphic)),
                     tile_tag: i32::from(collision.tile_tag(position.x, position.y)),
+                    solid: page.is_some_and(|p| actor.is_solid(p)) && !actor.is_erased(),
                 }
             })
             .collect();
@@ -424,7 +436,22 @@ impl EventRunner {
             events,
             tile_size,
             camera,
+            grid: self.map_grid(collision),
         }
+    }
+
+    /// The tiles of `collision`'s map, kept while its size and tile IDs stay
+    /// the same (a map edit or a new map rebuilds them).
+    fn map_grid(&mut self, collision: &MapCollision<'_>) -> Arc<MapGrid> {
+        let map = collision.map;
+        let size = |n: u32| i32::try_from(n).unwrap_or(i32::MAX);
+        if self.grid.size != (size(map.width), size(map.height))
+            || self.grid.layers != map.layer_count as usize
+            || self.grid.tiles != map.tiles
+        {
+            self.grid = Arc::new(collision.grid());
+        }
+        Arc::clone(&self.grid)
     }
 
     /// The camera's top-left corner on the map, in pixels: the screen
@@ -1203,9 +1230,13 @@ impl EventRunner {
         map: &MapCollision<'_>,
         autonomous: bool,
     ) {
-        let Some(page) = events.get(index).and_then(|event| self.active_page(event)) else {
+        let page = events.get(index).and_then(|event| self.active_page(event));
+        // A forced route belongs to the character, not to its page:
+        // an event showing none still steps it. Everything else about a
+        // pageless event stands still.
+        if page.is_none() && !self.actors[index].has_forced_route() {
             return;
-        };
+        }
         let leader = (player.tile_x, player.tile_y);
         if self.step_unit == StepUnit::Half {
             let occupants = self.unit_occupants(events, Some(index), Some(player));
@@ -1213,7 +1244,8 @@ impl EventRunner {
                 world: map,
                 occupants: &occupants,
                 mover_is_hero: false,
-                mover_has_graphic: Self::shows_graphic(&self.actors[index], page),
+                mover_has_graphic: page
+                    .is_some_and(|page| Self::shows_graphic(&self.actors[index], page)),
             };
             self.tick_actor(index, page, player, events, map, &world, autonomous);
         } else {
@@ -1228,7 +1260,7 @@ impl EventRunner {
         }
         // .: a step refused, or tried by a page with a range,
         // checks for the hero where it leads.
-        let ranged = page.contact_width != 0 || page.contact_height != 0;
+        let ranged = page.is_some_and(|p| p.contact_width != 0 || p.contact_height != 0);
         if let Some(attempt) = self.actors[index].take_step_attempt()
             && (attempt.refused || ranged)
         {
@@ -1236,13 +1268,13 @@ impl EventRunner {
         }
     }
 
-    /// One frame of actor `index` showing `page`, its steps tested
-    /// against `world`.
+    /// One frame of actor `index` showing `page` (none: only its forced
+    /// route), its steps tested against `world`.
     #[allow(clippy::too_many_arguments)]
     fn tick_actor<C: CollisionWorld>(
         &mut self,
         index: usize,
-        page: &WolfEventPage,
+        page: Option<&WolfEventPage>,
         player: &Player,
         events: &[WolfMapEvent],
         map: &MapCollision<'_>,
@@ -1262,7 +1294,10 @@ impl EventRunner {
             event_id: events[index].id,
         };
         let mut host = RouteWorld::new(&mut self.world, &mut self.route_sounds, scope);
-        self.actors[index].tick(page, &context, &mut host, autonomous);
+        match page {
+            Some(page) => self.actors[index].tick(page, &context, &mut host, autonomous),
+            None => self.actors[index].tick_forced(&context, &mut host),
+        }
     }
 
     /// The hero, or the map event with the target's ID if it is on the
@@ -1342,6 +1377,10 @@ impl EventRunner {
             facing: i32::from(player.facing as u8),
             pixel: player.pixel,
         };
+        self.world
+            .variables
+            .system
+            .insert(SYSTEM_HERO_MOVING, i32::from(player.is_moving));
     }
 
     /// Applies the writes events made to the hero's character variables:
@@ -2665,6 +2704,70 @@ mod tests {
             runner.tick(&mut player, &right, &events, &world);
         }
         assert_eq!(runner.world.routes_running, []);
+    }
+
+    #[test]
+    fn forced_routes_step_events_that_show_no_page() {
+        // a v2.x Wolf game's bookshelf routes the gem, whose page waits
+        // for the self variable the route itself sets. The route is the
+        // character's own, so it runs with no page shown.
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let commands = vec![move_route(8, ROUTE_SKIP, &[(2, &[])]), message("done")];
+        let mut gem = visible(test_event(8, 6, 6, 0, Vec::new()));
+        require(&mut gem, 0, 1_100_000, 1);
+        let events = [
+            visible(test_event(3, 4, 5, TRIGGER_ACTION_KEY, commands)),
+            gem,
+        ];
+        let mut runner = EventRunner::new();
+        runner.reset_actors(&events);
+        let mut player = Player::new(4, 4);
+        talk(&mut runner, &mut player, &events, &world);
+        assert!(runner.active_page(&events[1]).is_none());
+        let idle = held(None, false);
+        for _ in 0..40 {
+            runner.tick(&mut player, &idle, &events, &world);
+        }
+        assert_eq!(runner.event_position(1, &events[1]), (7, 6));
+        assert_eq!(runner.world.routes_running, []);
+    }
+
+    #[test]
+    fn pageless_events_do_not_wander_without_a_forced_route() {
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let mut gem = routed(test_event(8, 6, 6, 0, Vec::new()), &[2], 0);
+        require(&mut gem, 0, 1_100_000, 1);
+        let events = [gem];
+        let mut runner = EventRunner::new();
+        runner.reset_actors(&events);
+        let mut player = Player::new(4, 4);
+        for _ in 0..60 {
+            runner.tick(&mut player, &held(None, false), &events, &world);
+        }
+        assert_eq!(runner.event_position(0, &events[0]), (6, 6));
+    }
+
+    #[test]
+    fn the_hero_moving_variable_follows_the_hero() {
+        // System variable 35, "Hero Moving? (1=YES)".
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let mut runner = EventRunner::new();
+        let mut player = Player::new(4, 4);
+        let scope = trigger_scope(runner.map_id);
+        runner.tick(&mut player, &held(None, false), &[], &world);
+        assert_eq!(runner.world.variables.get_int(scope, 9_000_035), 0);
+        runner.tick(&mut player, &held(Some(Direction::Up), false), &[], &world);
+        runner.tick(&mut player, &held(None, false), &[], &world);
+        assert!(player.is_moving);
+        assert_eq!(runner.world.variables.get_int(scope, 9_000_035), 1);
+        for _ in 0..DEFAULT_WALK_TICKS + 2 {
+            runner.tick(&mut player, &held(None, false), &[], &world);
+        }
+        assert!(!player.is_moving);
+        assert_eq!(runner.world.variables.get_int(scope, 9_000_035), 0);
     }
 
     #[test]

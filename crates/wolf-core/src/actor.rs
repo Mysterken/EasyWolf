@@ -700,17 +700,7 @@ impl EventActor {
         host: &mut impl RouteHost,
         autonomous: bool,
     ) {
-        let step = context.frame_step.max(1);
-        self.update_body(step);
-        // a wait counted down this frame holds the forced route
-        // until the next.
-        let waited = self.wait > 0;
-        if waited {
-            self.wait = self.wait.saturating_sub(step);
-        }
-        if !waited && self.at_rest() {
-            self.run_forced(context, host);
-        }
+        self.tick_forced(context, host);
         let frequency = i32::from(self.move_frequency);
         let threshold = FREQUENCY_FRAMES
             .saturating_mul(frequency)
@@ -734,6 +724,28 @@ impl EventActor {
             MOVE_TYPE_RANDOM => self.move_randomly(context, host),
             MOVE_TYPE_TOWARD_HERO => self.move_toward_hero(context, host),
             _ => {}
+        }
+    }
+
+    /// The part of [`Self::tick`] that needs no page: the body moves on and
+    /// the forced route runs. An event showing no page takes only this
+    /// frame: the route belongs to the character, and may be what
+    /// makes a page's conditions hold.
+    pub fn tick_forced<C: CollisionWorld>(
+        &mut self,
+        context: &RouteContext<'_, C>,
+        host: &mut impl RouteHost,
+    ) {
+        let step = context.frame_step.max(1);
+        self.update_body(step);
+        // a wait counted down this frame holds the forced route
+        // until the next.
+        let waited = self.wait > 0;
+        if waited {
+            self.wait = self.wait.saturating_sub(step);
+        }
+        if !waited && self.at_rest() {
+            self.run_forced(context, host);
         }
     }
 
