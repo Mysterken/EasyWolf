@@ -127,7 +127,7 @@ pub fn test_event(
     }
 }
 
-fn field(name: &str, default_value: u32, value_index: DbValueIndex) -> DbFieldSchema {
+pub fn field(name: &str, default_value: u32, value_index: DbValueIndex) -> DbFieldSchema {
     DbFieldSchema {
         name: WolfString::new(name),
         field_type: 0,
@@ -139,7 +139,7 @@ fn field(name: &str, default_value: u32, value_index: DbValueIndex) -> DbFieldSc
     }
 }
 
-fn row(int_values: Vec<i32>, strings: &[&str]) -> DbDataEntry {
+pub fn row(int_values: Vec<i32>, strings: &[&str]) -> DbDataEntry {
     DbDataEntry {
         name: WolfString::default(),
         int_values,
@@ -233,7 +233,7 @@ pub fn at(depth: u8, mut command: EventCommand) -> EventCommand {
     command
 }
 
-fn db_type(name: &str, fields: Vec<DbFieldSchema>, data: Vec<DbDataEntry>) -> DbType {
+pub fn db_type(name: &str, fields: Vec<DbFieldSchema>, data: Vec<DbDataEntry>) -> DbType {
     DbType {
         name: WolfString::new(name),
         description: WolfString::default(),

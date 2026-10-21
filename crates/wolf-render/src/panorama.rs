@@ -1,0 +1,160 @@
+//! The panorama (遠景画像) pass: a background image tiled over the screen
+//! beneath the tilemap.
+
+use crate::camera::round_to_i32;
+use crate::framebuffer::FrameBuffer;
+use crate::texture::{Rect, Texture};
+
+/// The panorama a frame is drawn over: its image, auto-scroll accumulator
+/// (pixels) and camera coupling.
+#[derive(Debug, Clone, Copy)]
+pub struct Panorama<'a> {
+    pub texture: &'a Texture,
+    pub accum: (f32, f32),
+    pub scroll_flag: i32,
+}
+
+/// Tiles `texture` over `dest`, scrolled by `camera` (in pixels, coupled by
+/// `scroll_flag`: 0 fixed, 1 one to one, `n > 1` at `2 / n` of the camera)
+/// plus the auto-scroll accumulator.
+pub fn render_panorama(
+    dest: &mut FrameBuffer,
+    texture: &Texture,
+    camera_x: f32,
+    camera_y: f32,
+    accum_x: f32,
+    accum_y: f32,
+    scroll_flag: i32,
+) {
+    if texture.width == 0 || texture.height == 0 {
+        return;
+    }
+    let (base_x, base_y) = match scroll_flag {
+        0 => (0.0, 0.0),
+        divisor if divisor > 1 => {
+            let divisor = divisor as f32;
+            ((camera_x * 2.0) / divisor, (camera_y * 2.0) / divisor)
+        }
+        _ => (camera_x, camera_y),
+    };
+
+    let (tex_w, tex_h) = (texture.width as f32, texture.height as f32);
+    let start_x = (-(base_x + accum_x)).rem_euclid(tex_w) - tex_w;
+    let start_y = (-(base_y + accum_y)).rem_euclid(tex_h) - tex_h;
+    let full = Rect::new(0, 0, texture.width, texture.height);
+
+    let (view_w, view_h) = (dest.width as f32, dest.height as f32);
+    let mut y = start_y;
+    while y < view_h {
+        let mut x = start_x;
+        while x < view_w {
+            texture.blit_rect(dest, round_to_i32(x), round_to_i32(y), full);
+            x += tex_w;
+        }
+        y += tex_h;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::color::Color;
+
+    /// A 4 x 2 texture whose pixel `(x, y)` is `Color::rgb(10 + x, 10 + y, 0)`.
+    fn texture() -> Texture {
+        let pixels = (0..2_u8)
+            .flat_map(|y| (0..4_u8).map(move |x| Color::rgb(10 + x, 10 + y, 0)))
+            .collect();
+        Texture::from_rgba(4, 2, pixels).unwrap()
+    }
+
+    fn expected(x: u8, y: u8) -> Option<Color> {
+        Some(Color::rgb(10 + x, 10 + y, 0))
+    }
+
+    fn draw(camera: (f32, f32), accum: (f32, f32), scroll_flag: i32) -> FrameBuffer {
+        let mut dest = FrameBuffer::new(10, 5);
+        render_panorama(
+            &mut dest,
+            &texture(),
+            camera.0,
+            camera.1,
+            accum.0,
+            accum.1,
+            scroll_flag,
+        );
+        dest
+    }
+
+    #[test]
+    fn tiles_the_texture_over_the_whole_viewport() {
+        let dest = draw((0.0, 0.0), (0.0, 0.0), 1);
+        assert_eq!(dest.get_pixel(0, 0), expected(0, 0));
+        assert_eq!(dest.get_pixel(3, 1), expected(3, 1));
+        assert_eq!(dest.get_pixel(4, 0), expected(0, 0));
+        assert_eq!(dest.get_pixel(9, 4), expected(1, 0));
+        assert!(dest.pixels.iter().all(|&p| p != Color::BLACK));
+    }
+
+    #[test]
+    fn a_fixed_panorama_ignores_the_camera() {
+        let dest = draw((7.0, 3.0), (0.0, 0.0), 0);
+        assert_eq!(dest.get_pixel(0, 0), expected(0, 0));
+        assert_eq!(dest.get_pixel(5, 3), expected(1, 1));
+    }
+
+    #[test]
+    fn a_scroll_flag_of_one_follows_the_camera_one_to_one() {
+        let dest = draw((1.0, 1.0), (0.0, 0.0), 1);
+        assert_eq!(dest.get_pixel(0, 0), expected(1, 1));
+        assert_eq!(dest.get_pixel(3, 0), expected(0, 1));
+    }
+
+    #[test]
+    fn a_larger_scroll_flag_divides_the_camera_by_half_its_value() {
+        // base = camera * 2 / 4 = 2.
+        let dest = draw((4.0, 0.0), (0.0, 0.0), 4);
+        assert_eq!(dest.get_pixel(0, 0), expected(2, 0));
+    }
+
+    #[test]
+    fn a_negative_camera_wraps_around_the_texture() {
+        let dest = draw((-1.0, -1.0), (0.0, 0.0), 1);
+        assert_eq!(dest.get_pixel(0, 0), expected(3, 1));
+        assert!(dest.pixels.iter().all(|&p| p != Color::BLACK));
+    }
+
+    #[test]
+    fn the_auto_scroll_accumulator_shifts_the_panorama() {
+        let dest = draw((0.0, 0.0), (2.0, 1.0), 0);
+        assert_eq!(dest.get_pixel(0, 0), expected(2, 1));
+        assert_eq!(dest.get_pixel(2, 0), expected(0, 1));
+    }
+
+    #[test]
+    fn camera_and_accumulator_add_up() {
+        let dest = draw((1.0, 0.0), (1.0, 0.0), 1);
+        assert_eq!(dest.get_pixel(0, 0), expected(2, 0));
+    }
+
+    #[test]
+    fn every_pixel_is_covered_for_any_offset() {
+        for cx in -9..9 {
+            for cy in -5..5 {
+                let dest = draw((cx as f32, cy as f32), (0.0, 0.0), 1);
+                assert!(
+                    dest.pixels.iter().all(|&p| p != Color::BLACK),
+                    "uncovered pixel at camera ({cx}, {cy})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_empty_texture_draws_nothing() {
+        let mut dest = FrameBuffer::new(4, 4);
+        let empty = Texture::from_rgba(0, 0, Vec::new()).unwrap();
+        render_panorama(&mut dest, &empty, 1.0, 1.0, 0.0, 0.0, 1);
+        assert!(dest.pixels.iter().all(|&p| p == Color::BLACK));
+    }
+}

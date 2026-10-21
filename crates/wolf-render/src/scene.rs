@@ -4,6 +4,7 @@ use crate::camera::Camera2D;
 use crate::color::Color;
 use crate::entity::{RenderEntity, render_entities};
 use crate::framebuffer::FrameBuffer;
+use crate::panorama::{Panorama, render_panorama};
 use crate::tilemap::{StarFilter, TileMapView, render_layer};
 
 /// Everything drawn in one frame.
@@ -13,9 +14,11 @@ pub struct Scene<'a> {
     /// The player and visible map events, in any order: they are drawn
     /// depth-sorted ([`crate::entity::depth_sorted`]).
     pub entities: &'a [RenderEntity<'a>],
+    /// Drawn over the clear color, beneath every tile.
+    pub panorama: Option<Panorama<'a>>,
 }
 
-/// Renders a full frame: clear, non-star tiles of every layer, the entities
+/// Renders a full frame: clear, the panorama, non-star tiles of every layer, the entities
 /// in depth order, then star tiles of every layer over them.
 pub fn render_scene(
     framebuffer: &mut FrameBuffer,
@@ -24,6 +27,17 @@ pub fn render_scene(
     clear_color: Color,
 ) {
     framebuffer.clear(clear_color);
+    if let Some(panorama) = &scene.panorama {
+        render_panorama(
+            framebuffer,
+            panorama.texture,
+            camera.x,
+            camera.y,
+            panorama.accum.0,
+            panorama.accum.1,
+            panorama.scroll_flag,
+        );
+    }
     let layers = scene.tilemap.map.layer_count as usize;
 
     for layer in 0..layers {
@@ -92,6 +106,7 @@ mod tests {
                 tile_size: TILE,
             },
             entities: &entities,
+            panorama: None,
         };
         let camera = Camera2D::new(2 * TILE, 2 * TILE);
         let mut fb = FrameBuffer::new(2 * TILE, 2 * TILE);
@@ -114,6 +129,41 @@ mod tests {
     }
 
     #[test]
+    fn the_panorama_shows_through_transparent_ground_and_is_covered_by_tiles() {
+        // Tile 5 is transparent, tile 1 green: the panorama fills only the
+        // transparent cell and is cleared away by nothing else.
+        let map = test_map(2, 1, &[&[5, 1]]);
+        let tileset = test_tileset();
+        let tiles = solid_tiles_texture(TILE);
+        let backdrop = Texture::from_rgba(1, 1, vec![Color::RED]).unwrap();
+        let scene = Scene {
+            tilemap: TileMapView {
+                map: &map,
+                tileset: &tileset,
+                texture: &tiles,
+                autotile_textures: &[],
+                autotile_frame: 0,
+                tile_size: TILE,
+            },
+            entities: &[],
+            panorama: Some(Panorama {
+                texture: &backdrop,
+                accum: (0.0, 0.0),
+                scroll_flag: 1,
+            }),
+        };
+        let mut fb = FrameBuffer::new(2 * TILE, TILE);
+        render_scene(
+            &mut fb,
+            &Camera2D::new(2 * TILE, TILE),
+            &scene,
+            Color::BLACK,
+        );
+        assert_eq!(fb.get_pixel(0, 0), Some(Color::RED));
+        assert_eq!(fb.get_pixel(TILE, 0), Some(Color::GREEN));
+    }
+
+    #[test]
     fn clears_before_drawing() {
         // Only an empty (-1) cell: nothing but the clear color is drawn.
         let map = test_map(1, 1, &[&[u32::MAX]]);
@@ -132,6 +182,7 @@ mod tests {
                 tile_size: TILE,
             },
             entities: &entities,
+            panorama: None,
         };
         let mut fb = FrameBuffer::new(TILE, TILE);
         fb.clear(Color::RED);
@@ -175,6 +226,7 @@ mod tests {
                 tile_size: TILE,
             },
             entities: &entities,
+            panorama: None,
         };
         let mut fb = FrameBuffer::new(3 * TILE, 2 * TILE);
         render_scene(

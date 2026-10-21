@@ -17,18 +17,18 @@ use wolf_core::system_info::{
 };
 use wolf_core::{
     AudioEngine, AudioMixer, AudioRequest, BgmChange, Direction, EventRunner, ExpandedText,
-    HalfPoint, InlineImage, InputSnapshot, InterpreterSignal, MapCollision, NullAudio, Player,
-    SYSTEM_WINDOW_ACTIVE, SaveFiles, Saves, ScreenCapture, StepUnit, StringHost, StringServices,
-    SystemInfo, TextInputAnswer, TextSpan, UnsupportedCommand,
+    HalfPoint, InlineImage, InputSnapshot, InterpreterSignal, MapCollision, MapPanoramaSpec,
+    NullAudio, Player, SYSTEM_WINDOW_ACTIVE, SaveFiles, Saves, ScreenCapture, StepUnit, StringHost,
+    StringServices, SystemInfo, TextInputAnswer, TextSpan, UnsupportedCommand, map_panorama,
 };
 use wolf_parsers::{WolfMap, WolfTileSet};
 use wolf_render::{
     Camera2D, ChoiceFade, ChoiceLook, ChoicePlacement, Color, ContinueIconPlacement,
     ContinueIconState, ContinueLook, CursorLook, CursorPulse, FONT_SLOTS, FontEngine, FrameBuffer,
-    InlineImages, MessageOrigin, RenderEntity, Scene, Shadow, Texture, TileMapView, WindowSkin,
-    WindowStyle, apply_map_zoom, apply_rule_transition, apply_screen_flash, apply_screen_tone,
-    apply_transition, event_entities, render_choices, render_message, render_pictures_scaled,
-    render_scene, render_text_entry,
+    InlineImages, MessageOrigin, Panorama, RenderEntity, Scene, Shadow, Texture, TileMapView,
+    WindowSkin, WindowStyle, apply_map_zoom, apply_rule_transition, apply_screen_flash,
+    apply_screen_tone, apply_transition, event_entities, render_choices, render_message,
+    render_pictures_scaled, render_scene, render_text_entry,
 };
 
 use crate::assets::{
@@ -55,6 +55,8 @@ pub const HIGH_RES_UI_SCALE: u32 = 2;
 /// The largest game [`EngineHost::use_high_res_ui`] enlarges.
 const SMALL_GAME_WIDTH: u32 = 320;
 const SMALL_GAME_HEIGHT: u32 = 240;
+/// Panorama speeds are in 1/8 pixels per tick.
+const PANORAMA_SPEED_UNITS: f32 = 8.0;
 
 /// Where [`EngineHost`] sends its warnings (skipped commands, missing
 /// images, failed transfers), one message at a time, without the
@@ -179,6 +181,12 @@ pub struct EngineHost {
     /// the game casts no shadows (Game.dat settings byte 5).
     pub shadow_textures: Vec<Option<Texture>>,
     pub camera: Camera2D,
+    /// The map's panorama (遠景画像) and its image, drawn beneath the
+    /// tilemap; a map may keep the previous one.
+    pub panorama_spec: Option<MapPanoramaSpec>,
+    pub panorama_texture: Option<Texture>,
+    /// The panorama's auto-scroll so far, in pixels.
+    pub panorama_accum: (f32, f32),
     /// The frame at the game's logical resolution.
     pub framebuffer: FrameBuffer,
     /// Input applied on the next [`EngineHost::step`].
@@ -289,6 +297,9 @@ impl EngineHost {
             event_textures: loaded.event_textures,
             shadow_textures: Vec::new(),
             camera: Camera2D::new(loaded.resolution_width, loaded.resolution_height),
+            panorama_spec: None,
+            panorama_texture: None,
+            panorama_accum: (0.0, 0.0),
             framebuffer: FrameBuffer::new(loaded.resolution_width, loaded.resolution_height),
             input: InputSnapshot::default(),
             tile_size: loaded.tile_size,
@@ -369,6 +380,9 @@ impl EngineHost {
         {
             host.mixer.play_bgm_now(host.audio.as_ref(), bgm);
         }
+        if let Some(map_id) = loaded.map_id {
+            host.change_panorama(map_id);
+        }
         host.update_camera();
         host
     }
@@ -383,6 +397,10 @@ impl EngineHost {
         #[allow(clippy::cast_possible_truncation)]
         let frame = (self.tick_count / u64::from(TICKS_PER_AUTOTILE_FRAME)) as u32;
         self.autotile_frame = frame;
+        if let Some(spec) = &self.panorama_spec {
+            self.panorama_accum.0 += spec.speed_x as f32 / PANORAMA_SPEED_UNITS;
+            self.panorama_accum.1 += spec.speed_y as f32 / PANORAMA_SPEED_UNITS;
+        }
         let world = MapCollision::new(&self.map, &self.tileset);
         // The input box takes the keys while it is open.
         let input = if self.text_entry.is_some() {
@@ -859,6 +877,7 @@ impl EngineHost {
         self.events.map_id = map_id;
         self.events.reset_actors(&self.map.events);
         self.change_bgm(map_id);
+        self.change_panorama(map_id);
         self.player.warp_to(at);
         self.update_camera();
         Ok(())
@@ -949,6 +968,38 @@ impl EngineHost {
             .variables
             .system
             .insert(SYSTEM_WINDOW_ACTIVE, i32::from(active));
+    }
+
+    /// Switches to map `map_id`'s panorama.
+    fn change_panorama(&mut self, map_id: u32) {
+        let change = map_panorama(&self.events.world.databases, map_id);
+        self.apply_panorama(change);
+    }
+
+    /// Applies what [`map_panorama`] read: `Some(None)` clears the
+    /// panorama, `None` keeps the current one, and a panorama other than
+    /// the current one is loaded and restarts its scroll.
+    fn apply_panorama(&mut self, change: Option<Option<MapPanoramaSpec>>) {
+        let Some(change) = change else {
+            return;
+        };
+        let Some(spec) = change else {
+            self.panorama_spec = None;
+            self.panorama_texture = None;
+            return;
+        };
+        if self.panorama_spec.as_ref() == Some(&spec) {
+            return;
+        }
+        self.panorama_texture = self.files.as_deref().and_then(|files| {
+            let texture = load_picture_texture(files, &spec.file);
+            if texture.is_none() {
+                (self.warn)(&format!("panorama {:?} not found", spec.file));
+            }
+            texture
+        });
+        self.panorama_accum = (0.0, 0.0);
+        self.panorama_spec = Some(spec);
     }
 
     /// Switches to map `map_id`'s music unless it is already playing; a
@@ -1077,6 +1128,15 @@ impl EngineHost {
                 tile_size: self.tile_size,
             },
             entities: &entities,
+            panorama: self
+                .panorama_texture
+                .as_ref()
+                .zip(self.panorama_spec.as_ref())
+                .map(|(texture, spec)| Panorama {
+                    texture,
+                    accum: self.panorama_accum,
+                    scroll_flag: spec.scroll_flag,
+                }),
         };
         // The screen shake moves the map and its characters.
         let tile_size = i32::try_from(self.tile_size).unwrap_or(i32::MAX);
@@ -1235,6 +1295,97 @@ mod tests {
     use crate::files::MemoryFiles;
     use pretty_assertions::assert_eq;
     use wolf_core::TextInputRequest;
+
+    /// A 1 x 1 opaque red PNG.
+    const RED_PNG: [u8; 70] = [
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f,
+        0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8,
+        0xcf, 0xc0, 0xf0, 0x1f, 0x00, 0x05, 0x00, 0x01, 0xff, 0x89, 0x99, 0x3d, 0x1d, 0x00, 0x00,
+        0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ];
+
+    fn panorama(file: &str, speed_x: i32, speed_y: i32, scroll_flag: i32) -> MapPanoramaSpec {
+        MapPanoramaSpec {
+            file: file.to_owned(),
+            speed_x,
+            speed_y,
+            scroll_flag,
+        }
+    }
+
+    /// A synthetic game whose `Data` folder holds `Fog/sky.png`.
+    fn host_with_fog() -> EngineHost {
+        let mut files = MemoryFiles::new();
+        files.insert("Fog/sky.png", RED_PNG.to_vec());
+        let mut game = AssetLoader::load_from(None);
+        game.files = Some(Rc::new(files));
+        EngineHost::new(game)
+    }
+
+    #[test]
+    fn a_new_panorama_is_loaded_and_restarts_its_scroll() {
+        let mut host = host_with_fog();
+        host.panorama_accum = (5.0, 5.0);
+        host.apply_panorama(Some(Some(panorama("Fog/sky.png", 8, 0, 1))));
+        assert_eq!(host.panorama_spec, Some(panorama("Fog/sky.png", 8, 0, 1)));
+        assert_eq!(host.panorama_texture.as_ref().map(|t| t.width), Some(1));
+        assert_eq!(host.panorama_accum, (0.0, 0.0));
+    }
+
+    #[test]
+    fn the_same_panorama_keeps_its_scroll() {
+        let mut host = host_with_fog();
+        host.apply_panorama(Some(Some(panorama("Fog/sky.png", 8, 0, 1))));
+        host.panorama_accum = (5.0, 2.0);
+        host.apply_panorama(Some(Some(panorama("Fog/sky.png", 8, 0, 1))));
+        assert_eq!(host.panorama_accum, (5.0, 2.0));
+    }
+
+    #[test]
+    fn a_disabled_panorama_is_cleared() {
+        let mut host = host_with_fog();
+        host.apply_panorama(Some(Some(panorama("Fog/sky.png", 0, 0, 1))));
+        host.apply_panorama(Some(None));
+        assert_eq!(host.panorama_spec, None);
+        assert!(host.panorama_texture.is_none());
+    }
+
+    #[test]
+    fn a_keep_leaves_the_panorama_unchanged() {
+        let mut host = host_with_fog();
+        host.apply_panorama(Some(Some(panorama("Fog/sky.png", 0, 0, 1))));
+        host.apply_panorama(None);
+        assert_eq!(host.panorama_spec, Some(panorama("Fog/sky.png", 0, 0, 1)));
+        assert!(host.panorama_texture.is_some());
+    }
+
+    #[test]
+    fn a_panorama_file_that_does_not_load_draws_nothing() {
+        let mut host = host_with_fog();
+        host.apply_panorama(Some(Some(panorama("Fog/missing.png", 0, 0, 1))));
+        assert!(host.panorama_texture.is_none());
+    }
+
+    #[test]
+    fn the_panorama_scrolls_by_an_eighth_of_its_speed_each_tick() {
+        let mut host = host_with_fog();
+        host.apply_panorama(Some(Some(panorama("Fog/sky.png", 4, -16, 1))));
+        host.step();
+        host.step();
+        assert_eq!(host.panorama_accum, (1.0, -4.0));
+    }
+
+    #[test]
+    fn the_panorama_shows_where_the_ground_is_empty() {
+        let mut host = host_with_fog();
+        host.map.tiles.fill(u32::MAX);
+        host.render();
+        assert_ne!(host.framebuffer.get_pixel(0, 0), Some(Color::RED));
+        host.apply_panorama(Some(Some(panorama("Fog/sky.png", 0, 0, 0))));
+        host.render();
+        assert_eq!(host.framebuffer.get_pixel(0, 0), Some(Color::RED));
+    }
 
     #[test]
     fn synthetic_games_run_without_files() {
