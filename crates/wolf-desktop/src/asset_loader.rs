@@ -3,12 +3,16 @@
 //!
 //! [`discover_data_dir`] finds a WOLF `Data` directory (CLI argument, then
 //! `EASYWOLF_DATA_DIR`, then [`DATA_DIR_CANDIDATES`]); [`load_from`] loads
-//! the game from it, or a synthetic one without.
+//! the game from it, or a synthetic one without. Loose files and the folder's
+//! `.wolf` archives are read as one tree ([`open_files`]).
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use wolf_host::{AssetLoader, GameFiles, LoadedGame, resolve_ignoring_case};
+use wolf_host::{
+    AssetLoader, FallbackFiles, GameFiles, LoadedGame, WolfArchiveFiles, resolve_ignoring_case,
+};
+use wolf_parsers::WolfArchive;
 
 /// Environment variable naming the data directory.
 pub const DATA_DIR_ENV: &str = "EASYWOLF_DATA_DIR";
@@ -43,7 +47,44 @@ pub fn is_data_dir(dir: &Path) -> bool {
 
 /// Loads from `data_dir` without discovery; `None` yields a fully synthetic game.
 pub fn load_from(data_dir: Option<&Path>) -> LoadedGame {
-    AssetLoader::load_from(data_dir.map(|dir| Rc::new(DirFiles::new(dir)) as Rc<dyn GameFiles>))
+    AssetLoader::load_from(data_dir.map(open_files))
+}
+
+/// The files of `data_dir`: the loose files first, then each `*.wolf` archive
+/// in it (sorted by name). `Data.wolf` holds the `Data` folder itself; any
+/// other archive holds the folder of its name, so `SE.wolf` is `SE/…`. An
+/// archive that cannot be read is skipped with a warning.
+pub fn open_files(data_dir: &Path) -> Rc<dyn GameFiles> {
+    let mut files = FallbackFiles::new();
+    files.push(Rc::new(DirFiles::new(data_dir)));
+    let mut archives: Vec<PathBuf> = std::fs::read_dir(data_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("wolf"))
+        })
+        .collect();
+    archives.sort();
+    for path in archives {
+        match mount_archive(&path) {
+            Ok(archive) => files.push(Rc::new(archive)),
+            Err(error) => eprintln!("skipped archive {}: {error}", path.display()),
+        }
+    }
+    Rc::new(files)
+}
+
+fn mount_archive(path: &Path) -> Result<WolfArchiveFiles, Box<dyn std::error::Error>> {
+    let bytes = std::fs::read(path)?;
+    let archive = WolfArchive::open(&bytes)?;
+    let stem = path.file_stem().map(|stem| stem.to_string_lossy());
+    let prefix = stem
+        .filter(|stem| !stem.eq_ignore_ascii_case("Data"))
+        .map(|stem| stem.into_owned());
+    Ok(WolfArchiveFiles::new(archive, Rc::new(bytes), prefix))
 }
 
 /// A `Data` directory on disk.
@@ -360,5 +401,34 @@ mod tests {
         assert!(!is_data_dir(Path::new("/definitely/not/here")));
         // An explicit directory with data wins over every other source.
         assert_eq!(discover_data_dir(Some(&fixture_dir())), Some(fixture_dir()));
+    }
+
+    /// a Wolf game keeps its sound effects in `Data/SE.wolf` (`.targets/mayoroba`,
+    /// not checked in). Skipped when absent.
+    #[test]
+    fn mayoroba_vfs_reads_archive_audio() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/mayoroba/Data");
+        if !dir.is_dir() {
+            eprintln!("skipped: {} not found", dir.display());
+            return;
+        }
+        let files = open_files(&dir);
+        let sound = "SE/BGS_Amusementpark_Outside.ogg";
+        let bytes = files.read(sound).expect("sound from SE.wolf");
+        assert!(bytes.starts_with(b"OggS"));
+        assert!(files.list("SE").contains(&sound.to_owned()));
+        // Loose files still come from the disk.
+        assert!(files.read("BasicData/Game.dat").is_some());
+    }
+
+    #[test]
+    fn unreadable_archives_are_skipped_and_loose_files_still_read() {
+        let dir = scratch_dir("archives");
+        std::fs::write(dir.join("Broken.WOLF"), b"not an archive").unwrap();
+        std::fs::write(dir.join("MapChip/Loose.png"), b"png").unwrap();
+        let files = open_files(&dir);
+        assert_eq!(files.read("MapChip/Loose.png"), Some(b"png".to_vec()));
+        assert_eq!(files.read("Broken/anything.ogg"), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

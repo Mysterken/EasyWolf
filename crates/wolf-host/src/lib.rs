@@ -14,6 +14,6 @@ pub mod text_entry;
 
 pub use assets::{AssetLoader, LoadedGame, MapAssets};
 pub use engine::{EngineHost, TransferError, WarningSink};
-pub use files::{GameFiles, MemoryFiles, resolve_ignoring_case};
+pub use files::{FallbackFiles, GameFiles, MemoryFiles, WolfArchiveFiles, resolve_ignoring_case};
 pub use fonts::{FontAssignment, FontFace, FontLibrary, assign_fonts, game_font_library};
 pub use text_entry::{EntryKey, TextEntry};

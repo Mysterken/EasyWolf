@@ -7,11 +7,14 @@
 //! file but the first and last 64 bytes), a modified AES-128-CTR (applied to the
 //! first `0x400` payload bytes and the TOC), and Huffman + LZSS compression.
 //!
-//! Only the root directory is read; entries that are directories are skipped.
+//! Every directory is read; an entry's name is its `/`-separated path from
+//! the archive root.
 
 // The ciphers and size fields narrow to `u8`/`u16`/`u32` on purpose, wrapping
 // as the original 32-bit code does.
 #![allow(clippy::cast_possible_truncation)]
+
+use std::collections::HashSet;
 
 use encoding_rs::{SHIFT_JIS, UTF_8};
 use thiserror::Error;
@@ -615,7 +618,7 @@ fn to_usize(value: u64, what: &'static str) -> Result<usize, WolfArchiveError> {
     usize::try_from(value).map_err(|_| WolfArchiveError::OutOfRange(what))
 }
 
-/// One file of the archive's root directory.
+/// One file of the archive.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WolfArchiveEntry {
     pub name: String,
@@ -632,6 +635,7 @@ pub struct WolfArchiveEntry {
 
 /// An opened archive: the decoded file table plus the key material to extract
 /// payloads from the archive bytes.
+#[derive(Clone)]
 pub struct WolfArchive {
     entries: Vec<WolfArchiveEntry>,
     data_start: u64,
@@ -702,7 +706,7 @@ impl WolfArchive {
                 actual: head.len(),
             });
         }
-        let entries = read_root_entries(
+        let entries = read_directory_entries(
             &head,
             to_usize(file_table_at, "file table")?,
             to_usize(dir_table_at, "directory table")?,
@@ -711,12 +715,12 @@ impl WolfArchive {
         Ok(Self { entries, ..archive })
     }
 
-    /// The files of the root directory, in archive order.
+    /// The files of every directory, in archive order.
     pub fn entries(&self) -> &[WolfArchiveEntry] {
         &self.entries
     }
 
-    /// Finds an entry by file name, ignoring ASCII case.
+    /// Finds an entry by its `/`-separated path, ignoring ASCII case.
     pub fn entry(&self, name: &str) -> Option<&WolfArchiveEntry> {
         self.entries
             .iter()
@@ -769,7 +773,7 @@ impl WolfArchive {
         Ok(buf)
     }
 
-    /// Extracts the file called `name` (ASCII case-insensitive).
+    /// Extracts the file at path `name` (`/`-separated, ASCII case-insensitive).
     pub fn extract(&self, archive_data: &[u8], name: &str) -> Result<Vec<u8>, WolfArchiveError> {
         let entry = self
             .entry(name)
@@ -837,49 +841,110 @@ impl WolfArchive {
     }
 }
 
-/// Reads the file records of the root directory from the decoded TOC.
-fn read_root_entries(
+/// Directories nest this deep at most; real archives stay in single digits.
+const MAX_DIRECTORY_DEPTH: usize = 64;
+
+/// Reads the files of every directory from the decoded TOC, depth first in
+/// record order. Each name is the `/`-separated path from the archive root.
+fn read_directory_entries(
     head: &[u8],
     file_table: usize,
     dir_table: usize,
     char_code: u32,
 ) -> Result<Vec<WolfArchiveEntry>, WolfArchiveError> {
-    const TOC: WolfArchiveError = WolfArchiveError::OutOfRange("table of contents");
-    let dir = head
-        .get(dir_table..dir_table.saturating_add(DARC_DIRECTORY_LEN))
-        .ok_or(TOC)?;
-    let count = to_usize(read_u64(dir, 16).ok_or(TOC)?, "file count")?;
-    let first = to_usize(read_u64(dir, 24).ok_or(TOC)?, "file records")?;
-    // Each record is 72 bytes, so the count is bounded by the TOC size.
-    if count > head.len() / DARC_FILEHEAD_LEN {
-        return Err(TOC);
-    }
-
-    let mut entries = Vec::with_capacity(count);
-    for n in 0..count {
-        let at = file_table
-            .checked_add(first)
-            .and_then(|p| p.checked_add(n * DARC_FILEHEAD_LEN))
-            .ok_or(TOC)?;
-        let rec = head
-            .get(at..at.saturating_add(DARC_FILEHEAD_LEN))
-            .ok_or(TOC)?;
-        let field = |i: usize| read_u64(rec, i * 8).ok_or(TOC);
-        let attributes = field(1)?;
-        if attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
-            continue;
-        }
-        let unpressed = |v: u64| (v != u64::MAX).then_some(v);
-        entries.push(WolfArchiveEntry {
-            name: read_name(head, to_usize(field(0)?, "name address")?, char_code)?,
-            attributes,
-            data_address: field(5)?,
-            data_size: field(6)?,
-            press_data_size: unpressed(field(7)?),
-            huff_press_data_size: unpressed(field(8)?),
-        });
-    }
+    let tables = Tables {
+        head,
+        file_table,
+        dir_table,
+        char_code,
+    };
+    let mut entries = Vec::new();
+    // The root is offset 0; a link back to it is a cycle like any other.
+    let mut visited = HashSet::from([0]);
+    tables.read_directory(0, "", 0, &mut visited, &mut entries)?;
     Ok(entries)
+}
+
+/// The decoded TOC with the addresses of its tables.
+struct Tables<'a> {
+    head: &'a [u8],
+    file_table: usize,
+    dir_table: usize,
+    char_code: u32,
+}
+
+impl Tables<'_> {
+    /// Appends the files under the directory at `dir_offset` (in the
+    /// directory table), whose own path is `parent`.
+    fn read_directory(
+        &self,
+        dir_offset: usize,
+        parent: &str,
+        depth: usize,
+        visited: &mut HashSet<usize>,
+        entries: &mut Vec<WolfArchiveEntry>,
+    ) -> Result<(), WolfArchiveError> {
+        const TOC: WolfArchiveError = WolfArchiveError::OutOfRange("table of contents");
+        if depth > MAX_DIRECTORY_DEPTH {
+            return Err(TOC);
+        }
+        let start = self.dir_table.checked_add(dir_offset).ok_or(TOC)?;
+        let dir = self
+            .head
+            .get(start..start.saturating_add(DARC_DIRECTORY_LEN))
+            .ok_or(TOC)?;
+        let count = to_usize(read_u64(dir, 16).ok_or(TOC)?, "file count")?;
+        let first = to_usize(read_u64(dir, 24).ok_or(TOC)?, "file records")?;
+        // Each record is 72 bytes, so the count is bounded by the TOC size.
+        if count > self.head.len() / DARC_FILEHEAD_LEN {
+            return Err(TOC);
+        }
+
+        for n in 0..count {
+            let at = self
+                .file_table
+                .checked_add(first)
+                .and_then(|p| p.checked_add(n * DARC_FILEHEAD_LEN))
+                .ok_or(TOC)?;
+            let rec = self
+                .head
+                .get(at..at.saturating_add(DARC_FILEHEAD_LEN))
+                .ok_or(TOC)?;
+            let field = |i: usize| read_u64(rec, i * 8).ok_or(TOC);
+            let name = read_name(
+                self.head,
+                to_usize(field(0)?, "name address")?,
+                self.char_code,
+            )?;
+            if name == "." || name == ".." {
+                continue;
+            }
+            let path = if parent.is_empty() {
+                name
+            } else {
+                format!("{parent}/{name}")
+            };
+            let attributes = field(1)?;
+            if attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
+                // A directory's `data_address` is its offset in the directory table.
+                let child = to_usize(field(5)?, "child directory")?;
+                if visited.insert(child) {
+                    self.read_directory(child, &path, depth + 1, visited, entries)?;
+                }
+                continue;
+            }
+            let unpressed = |v: u64| (v != u64::MAX).then_some(v);
+            entries.push(WolfArchiveEntry {
+                name: path,
+                attributes,
+                data_address: field(5)?,
+                data_size: field(6)?,
+                press_data_size: unpressed(field(7)?),
+                huff_press_data_size: unpressed(field(8)?),
+            });
+        }
+        Ok(())
+    }
 }
 
 /// Reads the original-case name that follows the upper-case copy in the name
@@ -1101,5 +1166,108 @@ mod tests {
             WolfArchive::open(&header),
             Err(WolfArchiveError::UnsupportedCryptVersion(0))
         ));
+    }
+
+    /// A decoded TOC built by hand: name table, then file records, then
+    /// directories (the layout `WolfArchive::open` hands to the reader).
+    #[derive(Default)]
+    struct TocBuilder {
+        names: Vec<u8>,
+        files: Vec<u8>,
+        dirs: Vec<u8>,
+    }
+
+    impl TocBuilder {
+        fn name(&mut self, name: &str) -> u64 {
+            let at = self.names.len() as u64;
+            // No upper-case copy: `len_div_4` and `parity` are both zero.
+            self.names.extend_from_slice(&[0; 4]);
+            self.names.extend_from_slice(name.as_bytes());
+            self.names.push(0);
+            at
+        }
+
+        /// Appends a directory whose records are `records`
+        /// (`(name, directory_target_or_data_address, is_dir, size)`) and
+        /// returns its offset in the directory table.
+        fn dir(&mut self, records: &[(&str, u64, bool, u64)]) -> u64 {
+            let first = self.files.len() as u64;
+            for &(name, address, is_dir, size) in records {
+                let name_at = self.name(name);
+                let attributes = if is_dir {
+                    FILE_ATTRIBUTE_DIRECTORY
+                } else {
+                    0x20
+                };
+                for field in [
+                    name_at,
+                    attributes,
+                    0,
+                    0,
+                    0,
+                    address,
+                    size,
+                    u64::MAX,
+                    u64::MAX,
+                ] {
+                    self.files.extend_from_slice(&field.to_le_bytes());
+                }
+            }
+            let at = self.dirs.len() as u64;
+            for field in [0, 0, records.len() as u64, first] {
+                self.dirs.extend_from_slice(&u64::to_le_bytes(field));
+            }
+            at
+        }
+
+        fn build(&self) -> (Vec<u8>, usize, usize) {
+            let mut head = self.names.clone();
+            let file_table = head.len();
+            head.extend_from_slice(&self.files);
+            let dir_table = head.len();
+            head.extend_from_slice(&self.dirs);
+            (head, file_table, dir_table)
+        }
+    }
+
+    #[test]
+    fn directory_entries_recurse_into_child_directories() {
+        // Each directory is 32 bytes in the table: root at 0, sub at 32, deep at 64.
+        let mut toc = TocBuilder::default();
+        let root = toc.dir(&[
+            (".", 0, true, 0),
+            ("..", 0, true, 0),
+            ("a.txt", 100, false, 3),
+            ("sub", 32, true, 0),
+            ("z.txt", 200, false, 4),
+        ]);
+        let sub = toc.dir(&[("b.txt", 300, false, 5), ("deep", 64, true, 0)]);
+        // `loop` points back at the root: the cycle must not repeat entries.
+        let deep = toc.dir(&[("c.bin", 400, false, 6), ("loop", 0, true, 0)]);
+        assert_eq!((root, sub, deep), (0, 32, 64));
+
+        let (head, file_table, dir_table) = toc.build();
+        let entries = read_directory_entries(&head, file_table, dir_table, CODE_PAGE_UTF8).unwrap();
+        let listed: Vec<_> = entries
+            .iter()
+            .map(|e| (e.name.as_str(), e.data_address, e.data_size))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("a.txt", 100, 3),
+                ("sub/b.txt", 300, 5),
+                ("sub/deep/c.bin", 400, 6),
+                ("z.txt", 200, 4),
+            ]
+        );
+    }
+
+    #[test]
+    fn directory_entries_reject_a_directory_outside_the_table() {
+        let mut toc = TocBuilder::default();
+        toc.dir(&[("sub", 9_999, true, 0)]);
+        let (head, file_table, dir_table) = toc.build();
+        assert!(read_directory_entries(&head, file_table, dir_table, CODE_PAGE_UTF8).is_err());
     }
 }
