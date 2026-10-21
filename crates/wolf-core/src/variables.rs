@@ -7,6 +7,7 @@
 //! | Range | Meaning |
 //! |---|---|
 //! | below `1_000_000` (and all negatives) | the literal value |
+//! | `1_000_000 + 10 * e + n`, `e` in `0..10_000` | self variable `n` of map event `e` on the current map |
 //! | `1_100_000 + n`, `n` in `0..10` | self variable `n` of the running map event |
 //! | `1_600_000 + n`, `n` in `0..100` | common self variable `C[n]` of the running common event (`5..10` hold strings) |
 //! | `2_000_000 + n` | normal variable `V[n]` (`SysDataBase` type 14, row 0 "Cook Appears" is `2000000`) |
@@ -18,8 +19,7 @@
 //! Common self variables belong to their common event ([`CommonSelves`]),
 //! shared by its calls and its parallel run; the [`VariableStore`] alone
 //! reads them as 0. Other
-//! ranges (other events' self variables, spare variables, database cells,
-//! event info) are not supported: they read as 0 and cannot be written.
+//! ranges (spare variables, database cells, event info) are not supported: they read as 0 and cannot be written.
 
 use std::collections::HashMap;
 
@@ -52,6 +52,9 @@ pub const SYSTEM_BGM_PITCH: u32 = 96;
 const FULL_PERCENT: i32 = 100;
 
 const LITERAL_LIMIT: i32 = 1_000_000;
+/// Self variables of any map event: `1_000_000 + 10 * event + slot`. The relative range below translates into it.
+const MAP_EVENT_SELF_BASE: i32 = 1_000_000;
+const MAP_EVENT_SELF_SPAN: i32 = 100_000;
 const SELF_BASE: i32 = 1_100_000;
 const COMMON_SELF_BASE: i32 = 1_600_000;
 const NORMAL_BASE: i32 = 2_000_000;
@@ -75,6 +78,12 @@ pub enum VarRef {
     Literal(i32),
     /// Self variable `0..10` of the running map event.
     SelfVar(usize),
+    /// Self variable `slot` (`0..10`) of map event `event_id` on the
+    /// current map.
+    MapEventSelf {
+        event_id: u32,
+        slot: usize,
+    },
     /// Common self variable `0..100` of the running common event.
     CommonSelf(usize),
     Normal(u32),
@@ -101,6 +110,13 @@ impl VarRef {
         };
         if raw < LITERAL_LIMIT {
             return Self::Literal(raw);
+        }
+        if let Some(n) = offset(MAP_EVENT_SELF_BASE, MAP_EVENT_SELF_SPAN) {
+            let per_event = u32::try_from(SELF_VARIABLE_COUNT).unwrap_or(u32::MAX);
+            return Self::MapEventSelf {
+                event_id: n / per_event,
+                slot: (n % per_event) as usize,
+            };
         }
         let self_span = i32::try_from(SELF_VARIABLE_COUNT).unwrap_or(i32::MAX);
         if let Some(n) = offset(SELF_BASE, self_span) {
@@ -199,6 +215,9 @@ impl VariableStore {
         match VarRef::decode(raw) {
             VarRef::Literal(value) => value,
             VarRef::SelfVar(n) => self.self_var(scope, n),
+            VarRef::MapEventSelf { event_id, slot } => {
+                self.self_var(EventScope { event_id, ..scope }, slot)
+            }
             VarRef::Normal(n) => self.globals.get(&n).copied().unwrap_or(0),
             VarRef::System(n) => self.system_var(n),
             VarRef::Character { character, field } => self.character_field(character, field),
@@ -221,6 +240,10 @@ impl VariableStore {
                     .entry((scope.map_id, scope.event_id))
                     .or_default();
                 vars[n] = value;
+            }
+            VarRef::MapEventSelf { event_id, slot } => {
+                let vars = self.self_vars.entry((scope.map_id, event_id)).or_default();
+                vars[slot] = value;
             }
             VarRef::Normal(n) => {
                 self.globals.insert(n, value);
@@ -547,7 +570,7 @@ mod tests {
                 field: 8
             }
         );
-        for raw in [1_000_000, 1_600_100, 9_180_100, i32::MAX] {
+        for raw in [1_600_100, 9_180_100, i32::MAX] {
             assert_eq!(VarRef::decode(raw), VarRef::Unsupported(raw));
         }
     }
@@ -633,6 +656,56 @@ mod tests {
         assert!(!vars.set_int(SCOPE, 3_000_000, 1));
         assert_eq!(vars.get_int(SCOPE, 1_600_000), 0);
         assert_eq!(vars.self_var(SCOPE, 99), 0);
+    }
+
+    #[test]
+    fn map_event_self_variables_name_their_event() {
+        // `1_000_000 + 10 * event + slot` is a self variable
+        // of that event on the current map.
+        assert_eq!(
+            VarRef::decode(1_000_000),
+            VarRef::MapEventSelf {
+                event_id: 0,
+                slot: 0
+            }
+        );
+        assert_eq!(
+            VarRef::decode(1_000_163),
+            VarRef::MapEventSelf {
+                event_id: 16,
+                slot: 3
+            }
+        );
+        assert_eq!(
+            VarRef::decode(1_099_999),
+            VarRef::MapEventSelf {
+                event_id: 9_999,
+                slot: 9
+            }
+        );
+        assert_eq!(VarRef::decode(1_100_000), VarRef::SelfVar(0));
+    }
+
+    #[test]
+    fn cross_event_self_variables_share_the_relative_table() {
+        let mut vars = VariableStore::new();
+        // Event 12's own `1_100_000 + 2` is event 12's `1_000_122`.
+        assert!(vars.set_int(SCOPE, 1_100_002, 5));
+        assert_eq!(vars.get_int(SCOPE, 1_000_122), 5);
+        // Event 16's slot 0 is written from another event's scope.
+        assert!(vars.set_int(SCOPE, 1_000_160, 1));
+        let sixteen = EventScope {
+            event_id: 16,
+            ..SCOPE
+        };
+        assert_eq!(vars.get_int(sixteen, 1_100_000), 1);
+        assert_eq!(vars.self_var(sixteen, 0), 1);
+        // On the current map only.
+        let other_map = EventScope {
+            map_id: 2,
+            event_id: 16,
+        };
+        assert_eq!(vars.get_int(other_map, 1_000_160), 0);
     }
 
     #[test]

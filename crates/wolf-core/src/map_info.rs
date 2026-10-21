@@ -1,6 +1,8 @@
 //! What command 124 reads of the map and its characters: a snapshot the
 //! [`crate::EventRunner`] takes before the events run (confirmed in Game.exe).
 
+use std::sync::Arc;
+
 use crate::contact::HalfPoint;
 
 /// Command 124 character fields, in the editor's order ("X Position
@@ -76,6 +78,37 @@ pub struct CharacterInfo {
     pub shadow: i32,
     /// The tag number of the tiles at the character's feet, 0 for none.
     pub tile_tag: i32,
+    /// A map event other characters cannot walk through: it shows a
+    /// graphic, is not pass-through and is not erased.
+    pub solid: bool,
+}
+
+/// The map's tiles as command 124's map coordinate form reads them. Built once per map by the [`crate::EventRunner`]; the
+/// per-cell answers come from the tileset's tags and passability.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MapGrid {
+    /// Width and height in tiles.
+    pub size: (i32, i32),
+    /// Tile layers (`tiles` holds `size.0 * size.1` IDs for each).
+    pub layers: usize,
+    /// Raw tile IDs, layer by layer, row by row.
+    pub tiles: Vec<u32>,
+    /// Per cell: the tag number of the highest layer that has one, 0 for
+    /// none.
+    pub tags: Vec<u8>,
+    /// Per cell: the tiles let a character in on all four edges.
+    pub passable: Vec<bool>,
+}
+
+impl MapGrid {
+    /// Index of `(x, y)` within one layer, `None` off the map.
+    fn cell(&self, x: i32, y: i32) -> Option<usize> {
+        let (width, height) = self.size;
+        if !(0..width).contains(&x) || !(0..height).contains(&y) {
+            return None;
+        }
+        usize::try_from(y * width + x).ok()
+    }
 }
 
 /// The map and its characters, as command 124 reads them.
@@ -93,6 +126,8 @@ pub struct MapInfo {
     /// The screen's top-left corner on the map, in pixels (the camera,
     /// scroll included).
     pub camera: (i32, i32),
+    /// The map's tiles, for command 124's map coordinate form.
+    pub grid: Arc<MapGrid>,
 }
 
 /// Who `id` names in command 124's character form.
@@ -106,6 +141,55 @@ pub enum CharacterLookup<'a> {
 }
 
 impl MapInfo {
+    /// The terrain tag of tile `(x, y)` (the highest layer with one), 0 for
+    /// none and off the map.
+    pub fn terrain_tag(&self, x: i32, y: i32) -> i32 {
+        let grid = &*self.grid;
+        grid.cell(x, y)
+            .and_then(|cell| grid.tags.get(cell))
+            .map_or(0, |&tag| i32::from(tag))
+    }
+
+    /// The ID of the map event standing on tile `(x, y)`, skipping erased
+    /// ones.
+    pub fn event_at(&self, x: i32, y: i32) -> Option<u32> {
+        self.events
+            .iter()
+            .filter(|c| c.event.is_some_and(|e| !e.erased))
+            .find(|c| (c.position.x.div_euclid(2), c.position.y.div_euclid(2)) == (x, y))
+            .and_then(|c| c.event.map(|e| e.id))
+    }
+
+    /// Whether a character could stand on tile `(x, y)`: it is on the map,
+    /// its tiles are open and no solid map event is on it.
+    ///
+    /// Provisional: the tile test is "open on all four edges".
+    pub fn is_tile_passable(&self, x: i32, y: i32) -> bool {
+        let grid = &*self.grid;
+        let open = grid
+            .cell(x, y)
+            .and_then(|cell| grid.passable.get(cell))
+            .copied()
+            .unwrap_or(false);
+        open && !self.events.iter().any(|c| {
+            c.solid
+                && c.event.is_none_or(|e| !e.erased)
+                && (c.position.x.div_euclid(2), c.position.y.div_euclid(2)) == (x, y)
+        })
+    }
+
+    /// The raw tile ID of tile `(x, y)` on `layer`, `None` off the map or
+    /// the layers.
+    pub fn tile_id(&self, x: i32, y: i32, layer: usize) -> Option<i32> {
+        let grid = &*self.grid;
+        if layer >= grid.layers {
+            return None;
+        }
+        let cells = usize::try_from(grid.size.0.checked_mul(grid.size.1)?).ok()?;
+        let raw = *grid.tiles.get(layer * cells + grid.cell(x, y)?)?;
+        Some(raw.cast_signed())
+    }
+
     /// The character `id` names: `-1` the map event
     /// `this_event` (missing when the command runs outside a map event's
     /// scope), `-2` the hero, `-3..=-7` the followers, `0`
@@ -363,5 +447,82 @@ mod tests {
         assert_eq!(map.character_field(&character, 9), Some(7));
         assert_eq!(map.character_field(&map.hero, 8), Some(0));
         assert_eq!(map.character_field(&map.hero, 9), Some(0));
+    }
+
+    /// A 4 x 3 map of 2 layers: layer 0 holds tile `10 + cell`, layer 1 the
+    /// tile `20` at cell 5 only; cell 5 carries tag 3, cell 6 is a wall.
+    fn gridded() -> MapInfo {
+        let mut tiles: Vec<u32> = (0..12).map(|cell| 10 + cell).collect();
+        tiles.extend((0..12).map(|cell| if cell == 5 { 20 } else { 0 }));
+        let mut tags = vec![0; 12];
+        tags[5] = 3;
+        let mut passable = vec![true; 12];
+        passable[6] = false;
+        MapInfo {
+            size: (4, 3),
+            grid: Arc::new(MapGrid {
+                size: (4, 3),
+                layers: 2,
+                tiles,
+                tags,
+                passable,
+            }),
+            events: vec![
+                CharacterInfo {
+                    solid: true,
+                    ..event(4, 2, 2, Some(0)) // tile (1, 1)
+                },
+                CharacterInfo {
+                    solid: false,
+                    ..event(9, 6, 0, Some(0)) // tile (3, 0)
+                },
+                CharacterInfo {
+                    solid: true,
+                    event: Some(EventInfo {
+                        erased: true,
+                        ..event(11, 0, 0, Some(0)).event.unwrap()
+                    }),
+                    ..event(11, 0, 0, Some(0)) // tile (0, 0), erased
+                },
+            ],
+            ..MapInfo::default()
+        }
+    }
+
+    #[test]
+    fn terrain_tag_is_the_cells_tag_and_zero_off_the_map() {
+        let map = gridded();
+        assert_eq!(map.terrain_tag(1, 1), 3);
+        assert_eq!(map.terrain_tag(0, 0), 0);
+        assert_eq!((map.terrain_tag(-1, 0), map.terrain_tag(4, 0)), (0, 0));
+    }
+
+    #[test]
+    fn event_at_finds_unerased_events_by_tile() {
+        let map = gridded();
+        assert_eq!(map.event_at(1, 1), Some(4));
+        assert_eq!(map.event_at(3, 0), Some(9));
+        assert_eq!(map.event_at(0, 0), None, "erased");
+        assert_eq!(map.event_at(2, 2), None);
+    }
+
+    #[test]
+    fn passability_needs_open_tiles_and_no_solid_event() {
+        let map = gridded();
+        assert!(map.is_tile_passable(0, 0), "erased events do not block");
+        assert!(map.is_tile_passable(3, 0), "pass-through event");
+        assert!(!map.is_tile_passable(1, 1), "solid event");
+        assert!(!map.is_tile_passable(2, 1), "wall");
+        assert!(!map.is_tile_passable(-1, 0) && !map.is_tile_passable(0, 3));
+    }
+
+    #[test]
+    fn tile_ids_are_read_per_layer() {
+        let map = gridded();
+        assert_eq!(map.tile_id(0, 0, 0), Some(10));
+        assert_eq!(map.tile_id(1, 1, 0), Some(15));
+        assert_eq!(map.tile_id(1, 1, 1), Some(20));
+        assert_eq!(map.tile_id(0, 0, 2), None, "no third layer");
+        assert_eq!(map.tile_id(4, 0, 0), None, "off the map");
     }
 }

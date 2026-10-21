@@ -58,7 +58,7 @@ pub use interpreter::{
 };
 pub use key_input::KeyInput;
 pub use key_permissions::{KeyMask, KeyPermissions};
-pub use map_info::{CharacterInfo, EventInfo, MapInfo};
+pub use map_info::{CharacterInfo, EventInfo, MapGrid, MapInfo};
 pub use panorama::{MapPanoramaSpec, PANORAMA_IMAGE_TYPE, map_panorama};
 pub use parallel::{NO_MAP_EVENT, ParallelCommonEvents};
 pub use picture::{Anchor, BlendMode, Picture, PictureLook, PictureSource, Pictures};

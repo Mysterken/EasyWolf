@@ -8,6 +8,7 @@ use wolf_parsers::{WolfMap, WolfTileSet};
 
 use crate::contact::{HalfPoint, UNITS_PER_TILE};
 use crate::direction::Direction;
+use crate::map_info::MapGrid;
 
 /// Map tile IDs at or above this value are autotiles. In the WOLF RPG tile
 /// format, `id / AUTOTILE_ID_BASE` is 1 for the blank autotile chip (slot 0),
@@ -195,6 +196,34 @@ impl<'a> MapCollision<'a> {
             })
             .find(|&tag| tag > 0)
             .unwrap_or(0)
+    }
+
+    /// The tiles as command 124's map coordinate form reads them:
+    /// raw IDs, each cell's tag (the highest layer with one) and whether
+    /// it is open on all four edges ([`Self::is_fully_passable`]).
+    pub fn grid(&self) -> MapGrid {
+        let size = |n: u32| i32::try_from(n).unwrap_or(i32::MAX);
+        let (width, height) = (size(self.map.width), size(self.map.height));
+        let layers = self.map.layer_count as usize;
+        let cells = (0..height).flat_map(|y| (0..width).map(move |x| (x, y)));
+        let tags = cells
+            .clone()
+            .map(|(x, y)| {
+                (0..layers)
+                    .rev()
+                    .filter_map(|layer| self.tag_at(layer, x, y))
+                    .find(|&tag| tag > 0)
+                    .unwrap_or(0)
+            })
+            .collect();
+        let passable = cells.map(|(x, y)| self.is_fully_passable(x, y)).collect();
+        MapGrid {
+            size: (width, height),
+            layers,
+            tiles: self.map.tiles.clone(),
+            tags,
+            passable,
+        }
     }
 
     /// The tag number of the tile at `(x, y)` on `layer`.

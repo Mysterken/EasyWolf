@@ -1089,6 +1089,7 @@ impl EngineHost {
             return false;
         }
         let events = &self.events;
+        let diagonal_sprites = events.character_settings.diagonal_sprites;
         let mut entities = event_entities(
             &self.map.events,
             &self.events.actors,
@@ -1097,6 +1098,7 @@ impl EngineHost {
             &self.shadow_textures,
             self.tile_size,
             self.tick_count,
+            diagonal_sprites,
         );
         // The hero's shadow is number 0 (every character's
         // starts as one zero byte).
@@ -1114,6 +1116,7 @@ impl EngineHost {
         if let Some(texture) = self.player_texture.as_ref().filter(|_| hero.opacity > 0) {
             entities.push(
                 RenderEntity::player(&self.player, texture, self.tile_size)
+                    .with_diagonal_sprites(diagonal_sprites)
                     .with_effects(&hero.effects)
                     .with_lift_and_shadow(hero.lift(tile_size), shadow),
             );
