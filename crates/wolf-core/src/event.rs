@@ -26,7 +26,11 @@ use crate::parallel::{
 };
 use crate::player::Player;
 use crate::random::{RandomSource, SeededRandom};
-use crate::system_info::{NO_CHOICE_CURSOR, SYSTEM_CHOICE_CURSOR, SYSTEM_MESSAGE_SHOWING};
+use crate::screen::follow_camera;
+use crate::system_info::{
+    NO_CHOICE_CURSOR, SYSTEM_CHOICE_CURSOR, SYSTEM_MESSAGE_SHOWING, SYSTEM_SCREEN_HEIGHT,
+    SYSTEM_SCREEN_WIDTH,
+};
 use crate::variables::{Comparison, EventScope, HeroFields, HeroWrite, VariableStore};
 
 /// `trigger_type` of events started by the confirm button.
@@ -105,6 +109,15 @@ pub fn active_page_index(event: &WolfMapEvent, vars: &VariableStore, map_id: u32
 /// Whether the main event's `signal` moves the hero to another place (a
 /// transfer, a loaded save) or ends the game (command 175): it wins
 /// over the background events' signals and ends the chaining of events.
+/// The shadow sprite number a page shows: 255 is none.
+fn shadow_number(graphic: u8) -> i32 {
+    if graphic == u8::MAX {
+        -1
+    } else {
+        i32::from(graphic)
+    }
+}
+
 fn takes_the_host(signal: Option<&InterpreterSignal>) -> bool {
     matches!(
         signal,
@@ -112,6 +125,7 @@ fn takes_the_host(signal: Option<&InterpreterSignal>) -> bool {
             InterpreterSignal::MapTransfer { .. }
                 | InterpreterSignal::GameLoaded { .. }
                 | InterpreterSignal::ExitGame
+                | InterpreterSignal::ReturnToTitle
         )
     )
 }
@@ -363,16 +377,22 @@ impl EventRunner {
     /// this tick's sync, so a condition changed earlier in the same tick is
     /// not seen.
     fn map_info(
-        &self,
+        &mut self,
         player: &Player,
         events: &[WolfMapEvent],
         collision: &MapCollision<'_>,
     ) -> MapInfo {
         let size = |n: u32| i32::try_from(n).unwrap_or(i32::MAX);
+        let tile_size = self.tile_size;
+        let camera = self.camera_origin(player, collision);
+        let hero_position = Self::hero_position(player);
         let hero = CharacterInfo {
-            position: Self::hero_position(player),
+            position: hero_position,
             direction: player.facing as u8,
             event: None,
+            lift: self.hero.lift(tile_size),
+            shadow: 0,
+            tile_tag: i32::from(collision.tile_tag(hero_position.x, hero_position.y)),
         };
         let events = self
             .actors
@@ -380,8 +400,9 @@ impl EventRunner {
             .zip(events)
             .map(|(actor, event)| {
                 let page = actor.page.and_then(|i| event.pages.get(i));
+                let position = actor.position();
                 CharacterInfo {
-                    position: actor.position(),
+                    position,
                     direction: actor.body.facing as u8,
                     event: Some(EventInfo {
                         id: event.id,
@@ -390,6 +411,9 @@ impl EventRunner {
                         range: page.map_or((0, 0), |p| (p.contact_width, p.contact_height)),
                         erased: actor.is_erased(),
                     }),
+                    lift: actor.lift(tile_size),
+                    shadow: page.map_or(0, |p| shadow_number(p.shadow_graphic)),
+                    tile_tag: i32::from(collision.tile_tag(position.x, position.y)),
                 }
             })
             .collect();
@@ -398,7 +422,36 @@ impl EventRunner {
             size: (size(collision.map.width), size(collision.map.height)),
             hero,
             events,
+            tile_size,
+            camera,
         }
+    }
+
+    /// The camera's top-left corner on the map, in pixels: the screen
+    /// centered on the hero, kept on the map, and shifted by the scroll of
+    /// command 281 (pinned where a lock found it).
+    fn camera_origin(&mut self, player: &Player, collision: &MapCollision<'_>) -> (i32, i32) {
+        let tile = self.tile_size;
+        let system = |n: u32, default: i32| match self.world.variables.system_var(n) {
+            value if value > 0 => value,
+            _ => default,
+        };
+        let screen = (
+            system(SYSTEM_SCREEN_WIDTH, DEFAULT_SCREEN.0),
+            system(SYSTEM_SCREEN_HEIGHT, DEFAULT_SCREEN.1),
+        );
+        #[allow(clippy::cast_precision_loss)]
+        let tile_px = tile as f32;
+        let (x, y) = player.render_position(tile_px);
+        let map = |n: u32| i32::try_from(n).unwrap_or(i32::MAX).saturating_mul(tile);
+        let followed = follow_camera(
+            (x + tile_px / 2.0, y + tile_px / 2.0),
+            screen,
+            (map(collision.map.width), map(collision.map.height)),
+        );
+        let (x, y) = self.world.screen_scroll.camera(followed);
+        #[allow(clippy::cast_possible_truncation)]
+        (x as i32, y as i32)
     }
 
     /// The hero's position in half tiles: its tile, or the tile it is
@@ -734,6 +787,7 @@ impl EventRunner {
             .set_int(scope, SYSTEM_EVENT_ACTIVE, active);
         self.world.screen_shake.tick();
         self.world.map_zoom.tick();
+        self.world.screen_scroll.tick();
         let map_parallel = self.update_map_events(player, events, collision, control);
         self.move_hero(player, events, collision);
         self.world.map_info = self.map_info(player, events, collision);
@@ -746,6 +800,7 @@ impl EventRunner {
         } else {
             control
         };
+        self.apply_close_message();
         let signal = self.run_main_event(main_control, player, events);
         self.update_message_showing();
         self.apply_erase_requests(events);
@@ -761,6 +816,7 @@ impl EventRunner {
         self.apply_erase_requests(events);
         self.apply_character_effects(events);
         self.apply_character_changes(player, events, collision);
+        self.apply_close_message();
         let background = map_parallel.or(common_parallel);
         self.start_move_routes(events);
         self.apply_start_requests(events);
@@ -800,6 +856,34 @@ impl EventRunner {
         } else {
             background.or(signal)
         }
+    }
+
+    /// Closes the main event's message if a command 105 asked for it:
+    /// there is one message window, whichever event opened it.
+    fn apply_close_message(&mut self) {
+        if std::mem::take(&mut self.world.close_message_request) {
+            self.interpreter.force_close_message();
+        }
+    }
+
+    /// Restarts the game state (command 174): every event stops and
+    /// the variables, pictures, party, screen effects and saved settings of
+    /// the events return to their boot values. What the host configured (the
+    /// common events, the system settings it set, the saves, the tile size)
+    /// stays; so do the databases, which the host reloads.
+    pub fn reset_game(&mut self) {
+        self.interpreter = EventInterpreter::new();
+        self.parallel = ParallelCommonEvents::new();
+        self.parallel_events = ParallelMapEvents::new();
+        self.hero = EventActor::hero();
+        self.actors.clear();
+        self.marks.clear();
+        self.previous = InputSnapshot::default();
+        self.held_frames = HeldFrames::NONE;
+        self.directions = DirectionState::NONE;
+        self.repeat = DirectionRepeat::NONE;
+        self.route_sounds.clear();
+        self.world.reset_game();
     }
 
     /// Sets system variable 12 "Message Showing?" from the open
@@ -1527,6 +1611,8 @@ impl RouteHost for RouteWorld<'_> {
 
 /// Pixels per tile unless the host says otherwise.
 const DEFAULT_TILE_SIZE: i32 = 16;
+/// The screen of a game whose system variables 116 / 117 were never set.
+const DEFAULT_SCREEN: (i32, i32) = (320, 240);
 
 /// The route settings of a command 290 change (types 10..=16).
 fn change_settings(actor: &mut EventActor, change: CharacterChange) {
@@ -1562,6 +1648,7 @@ mod tests {
     use crate::direction::Direction;
     use crate::parallel::NO_MAP_EVENT;
     use crate::player::DEFAULT_WALK_TICKS;
+    use crate::screen::SCROLL_INSTANT;
     use crate::test_support::{
         at, command, map, message, move_route, test_common_event, test_event, tileset,
         triggered_common_event,
@@ -3264,6 +3351,137 @@ mod tests {
         assert_eq!((v(&runner, 5), v(&runner, 6)), (1, 6));
         runner.tick(&mut player, &none, &events, &world);
         assert_eq!((v(&runner, 5), v(&runner, 6)), (0, 7));
+    }
+
+    #[test]
+    fn map_info_gives_command_124_the_screen_shadow_and_tag() {
+        // a 320 x 240 screen over the 9 x 9 floor, whose 144-pixel
+        // map is centered (camera -88, -48); the wall at (6, 2) is tagged 7.
+        let (map, mut tileset) = floor();
+        tileset.tag_numbers[crate::collision::BASE_TILE_SLOT_OFFSET + 1] = 7;
+        let world = MapCollision::new(&map, &tileset);
+        let mut shadowed = test_event(3, 6, 2, 0, vec![]);
+        shadowed.pages[0].shadow_graphic = 3;
+        let mut unshadowed = test_event(4, 1, 1, 0, vec![]);
+        unshadowed.pages[0].shadow_graphic = 0xFF;
+        let events = [shadowed, unshadowed];
+        let mut runner = runner_with(&[]);
+        runner.tile_size = 16;
+        runner.world.variables.system.insert(116, 320);
+        runner.world.variables.system.insert(117, 240);
+        let mut player = Player::new(4, 4);
+        runner.tick(&mut player, &held(None, false), &events, &world);
+        let info = &runner.world.map_info;
+        assert_eq!((info.tile_size, info.camera), (16, (-88, -48)));
+        let read = |c: &CharacterInfo, f| info.character_field(c, f);
+        // The hero's tile (4, 4) is x 64..80, y 64..80 on the map.
+        assert_eq!(read(&info.hero, 6), Some(72 + 88));
+        assert_eq!(read(&info.hero, 7), Some(80 + 48));
+        assert_eq!([8, 9].map(|f| read(&info.hero, f)), [Some(0), Some(0)]);
+        assert_eq!([8, 9].map(|f| read(&info.events[0], f)), [Some(3), Some(7)]);
+        assert_eq!(read(&info.events[1], 8), Some(-1), "255 is no shadow");
+    }
+
+    #[test]
+    fn the_scroll_moves_the_camera_and_a_lock_pins_it() {
+        // A 640 x 480 map under a 320 x 240 screen, so the camera follows.
+        let tiles = vec![0; 40 * 30];
+        let big = map(40, 30, &[&tiles]);
+        let tileset = tileset(&[]);
+        let world = MapCollision::new(&big, &tileset);
+        let mut runner = runner_with(&[]);
+        runner.tile_size = 16;
+        runner.world.variables.system.insert(116, 320);
+        runner.world.variables.system.insert(117, 240);
+        let mut player = Player::new(20, 15);
+        let none = held(None, false);
+        runner.tick(&mut player, &none, &[], &world);
+        // Centered on tile (20, 15): (328 - 160, 248 - 120).
+        assert_eq!(runner.world.map_info.camera, (168, 128));
+        runner.world.screen_scroll.scroll_by(0, -32, SCROLL_INSTANT);
+        runner.tick(&mut player, &none, &[], &world);
+        assert_eq!(runner.world.map_info.camera, (168, 96));
+        runner.world.screen_scroll.lock();
+        runner.tick(&mut player, &none, &[], &world);
+        player.tile_x = 22;
+        player.target_x = 22;
+        runner.tick(&mut player, &none, &[], &world);
+        assert_eq!(runner.world.map_info.camera, (168, 96), "pinned");
+        runner.world.screen_scroll.unlock();
+        runner.tick(&mut player, &none, &[], &world);
+        assert_eq!(runner.world.map_info.camera, (200, 96));
+    }
+
+    #[test]
+    fn resetting_the_game_drops_events_and_state_but_keeps_the_settings() {
+        //(command 174): the game restarts from its boot state; what
+        // the host configured stays.
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let autorun = triggered_common_event(
+            5,
+            0x21,
+            2_000_001,
+            1,
+            vec![message("Hi"), command(121, &[2_000_000, 1, 0, 0])],
+        );
+        let mut runner = runner_with(&[autorun]);
+        runner.tile_size = 32;
+        runner.world.frame_step = 2;
+        runner
+            .world
+            .variables
+            .set_int(trigger_scope(1), 2_000_001, 1);
+        let mut player = Player::new(4, 4);
+        runner.tick(&mut player, &held(None, false), &[], &world);
+        assert!(runner.is_busy());
+        runner.reset_game();
+        assert!(!runner.is_busy());
+        assert_eq!(v(&runner, 1), 0, "variables are gone");
+        assert_eq!(runner.world.common_events.len(), 1);
+        assert_eq!((runner.tile_size, runner.world.frame_step), (32, 2));
+    }
+
+    #[test]
+    fn a_parallel_event_force_closes_the_main_events_message() {
+        // command 105 closes the one message window, whichever
+        // event opened it; the autorun event then goes on without a press.
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let autorun = triggered_common_event(
+            5,
+            0x21,
+            2_000_001,
+            1,
+            vec![
+                message("Hi"),
+                command(121, &[2_000_000, 1, 0, 0]),
+                command(121, &[2_000_001, 0, 0, 0]),
+            ],
+        );
+        let closer = triggered_common_event(
+            6,
+            0x23,
+            2_000_002,
+            0,
+            vec![command(180, &[3]), command(105, &[0])],
+        );
+        let mut runner = runner_with(&[autorun, closer]);
+        runner
+            .world
+            .variables
+            .set_int(trigger_scope(1), 2_000_001, 1);
+        let mut player = Player::new(4, 4);
+        let mut shown_ticks = 0;
+        for _ in 0..12 {
+            runner.tick(&mut player, &held(None, false), &[], &world);
+            if runner.message().is_some() {
+                shown_ticks += 1;
+            }
+        }
+        assert!(shown_ticks > 0, "the message opened");
+        assert_eq!(runner.message(), None);
+        assert_eq!(v(&runner, 0), 1, "the event went on without a press");
     }
 
     #[test]

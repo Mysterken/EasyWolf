@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::path::{Path, PathBuf};
 
 /// Read-only access to a WOLF `Data` folder. Paths are relative to it and
 /// `/`-separated (`MapData/SampleMapA.mps`); callers normalize the `\` of
@@ -26,6 +27,35 @@ pub fn data_path(relative: &str) -> String {
 /// `file` (a WOLF path) inside folder `dir` of the `Data` folder.
 pub fn join(dir: &str, file: &str) -> String {
     format!("{dir}/{}", data_path(file))
+}
+
+/// The file at `relative` (`/`-separated) inside `root`, found by comparing
+/// each name ignoring case when the exact spelling is missing: the game's
+/// paths come from a case-insensitive Windows disk. `None` when nothing
+/// matches or `relative` steps out of `root`. A name that matches several
+/// ways takes the first in sorted order.
+pub fn resolve_ignoring_case(root: &Path, relative: &str) -> Option<PathBuf> {
+    let mut found = root.to_path_buf();
+    for name in relative.split('/').filter(|part| !part.is_empty()) {
+        if name == ".." || name.contains(':') {
+            return None;
+        }
+        let exact = found.join(name);
+        if exact.exists() {
+            found = exact;
+            continue;
+        }
+        let lower = name.to_lowercase();
+        let mut matches: Vec<PathBuf> = std::fs::read_dir(&found)
+            .ok()?
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().to_lowercase() == lower)
+            .map(|entry| entry.path())
+            .collect();
+        matches.sort();
+        found = matches.into_iter().next()?;
+    }
+    Some(found)
 }
 
 /// A `Data` folder held in memory, as the browser fetches it.
@@ -96,6 +126,26 @@ impl GameFiles for MemoryFiles {
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn paths_resolve_ignoring_case_on_a_case_sensitive_disk() {
+        // a v2.x Wolf game asks for `SystemFile/タイトル1.png` where the
+        // disk has `Systemfile/タイトル1.PNG` (Windows never minded).
+        let root = std::env::temp_dir().join(format!("easywolf-case-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("Systemfile")).unwrap();
+        std::fs::write(root.join("Systemfile/Title.PNG"), b"x").unwrap();
+        std::fs::write(root.join("Exact.dat"), b"x").unwrap();
+        let resolve = |path| resolve_ignoring_case(&root, path);
+        assert_eq!(resolve("Exact.dat"), Some(root.join("Exact.dat")));
+        assert_eq!(
+            resolve("SystemFile/title.png"),
+            Some(root.join("Systemfile/Title.PNG"))
+        );
+        assert_eq!(resolve("SystemFile/Missing.png"), None);
+        assert_eq!(resolve("Nowhere/Title.png"), None);
+        assert_eq!(resolve("../Exact.dat"), None, "stays inside the folder");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn normalizes_wolf_paths() {

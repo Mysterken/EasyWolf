@@ -191,6 +191,14 @@ impl AssetLoader {
                 .map(SystemInfo::from_game_dat)
                 .unwrap_or_default()
         };
+        // The tile size is Game.dat's settings byte 0: 16 in the
+        // Sample Game, 32 in a v2.x Wolf game.
+        // A game without Game.dat keeps the synthetic game's 16.
+        let tile_size = game
+            .as_ref()
+            .and_then(|_| u32::try_from(system_info.tile_size).ok())
+            .filter(|&size| size > 0)
+            .unwrap_or(DEFAULT_TILE_SIZE);
         let fps = game
             .as_ref()
             .map(|g| u32::from(g.fps))
@@ -219,7 +227,7 @@ impl AssetLoader {
         let (map, assets) = match real_map {
             Some((data, (map, id))) => {
                 map_id = id;
-                let assets = Self::load_map_assets(data, &map, &mut synthetic);
+                let assets = Self::load_map_assets(data, &map, tile_size, &mut synthetic);
                 (map, assets)
             }
             None => {
@@ -228,7 +236,7 @@ impl AssetLoader {
                 let assets = MapAssets {
                     autotile_textures: vec![None; tileset.auto_tile_files.len()],
                     tileset,
-                    base_texture: Self::create_synthetic_tileset_texture(DEFAULT_TILE_SIZE),
+                    base_texture: Self::create_synthetic_tileset_texture(tile_size),
                     event_textures: HashMap::new(),
                 };
                 (Self::create_synthetic_map(20, 15), assets)
@@ -241,10 +249,12 @@ impl AssetLoader {
             event_textures,
         } = assets;
 
-        let player_texture = data.and_then(load_player_texture).unwrap_or_else(|| {
-            synthetic.push("player sprite");
-            Self::create_synthetic_player_texture(24, 32)
-        });
+        let player_texture = data
+            .and_then(|data| load_player_texture(data, game.as_ref()))
+            .unwrap_or_else(|| {
+                synthetic.push("player sprite");
+                Self::create_synthetic_player_texture(24, 32)
+            });
 
         let player_start = player_start.unwrap_or_else(|| map_center(&map));
 
@@ -259,7 +269,7 @@ impl AssetLoader {
             autotile_textures,
             player_texture,
             event_textures,
-            tile_size: DEFAULT_TILE_SIZE,
+            tile_size,
             player_start,
             map_id,
             databases: data.map(load_databases).unwrap_or_default(),
@@ -275,11 +285,12 @@ impl AssetLoader {
     }
 
     /// The tileset and images `map` is drawn with, loaded from `data`. A
-    /// missing tileset or base image is replaced by the synthetic one, and
-    /// named in `synthetic`.
+    /// missing tileset or base image is replaced by the synthetic one (with
+    /// tiles of `tile_size` pixels), and named in `synthetic`.
     pub fn load_map_assets(
         data: &dyn GameFiles,
         map: &WolfMap,
+        tile_size: u32,
         synthetic: &mut Vec<&'static str>,
     ) -> MapAssets {
         let tileset = load_tileset(data, map.tileset_id).unwrap_or_else(|| {
@@ -288,7 +299,7 @@ impl AssetLoader {
         });
         let base_texture = load_base_texture(data, &tileset).unwrap_or_else(|| {
             synthetic.push("tileset texture");
-            Self::create_synthetic_tileset_texture(DEFAULT_TILE_SIZE)
+            Self::create_synthetic_tileset_texture(tile_size)
         });
         MapAssets {
             autotile_textures: load_autotile_textures(data, &tileset),
@@ -531,7 +542,35 @@ fn load_tileset(data: &dyn GameFiles, tileset_id: u32) -> Option<WolfTileSet> {
         "TileSetData.dat".to_owned(),
     ];
     let tilesets = first_parsed(data, paths, |b| WolfTileSetData::from_bytes(b).ok())?;
-    tilesets.tilesets.into_iter().nth(tileset_id as usize)
+    tilesets
+        .tilesets
+        .into_iter()
+        .nth(tileset_id as usize)
+        .map(align_base_tile_slots)
+}
+
+/// A tileset with fewer than 31 autotiles (v2.0x has 15) lists its base
+/// tiles right after its autotile slots; the engine's slot numbering
+/// ([`wolf_core::MapCollision::tile_slot`]) starts them at
+/// [`wolf_core::collision::BASE_TILE_SLOT_OFFSET`]. The missing autotile slots
+/// are inserted, passable and untagged: no map names them, and an autotile
+/// without an image is a wall anyway.
+fn align_base_tile_slots(mut tileset: WolfTileSet) -> WolfTileSet {
+    let first_base = tileset.auto_tile_files.len() + 1;
+    let offset = wolf_core::collision::BASE_TILE_SLOT_OFFSET;
+    if first_base >= offset {
+        return tileset;
+    }
+    let gap = offset - first_base;
+    let at = first_base.min(tileset.passability_flags.len());
+    tileset
+        .passability_flags
+        .splice(at..at, std::iter::repeat_n(0, gap));
+    let at = first_base.min(tileset.tag_numbers.len());
+    tileset
+        .tag_numbers
+        .splice(at..at, std::iter::repeat_n(0, gap));
+    tileset
 }
 
 /// The first of [`MAP_CANDIDATES`] (else of `MapData/*.mps`) that parses,
@@ -590,12 +629,33 @@ pub fn load_autotile_textures(data: &dyn GameFiles, tileset: &WolfTileSet) -> Ve
         .collect()
 }
 
-/// The first of [`PLAYER_SPRITES`] that loads, else the first PNG in `CharaChip/`.
-fn load_player_texture(data: &dyn GameFiles) -> Option<Texture> {
-    let named = PLAYER_SPRITES.iter().map(|&name| name.to_owned());
+/// The sheets tried for the hero before the first PNG in `CharaChip/`:
+/// `Game.dat`'s default PC graphic (by its path under `Data`, then by file
+/// name in `CharaChip/`), then [`PLAYER_SPRITES`].
+fn player_sprite_paths(default_pc_graphic: Option<&str>) -> Vec<String> {
+    let default = default_pc_graphic
+        .filter(|name| !name.is_empty())
+        .into_iter()
+        .flat_map(|name| {
+            let normalized = data_path(name);
+            let file_name = normalized.rsplit('/').next().unwrap_or(&normalized);
+            let in_chara_chip = join("CharaChip", file_name);
+            [normalized, in_chara_chip]
+        });
+    default
+        .chain(PLAYER_SPRITES.iter().map(|&name| name.to_owned()))
+        .collect()
+}
+
+/// The first of [`player_sprite_paths`] that loads, else the first PNG in
+/// `CharaChip/`.
+fn load_player_texture(data: &dyn GameFiles, game: Option<&WolfGameDat>) -> Option<Texture> {
+    let named = player_sprite_paths(game.map(|g| g.default_pc_graphic.as_str()));
     first_parsed(
         data,
-        named.chain(files_with_extension(data, "CharaChip", "png")),
+        named
+            .into_iter()
+            .chain(files_with_extension(data, "CharaChip", "png")),
         png,
     )
 }
@@ -780,6 +840,66 @@ mod tests {
         let mut files = MemoryFiles::new();
         walk(&root, &root, &mut files);
         files
+    }
+
+    #[test]
+    fn the_default_pc_graphic_is_tried_before_the_stock_sprites() {
+        // `Game.dat`'s string 7, by its path under `Data` and by
+        // its file name in `CharaChip/`.
+        assert_eq!(
+            player_sprite_paths(Some("CharaChip/[主人公]アヤ.png")),
+            [
+                "CharaChip/[主人公]アヤ.png",
+                "CharaChip/[主人公]アヤ.png",
+                "CharaChip/Special_Wolfarl.png",
+                "CharaChip/Chara_Hero1_USM.png",
+            ]
+        );
+        assert_eq!(
+            player_sprite_paths(Some("Hero.png")),
+            [
+                "Hero.png",
+                "CharaChip/Hero.png",
+                "CharaChip/Special_Wolfarl.png",
+                "CharaChip/Chara_Hero1_USM.png",
+            ]
+        );
+        for none in [None, Some("")] {
+            assert_eq!(
+                player_sprite_paths(none),
+                [
+                    "CharaChip/Special_Wolfarl.png",
+                    "CharaChip/Chara_Hero1_USM.png"
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn version_209_tilesets_are_aligned_to_32_autotile_slots() {
+        // A v2.0x tileset has 15 autotiles, so its base tiles start at slot
+        // 16 (a v2.x Wolf game's last tileset: 24 flags = 16 + 8 tiles); the engine
+        // indexes them from 32.
+        let tileset = |autotiles: usize, slots: usize| WolfTileSet {
+            name: WolfString::default(),
+            base_tileset_file: WolfString::default(),
+            auto_tile_files: vec![WolfString::default(); autotiles],
+            tag_numbers: (0..slots).map(|n| u8::try_from(n).unwrap()).collect(),
+            passability_flags: (0..slots).map(|n| u32::try_from(n).unwrap()).collect(),
+        };
+        let aligned = align_base_tile_slots(tileset(15, 24));
+        let base = wolf_core::collision::BASE_TILE_SLOT_OFFSET;
+        assert_eq!(aligned.passability_flags.len(), base + 8);
+        assert_eq!(aligned.tag_numbers.len(), base + 8);
+        assert_eq!(
+            aligned.passability_flags[..16],
+            (0..16).collect::<Vec<u32>>()
+        );
+        assert_eq!(aligned.passability_flags[base], 16, "base tile 0");
+        assert_eq!(aligned.passability_flags[base + 7], 23);
+        assert_eq!(aligned.tag_numbers[base + 3], 19);
+        // A tileset with 31 autotiles already is.
+        assert_eq!(align_base_tile_slots(tileset(31, 40)), tileset(31, 40));
     }
 
     #[test]

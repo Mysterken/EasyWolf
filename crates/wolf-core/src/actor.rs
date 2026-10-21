@@ -34,7 +34,7 @@ use wolf_parsers::{MovementRoute, RouteCommand};
 
 use crate::animation::idle_column;
 use crate::character_effect::CharacterEffects;
-use crate::collision::{CollisionWorld, MapCollision};
+use crate::collision::{CollisionWorld, MapCollision, PassThrough};
 use crate::contact::{self, HalfPoint, UNITS_PER_TILE};
 use crate::direction::Direction;
 use crate::path::auto_move_step;
@@ -1295,9 +1295,16 @@ impl EventActor {
             self.face(direction);
         }
         let level = usize::from(self.move_speed).min(MOVE_SPEED_TICKS.len() - 1);
-        let started = self
-            .body
-            .begin_step(direction, MOVE_SPEED_TICKS[level], context.world);
+        let duration = MOVE_SPEED_TICKS[level];
+        // A pass-through character is held by the map's edge only.
+        let started = if self.has_option(page_options::PASS_THROUGH) {
+            let world = PassThrough {
+                world: context.world,
+            };
+            self.body.begin_step(direction, duration, &world)
+        } else {
+            self.body.begin_step(direction, duration, context.world)
+        };
         if started {
             self.face(direction);
             self.idle_frames = 0;
@@ -1722,6 +1729,36 @@ mod tests {
             (2, Direction::Up),
             "the page's route goes on where it was"
         );
+    }
+
+    #[test]
+    fn a_pass_through_character_steps_over_walls_but_not_off_the_map() {
+        // a v2.x Wolf game's prologue walks the hero through a blocked tile with
+        // route command 38 (pass-through on): only the map's edge refuses
+        // the step.
+        let (m, t) = floor();
+        let tiles = MapCollision::new(&m, &t);
+        let context = context(&tiles, (3, 4));
+        let walk = |commands: Vec<RouteCommand>, from: (i32, i32)| {
+            let mut hero = EventActor::hero();
+            hero.body.warp(from.0, from.1);
+            hero.force_route(forced(ROUTE_SKIP, commands));
+            for _ in 0..40 {
+                hero.tick_hero(&context, &mut DetachedHost);
+            }
+            (hero.body.tile_x, hero.body.tile_y)
+        };
+        // Right into the wall at (4, 4): refused, then allowed.
+        assert_eq!(walk(vec![cmd(2, &[])], (3, 4)), (3, 4));
+        assert_eq!(walk(vec![cmd(38, &[]), cmd(2, &[])], (3, 4)), (4, 4));
+        // Pass-through off again (39) before the step.
+        assert_eq!(
+            walk(vec![cmd(38, &[]), cmd(39, &[]), cmd(2, &[])], (3, 4)),
+            (3, 4)
+        );
+        // The edge of the 9 x 9 map still stops it.
+        assert_eq!(walk(vec![cmd(38, &[]), cmd(2, &[])], (8, 0)), (8, 0));
+        assert_eq!(walk(vec![cmd(38, &[]), cmd(3, &[])], (0, 0)), (0, 0));
     }
 
     #[test]

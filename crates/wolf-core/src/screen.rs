@@ -374,6 +374,163 @@ impl ScreenShake {
     }
 }
 
+/// The speed that scrolls the screen at once (command 281's speed 8).
+pub const SCROLL_INSTANT: i32 = 8;
+
+/// A scroll under way: the offset moves from `from` to `to` over `frames`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ScrollMotion {
+    from: (i32, i32),
+    to: (i32, i32),
+    frames: i32,
+    done: i32,
+}
+
+/// The screen scroll of command 281, the camera's
+/// shift from the hero (or from where a lock pinned it), in pixels.
+///
+/// Speeds 0..=7 scroll `2^(speed - 1)` pixels a frame (half a pixel at 0)
+/// along the longer axis; 8 is instant. A lock pins the camera where it
+/// stands until an unlock or a return to the hero.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ScreenScroll {
+    offset: (i32, i32),
+    locked: bool,
+    /// The camera at the time of the lock, to the pixel (set when first
+    /// read).
+    anchor: Option<(i32, i32)>,
+    motion: Option<ScrollMotion>,
+}
+
+impl ScreenScroll {
+    /// The shift drawn now, in pixels.
+    pub fn offset(&self) -> (i32, i32) {
+        self.offset
+    }
+
+    pub fn is_locked(&self) -> bool {
+        self.locked
+    }
+
+    /// True while a timed scroll runs: command 281 "(Wait)" holds the
+    /// event.
+    pub fn is_moving(&self) -> bool {
+        self.motion.is_some()
+    }
+
+    /// Where the scroll ends: its target, or the offset when still.
+    fn target(&self) -> (i32, i32) {
+        self.motion.map_or(self.offset, |m| m.to)
+    }
+
+    /// Op 0: shifts the screen a further `(dx, dy)` pixels at `speed`.
+    pub fn scroll_by(&mut self, dx: i32, dy: i32, speed: i32) {
+        let (x, y) = self.target();
+        self.move_to((x.wrapping_add(dx), y.wrapping_add(dy)), speed);
+    }
+
+    /// Op 1: back to the hero (no shift), unlocked.
+    pub fn return_to_hero(&mut self, speed: i32) {
+        self.locked = false;
+        self.move_to((0, 0), speed);
+    }
+
+    /// Op 2: the camera stops following the hero.
+    pub fn lock(&mut self) {
+        self.locked = true;
+    }
+
+    /// Op 3: the camera follows the hero again.
+    pub fn unlock(&mut self) {
+        self.locked = false;
+    }
+
+    fn move_to(&mut self, to: (i32, i32), speed: i32) {
+        let from = self.offset;
+        let distance = i64::from(to.0.wrapping_sub(from.0).unsigned_abs())
+            .max(i64::from(to.1.wrapping_sub(from.1).unsigned_abs()));
+        if speed >= SCROLL_INSTANT || distance == 0 {
+            self.offset = to;
+            self.motion = None;
+            return;
+        }
+        // `2^(speed - 1)` pixels a frame, i.e. `distance × 2 / 2^speed`
+        // frames, rounded up.
+        let per_frame_halves = 1_i64 << speed.clamp(0, 7);
+        let frames = (distance * 2 + per_frame_halves - 1) / per_frame_halves;
+        self.motion = Some(ScrollMotion {
+            from,
+            to,
+            frames: i32::try_from(frames.max(1)).unwrap_or(i32::MAX),
+            done: 0,
+        });
+    }
+
+    /// Advances one frame.
+    pub fn tick(&mut self) {
+        let Some(mut motion) = self.motion else {
+            return;
+        };
+        motion.done += 1;
+        if motion.done >= motion.frames {
+            self.offset = motion.to;
+            self.motion = None;
+            return;
+        }
+        let at = |from: i32, to: i32| {
+            let step = i64::from(to) - i64::from(from);
+            i32::try_from(
+                i64::from(from) + step * i64::from(motion.done) / i64::from(motion.frames),
+            )
+            .unwrap_or(to)
+        };
+        self.offset = (
+            at(motion.from.0, motion.to.0),
+            at(motion.from.1, motion.to.1),
+        );
+        self.motion = Some(motion);
+    }
+
+    /// The camera's top-left corner on the map for a hero-following camera
+    /// at `followed`: shifted by the offset, or by it from where the lock
+    /// pinned the camera.
+    pub fn camera(&mut self, followed: (f32, f32)) -> (f32, f32) {
+        #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+        let (base, (dx, dy)) = {
+            let base = if self.locked {
+                let (x, y) = *self
+                    .anchor
+                    .get_or_insert((followed.0.round() as i32, followed.1.round() as i32));
+                (x as f32, y as f32)
+            } else {
+                self.anchor = None;
+                followed
+            };
+            (base, (self.offset.0 as f32, self.offset.1 as f32))
+        };
+        (base.0 + dx, base.1 + dy)
+    }
+}
+
+/// The top-left corner of a `screen`-sized view centered on `target` (pixels
+/// on the map), kept inside a map of `map` pixels, or centered on an axis
+/// where the map is smaller than the screen.
+pub fn follow_camera(target: (f32, f32), screen: (i32, i32), map: (i32, i32)) -> (f32, f32) {
+    #[allow(clippy::cast_precision_loss)]
+    let axis = |target: f32, screen: i32, map: i32| {
+        let (screen, map) = (screen as f32, map as f32);
+        if map <= screen {
+            -(screen - map) / 2.0
+        } else {
+            (target - screen / 2.0).clamp(0.0, map - screen)
+        }
+    };
+    (
+        axis(target.0, screen.0, map.0),
+        axis(target.1, screen.1, map.1),
+    )
+}
+
 /// `to - (to - from) × remaining / total`, truncated; `to` when `total` is 0.
 fn eased(to: i32, from: i32, remaining: i32, total: i32) -> i32 {
     if total == 0 {
@@ -400,6 +557,114 @@ fn low16(value: i32) -> i16 {
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+
+    fn scrolled(frames: usize, scroll: &mut ScreenScroll) -> Vec<(i32, i32)> {
+        (0..frames)
+            .map(|_| {
+                scroll.tick();
+                scroll.offset()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn instant_scrolls_add_at_once() {
+        let mut scroll = ScreenScroll::default();
+        scroll.scroll_by(32, -16, SCROLL_INSTANT);
+        assert_eq!((scroll.offset(), scroll.is_moving()), ((32, -16), false));
+        // Zero distance is instant at any speed.
+        scroll.scroll_by(0, 0, 1);
+        assert!(!scroll.is_moving());
+        // They add up.
+        scroll.scroll_by(-2, 6, SCROLL_INSTANT);
+        assert_eq!(scroll.offset(), (30, -10));
+    }
+
+    #[test]
+    fn timed_scrolls_move_by_two_to_the_speed_less_one_pixels_a_frame() {
+        // Speed 2: 2 px a frame, so 6 px take 3 frames.
+        let mut scroll = ScreenScroll::default();
+        scroll.scroll_by(0, 6, 2);
+        assert!(scroll.is_moving());
+        assert_eq!(scrolled(3, &mut scroll), [(0, 2), (0, 4), (0, 6)]);
+        assert!(!scroll.is_moving());
+        // Speed 0: half a pixel a frame, 2 frames a pixel.
+        let mut slow = ScreenScroll::default();
+        slow.scroll_by(-3, 1, 0);
+        let path = scrolled(6, &mut slow);
+        assert_eq!(path.last(), Some(&(-3, 1)));
+        assert!(!slow.is_moving());
+        assert_eq!(path[1], (-1, 0), "the longer axis sets the pace");
+        // The distance is that of the longer axis; even a pixel takes a frame.
+        let mut one = ScreenScroll::default();
+        one.scroll_by(1, 0, 7);
+        assert!(one.is_moving());
+        assert_eq!(scrolled(1, &mut one), [(1, 0)]);
+    }
+
+    #[test]
+    fn a_scroll_started_midway_adds_to_the_target() {
+        let mut scroll = ScreenScroll::default();
+        scroll.scroll_by(0, 8, 1);
+        scrolled(2, &mut scroll);
+        scroll.scroll_by(0, 4, SCROLL_INSTANT);
+        assert_eq!(scroll.offset(), (0, 12), "an instant add settles the move");
+        assert!(!scroll.is_moving());
+    }
+
+    #[test]
+    fn returning_to_the_hero_unlocks_and_eases_back() {
+        let mut scroll = ScreenScroll::default();
+        scroll.scroll_by(0, -8, SCROLL_INSTANT);
+        scroll.lock();
+        assert!(scroll.is_locked());
+        scroll.return_to_hero(2);
+        assert!(!scroll.is_locked());
+        assert_eq!(
+            scrolled(4, &mut scroll),
+            [(0, -6), (0, -4), (0, -2), (0, 0)]
+        );
+        scroll.scroll_by(5, 5, SCROLL_INSTANT);
+        scroll.return_to_hero(SCROLL_INSTANT);
+        assert_eq!(scroll.offset(), (0, 0));
+    }
+
+    #[test]
+    fn a_lock_pins_the_camera_where_it_was() {
+        let mut scroll = ScreenScroll::default();
+        scroll.scroll_by(10, 0, SCROLL_INSTANT);
+        assert_eq!(scroll.camera((100.0, 50.0)), (110.0, 50.0));
+        scroll.lock();
+        assert_eq!(scroll.camera((100.0, 50.0)), (110.0, 50.0));
+        // The hero walks on: the camera stays.
+        assert_eq!(scroll.camera((140.0, 70.0)), (110.0, 50.0));
+        scroll.scroll_by(0, 4, SCROLL_INSTANT);
+        assert_eq!(scroll.camera((140.0, 70.0)), (110.0, 54.0));
+        scroll.unlock();
+        assert_eq!(scroll.camera((140.0, 70.0)), (150.0, 74.0));
+    }
+
+    #[test]
+    fn the_followed_camera_centers_small_maps_and_clamps_big_ones() {
+        // A 640 x 480 map under a 320 x 240 screen.
+        assert_eq!(
+            follow_camera((100.0, 100.0), (320, 240), (640, 480)),
+            (0.0, 0.0)
+        );
+        assert_eq!(
+            follow_camera((320.0, 240.0), (320, 240), (640, 480)),
+            (160.0, 120.0)
+        );
+        assert_eq!(
+            follow_camera((600.0, 470.0), (320, 240), (640, 480)),
+            (320.0, 240.0)
+        );
+        // A map smaller than the screen sits in the middle of it.
+        assert_eq!(
+            follow_camera((50.0, 50.0), (320, 240), (200, 100)),
+            (-60.0, -70.0)
+        );
+    }
 
     #[test]
     fn tone_and_flash_count_down_by_the_frame_step() {

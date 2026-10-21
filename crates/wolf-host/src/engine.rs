@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use wolf_core::event::UNKNOWN_MAP_ID;
 use wolf_core::interpreter::TRANSFER_TARGET_HERO;
+use wolf_core::map_edit::TileGrid;
 use wolf_core::picture::{Metrics, PictureMetrics, PictureSource};
 use wolf_core::system_info::{
     CHOICE_MARGIN_VERSION, SYSTEM_BASE_FONT_SIZE, SYSTEM_CHOICE_MARGIN_X, SYSTEM_CHOICE_MARGIN_Y,
@@ -15,10 +16,10 @@ use wolf_core::system_info::{
     SYSTEM_MESSAGE_WINDOW_Y, SYSTEM_SHOW_CHOICE_WINDOW,
 };
 use wolf_core::{
-    AudioEngine, AudioMixer, Direction, EventRunner, ExpandedText, HalfPoint, InlineImage,
-    InputSnapshot, InterpreterSignal, MapCollision, NullAudio, Player, SYSTEM_WINDOW_ACTIVE,
-    SaveFiles, Saves, ScreenCapture, StepUnit, StringHost, StringServices, SystemInfo,
-    TextInputAnswer, TextSpan, UnsupportedCommand,
+    AudioEngine, AudioMixer, AudioRequest, BgmChange, Direction, EventRunner, ExpandedText,
+    HalfPoint, InlineImage, InputSnapshot, InterpreterSignal, MapCollision, NullAudio, Player,
+    SYSTEM_WINDOW_ACTIVE, SaveFiles, Saves, ScreenCapture, StepUnit, StringHost, StringServices,
+    SystemInfo, TextInputAnswer, TextSpan, UnsupportedCommand,
 };
 use wolf_parsers::{WolfMap, WolfTileSet};
 use wolf_render::{
@@ -253,10 +254,21 @@ pub struct EngineHost {
     pub fonts: Rc<RefCell<FontEngine>>,
     /// The font families `Game.dat` names, by slot.
     font_names: [String; FONT_SLOTS],
+    /// Where and on which map a new game begins, and the system variables
+    /// it starts with, for command 174.
+    start: GameStart,
     /// The fonts of the game's `Data` folder, and the host's once a front
     /// end asks for them ([`Self::use_system_fonts`]).
     game_fonts: FontLibrary,
     system_fonts: Option<FontLibrary>,
+}
+
+/// What returning to the title (command 174) restores.
+#[derive(Debug, Clone)]
+struct GameStart {
+    map_id: Option<u32>,
+    at: (i32, i32),
+    system_info: SystemInfo,
 }
 
 impl EngineHost {
@@ -309,6 +321,11 @@ impl EngineHost {
             ui_scale: 1,
             presentation: FrameBuffer::new(0, 0),
             font_names: loaded.fonts.names,
+            start: GameStart {
+                map_id: loaded.map_id,
+                at: loaded.player_start,
+                system_info: loaded.system_info,
+            },
             game_fonts: FontLibrary::new(),
             system_fonts: None,
         };
@@ -407,10 +424,13 @@ impl EngineHost {
                     self.player.facing = facing;
                 }
             }
+            // Command 174: back to the title.
+            Some(InterpreterSignal::ReturnToTitle) => self.return_to_title(),
             // Command 175: Game.exe sets its termination flag.
             Some(InterpreterSignal::ExitGame) => self.should_exit = true,
             _ => {}
         }
+        self.apply_map_chip_overwrites();
         self.answer_text_input();
         for sound in self.events.take_sounds() {
             self.mixer.play_sound(sound);
@@ -437,6 +457,56 @@ impl EngineHost {
         self.choice_fade.step(choosing, show_window);
         self.continue_icon.step(self.window_skin.pause_frames);
         self.update_camera();
+    }
+
+    /// Restarts the game as it began (command 174): events, variables,
+    /// party and screen effects are reset, the music stops, and the hero is
+    /// back where a new game starts, facing down. The system variables are
+    /// those `Game.dat` gave.
+    pub fn return_to_title(&mut self) {
+        self.events.reset_game();
+        let info = self.start.system_info;
+        let variables = &mut self.events.world.variables;
+        info.apply(variables);
+        info.apply_window_defaults(variables);
+        self.frozen_frame = None;
+        self.text_entry = None;
+        self.mixer.request(
+            self.audio.as_ref(),
+            AudioRequest::Bgm(BgmChange::Stop { fade: 0 }),
+        );
+        let (x, y) = self.start.at;
+        match self.start.map_id {
+            Some(map_id) if self.events.map_id != map_id => {
+                if let Err(error) = self.transfer(map_id, x, y) {
+                    (self.warn)(&format!("return to title skipped: {error:?}"));
+                }
+            }
+            _ => {
+                self.player.warp_to(HalfPoint::of_tile(x, y));
+                self.events.reset_actors(&self.map.events);
+            }
+        }
+        self.events.map_id = self.start.map_id.unwrap_or(UNKNOWN_MAP_ID);
+        self.player.facing = Direction::Down;
+        self.update_camera();
+    }
+
+    /// Writes the rectangles command 242 overwrote into the map, and
+    /// reconnects the autotiles around them.
+    fn apply_map_chip_overwrites(&mut self) {
+        let overwrites = std::mem::take(&mut self.events.world.map_chip_overwrites);
+        if overwrites.is_empty() {
+            return;
+        }
+        let mut grid = TileGrid {
+            tiles: &mut self.map.tiles,
+            width: i32::try_from(self.map.width).unwrap_or(i32::MAX),
+            height: i32::try_from(self.map.height).unwrap_or(i32::MAX),
+        };
+        for overwrite in &overwrites {
+            grid.overwrite(overwrite);
+        }
     }
 
     /// `command` with where it is: the common event's name, or the map
@@ -773,7 +843,7 @@ impl EngineHost {
             base_texture,
             autotile_textures,
             event_textures,
-        } = AssetLoader::load_map_assets(files, &map, &mut Vec::new());
+        } = AssetLoader::load_map_assets(files, &map, self.tile_size, &mut Vec::new());
         self.map = map;
         self.tileset = tileset;
         self.base_texture = base_texture;
@@ -1138,6 +1208,14 @@ impl EngineHost {
             self.map.width as f32 * tile,
             self.map.height as f32 * tile,
         );
+        // The scroll of command 281 moves it, or a lock pins it.
+        let (x, y) = self
+            .events
+            .world
+            .screen_scroll
+            .camera((self.camera.x, self.camera.y));
+        self.camera.x = x;
+        self.camera.y = y;
     }
 }
 
@@ -1165,6 +1243,85 @@ mod tests {
             (320, 240)
         );
         assert_eq!(host.transfer(0, 1, 1), Err(TransferError::NoDataDirectory));
+    }
+
+    #[test]
+    fn map_chip_overwrites_reach_the_map_and_reconnect_autotiles() {
+        // command 242 queues rectangles; the host writes them into
+        // its map, where collision and drawing read them.
+        use wolf_core::map_edit::ChipOverwrite;
+        let mut host = EngineHost::new(AssetLoader::load_from(None));
+        let (w, h) = (host.map.width as usize, host.map.height as usize);
+        let at = |layer: usize, x: usize, y: usize| (layer * h + y) * w + x;
+        for y in 3..=5 {
+            for x in 3..=5 {
+                host.map.tiles[at(1, x, y)] = 304_444;
+            }
+        }
+        host.events.world.map_chip_overwrites.push(ChipOverwrite {
+            layer: 1,
+            x: 5,
+            y: 4,
+            width: 1,
+            height: 1,
+            tile: 7,
+        });
+        host.step();
+        assert_eq!(host.map.tiles[at(1, 5, 4)], 7);
+        assert_eq!(
+            host.map.tiles[at(1, 4, 4)],
+            304_141,
+            "an edge faces the gap"
+        );
+        assert!(host.events.world.map_chip_overwrites.is_empty());
+    }
+
+    #[test]
+    fn the_camera_follows_the_screen_scroll() {
+        use wolf_core::screen::SCROLL_INSTANT;
+        let mut host = EngineHost::new(AssetLoader::load_from(None));
+        host.step();
+        let still = (host.camera.x, host.camera.y);
+        host.events
+            .world
+            .screen_scroll
+            .scroll_by(16, 8, SCROLL_INSTANT);
+        host.step();
+        assert_eq!(
+            (host.camera.x, host.camera.y),
+            (still.0 + 16.0, still.1 + 8.0)
+        );
+        // A lock keeps it there while the hero walks.
+        host.events.world.screen_scroll.lock();
+        host.step();
+        let locked = (host.camera.x, host.camera.y);
+        host.player.warp_to(HalfPoint::of_tile(15, 10));
+        host.step();
+        assert_eq!((host.camera.x, host.camera.y), locked);
+    }
+
+    #[test]
+    fn returning_to_the_title_restarts_the_game_state() {
+        //(command 174): variables, pictures, the party and the
+        // screen are reset, the hero goes back to the start; the system
+        // variables stay.
+        let mut host = EngineHost::new(AssetLoader::load_from(None));
+        let tile_size_variable = host.system_var(118);
+        host.events.world.variables.globals.insert(5, 9);
+        host.events.world.party.insert(1, "CharaChip/Other.png");
+        host.events.world.screen_tone.change([200, 100, 100], 0);
+        host.events
+            .world
+            .screen_scroll
+            .scroll_by(16, 16, wolf_core::screen::SCROLL_INSTANT);
+        host.player.warp_to(HalfPoint::of_tile(3, 3));
+        host.return_to_title();
+        assert_eq!(host.events.world.variables.globals.get(&5), None);
+        assert_eq!(host.events.world.party, wolf_core::party::Party::default());
+        assert!(host.events.world.screen_tone.is_neutral());
+        assert_eq!(host.events.world.screen_scroll.offset(), (0, 0));
+        assert_eq!(host.system_var(118), tile_size_variable);
+        assert_eq!((host.player.tile_x, host.player.tile_y), (10, 7));
     }
 
     #[test]

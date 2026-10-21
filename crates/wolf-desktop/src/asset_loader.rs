@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use wolf_host::{AssetLoader, GameFiles, LoadedGame};
+use wolf_host::{AssetLoader, GameFiles, LoadedGame, resolve_ignoring_case};
 
 /// Environment variable naming the data directory.
 pub const DATA_DIR_ENV: &str = "EASYWOLF_DATA_DIR";
@@ -61,14 +61,22 @@ impl DirFiles {
 }
 
 impl GameFiles for DirFiles {
+    /// The file, or the one whose path differs only in case: the game's
+    /// names come from a case-insensitive Windows disk.
     fn read(&self, path: &str) -> Option<Vec<u8>> {
-        std::fs::read(self.root.join(path)).ok()
+        std::fs::read(self.root.join(path))
+            .ok()
+            .or_else(|| std::fs::read(resolve_ignoring_case(&self.root, path)?).ok())
     }
 
     /// Sorted, so the choice among them is deterministic (`read_dir` order
     /// is not).
     fn list(&self, dir: &str) -> Vec<String> {
-        let mut entries: Vec<String> = std::fs::read_dir(self.root.join(dir))
+        let folder = Some(self.root.join(dir))
+            .filter(|folder| folder.is_dir())
+            .or_else(|| resolve_ignoring_case(&self.root, dir));
+        let mut entries: Vec<String> = folder
+            .and_then(|folder| std::fs::read_dir(folder).ok())
             .into_iter()
             .flatten()
             .flatten()
@@ -115,6 +123,18 @@ mod tests {
         assert!(root.iter().all(|path| !path.starts_with('/')));
         assert!(files.read("BasicData/Game.dat").is_some());
         assert_eq!(files.read("BasicData/Missing.dat"), None);
+    }
+
+    #[test]
+    fn files_and_folders_are_found_ignoring_case() {
+        let root = std::env::temp_dir().join(format!("easywolf-dirfiles-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("Systemfile")).unwrap();
+        std::fs::write(root.join("Systemfile/Title.PNG"), b"png").unwrap();
+        let files = DirFiles::new(&root);
+        assert_eq!(files.read("SystemFile/title.png"), Some(b"png".to_vec()));
+        assert_eq!(files.list("SystemFile"), ["SystemFile/Title.PNG"]);
+        assert_eq!(files.read("SystemFile/other.png"), None);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
@@ -297,7 +317,7 @@ mod tests {
         // Map 1's assets: its tileset image and the sheets of its NPCs.
         let map = AssetLoader::load_map_by_id(&DirFiles::new(&dir), 1).unwrap();
         let mut synthetic = Vec::new();
-        let assets = AssetLoader::load_map_assets(&DirFiles::new(&dir), &map, &mut synthetic);
+        let assets = AssetLoader::load_map_assets(&DirFiles::new(&dir), &map, 16, &mut synthetic);
         assert!(synthetic.is_empty(), "{synthetic:?}");
         assert_eq!(assets.event_textures.len(), 15);
         assert!(

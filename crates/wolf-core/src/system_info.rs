@@ -36,6 +36,11 @@ pub const GAME_EXE_VERSION: i32 = 369;
 /// System variable 111 "Window Active? (1: Yes)", which the host keeps up
 /// to date.
 pub const SYSTEM_WINDOW_ACTIVE: u32 = 111;
+/// 116 / 117 / 118: the screen's width and height and the tile size, in
+/// pixels ([`SystemInfo::apply`]).
+pub const SYSTEM_SCREEN_WIDTH: u32 = 116;
+pub const SYSTEM_SCREEN_HEIGHT: u32 = 117;
+pub const SYSTEM_TILE_SIZE: u32 = 118;
 
 /// System variable 125 "Font Thickness (1-10)": the
 /// `Thick` every text window hands `DxLib`, which Windows sees as a font
@@ -277,10 +282,13 @@ impl SystemInfo {
                 .map_or(default, |&w| i32::from(w.cast_signed()))
         };
         let setting = |index: usize| game.settings_bytes.get(index).copied();
+        // Without the resolution words (v2.0x) the parser's tile-size
+        // derivation stands in.
+        let resolution = |pixels: u32| i32::try_from(pixels).unwrap_or(i32::MAX);
         Self {
             adjusted_version: word(WORD_ADJUSTED_VERSION, defaults.adjusted_version),
-            screen_width: word(WORD_SCREEN_WIDTH, defaults.screen_width),
-            screen_height: word(WORD_SCREEN_HEIGHT, defaults.screen_height),
+            screen_width: word(WORD_SCREEN_WIDTH, resolution(game.resolution_width)),
+            screen_height: word(WORD_SCREEN_HEIGHT, resolution(game.resolution_height)),
             tile_size: setting(SETTING_TILE_SIZE)
                 .map_or(defaults.tile_size, |b| i32::from(b.cast_signed())),
             movement_unit: setting(SETTING_MOVEMENT_UNIT)
@@ -314,9 +322,9 @@ impl SystemInfo {
             (112, i32::from(self.test_play)),
             (114, self.adjusted_version),
             (115, self.game_exe_version),
-            (116, self.screen_width),
-            (117, self.screen_height),
-            (118, self.tile_size),
+            (SYSTEM_SCREEN_WIDTH, self.screen_width),
+            (SYSTEM_SCREEN_HEIGHT, self.screen_height),
+            (SYSTEM_TILE_SIZE, self.tile_size),
             (119, self.resolution_multiplier),
             (SYSTEM_MOVEMENT_UNIT, self.movement_unit),
             (SYSTEM_CHOICE_SEPARATION, self.choice_separation),
@@ -446,6 +454,7 @@ mod tests {
             settings_bytes: settings,
             fps: 60,
             base_font_size: 16,
+            tile_size: 16,
             title: Default::default(),
             magic_string: Default::default(),
             decrypt_key: Vec::new(),
@@ -681,9 +690,20 @@ mod tests {
     fn short_game_dat_keeps_game_exe_defaults() {
         let info = SystemInfo::from_game_dat(&game_dat(Vec::new(), vec![0; 16]));
         assert_eq!(info.adjusted_version, 0);
-        assert_eq!((info.screen_width, info.screen_height), (640, 480));
+        assert_eq!((info.screen_width, info.screen_height), (320, 240));
         assert_eq!(info.tile_size, 32);
         assert_eq!((info.movement_unit, info.hero_full_hitbox), (0, false));
+    }
+
+    #[test]
+    fn v2_game_dat_screen_comes_from_the_parsers_tile_size_fallback() {
+        // v2.0x files have no resolution words; the parser derives the screen
+        // from the tile size and the system variables follow.
+        let mut game = game_dat(vec![40], vec![0; 16]);
+        (game.resolution_width, game.resolution_height) = (800, 600);
+        let info = SystemInfo::from_game_dat(&game);
+        assert_eq!((info.screen_width, info.screen_height), (800, 600));
+        assert_eq!(info.tile_size, 40);
     }
 
     #[test]

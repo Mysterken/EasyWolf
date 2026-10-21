@@ -14,6 +14,7 @@ pub mod input;
 pub mod interpreter;
 pub mod key_input;
 pub mod key_permissions;
+pub mod map_edit;
 pub mod map_info;
 pub mod message;
 pub mod parallel;

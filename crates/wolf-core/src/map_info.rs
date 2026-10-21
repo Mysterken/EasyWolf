@@ -68,6 +68,14 @@ pub struct CharacterInfo {
     pub direction: u8,
     /// `None` for a party character (the hero, set).
     pub event: Option<EventInfo>,
+    /// How far a jump or route command 58 lifts the drawn character, in
+    /// pixels.
+    pub lift: i32,
+    /// The shadow sprite number: the active page's, -1 for none (255), 0
+    /// for the hero and a map event with no page.
+    pub shadow: i32,
+    /// The tag number of the tiles at the character's feet, 0 for none.
+    pub tile_tag: i32,
 }
 
 /// The map and its characters, as command 124 reads them.
@@ -80,6 +88,11 @@ pub struct MapInfo {
     pub hero: CharacterInfo,
     /// The map events, in map order.
     pub events: Vec<CharacterInfo>,
+    /// Pixels per tile, for the screen position fields.
+    pub tile_size: i32,
+    /// The screen's top-left corner on the map, in pixels (the camera,
+    /// scroll included).
+    pub camera: (i32, i32),
 }
 
 /// Who `id` names in command 124's character form.
@@ -119,6 +132,9 @@ impl MapInfo {
     ///   the map's size), likewise Y;
     /// - `2` / `3`: `(position + 2·width) % (2·width)`;
     /// - `5`: the direction;
+    /// - `6` / `7`: the middle of the tile and its bottom edge less the
+    ///   lift, on the screen;
+    /// - `8` / `9`: the shadow sprite and the tile tag at the feet;
     /// - `10`: a map event's ID;
     /// - `12`: a map event's page + 1, 0 when none holds;
     /// - `13`: a map event's trigger, -1 when no page holds (adjusted
@@ -128,21 +144,45 @@ impl MapInfo {
     /// - fields above 30 (and below 0) read 0.
     ///
     /// `None` (not answered) for the others, which need state the core does
-    /// not keep (screen position, shadow, tile tags, the jump height,
-    /// animation, movement flags), and for the hero's event ID.
+    /// not keep (the jump height, animation, movement flags), and for the
+    /// hero's event ID.
     pub fn character_field(&self, character: &CharacterInfo, field: i32) -> Option<i32> {
         use character_field::{
             ACTIVE_PAGE, DIRECTION, EVENT_ID, LAST, PRECISE_X, PRECISE_Y, RANGE_X, RANGE_Y,
-            RUN_TYPE, X, Y,
+            RUN_TYPE, SCREEN_X, SCREEN_Y, SHADOW, TILE_TAG, X, Y,
         };
         let (width, height) = self.size;
         let HalfPoint { x, y } = character.position;
         let event = character.event.as_ref();
+        // A map with no size (a bare snapshot) wraps nothing; Game.exe's
+        // `idiv` would trap on it.
+        let unsized_map = self.size == (0, 0);
         Some(match field {
+            X | Y | PRECISE_X | PRECISE_Y if unsized_map => match field {
+                X => x / 2,
+                Y => y / 2,
+                PRECISE_X => x,
+                _ => y,
+            },
             X => wrap(x / 2, width)?,
             Y => wrap(y / 2, height)?,
             PRECISE_X => wrap(x, width.wrapping_mul(2))?,
             PRECISE_Y => wrap(y, height.wrapping_mul(2))?,
+            // The middle of the character's tile, and its bottom edge less
+            // the lift, on the screen.
+            SCREEN_X => {
+                let tile = self.tile_size;
+                x.wrapping_mul(tile)
+                    .wrapping_sub(self.camera.0.wrapping_mul(2))
+                    .wrapping_add(tile)
+                    / 2
+            }
+            SCREEN_Y => {
+                let tile = self.tile_size;
+                bottom_edge(y, tile, self.camera.1).wrapping_sub(character.lift)
+            }
+            SHADOW => character.shadow,
+            TILE_TAG => character.tile_tag,
             DIRECTION => i32::from(character.direction),
             EVENT_ID => i32::try_from(event?.id).unwrap_or(-1),
             // An erased event reads -1 (adjusted version 321 or more).
@@ -159,6 +199,14 @@ impl MapInfo {
             _ => return None,
         })
     }
+}
+
+/// The bottom edge of the tile row at half-tile `y`, relative to the screen.
+fn bottom_edge(y: i32, tile: i32, camera_y: i32) -> i32 {
+    y.wrapping_mul(tile)
+        .wrapping_sub(camera_y.wrapping_mul(2))
+        .wrapping_add(tile.wrapping_mul(2))
+        / 2
 }
 
 /// `(value + size) % size` with Game.exe's 32-bit `idiv`; `None` for an
@@ -188,6 +236,7 @@ mod tests {
                 range: (1, 3),
                 erased: false,
             }),
+            ..CharacterInfo::default()
         }
     }
 
@@ -199,8 +248,10 @@ mod tests {
                 position: HalfPoint::of_tile(7, 11),
                 direction: 8,
                 event: None,
+                ..CharacterInfo::default()
             },
             events: vec![event(4, 10, 6, Some(1)), event(9, 3, 7, None)],
+            ..MapInfo::default()
         }
     }
 
@@ -259,8 +310,8 @@ mod tests {
         );
         // Beyond the switch: 0; unconfirmed state: not answered.
         assert_eq!(
-            [31, -1, 4, 6, 17].map(|f| read(hero, f)),
-            [Some(0), Some(0), None, None, None]
+            [31, -1, 4, 17].map(|f| read(hero, f)),
+            [Some(0), Some(0), None, None]
         );
     }
 
@@ -273,7 +324,44 @@ mod tests {
             [0, 1, 2, 3].map(|f| map.character_field(&hero, f)),
             [Some(19), Some(0), Some(38), Some(1)]
         );
+        // Without a size (a bare map in a unit test) the coordinates are
+        // read as they stand, where the map's size would have wrapped them.
         map.size = (0, 0);
-        assert_eq!(map.character_field(&hero, 0), None);
+        assert_eq!(
+            [0, 1, 2, 3].map(|f| map.character_field(&hero, f)),
+            [Some(-1), Some(15), Some(-2), Some(31)]
+        );
+    }
+
+    #[test]
+    fn screen_position_follows_the_camera_and_the_lift() {
+        //: the middle of the character's
+        // tile and its bottom edge, relative to the screen, minus the lift.
+        let mut map = map();
+        map.tile_size = 16;
+        map.camera = (32, 16);
+        let mut hero = map.hero;
+        // Tile (7, 11): x 112..128, y 176..192.
+        assert_eq!(map.character_field(&hero, 6), Some(120 - 32));
+        assert_eq!(map.character_field(&hero, 7), Some(192 - 16));
+        hero.lift = 3;
+        assert_eq!(map.character_field(&hero, 7), Some(192 - 16 - 3));
+        // A half-tile step right moves it 8 pixels.
+        hero.position.x += 1;
+        assert_eq!(map.character_field(&hero, 6), Some(120 - 32 + 8));
+    }
+
+    #[test]
+    fn shadow_and_tile_tag_are_read_from_the_character() {
+        let map = map();
+        let character = CharacterInfo {
+            shadow: -1,
+            tile_tag: 7,
+            ..map.hero
+        };
+        assert_eq!(map.character_field(&character, 8), Some(-1));
+        assert_eq!(map.character_field(&character, 9), Some(7));
+        assert_eq!(map.character_field(&map.hero, 8), Some(0));
+        assert_eq!(map.character_field(&map.hero, 9), Some(0));
     }
 }

@@ -19,6 +19,7 @@ use binrw::{BinRead, Endian};
 
 use crate::bounded::{read_count, read_lz4_envelope};
 use crate::error::{ParserError, ParserResult};
+use crate::legacy_cipher::{deobfuscate, plain_header};
 use crate::text::{WolfEncoding, WolfString};
 
 pub const DATABASE_MODE_UTF8_BYTE: u8 = 0x55;
@@ -204,6 +205,9 @@ pub struct WolfDatabaseDat {
 
 impl WolfDatabaseDat {
     pub fn from_bytes(bytes: &[u8]) -> ParserResult<Self> {
+        if let Some(plain) = deobfuscate(bytes, [0, 3, 9], plain_header(DAT_MAGIC)) {
+            return Self::from_reader(&mut Cursor::new(plain));
+        }
         let mut cursor = Cursor::new(bytes);
         Self::from_reader(&mut cursor)
     }

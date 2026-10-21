@@ -6,7 +6,7 @@
 use std::path::{Component, Path, PathBuf};
 
 use wolf_core::{SaveFiles, StringHost};
-use wolf_host::GameFiles;
+use wolf_host::{GameFiles, resolve_ignoring_case};
 
 /// Folders probed for a sideloaded game's `Data` folder, after the app's own
 /// external files folder. Both need the user to have granted storage access.
@@ -66,14 +66,22 @@ impl DirFiles {
 }
 
 impl GameFiles for DirFiles {
+    /// The file, or the one whose path differs only in case: the game's
+    /// names come from a case-insensitive Windows disk.
     fn read(&self, path: &str) -> Option<Vec<u8>> {
-        std::fs::read(self.root.join(path)).ok()
+        std::fs::read(self.root.join(path))
+            .ok()
+            .or_else(|| std::fs::read(resolve_ignoring_case(&self.root, path)?).ok())
     }
 
     /// Sorted, so the choice among them is deterministic (`read_dir` order
     /// is not).
     fn list(&self, dir: &str) -> Vec<String> {
-        let mut entries: Vec<String> = std::fs::read_dir(self.root.join(dir))
+        let folder = Some(self.root.join(dir))
+            .filter(|folder| folder.is_dir())
+            .or_else(|| resolve_ignoring_case(&self.root, dir));
+        let mut entries: Vec<String> = folder
+            .and_then(|folder| std::fs::read_dir(folder).ok())
             .into_iter()
             .flatten()
             .flatten()
@@ -252,6 +260,17 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn files_and_folders_are_found_ignoring_case() {
+        let temp = TempDir::new();
+        std::fs::create_dir_all(temp.0.join("Systemfile")).unwrap();
+        std::fs::write(temp.0.join("Systemfile/Title.PNG"), b"png").unwrap();
+        let files = DirFiles::new(&temp.0);
+        assert_eq!(files.read("SystemFile/title.png"), Some(b"png".to_vec()));
+        assert_eq!(files.list("SystemFile"), ["SystemFile/Title.PNG"]);
+        assert_eq!(files.read("SystemFile/other.png"), None);
     }
 
     #[test]

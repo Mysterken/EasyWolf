@@ -2459,4 +2459,138 @@ mod tests {
         assert!(font_files_in(&dir.join("missing")).is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    /// a v2.x Wolf game (`.targets/mad_father`, WOLF v2.08, not checked in) booted
+    /// headless to its title screen; `None` without the game.
+    fn mad_father_title() -> Option<EngineHost> {
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.targets/mad_father/Data");
+        if !dir.is_dir() {
+            eprintln!("skipped: {} not found", dir.display());
+            return None;
+        }
+        let loaded = load_from(Some(&dir));
+        // Game.dat's tile size of 32 gives the 640 x 480 screen, and no
+        // asset is a stand-in.
+        assert_eq!(
+            (loaded.resolution_width, loaded.resolution_height),
+            (640, 480)
+        );
+        assert_eq!(loaded.tile_size, 32);
+        assert_eq!(loaded.synthetic, Vec::<&str>::new());
+        assert_eq!(loaded.title, "a v2.x Wolf game");
+        let mut host = desktop_host(loaded, Some(&dir));
+        for _ in 0..600 {
+            host.step();
+            if host.events.interpreter.choices().is_some() {
+                return Some(host);
+            }
+        }
+        panic!("the title screen offers no choices");
+    }
+
+    #[test]
+    fn mad_father_boots_to_its_title_screen() {
+        let Some(host) = mad_father_title() else {
+            return;
+        };
+        let pictures: Vec<_> = host
+            .events
+            .world
+            .pictures
+            .iter()
+            .filter_map(|(_, picture)| picture.source.file())
+            .collect();
+        assert_eq!(pictures, ["SystemFile/タイトル1.png"]);
+        let choices = host.events.interpreter.choices().unwrap();
+        assert_eq!(choices.options, ["NEW GAME", "CONTINUE", "GALLERY"]);
+        assert_eq!(host.events.map_id, 0);
+        assert_eq!(host.skipped, []);
+    }
+
+    /// Picks the title's NEW GAME, then the prologue choice at `row`, and
+    /// presses confirm every 20 ticks (the prologue waits for it) until
+    /// the hero stands on another map. Returns the host and the ticks run.
+    fn mad_father_new_game(row: usize) -> Option<(EngineHost, u32)> {
+        let mut host = mad_father_title()?;
+        press_action(&mut host);
+        for _ in 0..600 {
+            if host
+                .events
+                .interpreter
+                .choices()
+                .is_some_and(|c| c.options.len() == 2)
+            {
+                break;
+            }
+            host.step();
+        }
+        for _ in 0..row {
+            host.input = InputSnapshot {
+                down: true,
+                ..InputSnapshot::default()
+            };
+            host.step();
+            host.input = InputSnapshot::default();
+            host.step();
+        }
+        let options = host.events.interpreter.choices().unwrap().options.clone();
+        assert_eq!(options, ["View the prologue", "Skip prologue"]);
+        press_action(&mut host);
+        for tick in 0..5000 {
+            if host.events.message().is_some() {
+                type_out(&mut host);
+                press_action(&mut host);
+            } else if tick % 20 == 0 {
+                press_action(&mut host);
+            } else {
+                host.step();
+            }
+            if host.events.map_id != 0 {
+                return Some((host, tick));
+            }
+        }
+        panic!("the new game never left the title map");
+    }
+
+    #[test]
+    fn mad_father_new_game_plays_the_prologue_into_the_game() {
+        let Some((mut host, _)) = mad_father_new_game(0) else {
+            return;
+        };
+        // The cutscene on map 1 walks the hero through blocked
+        // tiles (route command 38), speaks, and hands the hero over.
+        let mut ticks = 0;
+        while host.events.is_busy() && ticks < 30000 {
+            if host.events.message().is_some() {
+                type_out(&mut host);
+            }
+            if ticks % 20 == 0 {
+                press_action(&mut host);
+            } else {
+                host.step();
+            }
+            ticks += 1;
+        }
+        assert!(!host.events.is_busy(), "{:?}", host.events.message());
+        // Both ways in end in the house on map 3, the hero free.
+        assert_eq!(host.events.map_id, 3);
+        assert_eq!(host.skipped, []);
+    }
+
+    #[test]
+    fn mad_father_skipping_the_prologue_enters_the_house() {
+        let Some((mut host, _)) = mad_father_new_game(1) else {
+            return;
+        };
+        for _ in 0..300 {
+            host.step();
+        }
+        assert_eq!(host.events.map_id, 3);
+        assert_eq!((host.player.tile_x, host.player.tile_y), (9, 9));
+        assert!(!host.events.is_busy());
+        // Command 270 swapped the hero's sheet (`[2, 1]`).
+        assert!(host.events.world.party.leader().starts_with("CharaChip/"));
+        assert_eq!(host.skipped, []);
+    }
 }

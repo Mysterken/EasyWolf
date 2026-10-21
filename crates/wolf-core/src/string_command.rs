@@ -153,6 +153,13 @@ impl TextInput {
         self.answer = None;
     }
 
+    /// Drops the open input and any answer: the event waiting on it is gone.
+    pub(crate) fn close(&mut self) {
+        self.request = None;
+        self.answer = None;
+        self.typed.clear();
+    }
+
     /// The host's answer, closing the input; `None` while it has not
     /// answered.
     pub(crate) fn take_answer(&mut self) -> Option<TextInputAnswer> {

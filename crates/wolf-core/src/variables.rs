@@ -63,8 +63,11 @@ const CHARACTER_BASE: i32 = 9_180_000;
 const CHARACTER_SPAN: i32 = 100;
 /// Fields per character in the character range.
 const CHARACTER_FIELDS: usize = 10;
-/// Width of the normal, string and system ranges.
+/// Width of the string and system ranges.
 const RANGE_SPAN: i32 = 100_000;
+/// Width of the normal-variable range: the normal variables plus spare
+/// variables 1..9, which Game.exe reads as plain integers.
+const NORMAL_SPAN: i32 = 1_000_000;
 
 /// A decoded variable reference.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -107,7 +110,7 @@ impl VarRef {
         if let Some(n) = offset(COMMON_SELF_BASE, common_span) {
             return Self::CommonSelf(n as usize);
         }
-        if let Some(n) = offset(NORMAL_BASE, RANGE_SPAN) {
+        if let Some(n) = offset(NORMAL_BASE, NORMAL_SPAN) {
             return Self::Normal(n);
         }
         if let Some(n) = offset(STRING_BASE, RANGE_SPAN) {
@@ -521,6 +524,9 @@ mod tests {
         assert_eq!(VarRef::decode(1_100_010), VarRef::Unsupported(1_100_010));
         assert_eq!(VarRef::decode(2_000_000), VarRef::Normal(0));
         assert_eq!(VarRef::decode(2_099_999), VarRef::Normal(99_999));
+        // Spare variables 1..9 are plain integers too.
+        assert_eq!(VarRef::decode(2_100_000), VarRef::Normal(100_000));
+        assert_eq!(VarRef::decode(2_999_999), VarRef::Normal(999_999));
         assert_eq!(VarRef::decode(3_000_000), VarRef::String(0));
         assert_eq!(VarRef::decode(9_000_002), VarRef::System(2));
         assert_eq!(VarRef::decode(9_900_033), VarRef::SystemString(33));
@@ -541,7 +547,7 @@ mod tests {
                 field: 8
             }
         );
-        for raw in [1_000_000, 1_600_100, 2_100_000, 9_180_100, i32::MAX] {
+        for raw in [1_000_000, 1_600_100, 9_180_100, i32::MAX] {
             assert_eq!(VarRef::decode(raw), VarRef::Unsupported(raw));
         }
     }
