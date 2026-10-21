@@ -394,12 +394,20 @@ impl GameFiles for DirFiles {
 pub fn open_dir_files(data_dir: &Path) -> Rc<dyn GameFiles> {
     let mut files = FallbackFiles::new();
     files.push(Rc::new(DirFiles::new(data_dir)));
-    let mut archives: Vec<PathBuf> = std::fs::read_dir(data_dir)
+    push_dir_archives(&mut files, data_dir, |_| true);
+    Rc::new(files)
+}
+
+/// Mounts onto `files` each `*.wolf` archive directly in `dir` (sorted by
+/// path) that `keep` accepts, skipping unreadable ones with a warning.
+#[cfg(not(target_arch = "wasm32"))]
+fn push_dir_archives(files: &mut FallbackFiles, dir: &Path, keep: impl Fn(&Path) -> bool) {
+    let mut archives: Vec<PathBuf> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
         .map(|entry| entry.path())
-        .filter(|path| path.to_str().is_some_and(is_archive_name))
+        .filter(|path| path.to_str().is_some_and(is_archive_name) && keep(path))
         .collect();
     archives.sort();
     for path in archives {
@@ -412,11 +420,13 @@ pub fn open_dir_files(data_dir: &Path) -> Rc<dyn GameFiles> {
             Err(error) => eprintln!("skipped archive {}: {error}", path.display()),
         }
     }
-    Rc::new(files)
 }
 
-/// The `.wolf` archive file `archive` alone, mounted as the root of the
-/// `Data` tree whatever its name. `None` if it cannot be read as an archive.
+/// The `.wolf` archive file `archive` as the `Data` tree. A file named
+/// `Data.wolf` (ignoring case) is the root, with the `*.wolf` archives beside
+/// it mounted below as [`open_dir_files`] does (`SE.wolf` is `SE/…`), but no
+/// loose files. Any other archive is mounted alone as the root, whatever its
+/// name. `None` if the archive cannot be read.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn open_archive_files(archive: &Path) -> Option<Rc<dyn GameFiles>> {
     let mounted = std::fs::read(archive)
@@ -425,13 +435,31 @@ pub fn open_archive_files(archive: &Path) -> Option<Rc<dyn GameFiles>> {
             let parsed = WolfArchive::open(&bytes).map_err(|error| error.to_string())?;
             Ok(WolfArchiveFiles::new(parsed, Rc::new(bytes), None))
         });
-    match mounted {
-        Ok(files) => Some(Rc::new(files)),
+    let root = match mounted {
+        Ok(files) => files,
         Err(error) => {
             eprintln!("cannot read archive {}: {error}", archive.display());
-            None
+            return None;
         }
-    }
+    };
+    let is_data = archive
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case("Data.wolf"));
+    let Some(dir) = archive.parent().filter(|_| is_data) else {
+        return Some(Rc::new(root));
+    };
+    let dir = if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    };
+    let mut files = FallbackFiles::new();
+    files.push(Rc::new(root));
+    push_dir_archives(&mut files, dir, |path| {
+        path.file_name() != archive.file_name()
+    });
+    Some(Rc::new(files))
 }
 
 #[cfg(test)]
