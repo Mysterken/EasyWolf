@@ -277,7 +277,7 @@ fn mount_archive(name: &str, bytes: Vec<u8>) -> Result<WolfArchiveFiles, WolfArc
 }
 
 /// Whether `name` ends with `.wolf`, ignoring case.
-fn is_archive_name(name: &str) -> bool {
+pub fn is_archive_name(name: &str) -> bool {
     name.len() > ARCHIVE_EXTENSION.len()
         && name
             .get(name.len() - ARCHIVE_EXTENSION.len()..)
@@ -413,6 +413,25 @@ pub fn open_dir_files(data_dir: &Path) -> Rc<dyn GameFiles> {
         }
     }
     Rc::new(files)
+}
+
+/// The `.wolf` archive file `archive` alone, mounted as the root of the
+/// `Data` tree whatever its name. `None` if it cannot be read as an archive.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn open_archive_files(archive: &Path) -> Option<Rc<dyn GameFiles>> {
+    let mounted = std::fs::read(archive)
+        .map_err(|error| error.to_string())
+        .and_then(|bytes| {
+            let parsed = WolfArchive::open(&bytes).map_err(|error| error.to_string())?;
+            Ok(WolfArchiveFiles::new(parsed, Rc::new(bytes), None))
+        });
+    match mounted {
+        Ok(files) => Some(Rc::new(files)),
+        Err(error) => {
+            eprintln!("cannot read archive {}: {error}", archive.display());
+            None
+        }
+    }
 }
 
 #[cfg(test)]
