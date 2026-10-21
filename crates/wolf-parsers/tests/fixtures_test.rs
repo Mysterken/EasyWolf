@@ -13,6 +13,14 @@ fn fixture(relative: &str) -> PathBuf {
         .join(relative)
 }
 
+/// The v2.24 synthetic fixture (classic uncompressed Shift-JIS format),
+/// extracted by `tools/extract_fixtures.py`.
+fn v224_fixture(relative: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/v224_blank_project/Data")
+        .join(relative)
+}
+
 #[test]
 fn blank_project_map_tree() {
     let bytes = std::fs::read(fixture("Data/BasicData/MapTree.dat")).expect("read MapTree.dat");
@@ -267,4 +275,96 @@ fn blank_project_common_events() {
 
     assert!(ce_data.get_event(9).is_some());
     assert!(ce_data.get_event(10).is_none());
+}
+
+#[test]
+fn v224_blank_project_game_dat() {
+    let bytes = std::fs::read(v224_fixture("BasicData/Game.dat")).expect("read Game.dat");
+    let game = WolfGameDat::from_bytes(&bytes).expect("parse Game.dat");
+
+    assert!(!game.is_utf8);
+    assert_eq!(game.footer_byte, 0xC2);
+    assert_eq!(game.tile_size, 16);
+    // The 2.24Z "Completely Blank Data" template keeps the Sample Game's title.
+    assert_eq!(game.title.as_str(), "Wolfarl's Sample Game");
+}
+
+#[test]
+fn v224_blank_project_common_events() {
+    let bytes =
+        std::fs::read(v224_fixture("BasicData/CommonEvent.dat")).expect("read CommonEvent.dat");
+    let ce_data = WolfCommonEventData::from_bytes(&bytes).expect("parse CommonEvent.dat");
+
+    assert!(!ce_data.is_utf8);
+    assert_eq!(ce_data.events.len(), 10);
+    // The terminal footer equals the format version, and 0x8F is the footerless-command
+    // version: the parse consumed every command without a per-command footer byte.
+    assert_eq!(ce_data.footer_byte, 0x8F);
+    assert!(ce_data.events.iter().all(|e| !e.commands.is_empty()));
+}
+
+#[test]
+fn v224_blank_project_tileset_data() {
+    let bytes =
+        std::fs::read(v224_fixture("BasicData/TileSetData.dat")).expect("read TileSetData.dat");
+    let tileset_data = WolfTileSetData::from_bytes(&bytes).expect("parse TileSetData.dat");
+
+    assert!(!tileset_data.is_utf8);
+    assert!(
+        matches!(tileset_data.version, 0xD1 | 0xCF),
+        "unexpected version {:#04X}",
+        tileset_data.version
+    );
+    assert!(
+        matches!(tileset_data.tilesets.len(), 1 | 3),
+        "unexpected tileset count {}",
+        tileset_data.tilesets.len()
+    );
+}
+
+#[test]
+fn v224_blank_project_databases() {
+    for name in ["DataBase", "CDataBase", "SysDatabase"] {
+        let dat_bytes = std::fs::read(v224_fixture(&format!("BasicData/{name}.dat")))
+            .unwrap_or_else(|e| panic!("read {name}.dat: {e}"));
+        let project_bytes = std::fs::read(v224_fixture(&format!("BasicData/{name}.project")))
+            .unwrap_or_else(|e| panic!("read {name}.project: {e}"));
+
+        let dat = WolfDatabaseDat::from_bytes(&dat_bytes)
+            .unwrap_or_else(|e| panic!("parse {name}.dat: {e}"));
+        assert!(!dat.is_utf8, "{name}.dat");
+        // The parser requires the terminal footer to equal the version.
+        assert_eq!(dat.version, 0xC1, "{name}.dat version");
+        assert_eq!(dat_bytes.last(), Some(&0xC1), "{name}.dat footer");
+
+        let project = WolfDatabaseProject::from_bytes(&project_bytes, dat.is_utf8)
+            .unwrap_or_else(|e| panic!("parse {name}.project: {e}"));
+        let merged =
+            WolfDatabase::merge(project, dat).unwrap_or_else(|e| panic!("merge {name}: {e}"));
+        assert!(!merged.types.is_empty(), "{name} types");
+    }
+}
+
+#[test]
+fn v224_blank_project_map_tree() {
+    let bytes = std::fs::read(v224_fixture("BasicData/MapTree.dat")).expect("read MapTree.dat");
+    let tree = MapTree::from_bytes(&bytes).expect("parse MapTree.dat");
+
+    // The template's tree lists Map000 and Map001; only Map000.mps is checked in.
+    assert_eq!(tree.count, 2);
+    assert_eq!(tree.nodes.len(), 2);
+    assert_eq!(tree.nodes[0].parent_id, -1);
+    assert_eq!(tree.nodes[0].map_id, 0);
+}
+
+#[test]
+fn v224_blank_project_sample_map() {
+    let bytes = std::fs::read(v224_fixture("MapData/Map000.mps")).expect("read Map000.mps");
+    // `WolfMap::from_bytes` rejects bytes left after the footer, so a successful parse
+    // means zero trailing unparsed bytes.
+    let map = WolfMap::from_bytes(&bytes).expect("parse Map000.mps");
+
+    assert!(!map.is_utf8);
+    assert_eq!(map.footer_byte, 0x66);
+    assert_eq!(bytes.last(), Some(&0x66));
 }
