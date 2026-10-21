@@ -469,6 +469,14 @@ impl Pictures {
         self.shown.get(&id)
     }
 
+    /// Clears the command 290 effects of every shown picture (target 3,
+    /// type 0).
+    pub fn reset_effects(&mut self) {
+        for picture in self.shown.values_mut() {
+            picture.effects = PictureEffects::default();
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.shown.is_empty()
     }

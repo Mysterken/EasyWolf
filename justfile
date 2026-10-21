@@ -53,8 +53,8 @@ audit-mad-father:
 render-map TARGET="mf" MAP="3" EXTRA="":
     cargo run -p wolf-host --example render_map -- --target {{TARGET}} {{MAP}} {{EXTRA}}
 
-# Run autonomous explorer bot (TARGET: sample, mf, v3, mayoroba; MAPS: max maps; TICKS: max ticks)
-explore TARGET="mf" MAPS="5" TICKS="3000" EXTRA="":
+# Run autonomous explorer bot (TARGET: sample, mf, v3, mayoroba; MAPS: max maps; TICKS: max ticks; EXTRA: more flags, e.g. --exits-first)
+explore TARGET="mf" MAPS="5" TICKS="3000" *EXTRA="":
     cargo run -p wolf-host --example explore_game -- --target {{TARGET}} --max-maps {{MAPS}} --max-ticks {{TICKS}} {{EXTRA}}
 
 # Same as audit (the text report)

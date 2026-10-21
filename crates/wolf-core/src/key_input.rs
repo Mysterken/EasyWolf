@@ -14,8 +14,9 @@
 //! - bit 7: wait for input ("A wait function that can be skipped by pressing
 //!   a key" polls `16`; "Pausing Message" waits with `176`);
 //! - bits 8..12: the device (Game.exe ): `0` the basic
-//!   keys above, `1` the keyboard, `2` a pad; the basic keys are not read
-//!   for another device, whose reader gives the code;
+//!   keys above, `1` the keyboard, `2` a pad, `3` the mouse; the basic keys
+//!   are not read for another device, whose reader gives the
+//!   code;
 //! - bit 12: one key, whose code is `int_args[2]` (resolved once), for the keyboard or pad device;
 //! - bits 16..20: what of a key is read ([`KeyRead`]): `0` and `1`
 //!   held, `2` pressed, `3` released (for the basic keys, for the keyboard,
@@ -36,9 +37,14 @@
 //!
 //! A wait with read 4 answers on the first frame a key read has a count.
 //!
+//! The mouse device reads its mode from bits 0..4 ([`MouseReadMode`]):
+//! the buttons (bits 4, 5, 6 of the left, right and middle one, codes 20, 21
+//! and 22), the pointer's x and y, or the wheel. The input has no mouse yet,
+//! so every read gives 0, as a game with the mouse idle.
+//!
 //! Not supported (the command is skipped and its variable reads 0): the
-//! mouse, stick and touch devices (3 and up) and a single basic key. The
-//! Sample Game uses neither.
+//! stick and touch devices (4 and up) and a single basic key. The Sample
+//! Game uses neither.
 
 use crate::direction::Direction;
 use crate::input::{DirectionCodes, HeldFrames, InputSnapshot, WaitCodes};
@@ -57,8 +63,8 @@ const SUB_FLAG: i32 = 0x40;
 const WAIT_FLAG: i32 = 0x80;
 /// Bit 12: one key, its code in `int_args[2]`.
 const SINGLE_KEY_FLAG: i32 = 0x1000;
-/// The bits [`KeyInput::decode`] reads: the low byte, the device (8..12),
-/// [`SINGLE_KEY_FLAG`] and the read (16..20).
+/// The bits [`KeyInput::decode`] reads: the low byte, the device (8..12,
+/// the mouse's 3 included), [`SINGLE_KEY_FLAG`] and the read (16..20).
 const KNOWN_FLAGS: i32 = 0xF_1FFF;
 /// Read 4 (bits 16..20): the frames a key has been held.
 const READ_FRAMES_HELD: i32 = 4;
@@ -115,6 +121,42 @@ pub enum KeyDevice {
     Keyboard { key: Option<i32> },
     /// Any pad button, or the one `key` names (`300 +` its number).
     Pad { key: Option<i32> },
+    /// The mouse (device 3), read as `mode` says.
+    Mouse { mode: MouseReadMode },
+}
+
+/// What a mouse read gives, from the low nibble of the flags (the jump
+/// table ).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MouseReadMode {
+    /// Mode 0: the buttons named by bits 4, 5 and 6 (codes 20, 21, 22).
+    Buttons {
+        left: bool,
+        right: bool,
+        middle: bool,
+    },
+    /// Mode 1: the pointer's x.
+    PositionX,
+    /// Mode 2: the pointer's y.
+    PositionY,
+    /// Mode 3: the wheel.
+    Wheel,
+}
+
+impl MouseReadMode {
+    fn from_flags(flags: i32) -> Option<Self> {
+        Some(match flags & 0x0F {
+            0 => Self::Buttons {
+                left: flags & CONFIRM_FLAG != 0,
+                right: flags & CANCEL_FLAG != 0,
+                middle: flags & SUB_FLAG != 0,
+            },
+            1 => Self::PositionX,
+            2 => Self::PositionY,
+            3 => Self::Wheel,
+            _ => return None,
+        })
+    }
 }
 
 /// Which direction keys a command reads (bits 0..4).
@@ -255,11 +297,20 @@ impl KeyInput {
             0 if key.is_none() => KeyDevice::Basic,
             1 => KeyDevice::Keyboard { key },
             2 => KeyDevice::Pad { key },
+            3 => KeyDevice::Mouse {
+                mode: MouseReadMode::from_flags(flags)?,
+            },
             _ => return None,
         };
+        // The mouse reads the low nibble as its mode, not as directions.
+        let mouse = matches!(device, KeyDevice::Mouse { .. });
         Some(Self {
             dest,
-            directions: DirectionKeys::from_code(flags & 0x0F)?,
+            directions: if mouse {
+                DirectionKeys::None
+            } else {
+                DirectionKeys::from_code(flags & 0x0F)?
+            },
             confirm: flags & CONFIRM_FLAG != 0,
             cancel: flags & CANCEL_FLAG != 0,
             sub: flags & SUB_FLAG != 0,
@@ -293,6 +344,8 @@ impl KeyInput {
             KeyDevice::Basic => self.basic_code(input, wait.is_some()),
             KeyDevice::Keyboard { key } => keyboard_code(input, key, self.read, wait),
             KeyDevice::Pad { key } => pad_code(input, key, self.read, wait),
+            // No mouse state in the input: the mouse is idle.
+            KeyDevice::Mouse { .. } => 0,
         }
     }
 
@@ -327,6 +380,7 @@ impl KeyInput {
                         .fold(0, i32::max),
                 }
             }
+            KeyDevice::Mouse { .. } => 0,
             KeyDevice::Pad { key } => {
                 let count = |code: i32| {
                     usize::try_from(code - PAD_CODE_FIRST + 1).map_or(0, |b| frames.pad_button(b))
@@ -566,10 +620,10 @@ mod tests {
             decode(&[1, 0x4_0090]).map(|key| (key.wait, key.read)),
             Some((true, KeyRead::FramesHeld))
         );
-        // Not supported: mouse, a single basic key, the reads past 4,
-        // unknown bits; bad directions; too few arguments.
+        // Not supported: the stick device, a single basic key, the reads
+        // past 4, unknown bits; bad directions; too few arguments.
         for args in [
-            &[1, 0x300][..],
+            &[1, 0x400][..],
             &[1, 0x1000, 10],
             &[1, 0x5_0010],
             &[1, 0x2000],
@@ -577,6 +631,44 @@ mod tests {
             &[1],
         ] {
             assert_eq!(decode(args), None, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn decodes_mouse_left_click_pressed() {
+        // Woditor v3 common event 40: 0x20310, the left button, pressed.
+        let click = decode(&[1_600_010, 131_856]).unwrap();
+        assert_eq!(
+            (click.device, click.read),
+            (
+                KeyDevice::Mouse {
+                    mode: MouseReadMode::Buttons {
+                        left: true,
+                        right: false,
+                        middle: false,
+                    },
+                },
+                KeyRead::Pressed
+            )
+        );
+        // Without mouse telemetry nothing is clicked.
+        assert_eq!(click.code(&InputSnapshot::default()), 0);
+    }
+
+    #[test]
+    fn decodes_the_mouse_position_and_wheel_modes() {
+        let mode = |flags| match decode(&[1_600_010, flags]).unwrap().device {
+            KeyDevice::Mouse { mode } => mode,
+            device => panic!("not the mouse: {device:?}"),
+        };
+        assert_eq!(mode(0x301), MouseReadMode::PositionX);
+        assert_eq!(mode(0x302), MouseReadMode::PositionY);
+        assert_eq!(mode(0x303), MouseReadMode::Wheel);
+        assert_eq!(decode(&[1_600_010, 0x304]), None);
+        // Every read of the mouse gives 0 without telemetry, a wait included.
+        for flags in [0x301, 0x302, 0x303, 0x370, 0x4_0370, 0x3_0350] {
+            let input = decode(&[1_600_010, flags]).unwrap();
+            assert_eq!(input.code(&InputSnapshot::default()), 0, "{flags:#x}");
         }
     }
 

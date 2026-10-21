@@ -37,16 +37,27 @@ pub fn map_panorama(databases: &Databases, map_id: u32) -> Option<Option<MapPano
     match number {
         PANORAMA_KEEP => None,
         PANORAMA_FROM_FILENAME => {
-            let DbCell::Str(file) =
+            let DbCell::Str(raw) =
                 system_cell(databases, MAP_SETTINGS_TYPE, row, PANORAMA_FILE_FIELD)?
             else {
                 return None;
             };
+            // The field packs `file`, `speed_x`, `speed_y` and `scroll_flag`,
+            // one per line.
+            let mut lines = raw.lines();
+            let file = lines.next().unwrap_or_default().trim().to_owned();
+            let mut int = |default| {
+                lines
+                    .next()
+                    .and_then(|line| line.trim().parse().ok())
+                    .unwrap_or(default)
+            };
+            let (speed_x, speed_y, scroll_flag) = (int(0), int(0), int(1));
             Some((!file.is_empty()).then_some(MapPanoramaSpec {
                 file,
-                speed_x: 0,
-                speed_y: 0,
-                scroll_flag: 1,
+                speed_x,
+                speed_y,
+                scroll_flag,
             }))
         }
         n if n >= 0 => {
@@ -152,6 +163,33 @@ mod tests {
             map_panorama(&dbs, 0),
             Some(Some(spec("Fog/sky.png", 0, 0, 1)))
         );
+    }
+
+    #[test]
+    fn parses_multiline_custom_panorama_string() {
+        let dbs = databases(
+            vec![map_row(-3, "Picture/EVE_OP_Train.png\r\n0\r\n0\r\n0")],
+            vec![],
+        );
+        assert_eq!(
+            map_panorama(&dbs, 0),
+            Some(Some(spec("Picture/EVE_OP_Train.png", 0, 0, 0)))
+        );
+    }
+
+    #[test]
+    fn multiline_panorama_reads_speed_and_scroll_lines() {
+        let dbs = databases(vec![map_row(-3, "Fog/sky.png\n4\n-8\n2")], vec![]);
+        assert_eq!(
+            map_panorama(&dbs, 0),
+            Some(Some(spec("Fog/sky.png", 4, -8, 2)))
+        );
+    }
+
+    #[test]
+    fn minus_three_with_a_blank_first_line_disables_the_panorama() {
+        let dbs = databases(vec![map_row(-3, "  \r\n1\r\n1\r\n1")], vec![]);
+        assert_eq!(map_panorama(&dbs, 0), Some(None));
     }
 
     #[test]
