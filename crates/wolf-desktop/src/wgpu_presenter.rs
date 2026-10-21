@@ -1,0 +1,739 @@
+// crates/wolf-desktop/src/wgpu_presenter.rs
+//! GPU presentation: the frame is uploaded as a texture and scaled into the
+//! window by a fullscreen pass, instead of the CPU copy loop in `scaler`.
+
+use std::fmt;
+use std::future::Future;
+use std::num::NonZeroU64;
+use std::pin::pin;
+use std::sync::Arc;
+use std::task::{Context, Poll, Wake, Waker};
+use std::thread::{self, Thread};
+
+use winit::dpi::PhysicalSize;
+use winit::window::Window;
+use wolf_host::EngineHost;
+use wolf_render::FrameBuffer;
+
+/// Why the GPU pipeline could not be set up.
+#[derive(Debug)]
+pub struct WgpuInitError(String);
+
+impl fmt::Display for WgpuInitError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for WgpuInitError {}
+
+fn init_error(stage: &str, cause: impl fmt::Display) -> WgpuInitError {
+    WgpuInitError(format!("{stage}: {cause}"))
+}
+
+/// Drives the adapter and device requests, which are ready at once on native
+/// targets, without an async runtime.
+fn block_on<F: Future>(future: F) -> F::Output {
+    struct Unpark(Thread);
+    impl Wake for Unpark {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let waker = Waker::from(Arc::new(Unpark(thread::current())));
+    let mut cx = Context::from_waker(&waker);
+    let mut future = pin!(future);
+    loop {
+        match future.as_mut().poll(&mut cx) {
+            Poll::Ready(output) => return output,
+            Poll::Pending => thread::park(),
+        }
+    }
+}
+
+/// The largest image of `frame`'s aspect ratio that fits `viewport`, centered,
+/// as `[x, y, width, height]` in window pixels. All zero if either is empty.
+pub fn letterbox(viewport: (u32, u32), frame: (u32, u32)) -> [f32; 4] {
+    if viewport.0 == 0 || viewport.1 == 0 || frame.0 == 0 || frame.1 == 0 {
+        return [0.0; 4];
+    }
+    let (vw, vh) = (viewport.0 as f32, viewport.1 as f32);
+    let (fw, fh) = (frame.0 as f32, frame.1 as f32);
+    let scale = (vw / fw).min(vh / fh);
+    let (width, height) = (fw * scale, fh * scale);
+    [(vw - width) * 0.5, (vh - height) * 0.5, width, height]
+}
+
+/// The surface format to render to: `Bgra8UnormSrgb` or `Rgba8UnormSrgb` when
+/// offered, else any sRGB format, else the first one.
+fn pick_surface_format(formats: &[wgpu::TextureFormat]) -> Option<wgpu::TextureFormat> {
+    use wgpu::TextureFormat::{Bgra8UnormSrgb, Rgba8UnormSrgb};
+    formats
+        .iter()
+        .copied()
+        .find(|f| matches!(f, Bgra8UnormSrgb | Rgba8UnormSrgb))
+        .or_else(|| formats.iter().copied().find(|f| f.is_srgb()))
+        .or_else(|| formats.first().copied())
+}
+
+/// The frame texture's format. The frame holds sRGB-encoded bytes: an sRGB
+/// texture decodes them and an sRGB target re-encodes them, while a linear
+/// target needs them passed through untouched.
+fn frame_texture_format(target: wgpu::TextureFormat) -> wgpu::TextureFormat {
+    if target.is_srgb() {
+        wgpu::TextureFormat::Rgba8UnormSrgb
+    } else {
+        wgpu::TextureFormat::Rgba8Unorm
+    }
+}
+
+/// Packs `frame` as RGBA bytes into `out`, replacing its contents.
+fn fill_rgba_bytes(frame: &FrameBuffer, out: &mut Vec<u8>) {
+    out.clear();
+    out.reserve(frame.pixels.len() * 4);
+    out.extend(frame.pixels.iter().flat_map(|c| [c.r, c.g, c.b, c.a]));
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct DisplayUniforms {
+    display_rect: [f32; 4],
+}
+
+/// The frame texture and the fullscreen pass that scales it into a target.
+/// Independent of the window so the tests can render offscreen.
+struct DisplayPass {
+    pipeline: wgpu::RenderPipeline,
+    layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    uniforms: wgpu::Buffer,
+    texture: wgpu::Texture,
+    bind_group: wgpu::BindGroup,
+    texture_size: (u32, u32),
+    texture_format: wgpu::TextureFormat,
+    rgba: Vec<u8>,
+}
+
+impl DisplayPass {
+    fn new(device: &wgpu::Device, target: wgpu::TextureFormat, frame_size: (u32, u32)) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("display shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("display.wgsl").into()),
+        });
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("display bind group layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: NonZeroU64::new(size_of::<DisplayUniforms>() as u64),
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("display pipeline layout"),
+            bind_group_layouts: &[&layout],
+            push_constant_ranges: &[],
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("display pipeline"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(target.into())],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+        // Nearest keeps pixel art crisp; clamping stops the edges bleeding.
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("display sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            mipmap_filter: wgpu::FilterMode::Nearest,
+            ..Default::default()
+        });
+        let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("display uniforms"),
+            size: size_of::<DisplayUniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let texture_format = frame_texture_format(target);
+        let texture_size = (frame_size.0.max(1), frame_size.1.max(1));
+        let texture = Self::create_texture(device, texture_size, texture_format);
+        let bind_group = Self::create_bind_group(device, &layout, &uniforms, &texture, &sampler);
+        Self {
+            pipeline,
+            layout,
+            sampler,
+            uniforms,
+            texture,
+            bind_group,
+            texture_size,
+            texture_format,
+            rgba: Vec::new(),
+        }
+    }
+
+    fn create_texture(
+        device: &wgpu::Device,
+        (width, height): (u32, u32),
+        format: wgpu::TextureFormat,
+    ) -> wgpu::Texture {
+        device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("game frame"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        })
+    }
+
+    fn create_bind_group(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        uniforms: &wgpu::Buffer,
+        texture: &wgpu::Texture,
+        sampler: &wgpu::Sampler,
+    ) -> wgpu::BindGroup {
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("display bind group"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniforms.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(sampler),
+                },
+            ],
+        })
+    }
+
+    /// Uploads `frame` (reallocating the texture if its size changed) and
+    /// positions it in a `viewport` sized target. False if there is nothing to
+    /// draw.
+    fn prepare(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        frame: &FrameBuffer,
+        viewport: (u32, u32),
+    ) -> bool {
+        let size = (frame.width, frame.height);
+        let texels = (size.0 as usize).saturating_mul(size.1 as usize);
+        if texels == 0 || frame.pixels.len() < texels {
+            return false;
+        }
+        if size != self.texture_size {
+            self.texture = Self::create_texture(device, size, self.texture_format);
+            self.bind_group = Self::create_bind_group(
+                device,
+                &self.layout,
+                &self.uniforms,
+                &self.texture,
+                &self.sampler,
+            );
+            self.texture_size = size;
+        }
+        fill_rgba_bytes(frame, &mut self.rgba);
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &self.rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4 * size.0),
+                rows_per_image: Some(size.1),
+            },
+            wgpu::Extent3d {
+                width: size.0,
+                height: size.1,
+                depth_or_array_layers: 1,
+            },
+        );
+        let uniforms = DisplayUniforms {
+            display_rect: letterbox(viewport, size),
+        };
+        queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
+        true
+    }
+
+    /// Clears `target` to black and draws the scaled frame over it.
+    fn draw(&self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView) {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("display pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.bind_group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+}
+
+/// Presents the engine's frame through `wgpu`: Vulkan, Metal or DirectX 12.
+pub struct WgpuPresenter {
+    // Field order is drop order: the surface goes before the window it draws to.
+    surface: wgpu::Surface<'static>,
+    window: Arc<Window>,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    config: wgpu::SurfaceConfiguration,
+    display: DisplayPass,
+    size: PhysicalSize<u32>,
+}
+
+impl WgpuPresenter {
+    /// Sets up the GPU for `window`, with a frame texture of `frame_size`.
+    pub fn new(window: Arc<Window>, frame_size: (u32, u32)) -> Result<Self, WgpuInitError> {
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::all(),
+            ..Default::default()
+        });
+        let surface = instance
+            .create_surface(window.clone())
+            .map_err(|e| init_error("create surface", e))?;
+        let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            force_fallback_adapter: false,
+            compatible_surface: Some(&surface),
+        }))
+        .ok_or_else(|| init_error("request adapter", "no compatible adapter"))?;
+        let (device, queue) = block_on(adapter.request_device(
+            &wgpu::DeviceDescriptor {
+                label: Some("wolf-desktop"),
+                required_features: wgpu::Features::empty(),
+                // Downlevel limits run everywhere; the texture size limit is
+                // raised to what the adapter has so 4K surfaces configure.
+                required_limits:
+                    wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
+                memory_hints: wgpu::MemoryHints::default(),
+            },
+            None,
+        ))
+        .map_err(|e| init_error("request device", e))?;
+
+        let capabilities = surface.get_capabilities(&adapter);
+        let format = pick_surface_format(&capabilities.formats)
+            .ok_or_else(|| init_error("surface format", "the surface supports no format"))?;
+        let alpha_mode = capabilities
+            .alpha_modes
+            .first()
+            .copied()
+            .ok_or_else(|| init_error("alpha mode", "the surface supports no alpha mode"))?;
+        let size = window.inner_size();
+        let config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format,
+            width: size.width.max(1),
+            height: size.height.max(1),
+            present_mode: wgpu::PresentMode::AutoVsync,
+            desired_maximum_frame_latency: 2,
+            alpha_mode,
+            view_formats: vec![],
+        };
+        surface.configure(&device, &config);
+        let display = DisplayPass::new(&device, format, frame_size);
+        Ok(Self {
+            surface,
+            window,
+            device,
+            queue,
+            config,
+            display,
+            size,
+        })
+    }
+
+    pub fn window(&self) -> &Arc<Window> {
+        &self.window
+    }
+
+    /// Reconfigures the swapchain for the new window size. A zero size
+    /// (minimized) is remembered, and presentation is skipped until it grows.
+    pub fn resize(&mut self, size: PhysicalSize<u32>) {
+        self.size = size;
+        if size.width > 0 && size.height > 0 {
+            self.config.width = size.width;
+            self.config.height = size.height;
+            self.surface.configure(&self.device, &self.config);
+        }
+    }
+
+    /// Uploads `host`'s frame and scales it into the window. Skipped while minimized.
+    pub fn present(&mut self, host: &EngineHost) {
+        if self.size.width == 0 || self.size.height == 0 {
+            return;
+        }
+        if !self.display.prepare(
+            &self.device,
+            &self.queue,
+            host.presentation(),
+            (self.config.width, self.config.height),
+        ) {
+            return;
+        }
+        let output = match self.surface.get_current_texture() {
+            Ok(output) => output,
+            // The swapchain no longer matches the window: rebuild it and let
+            // the next frame draw.
+            Err(wgpu::SurfaceError::Outdated | wgpu::SurfaceError::Lost) => {
+                self.surface.configure(&self.device, &self.config);
+                return;
+            }
+            Err(wgpu::SurfaceError::Timeout) => return,
+            Err(e) => {
+                eprintln!("Failed to acquire surface texture: {e}");
+                return;
+            }
+        };
+        let view = output
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("display encoder"),
+            });
+        self.display.draw(&mut encoder, &view);
+        self.queue.submit([encoder.finish()]);
+        // Lets winit request a frame callback, so RedrawRequested follows the
+        // compositor's pace (see SoftbufferPresenter::present).
+        self.window.pre_present_notify();
+        output.present();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+    use wgpu::TextureFormat;
+    use wolf_render::Color;
+
+    #[test]
+    fn letterbox_pillarboxes_a_wide_window() {
+        // 4:3 frame in a 16:9 window: full height, bars left and right.
+        assert_eq!(
+            letterbox((1600, 900), (640, 480)),
+            [200.0, 0.0, 1200.0, 900.0]
+        );
+    }
+
+    #[test]
+    fn letterbox_letterboxes_a_tall_window() {
+        assert_eq!(
+            letterbox((640, 960), (640, 480)),
+            [0.0, 240.0, 640.0, 480.0]
+        );
+    }
+
+    #[test]
+    fn letterbox_fills_a_window_of_the_same_aspect_ratio() {
+        assert_eq!(
+            letterbox((1280, 960), (640, 480)),
+            [0.0, 0.0, 1280.0, 960.0]
+        );
+    }
+
+    #[test]
+    fn letterbox_scales_to_fractional_factors() {
+        // 1.5x: the 640x480 frame in 1000x720 is 960x720, centered horizontally.
+        assert_eq!(
+            letterbox((1000, 720), (640, 480)),
+            [20.0, 0.0, 960.0, 720.0]
+        );
+    }
+
+    #[test]
+    fn letterbox_of_an_empty_viewport_or_frame_is_empty() {
+        assert_eq!(letterbox((0, 480), (640, 480)), [0.0; 4]);
+        assert_eq!(letterbox((640, 0), (640, 480)), [0.0; 4]);
+        assert_eq!(letterbox((640, 480), (0, 480)), [0.0; 4]);
+        assert_eq!(letterbox((640, 480), (640, 0)), [0.0; 4]);
+    }
+
+    #[test]
+    fn surface_format_prefers_srgb_bgra_or_rgba() {
+        use TextureFormat::{Bgra8Unorm, Bgra8UnormSrgb, Rgba8Unorm, Rgba8UnormSrgb};
+        assert_eq!(
+            pick_surface_format(&[Bgra8Unorm, Rgba8UnormSrgb, Bgra8UnormSrgb]),
+            Some(Rgba8UnormSrgb)
+        );
+        assert_eq!(
+            pick_surface_format(&[Rgba8Unorm, Bgra8UnormSrgb]),
+            Some(Bgra8UnormSrgb)
+        );
+    }
+
+    #[test]
+    fn surface_format_falls_back_to_any_srgb_then_the_first() {
+        use TextureFormat::{Bgra8Unorm, Rgba8Snorm, Rgba8Unorm, Rgba16Float};
+        assert_eq!(
+            pick_surface_format(&[Bgra8Unorm, Rgba16Float]),
+            Some(Bgra8Unorm)
+        );
+        assert_eq!(
+            pick_surface_format(&[Rgba8Snorm, Rgba8Unorm]),
+            Some(Rgba8Snorm)
+        );
+        assert_eq!(pick_surface_format(&[]), None);
+    }
+
+    #[test]
+    fn frame_texture_matches_the_target_encoding() {
+        assert_eq!(
+            frame_texture_format(TextureFormat::Bgra8UnormSrgb),
+            TextureFormat::Rgba8UnormSrgb
+        );
+        assert_eq!(
+            frame_texture_format(TextureFormat::Bgra8Unorm),
+            TextureFormat::Rgba8Unorm
+        );
+    }
+
+    #[test]
+    fn rgba_bytes_follow_pixel_order() {
+        let mut frame = FrameBuffer::new(2, 1);
+        frame.pixels = vec![Color::rgba(1, 2, 3, 4), Color::rgba(5, 6, 7, 8)];
+        let mut bytes = vec![9; 3];
+        fill_rgba_bytes(&frame, &mut bytes);
+        assert_eq!(bytes, [1, 2, 3, 4, 5, 6, 7, 8]);
+    }
+
+    /// A device without a surface, or `None` where the machine has neither a
+    /// GPU nor a software rasterizer (the offscreen tests skip there rather
+    /// than fail). A CPU adapter such as llvmpipe is only offered as a fallback.
+    fn headless_device() -> Option<(wgpu::Device, wgpu::Queue)> {
+        let instance = wgpu::Instance::default();
+        let adapter = [false, true]
+            .into_iter()
+            .find_map(|force_fallback_adapter| {
+                block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                    force_fallback_adapter,
+                    ..Default::default()
+                }))
+            })?;
+        block_on(adapter.request_device(&wgpu::DeviceDescriptor::default(), None)).ok()
+    }
+
+    const TARGET_WIDTH: u32 = 64; // 256 bytes a row, as texture readback requires
+    const TARGET_HEIGHT: u32 = 32;
+
+    /// Renders `frame` into a 64 x 32 target of `format` and returns its RGBA bytes.
+    fn render_offscreen(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        frame: &FrameBuffer,
+        format: TextureFormat,
+    ) -> Vec<u8> {
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("test target"),
+            size: wgpu::Extent3d {
+                width: TARGET_WIDTH,
+                height: TARGET_HEIGHT,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("test readback"),
+            size: u64::from(TARGET_WIDTH * 4 * TARGET_HEIGHT),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut display = DisplayPass::new(device, format, (frame.width, frame.height));
+        assert!(display.prepare(device, queue, frame, (TARGET_WIDTH, TARGET_HEIGHT)));
+
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        display.draw(&mut encoder, &view);
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &target,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(TARGET_WIDTH * 4),
+                    rows_per_image: Some(TARGET_HEIGHT),
+                },
+            },
+            wgpu::Extent3d {
+                width: TARGET_WIDTH,
+                height: TARGET_HEIGHT,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit([encoder.finish()]);
+
+        let (sender, receiver) = std::sync::mpsc::channel();
+        readback
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                sender.send(result).expect("test receiver is alive");
+            });
+        device.poll(wgpu::Maintain::Wait);
+        receiver
+            .recv()
+            .expect("map callback ran")
+            .expect("readback buffer maps");
+        readback.slice(..).get_mapped_range().to_vec()
+    }
+
+    fn pixel(bytes: &[u8], x: u32, y: u32) -> [u8; 4] {
+        let i = ((y * TARGET_WIDTH + x) * 4) as usize;
+        [bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]
+    }
+
+    /// A 2 x 2 frame: red, green / blue, mid gray.
+    fn quad() -> FrameBuffer {
+        let mut frame = FrameBuffer::new(2, 2);
+        frame.pixels = vec![
+            Color::RED,
+            Color::GREEN,
+            Color::BLUE,
+            Color::rgb(128, 128, 128),
+        ];
+        frame
+    }
+
+    /// Renders the quad through `format`, checks the 32 x 32 image centered in
+    /// the 64 x 32 target (the other pixels black), and returns the gray pixel.
+    fn check_quad_layout(format: TextureFormat) -> [u8; 4] {
+        let Some((device, queue)) = headless_device() else {
+            eprintln!("no GPU adapter; skipping the offscreen render test");
+            return [128, 128, 128, 255];
+        };
+        let bytes = render_offscreen(&device, &queue, &quad(), format);
+        // Margins: pillarbox bars 16 pixels wide on both sides.
+        assert_eq!(pixel(&bytes, 0, 0), [0, 0, 0, 255]);
+        assert_eq!(pixel(&bytes, 15, 31), [0, 0, 0, 255]);
+        assert_eq!(pixel(&bytes, 48, 0), [0, 0, 0, 255]);
+        assert_eq!(pixel(&bytes, 63, 31), [0, 0, 0, 255]);
+        // Each frame pixel covers a 16 x 16 block, nearest-neighbor.
+        assert_eq!(pixel(&bytes, 16, 0), [255, 0, 0, 255]);
+        assert_eq!(pixel(&bytes, 31, 15), [255, 0, 0, 255]);
+        assert_eq!(pixel(&bytes, 32, 0), [0, 255, 0, 255]);
+        assert_eq!(pixel(&bytes, 47, 15), [0, 255, 0, 255]);
+        assert_eq!(pixel(&bytes, 16, 16), [0, 0, 255, 255]);
+        assert_eq!(pixel(&bytes, 31, 31), [0, 0, 255, 255]);
+        pixel(&bytes, 40, 24)
+    }
+
+    #[test]
+    fn offscreen_render_letterboxes_through_an_srgb_target() {
+        let gray = check_quad_layout(TextureFormat::Rgba8UnormSrgb);
+        // sRGB decode then encode round-trips to within a rounding step.
+        assert!(gray[0].abs_diff(128) <= 1, "gray was {gray:?}");
+        assert_eq!(gray[3], 255);
+    }
+
+    #[test]
+    fn offscreen_render_passes_bytes_through_a_linear_target() {
+        assert_eq!(
+            check_quad_layout(TextureFormat::Rgba8Unorm),
+            [128, 128, 128, 255]
+        );
+    }
+
+    #[test]
+    fn prepare_reallocates_the_texture_when_the_frame_size_changes() {
+        let Some((device, queue)) = headless_device() else {
+            eprintln!("no GPU adapter; skipping the texture reallocation test");
+            return;
+        };
+        let mut display = DisplayPass::new(&device, TextureFormat::Rgba8UnormSrgb, (2, 2));
+        assert_eq!(display.texture_size, (2, 2));
+        assert!(display.prepare(&device, &queue, &FrameBuffer::new(4, 3), (64, 32)));
+        assert_eq!(display.texture_size, (4, 3));
+        assert_eq!(display.texture.width(), 4);
+        assert_eq!(display.texture.height(), 3);
+    }
+
+    #[test]
+    fn prepare_rejects_an_empty_or_short_frame() {
+        let Some((device, queue)) = headless_device() else {
+            eprintln!("no GPU adapter; skipping the empty frame test");
+            return;
+        };
+        let mut display = DisplayPass::new(&device, TextureFormat::Rgba8UnormSrgb, (2, 2));
+        assert!(!display.prepare(&device, &queue, &FrameBuffer::new(0, 0), (64, 32)));
+        let mut short = FrameBuffer::new(2, 2);
+        short.pixels.truncate(3);
+        assert!(!display.prepare(&device, &queue, &short, (64, 32)));
+    }
+}

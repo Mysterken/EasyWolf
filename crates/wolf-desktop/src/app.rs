@@ -1,4 +1,5 @@
-//! winit application: window, fixed 60 Hz tick loop, and softbuffer presentation.
+//! winit application: window, fixed 60 Hz tick loop, and presentation through
+//! wgpu or, as a fallback, softbuffer.
 
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -15,11 +16,12 @@ use crate::input_map::InputMap;
 use crate::scaler::scale_framebuffer;
 use crate::text_entry::entry_key;
 use crate::timestep::FixedTimestep;
+use crate::wgpu_presenter::WgpuPresenter;
 
 type Surface = softbuffer::Surface<Arc<Window>, Arc<Window>>;
 
-/// The window and its presentation surface, created once the event loop resumes.
-struct Presenter {
+/// Presents through softbuffer: the CPU scales each frame into the window.
+struct SoftbufferPresenter {
     // Field order is drop order: the surface goes before its context and window.
     surface: Surface,
     _context: softbuffer::Context<Arc<Window>>,
@@ -27,7 +29,7 @@ struct Presenter {
     size: PhysicalSize<u32>,
 }
 
-impl Presenter {
+impl SoftbufferPresenter {
     fn new(window: Arc<Window>) -> Result<Self, softbuffer::SoftBufferError> {
         let context = softbuffer::Context::new(window.clone())?;
         let surface = softbuffer::Surface::new(&context, window.clone())?;
@@ -78,6 +80,120 @@ impl Presenter {
     }
 }
 
+/// Environment variable choosing the presentation backend.
+const RENDERER_VAR: &str = "EASYWOLF_RENDERER";
+
+/// Which presentation backend to use, from `EASYWOLF_RENDERER`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum RendererPreference {
+    /// wgpu, or softbuffer when the GPU cannot be initialized.
+    #[default]
+    Auto,
+    /// wgpu only: an initialization failure is an error.
+    Wgpu,
+    /// softbuffer only.
+    Softbuffer,
+}
+
+impl RendererPreference {
+    fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "wgpu" => Some(Self::Wgpu),
+            "softbuffer" => Some(Self::Softbuffer),
+            _ => None,
+        }
+    }
+
+    /// The preference set in the environment; unset or unrecognized is `Auto`.
+    fn from_env() -> Self {
+        match std::env::var(RENDERER_VAR) {
+            Ok(value) => Self::parse(&value).unwrap_or_else(|| {
+                eprintln!(
+                    "warning: {RENDERER_VAR}={value:?} is not auto, wgpu or softbuffer; using auto"
+                );
+                Self::default()
+            }),
+            Err(_) => Self::default(),
+        }
+    }
+}
+
+/// The backend `select_renderer` settled on.
+enum Chosen<G, S> {
+    Wgpu(G),
+    Softbuffer(S),
+}
+
+/// Applies `preference`: `Auto` tries `wgpu` and falls back to `softbuffer`
+/// when it fails, `Wgpu` propagates the failure, `Softbuffer` never tries wgpu.
+fn select_renderer<G, S>(
+    preference: RendererPreference,
+    wgpu: impl FnOnce() -> Result<G, String>,
+    softbuffer: impl FnOnce() -> Result<S, String>,
+) -> Result<Chosen<G, S>, String> {
+    match preference {
+        RendererPreference::Softbuffer => softbuffer().map(Chosen::Softbuffer),
+        RendererPreference::Wgpu => wgpu().map(Chosen::Wgpu),
+        RendererPreference::Auto => match wgpu() {
+            Ok(presenter) => Ok(Chosen::Wgpu(presenter)),
+            Err(e) => {
+                eprintln!("wgpu is unavailable ({e}); falling back to softbuffer");
+                softbuffer().map(Chosen::Softbuffer)
+            }
+        },
+    }
+}
+
+/// The window and its presentation surface, created once the event loop resumes.
+enum PresenterBackend {
+    // Boxed: the GPU handles make it much larger than the softbuffer variant.
+    Wgpu(Box<WgpuPresenter>),
+    Softbuffer(SoftbufferPresenter),
+}
+
+impl PresenterBackend {
+    /// Opens the backend `EASYWOLF_RENDERER` asks for on `window`, whose frame is `frame_size`.
+    fn new(window: Arc<Window>, frame_size: (u32, u32)) -> Result<Self, String> {
+        let chosen = select_renderer(
+            RendererPreference::from_env(),
+            || WgpuPresenter::new(window.clone(), frame_size).map_err(|e| e.to_string()),
+            || SoftbufferPresenter::new(window.clone()).map_err(|e| e.to_string()),
+        )?;
+        Ok(match chosen {
+            Chosen::Wgpu(presenter) => {
+                println!("Presenting with wgpu");
+                Self::Wgpu(Box::new(presenter))
+            }
+            Chosen::Softbuffer(presenter) => {
+                println!("Presenting with softbuffer");
+                Self::Softbuffer(presenter)
+            }
+        })
+    }
+
+    fn window(&self) -> &Arc<Window> {
+        match self {
+            Self::Wgpu(presenter) => presenter.window(),
+            Self::Softbuffer(presenter) => &presenter.window,
+        }
+    }
+
+    fn resize(&mut self, size: PhysicalSize<u32>) {
+        match self {
+            Self::Wgpu(presenter) => presenter.resize(size),
+            Self::Softbuffer(presenter) => presenter.resize(size),
+        }
+    }
+
+    fn present(&mut self, host: &EngineHost) {
+        match self {
+            Self::Wgpu(presenter) => presenter.present(host),
+            Self::Softbuffer(presenter) => presenter.present(host),
+        }
+    }
+}
+
 /// The desktop host: forwards keyboard input to the engine, ticks it at a fixed
 /// rate, and presents each new frame scaled to the window.
 pub struct DesktopApp {
@@ -87,7 +203,7 @@ pub struct DesktopApp {
     /// Initial window size as a multiple of the logical resolution.
     scale: u32,
     timestep: FixedTimestep,
-    presenter: Option<Presenter>,
+    presenter: Option<PresenterBackend>,
 }
 
 impl DesktopApp {
@@ -127,14 +243,16 @@ impl ApplicationHandler for DesktopApp {
                 return;
             }
         };
-        match Presenter::new(window) {
+        let presentation = self.host.presentation();
+        let frame_size = (presentation.width, presentation.height);
+        match PresenterBackend::new(window, frame_size) {
             Ok(presenter) => {
-                presenter.window.request_redraw();
+                presenter.window().request_redraw();
                 self.presenter = Some(presenter);
                 self.timestep.reset(Instant::now());
             }
             Err(e) => {
-                eprintln!("Failed to create presentation surface: {e}");
+                eprintln!("Failed to create presenter: {e}");
                 event_loop.exit();
             }
         }
@@ -167,7 +285,7 @@ impl ApplicationHandler for DesktopApp {
             WindowEvent::Resized(size) => {
                 if let Some(presenter) = &mut self.presenter {
                     presenter.resize(size);
-                    presenter.window.request_redraw();
+                    presenter.window().request_redraw();
                 }
             }
             WindowEvent::RedrawRequested => {
@@ -200,14 +318,113 @@ impl ApplicationHandler for DesktopApp {
                 if opened {
                     self.input_map.release_all();
                 }
-                presenter.window.set_ime_allowed(opened);
+                presenter.window().set_ime_allowed(opened);
             }
-            presenter.window.request_redraw();
+            presenter.window().request_redraw();
         }
         if self.host.should_exit {
             event_loop.exit();
             return;
         }
         event_loop.set_control_flow(ControlFlow::WaitUntil(self.timestep.next_tick()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+    use std::cell::Cell;
+
+    #[test]
+    fn preference_parses_the_three_backends_case_insensitively() {
+        assert_eq!(
+            RendererPreference::parse("auto"),
+            Some(RendererPreference::Auto)
+        );
+        assert_eq!(
+            RendererPreference::parse("wgpu"),
+            Some(RendererPreference::Wgpu)
+        );
+        assert_eq!(
+            RendererPreference::parse(" SoftBuffer "),
+            Some(RendererPreference::Softbuffer)
+        );
+        assert_eq!(RendererPreference::parse("opengl"), None);
+        assert_eq!(RendererPreference::parse(""), None);
+        assert_eq!(RendererPreference::default(), RendererPreference::Auto);
+    }
+
+    /// Runs `select_renderer` with stub backends; returns the choice (`"wgpu"` /
+    /// `"softbuffer"`, or the error) and whether each backend was tried.
+    fn select(
+        preference: RendererPreference,
+        wgpu_ok: bool,
+        softbuffer_ok: bool,
+    ) -> (Result<&'static str, String>, bool, bool) {
+        let (tried_wgpu, tried_softbuffer) = (Cell::new(false), Cell::new(false));
+        let chosen = select_renderer(
+            preference,
+            || {
+                tried_wgpu.set(true);
+                if wgpu_ok {
+                    Ok("wgpu")
+                } else {
+                    Err("no adapter".to_string())
+                }
+            },
+            || {
+                tried_softbuffer.set(true);
+                if softbuffer_ok {
+                    Ok("softbuffer")
+                } else {
+                    Err("no display".to_string())
+                }
+            },
+        )
+        .map(|chosen| match chosen {
+            Chosen::Wgpu(name) | Chosen::Softbuffer(name) => name,
+        });
+        (chosen, tried_wgpu.get(), tried_softbuffer.get())
+    }
+
+    #[test]
+    fn softbuffer_preference_never_tries_wgpu() {
+        assert_eq!(
+            select(RendererPreference::Softbuffer, true, true),
+            (Ok("softbuffer"), false, true)
+        );
+    }
+
+    #[test]
+    fn wgpu_preference_propagates_an_initialization_failure() {
+        assert_eq!(
+            select(RendererPreference::Wgpu, true, true),
+            (Ok("wgpu"), true, false)
+        );
+        assert_eq!(
+            select(RendererPreference::Wgpu, false, true),
+            (Err("no adapter".to_string()), true, false)
+        );
+    }
+
+    #[test]
+    fn auto_prefers_wgpu_and_falls_back_to_softbuffer() {
+        assert_eq!(
+            select(RendererPreference::Auto, true, true),
+            (Ok("wgpu"), true, false)
+        );
+        assert_eq!(
+            select(RendererPreference::Auto, false, true),
+            (Ok("softbuffer"), true, true)
+        );
+    }
+
+    #[test]
+    fn auto_reports_the_softbuffer_error_when_both_fail() {
+        assert_eq!(
+            select(RendererPreference::Auto, false, false),
+            (Err("no display".to_string()), true, true)
+        );
     }
 }
