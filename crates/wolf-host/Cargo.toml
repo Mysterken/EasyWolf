@@ -15,6 +15,9 @@ fontdb = { version = "0.16", default-features = false, features = ["std"] }
 # system font folders and fontconfig's configuration, in pure Rust.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 fontdb = { version = "0.16", features = ["fs", "memmap", "fontconfig"] }
+# Texture decoding runs on all cores; wasm32 has no threads and decodes in
+# sequence.
+rayon = "1.10"
 
 [dev-dependencies]
 pretty_assertions = "1.4"

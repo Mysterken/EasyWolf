@@ -33,9 +33,9 @@ use wolf_render::{
 
 use crate::assets::{
     AssetLoader, LoadedGame, MapAssets, load_inline_image, load_picture_texture,
-    load_shadow_textures, load_window_skin,
+    load_shadow_textures, load_textures, load_window_skin,
 };
-use crate::files::GameFiles;
+use crate::files::{GameFiles, data_path};
 use crate::fonts::{FontLibrary, assign_fonts, game_font_library};
 use crate::text_entry::{EntryKey, TextEntry};
 
@@ -702,31 +702,42 @@ impl EngineHost {
         }
     }
 
-    /// Loads the image of every shown picture not loaded yet.
+    /// Loads the image of every shown picture not loaded yet, decoding new
+    /// ones concurrently.
     fn load_picture_textures(&mut self) {
         let Some(files) = self.files.as_deref() else {
             return;
         };
-        for (_, picture) in self.events.world.pictures.iter() {
-            // Game.exe draws these names of windows itself.
-            if let PictureSource::Window { file, .. } = &picture.source
-                && wolf_render::picture::shape(file).is_some()
-            {
-                continue;
-            }
-            let Some(file) = picture.source.file() else {
-                continue;
-            };
-            if self.picture_textures.contains_key(file) || self.missing_pictures.contains(file) {
-                continue;
-            }
-            match load_picture_texture(files, file) {
+        let mut wanted = HashSet::new();
+        let requests: Vec<_> = self
+            .events
+            .world
+            .pictures
+            .iter()
+            .filter_map(|(_, picture)| {
+                // Game.exe draws these names of windows itself.
+                if let PictureSource::Window { file, .. } = &picture.source
+                    && wolf_render::picture::shape(file).is_some()
+                {
+                    return None;
+                }
+                picture.source.file()
+            })
+            .filter(|file| {
+                !self.picture_textures.contains_key(*file)
+                    && !self.missing_pictures.contains(*file)
+                    && wanted.insert(*file)
+            })
+            .map(|file| (file.to_owned(), vec![data_path(file)]))
+            .collect();
+        for (file, texture) in load_textures(files, requests) {
+            match texture {
                 Some(texture) => {
-                    self.picture_textures.insert(file.to_owned(), texture);
+                    self.picture_textures.insert(file, texture);
                 }
                 None => {
                     (self.warn)(&format!("picture {file:?} not found"));
-                    self.missing_pictures.insert(file.to_owned());
+                    self.missing_pictures.insert(file);
                 }
             }
         }

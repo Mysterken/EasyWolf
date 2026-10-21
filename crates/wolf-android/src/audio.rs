@@ -22,11 +22,80 @@ use wolf_host::files::{data_path, join};
 
 use crate::midi::{MidiSource, SOUNDFONT_ENV, SoundFontLoader, SoundFontSource, find_soundfont};
 
-/// Files kept in memory; the cache is emptied when it grows past this.
+/// Files kept in memory (decoded sound effects, encoded music); each cache
+/// is emptied when it grows past this.
 pub const SOUND_CACHE_LIMIT: usize = 64;
 
 /// Encoded file bytes, shared between plays.
 type SoundBytes = Arc<[u8]>;
+
+/// A sound effect decoded to PCM once, so each play only streams samples
+/// (`Game.exe` preloads sounds into memory buffers too).
+#[derive(Clone)]
+pub struct DecodedSound {
+    pub channels: u16,
+    pub sample_rate: u32,
+    /// Interleaved samples.
+    pub samples: Arc<[f32]>,
+}
+
+/// Streams a [`DecodedSound`]'s shared samples without copying them.
+#[derive(Clone)]
+pub struct PcmSource {
+    samples: Arc<[f32]>,
+    pos: usize,
+    channels: u16,
+    sample_rate: u32,
+}
+
+impl PcmSource {
+    pub fn new(sound: &DecodedSound) -> Self {
+        Self {
+            samples: Arc::clone(&sound.samples),
+            pos: 0,
+            channels: sound.channels,
+            sample_rate: sound.sample_rate,
+        }
+    }
+}
+
+impl Iterator for PcmSource {
+    type Item = f32;
+
+    #[inline]
+    fn next(&mut self) -> Option<f32> {
+        let sample = self.samples.get(self.pos).copied()?;
+        self.pos += 1;
+        Some(sample)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let left = self.samples.len() - self.pos;
+        (left, Some(left))
+    }
+}
+
+impl Source for PcmSource {
+    /// The format never changes, so the frame lasts until the sound ends.
+    fn current_frame_len(&self) -> Option<usize> {
+        None
+    }
+
+    fn channels(&self) -> u16 {
+        self.channels
+    }
+
+    fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    fn total_duration(&self) -> Option<std::time::Duration> {
+        let frames = self.samples.len() / usize::from(self.channels.max(1));
+        Some(std::time::Duration::from_secs_f64(
+            frames as f64 / f64::from(self.sample_rate.max(1)),
+        ))
+    }
+}
 
 /// A looping music track ready for a sink.
 pub type BgmSource = Box<dyn Source<Item = f32> + Send>;
@@ -89,7 +158,10 @@ impl AudioControl {
 pub struct AndroidAudio {
     files: Option<Rc<dyn GameFiles>>,
     output: Option<Output>,
-    cache: RefCell<HashMap<String, SoundBytes>>,
+    /// Sound effects by file, decoded on first play.
+    cache: RefCell<HashMap<String, DecodedSound>>,
+    /// Encoded music files, which play looped from the bytes.
+    music_bytes: RefCell<HashMap<String, SoundBytes>>,
     /// Synthesizes MIDI music; `None` skips it.
     soundfont: Option<SoundFontLoader>,
     /// Warnings already given (unplayable files by name), so each is given
@@ -129,6 +201,7 @@ impl AndroidAudio {
             files,
             output: None,
             cache: RefCell::new(HashMap::new()),
+            music_bytes: RefCell::new(HashMap::new()),
             soundfont: None,
             reported: RefCell::new(HashSet::new()),
         }
@@ -162,13 +235,34 @@ impl AndroidAudio {
         self.soundfont.as_ref().map(SoundFontLoader::source)
     }
 
-    /// The decoded file at `relative`, or `None` (reported once) when it is
-    /// missing or not a format `rodio` decodes (MIDI included).
-    pub fn decode(&self, relative: &str, fallback: &str) -> Option<Decoder<Cursor<SoundBytes>>> {
-        let bytes = self.bytes(relative, fallback)?;
-        Decoder::new(Cursor::new(bytes))
+    /// The sound effect at `relative` decoded to PCM, or `None` (reported
+    /// once) when it is missing or not a format `rodio` decodes (MIDI
+    /// included). Decoded on first use only.
+    pub fn decode(&self, relative: &str, fallback: &str) -> Option<DecodedSound> {
+        let candidates = candidates(relative, fallback);
+        if let Some(sound) = candidates
+            .iter()
+            .find_map(|path| self.cache.borrow().get(path).cloned())
+        {
+            return Some(sound);
+        }
+        let (path, bytes) = self.read(relative, candidates)?;
+        let decoder = Decoder::new(Cursor::new(bytes))
             .map_err(|error| self.report(relative, &error.to_string()))
-            .ok()
+            .ok()?;
+        let (channels, sample_rate) = (decoder.channels(), decoder.sample_rate());
+        let samples: Vec<f32> = decoder.convert_samples().collect();
+        let sound = DecodedSound {
+            channels,
+            sample_rate,
+            samples: samples.into(),
+        };
+        let mut cache = self.cache.borrow_mut();
+        if cache.len() >= SOUND_CACHE_LIMIT {
+            cache.clear();
+        }
+        cache.insert(path, sound.clone());
+        Some(sound)
     }
 
     /// `bgm` as a looping source with its volume and pitch, or `None`
@@ -245,34 +339,37 @@ impl AndroidAudio {
             .ok()
     }
 
-    /// File bytes, cached: `Data/<relative>` (WOLF `\\` separators allowed),
-    /// else its file name inside `Data/<fallback>/`.
+    /// Music file bytes, cached.
     fn bytes(&self, relative: &str, fallback: &str) -> Option<SoundBytes> {
-        let normalized = data_path(relative);
-        let file_name = normalized.rsplit('/').next().unwrap_or_default();
-        let candidates = [normalized.clone(), join(fallback, file_name)];
+        let candidates = candidates(relative, fallback);
         if let Some(bytes) = candidates
             .iter()
-            .find_map(|path| self.cache.borrow().get(path).map(Arc::clone))
+            .find_map(|path| self.music_bytes.borrow().get(path).map(Arc::clone))
         {
             return Some(bytes);
         }
-        let found = self.files.as_ref().and_then(|files| {
-            candidates
-                .into_iter()
-                .find_map(|path| Some((files.read(&path)?, path)))
-        });
-        let Some((bytes, path)) = found else {
-            self.report(relative, "file not found");
-            return None;
-        };
+        let (path, bytes) = self.read(relative, candidates)?;
         let bytes: SoundBytes = bytes.into();
-        let mut cache = self.cache.borrow_mut();
+        let mut cache = self.music_bytes.borrow_mut();
         if cache.len() >= SOUND_CACHE_LIMIT {
             cache.clear();
         }
         cache.insert(path, Arc::clone(&bytes));
         Some(bytes)
+    }
+
+    /// The first of `candidates` the game files have, with its path;
+    /// `None` (reported once) when none does.
+    fn read(&self, relative: &str, candidates: [String; 2]) -> Option<(String, Vec<u8>)> {
+        let found = self.files.as_ref().and_then(|files| {
+            candidates
+                .into_iter()
+                .find_map(|path| Some((path.clone(), files.read(&path)?)))
+        });
+        if found.is_none() {
+            self.report(relative, "file not found");
+        }
+        found
     }
 
     fn report(&self, file: &str, reason: &str) {
@@ -291,12 +388,11 @@ impl AudioEngine for AndroidAudio {
         let Some(output) = &self.output else {
             return;
         };
-        let Some(source) = self.decode(&sound.file, "SE") else {
+        let Some(decoded) = self.decode(&sound.file, "SE") else {
             return;
         };
         let (left, right) = pan_gains(sound.pan);
-        let source = source
-            .convert_samples::<f32>()
+        let source = PcmSource::new(&decoded)
             .amplify(sound.volume)
             .speed(sound.pitch);
         let panned = ChannelVolume::new(source, vec![left, right]);
@@ -376,6 +472,15 @@ impl AudioEngine for AndroidAudio {
             sink.stop();
         }
     }
+}
+
+/// The paths a sound file may have: `Data/<relative>` (WOLF `\\` separators
+/// allowed), else its file name inside `Data/<fallback>/`.
+fn candidates(relative: &str, fallback: &str) -> [String; 2] {
+    let normalized = data_path(relative);
+    let file_name = normalized.rsplit('/').next().unwrap_or_default();
+    let in_fallback = join(fallback, file_name);
+    [normalized, in_fallback]
 }
 
 fn is_midi(file: &str) -> bool {
@@ -526,7 +631,7 @@ mod tests {
     }
 
     #[test]
-    fn files_are_read_once_and_the_cache_is_bounded() {
+    fn music_files_are_read_once_and_their_cache_is_bounded() {
         let mut memory_files = MemoryFiles::new();
         for n in 0..=SOUND_CACHE_LIMIT {
             memory_files.insert(&format!("SE/{n}.ogg"), vec![0]);
@@ -537,10 +642,110 @@ mod tests {
         for n in 1..SOUND_CACHE_LIMIT {
             audio.bytes(&format!("SE/{n}.ogg"), "SE").unwrap();
         }
-        assert_eq!(audio.cache.borrow().len(), SOUND_CACHE_LIMIT);
+        assert_eq!(audio.music_bytes.borrow().len(), SOUND_CACHE_LIMIT);
         // One more than the limit empties the cache before inserting.
         audio
             .bytes(&format!("SE/{SOUND_CACHE_LIMIT}.ogg"), "SE")
+            .unwrap();
+        assert_eq!(audio.music_bytes.borrow().len(), 1);
+    }
+
+    /// A 16-bit PCM WAV file of `samples` (interleaved).
+    fn wav(channels: u16, sample_rate: u32, samples: &[i16]) -> Vec<u8> {
+        let data_len = u32::try_from(samples.len() * 2).unwrap();
+        let mut bytes = Vec::new();
+        bytes.extend(b"RIFF");
+        bytes.extend((36 + data_len).to_le_bytes());
+        bytes.extend(b"WAVEfmt ");
+        bytes.extend(16_u32.to_le_bytes());
+        bytes.extend(1_u16.to_le_bytes());
+        bytes.extend(channels.to_le_bytes());
+        bytes.extend(sample_rate.to_le_bytes());
+        bytes.extend((sample_rate * u32::from(channels) * 2).to_le_bytes());
+        bytes.extend((channels * 2).to_le_bytes());
+        bytes.extend(16_u16.to_le_bytes());
+        bytes.extend(b"data");
+        bytes.extend(data_len.to_le_bytes());
+        bytes.extend(samples.iter().flat_map(|sample| sample.to_le_bytes()));
+        bytes
+    }
+
+    /// Counts the reads that reach the wrapped files.
+    #[derive(Debug)]
+    struct CountingFiles {
+        files: MemoryFiles,
+        reads: std::cell::Cell<usize>,
+    }
+
+    impl GameFiles for CountingFiles {
+        fn read(&self, path: &str) -> Option<Vec<u8>> {
+            self.reads.set(self.reads.get() + 1);
+            self.files.read(path)
+        }
+
+        fn list(&self, dir: &str) -> Vec<String> {
+            self.files.list(dir)
+        }
+    }
+
+    #[test]
+    fn pcm_source_streams_the_shared_samples_in_their_format() {
+        let sound = DecodedSound {
+            channels: 2,
+            sample_rate: 22_050,
+            samples: Arc::from(vec![0.5, -0.5, 0.25, -0.25]),
+        };
+        let source = PcmSource::new(&sound);
+        assert_eq!((source.channels(), source.sample_rate()), (2, 22_050));
+        assert_eq!(
+            source.total_duration(),
+            Some(std::time::Duration::from_secs_f64(2.0 / 22_050.0))
+        );
+        assert_eq!(Arc::strong_count(&sound.samples), 2, "shares the buffer");
+        assert_eq!(source.collect::<Vec<_>>(), [0.5, -0.5, 0.25, -0.25]);
+        assert_eq!(Arc::strong_count(&sound.samples), 1);
+    }
+
+    #[test]
+    fn sounds_decode_once_and_keep_their_format() {
+        let mut files = MemoryFiles::new();
+        files.insert("SE/Beep.wav", wav(2, 22_050, &[0, 16_384, -16_384, 32_767]));
+        let files = Rc::new(CountingFiles {
+            files,
+            reads: std::cell::Cell::new(0),
+        });
+        let audio = AndroidAudio::silent(Some(files.clone()));
+
+        let first = audio.decode("SE/Beep.wav", "SE").expect("decodes");
+        assert_eq!((first.channels, first.sample_rate), (2, 22_050));
+        assert_eq!(first.samples.len(), 4);
+        assert!((first.samples[1] - 0.5).abs() < 1e-3);
+
+        let reads = files.reads.get();
+        assert!(reads > 0);
+        let second = audio.decode("SE/Beep.wav", "SE").expect("cache hit");
+        assert_eq!(files.reads.get(), reads, "a hit reads nothing");
+        assert!(Arc::ptr_eq(&first.samples, &second.samples));
+        // Found by file name in the fallback folder, it is the same entry.
+        let third = audio.decode("Beep.wav", "SE").expect("cache hit");
+        assert!(Arc::ptr_eq(&first.samples, &third.samples));
+        assert_eq!(audio.cache.borrow().len(), 1);
+    }
+
+    #[test]
+    fn the_decoded_sound_cache_is_bounded() {
+        let mut files = MemoryFiles::new();
+        for n in 0..=SOUND_CACHE_LIMIT {
+            files.insert(&format!("SE/{n}.wav"), wav(1, 8_000, &[0, 1]));
+        }
+        let audio = AndroidAudio::silent(Some(Rc::new(files)));
+        for n in 0..SOUND_CACHE_LIMIT {
+            audio.decode(&format!("SE/{n}.wav"), "SE").unwrap();
+        }
+        assert_eq!(audio.cache.borrow().len(), SOUND_CACHE_LIMIT);
+        // One more than the limit empties the cache before inserting.
+        audio
+            .decode(&format!("SE/{SOUND_CACHE_LIMIT}.wav"), "SE")
             .unwrap();
         assert_eq!(audio.cache.borrow().len(), 1);
     }
@@ -557,14 +762,11 @@ mod tests {
             "SystemFile/SE_Enter.ogg",
             "SystemFile/SE_Cursor.ogg",
         ] {
-            let decoder = audio.decode(file, "SE").unwrap_or_else(|| panic!("{file}"));
-            assert!(
-                decoder.sample_rate() > 0 && decoder.channels() > 0,
-                "{file}"
-            );
-            assert!(decoder.take(1024).count() > 0, "{file} has samples");
+            let sound = audio.decode(file, "SE").unwrap_or_else(|| panic!("{file}"));
+            assert!(sound.sample_rate > 0 && sound.channels > 0, "{file}");
+            assert!(!sound.samples.is_empty(), "{file} has samples");
         }
-        // Decoded twice, read once: the second comes from the cache.
+        // Decoded twice, decoded once: the second comes from the cache.
         audio.decode("SE/System_Get2_wolf.ogg", "SE").unwrap();
         assert_eq!(audio.cache.borrow().len(), 4);
     }
