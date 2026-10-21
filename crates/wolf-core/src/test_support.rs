@@ -312,6 +312,15 @@ pub fn test_system_database() -> WolfDatabase {
                 ],
                 vec![row(vec![0, 6, 6], &[]), row(vec![2_000_000, 3, 9], &[])],
             ),
+            // "Character Sprites", the list route command 44 reads.
+            db_type(
+                "Character Sprites",
+                vec![field("Filename", 0, DbValueIndex::String(0))],
+                vec![
+                    row(vec![], &["CharaChip/Hero.png"]),
+                    row(vec![], &["CharaChip/Mask.png"]),
+                ],
+            ),
         ],
     }
 }

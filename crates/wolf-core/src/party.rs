@@ -12,12 +12,17 @@ pub const PARTY_SLOTS: usize = 6;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Party {
     sprites: [String; PARTY_SLOTS],
+    /// The buffer "Save Party Graphics" fills (a v2.x Wolf game ), which "Load Party Graphics" copies back.
+    saved: [String; PARTY_SLOTS],
 }
 
 impl Party {
     /// The party with `sprites`, by slot.
     pub fn from_sprites(sprites: [String; PARTY_SLOTS]) -> Self {
-        Self { sprites }
+        Self {
+            sprites,
+            ..Self::default()
+        }
     }
 
     /// The sprite file of slot `slot` (0 the leader), `""` when unused.
@@ -77,6 +82,16 @@ impl Party {
     pub fn erase_all(&mut self) {
         self.sprites = Default::default();
     }
+
+    /// Copies the slots to the saved buffer ("Save Party Graphics").
+    pub fn save(&mut self) {
+        self.saved.clone_from(&self.sprites);
+    }
+
+    /// Copies the saved buffer back to the slots ("Load Party Graphics"); empty slots when nothing was saved.
+    pub fn load(&mut self) {
+        self.sprites.clone_from(&self.saved);
+    }
 }
 
 /// The slot of 1-based `position`.
@@ -117,6 +132,24 @@ mod tests {
         party.erase_all();
         assert_eq!(party, Party::default());
         assert_eq!(party.leader(), "");
+    }
+
+    #[test]
+    fn save_and_load_restore_the_slots_and_survive_erase_all() {
+        // a v2.x Wolf game : the six slots go
+        // to a buffer of their own and come back from it.
+        let mut party = Party::from_sprites(["A", "B", "", "", "", "F"].map(str::to_owned));
+        party.save();
+        assert!(party.set(1, "Changed") && party.remove(2));
+        party.erase_all();
+        assert_eq!(party.leader(), "");
+        party.load();
+        let slots: Vec<&str> = (0..PARTY_SLOTS).map(|i| party.sprite(i)).collect();
+        assert_eq!(slots, ["A", "B", "", "", "", "F"]);
+        // Nothing saved: loading empties the slots.
+        let mut fresh = Party::from_sprites(["X"; PARTY_SLOTS].map(str::to_owned));
+        fresh.load();
+        assert_eq!(fresh.leader(), "");
     }
 
     #[test]

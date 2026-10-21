@@ -435,7 +435,9 @@ impl DialogLayout {
         let scale = scale.max(1);
         let padding = DIALOG_PADDING * scale;
         let line = line_height_px(fonts, scale);
-        let wanted = (MESSAGE_TEXT_WIDTH * scale).min(screen_width);
+        // A 640 wide game wraps at 584 even at scale 1.
+        let width_scale = (screen_width / 320).max(scale).max(1);
+        let wanted = (MESSAGE_TEXT_WIDTH * width_scale).min(screen_width);
         let text_x = match u32::try_from(origin.x) {
             Ok(x) => x
                 .saturating_mul(scale)
@@ -1111,10 +1113,8 @@ pub fn render_choices(
             (look.opacity, style.scale),
         );
     }
-    let text_color = Color {
-        a: look.opacity,
-        ..DIALOG_TEXT
-    };
+    // Game.exe draws the choice text at full opacity whatever the window's: with system variable 14 at 0 there is none.
+    let text_color = DIALOG_TEXT;
     for (row, (index, line)) in (0..).zip((layout.first..).zip(&layout.rows)) {
         if index == cursor && look.cursor_shown {
             let row_box = layout.cursor_box(row);
@@ -1984,16 +1984,11 @@ mod tests {
         assert_eq!(fb.get_pixel(100, 39), Some(faded(WINDOW_OUTER, 128)));
         // 204 x 128 / 255 = 102; no highlight under the hidden cursor.
         assert_eq!(fb.get_pixel(104, 44), Some(faded(WINDOW_FILL, 102)));
-        let text = Color {
-            a: 128,
-            ..DIALOG_TEXT
-        };
-        assert_eq!(
-            fb.get_pixel(108, 47),
-            Some(text.blend_over(faded(WINDOW_FILL, 102)))
-        );
-        // Opacity 0: no window and no text, but a cursor still shows when
-        // the window is off.
+        // The text does not fade with the window.
+        assert_eq!(fb.get_pixel(108, 47), Some(DIALOG_TEXT));
+        // Opacity 0 (windowless choices, system variable 14 = 0): no
+        // window, but the text stays at full opacity and a cursor still
+        // shows.
         let mut fb = FrameBuffer::new(320, 240);
         let look = ChoiceLook {
             opacity: 0,
@@ -2008,9 +2003,16 @@ mod tests {
             look,
         );
         assert_eq!(fb.get_pixel(100, 39), Some(Color::BLACK));
+        // Left of the glyphs, which are now drawn over the highlight.
         assert_eq!(
-            fb.get_pixel(108, 57),
+            fb.get_pixel(104, 57),
             Some(CHOICE_HIGHLIGHT.blend_over(Color::BLACK))
+        );
+        // Row 0's 'F' (0x7F at columns 0..=6) is drawn without a window.
+        assert_eq!(
+            fb.get_pixel(108, 47),
+            Some(DIALOG_TEXT),
+            "choice text ignores the window's opacity"
         );
     }
 
@@ -2299,6 +2301,29 @@ mod tests {
         assert_eq!((unset.x + 12, unset.y + 13), (28, 356));
         // The number of lines does not move the text.
         assert_eq!(anchored("a\nb\nc", 20, 172).y, set.y);
+    }
+
+    #[test]
+    fn message_text_wraps_at_the_screen_width_scale() {
+        //: 292 pixels on a 320 wide screen, 584 on a
+        // 640 wide one drawn at scale 1 (a v2.x Wolf game).
+        let fonts = vector_fonts();
+        let top = MessageOrigin { x: -1, y: 0 };
+        let first_line = |screen: (u32, u32), scale| {
+            let layout = DialogLayout::anchored(
+                &fonts,
+                screen,
+                &text(&"m".repeat(60)),
+                |_| None,
+                (scale, top),
+            )
+            .unwrap();
+            layout.lines[0].chars().count()
+        };
+        // Characters of 13 pixels: 292 / 13 = 22, 584 / 13 = 44. (Scale 2
+        // keeps its 584 pixels, see `message_text_starts_at_system_variables_1_and_2`.)
+        assert_eq!(first_line((320, 240), 1), 22);
+        assert_eq!(first_line((640, 480), 1), 44);
     }
 
     #[test]

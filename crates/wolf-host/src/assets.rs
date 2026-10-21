@@ -125,7 +125,10 @@ pub struct LoadedGame {
     /// Autotile images parallel to `tileset.auto_tile_files`; `None` where the
     /// slot is unused or its image is missing.
     pub autotile_textures: Vec<Option<Texture>>,
-    pub player_texture: Texture,
+    /// The hero's sheet; `None` when the hero starts without a graphic: a
+    /// real game whose `Game.dat` has an empty default PC graphic (Mad
+    /// Father).
+    pub player_texture: Option<Texture>,
     /// Character sheets of the map's events, by the `graphic_name` of their
     /// first page. Sheets that are missing or fail to decode are absent.
     pub event_textures: HashMap<String, Texture>,
@@ -249,12 +252,23 @@ impl AssetLoader {
             event_textures,
         } = assets;
 
-        let player_texture = data
-            .and_then(|data| load_player_texture(data, game.as_ref()))
-            .unwrap_or_else(|| {
-                synthetic.push("player sprite");
-                Self::create_synthetic_player_texture(24, 32)
-            });
+        // `Game.dat`'s empty default PC graphic is no graphic at all: no
+        // stock sheet or stand-in is drawn in its place.
+        let hero_has_no_graphic = data.is_some()
+            && game
+                .as_ref()
+                .is_some_and(|game| game.default_pc_graphic.as_str().is_empty());
+        let player_texture = if hero_has_no_graphic {
+            None
+        } else {
+            Some(
+                data.and_then(|data| load_player_texture(data, game.as_ref()))
+                    .unwrap_or_else(|| {
+                        synthetic.push("player sprite");
+                        Self::create_synthetic_player_texture(24, 32)
+                    }),
+            )
+        };
 
         let player_start = player_start.unwrap_or_else(|| map_center(&map));
 
@@ -921,6 +935,7 @@ mod tests {
                 "player sprite"
             ]
         );
+        assert!(game.player_texture.is_some(), "the stand-in hero");
         assert!(game.event_textures.is_empty());
         assert_eq!(game.autotile_textures.len(), 31);
         assert!(game.autotile_textures.iter().all(Option::is_none));
@@ -943,7 +958,10 @@ mod tests {
         // SysDatabase type 7 row 0 "Starting Position": map 0 at (0, 0).
         assert_eq!(game.player_start, (0, 0));
         assert_eq!(game.tileset.passability_flags.len(), 40);
-        assert_eq!(game.synthetic, vec!["tileset texture", "player sprite"]);
+        // Its default PC graphic is empty: the hero starts without a
+        // graphic, and no stand-in takes its place.
+        assert_eq!(game.synthetic, vec!["tileset texture"]);
+        assert!(game.player_texture.is_none());
         let dbs = &game.databases;
         assert!(dbs.user.is_some() && dbs.variable.is_some() && dbs.system.is_some());
         assert!(!game.common_events.is_empty());

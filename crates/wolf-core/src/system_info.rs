@@ -41,11 +41,23 @@ pub const SYSTEM_WINDOW_ACTIVE: u32 = 111;
 pub const SYSTEM_SCREEN_WIDTH: u32 = 116;
 pub const SYSTEM_SCREEN_HEIGHT: u32 = 117;
 pub const SYSTEM_TILE_SIZE: u32 = 118;
+/// 84: the tile size as a mode, 0 for 16 pixels (320 x 240), 1 for 32 (640 x
+/// 480) and 2 otherwise. Unused from version 3.
+pub const SYSTEM_TILE_SIZE_MODE: u32 = 84;
+/// 100..=102: the master volumes of BGM, BGS and SE, which start at 100.
+pub const SYSTEM_MASTER_VOLUMES: std::ops::RangeInclusive<u32> = 100..=102;
+/// What the master volumes start at.
+const MASTER_VOLUME: i32 = 100;
 
 /// System variable 125 "Font Thickness (1-10)": the
 /// `Thick` every text window hands `DxLib`, which Windows sees as a font
 /// weight of `Thick * 100`. Writes clamp to `1..=10`.
 pub const SYSTEM_FONT_THICKNESS: u32 = 125;
+
+/// System variable 0 "Face Graphic Index": the number of the `@<digits>`
+/// line a message started with, which the game's
+/// message window common event reads.
+pub const SYSTEM_FACE_GRAPHIC_INDEX: u32 = 0;
 
 /// System variable 12 "Message Showing? (1: Yes)": 1
 /// while a message or choice window is open, kept by the
@@ -315,7 +327,8 @@ impl SystemInfo {
     }
 
     /// Writes the values into `vars`' system variables 111..=119 (113 is
-    /// unused and reads 0), 156 and 159.
+    /// unused and reads 0), 156 and 159, then 84 and the master volumes
+    /// 100..=102.
     pub fn apply(&self, vars: &mut VariableStore) {
         let values = [
             (SYSTEM_WINDOW_ACTIVE, i32::from(self.window_active)),
@@ -331,6 +344,15 @@ impl SystemInfo {
         ];
         for (n, value) in values {
             vars.system.insert(n, value);
+        }
+        let mode = match self.tile_size {
+            16 => 0,
+            32 => 1,
+            _ => 2,
+        };
+        vars.system.insert(SYSTEM_TILE_SIZE_MODE, mode);
+        for n in SYSTEM_MASTER_VOLUMES {
+            vars.system.insert(n, MASTER_VOLUME);
         }
     }
 
@@ -599,6 +621,29 @@ mod tests {
         assert_eq!(vars.get_int(SCOPE, 9_000_002), -1);
         assert_eq!(vars.get_int(SCOPE, 9_000_026), 8);
         assert!(vars.set_int(SCOPE, 9_000_026, 3), "events may change them");
+    }
+
+    #[test]
+    fn apply_sets_the_tile_size_mode_and_the_master_volumes() {
+        // a v2.x Wolf game v2.02: system variable 84 reads 0 for 16
+        // pixel tiles, 1 for 32 and 2 otherwise; the original starts the
+        // master volumes 100..=102 (BGM, BGS, SE) at 100.
+        let applied = |tile_size: i32| {
+            let info = SystemInfo {
+                tile_size,
+                ..SystemInfo::default()
+            };
+            let mut vars = VariableStore::new();
+            info.apply(&mut vars);
+            vars
+        };
+        for (tile_size, mode) in [(16, 0), (32, 1), (40, 2)] {
+            assert_eq!(applied(tile_size).get_int(SCOPE, 9_000_084), mode);
+        }
+        let vars = applied(16);
+        for n in 100..=102 {
+            assert_eq!(vars.get_int(SCOPE, 9_000_000 + n), 100, "variable {n}");
+        }
     }
 
     #[test]

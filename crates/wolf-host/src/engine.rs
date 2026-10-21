@@ -168,7 +168,8 @@ pub struct EngineHost {
     pub autotile_frame: u32,
     /// Simulation ticks run by [`EngineHost::step`], wrapping on overflow.
     pub tick_count: u64,
-    pub player_texture: Texture,
+    /// The hero's sheet; `None` while the hero has no graphic.
+    pub player_texture: Option<Texture>,
     /// The party leader's sprite file the player texture was loaded from
     /// (command 270); empty until events set one.
     leader_sprite: String,
@@ -660,19 +661,25 @@ impl EngineHost {
     }
 
     /// Draws the player with the party leader's sprite (command 270) when
-    /// events change it. An empty leader slot (between "Erase All Members"
-    /// and the next insert) keeps the current sprite.
+    /// events change it. The hero is party slot 0 in Game.exe, so a leader
+    /// taken away (removed, erased, a saved empty slot loaded) leaves the
+    /// hero without a graphic until the next one is set; a leader
+    /// the party never changed keeps the starting graphic.
     fn load_leader_sprite(&mut self) {
         let leader = self.events.world.party.leader();
-        if leader.is_empty() || leader == self.leader_sprite {
+        if leader == self.leader_sprite {
             return;
         }
         self.leader_sprite = leader.to_owned();
+        if leader.is_empty() {
+            self.player_texture = None;
+            return;
+        }
         let Some(files) = self.files.as_deref() else {
             return;
         };
         match load_picture_texture(files, leader) {
-            Some(texture) => self.player_texture = texture,
+            Some(texture) => self.player_texture = Some(texture),
             None => (self.warn)(&format!("leader sprite {leader:?} not found")),
         }
     }
@@ -1052,11 +1059,14 @@ impl EngineHost {
                 height: hero.height,
             });
         let tile_size = i32::try_from(self.tile_size).unwrap_or(i32::MAX);
-        entities.push(
-            RenderEntity::player(&self.player, &self.player_texture, self.tile_size)
-                .with_effects(&hero.effects)
-                .with_lift_and_shadow(hero.lift(tile_size), shadow),
-        );
+        // No graphic or no opacity: neither the hero nor its shadow.
+        if let Some(texture) = self.player_texture.as_ref().filter(|_| hero.opacity > 0) {
+            entities.push(
+                RenderEntity::player(&self.player, texture, self.tile_size)
+                    .with_effects(&hero.effects)
+                    .with_lift_and_shadow(hero.lift(tile_size), shadow),
+            );
+        }
         let scene = Scene {
             tilemap: TileMapView {
                 map: &self.map,
@@ -1243,6 +1253,35 @@ mod tests {
             (320, 240)
         );
         assert_eq!(host.transfer(0, 1, 1), Err(TransferError::NoDataDirectory));
+    }
+
+    #[test]
+    fn the_hero_and_its_shadow_are_not_drawn_without_a_graphic_or_when_transparent() {
+        // `hero.graphic` empty or an opacity of 0 draws nothing.
+        let mut host = EngineHost::new(AssetLoader::load_from(None));
+        host.render();
+        let visible = host.framebuffer.pixels.clone();
+        host.events.hero.opacity = 0;
+        host.render();
+        let transparent = host.framebuffer.pixels.clone();
+        assert_ne!(visible, transparent, "the hero was drawn");
+        host.events.hero.opacity = u8::MAX;
+        host.player_texture = None;
+        host.render();
+        assert_eq!(host.framebuffer.pixels, transparent);
+    }
+
+    #[test]
+    fn the_player_texture_follows_the_party_leader() {
+        let mut host = EngineHost::new(AssetLoader::load_from(None));
+        // An empty leader the party never changed keeps the starting graphic.
+        host.load_leader_sprite();
+        assert!(host.player_texture.is_some());
+        // A leader taken away leaves the hero without one.
+        host.leader_sprite = "CharaChip/Hero.png".to_owned();
+        host.load_leader_sprite();
+        assert!(host.player_texture.is_none());
+        assert_eq!(host.leader_sprite, "");
     }
 
     #[test]

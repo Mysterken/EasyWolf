@@ -49,7 +49,7 @@ use crate::key_input::KeyInput;
 use crate::key_permissions::{KeyMask, KeyPermissions};
 use crate::map_edit::{ChipOverwrite, literal_chip_slot, slot_tile};
 use crate::map_info::{CharacterLookup, MapInfo};
-use crate::message::{ShownMessage, Typewriter, display_lines_with};
+use crate::message::{ShownMessage, Typewriter, display_lines_with, face_id};
 use crate::parallel::NO_MAP_EVENT;
 use crate::party::Party;
 use crate::picture::{
@@ -66,8 +66,8 @@ use crate::string_command::{
 };
 use crate::system_info::{
     SYSTEM_CHOICE_CANCEL_SE, SYSTEM_CHOICE_CONFIRM_SE, SYSTEM_CHOICE_CURSOR_SE,
-    SYSTEM_MESSAGE_SHOWING, SYSTEM_MESSAGE_SPEED, SYSTEM_RUBY_FONT_SIZE, SYSTEM_TILE_SIZE,
-    is_read_only_system,
+    SYSTEM_FACE_GRAPHIC_INDEX, SYSTEM_MESSAGE_SHOWING, SYSTEM_MESSAGE_SPEED, SYSTEM_RUBY_FONT_SIZE,
+    SYSTEM_TILE_SIZE, is_read_only_system,
 };
 use crate::text_codes::{Align, ExpandedText, expand, expand_regex_values, expand_values};
 use crate::transition::{ScreenTransition, TRANSITION_IMAGE_TYPE, Transition};
@@ -1413,6 +1413,11 @@ impl EventInterpreter {
             let supported = match command.command_type {
                 OPCODE_MESSAGE => {
                     let raw = command.str_args.first().map_or("", |s| s.as_str());
+                    // the face line's number goes to system
+                    // variable 0 as the line is dropped.
+                    if let Some(face) = face_id(raw) {
+                        scope.vars.system.insert(SYSTEM_FACE_GRAPHIC_INDEX, face);
+                    }
                     let message = scope.message(raw, databases, *text_encoding, *frame_step);
                     let text = message.text.clone();
                     // a 101 whose next command is a 102 sets
@@ -1655,7 +1660,7 @@ impl EventInterpreter {
                     None => false,
                 },
                 // The original returns 1: the event goes on.
-                OPCODE_PARTY => apply_party_command(command, &scope, party),
+                OPCODE_PARTY => apply_party_command(command, &scope, party, character_changes),
                 OPCODE_PREPARE_TRANSITION | OPCODE_EXECUTE_TRANSITION => {
                     let started = if command.command_type == OPCODE_PREPARE_TRANSITION {
                         screen_transition.prepare()
@@ -3548,7 +3553,8 @@ fn screen_tone_command(command: &EventCommand, scope: &Scope<'_>) -> Option<(boo
 /// - `4`: a party operation, bits 4..8 in the editor's order ("Push Members
 ///   to Front; Erase All Members; Warp All Followers to Leader; ..."): `1`
 ///   erases every slot (CE 80 line 12), `2` warps the followers to the
-///   leader (CE 39; followers are not simulated, so nothing moves).
+///   leader (CE 39; followers are not simulated, so nothing moves), `5` / `6`
+///   make the hero transparent / opaque, `7` / `8` save and load the slots.
 ///
 /// Skipped (false): removing (`0`) and the other member operations (`2`,
 /// `3`), the other party operations, positions outside 1..=6.
@@ -3735,7 +3741,12 @@ fn save_path(mut path: String) -> String {
     path
 }
 
-fn apply_party_command(command: &EventCommand, scope: &Scope<'_>, party: &mut Party) -> bool {
+fn apply_party_command(
+    command: &EventCommand,
+    scope: &Scope<'_>,
+    party: &mut Party,
+    character_changes: &mut Vec<CharacterChangeRequest>,
+) -> bool {
     let args = &command.int_args;
     let Some(&header) = args.first() else {
         return false;
@@ -3773,9 +3784,25 @@ fn apply_party_command(command: &EventCommand, scope: &Scope<'_>, party: &mut Pa
             true
         }),
         // Follower operations, which the engine does not simulate: synchro
-        // on / off (3, 4), follower transparency (5, 6), following on / off
-        // (9, 10).
-        (4, 3..=6 | 9 | 10) => true,
+        // on / off (3, 4), following on / off (9, 10).
+        (4, 3 | 4 | 9 | 10) => true,
+        // Make the party transparent / opaque: the hero's opacity; followers are not simulated.
+        (4, op @ (5 | 6)) => {
+            character_changes.push(CharacterChangeRequest {
+                target: RouteTarget::Hero,
+                change: CharacterChange::Opacity(if op == 5 { 0 } else { u8::MAX }),
+            });
+            true
+        }
+        // Save / load the party's graphics.
+        (4, 7) => {
+            party.save();
+            true
+        }
+        (4, 8) => {
+            party.load();
+            true
+        }
         (4, 1) => {
             party.erase_all();
             true
@@ -4590,6 +4617,32 @@ mod tests {
             messages_with(&[text], vars),
             ["Wolfarl is at Level 12. V3=-5, 0"]
         );
+    }
+
+    #[test]
+    fn a_face_prefix_is_stripped_and_written_to_system_variable_0() {
+        // a v2.x Wolf game: every line starts `@<face>\n`.
+        let shown_with_face = |raw: &str| {
+            let mut vars = EventWorld::default();
+            vars.variables.set_int(SCOPE, 9_000_000, 7);
+            let mut interpreter = EventInterpreter::new();
+            interpreter.start(SCOPE, &[message(raw)]);
+            let texts = messages(&mut interpreter, &mut vars);
+            (texts, vars.variables.get_int(SCOPE, 9_000_000))
+        };
+        assert_eq!(
+            shown_with_face("@34\nHello"),
+            (vec!["Hello".to_owned()], 34)
+        );
+        assert_eq!(shown_with_face("@0\r\nA\nB"), (vec!["A\nB".to_owned()], 0));
+        assert_eq!(
+            shown_with_face("@999999999\nx"),
+            (vec!["x".to_owned()], 999_999_999)
+        );
+        // Not a prefix: left in the text, system variable 0 untouched.
+        for raw in ["@\nHi", "@x\nHi", "@12 \nHi", "@1234567890\nHi", "Hi\n@5\n"] {
+            assert_eq!(shown_with_face(raw), (vec![raw.to_owned()], 7), "{raw:?}");
+        }
     }
 
     #[test]
@@ -6224,7 +6277,7 @@ mod tests {
             literal,
             // CE 39: warp the followers to the leader.
             command(270, &[36]),
-            // "Save Party Members" (party operation 7) is skipped.
+            // "Save Party Members" (party operation 7) keeps the slots.
             command(270, &[0x74]),
         ];
         let mut interpreter = EventInterpreter::new();
@@ -6237,9 +6290,45 @@ mod tests {
         assert_eq!(world.party.leader(), "CharaChip/Special_Wolfarl.png");
         assert_eq!(world.party.sprite(1), "CharaChip/Follower.png");
         assert_eq!(world.party.sprite(2), "");
-        let skipped = interpreter.take_unsupported();
-        assert_eq!(skipped.len(), 1);
-        assert_eq!(skipped[0].index, 4);
+        assert_eq!(interpreter.take_unsupported(), []);
+    }
+
+    #[test]
+    fn party_operations_5_to_8_make_transparent_opaque_save_and_load() {
+        // a v2.x Wolf game: headers `0x54`,
+        // `0x64`, `0x74` and `0x84`.
+        let mut world = EventWorld::default();
+        world.party.insert(1, "CharaChip/Hero.png");
+        world.party.insert(2, "CharaChip/Friend.png");
+        let commands = [
+            command(270, &[0x54]),
+            command(270, &[0x74]),
+            command(270, &[0x14]),
+            command(270, &[0x64]),
+            command(270, &[0x84]),
+        ];
+        let mut interpreter = EventInterpreter::new();
+        interpreter.start(SCOPE, &commands);
+        assert_eq!(
+            interpreter.resume(NONE, &mut world),
+            Some(InterpreterSignal::Completed)
+        );
+        assert_eq!(interpreter.take_unsupported(), []);
+        let changes: Vec<_> = world
+            .character_changes
+            .iter()
+            .map(|request| (request.target, request.change))
+            .collect();
+        assert_eq!(
+            changes,
+            [
+                (RouteTarget::Hero, CharacterChange::Opacity(0)),
+                (RouteTarget::Hero, CharacterChange::Opacity(255)),
+            ]
+        );
+        // Erased in between, restored by the load.
+        assert_eq!(world.party.leader(), "CharaChip/Hero.png");
+        assert_eq!(world.party.sprite(1), "CharaChip/Friend.png");
     }
 
     #[test]

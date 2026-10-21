@@ -81,6 +81,9 @@ pub enum CharacterChange {
     /// Type 16: the move frequency, clamped to
     /// `0..=6`.
     MoveFrequency(u8),
+    /// Not command 290: the party operations "Make Party Transparent" (0)
+    /// and "Make Party Opaque" (255) of command 270 set the hero's opacity.
+    Opacity(u8),
 }
 
 /// A setting command 290 changed on a character, applied by the
