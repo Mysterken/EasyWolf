@@ -5,6 +5,7 @@
 target-sample := ".targets/wolf_game/Data"
 target-mf     := ".targets/mad_father/Data"
 target-v3     := ".targets/wolf_game_v3/Data"
+target-mayo   := ".targets/mayoroba/Data"
 
 # Default game for desktop and web: EASYWOLF_DATA_DIR, else the 2.24Z Sample Game when present
 game := env_var_or_default("EASYWOLF_DATA_DIR", if path_exists(target-sample) == "true" { target-sample } else { "" })
@@ -36,6 +37,13 @@ test:
 test-fixtures:
     cargo test -p wolf-parsers --test fixtures_test
 
+# Audit the Sample Game: dialogue typography, a headless walkthrough, scene invariants, audio and speech assets (fails on any finding)
+audit:
+    cargo run -p wolf-host --example inspect_typography -- --audit-game
+
+# Same as audit (the text report)
+audit-text: audit
+
 # Check the platform-agnostic crates and the browser client for wasm32
 wasm-check:
     cargo check -p wolf-core -p wolf-host -p wolf-web --target wasm32-unknown-unknown
@@ -43,20 +51,20 @@ wasm-check:
 
 # Build the browser client into crates/wolf-web/pkg, linking TARGET (default: Sample Game) as its game
 web TARGET="":
-    crates/wolf-web/build.sh {{ if TARGET == "" { game } else if TARGET == "mf" { target-mf } else if TARGET == "madfather" { target-mf } else if TARGET == "v3" { target-v3 } else if TARGET == "sample3" { target-v3 } else if TARGET == "sample" { target-sample } else if TARGET == "v2" { target-sample } else { TARGET } }}
+    crates/wolf-web/build.sh {{ if TARGET == "" { game } else if TARGET == "mf" { target-mf } else if TARGET == "madfather" { target-mf } else if TARGET == "v3" { target-v3 } else if TARGET == "sample3" { target-v3 } else if TARGET == "sample" { target-sample } else if TARGET == "mayoroba" { target-mayo } else if TARGET == "v2" { target-sample } else { TARGET } }}
 
-# Build the browser client and serve it on http://127.0.0.1:PORT/ (TARGET: sample, mf, v3, or path)
+# Build the browser client and serve it on http://127.0.0.1:PORT/ (TARGET: sample, mf, v3, mayoroba, or path)
 web-serve PORT="8080" TARGET="": (web TARGET)
     @echo "Serving the browser client on http://127.0.0.1:{{PORT}}/ (Ctrl+C stops)"
     python3 -m http.server --directory crates/wolf-web --bind 127.0.0.1 {{PORT}}
 
-# Launch the desktop window (release build) on TARGET (sample, mf, v3, or path; default: Sample Game)
+# Launch the desktop window (release build) on TARGET (sample, mf, v3, mayoroba, or path; default: Sample Game)
 desktop TARGET="":
-    cargo run -p wolf-desktop --release -- {{ if TARGET == "" { game } else if TARGET == "mf" { target-mf } else if TARGET == "madfather" { target-mf } else if TARGET == "v3" { target-v3 } else if TARGET == "sample3" { target-v3 } else if TARGET == "sample" { target-sample } else if TARGET == "v2" { target-sample } else { TARGET } }}
+    cargo run -p wolf-desktop --release -- {{ if TARGET == "" { game } else if TARGET == "mf" { target-mf } else if TARGET == "madfather" { target-mf } else if TARGET == "v3" { target-v3 } else if TARGET == "sample3" { target-v3 } else if TARGET == "sample" { target-sample } else if TARGET == "mayoroba" { target-mayo } else if TARGET == "v2" { target-sample } else { TARGET } }}
 
-# Launch the desktop window in dev mode (debug build: faster compile) on TARGET (sample, mf, v3, or path)
+# Launch the desktop window in dev mode (debug build: faster compile) on TARGET (sample, mf, v3, mayoroba, or path)
 desktop-dev TARGET="":
-    cargo run -p wolf-desktop -- {{ if TARGET == "" { game } else if TARGET == "mf" { target-mf } else if TARGET == "madfather" { target-mf } else if TARGET == "v3" { target-v3 } else if TARGET == "sample3" { target-v3 } else if TARGET == "sample" { target-sample } else if TARGET == "v2" { target-sample } else { TARGET } }}
+    cargo run -p wolf-desktop -- {{ if TARGET == "" { game } else if TARGET == "mf" { target-mf } else if TARGET == "madfather" { target-mf } else if TARGET == "v3" { target-v3 } else if TARGET == "sample3" { target-v3 } else if TARGET == "sample" { target-sample } else if TARGET == "mayoroba" { target-mayo } else if TARGET == "v2" { target-sample } else { TARGET } }}
 
 # --- Quick Target Launchers (Desktop Release) ---
 # Launch a v2.x Wolf game (early 2.x reference)
@@ -65,6 +73,8 @@ mf: (desktop "mf")
 v3: (desktop "v3")
 # Launch Woditor 2.24Z Sample Game (mature 2.x reference)
 sample: (desktop "sample")
+# Launch a Wolf game (3.x, UTF-8, SE.wolf archive)
+mayoroba: (desktop "mayoroba")
 
 # --- Quick Target Launchers (Desktop Dev / Debug) ---
 # Launch a v2.x Wolf game in dev mode
@@ -73,6 +83,8 @@ dev-mf: (desktop-dev "mf")
 dev-v3: (desktop-dev "v3")
 # Launch 2.24Z Sample Game in dev mode
 dev-sample: (desktop-dev "sample")
+# Launch a Wolf game in dev mode
+dev-mayoroba: (desktop-dev "mayoroba")
 
 # --- Quick Target Launchers (Web Client) ---
 # Serve a v2.x Wolf game in browser (default: port 8080)
@@ -81,6 +93,8 @@ web-mf PORT="8080": (web-serve PORT "mf")
 web-v3 PORT="8080": (web-serve PORT "v3")
 # Serve 2.24Z Sample Game in browser (default: port 8080)
 web-sample PORT="8080": (web-serve PORT "sample")
+# Serve a Wolf game in browser (default: port 8080)
+web-mayoroba PORT="8080": (web-serve PORT "mayoroba")
 
 # Build the desktop executable in debug mode
 build:
