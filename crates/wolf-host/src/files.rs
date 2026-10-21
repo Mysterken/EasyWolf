@@ -6,7 +6,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use wolf_parsers::WolfArchive;
+use wolf_parsers::{WolfArchive, WolfArchiveError};
 
 /// Read-only access to a WOLF `Data` folder. Paths are relative to it and
 /// `/`-separated (`MapData/SampleMapA.mps`); callers normalize the `\` of
@@ -263,6 +263,158 @@ impl GameFiles for FallbackFiles {
     }
 }
 
+/// `bytes`, the archive file `name` (`Data.wolf`, `SE.wolf`), mounted as
+/// `Data.wolf` holds the `Data` folder itself and any other archive the
+/// folder of its stem, so `SE.wolf` is `SE/…`.
+fn mount_archive(name: &str, bytes: Vec<u8>) -> Result<WolfArchiveFiles, WolfArchiveError> {
+    let archive = WolfArchive::open(&bytes)?;
+    let file = name.rsplit('/').next().unwrap_or(name);
+    let stem = file
+        .get(..file.len() - ARCHIVE_EXTENSION.len())
+        .unwrap_or(file);
+    let prefix = (!stem.eq_ignore_ascii_case("Data")).then(|| stem.to_owned());
+    Ok(WolfArchiveFiles::new(archive, Rc::new(bytes), prefix))
+}
+
+/// Whether `name` ends with `.wolf`, ignoring case.
+fn is_archive_name(name: &str) -> bool {
+    name.len() > ARCHIVE_EXTENSION.len()
+        && name
+            .get(name.len() - ARCHIVE_EXTENSION.len()..)
+            .is_some_and(|tail| tail.eq_ignore_ascii_case(ARCHIVE_EXTENSION))
+}
+
+const ARCHIVE_EXTENSION: &str = ".wolf";
+
+/// The files of `memory` with each `*.wolf` archive in it (sorted by path)
+/// read as a folder below the loose files: a loose file shadows the same
+/// file inside an archive. An archive that cannot be read is skipped with a
+/// warning. Without archives `memory` is served as it is.
+pub fn open_memory_files(memory: MemoryFiles) -> Rc<dyn GameFiles> {
+    let archives: Vec<String> = memory
+        .files
+        .keys()
+        .filter(|path| is_archive_name(path))
+        .cloned()
+        .collect();
+    if archives.is_empty() {
+        return Rc::new(memory);
+    }
+    layer_archives(Rc::new(memory), &archives)
+}
+
+/// `files` with each `*.wolf` archive directly in its root (sorted) read as
+/// a folder below it, as [`open_memory_files`] does: for files that are
+/// listed but not held in a map, such as the APK's assets. `files` itself
+/// when it has no archives.
+pub fn mount_archives(files: Rc<dyn GameFiles>) -> Rc<dyn GameFiles> {
+    let archives: Vec<String> = files
+        .list("")
+        .into_iter()
+        .filter(|name| is_archive_name(name))
+        .collect();
+    if archives.is_empty() {
+        return files;
+    }
+    layer_archives(files, &archives)
+}
+
+/// `base` with the archives at `paths` of it mounted below.
+fn layer_archives(base: Rc<dyn GameFiles>, paths: &[String]) -> Rc<dyn GameFiles> {
+    let mut files = FallbackFiles::new();
+    files.push(base.clone());
+    for path in paths {
+        let Some(bytes) = base.read(path) else {
+            continue;
+        };
+        match mount_archive(path, bytes) {
+            Ok(archive) => files.push(Rc::new(archive)),
+            Err(error) => eprintln!("skipped archive {path}: {error}"),
+        }
+    }
+    Rc::new(files)
+}
+
+/// A `Data` directory on disk.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirFiles {
+    root: PathBuf,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl DirFiles {
+    pub fn new(root: &Path) -> Self {
+        Self {
+            root: root.to_path_buf(),
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl GameFiles for DirFiles {
+    /// The file, or the one whose path differs only in case: the game's
+    /// names come from a case-insensitive Windows disk.
+    fn read(&self, path: &str) -> Option<Vec<u8>> {
+        std::fs::read(self.root.join(path))
+            .ok()
+            .or_else(|| std::fs::read(resolve_ignoring_case(&self.root, path)?).ok())
+    }
+
+    /// Sorted, so the choice among them is deterministic (`read_dir` order
+    /// is not).
+    fn list(&self, dir: &str) -> Vec<String> {
+        let folder = Some(self.root.join(dir))
+            .filter(|folder| folder.is_dir())
+            .or_else(|| resolve_ignoring_case(&self.root, dir));
+        let mut entries: Vec<String> = folder
+            .and_then(|folder| std::fs::read_dir(folder).ok())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if dir.is_empty() {
+                    name
+                } else {
+                    format!("{dir}/{name}")
+                }
+            })
+            .collect();
+        entries.sort();
+        entries
+    }
+}
+
+/// The files of `data_dir`: the loose files first, then each `*.wolf` archive
+/// in it (sorted by name). `Data.wolf` holds the `Data` folder itself; any
+/// other archive holds the folder of its name, so `SE.wolf` is `SE/…`. An
+/// archive that cannot be read is skipped with a warning.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn open_dir_files(data_dir: &Path) -> Rc<dyn GameFiles> {
+    let mut files = FallbackFiles::new();
+    files.push(Rc::new(DirFiles::new(data_dir)));
+    let mut archives: Vec<PathBuf> = std::fs::read_dir(data_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.to_str().is_some_and(is_archive_name))
+        .collect();
+    archives.sort();
+    for path in archives {
+        let name = path.to_string_lossy();
+        let mounted = std::fs::read(&path)
+            .map_err(|error| error.to_string())
+            .and_then(|bytes| mount_archive(&name, bytes).map_err(|error| error.to_string()));
+        match mounted {
+            Ok(archive) => files.push(Rc::new(archive)),
+            Err(error) => eprintln!("skipped archive {}: {error}", path.display()),
+        }
+    }
+    Rc::new(files)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -424,5 +576,93 @@ mod tests {
         assert_eq!(files.list("SE"), ["SE/a.ogg", "SE/b.ogg", "SE/c.ogg"]);
         assert_eq!(files.list(""), ["Font.ttf", "MapData", "SE"]);
         assert!(files.list("Picture").is_empty());
+    }
+
+    #[test]
+    fn memory_without_archives_is_served_as_it_is() {
+        let files = open_memory_files(memory(&["BasicData/Game.dat", "SE/a.ogg"]));
+        assert_eq!(
+            files.read("BasicData/Game.dat"),
+            Some(b"BasicData/Game.dat".to_vec())
+        );
+        assert_eq!(files.list("SE"), ["SE/a.ogg"]);
+    }
+
+    #[test]
+    fn unreadable_memory_archives_are_skipped_and_loose_files_still_read() {
+        let mut files = memory(&["MapChip/Loose.png"]);
+        files.insert("Broken.WOLF", b"not an archive".to_vec());
+        files.insert("Sub/Data.wolf", b"nor this".to_vec());
+        let files = open_memory_files(files);
+        assert_eq!(
+            files.read("MapChip/Loose.png"),
+            Some(b"MapChip/Loose.png".to_vec())
+        );
+        assert_eq!(files.read("Broken/anything.ogg"), None);
+    }
+
+    /// a Wolf game ships `Data/SE.wolf` (`.targets/mayoroba`, not checked in).
+    fn mayoroba_se() -> Option<Vec<u8>> {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.targets/mayoroba/Data/SE.wolf");
+        let bytes = std::fs::read(&path).ok();
+        if bytes.is_none() {
+            eprintln!("skipped: {} not found", path.display());
+        }
+        bytes
+    }
+
+    #[test]
+    fn memory_archives_mount_by_file_stem_below_loose_files() {
+        let Some(archive) = mayoroba_se() else { return };
+        let sound = "SE/BGS_Amusementpark_Outside.ogg";
+        for path in ["SE.wolf", "Data/se.WOLF"] {
+            let mut files = memory(&["BasicData/Game.dat"]);
+            files.insert(path, archive.clone());
+            let files = open_memory_files(files);
+            assert!(files.read(sound).unwrap().starts_with(b"OggS"), "{path}");
+            assert!(files.list("SE").contains(&sound.to_owned()), "{path}");
+            assert_eq!(
+                files.read("BasicData/Game.dat"),
+                Some(b"BasicData/Game.dat".to_vec())
+            );
+        }
+        // A loose file shadows the same file inside the archive.
+        let mut files = memory(&[]);
+        files.insert("SE.wolf", archive);
+        files.insert(sound, b"loose".to_vec());
+        assert_eq!(
+            open_memory_files(files).read(sound),
+            Some(b"loose".to_vec())
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn directory_archives_mount_below_the_loose_files() {
+        let dir = std::env::temp_dir().join(format!("easywolf-hostdir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("MapChip")).unwrap();
+        std::fs::write(dir.join("MapChip/Loose.png"), b"png").unwrap();
+        std::fs::write(dir.join("Broken.WOLF"), b"not an archive").unwrap();
+        let files = open_dir_files(&dir);
+        assert_eq!(files.read("mapchip/loose.png"), Some(b"png".to_vec()));
+        assert_eq!(files.read("Broken/anything.ogg"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn root_archives_mount_below_any_files() {
+        let plain: Rc<dyn GameFiles> = Rc::new(memory(&["BasicData/Game.dat"]));
+        let same = mount_archives(plain);
+        assert_eq!(same.list(""), ["BasicData"]);
+        let Some(archive) = mayoroba_se() else { return };
+        let sound = "SE/BGS_Amusementpark_Outside.ogg";
+        let mut loose = memory(&["Sub/Nested.wolf"]);
+        loose.insert("SE.wolf", archive);
+        loose.insert("Broken.wolf", b"not an archive".to_vec());
+        let files = mount_archives(Rc::new(loose));
+        assert!(files.read(sound).unwrap().starts_with(b"OggS"));
+        assert_eq!(files.read("Broken/anything.ogg"), None);
     }
 }

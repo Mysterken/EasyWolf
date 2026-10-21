@@ -30,7 +30,7 @@ mod entry {
 
     use crate::app::MobileApp;
     use crate::audio::AndroidAudio;
-    use crate::files::{ApkFiles, DirFiles, GameFolder, find_sideloaded_data, font_files_in};
+    use crate::files::{ApkFiles, GameFolder, find_sideloaded_data, font_files_in};
 
     /// The game's files: a sideloaded `Data` folder, else the APK's assets;
     /// `None` runs the synthetic game. The sideloaded folder is also returned
@@ -39,11 +39,11 @@ mod entry {
         let external = app.external_data_path();
         if let Some(dir) = find_sideloaded_data(external.as_deref()) {
             log::info!("Game data: {}", dir.display());
-            return (Some(Rc::new(DirFiles::new(&dir))), Some(dir));
+            return (Some(wolf_host::open_dir_files(&dir)), Some(dir));
         }
         if let Some(files) = ApkFiles::open(app.asset_manager()) {
             log::info!("Game data: APK assets");
-            return (Some(Rc::new(files)), None);
+            return (Some(files.mounted()), None);
         }
         log::warn!("No game data found; running the synthetic game");
         (None, None)
