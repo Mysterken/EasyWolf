@@ -1,11 +1,16 @@
-//! Reader for WOLF RPG Editor `.wolf` archives (`DXArchive` v8, crypt version
-//! `0x14B`, Editor v3.31).
+//! Reader for WOLF RPG Editor `.wolf` archives: `DXArchive` v8 (crypt version
+//! `0x14B`, Editor v3.31) and the classic `DXArchive` v3 of Editor v2.0x.
 //!
 //! An archive is a 64-byte header, the file payloads and a Table of Contents
 //! (TOC) at the end. Four layers protect it:
 //! scrambled header addresses, a constant-key XOR stream (applied to the whole
 //! file but the first and last 64 bytes), a modified AES-128-CTR (applied to the
 //! first `0x400` payload bytes and the TOC), and Huffman + LZSS compression.
+//!
+//! A v3 archive has a 24-byte header, no compression of the TOC and one layer:
+//! the whole file, header included, is XOR-ed with a 12-byte repeating key at
+//! its absolute file offset (see [`derive_dxa_key`]). File payloads may be
+//! LZSS compressed with the same stream format as v8.
 //!
 //! Every directory is read; an entry's name is its `/`-separated path from
 //! the archive root.
@@ -21,6 +26,13 @@ use thiserror::Error;
 
 /// Archive magic: `"DX"`, then version 8.
 const MAGIC: [u8; 4] = *b"DX\x08\x00";
+/// Classic archive magic: `"DX"`, then version 3.
+const MAGIC_V3: [u8; 4] = *b"DX\x03\x00";
+const HEADER_LEN_V3: usize = 24;
+const DXA_KEY_LEN: usize = 12;
+const DXA_DEFAULT_KEY_BYTE: u8 = 0xAA;
+const DARC_DIRECTORY_LEN_V3: usize = 16;
+const DARC_FILEHEAD_LEN_V3: usize = 44;
 const HEADER_LEN: usize = 64;
 /// Only crypt version `0x14B` (Editor v3.31) is implemented.
 const CRYPT_VERSION: u32 = 0x14B;
@@ -34,6 +46,7 @@ const DARC_DIRECTORY_LEN: usize = 32;
 const DARC_FILEHEAD_LEN: usize = 72;
 const FILE_ATTRIBUTE_DIRECTORY: u64 = 0x10;
 const CODE_PAGE_UTF8: u32 = 65001;
+const CODE_PAGE_SHIFT_JIS: u32 = 932;
 
 /// The 53-byte constant key of crypt version `0x14B`.
 pub const KEY_331: [u8; 53] = [
@@ -42,6 +55,47 @@ pub const KEY_331: [u8; 53] = [
     0x60, 0x9B, 0x4A, 0x38, 0x17, 0xF3, 0x69, 0x59, 0xA4, 0xC7, 0x9A, 0x43, 0x63, 0xE6, 0x54, 0xAF,
     0xDB, 0xBB, 0x43, 0x58, 0x00,
 ];
+
+/// The v2.0x runtime's default archive password.
+pub const KEY_DXA_V2_DEFAULT: [u8; 11] = [
+    0x4C, 0xD9, 0x2A, 0xB7, 0x28, 0x9B, 0xAC, 0x07, 0x3E, 0x77, 0xEC,
+];
+
+/// Derives the 12-byte stream key of a `DXArchive` v3 from its password.
+///
+/// The password (at most its first 12 bytes) is repeated to fill the key; no
+/// or an empty password fills it with `0xAA`. Each byte is then scrambled
+/// by a fixed per-position transform.
+pub fn derive_dxa_key(password: Option<&[u8]>) -> [u8; DXA_KEY_LEN] {
+    let mut k = [DXA_DEFAULT_KEY_BYTE; DXA_KEY_LEN];
+    if let Some(password) = password.filter(|p| !p.is_empty()) {
+        let password = &password[..password.len().min(DXA_KEY_LEN)];
+        for (byte, &p) in k.iter_mut().zip(password.iter().cycle()) {
+            *byte = p;
+        }
+    }
+    k[2] ^= 0x8A;
+    k[5] ^= 0xAC;
+    k[9] ^= 0x7F;
+    k[11] ^= 0xCC;
+    k[0] = !k[0];
+    k[1] = k[1].rotate_left(4);
+    k[3] = !k[3].rotate_left(4);
+    k[4] = !k[4];
+    k[6] = !k[6];
+    k[7] = !k[7].rotate_right(3);
+    k[8] = k[8].rotate_left(3);
+    k[10] = k[10].rotate_left(4) ^ 0xD6;
+    k
+}
+
+/// XORs `data` with the repeating `key`, as if `data` began at file offset
+/// `start`. Applying it twice restores the input.
+fn dxa_xor(key: &[u8; DXA_KEY_LEN], data: &mut [u8], start: usize) {
+    for (i, byte) in data.iter_mut().enumerate() {
+        *byte ^= key[start.wrapping_add(i) % DXA_KEY_LEN];
+    }
+}
 
 #[derive(Debug, Error)]
 pub enum WolfArchiveError {
@@ -609,6 +663,11 @@ fn read_u64(buf: &[u8], at: usize) -> Option<u64> {
     Some(u64::from_le_bytes(bytes.try_into().ok()?))
 }
 
+fn read_u32(buf: &[u8], at: usize) -> Option<u32> {
+    let bytes = buf.get(at..at.checked_add(4)?)?;
+    Some(u32::from_le_bytes(bytes.try_into().ok()?))
+}
+
 fn read_u16(buf: &[u8], at: usize) -> Option<u16> {
     let bytes = buf.get(at..at.checked_add(2)?)?;
     Some(u16::from_le_bytes(bytes.try_into().ok()?))
@@ -639,6 +698,18 @@ pub struct WolfArchiveEntry {
 pub struct WolfArchive {
     entries: Vec<WolfArchiveEntry>,
     data_start: u64,
+    cipher: Cipher,
+}
+
+/// The key material of one archive format.
+#[derive(Clone)]
+enum Cipher {
+    V8(Box<V8Keys>),
+    V3 { key: [u8; DXA_KEY_LEN] },
+}
+
+#[derive(Clone)]
+struct V8Keys {
     huffman_encode_kb: u8,
     key_other: Box<[u8; 768]>,
     key_normal: Box<[u8; 768]>,
@@ -654,79 +725,7 @@ impl std::fmt::Debug for WolfArchive {
     }
 }
 
-impl WolfArchive {
-    /// Parses the header and the Table of Contents of `data`.
-    pub fn open(data: &[u8]) -> Result<Self, WolfArchiveError> {
-        let header: &[u8; HEADER_LEN] = data
-            .get(..HEADER_LEN)
-            .and_then(|h| h.try_into().ok())
-            .ok_or(WolfArchiveError::OutOfRange("header"))?;
-        let magic = [header[0], header[1], header[2], header[3]];
-        if magic != MAGIC {
-            return Err(WolfArchiveError::InvalidMagic(magic));
-        }
-        let head_size = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as usize;
-        let [data_start, name_table_at, file_table_at, dir_table_at] = crypt_addresses(header);
-        let char_code = u32::from_le_bytes([header[40], header[41], header[42], header[43]]);
-        let flags = u32::from_le_bytes([header[44], header[45], header[46], header[47]]);
-        let crypt_version = flags >> 16;
-        if crypt_version != CRYPT_VERSION {
-            return Err(WolfArchiveError::UnsupportedCryptVersion(crypt_version));
-        }
-        let huffman_encode_kb = header[48];
-        let mut pwd = [0u8; 15];
-        pwd.copy_from_slice(&header[49..64]);
-
-        let archive = Self {
-            entries: Vec::new(),
-            data_start,
-            huffman_encode_kb,
-            key_other: Box::new(init_wolf_crypt(&pwd, true, Some(&KEY_331))),
-            key_normal: Box::new(init_wolf_crypt(&pwd, false, None)),
-            aes: AesCtr::new(&pwd),
-        };
-
-        let toc_start = to_usize(name_table_at, "file name table")?;
-        let mut toc = data
-            .get(toc_start..)
-            .filter(|t| !t.is_empty())
-            .ok_or(WolfArchiveError::OutOfRange("file name table"))?
-            .to_vec();
-        archive.strip_whole_file_layers(&mut toc, toc_start, data.len());
-        // One CTR stream: the TOC continues after the payload region's blocks.
-        archive.aes.xcrypt(&mut toc, AES_PAYLOAD_LEN);
-        wolf_crypt(&archive.key_normal, &mut toc, 0);
-
-        let lz_stream = huffman_decode(&toc)?;
-        let head = lz_decode(&lz_stream)?;
-        if head.len() != head_size {
-            return Err(WolfArchiveError::SizeMismatch {
-                name: "table of contents".to_owned(),
-                expected: head_size as u64,
-                actual: head.len(),
-            });
-        }
-        let entries = read_directory_entries(
-            &head,
-            to_usize(file_table_at, "file table")?,
-            to_usize(dir_table_at, "directory table")?,
-            char_code,
-        )?;
-        Ok(Self { entries, ..archive })
-    }
-
-    /// The files of every directory, in archive order.
-    pub fn entries(&self) -> &[WolfArchiveEntry] {
-        &self.entries
-    }
-
-    /// Finds an entry by its `/`-separated path, ignoring ASCII case.
-    pub fn entry(&self, name: &str) -> Option<&WolfArchiveEntry> {
-        self.entries
-            .iter()
-            .find(|e| e.name.eq_ignore_ascii_case(name))
-    }
-
+impl V8Keys {
     /// Removes the whole-file XOR and the payload AES layers from `buf`, which
     /// holds archive bytes starting at `offset` in a file of `file_len` bytes.
     fn strip_whole_file_layers(&self, buf: &mut [u8], offset: usize, file_len: usize) {
@@ -744,6 +743,105 @@ impl WolfArchive {
             let region = &mut buf[aes_from - offset..aes_to - offset];
             self.aes.xcrypt(region, aes_from - HEADER_LEN);
         }
+    }
+}
+
+impl WolfArchive {
+    /// Parses the header and the Table of Contents of `data`.
+    ///
+    /// A v8 archive is recognised by its plain magic. Anything else is tried
+    /// as a v3 archive keyed with [`KEY_DXA_V2_DEFAULT`]; use
+    /// [`WolfArchive::open_v3`] for another password.
+    pub fn open(data: &[u8]) -> Result<Self, WolfArchiveError> {
+        if data.get(..MAGIC.len()) == Some(&MAGIC[..]) {
+            return Self::open_v8(data);
+        }
+        let key = derive_dxa_key(Some(&KEY_DXA_V2_DEFAULT));
+        match Self::open_v3(data, &key) {
+            // Report the bytes as stored: the decrypted ones are noise.
+            Err(WolfArchiveError::InvalidMagic(_)) if data.len() >= MAGIC.len() => {
+                Err(WolfArchiveError::InvalidMagic([
+                    data[0], data[1], data[2], data[3],
+                ]))
+            }
+            result => result,
+        }
+    }
+
+    /// Parses a `DXArchive` v3 whose stream key (from [`derive_dxa_key`]) is
+    /// `key`. A wrong key shows as [`WolfArchiveError::InvalidMagic`].
+    pub fn open_v3(data: &[u8], key: &[u8; DXA_KEY_LEN]) -> Result<Self, WolfArchiveError> {
+        read_dxa_v3(data, key)
+    }
+
+    fn open_v8(data: &[u8]) -> Result<Self, WolfArchiveError> {
+        let header: &[u8; HEADER_LEN] = data
+            .get(..HEADER_LEN)
+            .and_then(|h| h.try_into().ok())
+            .ok_or(WolfArchiveError::OutOfRange("header"))?;
+        let head_size = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as usize;
+        let [data_start, name_table_at, file_table_at, dir_table_at] = crypt_addresses(header);
+        let char_code = u32::from_le_bytes([header[40], header[41], header[42], header[43]]);
+        let flags = u32::from_le_bytes([header[44], header[45], header[46], header[47]]);
+        let crypt_version = flags >> 16;
+        if crypt_version != CRYPT_VERSION {
+            return Err(WolfArchiveError::UnsupportedCryptVersion(crypt_version));
+        }
+        let huffman_encode_kb = header[48];
+        let mut pwd = [0u8; 15];
+        pwd.copy_from_slice(&header[49..64]);
+
+        let keys = V8Keys {
+            huffman_encode_kb,
+            key_other: Box::new(init_wolf_crypt(&pwd, true, Some(&KEY_331))),
+            key_normal: Box::new(init_wolf_crypt(&pwd, false, None)),
+            aes: AesCtr::new(&pwd),
+        };
+
+        let toc_start = to_usize(name_table_at, "file name table")?;
+        let mut toc = data
+            .get(toc_start..)
+            .filter(|t| !t.is_empty())
+            .ok_or(WolfArchiveError::OutOfRange("file name table"))?
+            .to_vec();
+        keys.strip_whole_file_layers(&mut toc, toc_start, data.len());
+        // One CTR stream: the TOC continues after the payload region's blocks.
+        keys.aes.xcrypt(&mut toc, AES_PAYLOAD_LEN);
+        wolf_crypt(&keys.key_normal, &mut toc, 0);
+
+        let lz_stream = huffman_decode(&toc)?;
+        let head = lz_decode(&lz_stream)?;
+        if head.len() != head_size {
+            return Err(WolfArchiveError::SizeMismatch {
+                name: "table of contents".to_owned(),
+                expected: head_size as u64,
+                actual: head.len(),
+            });
+        }
+        let entries = read_directory_entries(
+            &head,
+            TocLayout::V8,
+            to_usize(file_table_at, "file table")?,
+            to_usize(dir_table_at, "directory table")?,
+            char_code,
+        )?;
+        Ok(Self {
+            entries,
+            data_start,
+            cipher: Cipher::V8(Box::new(keys)),
+        })
+    }
+
+    /// The files of every directory, in archive order.
+    pub fn entries(&self) -> &[WolfArchiveEntry] {
+        &self.entries
+    }
+
+    /// Finds an entry by its `/`-separated path, ignoring ASCII case.
+    pub fn entry(&self, name: &str) -> Option<&WolfArchiveEntry> {
+        self.entries
+            .iter()
+            .find(|e| e.name.eq_ignore_ascii_case(name))
     }
 
     /// Reads `len` payload bytes at `offset` (from the payload pool start) and
@@ -768,8 +866,13 @@ impl WolfArchive {
             .get(start..end)
             .ok_or(WolfArchiveError::OutOfRange("payload"))?
             .to_vec();
-        self.strip_whole_file_layers(&mut buf, start, archive_data.len());
-        wolf_crypt(&self.key_normal, &mut buf, key_pos);
+        match &self.cipher {
+            Cipher::V8(keys) => {
+                keys.strip_whole_file_layers(&mut buf, start, archive_data.len());
+                wolf_crypt(&keys.key_normal, &mut buf, key_pos);
+            }
+            Cipher::V3 { key } => dxa_xor(key, &mut buf, start),
+        }
         Ok(buf)
     }
 
@@ -779,7 +882,12 @@ impl WolfArchive {
             .entry(name)
             .ok_or_else(|| WolfArchiveError::FileNotFound(name.to_owned()))?;
         let stream_size = entry.press_data_size.unwrap_or(entry.data_size);
-        let window = u64::from(self.huffman_encode_kb) * 1024;
+        let huffman_encode_kb = match &self.cipher {
+            Cipher::V8(keys) => keys.huffman_encode_kb,
+            // v3 has no Huffman layer, `huff_press_data_size` is always `None`.
+            Cipher::V3 { .. } => 0,
+        };
+        let window = u64::from(huffman_encode_kb) * 1024;
 
         let stream = match entry.huff_press_data_size {
             None => self.read_payload(
@@ -788,9 +896,7 @@ impl WolfArchive {
                 stream_size,
                 entry.data_size,
             )?,
-            Some(huff_size)
-                if self.huffman_encode_kb != HUFFMAN_WHOLE && stream_size > window * 2 =>
-            {
+            Some(huff_size) if huffman_encode_kb != HUFFMAN_WHOLE && stream_size > window * 2 => {
                 // Head and tail windows are Huffman encoded; the middle is raw
                 // and stored right after them.
                 let raw_middle = stream_size - window * 2;
@@ -841,6 +947,50 @@ impl WolfArchive {
     }
 }
 
+/// Parses a classic `DXArchive` v3: a 24-byte header, then payloads and an
+/// uncompressed TOC, all XOR-ed with `key` at their absolute file offsets.
+/// Names are Shift-JIS.
+fn read_dxa_v3(data: &[u8], key: &[u8; DXA_KEY_LEN]) -> Result<WolfArchive, WolfArchiveError> {
+    let mut header = [0u8; HEADER_LEN_V3];
+    header.copy_from_slice(
+        data.get(..HEADER_LEN_V3)
+            .ok_or(WolfArchiveError::OutOfRange("header"))?,
+    );
+    dxa_xor(key, &mut header, 0);
+    let magic = [header[0], header[1], header[2], header[3]];
+    if magic != MAGIC_V3 {
+        return Err(WolfArchiveError::InvalidMagic(magic));
+    }
+    let field = |at: usize| u64::from(read_u32(&header, at).unwrap_or_default());
+    let head_size = to_usize(field(4), "table of contents")?;
+    let (data_start, name_table_at, file_table_at, dir_table_at) =
+        (field(8), field(12), field(16), field(20));
+
+    let toc_start = to_usize(name_table_at, "file name table")?;
+    let toc_end = toc_start
+        .checked_add(head_size)
+        .ok_or(WolfArchiveError::OutOfRange("table of contents"))?;
+    let mut head = data
+        .get(toc_start..toc_end)
+        .filter(|t| !t.is_empty())
+        .ok_or(WolfArchiveError::OutOfRange("table of contents"))?
+        .to_vec();
+    dxa_xor(key, &mut head, toc_start);
+
+    let entries = read_directory_entries(
+        &head,
+        TocLayout::V3,
+        to_usize(file_table_at, "file table")?,
+        to_usize(dir_table_at, "directory table")?,
+        CODE_PAGE_SHIFT_JIS,
+    )?;
+    Ok(WolfArchive {
+        entries,
+        data_start,
+        cipher: Cipher::V3 { key: *key },
+    })
+}
+
 /// Directories nest this deep at most; real archives stay in single digits.
 const MAX_DIRECTORY_DEPTH: usize = 64;
 
@@ -848,12 +998,14 @@ const MAX_DIRECTORY_DEPTH: usize = 64;
 /// record order. Each name is the `/`-separated path from the archive root.
 fn read_directory_entries(
     head: &[u8],
+    layout: TocLayout,
     file_table: usize,
     dir_table: usize,
     char_code: u32,
 ) -> Result<Vec<WolfArchiveEntry>, WolfArchiveError> {
     let tables = Tables {
         head,
+        layout,
         file_table,
         dir_table,
         char_code,
@@ -865,9 +1017,74 @@ fn read_directory_entries(
     Ok(entries)
 }
 
+/// The record layout of a TOC: v8 has 64-bit fields, v3 32-bit ones.
+#[derive(Debug, Clone, Copy)]
+enum TocLayout {
+    V8,
+    V3,
+}
+
+/// One file record, whatever the layout.
+struct FileRecord {
+    name_address: u64,
+    attributes: u64,
+    data_address: u64,
+    data_size: u64,
+    press_data_size: Option<u64>,
+    huff_press_data_size: Option<u64>,
+}
+
+impl TocLayout {
+    fn directory_len(self) -> usize {
+        match self {
+            Self::V8 => DARC_DIRECTORY_LEN,
+            Self::V3 => DARC_DIRECTORY_LEN_V3,
+        }
+    }
+
+    fn filehead_len(self) -> usize {
+        match self {
+            Self::V8 => DARC_FILEHEAD_LEN,
+            Self::V3 => DARC_FILEHEAD_LEN_V3,
+        }
+    }
+
+    /// The `(file count, first file record offset)` of a directory record.
+    fn directory(self, rec: &[u8]) -> Option<(u64, u64)> {
+        match self {
+            Self::V8 => Some((read_u64(rec, 16)?, read_u64(rec, 24)?)),
+            Self::V3 => Some((read_u32(rec, 8)?.into(), read_u32(rec, 12)?.into())),
+        }
+    }
+
+    fn filehead(self, rec: &[u8]) -> Option<FileRecord> {
+        let unpressed = |v: u64, none: u64| (v != none).then_some(v);
+        Some(match self {
+            Self::V8 => FileRecord {
+                name_address: read_u64(rec, 0)?,
+                attributes: read_u64(rec, 8)?,
+                data_address: read_u64(rec, 40)?,
+                data_size: read_u64(rec, 48)?,
+                press_data_size: unpressed(read_u64(rec, 56)?, u64::MAX),
+                huff_press_data_size: unpressed(read_u64(rec, 64)?, u64::MAX),
+            },
+            // name, attributes, three 8-byte times, then address, size, press size.
+            Self::V3 => FileRecord {
+                name_address: read_u32(rec, 0)?.into(),
+                attributes: read_u32(rec, 4)?.into(),
+                data_address: read_u32(rec, 32)?.into(),
+                data_size: read_u32(rec, 36)?.into(),
+                press_data_size: unpressed(read_u32(rec, 40)?.into(), u32::MAX.into()),
+                huff_press_data_size: None,
+            },
+        })
+    }
+}
+
 /// The decoded TOC with the addresses of its tables.
 struct Tables<'a> {
     head: &'a [u8],
+    layout: TocLayout,
     file_table: usize,
     dir_table: usize,
     char_code: u32,
@@ -891,12 +1108,14 @@ impl Tables<'_> {
         let start = self.dir_table.checked_add(dir_offset).ok_or(TOC)?;
         let dir = self
             .head
-            .get(start..start.saturating_add(DARC_DIRECTORY_LEN))
+            .get(start..start.saturating_add(self.layout.directory_len()))
             .ok_or(TOC)?;
-        let count = to_usize(read_u64(dir, 16).ok_or(TOC)?, "file count")?;
-        let first = to_usize(read_u64(dir, 24).ok_or(TOC)?, "file records")?;
-        // Each record is 72 bytes, so the count is bounded by the TOC size.
-        if count > self.head.len() / DARC_FILEHEAD_LEN {
+        let (count, first) = self.layout.directory(dir).ok_or(TOC)?;
+        let count = to_usize(count, "file count")?;
+        let first = to_usize(first, "file records")?;
+        // Records have a fixed size, so the count is bounded by the TOC size.
+        let record_len = self.layout.filehead_len();
+        if count > self.head.len() / record_len {
             return Err(TOC);
         }
 
@@ -904,16 +1123,16 @@ impl Tables<'_> {
             let at = self
                 .file_table
                 .checked_add(first)
-                .and_then(|p| p.checked_add(n * DARC_FILEHEAD_LEN))
+                .and_then(|p| p.checked_add(n * record_len))
                 .ok_or(TOC)?;
             let rec = self
                 .head
-                .get(at..at.saturating_add(DARC_FILEHEAD_LEN))
+                .get(at..at.saturating_add(record_len))
                 .ok_or(TOC)?;
-            let field = |i: usize| read_u64(rec, i * 8).ok_or(TOC);
+            let rec = self.layout.filehead(rec).ok_or(TOC)?;
             let name = read_name(
                 self.head,
-                to_usize(field(0)?, "name address")?,
+                to_usize(rec.name_address, "name address")?,
                 self.char_code,
             )?;
             if name == "." || name == ".." {
@@ -924,23 +1143,21 @@ impl Tables<'_> {
             } else {
                 format!("{parent}/{name}")
             };
-            let attributes = field(1)?;
-            if attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
+            if rec.attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
                 // A directory's `data_address` is its offset in the directory table.
-                let child = to_usize(field(5)?, "child directory")?;
+                let child = to_usize(rec.data_address, "child directory")?;
                 if visited.insert(child) {
                     self.read_directory(child, &path, depth + 1, visited, entries)?;
                 }
                 continue;
             }
-            let unpressed = |v: u64| (v != u64::MAX).then_some(v);
             entries.push(WolfArchiveEntry {
                 name: path,
-                attributes,
-                data_address: field(5)?,
-                data_size: field(6)?,
-                press_data_size: unpressed(field(7)?),
-                huff_press_data_size: unpressed(field(8)?),
+                attributes: rec.attributes,
+                data_address: rec.data_address,
+                data_size: rec.data_size,
+                press_data_size: rec.press_data_size,
+                huff_press_data_size: rec.huff_press_data_size,
             });
         }
         Ok(())
@@ -1247,7 +1464,9 @@ mod tests {
         assert_eq!((root, sub, deep), (0, 32, 64));
 
         let (head, file_table, dir_table) = toc.build();
-        let entries = read_directory_entries(&head, file_table, dir_table, CODE_PAGE_UTF8).unwrap();
+        let entries =
+            read_directory_entries(&head, TocLayout::V8, file_table, dir_table, CODE_PAGE_UTF8)
+                .unwrap();
         let listed: Vec<_> = entries
             .iter()
             .map(|e| (e.name.as_str(), e.data_address, e.data_size))
@@ -1268,6 +1487,176 @@ mod tests {
         let mut toc = TocBuilder::default();
         toc.dir(&[("sub", 9_999, true, 0)]);
         let (head, file_table, dir_table) = toc.build();
-        assert!(read_directory_entries(&head, file_table, dir_table, CODE_PAGE_UTF8).is_err());
+        assert!(
+            read_directory_entries(&head, TocLayout::V8, file_table, dir_table, CODE_PAGE_UTF8)
+                .is_err()
+        );
+    }
+
+    const DXA_V2_DERIVED_KEY: [u8; 12] = [
+        0xB3, 0x9D, 0xA0, 0x84, 0xD7, 0x37, 0x53, 0x1F, 0xF1, 0x08, 0x18, 0x80,
+    ];
+
+    #[test]
+    fn dxa_key_derives_the_v2_default_stream_key() {
+        assert_eq!(
+            derive_dxa_key(Some(&KEY_DXA_V2_DEFAULT)),
+            DXA_V2_DERIVED_KEY
+        );
+    }
+
+    #[test]
+    fn dxa_key_without_a_password_scrambles_the_0xaa_fill() {
+        let key = derive_dxa_key(None);
+        assert_eq!(key[0], !0xAA);
+        assert_eq!(key[1], 0xAAu8.rotate_left(4));
+        assert_eq!(key[2], 0xAA ^ 0x8A);
+        assert_eq!(key[7], !0xAAu8.rotate_right(3));
+        assert_eq!(key[10], 0xAAu8.rotate_left(4) ^ 0xD6);
+        // An empty password is no password.
+        assert_eq!(derive_dxa_key(Some(&[])), key);
+    }
+
+    #[test]
+    fn dxa_key_repeats_a_short_password_and_ignores_bytes_past_twelve() {
+        let long: Vec<u8> = (1..=20).collect();
+        assert_eq!(
+            derive_dxa_key(Some(&long)),
+            derive_dxa_key(Some(&long[..12]))
+        );
+        assert_eq!(
+            derive_dxa_key(Some(&[1, 2])),
+            derive_dxa_key(Some(&[1, 2, 1, 2, 1, 2, 1, 2, 1, 2, 1, 2]))
+        );
+    }
+
+    /// Builds a v3 archive of `Name.txt` (stored) and `Dir/Name.bin` (LZ
+    /// stream of literals), XOR-ed with `key` over the whole file.
+    fn build_v3(key: &[u8; 12]) -> Vec<u8> {
+        fn name_record(out: &mut Vec<u8>, name: &str) -> u32 {
+            let at = out.len() as u32;
+            let upper = name.to_ascii_uppercase();
+            let padded = upper.len().div_ceil(4) * 4 + 4;
+            out.extend_from_slice(&((padded / 4 - 1) as u16).to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            let mut block = upper.into_bytes();
+            block.resize(padded - 4, 0);
+            out.extend_from_slice(&block);
+            let mut block = name.as_bytes().to_vec();
+            block.resize(block.len().div_ceil(4) * 4 + 4, 0);
+            out.extend_from_slice(&block);
+            at
+        }
+        fn file_record(
+            out: &mut Vec<u8>,
+            name: u32,
+            attributes: u32,
+            (address, size, press): (u32, u32, u32),
+        ) {
+            out.extend_from_slice(&name.to_le_bytes());
+            out.extend_from_slice(&attributes.to_le_bytes());
+            out.extend_from_slice(&[0u8; 24]);
+            for v in [address, size, press] {
+                out.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        fn directory(out: &mut Vec<u8>, own: u32, parent: u32, count: u32, first: u32) {
+            for v in [own, parent, count, first] {
+                out.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+
+        let text = b"hello dxa";
+        let literals = b"abcdef";
+        let mut lz = Vec::new();
+        lz.extend_from_slice(&(literals.len() as u32).to_le_bytes());
+        lz.extend_from_slice(&((literals.len() + 9) as u32).to_le_bytes());
+        lz.push(0xFF);
+        lz.extend_from_slice(literals);
+        let mut payload = text.to_vec();
+        let lz_address = payload.len() as u32;
+        payload.extend_from_slice(&lz);
+
+        let mut names = Vec::new();
+        name_record(&mut names, "");
+        let n_text = name_record(&mut names, "Name.txt");
+        let n_dir = name_record(&mut names, "Dir");
+        let n_bin = name_record(&mut names, "Name.bin");
+        let mut files = Vec::new();
+        // Root directory: file 0 = Name.txt, file 1 = Dir; Dir: file 2 = Name.bin.
+        file_record(&mut files, n_text, 0, (0, text.len() as u32, u32::MAX));
+        file_record(&mut files, n_dir, 0x10, (16, 0, u32::MAX));
+        file_record(
+            &mut files,
+            n_bin,
+            0,
+            (lz_address, literals.len() as u32, lz.len() as u32),
+        );
+        let mut dirs = Vec::new();
+        directory(&mut dirs, 0, u32::MAX, 2, 0);
+        directory(&mut dirs, 16, 0, 1, 2 * 44);
+
+        let data_start = 24u32;
+        let name_table = data_start + payload.len() as u32;
+        let file_table = names.len() as u32;
+        let dir_table = file_table + files.len() as u32;
+        let head_size = dir_table + dirs.len() as u32;
+
+        let mut out = b"DX\x03\x00".to_vec();
+        for v in [head_size, data_start, name_table, file_table, dir_table] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        out.extend_from_slice(&payload);
+        out.extend_from_slice(&names);
+        out.extend_from_slice(&files);
+        out.extend_from_slice(&dirs);
+        for (i, byte) in out.iter_mut().enumerate() {
+            *byte ^= key[i % 12];
+        }
+        out
+    }
+
+    #[test]
+    fn v3_archive_round_trips_stored_and_lz_entries() {
+        let bytes = build_v3(&DXA_V2_DERIVED_KEY);
+        let archive = WolfArchive::open_v3(&bytes, &DXA_V2_DERIVED_KEY).unwrap();
+        let names: Vec<&str> = archive.entries().iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["Name.txt", "Dir/Name.bin"]);
+        assert_eq!(archive.extract(&bytes, "name.txt").unwrap(), b"hello dxa");
+        assert_eq!(archive.extract(&bytes, "Dir/Name.bin").unwrap(), b"abcdef");
+    }
+
+    #[test]
+    fn open_reads_v3_with_the_v2_default_key() {
+        let bytes = build_v3(&DXA_V2_DERIVED_KEY);
+        let archive = WolfArchive::open(&bytes).unwrap();
+        assert_eq!(archive.entries().len(), 2);
+    }
+
+    #[test]
+    fn v3_open_rejects_a_wrong_key_and_truncation() {
+        let bytes = build_v3(&DXA_V2_DERIVED_KEY);
+        assert!(matches!(
+            WolfArchive::open_v3(&bytes, &[0; 12]),
+            Err(WolfArchiveError::InvalidMagic(_))
+        ));
+        assert!(matches!(
+            WolfArchive::open_v3(&bytes[..40], &DXA_V2_DERIVED_KEY),
+            Err(WolfArchiveError::OutOfRange(_))
+        ));
+        assert!(matches!(
+            WolfArchive::open_v3(&bytes[..10], &DXA_V2_DERIVED_KEY),
+            Err(WolfArchiveError::OutOfRange(_))
+        ));
+    }
+
+    #[test]
+    fn v3_extract_reports_a_missing_file() {
+        let bytes = build_v3(&DXA_V2_DERIVED_KEY);
+        let archive = WolfArchive::open(&bytes).unwrap();
+        assert!(matches!(
+            archive.extract(&bytes, "nope"),
+            Err(WolfArchiveError::FileNotFound(_))
+        ));
     }
 }
