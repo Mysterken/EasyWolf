@@ -1440,6 +1440,13 @@ mod tests {
             Some("SystemFile/Transition_Fade.png")
         );
         assert_eq!(host.events.world.transition_image_file(99), None);
+        // The frames keep the hero's sprite as the one part of the line the
+        // wipe leaves unchanged. The Sample Game's hero starts without a
+        // graphic, so it is given the stock sheet it used to get.
+        let files = host.files.clone().expect("the Sample Game's files");
+        host.player_texture =
+            wolf_host::assets::load_picture_texture(&*files, "CharaChip/Special_Wolfarl.png");
+        assert!(host.player_texture.is_some());
         host.events.world.transition.set(0, 20, false);
         host.render();
         assert!(host.events.world.screen_transition.prepare());

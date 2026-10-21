@@ -152,7 +152,7 @@ mod tests {
         assert_eq!(game.player_start, (0, 0));
         // The real map and tileset parse; the blank project ships no images.
         assert_eq!(game.tileset.passability_flags.len(), 40);
-        assert_eq!(game.synthetic, vec!["tileset texture", "player sprite"]);
+        assert_eq!(game.synthetic, vec!["tileset texture"]);
     }
 
     /// A unique, empty scratch directory under the system temp directory.

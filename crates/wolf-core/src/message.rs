@@ -477,10 +477,27 @@ impl ShownMessage {
     }
 }
 
-/// `@` followed by one or more ASCII digits and nothing else.
+/// Most digits a face line holds: Game.exe takes the line only when the text
+/// between the `@` and the newline is at most 9 bytes.
+const MAX_FACE_DIGITS: usize = 9;
+
+/// `@` followed by one to [`MAX_FACE_DIGITS`] ASCII digits and nothing else.
 fn is_face_line(line: &str) -> bool {
-    line.strip_prefix('@')
-        .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+    line.strip_prefix('@').is_some_and(|digits| {
+        (1..=MAX_FACE_DIGITS).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit())
+    })
+}
+
+/// The face number of a message that starts with an `@<digits>` line ended
+/// by a newline: the value Game.exe writes to system variable 0 before it
+/// strips the line. `None` without such a line.
+pub fn face_id(raw: &str) -> Option<i32> {
+    let text = raw.replace("\r\n", "\n");
+    let (first, _) = text.split_once('\n')?;
+    if !is_face_line(first) {
+        return None;
+    }
+    first[1..].parse().ok()
 }
 
 #[cfg(test)]
@@ -501,6 +518,16 @@ mod tests {
             assert_eq!(display_text(raw), raw);
         }
         assert_eq!(display_text("Welcome!\r\nHi"), "Welcome!\nHi");
+    }
+
+    #[test]
+    fn face_id_needs_a_face_line_ended_by_a_newline() {
+        assert_eq!(face_id("@34\nHello"), Some(34));
+        assert_eq!(face_id("@0\r\nHello"), Some(0));
+        assert_eq!(face_id("@999999999\nx"), Some(999_999_999));
+        for raw in ["@12", "@\nx", "@3a\nx", "x\n@3\n", "@1234567890\nx", ""] {
+            assert_eq!(face_id(raw), None, "{raw:?}");
+        }
     }
 
     #[test]

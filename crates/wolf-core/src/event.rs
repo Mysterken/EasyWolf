@@ -1457,6 +1457,12 @@ impl EventRunner {
         std::mem::swap(&mut self.hero.body, player);
         self.hero.tick_hero(&context, &mut host);
         std::mem::swap(&mut self.hero.body, player);
+        // The hero is party slot 0 in Game.exe: a
+        // route's graphic is the leader's sprite, taken once so that a later
+        // party change is not undone by it.
+        if let Some(file) = self.hero.sprite.take() {
+            self.world.party.set(1, &file);
+        }
     }
 
     /// The characters running a forced route.
@@ -1626,6 +1632,7 @@ fn change_settings(actor: &mut EventActor, change: CharacterChange) {
         }
         CharacterChange::MoveSpeed(speed) => actor.move_speed = speed,
         CharacterChange::MoveFrequency(frequency) => actor.move_frequency = frequency,
+        CharacterChange::Opacity(opacity) => actor.opacity = opacity,
         _ => {}
     }
 }
@@ -2561,6 +2568,56 @@ mod tests {
         // 9 frames a tile: the step's 8, and the frame the repeating route
         // spends at its end.
         assert_eq!(walked(vec![allow, message("Hi")]), 2);
+    }
+
+    #[test]
+    fn opacity_changes_apply_to_the_hero() {
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let mut runner = EventRunner::new();
+        let mut player = Player::new(4, 4);
+        assert_eq!(runner.hero.opacity, 255);
+        for opacity in [0, 255] {
+            runner
+                .world
+                .character_changes
+                .push(crate::character_effect::CharacterChangeRequest {
+                    target: RouteTarget::Hero,
+                    change: CharacterChange::Opacity(opacity),
+                });
+            runner.tick(&mut player, &held(None, false), &[], &world);
+            assert_eq!(runner.hero.opacity, opacity);
+        }
+    }
+
+    #[test]
+    fn a_hero_set_graphic_route_command_sets_the_party_leader() {
+        // Route command 44 on the hero and party slot 0 are one field in
+        // Game.exe: row 1 of "Character Sprites".
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let commands = vec![
+            move_route(-2, ROUTE_SKIP | ROUTE_WAIT, &[(44, &[1])]),
+            message("done"),
+        ];
+        let events = [visible(test_event(3, 4, 5, TRIGGER_ACTION_KEY, commands))];
+        let mut runner = EventRunner::new();
+        runner.world.databases.system = Some(crate::test_support::test_system_database());
+        runner.world.party.insert(1, "CharaChip/Old.png");
+        runner.reset_actors(&events);
+        let mut player = Player::new(4, 4);
+        assert_eq!(talk(&mut runner, &mut player, &events, &world), None);
+        let right = held(Some(Direction::Right), false);
+        for _ in 0..20 {
+            if runner.tick(&mut player, &right, &events, &world) == shown("done") {
+                break;
+            }
+        }
+        assert_eq!(runner.world.party.leader(), "CharaChip/Mask.png");
+        // The route's graphic is not forced on later changes of the party.
+        runner.world.party.set(1, "CharaChip/Hero.png");
+        runner.tick(&mut player, &right, &events, &world);
+        assert_eq!(runner.world.party.leader(), "CharaChip/Hero.png");
     }
 
     #[test]
