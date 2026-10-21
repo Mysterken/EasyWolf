@@ -35,7 +35,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         && !asset_loader::is_data_dir(dir)
     {
         eprintln!(
-            "warning: {} has no BasicData/ or MapData/; searching elsewhere",
+            "warning: {} has no BasicData/, MapData/ or Data.wolf; searching elsewhere",
             dir.display()
         );
     }

@@ -4,7 +4,9 @@
 //! [`discover_data_dir`] finds a WOLF `Data` directory (CLI argument, then
 //! `EASYWOLF_DATA_DIR`, then [`DATA_DIR_CANDIDATES`]); [`load_from`] loads
 //! the game from it, or a synthetic one without. Loose files and the folder's
-//! `.wolf` archives are read as one tree ([`open_files`]).
+//! `.wolf` archives are read as one tree ([`open_files`]). A data source may
+//! also be a `.wolf` archive itself, or a folder holding `Data.wolf`, with no
+//! loose `BasicData/` or `MapData/` at all; `Data.wolf` is then the root.
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -37,9 +39,16 @@ pub fn discover_data_dir(explicit: Option<&Path>) -> Option<PathBuf> {
         .find(|dir| is_data_dir(dir))
 }
 
-/// True if `dir` looks like a WOLF `Data` directory.
+/// True if `dir` is a WOLF game data source: a `Data` directory (loose
+/// `BasicData/` or `MapData/`), a folder holding `Data.wolf`, or a `.wolf`
+/// archive file.
 pub fn is_data_dir(dir: &Path) -> bool {
-    dir.join("BasicData").is_dir() || dir.join("MapData").is_dir()
+    if dir.is_file() {
+        return dir.to_str().is_some_and(wolf_host::is_archive_name);
+    }
+    dir.join("BasicData").is_dir()
+        || dir.join("MapData").is_dir()
+        || dir.join("Data.wolf").is_file()
 }
 
 /// Loads from `data_dir` without discovery; `None` yields a fully synthetic game.
@@ -48,8 +57,14 @@ pub fn load_from(data_dir: Option<&Path>) -> LoadedGame {
 }
 
 /// The files of `data_dir`: the loose files first, then each `*.wolf` archive
-/// in it ([`wolf_host::open_dir_files`]).
+/// in it ([`wolf_host::open_dir_files`]). A `.wolf` archive file given as
+/// `data_dir` is the whole tree, mounted as the root; one that cannot be read
+/// serves nothing.
 pub fn open_files(data_dir: &Path) -> Rc<dyn GameFiles> {
+    if data_dir.is_file() {
+        return wolf_host::open_archive_files(data_dir)
+            .unwrap_or_else(|| Rc::new(wolf_host::MemoryFiles::default()));
+    }
     wolf_host::open_dir_files(data_dir)
 }
 
@@ -320,6 +335,90 @@ mod tests {
         assert!(!is_data_dir(Path::new("/definitely/not/here")));
         // An explicit directory with data wins over every other source.
         assert_eq!(discover_data_dir(Some(&fixture_dir())), Some(fixture_dir()));
+    }
+
+    #[test]
+    fn archives_count_as_data_sources() {
+        let dir = scratch_dir("archive-sources");
+        // A folder with only a sound archive is not a game.
+        std::fs::write(dir.join("SE.wolf"), b"x").unwrap();
+        assert!(!is_data_dir(&dir));
+        // A folder holding `Data.wolf` is, however the archive reads.
+        std::fs::write(dir.join("Data.wolf"), b"x").unwrap();
+        assert!(is_data_dir(&dir));
+        // So is the archive named directly, ignoring case.
+        assert!(is_data_dir(&dir.join("Data.wolf")));
+        std::fs::write(dir.join("GAME.WOLF"), b"x").unwrap();
+        assert!(is_data_dir(&dir.join("GAME.WOLF")));
+        // Other files are not.
+        std::fs::write(dir.join("Game.ini"), b"x").unwrap();
+        assert!(!is_data_dir(&dir.join("Game.ini")));
+        assert_eq!(
+            discover_data_dir(Some(&dir.join("Data.wolf"))),
+            Some(dir.join("Data.wolf"))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// a v2.x Wolf game (`.targets/mad_father`, not checked in) ships `Data.wolf`
+    /// beside a loose `Data` folder. Skipped when absent.
+    fn mad_father_dir() -> Option<PathBuf> {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/mad_father");
+        if !dir.join("Data.wolf").is_file() {
+            eprintln!("skipped: {} not found", dir.display());
+            return None;
+        }
+        Some(dir)
+    }
+
+    #[test]
+    fn boots_mad_father_from_the_archive_path() {
+        let Some(dir) = mad_father_dir() else { return };
+        let archive = dir.join("Data.wolf");
+        assert!(is_data_dir(&archive));
+        let game = load_from(Some(&archive));
+        let loose = load_from(Some(&dir.join("Data")));
+        assert!(
+            !game.synthetic.contains(&"game data"),
+            "{:?}",
+            game.synthetic
+        );
+        assert_eq!(game.title, loose.title);
+        assert_eq!(
+            (game.resolution_width, game.resolution_height, game.fps),
+            (loose.resolution_width, loose.resolution_height, loose.fps)
+        );
+        assert_eq!(
+            (game.map.width, game.map.height),
+            (loose.map.width, loose.map.height)
+        );
+        assert_eq!(game.player_start, loose.player_start);
+        assert_eq!(game.synthetic, loose.synthetic);
+        assert!(!game.common_events.is_empty());
+        assert!(game.databases.system.is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn boots_mad_father_from_an_archive_only_folder() {
+        let Some(dir) = mad_father_dir() else { return };
+        let only = scratch_dir("archive-only");
+        std::os::unix::fs::symlink(dir.join("Data.wolf"), only.join("Data.wolf")).unwrap();
+        assert!(
+            only.read_dir()
+                .unwrap()
+                .flatten()
+                .all(|e| e.file_name() == "Data.wolf" || e.file_name() == "MapChip")
+        );
+        std::fs::remove_dir(only.join("MapChip")).unwrap();
+        assert!(is_data_dir(&only));
+        assert_eq!(discover_data_dir(Some(&only)), Some(only.clone()));
+        let game = load_from(Some(&only));
+        let loose = load_from(Some(&dir.join("Data")));
+        assert_eq!(game.title, loose.title);
+        assert_eq!(game.synthetic, loose.synthetic);
+        assert_eq!(game.player_start, loose.player_start);
+        let _ = std::fs::remove_dir_all(&only);
     }
 
     /// a Wolf game keeps its sound effects in `Data/SE.wolf` (`.targets/mayoroba`,

@@ -15,10 +15,10 @@ pub mod text_entry;
 pub use assets::{AssetLoader, LoadedGame, MapAssets};
 pub use engine::{EngineHost, TransferError, WarningSink};
 #[cfg(not(target_arch = "wasm32"))]
-pub use files::{DirFiles, open_dir_files};
+pub use files::{DirFiles, open_archive_files, open_dir_files};
 pub use files::{
-    FallbackFiles, GameFiles, MemoryFiles, WolfArchiveFiles, mount_archives, open_memory_files,
-    resolve_ignoring_case,
+    FallbackFiles, GameFiles, MemoryFiles, WolfArchiveFiles, is_archive_name, mount_archives,
+    open_memory_files, resolve_ignoring_case,
 };
 pub use fonts::{FontAssignment, FontFace, FontLibrary, assign_fonts, game_font_library};
 pub use text_entry::{EntryKey, TextEntry};
