@@ -49,8 +49,10 @@ impl Texture {
         })
     }
 
-    pub fn from_png_bytes(bytes: &[u8]) -> Result<Self, RenderError> {
-        let image = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
+    /// Decodes a PNG or JPEG, whichever the bytes hold; `DxLib` links both
+    /// decoders.
+    pub fn from_image_bytes(bytes: &[u8]) -> Result<Self, RenderError> {
+        let image = image::load_from_memory(bytes)
             .map_err(|e| RenderError::ImageDecode(e.to_string()))?
             .to_rgba8();
         let (width, height) = image.dimensions();
@@ -59,6 +61,10 @@ impl Texture {
             .map(|&image::Rgba([r, g, b, a])| Color::rgba(r, g, b, a))
             .collect();
         Self::from_rgba(width, height, pixels)
+    }
+
+    pub fn from_png_bytes(bytes: &[u8]) -> Result<Self, RenderError> {
+        Self::from_image_bytes(bytes)
     }
 
     /// The pixel at `(x, y)`, or transparent outside the texture.
@@ -203,6 +209,7 @@ fn to_i32(value: u32) -> i32 {
 mod tests {
     use super::*;
     use image::ImageEncoder;
+    use image::codecs::jpeg::JpegEncoder;
     use image::codecs::png::PngEncoder;
     use pretty_assertions::assert_eq;
 
@@ -367,9 +374,28 @@ mod tests {
     }
 
     #[test]
+    fn jpeg_decodes_through_the_same_loader() {
+        // A flat colour survives JPEG's lossy coding to within a few levels;
+        // the format is sniffed from the bytes, not the file name.
+        let (width, height) = (16, 8);
+        let rgb: Vec<u8> = [200, 40, 40].repeat((width * height) as usize);
+        let mut jpeg = Vec::new();
+        JpegEncoder::new_with_quality(&mut jpeg, 100)
+            .write_image(&rgb, width, height, image::ExtendedColorType::Rgb8)
+            .unwrap();
+
+        let texture = Texture::from_image_bytes(&jpeg).unwrap();
+        assert_eq!((texture.width, texture.height), (width, height));
+        for c in &texture.pixels {
+            assert!(c.r.abs_diff(200) <= 4 && c.g.abs_diff(40) <= 4 && c.b.abs_diff(40) <= 4);
+            assert_eq!(c.a, 255);
+        }
+    }
+
+    #[test]
     fn rejects_invalid_png() {
         assert!(matches!(
-            Texture::from_png_bytes(b"not a png"),
+            Texture::from_image_bytes(b"not a png"),
             Err(RenderError::ImageDecode(_))
         ));
     }
