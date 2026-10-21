@@ -490,8 +490,8 @@ fn files_with_extension(data: &dyn GameFiles, dir: &str, ext: &str) -> Vec<Strin
         .collect()
 }
 
-fn png(bytes: &[u8]) -> Option<Texture> {
-    Texture::from_png_bytes(bytes).ok()
+fn decode_image(bytes: &[u8]) -> Option<Texture> {
+    Texture::from_image_bytes(bytes).ok()
 }
 
 fn load_game_dat(data: &dyn GameFiles) -> Option<WolfGameDat> {
@@ -622,7 +622,7 @@ fn load_base_texture(data: &dyn GameFiles, tileset: &WolfTileSet) -> Option<Text
     first_parsed(
         data,
         named.chain(files_with_extension(data, "MapChip", "png")),
-        png,
+        decode_image,
     )
 }
 
@@ -638,7 +638,7 @@ pub fn load_autotile_textures(data: &dyn GameFiles, tileset: &WolfTileSet) -> Ve
             if file.is_empty() {
                 return None;
             }
-            first_parsed(data, [data_path(file), join("MapChip", file)], png)
+            first_parsed(data, [data_path(file), join("MapChip", file)], decode_image)
         })
         .collect()
 }
@@ -670,7 +670,7 @@ fn load_player_texture(data: &dyn GameFiles, game: Option<&WolfGameDat>) -> Opti
         named
             .into_iter()
             .chain(files_with_extension(data, "CharaChip", "png")),
-        png,
+        decode_image,
     )
 }
 
@@ -693,7 +693,7 @@ pub fn load_event_textures(data: &dyn GameFiles, map: &WolfMap) -> HashMap<Strin
         let normalized = data_path(name);
         let file_name = normalized.rsplit('/').next().unwrap_or(&normalized);
         let paths = [normalized.clone(), join("CharaChip", file_name)];
-        if let Some(texture) = first_parsed(data, paths, png) {
+        if let Some(texture) = first_parsed(data, paths, decode_image) {
             textures.insert(name.to_owned(), texture);
         }
     }
@@ -701,9 +701,9 @@ pub fn load_event_textures(data: &dyn GameFiles, map: &WolfMap) -> HashMap<Strin
 }
 
 /// The image of picture file `file` (a path in the `Data` folder, such as
-/// `Picture/FaceGraphic_Edy.png`), or `None` when it is missing or not a PNG.
+/// `Picture/FaceGraphic_Edy.png`), or `None` when it is missing or not a PNG or JPEG.
 pub fn load_picture_texture(data: &dyn GameFiles, file: &str) -> Option<Texture> {
-    first_parsed(data, [data_path(file)], png)
+    first_parsed(data, [data_path(file)], decode_image)
 }
 
 /// System database type "Shadow Sprites": one image file per shadow number.

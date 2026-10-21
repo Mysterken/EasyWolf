@@ -2211,19 +2211,23 @@ fn call_frame(
     events: &CommonEvents,
 ) -> Option<Call> {
     let args = &command.int_args;
-    let (callee, literal_offset) = if command.command_type == OPCODE_CALL {
+    let callee = if command.command_type == OPCODE_CALL {
         let target = caller.get_int(*args.first()?);
         let EventTarget::CommonEvent(id) = event_target(target, common_event, events.len()) else {
             return None;
         };
-        (events.get(id)?, 0)
+        events.get(id)?
     } else {
-        (events.by_name(&called_name(command, caller, dbs)?)?, 1)
+        events.by_name(&called_name(command, caller, dbs)?)?
     };
     let header = args.get(1).copied().unwrap_or(0);
     let numbers = usize::try_from(header & 0x0F).unwrap_or(0);
     let strings = usize::try_from((header >> 4) & 0x0F).unwrap_or(0);
     let values = args.get(2..).unwrap_or(&[]);
+    // `Game.exe` reads literal `j` as `str_args.at(j + 1)` in both 210 and 300: slot 0 is the called event's
+    // name, empty in 210. Hand-built commands without that slot
+    // start at 0.
+    let literal_offset = usize::from(command.str_args.len() > strings);
 
     let mut number_args = callee.default_numbers;
     for (slot, value) in number_args.iter_mut().enumerate().take(numbers) {
@@ -6779,6 +6783,16 @@ mod tests {
             messages_with(&[call], world_with(vec![outer, say])),
             ["Herb!"]
         );
+    }
+
+    #[test]
+    fn calls_by_id_skip_the_leading_event_name_slot() {
+        // the editor writes 210's `str_args` as ["", text], like 300's
+        // [name, text]; literal `j` is `str_args[j + 1]`.
+        let say = test_common_event(0, "Say", 0, 1, None, vec![message("\\cself[5]")]);
+        let mut call = command(210, &[500_000, 0x1010]);
+        call.str_args = vec![WolfString::new(""), WolfString::new("Hello")];
+        assert_eq!(messages_with(&[call], world_with(vec![say])), ["Hello"]);
     }
 
     #[test]
