@@ -6,7 +6,7 @@
 //! stand-in, so the runner always boots. Finding the folder is the host's
 //! job (a directory on the desktop, fetched files in the browser).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
 
@@ -509,6 +509,63 @@ fn decode_image(bytes: &[u8]) -> Option<Texture> {
     Texture::from_image_bytes(bytes).ok()
 }
 
+/// Loads one texture per `(key, candidate paths)` request, in request
+/// order: the first candidate that reads and decodes wins, as with
+/// [`first_parsed`].
+///
+/// Reading runs first, on the calling thread, because [`GameFiles`] need not
+/// be `Sync`; only the first readable candidate of each request is read.
+/// Decoding the bytes then runs on all cores on native targets and in
+/// sequence on `wasm32`. A request whose first readable candidate does not
+/// decode (rare) tries its later candidates afterwards, on the calling
+/// thread.
+pub(crate) fn load_textures<K: Send>(
+    data: &dyn GameFiles,
+    requests: Vec<(K, Vec<String>)>,
+) -> Vec<(K, Option<Texture>)> {
+    let read: Vec<_> = requests
+        .into_iter()
+        .map(|(key, paths)| {
+            let first = paths
+                .iter()
+                .enumerate()
+                .find_map(|(index, path)| Some((index, data.read(path)?)));
+            (key, paths, first)
+        })
+        .collect();
+    let decoded = map_concurrently(read, |(key, paths, first)| {
+        let first = first.map(|(index, bytes)| (index, decode_image(&bytes)));
+        (key, paths, first)
+    });
+    decoded
+        .into_iter()
+        .map(|(key, paths, first)| {
+            let texture = match first {
+                None => None,
+                Some((_, Some(texture))) => Some(texture),
+                Some((tried, None)) => paths
+                    .iter()
+                    .skip(tried + 1)
+                    .find_map(|path| data.read(path).and_then(|bytes| decode_image(&bytes))),
+            };
+            (key, texture)
+        })
+        .collect()
+}
+
+/// `f` over `items`, in order: on every core on native targets, in sequence
+/// on `wasm32`, which has no threads.
+#[cfg(not(target_arch = "wasm32"))]
+fn map_concurrently<T: Send, R: Send>(items: Vec<T>, f: impl Fn(T) -> R + Sync + Send) -> Vec<R> {
+    use rayon::prelude::*;
+    items.into_par_iter().map(f).collect()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn map_concurrently<T, R>(items: Vec<T>, f: impl Fn(T) -> R) -> Vec<R> {
+    items.into_iter().map(f).collect()
+}
+
 fn load_game_dat(data: &dyn GameFiles) -> Option<WolfGameDat> {
     first_parsed(
         data,
@@ -645,17 +702,21 @@ fn load_base_texture(data: &dyn GameFiles, tileset: &WolfTileSet) -> Option<Text
 /// image (relative to the `Data` folder, then to `MapChip/`). Unused slots
 /// (empty names) and images that are missing or fail to decode are `None`.
 pub fn load_autotile_textures(data: &dyn GameFiles, tileset: &WolfTileSet) -> Vec<Option<Texture>> {
-    tileset
+    let requests = tileset
         .auto_tile_files
         .iter()
-        .map(|file| {
+        .enumerate()
+        .filter(|(_, file)| !file.as_str().is_empty())
+        .map(|(slot, file)| {
             let file = file.as_str();
-            if file.is_empty() {
-                return None;
-            }
-            first_parsed(data, [data_path(file), join("MapChip", file)], decode_image)
+            (slot, vec![data_path(file), join("MapChip", file)])
         })
-        .collect()
+        .collect();
+    let mut textures: Vec<Option<Texture>> = tileset.auto_tile_files.iter().map(|_| None).collect();
+    for (slot, texture) in load_textures(data, requests) {
+        textures[slot] = texture;
+    }
+    textures
 }
 
 /// The sheets tried for the hero before the first PNG in `CharaChip/`:
@@ -694,25 +755,24 @@ fn load_player_texture(data: &dyn GameFiles, game: Option<&WolfGameDat>) -> Opti
 /// Each resolves relative to the `Data` folder, then by file name inside
 /// `CharaChip/`; sheets that load from neither are left out.
 pub fn load_event_textures(data: &dyn GameFiles, map: &WolfMap) -> HashMap<String, Texture> {
-    let mut textures = HashMap::new();
-    let names = map
+    let mut seen = HashSet::new();
+    let requests = map
         .events
         .iter()
         .flat_map(|event| &event.pages)
         .map(|page| page.graphic_name.as_str())
-        .filter(|name| !name.is_empty());
-    for name in names {
-        if textures.contains_key(name) {
-            continue;
-        }
-        let normalized = data_path(name);
-        let file_name = normalized.rsplit('/').next().unwrap_or(&normalized);
-        let paths = [normalized.clone(), join("CharaChip", file_name)];
-        if let Some(texture) = first_parsed(data, paths, decode_image) {
-            textures.insert(name.to_owned(), texture);
-        }
-    }
-    textures
+        .filter(|name| !name.is_empty() && seen.insert(*name))
+        .map(|name| {
+            let normalized = data_path(name);
+            let file_name = normalized.rsplit('/').next().unwrap_or(&normalized);
+            let paths = vec![normalized.clone(), join("CharaChip", file_name)];
+            (name, paths)
+        })
+        .collect();
+    load_textures(data, requests)
+        .into_iter()
+        .filter_map(|(name, texture)| Some((name.to_owned(), texture?)))
+        .collect()
 }
 
 /// The image of picture file `file` (a path in the `Data` folder, such as
@@ -1030,6 +1090,46 @@ mod tests {
         assert!(world.is_passable(5, 4, Direction::Down));
         assert!(tileset.is_star_above(MapCollision::tile_slot(synthetic_tiles::STAR)));
         assert!(!tileset.is_passable_up(MapCollision::tile_slot(synthetic_tiles::WATER)));
+    }
+
+    fn png_bytes(width: u32, height: u32) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        image::RgbaImage::new(width, height)
+            .write_to(
+                &mut std::io::Cursor::new(&mut bytes),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        bytes
+    }
+
+    #[test]
+    fn batch_loading_keeps_order_and_falls_through_undecodable_candidates() {
+        let mut files = MemoryFiles::new();
+        files.insert("A/one.png", png_bytes(8, 4));
+        files.insert("A/bad.png", b"not a png".to_vec());
+        files.insert("B/bad.png", png_bytes(2, 6));
+        files.insert("B/three.png", png_bytes(5, 5));
+        let requests = vec![
+            ("one", vec!["A/one.png".to_owned(), "B/one.png".to_owned()]),
+            ("bad", vec!["A/bad.png".to_owned(), "B/bad.png".to_owned()]),
+            ("missing", vec!["A/missing.png".to_owned()]),
+            ("three", vec!["B/three.png".to_owned()]),
+        ];
+        let loaded = load_textures(&files, requests);
+        let sizes: Vec<_> = loaded
+            .iter()
+            .map(|(key, texture)| (*key, texture.as_ref().map(|t| (t.width, t.height))))
+            .collect();
+        assert_eq!(
+            sizes,
+            vec![
+                ("one", Some((8, 4))),
+                ("bad", Some((2, 6))),
+                ("missing", None),
+                ("three", Some((5, 5))),
+            ]
+        );
     }
 
     #[test]

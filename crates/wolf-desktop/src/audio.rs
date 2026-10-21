@@ -17,11 +17,80 @@ use wolf_host::resolve_ignoring_case;
 
 use crate::midi::{MidiSource, SoundFontLoader, find_soundfont};
 
-/// Decoded files kept in memory; the cache is emptied when it grows past this.
+/// Files kept in memory (decoded sound effects, encoded music); each cache
+/// is emptied when it grows past this.
 pub const SOUND_CACHE_LIMIT: usize = 64;
 
 /// Encoded file bytes, shared between plays.
 type SoundBytes = Arc<[u8]>;
+
+/// A sound effect decoded to PCM once, so each play only streams samples
+/// (`Game.exe` preloads sounds into memory buffers too).
+#[derive(Clone)]
+pub struct DecodedSound {
+    pub channels: u16,
+    pub sample_rate: u32,
+    /// Interleaved samples.
+    pub samples: Arc<[f32]>,
+}
+
+/// Streams a [`DecodedSound`]'s shared samples without copying them.
+#[derive(Clone)]
+pub struct PcmSource {
+    samples: Arc<[f32]>,
+    pos: usize,
+    channels: u16,
+    sample_rate: u32,
+}
+
+impl PcmSource {
+    pub fn new(sound: &DecodedSound) -> Self {
+        Self {
+            samples: Arc::clone(&sound.samples),
+            pos: 0,
+            channels: sound.channels,
+            sample_rate: sound.sample_rate,
+        }
+    }
+}
+
+impl Iterator for PcmSource {
+    type Item = f32;
+
+    #[inline]
+    fn next(&mut self) -> Option<f32> {
+        let sample = self.samples.get(self.pos).copied()?;
+        self.pos += 1;
+        Some(sample)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let left = self.samples.len() - self.pos;
+        (left, Some(left))
+    }
+}
+
+impl Source for PcmSource {
+    /// The format never changes, so the frame lasts until the sound ends.
+    fn current_frame_len(&self) -> Option<usize> {
+        None
+    }
+
+    fn channels(&self) -> u16 {
+        self.channels
+    }
+
+    fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    fn total_duration(&self) -> Option<std::time::Duration> {
+        let frames = self.samples.len() / usize::from(self.channels.max(1));
+        Some(std::time::Duration::from_secs_f64(
+            frames as f64 / f64::from(self.sample_rate.max(1)),
+        ))
+    }
+}
 
 /// A looping music track ready for a sink.
 pub type BgmSource = Box<dyn Source<Item = f32> + Send>;
@@ -47,7 +116,10 @@ struct Output {
 pub struct DesktopAudio {
     data_dir: Option<PathBuf>,
     output: Option<Output>,
-    cache: RefCell<HashMap<PathBuf, SoundBytes>>,
+    /// Sound effects by file, decoded on first play.
+    cache: RefCell<HashMap<PathBuf, DecodedSound>>,
+    /// Encoded music files, which play looped from the bytes.
+    music_bytes: RefCell<HashMap<PathBuf, SoundBytes>>,
     /// Synthesizes MIDI music; `None` skips it.
     soundfont: Option<SoundFontLoader>,
     /// Warnings already given (unplayable files by name), so each is given
@@ -87,6 +159,7 @@ impl DesktopAudio {
             data_dir,
             output: None,
             cache: RefCell::new(HashMap::new()),
+            music_bytes: RefCell::new(HashMap::new()),
             soundfont: None,
             reported: RefCell::new(HashSet::new()),
         }
@@ -130,13 +203,36 @@ impl DesktopAudio {
             })
     }
 
-    /// The decoded file at `relative`, or `None` (reported once) when it is
-    /// missing or not a format `rodio` decodes (MIDI included).
-    pub fn decode(&self, relative: &str, fallback: &str) -> Option<Decoder<Cursor<SoundBytes>>> {
-        let bytes = self.bytes(relative, fallback)?;
-        Decoder::new(Cursor::new(bytes))
+    /// The sound effect at `relative` decoded to PCM, or `None` (reported
+    /// once) when it is missing or not a format `rodio` decodes (MIDI
+    /// included). Decoded on first use only.
+    pub fn decode(&self, relative: &str, fallback: &str) -> Option<DecodedSound> {
+        let Some(path) = self.resolve(relative, fallback) else {
+            self.report(relative, "file not found");
+            return None;
+        };
+        if let Some(sound) = self.cache.borrow().get(&path) {
+            return Some(sound.clone());
+        }
+        let bytes = std::fs::read(&path)
             .map_err(|error| self.report(relative, &error.to_string()))
-            .ok()
+            .ok()?;
+        let decoder = Decoder::new(Cursor::new(bytes))
+            .map_err(|error| self.report(relative, &error.to_string()))
+            .ok()?;
+        let (channels, sample_rate) = (decoder.channels(), decoder.sample_rate());
+        let samples: Vec<f32> = decoder.convert_samples().collect();
+        let sound = DecodedSound {
+            channels,
+            sample_rate,
+            samples: samples.into(),
+        };
+        let mut cache = self.cache.borrow_mut();
+        if cache.len() >= SOUND_CACHE_LIMIT {
+            cache.clear();
+        }
+        cache.insert(path, sound.clone());
+        Some(sound)
     }
 
     /// `bgm` as a looping source with its volume and pitch, or `None`
@@ -213,20 +309,20 @@ impl DesktopAudio {
             .ok()
     }
 
-    /// File bytes, cached.
+    /// Music file bytes, cached.
     fn bytes(&self, relative: &str, fallback: &str) -> Option<SoundBytes> {
         let Some(path) = self.resolve(relative, fallback) else {
             self.report(relative, "file not found");
             return None;
         };
-        if let Some(bytes) = self.cache.borrow().get(&path) {
+        if let Some(bytes) = self.music_bytes.borrow().get(&path) {
             return Some(Arc::clone(bytes));
         }
         let bytes: SoundBytes = std::fs::read(&path)
             .map_err(|error| self.report(relative, &error.to_string()))
             .ok()?
             .into();
-        let mut cache = self.cache.borrow_mut();
+        let mut cache = self.music_bytes.borrow_mut();
         if cache.len() >= SOUND_CACHE_LIMIT {
             cache.clear();
         }
@@ -250,12 +346,11 @@ impl AudioEngine for DesktopAudio {
         let Some(output) = &self.output else {
             return;
         };
-        let Some(source) = self.decode(&sound.file, "SE") else {
+        let Some(decoded) = self.decode(&sound.file, "SE") else {
             return;
         };
         let (left, right) = pan_gains(sound.pan);
-        let source = source
-            .convert_samples::<f32>()
+        let source = PcmSource::new(&decoded)
             .amplify(sound.volume)
             .speed(sound.pitch);
         let panned = ChannelVolume::new(source, vec![left, right]);
@@ -399,6 +494,91 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A 16-bit PCM WAV file of `samples` (interleaved).
+    fn wav(channels: u16, sample_rate: u32, samples: &[i16]) -> Vec<u8> {
+        let data_len = u32::try_from(samples.len() * 2).unwrap();
+        let mut bytes = Vec::new();
+        bytes.extend(b"RIFF");
+        bytes.extend((36 + data_len).to_le_bytes());
+        bytes.extend(b"WAVEfmt ");
+        bytes.extend(16_u32.to_le_bytes());
+        bytes.extend(1_u16.to_le_bytes());
+        bytes.extend(channels.to_le_bytes());
+        bytes.extend(sample_rate.to_le_bytes());
+        bytes.extend((sample_rate * u32::from(channels) * 2).to_le_bytes());
+        bytes.extend((channels * 2).to_le_bytes());
+        bytes.extend(16_u16.to_le_bytes());
+        bytes.extend(b"data");
+        bytes.extend(data_len.to_le_bytes());
+        bytes.extend(samples.iter().flat_map(|sample| sample.to_le_bytes()));
+        bytes
+    }
+
+    fn scratch_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("easywolf-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("SE")).unwrap();
+        dir
+    }
+
+    #[test]
+    fn pcm_source_streams_the_shared_samples_in_their_format() {
+        let sound = DecodedSound {
+            channels: 2,
+            sample_rate: 22_050,
+            samples: Arc::from(vec![0.5, -0.5, 0.25, -0.25]),
+        };
+        let source = PcmSource::new(&sound);
+        assert_eq!((source.channels(), source.sample_rate()), (2, 22_050));
+        assert_eq!(
+            source.total_duration(),
+            Some(std::time::Duration::from_secs_f64(2.0 / 22_050.0))
+        );
+        assert_eq!(Arc::strong_count(&sound.samples), 2, "shares the buffer");
+        assert_eq!(source.collect::<Vec<_>>(), [0.5, -0.5, 0.25, -0.25]);
+        assert_eq!(Arc::strong_count(&sound.samples), 1);
+    }
+
+    #[test]
+    fn sounds_decode_once_and_keep_their_format() {
+        let dir = scratch_dir("pcm-hit");
+        let file = dir.join("SE/Beep.wav");
+        std::fs::write(&file, wav(2, 22_050, &[0, 16_384, -16_384, 32_767])).unwrap();
+        let audio = DesktopAudio::silent(Some(dir.clone()));
+
+        let first = audio.decode("SE/Beep.wav", "SE").expect("decodes");
+        assert_eq!((first.channels, first.sample_rate), (2, 22_050));
+        assert_eq!(first.samples.len(), 4);
+        assert!((first.samples[1] - 0.5).abs() < 1e-3);
+
+        // The second play neither reads the file nor runs the decoder: a
+        // changed file is not noticed.
+        std::fs::write(&file, wav(1, 8_000, &[1, 2, 3])).unwrap();
+        let second = audio.decode("SE/Beep.wav", "SE").expect("cache hit");
+        assert!(Arc::ptr_eq(&first.samples, &second.samples));
+        assert_eq!(audio.cache.borrow().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_decoded_sound_cache_is_bounded() {
+        let dir = scratch_dir("pcm-bound");
+        for n in 0..=SOUND_CACHE_LIMIT {
+            std::fs::write(dir.join(format!("SE/{n}.wav")), wav(1, 8_000, &[0, 1])).unwrap();
+        }
+        let audio = DesktopAudio::silent(Some(dir.clone()));
+        for n in 0..SOUND_CACHE_LIMIT {
+            audio.decode(&format!("SE/{n}.wav"), "SE").unwrap();
+        }
+        assert_eq!(audio.cache.borrow().len(), SOUND_CACHE_LIMIT);
+        // One more than the limit empties the cache before inserting.
+        audio
+            .decode(&format!("SE/{SOUND_CACHE_LIMIT}.wav"), "SE")
+            .unwrap();
+        assert_eq!(audio.cache.borrow().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn track(file: &str) -> BgmTrack {
         BgmTrack::from_percents(file.to_owned(), 100, 100)
     }
@@ -495,14 +675,11 @@ mod tests {
             "SystemFile/SE_Enter.ogg",
             "SystemFile/SE_Cursor.ogg",
         ] {
-            let decoder = audio.decode(file, "SE").unwrap_or_else(|| panic!("{file}"));
-            assert!(
-                decoder.sample_rate() > 0 && decoder.channels() > 0,
-                "{file}"
-            );
-            assert!(decoder.take(1024).count() > 0, "{file} has samples");
+            let sound = audio.decode(file, "SE").unwrap_or_else(|| panic!("{file}"));
+            assert!(sound.sample_rate > 0 && sound.channels > 0, "{file}");
+            assert!(!sound.samples.is_empty(), "{file} has samples");
         }
-        // Decoded twice, read once: the second comes from the cache.
+        // Decoded twice, decoded once: the second comes from the cache.
         audio.decode("SE/System_Get2_wolf.ogg", "SE").unwrap();
         assert_eq!(audio.cache.borrow().len(), 4);
     }
