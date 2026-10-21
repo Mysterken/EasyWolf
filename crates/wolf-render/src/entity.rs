@@ -9,7 +9,9 @@ use wolf_parsers::map::{WolfEventPage, WolfMapEvent};
 
 use crate::camera::Camera2D;
 use crate::framebuffer::FrameBuffer;
-use crate::sprite::{SheetFacing, columns_frame_rect, draw_sheet_frame, sheet_columns};
+use crate::sprite::{
+    SheetFacing, anchor_offset, columns_frame_rect, draw_sheet_frame, sheet_columns,
+};
 use crate::texture::Texture;
 use crate::tilemap::tile_source_rect;
 
@@ -190,6 +192,56 @@ impl<'a> RenderEntity<'a> {
     pub fn bottom_y(&self, tile_size: u32) -> f32 {
         self.world_y + tile_size as f32
     }
+
+    /// The world rectangle `[left, top, right, bottom]` the entity can
+    /// paint: its graphic [`Self::lift`] pixels up (a sheet frame
+    /// bottom-center anchored to its tile, a tile chip covering it) and, for
+    /// a sheet, the grounded shadow at its largest, before the height
+    /// shrinks it. Pixels are rounded to the screen, so it can run a pixel
+    /// short on each side.
+    pub fn world_bounds(&self, tile_size: u32) -> [f32; 4] {
+        let tile = tile_size as f32;
+        let raised = self.world_y - self.lift;
+        let tile_box = [self.world_x, raised, self.world_x + tile, raised + tile];
+        let EntityGraphic::Sheet {
+            texture,
+            column,
+            facing,
+        } = self.graphic
+        else {
+            return tile_box;
+        };
+        let columns = sheet_columns(texture.width, self.diagonal_sprites);
+        let Some(frame) =
+            columns_frame_rect(texture.width, texture.height, columns, column, facing)
+        else {
+            return tile_box;
+        };
+        let (offset_x, offset_y) = anchor_offset(tile_size, frame.width, frame.height);
+        let left = self.world_x + offset_x;
+        let top = self.world_y + offset_y - self.lift;
+        let mut bounds = [
+            left,
+            top,
+            left + frame.width as f32,
+            top + frame.height as f32,
+        ];
+        let shadow_cell = self.shadow.and_then(|shadow| {
+            let sheet = shadow.texture;
+            columns_frame_rect(sheet.width, sheet.height, columns, column, facing)
+        });
+        if let Some(cell) = shadow_cell {
+            let (feet_x, feet_y) = (self.world_x + tile / 2.0, self.world_y + tile);
+            let half_width = (cell.width / 2) as f32;
+            bounds = [
+                bounds[0].min(feet_x - half_width),
+                bounds[1].min(feet_y - cell.height as f32),
+                bounds[2].max(feet_x + half_width),
+                bounds[3].max(feet_y),
+            ];
+        }
+        bounds
+    }
 }
 
 /// Every event of `events` that shows a graphic on its active page, in event
@@ -226,9 +278,40 @@ pub fn depth_sorted<'e, 'a>(
     entities: &'e [RenderEntity<'a>],
     tile_size: u32,
 ) -> Vec<&'e RenderEntity<'a>> {
-    let mut sorted: Vec<_> = entities.iter().collect();
-    sorted.sort_by(|a, b| a.bottom_y(tile_size).total_cmp(&b.bottom_y(tile_size)));
-    sorted
+    sort_by_depth(entities.iter().collect(), tile_size)
+}
+
+fn sort_by_depth<'e, 'a>(
+    mut entities: Vec<&'e RenderEntity<'a>>,
+    tile_size: u32,
+) -> Vec<&'e RenderEntity<'a>> {
+    entities.sort_by(|a, b| a.bottom_y(tile_size).total_cmp(&b.bottom_y(tile_size)));
+    entities
+}
+
+/// The `entities` that can reach a `view_size` pixel frame seen through
+/// `camera` ([`RenderEntity::world_bounds`], a tile of margin on every
+/// side), in their order in `entities`. The rest paint nothing there, so
+/// leaving them out of the sort and the drawing changes no pixel.
+pub fn visible_entities<'e, 'a>(
+    entities: &'e [RenderEntity<'a>],
+    camera: &Camera2D,
+    (view_width, view_height): (u32, u32),
+    tile_size: u32,
+) -> Vec<&'e RenderEntity<'a>> {
+    let margin = tile_size as f32;
+    let (left, top) = (camera.x - margin, camera.y - margin);
+    let right = camera.x + view_width as f32 + margin;
+    let bottom = camera.y + view_height as f32 + margin;
+    entities
+        .iter()
+        .filter(|entity| {
+            let [l, t, r, b] = entity.world_bounds(tile_size);
+            // Written as a miss so that a NaN position is kept and drawn
+            // where it always was.
+            !(r <= left || l >= right || b <= top || t >= bottom)
+        })
+        .collect()
 }
 
 /// Draws one entity: its shadow, then its graphic, [`RenderEntity::lift`]
@@ -307,7 +390,7 @@ fn draw_shadow(
     sheet.blit_rect_stretched(dest, rect, cell, entity.opacity);
 }
 
-/// Draws `entities` in [`depth_sorted`] order.
+/// Draws the [`visible_entities`] of `dest` in [`depth_sorted`] order.
 pub fn render_entities(
     dest: &mut FrameBuffer,
     camera: &Camera2D,
@@ -315,7 +398,8 @@ pub fn render_entities(
     tileset: &Texture,
     tile_size: u32,
 ) {
-    for entity in depth_sorted(entities, tile_size) {
+    let visible = visible_entities(entities, camera, (dest.width, dest.height), tile_size);
+    for entity in sort_by_depth(visible, tile_size) {
         draw_entity(dest, camera, entity, tileset, tile_size);
     }
 }
@@ -757,5 +841,131 @@ mod tests {
             bounds(&covered(&fb, Color::BLUE)),
             Some(((4, T + 2), (11, 2 * T - 3)))
         );
+    }
+
+    /// A 3 x 4 sheet of `frame_w` x `frame_h` cells painted `color`.
+    fn solid_sheet_of(frame_w: u32, frame_h: u32, color: Color) -> Texture {
+        let (w, h) = (3 * frame_w, 4 * frame_h);
+        Texture::from_rgba(w, h, vec![color; (w * h) as usize]).unwrap()
+    }
+
+    /// Everything `render_entities` drew before culling: every entity, in
+    /// depth order.
+    fn render_all(
+        fb: &mut FrameBuffer,
+        camera: &Camera2D,
+        entities: &[RenderEntity<'_>],
+        tiles: &Texture,
+    ) {
+        for entity in depth_sorted(entities, T) {
+            draw_entity(fb, camera, entity, tiles, T);
+        }
+    }
+
+    #[test]
+    fn bounds_cover_the_sprite_its_lift_and_its_shadow() {
+        let sheet = solid_sheet_of(2 * T, 2 * T, Color::RED);
+        let shade = bar_sheet(Color::BLUE, T);
+        // A 32 x 32 frame on a 16 px tile: it overhangs 8 px a side and
+        // stands 16 px above the tile.
+        let entity = RenderEntity {
+            world_x: 3.0 * T as f32,
+            world_y: 5.0 * T as f32,
+            ..sheet_at(&sheet, &shade, 0)
+        };
+        let [left, top, right, bottom] = entity.world_bounds(T);
+        assert_eq!((left, right), (40.0, 72.0));
+        assert_eq!((top, bottom), (64.0, 96.0));
+        // Lifted, the sprite rises while the shadow stays on the ground.
+        let lifted = entity.with_lift_and_shadow(20, entity.shadow);
+        let [_, top, _, bottom] = lifted.world_bounds(T);
+        assert_eq!((top, bottom), (44.0, 96.0));
+        // A tile graphic covers its tile, lifted.
+        let tile = RenderEntity {
+            graphic: EntityGraphic::Tile(3),
+            shadow: None,
+            ..lifted
+        };
+        assert_eq!(tile.world_bounds(T), [48.0, 60.0, 64.0, 76.0]);
+    }
+
+    #[test]
+    fn entities_off_screen_are_left_out_in_depth_order() {
+        let sheet = solid_sheet_of(T, 2 * T, Color::RED);
+        let shade = bar_sheet(Color::BLUE, T);
+        let camera = Camera2D::new(4 * T, 4 * T);
+        let at = |x: f32, y: f32| RenderEntity {
+            world_x: x * T as f32,
+            world_y: y * T as f32,
+            ..sheet_at(&sheet, &shade, 0)
+        };
+        let entities = [
+            at(1.0, 3.0),  // on screen
+            at(9.0, 1.0),  // far right
+            at(1.0, -9.0), // far above
+            at(1.0, 2.0),  // on screen, higher
+            at(-9.0, 2.0), // far left
+            at(1.0, 9.0),  // far below
+            at(4.5, 2.0),  // half a tile past the edge: inside the margin
+            at(1.0, -1.0), // just above the edge: inside the margin
+        ];
+        let kept: Vec<_> = visible_entities(&entities, &camera, (4 * T, 4 * T), T)
+            .into_iter()
+            .map(|e| (e.world_x / T as f32, e.world_y / T as f32))
+            .collect();
+        assert_eq!(
+            kept,
+            [(1.0, 3.0), (1.0, 2.0), (4.5, 2.0), (1.0, -1.0)],
+            "in list order"
+        );
+        // A tall sprite whose feet are below the edge still shows its head.
+        let tall = [at(1.0, 4.0)];
+        assert_eq!(visible_entities(&tall, &camera, (4 * T, 4 * T), T).len(), 1);
+        let nothing = [at(1.0, 6.0)];
+        assert!(visible_entities(&nothing, &camera, (4 * T, 4 * T), T).is_empty());
+    }
+
+    #[test]
+    fn culling_changes_no_pixel() {
+        let tiles = solid_tiles_texture(T);
+        let wide = solid_sheet_of(2 * T, T, Color::RED);
+        let plain = bar_sheet(Color::GREEN, 9);
+        let shade = bar_sheet(Color::BLUE, 3);
+        let mut seed = 0x9e37_79b9_u32;
+        let mut next = |bound: u32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) % bound
+        };
+        let entities: Vec<_> = (0..120)
+            .map(|_| {
+                let sheet = if next(2) == 0 { &wide } else { &plain };
+                let mut entity = sheet_at(sheet, &shade, next(40) as i32);
+                entity.world_x = next(16 * T) as f32 - 6.0 * T as f32;
+                entity.world_y = next(16 * T) as f32 - 6.0 * T as f32;
+                entity.opacity = u8::try_from(100 + next(150)).unwrap();
+                if next(4) == 0 {
+                    entity.shadow = None;
+                }
+                if next(3) == 0 {
+                    entity.lift = next(30) as f32;
+                }
+                if next(5) == 0 {
+                    entity.graphic = EntityGraphic::Tile(next(6));
+                }
+                entity
+            })
+            .collect();
+        for (shake, view) in [((0, 0), (5 * T, 4 * T)), ((3, -5), (3 * T, 3 * T))] {
+            let mut camera = Camera2D::new(view.0, view.1);
+            camera.x = 2.0 * T as f32;
+            camera.y = T as f32 / 2.0;
+            let camera = camera.shifted(shake);
+            let mut culled = FrameBuffer::new(view.0, view.1);
+            let mut all = FrameBuffer::new(view.0, view.1);
+            render_entities(&mut culled, &camera, &entities, &tiles, T);
+            render_all(&mut all, &camera, &entities, &tiles);
+            assert!(culled.pixels == all.pixels, "view {view:?}");
+            assert!(all.pixels.iter().any(|&p| p != Color::BLACK));
+        }
     }
 }

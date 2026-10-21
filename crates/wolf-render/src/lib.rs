@@ -36,6 +36,7 @@ pub use dialog::{
 };
 pub use entity::{
     EntityGraphic, RenderEntity, Shadow, depth_sorted, event_entities, render_entities,
+    visible_entities,
 };
 pub use error::RenderError;
 pub use font::GLYPH_SIZE;
