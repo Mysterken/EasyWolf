@@ -3,7 +3,8 @@
 //! Layout (little-endian): `u8` indicator (`0x00` = unencrypted),
 //! `b"W\0\0OL?FC\0"` magic (byte 5 is `0x55` for UTF-8), `u8` version; with
 //! version `0x93` an LZ4 envelope follows. The payload is `event_count: u32`, the
-//! events, and a `0x92` footer.
+//! events, and a footer equal to the version (`0x8F`), `0x91` (versions `0x90` /
+//! `0x91`) or `0x92`.
 //!
 //! Each event: `0x8E`, ID, trigger/condition, argument counts, name, the command
 //! stream, description, memo, `0x8F`, argument names, special modes, manual option
@@ -28,8 +29,12 @@ pub const COMMON_EVENT_MAGIC_MODE_INDEX: usize = 5;
 pub const COMMON_EVENT_MODE_UTF8_BYTE: u8 = 0x55;
 /// Oldest version read: the v2.0x format, whose commands carry no footer byte.
 pub const MIN_COMMON_EVENT_VERSION: u8 = 0x8F;
-/// First version whose commands end with a `0x00` footer byte.
-const FOOTERED_COMMAND_VERSION: u8 = 0x90;
+/// First version whose commands end with a `0x00` footer byte. 0x8F (a v2.x Wolf game,
+/// the 2.24Z Sample Game) and 0x91 (a Wolf game) have none; 0x90 sits between them
+/// and is assumed footerless (no sample), 0x92 and 0x93 have the footer.
+const FOOTERED_COMMAND_VERSION: u8 = 0x92;
+/// Version 0x90 / 0x91 files end with this byte instead of the 0x92 footer.
+const MID_COMMON_EVENT_FOOTER_BYTE: u8 = 0x91;
 pub const COMMON_EVENT_COMPRESSED_VERSION: u8 = 0x93;
 pub const COMMON_EVENT_HEADER_BYTE: u8 = 0x8E;
 pub const COMMON_EVENT_SEP1: u8 = 0x8F;
@@ -176,12 +181,10 @@ impl WolfCommonEventData {
             .collect::<ParserResult<Vec<_>>>()?;
 
         let footer_byte = u8::read_le(p)?;
-        // The spec also lists a 0x91 footer for versions 0x90 / 0x91; the
-        // existing fixtures only show 0x92 there, so that stays the only one.
-        let expected_footer = if version == MIN_COMMON_EVENT_VERSION {
-            MIN_COMMON_EVENT_VERSION
-        } else {
-            COMMON_EVENT_FOOTER_BYTE
+        let expected_footer = match version {
+            MIN_COMMON_EVENT_VERSION => MIN_COMMON_EVENT_VERSION,
+            0x90 | 0x91 => MID_COMMON_EVENT_FOOTER_BYTE,
+            _ => COMMON_EVENT_FOOTER_BYTE,
         };
         expect_byte(footer_byte, expected_footer)?;
 
@@ -309,8 +312,9 @@ mod tests {
 
     /// "マップ" in Shift-JIS.
     const MAP_SJIS: [u8; 6] = [0x83, 0x7D, 0x83, 0x62, 0x83, 0x76];
-    /// Any version other than [`COMMON_EVENT_COMPRESSED_VERSION`] stores the payload directly.
-    const PLAIN_VERSION: u8 = 0x90;
+    /// Any version other than [`COMMON_EVENT_COMPRESSED_VERSION`] stores the payload directly;
+    /// 0x92 is the oldest with per-command footers.
+    const PLAIN_VERSION: u8 = 0x92;
     /// Bytes before the payload: indicator, magic, version.
     const HEADER_LEN: usize = 11;
 
@@ -480,6 +484,19 @@ mod tests {
         assert_eq!(data.events[0].commands.len(), 1);
         assert_eq!(data.events[0].commands[0].command_type, 101);
         assert_eq!(data.events[0].commands[0].int_args, vec![42]);
+    }
+
+    #[test]
+    fn version_0x91_has_footerless_commands_and_the_0x91_end_marker() {
+        let mut bytes = v2_file();
+        bytes[HEADER_LEN - 1] = 0x91;
+        *bytes.last_mut().unwrap() = 0x91;
+        let data = WolfCommonEventData::from_bytes(&bytes).unwrap();
+        assert_eq!(data.footer_byte, 0x91);
+        assert_eq!(data.events[0].commands[0].int_args, vec![42]);
+
+        *bytes.last_mut().unwrap() = COMMON_EVENT_FOOTER_BYTE;
+        assert_invalid_magic(&bytes);
     }
 
     #[test]

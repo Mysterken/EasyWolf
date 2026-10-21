@@ -23,7 +23,7 @@ use wolf_core::{
     Direction, InputSnapshot, RecordingAudio, SaveFiles, SpeechRequest, StringHost, audio::AudioLog,
 };
 use wolf_host::{AssetLoader, EngineHost, FontAssignment, FontLibrary, GameFiles, assign_fonts};
-use wolf_parsers::{WolfCommonEventData, WolfMap};
+use wolf_parsers::{WolfCommonEventData, WolfGameDat, WolfMap};
 use wolf_render::dialog::{DIALOG_PADDING, MESSAGE_TEXT_WIDTH};
 use wolf_render::{
     Color, DialogLayout, FONT_SLOTS, FontEngine, FrameBuffer, InlineImages, MessageOrigin,
@@ -51,6 +51,9 @@ const RAW_ESCAPES: [&str; 8] = [
     "\\cself[", "\\cdb[", "\\udb[", "\\sdb[", "\\v[", "\\s[", "\\sys[", "\\self[",
 ];
 const DEFAULT_DATA_DIR: &str = ".targets/wolf_game/Data";
+/// The `Game.dat` titles of the Sample Game (English and Japanese): the only
+/// games the layout constants above are calibrated to.
+const SAMPLE_TITLES: [&str; 2] = ["Wolfarl's Sample Game", "ウルファールのサンプルゲーム"];
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -353,6 +356,13 @@ fn audit_game(data_dir: &Path) -> bool {
     let first = env.boot();
     layer1_static_corpus(&env, &first, &mut report);
     eprintln!("[layer 1 done at {:.1?}]", started.elapsed());
+    if !game_identity(&DirFiles(env.data_dir.clone())).stock_sample {
+        // Layers 2-4 replay the Sample Game's scripted walkthrough and
+        // check its asset list; a third-party game has neither.
+        println!("layers 2-4 skipped: not the stock Sample Game");
+        report.print();
+        return report.failures() == 0;
+    }
     layer2_walkthrough(&env, first, &mut report);
     eprintln!("[layers 2-3 done at {:.1?}]", started.elapsed());
     layer4_assets(&env, &mut report);
@@ -419,9 +429,37 @@ fn static_messages(files: &dyn GameFiles) -> Vec<StaticMessage> {
     found
 }
 
+/// Who authored the game under audit, from `Game.dat`.
+struct GameIdentity {
+    title: String,
+    utf8: bool,
+    /// The stock Sample Game; anything else (or an unreadable `Game.dat`) is
+    /// third-party and may wrap or punctuate its dialogue as its author likes.
+    stock_sample: bool,
+}
+
+fn game_identity(files: &dyn GameFiles) -> GameIdentity {
+    let game = files
+        .read("BasicData/Game.dat")
+        .and_then(|bytes| WolfGameDat::from_bytes(&bytes).ok());
+    match game {
+        Some(game) => GameIdentity {
+            stock_sample: SAMPLE_TITLES.contains(&game.title.as_str()),
+            title: game.title.as_str().to_owned(),
+            utf8: game.is_utf8,
+        },
+        None => GameIdentity {
+            title: "(unreadable Game.dat)".to_owned(),
+            utf8: false,
+            stock_sample: false,
+        },
+    }
+}
+
 fn layer1_static_corpus(env: &Env, host: &EngineHost, report: &mut Report) {
     const LAYER: &str = "L1";
     let files = DirFiles(env.data_dir.clone());
+    let identity = game_identity(&files);
     let messages = static_messages(&files);
     let mut engine = host.fonts.borrow_mut();
     engine.set_base_size(SAMPLE_BASE_SIZE);
@@ -467,8 +505,15 @@ fn layer1_static_corpus(env: &Env, host: &EngineHost, report: &mut Report) {
     widest.sort_by_key(|(width, ..)| std::cmp::Reverse(*width));
 
     println!(
-        "=== layer 1: {} static messages (wrap width {WRAP_WIDTH}px) ===",
-        messages.len()
+        "=== layer 1: {} static messages (wrap width {WRAP_WIDTH}px) of {:?} ({}, {}) ===",
+        messages.len(),
+        identity.title,
+        if identity.utf8 { "UTF-8" } else { "Shift-JIS" },
+        if identity.stock_sample {
+            "Sample Game"
+        } else {
+            "third-party"
+        },
     );
     println!("widest lines:");
     for (width, place, line) in widest.iter().take(15) {
@@ -483,16 +528,41 @@ fn layer1_static_corpus(env: &Env, host: &EngineHost, report: &mut Report) {
         !messages.is_empty(),
         format!("{} audited", messages.len()),
     );
-    report.check(
-        LAYER,
-        "no wrap past the author's newlines",
-        wraps.is_empty() && unlaid.is_empty(),
-        if wraps.is_empty() && unlaid.is_empty() {
-            "0 wraps".to_owned()
-        } else {
-            format!("{wraps:?} {unlaid:?}")
-        },
-    );
+    if identity.stock_sample {
+        report.check(
+            LAYER,
+            "no wrap past the author's newlines",
+            wraps.is_empty() && unlaid.is_empty(),
+            if wraps.is_empty() && unlaid.is_empty() {
+                "0 wraps".to_owned()
+            } else {
+                format!("{wraps:?} {unlaid:?}")
+            },
+        );
+    } else {
+        // Third-party authors wrap by hand, with full-width punctuation runs
+        // and their own window sizes: wraps are data, not defects. A message
+        // that cannot be laid out at all still is one.
+        const SHOWN_WRAPS: usize = 10;
+        for wrap in wraps.iter().take(SHOWN_WRAPS) {
+            println!("  informational wrap: {wrap}");
+        }
+        if wraps.len() > SHOWN_WRAPS {
+            println!(
+                "  ... and {} more informational wrap(s)",
+                wraps.len() - SHOWN_WRAPS
+            );
+        }
+        report.check(
+            LAYER,
+            "every message lays out",
+            unlaid.is_empty(),
+            format!(
+                "{unlaid:?}; {} author-specific wrap(s), informational",
+                wraps.len()
+            ),
+        );
+    }
     report.check(
         LAYER,
         "every glyph covered",
