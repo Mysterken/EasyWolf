@@ -2515,6 +2515,29 @@ mod tests {
         assert_eq!(host.skipped, []);
     }
 
+    /// a Wolf game (`.targets/mayoroba`, UTF-8 3.x format, not checked in)
+    /// booted headless: Map 0 loads, 60 ticks run, and its title screen has
+    /// put pictures up. Skipped when absent.
+    #[test]
+    fn mayoroba_boots_to_its_title_screen() {
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.targets/mayoroba/Data");
+        if !dir.is_dir() {
+            eprintln!("skipped: {} not found", dir.display());
+            return;
+        }
+        let mut host = desktop_host(load_from(Some(&dir)), Some(&dir));
+        for _ in 0..60 {
+            host.step();
+        }
+        assert_eq!(host.tick_count, 60);
+        assert_eq!(host.events.map_id, 0);
+        assert!(
+            host.events.world.pictures.iter().count() > 0,
+            "the title screen shows no pictures"
+        );
+    }
+
     /// Picks the title's NEW GAME, then the prologue choice at `row`, and
     /// presses confirm every 20 ticks (the prologue waits for it) until
     /// the hero stands on another map. Returns the host and the ticks run.
