@@ -56,6 +56,11 @@ render-map TARGET="mf" MAP="3" *EXTRA="":
 # Render every map of a target game to stitched PNGs (TARGET: sample, mf, v3, mayoroba)
 render-all-maps TARGET="mf" *EXTRA="":
     cargo run -p wolf-host --example render_map -- --target {{TARGET}} --all {{EXTRA}}
+    python3 tools/generate_parity_manifest.py
+
+# Generate the visual parity manifest and update the parity atlas
+parity-report:
+    python3 tools/generate_parity_manifest.py
 
 # Run autonomous explorer bot (TARGET: sample, mf, v3, mayoroba; MAPS: max maps; TICKS: max ticks; EXTRA: more flags, e.g. --exits-first)
 explore TARGET="mf" MAPS="5" TICKS="3000" *EXTRA="":
