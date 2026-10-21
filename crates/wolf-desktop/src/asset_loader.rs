@@ -9,10 +9,7 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use wolf_host::{
-    AssetLoader, FallbackFiles, GameFiles, LoadedGame, WolfArchiveFiles, resolve_ignoring_case,
-};
-use wolf_parsers::WolfArchive;
+use wolf_host::{AssetLoader, GameFiles, LoadedGame};
 
 /// Environment variable naming the data directory.
 pub const DATA_DIR_ENV: &str = "EASYWOLF_DATA_DIR";
@@ -51,88 +48,9 @@ pub fn load_from(data_dir: Option<&Path>) -> LoadedGame {
 }
 
 /// The files of `data_dir`: the loose files first, then each `*.wolf` archive
-/// in it (sorted by name). `Data.wolf` holds the `Data` folder itself; any
-/// other archive holds the folder of its name, so `SE.wolf` is `SE/…`. An
-/// archive that cannot be read is skipped with a warning.
+/// in it ([`wolf_host::open_dir_files`]).
 pub fn open_files(data_dir: &Path) -> Rc<dyn GameFiles> {
-    let mut files = FallbackFiles::new();
-    files.push(Rc::new(DirFiles::new(data_dir)));
-    let mut archives: Vec<PathBuf> = std::fs::read_dir(data_dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("wolf"))
-        })
-        .collect();
-    archives.sort();
-    for path in archives {
-        match mount_archive(&path) {
-            Ok(archive) => files.push(Rc::new(archive)),
-            Err(error) => eprintln!("skipped archive {}: {error}", path.display()),
-        }
-    }
-    Rc::new(files)
-}
-
-fn mount_archive(path: &Path) -> Result<WolfArchiveFiles, Box<dyn std::error::Error>> {
-    let bytes = std::fs::read(path)?;
-    let archive = WolfArchive::open(&bytes)?;
-    let stem = path.file_stem().map(|stem| stem.to_string_lossy());
-    let prefix = stem
-        .filter(|stem| !stem.eq_ignore_ascii_case("Data"))
-        .map(|stem| stem.into_owned());
-    Ok(WolfArchiveFiles::new(archive, Rc::new(bytes), prefix))
-}
-
-/// A `Data` directory on disk.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DirFiles {
-    root: PathBuf,
-}
-
-impl DirFiles {
-    pub fn new(root: &Path) -> Self {
-        Self {
-            root: root.to_path_buf(),
-        }
-    }
-}
-
-impl GameFiles for DirFiles {
-    /// The file, or the one whose path differs only in case: the game's
-    /// names come from a case-insensitive Windows disk.
-    fn read(&self, path: &str) -> Option<Vec<u8>> {
-        std::fs::read(self.root.join(path))
-            .ok()
-            .or_else(|| std::fs::read(resolve_ignoring_case(&self.root, path)?).ok())
-    }
-
-    /// Sorted, so the choice among them is deterministic (`read_dir` order
-    /// is not).
-    fn list(&self, dir: &str) -> Vec<String> {
-        let folder = Some(self.root.join(dir))
-            .filter(|folder| folder.is_dir())
-            .or_else(|| resolve_ignoring_case(&self.root, dir));
-        let mut entries: Vec<String> = folder
-            .and_then(|folder| std::fs::read_dir(folder).ok())
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|entry| {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if dir.is_empty() {
-                    name
-                } else {
-                    format!("{dir}/{name}")
-                }
-            })
-            .collect();
-        entries.sort();
-        entries
-    }
+    wolf_host::open_dir_files(data_dir)
 }
 
 #[cfg(test)]
@@ -140,6 +58,7 @@ mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
     use wolf_core::Databases;
+    use wolf_host::DirFiles;
     use wolf_host::assets::{load_autotile_textures, load_event_textures};
     use wolf_parsers::WolfString;
 

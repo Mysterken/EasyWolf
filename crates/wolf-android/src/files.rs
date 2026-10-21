@@ -4,17 +4,25 @@
 //! holding the saves.
 
 use std::path::{Component, Path, PathBuf};
+#[cfg(target_os = "android")]
+use std::rc::Rc;
 
 use wolf_core::{SaveFiles, StringHost};
-use wolf_host::{GameFiles, resolve_ignoring_case};
+pub use wolf_host::DirFiles;
+#[cfg(any(target_os = "android", test))]
+use wolf_host::GameFiles;
 
 /// Folders probed for a sideloaded game's `Data` folder, after the app's own
 /// external files folder. Both need the user to have granted storage access.
 pub const SIDELOAD_DIRS: [&str; 2] = ["/sdcard/EasyWolf/Data", "/storage/emulated/0/EasyWolf/Data"];
 
-/// True if `dir` looks like a WOLF `Data` folder.
+/// True if `dir` looks like a WOLF `Data` folder: it holds `BasicData` or
+/// `MapData`, or the whole folder packed in a `Data.wolf` archive.
 pub fn is_data_dir(dir: &Path) -> bool {
-    dir.join("BasicData").is_dir() || dir.join("MapData").is_dir()
+    dir.join("BasicData").is_dir()
+        || dir.join("MapData").is_dir()
+        || dir.join("Data.wolf").is_file()
+        || dir.join("data.wolf").is_file()
 }
 
 /// The first sideloaded `Data` folder: `Data` inside the app's external files
@@ -49,54 +57,6 @@ pub fn font_files_in(dir: &Path) -> Vec<Vec<u8>> {
         .into_iter()
         .filter_map(|path| std::fs::read(path).ok())
         .collect()
-}
-
-/// A `Data` folder on the device's storage.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DirFiles {
-    root: PathBuf,
-}
-
-impl DirFiles {
-    pub fn new(root: &Path) -> Self {
-        Self {
-            root: root.to_path_buf(),
-        }
-    }
-}
-
-impl GameFiles for DirFiles {
-    /// The file, or the one whose path differs only in case: the game's
-    /// names come from a case-insensitive Windows disk.
-    fn read(&self, path: &str) -> Option<Vec<u8>> {
-        std::fs::read(self.root.join(path))
-            .ok()
-            .or_else(|| std::fs::read(resolve_ignoring_case(&self.root, path)?).ok())
-    }
-
-    /// Sorted, so the choice among them is deterministic (`read_dir` order
-    /// is not).
-    fn list(&self, dir: &str) -> Vec<String> {
-        let folder = Some(self.root.join(dir))
-            .filter(|folder| folder.is_dir())
-            .or_else(|| resolve_ignoring_case(&self.root, dir));
-        let mut entries: Vec<String> = folder
-            .and_then(|folder| std::fs::read_dir(folder).ok())
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|entry| {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if dir.is_empty() {
-                    name
-                } else {
-                    format!("{dir}/{name}")
-                }
-            })
-            .collect();
-        entries.sort();
-        entries
-    }
 }
 
 /// The folder the game writes to: save files (commands 220..222) and the
@@ -185,6 +145,16 @@ impl ApkFiles {
         ["BasicData", "MapData"]
             .into_iter()
             .any(|dir| !self.list(dir).is_empty())
+            || self
+                .list("")
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case("Data.wolf"))
+    }
+
+    /// The assets with each `.wolf` archive among them mounted below the
+    /// loose files ([`wolf_host::mount_archives`]).
+    pub fn mounted(self) -> Rc<dyn GameFiles> {
+        wolf_host::mount_archives(Rc::new(self))
     }
 
     fn asset_path(&self, path: &str) -> String {
@@ -282,6 +252,32 @@ mod tests {
         let other = TempDir::new();
         std::fs::create_dir(other.0.join("BasicData")).unwrap();
         assert!(is_data_dir(&other.0));
+    }
+
+    #[test]
+    fn a_data_folder_may_hold_only_the_data_archive() {
+        let temp = TempDir::new();
+        std::fs::write(temp.0.join("SE.wolf"), b"x").unwrap();
+        assert!(!is_data_dir(&temp.0), "another archive is not the game");
+        std::fs::create_dir(temp.0.join("Data.wolf")).unwrap();
+        assert!(!is_data_dir(&temp.0), "a folder is not an archive");
+        std::fs::remove_dir(temp.0.join("Data.wolf")).unwrap();
+        std::fs::write(temp.0.join("Data.wolf"), b"x").unwrap();
+        assert!(is_data_dir(&temp.0));
+        let lower = TempDir::new();
+        std::fs::write(lower.0.join("data.wolf"), b"x").unwrap();
+        assert!(is_data_dir(&lower.0));
+    }
+
+    #[test]
+    fn a_sideloaded_game_may_be_packed_in_data_wolf() {
+        let temp = TempDir::new();
+        std::fs::create_dir_all(temp.0.join("Data")).unwrap();
+        std::fs::write(temp.0.join("Data/Data.wolf"), b"x").unwrap();
+        assert_eq!(
+            find_sideloaded_data(Some(&temp.0)),
+            Some(temp.0.join("Data"))
+        );
     }
 
     #[test]

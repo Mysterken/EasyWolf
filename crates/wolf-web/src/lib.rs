@@ -87,7 +87,7 @@ impl WebGame {
     /// Boots the game on `<canvas id="{canvas_id}">` and runs it until the
     /// page closes. Sets the document title to the game's. The runner it
     /// returns takes the touch gamepad's buttons and the SoundFont.
-    pub fn start(self, canvas_id: &str) -> Result<WebRunner, JsValue> {
+    pub fn start(mut self, canvas_id: &str) -> Result<WebRunner, JsValue> {
         let window = web_sys::window().ok_or("no window")?;
         let document = window.document().ok_or("no document")?;
         let canvas: HtmlCanvasElement = document
@@ -95,7 +95,7 @@ impl WebGame {
             .ok_or_else(|| format!("no element #{canvas_id}"))?
             .dyn_into()?;
 
-        let files = (!self.files.is_empty()).then(|| Rc::new(self.files) as Rc<dyn GameFiles>);
+        let files = self.game_files();
         let loaded = AssetLoader::load_from(files.clone());
         log(&format!(
             "EasyWolf: {} ({}x{}, {} fps), map {}x{}, {} events{}",
@@ -174,6 +174,15 @@ impl WebGame {
 pub struct WebRunner {
     runner: Rc<RefCell<Runner>>,
     audio: WebAudio,
+}
+
+impl WebGame {
+    /// The files the page added, with each `.wolf` archive among them
+    /// mounted ([`wolf_host::open_memory_files`]); `None` without files.
+    fn game_files(&mut self) -> Option<Rc<dyn GameFiles>> {
+        let files = std::mem::take(&mut self.files);
+        (!files.is_empty()).then(|| wolf_host::open_memory_files(files))
+    }
 }
 
 #[wasm_bindgen]
@@ -550,4 +559,48 @@ fn run_frames(window: &Window, runner: Rc<RefCell<Runner>>) -> Result<(), JsValu
 
 fn log(message: &str) {
     web_sys::console::log_1(&JsValue::from_str(message));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    #[test]
+    fn no_files_leave_the_game_synthetic() {
+        assert!(WebGame::new().game_files().is_none());
+    }
+
+    #[test]
+    fn loose_files_are_served_as_added() {
+        let mut game = WebGame::new();
+        game.add_file(r"BasicData\Game.dat", vec![1, 2]);
+        let files = game.game_files().expect("files");
+        assert_eq!(files.read("BasicData/Game.dat"), Some(vec![1, 2]));
+    }
+
+    /// a Wolf game ships `Data/SE.wolf` (`.targets/mayoroba`, not checked in).
+    /// Skipped when absent.
+    #[test]
+    fn a_dropped_wolf_archive_is_mounted_below_the_loose_files() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.targets/mayoroba/Data/SE.wolf");
+        let Ok(archive) = std::fs::read(&path) else {
+            eprintln!("skipped: {} not found", path.display());
+            return;
+        };
+        let sound = "SE/BGS_Amusementpark_Outside.ogg";
+        let mut game = WebGame::new();
+        game.add_file("BasicData/Game.dat", vec![1]);
+        game.add_file("SE.wolf", archive);
+        let files = game.game_files().expect("files");
+        assert!(
+            files
+                .read(sound)
+                .expect("from SE.wolf")
+                .starts_with(b"OggS")
+        );
+        assert_eq!(files.read("BasicData/Game.dat"), Some(vec![1]));
+        assert_eq!(files.read("SE/NoSuchSound.ogg"), None);
+    }
 }
