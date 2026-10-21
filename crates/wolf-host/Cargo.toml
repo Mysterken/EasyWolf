@@ -18,6 +18,7 @@ fontdb = { version = "0.16", features = ["fs", "memmap", "fontconfig"] }
 
 [dev-dependencies]
 pretty_assertions = "1.4"
+image = { version = "0.25", default-features = false, features = ["png"] }
 wolf-render = { path = "../wolf-render", features = ["test-support"] }
 
 [lints]

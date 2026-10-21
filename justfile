@@ -45,6 +45,10 @@ update-fixtures:
 audit:
     cargo run -p wolf-host --example inspect_typography -- --audit-game
 
+# Audit a v2.x Wolf game: headless walkthrough, scene invariants, and visual goldens
+audit-mad-father:
+    cargo run -p wolf-host --example audit_mad_father
+
 # Same as audit (the text report)
 audit-text: audit
 
