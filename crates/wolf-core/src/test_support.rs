@@ -262,7 +262,8 @@ fn sound_list(name: &str, entries: &[(&str, i32, i32)]) -> DbType {
 ///    map 1 BGM list row 1, map 2 number -1.
 /// 1. "BGM List": `BGM/Town.ogg` 80/100, `BGM/Battle.ogg` 110/90.
 /// 2. unused.
-/// 3. "SE List": `SystemFile/SE_Enter.ogg` 90/100, `SystemFile/SE_Cursor.ogg` 50/120.
+/// 3. "SE List": `SystemFile/SE_Enter.ogg` 90/100, `SystemFile/SE_Cursor.ogg` 50/120,
+///    `SystemFile/SE_Legacy.ogg` 0/0 (a v2.0x row left at the editor's default).
 pub fn test_system_database() -> WolfDatabase {
     let map_fields = vec![
         field("Map Filename", 0, DbValueIndex::String(0)),
@@ -296,6 +297,7 @@ pub fn test_system_database() -> WolfDatabase {
                 &[
                     ("SystemFile/SE_Enter.ogg", 90, 100),
                     ("SystemFile/SE_Cursor.ogg", 50, 120),
+                    ("SystemFile/SE_Legacy.ogg", 0, 0),
                 ],
             ),
             db_type("Type 4", Vec::new(), Vec::new()),

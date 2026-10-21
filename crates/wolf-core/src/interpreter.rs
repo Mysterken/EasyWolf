@@ -3486,12 +3486,7 @@ fn sound_command(
                 SOUND_SE => SE_LIST_TYPE,
                 _ => return Some(Sound::Nothing),
             };
-            let (file, volume, pitch) = list_entry(dbs, list, n?)?;
-            (
-                file,
-                full_if_zero(volume, zero_volume_is_full),
-                full_if_zero(pitch, true),
-            )
+            list_entry(dbs, list, n?)?
         }
     };
     if file.is_empty() {
@@ -8276,6 +8271,30 @@ mod tests {
         interpreter.resume(NONE, &mut world);
         let quiet = interpreter.take_sounds();
         assert_eq!((quiet[0].volume, quiet[0].pitch), (0.0, 1.0));
+    }
+
+    #[test]
+    fn database_sound_rows_play_at_full_without_settings_byte_39() {
+        // SE list row 2 stores volume 0 and pitch 0, which read 100 %
+        // whatever `zero_volume_is_full` says (it only governs the literal
+        // volume of command 140).
+        let row = EventCommand {
+            str_args: vec![WolfString::new("")],
+            ..command(140, &[0x0100_0020, 0, 2, 0, 0, 0])
+        };
+        let (mut interpreter, mut world) = run(&[row]);
+        world.databases.system = Some(crate::test_support::test_system_database());
+        assert!(!world.zero_volume_is_full);
+        interpreter.resume(NONE, &mut world);
+        let sounds = interpreter.take_sounds();
+        assert_eq!(sounds.len(), 1);
+        assert_eq!(
+            (sounds[0].volume, sounds[0].pitch),
+            (1.0, 1.0),
+            "{:?}",
+            sounds[0]
+        );
+        assert!(interpreter.take_unsupported().is_empty());
     }
 
     #[test]

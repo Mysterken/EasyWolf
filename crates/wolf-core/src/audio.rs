@@ -585,12 +585,14 @@ pub fn map_bgm_number(databases: &Databases, map_id: u32) -> Option<i32> {
 }
 
 /// Row `n` of a system database sound list: `(file, volume %, pitch %)`.
+/// A volume or pitch of 0 or less reads 100 (rows from v2.0x
+/// editors keep the default as 0).
 pub fn list_entry(databases: &Databases, list_type: i32, n: i32) -> Option<(String, i32, i32)> {
     let DbCell::Str(file) = system_cell(databases, list_type, n, 0)? else {
         return None;
     };
     let int = |field| match system_cell(databases, list_type, n, field) {
-        Some(DbCell::Int(v)) => v,
+        Some(DbCell::Int(v)) if v > 0 => v,
         _ => 100,
     };
     Some((file, int(1), int(2)))
@@ -856,6 +858,17 @@ mod tests {
             Some(("SystemFile/SE_Cursor.ogg".to_owned(), 50, 120))
         );
         assert_eq!(list_entry(&dbs, SE_LIST_TYPE, 7), None);
+    }
+
+    #[test]
+    fn sound_list_entries_read_non_positive_settings_as_full() {
+        // a v2.0x row left at the editor's default stores 0/0, which
+        // Game.exe plays at 100 %.
+        let dbs = databases();
+        assert_eq!(
+            list_entry(&dbs, SE_LIST_TYPE, 2),
+            Some(("SystemFile/SE_Legacy.ogg".to_owned(), 100, 100))
+        );
         assert_eq!(percent(250, 2.0), 2.0);
         assert_eq!(percent(-5, 2.0), 0.0);
     }
