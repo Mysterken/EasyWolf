@@ -696,7 +696,12 @@ fn atoi(text: &str) -> i32 {
     i32::try_from(value).unwrap_or(if negative { i32::MIN } else { i32::MAX })
 }
 
-fn system_cell(databases: &Databases, type_index: i32, data: i32, field: i32) -> Option<DbCell> {
+pub(crate) fn system_cell(
+    databases: &Databases,
+    type_index: i32,
+    data: i32,
+    field: i32,
+) -> Option<DbCell> {
     let address = DbAddress {
         type_name: None,
         type_index,

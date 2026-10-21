@@ -17,6 +17,7 @@ pub mod key_permissions;
 pub mod map_edit;
 pub mod map_info;
 pub mod message;
+pub mod panorama;
 pub mod parallel;
 pub mod party;
 pub mod path;
@@ -58,6 +59,7 @@ pub use interpreter::{
 pub use key_input::KeyInput;
 pub use key_permissions::{KeyMask, KeyPermissions};
 pub use map_info::{CharacterInfo, EventInfo, MapInfo};
+pub use panorama::{MapPanoramaSpec, PANORAMA_IMAGE_TYPE, map_panorama};
 pub use parallel::{NO_MAP_EVENT, ParallelCommonEvents};
 pub use picture::{Anchor, BlendMode, Picture, PictureLook, PictureSource, Pictures};
 pub use player::{DEFAULT_SPRINT_TICKS, DEFAULT_WALK_TICKS, Player};

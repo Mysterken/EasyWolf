@@ -10,6 +10,7 @@ pub mod error;
 pub mod font;
 pub mod font_engine;
 pub mod framebuffer;
+pub mod panorama;
 pub mod picture;
 pub mod scene;
 pub mod sprite;
@@ -40,6 +41,7 @@ pub use error::RenderError;
 pub use font::GLYPH_SIZE;
 pub use font_engine::{DEFAULT_BASE_FONT_SIZE, FONT_SLOTS, FontEngine};
 pub use framebuffer::FrameBuffer;
+pub use panorama::{Panorama, render_panorama};
 pub use picture::{InlineImages, render_pictures, render_pictures_scaled, text_size};
 pub use scene::{Scene, render_scene};
 pub use sprite::{
