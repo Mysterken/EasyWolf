@@ -25,7 +25,7 @@ use wolf_host::{AssetLoader, GameFiles, LoadedGame, MapAssets, assets, open_dir_
 use wolf_parsers::WolfMap;
 use wolf_render::entity::{event_entities, render_entities};
 use wolf_render::tilemap::{StarFilter, TileMapView, render_layer};
-use wolf_render::{Camera2D, Color, FrameBuffer, Rect, render_panorama};
+use wolf_render::{Camera2D, Color, FrameBuffer, Rect, Texture, render_panorama};
 
 const TARGETS_DIR: &str = ".targets";
 /// Target aliases and the `.targets/` folder each names.
@@ -47,6 +47,9 @@ const TITLE_GRAPHICS: [&str; 3] = [
 ];
 /// Map file stems of the title screen's map, compared ignoring case.
 const TITLE_MAPS: [&str; 2] = ["TitleMap", "タイトル"];
+/// A captured title screen under a target folder, for games whose title is
+/// not an image file in their data.
+const TITLE_CAPTURE: &str = "renders/actual/01_title_screen.png";
 
 const GRID_COLOR: Color = Color::rgba(255, 255, 255, 48);
 const SOLID_COLOR: Color = Color::rgba(255, 0, 0, 72);
@@ -72,6 +75,7 @@ impl Pass {
     }
 }
 
+#[derive(Clone)]
 struct Options {
     /// The map to export; `None` with `all`.
     map: Option<String>,
@@ -280,13 +284,54 @@ fn is_title_map(path: &str) -> bool {
         .any(|title| title.eq_ignore_ascii_case(stem))
 }
 
-/// Draws the game's title artwork at the top-left of `fb`; false when the
-/// game has none.
-fn draw_title_graphic(fb: &mut FrameBuffer, files: &dyn GameFiles) -> bool {
-    let Some(texture) = TITLE_GRAPHICS
-        .iter()
-        .find_map(|file| assets::load_picture_texture(files, file))
-    else {
+/// How a map relates to the game's title screen.
+struct TitleInfo {
+    /// The map is the title screen's map.
+    is_map: bool,
+    /// The captured title screen to draw, when the target has one.
+    capture: Option<PathBuf>,
+}
+
+impl TitleInfo {
+    fn new(options: &Options, path: &str) -> Self {
+        let stem = Path::new(path)
+            .file_stem()
+            .map_or_else(|| path.to_owned(), |s| s.to_string_lossy().into_owned());
+        let is_map = is_title_map(path);
+        // Other blank maps (game over, endings) must not show the title.
+        Self {
+            is_map,
+            capture: title_capture(options, &stem).filter(|_| is_map),
+        }
+    }
+}
+
+/// The captured title screen of a v2.x Wolf game or of a `タイトル` map, when the
+/// target folder holds one.
+fn title_capture(options: &Options, stem: &str) -> Option<PathBuf> {
+    let is_mad_father = matches!(options.target.as_deref(), Some("mf" | "madfather"));
+    if !is_mad_father && stem != "タイトル" {
+        return None;
+    }
+    let folder = match &options.target {
+        Some(alias) => target_dir(alias).ok()?,
+        None => options.data_dir.clone(),
+    };
+    let path = folder.join(TITLE_CAPTURE);
+    path.is_file().then_some(path)
+}
+
+/// Draws the game's title artwork at the top-left of `fb`, preferring the
+/// captured title screen `capture`; false when the game has none.
+fn draw_title_graphic(fb: &mut FrameBuffer, files: &dyn GameFiles, capture: Option<&Path>) -> bool {
+    let captured = capture
+        .and_then(|path| std::fs::read(path).ok())
+        .and_then(|bytes| Texture::from_image_bytes(&bytes).ok());
+    let Some(texture) = captured.or_else(|| {
+        TITLE_GRAPHICS
+            .iter()
+            .find_map(|file| assets::load_picture_texture(files, file))
+    }) else {
         return false;
     };
     let size = Rect::new(0, 0, texture.width, texture.height);
@@ -302,7 +347,7 @@ fn render_map(
     game: &LoadedGame,
     map: &WolfMap,
     map_id: Option<u32>,
-    title_map: bool,
+    title: &TitleInfo,
     output: &Path,
 ) -> Result<String, String> {
     // The tile size and sprite cut are the game's settings, not the map's.
@@ -346,7 +391,8 @@ fn render_map(
     }
 
     // A title map shows the game's title artwork under whatever tiles it has.
-    let mut title_drawn = title_map && draw_title_graphic(&mut fb, files);
+    let capture = title.capture.as_deref();
+    let mut title_drawn = title.is_map && draw_title_graphic(&mut fb, files, capture);
 
     let ground = |fb: &mut FrameBuffer, filter| {
         (0..layers).for_each(|layer| render_layer(fb, &camera, &view, layer, filter));
@@ -382,7 +428,7 @@ fn render_map(
     }
     // Blank tile chips would export as a black box: show the title artwork.
     if !title_drawn && fb.pixels.iter().all(|&pixel| pixel == Color::BLACK) {
-        title_drawn = draw_title_graphic(&mut fb, files);
+        title_drawn = draw_title_graphic(&mut fb, files, capture);
     }
     if title_drawn {
         eprintln!("note: drew the game's title graphic");
@@ -452,15 +498,32 @@ fn run_all(options: &Options, files: &dyn GameFiles, game: &LoadedGame) -> Resul
                     return Ok("skipped (empty 0x0 map)".to_owned());
                 }
                 let map_id = resolve_map_id(files, path);
-                render_map(
-                    options,
-                    files,
-                    game,
-                    &map,
-                    map_id,
-                    is_title_map(path),
-                    &output,
-                )
+                let title = TitleInfo::new(options, path);
+                // The clean tilemap, then the event layer on top of it when
+                // the map has events.
+                let clean = Options {
+                    events: false,
+                    ..options.clone()
+                };
+                let mut summary = render_map(&clean, files, game, &map, map_id, &title, &output)?;
+                if !map.events.is_empty() {
+                    let with_events = Options {
+                        events: true,
+                        ..options.clone()
+                    };
+                    let events_output = folder.join(format!("{stem}_events.png"));
+                    render_map(
+                        &with_events,
+                        files,
+                        game,
+                        &map,
+                        map_id,
+                        &title,
+                        &events_output,
+                    )?;
+                    summary.push_str(&format!(" (+ {})", events_output.display()));
+                }
+                Ok(summary)
             });
         match rendered {
             Ok(summary) => println!("{progress}: {summary}"),
@@ -494,8 +557,8 @@ fn run(options: &Options) -> Result<(), String> {
         .output
         .clone()
         .unwrap_or_else(|| default_output(options, map_arg));
-    let title_map = is_title_map(map_arg);
-    let summary = render_map(options, &*files, &game, &map, map_id, title_map, &output)?;
+    let title = TitleInfo::new(options, map_arg);
+    let summary = render_map(options, &*files, &game, &map, map_id, &title, &output)?;
     println!("{}: {summary}", output.display());
     Ok(())
 }
