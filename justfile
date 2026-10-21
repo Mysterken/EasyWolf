@@ -49,6 +49,10 @@ audit:
 audit-mad-father:
     cargo run -p wolf-host --example audit_mad_father
 
+# Render a full stitched PNG map for visual comparison with Editor.exe (TARGET: sample, mf, v3, mayoroba; MAP: id or name)
+render-map TARGET="mf" MAP="3" EXTRA="":
+    cargo run -p wolf-host --example render_map -- --target {{TARGET}} {{MAP}} {{EXTRA}}
+
 # Same as audit (the text report)
 audit-text: audit
 
