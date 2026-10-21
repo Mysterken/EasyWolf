@@ -49,6 +49,10 @@ audit:
 audit-mad-father:
     cargo run -p wolf-host --example audit_mad_father
 
+# Crop a Windows Snipping Tool window-mode screenshot to native game resolution
+crop-golden SRC DEST="":
+    python3 tools/crop_golden.py {{SRC}} {{DEST}}
+
 # Render a full stitched PNG map for visual comparison with Editor.exe (TARGET: sample, mf, v3, mayoroba; MAP: id or name)
 render-map TARGET="mf" MAP="3" *EXTRA="":
     cargo run -p wolf-host --example render_map -- --target {{TARGET}} {{MAP}} {{EXTRA}}
