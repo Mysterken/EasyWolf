@@ -2680,6 +2680,7 @@ name = "wolf-host"
 version = "0.1.0"
 dependencies = [
  "fontdb",
+ "image",
  "pretty_assertions",
  "wolf-core",
  "wolf-parsers",
