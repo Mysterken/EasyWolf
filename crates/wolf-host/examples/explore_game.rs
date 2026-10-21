@@ -6,14 +6,16 @@
 //! ```text
 //! cargo run -p wolf-host --example explore_game -- [--target sample|mf|madfather|v3|mayoroba|v2|v224]
 //!     [--data-dir DIR] [--max-ticks N] [--max-maps N] [--prologue skip|view]
-//!     [--save-renders [DIR]]
+//!     [--save-renders [DIR]] [--exits-first]
 //! ```
 //!
 //! Each map is searched breadth-first over the tiles the hero can stand on
 //! (events that are solid block the way). Events that start on the confirm
 //! key are reached from an adjacent tile and pressed; events that start on
 //! touch (doors, exits) are walked into. Messages are read to the end,
-//! choices are answered by policy, and the scene invariants are checked on
+//! choices are answered by policy (`--exits-first` heads for the exits
+//! before the events that start on the confirm key, and a key wait asked
+//! over and over within one event is backed out of with cancel), and the scene invariants are checked on
 //! every tick: no skipped opcode, no missing picture or inline image, no
 //! forced route that never ends, no event that never ends. Exits with 1 when
 //! one fails.
@@ -68,6 +70,9 @@ const TYPE_TICK_LIMIT: u32 = 1000;
 /// The same prompt answered this many times in a row moves on to the next
 /// option, so a "try again?" loop cannot hold the bot.
 const CHOICE_REPEATS_PER_OPTION: u32 = 2;
+/// Key waits an event may make, answered with confirm, before the bot taps
+/// cancel to back out of a looping menu (a save point, a shop).
+const KEY_WAITS_BEFORE_CANCEL: u32 = 2;
 
 type Run<T = ()> = Result<T, Stop>;
 type Tile = (i32, i32);
@@ -102,11 +107,14 @@ struct Options {
     max_maps: usize,
     prologue: Prologue,
     save_renders: Option<PathBuf>,
+    /// Head for the exits (touch events) before the events that start on
+    /// the confirm key.
+    exits_first: bool,
 }
 
 fn usage() -> String {
     "usage: explore_game [--target sample|mf|madfather|v3|mayoroba|v2|v224] [--data-dir DIR] \
-     [--max-ticks N] [--max-maps N] [--prologue skip|view] [--save-renders [DIR]]"
+     [--max-ticks N] [--max-maps N] [--prologue skip|view] [--save-renders [DIR]] [--exits-first]"
         .to_owned()
 }
 
@@ -127,6 +135,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
     let mut max_maps = DEFAULT_MAX_MAPS;
     let mut prologue = Prologue::Skip;
     let mut save_renders: Option<Option<PathBuf>> = None;
+    let mut exits_first = false;
     let mut args = args.iter().peekable();
     while let Some(flag) = args.next() {
         if flag == "--save-renders" {
@@ -134,6 +143,10 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
                 args.next_if(|next| !next.starts_with("--"))
                     .map(PathBuf::from),
             );
+            continue;
+        }
+        if flag == "--exits-first" {
+            exits_first = true;
             continue;
         }
         if flag == "-h" || flag == "--help" {
@@ -205,6 +218,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         max_maps,
         prologue,
         save_renders,
+        exits_first,
     })
 }
 
@@ -315,6 +329,8 @@ struct Bot {
     choices_answered: usize,
     /// The last prompt answered and how many times in a row.
     last_prompt: (String, u32),
+    /// Key waits answered in the event running now.
+    consecutive_key_waits: u32,
 }
 
 impl Bot {
@@ -347,6 +363,7 @@ impl Bot {
             messages: 0,
             choices_answered: 0,
             last_prompt: (String::new(), 0),
+            consecutive_key_waits: 0,
         };
         bot.visit(map);
         bot
@@ -370,7 +387,13 @@ impl Bot {
             } else if self.host.events.shown_message().is_some() {
                 self.read_message()?;
             } else if self.host.events.interpreter.is_waiting_for_key() {
-                self.tap(action())?;
+                self.consecutive_key_waits += 1;
+                if self.consecutive_key_waits > KEY_WAITS_BEFORE_CANCEL {
+                    self.consecutive_key_waits = 0;
+                    self.tap(cancel())?;
+                } else {
+                    self.tap(action())?;
+                }
             } else if self.host.events.is_busy()
                 || self.host.player.is_moving
                 || self.idle_streak < SETTLE_TICKS
@@ -557,7 +580,11 @@ impl Bot {
             }
         }
         let [action, portal] = best;
-        let (_, active) = action.or(portal)?;
+        let (_, active) = if self.options.exits_first {
+            portal.or(action)
+        } else {
+            action.or(portal)
+        }?;
         println!(
             "[tick {}] Map {}: heading for {} event {} at {:?} (stand on {:?})",
             self.ticks,
@@ -788,6 +815,9 @@ impl Bot {
             self.visit_mut().events += 1;
         }
         self.was_busy = busy;
+        if !busy {
+            self.consecutive_key_waits = 0;
+        }
         let still = !busy && !self.host.player.is_moving;
         self.idle_streak = if still { self.idle_streak + 1 } else { 0 };
 
@@ -872,6 +902,7 @@ impl Bot {
         );
         self.active = None;
         self.idle_streak = 0;
+        self.consecutive_key_waits = 0;
         if self.visits.len() >= self.options.max_maps {
             self.goal_tick = Some(self.ticks);
         }
@@ -1032,6 +1063,13 @@ impl Bot {
 fn action() -> InputSnapshot {
     InputSnapshot {
         action: true,
+        ..InputSnapshot::default()
+    }
+}
+
+fn cancel() -> InputSnapshot {
+    InputSnapshot {
+        cancel: true,
         ..InputSnapshot::default()
     }
 }

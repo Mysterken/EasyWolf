@@ -1535,6 +1535,11 @@ impl EventInterpreter {
                     if let Some(effect) = effect_command(command, &scope) {
                         pictures.apply(effect);
                         true
+                    } else if let Some(reset) = screen_effect_command(command) {
+                        if reset {
+                            pictures.reset_effects();
+                        }
+                        true
                     } else if let Some([x, y, percent, frames]) = map_zoom_command(command, &scope)
                     {
                         map_zoom.change(x, y, percent, frames);
@@ -1809,26 +1814,26 @@ impl EventInterpreter {
                     }
                     true
                 }
+                OPCODE_CALL | OPCODE_CALL_BY_NAME if depth >= MAX_CALL_DEPTH => {
+                    // Past the call stack's depth no frame is pushed; the
+                    // command is understood, not an unsupported one.
+                    true
+                }
                 OPCODE_CALL_BY_NAME
-                    if (depth < MAX_CALL_DEPTH)
-                        && !named_event_exists(command, &scope, databases, common_events) =>
+                    if !named_event_exists(command, &scope, databases, common_events) =>
                 {
                     // a name that matches no common event is
                     // passed over without an error.
                     true
                 }
                 OPCODE_CALL | OPCODE_CALL_BY_NAME => {
-                    let call = (depth < MAX_CALL_DEPTH)
-                        .then(|| {
-                            call_frame(
-                                command,
-                                &scope,
-                                databases,
-                                frame.common_event,
-                                common_events,
-                            )
-                        })
-                        .flatten();
+                    let call = call_frame(
+                        command,
+                        &scope,
+                        databases,
+                        frame.common_event,
+                        common_events,
+                    );
                     let found = call.is_some();
                     event
                         .frames
@@ -3893,6 +3898,17 @@ fn effect_command(command: &EventCommand, scope: &Scope<'_>) -> Option<PictureCo
         delay: ticks(7),
         action: PictureAction::Effect(effect),
     })
+}
+
+/// Header bits 0..4 of command 290: the screen and all pictures.
+const EFFECT_TARGET_SCREEN_ALL: i32 = 3;
+
+/// Command 290 on the screen and all pictures (target 3 ): `None` for other targets, else whether the
+/// command resets every picture's effects. Type 0 does, clearing the effect
+/// flags of the whole picture table and the screen shaders; the other types are passed over, understood.
+fn screen_effect_command(command: &EventCommand) -> Option<bool> {
+    let header = *command.int_args.first()?;
+    (header & 0x0F == EFFECT_TARGET_SCREEN_ALL).then_some((header >> 4) & 0xFF == 0)
 }
 
 /// Header bits 0..4 of command 290: the map.
@@ -7768,6 +7784,53 @@ mod tests {
             .map(|c| (c.opcode, c.index))
             .collect();
         assert_eq!(skipped, [(290, 3), (290, 6)]);
+    }
+
+    #[test]
+    fn command_290_target_3_is_supported() {
+        let mut world = EventWorld::default();
+        world.pictures.apply(crate::picture::PictureCommand {
+            ids: (4, 4),
+            delay: 0,
+            action: crate::picture::PictureAction::Show {
+                source: PictureSource::File("Picture/A.png".to_owned()),
+                change: PictureChange::default(),
+            },
+        });
+        // A shift and a tint, then a Wolf game CE 349's reset of every picture.
+        let commands = [
+            command(290, &[32, 0, 4, 4, 30, 20, 0]),
+            command(290, &[16, 0, 4, 4, 200, -100, -100]),
+            command(290, &[3, 0, 0, 0, 0, 0, 0]),
+        ];
+        let mut interpreter = EventInterpreter::new();
+        interpreter.start(SCOPE, &commands);
+        while interpreter.resume(NONE, &mut world) != Some(InterpreterSignal::Completed) {}
+        let effects = &world.pictures.get(4).unwrap().effects;
+        assert_eq!((effects.offset(), effects.tint()), ((0, 0), [0; 3]));
+        assert_eq!(interpreter.take_unsupported(), []);
+    }
+
+    #[test]
+    fn call_depth_limit_does_not_report_unsupported_opcode() {
+        // CE 5 adds 1 to V0 and calls itself, past the call depth limit.
+        let recurse = test_common_event(
+            5,
+            "Recurse",
+            0,
+            0,
+            None,
+            vec![add(0, 1), command(210, &[500_005, 0])],
+        );
+        let (mut interpreter, mut world) = run(&[command(210, &[500_005, 0])]);
+        world.common_events = crate::common_event::CommonEvents::new(&[recurse]);
+        for _ in 0..10 {
+            if interpreter.resume(NONE, &mut world).is_some() {
+                break;
+            }
+        }
+        assert_eq!(v(&world, 0), i32::try_from(MAX_CALL_DEPTH - 1).unwrap());
+        assert_eq!(interpreter.take_unsupported(), []);
     }
 
     /// Runs `commands` in `SCOPE` to the end; returns the skipped
