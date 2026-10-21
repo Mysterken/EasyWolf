@@ -11,6 +11,7 @@ pub mod map;
 pub mod map_tree;
 pub mod text;
 pub mod tileset;
+pub mod wolf_archive;
 
 pub use command::{EventCommand, MovementRoute, RouteCommand};
 pub use common_event::{
@@ -26,3 +27,4 @@ pub use map::WolfMap;
 pub use map_tree::{MapTree, MapTreeNode};
 pub use text::{WolfEncoding, WolfString, decode_utf8, encoded_len, read_wolf_bytes};
 pub use tileset::{WolfTileSet, WolfTileSetData};
+pub use wolf_archive::{WolfArchive, WolfArchiveEntry, WolfArchiveError};
