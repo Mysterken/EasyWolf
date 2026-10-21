@@ -33,9 +33,13 @@ lint:
 test:
     cargo test --workspace
 
-# Run wolf-parsers test fixtures specifically
+# Run wolf-parsers test fixtures specifically (v3 and v2.24 synthetic fixtures, no .targets/ needed)
 test-fixtures:
     cargo test -p wolf-parsers --test fixtures_test
+
+# Re-extract the synthetic test fixtures from the editor templates in .targets/
+update-fixtures:
+    python3 tools/extract_fixtures.py
 
 # Audit the Sample Game: dialogue typography, a headless walkthrough, scene invariants, audio and speech assets (fails on any finding)
 audit:
