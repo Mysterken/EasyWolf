@@ -330,17 +330,20 @@ impl AssetLoader {
     /// that, `MapData/Map<ID>.mps` (3 digits) is tried, then the Sample Game's
     /// layout ([`SAMPLE_GAME_MAPS`]).
     pub fn load_map_by_id(data: &dyn GameFiles, map_id: u32) -> Option<WolfMap> {
-        let named = map_file_from_system_db(data, map_id).map(|file| data_path(&file));
-        let numbered = format!("MapData/Map{map_id:03}.mps");
-        let sample = usize::try_from(map_id)
-            .ok()
-            .and_then(|index| SAMPLE_GAME_MAPS.get(index))
-            .map(|&file| file.to_owned());
-        first_parsed(
-            data,
-            named.into_iter().chain([numbered]).chain(sample),
-            |b| WolfMap::from_bytes(b).ok(),
-        )
+        first_parsed(data, map_file_candidates(data, map_id), |b| {
+            WolfMap::from_bytes(b).ok()
+        })
+    }
+
+    /// The name of map `map_id`'s file in `MapData/`, without its extension
+    /// (`TitleMap`, `003子供部屋`): the first file
+    /// [`Self::load_map_by_id`] would try that exists.
+    pub fn map_file_name(data: &dyn GameFiles, map_id: u32) -> Option<String> {
+        let path = map_file_candidates(data, map_id)
+            .into_iter()
+            .find(|path| data.read(path).is_some())?;
+        let file = path.rsplit('/').next().unwrap_or(&path);
+        Some(file.strip_suffix(".mps").unwrap_or(file).to_owned())
     }
 
     /// A 3-layer room: grass floor, stone perimeter walls, and an overhead
@@ -464,6 +467,18 @@ fn empty_texture() -> Texture {
         height: 0,
         pixels: Vec::new(),
     }
+}
+
+/// The files map `map_id` may be in, best first: the system database's,
+/// `MapData/Map<ID>.mps`, then the Sample Game's layout.
+fn map_file_candidates(data: &dyn GameFiles, map_id: u32) -> Vec<String> {
+    let named = map_file_from_system_db(data, map_id).map(|file| data_path(&file));
+    let numbered = format!("MapData/Map{map_id:03}.mps");
+    let sample = usize::try_from(map_id)
+        .ok()
+        .and_then(|index| SAMPLE_GAME_MAPS.get(index))
+        .map(|&file| file.to_owned());
+    named.into_iter().chain([numbered]).chain(sample).collect()
 }
 
 /// Parses the first of `paths` that reads and parses successfully.
