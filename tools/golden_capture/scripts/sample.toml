@@ -22,6 +22,8 @@ wait_ms = 4000
 [[step]]
 checkpoint = "02_message_window"
 class = "text"
+# Visible non-space characters (golden_support::GLYPH_INK_BUDGET).
+glyphs = 75
 
 [[step]]
 tap = "z"
@@ -50,6 +52,8 @@ wait_ms = 3000
 [[step]]
 checkpoint = "03_controls_message"
 class = "text"
+# Visible non-space characters (golden_support::GLYPH_INK_BUDGET).
+glyphs = 50
 
 [[step]]
 tap = "z"

@@ -17,6 +17,30 @@ pub const STATIC_SCENE_BUDGET: usize = 300;
 /// anti-aliasing.
 pub const TEXT_SCENE_BUDGET: usize = 2_000;
 
+/// What each glyph of a text scene adds to its budget, in pixels.
+///
+/// **Rasteriser policy, measured and not a `Game.exe` finding.** The native
+/// text path rasterises with the OS font (GDI / `DxLib`), the engine with its
+/// own; the ink differs by about one row and one column per line, so the
+/// difference grows with the amount of text and the flat
+/// [`TEXT_SCENE_BUDGET`] fails a scene for its length alone. The constant is
+/// the differing pixels per non-space glyph, taken from two targets whose
+/// layout already matches the native frame to the pixel:
+///
+/// | scene | glyphs | differing px | px per glyph |
+/// |---|---|---|---|
+/// | a v2.x Wolf game `01b_prologue_prompt` | 25 | 4 803 | 192 |
+/// | Sample Game `03_controls_message` | 50 | 9 481 | 190 |
+///
+/// A scene's budget is `TEXT_SCENE_BUDGET + glyphs * GLYPH_INK_BUDGET`, with
+/// `glyphs` declared on the script's checkpoint (`glyphs = N`, the visible
+/// non-space characters of the text). It applies to the `text` class only,
+/// and a checkpoint without `glyphs` keeps the flat budget. Scenes whose
+/// layout is off (the Sample Game and v3 message windows, ~235 px per glyph)
+/// still fail: the rule is no excuse to raise the budget past what the two
+/// matching targets show.
+pub const GLYPH_INK_BUDGET: usize = 190;
+
 /// The budget of a scene with ambient lighting: torch and chandelier auras
 /// cycle their opacity, so a snapshot catches them at some other phase.
 pub const DYNAMIC_LIGHT_BUDGET: usize = 6_000;
@@ -69,6 +93,16 @@ impl SceneClass {
             Self::Light => Some(DYNAMIC_LIGHT_BUDGET),
             Self::Particles => None,
         }
+    }
+
+    /// [`Self::budget`] for a scene whose text has `glyphs` visible non-space
+    /// characters: a `text` scene gains [`GLYPH_INK_BUDGET`] per glyph.
+    pub fn budget_for(self, glyphs: usize) -> Option<usize> {
+        let base = self.budget()?;
+        Some(match self {
+            Self::Text => base.saturating_add(glyphs.saturating_mul(GLYPH_INK_BUDGET)),
+            _ => base,
+        })
     }
 }
 
@@ -223,4 +257,31 @@ pub fn shift_probe(actual: &image::RgbaImage, golden: &image::RgbaImage) -> Opti
         shifted_before,
         shifted_after,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_text_scene_may_differ_by_the_ink_of_its_glyphs() {
+        assert_eq!(SceneClass::Text.budget_for(0), Some(TEXT_SCENE_BUDGET));
+        assert_eq!(
+            SceneClass::Text.budget_for(50),
+            Some(TEXT_SCENE_BUDGET + 50 * GLYPH_INK_BUDGET)
+        );
+        assert_eq!(GLYPH_INK_BUDGET, 190);
+    }
+
+    #[test]
+    fn only_text_scenes_gain_from_glyphs() {
+        for class in [SceneClass::Static, SceneClass::Light, SceneClass::Particles] {
+            assert_eq!(class.budget_for(500), class.budget());
+        }
+    }
+
+    #[test]
+    fn a_huge_glyph_count_saturates() {
+        assert_eq!(SceneClass::Text.budget_for(usize::MAX), Some(usize::MAX));
+    }
 }

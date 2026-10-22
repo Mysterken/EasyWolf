@@ -71,7 +71,9 @@ enum Op {
     KeyDown(String),
     KeyUp(String),
     Tap(String, u32),
-    Checkpoint(String, SceneClass),
+    /// A checkpoint of a scene class, and for `text` the glyphs the scene
+    /// shows (`golden_support::GLYPH_INK_BUDGET`).
+    Checkpoint(String, SceneClass, usize),
     /// Compare the engine's V / S with the `.sav` Game.exe wrote (replay-only).
     Oracle(String),
 }
@@ -161,7 +163,17 @@ fn parse_script(text: &str) -> Step<Script> {
             let class = text_of("class").unwrap_or_else(|| "static".to_owned());
             let class = SceneClass::parse(&class)
                 .ok_or_else(|| format!("step {}: unknown class {class:?}", index + 1))?;
-            Op::Checkpoint(name, class)
+            let glyphs = match get("glyphs") {
+                Some(Value::Int(glyphs)) => usize::try_from(*glyphs).unwrap_or(usize::MAX),
+                _ => 0,
+            };
+            if glyphs > 0 && class != SceneClass::Text {
+                return Err(format!(
+                    "step {}: glyphs belong to the text class only",
+                    index + 1
+                ));
+            }
+            Op::Checkpoint(name, class, glyphs)
         } else {
             return Err(format!("step {}: no known operation", index + 1));
         };
@@ -216,7 +228,7 @@ fn plan_rows(script: &Script) -> Vec<(u32, String)> {
                 rows.push((tick, format!("tap {key} ({} ticks)", ms_to_ticks(*hold))));
                 tick += ms_to_ticks(*hold);
             }
-            Op::Checkpoint(name, class) => {
+            Op::Checkpoint(name, class, _) => {
                 rows.push((tick, format!("checkpoint {name} [{}]", class.label())));
             }
             Op::Oracle(file) => rows.push((tick, format!("oracle {file}"))),
@@ -310,6 +322,8 @@ struct Outcome {
     target: String,
     name: String,
     class: SceneClass,
+    /// [`SceneClass::budget_for`] the checkpoint's glyphs.
+    budget: Option<usize>,
     differing: usize,
     verdict: Verdict,
     /// Run-to-run pixel differences of the native captures, when measured.
@@ -442,7 +456,7 @@ struct Replay {
     /// Ticks the replay ran before its clock started (the first picture).
     sync: u32,
     oracles: Vec<OracleResult>,
-    checkpoints: Vec<(String, SceneClass, image::RgbaImage, String)>,
+    checkpoints: Vec<(String, SceneClass, usize, image::RgbaImage, String)>,
     ticks: u64,
 }
 
@@ -537,7 +551,7 @@ fn replay(data_dir: &Path, goldens: &Path, script: &Script, options: &Options) -
                     }
                 }
             }
-            Op::Checkpoint(name, class) => {
+            Op::Checkpoint(name, class, glyphs) => {
                 host.render();
                 let at = format!(
                     "map {} ({}, {}) {:?}, step {} ticks; busy {}, tone {:?}, frozen {}",
@@ -572,7 +586,13 @@ fn replay(data_dir: &Path, goldens: &Path, script: &Script, options: &Options) -
                         );
                     }
                 }
-                checkpoints.push((name.clone(), *class, frame_image(host.presentation()), at));
+                checkpoints.push((
+                    name.clone(),
+                    *class,
+                    *glyphs,
+                    frame_image(host.presentation()),
+                    at,
+                ));
             }
         }
     }
@@ -631,7 +651,7 @@ fn run_target(alias: &str, options: &Options) -> Step<TargetRun> {
     let renders = root.join("renders/gold");
     let diffs = root.join("renders/diff");
     let mut outcomes = Vec::new();
-    for (name, class, actual, at) in &replayed.checkpoints {
+    for (name, class, glyphs, actual, at) in &replayed.checkpoints {
         save_image(&renders.join(format!("{name}.png")), actual)?;
         let golden_path = goldens.join(format!("{name}.png"));
         let jitter = jitter.iter().find(|(n, _)| n == name).map(|(_, px)| *px);
@@ -639,6 +659,7 @@ fn run_target(alias: &str, options: &Options) -> Step<TargetRun> {
             target: alias.to_owned(),
             name: name.clone(),
             class: *class,
+            budget: class.budget_for(*glyphs),
             differing: 0,
             verdict: Verdict::NoGolden,
             jitter,
@@ -654,7 +675,7 @@ fn run_target(alias: &str, options: &Options) -> Step<TargetRun> {
             let (differing, mask) = diff_images(actual, &golden);
             outcome.differing = differing;
             outcome.best_run = best_run_diff(&goldens, name, actual);
-            outcome.verdict = match class.budget() {
+            outcome.verdict = match outcome.budget {
                 None => Verdict::Report,
                 Some(budget) if differing <= budget => Verdict::Pass,
                 Some(budget) if jitter.is_some_and(|px| px > budget) => Verdict::NonDeterministic,
@@ -744,10 +765,7 @@ fn print_outcomes(outcomes: &[Outcome]) {
         "target", "checkpoint", "class", "px diff", "budget", "jitter"
     );
     for o in outcomes {
-        let budget = o
-            .class
-            .budget()
-            .map_or_else(|| "-".to_owned(), |b| b.to_string());
+        let budget = o.budget.map_or_else(|| "-".to_owned(), |b| b.to_string());
         let jitter = o.jitter.map_or_else(|| "-".to_owned(), |j| j.to_string());
         let verdict = match o.verdict {
             Verdict::Pass => "PASS",
@@ -859,5 +877,33 @@ fn main() -> ExitCode {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_checkpoint_declares_the_glyphs_of_its_text() {
+        let script = parse_script(
+            "[[step]]\ncheckpoint = \"a\"\nclass = \"text\"\nglyphs = 25\n\
+             [[step]]\ncheckpoint = \"b\"\nclass = \"text\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            script.steps,
+            [
+                Op::Checkpoint("a".to_owned(), SceneClass::Text, 25),
+                Op::Checkpoint("b".to_owned(), SceneClass::Text, 0),
+            ]
+        );
+    }
+
+    #[test]
+    fn glyphs_belong_to_text_scenes_only() {
+        let error = parse_script("[[step]]\ncheckpoint = \"a\"\nclass = \"static\"\nglyphs = 3\n")
+            .unwrap_err();
+        assert!(error.contains("glyphs"), "{error}");
     }
 }

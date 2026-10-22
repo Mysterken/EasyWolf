@@ -24,5 +24,11 @@ pretty_assertions = "1.4"
 image = { version = "0.25", default-features = false, features = ["png"] }
 wolf-render = { path = "../wolf-render", features = ["test-support"] }
 
+# The gold-master tool's own tests (script parsing, budget rule) run with the
+# workspace's.
+[[example]]
+name = "golden_compare"
+test = true
+
 [lints]
 workspace = true
