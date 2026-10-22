@@ -22,8 +22,9 @@ pub const KEEP_TRANSITION: i32 = -2;
 /// of command 160 (reads it with `0xb`).
 pub const TRANSITION_IMAGE_TYPE: i32 = 11;
 
-/// How later screen transitions are drawn.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// How later screen transitions are drawn. Before any command 160 they
+/// are the transition object's constructor settings (called): 20 frames, no image, no wait.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Transition {
     /// The `SysDataBase` row of the transition image; `None` draws none.
     pub image: Option<i32>,
@@ -31,6 +32,19 @@ pub struct Transition {
     pub frames: i32,
     /// Whether the event waits for a transition to end ("(Wait)").
     pub wait: bool,
+}
+
+/// Frames of a transition before command 160 sets any.
+const DEFAULT_TRANSITION_FRAMES: i32 = 20;
+
+impl Default for Transition {
+    fn default() -> Self {
+        Self {
+            image: None,
+            frames: DEFAULT_TRANSITION_FRAMES,
+            wait: false,
+        }
+    }
 }
 
 impl Transition {
@@ -228,6 +242,31 @@ impl ScreenTransition {
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn the_default_settings_are_the_transition_objects_constructor() {
+        // 20 frames, no image, no wait, before any command 160.
+        assert_eq!(
+            Transition::default(),
+            Transition {
+                image: None,
+                frames: 20,
+                wait: false
+            }
+        );
+    }
+
+    #[test]
+    fn a_fading_map_transfer_without_command_160_holds_events_for_20_frames() {
+        let mut screen = ScreenTransition::default();
+        screen.start_map_transfer(&Transition::default(), true);
+        let mut held = 0;
+        while screen.holds_events(&Transition::default()) && held < 100 {
+            held += 1;
+            screen.tick();
+        }
+        assert_eq!(held, 20);
+    }
 
     #[test]
     fn kinds_choose_an_image_or_keep_the_settings() {
