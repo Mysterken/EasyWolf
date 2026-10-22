@@ -257,15 +257,26 @@ pub struct SaveData {
     pub bgm_file: String,
 }
 
-/// A Game.exe v2 `.sav`: its title and version record, and the
-/// state records after it, kept as stored. `keys` are the cipher keys the
-/// file was written with, so [`NativeSave::to_bytes`] reproduces it.
+/// The container a [`NativeSave`] was read from and is written back to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NativeContainer {
+    /// v2.x: the LCG keystream over the payload.
+    V2,
+    /// v3.x: an LZ4 block under the MT19937 keystream and the span swap, with the header bytes the writer chooses.
+    V3 { salt: u8, byte11: u8, byte14: u8 },
+}
+
+/// A Game.exe `.sav`: its title and version record, and the
+/// state records after it, kept as stored. `keys` and `container` are what
+/// the file was written with, so [`NativeSave::to_bytes`] reproduces its
+/// payload (a v3 file's LZ4 block may differ in bytes, not in content).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeSave {
     pub header: SaveHeaderRecord,
     /// The plaintext after the header record: the 7 state records of
     state: Vec<u8>,
     pub keys: [u8; 3],
+    pub container: NativeContainer,
     /// Where the variable store starts in `state` (§6.1), found once when
     /// the save is built so a variable query does not search for it. Edits
     /// only touch bytes after it, so it stays valid.
@@ -280,10 +291,17 @@ impl NativeSave {
             header,
             state,
             keys,
+            container: NativeContainer::V2,
             variable_offset: Err(SaveError::NoVariableRecord),
         };
         save.variable_offset = save.locate_variable_record();
         save
+    }
+
+    /// The same save, written back as `container`.
+    pub fn with_container(mut self, container: NativeContainer) -> Self {
+        self.container = container;
+        self
     }
 
     /// The plaintext after the header record.
@@ -291,24 +309,38 @@ impl NativeSave {
         &self.state
     }
 
-    /// Opens `bytes` as a v2 save: decrypts it, checks the checksum and the
-    /// delimiter, and reads the header record. An engine save is not one.
+    /// Opens `bytes` as a v2 or v3 save: decrypts it, checks the checksum and
+    /// the delimiter, and reads the header record. An engine save is not one.
     pub fn parse(bytes: &[u8]) -> Result<Self, SaveCipherError> {
         if bytes.starts_with(MAGIC) {
             return Err(SaveCipherError::InvalidDelimiter {
                 found: bytes.first().copied(),
             });
         }
-        let payload = NativeSaveCipher::decrypt_v2(bytes)?;
+        let v3 = bytes.get(6) == Some(&V3_FLAG);
+        let payload = if v3 {
+            NativeSaveCipher::decrypt_v3(bytes)?
+        } else {
+            NativeSaveCipher::decrypt_v2(bytes)?
+        };
         let (header, used) = SaveHeaderRecord::parse(&payload)?;
-        Ok(Self::new(
-            header,
-            payload[used..].to_vec(),
-            [bytes[0], bytes[3], bytes[9]],
-        ))
+        let state = payload[used..].to_vec();
+        Ok(if v3 {
+            // decrypt_v3 accepted the 20-byte header, so these exist.
+            Self::new(header, state, [bytes[0], bytes[1], bytes[5]]).with_container(
+                NativeContainer::V3 {
+                    salt: bytes[9],
+                    byte11: bytes[11],
+                    byte14: bytes[14],
+                },
+            )
+        } else {
+            Self::new(header, state, [bytes[0], bytes[3], bytes[9]])
+        })
     }
 
-    /// The file: header record and state, encrypted with [`Self::keys`].
+    /// The file: header record and state, encrypted with [`Self::keys`] in
+    /// [`Self::container`].
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut payload = vec![RECORD_DELIMITER];
         payload.extend_from_slice(
@@ -319,9 +351,19 @@ impl NativeSave {
         payload.extend_from_slice(&self.header.title_raw);
         payload.extend_from_slice(&self.header.version_magic.to_le_bytes());
         payload.extend_from_slice(&self.state);
-        NativeSaveCipher::encrypt_v2(&payload, self.keys)
+        match self.container {
+            NativeContainer::V2 => NativeSaveCipher::encrypt_v2(&payload, self.keys),
+            NativeContainer::V3 {
+                salt,
+                byte11,
+                byte14,
+            } => NativeSaveCipher::encrypt_v3(&payload, self.keys, salt, byte11, byte14),
+        }
     }
 }
+
+/// Header byte 6 of a v3 container.
+const V3_FLAG: u8 = 0x55;
 
 /// Why a Game.exe save's variable store could not be read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
