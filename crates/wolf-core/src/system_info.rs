@@ -187,6 +187,10 @@ pub const CHOICE_MARGIN_VERSION: i32 = 230;
 /// Choice margins below [`CHOICE_MARGIN_VERSION`].
 const NO_CHOICE_MARGIN: i32 = -999;
 
+/// The `Game.dat` footer byte of WOLF RPG Editor 2.0x data (`0xC3` is 2.1x,
+/// `0xC4` 2.20 and later).
+pub const V2_GAME_DAT_FOOTER: u8 = 0xC2;
+
 /// The values behind system variables 111..=119.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SystemInfo {
@@ -225,6 +229,11 @@ pub struct SystemInfo {
     /// Game.dat settings byte 35 is 1: the windows' defaults follow the
     /// screen size, not the tile size (not a system variable).
     pub screen_relative_windows: bool,
+    /// The choice window is the one of data below version 2.30: sized from the
+    /// tile size, no margins (not a system variable). Provisional gate: the
+    /// word Game.exe compares (`*) is not confirmed, so this is
+    /// the 2.0x `Game.dat` footer or an adjusted version below 2.30.
+    pub legacy_choice_window: bool,
     /// The encoding of the game's text (Game.dat's mode byte, not a system
     /// variable), whose bytes the message typewriter counts.
     pub text_encoding: WolfEncoding,
@@ -272,6 +281,7 @@ impl Default for SystemInfo {
             shadows: false,
             // Provisional: not confirmed before Game.dat is read.
             screen_relative_windows: false,
+            legacy_choice_window: false,
             text_encoding: WolfEncoding::ShiftJis,
             //'s value in the image's `.data`.
             frame_step: 1,
@@ -323,6 +333,8 @@ impl SystemInfo {
             shadows: setting(SETTING_SHADOWS).map_or(defaults.shadows, |b| b == 1),
             screen_relative_windows: setting(SETTING_SCREEN_RELATIVE_WINDOWS)
                 .map_or(defaults.screen_relative_windows, |b| b == 1),
+            legacy_choice_window: game.footer_byte == V2_GAME_DAT_FOOTER
+                || word(WORD_ADJUSTED_VERSION, defaults.adjusted_version) < CHOICE_MARGIN_VERSION,
             text_encoding: WolfEncoding::from_is_utf8(game.is_utf8),
             frame_step: frame_step(game.fps),
             ..defaults
@@ -535,6 +547,7 @@ mod tests {
                 zero_volume_is_full: false,
                 shadows: true,
                 screen_relative_windows: false,
+                legacy_choice_window: false,
                 text_encoding: WolfEncoding::Utf8,
                 frame_step: 1,
             }
@@ -752,6 +765,21 @@ mod tests {
         let info = SystemInfo::from_game_dat(&game);
         assert_eq!((info.screen_width, info.screen_height), (800, 600));
         assert_eq!(info.tile_size, 40);
+    }
+
+    #[test]
+    fn v2_0x_games_take_the_legacy_choice_window() {
+        // The 2.0x `Game.dat` footer (`0xC2`) marks a v2.x Wolf game, whose
+        // adjusted version word is 10000 all the same; the Sample Game and
+        // an adjusted version below 2.30 are told apart as well.
+        let mut mad_father = game_dat(vec![32], vec![0; 16]);
+        mad_father.footer_byte = V2_GAME_DAT_FOOTER;
+        mad_father.words[15] = 10_000;
+        assert!(SystemInfo::from_game_dat(&mad_father).legacy_choice_window);
+        assert!(!SystemInfo::from_game_dat(&sample_game()).legacy_choice_window);
+        let mut words = vec![0; 18];
+        words[15] = 229;
+        assert!(SystemInfo::from_game_dat(&game_dat(vec![16], words)).legacy_choice_window);
     }
 
     #[test]

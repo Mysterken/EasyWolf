@@ -10,10 +10,10 @@ use wolf_core::interpreter::TRANSFER_TARGET_HERO;
 use wolf_core::map_edit::TileGrid;
 use wolf_core::picture::{Metrics, PictureMetrics, PictureSource};
 use wolf_core::system_info::{
-    CHOICE_MARGIN_VERSION, SYSTEM_BASE_FONT_SIZE, SYSTEM_CHOICE_MARGIN_X, SYSTEM_CHOICE_MARGIN_Y,
+    SYSTEM_BASE_FONT_SIZE, SYSTEM_CHOICE_MARGIN_X, SYSTEM_CHOICE_MARGIN_Y,
     SYSTEM_CHOICE_SEPARATION, SYSTEM_CHOICE_WINDOW_X, SYSTEM_CHOICE_WINDOW_Y,
     SYSTEM_CONTINUE_ICON_X, SYSTEM_CONTINUE_ICON_Y, SYSTEM_MESSAGE_WINDOW_X,
-    SYSTEM_MESSAGE_WINDOW_Y, SYSTEM_SHOW_CHOICE_WINDOW,
+    SYSTEM_MESSAGE_WINDOW_Y, SYSTEM_SHOW_CHOICE_WINDOW, SYSTEM_TILE_SIZE,
 };
 use wolf_core::{
     AudioEngine, AudioMixer, AudioRequest, BgmChange, Direction, EventRunner, ExpandedText,
@@ -135,26 +135,6 @@ fn inline_images(text: &ExpandedText) -> impl Iterator<Item = &InlineImage> + '_
         })
 }
 
-/// The choice margins drawn for games below version 2.30, which start
-/// with -999 (provisional: what 2.30 would start with).
-fn old_choice_margin(info: &SystemInfo) -> (i32, i32) {
-    let info = SystemInfo {
-        adjusted_version: info.adjusted_version.max(CHOICE_MARGIN_VERSION),
-        ..*info
-    };
-    let defaults = info.window_defaults();
-    let margin = |n| {
-        defaults
-            .iter()
-            .find(|&&(var, _)| var == n)
-            .map_or(0, |&(_, value)| value)
-    };
-    (
-        margin(SYSTEM_CHOICE_MARGIN_X),
-        margin(SYSTEM_CHOICE_MARGIN_Y),
-    )
-}
-
 /// All game state of the vertical slice. Hosts set [`EngineHost::input`],
 /// call [`EngineHost::step`] at the fixed tick rate, and present
 /// [`EngineHost::framebuffer`] after [`EngineHost::render`].
@@ -219,9 +199,9 @@ pub struct EngineHost {
     /// Where automatic choice windows are centered
     /// ([`SystemInfo::choice_center`]).
     choice_center: (i32, i32),
-    /// The choice margins drawn below version 2.30, whose own geometry is
-    /// not confirmed (provisional: the 2.30 defaults).
-    old_choice_margin: (i32, i32),
+    /// Data below version 2.30: the choice window is sized from the tile
+    /// size ([`SystemInfo::legacy_choice_window`]).
+    legacy_choice_window: bool,
     /// Icon (`\i[n]`) and inline (`\img[path]`) images of the texts shown
     /// so far.
     pub inline_images: InlineImages,
@@ -315,7 +295,7 @@ impl EngineHost {
             choice_fade: ChoiceFade::default(),
             continue_icon: ContinueIconState::default(),
             choice_center: loaded.system_info.choice_center(),
-            old_choice_margin: old_choice_margin(&loaded.system_info),
+            legacy_choice_window: loaded.system_info.legacy_choice_window,
             inline_images: InlineImages::new(),
             missing_images: HashSet::new(),
             skipped: Vec::new(),
@@ -817,20 +797,19 @@ impl EngineHost {
     /// Where the choice window goes and how far apart its rows are: system
     /// variables 3, 4, 26, 27 and 159.
     fn choice_placement(&self) -> ChoicePlacement {
-        let margin = if self.system_var(114) >= CHOICE_MARGIN_VERSION {
-            (
-                self.system_var(SYSTEM_CHOICE_MARGIN_X),
-                self.system_var(SYSTEM_CHOICE_MARGIN_Y),
-            )
-        } else {
-            self.old_choice_margin
-        };
+        // Below version 2.30 the window has no margins: it is sized from the
+        // tile size instead.
+        let legacy = self.legacy_choice_window;
         ChoicePlacement {
             x: self.system_var(SYSTEM_CHOICE_WINDOW_X),
             y: self.system_var(SYSTEM_CHOICE_WINDOW_Y),
             center: self.choice_center,
-            margin,
+            margin: (
+                self.system_var(SYSTEM_CHOICE_MARGIN_X),
+                self.system_var(SYSTEM_CHOICE_MARGIN_Y),
+            ),
             separation: self.system_var(SYSTEM_CHOICE_SEPARATION),
+            legacy_tile: legacy.then(|| self.system_var(SYSTEM_TILE_SIZE)),
         }
     }
 
