@@ -330,7 +330,9 @@ impl NativeSaveCipher {
         let salt16 = u16::from(salt);
         match salt % 3 {
             0 => 7u16.wrapping_mul(salt16 ^ si).wrapping_add(0x11),
-            1 => (u16::from(salt.rotate_left(4)) ^ si ^ 0x55).wrapping_add(salt16),
+            // A 16-bit nibble rotate: the high nibble of `salt << 4` lands in
+            // bits 8..12 instead of wrapping to bit 0.
+            1 => (((salt16 >> 4) | (salt16 << 4)) ^ si ^ 0x55).wrapping_add(salt16),
             _ => ((!salt16 ^ si).wrapping_add(0x33).wrapping_mul(3)) ^ salt16,
         }
     }

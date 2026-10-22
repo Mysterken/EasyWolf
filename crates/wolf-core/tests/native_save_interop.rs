@@ -51,10 +51,11 @@ fn authentic_system_sav_variables_parse() {
     let native = NativeSave::parse(&file).unwrap();
     let (variables, commons) = native.parse_variables().unwrap();
     // 10 banks: bank 0 has 49 values, bank 1 has 4, bank 8 has 2, bank 9 has 49.
-    let bank = |b: u32, len: u32| (0..len).all(|i| variables.globals.contains_key(&(b * 100 + i)));
+    let bank =
+        |b: u32, len: u32| (0..len).all(|i| variables.globals.contains_key(&(b * 100_000 + i)));
     assert!(bank(0, 49) && bank(1, 4) && bank(8, 2) && bank(9, 49));
     assert!(!variables.globals.contains_key(&49), "bank 0 has 49 values");
-    assert!(!variables.globals.contains_key(&1000), "no bank 10");
+    assert!(!variables.globals.contains_key(&1_000_000), "no bank 10");
     assert!(variables.strings.is_empty());
     assert_eq!(commons.iter().count(), 91);
     assert!((0..91).all(|id| commons.get(id).is_some()));
@@ -69,15 +70,15 @@ fn authentic_system_sav_command_221_read() {
     let native = NativeSave::parse(&file).unwrap();
     let (variables, _) = native.parse_variables().unwrap();
     let (_, saves) = saves_with_system_sav(&file);
-    for var in [2_000_000, 2_000_001, 2_000_100, 2_000_900, 2_000_948] {
+    for var in [2_000_000, 2_000_001, 2_100_000, 2_800_001, 2_900_048] {
         let expected = variables.globals[&u32::try_from(var - 2_000_000).unwrap()];
         assert_eq!(native.get_int(var), Some(expected), "V[{var}]");
         assert_eq!(saves.int(0, SYSTEM_PATH, var), expected, "V[{var}]");
     }
-    // Past the end of bank 1 (4 values) and bank 10.
-    assert_eq!(native.get_int(2_000_104), None);
-    assert_eq!(native.get_int(2_001_000), None);
-    assert_eq!(saves.int(0, SYSTEM_PATH, 2_000_104), 0);
+    // Past the end of bank 1 (4 values) and of bank 9.
+    assert_eq!(native.get_int(2_100_004), None);
+    assert_eq!(native.get_int(2_999_999), None, "bank 9 has 49 values");
+    assert_eq!(saves.int(0, SYSTEM_PATH, 2_100_004), 0);
     // A save that loads reads 1 from system variable 24.
     assert_eq!(
         saves.int(0, SYSTEM_PATH, 9_000_000 + SYSTEM_SAVE_READ_CHECK as i32),
@@ -118,8 +119,8 @@ fn authentic_system_sav_command_222_write_roundtrip() {
         "only V[2000000] changed ({differing} bytes)"
     );
     // A variable the file does not hold writes nothing.
-    assert!(!saves.set_int(0, SYSTEM_PATH, 2_001_000, 1));
-    assert!(!saves.set_int(0, SYSTEM_PATH, 2_000_104, 1));
+    assert!(!saves.set_int(0, SYSTEM_PATH, 2_999_999, 1));
+    assert!(!saves.set_int(0, SYSTEM_PATH, 2_100_004, 1));
     assert_eq!(memory.file(SYSTEM_PATH).unwrap(), written);
 }
 
@@ -216,8 +217,8 @@ fn authentic_gameplay_save_variables_parse() {
     let (variables, _) = native.parse_variables().unwrap();
     assert_eq!(variables.globals[&0], 4, "V[0]");
     assert_eq!(variables.globals[&30], 1, "V[30]");
-    assert_eq!(variables.globals[&800], 13, "V[800]");
-    assert_eq!(variables.globals[&900], 1, "V[900]");
+    assert_eq!(variables.globals[&800_000], 13, "V[800] is bank 8 index 0");
+    assert_eq!(variables.globals[&900_000], 1, "V[900] is bank 9 index 0");
     assert_eq!(variables.strings[&2], "2F:East Hall", "S[2]");
     assert_eq!(variables.strings[&3], "Save/AutoSave.sav", "S[3]");
     assert_eq!(variables.strings[&4], "Nursery", "S[4]");
@@ -227,7 +228,7 @@ fn authentic_gameplay_save_variables_parse() {
         Some("2F:East Hall")
     );
     let (_, saves) = saves_with_system_sav(&file);
-    assert_eq!(saves.int(0, SYSTEM_PATH, 2_000_800), 13);
+    assert_eq!(saves.int(0, SYSTEM_PATH, 2_800_000), 13);
 }
 
 fn wolf_game_save(name: &str) -> Option<Vec<u8>> {

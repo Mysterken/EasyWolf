@@ -164,8 +164,8 @@ fn v3_checksum_follows_the_salt_mode() {
         &v3_header(6, m0),
         &payload
     ));
-    // salt 0x1C: mode 1, nibbles swapped to 0xC1.
-    let m1 = (0xC1 ^ si ^ 0x55) + 0x1C;
+    // salt 0x1C: mode 1, a 16-bit nibble rotate: 0x1C >> 4 | 0x1C << 4 = 0x1C1.
+    let m1 = (0x1C1 ^ si ^ 0x55) + 0x1C;
     assert!(NativeSaveCipher::verify_v3_checksum(
         &v3_header(0x1C, m1),
         &payload
@@ -180,6 +180,28 @@ fn v3_checksum_follows_the_salt_mode() {
         &v3_header(5, m2 ^ 1),
         &payload
     ));
+}
+
+#[test]
+fn v3_checksum_mode_one_keeps_the_high_nibble_of_the_rotate() {
+    // salt 0x4F: mode 1, rotate 0x4F4, so the high byte of the checksum
+    // is 0x04 for an empty payload: (0x4F4 ^ 0 ^ 0x55) + 0x4F = 0x4F0.
+    assert_eq!(NativeSaveCipher::v3_checksum(0x4F, &[]), 0x04F0);
+}
+
+#[test]
+fn authentic_v3_save_passes_its_checksum() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../.targets/wolf_game/goldens/runs/run3/Save/SaveData01.sav");
+    let Ok(file) = std::fs::read(&path) else {
+        eprintln!("skipped: {} not found", path.display());
+        return;
+    };
+    // Salt 0x4F, stored checksum 0x04b8.
+    assert_eq!(file[9], 0x4F);
+    assert_eq!([file[4], file[7]], [0x04, 0xB8]);
+    let payload = NativeSaveCipher::decrypt_v3(&file).unwrap();
+    assert_eq!(NativeSaveCipher::v3_checksum(0x4F, &payload), 0x04B8);
 }
 
 const V3_BYTE11: u8 = 15;

@@ -392,8 +392,13 @@ const VARIABLE_RECORD_OFFSET: usize = 4094;
 /// Game.exe writes from `GetTickCount()` and ignores when reading (§6.1).
 const VARIABLE_SALT_LEN: usize = 4;
 
-/// Game.exe stores global numbers in banks of 100 numbers each.
-const BANK_SIZE: u32 = 100;
+/// Number variable `2_000_000 + n` lives in bank `n / BANK_SIZE`, at index
+/// `n % BANK_SIZE`: the stride of Game.exe's variable ids, and so the most
+/// numbers a bank can address.
+const BANK_SIZE: u32 = 100_000;
+
+/// Ids below `3_000_000` address banks 0..=9, and Game.exe writes all ten.
+const BANK_COUNT: u32 = 10;
 
 /// Upper bounds on Sub-block 1's counts when searching for a store's start: maps holding self variables, events per map, and self variables
 /// per event. No WOLF game comes near them.
@@ -423,15 +428,15 @@ impl VariableLayout {
 
 impl NativeSave {
     /// The variables Record 3 holds (§6): the global numbers (bank `b`,
-    /// index `i` is `V[100 * b + i]`), the global strings, and the common
+    /// index `i` is `V[100_000 * b + i]`), the global strings, and the common
     /// events' self variables (`C[0..5]` numbers, `C[5..10]` strings). Map
     /// event self variables are not kept.
     pub fn parse_variables(&self) -> Result<(VariableStore, CommonSelves), SaveError> {
         let layout = self.variable_layout()?;
         let mut variables = VariableStore::new();
         for (b, &(start, len)) in (0u32..).zip(&layout.banks) {
-            let held = u32::try_from(len).unwrap_or(u32::MAX).min(BANK_SIZE);
-            for i in 0..held {
+            // `walk_variables` keeps every bank within `BANK_SIZE`.
+            for i in 0..u32::try_from(len).unwrap_or(BANK_SIZE) {
                 if let Some(value) = self.int_at(start + 4 * i as usize) {
                     variables.globals.insert(b * BANK_SIZE + i, value);
                 }
@@ -560,9 +565,9 @@ impl NativeSave {
             })
     }
 
-    /// Whether Sub-block 1 reads from `start` and Sub-block 2 opens with a
-    /// bank of at most [`BANK_SIZE`] numbers: where a store may start, cut
-    /// short or not.
+    /// Whether Sub-block 1 reads from `start` and Sub-block 2 opens with
+    /// [`BANK_COUNT`] banks, the first of at most [`BANK_SIZE`] numbers:
+    /// where a store may start, cut short or not.
     fn has_variable_head(&self, start: usize) -> bool {
         let mut input = Reader(self.state.get(start..).unwrap_or_default());
         let head = (|| {
@@ -585,7 +590,7 @@ impl NativeSave {
                     input.take(count.checked_mul(4)?)?;
                 }
             }
-            (input.u32()? > 0).then_some(())?;
+            (input.u32()? == BANK_COUNT).then_some(())?;
             (input.u32()? <= BANK_SIZE).then_some(())
         })();
         head.is_some()
@@ -607,10 +612,18 @@ impl NativeSave {
                 input.take(count.checked_mul(4)?)?;
             }
         }
-        // 2: global numbers, by bank.
+        // 2: global numbers, by bank; no more banks than ids address, none
+        // longer than its id stride.
+        let bank_count = input.u32()?;
+        if bank_count > BANK_COUNT {
+            return None;
+        }
         let mut banks = Vec::new();
-        for _ in 0..input.u32()? {
+        for _ in 0..bank_count {
             let len = usize::try_from(input.u32()?).ok()?;
+            if len > BANK_SIZE as usize {
+                return None;
+            }
             let at = offset(&input);
             input.take(len.checked_mul(4)?)?;
             banks.push((at, len));
@@ -1095,9 +1108,9 @@ mod tests {
         assert_eq!(SaveData::from_bytes(&longer), None);
     }
 
-    /// A Game.exe save whose variable store holds two banks (`[5, 6]` and
-    /// `[7]`), the strings "ab" and "", and common event 0 with `C[0] = 9`
-    /// and `C[5] = "hi"`, then a tail record.
+    /// A Game.exe save whose variable store holds ten banks (`[5, 6]`,
+    /// `[7]`, seven empty ones and `[8]`), the strings "ab" and "", and
+    /// common event 0 with `C[0] = 9` and `C[5] = "hi"`, then a tail record.
     fn synthetic_native() -> NativeSave {
         let mut state = vec![0xAA; 10];
         let u32s = |state: &mut Vec<u8>, values: &[u32]| {
@@ -1106,7 +1119,10 @@ mod tests {
                 .for_each(|v| state.extend_from_slice(&v.to_le_bytes()));
         };
         state.extend_from_slice(&0x26dc_6a11u32.to_le_bytes());
-        u32s(&mut state, &[0, 2, 2, 5, 6, 1, 7, 2, 3]);
+        u32s(
+            &mut state,
+            &[0, 10, 2, 5, 6, 1, 7, 0, 0, 0, 0, 0, 0, 0, 1, 8, 2, 3],
+        );
         state.extend_from_slice(b"ab\0");
         u32s(&mut state, &[0, 1]);
         state.push(1);
@@ -1135,25 +1151,180 @@ mod tests {
         assert!(native.set_string(3_000_000, "longer"));
         assert_eq!(native.variable_record(), Ok(14));
         assert_eq!(native.get_string(3_000_000).as_deref(), Some("longer"));
-        assert_eq!(native.get_int(2_000_100), Some(7));
+        assert_eq!(native.get_int(2_100_000), Some(7));
         // A state without a store keeps the error it was built with.
         let empty = NativeSave::new(built.header, vec![0xAA; 8], built.keys);
         assert_eq!(empty.variable_record(), Err(SaveError::NoVariableRecord));
+    }
+
+    /// A Game.exe save whose store holds `banks` (one slice of numbers
+    /// each), no strings and common event 0 with `C[0] = 9`.
+    fn native_with_banks(banks: &[&[i32]]) -> NativeSave {
+        let mut state = vec![0xAA; 10];
+        state.extend_from_slice(&0x26dc_6a11u32.to_le_bytes());
+        let mut u32s = |values: &[u32]| {
+            values
+                .iter()
+                .for_each(|v| state.extend_from_slice(&v.to_le_bytes()));
+        };
+        u32s(&[0, u32::try_from(banks.len()).unwrap()]);
+        for bank in banks {
+            u32s(&[u32::try_from(bank.len()).unwrap()]);
+            bank.iter().for_each(|&v| u32s(&[v as u32]));
+        }
+        u32s(&[0, 1]);
+        state.push(1);
+        state.extend_from_slice(&9i32.to_le_bytes());
+        state.extend_from_slice(&0u32.to_le_bytes());
+        NativeSave::new(
+            SaveHeaderRecord {
+                title_raw: b"T\0".to_vec(),
+                version_magic: 0x7D,
+            },
+            state,
+            [1, 2, 3],
+        )
+    }
+
+    #[test]
+    fn banks_are_keyed_with_a_stride_of_100_000() {
+        // V[948] of the native game is bank 9, index 48: raw 2_900_048.
+        let mut tail = vec![0; 49];
+        tail[48] = 1;
+        let mut banks: Vec<&[i32]> = vec![&[3]; 9];
+        banks.push(&tail);
+        let native = native_with_banks(&banks);
+        let (variables, _) = native.parse_variables().unwrap();
+        assert_eq!(variables.globals.get(&900_048), Some(&1));
+        assert_eq!(variables.globals.get(&948), None);
+        assert_eq!(native.get_int(2_900_048), Some(1));
+        assert_eq!(native.get_int(2_000_948), None, "bank 0 holds one number");
+    }
+
+    #[test]
+    fn a_bank_of_hundreds_of_numbers_is_held_whole() {
+        let first: Vec<i32> = (0..999).collect();
+        let mut banks: Vec<&[i32]> = vec![&first];
+        banks.extend([&[1][..]; 9]);
+        let native = native_with_banks(&banks);
+        let (variables, _) = native.parse_variables().unwrap();
+        assert_eq!(
+            (0..999)
+                .filter(|n| variables.globals.contains_key(n))
+                .count(),
+            999
+        );
+        assert_eq!(variables.globals[&998], 998);
+        assert_eq!(native.get_int(2_000_998), Some(998));
+        assert_eq!(native.get_int(2_000_999), None);
+    }
+
+    #[test]
+    fn a_variable_head_needs_exactly_ten_banks() {
+        for count in [1usize, 6, 9, 11] {
+            let banks = vec![&[1i32][..]; count];
+            let native = native_with_banks(&banks);
+            assert_eq!(
+                native.variable_record(),
+                Err(SaveError::NoVariableRecord),
+                "{count} banks"
+            );
+        }
+        assert!(native_with_banks(&[&[1][..]; 10]).variable_record().is_ok());
+    }
+
+    #[test]
+    fn a_first_bank_past_the_stride_is_no_variable_head() {
+        let mut native = native_with_banks(&[&[1][..]; 10]);
+        // The first bank's length sits after the salt, map count and bank count.
+        let at = 10 + 4 + 4 + 4;
+        native.state[at..at + 4].copy_from_slice(&(BANK_SIZE + 1).to_le_bytes());
+        let rebuilt = NativeSave::new(native.header.clone(), native.state.clone(), native.keys);
+        assert_eq!(rebuilt.variable_record(), Err(SaveError::NoVariableRecord));
+    }
+
+    /// A save of a reference game's goldens; `None` when absent.
+    fn golden_save(path: &str) -> Option<NativeSave> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.targets")
+            .join(path);
+        let Ok(file) = std::fs::read(&path) else {
+            eprintln!("skipped: {} not found", path.display());
+            return None;
+        };
+        Some(NativeSave::parse(&file).unwrap_or_else(|e| panic!("{}: {e}", path.display())))
+    }
+
+    #[test]
+    fn the_run3_sample_save_parses() {
+        // Salt 0x4F, checksum 0x04b8 (the 16-bit nibble rotate).
+        let Some(native) = golden_save("wolf_game/goldens/runs/run3/Save/SaveData01.sav") else {
+            return;
+        };
+        assert_eq!(native.variable_record(), Ok(30375));
+    }
+
+    #[test]
+    fn sample_and_v3_saves_locate_the_store_not_the_party_stats() {
+        // The sample's party stats read as a store at 15616; the real one is
+        // at 30375. The v3 save has the same layout after 1875 more bytes of
+        // earlier records.
+        for (path, offset) in [
+            ("wolf_game/goldens/Save/SaveData01.sav", 30375),
+            ("wolf_game_v3/goldens/Save/SaveData01.sav", 32250),
+        ] {
+            let Some(native) = golden_save(path) else {
+                continue;
+            };
+            assert_eq!(native.variable_record(), Ok(offset), "{path}");
+            let layout = native.variable_layout().unwrap();
+            let lens: Vec<usize> = layout.banks.iter().map(|&(_, len)| len).collect();
+            assert_eq!(lens, [18, 4, 5, 4, 1, 1, 1, 1, 1, 10], "{path}");
+            assert_eq!(layout.commons.iter().count(), 225, "{path}");
+            let (variables, _) = native.parse_variables().unwrap();
+            assert!(variables.globals.values().all(|&v| v == 0), "{path}");
+        }
+    }
+
+    #[test]
+    fn the_mayoroba_save_holds_999_numbers_in_bank_zero() {
+        let Some(native) = golden_save("mayoroba/goldens/Save/SaveData01.sav") else {
+            return;
+        };
+        let layout = native.variable_layout().unwrap();
+        let lens: Vec<usize> = layout.banks.iter().map(|&(_, len)| len).collect();
+        assert_eq!(lens, [999, 1, 1, 1, 1, 1, 1, 1, 1, 1]);
+        let (variables, _) = native.parse_variables().unwrap();
+        let bank_zero = (0..999)
+            .filter(|n| variables.globals.contains_key(n))
+            .count();
+        assert_eq!(bank_zero, 999);
+        assert_eq!(
+            [0, 1, 2, 3].map(|n| variables.globals[&n]),
+            [23, 31, 3530, 209]
+        );
+        assert_eq!(layout.strings.len(), 9);
     }
 
     #[test]
     fn variable_store_decodes_banks_strings_and_common_selves() {
         let native = synthetic_native();
         let (variables, commons) = native.parse_variables().unwrap();
-        assert_eq!(variables.globals, HashMap::from([(0, 5), (1, 6), (100, 7)]));
+        assert_eq!(
+            variables.globals,
+            HashMap::from([(0, 5), (1, 6), (100_000, 7), (900_000, 8)])
+        );
         assert_eq!(
             variables.strings,
             HashMap::from([(0, "ab".to_owned()), (1, String::new())])
         );
         assert_eq!(commons.int(0, 0), 9);
         assert_eq!(commons.get(0).unwrap().string(5), "hi");
-        assert_eq!(native.get_int(2_000_101), None, "past bank 1");
-        assert_eq!(native.get_int(2_000_200), None, "no bank 2");
+        assert_eq!(native.get_int(2_100_000), Some(7));
+        assert_eq!(native.get_int(2_900_000), Some(8));
+        assert_eq!(native.get_int(2_000_100), None, "past bank 0");
+        assert_eq!(native.get_int(2_100_001), None, "past bank 1");
+        assert_eq!(native.get_int(2_200_000), None, "bank 2 is empty");
         assert_eq!(native.get_int(1), None, "a literal");
         assert_eq!(native.get_string(3_000_000).as_deref(), Some("ab"));
         assert_eq!(native.get_string(3_000_001).as_deref(), Some(""));
@@ -1180,7 +1351,7 @@ mod tests {
         assert_eq!(native.get_string(3_000_000).as_deref(), Some("longer text"));
         assert_eq!(native.state[native.state.len() - 6..], tail[..]);
         let (variables, commons) = native.parse_variables().unwrap();
-        assert_eq!(variables.globals.len(), 3, "numbers kept");
+        assert_eq!(variables.globals.len(), 4, "numbers kept");
         assert_eq!(commons.get(0).unwrap().string(5), "hi", "commons kept");
         assert!(native.set_string(3_000_000, "日本"));
         assert_eq!(native.get_string(3_000_000).as_deref(), Some("日本"));
@@ -1199,11 +1370,11 @@ mod tests {
         let memory = MemorySaves::new();
         memory.write("Save/System.sav", &native.to_bytes());
         let saves = Saves::new(Rc::new(memory.clone()));
-        assert_eq!(saves.int(0, "Save/System.sav", 2_000_100), 7);
-        assert!(saves.set_int(0, "Save/System.sav", 2_000_100, -3));
+        assert_eq!(saves.int(0, "Save/System.sav", 2_100_000), 7);
+        assert!(saves.set_int(0, "Save/System.sav", 2_100_000, -3));
         assert!(saves.set_string(0, "Save/System.sav", 3_000_000, "xyz"));
         let after = NativeSave::parse(&memory.file("Save/System.sav").unwrap()).unwrap();
-        assert_eq!(after.get_int(2_000_100), Some(-3));
+        assert_eq!(after.get_int(2_100_000), Some(-3));
         assert_eq!(after.get_string(3_000_000).as_deref(), Some("xyz"));
         assert_eq!(saves.string(0, "Save/System.sav", 3_000_000), "xyz");
         assert!(!saves.set_int(0, "Save/System.sav", 2_000_200, 1));
