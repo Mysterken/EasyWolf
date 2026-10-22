@@ -323,11 +323,12 @@ impl std::error::Error for SaveError {}
 
 /// Where Record 3, the variable store, starts in [`NativeSave::state`] in
 /// `System.sav` (offset 4110 of the payload less its 16-byte header record);
-/// other saves are searched for the magic.
+/// other saves are searched for it.
 const VARIABLE_RECORD_OFFSET: usize = 4094;
 
-/// The first four bytes of the variable store, `0x1a2246e0` little-endian.
-const VARIABLE_MAGIC: [u8; 4] = 0x1a22_46e0u32.to_le_bytes();
+/// The bytes before the variable store's first sub-block: a runtime salt that
+/// Game.exe writes from `GetTickCount()` and ignores when reading (§6.1).
+const VARIABLE_SALT_LEN: usize = 4;
 
 /// Game.exe stores global numbers in banks of 100 numbers each.
 const BANK_SIZE: u32 = 100;
@@ -342,6 +343,14 @@ struct VariableLayout {
     /// Per global string: the offset of its length and its byte length.
     strings: Vec<(usize, usize)>,
     commons: CommonSelves,
+}
+
+impl VariableLayout {
+    /// Whether the store holds banks and common events, as a store written
+    /// by Game.exe does; a run of zero bytes also reads as an empty one.
+    fn is_populated(&self) -> bool {
+        !self.banks.is_empty() && self.commons.iter().next().is_some()
+    }
 }
 
 impl NativeSave {
@@ -448,17 +457,49 @@ impl NativeSave {
         decode_shift_jis(&bytes[..end])
     }
 
-    /// The offset after Record 3's magic.
+    /// The offset of the variable store's first sub-block, after the salt
+    /// (§6.1). `System.sav` (Record 1 holds map -1) has it at a fixed offset;
+    /// in a gameplay save, whose Records 1 and 2 vary in length, it is the
+    /// first offset where a whole store reads. A store cut short is
+    /// [`SaveError::Truncated`].
     fn variable_record(&self) -> Result<usize, SaveError> {
-        let magic_at = |at: usize| self.state.get(at..at + 4) == Some(&VARIABLE_MAGIC[..]);
-        if magic_at(VARIABLE_RECORD_OFFSET) {
-            return Ok(VARIABLE_RECORD_OFFSET + 4);
+        let populated = |start: &usize| {
+            self.walk_variables(*start)
+                .is_some_and(|layout| layout.is_populated())
+        };
+        if self.int_at(0) == Some(-1) {
+            let fixed = VARIABLE_RECORD_OFFSET + VARIABLE_SALT_LEN;
+            return Some(fixed).filter(populated).ok_or(SaveError::Truncated);
         }
-        self.state
-            .windows(4)
-            .position(|window| window == VARIABLE_MAGIC)
-            .map(|at| at + 4)
-            .ok_or(SaveError::NoVariableRecord)
+        let mut heads = (0..self.state.len()).filter(|&start| self.has_variable_head(start));
+        let first_head = heads.next();
+        first_head
+            .into_iter()
+            .chain(heads)
+            .find(populated)
+            .ok_or(if first_head.is_some() {
+                SaveError::Truncated
+            } else {
+                SaveError::NoVariableRecord
+            })
+    }
+
+    /// Whether Sub-block 1 reads from `start` and Sub-block 2 opens with a
+    /// bank of at most [`BANK_SIZE`] numbers: where a store may start, cut
+    /// short or not.
+    fn has_variable_head(&self, start: usize) -> bool {
+        let mut input = Reader(self.state.get(start..).unwrap_or_default());
+        let head = (|| {
+            for _ in 0..input.u32()? {
+                for _ in 0..input.u32()? {
+                    let count = usize::from(input.u8()?);
+                    input.take(count.checked_mul(4)?)?;
+                }
+            }
+            (input.u32()? > 0).then_some(())?;
+            (input.u32()? <= BANK_SIZE).then_some(())
+        })();
+        head.is_some()
     }
 
     fn variable_layout(&self) -> Result<VariableLayout, SaveError> {
@@ -906,6 +947,25 @@ mod tests {
     }
 
     #[test]
+    fn gameplay_save_variable_record_follows_its_variable_length_records() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.targets/mad_father/Save/SaveData01.sav");
+        let Ok(file) = std::fs::read(path) else {
+            eprintln!("skipped: a v2.x Wolf game SaveData01.sav not found");
+            return;
+        };
+        let native = NativeSave::parse(&file).unwrap();
+        // Records 1 and 2 are longer than in System.sav; the salt at 9441
+        // is skipped.
+        assert_eq!(native.variable_record(), Ok(9441 + 4));
+        assert_eq!(native.get_int(2_000_000), Some(4));
+        assert_eq!(
+            native.get_string(3_000_002).as_deref(),
+            Some("2F:East Hall")
+        );
+    }
+
+    #[test]
     fn engine_saves_are_not_native_and_garbage_is_rejected() {
         let engine = saved().to_bytes();
         assert!(NativeSave::parse(&engine).is_err());
@@ -949,7 +1009,7 @@ mod tests {
                 .iter()
                 .for_each(|v| state.extend_from_slice(&v.to_le_bytes()));
         };
-        state.extend_from_slice(&VARIABLE_MAGIC);
+        state.extend_from_slice(&0x26dc_6a11u32.to_le_bytes());
         u32s(&mut state, &[0, 2, 2, 5, 6, 1, 7, 2, 3]);
         state.extend_from_slice(b"ab\0");
         u32s(&mut state, &[0, 1]);

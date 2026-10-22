@@ -25,6 +25,18 @@ fn system_sav() -> Option<Vec<u8>> {
     }
 }
 
+fn save_data_01() -> Option<Vec<u8>> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../.targets/mad_father/Save/SaveData01.sav");
+    match std::fs::read(&path) {
+        Ok(bytes) => Some(bytes),
+        Err(_) => {
+            eprintln!("skipped: {} not found", path.display());
+            None
+        }
+    }
+}
+
 fn saves_with_system_sav(bytes: &[u8]) -> (MemorySaves, Saves) {
     let memory = MemorySaves::new();
     memory.write(SYSTEM_PATH, bytes);
@@ -156,4 +168,29 @@ fn authentic_system_sav_loads_as_save_data() {
     let (variables, commons) = native.parse_variables().unwrap();
     assert_eq!(save.variables, variables);
     assert_eq!(save.common_selves, commons);
+}
+
+#[test]
+fn authentic_gameplay_save_variables_parse() {
+    let Some(file) = save_data_01() else {
+        return;
+    };
+    let native = NativeSave::parse(&file).unwrap();
+    // Records 1 and 2 are longer than in System.sav (24 pictures, map
+    // actors), so Record 3 is not at the System.sav offset (§6.1).
+    let (variables, _) = native.parse_variables().unwrap();
+    assert_eq!(variables.globals[&0], 4, "V[0]");
+    assert_eq!(variables.globals[&30], 1, "V[30]");
+    assert_eq!(variables.globals[&800], 13, "V[800]");
+    assert_eq!(variables.globals[&900], 1, "V[900]");
+    assert_eq!(variables.strings[&2], "2F:East Hall", "S[2]");
+    assert_eq!(variables.strings[&3], "Save/AutoSave.sav", "S[3]");
+    assert_eq!(variables.strings[&4], "Nursery", "S[4]");
+    assert_eq!(native.get_int(2_000_000), Some(4));
+    assert_eq!(
+        native.get_string(3_000_002).as_deref(),
+        Some("2F:East Hall")
+    );
+    let (_, saves) = saves_with_system_sav(&file);
+    assert_eq!(saves.int(0, SYSTEM_PATH, 2_000_800), 13);
 }
