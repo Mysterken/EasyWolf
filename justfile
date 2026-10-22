@@ -135,6 +135,14 @@ web-sample PORT="8080": (web-serve PORT "sample")
 # Serve a Wolf game in browser (default: port 8080)
 web-mayoroba PORT="8080": (web-serve PORT "mayoroba")
 
+# Capture gold masters from the real Windows Game.exe via powershell.exe (WSL2 only; skips elsewhere). TARGET: sample, mf, v3, mayoroba; SCRIPT: tools/golden_capture/scripts/<name>.toml (default: the target's)
+golden-capture TARGET SCRIPT="" *EXTRA="":
+    python3 tools/golden_capture.py capture {{TARGET}} {{ if SCRIPT == "" { TARGET } else { SCRIPT } }} {{EXTRA}}
+
+# Compare the engine's headless replay with the captured gold masters of every reference game (comparison only; skips targets without .targets/ games or goldens)
+golden-all:
+    cargo run -p wolf-host --example golden_compare
+
 # Package a game into a self-contained standalone desktop release (TARGET: sample, mf, v3, mayoroba)
 package TARGET="sample" OUT="dist":
     python3 tools/package_game.py --target {{TARGET}} --out-dir {{OUT}}

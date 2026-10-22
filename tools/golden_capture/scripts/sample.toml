@@ -1,0 +1,148 @@
+# tools/golden_capture/scripts/sample.toml
+# WOLF RPG Editor 2.24Z Sample Game: title -> Start -> Wolfarl's greeting (message
+# window) -> the controls message -> free roaming on the first map -> the X menu.
+# Each Z advances one message; waits cover the typewriter, the window fade and map fades.
+target = "sample"
+boot_timeout_ms = 30000
+tap_hold_ms = 100
+
+[[step]]
+wait_ms = 6000
+
+[[step]]
+checkpoint = "01_title_screen"
+class = "text"
+
+[[step]]
+tap = "z"
+
+[[step]]
+wait_ms = 4000
+
+[[step]]
+checkpoint = "02_message_window"
+class = "text"
+
+[[step]]
+tap = "z"
+
+[[step]]
+wait_ms = 2500
+
+[[step]]
+tap = "z"
+
+[[step]]
+wait_ms = 2500
+
+[[step]]
+tap = "z"
+
+[[step]]
+wait_ms = 2500
+
+[[step]]
+tap = "z"
+
+[[step]]
+wait_ms = 3000
+
+[[step]]
+checkpoint = "03_controls_message"
+class = "text"
+
+[[step]]
+tap = "z"
+
+[[step]]
+wait_ms = 3000
+
+[[step]]
+checkpoint = "04_free_map"
+class = "static"
+
+# The same map a few seconds on (the villagers wander), then after the hero walks down.
+[[step]]
+wait_ms = 8000
+
+[[step]]
+checkpoint = "04b_free_map_later"
+class = "static"
+
+[[step]]
+key_down = "down"
+
+[[step]]
+wait_ms = 350
+
+[[step]]
+key_up = "down"
+
+[[step]]
+wait_ms = 1500
+
+[[step]]
+checkpoint = "04c_hero_moved"
+class = "static"
+
+[[step]]
+tap = "x"
+
+[[step]]
+wait_ms = 1500
+
+[[step]]
+checkpoint = "05_main_menu"
+class = "text"
+
+# Save through the menu (Save is the sixth entry): the slot list, then Data 1.
+
+[[step]]
+tap = "down"
+
+[[step]]
+wait_ms = 400
+
+[[step]]
+tap = "down"
+
+[[step]]
+wait_ms = 400
+
+[[step]]
+tap = "down"
+
+[[step]]
+wait_ms = 400
+
+[[step]]
+tap = "down"
+
+[[step]]
+wait_ms = 400
+
+[[step]]
+tap = "down"
+
+[[step]]
+wait_ms = 400
+
+[[step]]
+tap = "z"
+
+[[step]]
+wait_ms = 1500
+
+[[step]]
+checkpoint = "06_save_slots"
+class = "text"
+
+[[step]]
+tap = "z"
+
+[[step]]
+wait_ms = 1500
+
+# Game.exe wrote Save/SaveData01.sav: the engine's variables must agree with it.
+[[step]]
+oracle = "SaveData01.sav"
