@@ -13,16 +13,18 @@
 //! | `2_000_000 + n` | normal variable `V[n]` (`SysDataBase` type 14, row 0 "Cook Appears" is `2000000`) |
 //! | `3_000_000 + n` | string variable `S[n]` (type 4) |
 //! | `9_000_000 + n` | system variable `n` (type 6, row 2 "Message Window Y" is `9000002`) |
+//! | `1_000_000_000 + r`, `1_100_000_000 + r`, `1_300_000_000 + r`, `r` below `100_000_000` | a cell of the user, variable or system database: type `r / 1_000_000`, data `r % 1_000_000 / 100`, field `r % 100` ([`DbRef`]; `Scope` resolves them against the databases) |
 //! | `9_180_000 + 10 * c + f` | field `f` of character `c` (0 the hero, 1..=5 the followers), see [`HeroFields`] |
 //! | `9_900_000 + n` | system string `n` (`Editor.Lang.SystemString.txt`; CE 188 copies `9900033` "[RO] Playing BGM File") |
 //!
 //! Common self variables belong to their common event ([`CommonSelves`]),
 //! shared by its calls and its parallel run; the [`VariableStore`] alone
-//! reads them as 0. Other
-//! ranges (spare variables, database cells, event info) are not supported: they read as 0 and cannot be written.
+//! reads them as 0, as it does database cells. Other
+//! ranges (spare variables, event info) are not supported: they read as 0 and cannot be written.
 
 use std::collections::HashMap;
 
+use crate::database::DbKind;
 use crate::direction::Direction;
 
 use crate::system_info::{
@@ -71,6 +73,14 @@ const RANGE_SPAN: i32 = 100_000;
 /// Width of the normal-variable range: the normal variables plus spare
 /// variables 1..9, which Game.exe reads as plain integers.
 const NORMAL_SPAN: i32 = 1_000_000;
+/// Database references: the base of each range, the span of each (100
+/// types of 1,000,000 ids), and the strides inside it.
+const USER_DB_BASE: i32 = 1_000_000_000;
+const VARIABLE_DB_BASE: i32 = 1_100_000_000;
+const SYSTEM_DB_BASE: i32 = 1_300_000_000;
+const DB_SPAN: i32 = 100_000_000;
+const DB_TYPE_STRIDE: u32 = 1_000_000;
+const DB_DATA_STRIDE: u32 = 100;
 
 /// A decoded variable reference.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -97,8 +107,45 @@ pub enum VarRef {
         character: usize,
         field: usize,
     },
+    /// A cell of the user database (`1_000_000_000 ..= 1_099_999_999`).
+    Udb(DbRef),
+    /// A cell of the variable database (`1_100_000_000 ..= 1_199_999_999`).
+    Cdb(DbRef),
+    /// A cell of the system database (`1_300_000_000 ..= 1_399_999_999`).
+    Sdb(DbRef),
     /// A reference outside the supported ranges.
     Unsupported(i32),
+}
+
+/// A database cell a reference names: `r` above the range's base is
+/// `type * 1_000_000 + data * 100 + field` (Game.exe ).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct DbRef {
+    pub type_index: u32,
+    pub data_index: u32,
+    pub field_index: u32,
+}
+
+impl DbRef {
+    fn decode(offset: u32) -> Self {
+        Self {
+            type_index: offset / DB_TYPE_STRIDE,
+            data_index: offset % DB_TYPE_STRIDE / DB_DATA_STRIDE,
+            field_index: offset % DB_DATA_STRIDE,
+        }
+    }
+}
+
+impl VarRef {
+    /// The database and cell of a database reference.
+    pub fn database(self) -> Option<(DbKind, DbRef)> {
+        match self {
+            Self::Udb(cell) => Some((DbKind::User, cell)),
+            Self::Cdb(cell) => Some((DbKind::Variable, cell)),
+            Self::Sdb(cell) => Some((DbKind::System, cell)),
+            _ => None,
+        }
+    }
 }
 
 impl VarRef {
@@ -137,6 +184,15 @@ impl VarRef {
         }
         if let Some(n) = offset(SYSTEM_STRING_BASE, RANGE_SPAN) {
             return Self::SystemString(n);
+        }
+        if let Some(n) = offset(USER_DB_BASE, DB_SPAN) {
+            return Self::Udb(DbRef::decode(n));
+        }
+        if let Some(n) = offset(VARIABLE_DB_BASE, DB_SPAN) {
+            return Self::Cdb(DbRef::decode(n));
+        }
+        if let Some(n) = offset(SYSTEM_DB_BASE, DB_SPAN) {
+            return Self::Sdb(DbRef::decode(n));
         }
         if let Some(n) = offset(CHARACTER_BASE, CHARACTER_SPAN) {
             let n = n as usize;
@@ -224,6 +280,9 @@ impl VariableStore {
             VarRef::String(_)
             | VarRef::SystemString(_)
             | VarRef::CommonSelf(_)
+            | VarRef::Udb(_)
+            | VarRef::Cdb(_)
+            | VarRef::Sdb(_)
             | VarRef::Unsupported(_) => 0,
         }
     }
@@ -265,6 +324,9 @@ impl VariableStore {
             | VarRef::String(_)
             | VarRef::SystemString(_)
             | VarRef::CommonSelf(_)
+            | VarRef::Udb(_)
+            | VarRef::Cdb(_)
+            | VarRef::Sdb(_)
             | VarRef::Unsupported(_) => return false,
         }
         true
@@ -517,6 +579,46 @@ impl Comparison {
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn database_references_decode_type_data_and_field() {
+        // r = type * 1_000_000 + data * 100 + field above each base.
+        let cell = |type_index, data_index, field_index| DbRef {
+            type_index,
+            data_index,
+            field_index,
+        };
+        assert_eq!(VarRef::decode(1_000_000_000), VarRef::Udb(cell(0, 0, 0)));
+        assert_eq!(
+            VarRef::decode(1_000_000_000 + 3_000_000 + 12 * 100 + 7),
+            VarRef::Udb(cell(3, 12, 7))
+        );
+        assert_eq!(VarRef::decode(1_100_000_100), VarRef::Cdb(cell(0, 1, 0)));
+        assert_eq!(
+            VarRef::decode(1_100_000_000 + 99 * 1_000_000 + 9_999 * 100 + 99),
+            VarRef::Cdb(cell(99, 9_999, 99))
+        );
+        assert_eq!(VarRef::decode(1_300_000_042), VarRef::Sdb(cell(0, 0, 42)));
+        // Past each range, and between them, nothing is decoded.
+        assert_eq!(
+            VarRef::decode(1_100_000_000 - 1),
+            VarRef::Udb(cell(99, 9_999, 99)),
+            "the top of the user range"
+        );
+        assert_eq!(
+            VarRef::decode(999_999_999),
+            VarRef::Unsupported(999_999_999)
+        );
+        assert_eq!(
+            VarRef::decode(1_200_000_000),
+            VarRef::Unsupported(1_200_000_000)
+        );
+        assert_eq!(
+            VarRef::decode(1_400_000_000),
+            VarRef::Unsupported(1_400_000_000)
+        );
+        assert_eq!(VarRef::decode(i32::MAX), VarRef::Unsupported(i32::MAX));
+    }
 
     const SCOPE: EventScope = EventScope {
         map_id: 1,
