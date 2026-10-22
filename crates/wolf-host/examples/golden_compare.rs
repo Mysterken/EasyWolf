@@ -649,6 +649,13 @@ fn replay(data_dir: &Path, goldens: &Path, script: &Script, options: &Options) -
                         hero.opacity,
                         hero.effects.is_idle()
                     );
+                    println!(
+                        "    busy {}, running {}, key permissions {:?}, input down {}",
+                        host.events.is_busy(),
+                        host.events.interpreter.is_running(),
+                        host.events.world.key_permissions,
+                        input.down
+                    );
                     for actor in &host.events.actors {
                         println!(
                             "    event {:?}: {:?} page {:?} opacity {}",
