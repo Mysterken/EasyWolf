@@ -22,7 +22,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
 
-use wolf_core::{InputSnapshot, RecordingAudio};
+use wolf_core::{
+    InputSnapshot, MemorySaves, RecordingAudio, SaveData, SaveFiles, Saves, VariableStore,
+};
 use wolf_host::{AssetLoader, EngineHost, open_dir_files};
 
 // Each example uses part of the shared golden helpers.
@@ -364,6 +366,9 @@ struct OracleResult {
     source: String,
     file: String,
     tick: u64,
+    /// The engine side is the save its own command 220 wrote, not the live
+    /// variables at `tick` ([`engine_variables`]).
+    snapshot: bool,
     numbers: usize,
     strings: usize,
     /// Non-zero numbers in the save, and in the engine's whole store.
@@ -375,27 +380,48 @@ struct OracleResult {
     unavailable: Option<String>,
 }
 
+/// The variables the engine is compared by, and whether they are its own save.
+///
+/// Game.exe writes a `.sav` where the game's own command 220 runs (a v2.x Wolf game's
+/// `AutoSave.sav` at the end of the nursery intro event), so the file is the
+/// state at that command, not at the oracle step several events later. When
+/// the engine's 220 wrote `Save/<file>` into `saves`, that snapshot is what
+/// the save is compared with; otherwise (no 220 yet, or a file that is not a
+/// save) the live store is.
+fn engine_variables(
+    live: &VariableStore,
+    saves: &MemorySaves,
+    file: &str,
+) -> (VariableStore, bool) {
+    saves
+        .file(&format!("Save/{file}"))
+        .and_then(|bytes| SaveData::from_bytes(&bytes))
+        .map_or_else(|| (live.clone(), false), |data| (data.variables, true))
+}
+
 /// Reads `file` from the goldens' `Save/` and compares every number and string
 /// variable it holds with the engine's. Map-event self variables, system
 /// variables and the common events' self variables are not compared: the
 /// numbers and strings of `NativeSave::parse_variables` are what a save holds
 /// for them.
-fn run_oracle(host: &EngineHost, path: &Path, source: &str, file: &str, tick: u64) -> OracleResult {
+fn run_oracle(
+    host: &EngineHost,
+    saves: &MemorySaves,
+    path: &Path,
+    source: &str,
+    file: &str,
+    tick: u64,
+) -> OracleResult {
+    let (engine, snapshot) = engine_variables(&host.events.world.variables, saves, file);
     let mut result = OracleResult {
         source: source.to_owned(),
         file: file.to_owned(),
         tick,
+        snapshot,
         numbers: 0,
         strings: 0,
         native_nonzero: 0,
-        engine_nonzero: host
-            .events
-            .world
-            .variables
-            .globals
-            .values()
-            .filter(|&&value| value != 0)
-            .count(),
+        engine_nonzero: engine.globals.values().filter(|&&value| value != 0).count(),
         mismatches: Vec::new(),
         unavailable: None,
     };
@@ -406,7 +432,9 @@ fn run_oracle(host: &EngineHost, path: &Path, source: &str, file: &str, tick: u6
             return result;
         }
     };
+    // The strings of a native save are in the game's text encoding (inferred).
     let parsed = wolf_core::save::NativeSave::parse(&bytes)
+        .map(|save| save.with_encoding(host.events.world.text_encoding))
         .map_err(|error| error.to_string())
         .and_then(|save| save.parse_variables().map_err(|error| error.to_string()));
     let native = match parsed {
@@ -416,7 +444,7 @@ fn run_oracle(host: &EngineHost, path: &Path, source: &str, file: &str, tick: u6
             return result;
         }
     };
-    let engine = &host.events.world.variables;
+    let engine = &engine;
     let mut numbers: Vec<_> = native.globals.iter().collect();
     numbers.sort_unstable();
     for (&n, &value) in numbers {
@@ -505,6 +533,10 @@ fn replay(data_dir: &Path, goldens: &Path, script: &Script, options: &Options) -
     let mut oracle_steps = 0;
     let mut input = InputSnapshot::default();
     let mut checkpoints = Vec::new();
+    // The game's own saves (command 220) stay in memory: the oracle compares
+    // against what the engine wrote, and no file reaches the disk.
+    let saves = MemorySaves::new();
+    host.events.world.saves = Saves::new(Rc::new(saves.clone()) as Rc<dyn SaveFiles>);
     let sync = sync_first_frame(&mut host);
     for _ in 0..options.pre_ticks {
         host.step();
@@ -560,7 +592,7 @@ fn replay(data_dir: &Path, goldens: &Path, script: &Script, options: &Options) -
                 }
                 for (source, path) in sources {
                     if path.is_file() {
-                        oracles.push(run_oracle(&host, &path, &source, file, ticks));
+                        oracles.push(run_oracle(&host, &saves, &path, &source, file, ticks));
                     }
                 }
             }
@@ -775,11 +807,16 @@ fn print_oracle(alias: &str, oracle: &OracleResult, previous: &mut Vec<String>) 
         return 0;
     }
     println!(
-        "[oracle] {alias} {} ({}) at tick {}: {} number(s) and {} string(s) compared, {} mismatch(es) \
+        "[oracle] {alias} {} ({}) at tick {}{}: {} number(s) and {} string(s) compared, {} mismatch(es) \
          (non-zero numbers: save {}, engine {})",
         oracle.file,
         oracle.source,
         oracle.tick,
+        if oracle.snapshot {
+            " against the engine's own save"
+        } else {
+            ""
+        },
         oracle.numbers,
         oracle.strings,
         oracle.mismatches.len(),
@@ -939,6 +976,42 @@ mod tests {
                 Op::Checkpoint("b".to_owned(), SceneClass::Text, 0),
             ]
         );
+    }
+
+    /// A store with `V[7] = value`.
+    fn store(value: i32) -> VariableStore {
+        let mut variables = VariableStore::default();
+        variables.globals.insert(7, value);
+        variables
+    }
+
+    #[test]
+    fn the_engine_is_compared_by_its_own_save_when_a_220_wrote_one() {
+        // a v2.x Wolf game writes `Save/AutoSave.sav` with `220 [0, S3]` at the
+        // end of the nursery intro event; the events after it change the live
+        // variables the oracle step would otherwise read (V[7] here).
+        let saves = MemorySaves::new();
+        let at_220 = SaveData {
+            variables: store(0),
+            ..SaveData::default()
+        };
+        assert!(saves.write("Save/AutoSave.sav", &at_220.to_bytes()));
+        let (variables, snapshot) = engine_variables(&store(13), &saves, "AutoSave.sav");
+        assert!(snapshot);
+        assert_eq!(variables.globals.get(&7), Some(&0));
+    }
+
+    #[test]
+    fn the_engine_is_compared_live_without_a_save_of_its_own() {
+        let saves = MemorySaves::new();
+        let (variables, snapshot) = engine_variables(&store(13), &saves, "AutoSave.sav");
+        assert!(!snapshot);
+        assert_eq!(variables.globals.get(&7), Some(&13));
+        // A file that is not a save does not count either.
+        assert!(saves.write("Save/AutoSave.sav", b"not a save"));
+        let (variables, snapshot) = engine_variables(&store(13), &saves, "AutoSave.sav");
+        assert!(!snapshot);
+        assert_eq!(variables.globals.get(&7), Some(&13));
     }
 
     #[test]
