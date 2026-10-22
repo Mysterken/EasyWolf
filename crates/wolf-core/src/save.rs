@@ -30,6 +30,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::rc::Rc;
+use std::sync::OnceLock;
 
 use wolf_parsers::save_cipher::{
     NativeSaveCipher, RECORD_DELIMITER, SaveCipherError, SaveHeaderRecord,
@@ -277,25 +278,22 @@ pub struct NativeSave {
     state: Vec<u8>,
     pub keys: [u8; 3],
     pub container: NativeContainer,
-    /// Where the variable store starts in `state` (§6.1), found once when
-    /// the save is built so a variable query does not search for it. Edits
-    /// only touch bytes after it, so it stays valid.
-    variable_offset: Result<usize, SaveError>,
+    /// Where the variable store starts in `state` (§6.1), found on the first
+    /// variable query so building or writing a save does not search for it. Edits only touch bytes after it, so it stays valid.
+    variable_offset: OnceLock<Result<usize, SaveError>>,
 }
 
 impl NativeSave {
-    /// A save holding `state` (the records after the header record), with
-    /// the variable store located in it.
+    /// A save holding `state` (the records after the header record). The
+    /// variable store is located on first use.
     pub fn new(header: SaveHeaderRecord, state: Vec<u8>, keys: [u8; 3]) -> Self {
-        let mut save = Self {
+        Self {
             header,
             state,
             keys,
             container: NativeContainer::V2,
-            variable_offset: Err(SaveError::NoVariableRecord),
-        };
-        save.variable_offset = save.locate_variable_record();
-        save
+            variable_offset: OnceLock::new(),
+        }
     }
 
     /// The same save, written back as `container`.
@@ -396,6 +394,12 @@ const VARIABLE_SALT_LEN: usize = 4;
 
 /// Game.exe stores global numbers in banks of 100 numbers each.
 const BANK_SIZE: u32 = 100;
+
+/// Upper bounds on Sub-block 1's counts when searching for a store's start: maps holding self variables, events per map, and self variables
+/// per event. No WOLF game comes near them.
+const MAX_HEAD_MAPS: u32 = 2_000;
+const MAX_HEAD_EVENTS: u32 = 10_000;
+const MAX_HEAD_SELF_VARIABLES: usize = 100;
 
 /// The longest string Game.exe's variable store holds, terminator included.
 const MAX_STRING_BYTES: usize = 32_001;
@@ -522,9 +526,11 @@ impl NativeSave {
     }
 
     /// The offset of the variable store's first sub-block, after the salt
-    /// (§6.1), as found when the save was built.
+    /// (§6.1), found on first use.
     fn variable_record(&self) -> Result<usize, SaveError> {
-        self.variable_offset
+        *self
+            .variable_offset
+            .get_or_init(|| self.locate_variable_record())
     }
 
     /// Searches [`Self::state`] for the variable store's first sub-block.
@@ -560,9 +566,22 @@ impl NativeSave {
     fn has_variable_head(&self, start: usize) -> bool {
         let mut input = Reader(self.state.get(start..).unwrap_or_default());
         let head = (|| {
-            for _ in 0..input.u32()? {
-                for _ in 0..input.u32()? {
+            let map_count = input.u32()?;
+            // Sanity bounds: offsets that are not a store reject
+            // on their first count instead of walking toward the end.
+            if map_count > MAX_HEAD_MAPS {
+                return None;
+            }
+            for _ in 0..map_count {
+                let event_count = input.u32()?;
+                if event_count > MAX_HEAD_EVENTS {
+                    return None;
+                }
+                for _ in 0..event_count {
                     let count = usize::from(input.u8()?);
+                    if count > MAX_HEAD_SELF_VARIABLES {
+                        return None;
+                    }
                     input.take(count.checked_mul(4)?)?;
                 }
             }
