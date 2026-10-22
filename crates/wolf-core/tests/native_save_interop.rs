@@ -108,9 +108,9 @@ fn authentic_system_sav_command_222_write_roundtrip() {
     assert_eq!(after.header, before.header);
     assert_eq!(after.keys, before.keys);
     let differing = before
-        .state
+        .state()
         .iter()
-        .zip(&after.state)
+        .zip(after.state())
         .filter(|(a, b)| a != b)
         .count();
     assert!(
