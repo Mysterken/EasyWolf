@@ -50,8 +50,11 @@ fn authentic_system_sav_decrypts() {
         return;
     };
     assert_eq!(file.len(), 44_080);
-    assert_eq!(file[2], 0xC1, "header checksum");
     let payload = NativeSaveCipher::decrypt_v2(&file).expect("authentic save decrypts");
+    // The checksum covers the runtime salt in Record 3, so it differs per
+    // file (§6.1).
+    let sum = payload.iter().fold(0u8, |a, &b| a.wrapping_add(b));
+    assert_eq!(file[2], sum, "header checksum");
     assert_eq!(payload.len(), file.len() - NATIVE_HEADER_LEN);
     assert_eq!(payload[0], 0x19);
     let (record, used) = SaveHeaderRecord::parse(&payload).expect("header record");
