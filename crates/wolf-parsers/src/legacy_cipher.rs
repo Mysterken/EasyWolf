@@ -6,6 +6,8 @@
 //! files with a non-zero indicator keep the readable `W\0\0O` magic and use a
 //! different scheme, so they are left alone.
 
+use crate::save_cipher::MsvcLcg;
+
 /// Bytes before the payload: indicator, 9-byte magic or Game.dat's mode byte.
 pub(crate) const HEADER_LEN: usize = 10;
 
@@ -24,11 +26,9 @@ pub(crate) fn plain_header(magic: [u8; 9]) -> [u8; HEADER_LEN] {
 /// twice restores the input.
 pub(crate) fn decrypt_dat_payload(payload: &mut [u8], keys: [u8; 3]) {
     for (&key, &stride) in keys.iter().zip(&STRIDES) {
-        let mut state = u32::from(key);
+        let mut lcg = MsvcLcg::new(key);
         for byte in payload.iter_mut().step_by(stride) {
-            state = state.wrapping_mul(0x0003_43fd).wrapping_add(0x0026_9ec3);
-            let r = (state >> 16) & 0x7fff;
-            *byte ^= (r >> 12) as u8;
+            *byte ^= lcg.mask();
         }
     }
 }
