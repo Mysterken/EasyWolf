@@ -5,6 +5,7 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
+use wolf_parsers::MovementRoute;
 use wolf_parsers::map::{WolfEventPage, WolfMapEvent, page_options};
 
 use crate::actor::{CharacterSettings, EventActor, RouteContext, RouteHost, RouteTarget};
@@ -669,7 +670,7 @@ impl EventRunner {
         for (index, event) in events.iter().enumerate() {
             if index < self.actors.len() {
                 self.actors[index].step_erase();
-                self.move_actor(index, player, events, map, autonomous);
+                self.move_actor(index, player, events, map, autonomous, None);
                 self.actors[index].body.tick_walking_pose();
                 self.actors[index].effects.tick();
                 let at = self.actors[index].position();
@@ -845,7 +846,7 @@ impl EventRunner {
         self.apply_character_changes(player, events, collision);
         self.apply_close_message();
         let background = map_parallel.or(common_parallel);
-        self.start_move_routes(events);
+        self.start_move_routes(player, events, collision);
         self.apply_start_requests(events);
         // The next event started in the main event's step; one
         // still waiting (left over at the frame limit, or marked by a
@@ -1229,12 +1230,13 @@ impl EventRunner {
         events: &[WolfMapEvent],
         map: &MapCollision<'_>,
         autonomous: bool,
+        start: Option<MovementRoute>,
     ) {
         let page = events.get(index).and_then(|event| self.active_page(event));
         // A forced route belongs to the character, not to its page:
         // an event showing none still steps it. Everything else about a
         // pageless event stands still.
-        if page.is_none() && !self.actors[index].has_forced_route() {
+        if page.is_none() && start.is_none() && !self.actors[index].has_forced_route() {
             return;
         }
         let leader = (player.tile_x, player.tile_y);
@@ -1247,7 +1249,7 @@ impl EventRunner {
                 mover_has_graphic: page
                     .is_some_and(|page| Self::shows_graphic(&self.actors[index], page)),
             };
-            self.tick_actor(index, page, player, events, map, &world, autonomous);
+            self.tick_actor(index, page, player, events, map, &world, autonomous, start);
         } else {
             let mut occupied = self.solid_tiles(events, Some(index));
             occupied.push(leader);
@@ -1256,7 +1258,7 @@ impl EventRunner {
                 world: map,
                 occupied: &occupied,
             };
-            self.tick_actor(index, page, player, events, map, &world, autonomous);
+            self.tick_actor(index, page, player, events, map, &world, autonomous, start);
         }
         // .: a step refused, or tried by a page with a range,
         // checks for the hero where it leads.
@@ -1280,6 +1282,7 @@ impl EventRunner {
         map: &MapCollision<'_>,
         world: &C,
         autonomous: bool,
+        start: Option<MovementRoute>,
     ) {
         let context = RouteContext {
             map,
@@ -1294,9 +1297,10 @@ impl EventRunner {
             event_id: events[index].id,
         };
         let mut host = RouteWorld::new(&mut self.world, &mut self.route_sounds, scope);
-        match page {
-            Some(page) => self.actors[index].tick(page, &context, &mut host, autonomous),
-            None => self.actors[index].tick_forced(&context, &mut host),
+        match (start, page) {
+            (Some(route), _) => self.actors[index].start_forced_route(route, &context, &mut host),
+            (None, Some(page)) => self.actors[index].tick(page, &context, &mut host, autonomous),
+            (None, None) => self.actors[index].tick_forced(&context, &mut host),
         }
     }
 
@@ -1316,12 +1320,24 @@ impl EventRunner {
         }
     }
 
-    /// Hands the routes of command 201 to their characters. A map event
-    /// that is not on the map takes none.
-    fn start_move_routes(&mut self, events: &[WolfMapEvent]) {
+    /// Hands the routes of command 201 to their characters, each of which
+    /// runs its first pass at once ([`EventActor::start_forced_route`]). A map event that is not on the map takes none.
+    fn start_move_routes(
+        &mut self,
+        player: &mut Player,
+        events: &[WolfMapEvent],
+        map: &MapCollision<'_>,
+    ) {
         for request in std::mem::take(&mut self.world.move_routes) {
-            if let Some(actor) = self.character_mut(request.target, events) {
-                actor.force_route(request.route);
+            match request.target {
+                RouteTarget::Hero => self.step_hero(player, events, map, Some(request.route)),
+                RouteTarget::Event(id) => {
+                    if let Some(index) = events.iter().position(|event| event.id == id)
+                        && index < self.actors.len()
+                    {
+                        self.move_actor(index, player, events, map, false, Some(request.route));
+                    }
+                }
             }
         }
     }
@@ -1450,9 +1466,22 @@ impl EventRunner {
     /// Moves the hero along its forced route, blocked by the map and the
     /// solid events.
     fn tick_hero(&mut self, player: &mut Player, events: &[WolfMapEvent], map: &MapCollision<'_>) {
-        if !self.hero.has_forced_route() {
-            return;
+        if self.hero.has_forced_route() {
+            self.step_hero(player, events, map, None);
         }
+    }
+
+    /// One pass of the hero's route runner: its next frame, or, with
+    /// `start`, the pass command 201's setter runs on the route it installs
+    /// ([`EventActor::start_forced_route`]). Steps are tested against the
+    /// map and the solid events.
+    fn step_hero(
+        &mut self,
+        player: &mut Player,
+        events: &[WolfMapEvent],
+        map: &MapCollision<'_>,
+        start: Option<MovementRoute>,
+    ) {
         if self.step_unit == StepUnit::Half {
             let occupants = self.unit_occupants(events, None, None);
             let world = UnitOccupants {
@@ -1461,24 +1490,24 @@ impl EventRunner {
                 mover_is_hero: true,
                 mover_has_graphic: true,
             };
-            self.tick_hero_with(player, map, &world);
+            self.step_hero_with(player, map, &world, start);
         } else {
             let occupied = self.solid_event_tiles(events);
             let world = WithOccupants {
                 world: map,
                 occupied: &occupied,
             };
-            self.tick_hero_with(player, map, &world);
+            self.step_hero_with(player, map, &world, start);
         }
     }
 
-    /// One frame of the hero's forced route, its steps tested against
-    /// `world`.
-    fn tick_hero_with<C: CollisionWorld>(
+    /// [`Self::step_hero`] against `world`.
+    fn step_hero_with<C: CollisionWorld>(
         &mut self,
         player: &mut Player,
         map: &MapCollision<'_>,
         world: &C,
+        start: Option<MovementRoute>,
     ) {
         let context = RouteContext {
             map,
@@ -1494,7 +1523,10 @@ impl EventRunner {
             trigger_scope(self.map_id),
         );
         std::mem::swap(&mut self.hero.body, player);
-        self.hero.tick_hero(&context, &mut host);
+        match start {
+            Some(route) => self.hero.start_forced_route(route, &context, &mut host),
+            None => self.hero.tick_hero(&context, &mut host),
+        }
         std::mem::swap(&mut self.hero.body, player);
         // The hero is party slot 0 in Game.exe: a
         // route's graphic is the leader's sprite, taken once so that a later
@@ -1688,7 +1720,7 @@ fn change_body(body: &mut Player, change: CharacterChange) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::actor::{ROUTE_SKIP, ROUTE_WAIT};
+    use crate::actor::{ROUTE_REPEAT, ROUTE_SKIP, ROUTE_WAIT};
     use crate::collision::MapCollision;
     use crate::common_event::CommonEvents;
     use crate::direction::Direction;
@@ -1701,7 +1733,7 @@ mod tests {
     };
     use pretty_assertions::assert_eq;
     use wolf_parsers::tileset::passability::{self, ALL_BLOCKED};
-    use wolf_parsers::{WolfMap, WolfString, WolfTileSet};
+    use wolf_parsers::{EventCommand, WolfMap, WolfString, WolfTileSet};
 
     /// A 9 x 9 open floor (tile 0) with a wall (tile 1) at (6, 2).
     fn floor() -> (WolfMap, WolfTileSet) {
@@ -2677,7 +2709,9 @@ mod tests {
         // Tick 2 starts the event, whose 201 hands the hero its route; the
         // hero follows it in its movement half, from tick 3 on.
         assert_eq!(talk(&mut runner, &mut player, &events, &world), None);
-        assert!(!player.is_moving);
+        // The 201's setter runs the first pass at once: the step
+        // is under way when the tick ends.
+        assert!(player.is_moving);
         assert_eq!(runner.world.routes_running, [RouteTarget::Hero]);
         // Held right meanwhile does not move the hero.
         let right = held(Some(Direction::Right), false);
@@ -2688,9 +2722,10 @@ mod tests {
                 break;
             }
         }
-        // The step ends on tick 11 before the main event, which runs the
-        // event's 201 and its message that tick.
-        assert_eq!(shown_at, Some(11));
+        // The step began in tick 2's 201 and ends on tick 10
+        // before the main event, which runs the event's 201 and its message
+        // that tick.
+        assert_eq!(shown_at, Some(10));
         assert_eq!((player.tile_x, player.tile_y), (3, 4));
         assert_eq!(runner.world.routes_running, [RouteTarget::Event(3)]);
         // Arrived after its 8-tick step from tick 12; the route ends once
@@ -2704,6 +2739,91 @@ mod tests {
             runner.tick(&mut player, &right, &events, &world);
         }
         assert_eq!(runner.world.routes_running, []);
+    }
+
+    /// Next-only hero route of a command 201, CE 384's shape: speed, idle
+    /// animation on, walk animation on.
+    fn rearm(flags: u8) -> Vec<EventCommand> {
+        vec![move_route(-2, flags, &[(29, &[3]), (32, &[]), (34, &[])])]
+    }
+
+    /// Holds right for `ticks` ticks under a parallel event running
+    /// `commands` on the hero; the player's tile at the end.
+    fn walk_under_parallel(commands: Vec<EventCommand>, ticks: usize) -> (i32, i32) {
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let events = [test_event(2, 0, 0, TRIGGER_PARALLEL, commands)];
+        let mut runner = EventRunner::new();
+        runner.reset_actors(&events);
+        let mut player = Player::new(1, 4);
+        let right = held(Some(Direction::Right), false);
+        for _ in 0..ticks {
+            runner.tick(&mut player, &right, &events, &world);
+        }
+        (player.tile_x, player.tile_y)
+    }
+
+    #[test]
+    fn a_rearmed_next_only_route_never_blocks_the_hero() {
+        // a Wolf game's CE 384 re-arms such a route every frame; its first
+        // pass runs inside the 201, so the input half never sees the flag.
+        let (x, y) = walk_under_parallel(rearm(ROUTE_SKIP), 40);
+        assert_eq!((x >= 5, y), (true, 4), "the hero walked right");
+    }
+
+    #[test]
+    fn a_rearmed_repeating_route_blocks_the_hero_for_ever() {
+        assert_eq!(
+            walk_under_parallel(rearm(ROUTE_SKIP | ROUTE_REPEAT), 40),
+            (1, 4)
+        );
+    }
+
+    #[test]
+    fn a_route_with_a_step_blocks_the_hero_until_its_last_command() {
+        let steps = vec![move_route(-2, ROUTE_SKIP, &[(29, &[3]), (1, &[])])];
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let events = [visible(test_event(3, 4, 5, TRIGGER_ACTION_KEY, steps))];
+        let mut runner = EventRunner::new();
+        runner.reset_actors(&events);
+        let mut player = Player::new(4, 4);
+        talk(&mut runner, &mut player, &events, &world);
+        assert_eq!(runner.world.routes_running, [RouteTarget::Hero]);
+        let right = held(Some(Direction::Right), false);
+        for _ in 0..40 {
+            runner.tick(&mut player, &right, &events, &world);
+            if runner.world.routes_running.is_empty() {
+                break;
+            }
+            assert!(player.tile_x <= 4, "input moved the hero during the route");
+        }
+        assert!(runner.world.routes_running.is_empty());
+        assert_eq!(player.tile_x, 3, "the route's step left, not the input");
+    }
+
+    #[test]
+    fn a_route_pending_mid_step_ends_in_the_arrival_frames_move_half() {
+        // A walk under way when the 201 comes: the runner's gate fails, the
+        // flag is pending, and the arrival frame's move half runs the pass
+        // before the input half (decision table row 5).
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let events = [test_event(2, 0, 0, TRIGGER_PARALLEL, rearm(ROUTE_SKIP))];
+        let mut runner = EventRunner::new();
+        runner.reset_actors(&events);
+        let mut player = Player::new(1, 4);
+        let right = held(Some(Direction::Right), false);
+        let mut pending = false;
+        for _ in 0..40 {
+            runner.tick(&mut player, &right, &events, &world);
+            if player.is_moving {
+                pending |= runner.hero.has_forced_route();
+            } else {
+                assert!(!runner.hero.has_forced_route(), "armed at rest");
+            }
+        }
+        assert!(pending, "a route installed mid-step waits for the arrival");
     }
 
     #[test]
