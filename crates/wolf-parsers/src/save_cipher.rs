@@ -218,6 +218,19 @@ impl NativeSaveCipher {
     /// expanded payload must match the 16-bit checksum and start with the
     /// delimiter `0x19`.
     pub fn decrypt_v3(data: &[u8]) -> Result<Vec<u8>, SaveCipherError> {
+        let payload = Self::decrypt_v3_payload(data)?;
+        match payload.first() {
+            Some(&RECORD_DELIMITER) => Ok(payload),
+            found => Err(SaveCipherError::InvalidDelimiter {
+                found: found.copied(),
+            }),
+        }
+    }
+
+    /// [`Self::decrypt_v3`] without the delimiter check: the container's
+    /// payload is whatever was encrypted, so a save the engine wrote itself
+    /// opens too.
+    pub fn decrypt_v3_payload(data: &[u8]) -> Result<Vec<u8>, SaveCipherError> {
         let header: &[u8; NATIVE_HEADER_LEN] = data
             .get(..NATIVE_HEADER_LEN)
             .and_then(|header| header.try_into().ok())
@@ -258,12 +271,7 @@ impl NativeSaveCipher {
                 actual: Self::v3_checksum(header[9], &payload),
             });
         }
-        match payload.first() {
-            Some(&RECORD_DELIMITER) => Ok(payload),
-            found => Err(SaveCipherError::InvalidDelimiter {
-                found: found.copied(),
-            }),
-        }
+        Ok(payload)
     }
 
     /// The v3 save holding `payload`: the LZ4 block behind its two sizes,
