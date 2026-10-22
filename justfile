@@ -70,6 +70,16 @@ parity-report:
 explore TARGET="mf" MAPS="5" TICKS="3000" *EXTRA="":
     cargo run -p wolf-host --example explore_game -- --target {{TARGET}} --max-maps {{MAPS}} --max-ticks {{TICKS}} {{EXTRA}}
 
+# Explore every reference game headlessly (3 maps, 1000 ticks each; fails on any skipped opcode, missing asset or hang)
+explore-all:
+    cargo run -p wolf-host --example explore_game -- --target sample --max-maps 3 --max-ticks 1000
+    cargo run -p wolf-host --example explore_game -- --target mf --max-maps 3 --max-ticks 1000 --prologue skip
+    cargo run -p wolf-host --example explore_game -- --target v3 --max-maps 3 --max-ticks 1000
+    cargo run -p wolf-host --example explore_game -- --target mayoroba --max-maps 3 --max-ticks 1000
+
+# Run full multi-target audit suite across all reference titles
+audit-all: audit audit-mad-father explore-all
+
 # Same as audit (the text report)
 audit-text: audit
 
