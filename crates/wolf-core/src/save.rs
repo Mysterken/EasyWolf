@@ -35,7 +35,7 @@ use std::sync::OnceLock;
 use wolf_parsers::save_cipher::{
     NativeSaveCipher, RECORD_DELIMITER, SaveCipherError, SaveHeaderRecord,
 };
-use wolf_parsers::text::{decode_shift_jis, encode_shift_jis};
+use wolf_parsers::text::{WolfEncoding, WolfString, decode_shift_jis, encode_shift_jis};
 
 use crate::party::{PARTY_SLOTS, Party};
 use crate::variables::{
@@ -278,6 +278,11 @@ pub struct NativeSave {
     state: Vec<u8>,
     pub keys: [u8; 3],
     pub container: NativeContainer,
+    /// How the strings are encoded: the game's text encoding (`Game.dat`'s
+    /// `is_utf8`, [`WolfEncoding::from_is_utf8`]), Shift-JIS unless told
+    /// otherwise. **Inferred** from the v3 saves, whose strings read as
+    /// UTF-8.
+    encoding: WolfEncoding,
     /// Where the variable store starts in `state` (§6.1), found on the first
     /// variable query so building or writing a save does not search for it. Edits only touch bytes after it, so it stays valid.
     variable_offset: OnceLock<Result<usize, SaveError>>,
@@ -292,6 +297,7 @@ impl NativeSave {
             state,
             keys,
             container: NativeContainer::V2,
+            encoding: WolfEncoding::ShiftJis,
             variable_offset: OnceLock::new(),
         }
     }
@@ -299,6 +305,12 @@ impl NativeSave {
     /// The same save, written back as `container`.
     pub fn with_container(mut self, container: NativeContainer) -> Self {
         self.container = container;
+        self
+    }
+
+    /// The same save, its strings read and written as `encoding`.
+    pub fn with_encoding(mut self, encoding: WolfEncoding) -> Self {
+        self.encoding = encoding;
         self
     }
 
@@ -480,7 +492,7 @@ impl NativeSave {
     }
 
     /// Replaces string variable `var`; false, changing nothing, when the
-    /// save does not hold it or `value` is not a Shift-JIS string of at most
+    /// save does not hold it or `value` is not a string of the save's encoding of at most
     /// 32000 bytes. The records are not length-framed (§5.2), so a string of
     /// another length moves the records after it.
     pub fn set_string(&mut self, var: i32, value: &str) -> bool {
@@ -493,8 +505,11 @@ impl NativeSave {
         let Some(&(at, len)) = layout.strings.get(n as usize) else {
             return false;
         };
-        let mut bytes = encode_shift_jis(value);
-        if decode_shift_jis(&bytes) != value || bytes.len() >= MAX_STRING_BYTES {
+        let mut bytes = match self.encoding {
+            WolfEncoding::ShiftJis => encode_shift_jis(value),
+            WolfEncoding::Utf8 => value.as_bytes().to_vec(),
+        };
+        if self.decode_text(&bytes) != value || bytes.len() >= MAX_STRING_BYTES {
             return false;
         }
         bytes.push(0);
@@ -527,7 +542,15 @@ impl NativeSave {
     fn string_at(&self, at: usize, len: usize) -> String {
         let bytes = self.state.get(at..at + len).unwrap_or_default();
         let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
-        decode_shift_jis(&bytes[..end])
+        self.decode_text(&bytes[..end])
+    }
+
+    /// `bytes` (without a terminator) as text in the save's encoding.
+    fn decode_text(&self, bytes: &[u8]) -> String {
+        match self.encoding {
+            WolfEncoding::ShiftJis => decode_shift_jis(bytes),
+            WolfEncoding::Utf8 => WolfString::decode(bytes, WolfEncoding::Utf8).0,
+        }
     }
 
     /// The offset of the variable store's first sub-block, after the salt
@@ -652,7 +675,7 @@ impl NativeSave {
                 let end = bytes.iter().position(|&b| b == 0).unwrap_or(len);
                 cself.set_string(
                     COMMON_SELF_STRINGS.start + slot,
-                    &decode_shift_jis(&bytes[..end]),
+                    &self.decode_text(&bytes[..end]),
                 );
             }
         }
@@ -1329,6 +1352,52 @@ mod tests {
         assert_eq!(native.get_string(3_000_000).as_deref(), Some("ab"));
         assert_eq!(native.get_string(3_000_001).as_deref(), Some(""));
         assert_eq!(native.get_string(3_000_002), None);
+    }
+
+    #[test]
+    fn a_utf8_game_reads_and_writes_its_save_strings_as_utf8() {
+        // A v3 game's `Game.dat` has `is_utf8` set (`WolfEncoding::from_is_utf8`):
+        // its saves hold UTF-8 text, **inferred** from the Wolf game save.
+        let mut native = synthetic_native().with_encoding(WolfEncoding::from_is_utf8(true));
+        assert!(native.set_string(3_000_000, "😀ﾌﾛｰﾄ"));
+        assert_eq!(native.get_string(3_000_000).as_deref(), Some("😀ﾌﾛｰﾄ"));
+        let (variables, commons) = native.parse_variables().unwrap();
+        assert_eq!(variables.strings[&0], "😀ﾌﾛｰﾄ");
+        assert_eq!(commons.get(0).unwrap().string(5), "hi", "commons kept");
+        // The common event strings decode with the same encoding.
+        let mut state = native.state().to_vec();
+        let at = state.len() - 6 - 3;
+        state.splice(at..at + 3, *b"\xE6\x97\xA5\0");
+        let len_at = at - 4;
+        state[len_at..len_at + 4].copy_from_slice(&4u32.to_le_bytes());
+        let native = NativeSave::new(native.header.clone(), state, native.keys)
+            .with_encoding(WolfEncoding::Utf8);
+        assert_eq!(
+            native
+                .parse_variables()
+                .unwrap()
+                .1
+                .get(0)
+                .unwrap()
+                .string(5),
+            "日"
+        );
+        // The default is still Shift-JIS, which cannot hold an emoji.
+        let mut sjis = synthetic_native();
+        assert!(!sjis.set_string(3_000_000, "😀"));
+    }
+
+    #[test]
+    fn the_mayoroba_save_strings_are_utf8() {
+        // `S[8]` of the Wolf game save is the name tag's `ﾌﾛｰﾄﾁｬﾝ`, which
+        // Shift-JIS reads as mojibake (follow-up, inferred encoding).
+        let Some(native) = golden_save("mayoroba/goldens/Save/SaveData01.sav") else {
+            return;
+        };
+        let shift_jis = native.get_string(3_000_008).unwrap();
+        assert_ne!(shift_jis, "ﾌﾛｰﾄﾁｬﾝ");
+        let utf8 = native.with_encoding(WolfEncoding::from_is_utf8(true));
+        assert_eq!(utf8.get_string(3_000_008).as_deref(), Some("ﾌﾛｰﾄﾁｬﾝ"));
     }
 
     #[test]
