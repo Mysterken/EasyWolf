@@ -385,6 +385,16 @@ mod tests {
         host.step();
     }
 
+    fn press_up(host: &mut EngineHost) {
+        host.input = InputSnapshot {
+            up: true,
+            ..InputSnapshot::default()
+        };
+        host.step();
+        host.input = InputSnapshot::default();
+        host.step();
+    }
+
     fn fixture_host() -> EngineHost {
         let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../wolf-parsers/tests/fixtures/blank_project/Data");
@@ -1352,9 +1362,17 @@ mod tests {
         let mut completed = false;
         for tick in 0..2_000 {
             // Confirm every other tick picks "Start" on the title menu and
-            // dismisses the messages.
+            // dismisses the messages. The menu opens on "Continue" when
+            // Common 48 finds a save (the Sample Game sets system variable
+            // 7 then), so Up goes first in that case.
+            let off_start = host
+                .events
+                .interpreter
+                .choices()
+                .is_some_and(|prompt| prompt.cursor != 0);
             host.input = InputSnapshot {
-                action: tick % 2 == 0,
+                action: tick % 2 == 0 && !off_start,
+                up: tick % 2 == 0 && off_start,
                 ..InputSnapshot::default()
             };
             host.step();
@@ -2543,6 +2561,11 @@ mod tests {
     /// the hero stands on another map. Returns the host and the ticks run.
     fn mad_father_new_game(row: usize) -> Option<(EngineHost, u32)> {
         let mut host = mad_father_title()?;
+        // CE 37 sets system variable 7, so the title cursor opens on
+        // CONTINUE; one Up reaches NEW GAME.
+        assert_eq!(host.events.interpreter.choices().map(|c| c.cursor), Some(1));
+        press_up(&mut host);
+        assert_eq!(host.events.interpreter.choices().map(|c| c.cursor), Some(0));
         press_action(&mut host);
         for _ in 0..600 {
             if host

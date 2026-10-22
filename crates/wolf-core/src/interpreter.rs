@@ -66,8 +66,8 @@ use crate::string_command::{
 };
 use crate::system_info::{
     SYSTEM_CHOICE_CANCEL_SE, SYSTEM_CHOICE_CONFIRM_SE, SYSTEM_CHOICE_CURSOR_SE,
-    SYSTEM_FACE_GRAPHIC_INDEX, SYSTEM_MESSAGE_SHOWING, SYSTEM_MESSAGE_SPEED, SYSTEM_RUBY_FONT_SIZE,
-    SYSTEM_TILE_SIZE, is_read_only_system,
+    SYSTEM_FACE_GRAPHIC_INDEX, SYSTEM_INITIAL_CHOICE, SYSTEM_MESSAGE_SHOWING, SYSTEM_MESSAGE_SPEED,
+    SYSTEM_RUBY_FONT_SIZE, SYSTEM_TILE_SIZE, is_read_only_system,
 };
 use crate::text_codes::{Align, ExpandedText, expand, expand_regex_values, expand_values};
 use crate::transition::{ScreenTransition, TRANSITION_IMAGE_TYPE, Transition};
@@ -1473,7 +1473,7 @@ impl EventInterpreter {
                     // choice window are open together.
                     if let Some(next) = commands.get(at + 1)
                         && next.command_type == OPCODE_CHOICES
-                        && let Some(prompt) = choice_prompt(next, at + 1, &scope)
+                        && let Some(prompt) = choice_prompt(next, at + 1, &mut scope)
                     {
                         frame.pc = at + 2;
                         let signal = InterpreterSignal::ShowChoices {
@@ -1488,7 +1488,7 @@ impl EventInterpreter {
                     return Some(InterpreterSignal::ShowMessage(text));
                 }
                 OPCODE_CHOICES => {
-                    let Some(prompt) = choice_prompt(command, at, &scope) else {
+                    let Some(prompt) = choice_prompt(command, at, &mut scope) else {
                         frame.pc = jump_to_case(&commands, at, None);
                         continue;
                     };
@@ -2440,13 +2440,23 @@ fn skip_block(commands: &[EventCommand], opener: usize) -> usize {
 /// when none is left. A choice keeps the alignment of its first line as a
 /// `<C>` or `<R>` tag (left is the default): the window places the row
 /// by it.
-fn choice_prompt(command: &EventCommand, at: usize, scope: &Scope<'_>) -> Option<ChoicePrompt> {
+///
+/// The cursor opens where system variable 7 "Initial Choice" says, which the
+/// window takes and resets to 0 every time it opens: a
+/// number past the last choice sits on the last one, a negative one on the
+/// first, and a hidden choice is passed over for the next shown one, wrapping.
+fn choice_prompt(command: &EventCommand, at: usize, scope: &mut Scope<'_>) -> Option<ChoicePrompt> {
     let header = command.int_args.first().copied().unwrap_or(0);
     let count = usize::try_from(header & 0x0F).unwrap_or(0);
+    let initial = scope.vars.system_var(SYSTEM_INITIAL_CHOICE);
+    scope.vars.system.insert(SYSTEM_INITIAL_CHOICE, 0);
     let (mut options, mut cases) = (Vec::new(), Vec::new());
+    // Per choice as written, shown or hidden.
+    let mut shown = Vec::new();
     for (case, raw) in (FIRST_CHOICE_CASE..).zip(command.str_args.iter().take(count)) {
         let expanded = scope.text_lines(raw.as_str());
         let text = expanded.plain();
+        shown.push(!text.is_empty());
         if !text.is_empty() {
             options.push(match expanded.lines.first().map(|line| line.align) {
                 Some(Align::Center) => format!("<C>{text}"),
@@ -2456,9 +2466,20 @@ fn choice_prompt(command: &EventCommand, at: usize, scope: &Scope<'_>) -> Option
             cases.push(case);
         }
     }
+    let mut cursor = usize::try_from(initial)
+        .unwrap_or(0)
+        .min(shown.len().saturating_sub(1));
+    if let Some(enabled) = (0..shown.len())
+        .map(|step| (cursor + step) % shown.len())
+        .find(|&index| shown[index])
+    {
+        cursor = enabled;
+    }
+    // The shown choices before it.
+    let cursor = shown[..cursor].iter().filter(|&&shown| shown).count();
     (!options.is_empty()).then_some(ChoicePrompt {
         options,
-        cursor: 0,
+        cursor,
         cancel: ChoiceCancel::from_code((header >> 4) & 0x0F),
         cases,
         at,
@@ -5756,6 +5777,63 @@ mod tests {
             },
             ..NONE
         }
+    }
+
+    /// A choice over `options` opened with system variable 7 at `initial`:
+    /// the cursor it opens on, and the variable afterwards.
+    fn open_choice(initial: i32, options: &[&str]) -> (Option<usize>, i32) {
+        let header = i32::try_from(options.len()).unwrap();
+        let (mut interpreter, mut world) = run(&[choices(header, options)]);
+        world.variables.system.insert(7, initial);
+        interpreter.resume(NONE, &mut world);
+        let cursor = interpreter.choices().map(|prompt| prompt.cursor);
+        (cursor, world.variables.system_var(7))
+    }
+
+    #[test]
+    fn system_variable_7_is_a_one_shot_initial_cursor() {
+        // the cursor takes it and the slot goes back to 0.
+        let three = ["NEW GAME", "CONTINUE", "GALLERY"];
+        assert_eq!(open_choice(0, &three), (Some(0), 0));
+        assert_eq!(open_choice(1, &three), (Some(1), 0));
+        assert_eq!(open_choice(2, &three), (Some(2), 0));
+        // Past the last option it sits on the last one, below 0 on the first.
+        assert_eq!(open_choice(99, &three), (Some(2), 0));
+        assert_eq!(open_choice(-5, &three), (Some(0), 0));
+    }
+
+    #[test]
+    fn the_initial_cursor_skips_empty_choices_and_wraps() {
+        // Blank choices are disabled options: the cursor moves on to the next
+        // enabled one, wrapping, and counts only the shown choices.
+        let gap = ["", "Two", "", "Four"];
+        assert_eq!(open_choice(0, &gap).0, Some(0), "0 -> Two");
+        assert_eq!(open_choice(1, &gap).0, Some(0));
+        assert_eq!(open_choice(2, &gap).0, Some(1), "2 -> Four");
+        assert_eq!(open_choice(3, &gap).0, Some(1));
+        let trailing = ["One", "Two", ""];
+        assert_eq!(open_choice(2, &trailing).0, Some(0), "2 wraps to One");
+    }
+
+    #[test]
+    fn the_initial_cursor_is_consumed_even_without_a_shown_choice() {
+        assert_eq!(open_choice(1, &["", ""]), (None, 0));
+    }
+
+    #[test]
+    fn the_next_choice_opens_on_the_first_row_again() {
+        let (mut interpreter, mut world) = run(&[
+            choices(2, &["One", "Two"]),
+            command(401, &[1]),
+            command(499, &[]),
+            choices(2, &["One", "Two"]),
+        ]);
+        world.variables.system.insert(7, 1);
+        interpreter.resume(NONE, &mut world);
+        assert_eq!(cursor(&interpreter), Some(1));
+        // Confirming goes on into the second choice.
+        interpreter.resume(ControlInput::CONFIRM, &mut world);
+        assert_eq!(cursor(&interpreter), Some(0));
     }
 
     /// The innkeeper's prompt open, with SE list rows 0 / 1 for system

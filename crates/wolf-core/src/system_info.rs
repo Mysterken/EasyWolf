@@ -145,6 +145,9 @@ pub const SYSTEM_KEY_REPEAT_NEXT: u32 = 16;
 /// System variables 15 / 16 before any event sets them.
 pub const DEFAULT_KEY_REPEAT_FIRST: i32 = 16;
 pub const DEFAULT_KEY_REPEAT_NEXT: i32 = 5;
+/// System variable 7 "Initial Choice": the row the next choice window's
+/// cursor opens on, taken and reset to 0 each time one opens.
+pub const SYSTEM_INITIAL_CHOICE: u32 = 7;
 /// System variables 17 / 18 / 19 "Choice Confirm / Cursor / Cancel SE
 /// (`SysDB` 3)" (setters, stored as given): the rows of the
 /// sound effect list the choice window plays; a
