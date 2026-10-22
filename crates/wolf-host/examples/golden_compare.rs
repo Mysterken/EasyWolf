@@ -426,6 +426,13 @@ fn run_oracle(host: &EngineHost, path: &Path, source: &str, file: &str, tick: u6
                 .push(format!("S[{n}] native {value:?}, engine {ours:?}"));
         }
     }
+    // An empty comparison must not read as agreement.
+    if result.numbers + result.strings == 0 && result.unavailable.is_none() {
+        result.unavailable = Some(format!(
+            "{}: NativeSave read no variables from this save",
+            path.display()
+        ));
+    }
     result
 }
 
