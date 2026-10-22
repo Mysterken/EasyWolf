@@ -4,12 +4,12 @@
 //! Game.exe names a save file from a slot and a path (`"%s%.2i.sav"`,
 //! [`save_file_name`]) and keeps its whole state in it (writes,
 //! The original reads). The engine keeps a [`SaveData`] snapshot instead, in
-//! its own format ([`SaveData::to_bytes`]). Game.exe's v2 container (20-byte
-//! header, 3-pass cipher, checksum, title and version record) is confirmed and opens as a [`NativeSave`], but the state records behind it
-//! are not decoded into a [`SaveData`] (the spec does not size the records
-//! before the variable store, nor map its banks to variable numbers), so
-//! the engine still cannot read Game.exe's variables. The host stores the
-//! bytes ([`SaveFiles`]); without one, every save file is missing.
+//! its own format ([`SaveData::to_bytes`]), wrapped in Game.exe's v2
+//! container (20-byte header, 3-pass cipher, checksum). Game.exe's own saves open as a [`NativeSave`]: the variable store behind the title and
+//! version record is decoded ([`NativeSave::parse_variables`]), 221 reads
+//! from it and 222 rewrites it in place, so `System.sav` stays Game.exe's.
+//! The other state records are kept as stored. The host stores the bytes
+//! ([`SaveFiles`]); without one, every save file is missing.
 //!
 //! - 221 reads a number or a string from a save:
 //!   0 or `""` when the file is missing, the slot is negative, or the
@@ -34,6 +34,7 @@ use std::rc::Rc;
 use wolf_parsers::save_cipher::{
     NativeSaveCipher, RECORD_DELIMITER, SaveCipherError, SaveHeaderRecord,
 };
+use wolf_parsers::text::{decode_shift_jis, encode_shift_jis};
 
 use crate::party::{PARTY_SLOTS, Party};
 use crate::variables::{
@@ -85,19 +86,36 @@ impl Saves {
         files.write(&file, &data.to_bytes())
     }
 
+    /// The bytes of the save file of `slot` and `path`.
+    fn read(&self, slot: i32, path: &str) -> Option<Vec<u8>> {
+        self.0.as_ref()?.read(&save_file_name(slot, path)?)
+    }
+
     /// Number variable `var` of the save of `slot` and `path`. A negative
     /// slot, a missing file, and the self variables of map events
     /// (`1100000+`) and common events (`1600000+`) read as 0. System
     /// variable 24 reads 1 from any save that loads, even one
-    /// written before the engine stored it.
+    /// written before the engine stored it. A Game.exe save answers from
+    /// its variable store; a variable it does not hold reads as 0.
     pub fn int(&self, slot: i32, path: &str, var: i32) -> i32 {
         if is_map_self(var) || is_common_self(var) {
             return 0;
         }
-        let Some(data) = self.load(slot, path) else {
+        let Some(bytes) = self.read(slot, path) else {
             return 0;
         };
-        if VarRef::decode(var) == VarRef::System(SYSTEM_SAVE_READ_CHECK) {
+        let system_check = VarRef::decode(var) == VarRef::System(SYSTEM_SAVE_READ_CHECK);
+        if let Ok(native) = NativeSave::parse(&bytes) {
+            return if system_check {
+                1
+            } else {
+                native.get_int(var).unwrap_or(0)
+            };
+        }
+        let Some(data) = SaveData::from_bytes(&bytes) else {
+            return 0;
+        };
+        if system_check {
             return 1;
         }
         data.variables.get_int(SAVE_SCOPE, var)
@@ -110,21 +128,30 @@ impl Saves {
         if is_common_self(var) {
             return String::new();
         }
-        self.load(slot, path)
-            .map_or_else(String::new, |data| data.string(var))
+        let Some(bytes) = self.read(slot, path) else {
+            return String::new();
+        };
+        if let Ok(native) = NativeSave::parse(&bytes) {
+            return native.get_string(var).unwrap_or_default();
+        }
+        SaveData::from_bytes(&bytes).map_or_else(String::new, |data| data.string(var))
     }
 
     /// Command 222 with a number: sets variable `var` of the save of `slot`
     /// and `path` to `value`. False (nothing written) for a missing file, a
     /// negative slot, self variables and variables
-    /// events cannot write.
+    /// events cannot write. A Game.exe save is rewritten in place: only the
+    /// variable's bytes change.
     pub fn set_int(&self, slot: i32, path: &str, var: i32, value: i32) -> bool {
         if is_map_self(var) || is_common_self(var) {
             return false;
         }
-        self.update(slot, path, |data| {
-            data.variables.set_int(SAVE_SCOPE, var, value)
-        })
+        self.update(
+            slot,
+            path,
+            |native| native.set_int(var, value),
+            |data| data.variables.set_int(SAVE_SCOPE, var, value),
+        )
     }
 
     /// Command 222 with a string: sets string variable `var` of the save.
@@ -132,14 +159,37 @@ impl Saves {
         if is_map_self(var) || is_common_self(var) {
             return false;
         }
-        self.update(slot, path, |data| data.variables.set_string(var, value))
+        self.update(
+            slot,
+            path,
+            |native| native.set_string(var, value),
+            |data| data.variables.set_string(var, value),
+        )
     }
 
-    fn update(&self, slot: i32, path: &str, change: impl FnOnce(&mut SaveData) -> bool) -> bool {
-        let Some(mut data) = self.load(slot, path) else {
+    /// Applies a change to the save of `slot` and `path` and writes it back:
+    /// `native` for a Game.exe save, `engine` for the engine's.
+    fn update(
+        &self,
+        slot: i32,
+        path: &str,
+        native: impl FnOnce(&mut NativeSave) -> bool,
+        engine: impl FnOnce(&mut SaveData) -> bool,
+    ) -> bool {
+        let (Some(bytes), Some(files), Some(file)) = (
+            self.read(slot, path),
+            self.0.as_ref(),
+            save_file_name(slot, path),
+        ) else {
             return false;
         };
-        change(&mut data) && self.save(slot, path, &data)
+        if let Ok(mut save) = NativeSave::parse(&bytes) {
+            return native(&mut save) && files.write(&file, &save.to_bytes());
+        }
+        let Some(mut data) = SaveData::from_bytes(&bytes) else {
+            return false;
+        };
+        engine(&mut data) && self.save(slot, path, &data)
     }
 }
 
@@ -251,8 +301,231 @@ impl NativeSave {
     }
 }
 
+/// Why a Game.exe save's variable store could not be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SaveError {
+    /// No variable store magic in the state records.
+    NoVariableRecord,
+    /// The variable store is cut short.
+    Truncated,
+}
+
+impl fmt::Display for SaveError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NoVariableRecord => "the save holds no variable store",
+            Self::Truncated => "the save's variable store is cut short",
+        })
+    }
+}
+
+impl std::error::Error for SaveError {}
+
+/// Where Record 3, the variable store, starts in [`NativeSave::state`] in
+/// `System.sav` (offset 4110 of the payload less its 16-byte header record);
+/// other saves are searched for the magic.
+const VARIABLE_RECORD_OFFSET: usize = 4094;
+
+/// The first four bytes of the variable store, `0x1a2246e0` little-endian.
+const VARIABLE_MAGIC: [u8; 4] = 0x1a22_46e0u32.to_le_bytes();
+
+/// Game.exe stores global numbers in banks of 100 numbers each.
+const BANK_SIZE: u32 = 100;
+
+/// The longest string Game.exe's variable store holds, terminator included.
+const MAX_STRING_BYTES: usize = 32_001;
+
+/// The variable store's blocks, located in [`NativeSave::state`] (§6).
+struct VariableLayout {
+    /// Per bank: the offset of its first number and how many it holds.
+    banks: Vec<(usize, usize)>,
+    /// Per global string: the offset of its length and its byte length.
+    strings: Vec<(usize, usize)>,
+    commons: CommonSelves,
+}
+
+impl NativeSave {
+    /// The variables Record 3 holds (§6): the global numbers (bank `b`,
+    /// index `i` is `V[100 * b + i]`), the global strings, and the common
+    /// events' self variables (`C[0..5]` numbers, `C[5..10]` strings). Map
+    /// event self variables are not kept.
+    pub fn parse_variables(&self) -> Result<(VariableStore, CommonSelves), SaveError> {
+        let layout = self.variable_layout()?;
+        let mut variables = VariableStore::new();
+        for (b, &(start, len)) in (0u32..).zip(&layout.banks) {
+            let held = u32::try_from(len).unwrap_or(u32::MAX).min(BANK_SIZE);
+            for i in 0..held {
+                if let Some(value) = self.int_at(start + 4 * i as usize) {
+                    variables.globals.insert(b * BANK_SIZE + i, value);
+                }
+            }
+        }
+        for (s, &(at, len)) in (0u32..).zip(&layout.strings) {
+            variables.strings.insert(s, self.string_at(at + 4, len));
+        }
+        Ok((variables, layout.commons))
+    }
+
+    /// Number variable `var` (`V[n]`, raw `2000000 + n`), if the save holds
+    /// it.
+    pub fn get_int(&self, var: i32) -> Option<i32> {
+        let at = self.int_offset(var)?;
+        self.int_at(at)
+    }
+
+    /// String variable `var` (`S[n]`, raw `3000000 + n`), if the save holds
+    /// it.
+    pub fn get_string(&self, var: i32) -> Option<String> {
+        let VarRef::String(n) = VarRef::decode(var) else {
+            return None;
+        };
+        let layout = self.variable_layout().ok()?;
+        let &(at, len) = layout.strings.get(n as usize)?;
+        Some(self.string_at(at + 4, len))
+    }
+
+    /// Overwrites the four bytes of number variable `var`; false, changing
+    /// nothing, when the save does not hold it.
+    pub fn set_int(&mut self, var: i32, value: i32) -> bool {
+        let Some(at) = self.int_offset(var) else {
+            return false;
+        };
+        let Some(slot) = self.state.get_mut(at..at + 4) else {
+            return false;
+        };
+        slot.copy_from_slice(&value.to_le_bytes());
+        true
+    }
+
+    /// Replaces string variable `var`; false, changing nothing, when the
+    /// save does not hold it or `value` is not a Shift-JIS string of at most
+    /// 32000 bytes. The records are not length-framed (§5.2), so a string of
+    /// another length moves the records after it.
+    pub fn set_string(&mut self, var: i32, value: &str) -> bool {
+        let VarRef::String(n) = VarRef::decode(var) else {
+            return false;
+        };
+        let Ok(layout) = self.variable_layout() else {
+            return false;
+        };
+        let Some(&(at, len)) = layout.strings.get(n as usize) else {
+            return false;
+        };
+        let mut bytes = encode_shift_jis(value);
+        if decode_shift_jis(&bytes) != value || bytes.len() >= MAX_STRING_BYTES {
+            return false;
+        }
+        bytes.push(0);
+        let Ok(byte_len) = u32::try_from(bytes.len()) else {
+            return false;
+        };
+        let mut record = byte_len.to_le_bytes().to_vec();
+        record.extend_from_slice(&bytes);
+        self.state.splice(at..at + 4 + len, record);
+        true
+    }
+
+    /// The offset in [`Self::state`] of the number variable `var`.
+    fn int_offset(&self, var: i32) -> Option<usize> {
+        let VarRef::Normal(n) = VarRef::decode(var) else {
+            return None;
+        };
+        let layout = self.variable_layout().ok()?;
+        let &(start, len) = layout.banks.get((n / BANK_SIZE) as usize)?;
+        let i = (n % BANK_SIZE) as usize;
+        (i < len).then_some(start + 4 * i)
+    }
+
+    fn int_at(&self, at: usize) -> Option<i32> {
+        let bytes = self.state.get(at..at + 4)?;
+        Some(i32::from_le_bytes(bytes.try_into().ok()?))
+    }
+
+    /// The string of `len` bytes at `at`, up to its terminator.
+    fn string_at(&self, at: usize, len: usize) -> String {
+        let bytes = self.state.get(at..at + len).unwrap_or_default();
+        let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+        decode_shift_jis(&bytes[..end])
+    }
+
+    /// The offset after Record 3's magic.
+    fn variable_record(&self) -> Result<usize, SaveError> {
+        let magic_at = |at: usize| self.state.get(at..at + 4) == Some(&VARIABLE_MAGIC[..]);
+        if magic_at(VARIABLE_RECORD_OFFSET) {
+            return Ok(VARIABLE_RECORD_OFFSET + 4);
+        }
+        self.state
+            .windows(4)
+            .position(|window| window == VARIABLE_MAGIC)
+            .map(|at| at + 4)
+            .ok_or(SaveError::NoVariableRecord)
+    }
+
+    fn variable_layout(&self) -> Result<VariableLayout, SaveError> {
+        let start = self.variable_record()?;
+        self.walk_variables(start).ok_or(SaveError::Truncated)
+    }
+
+    /// Walks the five sub-blocks of §6 from `start`.
+    fn walk_variables(&self, start: usize) -> Option<VariableLayout> {
+        let mut input = Reader(self.state.get(start..)?);
+        let offset = |input: &Reader| self.state.len() - input.0.len();
+        // 1: map event self variables, skipped.
+        for _ in 0..input.u32()? {
+            for _ in 0..input.u32()? {
+                let count = usize::from(input.u8()?);
+                input.take(count.checked_mul(4)?)?;
+            }
+        }
+        // 2: global numbers, by bank.
+        let mut banks = Vec::new();
+        for _ in 0..input.u32()? {
+            let len = usize::try_from(input.u32()?).ok()?;
+            let at = offset(&input);
+            input.take(len.checked_mul(4)?)?;
+            banks.push((at, len));
+        }
+        // 3: global strings.
+        let mut strings = Vec::new();
+        for _ in 0..input.u32()? {
+            let at = offset(&input);
+            let len = usize::try_from(input.u32()?).ok()?;
+            input.take(len)?;
+            strings.push((at, len));
+        }
+        // 4: common event self numbers, 5: their strings.
+        let mut commons = CommonSelves::default();
+        for id in 0..input.u32()? {
+            let cself = commons.get_mut(id);
+            for slot in 0..usize::from(input.u8()?) {
+                cself.set_int(slot, input.i32()?);
+            }
+        }
+        for id in 0..input.u32()? {
+            let cself = commons.get_mut(id);
+            for slot in 0..usize::from(input.u8()?) {
+                let len = usize::try_from(input.u32()?).ok()?;
+                let bytes = input.take(len)?;
+                let end = bytes.iter().position(|&b| b == 0).unwrap_or(len);
+                cself.set_string(
+                    COMMON_SELF_STRINGS.start + slot,
+                    &decode_shift_jis(&bytes[..end]),
+                );
+            }
+        }
+        Some(VariableLayout {
+            banks,
+            strings,
+            commons,
+        })
+    }
+}
+
 /// The first bytes of an engine save, then its format version.
 const MAGIC: &[u8; 8] = b"EWSAVE\0\x01";
+
+/// The cipher keys of the engine's saves, "EWS".
+const ENGINE_KEYS: [u8; 3] = *b"EWS";
 
 impl SaveData {
     /// String variable `var` (`S[n]`, or system string `n`).
@@ -264,9 +537,15 @@ impl SaveData {
         }
     }
 
-    /// The save as bytes: [`MAGIC`], then little-endian fields, maps in key
-    /// order.
+    /// The save as bytes: the snapshot ([`MAGIC`], then little-endian
+    /// fields, maps in key order) inside Game.exe's v2 container
+    /// ([`NativeSaveCipher::encrypt_v2`]), with the same keys every time.
     pub fn to_bytes(&self) -> Vec<u8> {
+        NativeSaveCipher::encrypt_v2(&self.snapshot(), ENGINE_KEYS)
+    }
+
+    /// The snapshot [`Self::to_bytes`] encrypts.
+    fn snapshot(&self) -> Vec<u8> {
         let mut out = Writer(MAGIC.to_vec());
         let vars = &self.variables;
         out.ints(&vars.globals);
@@ -305,9 +584,29 @@ impl SaveData {
         out.0
     }
 
-    /// The save `bytes` hold; `None` when they are not an engine save or
-    /// are cut short.
+    /// The save `bytes` hold: an unencrypted snapshot, a v2 container
+    /// holding one, or a Game.exe save, of which the variables are kept.
+    /// `None` for anything else, or a save cut short.
     pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        if bytes.starts_with(MAGIC) {
+            return Self::from_snapshot(bytes);
+        }
+        let payload = NativeSaveCipher::decrypt_v2_payload(bytes).ok()?;
+        if payload.starts_with(MAGIC) {
+            return Self::from_snapshot(&payload);
+        }
+        if payload.first() != Some(&RECORD_DELIMITER) {
+            return None;
+        }
+        let (variables, common_selves) = NativeSave::parse(bytes).ok()?.parse_variables().ok()?;
+        Some(Self {
+            variables,
+            common_selves,
+            ..Self::default()
+        })
+    }
+
+    fn from_snapshot(bytes: &[u8]) -> Option<Self> {
         let mut input = Reader(bytes.strip_prefix(MAGIC.as_slice())?);
         let mut variables = VariableStore::new();
         variables.globals = input.ints()?;
@@ -589,8 +888,21 @@ mod tests {
             file[NATIVE_HEADER_LEN..]
         );
         assert_eq!(native.to_bytes()[2], file[2], "v2 checksum");
-        // Its state records (§5) are not decoded into a SaveData yet.
-        assert_eq!(SaveData::from_bytes(&file), None);
+        // Record 3 starts at 4110 of the payload and Records 4..7 follow it
+        // after 589 bytes (§5.2).
+        assert_eq!(native.variable_record(), Ok(4110 - 16 + 4));
+        let layout = native.variable_layout().unwrap();
+        assert_eq!(layout.banks.len(), 10);
+        let end = native.state.len() - 589;
+        // The store ends exactly where Record 4 starts: cutting at that
+        // point keeps it whole, one byte earlier cuts it short.
+        let cut = |len: usize| NativeSave {
+            state: native.state[..len].to_vec(),
+            ..native.clone()
+        };
+        assert!(cut(end).parse_variables().is_ok());
+        assert_eq!(cut(end - 1).parse_variables(), Err(SaveError::Truncated));
+        assert!(layout.banks.iter().all(|&(at, len)| at + 4 * len <= end));
     }
 
     #[test]
@@ -625,5 +937,112 @@ mod tests {
         let mut longer = bytes;
         longer.push(0);
         assert_eq!(SaveData::from_bytes(&longer), None);
+    }
+
+    /// A Game.exe save whose variable store holds two banks (`[5, 6]` and
+    /// `[7]`), the strings "ab" and "", and common event 0 with `C[0] = 9`
+    /// and `C[5] = "hi"`, then a tail record.
+    fn synthetic_native() -> NativeSave {
+        let mut state = vec![0xAA; 10];
+        let u32s = |state: &mut Vec<u8>, values: &[u32]| {
+            values
+                .iter()
+                .for_each(|v| state.extend_from_slice(&v.to_le_bytes()));
+        };
+        state.extend_from_slice(&VARIABLE_MAGIC);
+        u32s(&mut state, &[0, 2, 2, 5, 6, 1, 7, 2, 3]);
+        state.extend_from_slice(b"ab\0");
+        u32s(&mut state, &[0, 1]);
+        state.push(1);
+        u32s(&mut state, &[9, 1]);
+        state.push(1);
+        u32s(&mut state, &[3]);
+        state.extend_from_slice(b"hi\0");
+        state.extend_from_slice(&[0xBB; 6]);
+        NativeSave {
+            header: SaveHeaderRecord {
+                title_raw: b"T\0".to_vec(),
+                version_magic: 0x7D,
+            },
+            state,
+            keys: [1, 2, 3],
+        }
+    }
+
+    #[test]
+    fn variable_store_decodes_banks_strings_and_common_selves() {
+        let native = synthetic_native();
+        let (variables, commons) = native.parse_variables().unwrap();
+        assert_eq!(variables.globals, HashMap::from([(0, 5), (1, 6), (100, 7)]));
+        assert_eq!(
+            variables.strings,
+            HashMap::from([(0, "ab".to_owned()), (1, String::new())])
+        );
+        assert_eq!(commons.int(0, 0), 9);
+        assert_eq!(commons.get(0).unwrap().string(5), "hi");
+        assert_eq!(native.get_int(2_000_101), None, "past bank 1");
+        assert_eq!(native.get_int(2_000_200), None, "no bank 2");
+        assert_eq!(native.get_int(1), None, "a literal");
+        assert_eq!(native.get_string(3_000_000).as_deref(), Some("ab"));
+        assert_eq!(native.get_string(3_000_001).as_deref(), Some(""));
+        assert_eq!(native.get_string(3_000_002), None);
+    }
+
+    #[test]
+    fn variable_store_must_exist_and_be_whole() {
+        let mut native = synthetic_native();
+        native.state.truncate(30);
+        assert_eq!(native.parse_variables(), Err(SaveError::Truncated));
+        native.state = vec![0; 40];
+        assert_eq!(native.parse_variables(), Err(SaveError::NoVariableRecord));
+        assert_eq!(native.get_int(2_000_000), None);
+        assert!(!native.set_int(2_000_000, 1));
+    }
+
+    #[test]
+    fn writing_a_string_moves_the_records_after_it() {
+        let mut native = synthetic_native();
+        let tail = native.state[native.state.len() - 6..].to_vec();
+        assert!(native.set_string(3_000_000, "longer text"));
+        assert_eq!(native.get_string(3_000_000).as_deref(), Some("longer text"));
+        assert_eq!(native.state[native.state.len() - 6..], tail[..]);
+        let (variables, commons) = native.parse_variables().unwrap();
+        assert_eq!(variables.globals.len(), 3, "numbers kept");
+        assert_eq!(commons.get(0).unwrap().string(5), "hi", "commons kept");
+        assert!(native.set_string(3_000_000, "日本"));
+        assert_eq!(native.get_string(3_000_000).as_deref(), Some("日本"));
+        // Not held, not a string variable, not Shift-JIS, too long.
+        let before = native.clone();
+        assert!(!native.set_string(3_000_002, "x"));
+        assert!(!native.set_string(2_000_000, "x"));
+        assert!(!native.set_string(3_000_000, "😀"));
+        assert!(!native.set_string(3_000_000, &"a".repeat(32_001)));
+        assert_eq!(native, before);
+    }
+
+    #[test]
+    fn saves_rewrite_a_native_file_in_place() {
+        let native = synthetic_native();
+        let memory = MemorySaves::new();
+        memory.write("Save/System.sav", &native.to_bytes());
+        let saves = Saves::new(Rc::new(memory.clone()));
+        assert_eq!(saves.int(0, "Save/System.sav", 2_000_100), 7);
+        assert!(saves.set_int(0, "Save/System.sav", 2_000_100, -3));
+        assert!(saves.set_string(0, "Save/System.sav", 3_000_000, "xyz"));
+        let after = NativeSave::parse(&memory.file("Save/System.sav").unwrap()).unwrap();
+        assert_eq!(after.get_int(2_000_100), Some(-3));
+        assert_eq!(after.get_string(3_000_000).as_deref(), Some("xyz"));
+        assert_eq!(saves.string(0, "Save/System.sav", 3_000_000), "xyz");
+        assert!(!saves.set_int(0, "Save/System.sav", 2_000_200, 1));
+        assert_eq!(saves.int(0, "Save/System.sav", 9_000_024), 1);
+    }
+
+    #[test]
+    fn engine_saves_are_encrypted_and_legacy_snapshots_still_load() {
+        let data = saved();
+        let bytes = data.to_bytes();
+        assert!(!bytes.starts_with(MAGIC));
+        assert_eq!(SaveData::from_bytes(&bytes), Some(data.clone()));
+        assert_eq!(SaveData::from_bytes(&data.snapshot()), Some(data));
     }
 }
