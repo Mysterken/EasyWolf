@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+"""
+tools/package_game.py
+
+Bundles a reference game into a self-contained desktop release,
+dist/<target>/, that launches with no arguments or environment:
+
+    dist/<target>/
+        wolf-desktop[.exe]   release build of crates/wolf-desktop
+        Data/                the game's Data folder (found beside the binary)
+        *.sf2                SoundFonts for MIDI music, when the game has any
+
+Then smoke-checks the package: the copied Data matches its source, and the
+headless explorer plays the packaged Data for a few ticks with no skipped
+opcode, missing asset or hang.
+
+Usage:
+    python3 tools/package_game.py --target sample --out-dir dist
+        [--link] [--soundfont FILE] [--max-ticks N] [--no-smoke]
+"""
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+TARGETS_DIR = ROOT / ".targets"
+
+# Mirrors the aliases of crates/wolf-host/examples/explore_game.rs.
+TARGETS = {
+    "sample": "wolf_game",
+    "mf": "mad_father",
+    "madfather": "mad_father",
+    "v3": "wolf_game_v3",
+    "mayoroba": "mayoroba",
+    "v2": "wolf_game",
+    "v224": "wolf_game_v224",
+}
+
+BINARY_NAME = "wolf-desktop"
+
+
+def fail(message):
+    print(f"error: {message}", file=sys.stderr)
+    sys.exit(1)
+
+
+def run(command):
+    print("+ " + " ".join(str(part) for part in command), flush=True)
+    return subprocess.run(command, cwd=ROOT)
+
+
+def build_release_binary():
+    """Builds wolf-desktop in release mode and returns the executable's path."""
+    command = [
+        "cargo", "build", "--release", "-p", "wolf-desktop",
+        "--message-format=json-render-diagnostics",
+    ]
+    print("+ " + " ".join(command), flush=True)
+    result = subprocess.run(command, cwd=ROOT, stdout=subprocess.PIPE, text=True)
+    if result.returncode != 0:
+        fail("cargo build --release -p wolf-desktop failed")
+    executable = None
+    for line in result.stdout.splitlines():
+        try:
+            message = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if message.get("reason") == "compiler-artifact" and message.get("executable"):
+            if message["target"]["name"] == BINARY_NAME:
+                executable = Path(message["executable"])
+    if executable is None or not executable.is_file():
+        fail(f"cargo did not report a {BINARY_NAME} executable")
+    return executable
+
+
+def tree_stats(folder):
+    """(file count, total bytes) of every file under `folder`."""
+    count = size = 0
+    for current, _, names in os.walk(folder):
+        for name in names:
+            count += 1
+            size += (Path(current) / name).stat().st_size
+    return count, size
+
+
+def find_soundfonts(game_dir, extra):
+    found = sorted(
+        path for path in game_dir.iterdir()
+        if path.is_file() and path.suffix.lower() == ".sf2"
+    )
+    if extra:
+        found.append(extra)
+    return found
+
+
+def package(args):
+    folder = TARGETS.get(args.target)
+    if folder is None:
+        fail(f"unknown target '{args.target}' (one of: {', '.join(TARGETS)})")
+    game_dir = TARGETS_DIR / folder
+    data_dir = game_dir / "Data"
+    if not data_dir.is_dir():
+        fail(f"{data_dir} not found; the target game is not in .targets/")
+    if args.soundfont and not args.soundfont.is_file():
+        fail(f"SoundFont {args.soundfont} not found")
+
+    executable = build_release_binary()
+
+    out_dir = Path(args.out_dir)
+    if not out_dir.is_absolute():
+        out_dir = ROOT / out_dir
+    package_dir = out_dir / args.target
+    if package_dir.is_symlink() or package_dir.is_file():
+        package_dir.unlink()
+    elif package_dir.exists():
+        shutil.rmtree(package_dir)
+    package_dir.mkdir(parents=True)
+
+    shutil.copy2(executable, package_dir / executable.name)
+    if args.link:
+        (package_dir / "Data").symlink_to(data_dir.resolve(), target_is_directory=True)
+    else:
+        shutil.copytree(data_dir, package_dir / "Data")
+    soundfonts = find_soundfonts(game_dir, args.soundfont)
+    for soundfont in soundfonts:
+        shutil.copy2(soundfont, package_dir / soundfont.name)
+
+    count, size = tree_stats(package_dir / "Data")
+    print(f"Packaged {args.target}: {package_dir}")
+    print(f"  binary:     {executable.name}")
+    print(f"  Data:       {count} files, {size / 1e6:.1f} MB"
+          f"{' (linked)' if args.link else ''}")
+    print(f"  SoundFonts: {', '.join(s.name for s in soundfonts) or 'none'}")
+
+    if not args.no_smoke:
+        smoke_check(package_dir, data_dir, args)
+    print(f"OK: {package_dir}")
+
+
+def smoke_check(package_dir, source_data, args):
+    # 1. The package holds exactly the source Data.
+    packaged, source = tree_stats(package_dir / "Data"), tree_stats(source_data)
+    if packaged != source:
+        fail(f"packaged Data differs from {source_data}: {packaged} vs {source}")
+    executable = package_dir / (BINARY_NAME + (".exe" if os.name == "nt" else ""))
+    if not executable.is_file() or not os.access(executable, os.X_OK):
+        fail(f"{executable} is missing or not executable")
+
+    # 2. The packaged Data plays headlessly with nothing missing. The window
+    # itself is not opened: the explorer drives the same engine and assets.
+    command = [
+        "cargo", "run", "--release", "-q", "-p", "wolf-host",
+        "--example", "explore_game", "--",
+        "--data-dir", package_dir / "Data",
+        "--max-ticks", str(args.max_ticks),
+    ]
+    if run(command).returncode != 0:
+        fail("smoke check failed: the packaged game does not boot cleanly")
+    print(f"Smoke check passed ({args.max_ticks} ticks, 0 missing assets)")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--target", default="sample", choices=sorted(TARGETS))
+    parser.add_argument("--out-dir", default="dist")
+    parser.add_argument("--link", action="store_true",
+                        help="symlink Data/ instead of copying it (not redistributable)")
+    parser.add_argument("--soundfont", type=Path,
+                        help="a .sf2 to bundle in addition to any beside the game")
+    parser.add_argument("--max-ticks", type=int, default=30)
+    parser.add_argument("--no-smoke", action="store_true", help="skip the smoke check")
+    package(parser.parse_args())
+
+
+if __name__ == "__main__":
+    main()

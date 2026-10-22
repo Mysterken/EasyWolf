@@ -2,7 +2,8 @@
 //! [`GameFiles`] for [`wolf_host::AssetLoader`].
 //!
 //! [`discover_data_dir`] finds a WOLF `Data` directory (CLI argument, then
-//! `EASYWOLF_DATA_DIR`, then [`DATA_DIR_CANDIDATES`]); [`load_from`] loads
+//! `EASYWOLF_DATA_DIR`, then the folder beside the executable, then
+//! [`DATA_DIR_CANDIDATES`]); [`load_from`] loads
 //! the game from it, or a synthetic one without. Loose files and the folder's
 //! `.wolf` archives are read as one tree ([`open_files`]). A data source may
 //! also be a `.wolf` archive itself, or a folder holding `Data.wolf`, with no
@@ -27,16 +28,42 @@ pub const DATA_DIR_CANDIDATES: [&str; 6] = [
     "../wolf-parsers/tests/fixtures/blank_project/Data",
 ];
 
-/// Finds a data directory: `explicit`, then [`DATA_DIR_ENV`], then
+/// Finds a data directory: `explicit`, then [`DATA_DIR_ENV`], then the game
+/// shipped beside the executable ([`beside_executable`]), then
 /// [`DATA_DIR_CANDIDATES`]. Each must contain WOLF data ([`is_data_dir`]).
 pub fn discover_data_dir(explicit: Option<&Path>) -> Option<PathBuf> {
     let env = std::env::var_os(DATA_DIR_ENV).map(PathBuf::from);
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    first_data_dir(explicit, env, exe_dir.as_deref())
+}
+
+/// [`discover_data_dir`] with explicit inputs.
+fn first_data_dir(
+    explicit: Option<&Path>,
+    env: Option<PathBuf>,
+    exe_dir: Option<&Path>,
+) -> Option<PathBuf> {
     explicit
         .map(Path::to_path_buf)
         .into_iter()
         .chain(env)
+        .chain(exe_dir.into_iter().flat_map(beside_executable))
         .chain(DATA_DIR_CANDIDATES.iter().map(PathBuf::from))
         .find(|dir| is_data_dir(dir))
+}
+
+/// Where a packaged game keeps its data next to the executable in `exe_dir`:
+/// `Data/`, else `exe_dir` itself when it holds `Data.wolf` (so the sibling
+/// `*.wolf` archives are mounted with it, see [`open_files`]). Launching the
+/// binary from its release folder then needs no argument or environment.
+fn beside_executable(exe_dir: &Path) -> impl Iterator<Item = PathBuf> {
+    let archive_folder = exe_dir
+        .join("Data.wolf")
+        .is_file()
+        .then(|| exe_dir.to_path_buf());
+    std::iter::once(exe_dir.join("Data")).chain(archive_folder)
 }
 
 /// True if `dir` is a WOLF game data source: a `Data` directory (loose
@@ -111,6 +138,41 @@ mod tests {
         assert_eq!(files.list("SystemFile"), ["SystemFile/Title.PNG"]);
         assert_eq!(files.read("SystemFile/other.png"), None);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn data_beside_the_executable_is_found_before_the_working_directory() {
+        let root = scratch_dir("beside-exe");
+        let explicit = root.join("explicit");
+        std::fs::create_dir_all(explicit.join("MapData")).unwrap();
+        let game = root.join("game");
+        std::fs::create_dir_all(game.join("Data/BasicData")).unwrap();
+
+        // No argument or environment: the Data folder beside the executable.
+        let found = first_data_dir(None, None, Some(&game));
+        assert_eq!(found, Some(game.join("Data")));
+        // The CLI argument and the environment still win.
+        assert_eq!(
+            first_data_dir(Some(&explicit), None, Some(&game)),
+            Some(explicit.clone())
+        );
+        assert_eq!(
+            first_data_dir(None, Some(explicit.clone()), Some(&game)),
+            Some(explicit)
+        );
+        // An empty executable folder falls through to the probed defaults.
+        let bare = root.join("bare");
+        std::fs::create_dir_all(&bare).unwrap();
+        assert_ne!(first_data_dir(None, None, Some(&bare)), Some(bare));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn data_wolf_beside_the_executable_mounts_its_folder() {
+        let root = scratch_dir("beside-exe-archive");
+        std::fs::write(root.join("Data.wolf"), b"archive").unwrap();
+        assert_eq!(first_data_dir(None, None, Some(&root)), Some(root.clone()));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

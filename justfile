@@ -135,6 +135,10 @@ web-sample PORT="8080": (web-serve PORT "sample")
 # Serve a Wolf game in browser (default: port 8080)
 web-mayoroba PORT="8080": (web-serve PORT "mayoroba")
 
+# Package a game into a self-contained standalone desktop release (TARGET: sample, mf, v3, mayoroba)
+package TARGET="sample" OUT="dist":
+    python3 tools/package_game.py --target {{TARGET}} --out-dir {{OUT}}
+
 # Build the desktop executable in debug mode
 build:
     cargo build --workspace

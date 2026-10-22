@@ -1,8 +1,9 @@
 //! `EasyWolf` desktop runner.
 //!
 //! Usage: `wolf-desktop [DATA_DIR]`. Without an argument the data directory
-//! comes from `EASYWOLF_DATA_DIR` or the probed defaults; missing assets are
-//! replaced by synthetic stand-ins. `EASYWOLF_GAME_STEP_UNIT=1` moves the
+//! comes from `EASYWOLF_DATA_DIR`, a `Data` folder (or `Data.wolf`) beside the
+//! executable, or the probed defaults; missing assets are replaced by
+//! synthetic stand-ins. `EASYWOLF_GAME_STEP_UNIT=1` moves the
 //! characters in the game's own unit (half tiles in the Sample Game).
 //! `EASYWOLF_RENDERER` picks the presentation backend: `wgpu`, `softbuffer`,
 //! or `auto` (the default: wgpu, falling back to softbuffer).
