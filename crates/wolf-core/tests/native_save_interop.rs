@@ -170,6 +170,41 @@ fn authentic_system_sav_loads_as_save_data() {
     assert_eq!(save.common_selves, commons);
 }
 
+/// `SaveData::from_bytes` opens a Woditor v3.733 save and keeps
+/// the variables `NativeSave` reads.
+#[test]
+fn authentic_v3_system_sav_loads_as_save_data() {
+    let Some(file) = wolf_game_save("System.sav") else {
+        return;
+    };
+    assert_eq!(file[6], 0x55, "a v3 container");
+    let save = SaveData::from_bytes(&file).expect("loads v3 System.sav into SaveData");
+    let native = NativeSave::parse(&file).unwrap();
+    let (variables, commons) = native.parse_variables().unwrap();
+    assert_eq!(save.variables, variables);
+    assert_eq!(save.common_selves, commons);
+}
+
+/// An engine snapshot sealed in a v3 container loads back unchanged.
+#[test]
+fn engine_snapshot_in_a_v3_container_roundtrips() {
+    let mut data = SaveData::default();
+    data.variables.globals.insert(3, -9);
+    data.variables.strings.insert(1, "Alma".into());
+    data.party.insert(1, "CharaChip/hero.png");
+    data.map_id = 12;
+    data.position = (4, 9);
+    data.direction = 8;
+    data.bgm_number = Some(2);
+    data.bgm_file = "BGM/town.mid".into();
+    let snapshot = NativeSaveCipher::decrypt_v2_payload(&data.to_bytes()).unwrap();
+    assert!(snapshot.starts_with(b"EWSAVE\0\x01"));
+
+    let bytes = NativeSaveCipher::encrypt_v3(&snapshot, *b"EWS", 9, 2, 7);
+    assert_eq!((bytes[6], bytes[8]), (0x55, 0x03), "v3 flag and mode");
+    assert_eq!(SaveData::from_bytes(&bytes), Some(data));
+}
+
 #[test]
 fn authentic_gameplay_save_variables_parse() {
     let Some(file) = save_data_01() else {

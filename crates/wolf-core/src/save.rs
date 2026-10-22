@@ -714,14 +714,18 @@ impl SaveData {
         out.0
     }
 
-    /// The save `bytes` hold: an unencrypted snapshot, a v2 container
+    /// The save `bytes` hold: an unencrypted snapshot, a v2 or v3 container
     /// holding one, or a Game.exe save, of which the variables are kept.
     /// `None` for anything else, or a save cut short.
     pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
         if bytes.starts_with(MAGIC) {
             return Self::from_snapshot(bytes);
         }
-        let payload = NativeSaveCipher::decrypt_v2_payload(bytes).ok()?;
+        let payload = if bytes.get(6) == Some(&V3_FLAG) {
+            NativeSaveCipher::decrypt_v3_payload(bytes).ok()?
+        } else {
+            NativeSaveCipher::decrypt_v2_payload(bytes).ok()?
+        };
         if payload.starts_with(MAGIC) {
             return Self::from_snapshot(&payload);
         }
