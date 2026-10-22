@@ -865,6 +865,17 @@ const CURSOR_MAX_MARGIN: i32 = 4;
 /// Pixels the cursor reaches above and below its row, fixed in
 /// presentation pixels like [`CURSOR_MAX_MARGIN`].
 const CURSOR_OVERHANG: i32 = 3;
+/// The legacy (below 2.30) choice window's frame around its text, in all, per
+/// axis, before the presentation scale.
+const LEGACY_FRAME: u32 = 26;
+/// How far inside the legacy window's right edge its cursor bar ends.
+const LEGACY_BAR_RIGHT: i32 = 9;
+
+/// `n * tile / 10` in integer arithmetic: the legacy window's tile-size
+/// fractions (`4 T / 10` is 12 at tile 32).
+fn legacy_tenths(tile: i32, n: i32) -> i32 {
+    n.saturating_mul(tile) / 10
+}
 
 /// The system variables and game settings that place the choice window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -884,6 +895,9 @@ pub struct ChoicePlacement {
     /// System variable 159 "Choice Separation": the gap between option
     /// rows, which replaces the message line spacing.
     pub separation: i32,
+    /// The tile size when the game's data version is below 2.30: Game.exe
+    /// then sizes and draws the window from it and ignores the margins. `None` from 2.30 on.
+    pub legacy_tile: Option<i32>,
 }
 
 impl ChoicePlacement {
@@ -912,6 +926,7 @@ impl ChoicePlacement {
                 self.margin.1.saturating_mul(scale),
             ),
             separation: self.separation.saturating_mul(scale),
+            legacy_tile: self.legacy_tile,
         }
     }
 }
@@ -921,7 +936,13 @@ impl ChoicePlacement {
 /// The text block is `W` x `H` (the options in the built-in font, rows a font
 /// size plus Sys 159 apart). Its left is `X = Sys 3 - W / 2` and its top
 /// `Y = Sys 4` (-1: the center point less `W / 2`, `H / 2`).
-/// The window is `(X - Sys 26, Y)`, `W + 2 Sys 26` x `H + 2 Sys 27`, the text drawn at `(X, Y + Sys 27)`. Below 2.30 Game.exe sizes the window from the tile size, not reproduced.
+/// The window is `(X - Sys 26, Y)`, `W + 2 Sys 26` x `H + 2 Sys 27`, the text drawn at `(X, Y + Sys 27)`.
+///
+/// Below 2.30 (`ChoicePlacement::legacy_tile`) the window is `W` =
+/// the text's width + 26 by `H` = the last row's top + its height + 26, at `X = Sys 3 - W / 2` (-1: `10 T - W / 2`, from the
+/// center) and `Y = Sys 4` (-1: the center less `H / 2`), the text at `(X +
+/// 4 T / 10 + 2, Y + 4 T / 10 + 2)`; the margins play no part.
+/// Its cursor bar is [`Self::cursor_box`]'s legacy branch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChoiceLayout {
     /// The window: left, top, width, height.
@@ -940,6 +961,8 @@ pub struct ChoiceLayout {
     row_places: Vec<(Align, u32)>,
     /// Left margin as placed: Sys 26.
     margin_x: i32,
+    /// The tile size and presentation scale of a window sized below 2.30.
+    legacy: Option<(i32, i32)>,
     /// Distance between rows, and the height of the text on them.
     row_pitch: i32,
     text_height: u32,
@@ -974,8 +997,14 @@ impl ChoiceLayout {
         scale: u32,
     ) -> Option<Self> {
         let (margin_x, margin_y) = placement.margin;
-        let frame_x = 2 * margin_x.max(0).unsigned_abs();
-        let frame_y = 2 * margin_y.max(0).unsigned_abs();
+        let legacy_frame = LEGACY_FRAME.saturating_mul(scale.max(1));
+        let (frame_x, frame_y) = match placement.legacy_tile {
+            Some(_) => (legacy_frame, legacy_frame),
+            None => (
+                2 * margin_x.max(0).unsigned_abs(),
+                2 * margin_y.max(0).unsigned_abs(),
+            ),
+        };
         let max_width = screen_width.checked_sub(frame_x)?;
         // Rows of the base size, Sys 159 apart: n rows are n pitches less
         // the gap after the last one.
@@ -1013,31 +1042,66 @@ impl ChoiceLayout {
             .collect();
         let height = (shown * pitch).saturating_sub(spacing);
         let (w, h) = (to_i32(width), to_i32(height));
-        let left = match placement.x {
-            -1 => placement.center.0,
-            x => x,
-        }
-        .wrapping_sub(w / 2);
-        let top = match placement.y {
-            -1 => placement.center.1.wrapping_sub(h / 2),
-            y => y,
-        };
         let size = |text: i32, margin: i32| {
             u32::try_from(text.saturating_add(margin.saturating_mul(2))).unwrap_or(0)
         };
+        let (window, text) = match placement.legacy_tile {
+            Some(tile) => {
+                // the window is the text and the
+                // frame, placed by its own width and height.
+                let (full_w, full_h) = (
+                    w.saturating_add(to_i32(legacy_frame)),
+                    h.saturating_add(to_i32(legacy_frame)),
+                );
+                let left = match placement.x {
+                    -1 => placement.center.0,
+                    x => x,
+                }
+                .wrapping_sub(full_w / 2);
+                let top = match placement.y {
+                    -1 => placement.center.1.wrapping_sub(full_h / 2),
+                    y => y,
+                };
+                let inset = legacy_tenths(tile, 4)
+                    .saturating_add(2)
+                    .saturating_mul(to_i32(scale.max(1)));
+                (
+                    (left, top, size(full_w, 0), size(full_h, 0)),
+                    (left.wrapping_add(inset), top.wrapping_add(inset)),
+                )
+            }
+            None => {
+                let left = match placement.x {
+                    -1 => placement.center.0,
+                    x => x,
+                }
+                .wrapping_sub(w / 2);
+                let top = match placement.y {
+                    -1 => placement.center.1.wrapping_sub(h / 2),
+                    y => y,
+                };
+                (
+                    (
+                        left.wrapping_sub(margin_x),
+                        top,
+                        size(w, margin_x),
+                        size(h, margin_y),
+                    ),
+                    (left, top.wrapping_add(margin_y)),
+                )
+            }
+        };
         Some(Self {
-            window: (
-                left.wrapping_sub(margin_x),
-                top,
-                size(w, margin_x),
-                size(h, margin_y),
-            ),
-            text: (left, top.wrapping_add(margin_y)),
+            window,
+            text,
             text_width: width,
             first,
             rows,
             row_places,
             margin_x,
+            legacy: placement
+                .legacy_tile
+                .map(|tile| (tile, to_i32(scale.max(1)))),
             row_pitch: to_i32(pitch),
             text_height: cell,
         })
@@ -1062,6 +1126,9 @@ impl ChoiceLayout {
     /// the text by `min(Sys 26, 4)` on each side, and 3 pixels above and
     /// below the row.
     pub fn cursor_box(&self, row: usize) -> ((i32, i32), (u32, u32)) {
+        if let Some((tile, scale)) = self.legacy {
+            return self.legacy_cursor_box(row, tile, scale);
+        }
         let margin = self.margin_x.min(CURSOR_MAX_MARGIN);
         let overhang = CURSOR_OVERHANG;
         let row_top = self
@@ -1076,6 +1143,43 @@ impl ChoiceLayout {
             (
                 u32::try_from(width).unwrap_or(0),
                 self.text_height + 2 * overhang.unsigned_abs(),
+            ),
+        )
+    }
+}
+
+impl ChoiceLayout {
+    /// The cursor bar of a window sized below 2.30, for
+    /// tile size `tile` on a screen `scale` times the logical one, with `T`
+    /// the tile size and `sz` 2 for 40, 1 for 32, else 0:
+    /// - left `X + 2 T / 10 + 4 T / 10 - 8`;
+    /// - right `X + W - 9` (the measured a v2.x Wolf game bar; the trace's formula
+    ///   `X + W - 4 T / 10 - 9` gives 12 pixels less at tile 32);
+    /// - top `Y + rowTop + 4 T / 10`, one more when `sz` is 0;
+    /// - bottom `Y + rowTop + rowH + 4 T / 10 + 3`.
+    fn legacy_cursor_box(&self, row: usize, tile: i32, scale: i32) -> ((i32, i32), (u32, u32)) {
+        let (x, y, width, _) = self.window;
+        let at = |n: i32| n.saturating_mul(scale);
+        let inset = legacy_tenths(tile, 4);
+        let row_top = self
+            .row_pitch
+            .saturating_mul(i32::try_from(row).unwrap_or(i32::MAX));
+        let left = x.saturating_add(at(legacy_tenths(tile, 2) + inset - 8));
+        let right = x
+            .saturating_add(to_i32(width))
+            .saturating_sub(at(LEGACY_BAR_RIGHT));
+        let top = y
+            .saturating_add(row_top)
+            .saturating_add(at(inset + i32::from(tile != 32 && tile != 40)));
+        let bottom = y
+            .saturating_add(row_top)
+            .saturating_add(to_i32(self.text_height))
+            .saturating_add(at(inset + 3));
+        (
+            (left, top),
+            (
+                u32::try_from(right.saturating_sub(left)).unwrap_or(0),
+                u32::try_from(bottom.saturating_sub(top)).unwrap_or(0),
             ),
         )
     }
@@ -1874,6 +1978,7 @@ mod tests {
         center: (160, 48),
         margin: (8, 8),
         separation: 2,
+        legacy_tile: None,
     };
 
     #[test]
@@ -1908,6 +2013,111 @@ mod tests {
         let layout = ChoiceLayout::new(&bitmap(), (320, 240), &innkeeper, 0, tight).unwrap();
         assert_eq!(layout.window, (108, 39, 104, 18));
         assert_eq!(layout.cursor_box(0), ((108, 36), (104, 14)));
+    }
+
+    /// a v2.x Wolf game's placement (data version 2.08): text centered on 310,
+    /// window top 360, rows 29 apart; the 8-pixel test font stands in for
+    /// its 20-pixel one.
+    const LEGACY_PLACEMENT: ChoicePlacement = ChoicePlacement {
+        x: 310,
+        y: 360,
+        center: (320, 170),
+        margin: (-999, -999),
+        separation: 21,
+        legacy_tile: Some(32),
+    };
+
+    #[test]
+    fn legacy_choice_windows_are_sized_and_placed_from_the_tile_size() {
+        // Two rows of 15 characters: 120 px of text. W = 120 + 26,
+        // H = 29 + 8 + 26; X = Sys 3 - W / 2, Y = Sys 4, the
+        // text at (X + 14, Y + 14) for tile 32.
+        let rows = options(&["View the prolog", "Skip the prolog"]);
+        let layout = ChoiceLayout::new(&bitmap(), (640, 480), &rows, 0, LEGACY_PLACEMENT).unwrap();
+        assert_eq!(layout.window, (237, 360, 146, 63));
+        assert_eq!(layout.text, (251, 374));
+        assert_eq!(layout.row_pitch, 29, "the second row's text is at y 403");
+        // The same window ignores the margin system variables.
+        let margins = ChoicePlacement {
+            margin: (8, 8),
+            ..LEGACY_PLACEMENT
+        };
+        let same = ChoiceLayout::new(&bitmap(), (640, 480), &rows, 0, margins).unwrap();
+        assert_eq!(same.window, layout.window);
+        // Sys 3 and 4 at -1 center it: X = 10 T - W / 2, Y = 170 - H / 2.
+        let centered = ChoicePlacement {
+            x: -1,
+            y: -1,
+            ..LEGACY_PLACEMENT
+        };
+        let layout = ChoiceLayout::new(&bitmap(), (640, 480), &rows, 0, centered).unwrap();
+        assert_eq!(layout.window, (247, 139, 146, 63));
+    }
+
+    #[test]
+    fn legacy_choice_cursor_bar_follows_the_tile_size() {
+        let rows = options(&["View the prolog", "Skip the prolog"]);
+        let bar = |tile, row| {
+            let placement = ChoicePlacement {
+                legacy_tile: Some(tile),
+                ..LEGACY_PLACEMENT
+            };
+            ChoiceLayout::new(&bitmap(), (640, 480), &rows, 0, placement)
+                .unwrap()
+                .cursor_box(row)
+        };
+        // Tile 32, window (237, 360, 146, 63): left X + 10, right X + W - 9,
+        // top Y + rowTop + 12, bottom Y + rowTop + rowH + 15.
+        assert_eq!(bar(32, 0), ((247, 372), (127, 11)));
+        assert_eq!(bar(32, 1), ((247, 401), (127, 11)));
+        // Tile 40 shifts the top by 16 and the left by 16 instead.
+        let wide = ChoicePlacement {
+            legacy_tile: Some(40),
+            ..LEGACY_PLACEMENT
+        };
+        let layout = ChoiceLayout::new(&bitmap(), (640, 480), &rows, 0, wide).unwrap();
+        assert_eq!(layout.text, (237 + 18, 360 + 18));
+        let ((left, top), (_, height)) = layout.cursor_box(0);
+        assert_eq!((left - layout.window.0, top - layout.window.1), (16, 16));
+        assert_eq!(height, 8 + 16 + 3 - 16);
+        // Tile 16 is the one size whose top takes one pixel more.
+        let small = ChoicePlacement {
+            legacy_tile: Some(16),
+            ..LEGACY_PLACEMENT
+        };
+        let layout = ChoiceLayout::new(&bitmap(), (640, 480), &rows, 0, small).unwrap();
+        let ((_, top), (_, height)) = layout.cursor_box(0);
+        assert_eq!(top - layout.window.1, 64 / 10 + 1);
+        assert_eq!(
+            height,
+            u32::try_from(8 + 64 / 10 + 3 - (64 / 10 + 1)).unwrap()
+        );
+    }
+
+    #[test]
+    fn legacy_choices_draw_the_cursor_over_the_bar() {
+        let mut fb = FrameBuffer::new(640, 480);
+        let rows = options(&["View the prolog", "Skip the prolog"]);
+        let images = no_images();
+        let style = plain_style(&images);
+        render_choices(
+            &mut fb,
+            &rows,
+            1,
+            LEGACY_PLACEMENT,
+            style,
+            ChoiceLook::default(),
+        );
+        // The window starts at (237, 360); row 1's bar is (247, 401) to
+        // (373, 411) inclusive and the row above has none.
+        let fill = WINDOW_FILL.blend_over(Color::BLACK);
+        let highlight = CHOICE_HIGHLIGHT.blend_over(fill);
+        assert_eq!(fb.get_pixel(237, 360), Some(WINDOW_OUTER));
+        assert_eq!(fb.get_pixel(247, 401), Some(highlight));
+        assert_eq!(fb.get_pixel(373, 411), Some(highlight));
+        assert_eq!(fb.get_pixel(246, 401), Some(fill));
+        assert_eq!(fb.get_pixel(374, 401), Some(fill));
+        assert_eq!(fb.get_pixel(247, 372), Some(fill), "row 0 is not marked");
     }
 
     #[test]
@@ -2368,6 +2578,7 @@ mod tests {
             center: (160, 120),
             margin: (8, 6),
             separation: 5,
+            legacy_tile: Some(32),
         }
         .scaled(2);
         assert_eq!(
@@ -2378,6 +2589,7 @@ mod tests {
                 center: (320, 240),
                 margin: (16, 12),
                 separation: 10,
+                legacy_tile: Some(32),
             }
         );
         let icon = ContinueIconPlacement {
@@ -2632,6 +2844,7 @@ mod tests {
             center: (160, 120),
             margin: (0, 0),
             separation: 2,
+            legacy_tile: None,
         };
         let layout =
             ChoiceLayout::new(&fonts, (320, 240), &options(&["mm", "iiii"]), 0, placement).unwrap();
