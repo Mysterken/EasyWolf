@@ -69,6 +69,19 @@ impl NativeSaveCipher {
     /// (bytes 0, 3, 9) decrypt `data[20..]`, whose byte sum must equal
     /// header byte 2 and whose first byte must be the delimiter `0x19`.
     pub fn decrypt_v2(data: &[u8]) -> Result<Vec<u8>, SaveCipherError> {
+        let payload = Self::decrypt_v2_payload(data)?;
+        match payload.first() {
+            Some(&RECORD_DELIMITER) => Ok(payload),
+            found => Err(SaveCipherError::InvalidDelimiter {
+                found: found.copied(),
+            }),
+        }
+    }
+
+    /// [`Self::decrypt_v2`] without the delimiter check: the container's
+    /// payload is whatever was encrypted, so a save the engine wrote itself
+    /// opens too.
+    pub fn decrypt_v2_payload(data: &[u8]) -> Result<Vec<u8>, SaveCipherError> {
         let (header, body) = data
             .split_at_checked(NATIVE_HEADER_LEN)
             .ok_or(SaveCipherError::TooShort { len: data.len() })?;
@@ -85,12 +98,7 @@ impl NativeSaveCipher {
                 actual,
             });
         }
-        match payload.first() {
-            Some(&RECORD_DELIMITER) => Ok(payload),
-            found => Err(SaveCipherError::InvalidDelimiter {
-                found: found.copied(),
-            }),
-        }
+        Ok(payload)
     }
 
     /// The v2 save holding `payload`: the header (keys at bytes 0, 3, 9,
