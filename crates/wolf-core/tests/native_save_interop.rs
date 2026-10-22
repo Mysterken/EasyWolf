@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use pretty_assertions::assert_eq;
-use wolf_core::save::{NativeSave, SYSTEM_SAVE_READ_CHECK};
+use wolf_core::save::{NativeContainer, NativeSave, SYSTEM_SAVE_READ_CHECK};
 use wolf_core::{MemorySaves, SaveData, SaveFiles, Saves};
 use wolf_parsers::save_cipher::{NATIVE_HEADER_LEN, NativeSaveCipher};
 
@@ -193,4 +193,59 @@ fn authentic_gameplay_save_variables_parse() {
     );
     let (_, saves) = saves_with_system_sav(&file);
     assert_eq!(saves.int(0, SYSTEM_PATH, 2_000_800), 13);
+}
+
+fn wolf_game_save(name: &str) -> Option<Vec<u8>> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../.targets/wolf_game/Save")
+        .join(name);
+    let bytes = std::fs::read(&path).ok();
+    if bytes.is_none() {
+        eprintln!("skipped: {} not found", path.display());
+    }
+    bytes
+}
+
+/// The Woditor v3.733 saves open through `NativeSave::parse`, and
+/// rewriting one gives a v3 container that opens to the same save.
+#[test]
+fn authentic_v3_saves_parse_and_rewrite() {
+    for name in ["System.sav", "SaveData01.sav"] {
+        let Some(file) = wolf_game_save(name) else {
+            continue;
+        };
+        let native = NativeSave::parse(&file).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(native.header.version_magic, 0x00A0, "{name}");
+        assert_eq!(
+            native.container,
+            NativeContainer::V3 {
+                salt: file[9],
+                byte11: file[11],
+                byte14: file[14]
+            },
+            "{name}"
+        );
+        assert_eq!(native.keys, [file[0], file[1], file[5]], "{name}");
+
+        let rewritten = native.to_bytes();
+        assert_eq!((rewritten[6], rewritten[8]), (0x55, 0x03), "{name}");
+        assert_eq!(NativeSave::parse(&rewritten).unwrap(), native, "{name}");
+    }
+}
+
+#[test]
+fn a_v3_save_built_in_memory_roundtrips() {
+    let (header, _) = wolf_parsers::save_cipher::SaveHeaderRecord::parse(&[
+        0x19, 0x03, 0x00, b'A', b'B', 0, 0xA0, 0x00,
+    ])
+    .unwrap();
+    let state: Vec<u8> = (0..=255u8).cycle().take(900).collect();
+    let native = NativeSave::new(header, state, [3, 1, 4]).with_container(NativeContainer::V3 {
+        salt: 9,
+        byte11: 2,
+        byte14: 7,
+    });
+    let bytes = native.to_bytes();
+    assert_eq!((bytes[6], bytes[8], bytes[9]), (0x55, 0x03, 9));
+    assert_eq!(NativeSave::parse(&bytes).unwrap(), native);
 }

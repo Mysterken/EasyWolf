@@ -5,8 +5,10 @@
 //! bytes 0, 3 and 9) obfuscate. Header byte 2 holds the sum of
 //! the plaintext payload modulo 256, and the plaintext starts with the
 //! record delimiter `0x19`, a length-prefixed title, and a version magic.
-//! v3.x containers (flag `0x55`) use a 16-bit checksum over the
-//! uncompressed payload instead; only that checksum is implemented here.
+//! v3.x containers (flag `0x55`) hold an LZ4 block behind two sizes.
+//! Everything after the header is masked by a 128-byte `MT19937` table seeded
+//! from header bytes 0, 1 and 5, two 20-byte spans are swapped, and a 16-bit
+//! checksum over the uncompressed payload replaces the byte sum.
 
 use thiserror::Error;
 
@@ -18,6 +20,24 @@ pub const NATIVE_HEADER_LEN: usize = 20;
 
 /// First byte of the decrypted payload.
 pub const RECORD_DELIMITER: u8 = 0x19;
+
+/// Header byte 6 of a v3 container.
+const V3_FLAG: u8 = 0x55;
+
+/// Header byte 8 of the v3 container whose payload is one LZ4 block.
+const V3_LZ4_MODE: u8 = 0x03;
+
+/// The most an LZ4 block can expand, per compressed byte.
+const LZ4_MAX_EXPANSION: usize = 255;
+
+/// Length of each span the v3 block permutation swaps.
+const V3_SWAP_LEN: usize = 20;
+
+/// Bytes the v3 keystream table repeats over.
+const V3_TABLE_LEN: usize = 128;
+
+/// The two sizes in front of the v3 LZ4 block.
+const V3_SIZES_LEN: usize = 8;
 
 /// The MSVC CRT `rand` generator (`srand(seed)` then `rand()`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,16 +67,106 @@ impl MsvcLcg {
     }
 }
 
+/// The 32-bit Mersenne Twister (MT19937) behind the v3 keystream.
+#[derive(Debug, Clone)]
+pub struct Mt19937 {
+    state: [u32; Self::N],
+    index: usize,
+}
+
+impl Mt19937 {
+    const N: usize = 624;
+    const M: usize = 397;
+
+    pub fn new(seed: u32) -> Self {
+        let mut state = [seed; Self::N];
+        for (i, n) in (1..Self::N).zip(1u32..) {
+            let prev = state[i - 1];
+            state[i] = 1_812_433_253u32
+                .wrapping_mul(prev ^ (prev >> 30))
+                .wrapping_add(n);
+        }
+        Self {
+            state,
+            index: Self::N,
+        }
+    }
+
+    fn twist(&mut self) {
+        for i in 0..Self::N {
+            let y = (self.state[i] & 0x8000_0000) | (self.state[(i + 1) % Self::N] & 0x7fff_ffff);
+            let mut next = self.state[(i + Self::M) % Self::N] ^ (y >> 1);
+            if y & 1 != 0 {
+                next ^= 0x9908_b0df;
+            }
+            self.state[i] = next;
+        }
+        self.index = 0;
+    }
+
+    pub fn next_u32(&mut self) -> u32 {
+        if self.index >= Self::N {
+            self.twist();
+        }
+        let mut y = self.state[self.index];
+        self.index += 1;
+        y ^= y >> 11;
+        y ^= (y << 7) & 0x9d2c_5680;
+        y ^= (y << 15) & 0xefc6_0000;
+        y ^ (y >> 18)
+    }
+}
+
+/// The 128-byte table the v3 keystream XOR repeats, from header bytes
+/// 0, 1 and 5.
+fn v3_table(keys: [u8; 3]) -> [u8; V3_TABLE_LEN] {
+    let seed = u32::from(keys[0]) << 16 | u32::from(keys[1]) << 8 | u32::from(keys[2]);
+    let seed = seed ^ (seed << 13);
+    let seed = seed ^ (seed >> 17);
+    let seed = seed ^ (seed << 5);
+    let mut mt = Mt19937::new(seed);
+    std::array::from_fn(|_| (mt.next_u32() & 0xff) as u8)
+}
+
+/// XORs `data[20..]` with the keystream table, indexed by file offset.
+fn v3_xor(data: &mut [u8], keys: [u8; 3]) {
+    let table = v3_table(keys);
+    for (i, byte) in data.iter_mut().enumerate().skip(NATIVE_HEADER_LEN) {
+        *byte ^= table[i % V3_TABLE_LEN];
+    }
+}
+
+/// Swaps the two 20-byte spans header bytes 11 and 14 select.
+/// It is its own inverse. A file too short to hold both spans is left as is.
+fn v3_swap(data: &mut [u8]) {
+    let (Some(&b11), Some(&b14)) = (data.get(11), data.get(14)) else {
+        return;
+    };
+    let first = usize::from(b11) % 30 + NATIVE_HEADER_LEN;
+    let second = usize::from(b14) % 40 + 80;
+    if data.len() < second + V3_SWAP_LEN {
+        return;
+    }
+    let (head, tail) = data.split_at_mut(second);
+    head[first..first + V3_SWAP_LEN].swap_with_slice(&mut tail[..V3_SWAP_LEN]);
+}
+
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum SaveCipherError {
     #[error("native save is {len} bytes, shorter than its {NATIVE_HEADER_LEN}-byte header")]
     TooShort { len: usize },
-    #[error("not a v2 save container (flag {flag:#04x}, mode {mode:#04x})")]
+    #[error("not a supported save container (flag {flag:#04x}, mode {mode:#04x})")]
     UnsupportedFormat { flag: u8, mode: u8 },
     #[error("payload checksum {actual:#04x} does not match the header's {expected:#04x}")]
     InvalidChecksum { expected: u8, actual: u8 },
+    #[error("payload checksum {actual:#06x} does not match the header's {expected:#06x}")]
+    InvalidV3Checksum { expected: u16, actual: u16 },
+    #[error("the compressed payload does not expand to its stated size")]
+    Decompression,
     #[error("payload starts with {found:02x?} instead of the delimiter 0x19")]
     InvalidDelimiter { found: Option<u8> },
+    #[error("the compressed block is followed by {extra} unaccounted bytes")]
+    TrailingData { extra: usize },
     #[error("header record is cut short")]
     Truncated,
 }
@@ -99,6 +209,95 @@ impl NativeSaveCipher {
             });
         }
         Ok(payload)
+    }
+
+    /// The plaintext payload of the v3 save `data`: flag `0x55`
+    /// and mode 3. The two spans are swapped back and `data[20..]` is masked
+    /// with the keystream table, which leaves the decompressed size,
+    /// the compressed size (little-endian `u32`s) and an LZ4 block. The
+    /// expanded payload must match the 16-bit checksum and start with the
+    /// delimiter `0x19`.
+    pub fn decrypt_v3(data: &[u8]) -> Result<Vec<u8>, SaveCipherError> {
+        let header: &[u8; NATIVE_HEADER_LEN] = data
+            .get(..NATIVE_HEADER_LEN)
+            .and_then(|header| header.try_into().ok())
+            .ok_or(SaveCipherError::TooShort { len: data.len() })?;
+        let (flag, mode) = (header[6], header[8]);
+        if flag != V3_FLAG || mode != V3_LZ4_MODE {
+            return Err(SaveCipherError::UnsupportedFormat { flag, mode });
+        }
+        let mut data = data.to_vec();
+        v3_swap(&mut data);
+        v3_xor(&mut data, [header[0], header[1], header[5]]);
+        let body = &data[NATIVE_HEADER_LEN..];
+        let sizes = body.get(..V3_SIZES_LEN).ok_or(SaveCipherError::Truncated)?;
+        let word = |at: usize| {
+            usize::try_from(u32::from_le_bytes(sizes[at..at + 4].try_into().unwrap()))
+                .unwrap_or(usize::MAX)
+        };
+        let (decompressed_len, compressed_len) = (word(0), word(4));
+        let block = &body[V3_SIZES_LEN..];
+        if compressed_len > block.len() {
+            return Err(SaveCipherError::Truncated);
+        }
+        if compressed_len < block.len() {
+            return Err(SaveCipherError::TrailingData {
+                extra: block.len() - compressed_len,
+            });
+        }
+        // An LZ4 block expands at most 255-fold; a larger claim is corrupt
+        // and must not size an allocation.
+        if decompressed_len > compressed_len.saturating_mul(LZ4_MAX_EXPANSION) {
+            return Err(SaveCipherError::Decompression);
+        }
+        let payload = lz4_flex::block::decompress(block, decompressed_len)
+            .map_err(|_| SaveCipherError::Decompression)?;
+        if !Self::verify_v3_checksum(header, &payload) {
+            return Err(SaveCipherError::InvalidV3Checksum {
+                expected: u16::from(header[4]) << 8 | u16::from(header[7]),
+                actual: Self::v3_checksum(header[9], &payload),
+            });
+        }
+        match payload.first() {
+            Some(&RECORD_DELIMITER) => Ok(payload),
+            found => Err(SaveCipherError::InvalidDelimiter {
+                found: found.copied(),
+            }),
+        }
+    }
+
+    /// The v3 save holding `payload`: the LZ4 block behind its two sizes,
+    /// behind a header with `keys` at bytes 0, 1 and 5, the checksum salted
+    /// by `salt` (byte 9) at 4 and 7, and `byte11` / `byte14` choosing the
+    /// swapped spans. The rest of the header is zero; Game.exe fills it with
+    /// noise it never reads.
+    pub fn encrypt_v3(payload: &[u8], keys: [u8; 3], salt: u8, byte11: u8, byte14: u8) -> Vec<u8> {
+        let mut header = [0u8; NATIVE_HEADER_LEN];
+        header[0] = keys[0];
+        header[1] = keys[1];
+        header[5] = keys[2];
+        header[6] = V3_FLAG;
+        header[8] = V3_LZ4_MODE;
+        header[9] = salt;
+        header[11] = byte11;
+        header[14] = byte14;
+        [header[4], header[7]] = Self::v3_checksum(salt, payload).to_be_bytes();
+        let compressed = lz4_flex::block::compress(payload);
+        let mut envelope = Vec::with_capacity(V3_SIZES_LEN + compressed.len());
+        let size = |bytes: &[u8]| u32::try_from(bytes.len()).expect("a save fits a 32-bit size");
+        envelope.extend_from_slice(&size(payload).to_le_bytes());
+        envelope.extend_from_slice(&size(&compressed).to_le_bytes());
+        envelope.extend_from_slice(&compressed);
+        Self::seal_v3(&header, &envelope)
+    }
+
+    /// `header` and the unencrypted `envelope` (the sizes and the block) as
+    /// a file: the keystream XOR, then the span swap.
+    pub fn seal_v3(header: &[u8; NATIVE_HEADER_LEN], envelope: &[u8]) -> Vec<u8> {
+        let mut out = [header.as_slice(), envelope].concat();
+        v3_xor(&mut out, [header[0], header[1], header[5]]);
+        v3_swap(&mut out);
+        out
     }
 
     /// The v2 save holding `payload`: the header (keys at bytes 0, 3, 9,
@@ -193,6 +392,32 @@ mod tests {
         decrypt_dat_payload(&mut data, [3, 200, 77]);
         assert_ne!(data, original);
         decrypt_dat_payload(&mut data, [3, 200, 77]);
+        assert_eq!(data, original);
+    }
+
+    #[test]
+    fn mt19937_matches_the_reference_sequence() {
+        // The reference outputs for init_genrand(5489).
+        let mut mt = Mt19937::new(5489);
+        assert_eq!(mt.next_u32(), 3_499_211_612);
+        assert_eq!(mt.next_u32(), 581_869_302);
+        assert_eq!(mt.next_u32(), 3_890_346_734);
+        // 10000th output, past the first twist.
+        let mut mt = Mt19937::new(5489);
+        assert_eq!(
+            (0..10_000).map(|_| mt.next_u32()).last(),
+            Some(4_123_659_995)
+        );
+    }
+
+    #[test]
+    fn the_span_swap_is_an_involution_that_spares_the_header() {
+        let original: Vec<u8> = (0..=255u8).cycle().take(300).collect();
+        let mut data = original.clone();
+        v3_swap(&mut data);
+        assert_ne!(data, original);
+        assert_eq!(data[..NATIVE_HEADER_LEN], original[..NATIVE_HEADER_LEN]);
+        v3_swap(&mut data);
         assert_eq!(data, original);
     }
 }

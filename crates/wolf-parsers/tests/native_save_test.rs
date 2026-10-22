@@ -181,3 +181,168 @@ fn v3_checksum_follows_the_salt_mode() {
         &payload
     ));
 }
+
+const V3_BYTE11: u8 = 15;
+const V3_BYTE14: u8 = 95;
+
+/// A v3 container (flag 0x55, mode 3) holding `payload`.
+fn synthetic_v3(payload: &[u8], keys: [u8; 3], salt: u8) -> Vec<u8> {
+    NativeSaveCipher::encrypt_v3(payload, keys, salt, V3_BYTE11, V3_BYTE14)
+}
+
+#[test]
+fn decrypt_v3_restores_the_compressed_payload() {
+    let payload = synthetic_payload();
+    for salt in [6, 0x1C, 5] {
+        let file = synthetic_v3(&payload, [0x12, 0xAB, 0xFF], salt);
+        assert_eq!(
+            NativeSaveCipher::decrypt_v3(&file).unwrap(),
+            payload,
+            "salt {salt}"
+        );
+    }
+}
+
+#[test]
+fn decrypt_v3_rejects_what_is_not_a_mode_3_container() {
+    let file = synthetic_v3(&synthetic_payload(), [1, 2, 3], 6);
+    assert_eq!(
+        NativeSaveCipher::decrypt_v3(&file[..19]),
+        Err(SaveCipherError::TooShort { len: 19 })
+    );
+    let mut v2 = file.clone();
+    v2[6] = 0;
+    assert_eq!(
+        NativeSaveCipher::decrypt_v3(&v2),
+        Err(SaveCipherError::UnsupportedFormat { flag: 0, mode: 3 })
+    );
+    let mut other_mode = file;
+    other_mode[8] = 0xFF;
+    assert_eq!(
+        NativeSaveCipher::decrypt_v3(&other_mode),
+        Err(SaveCipherError::UnsupportedFormat {
+            flag: 0x55,
+            mode: 0xFF
+        })
+    );
+}
+
+#[test]
+fn decrypt_v3_checks_the_checksum_the_delimiter_and_the_sizes() {
+    let payload = synthetic_payload();
+    let mut file = synthetic_v3(&payload, [4, 5, 6], 6);
+    file[7] ^= 1;
+    assert!(matches!(
+        NativeSaveCipher::decrypt_v3(&file),
+        Err(SaveCipherError::InvalidV3Checksum { .. })
+    ));
+
+    let mut bad_delimiter = payload.clone();
+    bad_delimiter[0] = 0x18;
+    assert_eq!(
+        NativeSaveCipher::decrypt_v3(&synthetic_v3(&bad_delimiter, [4, 5, 6], 6)),
+        Err(SaveCipherError::InvalidDelimiter { found: Some(0x18) })
+    );
+
+    // A compressed size past the end of the file, and a decompressed size
+    // that no LZ4 block of that length could expand to.
+    let mut cut = synthetic_v3(&payload, [4, 5, 6], 6);
+    cut.truncate(NATIVE_HEADER_LEN + 12);
+    assert_eq!(
+        NativeSaveCipher::decrypt_v3(&cut),
+        Err(SaveCipherError::Truncated)
+    );
+    let mut envelope = u32::MAX.to_le_bytes().to_vec();
+    envelope.extend_from_slice(&4u32.to_le_bytes());
+    envelope.extend_from_slice(&[0; 4]);
+    let header = synthetic_v3(&payload, [4, 5, 6], 6);
+    let huge =
+        NativeSaveCipher::seal_v3(header[..NATIVE_HEADER_LEN].try_into().unwrap(), &envelope);
+    assert_eq!(
+        NativeSaveCipher::decrypt_v3(&huge),
+        Err(SaveCipherError::Decompression)
+    );
+
+    // Bytes left after the stated compressed block.
+    let mut padded = u32::try_from(payload.len()).unwrap().to_le_bytes().to_vec();
+    let block = lz4_flex::block::compress(&payload);
+    padded.extend_from_slice(&u32::try_from(block.len()).unwrap().to_le_bytes());
+    padded.extend_from_slice(&block);
+    padded.extend_from_slice(&[0; 3]);
+    let trailing =
+        NativeSaveCipher::seal_v3(header[..NATIVE_HEADER_LEN].try_into().unwrap(), &padded);
+    assert_eq!(
+        NativeSaveCipher::decrypt_v3(&trailing),
+        Err(SaveCipherError::TrailingData { extra: 3 })
+    );
+}
+
+fn wolf_game_save(name: &str) -> Option<Vec<u8>> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../.targets/wolf_game/Save")
+        .join(name);
+    let bytes = std::fs::read(&path).ok();
+    if bytes.is_none() {
+        eprintln!("skipped: {} not found", path.display());
+    }
+    bytes
+}
+
+/// The authentic Woditor v3.733 saves: both open, carry the
+/// version magic 0x00A0, and re-encrypt to a container that opens to the
+/// same payload.
+#[test]
+fn authentic_v3_saves_decrypt() {
+    for (name, checksum) in [("System.sav", 0x0582u16), ("SaveData01.sav", 0xFE73)] {
+        let Some(file) = wolf_game_save(name) else {
+            continue;
+        };
+        assert_eq!(u16::from(file[4]) << 8 | u16::from(file[7]), checksum);
+        let payload = NativeSaveCipher::decrypt_v3(&file).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let (record, _) = SaveHeaderRecord::parse(&payload).expect("header record");
+        assert_eq!(record.version_magic, 0x00A0, "{name}");
+
+        let again = NativeSaveCipher::encrypt_v3(
+            &payload,
+            [file[0], file[1], file[5]],
+            file[9],
+            file[11],
+            file[14],
+        );
+        assert_eq!(
+            NativeSaveCipher::decrypt_v3(&again).unwrap(),
+            payload,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn encrypt_v3_writes_the_header_fields_and_roundtrips() {
+    let payload = synthetic_payload();
+    let file = NativeSaveCipher::encrypt_v3(&payload, [0x12, 0xAB, 0xFF], 7, 200, 39);
+    assert_eq!([file[0], file[1], file[5]], [0x12, 0xAB, 0xFF]);
+    assert_eq!((file[6], file[8], file[9]), (0x55, 0x03, 7));
+    assert_eq!((file[11], file[14]), (200, 39));
+    let [high, low] = NativeSaveCipher::v3_checksum(7, &payload).to_be_bytes();
+    assert_eq!((file[4], file[7]), (high, low));
+    assert_eq!(NativeSaveCipher::decrypt_v3(&file).unwrap(), payload);
+}
+
+#[test]
+fn the_permutation_offsets_follow_header_bytes_11_and_14() {
+    let payload = synthetic_payload();
+    // Every offset pair, including the extremes (29, 39) whose spans end at 139.
+    for (b11, b14) in [(0, 0), (29, 39), (30, 40), (255, 255)] {
+        let file = NativeSaveCipher::encrypt_v3(&payload, [1, 2, 3], 6, b11, b14);
+        assert_eq!(NativeSaveCipher::decrypt_v3(&file).unwrap(), payload);
+    }
+}
+
+#[test]
+fn a_flipped_v3_body_bit_is_rejected() {
+    let mut file = synthetic_v3(&synthetic_payload(), [9, 8, 7], 6);
+    let last = file.len() - 1;
+    file[last] ^= 0x10;
+    assert!(NativeSaveCipher::decrypt_v3(&file).is_err());
+}
