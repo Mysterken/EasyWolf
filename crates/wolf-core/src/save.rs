@@ -264,11 +264,33 @@ pub struct SaveData {
 pub struct NativeSave {
     pub header: SaveHeaderRecord,
     /// The plaintext after the header record: the 7 state records of
-    pub state: Vec<u8>,
+    state: Vec<u8>,
     pub keys: [u8; 3],
+    /// Where the variable store starts in `state` (§6.1), found once when
+    /// the save is built so a variable query does not search for it. Edits
+    /// only touch bytes after it, so it stays valid.
+    variable_offset: Result<usize, SaveError>,
 }
 
 impl NativeSave {
+    /// A save holding `state` (the records after the header record), with
+    /// the variable store located in it.
+    pub fn new(header: SaveHeaderRecord, state: Vec<u8>, keys: [u8; 3]) -> Self {
+        let mut save = Self {
+            header,
+            state,
+            keys,
+            variable_offset: Err(SaveError::NoVariableRecord),
+        };
+        save.variable_offset = save.locate_variable_record();
+        save
+    }
+
+    /// The plaintext after the header record.
+    pub fn state(&self) -> &[u8] {
+        &self.state
+    }
+
     /// Opens `bytes` as a v2 save: decrypts it, checks the checksum and the
     /// delimiter, and reads the header record. An engine save is not one.
     pub fn parse(bytes: &[u8]) -> Result<Self, SaveCipherError> {
@@ -279,11 +301,11 @@ impl NativeSave {
         }
         let payload = NativeSaveCipher::decrypt_v2(bytes)?;
         let (header, used) = SaveHeaderRecord::parse(&payload)?;
-        Ok(Self {
+        Ok(Self::new(
             header,
-            state: payload[used..].to_vec(),
-            keys: [bytes[0], bytes[3], bytes[9]],
-        })
+            payload[used..].to_vec(),
+            [bytes[0], bytes[3], bytes[9]],
+        ))
     }
 
     /// The file: header record and state, encrypted with [`Self::keys`].
@@ -458,11 +480,17 @@ impl NativeSave {
     }
 
     /// The offset of the variable store's first sub-block, after the salt
-    /// (§6.1). `System.sav` (Record 1 holds map -1) has it at a fixed offset;
-    /// in a gameplay save, whose Records 1 and 2 vary in length, it is the
-    /// first offset where a whole store reads. A store cut short is
-    /// [`SaveError::Truncated`].
+    /// (§6.1), as found when the save was built.
     fn variable_record(&self) -> Result<usize, SaveError> {
+        self.variable_offset
+    }
+
+    /// Searches [`Self::state`] for the variable store's first sub-block.
+    /// `System.sav` (Record 1 holds map -1) has it at a fixed offset; in a
+    /// gameplay save, whose Records 1 and 2 vary in length, it is the first
+    /// offset where a whole store reads. A store cut short is
+    /// [`SaveError::Truncated`].
+    fn locate_variable_record(&self) -> Result<usize, SaveError> {
         let populated = |start: &usize| {
             self.walk_variables(*start)
                 .is_some_and(|layout| layout.is_populated())
@@ -937,9 +965,12 @@ mod tests {
         let end = native.state.len() - 589;
         // The store ends exactly where Record 4 starts: cutting at that
         // point keeps it whole, one byte earlier cuts it short.
-        let cut = |len: usize| NativeSave {
-            state: native.state[..len].to_vec(),
-            ..native.clone()
+        let cut = |len: usize| {
+            NativeSave::new(
+                native.header.clone(),
+                native.state[..len].to_vec(),
+                native.keys,
+            )
         };
         assert!(cut(end).parse_variables().is_ok());
         assert_eq!(cut(end - 1).parse_variables(), Err(SaveError::Truncated));
@@ -1019,14 +1050,30 @@ mod tests {
         u32s(&mut state, &[3]);
         state.extend_from_slice(b"hi\0");
         state.extend_from_slice(&[0xBB; 6]);
-        NativeSave {
-            header: SaveHeaderRecord {
+        NativeSave::new(
+            SaveHeaderRecord {
                 title_raw: b"T\0".to_vec(),
                 version_magic: 0x7D,
             },
             state,
-            keys: [1, 2, 3],
-        }
+            [1, 2, 3],
+        )
+    }
+
+    #[test]
+    fn the_variable_record_is_located_once_when_the_save_is_built() {
+        let built = synthetic_native();
+        let mut native = NativeSave::new(built.header.clone(), built.state().to_vec(), built.keys);
+        assert_eq!(native.variable_record(), Ok(14));
+        // A string of another length moves the records after it, not the
+        // store's start.
+        assert!(native.set_string(3_000_000, "longer"));
+        assert_eq!(native.variable_record(), Ok(14));
+        assert_eq!(native.get_string(3_000_000).as_deref(), Some("longer"));
+        assert_eq!(native.get_int(2_000_100), Some(7));
+        // A state without a store keeps the error it was built with.
+        let empty = NativeSave::new(built.header, vec![0xAA; 8], built.keys);
+        assert_eq!(empty.variable_record(), Err(SaveError::NoVariableRecord));
     }
 
     #[test]
@@ -1050,10 +1097,11 @@ mod tests {
 
     #[test]
     fn variable_store_must_exist_and_be_whole() {
-        let mut native = synthetic_native();
-        native.state.truncate(30);
-        assert_eq!(native.parse_variables(), Err(SaveError::Truncated));
-        native.state = vec![0; 40];
+        let whole = synthetic_native();
+        let rebuilt = |state: Vec<u8>| NativeSave::new(whole.header.clone(), state, whole.keys);
+        let truncated = rebuilt(whole.state()[..30].to_vec());
+        assert_eq!(truncated.parse_variables(), Err(SaveError::Truncated));
+        let mut native = rebuilt(vec![0; 40]);
         assert_eq!(native.parse_variables(), Err(SaveError::NoVariableRecord));
         assert_eq!(native.get_int(2_000_000), None);
         assert!(!native.set_int(2_000_000, 1));
