@@ -4021,12 +4021,16 @@ enum CharacterCommand {
 ///   argument resolved as a reference. Sample Game `SampleMapA` event 14
 ///   "Effect Lady": `[1, 40, -1, 0, 100, 100, 100]` and `[17, 1, -1, 0, 2,
 ///   0, 100]`;
+/// - `2` Blink A and `3` Blink B: the interval in
+///   `frames` (0 turns the blink off) and the colour `p1..p3` in
+///   `-100..=100`. a Wolf game map 151 event 4: `[33, 5, -2, 0, -40, -40,
+///   -35]`, `[49, 0, -2, 0, -30, -30, -25]`;
 /// - `7..=16` a [`CharacterChange`] from `p1` (and `p2`). Sample Game CE 39
 ///   "■Switch Pixel Movement": `[113, 0, -2, 0, C17, C18, 0]` (pixel
 ///   movement), `[129, 0, -3, 0, 1, 0, 0]` (walking pose on a follower),
 ///   `[193, 0, -2, 0, 1, 0, 0]` (fixed direction).
 ///
-/// Not decoded: types 2..=6, 17..=19 and 50..=52.
+/// Not decoded: types 4..=6, 17..=19 and 50..=52.
 fn character_effect_command(
     command: &EventCommand,
     scope: &Scope<'_>,
@@ -4052,6 +4056,11 @@ fn character_effect_command(
             y: value(5)?,
             times: value(6)?,
             half_period: value(1)?,
+        }),
+        kind @ (2 | 3) => CharacterCommand::Effect(CharacterEffect::Blink {
+            color: [value(4)?, value(5)?, value(6)?],
+            interval: value(1)?,
+            auto_flash: kind == 3,
         }),
         7 => CharacterCommand::Change(CharacterChange::PixelMove {
             x: value(4)?,
@@ -7970,8 +7979,8 @@ mod tests {
             command(290, &[16, 0, 22, 21, 200, -100, -100]),
             // A checkpoint does nothing.
             command(99, &[0]),
-            // Character effect type 2 (shift position) is not decoded.
-            command(290, &[33, 0, -2, 0, 4, 4, 0]),
+            // Character effect type 4 is not decoded.
+            command(290, &[65, 0, -2, 0, 4, 4, 0]),
             // The map's zoom: 200 % around V[66], 120, at once; a zoom
             // below 1 % is 1 %. Map type 1 does not exist.
             command(290, &[2, 0, 0, 0, 2_000_066, 120, 200]),
@@ -8174,12 +8183,16 @@ mod tests {
             command(290, &[17, 0, 7, 0, 0, 3, 2]),
             // Below -7 names nobody: nothing happens.
             command(290, &[1, 5, -8, 0, 0, 0, 0]),
-            // The followers are not simulated: nothing happens. Type 2
-            // (shift position) is not decoded.
+            // The followers are not simulated: nothing happens.
             command(290, &[1, 5, -3, 0, 0, 0, 0]),
-            command(290, &[33, 5, -2, 0, 4, 4, 0]),
+            // a Wolf game map 151 event 4: Blink A (type 2) and Blink B (type 3,
+            // interval 0 = off) on the hero; the colour from V[4] too.
+            command(290, &[33, 5, -2, 0, -40, -40, -35]),
+            command(290, &[49, 0, -2, 0, -30, -30, 2_000_004]),
+            // Type 4 is not decoded.
+            command(290, &[65, 5, -2, 0, 4, 4, 0]),
         ];
-        assert_eq!(skipped_running(&mut world, &commands), [(290, 6)]);
+        assert_eq!(skipped_running(&mut world, &commands), [(290, 8)]);
         let this = RouteTarget::Event(SCOPE.event_id);
         assert_eq!(
             world.character_effects,
@@ -8214,6 +8227,22 @@ mod tests {
                         y: 3,
                         times: 2,
                         half_period: 0,
+                    },
+                },
+                CharacterEffectRequest {
+                    target: RouteTarget::Hero,
+                    effect: CharacterEffect::Blink {
+                        color: [-40, -40, -35],
+                        interval: 5,
+                        auto_flash: false,
+                    },
+                },
+                CharacterEffectRequest {
+                    target: RouteTarget::Hero,
+                    effect: CharacterEffect::Blink {
+                        color: [-30, -30, 12],
+                        interval: 0,
+                        auto_flash: true,
                     },
                 },
             ]

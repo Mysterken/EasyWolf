@@ -514,8 +514,21 @@ fn replay(data_dir: &Path, goldens: &Path, script: &Script, options: &Options) -
     let run = |host: &mut EngineHost, input: &InputSnapshot, count: u32, ticks: &mut u64| {
         for _ in 0..count {
             host.input = *input;
+            let before = host.player.position();
             host.step();
             *ticks += 1;
+            if list_pictures && host.player.position() != before {
+                println!(
+                    "  hero moved at tick {}: {:?} -> {:?} (map {}, busy {}, scope {:?}, forced route {})",
+                    *ticks,
+                    before,
+                    host.player.position(),
+                    host.events.map_id,
+                    host.events.is_busy(),
+                    host.events.interpreter.scope(),
+                    host.events.hero.has_forced_route()
+                );
+            }
         }
     };
     for op in &script.steps {
@@ -583,6 +596,29 @@ fn replay(data_dir: &Path, goldens: &Path, script: &Script, options: &Options) -
                         println!(
                             "    {id}: {source} blend {:?} z {} {:?}",
                             picture.blend, picture.z_order, picture.look
+                        );
+                    }
+                }
+                if list_pictures {
+                    let hero = &host.events.hero;
+                    println!(
+                        "  hero at {name}: tile ({}, {}) half {:?} {:?}, graphic {} ({:?}), opacity {}, idle effects {}",
+                        host.player.tile_x,
+                        host.player.tile_y,
+                        host.player.position(),
+                        host.player.facing,
+                        host.player_texture.is_some(),
+                        host.events.world.party.leader(),
+                        hero.opacity,
+                        hero.effects.is_idle()
+                    );
+                    for actor in &host.events.actors {
+                        println!(
+                            "    event {:?}: {:?} page {:?} opacity {}",
+                            actor.event_id,
+                            actor.position(),
+                            actor.page,
+                            actor.opacity
                         );
                     }
                 }
