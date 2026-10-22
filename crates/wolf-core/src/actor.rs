@@ -425,6 +425,24 @@ impl EventActor {
         self.saved_facing = None;
     }
 
+    /// Command 201's setter: [`Self::force_route`],
+    /// then the route runner once, before the setter returns, with the
+    /// runner's entry test (no jump under way, not between
+    /// tiles). A route of Next commands without "Repeat" thus ends here and
+    /// is gone before the hero's input half; mid-step, the pass is the
+    /// arrival frame's.
+    pub fn start_forced_route<C: CollisionWorld>(
+        &mut self,
+        route: MovementRoute,
+        context: &RouteContext<'_, C>,
+        host: &mut impl RouteHost,
+    ) {
+        self.force_route(route);
+        if self.at_rest() {
+            self.run_forced(context, host);
+        }
+    }
+
     /// Whether a forced route is running.
     pub fn has_forced_route(&self) -> bool {
         self.forced.is_some()
@@ -845,6 +863,11 @@ impl EventActor {
             return;
         };
         let flags = forced.route.flags;
+        //line 114: a route with no command is dropped at once,
+        // "Repeat" or not.
+        if forced.route.commands.is_empty() {
+            return;
+        }
         let end = self.follow(
             &forced.route.commands,
             flags,
@@ -1765,6 +1788,106 @@ mod tests {
         assert!(hero.has_forced_route());
         hero.tick_hero(&context, &mut DetachedHost);
         assert!(!hero.has_forced_route());
+    }
+
+    /// A hero at rest on tile `(4, 6)` of the test floor, and its context.
+    fn resting_hero() -> EventActor {
+        let mut hero = EventActor::hero();
+        hero.body.warp(4, 6);
+        hero
+    }
+
+    /// Next-only commands, CE 384's shape: speed, idle animation on, walk
+    /// animation on.
+    fn next_only() -> Vec<RouteCommand> {
+        vec![cmd(29, &[5]), cmd(32, &[]), cmd(34, &[])]
+    }
+
+    #[test]
+    fn a_next_only_route_ends_in_the_pass_that_installs_it() {
+        // The original runs the route runner before returning: a route of
+        // Next commands without Repeat is consumed, and the flag cleared,
+        // in the same call.
+        let (m, t) = floor();
+        let tiles = MapCollision::new(&m, &t);
+        let context = context(&tiles, (4, 6));
+        let mut hero = resting_hero();
+        hero.start_forced_route(forced(ROUTE_SKIP, next_only()), &context, &mut DetachedHost);
+        assert!(!hero.has_forced_route());
+        assert_eq!(hero.move_speed, 5, "the commands did run");
+    }
+
+    #[test]
+    fn a_repeating_route_stays_armed_after_the_install_pass() {
+        let (m, t) = floor();
+        let tiles = MapCollision::new(&m, &t);
+        let context = context(&tiles, (4, 6));
+        let mut hero = resting_hero();
+        let flags = ROUTE_SKIP | ROUTE_REPEAT;
+        hero.start_forced_route(forced(flags, next_only()), &context, &mut DetachedHost);
+        assert!(hero.has_forced_route());
+        assert_eq!(hero.move_speed, 5);
+    }
+
+    #[test]
+    fn an_empty_route_is_cleared_at_once_even_with_repeat() {
+        let (m, t) = floor();
+        let tiles = MapCollision::new(&m, &t);
+        let context = context(&tiles, (4, 6));
+        let mut hero = resting_hero();
+        let flags = ROUTE_SKIP | ROUTE_REPEAT;
+        hero.start_forced_route(forced(flags, Vec::new()), &context, &mut DetachedHost);
+        assert!(!hero.has_forced_route());
+    }
+
+    #[test]
+    fn a_route_with_a_step_holds_until_its_last_command_is_consumed() {
+        let (m, t) = floor();
+        let tiles = MapCollision::new(&m, &t);
+        let context = context(&tiles, (4, 6));
+        let mut hero = resting_hero();
+        let mut commands = next_only();
+        commands.push(cmd(2, &[]));
+        commands.push(cmd(29, &[4]));
+        hero.start_forced_route(forced(ROUTE_SKIP, commands), &context, &mut DetachedHost);
+        assert!(hero.body.is_moving, "the pass issued the first step");
+        assert!(hero.has_forced_route());
+        assert_eq!(hero.move_speed, 5, "the command after the step has not run");
+        let mut ticks = 0;
+        while hero.has_forced_route() {
+            hero.tick_hero(&context, &mut DetachedHost);
+            ticks += 1;
+            assert!(ticks < 40, "the route never ends");
+        }
+        assert_eq!((hero.body.tile_x, hero.move_speed), (5, 4));
+    }
+
+    #[test]
+    fn a_route_installed_mid_step_waits_for_the_arrival_pass() {
+        // The runner's gate (not between tiles) fails: the
+        // flag stays pending and the first pass is the arrival frame's.
+        let (m, t) = floor();
+        let tiles = MapCollision::new(&m, &t);
+        let context = context(&tiles, (4, 6));
+        let mut hero = resting_hero();
+        hero.start_forced_route(
+            forced(ROUTE_SKIP, vec![cmd(2, &[])]),
+            &context,
+            &mut DetachedHost,
+        );
+        assert!(hero.body.is_moving);
+        let route = forced(ROUTE_SKIP, next_only());
+        hero.start_forced_route(route, &context, &mut DetachedHost);
+        assert!(hero.has_forced_route());
+        assert_eq!(hero.move_speed, 3, "nothing consumed while stepping");
+        for _ in 0..40 {
+            hero.tick_hero(&context, &mut DetachedHost);
+            if !hero.has_forced_route() {
+                break;
+            }
+        }
+        assert!(!hero.has_forced_route());
+        assert_eq!(hero.move_speed, 5, "consumed in the arrival frame's pass");
     }
 
     fn forced(flags: u8, commands: Vec<RouteCommand>) -> MovementRoute {
