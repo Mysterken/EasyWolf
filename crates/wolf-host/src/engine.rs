@@ -25,10 +25,10 @@ use wolf_parsers::{WolfMap, WolfTileSet};
 use wolf_render::{
     Camera2D, ChoiceFade, ChoiceLook, ChoicePlacement, Color, ContinueIconPlacement,
     ContinueIconState, ContinueLook, CursorLook, CursorPulse, FONT_SLOTS, FontEngine, FrameBuffer,
-    InlineImages, MessageOrigin, Panorama, RenderEntity, Scene, Shadow, Texture, TileMapView,
-    WindowSkin, WindowStyle, apply_map_zoom, apply_rule_transition, apply_screen_flash,
-    apply_screen_tone, apply_transition, event_entities, render_choices, render_message,
-    render_pictures_scaled, render_scene, render_text_entry,
+    InlineImages, MessageOrigin, Panorama, PictureLayer, PictureOrder, PictureSlot, RenderEntity,
+    Scene, SceneInsets, Shadow, Texture, TileMapView, WindowSkin, WindowStyle, apply_map_zoom,
+    apply_rule_transition, apply_screen_flash, apply_screen_tone, apply_transition, event_entities,
+    render_choices, render_message, render_scene, render_scene_with, render_text_entry,
 };
 
 use crate::assets::{
@@ -37,6 +37,7 @@ use crate::assets::{
 };
 use crate::files::{GameFiles, data_path};
 use crate::fonts::{FontLibrary, assign_fonts, game_font_library};
+use crate::target::picture_order_for;
 use crate::text_entry::{EntryKey, TextEntry};
 
 /// Simulation ticks each autotile animation frame is shown for.
@@ -202,6 +203,9 @@ pub struct EngineHost {
     /// Data below version 2.30: the choice window is sized from the tile
     /// size ([`SystemInfo::legacy_choice_window`]).
     legacy_choice_window: bool,
+    /// Where pictures are drawn against the scene and the windows; the game's
+    /// own order ([`picture_order_for`]), a host may override it.
+    pub picture_order: PictureOrder,
     /// Icon (`\i[n]`) and inline (`\img[path]`) images of the texts shown
     /// so far.
     pub inline_images: InlineImages,
@@ -296,6 +300,7 @@ impl EngineHost {
             continue_icon: ContinueIconState::default(),
             choice_center: loaded.system_info.choice_center(),
             legacy_choice_window: loaded.system_info.legacy_choice_window,
+            picture_order: picture_order_for(&loaded.title),
             inline_images: InlineImages::new(),
             missing_images: HashSet::new(),
             skipped: Vec::new(),
@@ -1041,7 +1046,35 @@ impl EngineHost {
     pub fn render(&mut self) {
         if self.render_scene() {
             self.render_windows();
+            self.render_late_pictures();
         }
+    }
+
+    /// The pictures drawn after the windows ([`PictureSlot::AfterWindows`]).
+    fn render_late_pictures(&mut self) {
+        if self.picture_order == PictureOrder::AfterScene {
+            return;
+        }
+        let font_engine = Rc::clone(&self.fonts);
+        let fonts = font_engine.borrow();
+        let scale = self.ui_scale;
+        #[allow(clippy::cast_possible_truncation)]
+        let scroll = (self.camera.x as i32, self.camera.y as i32);
+        let shown = if scale > 1 {
+            &mut self.presentation
+        } else {
+            &mut self.framebuffer
+        };
+        PictureLayer {
+            fonts: &fonts,
+            pictures: &self.events.world.pictures,
+            textures: &self.picture_textures,
+            images: &self.inline_images,
+            scroll,
+            scale,
+            order: self.picture_order,
+        }
+        .draw(shown, PictureSlot::AfterWindows);
     }
 
     /// Enlarges the scene into [`Self::presentation`] when the windows are
@@ -1133,43 +1166,68 @@ impl EngineHost {
         // The screen shake moves the map and its characters.
         let tile_size = i32::try_from(self.tile_size).unwrap_or(i32::MAX);
         let shake = self.events.world.screen_shake.offset(tile_size);
-        render_scene(
-            &mut self.framebuffer,
-            &self.camera.shifted(shake),
-            &scene,
-            self.clear_color,
-        );
         self.fonts
             .borrow_mut()
             .set_shadow_variable(self.system_var(SYSTEM_TEXT_SHADOW));
         // Not borrowed from `self`, which the transition drawing needs.
         let font_engine = Rc::clone(&self.fonts);
         let fonts = font_engine.borrow();
+        #[allow(clippy::cast_possible_truncation)]
+        let scroll = (self.camera.x as i32, self.camera.y as i32);
+        let layer = |scale| PictureLayer {
+            fonts: &fonts,
+            pictures: &self.events.world.pictures,
+            textures: &self.picture_textures,
+            images: &self.inline_images,
+            scroll,
+            scale,
+            order: self.picture_order,
+        };
         let zoom = &self.events.world.map_zoom;
-        apply_map_zoom(&mut self.framebuffer, zoom.center(), zoom.percent());
+        if self.picture_order == PictureOrder::AfterScene {
+            render_scene(
+                &mut self.framebuffer,
+                &self.camera.shifted(shake),
+                &scene,
+                self.clear_color,
+            );
+            apply_map_zoom(&mut self.framebuffer, zoom.center(), zoom.percent());
+        } else {
+            // The pictures inside the scene are drawn at the scene's own
+            // resolution, which Game.exe's screen buffer is; the zoom
+            // scales the map around them.
+            let inside = layer(1);
+            let mut behind = |dest: &mut FrameBuffer| inside.draw(dest, PictureSlot::BehindGround);
+            let mut over = |dest: &mut FrameBuffer| inside.draw(dest, PictureSlot::OverGround);
+            render_scene_with(
+                &mut self.framebuffer,
+                &self.camera.shifted(shake),
+                &scene,
+                self.clear_color,
+                &mut SceneInsets {
+                    behind_ground: &mut behind,
+                    over_ground: &mut over,
+                    zoom: Some((zoom.center(), zoom.percent())),
+                },
+            );
+        }
         apply_screen_tone(
             &mut self.framebuffer,
             self.events.world.screen_tone.offsets(),
         );
         // Game.exe draws the pictures on its presentation surface: their text is rasterized at its size there.
-        self.upscale_scene();
+        // Not `upscale_scene`: `layer` borrows the pictures.
+        if self.ui_scale > 1 {
+            self.framebuffer
+                .upscale_into(self.ui_scale, &mut self.presentation);
+        }
         let scale = self.ui_scale;
         let shown = if scale > 1 {
             &mut self.presentation
         } else {
             &mut self.framebuffer
         };
-        #[allow(clippy::cast_possible_truncation)]
-        let scroll = (self.camera.x as i32, self.camera.y as i32);
-        render_pictures_scaled(
-            shown,
-            &fonts,
-            &self.events.world.pictures,
-            &self.picture_textures,
-            &self.inline_images,
-            scroll,
-            scale,
-        );
+        layer(scale).draw(shown, PictureSlot::AfterScene);
         if let Some((color, alpha)) = self.events.world.screen_tone.flash_overlay() {
             apply_screen_flash(shown, color, alpha);
         }
@@ -1665,9 +1723,14 @@ mod tests {
 
     /// Shows a 4 x 4 white square picture at (5, 5).
     fn show_square(host: &mut EngineHost) {
+        show_square_as(host, 1);
+    }
+
+    /// [`show_square`] as picture `id`.
+    fn show_square_as(host: &mut EngineHost, id: i32) {
         use wolf_core::picture::{PictureAction, PictureChange, PictureCommand, PictureSource};
         host.events.world.pictures.apply(PictureCommand {
-            ids: (1, 1),
+            ids: (id, id),
             delay: 0,
             action: PictureAction::Show {
                 source: PictureSource::Window {
@@ -1705,6 +1768,94 @@ mod tests {
         plain.render();
         assert_eq!(plain.presentation().get_pixel(5, 5), white);
         assert_ne!(plain.presentation().get_pixel(9, 5), white);
+    }
+
+    /// A full-screen white picture `id`.
+    fn show_screen_picture(host: &mut EngineHost, id: i32) {
+        use wolf_core::picture::{PictureAction, PictureChange, PictureCommand, PictureSource};
+        host.events.world.pictures.apply(PictureCommand {
+            ids: (id, id),
+            delay: 0,
+            action: PictureAction::Show {
+                source: PictureSource::Window {
+                    file: "<SQUARE>".to_owned(),
+                    width: 320,
+                    height: 240,
+                },
+                change: PictureChange {
+                    x: Some(0),
+                    y: Some(0),
+                    ..PictureChange::default()
+                },
+            },
+        });
+    }
+
+    /// Whether any pixel of the frame shown is not the white picture's.
+    fn shows_scene_through(host: &EngineHost) -> bool {
+        let shown = host.presentation();
+        (0..shown.height)
+            .any(|y| (0..shown.width).any(|x| shown.get_pixel(x, y) != Some(Color::WHITE)))
+    }
+
+    #[test]
+    fn the_legacy_order_draws_negative_pictures_under_the_hero() {
+        // An opaque -1 picture over the whole screen: the hero, drawn after
+        // it, shows; one behind the ground is covered by the
+        // opaque tiles. The default order covers it all, and so does a
+        // picture at 0 or 100000 in either order.
+        for (order, id, hero_shows) in [
+            (PictureOrder::Legacy, -1, true),
+            (PictureOrder::Legacy, -100_000, true),
+            (PictureOrder::AfterScene, -1, false),
+            (PictureOrder::Legacy, 0, false),
+            (PictureOrder::Legacy, 100_000, false),
+        ] {
+            let mut host = EngineHost::new(AssetLoader::load_from(None));
+            host.picture_order = order;
+            show_screen_picture(&mut host, id);
+            host.render();
+            assert_eq!(
+                shows_scene_through(&host),
+                hero_shows,
+                "{order:?} picture {id}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_game_takes_the_picture_order_of_its_title() {
+        let mut loaded = AssetLoader::load_from(None);
+        assert_eq!(
+            EngineHost::new(loaded.clone()).picture_order,
+            PictureOrder::AfterScene
+        );
+        "迷宮郷まよろば".clone_into(&mut loaded.title);
+        assert_eq!(EngineHost::new(loaded).picture_order, PictureOrder::Legacy);
+    }
+
+    #[test]
+    fn the_map_zoom_does_not_scale_pictures() {
+        // 200 % around (0, 0): the 4 x 4 square at (5, 5) keeps its rect,
+        // drawn after the scene or inside it.
+        for (order, id) in [
+            (PictureOrder::AfterScene, 1),
+            (PictureOrder::Legacy, 1),
+            (PictureOrder::Legacy, -1),
+        ] {
+            let mut host = EngineHost::new(AssetLoader::load_from(None));
+            host.picture_order = order;
+            host.events.world.map_zoom.change(0, 0, 200, 0);
+            assert_eq!(host.events.world.map_zoom.percent(), 200);
+            show_square_as(&mut host, id);
+            host.render();
+            let white = Some(Color::WHITE);
+            let shown = host.presentation();
+            assert_eq!(shown.get_pixel(5, 5), white, "{order:?} {id}");
+            assert_eq!(shown.get_pixel(8, 8), white, "{order:?} {id}");
+            assert_ne!(shown.get_pixel(9, 5), white, "{order:?} {id}: not enlarged");
+            assert_ne!(shown.get_pixel(5, 9), white, "{order:?} {id}: not enlarged");
+        }
     }
 
     #[test]

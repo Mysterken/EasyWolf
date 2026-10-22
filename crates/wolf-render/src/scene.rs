@@ -6,6 +6,7 @@ use crate::entity::{RenderEntity, render_entities};
 use crate::framebuffer::FrameBuffer;
 use crate::panorama::{Panorama, render_panorama};
 use crate::tilemap::{StarFilter, TileMapView, render_layer};
+use crate::zoom::{apply_map_zoom, zoom_layer};
 
 /// Everything drawn in one frame.
 #[derive(Debug, Clone, Copy)]
@@ -26,6 +27,18 @@ pub fn render_scene(
     scene: &Scene<'_>,
     clear_color: Color,
 ) {
+    clear_and_panorama(framebuffer, camera, scene, clear_color);
+    draw_ground(framebuffer, camera, scene);
+    draw_above_ground(framebuffer, camera, scene);
+}
+
+/// The clear color and the panorama.
+fn clear_and_panorama(
+    framebuffer: &mut FrameBuffer,
+    camera: &Camera2D,
+    scene: &Scene<'_>,
+    clear_color: Color,
+) {
     framebuffer.clear(clear_color);
     if let Some(panorama) = &scene.panorama {
         render_panorama(
@@ -38,9 +51,23 @@ pub fn render_scene(
             panorama.scroll_flag,
         );
     }
-    let layers = scene.tilemap.map.layer_count as usize;
+}
 
-    for layer in 0..layers {
+/// Tile layer 0, but for its star tiles.
+fn draw_ground(framebuffer: &mut FrameBuffer, camera: &Camera2D, scene: &Scene<'_>) {
+    render_layer(
+        framebuffer,
+        camera,
+        &scene.tilemap,
+        0,
+        StarFilter::NonStarOnly,
+    );
+}
+
+/// The other layers, the characters, then the star tiles of every layer.
+fn draw_above_ground(framebuffer: &mut FrameBuffer, camera: &Camera2D, scene: &Scene<'_>) {
+    let layers = scene.tilemap.map.layer_count as usize;
+    for layer in 1..layers {
         render_layer(
             framebuffer,
             camera,
@@ -64,6 +91,70 @@ pub fn render_scene(
             layer,
             StarFilter::StarOnly,
         );
+    }
+}
+
+/// What the host draws inside the scene's passes, which no tile or
+/// character covers, and the map zoom those passes take.
+/// Game.exe's legacy picture order draws pictures between the background,
+/// the first tile layer and the characters; the zoom scales the map layers
+/// and the characters but not those pictures.
+pub struct SceneInsets<'a> {
+    /// After the clear and the panorama, before tile layer 0.
+    pub behind_ground: &'a mut dyn FnMut(&mut FrameBuffer),
+    /// After tile layer 0, before the other layers and the characters.
+    pub over_ground: &'a mut dyn FnMut(&mut FrameBuffer),
+    /// The map zoom, `(center, percent)`; none, or 100 %, draws the map as
+    /// it is.
+    pub zoom: Option<((i32, i32), i32)>,
+}
+
+/// [`render_scene`] with `insets` drawn at their points. The panorama, tile
+/// layer 0 and the rest of the map (the other layers, the characters, the
+/// star tiles) are zoomed one by one and the insets drawn between them, so
+/// the zoom never scales an inset.
+pub fn render_scene_with(
+    framebuffer: &mut FrameBuffer,
+    camera: &Camera2D,
+    scene: &Scene<'_>,
+    clear_color: Color,
+    insets: &mut SceneInsets<'_>,
+) {
+    let zoom = insets.zoom.filter(|&(_, percent)| percent != 100);
+    clear_and_panorama(framebuffer, camera, scene, clear_color);
+    let Some((center, percent)) = zoom else {
+        (insets.behind_ground)(framebuffer);
+        draw_ground(framebuffer, camera, scene);
+        (insets.over_ground)(framebuffer);
+        draw_above_ground(framebuffer, camera, scene);
+        return;
+    };
+    apply_map_zoom(framebuffer, center, percent);
+    (insets.behind_ground)(framebuffer);
+    let mut layer = FrameBuffer::new(framebuffer.width, framebuffer.height);
+    for (index, draw) in [draw_ground, draw_above_ground].into_iter().enumerate() {
+        layer.clear(Color::TRANSPARENT);
+        draw(&mut layer, camera, scene);
+        zoom_layer(&mut layer, center, percent, Color::TRANSPARENT);
+        composite(framebuffer, &layer);
+        if index == 0 {
+            (insets.over_ground)(framebuffer);
+        }
+    }
+}
+
+/// `layer` over `dest`, pixel by pixel.
+fn composite(dest: &mut FrameBuffer, layer: &FrameBuffer) {
+    for y in 0..layer.height {
+        for x in 0..layer.width {
+            if let Some(color) = layer.get_pixel(x, y) {
+                dest.blend_pixel(
+                    i32::try_from(x).unwrap_or(i32::MAX),
+                    i32::try_from(y).unwrap_or(i32::MAX),
+                    color,
+                );
+            }
+        }
     }
 }
 
@@ -243,5 +334,110 @@ mod tests {
         assert_eq!(fb.get_pixel(9, 5), Some(Color::BLUE));
         // The event without a graphic leaves the ground visible.
         assert_eq!(fb.get_pixel(5, 5), Some(Color::GREEN));
+    }
+
+    /// The test floor: 4 x 4 pixels of green, a player at tile `(1, 1)` and a
+    /// camera showing the whole map; `insets` are drawn into it.
+    fn inset_scene(
+        map_layers: &[&[u32]],
+        zoom: Option<((i32, i32), i32)>,
+        mut behind: impl FnMut(&mut FrameBuffer),
+        mut over: impl FnMut(&mut FrameBuffer),
+    ) -> FrameBuffer {
+        let map = test_map(2, 2, map_layers);
+        let tileset = test_tileset();
+        let tiles = solid_tiles_texture(TILE);
+        let player = Player::new(1, 1);
+        let sheet = player_sheet();
+        let entities = [RenderEntity::player(&player, &sheet, TILE)];
+        let scene = Scene {
+            tilemap: TileMapView {
+                map: &map,
+                tileset: &tileset,
+                texture: &tiles,
+                autotile_textures: &[],
+                autotile_frame: 0,
+                tile_size: TILE,
+            },
+            entities: &entities,
+            panorama: None,
+        };
+        let mut fb = FrameBuffer::new(2 * TILE, 2 * TILE);
+        render_scene_with(
+            &mut fb,
+            &Camera2D::new(2 * TILE, 2 * TILE),
+            &scene,
+            Color::BLACK,
+            &mut SceneInsets {
+                behind_ground: &mut behind,
+                over_ground: &mut over,
+                zoom,
+            },
+        );
+        fb
+    }
+
+    fn paint(color: Color) -> impl FnMut(&mut FrameBuffer) {
+        move |fb| {
+            for y in 0..fb.height {
+                for x in 0..fb.width {
+                    fb.set_pixel(x as i32, y as i32, color);
+                }
+            }
+        }
+    }
+
+    fn nothing(_: &mut FrameBuffer) {}
+
+    #[test]
+    fn a_picture_over_the_ground_is_under_the_characters() {
+        // a Wolf game's -1825 over tile (13, 11): the event standing there is
+        // drawn after it, so it shows through an opaque picture.
+        let fb = inset_scene(&[&[1; 4]], None, nothing, paint(Color::RED));
+        assert_eq!(fb.get_pixel(0, 0), Some(Color::RED), "covers the ground");
+        assert_eq!(fb.get_pixel(5, 6), Some(PLAYER), "the player is over it");
+    }
+
+    #[test]
+    fn a_picture_behind_the_ground_is_covered_by_tile_layer_0() {
+        // Tile 5 is transparent: the picture shows there only.
+        let fb = inset_scene(&[&[5, 1, 1, 1]], None, paint(Color::RED), nothing);
+        assert_eq!(fb.get_pixel(0, 0), Some(Color::RED));
+        assert_eq!(fb.get_pixel(TILE, 0), Some(Color::GREEN));
+    }
+
+    #[test]
+    fn the_layers_above_the_ground_are_over_the_picture() {
+        // Layer 1 holds a red tile at (0, 0): only layer 0 is under the
+        // picture, the characters' row layers are over it.
+        let blue = Color::BLUE;
+        let fb = inset_scene(&[&[1; 4], &[3, 0, 0, 0]], None, nothing, paint(blue));
+        assert_eq!(fb.get_pixel(0, 0), Some(Color::RED));
+        assert_eq!(fb.get_pixel(TILE, 0), Some(blue));
+    }
+
+    #[test]
+    fn the_map_zoom_does_not_scale_the_pictures_in_the_scene() {
+        // 200 % around the top-left corner: the ground is enlarged, the
+        // inset's marker pixel at (1, 1) stays one pixel.
+        let marker = Color::rgb(9, 8, 7);
+        let mut stamp = |fb: &mut FrameBuffer| fb.set_pixel(1, 1, marker);
+        let fb = inset_scene(&[&[1; 4]], Some(((0, 0), 200)), nothing, &mut stamp);
+        assert_eq!(fb.get_pixel(1, 1), Some(marker));
+        assert_eq!(fb.get_pixel(2, 2), Some(Color::GREEN), "not enlarged");
+        assert_eq!(fb.get_pixel(0, 0), Some(Color::GREEN));
+    }
+
+    #[test]
+    fn the_map_zoom_scales_the_ground_and_the_characters() {
+        // 200 % around (0, 0): the player's 4 x 4 sprite at (4, 4) is an 8 x 8
+        // one at (8, 8), off the 8 x 8 screen; the ground fills it and the
+        // zoomed player is not visible at (5, 6).
+        let fb = inset_scene(&[&[1; 4]], Some(((0, 0), 200)), nothing, nothing);
+        assert_eq!(fb.get_pixel(5, 6), Some(Color::GREEN));
+        // Zoomed around the player's own corner instead, it is enlarged.
+        let fb = inset_scene(&[&[1; 4]], Some(((4, 4), 200)), nothing, nothing);
+        assert_eq!(fb.get_pixel(7, 7), Some(PLAYER));
+        assert_eq!(fb.get_pixel(3, 3), Some(Color::GREEN));
     }
 }

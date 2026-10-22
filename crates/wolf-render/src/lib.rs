@@ -43,8 +43,11 @@ pub use font::GLYPH_SIZE;
 pub use font_engine::{DEFAULT_BASE_FONT_SIZE, FONT_SLOTS, FontEngine};
 pub use framebuffer::FrameBuffer;
 pub use panorama::{Panorama, render_panorama};
-pub use picture::{InlineImages, render_pictures, render_pictures_scaled, text_size};
-pub use scene::{Scene, render_scene};
+pub use picture::{
+    InlineImages, PictureLayer, PictureOrder, PictureSlot, render_pictures, render_pictures_scaled,
+    text_size,
+};
+pub use scene::{Scene, SceneInsets, render_scene, render_scene_with};
 pub use sprite::{
     SPRITE_SHEET_COLS, SPRITE_SHEET_COLS_8DIR, SPRITE_SHEET_ROWS, SheetFacing, draw_player,
     sheet_columns,
