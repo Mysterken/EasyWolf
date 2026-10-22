@@ -4255,7 +4255,13 @@ fn picture_command(command: &EventCommand, scope: &Scope<'_>) -> Option<PictureC
                 PictureAction::Move(change)
             } else {
                 let raw = command.str_args.first().map_or("", |s| s.as_str());
-                let named = || scope.get_string(*args.get(11)?);
+                // A name read from a string variable is a template: its
+                // codes, nested ones included, expand when the picture is
+                // shown (a Wolf game's name tag frame).
+                let named = || {
+                    let name = scope.get_string(*args.get(11)?)?;
+                    Some(scope.expanded(&name).plain())
+                };
                 let window = |file: String| PictureSource::Window {
                     file,
                     width: keep(3).unwrap_or(0),
@@ -7459,6 +7465,90 @@ mod tests {
             str_args: vec![WolfString::new(text)],
             ..command(150, int_args)
         }
+    }
+
+    #[test]
+    fn a_window_from_a_string_variable_expands_the_stored_template() {
+        use crate::picture::PictureSource;
+        use crate::test_support::{db_type, field, row};
+        use wolf_parsers::{DbValueIndex, WolfDatabase};
+        // a Wolf game CE 429, the name tag: `122 [C9 <- UDB type 16 data 0
+        // field 0]` stores the text `\udb[41:\v[70]:0]`, and the type-4 show
+        // `150 [4160, 12050, ...]` takes the window image from C9; the
+        // nested codes expand to the menu type's window file (type 41 data
+        // `V[70]`).
+        let string_type = |text: &str| {
+            db_type(
+                "Strings",
+                vec![field("File", 0, DbValueIndex::String(0))],
+                vec![row(vec![], &[text])],
+            )
+        };
+        let mut types: Vec<_> = (0..42).map(|_| string_type("")).collect();
+        types[16] = string_type("\\udb[41:\\v[70]:0]");
+        types[41] = db_type(
+            "Menu types",
+            vec![field("Window", 0, DbValueIndex::String(0))],
+            vec![
+                row(vec![], &["SystemFile/Window_blue.png"]),
+                row(vec![], &["SystemFile/Window_tropical.png"]),
+            ],
+        );
+        let body = vec![
+            command(122, &[1_600_009, 1, 1_016_000_000]),
+            picture(
+                &[4160, 12050, 0, 120, 20, 1, 255, 70, 153, 100, 0, 1_600_009],
+                "",
+            ),
+        ];
+        let events = vec![test_common_event(429, "name tag", 0, 0, None, body)];
+        let mut world = world_with(events);
+        world.databases = crate::database::Databases::new(
+            Some(WolfDatabase {
+                is_utf8: true,
+                types,
+            }),
+            None,
+            None,
+        );
+        let call = [command(210, &[500_429, 0])];
+        let window = |world: &EventWorld| {
+            world
+                .pictures
+                .get(12050)
+                .expect("picture 12050")
+                .source
+                .clone()
+        };
+        let file = |name: &str| PictureSource::Window {
+            file: name.to_owned(),
+            width: 120,
+            height: 20,
+        };
+        let mut world = run_to_end(&call, world);
+        assert_eq!(window(&world), file("SystemFile/Window_blue.png"));
+        // The menu type index is read when the picture is shown.
+        world.variables.set_int(SCOPE, 2_000_070, 1);
+        let world = run_to_end(&call, world);
+        assert_eq!(window(&world), file("SystemFile/Window_tropical.png"));
+    }
+
+    #[test]
+    fn a_file_picture_from_a_string_variable_expands_its_codes_too() {
+        use crate::picture::PictureSource;
+        let mut world = EventWorld::default();
+        world
+            .variables
+            .set_string(3_000_000, "Picture/Face_\\v[3].png");
+        world.variables.set_int(SCOPE, 2_000_003, 4);
+        let show = picture(&[4112, 7, 0, 1, 1, 1, 255, 0, 0, 100, 0, 3_000_000], "");
+        let mut interpreter = EventInterpreter::new();
+        interpreter.start(SCOPE, &[show]);
+        while interpreter.resume(NONE, &mut world) != Some(InterpreterSignal::Completed) {}
+        assert_eq!(
+            world.pictures.get(7).expect("picture").source,
+            PictureSource::File("Picture/Face_4.png".to_owned())
+        );
     }
 
     #[test]
