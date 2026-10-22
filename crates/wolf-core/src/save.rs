@@ -4,9 +4,12 @@
 //! Game.exe names a save file from a slot and a path (`"%s%.2i.sav"`,
 //! [`save_file_name`]) and keeps its whole state in it (writes,
 //! The original reads). The engine keeps a [`SaveData`] snapshot instead, in
-//! its own format ([`SaveData::to_bytes`]); Game.exe's `.sav` layout is not
-//! confirmed, so neither engine can read the other's files. The host stores
-//! the bytes ([`SaveFiles`]); without one, every save file is missing.
+//! its own format ([`SaveData::to_bytes`]). Game.exe's v2 container (20-byte
+//! header, 3-pass cipher, checksum, title and version record) is confirmed and opens as a [`NativeSave`], but the state records behind it
+//! are not decoded into a [`SaveData`] (the spec does not size the records
+//! before the variable store, nor map its banks to variable numbers), so
+//! the engine still cannot read Game.exe's variables. The host stores the
+//! bytes ([`SaveFiles`]); without one, every save file is missing.
 //!
 //! - 221 reads a number or a string from a save:
 //!   0 or `""` when the file is missing, the slot is negative, or the
@@ -27,6 +30,10 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::rc::Rc;
+
+use wolf_parsers::save_cipher::{
+    NativeSaveCipher, RECORD_DELIMITER, SaveCipherError, SaveHeaderRecord,
+};
 
 use crate::party::{PARTY_SLOTS, Party};
 use crate::variables::{
@@ -198,6 +205,50 @@ pub struct SaveData {
     pub bgm_number: Option<i32>,
     /// The music file playing (system string 33), `""` for none.
     pub bgm_file: String,
+}
+
+/// A Game.exe v2 `.sav`: its title and version record, and the
+/// state records after it, kept as stored. `keys` are the cipher keys the
+/// file was written with, so [`NativeSave::to_bytes`] reproduces it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeSave {
+    pub header: SaveHeaderRecord,
+    /// The plaintext after the header record: the 7 state records of
+    pub state: Vec<u8>,
+    pub keys: [u8; 3],
+}
+
+impl NativeSave {
+    /// Opens `bytes` as a v2 save: decrypts it, checks the checksum and the
+    /// delimiter, and reads the header record. An engine save is not one.
+    pub fn parse(bytes: &[u8]) -> Result<Self, SaveCipherError> {
+        if bytes.starts_with(MAGIC) {
+            return Err(SaveCipherError::InvalidDelimiter {
+                found: bytes.first().copied(),
+            });
+        }
+        let payload = NativeSaveCipher::decrypt_v2(bytes)?;
+        let (header, used) = SaveHeaderRecord::parse(&payload)?;
+        Ok(Self {
+            header,
+            state: payload[used..].to_vec(),
+            keys: [bytes[0], bytes[3], bytes[9]],
+        })
+    }
+
+    /// The file: header record and state, encrypted with [`Self::keys`].
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut payload = vec![RECORD_DELIMITER];
+        payload.extend_from_slice(
+            &u16::try_from(self.header.title_raw.len())
+                .unwrap_or(u16::MAX)
+                .to_le_bytes(),
+        );
+        payload.extend_from_slice(&self.header.title_raw);
+        payload.extend_from_slice(&self.header.version_magic.to_le_bytes());
+        payload.extend_from_slice(&self.state);
+        NativeSaveCipher::encrypt_v2(&payload, self.keys)
+    }
 }
 
 /// The first bytes of an engine save, then its format version.
@@ -420,6 +471,7 @@ impl SaveFiles for MemorySaves {
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+    use wolf_parsers::save_cipher::NATIVE_HEADER_LEN;
 
     /// A save holding `V[0] = 4` and `S[0] = "Hero"`.
     fn saved() -> SaveData {
@@ -511,6 +563,41 @@ mod tests {
         assert!(!saves.set_int(2, DEFAULT_SAVE_PATH, 9_000_111, 1));
         assert!(!saves.set_int(-2, DEFAULT_SAVE_PATH, 2_000_000, 1));
         assert_eq!(memory.file("Save/SaveData02.sav"), before);
+    }
+
+    /// The v2.x Wolf game `System.sav` (not checked in); `None` when absent.
+    fn system_sav() -> Option<Vec<u8>> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.targets/mad_father/Save/System.sav");
+        std::fs::read(path).ok()
+    }
+
+    #[test]
+    fn native_saves_open_as_containers_and_rewrite_identically() {
+        let Some(file) = system_sav() else {
+            eprintln!("skipped: a v2.x Wolf game System.sav not found");
+            return;
+        };
+        let native = NativeSave::parse(&file).unwrap();
+        assert_eq!(native.header.title(), "a v2.x Wolf game");
+        assert_eq!(native.header.version_magic, 0x7D);
+        assert_eq!(native.keys, [file[0], file[3], file[9]]);
+        // The header record is 1 + 2 + 11 + 2 = 16 bytes; the state records follow untouched.
+        assert_eq!(native.state.len(), file.len() - NATIVE_HEADER_LEN - 16);
+        assert_eq!(
+            native.to_bytes()[NATIVE_HEADER_LEN..],
+            file[NATIVE_HEADER_LEN..]
+        );
+        assert_eq!(native.to_bytes()[2], file[2], "v2 checksum");
+        // Its state records (§5) are not decoded into a SaveData yet.
+        assert_eq!(SaveData::from_bytes(&file), None);
+    }
+
+    #[test]
+    fn engine_saves_are_not_native_and_garbage_is_rejected() {
+        let engine = saved().to_bytes();
+        assert!(NativeSave::parse(&engine).is_err());
+        assert!(NativeSave::parse(b"short").is_err());
     }
 
     #[test]

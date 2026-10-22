@@ -9,6 +9,7 @@ pub mod game_dat;
 mod legacy_cipher;
 pub mod map;
 pub mod map_tree;
+pub mod save_cipher;
 pub mod text;
 pub mod tileset;
 pub mod wolf_archive;
