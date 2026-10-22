@@ -50,3 +50,6 @@ crates/wolf-parsers/tests/fixtures/**/AutoBackup1/
 # Copyrighted binaries (never commit)
 .targets/
 /dist/
+
+# Python bytecode from tools/
+__pycache__/
