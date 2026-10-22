@@ -1290,7 +1290,13 @@ impl EventActor {
             }
         }
         let moved = (x, y) != (self.body.tile_x, self.body.tile_y);
-        self.body.warp(x, y);
+        if ux == 0 && uy == 0 {
+            // Nowhere to go: the character lands where it stands, half-tile
+            // offset included (`warp` alone would snap it to its tile).
+            self.body.warp_to(self.body.position());
+        } else {
+            self.body.warp(x, y);
+        }
         self.saved_facing = None;
         self.idle_frames = 0;
         let squared = ux.wrapping_mul(ux).wrapping_add(uy.wrapping_mul(uy));
@@ -1669,6 +1675,21 @@ mod tests {
         let (event, mut actor) = walker(1, 1, vec![cmd(29, &[6]), cmd(21, &[0, 0])], 0);
         run(&mut actor, &event, (8, 8), 1);
         assert_eq!(actor.jump, 8);
+    }
+
+    #[test]
+    fn a_jump_in_place_keeps_a_half_tile_position() {
+        // a Wolf game map 151 event 11 ends the hero's look-around with `Jump 0,
+        // 0` while it stands at half tile (25, 13): native keeps the hero
+        // there (its sprite is drawn at 12.5, 6.5), so a jump in place lands
+        // where it started rather than on the tile grid.
+        let (event, mut actor) = walker(1, 1, vec![cmd(21, &[0, 0])], 0);
+        actor.body.warp_to(HalfPoint { x: 3, y: 3 });
+        run(&mut actor, &event, (8, 8), 1);
+        assert_eq!(actor.body.position(), HalfPoint { x: 3, y: 3 });
+        assert_eq!(actor.jump, 12, "still a jump in the air");
+        run(&mut actor, &event, (8, 8), 13);
+        assert_eq!(actor.body.position(), HalfPoint { x: 3, y: 3 });
     }
 
     #[test]
