@@ -10,6 +10,7 @@ pub mod assets;
 pub mod engine;
 pub mod files;
 pub mod fonts;
+pub mod target;
 pub mod text_entry;
 
 pub use assets::{AssetLoader, LoadedGame, MapAssets};

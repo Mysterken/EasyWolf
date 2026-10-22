@@ -194,6 +194,48 @@ const RADIANS_PER_TENTH: f64 = 0.001_745_329_251_944_444_6;
 /// Text color of text pictures.
 pub const PICTURE_TEXT: Color = Color::WHITE;
 
+/// Where in the frame a picture is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PictureSlot {
+    /// In the scene, after the background and before tile layer 0.
+    BehindGround,
+    /// In the scene, after tile layer 0 and before the characters.
+    OverGround,
+    /// After the scene is composed (zoomed and toned) and before the
+    /// windows.
+    AfterScene,
+    /// After the windows.
+    AfterWindows,
+}
+
+/// How a game orders its pictures against the scene.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PictureOrder {
+    /// Every picture over the finished scene, by ascending Z-order and ID.
+    #[default]
+    AfterScene,
+    /// Game.exe's order with the settings cell 35 clear: by ID, negative
+    /// pictures inside the scene, positive ones around the windows.
+    Legacy,
+}
+
+impl PictureOrder {
+    /// The slot of picture `id`.
+    pub fn slot_of(self, id: i32) -> PictureSlot {
+        match self {
+            Self::AfterScene => PictureSlot::AfterScene,
+            // The legacy branch of : the
+            // bucket bounds are Game.exe's `0x1869f` and `-0x1869f`.
+            Self::Legacy => match id {
+                ..-99_999 => PictureSlot::BehindGround,
+                -99_999..0 => PictureSlot::OverGround,
+                0..100_000 => PictureSlot::AfterScene,
+                100_000.. => PictureSlot::AfterWindows,
+            },
+        }
+    }
+}
+
 /// Draws every picture of `pictures` onto `dest` by ascending
 /// `(z_order, id)`, as Game.exe sorts them (the comparator ): a higher Z-order draws above, and among equal Z-orders the
 /// higher ID. Images come from `textures`, keyed by file name, and the
@@ -227,10 +269,54 @@ pub fn render_pictures_scaled(
     scroll: (i32, i32),
     scale: u32,
 ) {
-    let mut ordered: Vec<(i32, &Picture)> = pictures.iter().collect();
-    ordered.sort_by_key(|&(id, picture)| (picture.z_order, id));
-    for (_, picture) in ordered {
-        draw_picture_scaled(dest, fonts, picture, textures, images, scroll, scale);
+    PictureLayer {
+        fonts,
+        pictures,
+        textures,
+        images,
+        scroll,
+        scale,
+        order: PictureOrder::AfterScene,
+    }
+    .draw(dest, PictureSlot::AfterScene);
+}
+
+/// What [`render_pictures_scaled`] draws from, and the order of the game
+/// ([`PictureOrder`]): [`Self::draw`] draws the pictures of one
+/// [`PictureSlot`], so a host calls it at each point of the frame.
+#[derive(Clone, Copy)]
+pub struct PictureLayer<'a> {
+    pub fonts: &'a FontEngine,
+    pub pictures: &'a Pictures,
+    pub textures: &'a HashMap<String, Texture>,
+    pub images: &'a InlineImages,
+    pub scroll: (i32, i32),
+    pub scale: u32,
+    pub order: PictureOrder,
+}
+
+impl PictureLayer<'_> {
+    /// Draws the pictures whose slot is `slot` onto `dest`, by ascending
+    /// `(z_order, id)` as [`render_pictures_scaled`] does (the order inside
+    /// a Game.exe bucket is its source vector's).
+    pub fn draw(&self, dest: &mut FrameBuffer, slot: PictureSlot) {
+        let mut ordered: Vec<(i32, &Picture)> = self
+            .pictures
+            .iter()
+            .filter(|&(id, _)| self.order.slot_of(id) == slot)
+            .collect();
+        ordered.sort_by_key(|&(id, picture)| (picture.z_order, id));
+        for (_, picture) in ordered {
+            draw_picture_scaled(
+                dest,
+                self.fonts,
+                picture,
+                self.textures,
+                self.images,
+                self.scroll,
+                self.scale,
+            );
+        }
     }
 }
 
@@ -1272,6 +1358,36 @@ mod tests {
 
     fn channels(r: i32, g: i32, b: i32) -> [i32; 3] {
         [r, g, b].map(PictureEffect::channel)
+    }
+
+    #[test]
+    fn the_legacy_order_puts_pictures_in_four_slots_by_id() {
+        use PictureSlot::{AfterScene, AfterWindows, BehindGround, OverGround};
+        let legacy = PictureOrder::Legacy;
+        for (id, slot) in [
+            (i32::MIN, BehindGround),
+            (-100_000, BehindGround),
+            (-99_999, OverGround),
+            (-1_825, OverGround),
+            (-1, OverGround),
+            (0, AfterScene),
+            (99_999, AfterScene),
+            (100_000, AfterWindows),
+            (i32::MAX, AfterWindows),
+        ] {
+            assert_eq!(legacy.slot_of(id), slot, "picture {id}");
+        }
+    }
+
+    #[test]
+    fn the_default_order_draws_every_picture_after_the_scene() {
+        for id in [-100_000, -1, 0, 99_999, 100_000] {
+            assert_eq!(
+                PictureOrder::default().slot_of(id),
+                PictureSlot::AfterScene,
+                "picture {id}"
+            );
+        }
     }
 
     #[test]
