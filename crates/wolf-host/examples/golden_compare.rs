@@ -594,8 +594,13 @@ fn replay(data_dir: &Path, goldens: &Path, script: &Script, options: &Options) -
                             }
                         };
                         println!(
-                            "    {id}: {source} blend {:?} z {} {:?}",
-                            picture.blend, picture.z_order, picture.look
+                            "    {id}: {source} blend {:?} z {} divisions {:?} pattern {} (shown {}) {:?}",
+                            picture.blend,
+                            picture.z_order,
+                            picture.divisions,
+                            picture.pattern,
+                            picture.shown_pattern(),
+                            picture.look
                         );
                     }
                 }

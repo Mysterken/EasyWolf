@@ -56,7 +56,7 @@ use crate::picture::{
     Anchor, BlendMode, Metrics, PictureAction, PictureChange, PictureCommand, PictureMetrics,
     PictureSource, Pictures, SAME, picture_info,
 };
-use crate::picture_effect::PictureEffect;
+use crate::picture_effect::{PatternMode, PictureEffect};
 use crate::random::{RandomSource, SeededRandom};
 use crate::save::{DEFAULT_SAVE_PATH, SYSTEM_SAVE_READ_CHECK, SaveData, Saves};
 use crate::screen::{MapZoom, ScreenScroll, ScreenShake, ScreenTone};
@@ -1579,7 +1579,7 @@ impl EventInterpreter {
                     None => false,
                 },
                 OPCODE_EFFECT => {
-                    if let Some(effect) = effect_command(command, &scope) {
+                    if let Some(effect) = effect_command(command, &scope, (*frame_step).max(1)) {
                         pictures.apply(effect);
                         true
                     } else if let Some(reset) = screen_effect_command(command) {
@@ -3906,13 +3906,21 @@ const COLORS_GIVEN: i32 = 2;
 /// - `3` shake by `(p1, p2)` pixels for `p3` half swings, `duration` frames
 ///   per half swing;
 /// - `5` blink A and `6` blink B: color `p1..p3` every `duration` frames;
+/// - `8` auto switch pattern (One), `9` (Loop) and `10` (Round Trip): from pattern `p1` to `p2`, one step every
+///   `duration` frames (`p3` unused). a Wolf game map 151 event 0: `[128, 2,
+///   -1510, -1510, 1, 4, 0]`, `[144, 5, -1520, -1520, 1, 4, 0]`;
 /// - `28` change Z-order to `p1` (Sample Game
 ///   `SampleMapA` event 20: `[448, 0, 10, 10, 1, 0, 0]`).
 ///
-/// Zoom (4), auto scale (7), pattern switching (8..10) and the other later
-/// types are not decoded. Game.exe divides durations of 2 or more by its frame
-/// skip divisor (1 at full speed), not modelled.
-fn effect_command(command: &EventCommand, scope: &Scope<'_>) -> Option<PictureCommand> {
+/// Zoom (4), auto scale (7) and the other later types are not decoded.
+/// Game.exe divides durations of 2 or more by its frame skip divisor (1 at
+/// full speed); only the pattern switch does so here, the other effects
+/// count down by it instead ([`crate::picture::Pictures::tick_measured_by`]).
+fn effect_command(
+    command: &EventCommand,
+    scope: &Scope<'_>,
+    frame_step: u32,
+) -> Option<PictureCommand> {
     let args = &command.int_args;
     let header = *args.first()?;
     if header & 0x0F != 0 {
@@ -3942,6 +3950,21 @@ fn effect_command(command: &EventCommand, scope: &Scope<'_>) -> Option<PictureCo
             color,
             interval: duration,
             auto_flash: kind == 6,
+        },
+        kind @ 8..=10 => PictureEffect::AutoPattern {
+            first: p1,
+            last: p2,
+            // Durations of 2 or more are divided by the frame skip divisor before the switch counts them.
+            interval: if duration >= 2 {
+                duration / frame_step.max(1)
+            } else {
+                duration
+            },
+            mode: match kind {
+                8 => PatternMode::Once,
+                9 => PatternMode::Loop,
+                _ => PatternMode::RoundTrip,
+            },
         },
         28 => PictureEffect::ZOrder(p1),
         _ => return None,
@@ -8005,6 +8028,78 @@ mod tests {
             .map(|c| (c.opcode, c.index))
             .collect();
         assert_eq!(skipped, [(290, 3), (290, 6)]);
+    }
+
+    #[test]
+    fn effects_types_8_to_10_switch_picture_patterns_by_mode() {
+        // a Wolf game map 151 event 0: `[128, 2, -1510, -1510, 1, 4, 0]` (type 8)
+        // and `[144, 5, -1520, -1520, 1, 4, 0]` (type 9); type 10 is the
+        // round trip.
+        let mut world = EventWorld::default();
+        for id in [-1520, -1510, 5] {
+            world.pictures.apply(crate::picture::PictureCommand {
+                ids: (id, id),
+                delay: 0,
+                action: crate::picture::PictureAction::Show {
+                    source: PictureSource::File("Picture/A.png".to_owned()),
+                    change: PictureChange::default(),
+                },
+            });
+        }
+        world.variables.set_int(SCOPE, 2_000_010, 3);
+        let commands = [
+            command(290, &[128, 2, -1510, -1510, 1, 4, 0]),
+            command(290, &[144, 5, -1520, -1520, 1, 4, 0]),
+            // Operands as references: last pattern from V[10].
+            command(290, &[160, 1, 5, 5, 1, 2_000_010, 0]),
+        ];
+        assert_eq!(skipped_running(&mut world, &commands), []);
+        let tour = |world: &mut EventWorld, ticks: usize| {
+            let mut seen = Vec::new();
+            for _ in 0..ticks {
+                world.pictures.tick();
+                seen.push(
+                    [-1510, -1520, 5].map(|id| world.pictures.get(id).unwrap().shown_pattern()),
+                );
+            }
+            seen
+        };
+        let seen = tour(&mut world, 12);
+        // One (interval 2) stops at 4, Loop (interval 5) is on 2 after the
+        // 5th tick and 3 after the 10th, Round Trip (interval 1) bounces
+        // between 1 and 3.
+        assert_eq!(seen[0], [1, 1, 2]);
+        assert_eq!(seen[1], [2, 1, 3]);
+        assert_eq!(seen[4], [3, 2, 2]);
+        assert_eq!(seen[11], [4, 3, 1]);
+    }
+
+    #[test]
+    fn auto_pattern_intervals_of_two_or_more_are_divided_by_the_frame_step() {
+        let mut world = EventWorld::default();
+        world.pictures.apply(crate::picture::PictureCommand {
+            ids: (5, 5),
+            delay: 0,
+            action: crate::picture::PictureAction::Show {
+                source: PictureSource::File("Picture/A.png".to_owned()),
+                change: PictureChange::default(),
+            },
+        });
+        world.frame_step = 2;
+        // 5 / 2 = 2 frames between changes.
+        let commands = [command(290, &[144, 5, 5, 5, 1, 4, 0])];
+        assert_eq!(skipped_running(&mut world, &commands), []);
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            world.pictures.tick_measured_by(None, 2);
+            seen.push(world.pictures.get(5).unwrap().shown_pattern());
+        }
+        assert_eq!(seen, [1, 2, 2, 3]);
+        // An interval of 1 is not divided (and not made 0).
+        let commands = [command(290, &[144, 1, 5, 5, 1, 4, 0])];
+        assert_eq!(skipped_running(&mut world, &commands), []);
+        world.pictures.tick_measured_by(None, 2);
+        assert_eq!(world.pictures.get(5).unwrap().shown_pattern(), 2);
     }
 
     #[test]

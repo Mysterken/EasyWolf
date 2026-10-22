@@ -354,6 +354,12 @@ impl Picture {
         }
     }
 
+    /// The cell shown: an auto pattern switch's pattern (command 290 types
+    /// 8..=10, [`PictureEffects::pattern`]) over the picture's own.
+    pub fn shown_pattern(&self) -> i32 {
+        self.effects.pattern().unwrap_or(self.pattern)
+    }
+
     /// Advances the motion and the effects one tick; true when an erase
     /// finished.
     fn tick(&mut self, step: u32) -> bool {
@@ -1054,6 +1060,61 @@ mod tests {
         assert!(pictures.get(2).is_some());
         pictures.tick_measured_by(None, 0);
         assert!(pictures.get(2).is_none());
+    }
+
+    #[test]
+    fn auto_pattern_switches_the_shown_pattern_of_existing_pictures_in_range() {
+        use crate::picture_effect::{PatternMode, PictureEffect};
+        let mut pictures = Pictures::new();
+        pictures.apply(show(1, 0, 0));
+        pictures.apply(show(2, 0, 0));
+        // Pictures 1..=3, 3 not shown: it gets nothing, and shows later
+        // as it would have anyway.
+        pictures.apply(PictureCommand {
+            ids: (1, 3),
+            delay: 0,
+            action: PictureAction::Effect(PictureEffect::AutoPattern {
+                first: 2,
+                last: 4,
+                interval: 2,
+                mode: PatternMode::Loop,
+            }),
+        });
+        pictures.apply(show(3, 0, 0));
+        let shown = |pictures: &Pictures, id| pictures.get(id).unwrap().shown_pattern();
+        assert_eq!(
+            (
+                shown(&pictures, 1),
+                shown(&pictures, 2),
+                shown(&pictures, 3)
+            ),
+            (2, 2, 1)
+        );
+        for _ in 0..2 {
+            pictures.tick();
+        }
+        assert_eq!(
+            (
+                shown(&pictures, 1),
+                shown(&pictures, 2),
+                shown(&pictures, 3)
+            ),
+            (3, 3, 1)
+        );
+        // An erase removes the effect with the picture.
+        pictures.apply(erase((1, 1), 0));
+        pictures.apply(show(1, 0, 0));
+        assert_eq!(shown(&pictures, 1), 1);
+        // A move's pattern is kept under the switch, which still shows.
+        pictures.apply(moved(
+            2,
+            PictureChange {
+                pattern: Some(7),
+                ..PictureChange::default()
+            },
+        ));
+        assert_eq!(pictures.get(2).unwrap().pattern, 7);
+        assert_eq!(shown(&pictures, 2), 3);
     }
 
     #[test]

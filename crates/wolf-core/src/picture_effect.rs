@@ -34,10 +34,31 @@ pub enum PictureEffect {
         interval: u32,
         auto_flash: bool,
     },
+    /// Types 8 ("Auto Switch Pattern (One)"), 9 (Loop) and 10 (Round Trip),
+    /// `[header, interval, first ID, last ID, first, last, _]`: the
+    /// pattern goes from `first` to `last` one step every `interval` frames
+    /// (already divided by the frame step); 0 never steps.
+    AutoPattern {
+        first: i32,
+        last: i32,
+        interval: u32,
+        mode: PatternMode,
+    },
     /// Type 28 ("Change Z-Order"): the picture's drawing order, kept on the
     /// picture ([`crate::picture::Picture::z_order`]) rather than among its
     /// effects. Game.exe stores `p1` at the picture's .
     ZOrder(i32),
+}
+
+/// What an auto pattern switch does at the last pattern (`mode = type - 8`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PatternMode {
+    /// Stops there.
+    Once,
+    /// Starts over at the first pattern.
+    Loop,
+    /// Goes back to the first, then forward again.
+    RoundTrip,
 }
 
 /// Neutral channel value.
@@ -210,6 +231,77 @@ impl Blink {
     }
 }
 
+/// The return leg of a round trip.
+const RETURN_LEG: i32 = -2;
+
+/// An auto pattern switch as Game.exe keeps it (setter cases 8..10, step ).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AutoPattern {
+    first: i32,
+    last: i32,
+    /// Frames to the next change.
+    countdown: i32,
+    /// Frames between changes, 0 once a one-shot is done.
+    interval: i32,
+    /// 0 once, 1 loop, 2 round trip forward, [`RETURN_LEG`] back.
+    mode: i32,
+    /// The pattern.
+    current: i32,
+}
+
+impl AutoPattern {
+    fn new(first: i32, last: i32, interval: u32, mode: PatternMode) -> Self {
+        let interval = i32::try_from(interval).unwrap_or(i32::MAX);
+        Self {
+            first,
+            last,
+            countdown: interval,
+            interval,
+            mode: match mode {
+                PatternMode::Once => 0,
+                PatternMode::Loop => 1,
+                PatternMode::RoundTrip => 2,
+            },
+            current: first,
+        }
+    }
+
+    /// One frame: the countdown drops, and at 0 the pattern takes its next
+    /// step.
+    fn tick(&mut self) {
+        if self.interval < 1 {
+            return;
+        }
+        self.countdown = self.countdown.wrapping_sub(1);
+        if self.countdown != 0 {
+            return;
+        }
+        // `(last - first) / max(|last - first|, 1)`: the sign.
+        let step = self.last.wrapping_sub(self.first).signum();
+        match self.mode {
+            0 if self.current == self.last => {
+                self.interval = 0;
+                return;
+            }
+            0 => self.current = self.current.wrapping_add(step),
+            1 if self.current == self.last => self.current = self.first,
+            1 => self.current = self.current.wrapping_add(step),
+            2 if self.current == self.last => {
+                self.mode = RETURN_LEG;
+                self.current = self.current.wrapping_sub(step);
+            }
+            2 => self.current = self.current.wrapping_add(step),
+            RETURN_LEG if self.current == self.first => {
+                self.mode = 2;
+                self.current = self.current.wrapping_add(step);
+            }
+            RETURN_LEG => self.current = self.current.wrapping_sub(step),
+            _ => {}
+        }
+        self.countdown = self.interval;
+    }
+}
+
 /// The effects on one picture. They live and die with it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PictureEffects {
@@ -220,6 +312,7 @@ pub struct PictureEffects {
     shift: (Ease, Ease),
     shake: Shake,
     blink: Blink,
+    auto_pattern: Option<AutoPattern>,
 }
 
 impl Default for PictureEffects {
@@ -232,6 +325,7 @@ impl Default for PictureEffects {
             shift: (Ease::default(), Ease::default()),
             shake: Shake::default(),
             blink: Blink::default(),
+            auto_pattern: None,
         }
     }
 }
@@ -286,6 +380,12 @@ impl PictureEffects {
                     auto_flash,
                 };
             }
+            PictureEffect::AutoPattern {
+                first,
+                last,
+                interval,
+                mode,
+            } => self.auto_pattern = Some(AutoPattern::new(first, last, interval, mode)),
             // Set on the picture by [`crate::picture::Pictures`].
             PictureEffect::ZOrder(_) => {}
         }
@@ -306,6 +406,17 @@ impl PictureEffects {
         self.shift.1.tick(step);
         self.shake.tick(step);
         self.blink.tick();
+        if let Some(auto) = &mut self.auto_pattern {
+            auto.tick();
+        }
+    }
+
+    /// The pattern an auto switch shows, or `None` when the picture has
+    /// none and shows its own. The original's step writes the displayed
+    /// pattern only for One; the draw is taken to read the
+    /// switch's own pattern for all three modes **[INFERRED,]**.
+    pub fn pattern(&self) -> Option<i32> {
+        self.auto_pattern.map(|auto| auto.current)
     }
 
     /// Pixels to draw the picture away from its position: shift plus
@@ -522,5 +633,95 @@ mod tests {
             effects.tick();
         }
         assert!(effects.shake.times >= 999_998);
+    }
+
+    /// The displayed pattern after the setter and each of `ticks` steps.
+    fn patterns(effects: &mut PictureEffects, ticks: usize) -> Vec<Option<i32>> {
+        let mut seen = vec![effects.pattern()];
+        for _ in 0..ticks {
+            effects.tick();
+            seen.push(effects.pattern());
+        }
+        seen
+    }
+
+    fn auto_pattern(first: i32, last: i32, interval: u32, mode: PatternMode) -> PictureEffect {
+        PictureEffect::AutoPattern {
+            first,
+            last,
+            interval,
+            mode,
+        }
+    }
+
+    #[test]
+    fn a_picture_without_auto_pattern_leaves_the_pattern_to_the_picture() {
+        let mut effects = PictureEffects::default();
+        assert_eq!(patterns(&mut effects, 2), [None; 3]);
+    }
+
+    #[test]
+    fn auto_pattern_once_stops_at_the_last_pattern() {
+        // a Wolf game's TV: `290 [128, 2, -1510, -1510, 1, 4, 0]`.
+        let mut effects = PictureEffects::default();
+        effects.apply(auto_pattern(1, 4, 2, PatternMode::Once));
+        assert_eq!(
+            patterns(&mut effects, 10),
+            [1, 1, 2, 2, 3, 3, 4, 4, 4, 4, 4].map(Some)
+        );
+    }
+
+    #[test]
+    fn auto_pattern_loop_wraps_from_the_last_to_the_first() {
+        // a Wolf game's TV: `290 [144, 5, -1520, -1520, 1, 4, 0]`.
+        let mut effects = PictureEffects::default();
+        effects.apply(auto_pattern(1, 4, 1, PatternMode::Loop));
+        assert_eq!(
+            patterns(&mut effects, 9),
+            [1, 2, 3, 4, 1, 2, 3, 4, 1, 2].map(Some)
+        );
+        effects.apply(auto_pattern(1, 4, 5, PatternMode::Loop));
+        let seen = patterns(&mut effects, 25);
+        assert_eq!(seen[..5], [Some(1); 5]);
+        assert_eq!(seen[5], Some(2), "the pattern changes every 5th frame");
+        assert_eq!(seen[20], Some(1), "back at the first after 4 intervals");
+    }
+
+    #[test]
+    fn auto_pattern_round_trip_bounces_without_repeating_the_ends() {
+        let mut effects = PictureEffects::default();
+        effects.apply(auto_pattern(1, 3, 1, PatternMode::RoundTrip));
+        assert_eq!(
+            patterns(&mut effects, 9),
+            [1, 2, 3, 2, 1, 2, 3, 2, 1, 2].map(Some)
+        );
+    }
+
+    #[test]
+    fn auto_pattern_counts_down_from_first_to_last() {
+        let mut effects = PictureEffects::default();
+        effects.apply(auto_pattern(3, 1, 1, PatternMode::Once));
+        assert_eq!(patterns(&mut effects, 4), [3, 2, 1, 1, 1].map(Some));
+        effects.apply(auto_pattern(3, 1, 1, PatternMode::RoundTrip));
+        assert_eq!(patterns(&mut effects, 5), [3, 2, 1, 2, 3, 2].map(Some));
+    }
+
+    #[test]
+    fn auto_pattern_of_one_pattern_or_no_interval_stays_put() {
+        let mut effects = PictureEffects::default();
+        for mode in [PatternMode::Once, PatternMode::Loop, PatternMode::RoundTrip] {
+            effects.apply(auto_pattern(2, 2, 1, mode));
+            assert_eq!(patterns(&mut effects, 3), [Some(2); 4], "{mode:?}");
+        }
+        // An interval of 0 never steps, but the first pattern shows.
+        effects.apply(auto_pattern(1, 4, 0, PatternMode::Loop));
+        assert_eq!(patterns(&mut effects, 3), [Some(1); 4]);
+    }
+
+    #[test]
+    fn auto_pattern_is_not_part_of_the_look_so_it_does_not_tint_or_shift() {
+        let mut effects = PictureEffects::default();
+        effects.apply(auto_pattern(1, 4, 1, PatternMode::Loop));
+        assert!(effects.is_idle());
     }
 }

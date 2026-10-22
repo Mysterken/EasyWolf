@@ -293,7 +293,7 @@ pub fn draw_picture_scaled(
             let Some(texture) = textures.get(file) else {
                 return;
             };
-            let cell = pattern_cell(texture, picture.divisions, picture.pattern);
+            let cell = pattern_cell(texture, picture.divisions, picture.shown_pattern());
             if let Some(corners) = look.free_transform {
                 draw_quad(
                     dest,
@@ -1734,6 +1734,52 @@ mod tests {
         );
         assert_eq!(fb.get_pixel(0, 0), Some(Color::GREEN));
         assert_eq!(fb.get_pixel(2, 0), Some(Color::BLACK), "one cell wide");
+    }
+
+    #[test]
+    fn an_auto_pattern_switch_picks_the_cell_over_the_pictures_own_pattern() {
+        use wolf_core::picture::{PictureAction, PictureCommand};
+        use wolf_core::picture_effect::{PatternMode, PictureEffect};
+        let mut pixels = vec![Color::RED; 8];
+        for (i, pixel) in pixels.iter_mut().enumerate() {
+            if i % 4 >= 2 {
+                *pixel = Color::GREEN;
+            }
+        }
+        let images = textures(&[("sheet.png", Texture::from_rgba(4, 2, pixels).unwrap())]);
+        let mut pictures = Pictures::new();
+        let change = PictureChange {
+            divisions: Some((2, 1)),
+            pattern: Some(1),
+            ..at(0, 0)
+        };
+        show(&mut pictures, 1, file("sheet.png"), change);
+        // From cell 2 (green) to 1 (red) every frame, once.
+        pictures.apply(PictureCommand {
+            ids: (1, 1),
+            delay: 0,
+            action: PictureAction::Effect(PictureEffect::AutoPattern {
+                first: 2,
+                last: 1,
+                interval: 1,
+                mode: PatternMode::Once,
+            }),
+        });
+        let draw = |pictures: &Pictures| {
+            let mut fb = FrameBuffer::new(4, 2);
+            render_pictures(
+                &mut fb,
+                &bitmap(),
+                pictures,
+                &images,
+                &HashMap::new(),
+                (0, 0),
+            );
+            fb.get_pixel(0, 0)
+        };
+        assert_eq!(draw(&pictures), Some(Color::GREEN));
+        pictures.tick();
+        assert_eq!(draw(&pictures), Some(Color::RED));
     }
 
     #[test]
