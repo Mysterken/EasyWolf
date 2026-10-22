@@ -21,8 +21,10 @@ use crate::text_codes::ExpandedText;
 pub const SAME: i32 = -1_000_000;
 /// Default zoom and color percentages.
 pub const FULL_PERCENT: i32 = 100;
-/// Most pictures one range command touches.
-const MAX_RANGE: i64 = 100_000;
+/// Most pictures one range Show creates. Erase, move, effect and reset
+/// delay only visit pictures that exist, so Game.exe's wide ranges (map 151
+/// erases millions of IDs) are not capped.
+const MAX_SHOW_RANGE: i64 = 100_000;
 
 /// Where a picture's image comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -512,10 +514,10 @@ impl Pictures {
             command.ids.0.min(command.ids.1),
             command.ids.0.max(command.ids.1),
         );
-        let hi = i32::try_from((i64::from(lo) + MAX_RANGE - 1).min(i64::from(hi))).unwrap_or(hi);
         match command.action {
             PictureAction::Show { source, change } => {
-                for id in lo..=hi {
+                let shown_hi = (i64::from(lo) + MAX_SHOW_RANGE - 1).min(i64::from(hi));
+                for id in lo..=i32::try_from(shown_hi).unwrap_or(hi) {
                     self.show(id, source.clone(), &change, metrics);
                 }
             }
@@ -1093,6 +1095,61 @@ mod tests {
             pictures.tick();
         }
         assert!(pictures.get(20).is_some());
+    }
+
+    #[test]
+    fn erase_move_effect_and_reset_delay_reach_pictures_past_the_show_cap() {
+        let mut pictures = Pictures::new();
+        for id in [100, 250_000, 3_900_000] {
+            pictures.apply(show(id, 1, 1));
+        }
+        pictures.apply(show(5, 1, 1));
+        // A wide move and effect reach every existing picture in the range.
+        pictures.apply(PictureCommand {
+            ids: (100, 3_999_999),
+            delay: 0,
+            action: PictureAction::Move(PictureChange {
+                x: Some(77),
+                ..PictureChange::default()
+            }),
+        });
+        pictures.apply(PictureCommand {
+            ids: (100, 3_999_999),
+            delay: 0,
+            action: PictureAction::Effect(PictureEffect::ZOrder(9)),
+        });
+        for id in [100, 250_000, 3_900_000] {
+            let picture = pictures.get(id).unwrap();
+            assert_eq!(picture.target().x, 77, "moved {id}");
+            assert_eq!(picture.z_order, 9, "effect {id}");
+        }
+        assert_ne!(pictures.get(5).unwrap().target().x, 77, "outside the range");
+        // A delayed command on a far picture is cancelled by a wide reset.
+        let mut delayed = erase((3_900_000, 3_900_000), 0);
+        delayed.delay = 2;
+        pictures.apply(delayed);
+        pictures.apply(PictureCommand {
+            ids: (100, 3_999_999),
+            delay: 0,
+            action: PictureAction::ResetDelay,
+        });
+        for _ in 0..3 {
+            pictures.tick();
+        }
+        assert!(pictures.get(3_900_000).is_some());
+        // A wide erase removes them all, and nothing outside it.
+        pictures.apply(erase((100, 3_999_999), 0));
+        let ids: Vec<i32> = pictures.iter().map(|(id, _)| id).collect();
+        assert_eq!(ids, [5]);
+    }
+
+    #[test]
+    fn a_range_show_stays_bounded() {
+        let mut pictures = Pictures::new();
+        let mut command = show(0, 0, 0);
+        command.ids = (0, 3_000_000);
+        pictures.apply(command);
+        assert_eq!(pictures.len(), 100_000, "only Show creates pictures");
     }
 
     #[test]

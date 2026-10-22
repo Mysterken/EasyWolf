@@ -72,7 +72,7 @@ use crate::system_info::{
 use crate::text_codes::{Align, ExpandedText, expand, expand_regex_values, expand_values};
 use crate::transition::{ScreenTransition, TRANSITION_IMAGE_TYPE, Transition};
 use crate::variables::{
-    COMMON_SELF_STRINGS, CommonSelf, CommonSelves, Comparison, EventScope, SYSTEM_BGM_PITCH,
+    COMMON_SELF_STRINGS, CommonSelf, CommonSelves, Comparison, DbRef, EventScope, SYSTEM_BGM_PITCH,
     SYSTEM_BGM_VOLUME, VarRef, VariableStore,
 };
 use wolf_parsers::map::page_options;
@@ -953,32 +953,78 @@ enum CaseTarget {
 }
 
 /// Variable access for one frame: references resolve against the store,
-/// the map event's self variables, and the frame's common self variables.
+/// the map event's self variables, the frame's common self variables, and
+/// the databases (`1e9` user, `1.1e9` variable, `1.3e9` system cells).
 struct Scope<'a> {
     vars: &'a mut VariableStore,
     cself: Option<&'a mut CommonSelf>,
     event: EventScope,
+    dbs: &'a mut Databases,
+}
+
+/// The address of the database cell `cell` names.
+fn cell_address(cell: DbRef) -> DbAddress<'static> {
+    let index = |n: u32| i32::try_from(n).unwrap_or(i32::MAX);
+    DbAddress {
+        type_name: None,
+        type_index: index(cell.type_index),
+        data_name: None,
+        data_index: index(cell.data_index),
+        field_name: None,
+        field_index: index(cell.field_index),
+    }
 }
 
 impl Scope<'_> {
+    /// The databases, for what reads them besides variable references.
+    fn databases(&self) -> &Databases {
+        self.dbs
+    }
+
+    /// The integer `raw` refers to. A database cell reads its number; a
+    /// cell that is missing or holds a string reads 0.
     fn get_int(&self, raw: i32) -> i32 {
-        match VarRef::decode(raw) {
+        let reference = VarRef::decode(raw);
+        if let Some((kind, cell)) = reference.database() {
+            return match self.dbs.get(kind, &cell_address(cell)) {
+                Some(DbCell::Int(value)) => value,
+                _ => 0,
+            };
+        }
+        match reference {
             VarRef::CommonSelf(n) => self.cself.as_ref().map_or(0, |c| c.int(n)),
             _ => self.vars.get_int(self.event, raw),
         }
     }
 
+    /// Stores `value` in the number `raw` refers to; false, changing
+    /// nothing, when it is not one (a database cell that is missing or holds
+    /// a string included).
     fn set_int(&mut self, raw: i32, value: i32) -> bool {
-        match VarRef::decode(raw) {
+        let reference = VarRef::decode(raw);
+        if let Some((kind, cell)) = reference.database() {
+            return self.dbs.set(kind, &cell_address(cell), DbCell::Int(value));
+        }
+        match reference {
             VarRef::CommonSelf(n) => self.cself.as_mut().is_some_and(|c| c.set_int(n, value)),
             _ => self.vars.set_int(self.event, raw, value),
         }
     }
 
-    /// The string `raw` refers to: a string variable or a string slot of
-    /// the common self variables.
+    /// The string `raw` refers to: a string variable, a string slot of
+    /// the common self variables, or a database string. A database cell
+    /// that is missing reads as the empty string; one holding a number is
+    /// no string (`None`).
     fn get_string(&self, raw: i32) -> Option<String> {
-        match VarRef::decode(raw) {
+        let reference = VarRef::decode(raw);
+        if let Some((kind, cell)) = reference.database() {
+            return match self.dbs.get(kind, &cell_address(cell)) {
+                Some(DbCell::Str(text)) => Some(text),
+                Some(DbCell::Int(_)) => None,
+                None => Some(String::new()),
+            };
+        }
+        match reference {
             VarRef::String(n) => Some(self.vars.string(n).to_owned()),
             VarRef::SystemString(n) => Some(self.vars.system_string(n).to_owned()),
             VarRef::CommonSelf(n) if COMMON_SELF_STRINGS.contains(&n) => {
@@ -989,7 +1035,13 @@ impl Scope<'_> {
     }
 
     fn set_string(&mut self, raw: i32, value: &str) -> bool {
-        match VarRef::decode(raw) {
+        let reference = VarRef::decode(raw);
+        if let Some((kind, cell)) = reference.database() {
+            return self
+                .dbs
+                .set(kind, &cell_address(cell), DbCell::Str(value.to_owned()));
+        }
+        match reference {
             VarRef::CommonSelf(n) => self.cself.as_mut().is_some_and(|c| c.set_string(n, value)),
             _ => self.vars.set_string(raw, value),
         }
@@ -997,37 +1049,30 @@ impl Scope<'_> {
 
     /// `raw` as message text: its face line dropped and its text codes
     /// expanded ([`Self::value`]), a line's alignment kept.
-    fn text_lines(&self, raw: &str, dbs: &Databases) -> ExpandedText {
-        display_lines_with(raw, |name, arg| self.value(dbs, name, arg))
+    fn text_lines(&self, raw: &str) -> ExpandedText {
+        display_lines_with(raw, |name, arg| self.value(name, arg))
     }
 
     /// [`Self::text_lines`] as the message window shows
     /// it.
     /// The window's typewriter takes system variable 9 as it opens, its rubies system variable 23.
-    fn message(
-        &self,
-        raw: &str,
-        dbs: &Databases,
-        encoding: WolfEncoding,
-        frame_step: u32,
-    ) -> ShownMessage {
+    fn message(&self, raw: &str, encoding: WolfEncoding, frame_step: u32) -> ShownMessage {
         let typewriter = Typewriter {
             speed: self.vars.system_var(SYSTEM_MESSAGE_SPEED),
             encoding,
             frame_step,
         };
-        let mut message =
-            ShownMessage::new(raw, |name, arg| self.value(dbs, name, arg), typewriter);
+        let mut message = ShownMessage::new(raw, |name, arg| self.value(name, arg), typewriter);
         message.lines.ruby_size = self.ruby_size();
         message
     }
 
     /// `raw` with its text codes expanded, as lines (text pictures), its
     /// rubies taking system variable 23.
-    fn expanded(&self, raw: &str, dbs: &Databases) -> ExpandedText {
+    fn expanded(&self, raw: &str) -> ExpandedText {
         ExpandedText {
             ruby_size: self.ruby_size(),
-            ..expand(raw, |name, arg| self.value(dbs, name, arg))
+            ..expand(raw, |name, arg| self.value(name, arg))
         }
     }
 
@@ -1040,7 +1085,7 @@ impl Scope<'_> {
     /// The value of text code `\name[arg]`: `v`, `s`, `sys`, `self`,
     /// `cself`, or a database cell `udb` / `cdb` / `sdb` `[type:data:field]`.
     /// `None` for other codes and malformed arguments.
-    fn value(&self, dbs: &Databases, name: &str, arg: &str) -> Option<String> {
+    fn value(&self, name: &str, arg: &str) -> Option<String> {
         let number = |text: &str| text.trim().parse::<i32>().ok();
         if let Some(kind) = match name {
             "udb" => Some(DbKind::User),
@@ -1062,7 +1107,7 @@ impl Scope<'_> {
                 field_name: None,
                 field_index: f,
             };
-            return Some(match dbs.get(kind, &address)? {
+            return Some(match self.dbs.get(kind, &address)? {
                 DbCell::Int(value) => value.to_string(),
                 DbCell::Str(text) => text,
             });
@@ -1349,6 +1394,7 @@ impl EventInterpreter {
                     vars: variables,
                     cself: cself_of(common_selves, frame.common_event),
                     event: event.scope,
+                    dbs: databases,
                 };
                 scope.set_int(key.dest, code);
                 event.key_wait = None;
@@ -1366,6 +1412,7 @@ impl EventInterpreter {
                 vars: variables,
                 cself: cself_of(common_selves, frame.common_event),
                 event: event.scope,
+                dbs: databases,
             };
             let value = match answer {
                 // `\x01` bytes are dropped from the typed text.
@@ -1398,7 +1445,7 @@ impl EventInterpreter {
             };
             let commands = Rc::clone(&frame.commands);
             let Some(command) = commands.get(frame.pc) else {
-                return_from_frame(event, variables, common_selves);
+                return_from_frame(event, variables, common_selves, databases);
                 continue;
             };
             let at = frame.pc;
@@ -1409,6 +1456,7 @@ impl EventInterpreter {
                 vars: variables,
                 cself: cself_of(common_selves, frame.common_event),
                 event: event.scope,
+                dbs: databases,
             };
             let supported = match command.command_type {
                 OPCODE_MESSAGE => {
@@ -1418,14 +1466,14 @@ impl EventInterpreter {
                     if let Some(face) = face_id(raw) {
                         scope.vars.system.insert(SYSTEM_FACE_GRAPHIC_INDEX, face);
                     }
-                    let message = scope.message(raw, databases, *text_encoding, *frame_step);
+                    let message = scope.message(raw, *text_encoding, *frame_step);
                     let text = message.text.clone();
                     // a 101 whose next command is a 102 sets
                     // that one up at once: the message and the
                     // choice window are open together.
                     if let Some(next) = commands.get(at + 1)
                         && next.command_type == OPCODE_CHOICES
-                        && let Some(prompt) = choice_prompt(next, at + 1, &scope, databases)
+                        && let Some(prompt) = choice_prompt(next, at + 1, &scope)
                     {
                         frame.pc = at + 2;
                         let signal = InterpreterSignal::ShowChoices {
@@ -1440,7 +1488,7 @@ impl EventInterpreter {
                     return Some(InterpreterSignal::ShowMessage(text));
                 }
                 OPCODE_CHOICES => {
-                    let Some(prompt) = choice_prompt(command, at, &scope, databases) else {
+                    let Some(prompt) = choice_prompt(command, at, &scope) else {
                         frame.pc = jump_to_case(&commands, at, None);
                         continue;
                     };
@@ -1458,7 +1506,7 @@ impl EventInterpreter {
                     true
                 }
                 OPCODE_STRING_CONDITION => {
-                    let target = evaluate_string_condition(command, &scope, databases);
+                    let target = evaluate_string_condition(command, &scope);
                     frame.pc = jump_to_case(&commands, at, target.flatten());
                     target.is_some()
                 }
@@ -1478,10 +1526,9 @@ impl EventInterpreter {
                     }
                 }
                 OPCODE_STRING => {
-                    let sources = SpecialSources {
+                    let sources = StringSources {
                         common_events,
                         map_events: map_event_names,
-                        databases,
                         host: strings,
                     };
                     apply_string_operation(command, &mut scope, &sources)
@@ -1524,7 +1571,7 @@ impl EventInterpreter {
                     };
                     apply_info_operation(command, &mut scope, &sources)
                 }
-                OPCODE_PICTURE => match picture_command(command, &scope, databases) {
+                OPCODE_PICTURE => match picture_command(command, &scope) {
                     Some(picture) => {
                         pictures.apply_measured(picture, metrics.get());
                         true
@@ -1585,9 +1632,9 @@ impl EventInterpreter {
                     }
                     None => false,
                 },
-                OPCODE_DATABASE => apply_database_operation(command, &mut scope, databases),
+                OPCODE_DATABASE => apply_database_operation(command, &mut scope),
                 OPCODE_TRANSFER => {
-                    match transfer_signal(command, &scope, databases, map_info.map_id) {
+                    match transfer_signal(command, &scope, scope.databases(), map_info.map_id) {
                         // a hero transfer runs again next frame
                         // while a transition draws.
                         Some(Transfer::Move(InterpreterSignal::MapTransfer {
@@ -1614,7 +1661,7 @@ impl EventInterpreter {
                     }
                 }
                 OPCODE_SOUND => {
-                    match sound_command(command, &scope, databases, *zero_volume_is_full) {
+                    match sound_command(command, &scope, scope.databases(), *zero_volume_is_full) {
                         Some(Sound::Effect(sound)) => {
                             self.sounds.push(sound);
                             true
@@ -1819,21 +1866,13 @@ impl EventInterpreter {
                     // command is understood, not an unsupported one.
                     true
                 }
-                OPCODE_CALL_BY_NAME
-                    if !named_event_exists(command, &scope, databases, common_events) =>
-                {
+                OPCODE_CALL_BY_NAME if !named_event_exists(command, &scope, common_events) => {
                     // a name that matches no common event is
                     // passed over without an error.
                     true
                 }
                 OPCODE_CALL | OPCODE_CALL_BY_NAME => {
-                    let call = call_frame(
-                        command,
-                        &scope,
-                        databases,
-                        frame.common_event,
-                        common_events,
-                    );
+                    let call = call_frame(command, &scope, frame.common_event, common_events);
                     let found = call.is_some();
                     event
                         .frames
@@ -1903,7 +1942,7 @@ impl EventInterpreter {
                     }
                     None => false,
                 },
-                OPCODE_JUMP_TO_LABEL => match find_label(command, &commands, &scope, databases) {
+                OPCODE_JUMP_TO_LABEL => match find_label(command, &commands, &scope) {
                     Some(target) => {
                         jump_to_label(frame, at, target);
                         true
@@ -2035,6 +2074,7 @@ fn return_from_frame(
     event: &mut RunningEvent,
     vars: &mut VariableStore,
     selves: &mut CommonSelves,
+    dbs: &mut Databases,
 ) {
     let Some(finished) = event.frames.pop() else {
         return;
@@ -2058,6 +2098,7 @@ fn return_from_frame(
         vars,
         cself: cself_of(selves, caller.common_event),
         event: event.scope,
+        dbs,
     };
     match value {
         DbCell::Str(text) => scope.set_string(destination, &text),
@@ -2193,25 +2234,19 @@ const DEFAULT_TILE_SIZE: i32 = 16;
 
 /// The name command 300 calls, its value codes expanded in the caller's
 /// scope: "Room\\v[1]" calls "Room2" when V[1] is 2.
-fn called_name(command: &EventCommand, caller: &Scope<'_>, dbs: &Databases) -> Option<String> {
+fn called_name(command: &EventCommand, caller: &Scope<'_>) -> Option<String> {
     let raw = command.str_args.first()?.as_str();
-    Some(expand_values(raw, |name, arg| caller.value(dbs, name, arg)))
+    Some(expand_values(raw, |name, arg| caller.value(name, arg)))
 }
 
 /// Whether command 300's expanded name matches a common event.
-fn named_event_exists(
-    command: &EventCommand,
-    caller: &Scope<'_>,
-    dbs: &Databases,
-    events: &CommonEvents,
-) -> bool {
-    called_name(command, caller, dbs).is_some_and(|name| events.by_name(&name).is_some())
+fn named_event_exists(command: &EventCommand, caller: &Scope<'_>, events: &CommonEvents) -> bool {
+    called_name(command, caller).is_some_and(|name| events.by_name(&name).is_some())
 }
 
 fn call_frame(
     command: &EventCommand,
     caller: &Scope<'_>,
-    dbs: &Databases,
     common_event: Option<u32>,
     events: &CommonEvents,
 ) -> Option<Call> {
@@ -2223,7 +2258,7 @@ fn call_frame(
         };
         events.get(id)?
     } else {
-        events.by_name(&called_name(command, caller, dbs)?)?
+        events.by_name(&called_name(command, caller)?)?
     };
     let header = args.get(1).copied().unwrap_or(0);
     let numbers = usize::try_from(header & 0x0F).unwrap_or(0);
@@ -2250,7 +2285,7 @@ fn call_frame(
             command
                 .str_args
                 .get(literal_offset + j)
-                .map(|s| expand_values(s.as_str(), |name, arg| caller.value(dbs, name, arg)))
+                .map(|s| expand_values(s.as_str(), |name, arg| caller.value(name, arg)))
         } else {
             values
                 .get(numbers + j)
@@ -2276,15 +2311,10 @@ fn call_frame(
 /// Each of the Sample Game's 134 jumps names exactly one label of its own
 /// event. Not emulated: the editor's caution that a jump into a branch of a
 /// condition with an else case runs the else case after it.
-fn find_label(
-    jump: &EventCommand,
-    commands: &[EventCommand],
-    scope: &Scope<'_>,
-    dbs: &Databases,
-) -> Option<usize> {
+fn find_label(jump: &EventCommand, commands: &[EventCommand], scope: &Scope<'_>) -> Option<usize> {
     let name = |command: &EventCommand| {
         let raw = command.str_args.first().map_or("", |s| s.as_str());
-        scope.expanded(raw, dbs).plain()
+        scope.expanded(raw).plain()
     };
     let wanted = name(jump);
     commands
@@ -2410,17 +2440,12 @@ fn skip_block(commands: &[EventCommand], opener: usize) -> usize {
 /// when none is left. A choice keeps the alignment of its first line as a
 /// `<C>` or `<R>` tag (left is the default): the window places the row
 /// by it.
-fn choice_prompt(
-    command: &EventCommand,
-    at: usize,
-    scope: &Scope<'_>,
-    dbs: &Databases,
-) -> Option<ChoicePrompt> {
+fn choice_prompt(command: &EventCommand, at: usize, scope: &Scope<'_>) -> Option<ChoicePrompt> {
     let header = command.int_args.first().copied().unwrap_or(0);
     let count = usize::try_from(header & 0x0F).unwrap_or(0);
     let (mut options, mut cases) = (Vec::new(), Vec::new());
     for (case, raw) in (FIRST_CHOICE_CASE..).zip(command.str_args.iter().take(count)) {
-        let expanded = scope.text_lines(raw.as_str(), dbs);
+        let expanded = scope.text_lines(raw.as_str());
         let text = expanded.plain();
         if !text.is_empty() {
             options.push(match expanded.lines.first().map(|line| line.align) {
@@ -2531,7 +2556,6 @@ fn evaluate_condition(command: &EventCommand, scope: &Scope<'_>) -> Option<CaseT
 fn evaluate_string_condition(
     command: &EventCommand,
     scope: &Scope<'_>,
-    dbs: &Databases,
 ) -> Option<Option<CaseTarget>> {
     let args = &command.int_args;
     let header = args.first().copied()?;
@@ -2549,7 +2573,7 @@ fn evaluate_string_condition(
             scope.get_string(*args.get(1 + count + i)?)?
         };
         let op = (descriptor >> 28) & 0x0F;
-        let value = |name: &str, arg: &str| scope.value(dbs, name, arg);
+        let value = |name: &str, arg: &str| scope.value(name, arg);
         let holds = if op == STRING_REGEX_MATCH {
             regex_matches(&left, &expand_regex_values(&right, value))
         } else {
@@ -2910,6 +2934,14 @@ fn apply_variable_operation(
     true
 }
 
+/// What command 122 reads besides the scope: the special commands' sources
+/// without the databases, which the scope holds.
+struct StringSources<'a> {
+    common_events: &'a CommonEvents,
+    map_events: &'a [(u32, String)],
+    host: &'a StringServices,
+}
+
 /// Command 122, `[dest, flags, ..]` (Game.exe ). The low nibble of `flags` picks the source (jump table):
 ///
 /// - `0`: the literal `str_args[0]` (empty without one), its value codes
@@ -2948,9 +2980,8 @@ fn apply_variable_operation(
 fn apply_string_operation(
     command: &EventCommand,
     scope: &mut Scope<'_>,
-    sources: &SpecialSources<'_>,
+    sources: &StringSources<'_>,
 ) -> bool {
-    let dbs = sources.databases;
     let (Some(&dest), Some(flags)) = (command.int_args.first(), command.int_args.get(1).copied())
     else {
         return false;
@@ -2980,7 +3011,7 @@ fn apply_string_operation(
     };
     let literal = |scope: &Scope<'_>, slot: usize| {
         let raw = command.str_args.get(slot).map_or("", |s| s.as_str());
-        expand_values(raw, |name, arg| scope.value(dbs, name, arg))
+        expand_values(raw, |name, arg| scope.value(name, arg))
     };
     // The source, and the string variable it came from (for the cuts).
     let (source, origin) = match flags & 0x0F {
@@ -3030,13 +3061,18 @@ fn apply_string_operation(
     };
     // The fourth number: a file's encoding.
     let encoding = command.int_args.get(3).copied().unwrap_or(0);
-    let expanded = |scope: &Scope<'_>, text: &str| {
-        expand_values(text, |name, arg| scope.value(dbs, name, arg))
-    };
+    let expanded =
+        |scope: &Scope<'_>, text: &str| expand_values(text, |name, arg| scope.value(name, arg));
     let value = match operation {
         STRING_SPECIAL => {
             let answer = if source.starts_with("<<") {
-                match run_special_command(&source, sources) {
+                let special = SpecialSources {
+                    common_events: sources.common_events,
+                    map_events: sources.map_events,
+                    databases: scope.databases(),
+                    host: sources.host,
+                };
+                match run_special_command(&source, &special) {
                     Some(answer) => answer,
                     None => return false,
                 }
@@ -3233,11 +3269,7 @@ fn remove_all(mut text: String, part: &str) -> String {
 ///   indices resolve as references).
 ///
 /// Other forms are skipped (false).
-fn apply_database_operation(
-    command: &EventCommand,
-    scope: &mut Scope<'_>,
-    dbs: &mut Databases,
-) -> bool {
+fn apply_database_operation(command: &EventCommand, scope: &mut Scope<'_>) -> bool {
     let args = &command.int_args;
     let (Some(&flags), Some(kind)) = (
         args.get(3),
@@ -3266,7 +3298,7 @@ fn apply_database_operation(
     let op = (flags >> 4) & 0x0F;
     let mode = (flags >> 12) & 0x0F;
     if mode == 0 && [args.get(1), args.get(2)].contains(&Some(&DB_RESET)) {
-        return reset_database(&address, kind, dbs);
+        return reset_database(&address, kind, scope.dbs);
     }
     match (mode, flags & 0x0F) {
         // Read the cell into `value`.
@@ -3274,7 +3306,7 @@ fn apply_database_operation(
             let Some(&dest) = args.get(4) else {
                 return false;
             };
-            match dbs.get(kind, &address) {
+            match scope.dbs.get(kind, &address) {
                 Some(DbCell::Int(cell)) => {
                     if let Some(result) = assign(op, scope.get_int(dest), cell) {
                         scope.set_int(dest, result);
@@ -3299,26 +3331,26 @@ fn apply_database_operation(
             let Some(&raw) = args.get(4) else {
                 return false;
             };
-            let cell = match dbs.get(kind, &address) {
+            let cell = match scope.dbs.get(kind, &address) {
                 Some(DbCell::Int(cell)) => assign(op, cell, scope.get_int(raw)).map(DbCell::Int),
                 Some(DbCell::Str(cell)) => scope.get_string(raw).and_then(|text| {
-                    let text = expand_values(&text, |name, arg| scope.value(dbs, name, arg));
+                    let text = expand_values(&text, |name, arg| scope.value(name, arg));
                     string_op(op, cell, &text)
                 }),
                 None => None,
             };
             if let Some(cell) = cell {
-                dbs.set(kind, &address, cell);
+                scope.dbs.set(kind, &address, cell);
             }
         }
         // Write the literal string.
         (0, 2) => {
             let text = command.str_args.first().map_or("", |s| s.as_str());
-            let text = expand_values(text, |name, arg| scope.value(dbs, name, arg));
-            if let Some(DbCell::Str(cell)) = dbs.get(kind, &address)
+            let text = expand_values(text, |name, arg| scope.value(name, arg));
+            if let Some(DbCell::Str(cell)) = scope.dbs.get(kind, &address)
                 && let Some(cell) = string_op(op, cell, &text)
             {
-                dbs.set(kind, &address, cell);
+                scope.dbs.set(kind, &address, cell);
             }
         }
         _ => return false,
@@ -3430,7 +3462,7 @@ fn sound_command(
     let (file, volume, pitch, number) = match source {
         2 => {
             let raw = command.str_args.first().map_or("", |s| s.as_str());
-            let expanded = expand_values(raw, |name, arg| scope.value(dbs, name, arg));
+            let expanded = expand_values(raw, |name, arg| scope.value(name, arg));
             //: the file's own lines replace the
             // command's settings, after the 0 → 100 rules. A string it
             // refuses registers as -1, which plays as row -1: a stop.
@@ -4106,11 +4138,7 @@ fn screen_shake_command(command: &EventCommand, scope: &Scope<'_>) -> Option<Sha
 ///
 /// A move keeps the anchor (provisional: the Sample Game's moves carry anchor
 /// 0 on pictures shown centered). Pictures never make the event wait.
-fn picture_command(
-    command: &EventCommand,
-    scope: &Scope<'_>,
-    dbs: &Databases,
-) -> Option<PictureCommand> {
+fn picture_command(command: &EventCommand, scope: &Scope<'_>) -> Option<PictureCommand> {
     let args = &command.int_args;
     let header = *args.first()?;
     let arg = |i: usize| args.get(i).map(|&raw| scope.get_int(raw));
@@ -4181,10 +4209,10 @@ fn picture_command(
                     height: keep(4).unwrap_or(0),
                 };
                 let source = match show_type {
-                    0 => PictureSource::File(scope.expanded(raw, dbs).plain()),
+                    0 => PictureSource::File(scope.expanded(raw).plain()),
                     1 => PictureSource::File(named()?),
-                    2 => PictureSource::Text(scope.expanded(raw, dbs)),
-                    3 => window(scope.expanded(raw, dbs).plain()),
+                    2 => PictureSource::Text(scope.expanded(raw)),
+                    3 => window(scope.expanded(raw).plain()),
                     4 => window(named()?),
                     _ => return None,
                 };
@@ -6935,6 +6963,112 @@ mod tests {
         world
             .databases
             .get(crate::database::DbKind::Variable, &address)
+    }
+
+    /// A string-valued 122 with source `source`: `S[0]` from `int_arg`.
+    fn assign_string(dest: i32, text: &str) -> EventCommand {
+        EventCommand {
+            str_args: vec![WolfString::new(text)],
+            ..command(122, &[dest, 0, 0])
+        }
+    }
+
+    #[test]
+    fn database_references_read_as_operands() {
+        // CDB "Owned Items" row 1 quantity 3; UDB "Items" row 1 price 8.
+        let mut world = db_world();
+        for n in 0..5 {
+            world.variables.set_int(SCOPE, 2_000_000 + n, 5);
+        }
+        let commands = [
+            command(121, &[2_000_000, 1_100_000_100, 0, 0]),
+            command(121, &[2_000_001, 1_001_000_101, 0, 0]),
+            // No type 7, no system database, a string field read as a number.
+            command(121, &[2_000_002, 1_107_000_000, 0, 0]),
+            command(121, &[2_000_003, 1_300_000_000, 0, 0]),
+            command(121, &[2_000_004, 1_001_000_100, 0, 0]),
+        ];
+        let world = run_to_end(&commands, world);
+        let read: Vec<i32> = (0..5).map(|n| v(&world, n)).collect();
+        assert_eq!(read, [3, 8, 0, 0, 0]);
+    }
+
+    #[test]
+    fn database_references_are_destinations() {
+        use crate::database::DbCell::Int;
+        let before = db_world();
+        let commands = [
+            command(121, &[1_100_000_100, 9, 0, 0]),
+            command(121, &[1_001_000_101, 20, 0, 0]),
+            // Out of range, and a number into a string field: ignored.
+            command(121, &[1_107_000_000, 9, 0, 0]),
+            command(121, &[1_300_000_000, 9, 0, 0]),
+            command(121, &[1_001_000_100, 9, 0, 0]),
+        ];
+        let world = run_to_end(&commands, before.clone());
+        assert_eq!(quantity(&world, 1), Some(Int(9)));
+        let price =
+            |world: &EventWorld| world.databases.user.as_ref().unwrap().types[1].get_int(1, 1);
+        assert_eq!(price(&world), Some(20));
+        let mut expected = before;
+        expected.databases.variable.as_mut().unwrap().types[0].data[1].int_values[0] = 9;
+        expected.databases.user.as_mut().unwrap().types[1].data[1].int_values[0] = 20;
+        assert_eq!(world.databases, expected.databases, "nothing else changed");
+    }
+
+    #[test]
+    fn database_references_compare_in_conditions() {
+        let commands = [
+            command(111, &[1, 1_100_000_100, 3, 2]),
+            command(401, &[1]),
+            at(1, message("three")),
+            command(499, &[]),
+        ];
+        assert_eq!(messages_with(&commands, db_world()), ["three"]);
+        let commands = [
+            command(111, &[0x11, 1_107_000_000, 0, 2]),
+            command(401, &[1]),
+            at(1, message("out of range reads 0")),
+            command(420, &[0]),
+            at(1, message("else")),
+            command(499, &[]),
+        ];
+        assert_eq!(
+            messages_with(&commands, db_world()),
+            ["out of range reads 0"]
+        );
+    }
+
+    #[test]
+    fn database_references_read_and_write_strings() {
+        use crate::database::DbCell::Str;
+        // S[0] = UDB "Items" row 1 name (source 2, a variable reference);
+        // a CDB string reference as destination takes a literal.
+        let copy = command(122, &[3_000_000, 2, 1_001_000_100]);
+        let world = run_to_end(&[copy], db_world());
+        assert_eq!(world.variables.string(0), "Herb");
+        // An out-of-range reference reads as the empty string.
+        let mut world = db_world();
+        world.variables.strings.insert(0, "kept?".into());
+        let copy = command(122, &[3_000_000, 2, 1_107_000_000]);
+        let world = run_to_end(&[copy], world);
+        assert_eq!(world.variables.string(0), "");
+        let write = assign_string(1_101_000_100, "Moss");
+        let world = run_to_end(&[write], db_world());
+        let address = crate::database::DbAddress {
+            type_name: None,
+            type_index: 1,
+            data_name: None,
+            data_index: 1,
+            field_name: None,
+            field_index: 0,
+        };
+        assert_eq!(
+            world
+                .databases
+                .get(crate::database::DbKind::Variable, &address),
+            Some(Str("Moss".into()))
+        );
     }
 
     #[test]
