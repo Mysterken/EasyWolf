@@ -230,9 +230,9 @@ pub struct SystemInfo {
     /// screen size, not the tile size (not a system variable).
     pub screen_relative_windows: bool,
     /// The choice window is the one of data below version 2.30: sized from the
-    /// tile size, no margins (not a system variable). Provisional gate: the
-    /// word Game.exe compares (`*) is not confirmed, so this is
-    /// the 2.0x `Game.dat` footer or an adjusted version below 2.30.
+    /// tile size, no margins (not a system variable). The gate is the
+    /// `Game.dat` footer byte `0xC2` (2.0x data) or an adjusted version below
+    /// 2.30, which is the word Game.exe compares (`*).
     pub legacy_choice_window: bool,
     /// The encoding of the game's text (Game.dat's mode byte, not a system
     /// variable), whose bytes the message typewriter counts.
