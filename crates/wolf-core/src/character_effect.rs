@@ -17,9 +17,12 @@
 //! additive pass; [`CharacterEffects::flash_tint`] gives `o`. The shake's
 //! offset is added to the character's screen position.
 //!
-//! Types 7..=16 change the character's settings instead
-//! ([`CharacterChange`]); types 2..=6, 17..=19 and 50..=52 are not
-//! emulated. The followers (`-7..=-3`) take every type in Game.exe (their
+//! Types 2 and 3 are the character twins of the picture blinks (Blink A and
+//! Blink B): the setter keeps the colour, the interval and a phase,
+//! the step advances the phase, and the draw adds the blink's
+//! offset to the flash's. Types 7..=16 change the character's settings
+//! instead ([`CharacterChange`]); types 4..=6, 17..=19 and 50..=52
+//! are not emulated. The followers (`-7..=-3`) take every type in Game.exe (their
 //! slots); the engine has no followers, so nothing happens.
 
 use crate::actor::RouteTarget;
@@ -52,6 +55,18 @@ pub enum CharacterEffect {
         y: i32,
         times: i32,
         half_period: i32,
+    },
+    /// Types 2 "Blink A" and 3 "Blink B": `[header,
+    /// interval, character, _, red, green, blue]`, each channel clamped to
+    /// `-100..=100`. The tint swings between the colour and none every
+    /// `interval` frames (A there and back over `2 × interval`, B one fade
+    /// per `interval`); an `interval` of 0 turns the blink off. Unlike the
+    /// pictures' blink, the interval is not halved and the colour is not
+    /// scaled.
+    Blink {
+        color: [i32; 3],
+        interval: i32,
+        auto_flash: bool,
     },
 }
 
@@ -122,6 +137,15 @@ pub struct CharacterEffects {
     shake_counter: i32,
     /// Pixels the character is drawn away from its place.
     shake_offset: (i32, i32),
+    /// Blink colour, red, green, blue in `-100..=100`.
+    blink_color: [i32; 3],
+    /// Frames of a blink step, 0 or less for none.
+    blink_interval: i32,
+    /// Frames into the blink's cycle.
+    blink_phase: i32,
+    /// Blink B fades once per interval; A (0) goes there
+    /// and back.
+    blink_auto_flash: bool,
 }
 
 impl Default for CharacterEffects {
@@ -136,6 +160,10 @@ impl Default for CharacterEffects {
             shake_half_period: 1,
             shake_counter: 0,
             shake_offset: (0, 0),
+            blink_color: [0; 3],
+            blink_interval: 0,
+            blink_phase: 0,
+            blink_auto_flash: false,
         }
     }
 }
@@ -162,6 +190,17 @@ impl CharacterEffects {
                 self.shake_half_period = half_period.max(1);
                 self.shake_counter = self.shake_half_period.wrapping_mul(2);
             }
+            CharacterEffect::Blink {
+                color,
+                interval,
+                auto_flash,
+            } => {
+                self.blink_color =
+                    color.map(|c| c.clamp(-FLASH_CHANNEL_LIMIT, FLASH_CHANNEL_LIMIT));
+                self.blink_interval = interval;
+                self.blink_phase = 0;
+                self.blink_auto_flash = auto_flash;
+            }
         }
     }
 
@@ -174,6 +213,20 @@ impl CharacterEffects {
             self.flash_remaining -= 1;
         }
         self.tick_shake();
+        self.tick_blink();
+    }
+
+    /// The blink's phase: one more frame into a cycle of `2 ×
+    /// interval` (Blink A) or `interval` (Blink B) frames.
+    fn tick_blink(&mut self) {
+        if self.blink_interval > 0 {
+            let cycle = if self.blink_auto_flash {
+                self.blink_interval
+            } else {
+                self.blink_interval.saturating_mul(2)
+            };
+            self.blink_phase = self.blink_phase.wrapping_add(1) % cycle;
+        }
     }
 
     fn tick_shake(&mut self) {
@@ -214,25 +267,54 @@ impl CharacterEffects {
         self.shake_offset
     }
 
-    /// The flash's red, green, blue offsets on the `0..=255` scale this
-    /// frame, or `None` when no flash shows: the
-    /// weight `remaining × 1000 / total`, each channel `trunc(trunc(c ×
-    /// weight / 1000) × 2.55)`, so a full +100 gives 254.
+    /// The tint's red, green, blue offsets on the `0..=255` scale this
+    /// frame, or `None` when neither the flash nor the blink shows. The flash weighs `remaining × 1000 / total`
+    /// per mille and the blink `|phase - interval| × 1000 / interval` (A) or
+    /// `(interval - phase) × 1000 / interval` (B); each channel is `trunc(
+    /// trunc(c × blink / 1000) × 2.55 + trunc(trunc(f × flash / 1000) ×
+    /// 2.55))`, so a full +100 flash gives 254.
     pub fn flash_tint(&self) -> Option<[i32; 3]> {
-        if self.flash_remaining <= 0 {
+        let blinking = self.blink_interval > 0;
+        if self.flash_remaining <= 0 && !blinking {
             return None;
         }
-        let weight =
+        let flash_weight =
             self.flash_remaining.wrapping_mul(FLASH_WEIGHT_SCALE) / self.flash_total.max(1);
-        Some(self.flash_color.map(|c| {
-            let share = c.wrapping_mul(weight) / FLASH_WEIGHT_SCALE;
-            truncate(f64::from(share) * CHANNEL_SCALE)
-        }))
+        let blink_weight = self.blink_weight();
+        let mut tint = [0; 3];
+        for (out, (flash, blink)) in tint
+            .iter_mut()
+            .zip(self.flash_color.into_iter().zip(self.blink_color))
+        {
+            let flash_offset = truncate(
+                f64::from(flash.wrapping_mul(flash_weight) / FLASH_WEIGHT_SCALE) * CHANNEL_SCALE,
+            );
+            let blink_share = blink.wrapping_mul(blink_weight) / FLASH_WEIGHT_SCALE;
+            *out = truncate(f64::from(blink_share) * CHANNEL_SCALE + f64::from(flash_offset));
+        }
+        Some(tint)
+    }
+
+    /// The blink's share of its colour, per mille; 0 when it is off.
+    fn blink_weight(&self) -> i32 {
+        if self.blink_interval <= 0 {
+            return 0;
+        }
+        let interval = self.blink_interval;
+        let from_dark = if self.blink_auto_flash {
+            interval.wrapping_sub(self.blink_phase)
+        } else {
+            self.blink_phase.wrapping_sub(interval).wrapping_abs()
+        };
+        from_dark.wrapping_mul(FLASH_WEIGHT_SCALE) / interval.max(1)
     }
 
     /// True when the character is drawn as it is.
     pub fn is_idle(&self) -> bool {
-        self.flash_remaining <= 0 && self.shake_times <= 0 && self.shake_offset == (0, 0)
+        self.flash_remaining <= 0
+            && self.blink_interval <= 0
+            && self.shake_times <= 0
+            && self.shake_offset == (0, 0)
     }
 }
 
@@ -299,6 +381,130 @@ mod tests {
         assert_eq!(effects.flash_tint(), None);
     }
 
+    /// Red channel of the tint after the command's frame and each of
+    /// `ticks` steps.
+    fn reds(effects: &mut CharacterEffects, ticks: usize) -> Vec<Option<i32>> {
+        let mut seen = vec![effects.flash_tint().map(|tint| tint[0])];
+        for _ in 0..ticks {
+            effects.tick();
+            seen.push(effects.flash_tint().map(|tint| tint[0]));
+        }
+        seen
+    }
+
+    #[test]
+    fn a_rearmed_blink_a_draws_at_phase_one() {
+        // a Wolf game map 151 event 4 "hero shade": `290 [33, 5, -2, 0, -40, -40,
+        // -35]` runs in a parallel event every frame, the setter resets the
+        // phase to 0, the hero's step makes it 1 and the draw follows.
+        let mut effects = CharacterEffects::default();
+        for _ in 0..3 {
+            effects.apply(CharacterEffect::Blink {
+                color: [-40, -40, -35],
+                interval: 5,
+                auto_flash: false,
+            });
+            effects.tick();
+            // |1 - 5| x 1000 / 5 = 800: trunc(trunc(-40 x 800 / 1000) x 2.55).
+            assert_eq!(effects.flash_tint(), Some([-81, -81, -71]));
+        }
+        assert!(!effects.is_idle());
+    }
+
+    #[test]
+    fn a_blink_of_interval_zero_stops_the_blink() {
+        // `290 [49, 0, -2, 0, -30, -30, -25]`, Blink B with interval 0.
+        let mut effects = CharacterEffects::default();
+        effects.apply(CharacterEffect::Blink {
+            color: [-40, -40, -35],
+            interval: 5,
+            auto_flash: false,
+        });
+        assert!(effects.flash_tint().is_some());
+        effects.apply(CharacterEffect::Blink {
+            color: [-30, -30, -25],
+            interval: 0,
+            auto_flash: true,
+        });
+        effects.tick();
+        assert_eq!(effects.flash_tint(), None);
+        assert!(effects.is_idle());
+        // A negative interval never runs either.
+        effects.apply(CharacterEffect::Blink {
+            color: [-30; 3],
+            interval: -4,
+            auto_flash: false,
+        });
+        effects.tick();
+        assert_eq!(effects.flash_tint(), None);
+    }
+
+    #[test]
+    fn blink_a_goes_there_and_back_over_twice_its_interval() {
+        let mut effects = CharacterEffects::default();
+        effects.apply(CharacterEffect::Blink {
+            color: [-50, 0, 0],
+            interval: 2,
+            auto_flash: false,
+        });
+        // Share |phase - 2| x 1000 / 2 over phases 0, 1, 2, 3, then 0 again.
+        assert_eq!(
+            reds(&mut effects, 5),
+            [-127, -63, 0, -63, -127, -63].map(Some)
+        );
+    }
+
+    #[test]
+    fn blink_b_fades_once_per_interval() {
+        let mut effects = CharacterEffects::default();
+        effects.apply(CharacterEffect::Blink {
+            color: [-50, 0, 0],
+            interval: 3,
+            auto_flash: true,
+        });
+        // Share (3 - phase) x 1000 / 3 over phases 0, 1, 2, then 0 again.
+        assert_eq!(reds(&mut effects, 4), [-127, -84, -40, -127, -84].map(Some));
+    }
+
+    #[test]
+    fn blink_channels_are_clamped_and_add_to_the_flash() {
+        let mut effects = CharacterEffects::default();
+        effects.apply(CharacterEffect::Blink {
+            color: [-500, 0, 0],
+            interval: 1,
+            auto_flash: true,
+        });
+        // Clamped to -100: trunc(-100 x 2.55) = -254.
+        assert_eq!(effects.flash_tint(), Some([-254, 0, 0]));
+        // The flash's truncated offset (254) joins the blink's exact one
+        // before the final truncation: trunc(-127.5 + 254) = 126.
+        effects.apply(CharacterEffect::Blink {
+            color: [-50, 0, 0],
+            interval: 2,
+            auto_flash: false,
+        });
+        effects.apply(CharacterEffect::Flash {
+            color: [100, 0, 0],
+            frames: 40,
+        });
+        assert_eq!(effects.flash_tint(), Some([126, 0, 0]));
+    }
+
+    #[test]
+    fn a_flash_alone_is_unchanged_by_a_stopped_blink() {
+        let mut effects = CharacterEffects::default();
+        effects.apply(CharacterEffect::Flash {
+            color: [100; 3],
+            frames: 40,
+        });
+        effects.apply(CharacterEffect::Blink {
+            color: [-40; 3],
+            interval: 0,
+            auto_flash: false,
+        });
+        assert_eq!(effects.flash_tint(), Some([254; 3]));
+    }
+
     /// Offsets after each of `ticks` steps.
     fn offsets(effects: &mut CharacterEffects, ticks: usize) -> Vec<(i32, i32)> {
         (0..ticks)
@@ -337,6 +543,60 @@ mod tests {
             offsets(&mut effects, 7),
             [(0, 0), (1, -2), (2, -4), (3, -6), (2, -4), (1, -2), (0, 0)]
         );
+    }
+
+    #[test]
+    fn a_shake_ramps_up_then_down_with_truncated_divisions() {
+        // `t >= D` gives `a - a × (t - D) / D`, `t < D` gives `t × a
+        // / D`, from `t = 2 × D`; an odd count swings to the right.
+        let mut effects = CharacterEffects::default();
+        effects.apply(CharacterEffect::Shake {
+            x: 5,
+            y: -5,
+            times: 1,
+            half_period: 4,
+        });
+        assert_eq!(
+            offsets(&mut effects, 9),
+            [
+                (0, 0),
+                (2, -2),
+                (3, -3),
+                (4, -4),
+                (5, -5),
+                (3, -3),
+                (2, -2),
+                (1, -1),
+                (0, 0)
+            ]
+        );
+    }
+
+    #[test]
+    fn an_endless_shake_alternates_its_side_without_running_out() {
+        let mut effects = CharacterEffects::default();
+        effects.apply(CharacterEffect::Shake {
+            x: 4,
+            y: 0,
+            times: ENDLESS_SHAKE + 1,
+            half_period: 1,
+        });
+        // Each swing is two frames: 0, then the top; the side alternates.
+        let seen = offsets(&mut effects, 8);
+        assert_eq!(
+            seen,
+            [
+                (0, 0),
+                (4, 0),
+                (0, 0),
+                (-4, 0),
+                (0, 0),
+                (4, 0),
+                (0, 0),
+                (-4, 0)
+            ]
+        );
+        assert!(effects.shake_times >= ENDLESS_SHAKE);
     }
 
     #[test]
