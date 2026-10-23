@@ -410,6 +410,20 @@ pub struct PictureChange {
 }
 
 impl PictureChange {
+    /// This change with the position it gives moved by `(dx, dy)`, the
+    /// conversion between screen and map coordinates of a picture linked
+    /// to the scroll. A relative position is an offset: left as it is.
+    fn shifted(&self, (dx, dy): (i32, i32)) -> Self {
+        if self.relative {
+            return self.clone();
+        }
+        Self {
+            x: self.x.map(|x| x.saturating_add(dx)),
+            y: self.y.map(|y| y.saturating_add(dy)),
+            ..self.clone()
+        }
+    }
+
     /// `look` with this change's values; the position stays when
     /// `positions` is false (a free transform: Game.exe's setters leave alone).
     fn apply_to(&self, look: &PictureLook, positions: bool) -> PictureLook {
@@ -466,11 +480,21 @@ pub struct Pictures {
     shown: BTreeMap<i32, Picture>,
     /// Delayed commands with the ticks they still wait, in issue order.
     pending: Vec<(u32, PictureCommand)>,
+    /// The map camera in whole pixels, which pictures linked to the scroll
+    /// are set against ([`Self::set_camera`]).
+    camera: (i32, i32),
 }
 
 impl Pictures {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Tells the pictures where the map camera is, in whole pixels
+    /// (truncated toward 0): a picture linked to the scroll is set in
+    /// screen coordinates and stored in map coordinates.
+    pub fn set_camera(&mut self, camera: (i32, i32)) {
+        self.camera = camera;
     }
 
     pub fn get(&self, id: i32) -> Option<&Picture> {
@@ -528,8 +552,19 @@ impl Pictures {
                 }
             }
             PictureAction::Move(change) => {
+                let (cx, cy) = self.camera;
                 for picture in self.shown.range_mut(lo..=hi).map(|(_, p)| p) {
-                    move_picture(picture, &change, metrics);
+                    // The setter : a picture that is
+                    // not linked yet takes screen coordinates; one that
+                    // stays linked takes map coordinates; one unlinked by
+                    // this move takes the screen position it has now.
+                    let shift = match (change.link_to_scroll, picture.link_to_scroll) {
+                        (true, false) => (cx, cy),
+                        (false, true) => (cx.saturating_neg(), cy.saturating_neg()),
+                        _ => (0, 0),
+                    };
+                    move_picture(picture, &change.shifted(shift), metrics);
+                    picture.link_to_scroll = change.link_to_scroll;
                 }
             }
             PictureAction::Erase { duration } => {
@@ -578,6 +613,13 @@ impl Pictures {
         change: &PictureChange,
         metrics: Option<&dyn PictureMetrics>,
     ) {
+        // A linked show gives screen coordinates and stores map ones.
+        let shifted = change.shifted(if change.link_to_scroll {
+            self.camera
+        } else {
+            (0, 0)
+        });
+        let change = &shifted;
         let mut picture = match self.shown.remove(&id) {
             Some(mut picture) => {
                 if change.free_transform.is_none() {
@@ -937,6 +979,105 @@ mod tests {
 
     fn look(pictures: &Pictures, id: i32) -> PictureLook {
         pictures.get(id).unwrap().look
+    }
+
+    fn linked(x: i32, y: i32) -> PictureChange {
+        PictureChange {
+            x: Some(x),
+            y: Some(y),
+            link_to_scroll: true,
+            ..PictureChange::default()
+        }
+    }
+
+    fn show_with(id: i32, change: PictureChange) -> PictureCommand {
+        PictureCommand {
+            ids: (id, id),
+            delay: 0,
+            action: PictureAction::Show {
+                source: file("Picture/A.png"),
+                change,
+            },
+        }
+    }
+
+    fn at(pictures: &Pictures, id: i32) -> (i32, i32) {
+        (look(pictures, id).x, look(pictures, id).y)
+    }
+
+    #[test]
+    fn a_linked_show_stores_the_given_position_plus_the_camera() {
+        //(a Wolf game): screen coordinates in, map
+        // coordinates stored.
+        let mut pictures = Pictures::new();
+        pictures.set_camera((0, 48));
+        pictures.apply(show_with(1, linked(0, -16)));
+        assert_eq!(at(&pictures, 1), (0, 32));
+        assert!(pictures.get(1).unwrap().link_to_scroll);
+        // Map 187's event 0 on a later run, the camera elsewhere: the same
+        // stored position.
+        pictures.set_camera((229, 2));
+        pictures.apply(show_with(1, linked(-229, 30)));
+        assert_eq!(at(&pictures, 1), (0, 32));
+    }
+
+    #[test]
+    fn a_show_without_the_link_stores_the_given_position() {
+        let mut pictures = Pictures::new();
+        pictures.set_camera((50, 60));
+        pictures.apply(show(1, 10, 20));
+        assert_eq!(at(&pictures, 1), (10, 20));
+        assert!(!pictures.get(1).unwrap().link_to_scroll);
+    }
+
+    #[test]
+    fn a_move_of_a_linked_picture_gives_map_coordinates() {
+        let mut pictures = Pictures::new();
+        pictures.set_camera((100, 10));
+        pictures.apply(show_with(1, linked(0, 0)));
+        pictures.set_camera((300, 40));
+        pictures.apply(moved(1, linked(150, 25)));
+        assert_eq!(at(&pictures, 1), (150, 25));
+        assert!(pictures.get(1).unwrap().link_to_scroll);
+    }
+
+    #[test]
+    fn a_move_with_the_link_of_an_unlinked_picture_links_it_at_the_camera() {
+        let mut pictures = Pictures::new();
+        pictures.apply(show(1, 5, 5));
+        pictures.set_camera((100, 10));
+        pictures.apply(moved(1, linked(20, 30)));
+        assert_eq!(at(&pictures, 1), (120, 40));
+        assert!(pictures.get(1).unwrap().link_to_scroll);
+    }
+
+    #[test]
+    fn a_move_that_clears_the_link_subtracts_the_camera() {
+        let mut pictures = Pictures::new();
+        pictures.set_camera((100, 10));
+        pictures.apply(show_with(1, linked(0, 0)));
+        pictures.set_camera((130, 15));
+        let unlink = PictureChange {
+            x: Some(250),
+            y: Some(50),
+            ..PictureChange::default()
+        };
+        pictures.apply(moved(1, unlink));
+        assert_eq!(at(&pictures, 1), (120, 35));
+        assert!(!pictures.get(1).unwrap().link_to_scroll);
+    }
+
+    #[test]
+    fn a_delayed_linked_show_uses_the_camera_when_it_runs() {
+        let mut pictures = Pictures::new();
+        pictures.set_camera((10, 10));
+        let mut command = show_with(1, linked(1, 2));
+        command.delay = 2;
+        pictures.apply(command);
+        pictures.set_camera((40, 50));
+        pictures.tick();
+        pictures.tick();
+        assert_eq!(at(&pictures, 1), (41, 52));
     }
 
     #[test]

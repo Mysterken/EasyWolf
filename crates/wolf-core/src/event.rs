@@ -811,6 +811,7 @@ impl EventRunner {
         self.sync_hero_variables(player);
         self.apply_step_units(player);
         self.world.map_info = self.map_info(player, events, collision);
+        self.world.pictures.set_camera(self.world.variables.camera);
         let previous_directions = self.directions.codes();
         self.directions = self.directions.next(input, &self.previous);
         let directions = self.directions.codes();
