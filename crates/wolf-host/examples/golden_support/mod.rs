@@ -279,7 +279,36 @@ pub struct BurstFrame {
 pub struct BurstInfo {
     /// The length of wall time the burst covers, ending at the checkpoint's request.
     pub window_ms: u32,
+    /// The epoch millisecond of the checkpoint's request; `None` in a file that does not say.
+    pub request_ms: Option<u64>,
     pub frames: Vec<BurstFrame>,
+}
+
+impl BurstInfo {
+    /// The burst's frames that were presented in the last `score_ms` before the request, as their
+    /// indices in [`Self::frames`] (the frames of a burst lie in `(request - window, request]`, so
+    /// these are the ones in `(request - score_ms, request]`). A burst whose request is unknown is
+    /// measured from its last frame; one with no frame that recent keeps its last frame, so a
+    /// checkpoint always has a candidate.
+    pub fn scored_frames(&self, score_ms: u32) -> Vec<usize> {
+        let Some(last) = self.frames.len().checked_sub(1) else {
+            return Vec::new();
+        };
+        let request = self.request_ms.unwrap_or(self.frames[last].ms);
+        let from = request.saturating_sub(u64::from(score_ms));
+        let recent: Vec<usize> = self
+            .frames
+            .iter()
+            .enumerate()
+            .filter(|(_, frame)| frame.ms > from)
+            .map(|(index, _)| index)
+            .collect();
+        if recent.is_empty() {
+            vec![last]
+        } else {
+            recent
+        }
+    }
 }
 
 /// The text of `burst.json` after `"key":`.
@@ -301,6 +330,10 @@ pub fn parse_burst(text: &str) -> Result<BurstInfo, String> {
     let window_ms = window[..digits]
         .parse()
         .map_err(|_| "burst.json: window_ms is not a number".to_owned())?;
+    let request_ms = json_after(text, "request_ms").and_then(|raw| {
+        let digits = raw.len() - raw.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        raw[..digits].parse().ok()
+    });
     let rest = json_after(text, "frames").ok_or("burst.json has no frames")?;
     let (mut depth, mut token) = (0, String::new());
     let (mut row, mut rows): (Vec<Option<i64>>, Vec<Vec<Option<i64>>>) = (Vec::new(), Vec::new());
@@ -354,7 +387,11 @@ pub fn parse_burst(text: &str) -> Result<BurstInfo, String> {
     if frames.is_empty() {
         return Err("burst.json lists no frames".to_owned());
     }
-    Ok(BurstInfo { window_ms, frames })
+    Ok(BurstInfo {
+        window_ms,
+        request_ms,
+        frames,
+    })
 }
 
 /// The folder `NAME/` next to `NAME.png`.
@@ -1115,8 +1152,40 @@ mod tests {
             .collect();
         assert_eq!(counters, [(441, Some(582)), (442, None), (443, None)]);
         assert_eq!(burst.frames[0].ms, 1_792_781_081_985);
+        assert_eq!(burst.request_ms, Some(1_792_781_084_969));
+        assert_eq!(
+            parse_burst(r#"{"window_ms": 9, "frames": [[1,2,3]]}"#)
+                .unwrap()
+                .request_ms,
+            None
+        );
         assert!(parse_burst(r#"{"window_ms": 1, "frames": []}"#).is_err());
         assert!(parse_burst(r#"{"frames": [[1,2,3]]}"#).is_err());
+    }
+
+    #[test]
+    fn only_the_frames_of_the_last_score_ms_are_candidates() {
+        let frame = |present: u64, ms: u64| BurstFrame {
+            present,
+            ms,
+            counter: None,
+        };
+        // A frame every 100 ms; the request is at 1000.
+        let info = BurstInfo {
+            window_ms: 1000,
+            request_ms: Some(1000),
+            frames: (1..=10).map(|n| frame(n, n * 100)).collect(),
+        };
+        // (500, 1000] is the last five frames: the one at exactly 500 is out, the one at 1000 in.
+        assert_eq!(info.scored_frames(500), [5, 6, 7, 8, 9]);
+        assert_eq!(info.scored_frames(1000), (0..10).collect::<Vec<_>>());
+        // Nothing that recent: the last frame stays the candidate.
+        assert_eq!(info.scored_frames(0), [9]);
+        let unknown = BurstInfo {
+            request_ms: None,
+            ..info
+        };
+        assert_eq!(unknown.scored_frames(250), [7, 8, 9]);
     }
 
     #[test]
