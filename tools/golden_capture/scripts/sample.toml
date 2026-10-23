@@ -94,6 +94,8 @@ wait_ms = 1500
 [[step]]
 checkpoint = "04c_hero_moved"
 class = "static"
+# The hero stops walking about 490 ms before the request: settled, just under the 500 ms default.
+settle_ms = 400
 
 [[step]]
 tap = "x"
