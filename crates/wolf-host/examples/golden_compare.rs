@@ -29,8 +29,9 @@
 //! verdict is the best engine tick of `[T_c - S, T_c + S]` (`S` = `--tick-slack`, default 45) around
 //! the plan tick `T_c` (section 9). `score_ms` is still read from
 //! scripts and ignored. The rest of the burst only feeds diagnostics: `settled_ms` (how long the scene
-//! had been unchanged at the request, flagged `unsettled` for a static or text checkpoint under
-//! `settle_ms`, default 500, 0 = never, a script key and a per-checkpoint override) and the motion
+//! had been unchanged at the request, and `settled_kind`: `still` when unchanged for `settle_ms`, `cycle`
+//! when the final frame recurs in a frame at least `settle_ms` older, else `no`, which flags a static or text
+//! checkpoint `unsettled`; `settle_ms` defaults to 500, 0 = never, a script key and a per-checkpoint override) and the motion
 //! agreement of the last second, whose engine frames are rendered `MOTION_MS` of ticks before the
 //! search window so that none is skipped. `worst_tile` (the share of a 32 x 32 tile's judged pixels that still differ) is
 //! measured for every checkpoint; no verdict reads it.
@@ -70,9 +71,9 @@ use wolf_host::{AssetLoader, EngineHost, open_dir_files};
 #[path = "golden_support/mod.rs"]
 mod golden_support;
 use golden_support::{
-    BurstInfo, DistinctFrames, Judge, MOTION_MS, SceneClass, Score, Verdict, WorstTile, best_pair,
-    diff_images, frame_hash, frame_image, load_burst_frames, native_runs, read_burst_info,
-    save_image, score_with, settled_ms, volatile_mask, worst_tile,
+    BurstInfo, DistinctFrames, Judge, MOTION_MS, SceneClass, Score, SettledKind, Verdict,
+    WorstTile, best_pair, diff_images, frame_hash, frame_image, load_burst_frames, native_runs,
+    read_burst_info, save_image, score_with, settledness, volatile_mask, worst_tile,
 };
 
 const TARGETS_DIR: &str = ".targets";
@@ -86,8 +87,9 @@ const TARGETS: [(&str, &str); 4] = [
 ];
 const TICK_HZ: u64 = 60;
 const DEFAULT_TAP_HOLD_MS: u32 = 100;
-/// A static or text checkpoint is flagged `unsettled` when its scene had been unchanged for less than
-/// `settle_ms` (a script key and a per-checkpoint override) at the request; 0 never flags.
+/// A static or text checkpoint is flagged `unsettled` when its scene had neither been unchanged for
+/// `settle_ms` (a script key and a per-checkpoint override) at the request nor recurs; 0 never flags
+/// (its kind is then judged at this default).
 const DEFAULT_SETTLE_MS: u32 = 500;
 /// Ticks of slack on each side of the plan tick (`--tick-slack`): about a second at 45 updates per second.
 const DEFAULT_TICK_SLACK: u32 = 45;
@@ -264,8 +266,8 @@ fn parse_capture_method(text: &str) -> Step<Option<CaptureMethod>> {
     Ok(None)
 }
 
-/// One `key = value` pair of the script's TOML subset: strings, integers and
-/// decimals (kept in thousandths).
+/// One `key = value` pair of the script's TOML subset: strings, integers,
+/// decimals (kept in thousandths) and the booleans the capture driver reads (`expect_change`).
 fn parse_value(raw: &str) -> Result<Value, String> {
     let raw = raw.trim();
     if let Some(inner) = raw.strip_prefix('"') {
@@ -273,6 +275,11 @@ fn parse_value(raw: &str) -> Result<Value, String> {
         return Ok(Value::Str(inner[..end].to_owned()));
     }
     let number = raw.split('#').next().unwrap_or("").trim();
+    match number {
+        "true" => return Ok(Value::Bool(true)),
+        "false" => return Ok(Value::Bool(false)),
+        _ => {}
+    }
     if let Ok(int) = number.parse::<u32>() {
         return Ok(Value::Int(int));
     }
@@ -293,6 +300,8 @@ enum Value {
     Int(u32),
     /// A decimal number in thousandths.
     Milli(u32),
+    /// Read by the capture driver only; the replay keeps it parsed and unused.
+    Bool(bool),
 }
 
 /// Parses the capture scripts: top-level keys, then `[[step]]` tables with one
@@ -857,6 +866,7 @@ fn burst_json(o: &Outcome) -> String {
         ));
         fields.push(format!("\"scored_distinct\":{}", b.scored_distinct));
         fields.push(format!("\"settled_ms\":{}", b.settled_ms));
+        fields.push(format!("\"settled_kind\":\"{}\"", b.settled_kind.label()));
         fields.push(format!("\"unsettled\":{}", b.unsettled));
         let fixed =
             |value: Option<f64>| value.map_or_else(|| "null".to_owned(), |v| format!("{v:.2}"));
@@ -1459,7 +1469,9 @@ struct BurstReport {
     /// How long before the request the newest native frame that differs from the final one was
     /// presented (`golden_support::settled_ms`): how long the scene had been unchanged.
     settled_ms: u64,
-    /// A static or text checkpoint whose scene had been unchanged for less than `settle_ms`.
+    /// Why the scene counts as settled: unchanged for `settle_ms`, a recurring final frame, or not.
+    settled_kind: SettledKind,
+    /// A static or text checkpoint whose settled kind is `no`.
     unsettled: bool,
     /// With the best tick fixed, the share of the last second's native frames the engine matches at
     /// the aligned tick, the lowest similarity with that frame's age in ms, and the frames skipped
@@ -1679,7 +1691,14 @@ impl Collector {
         // The golden is the frame of the checkpoint's request: where the counters put it is the plan tick.
         let expected_tick = matched.counter.map(|_| t_c);
         let tick_offset = best_tick - t_c;
-        let settled_ms = settled_ms(&judge, &window.info, &frames, &native_frame);
+        // A checkpoint with `settle_ms = 0` is exempt from the flag, not from the measurement: its kind
+        // is judged at the default, so scrolling credits are reported as `no`, not as `still`.
+        let measured_at = match window.settle_ms {
+            0 => DEFAULT_SETTLE_MS,
+            ms => ms,
+        };
+        let (settled_kind, settled_ms) =
+            settledness(&judge, &window.info, &frames, &native_frame, measured_at);
         let motion =
             golden_support::motion(&judge, &window.info, &frames, &window.frames, best.tick);
         Ok(BurstMatch {
@@ -1699,8 +1718,10 @@ impl Collector {
                 window: (window.search_lo, window.hi),
                 timing_suspect: tick_offset.unsigned_abs() * 2 > u64::from(window.slack),
                 settled_ms,
+                settled_kind,
                 unsettled: matches!(window.class, SceneClass::Static | SceneClass::Text)
-                    && settled_ms < u64::from(window.settle_ms),
+                    && settled_kind == SettledKind::No
+                    && window.settle_ms != 0,
                 motion_agreement: motion.agreement,
                 motion_worst: motion.worst,
                 motion_skipped: motion.skipped,
@@ -2457,10 +2478,13 @@ fn print_outcomes(outcomes: &[Outcome]) {
         let last_frame = o
             .last_frame_similarity
             .map_or_else(|| "-".to_owned(), |s| format!("{s:.2}"));
-        // Settled time in ms, `!` where the checkpoint is flagged unsettled.
+        // Settled time in ms, "cycle" where the final frame recurs, `!` where the checkpoint is flagged unsettled.
         let settled = o.burst.as_ref().map_or_else(
             || "-".to_owned(),
-            |b| format!("{}{}", b.settled_ms, if b.unsettled { "!" } else { "" }),
+            |b| match b.settled_kind {
+                SettledKind::Cycle => "cycle".to_owned(),
+                _ => format!("{}{}", b.settled_ms, if b.unsettled { "!" } else { "" }),
+            },
         );
         let motion = o
             .burst
@@ -2528,9 +2552,10 @@ fn print_outcomes(outcomes: &[Outcome]) {
                     format!(", worst {similarity:.2} at {age} ms")
                 });
             println!(
-                "{:<9} {:<28} settled for {} ms; motion over the last second: {} agree{worst}, {} skipped",
+                "{:<9} {:<28} settled: {} (unchanged for {} ms); motion over the last second: {} agree{worst}, {} skipped",
                 "",
                 "",
+                b.settled_kind.label(),
                 b.settled_ms,
                 b.motion_agreement
                     .map_or_else(|| "-".to_owned(), |share| format!("{share:.1}%")),
@@ -2719,6 +2744,20 @@ mod tests {
         assert_eq!(rows[0].1, "tap z (5 ticks)");
         assert_eq!(rows[2].1, "tap z (4 ticks)");
         assert_eq!(rows.last().unwrap().0, 279);
+    }
+
+    #[test]
+    fn expect_change_on_a_tap_is_the_capture_driver_s_and_the_replay_ignores_it() {
+        // The key is for the native capture's retry; the replay's tap and its timing are the same.
+        let with = parse_script(
+            "native_ups = 45.0\n[[step]]\ntap = \"z\"\nexpect_change = true\n[[step]]\nwait_ms = 3000\n",
+        )
+        .unwrap();
+        let without =
+            parse_script("native_ups = 45.0\n[[step]]\ntap = \"z\"\n[[step]]\nwait_ms = 3000\n")
+                .unwrap();
+        assert_eq!(plan_rows(&with), plan_rows(&without));
+        assert_eq!(plan_rows(&with)[0].1, "tap z (5 ticks)");
     }
 
     #[test]
@@ -3267,6 +3306,38 @@ mod tests {
         // settled for as long as the burst reaches back (the oldest frame is 3000 ms before the request).
         let report = settled_report(&scratch, ("", "static", ""), &[7, 7, 7, 7], 1000);
         assert_eq!((report.settled_ms, report.unsettled), (3000, false));
+        assert_eq!(report.settled_kind, SettledKind::Still);
+    }
+
+    #[test]
+    fn an_idle_loop_is_a_cycle_and_is_not_flagged_but_a_fade_is() {
+        let scratch = Scratch::new("settled_cycle");
+        // Two phases of 700 ms against a settle_ms of 1000: never unchanged for long enough, but the
+        // final phase recurs 1400 ms earlier.
+        let cycle = settled_report(
+            &scratch,
+            ("settle_ms = 1000\n", "static", ""),
+            &[5, 9, 5, 9, 5],
+            700,
+        );
+        assert_eq!(
+            (cycle.settled_kind, cycle.settled_ms, cycle.unsettled),
+            (SettledKind::Cycle, 700, false)
+        );
+        // Every frame a new picture (a fade): the final state is seen nowhere earlier.
+        let fade = settled_report(
+            &scratch,
+            ("settle_ms = 1000\n", "text", ""),
+            &[1, 2, 3, 4, 5, 6],
+            100,
+        );
+        assert_eq!((fade.settled_kind, fade.unsettled), (SettledKind::No, true));
+        // settle_ms = 0 exempts the fade from the flag but still reports it as not settled.
+        let exempt = settled_report(&scratch, ("", "text", "settle_ms = 0\n"), &[1, 2, 3], 100);
+        assert_eq!(
+            (exempt.settled_kind, exempt.unsettled),
+            (SettledKind::No, false)
+        );
     }
 
     #[test]
@@ -3507,6 +3578,7 @@ mod tests {
             window: (90, 315),
             timing_suspect: true,
             settled_ms: 300,
+            settled_kind: SettledKind::No,
             unsettled: true,
             motion_agreement: Some(87.5),
             motion_worst: Some((91.25, 480)),
@@ -3538,6 +3610,7 @@ mod tests {
             "\"scored_native_frames\":23",
             "\"scored_distinct\":17",
             "\"settled_ms\":300",
+            "\"settled_kind\":\"no\"",
             "\"unsettled\":true",
             "\"motion_agreement\":87.50",
             "\"motion_worst_similarity\":91.25",
