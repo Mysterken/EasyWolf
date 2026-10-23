@@ -5,6 +5,10 @@
 target = "sample"
 boot_timeout_ms = 30000
 tap_hold_ms = 100
+# The native game ran at about 45 logic updates per second, not 60, while presenting 30 frames per
+# second: the native capture spike polled the scene-update counter and measured 44.98
+# updates per wall second. wait_ms and tap holds convert at this rate.
+native_ups = 45.0
 
 [[step]]
 wait_ms = 6000

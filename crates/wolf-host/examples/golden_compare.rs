@@ -39,6 +39,10 @@
 //! A script may also declare `grab_ms`: the capture driver's grab (`PrintWindow`)
 //! takes that long while the native game keeps updating, so after every
 //! `checkpoint` the plan advances `grab_ms` of game time, converted like a wait.
+//! Goldens captured through the in-process Present hook cost less: `hook_grab_ms`
+//! (default 0) replaces `grab_ms` when the goldens' own `script.toml` (the copy
+//! `promote` writes) says `captured_with = "hook"`. A copy without that line, or
+//! with `"printwindow"`, keeps `grab_ms`.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -172,8 +176,65 @@ struct Script {
     steps: Vec<Op>,
     /// `native_ups` in thousandths of an update per second (default 60.0).
     ups_milli: u32,
-    /// Game time the native game ran during each checkpoint's grab, in milliseconds.
+    /// Game time the native game ran during each `PrintWindow` checkpoint grab, in milliseconds.
     grab_ms: u32,
+    /// The same for a checkpoint taken through the Present hook, in milliseconds.
+    hook_grab_ms: u32,
+    /// How the goldens on disk were captured; `None` for goldens older than the method line.
+    captured_with: Option<CaptureMethod>,
+}
+
+/// How a golden was captured, from the `captured_with` line `promote` writes into `goldens/script.toml`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CaptureMethod {
+    Hook,
+    PrintWindow,
+}
+
+impl Script {
+    /// Game time one checkpoint costs: `hook_grab_ms` for hooked goldens, `grab_ms` otherwise.
+    fn checkpoint_ms(&self) -> u32 {
+        match self.captured_with {
+            Some(CaptureMethod::Hook) => self.hook_grab_ms,
+            Some(CaptureMethod::PrintWindow) | None => self.grab_ms,
+        }
+    }
+
+    /// Reads the capture method from the goldens' copy of the script (`None` when the folder has no copy).
+    fn captured_with_goldens(mut self, goldens_script: Option<&str>) -> Step<Self> {
+        self.captured_with = match goldens_script {
+            Some(text) => parse_capture_method(text)?,
+            None => None,
+        };
+        Ok(self)
+    }
+}
+
+/// The `captured_with` line among a script's top-level keys (before the first `[[step]]`).
+fn parse_capture_method(text: &str) -> Step<Option<CaptureMethod>> {
+    for (n, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line == "[[step]]" {
+            break;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if key.trim() != "captured_with" {
+            continue;
+        }
+        return match parse_value(value) {
+            Ok(Value::Str(method)) if method == "hook" => Ok(Some(CaptureMethod::Hook)),
+            Ok(Value::Str(method)) if method == "printwindow" => {
+                Ok(Some(CaptureMethod::PrintWindow))
+            }
+            _ => Err(format!(
+                "line {}: captured_with must be \"hook\" or \"printwindow\"",
+                n + 1
+            )),
+        };
+    }
+    Ok(None)
 }
 
 /// One `key = value` pair of the script's TOML subset: strings, integers and
@@ -213,6 +274,7 @@ fn parse_script(text: &str) -> Step<Script> {
     let mut tap_hold_ms = DEFAULT_TAP_HOLD_MS;
     let mut ups_milli = u32::try_from(TICK_HZ * 1000).unwrap_or(u32::MAX);
     let mut grab_ms = 0;
+    let mut hook_grab_ms = 0;
     let mut tables: Vec<Vec<(String, Value)>> = Vec::new();
     for (n, line) in text.lines().enumerate() {
         let line = line.trim();
@@ -244,6 +306,11 @@ fn parse_script(text: &str) -> Step<Script> {
             None if key.trim() == "grab_ms" => {
                 if let Value::Int(ms) = value {
                     grab_ms = ms;
+                }
+            }
+            None if key.trim() == "hook_grab_ms" => {
+                if let Value::Int(ms) = value {
+                    hook_grab_ms = ms;
                 }
             }
             None => {}
@@ -297,6 +364,8 @@ fn parse_script(text: &str) -> Step<Script> {
         steps,
         ups_milli,
         grab_ms,
+        hook_grab_ms,
+        captured_with: None,
     })
 }
 
@@ -351,7 +420,7 @@ fn plan_rows(script: &Script) -> Vec<(u32, String)> {
             Op::Checkpoint(spec) => {
                 let (name, class) = (&spec.name, spec.class);
                 rows.push((tick, format!("checkpoint {name} [{}]", class.label())));
-                tick += clock.wait(script.grab_ms);
+                tick += clock.wait(script.checkpoint_ms());
             }
             Op::Oracle(file) => rows.push((tick, format!("oracle {file}"))),
             Op::KeyDown(key) => rows.push((tick, format!("key_down {key}"))),
@@ -1400,7 +1469,12 @@ fn replay(data_dir: &Path, goldens: &Path, script: &Script, options: &Options) -
                 }
                 characters.push(characters_at(&host));
                 checkpoints.push((spec.clone(), frame_image(host.presentation()), at));
-                run(&mut host, &input, clock.wait(script.grab_ms), &mut ticks);
+                run(
+                    &mut host,
+                    &input,
+                    clock.wait(script.checkpoint_ms()),
+                    &mut ticks,
+                );
             }
         }
     }
@@ -1472,7 +1546,12 @@ fn run_target(alias: &str, options: &Options) -> Step<TargetRun> {
         .unwrap_or_else(|| Path::new(SCRIPTS_DIR).join(format!("{alias}.toml")));
     let text = std::fs::read_to_string(&script_path)
         .map_err(|error| format!("{}: {error}", script_path.display()))?;
-    let script = parse_script(&text).map_err(|why| format!("{}: {why}", script_path.display()))?;
+    let goldens_script = goldens.join("script.toml");
+    let goldens_text = std::fs::read_to_string(&goldens_script).ok();
+    let script = parse_script(&text)
+        .map_err(|why| format!("{}: {why}", script_path.display()))?
+        .captured_with_goldens(goldens_text.as_deref())
+        .map_err(|why| format!("{}: {why}", goldens_script.display()))?;
     if options.print_plan {
         for (tick, row) in plan_rows(&script) {
             println!("{tick:>7}  {row}");
@@ -1936,6 +2015,65 @@ mod tests {
         assert_eq!(rows[2].0, 49);
         assert_eq!(rows.last().unwrap().0, 53);
         assert_eq!(parse_script("[[step]]\nwait_ms = 1\n").unwrap().grab_ms, 0);
+    }
+
+    #[test]
+    fn hook_grab_ms_parses_and_defaults_to_zero() {
+        let script =
+            parse_script("grab_ms = 90\nhook_grab_ms = 3\n[[step]]\nwait_ms = 1\n").unwrap();
+        assert_eq!((script.grab_ms, script.hook_grab_ms), (90, 3));
+        let plain = parse_script("grab_ms = 90\n[[step]]\nwait_ms = 1\n").unwrap();
+        assert_eq!(plain.hook_grab_ms, 0);
+    }
+
+    #[test]
+    fn the_goldens_method_line_selects_the_checkpoint_cost() {
+        let text =
+            "native_ups = 45.0\ngrab_ms = 90\nhook_grab_ms = 3\n[[step]]\ncheckpoint = \"a\"\n";
+        let cost = |goldens: Option<&str>| {
+            parse_script(text)
+                .unwrap()
+                .captured_with_goldens(goldens)
+                .unwrap()
+                .checkpoint_ms()
+        };
+        assert_eq!(
+            cost(Some("captured_with = \"hook\"\n[[step]]\nwait_ms = 1\n")),
+            3
+        );
+        assert_eq!(
+            cost(Some(
+                "captured_with = \"printwindow\"\n[[step]]\nwait_ms = 1\n"
+            )),
+            90
+        );
+        // A goldens folder from before the line, or with no copy at all, keeps the PrintWindow cost.
+        assert_eq!(cost(Some("grab_ms = 90\n[[step]]\nwait_ms = 1\n")), 90);
+        assert_eq!(cost(None), 90);
+        // The method is a top-level key: the same words inside a step are not it.
+        assert_eq!(cost(Some("[[step]]\ncaptured_with = \"hook\"\n")), 90);
+    }
+
+    #[test]
+    fn a_hooked_golden_advances_the_plan_by_hook_grab_ms() {
+        let text =
+            "native_ups = 45.0\ngrab_ms = 90\nhook_grab_ms = 100\n[[step]]\ncheckpoint = \"a\"\n";
+        let end = |goldens: &str| {
+            let script = parse_script(text)
+                .unwrap()
+                .captured_with_goldens(Some(goldens))
+                .unwrap();
+            plan_rows(&script).last().unwrap().0
+        };
+        // 100 ms is 4.5 -> 5 ticks (rounded half up); 90 ms is 4.05 -> 4 ticks.
+        assert_eq!(end("captured_with = \"hook\"\n"), 5);
+        assert_eq!(end("captured_with = \"printwindow\"\n"), 4);
+    }
+
+    #[test]
+    fn an_unknown_capture_method_is_refused() {
+        assert!(parse_capture_method("captured_with = \"screenshot\"\n").is_err());
+        assert_eq!(parse_capture_method("native_ups = 45.0\n"), Ok(None));
     }
 
     #[test]
