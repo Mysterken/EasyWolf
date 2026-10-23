@@ -24,6 +24,13 @@
 //! of different sizes), the state oracle finds a mismatch, `--against` finds a regression, or
 //! with `--strict` any checkpoint fails.
 //!
+//! A checkpoint whose golden has a burst (`NAME/burst.json`) is scored as the best pair of engine
+//! frame and native frame. Only the native frames of the
+//! last `score_ms` before the request are candidates (`score_ms`, default 500, a top-level script
+//! key and a per-checkpoint override); the rest of the burst is history. The engine frames are the
+//! ticks `[T_c - W' - S, T_c + S]` around the plan tick `T_c`, with `W' = ceil(score_ms *
+//! native_ups / 1000)` and `S` the slack (`--tick-slack`, default 45).
+//!
 //! `--json PATH` writes the results; `--against PATH` reads such a file and fails when a
 //! checkpoint's similarity dropped by more than 0.5 point from it.
 //!
@@ -75,7 +82,10 @@ const TARGETS: [(&str, &str); 4] = [
 ];
 const TICK_HZ: u64 = 60;
 const DEFAULT_TAP_HOLD_MS: u32 = 100;
-/// Ticks of slack on each side of a burst's window (`--tick-slack`): about a second at 45 updates per second.
+/// Only the native frames of the last `score_ms` of a burst are candidates for a checkpoint's verdict
+/// (`score_ms`, a script key and a per-checkpoint override); the rest of the burst is history.
+const DEFAULT_SCORE_MS: u32 = 500;
+/// Ticks of slack on each side of the scored part of a burst (`--tick-slack`): about a second at 45 updates per second.
 const DEFAULT_TICK_SLACK: u32 = 45;
 /// The most ticks the replay waits for a first picture.
 const SYNC_LIMIT: u32 = 600;
@@ -146,6 +156,8 @@ struct CheckpointSpec {
     name: String,
     class: SceneClass,
     masks: Vec<Region>,
+    /// This checkpoint's own `score_ms`; `None` takes the script's.
+    score_ms: Option<u32>,
 }
 
 /// The regions of a `mask = "x,y,w,h;..."` value.
@@ -184,6 +196,8 @@ struct Script {
     grab_ms: u32,
     /// The same for a checkpoint taken through the Present hook, in milliseconds.
     hook_grab_ms: u32,
+    /// The last milliseconds of a burst whose native frames are scored (default 500).
+    score_ms: u32,
     /// How the goldens on disk were captured; `None` for goldens older than the method line.
     captured_with: Option<CaptureMethod>,
 }
@@ -196,6 +210,11 @@ enum CaptureMethod {
 }
 
 impl Script {
+    /// The milliseconds of a burst that `spec` scores: its own `score_ms`, else the script's.
+    fn score_ms_of(&self, spec: &CheckpointSpec) -> u32 {
+        spec.score_ms.unwrap_or(self.score_ms)
+    }
+
     /// Game time one checkpoint costs: `hook_grab_ms` for hooked goldens, `grab_ms` otherwise.
     fn checkpoint_ms(&self) -> u32 {
         match self.captured_with {
@@ -279,6 +298,7 @@ fn parse_script(text: &str) -> Step<Script> {
     let mut ups_milli = u32::try_from(TICK_HZ * 1000).unwrap_or(u32::MAX);
     let mut grab_ms = 0;
     let mut hook_grab_ms = 0;
+    let mut score_ms = DEFAULT_SCORE_MS;
     let mut tables: Vec<Vec<(String, Value)>> = Vec::new();
     for (n, line) in text.lines().enumerate() {
         let line = line.trim();
@@ -316,6 +336,10 @@ fn parse_script(text: &str) -> Step<Script> {
                 if let Value::Int(ms) = value {
                     hook_grab_ms = ms;
                 }
+            }
+            None if key.trim() == "score_ms" => {
+                score_ms =
+                    score_ms_of_value(&value).map_err(|why| format!("line {}: {why}", n + 1))?;
             }
             None => {}
         }
@@ -358,7 +382,18 @@ fn parse_script(text: &str) -> Step<Script> {
                 }
                 None => Vec::new(),
             };
-            Op::Checkpoint(CheckpointSpec { name, class, masks })
+            let score_ms = match get("score_ms") {
+                Some(value) => Some(
+                    score_ms_of_value(value).map_err(|why| format!("step {}: {why}", index + 1))?,
+                ),
+                None => None,
+            };
+            Op::Checkpoint(CheckpointSpec {
+                name,
+                class,
+                masks,
+                score_ms,
+            })
         } else {
             return Err(format!("step {}: no known operation", index + 1));
         };
@@ -369,8 +404,17 @@ fn parse_script(text: &str) -> Step<Script> {
         ups_milli,
         grab_ms,
         hook_grab_ms,
+        score_ms,
         captured_with: None,
     })
+}
+
+/// A `score_ms` value: an integer of 1..=30000 milliseconds.
+fn score_ms_of_value(value: &Value) -> Step<u32> {
+    match value {
+        Value::Int(ms) if (1..=30000).contains(ms) => Ok(*ms),
+        _ => Err("score_ms must be an integer in 1..30000".to_owned()),
+    }
 }
 
 /// Applies a key's held state to the snapshot, as the desktop's input map does.
@@ -783,6 +827,11 @@ fn burst_json(o: &Outcome) -> String {
         fields.push(format!("\"engine_ticks\":{}", b.engine_ticks));
         fields.push(format!("\"distinct_engine_frames\":{}", b.distinct_engine));
         fields.push(format!("\"timing_suspect\":{}", b.timing_suspect));
+        fields.push(format!(
+            "\"scored_native_frames\":{}",
+            b.scored_native_frames
+        ));
+        fields.push(format!("\"scored_distinct\":{}", b.scored_distinct));
     }
     fields.push(format!("\"engine_frame\":{}", path(&o.engine_frame)));
     fields.push(format!("\"native_frame\":{}", path(&o.native_frame)));
@@ -1347,6 +1396,10 @@ struct BurstReport {
     counter: Option<i64>,
     native_frames: usize,
     distinct_native: usize,
+    /// The native frames inside the scoring window (the last `score_ms` of the burst), and the
+    /// distinct ones among them: the candidates of the verdict.
+    scored_native_frames: usize,
+    scored_distinct: usize,
     /// Ticks of the window the replay reached, and the distinct frames among them.
     engine_ticks: usize,
     distinct_engine: usize,
@@ -1374,6 +1427,8 @@ struct Window {
     lo: u64,
     hi: u64,
     slack: u32,
+    /// The last milliseconds of the burst whose native frames are candidates.
+    score_ms: u32,
     info: BurstInfo,
     frames: DistinctFrames,
 }
@@ -1406,8 +1461,10 @@ impl Collector {
                 None => {}
                 Some(Err(why)) => collector.results[index] = Some(Err(why)),
                 Some(Ok(info)) => {
-                    // The burst ends at the request and starts `window_ms` earlier.
-                    let before = (u64::from(info.window_ms) * u64::from(script.ups_milli))
+                    // Only the last `score_ms` of the burst is scored, so the engine side reaches
+                    // as many ticks back from the plan tick (a pair is meaningful only near the checkpoint).
+                    let score_ms = script.score_ms_of(spec);
+                    let before = (u64::from(score_ms) * u64::from(script.ups_milli))
                         .div_ceil(1_000_000)
                         + u64::from(slack);
                     collector.windows.push(Window {
@@ -1417,6 +1474,7 @@ impl Collector {
                         lo: t_c.saturating_sub(before),
                         hi: t_c + u64::from(slack),
                         slack,
+                        score_ms,
                         info,
                         frames: DistinctFrames::default(),
                     });
@@ -1501,9 +1559,16 @@ impl Collector {
                 reference.height()
             ));
         }
+        // The whole burst is hashed for the counts; only the frames of the last `score_ms` are scored.
+        let candidates = window.info.scored_frames(window.score_ms);
+        let mut burst = DistinctFrames::default();
         let mut native = DistinctFrames::default();
         for (index, frame) in frames.into_iter().enumerate() {
-            native.push(std::sync::Arc::new(frame), index as u64);
+            let frame = std::sync::Arc::new(frame);
+            if candidates.binary_search(&index).is_ok() {
+                native.push(std::sync::Arc::clone(&frame), index as u64);
+            }
+            burst.push(frame, index as u64);
         }
         if window.frames.images[0].dimensions() != size {
             return Err(format!(
@@ -1542,7 +1607,9 @@ impl Collector {
                 present: matched.present,
                 counter: matched.counter,
                 native_frames: window.info.frames.len(),
-                distinct_native: native.len(),
+                distinct_native: burst.len(),
+                scored_native_frames: candidates.len(),
+                scored_distinct: native.len(),
                 engine_ticks: window.frames.pushed(),
                 distinct_engine: window.frames.len(),
                 window: (window.lo, window.hi),
@@ -1941,7 +2008,9 @@ fn run_target(alias: &str, options: &Options) -> Step<TargetRun> {
     let mut bursts = std::mem::take(&mut replayed.bursts).into_iter();
     let mut outcomes = Vec::new();
     for ((spec, actual, at), characters) in replayed.checkpoints.iter().zip(&replayed.characters) {
-        let CheckpointSpec { name, class, masks } = spec;
+        let CheckpointSpec {
+            name, class, masks, ..
+        } = spec;
         let burst = bursts.next().flatten();
         let golden_path = native_root.join(format!("{name}.png"));
         if options.run_clusters.contains(name) {
@@ -2321,7 +2390,7 @@ fn print_outcomes(outcomes: &[Outcome]) {
                 .map_or_else(String::new, |c| format!(", counter {c}"));
             println!(
                 "{:<9} {:<28} burst: best tick {} (window {}..{}){expected}; native frame present {}{counter}; \
-                 {} native / {} distinct, {} engine ticks / {} distinct",
+                 {} native / {} distinct, scored {} / {} distinct, {} engine ticks / {} distinct",
                 "",
                 "",
                 b.best_tick,
@@ -2330,6 +2399,8 @@ fn print_outcomes(outcomes: &[Outcome]) {
                 b.present,
                 b.native_frames,
                 b.distinct_native,
+                b.scored_native_frames,
+                b.scored_distinct,
                 b.engine_ticks,
                 b.distinct_engine
             );
@@ -2625,11 +2696,13 @@ mod tests {
                     name: "a".to_owned(),
                     class: SceneClass::Text,
                     masks: Vec::new(),
+                    score_ms: None,
                 }),
                 Op::Checkpoint(CheckpointSpec {
                     name: "b".to_owned(),
                     class: SceneClass::Static,
                     masks: Vec::new(),
+                    score_ms: None,
                 }),
             ]
         );
@@ -2763,6 +2836,18 @@ mod tests {
         first_counter: Option<i64>,
         window_ms: u32,
     ) {
+        write_burst_spaced(root, name, marks, first_counter, window_ms, 33);
+    }
+
+    /// [`write_burst`] with a frame every `spacing_ms`; the request is at the last frame.
+    fn write_burst_spaced(
+        root: &Path,
+        name: &str,
+        marks: &[u32],
+        first_counter: Option<i64>,
+        window_ms: u32,
+        spacing_ms: u64,
+    ) {
         let dir = root.join(name);
         std::fs::create_dir_all(&dir).unwrap();
         let mut rows = Vec::new();
@@ -2772,12 +2857,16 @@ mod tests {
                 .save(dir.join(format!("frame_{present:06}.png")))
                 .unwrap();
             let counter = first_counter.map_or("null".to_owned(), |c| (c + i as i64).to_string());
-            rows.push(format!("[{present}, {}, {counter}]", 1_000 + 33 * i as u64));
+            rows.push(format!(
+                "[{present}, {}, {counter}]",
+                1_000 + spacing_ms * i as u64
+            ));
         }
         std::fs::write(
             dir.join("burst.json"),
             format!(
-                "{{\"window_ms\": {window_ms}, \"frames\": [{}]}}",
+                "{{\"request_ms\": {}, \"window_ms\": {window_ms}, \"frames\": [{}]}}",
+                1_000 + spacing_ms * (marks.len() as u64 - 1),
                 rows.join(", ")
             ),
         )
@@ -2807,18 +2896,19 @@ mod tests {
     }
 
     #[test]
-    fn a_window_spans_the_burst_before_the_plan_tick_and_the_slack_each_side() {
+    fn a_window_spans_the_scored_part_of_the_burst_before_the_plan_tick_and_the_slack_each_side() {
         let scratch = Scratch::new("window");
         write_burst(&scratch.0, "a", &[1, 2], None, 3000);
         let script = script_of(
             "native_ups = 45.0\n[[step]]\nwait_ms = 5000\n[[step]]\ncheckpoint = \"a\"\n[[step]]\ncheckpoint = \"nope\"\n",
         );
         let collector = Collector::plan(&script, &scratch.0, &scratch.0, 45);
-        // 5000 ms at 45 Hz is tick 225; 3000 ms is 135 ticks; a burst-less checkpoint has no window.
+        // 5000 ms at 45 Hz is tick 225; the default 500 ms scored is 23 ticks (22.5 rounded up), not the
+        // burst's 3000 ms; a burst-less checkpoint has no window.
         let window = &collector.windows[0];
         assert_eq!(
             (window.t_c, window.lo, window.hi),
-            (225, 225 - 135 - 45, 225 + 45)
+            (225, 225 - 23 - 45, 225 + 45)
         );
         assert_eq!(collector.windows.len(), 1);
         assert!(
@@ -2873,6 +2963,11 @@ mod tests {
             (Some(55), Some(8))
         );
         assert_eq!((report.native_frames, report.distinct_native), (6, 6));
+        // 165 ms of burst is inside the default 500 ms: every frame is a candidate.
+        assert_eq!(
+            (report.scored_native_frames, report.scored_distinct),
+            (6, 6)
+        );
         assert!(
             !report.timing_suspect,
             "3 ticks is within half of the slack"
@@ -2948,6 +3043,95 @@ mod tests {
     }
 
     #[test]
+    fn score_ms_is_a_script_key_with_a_per_checkpoint_override_and_defaults_to_500() {
+        let plain = script_of("[[step]]\ncheckpoint = \"a\"\n");
+        assert_eq!(plain.score_ms, 500);
+        let script = script_of(
+            "score_ms = 800\n[[step]]\ncheckpoint = \"a\"\n[[step]]\ncheckpoint = \"b\"\nscore_ms = 1200\n",
+        );
+        let ms: Vec<u32> = script
+            .steps
+            .iter()
+            .filter_map(|op| match op {
+                Op::Checkpoint(spec) => Some(script.score_ms_of(spec)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!((script.score_ms, ms), (800, vec![800, 1200]));
+        for bad in [
+            "score_ms = 0\n",
+            "score_ms = 40000\n",
+            "score_ms = \"x\"\n",
+            "[[step]]\ncheckpoint = \"a\"\nscore_ms = 0\n",
+        ] {
+            assert!(parse_script(bad).is_err(), "{bad:?}");
+        }
+        // The override moves the engine side's window too: 1200 ms at 60 Hz is 72 ticks.
+        let scratch = Scratch::new("score_window");
+        write_burst(&scratch.0, "b", &[1, 2], None, 3000);
+        let collector = Collector::plan(
+            &script_of("[[step]]\nwait_ms = 5000\n[[step]]\ncheckpoint = \"b\"\nscore_ms = 1200\n"),
+            &scratch.0,
+            &scratch.0,
+            10,
+        );
+        assert_eq!(collector.windows[0].lo, 300 - 72 - 10);
+    }
+
+    /// A 3 s burst with a frame every 100 ms: twenty-five of mark 5, then five of mark 9 (the last
+    /// 500 ms). The engine shows mark 5 up to tick 289 and mark 7 from the plan tick 300 (at 60 Hz).
+    fn history_burst(scratch: &Scratch, script: &str) -> BurstMatch {
+        let marks: Vec<u32> = (0..30).map(|i| if i < 25 { 5 } else { 9 }).collect();
+        write_burst_spaced(&scratch.0, "a", &marks, None, 3000, 100);
+        let mut collector = Collector::plan(&script_of(script), &scratch.0, &scratch.0, 10);
+        replay_marks(&mut collector, 320, |tick| if tick < 290 { 5 } else { 7 });
+        collector.results[0].take().unwrap().unwrap()
+    }
+
+    #[test]
+    fn early_frames_that_match_the_engine_do_not_count_only_the_last_score_ms_does() {
+        let scratch = Scratch::new("history");
+        let wait = "[[step]]\nwait_ms = 5000\n[[step]]\ncheckpoint = \"a\"\n";
+        // Default 500 ms: the five frames of mark 9 are the only candidates, and nothing the engine
+        // shows near the checkpoint is mark 9. The history (mark 5, which the engine shows) is not scored.
+        let found = history_burst(&scratch, &format!("native_ups = 60.0\n{wait}"));
+        let report = &found.report;
+        assert_eq!(
+            (
+                report.native_frames,
+                report.distinct_native,
+                report.scored_native_frames,
+                report.scored_distinct
+            ),
+            (30, 2, 5, 1)
+        );
+        assert!(found.score.similarity < 98.0, "{}", found.score.similarity);
+        assert_eq!(found.native, marked(9));
+        assert!(report.present >= 125, "present {}", report.present);
+        // The same burst scored over its whole 3 s finds the perfect pair in the history.
+        let whole = history_burst(
+            &scratch,
+            "native_ups = 60.0\n[[step]]\nwait_ms = 5000\n[[step]]\ncheckpoint = \"a\"\nscore_ms = 3000\n",
+        );
+        assert_eq!(whole.score.similarity, 100.0);
+        assert_eq!(whole.native, marked(5));
+        assert_eq!(
+            (
+                whole.report.scored_native_frames,
+                whole.report.scored_distinct
+            ),
+            (30, 2)
+        );
+        assert!(whole.report.present < 125);
+        // A script-level score_ms does the same as the per-checkpoint key.
+        let script_wide = history_burst(
+            &scratch,
+            &format!("native_ups = 60.0\nscore_ms = 3000\n{wait}"),
+        );
+        assert_eq!(script_wide.score.similarity, 100.0);
+    }
+
+    #[test]
     fn the_results_file_keeps_its_old_fields_and_adds_the_burst_ones() {
         let mut found = scored("sample", "01_title", 98.5);
         found.last_frame_similarity = Some(93.25);
@@ -2960,6 +3144,8 @@ mod tests {
             counter: Some(303),
             native_frames: 90,
             distinct_native: 56,
+            scored_native_frames: 23,
+            scored_distinct: 17,
             engine_ticks: 226,
             distinct_engine: 116,
             window: (90, 315),
@@ -2983,6 +3169,8 @@ mod tests {
             "\"engine_ticks\":226",
             "\"distinct_engine_frames\":116",
             "\"timing_suspect\":true",
+            "\"scored_native_frames\":23",
+            "\"scored_distinct\":17",
             "\"diff\":\"renders/diff/01_title_gold_diff.png\"",
         ] {
             assert!(first.contains(field), "{field} missing from {first}");
