@@ -26,15 +26,13 @@ pub enum StarFilter {
     NonStarOnly,
     /// Roofs, canopies and archways, drawn over characters.
     StarOnly,
-}
-
-impl StarFilter {
-    fn accepts(self, is_star: bool) -> bool {
-        match self {
-            Self::NonStarOnly => !is_star,
-            Self::StarOnly => is_star,
-        }
-    }
+    /// Game.exe's tile pass 0 ((0, -1)`): per cell, the
+    /// layers from the bottom, up to the first star or triangle tile. A
+    /// plain tile above such a tile is left to the later passes.
+    GroundPass,
+    /// What [`Self::GroundPass`] leaves: star and triangle tiles, and the
+    /// tiles above one in their cell ((2, -1)`).
+    AfterGroundPass,
 }
 
 /// A map together with the assets needed to draw it.
@@ -162,19 +160,19 @@ pub fn render_layer(
     for row in rows {
         for col in cols.clone() {
             let cell = row as usize * map.width as usize + col as usize;
-            let raw = if map.tiles.is_empty() {
-                if layer_index == 0 { 0 } else { NO_TILE }
-            } else {
-                map.tiles
-                    .get(layer_start + cell)
-                    .copied()
-                    .unwrap_or(NO_TILE)
-            };
+            let raw = raw_tile(map, layer_index, layer_start + cell);
             if is_empty_tile(raw, layer_index) {
                 continue;
             }
             let slot = MapCollision::tile_slot(raw);
-            if !filter.accepts(view.tileset.is_drawn_above_characters(slot)) {
+            let above = view.tileset.is_drawn_above_characters(slot);
+            let accepted = match filter {
+                StarFilter::NonStarOnly => !above,
+                StarFilter::StarOnly => above,
+                StarFilter::GroundPass => !above && !stopped_below(view, layer_index, cell),
+                StarFilter::AfterGroundPass => above || stopped_below(view, layer_index, cell),
+            };
+            if !accepted {
                 continue;
             }
 
@@ -190,7 +188,9 @@ pub fn render_layer(
                 if let Some(texture) = texture {
                     // On the ground, base tile 0 shows through the
                     // autotile's transparent pixels.
-                    if layer_index == 0 && filter == StarFilter::NonStarOnly {
+                    if layer_index == 0
+                        && matches!(filter, StarFilter::NonStarOnly | StarFilter::GroundPass)
+                    {
                         let ground_source = tile_source_rect(0, tile_size);
                         view.texture
                             .blit_rect(dest, screen_x, screen_y, ground_source);
@@ -211,6 +211,30 @@ pub fn render_layer(
             }
         }
     }
+}
+
+/// The raw tile at `index` (layer offset plus cell) of `layer`; an omitted
+/// grid is base tile 0 on the ground layer.
+fn raw_tile(map: &WolfMap, layer: usize, index: usize) -> u32 {
+    if map.tiles.is_empty() {
+        if layer == 0 { 0 } else { NO_TILE }
+    } else {
+        map.tiles.get(index).copied().unwrap_or(NO_TILE)
+    }
+}
+
+/// True when a layer below `layer` holds a star or triangle tile at `cell`,
+/// which ends the cell's walk in [`StarFilter::GroundPass`].
+fn stopped_below(view: &TileMapView<'_>, layer: usize, cell: usize) -> bool {
+    let map = view.map;
+    let stride = map.width as usize * map.height as usize;
+    (0..layer).any(|below| {
+        let raw = raw_tile(map, below, below * stride + cell);
+        !is_empty_tile(raw, below)
+            && view
+                .tileset
+                .is_drawn_above_characters(MapCollision::tile_slot(raw))
+    })
 }
 
 fn clamp_to_u32(value: i32) -> u32 {
@@ -329,6 +353,31 @@ mod tests {
         assert_eq!(fb.get_pixel(0, 0), Some(Color::BLACK), "skipped in pass 1");
         render_layer(&mut fb, &camera, &view, 0, StarFilter::StarOnly);
         assert_eq!(fb.get_pixel(0, 0), Some(Color::RED), "drawn in pass 3");
+    }
+
+    #[test]
+    fn the_passes_split_each_cell_at_its_first_star_tile() {
+        // One cell: plain green, star blue, plain red. Pass 0 takes the
+        // green layer only; the rest takes the star and the red above it.
+        let map = test_map(1, 1, &[&[1], &[2], &[3]]);
+        let tileset = test_tileset();
+        let texture = solid_tiles_texture(4);
+        let view = TileMapView {
+            map: &map,
+            tileset: &tileset,
+            texture: &texture,
+            autotile_textures: &[],
+            autotile_frame: 0,
+            tile_size: 4,
+        };
+        let camera = Camera2D::new(4, 4);
+        let drawn = |filter| {
+            let mut fb = FrameBuffer::new(4, 4);
+            (0..3).for_each(|layer| render_layer(&mut fb, &camera, &view, layer, filter));
+            fb.get_pixel(0, 0)
+        };
+        assert_eq!(drawn(StarFilter::GroundPass), Some(Color::GREEN));
+        assert_eq!(drawn(StarFilter::AfterGroundPass), Some(Color::RED));
     }
 
     /// The color of each quarter of a `tile`-sized tile drawn at the origin,
