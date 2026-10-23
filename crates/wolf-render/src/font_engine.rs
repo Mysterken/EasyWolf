@@ -14,13 +14,14 @@
 //! font's own line gap: provisional, as `DxLib`'s cell metrics are not
 //! confirmed.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fmt;
 use std::rc::Rc;
 
 use fontdue::{Font, FontSettings, Metrics};
 
+use crate::bitmap_strike::BitmapStrikes;
 use crate::color::Color;
 use crate::error::RenderError;
 use crate::font::{draw_char_scaled, glyph_scale};
@@ -151,6 +152,69 @@ pub struct FontEngine {
     /// name.
     palette: Vec<Color>,
     cache: RefCell<HashMap<GlyphKey, Rc<Raster>>>,
+    /// The embedded bitmap strikes of each font, where it has any.
+    strikes: [Option<BitmapStrikes>; TOTAL_SLOTS],
+    /// How text on the logical layer (picture text) is rasterised.
+    picture_text: Cell<PictureText>,
+    /// Whether text is being laid out and drawn on the logical layer.
+    on_logical_layer: Cell<bool>,
+    strike_cache: RefCell<HashMap<GlyphKey, Option<Rc<StrikeRaster>>>>,
+}
+
+/// How picture text, drawn on the logical layer one bit per pixel, picks its
+/// glyphs (experiments).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PictureText {
+    /// The font's outlines at the font size, a pixel inked when its coverage
+    /// reaches `threshold`.
+    Vector { threshold: u8 },
+    /// The font's embedded bitmap strike of the font size's pixels (the
+    /// next size's for a glyph the strike lacks), moving the pen by the
+    /// advance of the glyph in the strike of `advance_from` pixels at least,
+    /// plus `extra`; outlines (at `threshold`) for a glyph without strikes.
+    Strike {
+        extra: i32,
+        advance_from: u8,
+        threshold: u8,
+    },
+}
+
+impl PictureText {
+    /// The coverage a vector glyph pixel needs to be inked.
+    fn threshold(self) -> u8 {
+        match self {
+            Self::Vector { threshold } | Self::Strike { threshold, .. } => threshold,
+        }
+    }
+}
+
+impl Default for PictureText {
+    /// The font's bitmap strike where it has one, advancing as the strike of
+    /// 10 pixels does (the native pitch of MS Gothic's 9-pixel text is 10,
+    /// `golden_findings_round3b.md` §14), else the outlines.
+    fn default() -> Self {
+        Self::Strike {
+            extra: 0,
+            advance_from: DEFAULT_ADVANCE_FROM,
+            threshold: DEFAULT_THRESHOLD,
+        }
+    }
+}
+
+/// The smallest strike whose advances picture text uses.
+pub const DEFAULT_ADVANCE_FROM: u8 = 10;
+
+/// The coverage from which a pixel is inked without smoothing.
+pub const DEFAULT_THRESHOLD: u8 = 64;
+
+/// A strike glyph ready to draw: its raster, and the line it sits on.
+struct StrikeRaster {
+    raster: Raster,
+    /// The baseline's distance below the cell's top: the strike's ascender
+    /// and descender add up to the cell, and the native text sits one pixel
+    /// above its bottom (empirical, `golden_findings_round3b.md` §14).
+    ascent: i32,
+    advance: i32,
 }
 
 impl fmt::Debug for FontEngine {
@@ -179,6 +243,10 @@ impl FontEngine {
             shadow: 0,
             palette: Vec::new(),
             cache: RefCell::new(HashMap::new()),
+            strikes: [None, None, None, None, None, None],
+            picture_text: Cell::new(PictureText::default()),
+            on_logical_layer: Cell::new(false),
+            strike_cache: RefCell::new(HashMap::new()),
         }
     }
 
@@ -243,8 +311,76 @@ impl FontEngine {
         };
         let font = Font::from_bytes(bytes, settings).map_err(|e| RenderError::Font(e.into()))?;
         self.fonts[place] = Some(font);
+        self.strikes[place] = BitmapStrikes::parse(bytes, index);
         self.cache.borrow_mut().clear();
+        self.strike_cache.borrow_mut().clear();
         Ok(())
+    }
+
+    /// Sets how picture text is rasterised on the logical layer.
+    pub fn set_picture_text(&self, mode: PictureText) {
+        self.picture_text.set(mode);
+        self.strike_cache.borrow_mut().clear();
+    }
+
+    /// How picture text is rasterised on the logical layer.
+    pub fn picture_text(&self) -> PictureText {
+        self.picture_text.get()
+    }
+
+    /// Runs `draw`, which lays out and draws picture text on the logical
+    /// layer: its glyphs follow [`PictureText`].
+    pub fn on_logical_layer<R>(&self, draw: impl FnOnce() -> R) -> R {
+        let before = self.on_logical_layer.replace(true);
+        let result = draw();
+        self.on_logical_layer.set(before);
+        result
+    }
+
+    /// The strike glyph for `c` at `size` when the logical layer asks for
+    /// strikes and the font has one.
+    fn strike_raster(
+        &self,
+        used: usize,
+        font: &Font,
+        c: char,
+        size: i32,
+    ) -> Option<Rc<StrikeRaster>> {
+        if !self.on_logical_layer.get()
+            || !matches!(self.picture_text.get(), PictureText::Strike { .. })
+        {
+            return None;
+        }
+        let key = (used, c, size, 0);
+        if let Some(found) = self.strike_cache.borrow().get(&key) {
+            return found.clone();
+        }
+        let built = (|| {
+            let strikes = self.strikes.get(used)?.as_ref()?;
+            let ppem = u8::try_from(size).ok()?;
+            let PictureText::Strike { advance_from, .. } = self.picture_text.get() else {
+                return None;
+            };
+            let id = font.lookup_glyph_index(c);
+            let glyph = strikes.glyph(ppem, id)?;
+            let (ascender, descender) = strikes.line_metrics(ppem)?;
+            let advance = strikes
+                .glyph(ppem.max(advance_from), id)
+                .map_or(glyph.advance, |glyph| glyph.advance);
+            Some(Rc::new(StrikeRaster {
+                raster: Raster {
+                    xmin: i32::from(glyph.bearing_x),
+                    ymin: i32::from(glyph.bearing_y) - i32::from(glyph.height),
+                    width: usize::from(glyph.width),
+                    height: usize::from(glyph.height),
+                    coverage: glyph.coverage,
+                },
+                ascent: i32::from(ascender) - i32::from(descender) - 1,
+                advance: i32::from(advance),
+            }))
+        })();
+        self.strike_cache.borrow_mut().insert(key, built.clone());
+        built
     }
 
     /// Whether `slot` holds a font.
@@ -374,7 +510,15 @@ impl FontEngine {
     /// down.
     pub fn advance(&self, slot: usize, c: char, size: i32) -> i32 {
         match self.face(slot, c) {
-            Some((_, font)) => (round_px(font.metrics(c, px(size) * 4.0).advance_width) + 1) / 4,
+            Some((used, font)) => {
+                if let (Some(strike), PictureText::Strike { extra, .. }) = (
+                    self.strike_raster(used, font, c, size),
+                    self.picture_text.get(),
+                ) {
+                    return strike.advance.saturating_add(extra);
+                }
+                (round_px(font.metrics(c, px(size) * 4.0).advance_width) + 1) / 4
+            }
             None => bitmap_advance(size),
         }
     }
@@ -472,6 +616,21 @@ impl FontEngine {
             }
             return;
         };
+        if let Some(strike) = self.strike_raster(used, font, c, size) {
+            let raster = if grow == 0 {
+                None
+            } else {
+                Some(strike.raster.dilated(grow))
+            };
+            let raster = raster.as_ref().unwrap_or(&strike.raster);
+            let left = x.saturating_add(raster.xmin);
+            let top = y
+                .saturating_add(strike.ascent)
+                .saturating_sub(raster.ymin)
+                .saturating_sub(to_i32_usize(raster.height));
+            paint_raster(dest, raster, (left, top), (grow, color, 1));
+            return;
+        }
         let raster = self.raster(used, font, c, size, grow);
         let left = x.saturating_add(raster.xmin);
         // The baseline is the requested font's, so a fallback's glyphs sit on
@@ -486,24 +645,15 @@ impl FontEngine {
             .saturating_add(ascent(baseline_font, size))
             .saturating_sub(raster.ymin)
             .saturating_sub(to_i32_usize(raster.height));
-        for (index, &coverage) in raster.coverage.iter().enumerate() {
-            let coverage = match (coverage, smooth, grow > 0) {
-                (0, _, _) => continue,
-                (_, true, _) => coverage,
-                (_, false, true) => u8::MAX,
-                (c, false, false) if c >= 64 => u8::MAX,
-                (_, false, false) => continue,
-            };
-            let (col, row) = (index % raster.width, index / raster.width);
-            let alpha = (u32::from(coverage) * u32::from(color.a) + 127) / 255;
-            dest.blend_pixel(
-                left.saturating_add(to_i32_usize(col)),
-                top.saturating_add(to_i32_usize(row)),
-                Color {
-                    a: u8::try_from(alpha).unwrap_or(u8::MAX),
-                    ..color
-                },
-            );
+        let threshold = if self.on_logical_layer.get() {
+            self.picture_text.get().threshold()
+        } else {
+            DEFAULT_THRESHOLD
+        };
+        if smooth {
+            paint_smooth(dest, &raster, (left, top), color);
+        } else {
+            paint_raster(dest, &raster, (left, top), (grow, color, threshold));
         }
     }
 
@@ -568,6 +718,46 @@ impl FontEngine {
             self.draw_glyph(dest, (pen, y), 0, c, size, color);
             pen = pen.saturating_add(self.advance(0, c, size));
         }
+    }
+}
+
+/// `raster` painted with its top-left at `at`, every pixel inked from
+/// `threshold` coverage (or the whole border, at `grow` above 0) opaque.
+fn paint_raster(
+    dest: &mut FrameBuffer,
+    raster: &Raster,
+    (left, top): (i32, i32),
+    (grow, color, threshold): (u8, Color, u8),
+) {
+    for (index, &coverage) in raster.coverage.iter().enumerate() {
+        if coverage == 0 || (grow == 0 && coverage < threshold) {
+            continue;
+        }
+        let (col, row) = (index % raster.width, index / raster.width);
+        dest.blend_pixel(
+            left.saturating_add(to_i32_usize(col)),
+            top.saturating_add(to_i32_usize(row)),
+            color,
+        );
+    }
+}
+
+/// `raster` painted with its coverage scaling `color`'s alpha.
+fn paint_smooth(dest: &mut FrameBuffer, raster: &Raster, (left, top): (i32, i32), color: Color) {
+    for (index, &coverage) in raster.coverage.iter().enumerate() {
+        if coverage == 0 {
+            continue;
+        }
+        let (col, row) = (index % raster.width, index / raster.width);
+        let alpha = (u32::from(coverage) * u32::from(color.a) + 127) / 255;
+        dest.blend_pixel(
+            left.saturating_add(to_i32_usize(col)),
+            top.saturating_add(to_i32_usize(row)),
+            Color {
+                a: u8::try_from(alpha).unwrap_or(u8::MAX),
+                ..color
+            },
+        );
     }
 }
 
@@ -1068,5 +1258,152 @@ mod tests {
             Color::RED,
         );
         assert_eq!(ink(&far), None);
+    }
+
+    /// The synthetic font with strikes of 9 and 10 pixels: `あ` (glyph 8) is a
+    /// 3 x 3 bitmap in both, advancing 9 and 10, the 10-pixel one with `i`
+    /// (glyph 2) as well.
+    fn font_with_strikes() -> Vec<u8> {
+        use crate::bitmap_strike::test_tables::{TestStrike, TestStrikeGlyph, tables};
+        use crate::test_font::{TEST_GLYPHS, synthetic_font_with_tables};
+        let (eblc, ebdt) = tables(&[
+            TestStrike {
+                ppem: 9,
+                ascender: 6,
+                descender: -3,
+                glyphs: vec![TestStrikeGlyph {
+                    id: 8,
+                    rows: &["#.#", ".#.", "#.#"],
+                    bearing: (1, 6),
+                    advance: 9,
+                }],
+            },
+            TestStrike {
+                ppem: 10,
+                ascender: 8,
+                descender: -2,
+                glyphs: vec![
+                    TestStrikeGlyph {
+                        id: 2,
+                        rows: &["##"],
+                        bearing: (0, 8),
+                        advance: 5,
+                    },
+                    TestStrikeGlyph {
+                        id: 8,
+                        rows: &["###", "#.#", "###"],
+                        bearing: (0, 8),
+                        advance: 10,
+                    },
+                ],
+            },
+        ]);
+        synthetic_font_with_tables(
+            "Strike Sans",
+            &TEST_GLYPHS,
+            800,
+            vec![(*b"EBLC", eblc), (*b"EBDT", ebdt)],
+        )
+    }
+
+    fn strike_engine() -> FontEngine {
+        let mut fonts = FontEngine::new();
+        fonts.load_font_bytes(0, &font_with_strikes()).unwrap();
+        fonts
+    }
+
+    /// The ink of `fonts` drawing `c` at size `size` at (2, 1) in one bit,
+    /// on the logical layer: its pixels, row by row.
+    fn logical_ink(fonts: &FontEngine, c: char, size: i32) -> Vec<(i32, i32)> {
+        let mut fb = FrameBuffer::new(16, 16);
+        fb.clear(Color::TRANSPARENT);
+        let paint = GlyphPaint {
+            smooth: false,
+            ..GlyphPaint::new(Color::WHITE)
+        };
+        fonts.on_logical_layer(|| {
+            fonts.draw_glyph_painted(&mut fb, (2, 1), 0, c, size, &paint);
+        });
+        (0..16)
+            .flat_map(|y| (0..16).map(move |x| (x, y)))
+            .filter(|&(x, y)| fb.get_pixel(x as u32, y as u32).is_some_and(|p| p.a > 0))
+            .collect()
+    }
+
+    #[test]
+    fn picture_text_draws_the_strike_the_size_names() {
+        let fonts = strike_engine();
+        // At 9 pixels `あ` is the 9-pixel strike's bitmap: its left edge
+        // 1 pixel from the pen, its top at the baseline 8 down (ascender 6
+        // plus descender 3, less 1) minus its bearing 6.
+        assert_eq!(
+            logical_ink(&fonts, 'あ', 9),
+            vec![(3, 3), (5, 3), (4, 4), (3, 5), (5, 5)]
+        );
+        // At 10 pixels the 10-pixel strike's: baseline 9, bearing 8.
+        let ten = logical_ink(&fonts, 'あ', 10);
+        assert_eq!(ten.len(), 8);
+        assert_eq!(ten[0], (2, 2));
+    }
+
+    #[test]
+    fn picture_text_moves_the_pen_as_the_strike_says() {
+        let fonts = strike_engine();
+        // Off the logical layer the outline's advance: 1000 units to the em.
+        assert_eq!(fonts.advance(0, 'あ', 9), 9);
+        fonts.on_logical_layer(|| {
+            // By default the advance of the 10-pixel strike, at 9 pixels too.
+            assert_eq!(fonts.advance(0, 'あ', 9), 10);
+            assert_eq!(fonts.advance(0, 'あ', 10), 10);
+            assert_eq!(fonts.advance(0, 'i', 10), 5);
+            // `i` has no 9-pixel glyph: the outline's advance, 300 units.
+            assert_eq!(fonts.advance(0, 'i', 9), 3);
+        });
+        let strike = |extra, advance_from| PictureText::Strike {
+            extra,
+            advance_from,
+            threshold: DEFAULT_THRESHOLD,
+        };
+        fonts.set_picture_text(strike(0, 0));
+        fonts.on_logical_layer(|| {
+            assert_eq!(fonts.advance(0, 'あ', 9), 9, "the size's own strike");
+        });
+        fonts.set_picture_text(strike(1, 0));
+        fonts.on_logical_layer(|| {
+            assert_eq!(fonts.advance(0, 'あ', 9), 10, "one more than the strike");
+        });
+    }
+
+    #[test]
+    fn picture_text_falls_back_to_the_outlines() {
+        let fonts = strike_engine();
+        // 11 pixels has no strike, and `m` has no glyph in any: the outline
+        // thresholded, the same on and off the logical layer.
+        let mut outline = FrameBuffer::new(16, 16);
+        outline.clear(Color::TRANSPARENT);
+        let sharp = GlyphPaint {
+            smooth: false,
+            ..GlyphPaint::new(Color::WHITE)
+        };
+        fonts.draw_glyph_painted(&mut outline, (2, 1), 0, 'あ', 11, &sharp);
+        let drawn: Vec<_> = (0..16)
+            .flat_map(|y| (0..16).map(move |x| (x, y)))
+            .filter(|&(x, y)| {
+                outline
+                    .get_pixel(x as u32, y as u32)
+                    .is_some_and(|p| p.a > 0)
+            })
+            .collect();
+        assert!(drawn.len() > 8);
+        assert_eq!(logical_ink(&fonts, 'あ', 11), drawn);
+        assert!(!logical_ink(&fonts, 'm', 9).is_empty());
+        fonts.set_picture_text(PictureText::Vector {
+            threshold: DEFAULT_THRESHOLD,
+        });
+        assert_ne!(
+            logical_ink(&fonts, 'あ', 9).len(),
+            5,
+            "outlines, not the strike"
+        );
     }
 }

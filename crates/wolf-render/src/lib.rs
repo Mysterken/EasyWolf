@@ -2,6 +2,7 @@
 //! composited into a platform-agnostic [`FrameBuffer`]; text is rasterized
 //! from TrueType / OpenType fonts by [`FontEngine`].
 
+pub mod bitmap_strike;
 pub mod camera;
 pub mod color;
 pub mod dialog;
@@ -40,7 +41,9 @@ pub use entity::{
 };
 pub use error::RenderError;
 pub use font::GLYPH_SIZE;
-pub use font_engine::{DEFAULT_BASE_FONT_SIZE, FONT_SLOTS, FontEngine};
+pub use font_engine::{
+    DEFAULT_BASE_FONT_SIZE, DEFAULT_THRESHOLD, FONT_SLOTS, FontEngine, PictureText,
+};
 pub use framebuffer::FrameBuffer;
 pub use panorama::{Panorama, render_panorama};
 pub use picture::{
