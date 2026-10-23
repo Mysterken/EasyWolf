@@ -5,7 +5,7 @@
 //!
 //! ```text
 //! cargo run -p wolf-host --example golden_compare -- [--target sample|mf|v3|mayoroba]...
-//!     [--script FILE] [--goldens DIR] [--print-plan]
+//!     [--script FILE] [--goldens DIR] [--print-plan] [--tick-sweep NAME:FIRST:LAST]
 //! ```
 //!
 //! Without `--target` all four reference games run. A target whose `.targets/`
@@ -13,9 +13,18 @@
 //! checkout without the games. Exits 1 if a checkpoint is over its scene-class
 //! budget (`golden_support`) or the state oracle finds a mismatch.
 //!
-//! Tick mapping, shared with the capture driver: the game runs at 60 Hz, so a
-//! wait of `ms` is `(ms * 60 + 500) / 1000` ticks, and a `tap` holds its
-//! key `hold_ms` (default `tap_hold_ms`, 100) and releases it.
+//! Tick mapping, shared with the capture driver: the game runs at 60 Hz by
+//! default, and a `tap` holds its key `hold_ms` (default `tap_hold_ms`, 100)
+//! and releases it.
+//!
+//! A script may declare `native_ups = 45.0`, the logic updates per wall second
+//! the native game ran at while the goldens were captured. Its `wait_ms` steps
+//! and tap holds then convert at that rate (`ticks = ms * native_ups / 1000`,
+//! rounded on the running total of milliseconds so the sum does not drift).
+//!
+//! A script may also declare `grab_ms`: the capture driver's grab (`PrintWindow`)
+//! takes that long while the native game keeps updating, so after every
+//! `checkpoint` the plan advances `grab_ms` of game time, converted like a wait.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -57,10 +66,34 @@ const NATIVE_SYNC_LAG_TICKS: u32 = 15;
 
 type Step<T = ()> = Result<T, String>;
 
-/// Milliseconds to 60 Hz ticks, rounding half up (the capture driver's mapping,
-/// `(ms * 60 + 500) / 1000` in integers).
-fn ms_to_ticks(ms: u32) -> u32 {
-    u32::try_from((u64::from(ms) * TICK_HZ + 500) / 1000).unwrap_or(u32::MAX)
+/// Converts a script's waits to ticks at its `native_ups`, rounding the running
+/// total of milliseconds (half up) and handing out the difference, so that
+/// rounding errors never add up.
+#[derive(Debug, Clone, Copy)]
+struct WaitClock {
+    /// Updates per second in thousandths (60.0 is 60000).
+    ups_milli: u64,
+    ms: u64,
+    ticks: u64,
+}
+
+impl WaitClock {
+    fn new(ups_milli: u32) -> Self {
+        Self {
+            ups_milli: u64::from(ups_milli),
+            ms: 0,
+            ticks: 0,
+        }
+    }
+
+    /// The ticks a wait of `ms` adds.
+    fn wait(&mut self, ms: u32) -> u32 {
+        self.ms += u64::from(ms);
+        let total = (self.ms * self.ups_milli + 500_000) / 1_000_000;
+        let ticks = total - self.ticks;
+        self.ticks = total;
+        u32::try_from(ticks).unwrap_or(u32::MAX)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -123,9 +156,14 @@ fn is_masked(masks: &[Region], x: u32, y: u32) -> bool {
 #[derive(Debug)]
 struct Script {
     steps: Vec<Op>,
+    /// `native_ups` in thousandths of an update per second (default 60.0).
+    ups_milli: u32,
+    /// Game time the native game ran during each checkpoint's grab, in milliseconds.
+    grab_ms: u32,
 }
 
-/// One `key = value` pair of the script's TOML subset: strings and integers.
+/// One `key = value` pair of the script's TOML subset: strings, integers and
+/// decimals (kept in thousandths).
 fn parse_value(raw: &str) -> Result<Value, String> {
     let raw = raw.trim();
     if let Some(inner) = raw.strip_prefix('"') {
@@ -133,22 +171,34 @@ fn parse_value(raw: &str) -> Result<Value, String> {
         return Ok(Value::Str(inner[..end].to_owned()));
     }
     let number = raw.split('#').next().unwrap_or("").trim();
-    number
-        .parse::<u32>()
-        .map(Value::Int)
-        .map_err(|_| format!("unsupported value {raw:?}"))
+    if let Ok(int) = number.parse::<u32>() {
+        return Ok(Value::Int(int));
+    }
+    let milli = number
+        .parse::<f64>()
+        .ok()
+        .map(|decimal| (decimal * 1000.0).round())
+        .filter(|milli| (0.0..=f64::from(u32::MAX)).contains(milli))
+        .ok_or_else(|| format!("unsupported value {raw:?}"))?;
+    // The range check above keeps the cast in bounds.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    Ok(Value::Milli(milli as u32))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Value {
     Str(String),
     Int(u32),
+    /// A decimal number in thousandths.
+    Milli(u32),
 }
 
 /// Parses the capture scripts: top-level keys, then `[[step]]` tables with one
 /// operation each (`wait_ms`, `key_down`, `key_up`, `tap`, `checkpoint`).
 fn parse_script(text: &str) -> Step<Script> {
     let mut tap_hold_ms = DEFAULT_TAP_HOLD_MS;
+    let mut ups_milli = u32::try_from(TICK_HZ * 1000).unwrap_or(u32::MAX);
+    let mut grab_ms = 0;
     let mut tables: Vec<Vec<(String, Value)>> = Vec::new();
     for (n, line) in text.lines().enumerate() {
         let line = line.trim();
@@ -168,6 +218,18 @@ fn parse_script(text: &str) -> Step<Script> {
             None if key.trim() == "tap_hold_ms" => {
                 if let Value::Int(ms) = value {
                     tap_hold_ms = ms;
+                }
+            }
+            None if key.trim() == "native_ups" => {
+                ups_milli = match value {
+                    Value::Int(ups) if ups > 0 => ups.saturating_mul(1000),
+                    Value::Milli(milli) if milli > 0 => milli,
+                    _ => return Err(format!("line {}: native_ups needs a number > 0", n + 1)),
+                };
+            }
+            None if key.trim() == "grab_ms" => {
+                if let Value::Int(ms) = value {
+                    grab_ms = ms;
                 }
             }
             None => {}
@@ -232,7 +294,11 @@ fn parse_script(text: &str) -> Step<Script> {
         };
         steps.push(op);
     }
-    Ok(Script { steps })
+    Ok(Script {
+        steps,
+        ups_milli,
+        grab_ms,
+    })
 }
 
 /// Applies a key's held state to the snapshot, as the desktop's input map does.
@@ -271,19 +337,22 @@ fn set_key(input: &mut InputSnapshot, key: &str, held: bool) -> Step {
 fn plan_rows(script: &Script) -> Vec<(u32, String)> {
     let mut rows = Vec::new();
     let mut tick = 0;
+    let mut clock = WaitClock::new(script.ups_milli);
     for op in &script.steps {
         match op {
             Op::Wait(ms) => {
                 rows.push((tick, format!("wait {ms} ms")));
-                tick += ms_to_ticks(*ms);
+                tick += clock.wait(*ms);
             }
             Op::Tap(key, hold) => {
-                rows.push((tick, format!("tap {key} ({} ticks)", ms_to_ticks(*hold))));
-                tick += ms_to_ticks(*hold);
+                let held = clock.wait(*hold);
+                rows.push((tick, format!("tap {key} ({held} ticks)")));
+                tick += held;
             }
             Op::Checkpoint(spec) => {
                 let (name, class) = (&spec.name, spec.class);
                 rows.push((tick, format!("checkpoint {name} [{}]", class.label())));
+                tick += clock.wait(script.grab_ms);
             }
             Op::Oracle(file) => rows.push((tick, format!("oracle {file}"))),
             Op::KeyDown(key) => rows.push((tick, format!("key_down {key}"))),
@@ -305,6 +374,12 @@ struct Options {
     print_plan: bool,
     /// Lists the pictures on screen at each checkpoint (diagnosing a blank frame).
     pictures: bool,
+    /// Traces a map: its events' commands on arrival, then the hero tile and the
+    /// camera every 60 ticks up to 2400 ticks after the arrival.
+    trace_map: Option<u32>,
+    /// Checkpoints whose pixel clusters are listed per native run: the engine
+    /// against each run, and the runs against each other (the native jitter).
+    run_clusters: Vec<String>,
     /// Writes the diff mask of every differing checkpoint, passing ones too,
     /// and lists the bounding boxes of its red clusters.
     masks: bool,
@@ -317,6 +392,10 @@ struct Options {
     /// At this checkpoint, steps on 0..=`IDLE_SWEEP_TICKS` extra ticks, diffing
     /// each frame against the golden, and stops the replay there.
     idle_sweep: Option<String>,
+    /// `(checkpoint, first, last)`: replays up to the checkpoint's tick shifted by `first`
+    /// (negative: earlier, taken off the wait before it), then steps through `last`, diffing
+    /// each frame against the golden, and stops the replay there.
+    tick_sweep: Option<(String, i32, i32)>,
     /// How picture text is rasterised on the logical layer (`vector[:THRESHOLD]` or
     /// `strike[:EXTRA_PITCH[:ADVANCE_FROM_PPEM[:THRESHOLD]]]`); the engine's default when absent.
     picture_text: Option<wolf_render::PictureText>,
@@ -349,6 +428,22 @@ fn parse_picture_text(text: &str) -> Step<wolf_render::PictureText> {
     }
 }
 
+/// `NAME:FIRST:LAST`, the capture ticks to sweep around a checkpoint's own tick.
+fn parse_tick_sweep(text: &str) -> Result<(String, i32, i32), String> {
+    let bad = || format!("--tick-sweep: {text:?} is not NAME:FIRST:LAST");
+    let mut parts = text.split(':');
+    let name = parts
+        .next()
+        .filter(|name| !name.is_empty())
+        .ok_or_else(bad)?;
+    let first: i32 = parts.next().and_then(|n| n.parse().ok()).ok_or_else(bad)?;
+    let last: i32 = parts.next().and_then(|n| n.parse().ok()).ok_or_else(bad)?;
+    if parts.next().is_some() || first > last {
+        return Err(bad());
+    }
+    Ok((name.to_owned(), first, last))
+}
+
 fn parse_options(args: &[String]) -> Result<Options, String> {
     let mut options = Options {
         targets: Vec::new(),
@@ -357,9 +452,12 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         print_plan: false,
         pictures: false,
         masks: false,
+        trace_map: None,
+        run_clusters: Vec::new(),
         pre_ticks: NATIVE_SYNC_LAG_TICKS,
         idle_event: None,
         idle_sweep: None,
+        tick_sweep: None,
         picture_text: None,
     };
     let mut args = args.iter();
@@ -376,6 +474,19 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
             "--print-plan" => options.print_plan = true,
             "--pictures" => options.pictures = true,
             "--masks" => options.masks = true,
+            "--run-clusters" => {
+                options.run_clusters = value("--run-clusters")?
+                    .split(',')
+                    .map(str::to_owned)
+                    .collect();
+            }
+            "--trace-map" => {
+                options.trace_map = Some(
+                    value("--trace-map")?
+                        .parse()
+                        .map_err(|_| "--trace-map needs a map id".to_owned())?,
+                );
+            }
             "--idle-event" => {
                 options.idle_event = Some(
                     value("--idle-event")?
@@ -384,6 +495,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
                 );
             }
             "--idle-sweep" => options.idle_sweep = Some(value("--idle-sweep")?),
+            "--tick-sweep" => options.tick_sweep = Some(parse_tick_sweep(&value("--tick-sweep")?)?),
             "--picture-text" => {
                 options.picture_text = Some(parse_picture_text(&value("--picture-text")?)?);
             }
@@ -702,6 +814,82 @@ fn run_oracle(
     result
 }
 
+/// One `--trace-map` line: the hero and the camera `since` ticks after the arrival.
+fn trace_map_state(host: &EngineHost, since: u64, note: &str) {
+    let scroll = &host.events.world.screen_scroll;
+    println!(
+        "  trace map {} +{since}: hero tile ({}, {}) half {:?} {:?}, camera {:?}, scroll offset {:?} locked {} moving {}, \
+         busy {}, forced route {} {note}",
+        host.events.map_id,
+        host.player.tile_x,
+        host.player.tile_y,
+        host.player.position(),
+        host.player.facing,
+        host.events.world.map_info.camera,
+        scroll.offset(),
+        scroll.is_locked(),
+        scroll.is_moving(),
+        host.events.is_busy(),
+        host.events.hero.has_forced_route(),
+    );
+}
+
+/// Ticks one step takes at each move speed 0..=6 (the engine's own table).
+const STEP_TICKS: [u32; 7] = [64, 32, 16, 8, 4, 2, 1];
+
+/// Prints the commands of the map's events 4 and 5, with each route expanded:
+/// the move speed in force at every route command and the frames its step takes.
+fn print_map_events(map: &wolf_parsers::WolfMap) {
+    println!("  map {} {}x{}", map.name.as_str(), map.width, map.height);
+    for event in map.events.iter().filter(|e| e.id == 4 || e.id == 5) {
+        println!(
+            "  event {} {:?} at ({}, {}), {} page(s)",
+            event.id,
+            event.name.as_str(),
+            event.x,
+            event.y,
+            event.pages.len()
+        );
+        for (index, page) in event.pages.iter().enumerate() {
+            println!(
+                "    page {index}: trigger {}, move type {}, speed {}, route flags {:#x}",
+                page.trigger_type,
+                page.move_type,
+                page.move_speed(),
+                page.route_flags
+            );
+            for command in &page.commands {
+                let strings: Vec<_> = command.str_args.iter().map(|s| s.as_str()).collect();
+                println!(
+                    "      {}{} {:?} {:?}",
+                    "  ".repeat(usize::from(command.branch_depth)),
+                    command.command_type,
+                    command.int_args,
+                    strings
+                );
+                if let Some(route) = &command.route {
+                    let mut speed = i32::from(page.move_speed());
+                    println!("        route flags {:#x}:", route.flags);
+                    for step in &route.commands {
+                        let note = match step.id {
+                            29 => {
+                                speed = step.args.first().copied().unwrap_or(0);
+                                String::new()
+                            }
+                            0..=7 => {
+                                let level = usize::try_from(speed.clamp(0, 6)).unwrap_or(0);
+                                format!(" (speed {speed}: {} ticks per step)", STEP_TICKS[level])
+                            }
+                            _ => String::new(),
+                        };
+                        println!("          {} {:?}{note}", step.id, step.args);
+                    }
+                }
+            }
+        }
+    }
+}
+
 struct Replay {
     /// Oracle steps the script has.
     oracle_steps: usize,
@@ -758,15 +946,16 @@ fn sync_first_frame(host: &mut EngineHost) -> u32 {
 /// 132 frames at animation frequency 4 (4 steps of 33).
 const IDLE_SWEEP_TICKS: u32 = 132;
 
-/// Steps `0..=IDLE_SWEEP_TICKS` extra ticks before capturing checkpoint `name`
-/// and prints each frame's diff against its golden, then the windows of extra
-/// ticks that give 0 px (the replay stops after this).
+/// Steps `first..=last` extra ticks around checkpoint `name` (the host is already `first`
+/// ticks from its script tick) and prints each frame's diff against its golden, then the
+/// windows of extra ticks that give the least (the replay stops after this).
 fn idle_sweep(
     host: &mut EngineHost,
     input: &InputSnapshot,
     goldens: &Path,
     name: &str,
     event: Option<u32>,
+    (first, last): (i32, i32),
 ) {
     let Ok(golden) = image::open(goldens.join(format!("{name}.png"))) else {
         println!("  idle sweep: no golden for {name}");
@@ -777,8 +966,8 @@ fn idle_sweep(
         "  idle sweep before {name} (extra ticks: px vs golden, event column/accumulator/cycle):"
     );
     let mut results = Vec::new();
-    for extra in 0..=IDLE_SWEEP_TICKS {
-        if extra > 0 {
+    for extra in first..=last {
+        if extra > first {
             host.input = *input;
             host.step();
         }
@@ -791,12 +980,12 @@ fn idle_sweep(
                 format!("{}/{accumulator}/{cycle}", actor.sheet_column())
             })
             .unwrap_or_default();
-        println!("    +{extra:3}: {px:6} px  {idle}");
+        println!("    {extra:+4}: {px:6} px  {idle}");
         results.push(px);
     }
     let least = results.iter().copied().min().unwrap_or(0);
-    let mut windows: Vec<(usize, usize)> = Vec::new();
-    for (extra, &px) in results.iter().enumerate() {
+    let mut windows: Vec<(i32, i32)> = Vec::new();
+    for (extra, &px) in (first..=last).zip(&results) {
         if px == least {
             match windows.last_mut() {
                 Some(window) if window.1 + 1 == extra => window.1 = extra,
@@ -825,7 +1014,9 @@ fn replay(data_dir: &Path, goldens: &Path, script: &Script, options: &Options) -
         host.step();
     }
     let list_pictures = options.pictures;
+    let trace_map = options.trace_map;
     let mut ticks = 0u64;
+    let mut clock = WaitClock::new(script.ups_milli);
     // The map the replay is on and the script tick it was entered at.
     let map_watch = std::cell::Cell::new((host.events.map_id, 0u64));
     let run = |host: &mut EngineHost, input: &InputSnapshot, count: u32, ticks: &mut u64| {
@@ -835,7 +1026,19 @@ fn replay(data_dir: &Path, goldens: &Path, script: &Script, options: &Options) -
             host.step();
             *ticks += 1;
             if host.events.map_id != map_watch.get().0 {
+                if trace_map == Some(map_watch.get().0) {
+                    trace_map_state(host, *ticks - map_watch.get().1, "left the map");
+                }
                 map_watch.set((host.events.map_id, *ticks));
+                if trace_map == Some(host.events.map_id) {
+                    print_map_events(&host.map);
+                    trace_map_state(host, 0, "arrived");
+                }
+            } else if trace_map == Some(host.events.map_id) {
+                let since = *ticks - map_watch.get().1;
+                if since.is_multiple_of(60) && since <= 2400 {
+                    trace_map_state(host, since, "");
+                }
             }
             if list_pictures && host.player.position() != before {
                 println!(
@@ -853,14 +1056,29 @@ fn replay(data_dir: &Path, goldens: &Path, script: &Script, options: &Options) -
             }
         }
     };
-    for op in &script.steps {
+    let sweep_name = options.tick_sweep.as_ref().map(|(name, ..)| name.as_str());
+    let mut sweep_ready = false;
+    for (index, op) in script.steps.iter().enumerate() {
         match op {
-            Op::Wait(ms) => run(&mut host, &input, ms_to_ticks(*ms), &mut ticks),
+            Op::Wait(ms) => {
+                let mut count = clock.wait(*ms);
+                // The wait before the swept checkpoint stops `first` ticks from it.
+                if let (Some((_, first, _)), Some(Op::Checkpoint(next))) =
+                    (&options.tick_sweep, script.steps.get(index + 1))
+                    && Some(next.name.as_str()) == sweep_name
+                {
+                    count = count.checked_add_signed(*first).ok_or_else(|| {
+                        format!("--tick-sweep: {first} ticks is more than the {count} of the wait")
+                    })?;
+                    sweep_ready = true;
+                }
+                run(&mut host, &input, count, &mut ticks);
+            }
             Op::KeyDown(key) => set_key(&mut input, key, true)?,
             Op::KeyUp(key) => set_key(&mut input, key, false)?,
             Op::Tap(key, hold) => {
                 set_key(&mut input, key, true)?;
-                run(&mut host, &input, ms_to_ticks(*hold), &mut ticks);
+                run(&mut host, &input, clock.wait(*hold), &mut ticks);
                 set_key(&mut input, key, false)?;
             }
             Op::Oracle(file) => {
@@ -907,8 +1125,20 @@ fn replay(data_dir: &Path, goldens: &Path, script: &Script, options: &Options) -
                         None => println!("  idle at {name}: map {map} has no event {id}"),
                     }
                 }
-                if options.idle_sweep.as_deref() == Some(name.as_str()) {
-                    idle_sweep(&mut host, &input, goldens, name, options.idle_event);
+                let sweep = match (&options.tick_sweep, &options.idle_sweep) {
+                    (Some((swept, first, last)), _) if swept == name => {
+                        if !sweep_ready {
+                            return Err(format!("--tick-sweep: {name} must follow a wait"));
+                        }
+                        Some((*first, *last))
+                    }
+                    (_, Some(swept)) if swept == name => {
+                        Some((0, i32::try_from(IDLE_SWEEP_TICKS).unwrap_or(i32::MAX)))
+                    }
+                    _ => None,
+                };
+                if let Some(range) = sweep {
+                    idle_sweep(&mut host, &input, goldens, name, options.idle_event, range);
                     return Ok(Replay {
                         oracle_steps,
                         sync,
@@ -991,6 +1221,7 @@ fn replay(data_dir: &Path, goldens: &Path, script: &Script, options: &Options) -
                     }
                 }
                 checkpoints.push((spec.clone(), frame_image(host.presentation()), at));
+                run(&mut host, &input, clock.wait(script.grab_ms), &mut ticks);
             }
         }
     }
@@ -1058,6 +1289,9 @@ fn run_target(alias: &str, options: &Options) -> Step<TargetRun> {
         } = spec;
         save_image(&renders.join(format!("{name}.png")), actual)?;
         let golden_path = goldens.join(format!("{name}.png"));
+        if options.run_clusters.contains(name) {
+            print_run_clusters(alias, &goldens, name, actual);
+        }
         let jitter = if masks.is_empty() {
             jitter.iter().find(|(n, _)| n == name).map(|(_, px)| *px)
         } else {
@@ -1131,6 +1365,37 @@ fn run_target(alias: &str, options: &Options) -> Step<TargetRun> {
         outcomes.push(outcome);
     }
     Ok(TargetRun::Done(outcomes, Box::new(replayed)))
+}
+
+/// Lists the pixel clusters of checkpoint `name` per native run: the engine against
+/// each run, then each pair of runs (the native game's own jitter).
+fn print_run_clusters(alias: &str, goldens: &Path, name: &str, actual: &image::RgbaImage) {
+    let mut runs: Vec<_> = std::fs::read_dir(goldens.join("runs"))
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter_map(|run| {
+            let label = run.file_name().to_string_lossy().into_owned();
+            let image = image::open(run.path().join(format!("{name}.png"))).ok()?;
+            Some((label, image.to_rgba8()))
+        })
+        .collect();
+    runs.sort_by(|a, b| a.0.cmp(&b.0));
+    let list = |title: String, first: &image::RgbaImage, second: &image::RgbaImage| {
+        let (px, mask) = diff_images(first, second);
+        println!("  [{alias}] {name}: {title}: {px} px");
+        for cluster in diff_clusters(&mask) {
+            println!("      {cluster}");
+        }
+    };
+    for (label, native) in &runs {
+        list(format!("engine vs {label}"), actual, native);
+    }
+    for (i, (first, a)) in runs.iter().enumerate() {
+        for (second, b) in &runs[i + 1..] {
+            list(format!("{first} vs {second}"), a, b);
+        }
+    }
 }
 
 /// The smallest diff of `actual` against any captured native run of checkpoint `name`.
@@ -1316,6 +1581,73 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waits_convert_at_the_scripts_native_ups_without_drift() {
+        let mut sixty = WaitClock::new(60_000);
+        assert_eq!(sixty.wait(3000), 180);
+        let mut slow = WaitClock::new(45_000);
+        assert_eq!(slow.wait(3000), 135);
+        // 100 ms is 4.5 ticks: rounding each wait would give 5 every time (500 for
+        // 100 waits); the running total gives 450.
+        let total: u32 = (0..100).map(|_| slow.wait(100)).sum();
+        assert_eq!(total, 450);
+    }
+
+    #[test]
+    fn tap_holds_and_waits_share_one_running_total() {
+        let script = parse_script(
+            "native_ups = 45.0\ntap_hold_ms = 100\n[[step]]\ntap = \"z\"\n[[step]]\nwait_ms = 3000\n\
+             [[step]]\ntap = \"z\"\n[[step]]\nwait_ms = 3000\n",
+        )
+        .unwrap();
+        let rows = plan_rows(&script);
+        // 100 ms is 4.5 -> 5 (total 5); 3100 ms is 139.5 -> 140 (+135); 3200 ms is 144 (+4, a hold of
+        // 4 ticks since the running total, not each hold, is rounded); 6200 ms is 279.
+        assert_eq!(rows[0].1, "tap z (5 ticks)");
+        assert_eq!(rows[2].1, "tap z (4 ticks)");
+        assert_eq!(rows.last().unwrap().0, 279);
+    }
+
+    #[test]
+    fn native_ups_is_a_top_level_decimal_defaulting_to_60() {
+        let plain = parse_script("[[step]]\nwait_ms = 100\n").unwrap();
+        assert_eq!(plain.ups_milli, 60_000);
+        let slow = parse_script("native_ups = 45.0\n[[step]]\nwait_ms = 100\n").unwrap();
+        assert_eq!(slow.ups_milli, 45_000);
+        assert_eq!(
+            parse_script("native_ups = 44.94\n").unwrap().ups_milli,
+            44_940
+        );
+        assert!(parse_script("native_ups = 0\n").is_err());
+    }
+
+    #[test]
+    fn grab_ms_advances_game_time_after_every_checkpoint() {
+        let script = parse_script(
+            "native_ups = 45.0\ngrab_ms = 90\n[[step]]\ncheckpoint = \"a\"\n[[step]]\nwait_ms = 1000\n\
+             [[step]]\ncheckpoint = \"b\"\n",
+        )
+        .unwrap();
+        assert_eq!(script.grab_ms, 90);
+        let rows = plan_rows(&script);
+        // 90 ms is 4.05 -> 4 ticks; 1090 ms is 49.05 -> 49 (+45); the second grab: 1180 ms is 53.1 -> 53 (+4).
+        assert_eq!(rows[1].0, 4);
+        assert_eq!(rows[2].0, 49);
+        assert_eq!(rows.last().unwrap().0, 53);
+        assert_eq!(parse_script("[[step]]\nwait_ms = 1\n").unwrap().grab_ms, 0);
+    }
+
+    #[test]
+    fn a_tick_sweep_names_a_checkpoint_and_a_signed_range() {
+        assert_eq!(
+            parse_tick_sweep("03_message_window:-8:8"),
+            Ok(("03_message_window".to_owned(), -8, 8))
+        );
+        assert!(parse_tick_sweep("03_message_window:8:-8").is_err());
+        assert!(parse_tick_sweep(":-8:8").is_err());
+        assert!(parse_tick_sweep("03_message_window:-8").is_err());
+    }
 
     #[test]
     fn a_checkpoint_declares_the_glyphs_of_its_text() {
