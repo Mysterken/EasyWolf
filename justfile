@@ -15,7 +15,7 @@ default:
     @just --list
 
 # Run all quality checks: formatting, linting, and tests
-check: fmt-check lint test wasm-check
+check: fmt-check lint test test-tools wasm-check
 
 # Verify code formatting without making changes
 fmt-check:
@@ -32,6 +32,10 @@ lint:
 # Run all workspace unit, integration, and doc tests
 test:
     cargo test --workspace
+
+# Offline tests of the Python golden-capture tooling (frame hook protocol, burst selection, run checks, promotion)
+test-tools:
+    python3 -m unittest tools/test_golden_hook.py
 
 # Run wolf-parsers test fixtures specifically (v3 and v2.24 synthetic fixtures, no .targets/ needed)
 test-fixtures:
@@ -135,7 +139,7 @@ web-sample PORT="8080": (web-serve PORT "sample")
 # Serve a Wolf game in browser (default: port 8080)
 web-mayoroba PORT="8080": (web-serve PORT "mayoroba")
 
-# Capture gold masters from the real Windows Game.exe via powershell.exe (WSL2 only; skips elsewhere). TARGET: sample, mf, v3, mayoroba; SCRIPT: tools/golden_capture/scripts/<name>.toml (default: the target's)
+# Capture gold masters from the real Windows Game.exe via powershell.exe (WSL2 only; skips elsewhere): a burst of presented frames per checkpoint from an in-process Present hook (needs Windows `py` with frame-hook 17.x; --no-hook = old PrintWindow grab, not valid on Direct3D 11 games). TARGET: sample, mf, v3, mayoroba; SCRIPT: tools/golden_capture/scripts/<name>.toml (default: the target's)
 golden-capture TARGET SCRIPT="" *EXTRA="":
     python3 tools/golden_capture.py capture {{TARGET}} {{ if SCRIPT == "" { TARGET } else { SCRIPT } }} {{EXTRA}}
 
