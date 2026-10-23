@@ -68,6 +68,17 @@ pub fn synthetic_font(name: &str) -> Vec<u8> {
 /// 1000 to the em; the descent is the rest of the em), for tests of fonts
 /// that differ in coverage and baseline.
 pub fn synthetic_font_with(name: &str, glyphs: &[TestGlyph], ascent: i16) -> Vec<u8> {
+    synthetic_font_with_tables(name, glyphs, ascent, Vec::new())
+}
+
+/// [`synthetic_font_with`] holding `extra` tables as well (such as `EBLC` and
+/// `EBDT`).
+pub fn synthetic_font_with_tables(
+    name: &str,
+    glyphs: &[TestGlyph],
+    ascent: i16,
+    extra: Vec<([u8; 4], Vec<u8>)>,
+) -> Vec<u8> {
     let be16 = |v: u16| v.to_be_bytes().to_vec();
     let glyph_count = u16::try_from(glyphs.len() + 1).unwrap();
     // glyf: glyph 0 (.notdef) is empty; then one box per character.
@@ -179,7 +190,7 @@ pub fn synthetic_font_with(name: &str, glyphs: &[TestGlyph], ascent: i16) -> Vec
     }
     name_table.extend(utf16);
 
-    let mut tables = [
+    let mut tables = vec![
         (*b"cmap", cmap),
         (*b"glyf", glyf),
         (*b"head", head),
@@ -189,6 +200,7 @@ pub fn synthetic_font_with(name: &str, glyphs: &[TestGlyph], ascent: i16) -> Vec
         (*b"maxp", maxp),
         (*b"name", name_table),
     ];
+    tables.extend(extra);
     tables.sort_by_key(|(tag, _)| *tag);
     let count = u16::try_from(tables.len()).unwrap();
     let mut font = vec![0, 1, 0, 0];
