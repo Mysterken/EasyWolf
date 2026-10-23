@@ -551,6 +551,11 @@ impl Judge {
         })
     }
 
+    /// Pixels of the frame that are judged (not volatile).
+    pub fn judged(&self) -> usize {
+        self.volatile.iter().filter(|&&volatile| !volatile).count()
+    }
+
     /// The colour sums of a frame's judged pixels, per block.
     pub fn sums(&self, image: &image::RgbaImage) -> Vec<[i32; 3]> {
         let (width, block) = (self.width, BLOCK as usize);
@@ -712,6 +717,188 @@ pub fn best_pair(
         })
         .min_by_key(|&(misses, engine_rank, native_rank, _)| (misses, engine_rank, native_rank));
     found.map(|(.., pair)| pair)
+}
+
+// ---------------------------------------------------------------------------
+// Settledness, motion and localized content (stage B3)
+// ---------------------------------------------------------------------------
+
+/// A native frame is equivalent to the final frame at this similarity (99.5 %), in tenths of a percent.
+pub const SETTLED_SIMILARITY_TENTHS: u64 = 995;
+
+/// The part of a burst, in milliseconds before the request, whose native frames the motion
+/// agreement looks at.
+pub const MOTION_MS: u32 = 1000;
+
+/// Ticks per second that elapsed time becomes ticks at where a burst has no scene counter.
+pub const COUNTERLESS_TICK_HZ: u64 = 60;
+
+/// Side of the tiles `worst_tile` measures.
+pub const WORST_TILE_SIZE: u32 = 32;
+
+/// The age of `frame` in milliseconds: the time from its Present to the checkpoint's request (to
+/// the last frame where the burst does not say).
+fn age_ms(info: &BurstInfo, frame: &BurstFrame) -> u64 {
+    let last = info.frames.last().map_or(0, |last| last.ms);
+    info.request_ms.unwrap_or(last).saturating_sub(frame.ms)
+}
+
+/// How long the scene has been settled when the checkpoint is requested: the age in milliseconds of
+/// the newest frame of `frames` (in the order of `info.frames`) that is not equivalent to `last`, the
+/// final frame, where equivalent means a section 6.1 similarity of 99.5 % or more under the judge's
+/// volatile mask. A burst whose frames are all equivalent has been settled for as long as it reaches
+/// back: the age of its oldest frame.
+pub fn settled_ms(
+    judge: &Judge,
+    info: &BurstInfo,
+    frames: &[image::RgbaImage],
+    last: &image::RgbaImage,
+) -> u64 {
+    let judged = judge.judged() as u64;
+    // Misses at which the similarity is still 99.5 %.
+    let allowed = judged * (1000 - SETTLED_SIMILARITY_TENTHS) / 1000;
+    let last_sums = judge.sums(last);
+    for (frame, native) in frames.iter().zip(&info.frames).rev() {
+        let equivalent = judge
+            .misses(
+                (frame, &judge.sums(frame)),
+                (last, &last_sums),
+                usize::try_from(allowed).map_or(usize::MAX, |allowed| allowed.saturating_add(1)),
+            )
+            .is_some();
+        if !equivalent {
+            return age_ms(info, native);
+        }
+    }
+    info.frames.first().map_or(0, |oldest| age_ms(info, oldest))
+}
+
+/// How well the engine plays the native burst's last second with the best tick fixed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Motion {
+    /// The share of the compared frames at or above the pass threshold, in percent; `None` when no
+    /// frame could be compared.
+    pub agreement: Option<f64>,
+    /// The lowest similarity among them, and the age in milliseconds of that frame (the oldest of
+    /// equally low ones).
+    pub worst: Option<(f64, u64)>,
+    /// Frames whose engine tick was not rendered.
+    pub skipped: usize,
+}
+
+/// The motion agreement of a burst. Every frame of the last [`MOTION_MS`] is scored against the
+/// engine frame of the tick `best_tick - n`, where `n` is how many scene updates the native game ran
+/// between that frame and the last one (the difference of the counters; elapsed time at
+/// [`COUNTERLESS_TICK_HZ`] where a frame has none). `engine` holds the rendered ticks as labels.
+pub fn motion(
+    judge: &Judge,
+    info: &BurstInfo,
+    frames: &[image::RgbaImage],
+    engine: &DistinctFrames,
+    best_tick: u64,
+) -> Motion {
+    let by_tick: std::collections::HashMap<u64, usize> = engine
+        .labels
+        .iter()
+        .enumerate()
+        .flat_map(|(index, ticks)| ticks.iter().map(move |&tick| (tick, index)))
+        .collect();
+    let Some(final_frame) = info.frames.last() else {
+        return Motion {
+            agreement: None,
+            worst: None,
+            skipped: 0,
+        };
+    };
+    let judged = judge.judged() as u64;
+    let sums: Vec<_> = engine
+        .images
+        .iter()
+        .map(|image| judge.sums(image))
+        .collect();
+    let (mut compared, mut agreeing, mut skipped) = (0usize, 0usize, 0usize);
+    let mut worst: Option<(f64, u64)> = None;
+    for index in info.scored_frames(MOTION_MS) {
+        let native = &info.frames[index];
+        let updates = match (native.counter, final_frame.counter) {
+            (Some(counter), Some(last)) => u64::try_from(last - counter).ok(),
+            _ => {
+                Some((final_frame.ms.saturating_sub(native.ms) * COUNTERLESS_TICK_HZ + 500) / 1000)
+            }
+        };
+        let engine_index = updates
+            .and_then(|updates| best_tick.checked_sub(updates))
+            .and_then(|tick| by_tick.get(&tick));
+        let Some(&engine_index) = engine_index else {
+            skipped += 1;
+            continue;
+        };
+        let frame = &frames[index];
+        let misses = judge
+            .misses(
+                (&engine.images[engine_index], &sums[engine_index]),
+                (frame, &judge.sums(frame)),
+                usize::MAX,
+            )
+            .unwrap_or(0) as u64;
+        compared += 1;
+        if (judged - misses) * 1000 >= PASS_THRESHOLD_TENTHS * judged {
+            agreeing += 1;
+        }
+        let similarity = if judged == 0 {
+            0.0
+        } else {
+            100.0 * (judged - misses) as f64 / judged as f64
+        };
+        if worst.is_none_or(|(lowest, _)| similarity < lowest) {
+            worst = Some((similarity, age_ms(info, native)));
+        }
+    }
+    Motion {
+        agreement: (compared > 0).then(|| 100.0 * agreeing as f64 / compared as f64),
+        worst,
+        skipped,
+    }
+}
+
+/// The tile of a diff where the engine is furthest from the native frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WorstTile {
+    /// The share of the tile's judged pixels that still differ after the font allowance, in percent.
+    pub share: f64,
+    /// The tile's top-left pixel.
+    pub x: u32,
+    pub y: u32,
+}
+
+/// The worst [`WORST_TILE_SIZE`] tile of a diff `mask` (as [`score_with`] paints it): per tile, the red
+/// pixels over the pixels that are not volatile. Ties go to the first tile in reading order; `None`
+/// where no pixel is judged. Measurement only: no verdict reads it.
+pub fn worst_tile(mask: &image::RgbaImage) -> Option<WorstTile> {
+    let (width, height) = mask.dimensions();
+    let mut worst: Option<(f64, u32, u32)> = None;
+    for y in (0..height).step_by(WORST_TILE_SIZE as usize) {
+        for x in (0..width).step_by(WORST_TILE_SIZE as usize) {
+            let (mut judged, mut misses) = (0u32, 0u32);
+            for ty in y..(y + WORST_TILE_SIZE).min(height) {
+                for tx in x..(x + WORST_TILE_SIZE).min(width) {
+                    let pixel = mask.get_pixel(tx, ty).0;
+                    if pixel != VOLATILE_COLOR {
+                        judged += 1;
+                        misses += u32::from(pixel == MISS_COLOR);
+                    }
+                }
+            }
+            if judged == 0 {
+                continue;
+            }
+            let share = 100.0 * f64::from(misses) / f64::from(judged);
+            if worst.is_none_or(|(highest, ..)| share > highest) {
+                worst = Some((share, x, y));
+            }
+        }
+    }
+    worst.map(|(share, x, y)| WorstTile { share, x, y })
 }
 
 /// The pixels where `actual` and `golden` differ by more than
@@ -1389,5 +1576,124 @@ mod tests {
         .unwrap();
         assert_eq!(direct, with);
         assert_eq!(direct_mask, with_mask);
+    }
+
+    /// A 640 x 480 black frame with the 32 x 32 tile at `(x, y)` painted white.
+    fn with_tile(x: u32, y: u32) -> image::RgbaImage {
+        let mut image = solid(640, 480, BLACK);
+        for py in y..y + 32 {
+            for px in x..x + 32 {
+                image.put_pixel(px, py, WHITE);
+            }
+        }
+        image
+    }
+
+    #[test]
+    fn a_localized_tile_error_passes_the_whole_frame_but_not_the_worst_tile() {
+        let golden = solid(640, 480, BLACK);
+        let engine = with_tile(64, 96);
+        let (score, mask) = score(&engine, &golden, &[]).unwrap();
+        assert_eq!(score.verdict, Verdict::Pass, "{}", score.similarity);
+        assert!(score.similarity > 99.0);
+        let worst = worst_tile(&mask).unwrap();
+        assert_eq!((worst.x, worst.y), (64, 96));
+        assert_eq!(worst.share, 100.0);
+    }
+
+    #[test]
+    fn the_worst_tile_counts_judged_pixels_only_and_forgiven_ones_do_not_count() {
+        let golden = solid(640, 480, BLACK);
+        // The left half of the tile at (0, 0) is volatile; the engine is wrong on all of it.
+        let run = {
+            let mut run = golden.clone();
+            for y in 0..32 {
+                for x in 0..16 {
+                    run.put_pixel(x, y, WHITE);
+                }
+            }
+            run
+        };
+        let (_, mask) = score(&with_tile(0, 0), &golden, &[run]).unwrap();
+        let worst = worst_tile(&mask).unwrap();
+        assert_eq!((worst.x, worst.y, worst.share), (0, 0, 100.0));
+        // One block of ink moved inside its 4 x 4 block is forgiven: nothing still differs.
+        let mut native = solid(640, 480, BLACK);
+        let mut moved = native.clone();
+        for y in 0..4 {
+            native.put_pixel(0, y, WHITE);
+            moved.put_pixel(1, y, WHITE);
+        }
+        let (_, mask) = score(&moved, &native, &[]).unwrap();
+        assert_eq!(worst_tile(&mask).unwrap().share, 0.0);
+    }
+
+    #[test]
+    fn the_worst_tile_of_a_half_wrong_tile_is_fifty_percent_and_ties_go_to_the_first_tile() {
+        let golden = solid(640, 480, BLACK);
+        let mut engine = golden.clone();
+        for tile in [(32, 0), (320, 224)] {
+            for y in tile.1..tile.1 + 16 {
+                for x in tile.0..tile.0 + 32 {
+                    engine.put_pixel(x, y, WHITE);
+                }
+            }
+        }
+        let (_, mask) = score(&engine, &golden, &[]).unwrap();
+        let worst = worst_tile(&mask).unwrap();
+        assert_eq!((worst.x, worst.y, worst.share), (32, 0, 50.0));
+    }
+
+    #[test]
+    fn a_frame_with_nothing_judged_has_no_worst_tile() {
+        let mask = solid(64, 64, image::Rgba(VOLATILE_COLOR));
+        assert_eq!(worst_tile(&mask), None);
+    }
+
+    fn burst_of(rows: &[(u64, u64)], request_ms: u64) -> BurstInfo {
+        BurstInfo {
+            window_ms: 3000,
+            request_ms: Some(request_ms),
+            frames: rows
+                .iter()
+                .map(|&(present, ms)| BurstFrame {
+                    present,
+                    ms,
+                    counter: None,
+                })
+                .collect(),
+        }
+    }
+
+    /// `base` with `count` pixels of the first row painted white.
+    fn nudged(base: &image::RgbaImage, count: u32) -> image::RgbaImage {
+        with_white(base.clone(), count)
+    }
+
+    #[test]
+    fn a_frame_is_equivalent_to_the_final_one_at_99_5_percent_similarity() {
+        let judge = judged_everywhere();
+        let last = marked(9);
+        // 1024 judged pixels: 5 misses are 99.51 % (equivalent), 6 are 99.41 % (not).
+        let info = burst_of(&[(1, 1000), (2, 1100), (3, 1200)], 1200);
+        let near = |count| vec![marked(3), nudged(&last, count), last.clone()];
+        assert_eq!(settled_ms(&judge, &info, &near(5), &last), 200);
+        assert_eq!(settled_ms(&judge, &info, &near(6), &last), 100);
+    }
+
+    #[test]
+    fn a_burst_of_equivalent_frames_is_settled_for_as_long_as_it_reaches_back() {
+        let judge = judged_everywhere();
+        let last = marked(9);
+        let info = burst_of(&[(1, 400), (2, 800), (3, 1200)], 1500);
+        let frames = vec![last.clone(), last.clone(), last.clone()];
+        assert_eq!(settled_ms(&judge, &info, &frames, &last), 1100);
+        // The volatile pixels are not judged: a frame that differs only there is equivalent.
+        let mut volatile = vec![false; (SIDE * SIDE) as usize];
+        volatile[..32].fill(true);
+        let masked = judge_of(volatile);
+        let info = burst_of(&[(1, 1000), (2, 1100)], 1100);
+        let frames = vec![nudged(&last, 32), last.clone()];
+        assert_eq!(settled_ms(&masked, &info, &frames, &last), 100);
     }
 }
