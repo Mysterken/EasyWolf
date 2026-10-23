@@ -618,6 +618,12 @@ impl EventActor {
         std::iter::once(here).chain((self.body.is_moving && target != here).then_some(target))
     }
 
+    /// The idle animation's progress: the accumulator and the
+    /// step of the idle cycle.
+    pub fn idle_progress(&self) -> (f64, u8) {
+        (self.accumulator, self.cycle_index)
+    }
+
     /// The sheet column to draw on tick `tick`: the walk cycle while
     /// stepping (or in the walking pose, command 290 type 8) with "Walk
     /// Animation", the idle cycle while standing with "Idle Animation", else

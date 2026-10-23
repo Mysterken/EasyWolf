@@ -73,11 +73,51 @@ enum Op {
     KeyDown(String),
     KeyUp(String),
     Tap(String, u32),
-    /// A checkpoint of a scene class, and for `text` the glyphs the scene
-    /// shows (`golden_support::GLYPH_INK_BUDGET`).
-    Checkpoint(String, SceneClass, usize),
+    Checkpoint(CheckpointSpec),
     /// Compare the engine's V / S with the `.sav` Game.exe wrote (replay-only).
     Oracle(String),
+}
+
+/// A screen region `(x, y, width, height)` in presentation pixels.
+type Region = (u32, u32, u32, u32);
+
+/// A checkpoint of a scene class, and for `text` the glyphs the scene shows
+/// (`golden_support::GLYPH_INK_BUDGET`). `masks` are regions the strict check
+/// leaves out: pixels the native game draws nondeterministically (the save
+/// menu's selection blink), declared by `mask = "x,y,w,h;x,y,w,h"`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CheckpointSpec {
+    name: String,
+    class: SceneClass,
+    glyphs: usize,
+    masks: Vec<Region>,
+}
+
+/// The regions of a `mask = "x,y,w,h;..."` value.
+fn parse_masks(raw: &str) -> Result<Vec<Region>, String> {
+    raw.split(';')
+        .map(|region| {
+            let numbers: Vec<u32> = region
+                .split(',')
+                .map(|n| {
+                    n.trim()
+                        .parse::<u32>()
+                        .map_err(|_| format!("bad mask {region:?}"))
+                })
+                .collect::<Result<_, _>>()?;
+            match numbers[..] {
+                [x, y, w, h] => Ok((x, y, w, h)),
+                _ => Err(format!("a mask is x,y,w,h, not {region:?}")),
+            }
+        })
+        .collect()
+}
+
+/// Whether `(x, y)` is inside one of `masks`.
+fn is_masked(masks: &[Region], x: u32, y: u32) -> bool {
+    masks
+        .iter()
+        .any(|&(mx, my, w, h)| x >= mx && y >= my && x - mx < w && y - my < h)
 }
 
 #[derive(Debug)]
@@ -175,7 +215,18 @@ fn parse_script(text: &str) -> Step<Script> {
                     index + 1
                 ));
             }
-            Op::Checkpoint(name, class, glyphs)
+            let masks = match text_of("mask") {
+                Some(raw) => {
+                    parse_masks(&raw).map_err(|why| format!("step {}: {why}", index + 1))?
+                }
+                None => Vec::new(),
+            };
+            Op::Checkpoint(CheckpointSpec {
+                name,
+                class,
+                glyphs,
+                masks,
+            })
         } else {
             return Err(format!("step {}: no known operation", index + 1));
         };
@@ -230,7 +281,8 @@ fn plan_rows(script: &Script) -> Vec<(u32, String)> {
                 rows.push((tick, format!("tap {key} ({} ticks)", ms_to_ticks(*hold))));
                 tick += ms_to_ticks(*hold);
             }
-            Op::Checkpoint(name, class, _) => {
+            Op::Checkpoint(spec) => {
+                let (name, class) = (&spec.name, spec.class);
                 rows.push((tick, format!("checkpoint {name} [{}]", class.label())));
             }
             Op::Oracle(file) => rows.push((tick, format!("oracle {file}"))),
@@ -259,6 +311,42 @@ struct Options {
     /// Ticks run after the first picture before the script's clock starts
     /// (default `NATIVE_SYNC_LAG_TICKS`; the flag probes other offsets).
     pre_ticks: u32,
+    /// Prints, at every checkpoint, the ticks since the current map was entered
+    /// and this map event's idle accumulator and cycle (diagnosing idle phase).
+    idle_event: Option<u32>,
+    /// At this checkpoint, steps on 0..=`IDLE_SWEEP_TICKS` extra ticks, diffing
+    /// each frame against the golden, and stops the replay there.
+    idle_sweep: Option<String>,
+    /// How picture text is rasterised on the logical layer (`vector[:THRESHOLD]` or
+    /// `strike[:EXTRA_PITCH[:ADVANCE_FROM_PPEM[:THRESHOLD]]]`); the engine's default when absent.
+    picture_text: Option<wolf_render::PictureText>,
+}
+
+fn parse_picture_text(text: &str) -> Step<wolf_render::PictureText> {
+    let mut parts = text.split(':');
+    let number = |part: Option<&str>, default: i32| -> Step<i32> {
+        part.map_or(Ok(default), |p| {
+            p.parse()
+                .map_err(|_| format!("--picture-text: bad number {p:?}"))
+        })
+    };
+    let threshold =
+        |value: i32| u8::try_from(value).map_err(|_| "--picture-text: threshold".to_owned());
+    let default = i32::from(wolf_render::DEFAULT_THRESHOLD);
+    match parts.next() {
+        Some("vector") => Ok(wolf_render::PictureText::Vector {
+            threshold: threshold(number(parts.next(), default)?)?,
+        }),
+        Some("strike") => Ok(wolf_render::PictureText::Strike {
+            extra: number(parts.next(), 0)?,
+            advance_from: u8::try_from(number(parts.next(), 0)?)
+                .map_err(|_| "--picture-text: advance_from".to_owned())?,
+            threshold: threshold(number(parts.next(), default)?)?,
+        }),
+        _ => Err(format!(
+            "--picture-text: {text:?} is not vector[:N] or strike[:N[:N[:N]]]"
+        )),
+    }
 }
 
 fn parse_options(args: &[String]) -> Result<Options, String> {
@@ -270,6 +358,9 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         pictures: false,
         masks: false,
         pre_ticks: NATIVE_SYNC_LAG_TICKS,
+        idle_event: None,
+        idle_sweep: None,
+        picture_text: None,
     };
     let mut args = args.iter();
     while let Some(flag) = args.next() {
@@ -285,6 +376,17 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
             "--print-plan" => options.print_plan = true,
             "--pictures" => options.pictures = true,
             "--masks" => options.masks = true,
+            "--idle-event" => {
+                options.idle_event = Some(
+                    value("--idle-event")?
+                        .parse()
+                        .map_err(|_| "--idle-event needs an event id".to_owned())?,
+                );
+            }
+            "--idle-sweep" => options.idle_sweep = Some(value("--idle-sweep")?),
+            "--picture-text" => {
+                options.picture_text = Some(parse_picture_text(&value("--picture-text")?)?);
+            }
             "--pre-ticks" => {
                 options.pre_ticks = value("--pre-ticks")?
                     .parse()
@@ -335,6 +437,8 @@ struct Outcome {
     verdict: Verdict,
     /// Run-to-run pixel differences of the native captures, when measured.
     jitter: Option<usize>,
+    /// Differing pixels inside the checkpoint's masked regions: not judged.
+    masked: usize,
     mask: Option<PathBuf>,
     /// The engine's map and hero tile at the checkpoint, for diagnosing diffs.
     engine_at: String,
@@ -354,7 +458,8 @@ const CLUSTER_CELL: u32 = 8;
 /// [`CLUSTER_CELL`]-sized cells: `N px in (x0,y0)-(x1,y1)` per cluster, the
 /// largest first.
 fn diff_clusters(mask: &image::RgbaImage) -> Vec<String> {
-    let is_diff = |x: u32, y: u32| mask.get_pixel(x, y).0 == [255, 0, 0, 255];
+    let is_diff =
+        |x: u32, y: u32| [[255, 0, 0, 255], MASKED_DIFF].contains(&mask.get_pixel(x, y).0);
     let (cols, rows) = (
         mask.width().div_ceil(CLUSTER_CELL),
         mask.height().div_ceil(CLUSTER_CELL),
@@ -424,6 +529,55 @@ fn read_jitter(goldens: &Path) -> Vec<(String, usize)> {
             Some((name.to_owned(), max))
         })
         .collect()
+}
+
+/// The color a differing pixel inside a masked region is painted in the diff
+/// image (the others are red).
+const MASKED_DIFF: [u8; 4] = [255, 160, 0, 255];
+
+/// `differing` and `mask` of a diff with the pixels inside `masks` left out:
+/// the count outside them, and the mask with those pixels painted orange
+/// instead of red.
+fn leave_out_masks(
+    differing: usize,
+    mut mask: image::RgbaImage,
+    masks: &[Region],
+) -> (usize, image::RgbaImage) {
+    if masks.is_empty() {
+        return (differing, mask);
+    }
+    let mut outside = 0;
+    for (x, y, pixel) in mask.enumerate_pixels_mut() {
+        if pixel.0 != [255, 0, 0, 255] {
+            continue;
+        }
+        if is_masked(masks, x, y) {
+            *pixel = image::Rgba(MASKED_DIFF);
+        } else {
+            outside += 1;
+        }
+    }
+    (outside, mask)
+}
+
+/// The most the native runs of checkpoint `name` differ from each other
+/// outside `masks`; `None` without two runs.
+fn masked_jitter(goldens: &Path, name: &str, masks: &[Region]) -> Option<usize> {
+    let runs: Vec<image::RgbaImage> = std::fs::read_dir(goldens.join("runs"))
+        .ok()?
+        .filter_map(Result::ok)
+        .filter_map(|run| image::open(run.path().join(format!("{name}.png"))).ok())
+        .map(|image| image.to_rgba8())
+        .collect();
+    let mut most = None;
+    for (i, first) in runs.iter().enumerate() {
+        for second in &runs[i + 1..] {
+            let (all, mask) = diff_images(first, second);
+            let (outside, _) = leave_out_masks(all, mask, masks);
+            most = most.max(Some(outside));
+        }
+    }
+    most
 }
 
 // ---------------------------------------------------------------------------
@@ -554,7 +708,7 @@ struct Replay {
     /// Ticks the replay ran before its clock started (the first picture).
     sync: u32,
     oracles: Vec<OracleResult>,
-    checkpoints: Vec<(String, SceneClass, usize, image::RgbaImage, String)>,
+    checkpoints: Vec<(CheckpointSpec, image::RgbaImage, String)>,
     ticks: u64,
 }
 
@@ -600,8 +754,64 @@ fn sync_first_frame(host: &mut EngineHost) -> u32 {
     SYNC_LIMIT
 }
 
+/// Extra ticks the idle sweep steps on past the checkpoint: the idle cycle's
+/// 132 frames at animation frequency 4 (4 steps of 33).
+const IDLE_SWEEP_TICKS: u32 = 132;
+
+/// Steps `0..=IDLE_SWEEP_TICKS` extra ticks before capturing checkpoint `name`
+/// and prints each frame's diff against its golden, then the windows of extra
+/// ticks that give 0 px (the replay stops after this).
+fn idle_sweep(
+    host: &mut EngineHost,
+    input: &InputSnapshot,
+    goldens: &Path,
+    name: &str,
+    event: Option<u32>,
+) {
+    let Ok(golden) = image::open(goldens.join(format!("{name}.png"))) else {
+        println!("  idle sweep: no golden for {name}");
+        return;
+    };
+    let golden = golden.to_rgba8();
+    println!(
+        "  idle sweep before {name} (extra ticks: px vs golden, event column/accumulator/cycle):"
+    );
+    let mut results = Vec::new();
+    for extra in 0..=IDLE_SWEEP_TICKS {
+        if extra > 0 {
+            host.input = *input;
+            host.step();
+        }
+        host.render();
+        let px = diff_images(&frame_image(host.presentation()), &golden).0;
+        let idle = event
+            .and_then(|id| host.events.actors.iter().find(|a| a.event_id == Some(id)))
+            .map(|actor| {
+                let (accumulator, cycle) = actor.idle_progress();
+                format!("{}/{accumulator}/{cycle}", actor.sheet_column())
+            })
+            .unwrap_or_default();
+        println!("    +{extra:3}: {px:6} px  {idle}");
+        results.push(px);
+    }
+    let least = results.iter().copied().min().unwrap_or(0);
+    let mut windows: Vec<(usize, usize)> = Vec::new();
+    for (extra, &px) in results.iter().enumerate() {
+        if px == least {
+            match windows.last_mut() {
+                Some(window) if window.1 + 1 == extra => window.1 = extra,
+                _ => windows.push((extra, extra)),
+            }
+        }
+    }
+    println!("  idle sweep: least {least} px, at extra ticks {windows:?}");
+}
+
 fn replay(data_dir: &Path, goldens: &Path, script: &Script, options: &Options) -> Step<Replay> {
     let mut host = boot(data_dir);
+    if let Some(mode) = options.picture_text {
+        host.fonts.borrow().set_picture_text(mode);
+    }
     let mut oracles = Vec::new();
     let mut oracle_steps = 0;
     let mut input = InputSnapshot::default();
@@ -616,12 +826,17 @@ fn replay(data_dir: &Path, goldens: &Path, script: &Script, options: &Options) -
     }
     let list_pictures = options.pictures;
     let mut ticks = 0u64;
+    // The map the replay is on and the script tick it was entered at.
+    let map_watch = std::cell::Cell::new((host.events.map_id, 0u64));
     let run = |host: &mut EngineHost, input: &InputSnapshot, count: u32, ticks: &mut u64| {
         for _ in 0..count {
             host.input = *input;
             let before = host.player.position();
             host.step();
             *ticks += 1;
+            if host.events.map_id != map_watch.get().0 {
+                map_watch.set((host.events.map_id, *ticks));
+            }
             if list_pictures && host.player.position() != before {
                 println!(
                     "  hero moved at tick {}: {:?} -> {:?} (map {}, busy {}, scope {:?}, forced route {}, {:?} steps of {} unit(s))",
@@ -671,7 +886,37 @@ fn replay(data_dir: &Path, goldens: &Path, script: &Script, options: &Options) -
                     }
                 }
             }
-            Op::Checkpoint(name, class, glyphs) => {
+            Op::Checkpoint(spec) => {
+                let name = &spec.name;
+                if let Some(id) = options.idle_event {
+                    let (map, entered) = map_watch.get();
+                    let since = ticks - entered;
+                    match host.events.actors.iter().find(|a| a.event_id == Some(id)) {
+                        Some(actor) => {
+                            let (accumulator, cycle) = actor.idle_progress();
+                            println!(
+                                "  idle at {name}: map {map} entered at script tick {entered}, {since} tick(s) ago \
+                                 (script tick {ticks}, + {} sync + {} pre); event {id} accumulator {accumulator}, \
+                                 cycle {cycle}, column {}, frequency {}",
+                                sync,
+                                options.pre_ticks,
+                                actor.sheet_column(),
+                                actor.animation_frequency
+                            );
+                        }
+                        None => println!("  idle at {name}: map {map} has no event {id}"),
+                    }
+                }
+                if options.idle_sweep.as_deref() == Some(name.as_str()) {
+                    idle_sweep(&mut host, &input, goldens, name, options.idle_event);
+                    return Ok(Replay {
+                        oracle_steps,
+                        sync,
+                        oracles,
+                        checkpoints,
+                        ticks,
+                    });
+                }
                 host.render();
                 let at = format!(
                     "map {} ({}, {}) {:?}, step {} ticks; busy {}, tone {:?}, frozen {}",
@@ -701,7 +946,8 @@ fn replay(data_dir: &Path, goldens: &Path, script: &Script, options: &Options) -
                             }
                         };
                         println!(
-                            "    {id}: {source} blend {:?} z {} divisions {:?} pattern {} (shown {}) {:?}",
+                            "    {id}: {source} anchor {:?} blend {:?} z {} divisions {:?} pattern {} (shown {}) {:?}",
+                            picture.anchor,
                             picture.blend,
                             picture.z_order,
                             picture.divisions,
@@ -733,21 +979,18 @@ fn replay(data_dir: &Path, goldens: &Path, script: &Script, options: &Options) -
                     );
                     for actor in &host.events.actors {
                         println!(
-                            "    event {:?}: {:?} page {:?} opacity {}",
+                            "    event {:?}: {:?} page {:?} opacity {} sheet column {} pattern {} animation frequency {}",
                             actor.event_id,
                             actor.position(),
                             actor.page,
-                            actor.opacity
+                            actor.opacity,
+                            actor.sheet_column(),
+                            actor.pattern,
+                            actor.animation_frequency
                         );
                     }
                 }
-                checkpoints.push((
-                    name.clone(),
-                    *class,
-                    *glyphs,
-                    frame_image(host.presentation()),
-                    at,
-                ));
+                checkpoints.push((spec.clone(), frame_image(host.presentation()), at));
             }
         }
     }
@@ -806,10 +1049,20 @@ fn run_target(alias: &str, options: &Options) -> Step<TargetRun> {
     let renders = root.join("renders/gold");
     let diffs = root.join("renders/diff");
     let mut outcomes = Vec::new();
-    for (name, class, glyphs, actual, at) in &replayed.checkpoints {
+    for (spec, actual, at) in &replayed.checkpoints {
+        let CheckpointSpec {
+            name,
+            class,
+            glyphs,
+            masks,
+        } = spec;
         save_image(&renders.join(format!("{name}.png")), actual)?;
         let golden_path = goldens.join(format!("{name}.png"));
-        let jitter = jitter.iter().find(|(n, _)| n == name).map(|(_, px)| *px);
+        let jitter = if masks.is_empty() {
+            jitter.iter().find(|(n, _)| n == name).map(|(_, px)| *px)
+        } else {
+            masked_jitter(&goldens, name, masks)
+        };
         let mut outcome = Outcome {
             target: alias.to_owned(),
             name: name.clone(),
@@ -818,6 +1071,7 @@ fn run_target(alias: &str, options: &Options) -> Step<TargetRun> {
             differing: 0,
             verdict: Verdict::NoGolden,
             jitter,
+            masked: 0,
             mask: None,
             engine_at: at.clone(),
             best_run: None,
@@ -828,8 +1082,12 @@ fn run_target(alias: &str, options: &Options) -> Step<TargetRun> {
             let golden = image::open(&golden_path)
                 .map_err(|error| format!("{}: {error}", golden_path.display()))?
                 .to_rgba8();
-            let (differing, mask) = diff_images(actual, &golden);
+            let (all_differing, mask) = diff_images(actual, &golden);
+            // The masked regions are not judged: only the diff outside them
+            // counts, and the diff image keeps them (orange) for the eye.
+            let (differing, mask) = leave_out_masks(all_differing, mask, masks);
             outcome.differing = differing;
+            outcome.masked = all_differing - differing;
             outcome.best_run = best_run_diff(&goldens, name, actual);
             outcome.verdict = match outcome.budget {
                 None => Verdict::Report,
@@ -958,6 +1216,12 @@ fn print_outcomes(outcomes: &[Outcome]) {
                 .map_or(String::new(), |m| format!("  mask {}", m.display()))
         );
         println!("{:<9} {:<28} engine at {}", "", "", o.engine_at);
+        if o.masked > 0 {
+            println!(
+                "{:<9} {:<28} masked: {} px inside the declared region(s), not judged",
+                "", "", o.masked
+            );
+        }
         if o.verdict != Verdict::Pass {
             let best = o
                 .best_run
@@ -1063,10 +1327,50 @@ mod tests {
         assert_eq!(
             script.steps,
             [
-                Op::Checkpoint("a".to_owned(), SceneClass::Text, 25),
-                Op::Checkpoint("b".to_owned(), SceneClass::Text, 0),
+                Op::Checkpoint(CheckpointSpec {
+                    name: "a".to_owned(),
+                    class: SceneClass::Text,
+                    glyphs: 25,
+                    masks: Vec::new(),
+                }),
+                Op::Checkpoint(CheckpointSpec {
+                    name: "b".to_owned(),
+                    class: SceneClass::Text,
+                    glyphs: 0,
+                    masks: Vec::new(),
+                }),
             ]
         );
+    }
+
+    #[test]
+    fn a_checkpoint_declares_regions_the_strict_check_leaves_out() {
+        let script = parse_script(
+            "[[step]]\ncheckpoint = \"a\"\nclass = \"text\"\nmask = \"30,72,580,96; 0,0,4,2\"\n",
+        )
+        .unwrap();
+        let Op::Checkpoint(spec) = &script.steps[0] else {
+            panic!("a checkpoint")
+        };
+        assert_eq!(spec.masks, [(30, 72, 580, 96), (0, 0, 4, 2)]);
+        assert!(is_masked(&spec.masks, 30, 72) && is_masked(&spec.masks, 609, 167));
+        assert!(!is_masked(&spec.masks, 610, 100) && !is_masked(&spec.masks, 29, 72));
+        assert!(parse_script("[[step]]\ncheckpoint = \"a\"\nmask = \"1,2,3\"\n").is_err());
+    }
+
+    #[test]
+    fn masked_pixels_are_not_counted_against_the_budget() {
+        let golden = image::RgbaImage::from_pixel(8, 4, image::Rgba([0, 0, 0, 255]));
+        let mut actual = golden.clone();
+        for x in 0..8 {
+            actual.put_pixel(x, 1, image::Rgba([255, 255, 255, 255]));
+        }
+        let (all, mask) = diff_images(&actual, &golden);
+        assert_eq!(all, 8);
+        let (outside, painted) = leave_out_masks(all, mask, &[(0, 0, 4, 4)]);
+        assert_eq!(outside, 4, "only x 4..8 of row 1 count");
+        assert_eq!(painted.get_pixel(1, 1).0, MASKED_DIFF);
+        assert_eq!(painted.get_pixel(5, 1).0, [255, 0, 0, 255]);
     }
 
     /// A store with `V[7] = value`.
