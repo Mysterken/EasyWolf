@@ -94,25 +94,61 @@ fn draw_above_ground(framebuffer: &mut FrameBuffer, camera: &Camera2D, scene: &S
     }
 }
 
+/// Tile pass 0: every layer, per cell, up to the first star or triangle tile.
+fn draw_ground_pass(framebuffer: &mut FrameBuffer, camera: &Camera2D, scene: &Scene<'_>) {
+    for layer in 0..scene.tilemap.map.layer_count as usize {
+        render_layer(
+            framebuffer,
+            camera,
+            &scene.tilemap,
+            layer,
+            StarFilter::GroundPass,
+        );
+    }
+}
+
+/// The characters, then what pass 0 left of every layer.
+fn draw_after_ground_pass(framebuffer: &mut FrameBuffer, camera: &Camera2D, scene: &Scene<'_>) {
+    render_entities(
+        framebuffer,
+        camera,
+        scene.entities,
+        scene.tilemap.texture,
+        scene.tilemap.tile_size,
+    );
+    for layer in 0..scene.tilemap.map.layer_count as usize {
+        render_layer(
+            framebuffer,
+            camera,
+            &scene.tilemap,
+            layer,
+            StarFilter::AfterGroundPass,
+        );
+    }
+}
+
 /// What the host draws inside the scene's passes, which no tile or
 /// character covers, and the map zoom those passes take.
 /// Game.exe's legacy picture order draws pictures between the background,
-/// the first tile layer and the characters; the zoom scales the map layers
-/// and the characters but not those pictures.
+/// tile pass 0 and the characters; the zoom scales the map layers and the
+/// characters but not those pictures.
 pub struct SceneInsets<'a> {
-    /// After the clear and the panorama, before tile layer 0.
+    /// After the clear and the panorama, before tile pass 0.
     pub behind_ground: &'a mut dyn FnMut(&mut FrameBuffer),
-    /// After tile layer 0, before the other layers and the characters.
+    /// After tile pass 0, before the characters and the rest of the tiles.
     pub over_ground: &'a mut dyn FnMut(&mut FrameBuffer),
     /// The map zoom, `(center, percent)`; none, or 100 %, draws the map as
     /// it is.
     pub zoom: Option<((i32, i32), i32)>,
 }
 
-/// [`render_scene`] with `insets` drawn at their points. The panorama, tile
-/// layer 0 and the rest of the map (the other layers, the characters, the
-/// star tiles) are zoomed one by one and the insets drawn between them, so
-/// the zoom never scales an inset.
+/// [`render_scene`] in Game.exe's legacy order, with `insets` drawn at their
+/// points. The ground is tile pass 0: per cell, every layer up to
+/// the first star or triangle tile, so the layers of the tiles under the
+/// `over_ground` inset are not just layer 0. The rest is the characters and
+/// what pass 0 left. The panorama, the ground and the rest are zoomed one
+/// by one and the insets drawn between them, so the zoom never scales an
+/// inset.
 pub fn render_scene_with(
     framebuffer: &mut FrameBuffer,
     camera: &Camera2D,
@@ -124,15 +160,18 @@ pub fn render_scene_with(
     clear_and_panorama(framebuffer, camera, scene, clear_color);
     let Some((center, percent)) = zoom else {
         (insets.behind_ground)(framebuffer);
-        draw_ground(framebuffer, camera, scene);
+        draw_ground_pass(framebuffer, camera, scene);
         (insets.over_ground)(framebuffer);
-        draw_above_ground(framebuffer, camera, scene);
+        draw_after_ground_pass(framebuffer, camera, scene);
         return;
     };
     apply_map_zoom(framebuffer, center, percent);
     (insets.behind_ground)(framebuffer);
     let mut layer = FrameBuffer::new(framebuffer.width, framebuffer.height);
-    for (index, draw) in [draw_ground, draw_above_ground].into_iter().enumerate() {
+    for (index, draw) in [draw_ground_pass, draw_after_ground_pass]
+        .into_iter()
+        .enumerate()
+    {
         layer.clear(Color::TRANSPARENT);
         draw(&mut layer, camera, scene);
         zoom_layer(&mut layer, center, percent, Color::TRANSPARENT);
@@ -407,13 +446,26 @@ mod tests {
     }
 
     #[test]
-    fn the_layers_above_the_ground_are_over_the_picture() {
-        // Layer 1 holds a red tile at (0, 0): only layer 0 is under the
-        // picture, the characters' row layers are over it.
-        let blue = Color::BLUE;
-        let fb = inset_scene(&[&[1; 4], &[3, 0, 0, 0]], None, nothing, paint(blue));
-        assert_eq!(fb.get_pixel(0, 0), Some(Color::RED));
-        assert_eq!(fb.get_pixel(TILE, 0), Some(blue));
+    fn every_plain_layer_is_under_the_picture() {
+        // Tile pass 0 draws all the priority 0 tiles of every layer before
+        // a legacy picture: the red tile on layer 1 is covered.
+        let gray = Color::rgb(9, 9, 9);
+        let fb = inset_scene(&[&[1; 4], &[3, 0, 0, 0]], None, nothing, paint(gray));
+        assert_eq!(fb.get_pixel(0, 0), Some(gray));
+        assert_eq!(fb.get_pixel(TILE, 0), Some(gray));
+    }
+
+    #[test]
+    fn a_star_tile_ends_the_cells_walk_in_pass_0() {
+        // Layer 0 holds star tiles (blue) at (0, 0) and (1, 0); layer 1 a
+        // plain red tile above the first. Both cells wait for the pass
+        // after the characters, the red tile over its star tile; the plain
+        // ground of the bottom row stays under the picture.
+        let gray = Color::rgb(9, 9, 9);
+        let fb = inset_scene(&[&[2, 2, 1, 1], &[3, 0, 0, 0]], None, nothing, paint(gray));
+        assert_eq!(fb.get_pixel(0, 0), Some(Color::RED), "above the star");
+        assert_eq!(fb.get_pixel(TILE, 0), Some(Color::BLUE), "star tile");
+        assert_eq!(fb.get_pixel(0, TILE), Some(gray), "plain ground");
     }
 
     #[test]
