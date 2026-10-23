@@ -55,7 +55,7 @@ use crate::input::{
 #[derive(Debug, Default)]
 pub struct WebGame {
     files: MemoryFiles,
-    game_step_unit: bool,
+    whole_tile_step: bool,
 }
 
 #[wasm_bindgen]
@@ -77,11 +77,11 @@ impl WebGame {
         self.files.len()
     }
 
-    /// Moves the characters in the game's own unit (half tiles in
-    /// the Sample Game) instead of whole tiles, as the desktop's
-    /// `EASYWOLF_GAME_STEP_UNIT=1` does.
-    pub fn use_game_step_unit(&mut self) {
-        self.game_step_unit = true;
+    /// Debug override: moves the characters whole tiles instead of in the
+    /// game's own unit (half tiles in the Sample Game), as the
+    /// desktop's `EASYWOLF_WHOLE_TILE_STEP=1` does.
+    pub fn use_whole_tile_step(&mut self) {
+        self.whole_tile_step = true;
     }
 
     /// Boots the game on `<canvas id="{canvas_id}">` and runs it until the
@@ -135,7 +135,7 @@ impl WebGame {
         #[allow(clippy::cast_possible_truncation)]
         let seed = js_sys::Date::now() as u64;
         host.events.world.random = SeededRandom::new(seed);
-        if self.game_step_unit {
+        if !self.whole_tile_step {
             host.use_game_step_unit();
         }
         host.set_window_active(document.has_focus().unwrap_or(true));

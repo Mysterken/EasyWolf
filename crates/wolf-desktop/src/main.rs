@@ -3,8 +3,9 @@
 //! Usage: `wolf-desktop [DATA_DIR]`. Without an argument the data directory
 //! comes from `EASYWOLF_DATA_DIR`, a `Data` folder (or `Data.wolf`) beside the
 //! executable, or the probed defaults; missing assets are replaced by
-//! synthetic stand-ins. `EASYWOLF_GAME_STEP_UNIT=1` moves the
-//! characters in the game's own unit (half tiles in the Sample Game).
+//! synthetic stand-ins. Characters move in the game's own unit (half tiles in
+//! the Sample Game); `EASYWOLF_WHOLE_TILE_STEP=1` moves whole tiles instead
+//! (a debug override).
 //! `EASYWOLF_RENDERER` picks the presentation backend: `wgpu`, `softbuffer`,
 //! or `auto` (the default: wgpu, falling back to softbuffer).
 
@@ -28,10 +29,6 @@ use audio::DesktopAudio;
 
 /// Initial window size as a multiple of the logical resolution.
 const DEFAULT_SCALE: u32 = 2;
-/// Set to `1` to move characters in the game's "Default Character Movement
-/// Unit" (half tiles when Game.dat settings byte 8 is 0) instead of whole
-/// tiles.
-const GAME_STEP_UNIT_VAR: &str = "EASYWOLF_GAME_STEP_UNIT";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let explicit_dir = std::env::args_os().nth(1).map(PathBuf::from);
@@ -86,11 +83,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[allow(clippy::cast_possible_truncation)]
     let seed = seed as u64;
     host.events.world.random = wolf_core::SeededRandom::new(seed);
-    // Opt-in: the game's own movement unit (half tiles in the
-    // Sample Game) instead of whole tiles.
-    if std::env::var_os(GAME_STEP_UNIT_VAR).is_some_and(|v| v == "1") {
-        host.use_game_step_unit();
-        println!("  Movement:    the game's unit ({GAME_STEP_UNIT_VAR}=1)");
+    // The game's own movement unit (half tiles in the Sample Game),
+    // unless the debug override asks for whole tiles.
+    let whole_tiles = std::env::var_os(engine::WHOLE_TILE_STEP_VAR).is_some_and(|v| v == "1");
+    if engine::configure_step_unit(&mut host, whole_tiles) {
+        println!("  Movement:    the game's unit");
+    } else {
+        println!(
+            "  Movement:    whole tiles ({}=1)",
+            engine::WHOLE_TILE_STEP_VAR
+        );
     }
     let audio = DesktopAudio::new(data_dir);
     println!(
