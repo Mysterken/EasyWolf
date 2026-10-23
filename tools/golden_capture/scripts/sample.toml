@@ -1,6 +1,4 @@
 # tools/golden_capture/scripts/sample.toml
-# `residual = N` on a checkpoint marks a known difference from native: `just golden-all`
-# reports RESIDUAL while the engine's px stay at or under N and fails above it. N = the px measured when it was set + 10 %.
 # WOLF RPG Editor 2.24Z Sample Game: title -> Start -> Wolfarl's greeting (message
 # window) -> the controls message -> free roaming on the first map -> the X menu.
 # Each Z advances one message; waits cover the typewriter, the window fade and map fades.
@@ -13,7 +11,6 @@ wait_ms = 6000
 
 [[step]]
 checkpoint = "01_title_screen"
-residual = 8962
 class = "text"
 
 [[step]]
@@ -24,10 +21,7 @@ wait_ms = 4000
 
 [[step]]
 checkpoint = "02_message_window"
-residual = 23346
 class = "text"
-# Visible non-space characters (golden_support::GLYPH_INK_BUDGET).
-glyphs = 75
 
 [[step]]
 tap = "z"
@@ -55,10 +49,7 @@ wait_ms = 3000
 
 [[step]]
 checkpoint = "03_controls_message"
-residual = 10430
 class = "text"
-# Visible non-space characters (golden_support::GLYPH_INK_BUDGET).
-glyphs = 50
 
 [[step]]
 tap = "z"
@@ -79,7 +70,6 @@ wait_ms = 8000
 
 [[step]]
 checkpoint = "04b_free_map_later"
-residual = 3336
 class = "static"
 
 [[step]]
@@ -96,7 +86,6 @@ wait_ms = 1500
 
 [[step]]
 checkpoint = "04c_hero_moved"
-residual = 6794
 class = "static"
 
 [[step]]
@@ -107,7 +96,6 @@ wait_ms = 1500
 
 [[step]]
 checkpoint = "05_main_menu"
-residual = 18082
 class = "text"
 
 # Save through the menu (Save is the sixth entry): the slot list, then Data 1.
@@ -150,7 +138,6 @@ wait_ms = 1500
 
 [[step]]
 checkpoint = "06_save_slots"
-residual = 70789
 class = "text"
 
 [[step]]

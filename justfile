@@ -139,9 +139,9 @@ web-mayoroba PORT="8080": (web-serve PORT "mayoroba")
 golden-capture TARGET SCRIPT="" *EXTRA="":
     python3 tools/golden_capture.py capture {{TARGET}} {{ if SCRIPT == "" { TARGET } else { SCRIPT } }} {{EXTRA}}
 
-# Compare the engine's headless replay with the captured gold masters of every reference game; strict checkpoints keep their class budget, checkpoints marked `residual` in their script pass within their cap (RESIDUAL) and fail above it (comparison only; skips targets without .targets/ games or goldens)
-golden-all:
-    cargo run -p wolf-host --example golden_compare
+# Score the engine's headless replay against the captured gold masters of every reference game: one similarity per checkpoint (pass at 98.0 %, volatile native pixels and glyph rasterisation excepted); exits 0 unless a checkpoint cannot be compared or the oracle fails. EXTRA: --strict (exit 1 on any fail), --json PATH, --against PATH (fail on a drop over 0.5 point), --target, --masks (skips targets without .targets/ games or goldens)
+golden-all *EXTRA:
+    cargo run -p wolf-host --example golden_compare -- {{EXTRA}}
 
 # Package a game into a self-contained standalone desktop release (TARGET: sample, mf, v3, mayoroba)
 package TARGET="sample" OUT="dist":

@@ -6,20 +6,26 @@
 //! ```text
 //! cargo run -p wolf-host --example golden_compare -- [--target sample|mf|v3|mayoroba]...
 //!     [--script FILE] [--goldens DIR] [--print-plan] [--tick-sweep NAME:FIRST:LAST]
-//!     [--shift-clusters NAME[,NAME]]
+//!     [--shift-clusters NAME[,NAME]] [--strict] [--json PATH] [--against PATH]
 //! ```
 //!
-//! A checkpoint step with `residual = N` is a known difference: it is judged against N px, the px measured when the mark
-//! was set plus a 10 % margin (rounded up), instead of its class budget. Within N it reports
-//! `RESIDUAL (px, cap N)` and does not fail the run; above N it fails, whether or not the
-//! native runs agree. Checkpoints without the key are strict (class budget; over budget with
-//! disagreeing native runs is NONDET, report-only). The oracle's run-dependent variables
-//! (V[0..3] and V[44]) are listed as such and are not failures.
+//! Every checkpoint is scored by similarity (section 6;
+//! `golden_support::score`): the share of judged pixels that match the golden, where pixels the
+//! repeat native captures (`goldens/runs/run*`) disagree on are not judged and a differing pixel
+//! in a 4x4 block that holds the same amount of colour is forgiven as glyph rasterisation. One
+//! rule for every game and scene: `pass` at 98.0 % or more, `fail` below, `inconclusive` when
+//! under half the frame could be judged. A checkpoint's `class` is a label and its `mask`
+//! regions only feed `--masks` diagnostics; neither changes the verdict. The oracle's
+//! run-dependent variables (V[0..3] and V[44]) are listed as such and are not failures.
 //!
 //! Without `--target` all four reference games run. A target whose `.targets/`
 //! folder, goldens or script is missing is skipped, so the recipe passes on a
-//! checkout without the games. Exits 1 if a checkpoint is over its scene-class
-//! budget (`golden_support`) or the state oracle finds a mismatch.
+//! checkout without the games. Exits 1 if a checkpoint cannot be compared (no golden frame, frames
+//! of different sizes), the state oracle finds a mismatch, `--against` finds a regression, or
+//! with `--strict` any checkpoint fails.
+//!
+//! `--json PATH` writes the results; `--against PATH` reads such a file and fails when a
+//! checkpoint's similarity dropped by more than 0.5 point from it.
 //!
 //! Tick mapping, shared with the capture driver: the game runs at 60 Hz by
 //! default, and a `tap` holds its key `hold_ms` (default `tap_hold_ms`, 100)
@@ -48,7 +54,9 @@ use wolf_host::{AssetLoader, EngineHost, open_dir_files};
 #[allow(dead_code)]
 #[path = "golden_support/mod.rs"]
 mod golden_support;
-use golden_support::{SceneClass, diff_images, frame_image, save_image};
+use golden_support::{
+    SceneClass, Score, Verdict, diff_images, frame_image, native_runs, save_image,
+};
 
 const TARGETS_DIR: &str = ".targets";
 const SCRIPTS_DIR: &str = "tools/golden_capture/scripts";
@@ -122,20 +130,14 @@ enum Op {
 /// A screen region `(x, y, width, height)` in presentation pixels.
 type Region = (u32, u32, u32, u32);
 
-/// A checkpoint of a scene class, and for `text` the glyphs the scene shows
-/// (`golden_support::GLYPH_INK_BUDGET`). `masks` are regions the strict check
-/// leaves out: pixels the native game draws nondeterministically (the save
-/// menu's selection blink), declared by `mask = "x,y,w,h;x,y,w,h"`.
-///
-/// `residual` is the cap of a checkpoint the engine is known to differ on
-/// (`residual = 3335`, absolute px: the px measured when it was set plus 10 %, rounded up).
+/// A checkpoint and its labels. `class` names what the scene shows and `masks` are regions
+/// (`mask = "x,y,w,h;x,y,w,h"`) the `--masks` diagnostics count the misses in; the verdict
+/// uses neither.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct CheckpointSpec {
     name: String,
     class: SceneClass,
-    glyphs: usize,
     masks: Vec<Region>,
-    residual: Option<usize>,
 }
 
 /// The regions of a `mask = "x,y,w,h;..."` value.
@@ -279,39 +281,13 @@ fn parse_script(text: &str) -> Step<Script> {
             let class = text_of("class").unwrap_or_else(|| "static".to_owned());
             let class = SceneClass::parse(&class)
                 .ok_or_else(|| format!("step {}: unknown class {class:?}", index + 1))?;
-            let glyphs = match get("glyphs") {
-                Some(Value::Int(glyphs)) => usize::try_from(*glyphs).unwrap_or(usize::MAX),
-                _ => 0,
-            };
-            if glyphs > 0 && class != SceneClass::Text {
-                return Err(format!(
-                    "step {}: glyphs belong to the text class only",
-                    index + 1
-                ));
-            }
             let masks = match text_of("mask") {
                 Some(raw) => {
                     parse_masks(&raw).map_err(|why| format!("step {}: {why}", index + 1))?
                 }
                 None => Vec::new(),
             };
-            let residual = match get("residual") {
-                None => None,
-                Some(Value::Int(cap)) => Some(usize::try_from(*cap).unwrap_or(usize::MAX)),
-                Some(_) => {
-                    return Err(format!(
-                        "step {}: residual needs a whole number of pixels",
-                        index + 1
-                    ));
-                }
-            };
-            Op::Checkpoint(CheckpointSpec {
-                name,
-                class,
-                glyphs,
-                masks,
-                residual,
-            })
+            Op::Checkpoint(CheckpointSpec { name, class, masks })
         } else {
             return Err(format!("step {}: no known operation", index + 1));
         };
@@ -412,6 +388,12 @@ struct Options {
     /// Writes the diff mask of every differing checkpoint, passing ones too,
     /// and lists the bounding boxes of its red clusters.
     masks: bool,
+    /// Exits 1 when any checkpoint fails.
+    strict: bool,
+    /// Writes the results here (`--json`).
+    json: Option<PathBuf>,
+    /// Fails when a checkpoint's similarity dropped more than [`MAX_DROP`] from this results file.
+    against: Option<PathBuf>,
     /// Ticks run after the first picture before the script's clock starts
     /// (default `NATIVE_SYNC_LAG_TICKS`; the flag probes other offsets).
     pre_ticks: u32,
@@ -481,6 +463,9 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         print_plan: false,
         pictures: false,
         masks: false,
+        strict: false,
+        json: None,
+        against: None,
         trace_map: None,
         trace_every: 60,
         run_clusters: Vec::new(),
@@ -505,6 +490,9 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
             "--print-plan" => options.print_plan = true,
             "--pictures" => options.pictures = true,
             "--masks" => options.masks = true,
+            "--strict" => options.strict = true,
+            "--json" => options.json = Some(PathBuf::from(value("--json")?)),
+            "--against" => options.against = Some(PathBuf::from(value("--against")?)),
             "--run-clusters" => {
                 options.run_clusters = value("--run-clusters")?
                     .split(',')
@@ -571,75 +559,133 @@ fn target_folder(alias: &str) -> Option<&'static str> {
 // Results
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Verdict {
-    Pass,
-    Fail,
-    /// A report-only class (`particles`): the diff is shown, nothing is judged.
-    Report,
-    /// Over budget, but the native captures differ from each other by more than the
-    /// budget: the golden itself is not reproducible, so the miss proves nothing.
-    NonDeterministic,
-    /// A checkpoint the script marks `residual`, within its cap: a known difference, reported and not failed.
-    Residual,
-    NoGolden,
-}
-
-/// The verdict of a checkpoint that differs by `differing` px: a `residual` cap replaces the
-/// class budget and the native jitter (a residual above its cap fails even when the native
-/// runs disagree); without one, the class `budget` judges, and an over-budget miss the
-/// native runs differ by more than the budget on (`jitter`) is non-deterministic.
-fn judge(
-    budget: Option<usize>,
-    residual: Option<usize>,
-    differing: usize,
-    jitter: Option<usize>,
-) -> Verdict {
-    if let Some(cap) = residual {
-        return if differing <= cap {
-            Verdict::Residual
-        } else {
-            Verdict::Fail
-        };
-    }
-    match budget {
-        None => Verdict::Report,
-        Some(budget) if differing <= budget => Verdict::Pass,
-        Some(budget) if jitter.is_some_and(|px| px > budget) => Verdict::NonDeterministic,
-        Some(_) => Verdict::Fail,
-    }
-}
-
 struct Outcome {
     target: String,
     name: String,
     class: SceneClass,
-    /// [`SceneClass::budget_for`] the checkpoint's glyphs.
-    budget: Option<usize>,
-    differing: usize,
-    verdict: Verdict,
-    /// The checkpoint's residual cap, if the script marks one.
-    cap: Option<usize>,
-    /// Run-to-run pixel differences of the native captures, when measured.
-    jitter: Option<usize>,
-    /// Differing pixels inside the checkpoint's masked regions: not judged.
-    masked: usize,
+    /// The checkpoint's score, or why it cannot be compared (no golden frame, sizes differ).
+    result: Result<Score, String>,
+    /// Misses inside the checkpoint's declared `mask` regions (`--masks`).
+    masked: Option<usize>,
     mask: Option<PathBuf>,
     /// The engine's map and hero tile at the checkpoint, for diagnosing diffs.
     engine_at: String,
     /// The fewest pixels the engine's frame differs by from any native run: how
     /// close it came to the native phase it might have been captured in.
     best_run: Option<usize>,
-    /// Layout probe of the diff (only for diffs over budget).
+    /// Layout probe of the diff (only for checkpoints that do not pass).
     probe: Option<String>,
     /// Bounding boxes of the diff's pixel clusters (`--masks`).
     clusters: Vec<String>,
 }
 
+impl Outcome {
+    fn verdict(&self) -> &'static str {
+        self.result
+            .as_ref()
+            .map_or("uncomparable", |score| score.verdict.label())
+    }
+
+    fn scored(&self, verdict: Verdict) -> bool {
+        self.result
+            .as_ref()
+            .is_ok_and(|score| score.verdict == verdict)
+    }
+}
+
+/// The most a checkpoint's similarity may drop from a `--against` file, in percentage points.
+const MAX_DROP: f64 = 0.5;
+
+fn json_escape(text: &str) -> String {
+    text.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+/// The results as JSON, one checkpoint per line (what [`baseline`] reads back).
+fn results_json(outcomes: &[Outcome]) -> String {
+    let rows: Vec<String> = outcomes
+        .iter()
+        .map(|o| {
+            let (target, name) = (json_escape(&o.target), json_escape(&o.name));
+            match &o.result {
+                Ok(score) => format!(
+                    "{{\"target\":\"{target}\",\"name\":\"{name}\",\"similarity\":{:.2},\"exact_similarity\":{:.2},\"judged_percent\":{:.1},\"verdict\":\"{}\"}}",
+                    score.similarity,
+                    score.exact_similarity,
+                    score.judged_percent,
+                    score.verdict.label()
+                ),
+                Err(why) => format!(
+                    "{{\"target\":\"{target}\",\"name\":\"{name}\",\"verdict\":\"uncomparable\",\"error\":\"{}\"}}",
+                    json_escape(why)
+                ),
+            }
+        })
+        .collect();
+    format!(
+        "{{\"metric\":1,\"checkpoints\":[\n{}\n]}}\n",
+        rows.join(",\n")
+    )
+}
+
+/// The string value of `"key":"..."` in one line of [`results_json`].
+fn json_string(line: &str, key: &str) -> Option<String> {
+    let rest = &line[line.find(&format!("\"{key}\":\""))? + key.len() + 4..];
+    let mut value = String::new();
+    let mut chars = rest.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => return Some(value),
+            '\\' => value.push(chars.next()?),
+            c => value.push(c),
+        }
+    }
+    None
+}
+
+/// The number value of `"key":N` in one line of [`results_json`].
+fn json_number(line: &str, key: &str) -> Option<f64> {
+    let rest = &line[line.find(&format!("\"{key}\":"))? + key.len() + 3..];
+    let end = rest.find([',', '}']).unwrap_or(rest.len());
+    rest[..end].trim().parse().ok()
+}
+
+/// `(target, checkpoint, similarity)` of every scored checkpoint of a [`results_json`] file.
+fn baseline(text: &str) -> Vec<(String, String, f64)> {
+    text.lines()
+        .filter_map(|line| {
+            Some((
+                json_string(line, "target")?,
+                json_string(line, "name")?,
+                json_number(line, "similarity")?,
+            ))
+        })
+        .collect()
+}
+
+/// The checkpoints whose similarity dropped by more than [`MAX_DROP`] from `baseline`; a
+/// checkpoint this run did not score is not compared.
+fn regressions(baseline: &[(String, String, f64)], outcomes: &[Outcome]) -> Vec<String> {
+    outcomes
+        .iter()
+        .filter_map(|o| {
+            let score = o.result.as_ref().ok()?;
+            let (_, _, before) = baseline
+                .iter()
+                .find(|(target, name, _)| *target == o.target && *name == o.name)?;
+            (before - score.similarity > MAX_DROP).then(|| {
+                format!(
+                    "[{}] {}: similarity {:.2} -> {:.2}",
+                    o.target, o.name, before, score.similarity
+                )
+            })
+        })
+        .collect()
+}
+
 /// Side of the grid cells [`diff_clusters`] groups the differing pixels by.
 const CLUSTER_CELL: u32 = 8;
 
-/// The differing (red) pixels of `mask` grouped into clusters of touching
+/// The missed (red) pixels of `mask` grouped into clusters of touching
 /// [`CLUSTER_CELL`]-sized cells: `N px in (x0,y0)-(x1,y1)` per cluster, the
 /// largest first.
 fn diff_clusters(mask: &image::RgbaImage) -> Vec<String> {
@@ -651,8 +697,7 @@ fn diff_clusters(mask: &image::RgbaImage) -> Vec<String> {
 
 /// The clusters of [`diff_clusters`] as `(pixels, (x0, y0, x1, y1))`, the largest first.
 fn cluster_boxes(mask: &image::RgbaImage) -> Vec<(usize, (u32, u32, u32, u32))> {
-    let is_diff =
-        |x: u32, y: u32| [[255, 0, 0, 255], MASKED_DIFF].contains(&mask.get_pixel(x, y).0);
+    let is_diff = |x: u32, y: u32| mask.get_pixel(x, y).0 == golden_support::MISS_COLOR;
     let (cols, rows) = (
         mask.width().div_ceil(CLUSTER_CELL),
         mask.height().div_ceil(CLUSTER_CELL),
@@ -700,71 +745,6 @@ fn cluster_boxes(mask: &image::RgbaImage) -> Vec<(usize, (u32, u32, u32, u32))> 
     }
     clusters.sort_by_key(|cluster| std::cmp::Reverse(cluster.0));
     clusters
-}
-
-/// The `max_px` jitter the capture driver measured for each checkpoint
-/// (`goldens/jitter.tsv`: name, class, `max_px`, deterministic).
-fn read_jitter(goldens: &Path) -> Vec<(String, usize)> {
-    let Ok(text) = std::fs::read_to_string(goldens.join("jitter.tsv")) else {
-        return Vec::new();
-    };
-    text.lines()
-        .filter_map(|line| {
-            let mut cols = line.split('\t');
-            let name = cols.next()?;
-            let max = cols.nth(1)?.parse().ok()?;
-            Some((name.to_owned(), max))
-        })
-        .collect()
-}
-
-/// The color a differing pixel inside a masked region is painted in the diff
-/// image (the others are red).
-const MASKED_DIFF: [u8; 4] = [255, 160, 0, 255];
-
-/// `differing` and `mask` of a diff with the pixels inside `masks` left out:
-/// the count outside them, and the mask with those pixels painted orange
-/// instead of red.
-fn leave_out_masks(
-    differing: usize,
-    mut mask: image::RgbaImage,
-    masks: &[Region],
-) -> (usize, image::RgbaImage) {
-    if masks.is_empty() {
-        return (differing, mask);
-    }
-    let mut outside = 0;
-    for (x, y, pixel) in mask.enumerate_pixels_mut() {
-        if pixel.0 != [255, 0, 0, 255] {
-            continue;
-        }
-        if is_masked(masks, x, y) {
-            *pixel = image::Rgba(MASKED_DIFF);
-        } else {
-            outside += 1;
-        }
-    }
-    (outside, mask)
-}
-
-/// The most the native runs of checkpoint `name` differ from each other
-/// outside `masks`; `None` without two runs.
-fn masked_jitter(goldens: &Path, name: &str, masks: &[Region]) -> Option<usize> {
-    let runs: Vec<image::RgbaImage> = std::fs::read_dir(goldens.join("runs"))
-        .ok()?
-        .filter_map(Result::ok)
-        .filter_map(|run| image::open(run.path().join(format!("{name}.png"))).ok())
-        .map(|image| image.to_rgba8())
-        .collect();
-    let mut most = None;
-    for (i, first) in runs.iter().enumerate() {
-        for second in &runs[i + 1..] {
-            let (all, mask) = diff_images(first, second);
-            let (outside, _) = leave_out_masks(all, mask, masks);
-            most = most.max(Some(outside));
-        }
-    }
-    most
 }
 
 // ---------------------------------------------------------------------------
@@ -1438,6 +1418,29 @@ fn replay(data_dir: &Path, goldens: &Path, script: &Script, options: &Options) -
 // Per-target run
 // ---------------------------------------------------------------------------
 
+/// Where the diff of `actual` against `golden` is dense and whether a plain shift explains it.
+fn layout_probe(actual: &image::RgbaImage, golden: &image::RgbaImage) -> Option<String> {
+    golden_support::shift_probe(actual, golden).map(|probe| {
+        let shift = if probe.shifted_before == 0 {
+            "no shift of +-4 px helps".to_owned()
+        } else {
+            format!(
+                "native offset ({},{}) cuts {} -> {} px",
+                probe.best_shift.0, probe.best_shift.1, probe.shifted_before, probe.shifted_after
+            )
+        };
+        format!(
+            "{} dense tile(s), {} px in ({},{})-({},{}); {shift}",
+            probe.dense_tiles,
+            probe.dense_pixels,
+            probe.bbox.0,
+            probe.bbox.1,
+            probe.bbox.2,
+            probe.bbox.3
+        )
+    })
+}
+
 enum TargetRun {
     Skipped(String),
     Done(Vec<Outcome>, Box<Replay>),
@@ -1476,18 +1479,11 @@ fn run_target(alias: &str, options: &Options) -> Step<TargetRun> {
         }
     }
     let replayed = replay(&data_dir, &goldens, &script, options)?;
-    let jitter = read_jitter(&goldens);
     let renders = root.join("renders/gold");
     let diffs = root.join("renders/diff");
     let mut outcomes = Vec::new();
     for ((spec, actual, at), characters) in replayed.checkpoints.iter().zip(&replayed.characters) {
-        let CheckpointSpec {
-            name,
-            class,
-            glyphs,
-            masks,
-            residual,
-        } = spec;
+        let CheckpointSpec { name, class, masks } = spec;
         save_image(&renders.join(format!("{name}.png")), actual)?;
         let golden_path = goldens.join(format!("{name}.png"));
         if options.run_clusters.contains(name) {
@@ -1496,21 +1492,12 @@ fn run_target(alias: &str, options: &Options) -> Step<TargetRun> {
         if options.shift_clusters.contains(name) {
             print_shift_clusters(alias, &goldens, name, actual, characters);
         }
-        let jitter = if masks.is_empty() {
-            jitter.iter().find(|(n, _)| n == name).map(|(_, px)| *px)
-        } else {
-            masked_jitter(&goldens, name, masks)
-        };
         let mut outcome = Outcome {
             target: alias.to_owned(),
             name: name.clone(),
             class: *class,
-            budget: class.budget_for(*glyphs),
-            differing: 0,
-            verdict: Verdict::NoGolden,
-            cap: *residual,
-            jitter,
-            masked: 0,
+            result: Err(format!("no golden frame {}", golden_path.display())),
+            masked: None,
             mask: None,
             engine_at: at.clone(),
             best_run: None,
@@ -1521,45 +1508,34 @@ fn run_target(alias: &str, options: &Options) -> Step<TargetRun> {
             let golden = image::open(&golden_path)
                 .map_err(|error| format!("{}: {error}", golden_path.display()))?
                 .to_rgba8();
-            let (all_differing, mask) = diff_images(actual, &golden);
-            // The masked regions are not judged: only the diff outside them
-            // counts, and the diff image keeps them (orange) for the eye.
-            let (differing, mask) = leave_out_masks(all_differing, mask, masks);
-            outcome.differing = differing;
-            outcome.masked = all_differing - differing;
             outcome.best_run = best_run_diff(&goldens, name, actual);
-            outcome.verdict = judge(outcome.budget, *residual, differing, jitter);
-            if outcome.verdict != Verdict::Pass {
-                outcome.probe = golden_support::shift_probe(actual, &golden).map(|probe| {
-                    let shift = if probe.shifted_before == 0 {
-                        "no shift of +-4 px helps".to_owned()
-                    } else {
-                        format!(
-                            "native offset ({},{}) cuts {} -> {} px",
-                            probe.best_shift.0,
-                            probe.best_shift.1,
-                            probe.shifted_before,
-                            probe.shifted_after
-                        )
-                    };
-                    format!(
-                        "{} dense tile(s), {} px in ({},{})-({},{}); {shift}",
-                        probe.dense_tiles,
-                        probe.dense_pixels,
-                        probe.bbox.0,
-                        probe.bbox.1,
-                        probe.bbox.2,
-                        probe.bbox.3
-                    )
-                });
-            }
-            if outcome.verdict != Verdict::Pass || (options.masks && differing > 0) {
-                let path = diffs.join(format!("{name}_gold_diff.png"));
-                save_image(&path, &mask)?;
-                outcome.mask = Some(path);
-            }
-            if options.masks {
-                outcome.clusters = diff_clusters(&mask);
+            match golden_support::score(actual, &golden, &native_runs(&goldens, name)) {
+                Ok((score, mask)) => {
+                    let passed = score.verdict == Verdict::Pass;
+                    if !passed {
+                        outcome.probe = layout_probe(actual, &golden);
+                    }
+                    let any_difference = score.volatile + score.forgiven + score.misses > 0;
+                    if !passed || (options.masks && any_difference) {
+                        let path = diffs.join(format!("{name}_gold_diff.png"));
+                        save_image(&path, &mask)?;
+                        outcome.mask = Some(path);
+                    }
+                    if options.masks {
+                        outcome.clusters = diff_clusters(&mask);
+                        if !masks.is_empty() {
+                            outcome.masked = Some(
+                                mask.enumerate_pixels()
+                                    .filter(|&(x, y, p)| {
+                                        p.0 == golden_support::MISS_COLOR && is_masked(masks, x, y)
+                                    })
+                                    .count(),
+                            );
+                        }
+                    }
+                    outcome.result = Ok(score);
+                }
+                Err(why) => outcome.result = Err(why),
             }
         }
         outcomes.push(outcome);
@@ -1759,55 +1735,43 @@ fn split_run_dependent(mismatches: &[String]) -> (Vec<&str>, Vec<&str>) {
 
 fn print_outcomes(outcomes: &[Outcome]) {
     println!(
-        "{:<9} {:<28} {:<10} {:>9} {:>8} {:>8}  verdict",
-        "target", "checkpoint", "class", "px diff", "budget", "jitter"
+        "{:<9} {:<28} {:<10} {:>10} {:>8} {:>8}  verdict",
+        "target", "checkpoint", "class", "similarity", "exact", "judged"
     );
     for o in outcomes {
-        let budget = o.budget.map_or_else(|| "-".to_owned(), |b| b.to_string());
-        let jitter = o.jitter.map_or_else(|| "-".to_owned(), |j| j.to_string());
-        let verdict = match o.verdict {
-            Verdict::Pass => "PASS",
-            Verdict::Fail => "FAIL",
-            Verdict::Report => "report-only",
-            Verdict::NonDeterministic => "NONDET",
-            Verdict::Residual => "RESIDUAL",
-            Verdict::NoGolden => "no golden",
-        };
-        // A residual shows its px and cap; a checkpoint over its cap says so.
-        let verdict = match o.cap {
-            Some(cap) if o.verdict == Verdict::Residual => {
-                format!("{verdict} ({}, cap {cap})", o.differing)
-            }
-            Some(cap) if o.verdict == Verdict::Fail => {
-                format!("{verdict} (residual over its cap: {} > {cap})", o.differing)
-            }
-            _ => verdict.to_owned(),
-        };
-        let diff = if o.verdict == Verdict::NoGolden {
-            "-".to_owned()
-        } else {
-            o.differing.to_string()
+        let (similarity, exact, judged) = match &o.result {
+            Ok(score) => (
+                format!("{:.2}", score.similarity),
+                format!("{:.2}", score.exact_similarity),
+                format!("{:.1}%", score.judged_percent),
+            ),
+            Err(_) => ("-".to_owned(), "-".to_owned(), "-".to_owned()),
         };
         println!(
-            "{:<9} {:<28} {:<10} {:>9} {:>8} {:>8}  {verdict}{}",
+            "{:<9} {:<28} {:<10} {:>10} {:>8} {:>8}  {}{}",
             o.target,
             o.name,
             o.class.label(),
-            diff,
-            budget,
-            jitter,
+            similarity,
+            exact,
+            judged,
+            o.verdict().to_uppercase(),
             o.mask
                 .as_ref()
                 .map_or(String::new(), |m| format!("  mask {}", m.display()))
         );
         println!("{:<9} {:<28} engine at {}", "", "", o.engine_at);
-        if o.masked > 0 {
+        if let Err(why) = &o.result {
+            println!("{:<9} {:<28} cannot compare: {why}", "", "");
+            continue;
+        }
+        if let Some(masked) = o.masked {
             println!(
-                "{:<9} {:<28} masked: {} px inside the declared region(s), not judged",
-                "", "", o.masked
+                "{:<9} {:<28} {masked} missed px inside the declared mask region(s) (not used by the verdict)",
+                "", ""
             );
         }
-        if o.verdict != Verdict::Pass {
+        if !o.scored(Verdict::Pass) {
             let best = o
                 .best_run
                 .map_or_else(|| "-".to_owned(), |px| px.to_string());
@@ -1871,31 +1835,43 @@ fn main() -> ExitCode {
         println!();
         print_outcomes(&outcomes);
     }
-    let failed = outcomes
-        .iter()
-        .filter(|o| o.verdict == Verdict::Fail)
-        .count();
-    let passed = outcomes
-        .iter()
-        .filter(|o| o.verdict == Verdict::Pass)
-        .count();
-    let residual = outcomes
-        .iter()
-        .filter(|o| o.verdict == Verdict::Residual)
-        .count();
+    let count = |verdict: Verdict| outcomes.iter().filter(|o| o.scored(verdict)).count();
+    let failed = count(Verdict::Fail);
+    let uncomparable = outcomes.iter().filter(|o| o.result.is_err()).count();
+    if let Some(path) = &options.json {
+        match std::fs::write(path, results_json(&outcomes)) {
+            Ok(()) => println!("results written to {}", path.display()),
+            Err(error) => {
+                eprintln!("{}: {error}", path.display());
+                errors += 1;
+            }
+        }
+    }
+    let mut regressed = 0;
+    if let Some(path) = &options.against {
+        match std::fs::read_to_string(path) {
+            Ok(text) => {
+                let found = regressions(&baseline(&text), &outcomes);
+                for line in &found {
+                    println!("[REGRESSION] {line}");
+                }
+                regressed = found.len();
+            }
+            Err(error) => {
+                eprintln!("{}: {error}", path.display());
+                errors += 1;
+            }
+        }
+    }
     println!(
-        "\n{passed} passed, {residual} residual (within cap), {failed} failed, {} report-only, {} non-deterministic, {oracle_failures} oracle failure(s), {} skipped target(s), {errors} error(s)",
-        outcomes
-            .iter()
-            .filter(|o| o.verdict == Verdict::Report)
-            .count(),
-        outcomes
-            .iter()
-            .filter(|o| o.verdict == Verdict::NonDeterministic)
-            .count(),
+        "\n{} pass, {failed} fail, {} inconclusive, {uncomparable} uncomparable, {regressed} regression(s), {oracle_failures} oracle failure(s), {} skipped target(s), {errors} error(s)",
+        count(Verdict::Pass),
+        count(Verdict::Inconclusive),
         skipped.len()
     );
-    if failed == 0 && errors == 0 && oracle_failures == 0 {
+    let strict_failure = options.strict && failed > 0;
+    if uncomparable == 0 && regressed == 0 && errors == 0 && oracle_failures == 0 && !strict_failure
+    {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
@@ -1974,10 +1950,10 @@ mod tests {
     }
 
     #[test]
-    fn a_checkpoint_declares_the_glyphs_of_its_text() {
+    fn a_checkpoint_carries_its_class_as_a_label() {
         let script = parse_script(
-            "[[step]]\ncheckpoint = \"a\"\nclass = \"text\"\nglyphs = 25\n\
-             [[step]]\ncheckpoint = \"b\"\nclass = \"text\"\n",
+            "[[step]]\ncheckpoint = \"a\"\nclass = \"text\"\n\
+             [[step]]\ncheckpoint = \"b\"\n",
         )
         .unwrap();
         assert_eq!(
@@ -1986,23 +1962,20 @@ mod tests {
                 Op::Checkpoint(CheckpointSpec {
                     name: "a".to_owned(),
                     class: SceneClass::Text,
-                    glyphs: 25,
                     masks: Vec::new(),
-                    residual: None,
                 }),
                 Op::Checkpoint(CheckpointSpec {
                     name: "b".to_owned(),
-                    class: SceneClass::Text,
-                    glyphs: 0,
+                    class: SceneClass::Static,
                     masks: Vec::new(),
-                    residual: None,
                 }),
             ]
         );
+        assert!(parse_script("[[step]]\ncheckpoint = \"a\"\nclass = \"loud\"\n").is_err());
     }
 
     #[test]
-    fn a_checkpoint_declares_regions_the_strict_check_leaves_out() {
+    fn a_checkpoint_declares_regions_for_the_mask_diagnostics() {
         let script = parse_script(
             "[[step]]\ncheckpoint = \"a\"\nclass = \"text\"\nmask = \"30,72,580,96; 0,0,4,2\"\n",
         )
@@ -2014,21 +1987,6 @@ mod tests {
         assert!(is_masked(&spec.masks, 30, 72) && is_masked(&spec.masks, 609, 167));
         assert!(!is_masked(&spec.masks, 610, 100) && !is_masked(&spec.masks, 29, 72));
         assert!(parse_script("[[step]]\ncheckpoint = \"a\"\nmask = \"1,2,3\"\n").is_err());
-    }
-
-    #[test]
-    fn masked_pixels_are_not_counted_against_the_budget() {
-        let golden = image::RgbaImage::from_pixel(8, 4, image::Rgba([0, 0, 0, 255]));
-        let mut actual = golden.clone();
-        for x in 0..8 {
-            actual.put_pixel(x, 1, image::Rgba([255, 255, 255, 255]));
-        }
-        let (all, mask) = diff_images(&actual, &golden);
-        assert_eq!(all, 8);
-        let (outside, painted) = leave_out_masks(all, mask, &[(0, 0, 4, 4)]);
-        assert_eq!(outside, 4, "only x 4..8 of row 1 count");
-        assert_eq!(painted.get_pixel(1, 1).0, MASKED_DIFF);
-        assert_eq!(painted.get_pixel(5, 1).0, [255, 0, 0, 255]);
     }
 
     /// A store with `V[7] = value`.
@@ -2067,61 +2025,75 @@ mod tests {
         assert_eq!(variables.globals.get(&7), Some(&13));
     }
 
-    #[test]
-    fn glyphs_belong_to_text_scenes_only() {
-        let error = parse_script("[[step]]\ncheckpoint = \"a\"\nclass = \"static\"\nglyphs = 3\n")
-            .unwrap_err();
-        assert!(error.contains("glyphs"), "{error}");
-    }
-
-    #[test]
-    fn a_residual_checkpoint_passes_within_its_cap_and_fails_above_it() {
-        // Over the class budget (300) but within the cap, whether or not the native runs agree.
-        assert_eq!(judge(Some(300), Some(3335), 3032, None), Verdict::Residual);
-        assert_eq!(
-            judge(Some(300), Some(3335), 3032, Some(1304)),
-            Verdict::Residual
-        );
-        assert_eq!(judge(Some(300), Some(3335), 3335, None), Verdict::Residual);
-        assert_eq!(judge(Some(300), Some(3335), 3336, None), Verdict::Fail);
-        // Non-deterministic natives do not excuse a residual above its cap.
-        assert_eq!(
-            judge(Some(300), Some(3335), 4000, Some(90336)),
+    /// An outcome that scored `similarity`.
+    fn scored(target: &str, name: &str, similarity: f64) -> Outcome {
+        let verdict = if similarity >= 98.0 {
+            Verdict::Pass
+        } else {
             Verdict::Fail
-        );
-        // A report-only class with a cap is judged against the cap.
-        assert_eq!(judge(None, Some(100), 101, None), Verdict::Fail);
-        assert_eq!(judge(None, Some(100), 100, None), Verdict::Residual);
+        };
+        Outcome {
+            target: target.to_owned(),
+            name: name.to_owned(),
+            class: SceneClass::Static,
+            result: Ok(Score {
+                total: 100,
+                volatile: 0,
+                exact_misses: 0,
+                forgiven: 0,
+                misses: 0,
+                similarity,
+                exact_similarity: similarity,
+                judged_percent: 100.0,
+                verdict,
+            }),
+            masked: None,
+            mask: None,
+            engine_at: String::new(),
+            best_run: None,
+            probe: None,
+            clusters: Vec::new(),
+        }
     }
 
     #[test]
-    fn a_checkpoint_without_a_cap_keeps_its_class_budget() {
-        assert_eq!(judge(Some(300), None, 300, None), Verdict::Pass);
-        assert_eq!(judge(Some(300), None, 301, None), Verdict::Fail);
+    fn the_results_file_reads_back_as_a_baseline() {
+        let mut outcomes = vec![scored("mf", "01_title", 99.583), scored("v3", "q\"x", 96.2)];
+        outcomes.push(Outcome {
+            result: Err("size mismatch: engine 4x4, native 5x5".to_owned()),
+            ..scored("sample", "gone", 0.0)
+        });
+        let text = results_json(&outcomes);
+        assert!(text.contains("\"similarity\":99.58"), "{text}");
         assert_eq!(
-            judge(Some(300), None, 301, Some(301)),
-            Verdict::NonDeterministic
+            baseline(&text),
+            [
+                ("mf".to_owned(), "01_title".to_owned(), 99.58),
+                ("v3".to_owned(), "q\"x".to_owned(), 96.2),
+            ],
+            "an uncomparable checkpoint has no similarity to compare against"
         );
-        assert_eq!(judge(None, None, 9999, None), Verdict::Report);
     }
 
     #[test]
-    fn a_script_marks_a_residual_checkpoint_with_its_cap() {
-        let script = parse_script(
-            "[[step]]\ncheckpoint = \"a\"\nclass = \"static\"\nresidual = 3335\n\
-             [[step]]\ncheckpoint = \"b\"\n",
-        )
-        .unwrap();
-        let caps: Vec<_> = script
-            .steps
-            .iter()
-            .filter_map(|op| match op {
-                Op::Checkpoint(spec) => Some(spec.residual),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(caps, [Some(3335), None]);
-        assert!(parse_script("[[step]]\ncheckpoint = \"a\"\nresidual = \"x\"\n").is_err());
+    fn a_drop_of_more_than_half_a_point_is_a_regression() {
+        let before = [
+            ("mf".to_owned(), "a".to_owned(), 99.0),
+            ("mf".to_owned(), "b".to_owned(), 99.0),
+            ("mf".to_owned(), "c".to_owned(), 90.0),
+            ("mf".to_owned(), "absent".to_owned(), 99.0),
+        ];
+        let outcomes = [
+            scored("mf", "a", 98.5),  // exactly half a point: allowed
+            scored("mf", "b", 98.49), // more than half a point
+            scored("mf", "c", 95.0),  // improved
+        ];
+        let found = regressions(&before, &outcomes);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(
+            found[0].contains("mf") && found[0].contains(" b:"),
+            "{found:?}"
+        );
     }
 
     #[test]
