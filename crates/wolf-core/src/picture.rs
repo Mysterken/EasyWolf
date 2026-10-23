@@ -410,17 +410,31 @@ pub struct PictureChange {
 }
 
 impl PictureChange {
-    /// This change with the position it gives moved by `(dx, dy)`, the
-    /// conversion between screen and map coordinates of a picture linked
-    /// to the scroll. A relative position is an offset: left as it is.
-    fn shifted(&self, (dx, dy): (i32, i32)) -> Self {
-        if self.relative {
-            return self.clone();
-        }
-        Self {
-            x: self.x.map(|x| x.saturating_add(dx)),
-            y: self.y.map(|y| y.saturating_add(dy)),
-            ..self.clone()
+    /// This change with its position converted between screen and map
+    /// coordinates, for a picture whose linked state is `was_linked` and a
+    /// camera at `(cx, cy)` (the setter and the move function; `L` is the link bit, `R` the relative flag):
+    ///
+    /// - `L`: the position gives screen coordinates and is stored plus the
+    ///   camera, unless it is an offset (`R`) of a picture that is already
+    ///   linked, which is kept as it is;
+    /// - not `L` on a linked picture: an offset becomes `offset - camera`
+    ///   (missing coordinates count as offset 0), so the picture stays
+    ///   where it was on screen; an absolute position is stored as given;
+    /// - neither: as given.
+    fn linked_for(&self, was_linked: bool, (cx, cy): (i32, i32)) -> Self {
+        let add = |value: Keep<i32>, delta: i32| value.map(|v| v.saturating_add(delta));
+        match (self.link_to_scroll, was_linked, self.relative) {
+            (true, false, _) | (true, true, false) => Self {
+                x: add(self.x, cx),
+                y: add(self.y, cy),
+                ..self.clone()
+            },
+            (false, true, true) => Self {
+                x: Some(self.x.unwrap_or(0).saturating_sub(cx)),
+                y: Some(self.y.unwrap_or(0).saturating_sub(cy)),
+                ..self.clone()
+            },
+            _ => self.clone(),
         }
     }
 
@@ -552,18 +566,10 @@ impl Pictures {
                 }
             }
             PictureAction::Move(change) => {
-                let (cx, cy) = self.camera;
+                let camera = self.camera;
                 for picture in self.shown.range_mut(lo..=hi).map(|(_, p)| p) {
-                    // The setter : a picture that is
-                    // not linked yet takes screen coordinates; one that
-                    // stays linked takes map coordinates; one unlinked by
-                    // this move takes the screen position it has now.
-                    let shift = match (change.link_to_scroll, picture.link_to_scroll) {
-                        (true, false) => (cx, cy),
-                        (false, true) => (cx.saturating_neg(), cy.saturating_neg()),
-                        _ => (0, 0),
-                    };
-                    move_picture(picture, &change.shifted(shift), metrics);
+                    let linked = change.linked_for(picture.link_to_scroll, camera);
+                    move_picture(picture, &linked, metrics);
                     picture.link_to_scroll = change.link_to_scroll;
                 }
             }
@@ -613,12 +619,10 @@ impl Pictures {
         change: &PictureChange,
         metrics: Option<&dyn PictureMetrics>,
     ) {
-        // A linked show gives screen coordinates and stores map ones.
-        let shifted = change.shifted(if change.link_to_scroll {
-            self.camera
-        } else {
-            (0, 0)
-        });
+        // The link conversion of the setter , against
+        // the linked state of the picture shown under this ID, if any.
+        let was_linked = self.shown.get(&id).is_some_and(|p| p.link_to_scroll);
+        let shifted = change.linked_for(was_linked, self.camera);
         let change = &shifted;
         let mut picture = match self.shown.remove(&id) {
             Some(mut picture) => {
@@ -1031,13 +1035,49 @@ mod tests {
     }
 
     #[test]
-    fn a_move_of_a_linked_picture_gives_map_coordinates() {
+    fn an_absolute_linked_move_gives_the_position_plus_the_camera() {
+        // only a relative offset of a picture that is already
+        // linked is kept as it is.
         let mut pictures = Pictures::new();
         pictures.set_camera((100, 10));
         pictures.apply(show_with(1, linked(0, 0)));
         pictures.set_camera((300, 40));
         pictures.apply(moved(1, linked(150, 25)));
-        assert_eq!(at(&pictures, 1), (150, 25));
+        assert_eq!(at(&pictures, 1), (450, 65));
+        assert!(pictures.get(1).unwrap().link_to_scroll);
+    }
+
+    #[test]
+    fn a_relative_linked_move_of_a_linked_picture_keeps_its_offset() {
+        let mut pictures = Pictures::new();
+        pictures.set_camera((100, 10));
+        pictures.apply(show_with(1, linked(0, 0)));
+        assert_eq!(at(&pictures, 1), (100, 10));
+        pictures.set_camera((130, 15));
+        pictures.apply(moved(
+            1,
+            PictureChange {
+                relative: true,
+                ..linked(5, 7)
+            },
+        ));
+        assert_eq!(at(&pictures, 1), (105, 17));
+        assert!(pictures.get(1).unwrap().link_to_scroll);
+    }
+
+    #[test]
+    fn a_relative_linked_move_of_an_unlinked_picture_adds_the_camera() {
+        let mut pictures = Pictures::new();
+        pictures.apply(show(1, 5, 5));
+        pictures.set_camera((100, 10));
+        pictures.apply(moved(
+            1,
+            PictureChange {
+                relative: true,
+                ..linked(2, 3)
+            },
+        ));
+        assert_eq!(at(&pictures, 1), (107, 18));
         assert!(pictures.get(1).unwrap().link_to_scroll);
     }
 
@@ -1052,7 +1092,7 @@ mod tests {
     }
 
     #[test]
-    fn a_move_that_clears_the_link_subtracts_the_camera() {
+    fn an_absolute_move_that_clears_the_link_stores_the_given_position() {
         let mut pictures = Pictures::new();
         pictures.set_camera((100, 10));
         pictures.apply(show_with(1, linked(0, 0)));
@@ -1063,7 +1103,62 @@ mod tests {
             ..PictureChange::default()
         };
         pictures.apply(moved(1, unlink));
-        assert_eq!(at(&pictures, 1), (120, 35));
+        assert_eq!(at(&pictures, 1), (250, 50));
+        assert!(!pictures.get(1).unwrap().link_to_scroll);
+    }
+
+    #[test]
+    fn a_relative_move_that_clears_the_link_keeps_the_picture_on_screen() {
+        // a Wolf game map 187 event 2, "自販機明かり": `150` relative, no link,
+        // x and y not given, on picture -1945 shown linked at map (0, 32).
+        // The offset is 0, so the picture goes to `0 - cam` from (0, 32):
+        // the screen position it had, (-cam_x, 32 - cam_y).
+        let mut pictures = Pictures::new();
+        pictures.set_camera((0, 48));
+        pictures.apply(show_with(1, linked(0, -16)));
+        assert_eq!(at(&pictures, 1), (0, 32));
+        pictures.set_camera((141, 26));
+        pictures.apply(moved(
+            1,
+            PictureChange {
+                relative: true,
+                ..PictureChange::default()
+            },
+        ));
+        assert_eq!(at(&pictures, 1), (-141, 6));
+        assert!(!pictures.get(1).unwrap().link_to_scroll);
+        // It stays where it is while the camera moves on.
+        pictures.set_camera((229, 2));
+        pictures.tick();
+        assert_eq!(at(&pictures, 1), (-141, 6));
+    }
+
+    #[test]
+    fn a_relative_move_that_clears_the_link_converts_the_offset() {
+        let mut pictures = Pictures::new();
+        pictures.set_camera((100, 10));
+        pictures.apply(show_with(1, linked(0, 0)));
+        pictures.set_camera((130, 15));
+        pictures.apply(moved(
+            1,
+            PictureChange {
+                x: Some(4),
+                y: Some(6),
+                relative: true,
+                ..PictureChange::default()
+            },
+        ));
+        assert_eq!(at(&pictures, 1), (100 + 4 - 130, 10 + 6 - 15));
+    }
+
+    #[test]
+    fn a_show_over_a_linked_picture_follows_the_same_rules() {
+        let mut pictures = Pictures::new();
+        pictures.set_camera((100, 10));
+        pictures.apply(show_with(1, linked(0, 0)));
+        pictures.set_camera((130, 15));
+        pictures.apply(show(1, 7, 8));
+        assert_eq!(at(&pictures, 1), (7, 8), "absolute: as given");
         assert!(!pictures.get(1).unwrap().link_to_scroll);
     }
 
