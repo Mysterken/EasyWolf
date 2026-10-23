@@ -30,8 +30,9 @@
 //! the plan tick `T_c` (section 9). `score_ms` is still read from
 //! scripts and ignored. The rest of the burst only feeds diagnostics: `settled_ms` (how long the scene
 //! had been unchanged at the request, flagged `unsettled` for a static or text checkpoint under
-//! `settle_ms`, default 500, a script key and a per-checkpoint override) and the motion agreement of
-//! the last second. `worst_tile` (the share of a 32 x 32 tile's judged pixels that still differ) is
+//! `settle_ms`, default 500, 0 = never, a script key and a per-checkpoint override) and the motion
+//! agreement of the last second, whose engine frames are rendered `MOTION_MS` of ticks before the
+//! search window so that none is skipped. `worst_tile` (the share of a 32 x 32 tile's judged pixels that still differ) is
 //! measured for every checkpoint; no verdict reads it.
 //!
 //! `--json PATH` writes the results; `--against PATH` reads such a file and fails when a
@@ -69,7 +70,7 @@ use wolf_host::{AssetLoader, EngineHost, open_dir_files};
 #[path = "golden_support/mod.rs"]
 mod golden_support;
 use golden_support::{
-    BurstInfo, DistinctFrames, Judge, SceneClass, Score, Verdict, WorstTile, best_pair,
+    BurstInfo, DistinctFrames, Judge, MOTION_MS, SceneClass, Score, Verdict, WorstTile, best_pair,
     diff_images, frame_hash, frame_image, load_burst_frames, native_runs, read_burst_info,
     save_image, score_with, settled_ms, volatile_mask, worst_tile,
 };
@@ -86,7 +87,7 @@ const TARGETS: [(&str, &str); 4] = [
 const TICK_HZ: u64 = 60;
 const DEFAULT_TAP_HOLD_MS: u32 = 100;
 /// A static or text checkpoint is flagged `unsettled` when its scene had been unchanged for less than
-/// `settle_ms` (a script key and a per-checkpoint override) at the request.
+/// `settle_ms` (a script key and a per-checkpoint override) at the request; 0 never flags.
 const DEFAULT_SETTLE_MS: u32 = 500;
 /// Ticks of slack on each side of the plan tick (`--tick-slack`): about a second at 45 updates per second.
 const DEFAULT_TICK_SLACK: u32 = 45;
@@ -421,11 +422,11 @@ fn parse_script(text: &str) -> Step<Script> {
     })
 }
 
-/// A `settle_ms` value: an integer of 1..=30000 milliseconds.
+/// A `settle_ms` value: an integer of 0..=30000 milliseconds, where 0 switches the unsettled flag off.
 fn settle_ms_of_value(value: &Value) -> Step<u32> {
     match value {
-        Value::Int(ms) if (1..=30000).contains(ms) => Ok(*ms),
-        _ => Err("settle_ms must be an integer in 1..30000".to_owned()),
+        Value::Int(ms) if (0..=30000).contains(ms) => Ok(*ms),
+        _ => Err("settle_ms must be an integer in 0..30000".to_owned()),
     }
 }
 
@@ -1483,14 +1484,20 @@ struct Window {
     index: usize,
     name: String,
     t_c: u64,
+    /// The first tick rendered: the motion span before the search window.
     lo: u64,
+    /// The first tick the best tick is searched at, `T_c - S`.
+    search_lo: u64,
     hi: u64,
     slack: u32,
     class: SceneClass,
     /// The time the scene must have been unchanged for the checkpoint not to be `unsettled`.
     settle_ms: u32,
     info: BurstInfo,
+    /// Every rendered tick of `lo..=hi`: the motion check reads them.
     frames: DistinctFrames,
+    /// The ticks of `search_lo..=hi`: the only ones the verdict is searched in.
+    searched: DistinctFrames,
 }
 
 /// Collects the windows of every checkpoint that has a burst.
@@ -1521,18 +1528,23 @@ impl Collector {
                 None => {}
                 Some(Err(why)) => collector.results[index] = Some(Err(why)),
                 Some(Ok(info)) => {
-                    // The native side is one frame; the engine side absorbs the timing around the plan tick.
+                    // The native side is one frame; the engine side absorbs the timing around the plan
+                    // tick. The ticks of the motion span before the search window are rendered too.
+                    let span =
+                        (u64::from(MOTION_MS) * u64::from(script.ups_milli)).div_ceil(1_000_000);
                     collector.windows.push(Window {
                         index,
                         name: spec.name.clone(),
                         t_c,
-                        lo: t_c.saturating_sub(u64::from(slack)),
+                        lo: t_c.saturating_sub(span + u64::from(slack)),
+                        search_lo: t_c.saturating_sub(u64::from(slack)),
                         hi: t_c + u64::from(slack),
                         slack,
                         class: spec.class,
                         settle_ms: script.settle_ms_of(spec),
                         info,
                         frames: DistinctFrames::default(),
+                        searched: DistinctFrames::default(),
                     });
                 }
             }
@@ -1563,6 +1575,11 @@ impl Collector {
                 window
                     .frames
                     .push_hashed(hash, std::sync::Arc::clone(frame), tick);
+                if tick >= window.search_lo {
+                    window
+                        .searched
+                        .push_hashed(hash, std::sync::Arc::clone(frame), tick);
+                }
             }
         }
         let (closing, open): (Vec<_>, Vec<_>) = std::mem::take(&mut self.windows)
@@ -1588,7 +1605,7 @@ impl Collector {
 
     fn score_window(&self, window: Window) -> Step<BurstMatch> {
         let name = &window.name;
-        if window.frames.is_empty() {
+        if window.searched.is_empty() {
             return Err(format!(
                 "{name}: the replay never reached the burst's window"
             ));
@@ -1641,14 +1658,14 @@ impl Collector {
         }
         let mut native = DistinctFrames::default();
         native.push(std::sync::Arc::new(native_frame.clone()), last_index as u64);
-        if window.frames.images[0].dimensions() != size {
+        if window.searched.images[0].dimensions() != size {
             return Err(format!(
                 "{name}: the engine frame and the burst differ in size"
             ));
         }
-        let best = best_pair(&judge, &window.frames, &native, window.t_c, true)
+        let best = best_pair(&judge, &window.searched, &native, window.t_c, true)
             .ok_or_else(|| format!("{name}: no pair to score"))?;
-        let engine = (*window.frames.images[best.engine]).clone();
+        let engine = (*window.searched.images[best.engine]).clone();
         let (score, mask) = score_with(&engine, &native_frame, &volatile)?;
         if score.misses != best.misses {
             return Err(format!(
@@ -1677,9 +1694,9 @@ impl Collector {
                 distinct_native: burst.len(),
                 scored_native_frames: 1,
                 scored_distinct: 1,
-                engine_ticks: window.frames.pushed(),
-                distinct_engine: window.frames.len(),
-                window: (window.lo, window.hi),
+                engine_ticks: window.searched.pushed(),
+                distinct_engine: window.searched.len(),
+                window: (window.search_lo, window.hi),
                 timing_suspect: tick_offset.unsigned_abs() * 2 > u64::from(window.slack),
                 settled_ms,
                 unsettled: matches!(window.class, SceneClass::Static | SceneClass::Text)
@@ -3018,19 +3035,20 @@ mod tests {
     }
 
     #[test]
-    fn a_window_spans_the_slack_each_side_of_the_plan_tick_whatever_score_ms_says() {
+    fn a_window_renders_the_motion_span_and_the_slack_before_the_plan_tick_and_the_slack_after() {
         let scratch = Scratch::new("window");
         write_burst(&scratch.0, "a", &[1, 2], None, 3000);
         let script = script_of(
             "native_ups = 45.0\n[[step]]\nwait_ms = 5000\n[[step]]\ncheckpoint = \"a\"\nscore_ms = 1200\n[[step]]\ncheckpoint = \"nope\"\n",
         );
         let collector = Collector::plan(&script, &scratch.0, &scratch.0, 45);
-        // 5000 ms at 45 Hz is tick 225; the native side is one fixed frame, so the engine window reaches
-        // only the slack back (`score_ms` is read and ignored); a burst-less checkpoint has no window.
+        // 5000 ms at 45 Hz is tick 225. The best tick is searched in the slack each side of it
+        // (`score_ms` is read and ignored); the ticks of the last second before the search window
+        // (45 at 45 Hz) are rendered too, for the motion check only. A burst-less checkpoint has no window.
         let window = &collector.windows[0];
         assert_eq!(
-            (window.t_c, window.lo, window.hi),
-            (225, 225 - 45, 225 + 45)
+            (window.t_c, window.lo, window.search_lo, window.hi),
+            (225, 225 - 45 - 45, 225 - 45, 225 + 45)
         );
         assert_eq!(collector.windows.len(), 1);
         assert!(
@@ -3183,7 +3201,7 @@ mod tests {
             &scratch.0,
             10,
         );
-        assert_eq!(collector.windows[0].lo, 300 - 10);
+        assert_eq!(collector.windows[0].search_lo, 300 - 10);
     }
 
     /// A 3 s burst with a frame every 100 ms: twenty-five of mark 5, then five of mark 9 (the last
@@ -3297,10 +3315,10 @@ mod tests {
             .collect();
         assert_eq!((script.settle_ms, ms), (800, vec![800, 1200]));
         for bad in [
-            "settle_ms = 0\n",
+            "settle_ms = -1\n",
             "settle_ms = 40000\n",
             "settle_ms = \"x\"\n",
-            "[[step]]\ncheckpoint = \"a\"\nsettle_ms = 0\n",
+            "[[step]]\ncheckpoint = \"a\"\nsettle_ms = 40000\n",
         ] {
             assert!(parse_script(bad).is_err(), "{bad:?}");
         }
@@ -3317,6 +3335,32 @@ mod tests {
             "the checkpoint's key wins over the default"
         );
         assert!(!flag("settle_ms = 5000\n", "settle_ms = 200\n"));
+    }
+
+    #[test]
+    fn a_settle_ms_of_zero_switches_the_unsettled_flag_off() {
+        let scratch = Scratch::new("settle_zero");
+        // The scene changed 200 ms before the request: settled_ms is still reported.
+        let marks = [5, 5, 5, 5, 9, 9];
+        let report =
+            |top: &str, per: &str| settled_report(&scratch, (top, "static", per), &marks, 100);
+        assert_eq!(
+            (
+                report("", "settle_ms = 0\n").unsettled,
+                report("", "settle_ms = 0\n").settled_ms
+            ),
+            (false, 200)
+        );
+        assert!(
+            !report("settle_ms = 0\n", "").unsettled,
+            "a script-wide 0 exempts every checkpoint"
+        );
+        assert!(
+            report("settle_ms = 0\n", "settle_ms = 1000\n").unsettled,
+            "a checkpoint's own value wins"
+        );
+        assert!(!report("settle_ms = 1000\n", "settle_ms = 0\n").unsettled);
+        assert!(report("", "").unsettled, "the default still flags it");
     }
 
     /// Native marks 20..26 at counters 500..506 (a frame every 33 ms, the last one the checkpoint).
@@ -3375,17 +3419,54 @@ mod tests {
     }
 
     #[test]
-    fn a_frame_whose_tick_is_outside_the_rendered_window_is_skipped_and_counted() {
-        let scratch = Scratch::new("motion_skipped");
-        // On time (mark 25 at the plan tick 60) but with a slack of 2: only ticks 58..62 are rendered,
-        // so the frames expected at ticks 55, 56 and 57 are skipped.
+    fn a_small_slack_does_not_skip_motion_frames_because_the_span_is_rendered_anyway() {
+        let scratch = Scratch::new("motion_span");
+        // On time (mark 25 at the plan tick 60), slack 2: the search window is ticks 58..62, but the
+        // frames expected at ticks 55, 56 and 57 are rendered for the motion check, so none is skipped.
         let found = counter_burst(&scratch, 2, |tick| {
             u32::try_from(tick.saturating_sub(35)).unwrap()
         });
         let report = &found.report;
         assert_eq!(report.best_tick, 60);
-        assert_eq!(report.motion_skipped, 3);
-        assert_eq!(report.motion_agreement, Some(100.0));
+        assert_eq!(
+            (report.motion_skipped, report.motion_agreement),
+            (0, Some(100.0))
+        );
+        // The report describes the searched window, not the span.
+        assert_eq!((report.window, report.engine_ticks), ((58, 62), 5));
+    }
+
+    #[test]
+    fn a_motion_frame_before_the_first_tick_is_skipped_and_counted() {
+        let scratch = Scratch::new("motion_before_start");
+        write_burst(&scratch.0, "a", &[20, 21, 22, 23, 24, 25], Some(500), 100);
+        // 50 ms at 60 Hz is tick 3: the frames 5 and 4 updates before the last one would be ticks -2 and -1.
+        let script =
+            script_of("native_ups = 60.0\n[[step]]\nwait_ms = 50\n[[step]]\ncheckpoint = \"a\"\n");
+        let mut collector = Collector::plan(&script, &scratch.0, &scratch.0, 2);
+        replay_marks(&mut collector, 20, |tick| u32::try_from(tick + 22).unwrap());
+        let found = collector.results[0].take().unwrap().unwrap();
+        assert_eq!(found.report.best_tick, 3);
+        assert_eq!(found.report.motion_skipped, 2);
+        assert_eq!(found.report.motion_agreement, Some(100.0));
+    }
+
+    #[test]
+    fn the_extra_motion_ticks_never_decide_the_verdict() {
+        let scratch = Scratch::new("motion_not_verdict");
+        // The final frame (mark 25) is shown only at ticks 20..40, inside the motion span (plan tick
+        // 60, slack 10, search window 50..70) but outside the search window: the checkpoint must fail.
+        let found = counter_burst(
+            &scratch,
+            10,
+            |tick| {
+                if (20..40).contains(&tick) { 25 } else { 3 }
+            },
+        );
+        assert!(found.report.best_tick >= 50, "{}", found.report.best_tick);
+        assert_eq!(found.score.verdict, Verdict::Fail);
+        assert_eq!(found.report.window, (50, 70));
+        assert_eq!(found.report.engine_ticks, 21);
     }
 
     #[test]

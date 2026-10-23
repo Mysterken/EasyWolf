@@ -1322,9 +1322,12 @@ mod tests {
             .filter(|n| variables.globals.contains_key(n))
             .count();
         assert_eq!(bank_zero, 999);
+        // V[0..3] and V[44] are the oracle's run-dependent variables: they differ in every capture
+        // (the three runs and the PrintWindow backup hold different values), so only the numbers
+        // that are equal in all of them are pinned.
         assert_eq!(
-            [0, 1, 2, 3].map(|n| variables.globals[&n]),
-            [23, 31, 3530, 209]
+            [8, 36, 37, 45, 162, 163, 164].map(|n| variables.globals[&n]),
+            [2, 22, 16, 1, 151, 26, 20]
         );
         assert_eq!(layout.strings.len(), 9);
     }
