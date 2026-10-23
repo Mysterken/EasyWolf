@@ -64,6 +64,9 @@ wait_ms = 3000
 [[step]]
 checkpoint = "04_free_map"
 class = "static"
+# Native jitter: run3 equals the engine (0 px); run1 and run2 (and each against run3) differ in
+# these 720 px only (--run-clusters 04_free_map). The regions are the clusters' bounding boxes.
+mask = "24,22,110,68;536,394,104,84;152,0,16,24;56,22,22,4;88,22,22,4;120,22,22,4;0,86,14,4"
 
 # The same map a few seconds on (the villagers wander), then after the hero walks down.
 [[step]]
