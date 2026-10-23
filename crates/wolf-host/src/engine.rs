@@ -848,6 +848,9 @@ impl EngineHost {
     /// [`Self::transfer`] to `at`, in half tiles (command 130).
     pub fn transfer_to(&mut self, map_id: u32, at: HalfPoint) -> Result<(), TransferError> {
         let (x, y) = (at.x.div_euclid(2), at.y.div_euclid(2));
+        if map_id == self.events.map_id {
+            return self.transfer_within_map(at);
+        }
         let files = self
             .files
             .as_deref()
@@ -876,6 +879,41 @@ impl EngineHost {
         self.player.warp_to(at);
         self.update_camera();
         Ok(())
+    }
+
+    /// A transfer to the map already loaded: no reload,
+    /// no actor reset, the pictures stay. The hero is placed, the camera
+    /// recentred on it (a locked one too), and one map update runs. The party
+    /// has no followers to re-seat yet.
+    fn transfer_within_map(&mut self, at: HalfPoint) -> Result<(), TransferError> {
+        let (x, y) = (at.x.div_euclid(2), at.y.div_euclid(2));
+        let inside = |pos: i32, len: u32| u32::try_from(pos).is_ok_and(|pos| pos < len);
+        if !inside(x, self.map.width) || !inside(y, self.map.height) {
+            return Err(TransferError::OutOfBounds {
+                map_id: self.events.map_id,
+                x,
+                y,
+            });
+        }
+        self.player.warp_to(at);
+        self.events.update_map(&self.map.events);
+        self.recenter_camera();
+        Ok(())
+    }
+
+    /// Pins a locked camera on the hero again, after a transfer.
+    fn recenter_camera(&mut self) {
+        let tile = self.tile_size as f32;
+        let (x, y) = self.player.render_position(tile);
+        self.camera.update(
+            x + tile / 2.0,
+            y + tile / 2.0,
+            self.map.width as f32 * tile,
+            self.map.height as f32 * tile,
+        );
+        let followed = (self.camera.x, self.camera.y);
+        self.events.world.screen_scroll.recenter(followed);
+        self.update_camera();
     }
 
     /// Sends the warnings to `sink` instead of stderr (the browser's
@@ -1538,6 +1576,125 @@ mod tests {
         host.player.warp_to(HalfPoint::of_tile(15, 10));
         host.step();
         assert_eq!((host.camera.x, host.camera.y), locked);
+    }
+
+    /// A host on map 7 of a 50 x 50 tile map with one parallel event (ID 7)
+    /// that adds 1 to a variable and waits 5 ticks; the 320 x 240 screen.
+    fn host_with_a_parallel_event() -> EngineHost {
+        use wolf_parsers::map::{WolfEventPage, WolfMapEvent};
+        use wolf_parsers::{EventCommand, WolfString};
+        let command = |command_type, int_args: &[i32]| EventCommand {
+            command_type,
+            int_args: int_args.to_vec(),
+            branch_depth: 0,
+            str_args: Vec::new(),
+            route: None,
+        };
+        let page = WolfEventPage {
+            graphic_tile_id: -1,
+            graphic_name: WolfString::default(),
+            direction: 2,
+            frame: 1,
+            opacity: 255,
+            render_mode: 0,
+            trigger_type: wolf_core::event::TRIGGER_PARALLEL,
+            condition_operators: [0x20; 4],
+            condition_variables: [0; 4],
+            condition_values: [0; 4],
+            movement_settings: [3; 3],
+            move_type: 0,
+            flags: 0x23,
+            route_flags: 0,
+            route: Vec::new(),
+            commands: vec![command(121, &[2_000_000, 1, 0, 0x100]), command(180, &[5])],
+            shadow_graphic: 0,
+            contact_width: 0,
+            contact_height: 0,
+            extra_settings: Vec::new(),
+        };
+        let mut host = EngineHost::new(AssetLoader::load_from(None));
+        host.map.width = 50;
+        host.map.height = 50;
+        host.map.events = vec![WolfMapEvent {
+            id: 7,
+            name: WolfString::new("pulse"),
+            x: 1,
+            y: 1,
+            pages: vec![page],
+        }];
+        host.events.map_id = 7;
+        host.events.reset_actors(&host.map.events);
+        host
+    }
+
+    #[test]
+    fn a_transfer_to_the_same_map_keeps_erased_events_erased() {
+        let mut host = host_with_a_parallel_event();
+        host.events.actors[0].erase(0);
+        host.step();
+        host.step();
+        assert!(host.events.actors[0].is_erased());
+        host.transfer_to(7, HalfPoint { x: 6, y: 8 }).unwrap();
+        assert!(host.events.actors[0].is_erased(), "no reload");
+    }
+
+    #[test]
+    fn a_transfer_to_the_same_map_keeps_parallel_events_running() {
+        let mut host = host_with_a_parallel_event();
+        for _ in 0..3 {
+            host.step();
+        }
+        assert!(host.events.parallel_events.is_running(7));
+        let before = host.events.parallel_events.clone();
+        host.transfer_to(7, HalfPoint { x: 6, y: 8 }).unwrap();
+        assert_eq!(host.events.parallel_events, before, "its wait goes on");
+    }
+
+    #[test]
+    fn a_transfer_to_the_same_map_keeps_the_pictures() {
+        let mut host = host_with_a_parallel_event();
+        host.events
+            .world
+            .pictures
+            .apply(wolf_core::picture::PictureCommand {
+                ids: (1, 1),
+                delay: 0,
+                action: wolf_core::picture::PictureAction::Show {
+                    source: PictureSource::File("Picture/a.png".to_owned()),
+                    change: Default::default(),
+                },
+            });
+        host.transfer_to(7, HalfPoint { x: 6, y: 8 }).unwrap();
+        assert_eq!(host.events.world.pictures.len(), 1);
+    }
+
+    #[test]
+    fn a_transfer_to_the_same_map_recentres_the_camera_on_the_hero() {
+        // a Wolf game map 187's `130 [-1, 37, 19, -1, 1]`: hero half
+        // tile (37, 19) on the 320 x 240 screen puts the camera at (144, 40).
+        let mut host = host_with_a_parallel_event();
+        host.transfer_to(7, HalfPoint { x: 37, y: 19 }).unwrap();
+        assert_eq!((host.camera.x, host.camera.y), (144.0, 40.0));
+    }
+
+    #[test]
+    fn a_transfer_to_the_same_map_overrides_a_locked_camera_once() {
+        use wolf_core::screen::SCROLL_INSTANT;
+        let mut host = host_with_a_parallel_event();
+        host.player.warp_to(HalfPoint { x: 20, y: 20 });
+        host.step();
+        host.events
+            .world
+            .screen_scroll
+            .scroll_by(16, 8, SCROLL_INSTANT);
+        host.events.world.screen_scroll.lock();
+        host.step();
+        host.transfer_to(7, HalfPoint { x: 37, y: 19 }).unwrap();
+        assert_eq!((host.camera.x, host.camera.y), (144.0, 40.0));
+        // The lock goes on from the new place.
+        host.player.warp_to(HalfPoint { x: 60, y: 60 });
+        host.step();
+        assert_eq!((host.camera.x, host.camera.y), (144.0, 40.0));
     }
 
     #[test]

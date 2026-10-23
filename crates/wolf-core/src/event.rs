@@ -341,6 +341,13 @@ impl EventRunner {
         self.sync_actors(events);
     }
 
+    /// The one map update a transfer to the map already loaded runs: the events show the page their conditions ask
+    /// for. Nothing else is reloaded: erased events stay erased, parallel
+    /// events keep running.
+    pub fn update_map(&mut self, events: &[WolfMapEvent]) {
+        self.sync_actors(events);
+    }
+
     /// One actor per event at its map position, half a tile up / left as
     /// the page shown now asks.
     fn place_actors(&mut self, events: &[WolfMapEvent]) {
