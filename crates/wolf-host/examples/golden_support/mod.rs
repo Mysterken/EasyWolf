@@ -111,6 +111,23 @@ impl Score {
     }
 }
 
+/// The pixels where any of the native `runs` differs from `golden` (true = volatile, not judged),
+/// row by row. Runs of another size than the golden are ignored.
+pub fn volatile_mask(golden: &image::RgbaImage, runs: &[image::RgbaImage]) -> Vec<bool> {
+    let (width, height) = golden.dimensions();
+    let runs: Vec<_> = runs
+        .iter()
+        .filter(|run| run.dimensions() == golden.dimensions())
+        .collect();
+    let mut volatile = vec![false; (width as usize) * (height as usize)];
+    for (x, y, native) in golden.enumerate_pixels() {
+        volatile[(y as usize) * (width as usize) + x as usize] = runs
+            .iter()
+            .any(|run| pixel_differs(run.get_pixel(x, y), native));
+    }
+    volatile
+}
+
 /// Scores `engine` against `golden`, leaving out the pixels where any of the native `runs`
 /// differs from the golden. Also returns the diff mask: the golden dimmed, volatile pixels
 /// blue, forgiven ones amber, misses red. `Err` when the engine frame and the golden differ
@@ -119,6 +136,16 @@ pub fn score(
     engine: &image::RgbaImage,
     golden: &image::RgbaImage,
     runs: &[image::RgbaImage],
+) -> Result<(Score, image::RgbaImage), String> {
+    score_with(engine, golden, &volatile_mask(golden, runs))
+}
+
+/// [`score`] with the volatile pixels given (`volatile_mask`): a burst scores many native frames
+/// against the one mask measured on the checkpoint's repeat captures.
+pub fn score_with(
+    engine: &image::RgbaImage,
+    golden: &image::RgbaImage,
+    volatile: &[bool],
 ) -> Result<(Score, image::RgbaImage), String> {
     if engine.dimensions() != golden.dimensions() {
         return Err(format!(
@@ -130,21 +157,18 @@ pub fn score(
         ));
     }
     let (width, height) = golden.dimensions();
-    let runs: Vec<_> = runs
-        .iter()
-        .filter(|run| run.dimensions() == golden.dimensions())
-        .collect();
     let cells = (width as usize) * (height as usize);
+    if volatile.len() != cells {
+        return Err(format!(
+            "the volatile mask has {} pixels, the frame {cells}",
+            volatile.len()
+        ));
+    }
     let at = |x: u32, y: u32| (y as usize) * (width as usize) + x as usize;
-    let mut volatile = vec![false; cells];
+    let volatile = volatile.to_vec();
     let mut differs = vec![false; cells];
     for (x, y, native) in golden.enumerate_pixels() {
-        if runs
-            .iter()
-            .any(|run| pixel_differs(run.get_pixel(x, y), native))
-        {
-            volatile[at(x, y)] = true;
-        } else {
+        if !volatile[at(x, y)] {
             differs[at(x, y)] = pixel_differs(engine.get_pixel(x, y), native);
         }
     }
@@ -233,6 +257,424 @@ pub fn native_runs(goldens: &Path, name: &str) -> Vec<image::RgbaImage> {
         .filter_map(|run| image::open(run.path().join(format!("{name}.png"))).ok())
         .map(|image| image.to_rgba8())
         .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Bursts
+// ---------------------------------------------------------------------------
+
+/// One frame of a native burst, as `burst.json` lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BurstFrame {
+    /// The Present index the file `frame_<present>.png` is named by.
+    pub present: u64,
+    /// The epoch millisecond the frame was presented at.
+    pub ms: u64,
+    /// The game's scene update counter at that Present; `None` where the build has none.
+    pub counter: Option<i64>,
+}
+
+/// `NAME/burst.json`: the native frames of a checkpoint.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BurstInfo {
+    /// The length of wall time the burst covers, ending at the checkpoint's request.
+    pub window_ms: u32,
+    pub frames: Vec<BurstFrame>,
+}
+
+/// The text of `burst.json` after `"key":`.
+pub fn json_after<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    let at = text.find(&format!("\"{key}\""))? + key.len() + 2;
+    text[at..]
+        .trim_start()
+        .strip_prefix(':')
+        .map(str::trim_start)
+}
+
+/// Reads the `window_ms` and `frames` (`[present, ms, counter]` rows) of a `burst.json`.
+pub fn parse_burst(text: &str) -> Result<BurstInfo, String> {
+    let window = json_after(text, "window_ms").ok_or("burst.json has no window_ms")?;
+    let digits = window.len()
+        - window
+            .trim_start_matches(|c: char| c.is_ascii_digit())
+            .len();
+    let window_ms = window[..digits]
+        .parse()
+        .map_err(|_| "burst.json: window_ms is not a number".to_owned())?;
+    let rest = json_after(text, "frames").ok_or("burst.json has no frames")?;
+    let (mut depth, mut token) = (0, String::new());
+    let (mut row, mut rows): (Vec<Option<i64>>, Vec<Vec<Option<i64>>>) = (Vec::new(), Vec::new());
+    let flush = |token: &mut String, row: &mut Vec<Option<i64>>| -> Result<(), String> {
+        if !token.is_empty() {
+            row.push(match token.as_str() {
+                "null" => None,
+                number => Some(
+                    number
+                        .parse()
+                        .map_err(|_| format!("burst.json: bad frame field {number:?}"))?,
+                ),
+            });
+            token.clear();
+        }
+        Ok(())
+    };
+    for c in rest.chars() {
+        match c {
+            '[' => {
+                depth += 1;
+                row.clear();
+            }
+            ']' => {
+                flush(&mut token, &mut row)?;
+                if depth == 2 {
+                    rows.push(row.clone());
+                }
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            ',' => flush(&mut token, &mut row)?,
+            c if c.is_whitespace() => flush(&mut token, &mut row)?,
+            c => token.push(c),
+        }
+    }
+    let frames = rows
+        .into_iter()
+        .map(|row| match row[..] {
+            [Some(present), Some(ms), ref counter @ ..] => Ok(BurstFrame {
+                present: u64::try_from(present).map_err(|_| "negative Present index")?,
+                ms: u64::try_from(ms).map_err(|_| "negative frame time")?,
+                // -1 marks "no counter" as well as null.
+                counter: counter.first().copied().flatten().filter(|&c| c >= 0),
+            }),
+            _ => Err("burst.json: a frame row needs [present, ms, counter]".to_owned()),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if frames.is_empty() {
+        return Err("burst.json lists no frames".to_owned());
+    }
+    Ok(BurstInfo { window_ms, frames })
+}
+
+/// The folder `NAME/` next to `NAME.png`.
+pub fn burst_dir(root: &Path, name: &str) -> std::path::PathBuf {
+    root.join(name)
+}
+
+/// The burst of checkpoint `name` under `root`: `None` for a golden promoted before bursts existed
+/// (no `NAME/burst.json`), which keeps the single-frame rule.
+pub fn read_burst_info(root: &Path, name: &str) -> Option<Result<BurstInfo, String>> {
+    let path = burst_dir(root, name).join("burst.json");
+    path.is_file().then(|| {
+        std::fs::read_to_string(&path)
+            .map_err(|error| format!("{}: {error}", path.display()))
+            .and_then(|text| parse_burst(&text).map_err(|why| format!("{}: {why}", path.display())))
+    })
+}
+
+/// The PNG of every frame of `info`, in order.
+pub fn load_burst_frames(
+    root: &Path,
+    name: &str,
+    info: &BurstInfo,
+) -> Result<Vec<image::RgbaImage>, String> {
+    use rayon::prelude::*;
+    info.frames
+        .par_iter()
+        .map(|frame| {
+            let path = burst_dir(root, name).join(format!("frame_{:06}.png", frame.present));
+            image::open(&path)
+                .map(|image| image.to_rgba8())
+                .map_err(|error| format!("{}: {error}", path.display()))
+        })
+        .collect()
+}
+
+/// A hash of the frame's pixels, to find equal frames without comparing all pairs.
+pub fn frame_hash(image: &image::RgbaImage) -> u64 {
+    use std::hash::Hasher;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    hasher.write(image.as_raw());
+    hasher.finish()
+}
+
+/// Frames with equal pixels collapsed to one, each with the labels (a tick, a burst index) it shows at.
+#[derive(Debug, Default)]
+pub struct DistinctFrames {
+    pub images: Vec<std::sync::Arc<image::RgbaImage>>,
+    pub labels: Vec<Vec<u64>>,
+    by_hash: std::collections::HashMap<u64, Vec<usize>>,
+    pushed: usize,
+}
+
+impl DistinctFrames {
+    pub fn push(&mut self, image: std::sync::Arc<image::RgbaImage>, label: u64) {
+        let hash = frame_hash(&image);
+        self.push_hashed(hash, image, label);
+    }
+
+    /// [`Self::push`] for a frame whose [`frame_hash`] is known.
+    pub fn push_hashed(&mut self, hash: u64, image: std::sync::Arc<image::RgbaImage>, label: u64) {
+        self.pushed += 1;
+        let known = self.by_hash.entry(hash).or_default();
+        if let Some(&index) = known
+            .iter()
+            .find(|&&i| self.images[i].as_raw() == image.as_raw())
+        {
+            self.labels[index].push(label);
+            return;
+        }
+        known.push(self.images.len());
+        self.images.push(image);
+        self.labels.push(vec![label]);
+    }
+
+    pub fn len(&self) -> usize {
+        self.images.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.images.is_empty()
+    }
+
+    /// Frames pushed, repeats included.
+    pub fn pushed(&self) -> usize {
+        self.pushed
+    }
+}
+
+/// What a pair of frames is judged by: the volatile pixels, and per 4x4 block the colour sums
+/// that decide whether the font allowance can forgive the block.
+///
+/// A block is forgiven when its differing pixels' mean colour is within [`BLOCK_TOLERANCE`] of
+/// the native block's, which is a statement about the two blocks' colour sums alone. So a block
+/// whose sums agree contributes no miss whatever its pixels do, and only a block whose sums
+/// disagree has to be counted pixel by pixel (it holds at least one differing pixel).
+#[derive(Debug)]
+pub struct Judge {
+    width: usize,
+    height: usize,
+    /// Blocks per row.
+    columns: usize,
+    volatile: Vec<bool>,
+    /// `BLOCK_TOLERANCE x judged pixels` per block, row-major blocks.
+    tolerance: Vec<i32>,
+    /// The blocks in the order [`Self::misses`] visits them: spread over the frame, so a pair that
+    /// disagrees reaches its limit after few blocks.
+    order: Vec<usize>,
+}
+
+/// The step of the block visiting order: 97 is prime, so it reaches every block of any frame whose
+/// block count is not a multiple of it (the order is completed by a plain sweep otherwise).
+const BLOCK_STRIDE: usize = 97;
+
+impl Judge {
+    pub fn new(width: u32, height: u32, volatile: Vec<bool>) -> Result<Self, String> {
+        let (width, height) = (width as usize, height as usize);
+        if volatile.len() != width * height {
+            return Err(format!(
+                "the volatile mask has {} pixels, the frame {}",
+                volatile.len(),
+                width * height
+            ));
+        }
+        let block = BLOCK as usize;
+        let columns = width.div_ceil(block);
+        let blocks = columns * height.div_ceil(block);
+        let mut tolerance = Vec::with_capacity(blocks);
+        for by in (0..height).step_by(block) {
+            for bx in (0..width).step_by(block) {
+                let mut judged = 0;
+                for y in by..(by + block).min(height) {
+                    judged += (bx..(bx + block).min(width))
+                        .filter(|&x| !volatile[y * width + x])
+                        .count();
+                }
+                tolerance.push(i32::try_from(judged).unwrap_or(i32::MAX) * BLOCK_TOLERANCE as i32);
+            }
+        }
+        let mut seen = vec![false; blocks];
+        let mut order = Vec::with_capacity(blocks);
+        for start in 0..blocks.min(BLOCK_STRIDE) {
+            let mut at = start;
+            while at < blocks && !seen[at] {
+                seen[at] = true;
+                order.push(at);
+                at += BLOCK_STRIDE;
+            }
+        }
+        Ok(Self {
+            width,
+            height,
+            columns,
+            volatile,
+            tolerance,
+            order,
+        })
+    }
+
+    /// The colour sums of a frame's judged pixels, per block.
+    pub fn sums(&self, image: &image::RgbaImage) -> Vec<[i32; 3]> {
+        let (width, block) = (self.width, BLOCK as usize);
+        let raw = image.as_raw();
+        let mut sums = Vec::with_capacity(self.tolerance.len());
+        for by in (0..self.height).step_by(block) {
+            for bx in (0..width).step_by(block) {
+                let mut sum = [0i32; 3];
+                for y in by..(by + block).min(self.height) {
+                    for x in bx..(bx + block).min(width) {
+                        let i = y * width + x;
+                        if !self.volatile[i] {
+                            let pixel = &raw[i * 4..i * 4 + 3];
+                            sum[0] += i32::from(pixel[0]);
+                            sum[1] += i32::from(pixel[1]);
+                            sum[2] += i32::from(pixel[2]);
+                        }
+                    }
+                }
+                sums.push(sum);
+            }
+        }
+        sums
+    }
+
+    /// The misses of `engine` against `native` (the [`Score::misses`] of [`score_with`]), or `None`
+    /// as soon as they are known to reach `limit` (at least 1). `usize::MAX` never stops early.
+    pub fn misses(
+        &self,
+        engine: (&image::RgbaImage, &[[i32; 3]]),
+        native: (&image::RgbaImage, &[[i32; 3]]),
+        limit: usize,
+    ) -> Option<usize> {
+        let (width, block) = (self.width, BLOCK as usize);
+        let (raw_e, raw_n) = (engine.0.as_raw(), native.0.as_raw());
+        let tolerance = i32::from(CHANNEL_TOLERANCE);
+        let mut misses = 0;
+        for &index in &self.order {
+            let (e, n) = (engine.1[index], native.1[index]);
+            let allowed = self.tolerance[index];
+            if (e[0] - n[0]).abs() <= allowed
+                && (e[1] - n[1]).abs() <= allowed
+                && (e[2] - n[2]).abs() <= allowed
+            {
+                continue;
+            }
+            let (bx, by) = (
+                (index % self.columns) * block,
+                (index / self.columns) * block,
+            );
+            for y in by..(by + block).min(self.height) {
+                for x in bx..(bx + block).min(width) {
+                    let i = y * width + x;
+                    if self.volatile[i] {
+                        continue;
+                    }
+                    let (a, b) = (&raw_e[i * 4..i * 4 + 3], &raw_n[i * 4..i * 4 + 3]);
+                    misses += usize::from(
+                        (i32::from(a[0]) - i32::from(b[0])).abs() > tolerance
+                            || (i32::from(a[1]) - i32::from(b[1])).abs() > tolerance
+                            || (i32::from(a[2]) - i32::from(b[2])).abs() > tolerance,
+                    );
+                }
+            }
+            if misses >= limit {
+                return None;
+            }
+        }
+        Some(misses)
+    }
+}
+
+/// The best pair of a window of engine frames and a burst of native frames.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BestPair {
+    /// Index into the engine's distinct frames, and the tick it is taken at (the one of its ticks
+    /// nearest the checkpoint's).
+    pub engine: usize,
+    pub tick: u64,
+    /// Index into the native distinct frames, and the burst index of its latest occurrence.
+    pub native: usize,
+    pub native_index: u64,
+    pub misses: usize,
+}
+
+/// The best pair of `engine` (labels are ticks) and `native` (labels are burst indices) around the
+/// checkpoint's tick `t_c`: fewest misses (highest similarity, as the judged area is the same for
+/// every pair); ties go to the smaller `|tick - t_c|`, then the earlier tick, then the later native
+/// frame. `early_abort` stops counting a pair once it exceeds the best count found so far, from any
+/// thread; a pair that merely ties is still counted in full, so the result is the same as without it.
+pub fn best_pair(
+    judge: &Judge,
+    engine: &DistinctFrames,
+    native: &DistinctFrames,
+    t_c: u64,
+    early_abort: bool,
+) -> Option<BestPair> {
+    use rayon::prelude::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    // Each distinct frame at its most favourable tick, best first.
+    let mut engines: Vec<(u64, u64, usize)> = engine
+        .labels
+        .iter()
+        .enumerate()
+        .filter_map(|(index, ticks)| {
+            ticks
+                .iter()
+                .map(|&tick| (tick.abs_diff(t_c), tick, index))
+                .min()
+        })
+        .collect();
+    engines.sort_unstable();
+    let mut natives: Vec<(u64, usize)> = native
+        .labels
+        .iter()
+        .enumerate()
+        .filter_map(|(index, labels)| Some((*labels.iter().max()?, index)))
+        .collect();
+    natives.sort_unstable_by(|a, b| b.cmp(a));
+    let engine_sums: Vec<_> = engine.images.par_iter().map(|i| judge.sums(i)).collect();
+    let native_sums: Vec<_> = native.images.par_iter().map(|i| judge.sums(i)).collect();
+    let bound = AtomicUsize::new(usize::MAX);
+    // (misses, engine rank, native rank) orders the candidates; the smallest wins.
+    let found = engines
+        .par_iter()
+        .enumerate()
+        .filter_map(|(engine_rank, &(_, tick, e))| {
+            let mut best: Option<(usize, usize, BestPair)> = None;
+            for (native_rank, &(native_index, n)) in natives.iter().enumerate() {
+                let limit = if early_abort {
+                    bound.load(Ordering::Relaxed).saturating_add(1)
+                } else {
+                    usize::MAX
+                };
+                let Some(misses) = judge.misses(
+                    (&engine.images[e], &engine_sums[e]),
+                    (&native.images[n], &native_sums[n]),
+                    limit,
+                ) else {
+                    continue;
+                };
+                bound.fetch_min(misses, Ordering::Relaxed);
+                if best.as_ref().is_none_or(|(m, ..)| misses < *m) {
+                    best = Some((
+                        misses,
+                        native_rank,
+                        BestPair {
+                            engine: e,
+                            tick,
+                            native: n,
+                            native_index,
+                            misses,
+                        },
+                    ));
+                }
+            }
+            best.map(|(misses, native_rank, pair)| (misses, engine_rank, native_rank, pair))
+        })
+        .min_by_key(|&(misses, engine_rank, native_rank, _)| (misses, engine_rank, native_rank));
+    found.map(|(.., pair)| pair)
 }
 
 /// The pixels where `actual` and `golden` differ by more than
@@ -576,5 +1018,307 @@ mod tests {
         let frame = solid(8, 8, BLACK);
         let (score, _) = score(&frame, &frame, &[solid(4, 4, WHITE)]).unwrap();
         assert_eq!(score.volatile, 0);
+    }
+    // ---- bursts ----
+
+    const SIDE: u32 = 32;
+
+    /// A black frame with the white 4x4 block number `mark` (0..64): two marks differ by 32 misses.
+    fn marked(mark: u32) -> image::RgbaImage {
+        let mut image = solid(SIDE, SIDE, BLACK);
+        let (bx, by) = ((mark % 8) * 4, (mark / 8) * 4);
+        for y in by..by + 4 {
+            for x in bx..bx + 4 {
+                image.put_pixel(x, y, WHITE);
+            }
+        }
+        image
+    }
+
+    fn frames(marks: &[(u32, u64)]) -> DistinctFrames {
+        let mut set = DistinctFrames::default();
+        for &(mark, label) in marks {
+            set.push(std::sync::Arc::new(marked(mark)), label);
+        }
+        set
+    }
+
+    fn judge_of(volatile: Vec<bool>) -> Judge {
+        Judge::new(SIDE, SIDE, volatile).unwrap()
+    }
+
+    fn judged_everywhere() -> Judge {
+        judge_of(vec![false; (SIDE * SIDE) as usize])
+    }
+
+    /// Small deterministic noise generator (xorshift).
+    struct Noise(u64);
+
+    impl Noise {
+        /// A number below `bound`.
+        fn below(&mut self, bound: u32) -> u32 {
+            u32::try_from(self.next() % u64::from(bound)).unwrap()
+        }
+
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+    }
+
+    /// A frame of mid-grey with a few random 4x4 blocks painted (differences the judge must count)
+    /// and a few lone pixels set off (differences the font allowance forgives or equal ones).
+    fn noisy(noise: &mut Noise) -> image::RgbaImage {
+        let mut image = solid(SIDE, SIDE, image::Rgba([100, 100, 100, 255]));
+        for _ in 0..(3 + noise.below(5)) {
+            let mark = noise.below(64);
+            let level = [0u8, 60, 160, 255][noise.below(4) as usize];
+            for y in (mark / 8) * 4..(mark / 8) * 4 + 4 {
+                for x in (mark % 8) * 4..(mark % 8) * 4 + 4 {
+                    image.put_pixel(x, y, image::Rgba([level, 100, level, 255]));
+                }
+            }
+        }
+        for _ in 0..noise.below(30) {
+            let (x, y) = (noise.below(SIDE), noise.below(SIDE));
+            let level = [101, 102, 130][noise.below(3) as usize];
+            image.put_pixel(x, y, image::Rgba([level, 100, 100, 255]));
+        }
+        image
+    }
+
+    #[test]
+    fn a_burst_json_lists_its_window_and_frames_with_or_without_a_counter() {
+        let text = r#"{
+ "hook_version": 1,
+ "request_ms": 1792781084969,
+ "window_ms": 3000,
+ "frames": [
+  [
+   441,
+   1792781081985,
+   582
+  ],
+  [442, 1792781082019, null],
+  [443, 1792781082052, -1]
+ ],
+ "contiguous": true
+}"#;
+        let burst = parse_burst(text).unwrap();
+        assert_eq!(burst.window_ms, 3000);
+        let counters: Vec<_> = burst
+            .frames
+            .iter()
+            .map(|f| (f.present, f.counter))
+            .collect();
+        assert_eq!(counters, [(441, Some(582)), (442, None), (443, None)]);
+        assert_eq!(burst.frames[0].ms, 1_792_781_081_985);
+        assert!(parse_burst(r#"{"window_ms": 1, "frames": []}"#).is_err());
+        assert!(parse_burst(r#"{"frames": [[1,2,3]]}"#).is_err());
+    }
+
+    #[test]
+    fn identical_frames_collapse_and_keep_every_label() {
+        let set = frames(&[(1, 10), (2, 11), (1, 12), (1, 13)]);
+        assert_eq!((set.len(), set.pushed()), (2, 4));
+        assert_eq!(set.labels, [vec![10, 12, 13], vec![11]]);
+    }
+
+    #[test]
+    fn the_best_pair_is_the_engine_tick_and_native_frame_that_show_the_same_thing() {
+        let engine = frames(&(10..20u32).map(|t| (t, u64::from(t))).collect::<Vec<_>>());
+        let native = frames(&[(3, 0), (14, 1), (7, 2), (9, 3)]);
+        let best = best_pair(&judged_everywhere(), &engine, &native, 15, true).unwrap();
+        assert_eq!((best.tick, best.native_index, best.misses), (14, 1, 0));
+        // The same pair, found as a distance from the plan tick.
+        assert_eq!(best.tick as i64 - 15, -1);
+    }
+
+    #[test]
+    fn a_frame_shown_at_two_ticks_is_taken_at_the_one_nearest_the_plan_tick() {
+        let engine = frames(&[(5, 12), (6, 13), (5, 17)]);
+        let native = frames(&[(5, 0)]);
+        let best = best_pair(&judged_everywhere(), &engine, &native, 15, true).unwrap();
+        assert_eq!(best.tick, 17);
+        let best = best_pair(&judged_everywhere(), &engine, &native, 11, true).unwrap();
+        assert_eq!(best.tick, 12);
+    }
+
+    #[test]
+    fn a_static_scene_matches_at_the_plan_tick_and_the_last_native_frame() {
+        let engine = frames(&(100..130).map(|t| (4, t)).collect::<Vec<_>>());
+        let native = frames(&(0..9).map(|i| (4, i)).collect::<Vec<_>>());
+        assert_eq!((engine.len(), native.len()), (1, 1));
+        let best = best_pair(&judged_everywhere(), &engine, &native, 115, true).unwrap();
+        assert_eq!((best.tick, best.native_index, best.misses), (115, 8, 0));
+    }
+
+    #[test]
+    fn equally_good_pairs_go_to_the_smaller_offset_then_the_earlier_tick_then_the_later_native_frame()
+     {
+        // Ticks 13 and 17 show the same frame, as does native 0 and 3; plan tick 15.
+        let engine = frames(&[(2, 13), (2, 17)]);
+        let native = frames(&[(2, 0), (2, 3)]);
+        let best = best_pair(&judged_everywhere(), &engine, &native, 15, true).unwrap();
+        assert_eq!((best.tick, best.native_index), (13, 3));
+    }
+
+    #[test]
+    fn the_early_abort_finds_the_pair_the_full_matrix_finds() {
+        let mut noise = Noise(0x9E37_79B9_7F4A_7C15);
+        let mut volatile = vec![false; (SIDE * SIDE) as usize];
+        for i in 0..40 {
+            volatile[noise.below(SIDE * SIDE) as usize] = i % 2 == 0;
+        }
+        let judge = judge_of(volatile.clone());
+        let mut engine = DistinctFrames::default();
+        for tick in 0..30 {
+            engine.push(std::sync::Arc::new(noisy(&mut noise)), 50 + tick);
+        }
+        let mut native = DistinctFrames::default();
+        for index in 0..14 {
+            native.push(std::sync::Arc::new(noisy(&mut noise)), index);
+        }
+        let pruned = best_pair(&judge, &engine, &native, 62, true).unwrap();
+        let full = best_pair(&judge, &engine, &native, 62, false).unwrap();
+        assert_eq!(pruned, full);
+        // And both are what scoring every pair with the real score gives, ties broken the same way.
+        let mut brute: Option<(usize, u64, u64, std::cmp::Reverse<u64>)> = None;
+        for (e, ticks) in engine.labels.iter().enumerate() {
+            for (n, labels) in native.labels.iter().enumerate() {
+                let (score, _) =
+                    score_with(&engine.images[e], &native.images[n], &volatile).unwrap();
+                let tick = ticks
+                    .iter()
+                    .copied()
+                    .min_by_key(|&t| (t.abs_diff(62), t))
+                    .unwrap();
+                let key = (
+                    score.misses,
+                    tick.abs_diff(62),
+                    tick,
+                    std::cmp::Reverse(*labels.iter().max().unwrap()),
+                );
+                if brute.as_ref().is_none_or(|b| key < *b) {
+                    brute = Some(key);
+                }
+            }
+        }
+        let (misses, _, tick, native_index) = brute.unwrap();
+        assert_eq!(
+            (pruned.misses, pruned.tick, pruned.native_index),
+            (misses, tick, native_index.0)
+        );
+        assert!(misses > 0, "the noise should leave a real choice");
+    }
+
+    #[test]
+    fn the_block_count_of_the_judge_equals_the_score_of_the_pair() {
+        let mut noise = Noise(7);
+        let mut volatile = vec![false; (SIDE * SIDE) as usize];
+        for _ in 0..80 {
+            volatile[noise.below(SIDE * SIDE) as usize] = true;
+        }
+        let judge = judge_of(volatile.clone());
+        let (mut forgiven, mut missed) = (0, 0);
+        for _ in 0..40 {
+            let (engine, native) = (noisy(&mut noise), noisy(&mut noise));
+            let (score, _) = score_with(&engine, &native, &volatile).unwrap();
+            forgiven += score.forgiven;
+            missed += score.misses;
+            let counted = judge.misses(
+                (&engine, &judge.sums(&engine)),
+                (&native, &judge.sums(&native)),
+                usize::MAX,
+            );
+            assert_eq!(counted, Some(score.misses));
+            // A limit at or below the count stops the search, one above it does not.
+            let limited = |limit| {
+                judge.misses(
+                    (&engine, &judge.sums(&engine)),
+                    (&native, &judge.sums(&native)),
+                    limit,
+                )
+            };
+            if score.misses > 0 {
+                assert_eq!(limited(score.misses), None);
+            }
+            assert_eq!(limited(score.misses + 1), Some(score.misses));
+        }
+        assert!(forgiven > 0 && missed > 0, "the pairs should exercise both");
+    }
+
+    #[test]
+    fn ink_that_moves_inside_a_block_is_forgiven_by_the_judge_as_by_the_score() {
+        // The same two columns of ink one pixel to the side: differing pixels, equal colour sums.
+        let mut half_a = solid(SIDE, SIDE, BLACK);
+        let mut half_b = solid(SIDE, SIDE, BLACK);
+        for y in 4..8 {
+            half_a.put_pixel(4, y, WHITE);
+            half_a.put_pixel(5, y, WHITE);
+            half_b.put_pixel(5, y, WHITE);
+            half_b.put_pixel(6, y, WHITE);
+        }
+        let judge = judged_everywhere();
+        let volatile = vec![false; (SIDE * SIDE) as usize];
+        let (score, _) = score_with(&half_a, &half_b, &volatile).unwrap();
+        assert_eq!(
+            (score.exact_misses, score.forgiven, score.misses),
+            (8, 8, 0)
+        );
+        let counted = judge.misses(
+            (&half_a, &judge.sums(&half_a)),
+            (&half_b, &judge.sums(&half_b)),
+            usize::MAX,
+        );
+        assert_eq!(counted, Some(0));
+    }
+
+    #[test]
+    fn volatile_pixels_are_not_judged_and_lower_the_judged_coverage() {
+        let (engine, native) = (marked(3), marked(20));
+        let all = vec![false; (SIDE * SIDE) as usize];
+        let (open, _) = score_with(&engine, &native, &all).unwrap();
+        assert_eq!(
+            (open.misses, open.volatile, open.judged_percent),
+            (32, 0, 100.0)
+        );
+        // The block of the engine's mark is volatile: its 16 misses go, and so does its 16 pixels of coverage.
+        let mut volatile = all;
+        for y in 0..4 {
+            for x in 12..16 {
+                volatile[(y * SIDE + x) as usize] = true;
+            }
+        }
+        let (masked, _) = score_with(&engine, &native, &volatile).unwrap();
+        assert_eq!((masked.misses, masked.volatile), (16, 16));
+        assert!(masked.judged_percent < open.judged_percent);
+        let judge = judge_of(volatile);
+        assert_eq!(
+            judge.misses(
+                (&engine, &judge.sums(&engine)),
+                (&native, &judge.sums(&native)),
+                usize::MAX
+            ),
+            Some(16)
+        );
+    }
+
+    #[test]
+    fn scoring_with_a_given_mask_is_scoring_with_the_mask_of_the_runs() {
+        let golden = marked(5);
+        let run = marked(6);
+        let engine = marked(7);
+        let (direct, direct_mask) = score(&engine, &golden, std::slice::from_ref(&run)).unwrap();
+        let (with, with_mask) = score_with(
+            &engine,
+            &golden,
+            &volatile_mask(&golden, std::slice::from_ref(&run)),
+        )
+        .unwrap();
+        assert_eq!(direct, with);
+        assert_eq!(direct_mask, with_mask);
     }
 }

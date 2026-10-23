@@ -59,7 +59,9 @@ use wolf_host::{AssetLoader, EngineHost, open_dir_files};
 #[path = "golden_support/mod.rs"]
 mod golden_support;
 use golden_support::{
-    SceneClass, Score, Verdict, diff_images, frame_image, native_runs, save_image,
+    BurstInfo, DistinctFrames, Judge, SceneClass, Score, Verdict, best_pair, diff_images,
+    frame_hash, frame_image, load_burst_frames, native_runs, read_burst_info, save_image,
+    score_with, volatile_mask,
 };
 
 const TARGETS_DIR: &str = ".targets";
@@ -73,6 +75,8 @@ const TARGETS: [(&str, &str); 4] = [
 ];
 const TICK_HZ: u64 = 60;
 const DEFAULT_TAP_HOLD_MS: u32 = 100;
+/// Ticks of slack on each side of a burst's window (`--tick-slack`): about a second at 45 updates per second.
+const DEFAULT_TICK_SLACK: u32 = 45;
 /// The most ticks the replay waits for a first picture.
 const SYNC_LIMIT: u32 = 600;
 /// Ticks the replay runs after its first picture before the script's clock starts.
@@ -431,6 +435,25 @@ fn plan_rows(script: &Script) -> Vec<(u32, String)> {
     rows
 }
 
+/// The plan tick of every checkpoint, in script order (what [`plan_rows`] prints for them).
+fn checkpoint_ticks(script: &Script) -> Vec<u64> {
+    let mut ticks = Vec::new();
+    let mut tick = 0u64;
+    let mut clock = WaitClock::new(script.ups_milli);
+    for op in &script.steps {
+        match op {
+            Op::Wait(ms) => tick += u64::from(clock.wait(*ms)),
+            Op::Tap(_, hold) => tick += u64::from(clock.wait(*hold)),
+            Op::Checkpoint(_) => {
+                ticks.push(tick);
+                tick += u64::from(clock.wait(script.checkpoint_ms()));
+            }
+            Op::Oracle(_) | Op::KeyDown(_) | Op::KeyUp(_) => {}
+        }
+    }
+    ticks
+}
+
 // ---------------------------------------------------------------------------
 // Options
 // ---------------------------------------------------------------------------
@@ -454,11 +477,19 @@ struct Options {
     /// shift of the native content and the engine characters under them; a `--tick-sweep` of
     /// such a checkpoint also lists the clusters and the hero's box at every swept tick.
     shift_clusters: Vec<String>,
-    /// Writes the diff mask of every differing checkpoint, passing ones too,
-    /// and lists the bounding boxes of its red clusters.
+    /// Lists the bounding boxes of each checkpoint's red clusters (the diff masks are always written).
     masks: bool,
     /// Exits 1 when any checkpoint fails.
     strict: bool,
+    /// Reads the native side (`NAME.png`, `NAME/burst.json` and its frames) from this folder
+    /// instead of the goldens, and writes the renders to `renders/scratch/`.
+    native_dir: Option<PathBuf>,
+    /// Ticks added on each side of a burst's window (`--tick-slack`).
+    tick_slack: u32,
+    /// Prints the tick plan of each target's script and exits (`--plan-only`), with the checkpoint
+    /// cost of `--captured-with` (default `hook`); `golden_capture.py ticks` must print the same.
+    plan_only: bool,
+    captured_with: Option<CaptureMethod>,
     /// Writes the results here (`--json`).
     json: Option<PathBuf>,
     /// Fails when a checkpoint's similarity dropped more than [`MAX_DROP`] from this results file.
@@ -533,6 +564,10 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         pictures: false,
         masks: false,
         strict: false,
+        native_dir: None,
+        tick_slack: DEFAULT_TICK_SLACK,
+        plan_only: false,
+        captured_with: None,
         json: None,
         against: None,
         trace_map: None,
@@ -560,6 +595,24 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
             "--pictures" => options.pictures = true,
             "--masks" => options.masks = true,
             "--strict" => options.strict = true,
+            "--plan-only" => options.plan_only = true,
+            "--captured-with" => {
+                options.captured_with = Some(match value("--captured-with")?.as_str() {
+                    "hook" => CaptureMethod::Hook,
+                    "printwindow" => CaptureMethod::PrintWindow,
+                    other => {
+                        return Err(format!(
+                            "--captured-with: {other:?} is not hook or printwindow"
+                        ));
+                    }
+                });
+            }
+            "--native-dir" => options.native_dir = Some(PathBuf::from(value("--native-dir")?)),
+            "--tick-slack" => {
+                options.tick_slack = value("--tick-slack")?
+                    .parse()
+                    .map_err(|_| "--tick-slack needs a tick count".to_owned())?;
+            }
             "--json" => options.json = Some(PathBuf::from(value("--json")?)),
             "--against" => options.against = Some(PathBuf::from(value("--against")?)),
             "--run-clusters" => {
@@ -646,6 +699,13 @@ struct Outcome {
     probe: Option<String>,
     /// Bounding boxes of the diff's pixel clusters (`--masks`).
     clusters: Vec<String>,
+    /// The best pair of a checkpoint scored against a native burst.
+    burst: Option<BurstReport>,
+    /// The single-frame similarity: the engine frame at the plan tick against `NAME.png`.
+    last_frame_similarity: Option<f64>,
+    /// The engine frame and the native frame of the scored pair, as written to `renders/`.
+    engine_frame: Option<PathBuf>,
+    native_frame: Option<PathBuf>,
 }
 
 impl Outcome {
@@ -677,11 +737,12 @@ fn results_json(outcomes: &[Outcome]) -> String {
             let (target, name) = (json_escape(&o.target), json_escape(&o.name));
             match &o.result {
                 Ok(score) => format!(
-                    "{{\"target\":\"{target}\",\"name\":\"{name}\",\"similarity\":{:.2},\"exact_similarity\":{:.2},\"judged_percent\":{:.1},\"verdict\":\"{}\"}}",
+                    "{{\"target\":\"{target}\",\"name\":\"{name}\",\"similarity\":{:.2},\"exact_similarity\":{:.2},\"judged_percent\":{:.1},\"verdict\":\"{}\"{}}}",
                     score.similarity,
                     score.exact_similarity,
                     score.judged_percent,
-                    score.verdict.label()
+                    score.verdict.label(),
+                    burst_json(o)
                 ),
                 Err(why) => format!(
                     "{{\"target\":\"{target}\",\"name\":\"{name}\",\"verdict\":\"uncomparable\",\"error\":\"{}\"}}",
@@ -694,6 +755,39 @@ fn results_json(outcomes: &[Outcome]) -> String {
         "{{\"metric\":1,\"checkpoints\":[\n{}\n]}}\n",
         rows.join(",\n")
     )
+}
+
+/// The fields a burst adds after the old ones (`,"key":value` each): the best pair's tick,
+/// native frame and counts, the single-frame similarity and the paths of the files written.
+fn burst_json(o: &Outcome) -> String {
+    let number = |value: Option<i64>| value.map_or_else(|| "null".to_owned(), |n| n.to_string());
+    let path = |path: &Option<PathBuf>| {
+        path.as_ref().map_or_else(
+            || "null".to_owned(),
+            |p| format!("\"{}\"", json_escape(&p.display().to_string())),
+        )
+    };
+    let mut fields = vec![format!("\"burst\":{}", o.burst.is_some())];
+    if let Some(similarity) = o.last_frame_similarity {
+        fields.push(format!("\"last_frame_similarity\":{similarity:.2}"));
+    }
+    if let Some(b) = &o.burst {
+        fields.push(format!("\"best_tick\":{}", b.best_tick));
+        fields.push(format!("\"tick_offset\":{}", b.tick_offset));
+        fields.push(format!("\"expected_tick\":{}", number(b.expected_tick)));
+        fields.push(format!("\"sync_residual\":{}", number(b.sync_residual)));
+        fields.push(format!("\"native_present\":{}", b.present));
+        fields.push(format!("\"native_counter\":{}", number(b.counter)));
+        fields.push(format!("\"native_frames\":{}", b.native_frames));
+        fields.push(format!("\"distinct_native_frames\":{}", b.distinct_native));
+        fields.push(format!("\"engine_ticks\":{}", b.engine_ticks));
+        fields.push(format!("\"distinct_engine_frames\":{}", b.distinct_engine));
+        fields.push(format!("\"timing_suspect\":{}", b.timing_suspect));
+    }
+    fields.push(format!("\"engine_frame\":{}", path(&o.engine_frame)));
+    fields.push(format!("\"native_frame\":{}", path(&o.native_frame)));
+    fields.push(format!("\"diff\":{}", path(&o.mask)));
+    format!(",{}", fields.join(","))
 }
 
 /// The string value of `"key":"..."` in one line of [`results_json`].
@@ -1030,6 +1124,9 @@ struct Replay {
     sync: u32,
     oracles: Vec<OracleResult>,
     checkpoints: Vec<(CheckpointSpec, image::RgbaImage, String)>,
+    /// The checkpoint's best pair against its native burst, in step with `checkpoints`
+    /// (`None`: no burst, the single-frame rule).
+    bursts: Vec<Option<Step<BurstMatch>>>,
     /// The characters on screen at each checkpoint, in step with `checkpoints`.
     characters: Vec<Vec<Character>>,
     ticks: u64,
@@ -1231,7 +1328,241 @@ fn idle_sweep(
     println!("  idle sweep: least {least} px, at extra ticks {windows:?}");
 }
 
-fn replay(data_dir: &Path, goldens: &Path, script: &Script, options: &Options) -> Step<Replay> {
+// ---------------------------------------------------------------------------
+// Burst windows
+// ---------------------------------------------------------------------------
+
+/// The numbers of a checkpoint scored against a native burst.
+#[derive(Debug, Clone, PartialEq)]
+struct BurstReport {
+    /// The tick of the engine frame in the best pair, and its distance from the plan tick.
+    best_tick: u64,
+    tick_offset: i64,
+    /// Where the burst's scene counters put the matched frame (`T_c - (c_last - c)`) and how far
+    /// the best tick is from it; `None` where the build has no counter.
+    expected_tick: Option<i64>,
+    sync_residual: Option<i64>,
+    /// The matched native frame.
+    present: u64,
+    counter: Option<i64>,
+    native_frames: usize,
+    distinct_native: usize,
+    /// Ticks of the window the replay reached, and the distinct frames among them.
+    engine_ticks: usize,
+    distinct_engine: usize,
+    /// The window the engine side was taken over.
+    window: (u64, u64),
+    /// `|tick_offset| > slack / 2`: the match is too far from the plan tick to trust the timing.
+    timing_suspect: bool,
+}
+
+/// A checkpoint's best pair, with the frames and the diff to write.
+struct BurstMatch {
+    report: BurstReport,
+    score: Score,
+    mask: image::RgbaImage,
+    engine: image::RgbaImage,
+    native: image::RgbaImage,
+}
+
+/// The engine frames of the window `[lo, hi]` around a burst checkpoint, collected while the
+/// replay runs and scored when the window closes.
+struct Window {
+    index: usize,
+    name: String,
+    t_c: u64,
+    lo: u64,
+    hi: u64,
+    slack: u32,
+    info: BurstInfo,
+    frames: DistinctFrames,
+}
+
+/// Collects the windows of every checkpoint that has a burst.
+struct Collector {
+    windows: Vec<Window>,
+    /// The scored pair of every checkpoint, by its place in the script.
+    results: Vec<Option<Step<BurstMatch>>>,
+    goldens: PathBuf,
+    native_root: PathBuf,
+}
+
+impl Collector {
+    /// The windows of the checkpoints of `script` whose native side under `native_root` has a burst.
+    fn plan(script: &Script, goldens: &Path, native_root: &Path, slack: u32) -> Self {
+        let ticks = checkpoint_ticks(script);
+        let specs = script.steps.iter().filter_map(|op| match op {
+            Op::Checkpoint(spec) => Some(spec),
+            _ => None,
+        });
+        let mut collector = Self {
+            windows: Vec::new(),
+            results: (0..ticks.len()).map(|_| None).collect(),
+            goldens: goldens.to_owned(),
+            native_root: native_root.to_owned(),
+        };
+        for (index, (spec, &t_c)) in specs.zip(&ticks).enumerate() {
+            match read_burst_info(native_root, &spec.name) {
+                None => {}
+                Some(Err(why)) => collector.results[index] = Some(Err(why)),
+                Some(Ok(info)) => {
+                    // The burst ends at the request and starts `window_ms` earlier.
+                    let before = (u64::from(info.window_ms) * u64::from(script.ups_milli))
+                        .div_ceil(1_000_000)
+                        + u64::from(slack);
+                    collector.windows.push(Window {
+                        index,
+                        name: spec.name.clone(),
+                        t_c,
+                        lo: t_c.saturating_sub(before),
+                        hi: t_c + u64::from(slack),
+                        slack,
+                        info,
+                        frames: DistinctFrames::default(),
+                    });
+                }
+            }
+        }
+        collector
+    }
+
+    /// No windows: the replay of a sweep, which stops at its checkpoint.
+    fn none() -> Self {
+        Self {
+            windows: Vec::new(),
+            results: Vec::new(),
+            goldens: PathBuf::new(),
+            native_root: PathBuf::new(),
+        }
+    }
+
+    /// Whether some open window takes the frame of `tick`.
+    fn wants(&self, tick: u64) -> bool {
+        self.windows.iter().any(|w| (w.lo..=w.hi).contains(&tick))
+    }
+
+    /// Adds the engine frame of `tick` to the windows it falls in; scores and frees a window at its last tick.
+    fn record(&mut self, tick: u64, frame: &std::sync::Arc<image::RgbaImage>) {
+        let hash = frame_hash(frame);
+        for window in &mut self.windows {
+            if (window.lo..=window.hi).contains(&tick) {
+                window
+                    .frames
+                    .push_hashed(hash, std::sync::Arc::clone(frame), tick);
+            }
+        }
+        let (closing, open): (Vec<_>, Vec<_>) = std::mem::take(&mut self.windows)
+            .into_iter()
+            .partition(|w| w.hi == tick);
+        self.windows = open;
+        for window in closing {
+            self.close(window);
+        }
+    }
+
+    /// The replay ended: scores the windows it did not reach the end of.
+    fn finish(&mut self) {
+        for window in std::mem::take(&mut self.windows) {
+            self.close(window);
+        }
+    }
+
+    fn close(&mut self, window: Window) {
+        let index = window.index;
+        self.results[index] = Some(self.score_window(window));
+    }
+
+    fn score_window(&self, window: Window) -> Step<BurstMatch> {
+        let name = &window.name;
+        if window.frames.is_empty() {
+            return Err(format!(
+                "{name}: the replay never reached the burst's window"
+            ));
+        }
+        let frames = load_burst_frames(&self.native_root, name, &window.info)?;
+        let size = frames[0].dimensions();
+        // The volatile pixels are measured on the repeat captures against the checkpoint's golden.
+        let reference_path = self.goldens.join(format!("{name}.png"));
+        let reference = if reference_path.is_file() {
+            image::open(&reference_path)
+                .map_err(|error| format!("{}: {error}", reference_path.display()))?
+                .to_rgba8()
+        } else {
+            frames[frames.len() - 1].clone()
+        };
+        let volatile = volatile_mask(&reference, &native_runs(&self.goldens, name));
+        let judge = Judge::new(reference.width(), reference.height(), volatile.clone())?;
+        if reference.dimensions() != size {
+            return Err(format!(
+                "{name}: the burst's frames are {}x{}, the golden {}x{}",
+                size.0,
+                size.1,
+                reference.width(),
+                reference.height()
+            ));
+        }
+        let mut native = DistinctFrames::default();
+        for (index, frame) in frames.into_iter().enumerate() {
+            native.push(std::sync::Arc::new(frame), index as u64);
+        }
+        if window.frames.images[0].dimensions() != size {
+            return Err(format!(
+                "{name}: the engine frame and the burst differ in size"
+            ));
+        }
+        let best = best_pair(&judge, &window.frames, &native, window.t_c, true)
+            .ok_or_else(|| format!("{name}: no pair to score"))?;
+        let engine = (*window.frames.images[best.engine]).clone();
+        let native_frame = (*native.images[best.native]).clone();
+        let (score, mask) = score_with(&engine, &native_frame, &volatile)?;
+        if score.misses != best.misses {
+            return Err(format!(
+                "{name}: the pruned search counted {} misses, the full score {}",
+                best.misses, score.misses
+            ));
+        }
+        let matched = usize::try_from(best.native_index)
+            .ok()
+            .and_then(|index| window.info.frames.get(index))
+            .ok_or_else(|| format!("{name}: the matched frame is not in the burst"))?;
+        let last = window.info.frames.last().and_then(|frame| frame.counter);
+        let t_c = i64::try_from(window.t_c).unwrap_or(i64::MAX);
+        let best_tick = i64::try_from(best.tick).unwrap_or(i64::MAX);
+        let expected_tick = matched
+            .counter
+            .zip(last)
+            .map(|(counter, last)| t_c - (last - counter));
+        let tick_offset = best_tick - t_c;
+        Ok(BurstMatch {
+            report: BurstReport {
+                best_tick: best.tick,
+                tick_offset,
+                expected_tick,
+                sync_residual: expected_tick.map(|expected| best_tick - expected),
+                present: matched.present,
+                counter: matched.counter,
+                native_frames: window.info.frames.len(),
+                distinct_native: native.len(),
+                engine_ticks: window.frames.pushed(),
+                distinct_engine: window.frames.len(),
+                window: (window.lo, window.hi),
+                timing_suspect: tick_offset.unsigned_abs() * 2 > u64::from(window.slack),
+            },
+            score,
+            mask,
+            engine,
+            native: native_frame,
+        })
+    }
+}
+
+fn replay(
+    data_dir: &Path,
+    goldens: &Path,
+    native_root: &Path,
+    script: &Script,
+    options: &Options,
+) -> Step<Replay> {
     let mut host = boot(data_dir);
     if let Some(mode) = options.picture_text {
         host.fonts.borrow().set_picture_text(mode);
@@ -1254,6 +1585,21 @@ fn replay(data_dir: &Path, goldens: &Path, script: &Script, options: &Options) -
     let trace_every = options.trace_every;
     let mut ticks = 0u64;
     let mut clock = WaitClock::new(script.ups_milli);
+    let sweeping = options.tick_sweep.is_some() || options.idle_sweep.is_some();
+    let collector = std::cell::RefCell::new(if sweeping {
+        Collector::none()
+    } else {
+        Collector::plan(script, goldens, native_root, options.tick_slack)
+    });
+    // The frame of a tick some burst window covers, drawn after the tick's step.
+    let collect = |host: &mut EngineHost, tick: u64| {
+        if collector.borrow().wants(tick) {
+            host.render();
+            let frame = std::sync::Arc::new(frame_image(host.presentation()));
+            collector.borrow_mut().record(tick, &frame);
+        }
+    };
+    collect(&mut host, 0);
     // The map the replay is on and the script tick it was entered at.
     let map_watch = std::cell::Cell::new((host.events.map_id, 0u64));
     let run = |host: &mut EngineHost, input: &InputSnapshot, count: u32, ticks: &mut u64| {
@@ -1262,6 +1608,7 @@ fn replay(data_dir: &Path, goldens: &Path, script: &Script, options: &Options) -
             let before = host.player.position();
             host.step();
             *ticks += 1;
+            collect(host, *ticks);
             if host.events.map_id != map_watch.get().0 {
                 if trace_map == Some(map_watch.get().0) {
                     trace_map_state(host, *ticks - map_watch.get().1, "left the map");
@@ -1390,6 +1737,7 @@ fn replay(data_dir: &Path, goldens: &Path, script: &Script, options: &Options) -
                         sync,
                         oracles,
                         checkpoints,
+                        bursts: Vec::new(),
                         characters,
                         ticks,
                     });
@@ -1478,11 +1826,14 @@ fn replay(data_dir: &Path, goldens: &Path, script: &Script, options: &Options) -
             }
         }
     }
+    let mut collector = collector.into_inner();
+    collector.finish();
     Ok(Replay {
         oracle_steps,
         sync,
         oracles,
         checkpoints,
+        bursts: collector.results,
         characters,
         ticks,
     })
@@ -1546,8 +1897,26 @@ fn run_target(alias: &str, options: &Options) -> Step<TargetRun> {
         .unwrap_or_else(|| Path::new(SCRIPTS_DIR).join(format!("{alias}.toml")));
     let text = std::fs::read_to_string(&script_path)
         .map_err(|error| format!("{}: {error}", script_path.display()))?;
+    // How the native side was captured, from the script copy beside it; for a scratch folder
+    // (`--native-dir`) its own copy, else its capture log, else the goldens' copy.
+    let native_root = options
+        .native_dir
+        .clone()
+        .unwrap_or_else(|| goldens.clone());
     let goldens_script = goldens.join("script.toml");
-    let goldens_text = std::fs::read_to_string(&goldens_script).ok();
+    let goldens_text = if options.native_dir.is_none() {
+        std::fs::read_to_string(&goldens_script).ok()
+    } else {
+        std::fs::read_to_string(native_root.join("script.toml"))
+            .ok()
+            .or_else(|| {
+                let log = std::fs::read_to_string(native_root.join("capture_log.json")).ok()?;
+                golden_support::json_after(&log, "capture")?
+                    .starts_with("\"frame_hook\"")
+                    .then(|| "captured_with = \"hook\"\n".to_owned())
+            })
+            .or_else(|| std::fs::read_to_string(&goldens_script).ok())
+    };
     let script = parse_script(&text)
         .map_err(|why| format!("{}: {why}", script_path.display()))?
         .captured_with_goldens(goldens_text.as_deref())
@@ -1557,14 +1926,24 @@ fn run_target(alias: &str, options: &Options) -> Step<TargetRun> {
             println!("{tick:>7}  {row}");
         }
     }
-    let replayed = replay(&data_dir, &goldens, &script, options)?;
-    let renders = root.join("renders/gold");
-    let diffs = root.join("renders/diff");
+    let mut replayed = replay(&data_dir, &goldens, &native_root, &script, options)?;
+    // A scratch native folder renders beside, not over, the goldens' renders.
+    let render_root = if options.native_dir.is_some() {
+        root.join("renders/scratch")
+    } else {
+        root.join("renders")
+    };
+    let (renders, diffs, natives) = (
+        render_root.join("gold"),
+        render_root.join("diff"),
+        render_root.join("best_native"),
+    );
+    let mut bursts = std::mem::take(&mut replayed.bursts).into_iter();
     let mut outcomes = Vec::new();
     for ((spec, actual, at), characters) in replayed.checkpoints.iter().zip(&replayed.characters) {
         let CheckpointSpec { name, class, masks } = spec;
-        save_image(&renders.join(format!("{name}.png")), actual)?;
-        let golden_path = goldens.join(format!("{name}.png"));
+        let burst = bursts.next().flatten();
+        let golden_path = native_root.join(format!("{name}.png"));
         if options.run_clusters.contains(name) {
             print_run_clusters(alias, &goldens, name, actual);
         }
@@ -1582,44 +1961,118 @@ fn run_target(alias: &str, options: &Options) -> Step<TargetRun> {
             best_run: None,
             probe: None,
             clusters: Vec::new(),
+            burst: None,
+            last_frame_similarity: None,
+            engine_frame: None,
+            native_frame: None,
         };
-        if golden_path.is_file() {
-            let golden = image::open(&golden_path)
-                .map_err(|error| format!("{}: {error}", golden_path.display()))?
-                .to_rgba8();
-            outcome.best_run = best_run_diff(&goldens, name, actual);
-            match golden_support::score(actual, &golden, &native_runs(&goldens, name)) {
-                Ok((score, mask)) => {
-                    let passed = score.verdict == Verdict::Pass;
-                    if !passed {
-                        outcome.probe = layout_probe(actual, &golden);
-                    }
-                    let any_difference = score.volatile + score.forgiven + score.misses > 0;
-                    if !passed || (options.masks && any_difference) {
-                        let path = diffs.join(format!("{name}_gold_diff.png"));
-                        save_image(&path, &mask)?;
-                        outcome.mask = Some(path);
-                    }
-                    if options.masks {
-                        outcome.clusters = diff_clusters(&mask);
-                        if !masks.is_empty() {
-                            outcome.masked = Some(
-                                mask.enumerate_pixels()
-                                    .filter(|&(x, y, p)| {
-                                        p.0 == golden_support::MISS_COLOR && is_masked(masks, x, y)
-                                    })
-                                    .count(),
-                            );
-                        }
-                    }
-                    outcome.result = Ok(score);
-                }
-                Err(why) => outcome.result = Err(why),
+        // The pair that decides the checkpoint: the best of the burst, or the engine frame at the
+        // plan tick against the golden.
+        let scored = match burst {
+            Some(Err(why)) => {
+                outcome.result = Err(why);
+                None
             }
+            Some(Ok(found)) => {
+                let BurstMatch {
+                    report,
+                    score,
+                    mask,
+                    engine,
+                    native,
+                } = found;
+                outcome.last_frame_similarity =
+                    last_frame_similarity(&goldens, &golden_path, name, actual);
+                outcome.burst = Some(report);
+                Some((score, mask, engine, native))
+            }
+            None if golden_path.is_file() => {
+                let golden = image::open(&golden_path)
+                    .map_err(|error| format!("{}: {error}", golden_path.display()))?
+                    .to_rgba8();
+                let reference = reference_frame(&goldens, name, &golden)?;
+                let volatile = volatile_mask(&reference, &native_runs(&goldens, name));
+                match score_with(actual, &golden, &volatile) {
+                    Ok((score, mask)) => {
+                        outcome.last_frame_similarity = Some(score.similarity);
+                        Some((score, mask, actual.clone(), golden))
+                    }
+                    Err(why) => {
+                        outcome.result = Err(why);
+                        None
+                    }
+                }
+            }
+            None => None,
+        };
+        let engine_path = renders.join(format!("{name}.png"));
+        match scored {
+            Some((score, mask, engine, native)) => {
+                save_image(&engine_path, &engine)?;
+                let native_path = natives.join(format!("{name}.png"));
+                save_image(&native_path, &native)?;
+                let mask_path = diffs.join(format!("{name}_gold_diff.png"));
+                save_image(&mask_path, &mask)?;
+                outcome.engine_frame = Some(engine_path);
+                outcome.native_frame = Some(native_path);
+                outcome.mask = Some(mask_path);
+                outcome.best_run = best_run_diff(&goldens, name, &engine);
+                if score.verdict != Verdict::Pass {
+                    outcome.probe = layout_probe(&engine, &native);
+                }
+                if options.masks {
+                    outcome.clusters = diff_clusters(&mask);
+                    if !masks.is_empty() {
+                        outcome.masked = Some(
+                            mask.enumerate_pixels()
+                                .filter(|&(x, y, p)| {
+                                    p.0 == golden_support::MISS_COLOR && is_masked(masks, x, y)
+                                })
+                                .count(),
+                        );
+                    }
+                }
+                outcome.result = Ok(score);
+            }
+            None => save_image(&engine_path, actual)?,
         }
         outcomes.push(outcome);
     }
     Ok(TargetRun::Done(outcomes, Box::new(replayed)))
+}
+
+/// The frame whose repeat captures give the checkpoint's volatile pixels: the goldens' own
+/// `NAME.png`, which is the golden itself unless `--native-dir` points the native side elsewhere.
+fn reference_frame(
+    goldens: &Path,
+    name: &str,
+    fallback: &image::RgbaImage,
+) -> Step<image::RgbaImage> {
+    let path = goldens.join(format!("{name}.png"));
+    if path.is_file() {
+        Ok(image::open(&path)
+            .map_err(|error| format!("{}: {error}", path.display()))?
+            .to_rgba8())
+    } else {
+        Ok(fallback.clone())
+    }
+}
+
+/// The single-frame similarity of a burst checkpoint: the engine frame at the plan tick against the
+/// burst's last frame (`NAME.png`), as the checkpoint was scored before bursts. `None` when that
+/// frame is missing or cannot be compared.
+fn last_frame_similarity(
+    goldens: &Path,
+    golden_path: &Path,
+    name: &str,
+    actual: &image::RgbaImage,
+) -> Option<f64> {
+    let golden = image::open(golden_path).ok()?.to_rgba8();
+    let reference = reference_frame(goldens, name, &golden).ok()?;
+    let volatile = volatile_mask(&reference, &native_runs(goldens, name));
+    score_with(actual, &golden, &volatile)
+        .ok()
+        .map(|(score, _)| score.similarity)
 }
 
 /// Lists the pixel clusters of checkpoint `name` per native run: the engine against
@@ -1814,8 +2267,8 @@ fn split_run_dependent(mismatches: &[String]) -> (Vec<&str>, Vec<&str>) {
 
 fn print_outcomes(outcomes: &[Outcome]) {
     println!(
-        "{:<9} {:<28} {:<10} {:>10} {:>8} {:>8}  verdict",
-        "target", "checkpoint", "class", "similarity", "exact", "judged"
+        "{:<9} {:<28} {:<10} {:>10} {:>8} {:>8} {:>7} {:>10}  verdict",
+        "target", "checkpoint", "class", "similarity", "exact", "judged", "offset", "last frame"
     );
     for o in outcomes {
         let (similarity, exact, judged) = match &o.result {
@@ -1826,20 +2279,61 @@ fn print_outcomes(outcomes: &[Outcome]) {
             ),
             Err(_) => ("-".to_owned(), "-".to_owned(), "-".to_owned()),
         };
+        let offset = o
+            .burst
+            .as_ref()
+            .map_or_else(|| "-".to_owned(), |b| format!("{:+}", b.tick_offset));
+        let last_frame = o
+            .last_frame_similarity
+            .map_or_else(|| "-".to_owned(), |s| format!("{s:.2}"));
+        let suspect = if o.burst.as_ref().is_some_and(|b| b.timing_suspect) {
+            "  TIMING SUSPECT"
+        } else {
+            ""
+        };
         println!(
-            "{:<9} {:<28} {:<10} {:>10} {:>8} {:>8}  {}{}",
+            "{:<9} {:<28} {:<10} {:>10} {:>8} {:>8} {:>7} {:>10}  {}{}{}",
             o.target,
             o.name,
             o.class.label(),
             similarity,
             exact,
             judged,
+            offset,
+            last_frame,
             o.verdict().to_uppercase(),
+            suspect,
             o.mask
                 .as_ref()
+                .filter(|_| !o.scored(Verdict::Pass))
                 .map_or(String::new(), |m| format!("  mask {}", m.display()))
         );
         println!("{:<9} {:<28} engine at {}", "", "", o.engine_at);
+        if let Some(b) = &o.burst {
+            let expected = match (b.expected_tick, b.sync_residual) {
+                (Some(tick), Some(residual)) => {
+                    format!(", counter expects tick {tick} (residual {residual:+})")
+                }
+                _ => String::new(),
+            };
+            let counter = b
+                .counter
+                .map_or_else(String::new, |c| format!(", counter {c}"));
+            println!(
+                "{:<9} {:<28} burst: best tick {} (window {}..{}){expected}; native frame present {}{counter}; \
+                 {} native / {} distinct, {} engine ticks / {} distinct",
+                "",
+                "",
+                b.best_tick,
+                b.window.0,
+                b.window.1,
+                b.present,
+                b.native_frames,
+                b.distinct_native,
+                b.engine_ticks,
+                b.distinct_engine
+            );
+        }
         if let Err(why) = &o.result {
             println!("{:<9} {:<28} cannot compare: {why}", "", "");
             continue;
@@ -1865,6 +2359,33 @@ fn print_outcomes(outcomes: &[Outcome]) {
     }
 }
 
+/// `--plan-only`: the tick plan of every target's script, no game needed.
+fn print_plans(options: &Options) -> ExitCode {
+    for alias in &options.targets {
+        let path = options
+            .script
+            .clone()
+            .unwrap_or_else(|| Path::new(SCRIPTS_DIR).join(format!("{alias}.toml")));
+        let script = std::fs::read_to_string(&path)
+            .map_err(|error| error.to_string())
+            .and_then(|text| parse_script(&text));
+        match script {
+            Ok(mut script) => {
+                script.captured_with = Some(options.captured_with.unwrap_or(CaptureMethod::Hook));
+                println!("[{alias}]");
+                for (tick, row) in plan_rows(&script) {
+                    println!("{tick:>7}  {row}");
+                }
+            }
+            Err(why) => {
+                eprintln!("{}: {why}", path.display());
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    ExitCode::SUCCESS
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let options = match parse_options(&args) {
@@ -1874,6 +2395,9 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if options.plan_only {
+        return print_plans(&options);
+    }
     let mut outcomes = Vec::new();
     let mut errors = 0;
     let mut oracle_failures = 0;
@@ -2191,7 +2715,300 @@ mod tests {
             best_run: None,
             probe: None,
             clusters: Vec::new(),
+            burst: None,
+            last_frame_similarity: None,
+            engine_frame: None,
+            native_frame: None,
         }
+    }
+
+    // ---- bursts ----
+
+    /// A scratch folder that goes away with the test.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(test: &str) -> Self {
+            let path =
+                std::env::temp_dir().join(format!("golden_compare_{test}_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A black 32 x 32 frame with the white 4 x 4 block number `mark`.
+    fn marked(mark: u32) -> image::RgbaImage {
+        let mut image = image::RgbaImage::from_pixel(32, 32, image::Rgba([0, 0, 0, 255]));
+        for y in (mark / 8) * 4..(mark / 8) * 4 + 4 {
+            for x in (mark % 8) * 4..(mark % 8) * 4 + 4 {
+                image.put_pixel(x, y, image::Rgba([255, 255, 255, 255]));
+            }
+        }
+        image
+    }
+
+    /// Writes a checkpoint's native side under `root`: `NAME.png` (the last frame) and a burst of
+    /// frames showing `marks`, counters `first_counter..`, `window_ms` long.
+    fn write_burst(
+        root: &Path,
+        name: &str,
+        marks: &[u32],
+        first_counter: Option<i64>,
+        window_ms: u32,
+    ) {
+        let dir = root.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut rows = Vec::new();
+        for (i, &mark) in marks.iter().enumerate() {
+            let present = 100 + i as u64;
+            marked(mark)
+                .save(dir.join(format!("frame_{present:06}.png")))
+                .unwrap();
+            let counter = first_counter.map_or("null".to_owned(), |c| (c + i as i64).to_string());
+            rows.push(format!("[{present}, {}, {counter}]", 1_000 + 33 * i as u64));
+        }
+        std::fs::write(
+            dir.join("burst.json"),
+            format!(
+                "{{\"window_ms\": {window_ms}, \"frames\": [{}]}}",
+                rows.join(", ")
+            ),
+        )
+        .unwrap();
+        marked(marks[marks.len() - 1])
+            .save(root.join(format!("{name}.png")))
+            .unwrap();
+    }
+
+    fn script_of(text: &str) -> Script {
+        parse_script(text).unwrap()
+    }
+
+    #[test]
+    fn the_checkpoint_ticks_are_the_plan_rows_checkpoints() {
+        let script = script_of(
+            "native_ups = 45.0\ngrab_ms = 90\nhook_grab_ms = 3\ntap_hold_ms = 100\n[[step]]\nwait_ms = 1000\n\
+             [[step]]\ncheckpoint = \"a\"\n[[step]]\ntap = \"z\"\n[[step]]\nwait_ms = 3000\n[[step]]\ncheckpoint = \"b\"\n",
+        );
+        let from_rows: Vec<u64> = plan_rows(&script)
+            .iter()
+            .filter(|(_, row)| row.starts_with("checkpoint"))
+            .map(|&(tick, _)| u64::from(tick))
+            .collect();
+        assert_eq!(checkpoint_ticks(&script), from_rows);
+        assert_eq!(from_rows.len(), 2);
+    }
+
+    #[test]
+    fn a_window_spans_the_burst_before_the_plan_tick_and_the_slack_each_side() {
+        let scratch = Scratch::new("window");
+        write_burst(&scratch.0, "a", &[1, 2], None, 3000);
+        let script = script_of(
+            "native_ups = 45.0\n[[step]]\nwait_ms = 5000\n[[step]]\ncheckpoint = \"a\"\n[[step]]\ncheckpoint = \"nope\"\n",
+        );
+        let collector = Collector::plan(&script, &scratch.0, &scratch.0, 45);
+        // 5000 ms at 45 Hz is tick 225; 3000 ms is 135 ticks; a burst-less checkpoint has no window.
+        let window = &collector.windows[0];
+        assert_eq!(
+            (window.t_c, window.lo, window.hi),
+            (225, 225 - 135 - 45, 225 + 45)
+        );
+        assert_eq!(collector.windows.len(), 1);
+        assert!(
+            !collector.wants(window.lo - 1)
+                && collector.wants(window.lo)
+                && collector.wants(window.hi)
+        );
+        assert!(!collector.wants(window.hi + 1));
+        // The window never starts before the first tick.
+        let early = Collector::plan(
+            &script_of("[[step]]\nwait_ms = 100\n[[step]]\ncheckpoint = \"a\"\n"),
+            &scratch.0,
+            &scratch.0,
+            45,
+        );
+        assert_eq!(early.windows[0].lo, 0);
+    }
+
+    /// Feeds frames showing `shown(tick)` for every tick of every window, as the replay does.
+    fn replay_marks(collector: &mut Collector, last_tick: u64, shown: impl Fn(u64) -> u32) {
+        for tick in 0..=last_tick {
+            if collector.wants(tick) {
+                collector.record(tick, &std::sync::Arc::new(marked(shown(tick))));
+            }
+        }
+        collector.finish();
+    }
+
+    #[test]
+    fn a_checkpoint_is_scored_by_its_best_pair_and_reports_where_the_counters_say_it_should_be() {
+        let scratch = Scratch::new("pair");
+        // Native frames show marks 20..26 at counters 500..506; the last frame (mark 25) is the checkpoint.
+        write_burst(&scratch.0, "a", &[20, 21, 22, 23, 24, 25], Some(500), 100);
+        let script = script_of(
+            "native_ups = 60.0\n[[step]]\nwait_ms = 1000\n[[step]]\ncheckpoint = \"a\"\n",
+        );
+        let mut collector = Collector::plan(&script, &scratch.0, &scratch.0, 10);
+        // The engine reaches the scene 8 ticks late: tick t shows mark t - 43, so mark 25 is at tick 68
+        // instead of the plan tick 60, and the whole burst (marks 20..25) plays at ticks 63..68.
+        replay_marks(&mut collector, 80, |tick| {
+            u32::try_from(tick.saturating_sub(43)).unwrap()
+        });
+        let found = collector.results[0].take().unwrap().unwrap();
+        let report = &found.report;
+        // Six pairs match exactly (tick 63 with the first native frame ... tick 68 with the last): the
+        // one nearest the plan tick wins, tick 63 against the first frame (present 100, counter 500).
+        assert_eq!((report.best_tick, report.tick_offset), (63, 3));
+        assert_eq!((report.present, report.counter), (100, Some(500)));
+        // The counters put that first frame at 60 - (505 - 500) = 55: the engine is 8 ticks late.
+        assert_eq!(
+            (report.expected_tick, report.sync_residual),
+            (Some(55), Some(8))
+        );
+        assert_eq!((report.native_frames, report.distinct_native), (6, 6));
+        assert!(
+            !report.timing_suspect,
+            "3 ticks is within half of the slack"
+        );
+        assert_eq!(
+            (found.score.misses, found.score.verdict),
+            (0, Verdict::Pass)
+        );
+        assert_eq!(found.engine, marked(20));
+        assert_eq!(found.native, marked(20));
+    }
+
+    #[test]
+    fn a_match_farther_than_half_the_slack_from_the_plan_tick_is_flagged() {
+        let scratch = Scratch::new("suspect");
+        write_burst(&scratch.0, "a", &[10, 11], None, 100);
+        let script = script_of(
+            "native_ups = 60.0\n[[step]]\nwait_ms = 1000\n[[step]]\ncheckpoint = \"a\"\n",
+        );
+        let mut collector = Collector::plan(&script, &scratch.0, &scratch.0, 10);
+        // Mark 11 first shows at tick 66, six ticks from the plan tick 60: more than half of 10.
+        replay_marks(&mut collector, 80, |tick| if tick >= 66 { 11 } else { 3 });
+        let found = collector.results[0].take().unwrap().unwrap();
+        assert_eq!(found.report.tick_offset, 6);
+        assert!(found.report.timing_suspect);
+        // A burst without counters has no expectation to compare with.
+        assert_eq!(
+            (found.report.expected_tick, found.report.sync_residual),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn a_static_checkpoint_matches_at_offset_zero_and_a_missing_window_is_an_error() {
+        let scratch = Scratch::new("static");
+        write_burst(&scratch.0, "a", &[7, 7, 7], Some(1), 100);
+        let script = script_of(
+            "native_ups = 60.0\n[[step]]\nwait_ms = 1000\n[[step]]\ncheckpoint = \"a\"\n",
+        );
+        let mut collector = Collector::plan(&script, &scratch.0, &scratch.0, 20);
+        replay_marks(&mut collector, 100, |_| 7);
+        let found = collector.results[0].take().unwrap().unwrap();
+        assert_eq!(
+            (
+                found.report.tick_offset,
+                found.report.distinct_native,
+                found.report.distinct_engine
+            ),
+            (0, 1, 1)
+        );
+        assert_eq!(found.score.similarity, 100.0);
+        // The replay stopped before the window opened: nothing to score.
+        let mut never = Collector::plan(&script, &scratch.0, &scratch.0, 20);
+        never.finish();
+        assert!(never.results[0].take().unwrap().is_err());
+    }
+
+    #[test]
+    fn a_checkpoint_without_a_burst_has_no_result_and_keeps_the_single_frame_rule() {
+        let scratch = Scratch::new("plain");
+        marked(1).save(scratch.0.join("a.png")).unwrap();
+        let script = script_of("[[step]]\nwait_ms = 1000\n[[step]]\ncheckpoint = \"a\"\n");
+        let mut collector = Collector::plan(&script, &scratch.0, &scratch.0, 45);
+        assert!(collector.windows.is_empty() && !collector.wants(60));
+        collector.finish();
+        assert!(collector.results[0].is_none());
+        // Its number is the plain score of the engine frame at the plan tick.
+        let golden = image::open(scratch.0.join("a.png")).unwrap().to_rgba8();
+        let volatile = volatile_mask(&golden, &[]);
+        let (burstless, _) = score_with(&marked(2), &golden, &volatile).unwrap();
+        let (today, _) = golden_support::score(&marked(2), &golden, &[]).unwrap();
+        assert_eq!(burstless, today);
+    }
+
+    #[test]
+    fn the_results_file_keeps_its_old_fields_and_adds_the_burst_ones() {
+        let mut found = scored("sample", "01_title", 98.5);
+        found.last_frame_similarity = Some(93.25);
+        found.burst = Some(BurstReport {
+            best_tick: 244,
+            tick_offset: -3,
+            expected_tick: Some(270),
+            sync_residual: Some(-26),
+            present: 254,
+            counter: Some(303),
+            native_frames: 90,
+            distinct_native: 56,
+            engine_ticks: 226,
+            distinct_engine: 116,
+            window: (90, 315),
+            timing_suspect: true,
+        });
+        found.mask = Some(PathBuf::from("renders/diff/01_title_gold_diff.png"));
+        let text = results_json(&[found, scored("sample", "02", 97.0)]);
+        let first = text.lines().nth(1).unwrap();
+        assert!(first.starts_with("{\"target\":\"sample\",\"name\":\"01_title\",\"similarity\":98.50,\"exact_similarity\":98.50,\"judged_percent\":100.0,\"verdict\":\"pass\""), "{first}");
+        for field in [
+            "\"burst\":true",
+            "\"last_frame_similarity\":93.25",
+            "\"best_tick\":244",
+            "\"tick_offset\":-3",
+            "\"expected_tick\":270",
+            "\"sync_residual\":-26",
+            "\"native_present\":254",
+            "\"native_counter\":303",
+            "\"native_frames\":90",
+            "\"distinct_native_frames\":56",
+            "\"engine_ticks\":226",
+            "\"distinct_engine_frames\":116",
+            "\"timing_suspect\":true",
+            "\"diff\":\"renders/diff/01_title_gold_diff.png\"",
+        ] {
+            assert!(first.contains(field), "{field} missing from {first}");
+        }
+        assert!(text.lines().nth(2).unwrap().contains("\"burst\":false"));
+        // The old reader still finds the old numbers, not the new similarity-named field.
+        assert_eq!(
+            baseline(&text),
+            [
+                ("sample".to_owned(), "01_title".to_owned(), 98.5),
+                ("sample".to_owned(), "02".to_owned(), 97.0)
+            ]
+        );
+    }
+
+    #[test]
+    fn the_options_take_a_native_folder_and_a_tick_slack() {
+        let args = |list: &[&str]| list.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>();
+        let plain = parse_options(&args(&[])).unwrap();
+        assert_eq!((plain.tick_slack, plain.native_dir), (45, None));
+        let set = parse_options(&args(&["--native-dir", "x/y", "--tick-slack", "12"])).unwrap();
+        assert_eq!(
+            (set.tick_slack, set.native_dir),
+            (12, Some(PathBuf::from("x/y")))
+        );
+        assert!(parse_options(&args(&["--tick-slack", "many"])).is_err());
     }
 
     #[test]

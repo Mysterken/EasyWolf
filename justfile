@@ -143,9 +143,9 @@ web-mayoroba PORT="8080": (web-serve PORT "mayoroba")
 golden-capture TARGET SCRIPT="" *EXTRA="":
     python3 tools/golden_capture.py capture {{TARGET}} {{ if SCRIPT == "" { TARGET } else { SCRIPT } }} {{EXTRA}}
 
-# Score the engine's headless replay against the captured gold masters of every reference game: one similarity per checkpoint (pass at 98.0 %, volatile native pixels and glyph rasterisation excepted); exits 0 unless a checkpoint cannot be compared or the oracle fails. EXTRA: --strict (exit 1 on any fail), --against PATH (fail on a drop over 0.5 point), --target, --masks (skips targets without .targets/ games or goldens). Also refreshes the parity atlas data from the same results
+# Score the engine's headless replay against the captured gold masters of every reference game: one similarity per checkpoint (pass at 98.0 %, volatile native pixels and glyph rasterisation excepted); exits 0 unless a checkpoint cannot be compared or the oracle fails. EXTRA: --strict (exit 1 on any fail), --against PATH (fail on a drop over 0.5 point), --target, --masks (lists each diff's pixel clusters), --tick-slack N and --native-dir DIR (score a scratch burst folder, renders go to renders/scratch). A checkpoint whose golden has a burst (NAME/burst.json) is scored as the best pair of engine frame and native frame; the diff of the scored pair is written for every checkpoint. Skips targets without .targets/ games or goldens. Also refreshes the parity atlas data from the same results
 golden-all *EXTRA:
-    cargo run -p wolf-host --example golden_compare -- --masks --json .targets/golden_latest.json {{EXTRA}}; status=$?; python3 tools/generate_parity_manifest.py; exit $status
+    cargo run -p wolf-host --example golden_compare -- --json .targets/golden_latest.json {{EXTRA}}; status=$?; python3 tools/generate_parity_manifest.py; exit $status
 
 # Package a game into a self-contained standalone desktop release (TARGET: sample, mf, v3, mayoroba)
 package TARGET="sample" OUT="dist":
