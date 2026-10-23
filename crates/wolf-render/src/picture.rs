@@ -26,13 +26,13 @@
 use std::collections::HashMap;
 
 use wolf_core::picture::{
-    Anchor, BlendMode, Corners, FULL_PERCENT, Picture, PictureSource, Pictures,
+    Anchor, BlendMode, Corners, FULL_PERCENT, Picture, PictureLook, PictureSource, Pictures,
 };
 use wolf_core::text_codes::{ExpandedText, InlineImage};
 
 use crate::color::Color;
 use crate::dialog::WindowSkin;
-use crate::font_engine::FontEngine;
+use crate::font_engine::{FontEngine, GlyphPaint};
 use crate::framebuffer::FrameBuffer;
 use crate::text_layout::{TextLayout, layout_with_images, layout_with_images_scaled};
 use crate::texture::{Rect, Texture};
@@ -437,6 +437,15 @@ pub fn draw_picture_scaled(
                 draw_window(dest, texture, (left, top), size, (paint, scale));
             }
         }
+        PictureSource::Text(text) if scale > 1 => {
+            draw_logical_text(
+                dest,
+                (fonts, images, text),
+                (picture, look),
+                (x, y),
+                (paint, scale),
+            );
+        }
         PictureSource::Text(text) => {
             let laid_out =
                 layout_with_images_scaled(fonts, text, |image| image_size(images, image), scale);
@@ -453,7 +462,7 @@ pub fn draw_picture_scaled(
                 };
                 draw_rotated(
                     dest,
-                    &text_texture(&laid_out, fonts, images),
+                    &text_texture(&laid_out, fonts, images, false),
                     Rect::new(0, 0, w, h),
                     turn,
                     paint,
@@ -470,7 +479,7 @@ pub fn draw_picture_scaled(
                     let (dx, dy) = picture
                         .anchor
                         .top_left_offset(to_i32(size.0), to_i32(size.1));
-                    let texture = text_texture(&laid_out, fonts, images);
+                    let texture = text_texture(&laid_out, fonts, images, false);
                     draw_scaled(
                         dest,
                         &texture,
@@ -490,7 +499,7 @@ pub fn draw_picture_scaled(
                 fonts,
                 images,
                 (at_x + dx, at_y + dy),
-                paint,
+                (paint, false),
             );
         }
     }
@@ -536,14 +545,15 @@ pub fn text_size(
 /// Draws the glyphs, rubies, icons and images of `laid_out` with the text's
 /// top-left at `(x, y)`. Icons and images keep their colors; the picture's
 /// opacity, tint and blend apply to them as to its images. Rubies take the
-/// text's color, as `\c` colors are not drawn in pictures either.
+/// text's color, as `\c` colors are not drawn in pictures either. With
+/// `one_bit` every glyph is drawn without smoothing, whatever its `\A`.
 fn draw_text_box(
     dest: &mut FrameBuffer,
     laid_out: &TextLayout,
     fonts: &FontEngine,
     images: &InlineImages,
     (x, y): (i32, i32),
-    paint: Paint,
+    (paint, one_bit): (Paint, bool),
 ) {
     for icon in &laid_out.images {
         if let Some(texture) = images.get(&icon.image) {
@@ -575,21 +585,92 @@ fn draw_text_box(
                 ..paint.tinted(skin.text_color(glyph.style.font_color))
             }
         };
-        let paint = fonts.paint_for(&glyph.style, face);
+        let paint = GlyphPaint {
+            smooth: !one_bit && glyph.style.smooth,
+            ..fonts.paint_for(&glyph.style, face)
+        };
         fonts.draw_glyph_painted(dest, at, glyph.font, glyph.c, glyph.size, &paint);
     }
     for ruby in &laid_out.rubies {
         for (c, gx, gy) in ruby.glyphs() {
             let at = (x.saturating_add(gx), y.saturating_add(gy));
-            fonts.draw_glyph(dest, at, ruby.font, c, ruby.size, color);
+            let paint = GlyphPaint {
+                smooth: !one_bit,
+                shadow: fonts.text_shadow().then_some(Color::BLACK),
+                ..GlyphPaint::new(color)
+            };
+            fonts.draw_glyph_painted(dest, at, ruby.font, c, ruby.size, &paint);
         }
     }
+}
+
+/// Draws a text picture on the logical layer:
+/// Game.exe's picture text is laid out and rasterised at the logical screen's
+/// size (font size and shadow at logical size, one bit per pixel), and that
+/// layer is enlarged `scale` times, nearest, with the scene. `(x, y)` is the
+/// picture's logical position; the box, its anchor and zoom are all worked
+/// out in logical pixels first.
+fn draw_logical_text(
+    dest: &mut FrameBuffer,
+    (fonts, images, text): (&FontEngine, &InlineImages, &ExpandedText),
+    (picture, look): (&Picture, &PictureLook),
+    (x, y): (i32, i32),
+    (paint, scale): (Paint, u32),
+) {
+    let laid_out = layout_with_images(fonts, text, |image| image_size(images, image));
+    let (w, h) = (laid_out.width, laid_out.height);
+    if w == 0 || h == 0 {
+        return;
+    }
+    let texture = text_texture(&laid_out, fonts, images, true);
+    let whole = Rect::new(0, 0, w, h);
+    let factor = to_i32(scale);
+    let grow = |(px, py): (i32, i32)| (px.saturating_mul(factor), py.saturating_mul(factor));
+    let zoomed = (look.zoom_width, look.zoom_height);
+    if look.angle % FULL_TURN != 0 {
+        let percent = |percent: i32| f64::from(percent.max(0)) * 0.01 * f64::from(scale);
+        let turn = Rotation {
+            pivot: grow(rotation_pivot(picture.anchor, (x, y), (w, h), zoomed)),
+            scale: (percent(zoomed.0), percent(zoomed.1)),
+            angle: look.angle,
+        };
+        draw_rotated(dest, &texture, whole, turn, paint);
+        return;
+    }
+    let part = |size: u32, percent: i32| {
+        let scaled = i64::from(size) * i64::from(percent.max(0)) / 100;
+        u32::try_from(scaled).unwrap_or(0)
+    };
+    let size = (part(w, zoomed.0), part(h, zoomed.1));
+    if size.0 == 0 || size.1 == 0 {
+        return;
+    }
+    let (dx, dy) = grow(
+        picture
+            .anchor
+            .top_left_offset(to_i32(size.0), to_i32(size.1)),
+    );
+    let (at_x, at_y) = grow((x, y));
+    draw_scaled(
+        dest,
+        &texture,
+        whole,
+        at_x.saturating_add(dx),
+        at_y.saturating_add(dy),
+        (size.0.saturating_mul(scale), size.1.saturating_mul(scale)),
+        paint,
+    );
 }
 
 /// The glyphs of `laid_out` in white on a transparent image its size, for
 /// turning (`pictures.md` §12): tint, opacity and blend apply when it is
 /// drawn.
-fn text_texture(laid_out: &TextLayout, fonts: &FontEngine, images: &InlineImages) -> Texture {
+fn text_texture(
+    laid_out: &TextLayout,
+    fonts: &FontEngine,
+    images: &InlineImages,
+    one_bit: bool,
+) -> Texture {
     let mut canvas = FrameBuffer::new(laid_out.width, laid_out.height);
     canvas.clear(Color::TRANSPARENT);
     let paint = Paint {
@@ -598,7 +679,14 @@ fn text_texture(laid_out: &TextLayout, fonts: &FontEngine, images: &InlineImages
         tint: [0; 3],
         blend: BlendMode::Normal,
     };
-    draw_text_box(&mut canvas, laid_out, fonts, images, (0, 0), paint);
+    draw_text_box(
+        &mut canvas,
+        laid_out,
+        fonts,
+        images,
+        (0, 0),
+        (paint, one_bit),
+    );
     Texture {
         width: canvas.width,
         height: canvas.height,
@@ -2638,9 +2726,9 @@ mod tests {
     }
 
     #[test]
-    fn scaled_text_pictures_are_laid_out_at_presentation_size() {
+    fn scaled_text_pictures_are_enlarged_from_the_logical_layer() {
         // "I" at (2, 1): its cell is 8 x 8 at scale 1 and 16 x 16 at (4, 2)
-        // at scale 2, drawn glyph by glyph there, not enlarged afterwards.
+        // at scale 2.
         let mut pictures = Pictures::new();
         let text = expand("I", |_, _| None);
         show(&mut pictures, 1, PictureSource::Text(text), at(2, 1));
@@ -2665,6 +2753,53 @@ mod tests {
         assert!(x2.0 >= 4 && x2.1 < 20 && y2.0 >= 2 && y2.1 < 18);
         assert!(x2.1 - x2.0 > x1.1 - x1.0, "wider glyph, not just moved");
         assert!(y2.1 - y2.0 > y1.1 - y1.0, "taller glyph, not just moved");
+    }
+
+    #[test]
+    fn scaled_picture_text_is_one_bit_with_a_logical_shadow() {
+        // Picture text is rasterised on the logical layer and the layer
+        // enlarged nearest: every logical pixel of the face and of a 1-pixel
+        // shadow is a 2 x 2 block at scale 2 (the save menu's text natively
+        // shows 2 x 2 blocks with a 2-pixel shadow).
+        let mut fonts = bitmap();
+        fonts.set_shadow_variable(1);
+        let mut pictures = Pictures::new();
+        let text = expand("I", |_, _| None);
+        show(&mut pictures, 1, PictureSource::Text(text), at(2, 1));
+        let mut fb = FrameBuffer::new(32, 32);
+        fb.clear(Color::RED);
+        render_pictures_scaled(
+            &mut fb,
+            &fonts,
+            &pictures,
+            &HashMap::new(),
+            &HashMap::new(),
+            (0, 0),
+            2,
+        );
+        let at = |x: u32, y: u32| fb.get_pixel(x, y).unwrap();
+        let mut faces = 0;
+        let mut shadows = 0;
+        for y in 0..32 {
+            for x in 0..32 {
+                let color = at(x, y);
+                assert!(
+                    [PICTURE_TEXT, Color::BLACK, Color::RED].contains(&color),
+                    "no partial coverage at ({x}, {y}): {color:?}"
+                );
+                // Every pixel equals its block's top-left one.
+                assert_eq!(color, at(x - x % 2, y - y % 2), "2 x 2 block at ({x}, {y})");
+                faces += u32::from(color == PICTURE_TEXT);
+                shadows += u32::from(color == Color::BLACK);
+            }
+        }
+        assert!(faces > 0 && shadows > 0, "{faces} face, {shadows} shadow");
+        // 'I' lights columns 1..=4 of the logical cell's top row: its face
+        // spans x 6..14 at scale 2, and the shadow lies 2 pixels to the
+        // right and below it.
+        assert_eq!(at(6, 2), PICTURE_TEXT);
+        assert_eq!(at(15, 4), Color::BLACK);
+        assert_eq!(at(15, 3), Color::RED, "not 1 pixel down at scale 2");
     }
 
     #[test]
