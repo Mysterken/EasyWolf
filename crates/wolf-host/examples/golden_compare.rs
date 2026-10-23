@@ -253,6 +253,9 @@ struct Options {
     print_plan: bool,
     /// Lists the pictures on screen at each checkpoint (diagnosing a blank frame).
     pictures: bool,
+    /// Writes the diff mask of every differing checkpoint, passing ones too,
+    /// and lists the bounding boxes of its red clusters.
+    masks: bool,
     /// Ticks run after the first picture before the script's clock starts
     /// (default `NATIVE_SYNC_LAG_TICKS`; the flag probes other offsets).
     pre_ticks: u32,
@@ -265,6 +268,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         goldens: None,
         print_plan: false,
         pictures: false,
+        masks: false,
         pre_ticks: NATIVE_SYNC_LAG_TICKS,
     };
     let mut args = args.iter();
@@ -280,6 +284,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
             "--goldens" => options.goldens = Some(PathBuf::from(value("--goldens")?)),
             "--print-plan" => options.print_plan = true,
             "--pictures" => options.pictures = true,
+            "--masks" => options.masks = true,
             "--pre-ticks" => {
                 options.pre_ticks = value("--pre-ticks")?
                     .parse()
@@ -338,6 +343,71 @@ struct Outcome {
     best_run: Option<usize>,
     /// Layout probe of the diff (only for diffs over budget).
     probe: Option<String>,
+    /// Bounding boxes of the diff's pixel clusters (`--masks`).
+    clusters: Vec<String>,
+}
+
+/// Side of the grid cells [`diff_clusters`] groups the differing pixels by.
+const CLUSTER_CELL: u32 = 8;
+
+/// The differing (red) pixels of `mask` grouped into clusters of touching
+/// [`CLUSTER_CELL`]-sized cells: `N px in (x0,y0)-(x1,y1)` per cluster, the
+/// largest first.
+fn diff_clusters(mask: &image::RgbaImage) -> Vec<String> {
+    let is_diff = |x: u32, y: u32| mask.get_pixel(x, y).0 == [255, 0, 0, 255];
+    let (cols, rows) = (
+        mask.width().div_ceil(CLUSTER_CELL),
+        mask.height().div_ceil(CLUSTER_CELL),
+    );
+    let index = |cx: u32, cy: u32| (cy * cols + cx) as usize;
+    let mut counts = vec![0usize; (cols * rows) as usize];
+    for (x, y, _) in mask.enumerate_pixels().filter(|&(x, y, _)| is_diff(x, y)) {
+        counts[index(x / CLUSTER_CELL, y / CLUSTER_CELL)] += 1;
+    }
+    let mut seen = vec![false; counts.len()];
+    let mut clusters = Vec::new();
+    for (start_y, start_x) in (0..rows).flat_map(|y| (0..cols).map(move |x| (y, x))) {
+        if counts[index(start_x, start_y)] == 0 || seen[index(start_x, start_y)] {
+            continue;
+        }
+        let (mut pixels, mut min, mut max) = (0, (u32::MAX, u32::MAX), (0, 0));
+        let mut stack = vec![(start_x, start_y)];
+        seen[index(start_x, start_y)] = true;
+        while let Some((cx, cy)) = stack.pop() {
+            pixels += counts[index(cx, cy)];
+            min = (min.0.min(cx), min.1.min(cy));
+            max = (max.0.max(cx), max.1.max(cy));
+            for (nx, ny) in (cy.saturating_sub(1)..=(cy + 1).min(rows - 1)).flat_map(|ny| {
+                (cx.saturating_sub(1)..=(cx + 1).min(cols - 1)).map(move |nx| (nx, ny))
+            }) {
+                if counts[index(nx, ny)] > 0 && !seen[index(nx, ny)] {
+                    seen[index(nx, ny)] = true;
+                    stack.push((nx, ny));
+                }
+            }
+        }
+        // Tight pixel bounds of the cluster's cells.
+        let (x0, y0) = (min.0 * CLUSTER_CELL, min.1 * CLUSTER_CELL);
+        let (x1, y1) = (
+            ((max.0 + 1) * CLUSTER_CELL).min(mask.width()),
+            ((max.1 + 1) * CLUSTER_CELL).min(mask.height()),
+        );
+        let bounds = (x0..x1)
+            .flat_map(|x| (y0..y1).map(move |y| (x, y)))
+            .filter(|&(x, y)| is_diff(x, y))
+            .fold((u32::MAX, u32::MAX, 0, 0), |b, (x, y)| {
+                (b.0.min(x), b.1.min(y), b.2.max(x), b.3.max(y))
+            });
+        clusters.push((
+            pixels,
+            format!(
+                "{pixels} px in ({},{})-({},{})",
+                bounds.0, bounds.1, bounds.2, bounds.3
+            ),
+        ));
+    }
+    clusters.sort_by_key(|cluster| std::cmp::Reverse(cluster.0));
+    clusters.into_iter().map(|(_, text)| text).collect()
 }
 
 /// The `max_px` jitter the capture driver measured for each checkpoint
@@ -495,6 +565,9 @@ fn boot(data_dir: &Path) -> EngineHost {
     host.set_audio(Box::new(audio));
     host.use_system_fonts();
     host.use_high_res_ui();
+    // Game.exe walks in the unit of Game.dat's settings byte 8; the
+    // whole-tile default would put a half-tile start on the wrong rows.
+    host.use_game_step_unit();
     host
 }
 
@@ -551,14 +624,16 @@ fn replay(data_dir: &Path, goldens: &Path, script: &Script, options: &Options) -
             *ticks += 1;
             if list_pictures && host.player.position() != before {
                 println!(
-                    "  hero moved at tick {}: {:?} -> {:?} (map {}, busy {}, scope {:?}, forced route {})",
+                    "  hero moved at tick {}: {:?} -> {:?} (map {}, busy {}, scope {:?}, forced route {}, {:?} steps of {} unit(s))",
                     *ticks,
                     before,
                     host.player.position(),
                     host.events.map_id,
                     host.events.is_busy(),
                     host.events.interpreter.scope(),
-                    host.events.hero.has_forced_route()
+                    host.events.hero.has_forced_route(),
+                    host.events.step_unit,
+                    host.events.hero.step_units
                 );
             }
         }
@@ -747,6 +822,7 @@ fn run_target(alias: &str, options: &Options) -> Step<TargetRun> {
             engine_at: at.clone(),
             best_run: None,
             probe: None,
+            clusters: Vec::new(),
         };
         if golden_path.is_file() {
             let golden = image::open(&golden_path)
@@ -784,9 +860,14 @@ fn run_target(alias: &str, options: &Options) -> Step<TargetRun> {
                         probe.bbox.3
                     )
                 });
+            }
+            if outcome.verdict != Verdict::Pass || (options.masks && differing > 0) {
                 let path = diffs.join(format!("{name}_gold_diff.png"));
                 save_image(&path, &mask)?;
                 outcome.mask = Some(path);
+            }
+            if options.masks {
+                outcome.clusters = diff_clusters(&mask);
             }
         }
         outcomes.push(outcome);
@@ -885,6 +966,9 @@ fn print_outcomes(outcomes: &[Outcome]) {
         }
         if let Some(probe) = &o.probe {
             println!("{:<9} {:<28} {probe}", "", "");
+        }
+        for cluster in &o.clusters {
+            println!("{:<9} {:<28} cluster {cluster}", "", "");
         }
     }
 }
