@@ -400,6 +400,9 @@ pub struct ScreenScroll {
     /// read).
     anchor: Option<(i32, i32)>,
     motion: Option<ScrollMotion>,
+    /// Camera positions the camera variables wrote ([`CameraWrite`]), per
+    /// axis, not yet taken by a locked camera.
+    placed: [Option<i32>; 2],
 }
 
 impl ScreenScroll {
@@ -491,24 +494,135 @@ impl ScreenScroll {
         self.motion = Some(motion);
     }
 
+    /// Puts the camera at an absolute position on one axis (system variables
+    /// 104 / 105). While the screen is locked the position replaces
+    /// the pinned one (and the scroll's shift on that axis); otherwise the
+    /// hero-following code overwrites it from the next frame
+    /// ([`Self::begin_frame`]).
+    pub fn place_camera(&mut self, write: CameraWrite) {
+        match write {
+            CameraWrite::X(x) => self.placed[0] = Some(x),
+            CameraWrite::Y(y) => self.placed[1] = Some(y),
+        }
+    }
+
+    /// Starts a frame: a camera position written while the hero was being
+    /// followed does not outlast the frame. A locked one is kept until the
+    /// camera is next asked for.
+    pub fn begin_frame(&mut self) {
+        if !self.locked {
+            self.placed = [None; 2];
+        }
+    }
+
     /// The camera's top-left corner on the map for a hero-following camera
     /// at `followed`: shifted by the offset, or by it from where the lock
-    /// pinned the camera.
+    /// pinned the camera; a position the camera variables wrote replaces
+    /// it on its axis.
+    ///
+    /// A write on a locked screen cancels a timed scroll under way (the
+    /// other axis keeps the shift it had reached).
     pub fn camera(&mut self, followed: (f32, f32)) -> (f32, f32) {
         #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
         let (base, (dx, dy)) = {
             let base = if self.locked {
-                let (x, y) = *self
+                let anchor = self
                     .anchor
                     .get_or_insert((followed.0.round() as i32, followed.1.round() as i32));
-                (x as f32, y as f32)
+                if let Some(x) = self.placed[0].take() {
+                    anchor.0 = x;
+                    self.offset.0 = 0;
+                    self.motion = None;
+                }
+                if let Some(y) = self.placed[1].take() {
+                    anchor.1 = y;
+                    self.offset.1 = 0;
+                    self.motion = None;
+                }
+                (anchor.0 as f32, anchor.1 as f32)
             } else {
                 self.anchor = None;
                 followed
             };
             (base, (self.offset.0 as f32, self.offset.1 as f32))
         };
-        (base.0 + dx, base.1 + dy)
+        let mut camera = (base.0 + dx, base.1 + dy);
+        if !self.locked {
+            #[allow(clippy::cast_precision_loss)]
+            {
+                camera.0 = self.placed[0].map_or(camera.0, |x| x as f32);
+                camera.1 = self.placed[1].map_or(camera.1, |y| y as f32);
+            }
+        }
+        camera
+    }
+}
+
+/// A write to system variable 104 (camera X) or 105 (camera Y), already
+/// clamped by [`CameraSpace`], in pixels from the map's top-left corner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CameraWrite {
+    X(i32),
+    Y(i32),
+}
+
+/// What system variables 104 / 105 clamp and wrap their values by (a Wolf game ): the map and the screen
+/// in pixels, and the tile size. Everything 0 until the runner knows the
+/// map, which leaves a position as it is and a write at 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CameraSpace {
+    /// The map's size, `(W * ts, H * ts)`.
+    pub map: (i32, i32),
+    /// The screen's size in pixels.
+    pub screen: (i32, i32),
+    /// The tile size `ts`.
+    pub tile: i32,
+}
+
+impl CameraSpace {
+    /// A write to X: kept in `[0, map - screen]`, 0 when the map is
+    /// narrower than the screen.
+    pub fn clamp_x(&self, value: i32) -> i32 {
+        Self::clamp(value, self.map.0, self.screen.0, 0)
+    }
+
+    /// A write to Y: as X, but the limit is one more (`map - screen + 1`).
+    pub fn clamp_y(&self, value: i32) -> i32 {
+        Self::clamp(value, self.map.1, self.screen.1, 1)
+    }
+
+    fn clamp(value: i32, map: i32, screen: i32, extra: i32) -> i32 {
+        let high = i64::from(map) - i64::from(screen) + i64::from(extra);
+        let clamped = i64::from(value).max(0).min(high).max(0);
+        i32::try_from(clamped).unwrap_or(0)
+    }
+
+    /// What variable 104 reads for the camera at `x`: modulo the map's
+    /// width, less the width while above `(W - 10) * ts`.
+    pub fn wrap_x(&self, x: i32) -> i32 {
+        Self::wrap(
+            x,
+            self.map.0,
+            i64::from(self.map.0) - 10 * i64::from(self.tile),
+        )
+    }
+
+    /// What variable 105 reads for the camera at `y`: modulo the map's
+    /// height, less the height while above `(H - 1) * ts`.
+    pub fn wrap_y(&self, y: i32) -> i32 {
+        Self::wrap(y, self.map.1, i64::from(self.map.1) - i64::from(self.tile))
+    }
+
+    fn wrap(position: i32, span: i32, edge: i64) -> i32 {
+        if span <= 0 {
+            return position;
+        }
+        let span = i64::from(span);
+        let mut value = i64::from(position) % span;
+        if value > edge {
+            value -= (value - edge + span - 1) / span * span;
+        }
+        i32::try_from(value).unwrap_or(position)
     }
 }
 
@@ -565,6 +679,81 @@ mod tests {
                 scroll.offset()
             })
             .collect()
+    }
+
+    #[test]
+    fn a_placed_camera_lasts_a_frame_while_following_the_hero() {
+        let mut scroll = ScreenScroll::default();
+        scroll.place_camera(CameraWrite::X(50));
+        assert_eq!(scroll.camera((168.0, 128.0)), (50.0, 128.0));
+        assert_eq!(scroll.camera((170.0, 128.0)), (50.0, 128.0), "same frame");
+        scroll.begin_frame();
+        assert_eq!(scroll.camera((170.0, 128.0)), (170.0, 128.0));
+    }
+
+    #[test]
+    fn a_placed_camera_stays_while_the_screen_is_locked() {
+        let mut scroll = ScreenScroll::default();
+        scroll.lock();
+        scroll.place_camera(CameraWrite::X(50));
+        scroll.place_camera(CameraWrite::Y(30));
+        assert_eq!(scroll.camera((168.0, 128.0)), (50.0, 30.0));
+        scroll.begin_frame();
+        assert_eq!(scroll.camera((400.0, 200.0)), (50.0, 30.0), "pinned");
+        // A write on one axis leaves the other where it was.
+        scroll.place_camera(CameraWrite::X(49));
+        assert_eq!(scroll.camera((400.0, 200.0)), (49.0, 30.0));
+        // A lock written before the first look still pins the hero's axis.
+        let mut late = ScreenScroll::default();
+        late.lock();
+        late.place_camera(CameraWrite::X(7));
+        late.begin_frame();
+        assert_eq!(late.camera((168.0, 128.0)), (7.0, 128.0));
+    }
+
+    #[test]
+    fn a_placed_camera_replaces_the_scroll_offset_on_a_locked_axis() {
+        let mut scroll = ScreenScroll::default();
+        scroll.lock();
+        scroll.scroll_by(16, 8, SCROLL_INSTANT);
+        assert_eq!(scroll.camera((100.0, 100.0)), (116.0, 108.0));
+        scroll.place_camera(CameraWrite::X(40));
+        assert_eq!(scroll.camera((100.0, 100.0)), (40.0, 108.0));
+        assert_eq!(scroll.offset(), (0, 8));
+    }
+
+    #[test]
+    fn the_hero_takes_the_camera_back_after_an_unlock_or_a_return() {
+        for release in [ScreenScroll::unlock, |s: &mut ScreenScroll| {
+            s.return_to_hero(SCROLL_INSTANT);
+        }] {
+            let mut scroll = ScreenScroll::default();
+            scroll.lock();
+            scroll.place_camera(CameraWrite::X(50));
+            assert_eq!(scroll.camera((168.0, 128.0)), (50.0, 128.0));
+            release(&mut scroll);
+            scroll.begin_frame();
+            assert_eq!(scroll.camera((200.0, 128.0)), (200.0, 128.0));
+        }
+    }
+
+    #[test]
+    fn camera_space_clamps_and_wraps_per_axis() {
+        let space = CameraSpace {
+            map: (640, 480),
+            screen: (320, 240),
+            tile: 16,
+        };
+        assert_eq!((space.clamp_x(400), space.clamp_y(400)), (320, 241));
+        assert_eq!((space.clamp_x(-3), space.clamp_y(-3)), (0, 0));
+        assert_eq!((space.wrap_x(600), space.wrap_y(479)), (-40, -1));
+        let narrow = CameraSpace {
+            map: (100, 100),
+            screen: (320, 240),
+            tile: 16,
+        };
+        assert_eq!((narrow.clamp_x(5), narrow.clamp_y(5)), (0, 0));
+        assert_eq!(CameraSpace::default().wrap_x(9), 9);
     }
 
     #[test]

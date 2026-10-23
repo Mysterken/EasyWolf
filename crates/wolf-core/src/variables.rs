@@ -26,6 +26,7 @@ use std::collections::HashMap;
 
 use crate::database::DbKind;
 use crate::direction::Direction;
+use crate::screen::{CameraSpace, CameraWrite};
 
 use crate::system_info::{
     DEFAULT_CHOICE_SE, DEFAULT_KEY_REPEAT_FIRST, DEFAULT_KEY_REPEAT_NEXT, DEFAULT_MESSAGE_SPEED,
@@ -49,6 +50,11 @@ pub const SYSTEM_BGM_VOLUME: u32 = 95;
 /// its constructor, written when music starts
 /// ([`crate::audio::bgm_pitch_percent`]).
 pub const SYSTEM_BGM_PITCH: u32 = 96;
+/// System variables 104 and 105, "Camera X / Y" in pixels: the
+/// camera's top-left corner on the map. A write moves the camera
+/// ([`VariableStore::take_camera_writes`]).
+pub const SYSTEM_CAMERA_X: u32 = 104;
+pub const SYSTEM_CAMERA_Y: u32 = 105;
 /// What [`SYSTEM_BGM_VOLUME`] and [`SYSTEM_BGM_PITCH`] read before any
 /// music sets them.
 const FULL_PERCENT: i32 = 100;
@@ -258,6 +264,14 @@ pub struct VariableStore {
     /// Writes to the hero's character variables, oldest first, taken by the
     /// runner.
     hero_writes: Vec<HeroWrite>,
+    /// The camera's top-left corner on the map in pixels, as system
+    /// variables 104 / 105 read it; the runner sets it every frame.
+    pub camera: (i32, i32),
+    /// The map and screen the camera variables clamp and wrap by, set by the
+    /// runner.
+    pub camera_space: CameraSpace,
+    /// Writes to variables 104 / 105, oldest first, taken by the runner.
+    camera_writes: Vec<CameraWrite>,
 }
 
 impl VariableStore {
@@ -306,6 +320,16 @@ impl VariableStore {
             }
             VarRef::Normal(n) => {
                 self.globals.insert(n, value);
+            }
+            VarRef::System(SYSTEM_CAMERA_X) => {
+                let x = self.camera_space.clamp_x(value);
+                self.camera.0 = x;
+                self.camera_writes.push(CameraWrite::X(x));
+            }
+            VarRef::System(SYSTEM_CAMERA_Y) => {
+                let y = self.camera_space.clamp_y(value);
+                self.camera.1 = y;
+                self.camera_writes.push(CameraWrite::Y(y));
             }
             VarRef::System(n) if is_read_only_system(n) => return false,
             VarRef::System(n) => {
@@ -387,6 +411,11 @@ impl VariableStore {
         std::mem::take(&mut self.hero_writes)
     }
 
+    /// The camera writes made since the last call, oldest first.
+    pub fn take_camera_writes(&mut self) -> Vec<CameraWrite> {
+        std::mem::take(&mut self.camera_writes)
+    }
+
     /// Self variable `n` of `scope`'s event (0 when unset or out of range).
     pub fn self_var(&self, scope: EventScope, n: usize) -> i32 {
         self.self_vars
@@ -404,9 +433,12 @@ impl VariableStore {
     /// choice window's sounds ([`SYSTEM_CHOICE_CONFIRM_SE`] ..
     /// [`SYSTEM_CHOICE_CANCEL_SE`]), which read as Game.exe's constructor
     /// sets them, 120, 16, 5 and -1, and the choice cursor ([`SYSTEM_CHOICE_CURSOR`]),
-    /// -1 while no choice window is open.
+    /// -1 while no choice window is open. The camera's position
+    /// ([`SYSTEM_CAMERA_X`], [`SYSTEM_CAMERA_Y`]) is the runner's.
     pub fn system_var(&self, n: u32) -> i32 {
         let unset = match n {
+            SYSTEM_CAMERA_X => return self.camera_space.wrap_x(self.camera.0),
+            SYSTEM_CAMERA_Y => return self.camera_space.wrap_y(self.camera.1),
             SYSTEM_BGM_VOLUME | SYSTEM_BGM_PITCH => FULL_PERCENT,
             SYSTEM_MESSAGE_SPEED => DEFAULT_MESSAGE_SPEED,
             SYSTEM_KEY_REPEAT_FIRST => DEFAULT_KEY_REPEAT_FIRST,
@@ -730,6 +762,77 @@ mod tests {
         assert_eq!(vars.get_int(SCOPE, 9_000_095), 60);
         assert_eq!(vars.get_int(SCOPE, 9_000_096), 0, "set, not unset");
         assert_eq!(vars.system_var(SYSTEM_BGM_VOLUME), 60);
+    }
+
+    /// The 320 x 240 screen over a 40 x 30 map of 16-pixel tiles (640 x 480).
+    fn camera_vars() -> VariableStore {
+        let mut vars = VariableStore::new();
+        vars.camera_space = CameraSpace {
+            map: (640, 480),
+            screen: (320, 240),
+            tile: 16,
+        };
+        vars
+    }
+
+    #[test]
+    fn camera_variables_clamp_a_write_to_the_map_less_the_screen() {
+        // System variables 104 / 105: X in [0, W * ts - screen
+        // width], Y in [0, H * ts - screen height + 1].
+        let mut vars = camera_vars();
+        for (raw, value, read) in [
+            (9_000_104, 100, 100),
+            (9_000_104, 9_999, 320),
+            (9_000_104, -7, 0),
+            (9_000_105, 100, 100),
+            (9_000_105, 9_999, 241),
+            (9_000_105, -1, 0),
+        ] {
+            assert!(vars.set_int(SCOPE, raw, value));
+            assert_eq!(vars.get_int(SCOPE, raw), read, "{raw} = {value}");
+        }
+    }
+
+    #[test]
+    fn camera_variables_read_0_after_a_write_on_a_map_narrower_than_the_screen() {
+        let mut vars = camera_vars();
+        vars.camera_space.map = (200, 100);
+        assert!(vars.set_int(SCOPE, 9_000_104, 50));
+        assert!(vars.set_int(SCOPE, 9_000_105, 50));
+        assert_eq!(vars.get_int(SCOPE, 9_000_104), 0);
+        assert_eq!(vars.get_int(SCOPE, 9_000_105), 0);
+    }
+
+    #[test]
+    fn camera_writes_are_queued_clamped_for_the_runner() {
+        let mut vars = camera_vars();
+        vars.set_int(SCOPE, 9_000_104, 9_999);
+        vars.set_int(SCOPE, 9_000_105, 30);
+        assert_eq!(
+            vars.take_camera_writes(),
+            [CameraWrite::X(320), CameraWrite::Y(30)]
+        );
+        assert!(vars.take_camera_writes().is_empty());
+    }
+
+    #[test]
+    fn camera_variables_read_the_position_wrapped_by_the_map() {
+        // X: `% (W * ts)`, minus `W * ts` while above `(W - 10) * ts`;
+        // Y: `% (H * ts)`, minus `H * ts` while above `(H - 1) * ts`.
+        let mut vars = camera_vars();
+        vars.camera = (100, 200);
+        assert_eq!(vars.get_int(SCOPE, 9_000_104), 100);
+        assert_eq!(vars.get_int(SCOPE, 9_000_105), 200);
+        vars.camera = (600, 470);
+        assert_eq!(vars.get_int(SCOPE, 9_000_104), -40);
+        assert_eq!(vars.get_int(SCOPE, 9_000_105), 470 - 480);
+        vars.camera = (700, 500);
+        assert_eq!(vars.get_int(SCOPE, 9_000_104), 60);
+        assert_eq!(vars.get_int(SCOPE, 9_000_105), 20);
+        // No map yet: the position as it is.
+        let mut none = VariableStore::new();
+        none.camera = (5, 6);
+        assert_eq!(none.get_int(SCOPE, 9_000_104), 5);
     }
 
     #[test]

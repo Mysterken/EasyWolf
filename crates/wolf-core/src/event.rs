@@ -28,7 +28,7 @@ use crate::parallel::{
 };
 use crate::player::Player;
 use crate::random::{RandomSource, SeededRandom};
-use crate::screen::follow_camera;
+use crate::screen::{CameraSpace, follow_camera};
 use crate::system_info::{
     NO_CHOICE_CURSOR, SYSTEM_CHOICE_CURSOR, SYSTEM_MESSAGE_SHOWING, SYSTEM_SCREEN_HEIGHT,
     SYSTEM_SCREEN_WIDTH,
@@ -460,6 +460,7 @@ impl EventRunner {
     /// command 281 (pinned where a lock found it).
     fn camera_origin(&mut self, player: &Player, collision: &MapCollision<'_>) -> (i32, i32) {
         let tile = self.tile_size;
+        self.apply_camera_writes();
         let system = |n: u32, default: i32| match self.world.variables.system_var(n) {
             value if value > 0 => value,
             _ => default,
@@ -472,14 +473,26 @@ impl EventRunner {
         let tile_px = tile as f32;
         let (x, y) = player.render_position(tile_px);
         let map = |n: u32| i32::try_from(n).unwrap_or(i32::MAX).saturating_mul(tile);
-        let followed = follow_camera(
-            (x + tile_px / 2.0, y + tile_px / 2.0),
-            screen,
-            (map(collision.map.width), map(collision.map.height)),
-        );
+        let map_size = (map(collision.map.width), map(collision.map.height));
+        let followed = follow_camera((x + tile_px / 2.0, y + tile_px / 2.0), screen, map_size);
         let (x, y) = self.world.screen_scroll.camera(followed);
         #[allow(clippy::cast_possible_truncation)]
-        (x as i32, y as i32)
+        let camera = (x as i32, y as i32);
+        self.world.variables.camera = camera;
+        self.world.variables.camera_space = CameraSpace {
+            map: map_size,
+            screen,
+            tile,
+        };
+        camera
+    }
+
+    /// Hands the camera positions events wrote to system variables 104 / 105
+    /// (clamped when written) to the screen scroll.
+    fn apply_camera_writes(&mut self) {
+        for write in self.world.variables.take_camera_writes() {
+            self.world.screen_scroll.place_camera(write);
+        }
     }
 
     /// The hero's position in half tiles: its tile, or the tile it is
@@ -786,6 +799,7 @@ impl EventRunner {
         events: &[WolfMapEvent],
         collision: &MapCollision<'_>,
     ) -> Option<InterpreterSignal> {
+        self.world.screen_scroll.begin_frame();
         self.sync_actors(events);
         self.sync_hero_variables(player);
         self.apply_step_units(player);
@@ -879,6 +893,8 @@ impl EventRunner {
         self.world.screen_tone.tick_by(frame_step);
         // The transition countdown after the windows.
         self.world.screen_transition.tick_by(frame_step);
+        // A camera written late in the frame shows in the host's view.
+        self.apply_camera_writes();
         if takes_the_host(signal.as_ref()) {
             signal
         } else {
@@ -3690,6 +3706,110 @@ mod tests {
         runner.world.screen_scroll.unlock();
         runner.tick(&mut player, &none, &[], &world);
         assert_eq!(runner.world.map_info.camera, (200, 96));
+    }
+
+    /// a Wolf game map 187's event 5 ("かめらくん"): X starts at 240, drifts one
+    /// pixel left every 3 frames; Y starts at 2.
+    fn camera_loop() -> WolfMapEvent {
+        let label = || EventCommand {
+            str_args: vec![WolfString::new("a")],
+            ..command(212, &[])
+        };
+        test_event(
+            5,
+            1,
+            1,
+            TRIGGER_PARALLEL,
+            vec![
+                command(121, &[1_100_000, 240, 0, 0]),
+                command(121, &[1_100_001, 2, 0, 0]),
+                label(),
+                command(121, &[1_100_000, 1, 0, 0x200]),
+                command(121, &[9_000_104, 1_100_000, 0, 0]),
+                command(121, &[9_000_105, 1_100_001, 0, 0]),
+                command(180, &[3]),
+                EventCommand {
+                    str_args: vec![WolfString::new("a")],
+                    ..command(213, &[])
+                },
+            ],
+        )
+    }
+
+    fn big_map_runner() -> (EventRunner, WolfMap, WolfTileSet) {
+        let tiles = vec![0; 40 * 30];
+        let mut runner = runner_with(&[]);
+        runner.tile_size = 16;
+        runner.world.variables.system.insert(116, 320);
+        runner.world.variables.system.insert(117, 240);
+        (runner, map(40, 30, &[&tiles]), tileset(&[]))
+    }
+
+    #[test]
+    fn a_locked_camera_follows_the_camera_variables_a_loop_writes() {
+        let (mut runner, big, tileset) = big_map_runner();
+        let world = MapCollision::new(&big, &tileset);
+        let events = [camera_loop()];
+        let mut player = Player::new(20, 15);
+        let none = held(None, false);
+        runner.world.screen_scroll.lock();
+        runner.tick(&mut player, &none, &events, &world);
+        // The write lands in the tick it is made: 240 - 1.
+        assert_eq!(runner.world.map_info.camera, (239, 2));
+        let mut seen = vec![runner.world.map_info.camera.0];
+        for _ in 0..8 {
+            runner.tick(&mut player, &none, &events, &world);
+            seen.push(runner.world.map_info.camera.0);
+        }
+        // One pixel every 3 frames.
+        assert_eq!(seen, [239, 239, 239, 238, 238, 238, 237, 237, 237]);
+        // The hero walking does not move a locked camera.
+        player.tile_x = 25;
+        player.target_x = 25;
+        runner.tick(&mut player, &none, &events, &world);
+        assert_eq!(runner.world.map_info.camera.0, 236);
+        // The variables read the camera back.
+        assert_eq!(runner.world.variables.system_var(104), 236);
+        assert_eq!(runner.world.variables.system_var(105), 2);
+    }
+
+    #[test]
+    fn an_unlocked_camera_write_lasts_one_frame_and_the_hero_takes_over() {
+        let (mut runner, big, tileset) = big_map_runner();
+        let world = MapCollision::new(&big, &tileset);
+        let mut player = Player::new(20, 15);
+        let none = held(None, false);
+        runner.tick(&mut player, &none, &[], &world);
+        assert_eq!(runner.world.map_info.camera, (168, 128));
+        let scope = trigger_scope(1);
+        runner.world.variables.set_int(scope, 9_000_104, 100);
+        runner.world.variables.set_int(scope, 9_000_105, 9_999);
+        assert_eq!(runner.world.variables.system_var(104), 100, "read at once");
+        runner.tick(&mut player, &none, &[], &world);
+        assert_eq!(runner.world.map_info.camera, (100, 241));
+        runner.tick(&mut player, &none, &[], &world);
+        assert_eq!(runner.world.map_info.camera, (168, 128));
+        assert_eq!(runner.world.variables.system_var(104), 168);
+    }
+
+    #[test]
+    fn a_locked_camera_goes_back_to_the_hero_after_an_unlock() {
+        let (mut runner, big, tileset) = big_map_runner();
+        let world = MapCollision::new(&big, &tileset);
+        let mut player = Player::new(20, 15);
+        let none = held(None, false);
+        runner.tick(&mut player, &none, &[], &world);
+        runner.world.screen_scroll.lock();
+        runner
+            .world
+            .variables
+            .set_int(trigger_scope(1), 9_000_104, 10);
+        runner.tick(&mut player, &none, &[], &world);
+        runner.tick(&mut player, &none, &[], &world);
+        assert_eq!(runner.world.map_info.camera, (10, 128));
+        runner.world.screen_scroll.unlock();
+        runner.tick(&mut player, &none, &[], &world);
+        assert_eq!(runner.world.map_info.camera, (168, 128));
     }
 
     #[test]
