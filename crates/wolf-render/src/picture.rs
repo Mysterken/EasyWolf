@@ -863,10 +863,15 @@ fn trunc_to_i32(value: f64) -> i32 {
     truncated
 }
 
-/// Draws `texture` as a window of `size` at `(x, y)`: cut into 3 x 3 equal
-/// cells, corners unscaled, edges stretched along their side, the middle
-/// stretched both ways. Windows smaller than two corners are drawn as the
-/// whole image scaled.
+/// Draws `texture` as a window picture of `size` at `(x, y)` (Game.exe ): cut into 3 x 3 pieces of a cell each, the middle and
+/// the edges stretched along their side, the corners drawn last at the size
+/// of a cell *even when they overlap*: a window shorter than two cells shows
+/// both of its ornaments over each other, not the image squeezed.
+///
+/// The piece-to-position map is the row-major one, fitted against the native
+/// 320 x 30 header of a Wolf game's save menu. The edges are stretched, not
+/// tiled: the Sample Games' `WindowBase.png` edge pieces carry a gradient
+/// that the native frames spread over the whole side.
 fn draw_window(
     dest: &mut FrameBuffer,
     texture: &Texture,
@@ -874,8 +879,31 @@ fn draw_window(
     size: (u32, u32),
     (paint, scale): (Paint, u32),
 ) {
-    let whole = Rect::new(0, 0, texture.width, texture.height);
-    draw_window_cell(dest, texture, whole, (at, size), (paint, scale));
+    let (cw, ch) = (texture.width / 3, texture.height / 3);
+    let (w, h) = size;
+    if cw == 0 || ch == 0 || w == 0 || h == 0 {
+        return;
+    }
+    let (x, y) = at;
+    // A piece's size on the surface: a cell, `scale` times.
+    let (dcw, dch) = (cw.saturating_mul(scale), ch.saturating_mul(scale));
+    let piece = |column: u32, row: u32| Rect::new(column * cw, row * ch, cw, ch);
+    let inner = (w.saturating_sub(2 * dcw), h.saturating_sub(2 * dch));
+    let (left, top) = (x.saturating_add(to_i32(dcw)), y.saturating_add(to_i32(dch)));
+    let right = x.saturating_add(to_i32(w.saturating_sub(dcw)));
+    let bottom = y.saturating_add(to_i32(h.saturating_sub(dch)));
+    let mut stretch = |src: Rect, at: (i32, i32), size: (u32, u32)| {
+        draw_scaled(dest, texture, src, at.0, at.1, size, paint);
+    };
+    stretch(piece(1, 1), (left, top), inner);
+    stretch(piece(1, 0), (left, y), (inner.0, dch));
+    stretch(piece(1, 2), (left, bottom), (inner.0, dch));
+    stretch(piece(0, 1), (x, top), (dcw, inner.1));
+    stretch(piece(2, 1), (right, top), (dcw, inner.1));
+    stretch(piece(0, 0), (x, y), (dcw, dch));
+    stretch(piece(2, 0), (right, y), (dcw, dch));
+    stretch(piece(0, 2), (x, bottom), (dcw, dch));
+    stretch(piece(2, 2), (right, bottom), (dcw, dch));
 }
 
 /// Draws the `cell` of `texture` as a window of `size` with its top-left
@@ -1933,6 +1961,68 @@ mod tests {
         assert_eq!(fb.get_pixel(1, 4), Some(grey));
         assert_eq!(fb.get_pixel(5, 3), Some(Color::BLUE));
         assert_eq!(fb.get_pixel(11, 7), Some(Color::BLACK));
+    }
+
+    /// `skin` as the window picture `"w.png"` of `size` at the origin, drawn
+    /// on a `frame`-sized surface.
+    fn window_pixels(skin: Texture, size: (i32, i32), frame: (u32, u32)) -> FrameBuffer {
+        let images = textures(&[("w.png", skin)]);
+        let window = PictureSource::Window {
+            file: "w.png".to_owned(),
+            width: size.0,
+            height: size.1,
+        };
+        let mut pictures = Pictures::new();
+        show(&mut pictures, 1, window, at(0, 0));
+        render_scaled(&pictures, &images, &HashMap::new(), frame, 1)
+    }
+
+    #[test]
+    fn a_window_shorter_than_two_cells_overlaps_its_corners() {
+        // 6 x 6 skin, cells of 2 pixels: a red top-left piece, a blue
+        // bottom-left one, a green top-right one, a yellow bottom-right
+        // one, and white elsewhere. A window 3 high is shorter than two
+        // cells: the bottom pieces are drawn at full size over the top ones
+        // from row 1 on, not the image squeezed into 3 rows.
+        let mut pixels = vec![Color::WHITE; 36];
+        let mut fill = |column: usize, row: usize, color: Color| {
+            for y in 0..2 {
+                for x in 0..2 {
+                    pixels[(row * 2 + y) * 6 + column * 2 + x] = color;
+                }
+            }
+        };
+        fill(0, 0, Color::RED);
+        fill(0, 2, Color::BLUE);
+        fill(2, 0, Color::GREEN);
+        fill(2, 2, Color::rgb(255, 255, 0));
+        let fb = window_pixels(Texture::from_rgba(6, 6, pixels).unwrap(), (8, 3), (10, 5));
+        assert_eq!(fb.get_pixel(0, 0), Some(Color::RED));
+        assert_eq!(fb.get_pixel(1, 0), Some(Color::RED));
+        assert_eq!(fb.get_pixel(0, 1), Some(Color::BLUE), "bottom over top");
+        assert_eq!(fb.get_pixel(1, 2), Some(Color::BLUE));
+        assert_eq!(fb.get_pixel(7, 0), Some(Color::GREEN));
+        assert_eq!(fb.get_pixel(7, 1), Some(Color::rgb(255, 255, 0)));
+        assert_eq!(fb.get_pixel(0, 3), Some(Color::BLACK), "no row 3");
+    }
+
+    #[test]
+    fn window_edges_stretch_their_piece_along_the_side() {
+        // 12 x 12 skin, cells of 4: the top edge's piece (columns 4..8 of
+        // row 0) holds four distinct levels, a gradient the frame spreads
+        // over the whole side (the Sample Games' `WindowBase.png`).
+        let mut pixels = vec![Color::WHITE; 144];
+        for x in 0..4u8 {
+            pixels[4 + usize::from(x)] = Color::rgb(10 * (x + 1), 0, 0);
+        }
+        let skin = Texture::from_rgba(12, 12, pixels).unwrap();
+        // 20 wide: the edge spans x = 4..16, three destination pixels per
+        // source column.
+        let fb = window_pixels(skin, (20, 10), (22, 12));
+        let top: Vec<_> = (4..16)
+            .map(|x| fb.get_pixel(x, 0).map(|c| c.r / 10))
+            .collect();
+        assert_eq!(top, [1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4].map(Some));
     }
 
     #[test]
