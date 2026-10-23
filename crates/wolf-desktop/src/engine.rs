@@ -70,6 +70,22 @@ pub fn desktop_host(loaded: LoadedGame, data_dir: Option<&Path>) -> EngineHost {
     host
 }
 
+/// The environment variable that turns the game's own step unit off (a
+/// debug override): with `1` the characters move whole tiles, as the host did
+/// before the game's unit became the default.
+pub const WHOLE_TILE_STEP_VAR: &str = "EASYWOLF_WHOLE_TILE_STEP";
+
+/// Moves `host`'s characters in the game's own unit (half tiles when
+/// Game.dat settings byte 8 is not 1) unless `whole_tiles` asks for the
+/// debug override. Returns whether the game's unit is in force.
+pub fn configure_step_unit(host: &mut EngineHost, whole_tiles: bool) -> bool {
+    if whole_tiles {
+        return false;
+    }
+    host.use_game_step_unit();
+    true
+}
+
 /// The font files (`*.ttf`, `*.otf`, `*.ttc`) directly inside `dir`, with
 /// their bytes, in path order.
 fn font_files_in(dir: &Path) -> Vec<Vec<u8>> {
@@ -1894,14 +1910,15 @@ mod tests {
     }
 
     #[test]
-    fn sample_game_half_tile_movement_is_opt_in() {
+    fn sample_game_half_tile_movement_is_the_desktop_default() {
         // the Sample Game's Game.dat settings byte 8 is 0, "0.5
-        // Tile". The host moves whole tiles until it opts in.
+        // Tile". The bare host moves whole tiles; the desktop's boot path
+        // (`configure_step_unit`, as `main` calls it) moves half tiles.
         let Some(mut host) = sample_host() else {
             return;
         };
         assert_eq!(host.events.step_unit, StepUnit::Whole);
-        host.use_game_step_unit();
+        assert!(configure_step_unit(&mut host, false));
         assert_eq!(host.events.step_unit, StepUnit::Half);
         settle_boot(&mut host);
         host.transfer(1, 15, 21).unwrap();
@@ -1917,6 +1934,27 @@ mod tests {
         host.player.facing = Direction::Up;
         press_action(&mut host);
         assert!(host.events.is_busy(), "the Innkeeper's event starts");
+    }
+
+    #[test]
+    fn whole_tile_override_keeps_the_whole_tile_step() {
+        let Some(mut host) = sample_host() else {
+            return;
+        };
+        assert!(!configure_step_unit(&mut host, true));
+        assert_eq!(host.events.step_unit, StepUnit::Whole);
+    }
+
+    #[test]
+    fn a_settings_byte_8_of_1_game_keeps_the_whole_tile_step() {
+        // a v2.x Wolf game's Game.dat settings byte 8 is 1: the default boot path
+        // must leave its whole-tile steps alone.
+        let Some(mut host) = mad_father_title() else {
+            return;
+        };
+        assert_eq!(host.events.step_unit, StepUnit::Whole);
+        assert!(configure_step_unit(&mut host, false));
+        assert_eq!(host.events.step_unit, StepUnit::Whole);
     }
 
     #[test]

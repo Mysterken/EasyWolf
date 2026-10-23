@@ -436,7 +436,7 @@
         console.info(`EasyWolf: no ${new URL("manifest.json", gameUrl)}; running the synthetic room`);
       }
       await fetchFiles(game, files);
-      if (params.get("unit") === "game") game.use_game_step_unit();
+      if (params.get("unit") === "whole") game.use_whole_tile_step();
       const runner = game.start("wolf-canvas");
       status.hidden = true;
       attachTouchPad(runner);
