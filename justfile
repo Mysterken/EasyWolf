@@ -139,7 +139,7 @@ web-mayoroba PORT="8080": (web-serve PORT "mayoroba")
 golden-capture TARGET SCRIPT="" *EXTRA="":
     python3 tools/golden_capture.py capture {{TARGET}} {{ if SCRIPT == "" { TARGET } else { SCRIPT } }} {{EXTRA}}
 
-# Compare the engine's headless replay with the captured gold masters of every reference game (comparison only; skips targets without .targets/ games or goldens)
+# Compare the engine's headless replay with the captured gold masters of every reference game; strict checkpoints keep their class budget, checkpoints marked `residual` in their script pass within their cap (RESIDUAL) and fail above it (comparison only; skips targets without .targets/ games or goldens)
 golden-all:
     cargo run -p wolf-host --example golden_compare
 
