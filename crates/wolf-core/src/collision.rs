@@ -1254,4 +1254,46 @@ mod tests {
         assert!(!walker.is_unit_step_open(at(5, 2), Direction::Right, half(false)));
         assert!(walker.is_unit_step_open(at(5, 4), Direction::Right, half(false)));
     }
+
+    #[test]
+    fn the_save_icon_stops_the_hero_at_feet_row_20_beside_it() {
+        // a Wolf game map 151: event 10 stands at half (26, 22), with a
+        // graphic and the 1x1 hitbox; the hero has the 1x1 hitbox and steps
+        // one unit. Tile (14, 10) is solid.
+        let mut ground = vec![FLOOR; 16 * 13];
+        ground[10 * 16 + 14] = WALL;
+        let map = map(16, 13, &[&ground]);
+        let tileset = test_tileset();
+        let open = MapCollision::new(&map, &tileset);
+        let icon = [Occupant {
+            at: at(26, 22),
+            full_hitbox: true,
+            has_graphic: true,
+            is_hero: false,
+        }];
+        let hero = UnitOccupants {
+            world: &open,
+            occupants: &icon,
+            mover_is_hero: true,
+            mover_has_graphic: true,
+        };
+        let step = |from: (i32, i32), direction| {
+            hero.is_unit_step_open(at(from.0, from.1), direction, half(true))
+        };
+        // The icon's rows are 22 and 23; the destination row and the one
+        // below it (a 1x1 icon holds `y + 1`) reach 22 from feet row 21.
+        for x in [25, 26] {
+            assert!(step((x, 19), Direction::Down), "19 -> 20 at x {x}");
+        }
+        for x in [25, 26, 27] {
+            assert!(!step((x, 20), Direction::Down), "20 -> 21 at x {x}");
+        }
+        // Two columns away, the icon is not in the way.
+        assert!(step((24, 20), Direction::Down));
+        assert!(step((23, 20), Direction::Down));
+        // Along row 20: (25, 20) -> (26, 20) is open; (26, 20) -> (27, 20)
+        // is refused by tile (14, 10) under the hero's second half column.
+        assert!(step((25, 20), Direction::Right));
+        assert!(!step((26, 20), Direction::Right));
+    }
 }
