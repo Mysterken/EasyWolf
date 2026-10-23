@@ -506,6 +506,21 @@ impl ScreenScroll {
         }
     }
 
+    /// A transfer put the camera on the hero: it writes the camera itself, so a locked screen is pinned
+    /// again where `followed` is, with no shift left. Unlocked, the
+    /// following camera is what it was.
+    pub fn recenter(&mut self, followed: (f32, f32)) {
+        if !self.locked {
+            return;
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        let anchor = (followed.0.round() as i32, followed.1.round() as i32);
+        self.anchor = Some(anchor);
+        self.offset = (0, 0);
+        self.motion = None;
+        self.placed = [None; 2];
+    }
+
     /// Starts a frame: a camera position written while the hero was being
     /// followed does not outlast the frame. A locked one is kept until the
     /// camera is next asked for.
@@ -679,6 +694,25 @@ mod tests {
                 scroll.offset()
             })
             .collect()
+    }
+
+    #[test]
+    fn a_recentred_locked_camera_is_pinned_where_the_hero_is_with_no_shift() {
+        let mut scroll = ScreenScroll::default();
+        scroll.lock();
+        scroll.scroll_by(16, 8, SCROLL_INSTANT);
+        assert_eq!(scroll.camera((100.0, 100.0)), (116.0, 108.0));
+        scroll.recenter((144.0, 40.0));
+        assert_eq!(scroll.camera((300.0, 300.0)), (144.0, 40.0));
+        assert!(scroll.is_locked(), "the lock goes on");
+    }
+
+    #[test]
+    fn recentring_an_unlocked_camera_changes_nothing() {
+        let mut scroll = ScreenScroll::default();
+        scroll.scroll_by(16, 8, SCROLL_INSTANT);
+        scroll.recenter((144.0, 40.0));
+        assert_eq!(scroll.camera((100.0, 100.0)), (116.0, 108.0));
     }
 
     #[test]

@@ -610,8 +610,9 @@ mod tests {
         walk(&mut host, Direction::Up, DEFAULT_WALK_TICKS + 1);
         assert_eq!((host.player.tile_x, host.player.tile_y), (2, 3));
         assert!(!host.player.is_moving);
-        // The reloaded map has no events; the transfer event then completes.
-        assert!(host.map.events.is_empty());
+        // Map 0 is the map already loaded: nothing reloads, the transfer
+        // event stays and then completes.
+        assert_eq!(host.map.events.len(), 1);
         host.step();
         assert!(!host.events.is_busy());
         // Transfers to missing maps are skipped; the event still finishes.

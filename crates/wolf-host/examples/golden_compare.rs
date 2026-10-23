@@ -375,8 +375,10 @@ struct Options {
     /// Lists the pictures on screen at each checkpoint (diagnosing a blank frame).
     pictures: bool,
     /// Traces a map: its events' commands on arrival, then the hero tile and the
-    /// camera every 60 ticks up to 2400 ticks after the arrival.
+    /// camera every `trace_every` ticks up to 2400 ticks after the arrival.
     trace_map: Option<u32>,
+    /// Ticks between `--trace-map` lines.
+    trace_every: u64,
     /// Checkpoints whose pixel clusters are listed per native run: the engine
     /// against each run, and the runs against each other (the native jitter).
     run_clusters: Vec<String>,
@@ -453,6 +455,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         pictures: false,
         masks: false,
         trace_map: None,
+        trace_every: 60,
         run_clusters: Vec::new(),
         pre_ticks: NATIVE_SYNC_LAG_TICKS,
         idle_event: None,
@@ -486,6 +489,13 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
                         .parse()
                         .map_err(|_| "--trace-map needs a map id".to_owned())?,
                 );
+            }
+            "--trace-every" => {
+                options.trace_every = value("--trace-every")?
+                    .parse()
+                    .ok()
+                    .filter(|&every| every > 0)
+                    .ok_or_else(|| "--trace-every needs a tick count".to_owned())?;
             }
             "--idle-event" => {
                 options.idle_event = Some(
@@ -816,15 +826,20 @@ fn run_oracle(
 
 /// One `--trace-map` line: the hero and the camera `since` ticks after the arrival.
 fn trace_map_state(host: &EngineHost, since: u64, note: &str) {
+    use wolf_core::map_info::character_field::{SCREEN_X, SCREEN_Y};
     let scroll = &host.events.world.screen_scroll;
+    let info = &host.events.world.map_info;
+    let screen = |field| info.character_field(&info.hero, field).unwrap_or(0);
     println!(
-        "  trace map {} +{since}: hero tile ({}, {}) half {:?} {:?}, camera {:?}, scroll offset {:?} locked {} moving {}, \
+        "  trace map {} +{since}: hero tile ({}, {}) half {:?} {:?} screen ({}, {}), camera {:?}, scroll offset {:?} locked {} moving {}, \
          busy {}, forced route {} {note}",
         host.events.map_id,
         host.player.tile_x,
         host.player.tile_y,
         host.player.position(),
         host.player.facing,
+        screen(SCREEN_X),
+        screen(SCREEN_Y),
         host.events.world.map_info.camera,
         scroll.offset(),
         scroll.is_locked(),
@@ -1015,6 +1030,7 @@ fn replay(data_dir: &Path, goldens: &Path, script: &Script, options: &Options) -
     }
     let list_pictures = options.pictures;
     let trace_map = options.trace_map;
+    let trace_every = options.trace_every;
     let mut ticks = 0u64;
     let mut clock = WaitClock::new(script.ups_milli);
     // The map the replay is on and the script tick it was entered at.
@@ -1036,7 +1052,7 @@ fn replay(data_dir: &Path, goldens: &Path, script: &Script, options: &Options) -
                 }
             } else if trace_map == Some(host.events.map_id) {
                 let since = *ticks - map_watch.get().1;
-                if since.is_multiple_of(60) && since <= 2400 {
+                if since.is_multiple_of(trace_every) && since <= 2400 {
                     trace_map_state(host, since, "");
                 }
             }
