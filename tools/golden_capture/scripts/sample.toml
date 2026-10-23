@@ -18,10 +18,13 @@ checkpoint = "01_title_screen"
 class = "text"
 
 [[step]]
+# The message, controls and menu waits are 1000 ms longer than the first captures: the bursts showed
+# the window still settling (settled_ms 47-372) at the checkpoint.
 tap = "z"
+expect_change = true
 
 [[step]]
-wait_ms = 4000
+wait_ms = 5000
 
 [[step]]
 checkpoint = "02_message_window"
@@ -49,7 +52,7 @@ wait_ms = 2500
 tap = "z"
 
 [[step]]
-wait_ms = 3000
+wait_ms = 4000
 
 [[step]]
 checkpoint = "03_controls_message"
@@ -96,7 +99,7 @@ class = "static"
 tap = "x"
 
 [[step]]
-wait_ms = 1500
+wait_ms = 2500
 
 [[step]]
 checkpoint = "05_main_menu"

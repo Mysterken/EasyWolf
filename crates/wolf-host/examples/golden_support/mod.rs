@@ -743,6 +743,28 @@ fn age_ms(info: &BurstInfo, frame: &BurstFrame) -> u64 {
     info.request_ms.unwrap_or(last).saturating_sub(frame.ms)
 }
 
+/// Whether `frame` is equivalent to the final frame: at most `allowed` misses under the judge's mask.
+fn equivalent(
+    judge: &Judge,
+    frame: &image::RgbaImage,
+    last: &image::RgbaImage,
+    last_sums: &[[i32; 3]],
+    allowed: u64,
+) -> bool {
+    judge
+        .misses(
+            (frame, &judge.sums(frame)),
+            (last, last_sums),
+            usize::try_from(allowed).map_or(usize::MAX, |allowed| allowed.saturating_add(1)),
+        )
+        .is_some()
+}
+
+/// Misses at which two frames are still equivalent (a similarity of 99.5 %).
+fn equivalent_misses(judge: &Judge) -> u64 {
+    judge.judged() as u64 * (1000 - SETTLED_SIMILARITY_TENTHS) / 1000
+}
+
 /// How long the scene has been settled when the checkpoint is requested: the age in milliseconds of
 /// the newest frame of `frames` (in the order of `info.frames`) that is not equivalent to `last`, the
 /// final frame, where equivalent means a section 6.1 similarity of 99.5 % or more under the judge's
@@ -754,23 +776,70 @@ pub fn settled_ms(
     frames: &[image::RgbaImage],
     last: &image::RgbaImage,
 ) -> u64 {
-    let judged = judge.judged() as u64;
-    // Misses at which the similarity is still 99.5 %.
-    let allowed = judged * (1000 - SETTLED_SIMILARITY_TENTHS) / 1000;
+    let allowed = equivalent_misses(judge);
     let last_sums = judge.sums(last);
     for (frame, native) in frames.iter().zip(&info.frames).rev() {
-        let equivalent = judge
-            .misses(
-                (frame, &judge.sums(frame)),
-                (last, &last_sums),
-                usize::try_from(allowed).map_or(usize::MAX, |allowed| allowed.saturating_add(1)),
-            )
-            .is_some();
-        if !equivalent {
+        if !equivalent(judge, frame, last, &last_sums, allowed) {
             return age_ms(info, native);
         }
     }
     info.frames.first().map_or(0, |oldest| age_ms(info, oldest))
+}
+
+/// Why a burst's scene counts as settled (section 11 of the burst scoring spec).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettledKind {
+    /// Unchanged for at least `settle_ms` at the request.
+    Still,
+    /// Not unchanged, but the final frame recurs: it is equivalent to a frame at least `settle_ms`
+    /// older inside the burst (an idle animation loop).
+    Cycle,
+    /// Neither: a fade or typed text, whose final state was seen nowhere earlier.
+    No,
+}
+
+impl SettledKind {
+    /// The word the results file and the console table use.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Still => "still",
+            Self::Cycle => "cycle",
+            Self::No => "no",
+        }
+    }
+}
+
+/// The kind of settledness of a burst and `settled_ms`: [`SettledKind::Still`] when the scene had
+/// been unchanged for `settle_ms` (0 is always still), else [`SettledKind::Cycle`] when a frame at
+/// least `settle_ms` older than the final one is equivalent to `last`, else [`SettledKind::No`].
+pub fn settledness(
+    judge: &Judge,
+    info: &BurstInfo,
+    frames: &[image::RgbaImage],
+    last: &image::RgbaImage,
+    settle_ms: u32,
+) -> (SettledKind, u64) {
+    let unchanged = settled_ms(judge, info, frames, last);
+    if unchanged >= u64::from(settle_ms) {
+        return (SettledKind::Still, unchanged);
+    }
+    let Some(final_frame) = info.frames.last() else {
+        return (SettledKind::No, unchanged);
+    };
+    let allowed = equivalent_misses(judge);
+    let last_sums = judge.sums(last);
+    let older = frames.len().min(info.frames.len()).saturating_sub(1);
+    let recurs = frames[..older]
+        .iter()
+        .zip(&info.frames)
+        .filter(|(_, native)| final_frame.ms.saturating_sub(native.ms) >= u64::from(settle_ms))
+        .any(|(frame, _)| equivalent(judge, frame, last, &last_sums, allowed));
+    let kind = if recurs {
+        SettledKind::Cycle
+    } else {
+        SettledKind::No
+    };
+    (kind, unchanged)
 }
 
 /// How well the engine plays the native burst's last second with the best tick fixed.
@@ -1679,6 +1748,65 @@ mod tests {
         let near = |count| vec![marked(3), nudged(&last, count), last.clone()];
         assert_eq!(settled_ms(&judge, &info, &near(5), &last), 200);
         assert_eq!(settled_ms(&judge, &info, &near(6), &last), 100);
+    }
+
+    /// A burst with a frame every `spacing` ms, `marks` giving each frame's picture.
+    fn spaced(marks: &[u32], spacing: u64) -> (BurstInfo, Vec<image::RgbaImage>) {
+        let rows: Vec<(u64, u64)> = (0..marks.len() as u64)
+            .map(|i| (i + 1, i * spacing))
+            .collect();
+        let end = (marks.len() as u64 - 1) * spacing;
+        (
+            burst_of(&rows, end),
+            marks.iter().map(|&mark| marked(mark)).collect(),
+        )
+    }
+
+    fn kind_of(marks: &[u32], spacing: u64, settle_ms: u32) -> (SettledKind, u64) {
+        let (info, frames) = spaced(marks, spacing);
+        let last = frames[frames.len() - 1].clone();
+        settledness(&judged_everywhere(), &info, &frames, &last, settle_ms)
+    }
+
+    #[test]
+    fn a_static_burst_is_still() {
+        assert_eq!(kind_of(&[7; 6], 500, 500), (SettledKind::Still, 2500));
+    }
+
+    #[test]
+    fn a_fade_or_typed_text_never_recurs_and_is_not_settled() {
+        // Every frame is a new picture: nothing earlier is equivalent to the final one.
+        let (kind, unchanged) = kind_of(&[1, 2, 3, 4, 5, 6], 100, 500);
+        assert_eq!((kind, unchanged), (SettledKind::No, 100));
+        // A fade that ends on the last frame after a long rest on another picture.
+        assert_eq!(kind_of(&[3, 3, 3, 3, 3, 9], 100, 500).0, SettledKind::No);
+    }
+
+    #[test]
+    fn a_two_phase_idle_loop_is_a_cycle() {
+        // Phases of 700 ms: the scene never rests for 1000 ms, but the final phase recurs.
+        let (kind, unchanged) = kind_of(&[3, 9, 3, 9, 3, 9], 700, 1000);
+        assert_eq!((kind, unchanged), (SettledKind::Cycle, 700));
+        // Phases of 500 ms against the default 500 ms: unchanged for 500 ms is still enough.
+        assert_eq!(kind_of(&[3, 9, 3, 9, 3, 9], 500, 500).0, SettledKind::Still);
+        // The same loop seen for less than one period has no older equivalent frame yet.
+        assert_eq!(kind_of(&[3, 9], 700, 1000).0, SettledKind::No);
+    }
+
+    #[test]
+    fn a_recurring_frame_must_be_at_least_settle_ms_older() {
+        // [9, 3, 3] at 0, 700 and 1400 ms; the only frame equal to the final 9 is 1400 ms older.
+        let (info, frames) = spaced(&[9, 3, 9], 700);
+        let last = marked(9);
+        let kind =
+            |settle_ms| settledness(&judged_everywhere(), &info, &frames, &last, settle_ms).0;
+        assert_eq!(kind(1400), SettledKind::Cycle);
+        assert_eq!(kind(1401), SettledKind::No);
+    }
+
+    #[test]
+    fn a_settle_ms_of_zero_is_always_still() {
+        assert_eq!(kind_of(&[1, 2, 3], 500, 0).0, SettledKind::Still);
     }
 
     #[test]

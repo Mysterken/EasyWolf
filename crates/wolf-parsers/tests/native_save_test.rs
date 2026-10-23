@@ -197,11 +197,11 @@ fn authentic_v3_save_passes_its_checksum() {
         eprintln!("skipped: {} not found", path.display());
         return;
     };
-    // Salt 0x4F, stored checksum 0x04b8.
-    assert_eq!(file[9], 0x4F);
-    assert_eq!([file[4], file[7]], [0x04, 0xB8]);
+    // The salt and the stored checksum are the file's own (they change with every run's save).
+    let salt = file[9];
+    let stored = u16::from_be_bytes([file[4], file[7]]);
     let payload = NativeSaveCipher::decrypt_v3(&file).unwrap();
-    assert_eq!(NativeSaveCipher::v3_checksum(0x4F, &payload), 0x04B8);
+    assert_eq!(NativeSaveCipher::v3_checksum(salt, &payload), stored);
 }
 
 const V3_BYTE11: u8 = 15;
