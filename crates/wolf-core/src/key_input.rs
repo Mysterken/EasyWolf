@@ -865,19 +865,18 @@ mod tests {
         assert_eq!(wait(3, &[up, up_left]), 8);
         assert_eq!(wait(3, &[down, up_down]), 8);
         assert_eq!(wait(4, &[up, up_left]), 0);
-        // Held, the direction repeats on the 16th frame (system variables
-        // 15 / 16 at 16 / 5, the press being the first frame), and every 5th
-        // after.
-        assert_eq!(wait(1, &[down; 15]), 0);
-        assert_eq!(wait(1, &[down; 16]), 2);
-        assert_eq!(wait(1, &[down; 21]), 2);
+        // Held, the direction repeats on the 17th frame (system variables
+        // 15 / 16 at 16 / 5), and every 5th after.
+        assert_eq!(wait(1, &[down; 16]), 0);
+        assert_eq!(wait(1, &[down; 17]), 2);
+        assert_eq!(wait(1, &[down; 22]), 2);
         assert_eq!(
-            wait(4, &[down; 16]),
+            wait(4, &[down; 17]),
             2,
             "single keys repeat through 4-Dir's"
         );
-        assert_eq!(wait(3, &[up_left; 16]), 8);
-        assert_eq!(wait(2, &[up_left; 16]), 7);
+        assert_eq!(wait(3, &[up_left; 17]), 8);
+        assert_eq!(wait(2, &[up_left; 17]), 7);
     }
 
     #[test]

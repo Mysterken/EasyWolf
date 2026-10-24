@@ -555,6 +555,62 @@ fn set_key(input: &mut InputSnapshot, key: &str, held: bool) -> Step {
     Ok(())
 }
 
+/// Ticks after the harness released a held key (`key_up`) that the game still sees it down.
+/// Native a Wolf game's save menu, `mayoroba_load_z` `z6_down`: the harness held `down` 354, 362 and
+/// 362 ms (15.9 to 16.3 ticks at the measured 45 updates a second) and the cursor moved twice in
+/// every run, the second move 16 ticks after the first. The direction repeat fires `first` = 16
+/// updates after the press (the counter is 0 on the press frame, confirmed in `Game.exe`), which a
+/// key seen down for 16 ticks cannot reach; seen for 17 it can. The release reaches the game about
+/// one update late (message loop and polling), a property of the capture, so the replay delivers
+/// every `key_up` this many ticks late. A `tap` keeps its plain hold (see [`Keys::tap_up`]).
+const RELEASE_LATENCY_TICKS: u32 = 1;
+
+/// The keys the replay holds for the engine: the snapshot of the tick, and the keys the harness
+/// has released that the game still sees down, with the ticks left.
+#[derive(Default)]
+struct Keys {
+    input: InputSnapshot,
+    releasing: Vec<(String, u32)>,
+}
+
+impl Keys {
+    fn down(&mut self, key: &str) -> Step {
+        self.releasing.retain(|(late, _)| late != key);
+        set_key(&mut self.input, key, true)
+    }
+
+    /// A `key_up`: the game sees the key down for [`RELEASE_LATENCY_TICKS`] more ticks.
+    fn up(&mut self, key: &str) -> Step {
+        if RELEASE_LATENCY_TICKS == 0 {
+            return set_key(&mut self.input, key, false);
+        }
+        self.releasing.retain(|(late, _)| late != key);
+        self.releasing.push((key.to_owned(), RELEASE_LATENCY_TICKS));
+        Ok(())
+    }
+
+    /// The release that ends a `tap`: seen at once.
+    fn tap_up(&mut self, key: &str) -> Step {
+        self.releasing.retain(|(late, _)| late != key);
+        set_key(&mut self.input, key, false)
+    }
+
+    /// After a tick: the late releases come due.
+    fn tick(&mut self) {
+        let mut due = Vec::new();
+        self.releasing.retain_mut(|(key, left)| {
+            *left -= 1;
+            if *left == 0 {
+                due.push(key.clone());
+            }
+            *left > 0
+        });
+        for key in due {
+            let _ = set_key(&mut self.input, &key, false);
+        }
+    }
+}
+
 /// The plan as `(tick, text)` rows: the capture driver's `ticks` output.
 fn plan_rows(script: &Script) -> Vec<(u32, String)> {
     let mut rows = Vec::new();
@@ -2062,13 +2118,14 @@ fn shadow_pass(
     for _ in 0..options.pre_ticks {
         host.step();
     }
-    let mut input = InputSnapshot::default();
+    let mut keys = Keys::default();
     let mut clock = WaitClock::new(script.ups_milli);
     let mut ticks = 0u64;
-    let mut run = |host: &mut EngineHost, input: &InputSnapshot, count: u32, ticks: &mut u64| {
+    let mut run = |host: &mut EngineHost, keys: &mut Keys, count: u32, ticks: &mut u64| {
         for _ in 0..count {
-            host.input = *input;
+            host.input = keys.input;
             host.step();
+            keys.tick();
             *ticks += 1;
             if collector.wants_after(*ticks) {
                 host.render();
@@ -2086,31 +2143,31 @@ fn shadow_pass(
                 let count = clock.wait(*ms);
                 run(
                     &mut host,
-                    &input,
+                    &mut keys,
                     count.saturating_sub(gives.get(&index).copied().unwrap_or(0)),
                     &mut ticks,
                 );
             }
             Op::KeyDown(key) => {
-                let _ = set_key(&mut input, key, true);
+                let _ = keys.down(key);
             }
             Op::KeyUp(key) => {
-                let _ = set_key(&mut input, key, false);
+                let _ = keys.up(key);
             }
             Op::Tap(key, hold) => {
-                let _ = set_key(&mut input, key, true);
-                run(&mut host, &input, clock.wait(*hold), &mut ticks);
-                let _ = set_key(&mut input, key, false);
+                let _ = keys.down(key);
+                run(&mut host, &mut keys, clock.wait(*hold), &mut ticks);
+                let _ = keys.tap_up(key);
             }
             Op::Checkpoint(_) => {
                 run(
                     &mut host,
-                    &input,
+                    &mut keys,
                     clock.wait(script.checkpoint_ms()),
                     &mut ticks,
                 );
                 if holds.contains(&index) {
-                    run(&mut host, &input, options.tick_slack, &mut ticks);
+                    run(&mut host, &mut keys, options.tick_slack, &mut ticks);
                 }
             }
             Op::Oracle(_) => {}
@@ -2132,7 +2189,7 @@ fn replay(
     }
     let mut oracles = Vec::new();
     let mut oracle_steps = 0;
-    let mut input = InputSnapshot::default();
+    let mut keys = Keys::default();
     let mut checkpoints = Vec::new();
     let mut characters = Vec::new();
     // The game's own saves (command 220) stay in memory: the oracle compares
@@ -2196,11 +2253,12 @@ fn replay(
     collect(&mut host, 0);
     // The map the replay is on and the script tick it was entered at.
     let map_watch = std::cell::Cell::new((host.events.map_id, 0u64));
-    let run = |host: &mut EngineHost, input: &InputSnapshot, count: u32, ticks: &mut u64| {
+    let run = |host: &mut EngineHost, keys: &mut Keys, count: u32, ticks: &mut u64| {
         for _ in 0..count {
-            host.input = *input;
+            host.input = keys.input;
             let before = host.player.position();
             host.step();
+            keys.tick();
             *ticks += 1;
             collect(host, *ticks);
             if let Some((first, last, every)) = trace_message
@@ -2256,14 +2314,14 @@ fn replay(
                     })?;
                     sweep_ready = true;
                 }
-                run(&mut host, &input, count, &mut ticks);
+                run(&mut host, &mut keys, count, &mut ticks);
             }
-            Op::KeyDown(key) => set_key(&mut input, key, true)?,
-            Op::KeyUp(key) => set_key(&mut input, key, false)?,
+            Op::KeyDown(key) => keys.down(key)?,
+            Op::KeyUp(key) => keys.up(key)?,
             Op::Tap(key, hold) => {
-                set_key(&mut input, key, true)?;
-                run(&mut host, &input, clock.wait(*hold), &mut ticks);
-                set_key(&mut input, key, false)?;
+                keys.down(key)?;
+                run(&mut host, &mut keys, clock.wait(*hold), &mut ticks);
+                keys.tap_up(key)?;
             }
             Op::Oracle(file) => {
                 oracle_steps += 1;
@@ -2328,7 +2386,7 @@ fn replay(
                     let detail = options.shift_clusters.iter().any(|n| n == name);
                     idle_sweep(
                         &mut host,
-                        &input,
+                        &keys.input,
                         goldens,
                         name,
                         options.idle_event,
@@ -2409,7 +2467,7 @@ fn replay(
                         host.events.is_busy(),
                         host.events.interpreter.is_running(),
                         host.events.world.key_permissions,
-                        input.down
+                        keys.input.down
                     );
                     for actor in &host.events.actors {
                         println!(
@@ -2428,7 +2486,7 @@ fn replay(
                 checkpoints.push((spec.clone(), frame_image(host.presentation()), at));
                 run(
                     &mut host,
-                    &input,
+                    &mut keys,
                     clock.wait(script.checkpoint_ms()),
                     &mut ticks,
                 );
@@ -3347,6 +3405,37 @@ mod tests {
         // 100 waits); the running total gives 450.
         let total: u32 = (0..100).map(|_| slow.wait(100)).sum();
         assert_eq!(total, 450);
+    }
+
+    #[test]
+    fn a_released_key_is_seen_down_for_the_release_latency_and_a_tap_is_not() {
+        // The ticks the game sees `key` down, `held` ticks after `key_down`.
+        let seen = |release: fn(&mut Keys, &str) -> Step, held: u32| {
+            let mut keys = Keys::default();
+            keys.down("down").unwrap();
+            let mut down = 0;
+            for _ in 0..held {
+                down += u32::from(keys.input.down);
+                keys.tick();
+            }
+            release(&mut keys, "down").unwrap();
+            for _ in 0..4 {
+                down += u32::from(keys.input.down);
+                keys.tick();
+            }
+            down
+        };
+        assert_eq!(seen(Keys::tap_up, 16), 16);
+        assert_eq!(seen(Keys::up, 16), 16 + RELEASE_LATENCY_TICKS);
+        // Pressed again before the late release is due, the key stays down.
+        let mut keys = Keys::default();
+        keys.down("down").unwrap();
+        keys.up("down").unwrap();
+        keys.down("down").unwrap();
+        for _ in 0..4 {
+            keys.tick();
+        }
+        assert!(keys.input.down);
     }
 
     #[test]
