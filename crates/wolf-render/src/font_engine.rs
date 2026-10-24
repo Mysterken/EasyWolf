@@ -528,11 +528,22 @@ impl FontEngine {
             .find(|(_, font)| font.lookup_glyph_index(c) != 0)
     }
 
+    /// The supersample factor `N` of the default font type: 8 for the 8x8 antialiased types `0x22` / `0x23` of smooth
+    /// mode, 1 for the 1-bit types `0` / `1` of the other modes. (The 4x4
+    /// types `0x12` / `0x13`, `N` = 4, are no default of any mode.)
+    pub fn supersample(&self) -> i32 {
+        match self.font_mode {
+            FontMode::Smooth => 8,
+            FontMode::OneBit | FontMode::Retro => 1,
+        }
+    }
+
     /// How far drawing `c` at `size` moves the pen, in pixels: the vector
     /// font's advance as `DxLib` measures it, else the bitmap glyph's scaled
-    /// width. `DxLib` asks GDI for the glyph at four times the size and
-    /// divides the integer cell advance: `(round(4 * advance) + 1) / 4`, so a fraction from .50 up to .625 rounds
-    /// down.
+    /// width. `DxLib` asks GDI for the glyph at `N` times the size and
+    /// divides the integer cell advance: `(round(N * advance) + N / 4) / N`, so a fraction from .50 up to `.625` (`N` =
+    /// 4) or `.6875` (`N` = 8) rounds down. `N` is the
+    /// factor of the default font type, [`FontEngine::supersample`].
     pub fn advance(&self, slot: usize, c: char, size: i32) -> i32 {
         match self.face(slot, c) {
             Some((used, font)) => {
@@ -542,7 +553,8 @@ impl FontEngine {
                 ) {
                     return strike.advance.saturating_add(extra);
                 }
-                (round_px(font.metrics(c, px(size) * 4.0).advance_width) + 1) / 4
+                let n = self.supersample();
+                (round_px(font.metrics(c, px(size) * px(n)).advance_width) + n / 4) / n
             }
             None => bitmap_advance(size),
         }
@@ -960,9 +972,9 @@ mod tests {
     }
 
     #[test]
-    fn the_advance_is_dxlibs_four_times_supersampled_integer() {
-        // 274 units of 1000 at 24 px is 6.576: the 4x cell is 26.3, so
-        // 26, and (26 + 1) / 4 = 6, where plain rounding gives 7.
+    fn the_advance_is_dxlibs_eight_times_supersampled_integer() {
+        // 274 units of 1000 at 24 px is 6.576: the 8x cell is 52.6, so
+        // 53, and (53 + 2) / 8 = 6, where plain rounding gives 7.
         let mut fonts = FontEngine::new();
         fonts
             .load_font_bytes(
@@ -980,16 +992,29 @@ mod tests {
                             advance: 560,
                             bottom: 0,
                         },
+                        TestGlyph {
+                            c: 'a',
+                            advance: 277,
+                            bottom: 0,
+                        },
                     ],
                     800,
                 ),
             )
             .unwrap();
+        assert_eq!(fonts.supersample(), 8);
         assert_eq!(fonts.advance(0, 'e', 24), 6);
-        // 13.44 -> 4x 53.76 -> 54; 55 / 4 = 13.
+        // 13.44 -> 8x 107.52 -> 108; 110 / 8 = 13.
         assert_eq!(fonts.advance(0, 'n', 24), 13);
-        // 0.625 and above still rounds up: 560 units at 25 px is 14.0.
+        // 0.6875 and above rounds up: 560 units at 25 px is 14.0.
         assert_eq!(fonts.advance(0, 'n', 25), 14);
+        // 6.648 is below 0.6875 and still rounds down at N = 8: 8x is 53.2,
+        // 53, (53 + 2) / 8 = 6; the 4x types would give (27 + 1) / 4 = 7.
+        assert_eq!(fonts.advance(0, 'a', 24), 6);
+        // The 1-bit types have `N` = 1: the plain rounded advance.
+        fonts.set_font_mode(FontMode::OneBit);
+        assert_eq!(fonts.supersample(), 1);
+        assert_eq!(fonts.advance(0, 'a', 24), 7);
     }
 
     #[test]

@@ -2453,7 +2453,7 @@ mod tests {
             _ => false,
         };
         if semibold {
-            assert_eq!(width, 576);
+            assert_eq!(width, 574);
             let rows = layout.text.glyphs.iter().map(|g| g.y).max().unwrap();
             let top = u32::try_from(i64::from(layout.y) + 12 + 1 + i64::from(rows)).unwrap();
             let (first, last) =
