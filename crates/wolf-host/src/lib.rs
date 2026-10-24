@@ -21,5 +21,7 @@ pub use files::{
     FallbackFiles, GameFiles, MemoryFiles, WolfArchiveFiles, is_archive_name, mount_archives,
     open_memory_files, resolve_ignoring_case,
 };
-pub use fonts::{FontAssignment, FontFace, FontLibrary, assign_fonts, game_font_library};
+pub use fonts::{
+    FontAssignment, FontFace, FontLibrary, assign_fonts, game_font_library, primary_face,
+};
 pub use text_entry::{EntryKey, TextEntry};

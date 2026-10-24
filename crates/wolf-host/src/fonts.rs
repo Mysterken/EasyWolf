@@ -166,6 +166,8 @@ pub struct FontFace {
     pub index: u32,
     /// The family name the face goes by.
     pub family: String,
+    /// The face's weight (400 Regular, 600 Semibold, 700 Bold).
+    pub weight: u16,
 }
 
 /// Font files, searched by family name.
@@ -290,10 +292,12 @@ impl FontLibrary {
                 )
             })?;
         let name = face.families.first().map(|(name, _)| name.clone())?;
+        let weight = face.weight.0;
         self.db.with_face_data(face.id, |bytes, index| FontFace {
             bytes: bytes.to_vec(),
             index,
             family: name,
+            weight,
         })
     }
 }
@@ -353,6 +357,73 @@ pub struct FontAssignment {
     pub family: String,
 }
 
+/// The face `name` gets in `slot`, as `assign_fonts` finds it: the family in
+/// the weight the slot takes, else its Windows alias, else (the primary font)
+/// a stand-in family. `libraries` are searched in order.
+fn find_slot_face(slot: usize, name: &str, libraries: &[&FontLibrary]) -> Option<FontFace> {
+    find_slot_face_weighted(slot, name, libraries, DEFAULT_UI_FONT_WEIGHT)
+}
+
+/// [`find_slot_face`] with `primary` as the weight the primary font takes
+/// (system variable 125 times 100, the engine's constant being
+/// [`DEFAULT_UI_FONT_WEIGHT`]); the sub-fonts stay regular.
+fn find_slot_face_weighted(
+    slot: usize,
+    name: &str,
+    libraries: &[&FontLibrary],
+    primary: fontdb::Weight,
+) -> Option<FontFace> {
+    let weight = if slot == 0 {
+        primary
+    } else {
+        fontdb::Weight::NORMAL
+    };
+    let find = |family: &str| {
+        libraries
+            .iter()
+            .find_map(|library| library.find_with_weight(family, weight))
+    };
+    let found = match name.trim() {
+        "" => None,
+        name => find(name).or_else(|| {
+            let key = family_key(name);
+            // Arial Black is Arial in its heaviest weight.
+            let heavy = key == "arialblack";
+            WINDOWS_SANS
+                .contains(&key.as_str())
+                .then(|| {
+                    SANS_ALIASES.iter().find_map(|family| {
+                        if heavy {
+                            libraries.iter().find_map(|l| l.find_heavy(family))
+                        } else {
+                            find(family)
+                        }
+                    })
+                })
+                .flatten()
+        }),
+    };
+    found.or_else(|| {
+        (slot == 0)
+            .then(|| PRIMARY_FALLBACKS.iter().find_map(|family| find(family)))
+            .flatten()
+    })
+}
+
+/// The face the primary font would get for `name` at `weight`, the
+/// game's fonts before the host's: what `assign_fonts` loads at
+/// [`DEFAULT_UI_FONT_WEIGHT`], and what it would load were the weight read
+/// from system variable 125.
+pub fn primary_face(
+    name: &str,
+    game: &FontLibrary,
+    system: Option<&FontLibrary>,
+    weight: fontdb::Weight,
+) -> Option<FontFace> {
+    let libraries: Vec<&FontLibrary> = std::iter::once(game).chain(system).collect();
+    find_slot_face_weighted(0, name, &libraries, weight)
+}
+
 /// Loads into `engine` the fonts `names` ask for, as Game.exe finds them:
 /// the game's own fonts before the host's. The primary font falls back to a
 /// stand-in family when its own is nowhere, and a fallback font is added for
@@ -372,38 +443,7 @@ pub fn assign_fonts(
     };
     let mut assigned = Vec::new();
     for (slot, name) in names.iter().enumerate() {
-        // Only the primary font takes the UI weight; the sub-fonts stay regular.
-        let weight = if slot == 0 {
-            DEFAULT_UI_FONT_WEIGHT
-        } else {
-            fontdb::Weight::NORMAL
-        };
-        let find = |family: &str| find_weighted(family, weight);
-        let found = match name.trim() {
-            "" => None,
-            name => find(name).or_else(|| {
-                let key = family_key(name);
-                // Arial Black is Arial in its heaviest weight.
-                let heavy = key == "arialblack";
-                WINDOWS_SANS
-                    .contains(&key.as_str())
-                    .then(|| {
-                        SANS_ALIASES.iter().find_map(|family| {
-                            if heavy {
-                                libraries.iter().find_map(|l| l.find_heavy(family))
-                            } else {
-                                find(family)
-                            }
-                        })
-                    })
-                    .flatten()
-            }),
-        };
-        let found = found.or_else(|| {
-            (slot == 0)
-                .then(|| PRIMARY_FALLBACKS.iter().find_map(|family| find(family)))
-                .flatten()
-        });
+        let found = find_slot_face(slot, name, &libraries);
         if let Some(face) = found
             && engine.load_font_face(slot, &face.bytes, face.index).is_ok()
         {
@@ -498,6 +538,25 @@ mod tests {
         let library = game_font_library(&files);
         assert_eq!(library.len(), 1);
         assert_eq!(library.find("Custom Face").unwrap().index, 0);
+    }
+
+    #[test]
+    fn the_primary_face_is_what_assign_fonts_loads_at_the_given_weight() {
+        let game = library(&["Primary"]);
+        let face = primary_face("primary", &game, None, DEFAULT_UI_FONT_WEIGHT).unwrap();
+        assert_eq!(face.family, "Primary");
+        // The synthetic font has the one face, whatever the weight asked.
+        assert_eq!(
+            primary_face("Primary", &game, None, fontdb::Weight(700)).map(|f| f.bytes),
+            Some(face.bytes.clone())
+        );
+        assert_eq!(face.weight, 400, "the face's own weight");
+        let mut engine = FontEngine::new();
+        assign_fonts(&mut engine, &names(["Primary", "", "", ""]), &game, None);
+        assert_eq!(engine.font_name(0), Some(face.family.as_str()));
+        assert!(
+            primary_face("Missing", &FontLibrary::new(), None, DEFAULT_UI_FONT_WEIGHT).is_none()
+        );
     }
 
     #[test]
