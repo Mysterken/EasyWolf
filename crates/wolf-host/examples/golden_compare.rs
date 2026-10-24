@@ -7,7 +7,7 @@
 //! cargo run -p wolf-host --example golden_compare -- [--target sample|mf|v3|mayoroba]...
 //!     [--script FILE] [--goldens DIR] [--print-plan] [--tick-sweep NAME:FIRST:LAST]
 //!     [--shift-clusters NAME[,NAME]] [--strict] [--json PATH] [--against PATH]
-//!     [--trace-message FIRST:LAST:EVERY]
+//!     [--trace-message FIRST:LAST:EVERY] [--trace-font]
 //! ```
 //!
 //! Every checkpoint is scored by similarity (section 6;
@@ -50,6 +50,10 @@
 //! bright pixels of the native ink window (x 30..609, y 335..399, `min(r, g, b) > 200`) at those
 //! script ticks (`TRACE_MESSAGE_PNG=DIR` also saves the frames);
 //! `TRACE_WINDOW_SCORES=1` prints the similarity of every distinct engine frame of a burst window.
+//!
+//! `--trace-font` prints, at every checkpoint, system variable 125 (Thick), the `lfWeight` it makes, the face
+//! the engine loads and the face that weight would pick, and the codes of the shown message, choices and text
+//! pictures with the style of their first glyphs.
 //!
 //! `--json PATH` writes the results; `--against PATH` reads such a file and fails when a
 //! checkpoint's similarity dropped by more than 0.5 point from it.
@@ -650,6 +654,8 @@ struct Options {
     /// (negative: earlier, taken off the wait before it), then steps through `last`, diffing
     /// each frame against the golden, and stops the replay there.
     tick_sweep: Option<(String, i32, i32)>,
+    /// Prints, at every checkpoint, the font weight state ([`print_font_state`]).
+    trace_font: bool,
     /// `(first, last, every)`: prints the message, interpreter and ink state at these script
     /// ticks (diagnosing a missing message text).
     trace_message: Option<(u64, u64, u64)>,
@@ -724,6 +730,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         idle_event: None,
         idle_sweep: None,
         tick_sweep: None,
+        trace_font: false,
         trace_message: None,
         picture_text: None,
     };
@@ -740,6 +747,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
             "--goldens" => options.goldens = Some(PathBuf::from(value("--goldens")?)),
             "--print-plan" => options.print_plan = true,
             "--pictures" => options.pictures = true,
+            "--trace-font" => options.trace_font = true,
             "--masks" => options.masks = true,
             "--strict" => options.strict = true,
             "--plan-only" => options.plan_only = true,
@@ -1993,6 +2001,10 @@ fn replay(
     let trace_map = options.trace_map;
     let trace_every = options.trace_every;
     let trace_message = options.trace_message;
+    let trace_font = options.trace_font;
+    if trace_font {
+        print_font_state(&host, "boot (before the script's first tick)");
+    }
     let mut ticks = 0u64;
     let mut clock = WaitClock::new(script.ups_milli);
     let sweeping = options.tick_sweep.is_some() || options.idle_sweep.is_some();
@@ -2195,6 +2207,9 @@ fn replay(
                     host.events.world.screen_tone.offsets(),
                     host.events.world.screen_transition.frozen
                 );
+                if trace_font {
+                    print_font_state(&host, name);
+                }
                 if list_pictures {
                     println!("  pictures at {name}:");
                     for (id, picture) in host.events.world.pictures.iter() {
@@ -2917,6 +2932,52 @@ fn print_text_picture(host: &EngineHost, text: &wolf_core::text_codes::ExpandedT
             glyph.style.smooth,
             glyph.style.font_color
         );
+    }
+}
+
+/// `--trace-font`: what decides the weight of the text at a checkpoint. System
+/// variable 125 "Font Thickness" (`Thick`) reaches GDI as `lfWeight = Thick * 100`; the engine loads the primary font at
+/// the constant `DEFAULT_UI_FONT_WEIGHT` (500) whatever the variable says, so this prints
+/// the face each weight picks, then the codes of the shown message, choices and text pictures.
+fn print_font_state(host: &EngineHost, name: &str) {
+    let thick = host
+        .events
+        .world
+        .variables
+        .system_var(wolf_core::system_info::SYSTEM_FONT_THICKNESS);
+    let lf_weight = thick.saturating_mul(100);
+    let describe = |weight: i32| {
+        u16::try_from(weight)
+            .ok()
+            .and_then(|weight| host.primary_face_at(weight))
+            .map_or_else(
+                || "no face".to_owned(),
+                |face| format!("{} weight {}", face.family, face.weight),
+            )
+    };
+    let constant = 500;
+    println!(
+        "  font at {name}: system variable 125 (Thick) {thick}; lfWeight {lf_weight}; primary font {:?}; engine loads (constant {constant}): {}; lfWeight would pick: {}; differ {}",
+        host.font_name(0),
+        describe(constant),
+        describe(lf_weight),
+        lf_weight != constant,
+    );
+    let expand = |raw: &str| wolf_core::text_codes::expand(raw, |_, _| None);
+    if let Some(message) = host.events.shown_message() {
+        println!("    message codes {:?}", message.text);
+        print_text_picture(host, &expand(&message.text));
+    }
+    if let Some(prompt) = host.events.interpreter.choices() {
+        for option in &prompt.options {
+            println!("    choice {option:?}");
+        }
+    }
+    for (id, picture) in host.events.world.pictures.iter() {
+        if let wolf_core::picture::PictureSource::Text(text) = &picture.source {
+            println!("    text picture {id}: {:?}", text.plain());
+            print_text_picture(host, text);
+        }
     }
 }
 

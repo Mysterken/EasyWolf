@@ -36,7 +36,7 @@ use crate::assets::{
     load_shadow_textures, load_textures, load_window_skin,
 };
 use crate::files::{GameFiles, data_path};
-use crate::fonts::{FontLibrary, assign_fonts, game_font_library};
+use crate::fonts::{FontFace, FontLibrary, assign_fonts, game_font_library, primary_face};
 use crate::target::picture_order_for;
 use crate::text_entry::{EntryKey, TextEntry};
 
@@ -985,6 +985,18 @@ impl EngineHost {
     /// names none.
     pub fn font_name(&self, slot: usize) -> &str {
         self.font_names.get(slot).map_or("", String::as_str)
+    }
+
+    /// The face the primary font gets at `lf_weight` (GDI's `lfWeight`, system
+    /// variable 125 times 100; the engine loads it at
+    /// `DEFAULT_UI_FONT_WEIGHT`), from the game's fonts and then the host's.
+    pub fn primary_face_at(&self, lf_weight: u16) -> Option<FontFace> {
+        primary_face(
+            self.font_name(0),
+            &self.game_fonts,
+            self.system_fonts.as_ref(),
+            fontdb::Weight(lf_weight),
+        )
     }
 
     /// The picture files that failed to load.
