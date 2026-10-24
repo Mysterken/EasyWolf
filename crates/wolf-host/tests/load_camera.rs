@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use pretty_assertions::assert_eq;
 use wolf_core::save::NativeSave;
-use wolf_core::{InputSnapshot, MemorySaves, SaveFiles, Saves};
+use wolf_core::{InputSnapshot, MemorySaves, SaveFiles};
 use wolf_host::{AssetLoader, EngineHost, open_dir_files};
 
 /// Ticks the title takes before it takes a key.
@@ -87,7 +87,7 @@ fn load(target: &str, save_dir: &str, keys: &[(Key, u32)], settle: u32) -> Optio
             saves.write(&format!("Save/{name}"), &std::fs::read(entry.path()).ok()?);
         }
     }
-    host.events.world.saves = Saves::new(Rc::new(saves) as Rc<dyn SaveFiles>);
+    host.set_save_files(Rc::new(saves));
     let state = NativeSave::parse(&std::fs::read(save_dir.join("SaveData01.sav")).ok()?)
         .ok()?
         .native_state()

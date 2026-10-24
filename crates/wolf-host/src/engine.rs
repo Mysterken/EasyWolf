@@ -344,6 +344,8 @@ impl EngineHost {
         host.events.world.choice_ignores_key_input = !loaded.system_info.choice_reads_key_input();
         host.events.world.frame_step = loaded.system_info.frame_step;
         host.events.world.text_encoding = loaded.system_info.text_encoding;
+        host.events.world.saves = std::mem::take(&mut host.events.world.saves)
+            .with_encoding(loaded.system_info.text_encoding);
         host.events.world.databases = loaded.databases;
         host.events.world.common_events = loaded.common_events;
         host.events.world.metrics = Metrics::new(Rc::new(FileMetrics {
@@ -948,12 +950,19 @@ impl EngineHost {
         }
     }
 
+    /// Installs `files` as the save files commands 220..222 use. The strings
+    /// of a Game.exe save are read in the game's text encoding, the one
+    /// `Game.dat` selects.
+    pub fn set_save_files(&mut self, files: Rc<dyn SaveFiles>) {
+        self.events.world.saves = Saves::new(files).with_encoding(self.events.world.text_encoding);
+    }
+
     /// Installs the game folder (the parent of `Data`; event paths read
     /// `Data/...`): save files for commands 220..222 and command 122's text
     /// files. Without one, saves and text files are missing.
     pub fn set_game_folder<F: SaveFiles + StringHost + 'static>(&mut self, folder: Rc<F>) {
         self.events.world.strings = StringServices::new(folder.clone());
-        self.events.world.saves = Saves::new(folder);
+        self.events.world.saves = Saves::new(folder).with_encoding(self.events.world.text_encoding);
     }
 
     /// Loads the fonts the game names: the game's own, then the host's

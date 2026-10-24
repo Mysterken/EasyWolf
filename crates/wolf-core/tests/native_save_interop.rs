@@ -9,6 +9,7 @@ use std::rc::Rc;
 use pretty_assertions::assert_eq;
 use wolf_core::save::{NativeContainer, NativeSave, SYSTEM_SAVE_READ_CHECK};
 use wolf_core::{MemorySaves, SaveData, SaveFiles, Saves};
+use wolf_parsers::WolfEncoding;
 use wolf_parsers::save_cipher::{NATIVE_HEADER_LEN, NativeSaveCipher};
 
 const SYSTEM_PATH: &str = "Save/System.sav";
@@ -147,7 +148,7 @@ fn save_data_encrypted_container_roundtrip() {
     );
     // An engine save is not a Game.exe state stream.
     assert!(NativeSave::parse(&bytes).is_err());
-    let restored = SaveData::from_bytes(&bytes).unwrap();
+    let restored = SaveData::from_bytes(&bytes, WolfEncoding::ShiftJis).unwrap();
     assert_eq!(restored, data);
     assert_eq!(restored.party, data.party);
     assert_eq!(restored.map_id, 12);
@@ -156,7 +157,10 @@ fn save_data_encrypted_container_roundtrip() {
     assert_eq!(restored.bgm_number, Some(2));
     assert_eq!(restored.bgm_file, "BGM/town.mid");
     // The unencrypted legacy snapshot still loads.
-    assert_eq!(SaveData::from_bytes(&payload), Some(data));
+    assert_eq!(
+        SaveData::from_bytes(&payload, WolfEncoding::ShiftJis),
+        Some(data)
+    );
 }
 
 #[test]
@@ -164,7 +168,7 @@ fn authentic_system_sav_loads_as_save_data() {
     let Some(file) = system_sav() else {
         return;
     };
-    let save = SaveData::from_bytes(&file).unwrap();
+    let save = SaveData::from_bytes(&file, WolfEncoding::ShiftJis).unwrap();
     let native = NativeSave::parse(&file).unwrap();
     let (variables, commons) = native.parse_variables().unwrap();
     assert_eq!(save.variables, variables);
@@ -179,7 +183,8 @@ fn authentic_v3_system_sav_loads_as_save_data() {
         return;
     };
     assert_eq!(file[6], 0x55, "a v3 container");
-    let save = SaveData::from_bytes(&file).expect("loads v3 System.sav into SaveData");
+    let save = SaveData::from_bytes(&file, WolfEncoding::ShiftJis)
+        .expect("loads v3 System.sav into SaveData");
     let native = NativeSave::parse(&file).unwrap();
     let (variables, commons) = native.parse_variables().unwrap();
     assert_eq!(save.variables, variables);
@@ -203,7 +208,10 @@ fn engine_snapshot_in_a_v3_container_roundtrips() {
 
     let bytes = NativeSaveCipher::encrypt_v3(&snapshot, *b"EWS", 9, 2, 7);
     assert_eq!((bytes[6], bytes[8]), (0x55, 0x03), "v3 flag and mode");
-    assert_eq!(SaveData::from_bytes(&bytes), Some(data));
+    assert_eq!(
+        SaveData::from_bytes(&bytes, WolfEncoding::ShiftJis),
+        Some(data)
+    );
 }
 
 #[test]

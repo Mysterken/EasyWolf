@@ -66,8 +66,8 @@
 //! whose `Save/` holds the `SaveData*.sav` and `System.sav` Game.exe starts with; the replay writes the same files
 //! into its in-memory saves before the first tick, and its `oracle` steps compare the engine's live variables with
 //! them. `goldens_dir = "goldens_load"` keeps the script's goldens (and, as `renders_load/`, its renders) apart
-//! from `goldens/`. Such a script is a `--target` of its own (`sample_load`) that the default run leaves out, so
-//! `just golden-all` scores the same checkpoints as before; `just golden-load` runs it.
+//! from `goldens/`. Such a script is a `--target` of its own (`sample_load`, `v3_load`, `mayoroba_load`) that the default run
+//! leaves out, so `just golden-all` scores the same checkpoints as before; `just golden-load` runs them.
 //!
 //! A script may declare `native_ups = 45.0`, the logic updates per wall second
 //! the native game ran at while the goldens were captured. Its `wait_ms` steps
@@ -87,10 +87,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
 
-use wolf_core::{
-    InputSnapshot, MemorySaves, RecordingAudio, SaveData, SaveFiles, Saves, VariableStore,
-};
+use wolf_core::{InputSnapshot, MemorySaves, RecordingAudio, SaveData, SaveFiles, VariableStore};
 use wolf_host::{AssetLoader, EngineHost, open_dir_files};
+use wolf_parsers::WolfEncoding;
 
 // Each example uses part of the shared golden helpers.
 #[allow(dead_code)]
@@ -113,7 +112,11 @@ const TARGETS: [(&str, &str); 4] = [
 ];
 /// Scripts that start from a loaded save: the alias, the `.targets/` folder and the capture driver's target.
 /// `--target` accepts them; the default run (no `--target`) does not include them.
-const SCRIPT_TARGETS: [(&str, &str, &str); 1] = [("sample_load", "wolf_game", "sample")];
+const SCRIPT_TARGETS: [(&str, &str, &str); 3] = [
+    ("sample_load", "wolf_game", "sample"),
+    ("v3_load", "wolf_game_v3", "v3"),
+    ("mayoroba_load", "mayoroba", "mayoroba"),
+];
 const TICK_HZ: u64 = 60;
 const DEFAULT_TAP_HOLD_MS: u32 = 100;
 /// A static or text checkpoint is flagged `unsettled` when its scene had neither been unchanged for
@@ -1273,12 +1276,13 @@ fn engine_variables(
     saves: &MemorySaves,
     file: &str,
     seed: Option<&SeedSave>,
+    encoding: WolfEncoding,
 ) -> (VariableStore, bool) {
     // The seed's own file in the saves is what the game started with, not something the engine wrote.
     saves
         .file(&format!("Save/{file}"))
         .filter(|bytes| seed.and_then(|seed| seed.bytes(file)) != Some(bytes.as_slice()))
-        .and_then(|bytes| SaveData::from_bytes(&bytes))
+        .and_then(|bytes| SaveData::from_bytes(&bytes, encoding))
         .map_or_else(|| (live.clone(), false), |data| (data.variables, true))
 }
 
@@ -1296,7 +1300,13 @@ fn run_oracle(
     tick: u64,
     seed: Option<&SeedSave>,
 ) -> OracleResult {
-    let (engine, snapshot) = engine_variables(&host.events.world.variables, saves, file, seed);
+    let (engine, snapshot) = engine_variables(
+        &host.events.world.variables,
+        saves,
+        file,
+        seed,
+        host.events.world.text_encoding,
+    );
     let mut result = OracleResult {
         source: source.to_owned(),
         file: file.to_owned(),
@@ -2046,7 +2056,7 @@ fn shadow_pass(
     if let Some(mode) = options.picture_text {
         host.fonts.borrow().set_picture_text(mode);
     }
-    host.events.world.saves = Saves::new(Rc::new(seeded_saves(seed)) as Rc<dyn SaveFiles>);
+    host.set_save_files(Rc::new(seeded_saves(seed)));
     sync_first_frame(&mut host);
     for _ in 0..options.pre_ticks {
         host.step();
@@ -2128,7 +2138,7 @@ fn replay(
     // against what the engine wrote, and no file reaches the disk. A script
     // that starts from a saved game finds its files there before the first tick.
     let saves = seeded_saves(seed);
-    host.events.world.saves = Saves::new(Rc::new(saves.clone()) as Rc<dyn SaveFiles>);
+    host.set_save_files(Rc::new(saves.clone()));
     let sync = sync_first_frame(&mut host);
     for _ in 0..options.pre_ticks {
         host.step();
@@ -3526,7 +3536,13 @@ mod tests {
             ..SaveData::default()
         };
         assert!(saves.write("Save/AutoSave.sav", &at_220.to_bytes()));
-        let (variables, snapshot) = engine_variables(&store(13), &saves, "AutoSave.sav", None);
+        let (variables, snapshot) = engine_variables(
+            &store(13),
+            &saves,
+            "AutoSave.sav",
+            None,
+            WolfEncoding::ShiftJis,
+        );
         assert!(snapshot);
         assert_eq!(variables.globals.get(&7), Some(&0));
     }
@@ -3534,12 +3550,24 @@ mod tests {
     #[test]
     fn the_engine_is_compared_live_without_a_save_of_its_own() {
         let saves = MemorySaves::new();
-        let (variables, snapshot) = engine_variables(&store(13), &saves, "AutoSave.sav", None);
+        let (variables, snapshot) = engine_variables(
+            &store(13),
+            &saves,
+            "AutoSave.sav",
+            None,
+            WolfEncoding::ShiftJis,
+        );
         assert!(!snapshot);
         assert_eq!(variables.globals.get(&7), Some(&13));
         // A file that is not a save does not count either.
         assert!(saves.write("Save/AutoSave.sav", b"not a save"));
-        let (variables, snapshot) = engine_variables(&store(13), &saves, "AutoSave.sav", None);
+        let (variables, snapshot) = engine_variables(
+            &store(13),
+            &saves,
+            "AutoSave.sav",
+            None,
+            WolfEncoding::ShiftJis,
+        );
         assert!(!snapshot);
         assert_eq!(variables.globals.get(&7), Some(&13));
     }
@@ -3605,6 +3633,43 @@ mod tests {
         assert_eq!(set.targets, ["sample", "mf", "v3", "mayoroba"]);
         let named = parse_options(&args(&["--target", "sample_load"])).unwrap();
         assert_eq!(named.targets, ["sample_load"]);
+        // The other two load scripts are registered the same way, in their own game's folder.
+        assert_eq!(target_folder("v3_load"), Some("wolf_game_v3"));
+        assert_eq!(target_folder("mayoroba_load"), Some("mayoroba"));
+        assert_eq!(capture_command("v3_load"), "just golden-capture v3 v3_load");
+        assert_eq!(
+            capture_command("mayoroba_load"),
+            "just golden-capture mayoroba mayoroba_load"
+        );
+    }
+
+    #[test]
+    fn the_shipped_load_scripts_seed_a_save_and_keep_their_goldens_apart() {
+        for (alias, checkpoints) in [
+            ("sample_load", 5),
+            ("v3_load", 5),
+            // The title, the slot list, the arrival on map 190, the state after its autorun
+            // transfer, the free map, the hero moved and the menu.
+            ("mayoroba_load", 7),
+        ] {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join(SCRIPTS_DIR)
+                .join(format!("{alias}.toml"));
+            let script = script_of(&std::fs::read_to_string(&path).unwrap());
+            assert_eq!(script.seed_save.as_deref(), Some("load_seed"), "{alias}");
+            assert_eq!(
+                script.goldens_dir.as_deref(),
+                Some("goldens_load"),
+                "{alias}"
+            );
+            let count = script
+                .steps
+                .iter()
+                .filter(|op| matches!(op, Op::Checkpoint(_)))
+                .count();
+            assert_eq!(count, checkpoints, "{alias}");
+        }
     }
 
     #[test]
@@ -3668,12 +3733,23 @@ mod tests {
             files: vec![("SaveData01.sav".to_owned(), bytes.clone())],
         };
         let saves = seeded_saves(Some(&seed));
-        let (variables, snapshot) =
-            engine_variables(&store(13), &saves, "SaveData01.sav", Some(&seed));
+        let (variables, snapshot) = engine_variables(
+            &store(13),
+            &saves,
+            "SaveData01.sav",
+            Some(&seed),
+            WolfEncoding::ShiftJis,
+        );
         assert!(!snapshot);
         assert_eq!(variables.globals.get(&7), Some(&13));
         // The same bytes without a seed are the engine's own save.
-        let (_, snapshot) = engine_variables(&store(13), &saves, "SaveData01.sav", None);
+        let (_, snapshot) = engine_variables(
+            &store(13),
+            &saves,
+            "SaveData01.sav",
+            None,
+            WolfEncoding::ShiftJis,
+        );
         assert!(snapshot);
         // A file the engine wrote over the seed's is.
         let wrote = SaveData {
@@ -3681,8 +3757,13 @@ mod tests {
             ..SaveData::default()
         };
         assert!(saves.write("Save/SaveData01.sav", &wrote.to_bytes()));
-        let (variables, snapshot) =
-            engine_variables(&store(13), &saves, "SaveData01.sav", Some(&seed));
+        let (variables, snapshot) = engine_variables(
+            &store(13),
+            &saves,
+            "SaveData01.sav",
+            Some(&seed),
+            WolfEncoding::ShiftJis,
+        );
         assert!(snapshot);
         assert_eq!(variables.globals.get(&7), Some(&5));
     }
