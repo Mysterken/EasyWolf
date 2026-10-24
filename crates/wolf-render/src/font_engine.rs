@@ -142,6 +142,29 @@ impl GlyphPaint {
     }
 }
 
+/// A glyph [`FontEngine::defer_glyphs`] kept: where its cell is on the
+/// logical layer, and what to draw.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DeferredGlyph {
+    at: (i32, i32),
+    slot: usize,
+    c: char,
+    size: i32,
+    paint: GlyphPaint,
+}
+
+/// How a glyph pass lands on its surface: every logical pixel `block`
+/// pixels square, the whole pass `shift` pixels down and right of that.
+#[derive(Debug, Clone, Copy)]
+struct Place {
+    block: i32,
+    shift: i32,
+}
+
+impl Place {
+    const PLAIN: Self = Self { block: 1, shift: 0 };
+}
+
 /// The four fonts of a game and the text drawn with them.
 pub struct FontEngine {
     /// The slots, then the fallback font and the symbol fallback font.
@@ -159,6 +182,9 @@ pub struct FontEngine {
     picture_text: Cell<PictureText>,
     /// Whether text is being laid out and drawn on the logical layer.
     on_logical_layer: Cell<bool>,
+    /// The glyphs drawn while [`Self::defer_glyphs`] runs, kept for
+    /// [`Self::draw_enlarged`] instead of being painted.
+    deferred: RefCell<Option<Vec<DeferredGlyph>>>,
     /// `Game.dat` settings byte 14: the default smoothing of text and, in
     /// retro mode, the logical layer of picture text.
     font_mode: FontMode,
@@ -250,6 +276,7 @@ impl FontEngine {
             strikes: [None, None, None, None, None, None],
             picture_text: Cell::new(PictureText::default()),
             on_logical_layer: Cell::new(false),
+            deferred: RefCell::new(None),
             font_mode: FontMode::default(),
             strike_cache: RefCell::new(HashMap::new()),
         }
@@ -352,6 +379,53 @@ impl FontEngine {
         let result = draw();
         self.on_logical_layer.set(before);
         result
+    }
+
+    /// Runs `draw`, which lays out and draws text on the logical layer, and
+    /// returns its glyphs unpainted, for [`Self::draw_enlarged`].
+    pub fn defer_glyphs(&self, draw: impl FnOnce()) -> Vec<DeferredGlyph> {
+        let before = self.deferred.replace(Some(Vec::new()));
+        self.on_logical_layer(draw);
+        self.deferred.replace(before).unwrap_or_default()
+    }
+
+    /// Paints the glyphs [`Self::defer_glyphs`] kept on `dest`, which is
+    /// `scale` times the logical layer: every glyph pixel a `scale` square,
+    /// all the shadows first and then the faces. A shadow is the face's
+    /// pixels moved [`Self::shadow_distance`] pixels of `dest` down and right,
+    /// not logical ones (the native a Wolf game message text, `03`).
+    pub fn draw_enlarged(&self, dest: &mut FrameBuffer, glyphs: &[DeferredGlyph], scale: u32) {
+        let block = i32::try_from(scale.max(1)).unwrap_or(1);
+        let distance = self.shadow_distance();
+        let alpha = |color: Color, paint: &GlyphPaint| Color {
+            a: u8::try_from((u32::from(color.a) * u32::from(paint.color.a) + 127) / 255)
+                .unwrap_or(u8::MAX),
+            ..color
+        };
+        self.on_logical_layer(|| {
+            for pass in 0..3 {
+                for glyph in glyphs {
+                    let (slot, c, size) = (glyph.slot, glyph.c, glyph.size);
+                    let paint = &glyph.paint;
+                    let (width, color, shift) = match (pass, paint.shadow, paint.border) {
+                        (0, Some(color), _) => (0, alpha(color, paint), distance),
+                        (1, _, Some((width, color))) if width > 0 => {
+                            (width.min(MAX_BORDER_WIDTH), alpha(color, paint), 0)
+                        }
+                        (2, ..) => (0, paint.color, 0),
+                        _ => continue,
+                    };
+                    let place = Place { block, shift };
+                    self.draw_pass(
+                        dest,
+                        glyph.at,
+                        (slot, c, size),
+                        (width, paint.smooth, place),
+                        color,
+                    );
+                }
+            }
+        });
     }
 
     /// The strike glyph for `c` at `size` when the logical layer asks for
@@ -610,6 +684,16 @@ impl FontEngine {
         size: i32,
         paint: &GlyphPaint,
     ) {
+        if let Some(kept) = self.deferred.borrow_mut().as_mut() {
+            kept.push(DeferredGlyph {
+                at,
+                slot,
+                c,
+                size,
+                paint: *paint,
+            });
+            return;
+        }
         let alpha = |color: Color| Color {
             a: u8::try_from((u32::from(color.a) * u32::from(paint.color.a) + 127) / 255)
                 .unwrap_or(u8::MAX),
@@ -618,7 +702,13 @@ impl FontEngine {
         if let Some(color) = paint.shadow {
             let distance = self.shadow_distance();
             let at = (at.0.saturating_add(distance), at.1.saturating_add(distance));
-            self.draw_pass(dest, at, (slot, c, size), (0, paint.smooth), alpha(color));
+            self.draw_pass(
+                dest,
+                at,
+                (slot, c, size),
+                (0, paint.smooth, Place::PLAIN),
+                alpha(color),
+            );
         }
         if let Some((width, color)) = paint.border
             && width > 0
@@ -628,11 +718,17 @@ impl FontEngine {
                 dest,
                 at,
                 (slot, c, size),
-                (width, paint.smooth),
+                (width, paint.smooth, Place::PLAIN),
                 alpha(color),
             );
         }
-        self.draw_pass(dest, at, (slot, c, size), (0, paint.smooth), paint.color);
+        self.draw_pass(
+            dest,
+            at,
+            (slot, c, size),
+            (0, paint.smooth, Place::PLAIN),
+            paint.color,
+        );
     }
 
     /// One pass of a glyph: `(slot, c, size)` at `(x, y)` grown by `grow`
@@ -642,14 +738,25 @@ impl FontEngine {
         dest: &mut FrameBuffer,
         (x, y): (i32, i32),
         (slot, c, size): (usize, char, i32),
-        (grow, smooth): (u8, bool),
+        (grow, smooth, place): (u8, bool, Place),
         color: Color,
     ) {
         let Some((used, font)) = self.face(slot, c) else {
+            let (x, y) = (
+                x.saturating_mul(place.block).saturating_add(place.shift),
+                y.saturating_mul(place.block).saturating_add(place.shift),
+            );
             if grow == 0 {
-                draw_char_scaled(dest, x, y, c, glyph_scale(size), color);
+                draw_char_scaled(
+                    dest,
+                    x,
+                    y,
+                    c,
+                    glyph_scale(size).saturating_mul(place.block.unsigned_abs()),
+                    color,
+                );
             } else {
-                self.draw_bitmap_border(dest, (x, y), c, size, grow, color);
+                self.draw_bitmap_border(dest, (x, y), c, size * place.block, grow, color);
             }
             return;
         };
@@ -665,7 +772,7 @@ impl FontEngine {
                 .saturating_add(strike.ascent)
                 .saturating_sub(raster.ymin)
                 .saturating_sub(to_i32_usize(raster.height));
-            paint_raster(dest, raster, (left, top), (grow, color, 1));
+            paint_raster(dest, raster, (left, top), (grow, color, 1), place);
             return;
         }
         let raster = self.raster(used, font, c, size, grow);
@@ -688,9 +795,9 @@ impl FontEngine {
             DEFAULT_THRESHOLD
         };
         if smooth {
-            paint_smooth(dest, &raster, (left, top), color);
+            paint_smooth(dest, &raster, (left, top), color, place);
         } else {
-            paint_raster(dest, &raster, (left, top), (grow, color, threshold));
+            paint_raster(dest, &raster, (left, top), (grow, color, threshold), place);
         }
     }
 
@@ -758,6 +865,20 @@ impl FontEngine {
     }
 }
 
+/// Paints `color` over the `place.block` pixels square that logical pixel
+/// `(x, y)` is, `place.shift` pixels down and right.
+fn paint_block(dest: &mut FrameBuffer, (x, y): (i32, i32), place: Place, color: Color) {
+    let (left, top) = (
+        x.saturating_mul(place.block).saturating_add(place.shift),
+        y.saturating_mul(place.block).saturating_add(place.shift),
+    );
+    for dy in 0..place.block {
+        for dx in 0..place.block {
+            dest.blend_pixel(left.saturating_add(dx), top.saturating_add(dy), color);
+        }
+    }
+}
+
 /// `raster` painted with its top-left at `at`, every pixel inked from
 /// `threshold` coverage (or the whole border, at `grow` above 0) opaque.
 fn paint_raster(
@@ -765,31 +886,46 @@ fn paint_raster(
     raster: &Raster,
     (left, top): (i32, i32),
     (grow, color, threshold): (u8, Color, u8),
+    place: Place,
 ) {
     for (index, &coverage) in raster.coverage.iter().enumerate() {
         if coverage == 0 || (grow == 0 && coverage < threshold) {
             continue;
         }
         let (col, row) = (index % raster.width, index / raster.width);
-        dest.blend_pixel(
-            left.saturating_add(to_i32_usize(col)),
-            top.saturating_add(to_i32_usize(row)),
+        paint_block(
+            dest,
+            (
+                left.saturating_add(to_i32_usize(col)),
+                top.saturating_add(to_i32_usize(row)),
+            ),
+            place,
             color,
         );
     }
 }
 
 /// `raster` painted with its coverage scaling `color`'s alpha.
-fn paint_smooth(dest: &mut FrameBuffer, raster: &Raster, (left, top): (i32, i32), color: Color) {
+fn paint_smooth(
+    dest: &mut FrameBuffer,
+    raster: &Raster,
+    (left, top): (i32, i32),
+    color: Color,
+    place: Place,
+) {
     for (index, &coverage) in raster.coverage.iter().enumerate() {
         if coverage == 0 {
             continue;
         }
         let (col, row) = (index % raster.width, index / raster.width);
         let alpha = (u32::from(coverage) * u32::from(color.a) + 127) / 255;
-        dest.blend_pixel(
-            left.saturating_add(to_i32_usize(col)),
-            top.saturating_add(to_i32_usize(row)),
+        paint_block(
+            dest,
+            (
+                left.saturating_add(to_i32_usize(col)),
+                top.saturating_add(to_i32_usize(row)),
+            ),
+            place,
             Color {
                 a: u8::try_from(alpha).unwrap_or(u8::MAX),
                 ..color
@@ -847,6 +983,59 @@ mod tests {
             .load_font_bytes(0, &synthetic_font("Test Sans"))
             .unwrap();
         fonts
+    }
+
+    #[test]
+    fn deferred_glyphs_are_painted_enlarged_with_a_shadow_of_presentation_pixels() {
+        let fonts = engine();
+        let paint = GlyphPaint {
+            shadow: Some(Color::BLUE),
+            smooth: false,
+            ..GlyphPaint::new(Color::RED)
+        };
+        let ink = |frame: &FrameBuffer, color: Color| -> Vec<(i32, i32)> {
+            (0..frame.height)
+                .flat_map(|y| (0..frame.width).map(move |x| (x, y)))
+                .filter(|&(x, y)| frame.get_pixel(x, y) == Some(color))
+                .map(|(x, y)| (i32::try_from(x).unwrap(), i32::try_from(y).unwrap()))
+                .collect()
+        };
+        // Drawn plainly: the logical face.
+        let mut plain = FrameBuffer::new(24, 24);
+        let unshadowed = GlyphPaint {
+            shadow: None,
+            ..paint
+        };
+        fonts.draw_glyph_painted(&mut plain, (3, 2), 0, 'm', 16, &unshadowed);
+        let face = ink(&plain, Color::RED);
+        assert!(!face.is_empty());
+        // Deferred: nothing is painted until `draw_enlarged`.
+        let mut scratch = FrameBuffer::new(24, 24);
+        let glyphs = fonts.defer_glyphs(|| {
+            fonts.draw_glyph_painted(&mut scratch, (3, 2), 0, 'm', 16, &paint);
+        });
+        assert_eq!(scratch, FrameBuffer::new(24, 24));
+        assert_eq!(glyphs.len(), 1);
+        let mut big = FrameBuffer::new(48, 48);
+        fonts.draw_enlarged(&mut big, &glyphs, 2);
+        // Every face pixel is a 2 x 2 block.
+        let mut expected: Vec<(i32, i32)> = face
+            .iter()
+            .flat_map(|&(x, y)| (0..4).map(move |i| (x * 2 + i % 2, y * 2 + i / 2)))
+            .collect();
+        expected.sort_unstable();
+        let mut painted = ink(&big, Color::RED);
+        painted.sort_unstable();
+        assert_eq!(painted, expected);
+        // The shadow is the face's blocks one pixel down and right, under it.
+        let shadow = ink(&big, Color::BLUE);
+        assert!(!shadow.is_empty());
+        for &(x, y) in &shadow {
+            assert!(
+                expected.contains(&(x - 1, y - 1)) && !expected.contains(&(x, y)),
+                "{x},{y}"
+            );
+        }
     }
 
     #[test]

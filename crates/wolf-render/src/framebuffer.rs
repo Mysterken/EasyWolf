@@ -68,6 +68,47 @@ impl FrameBuffer {
         }
     }
 
+    /// Every `factor`-th pixel of every `factor`-th row: the frame this one
+    /// is an enlargement of (`factor` 0 counts as 1).
+    pub fn downscale_nearest(&self, factor: u32) -> FrameBuffer {
+        let factor = factor.max(1);
+        let (width, height) = (self.width / factor, self.height / factor);
+        let mut small = FrameBuffer::new(width, height);
+        for y in 0..height {
+            for x in 0..width {
+                if let Some(color) = self.get_pixel(x * factor, y * factor) {
+                    small.set_pixel(x as i32, y as i32, color);
+                }
+            }
+        }
+        small
+    }
+
+    /// Writes into this frame, which `before` and `after` are `factor`
+    /// times smaller than, a `factor` x `factor` block of `after`'s color
+    /// for every pixel where `after` differs from `before`: the changes of
+    /// a drawing done at the smaller size, enlarged. Everything else keeps
+    /// its pixels.
+    pub fn enlarge_changes(&mut self, before: &FrameBuffer, after: &FrameBuffer, factor: u32) {
+        let factor = i32::try_from(factor.max(1)).unwrap_or(1);
+        for y in 0..after.height.min(before.height) {
+            for x in 0..after.width.min(before.width) {
+                let (Some(was), Some(now)) = (before.get_pixel(x, y), after.get_pixel(x, y)) else {
+                    continue;
+                };
+                if was == now {
+                    continue;
+                }
+                let (left, top) = (x as i32 * factor, y as i32 * factor);
+                for dy in 0..factor {
+                    for dx in 0..factor {
+                        self.set_pixel(left + dx, top + dy, now);
+                    }
+                }
+            }
+        }
+    }
+
     /// Pixels packed as `0xAARRGGBB`, for desktop window presentation.
     pub fn to_argb_u32_vec(&self) -> Vec<u32> {
         self.pixels.iter().map(|c| c.to_u32_argb()).collect()
@@ -127,6 +168,23 @@ mod tests {
         // Factor 1 is a copy, and 0 counts as 1.
         src.upscale_into(0, &mut dest);
         assert_eq!(dest, src);
+    }
+
+    #[test]
+    fn changes_drawn_at_the_smaller_size_are_enlarged_into_blocks() {
+        let mut big = FrameBuffer::new(4, 4);
+        big.set_pixel(0, 1, Color::BLUE);
+        let before = big.downscale_nearest(2);
+        assert_eq!((before.width, before.height), (2, 2));
+        let mut after = before.clone();
+        after.set_pixel(1, 1, Color::RED);
+        big.enlarge_changes(&before, &after, 2);
+        for (x, y) in [(2, 2), (3, 2), (2, 3), (3, 3)] {
+            assert_eq!(big.get_pixel(x, y), Some(Color::RED));
+        }
+        // Unchanged pixels, the odd-row blue one included, keep their value.
+        assert_eq!(big.get_pixel(0, 1), Some(Color::BLUE));
+        assert_eq!(big.get_pixel(0, 0), Some(Color::BLACK));
     }
 
     #[test]

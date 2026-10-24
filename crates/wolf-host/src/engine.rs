@@ -10,7 +10,7 @@ use wolf_core::interpreter::TRANSFER_TARGET_HERO;
 use wolf_core::map_edit::TileGrid;
 use wolf_core::picture::{Metrics, PictureMetrics, PictureSource};
 use wolf_core::system_info::{
-    SYSTEM_BASE_FONT_SIZE, SYSTEM_CHOICE_MARGIN_X, SYSTEM_CHOICE_MARGIN_Y,
+    FontMode, SYSTEM_BASE_FONT_SIZE, SYSTEM_CHOICE_MARGIN_X, SYSTEM_CHOICE_MARGIN_Y,
     SYSTEM_CHOICE_SEPARATION, SYSTEM_CHOICE_WINDOW_X, SYSTEM_CHOICE_WINDOW_Y,
     SYSTEM_CONTINUE_ICON_X, SYSTEM_CONTINUE_ICON_Y, SYSTEM_MESSAGE_WINDOW_X,
     SYSTEM_MESSAGE_WINDOW_Y, SYSTEM_SHOW_CHOICE_WINDOW, SYSTEM_TILE_SIZE,
@@ -1278,15 +1278,26 @@ impl EngineHost {
     /// The message and choice windows and the input box, over the frame
     /// shown.
     fn render_windows(&mut self) {
-        let scale = self.ui_scale;
+        // Retro text (`Game.dat` font mode 2) is laid out and drawn at the
+        // logical size and the frame is enlarged afterwards: the
+        // windows are drawn on the logical frame and only what they change
+        // is enlarged into the presentation.
+        let retro = self.ui_scale > 1 && self.fonts.borrow().font_mode() == FontMode::Retro;
+        let enlargement = self.ui_scale;
+        let scale = if retro { 1 } else { enlargement };
         let mut target = std::mem::replace(
-            if scale > 1 {
+            if enlargement > 1 {
                 &mut self.presentation
             } else {
                 &mut self.framebuffer
             },
             FrameBuffer::new(0, 0),
         );
+        let presentation = retro.then(|| {
+            let logical = target.downscale_nearest(enlargement);
+            std::mem::replace(&mut target, logical)
+        });
+        let drawn_over = retro.then(|| target.clone());
         // Not borrowed from `self`, which the window looks need.
         let font_engine = Rc::clone(&self.fonts);
         // The windows start their text at system variable 8, not at
@@ -1306,52 +1317,65 @@ impl EngineHost {
             fonts: &fonts,
             scale,
         };
-        if let Some(message) = message {
-            // The continue icon shows while the message is alone: from a `\!` or from when all is
-            // shown, until it closes; without Text_Pause
-            // the engine's triangle blinks instead.
-            let blink = self.window_skin.pause.is_some()
-                || (self.tick_count / TICKS_PER_INDICATOR_BLINK).is_multiple_of(2);
-            let waiting = (blink && choices.is_none() && message.shows_continue_icon())
-                .then_some(continue_look);
-            render_message(
-                &mut target,
-                &message.lines,
-                (Some(message.reveal()), self.message_origin()),
-                waiting,
-                style,
-            );
-        }
-        if let Some(prompt) = choices {
-            render_choices(
-                &mut target,
-                &prompt.options,
-                prompt.cursor,
-                placement,
-                style,
-                look,
-            );
-        }
-        if let Some(entry) = &self.text_entry {
-            let hint = if entry.is_cancellable() {
-                "Enter: OK  Esc: Cancel"
-            } else {
-                "Enter: OK"
-            };
-            let blink = (self.tick_count / TICKS_PER_INDICATOR_BLINK).is_multiple_of(2);
-            render_text_entry(
-                &mut target,
-                &fonts,
-                hint,
-                entry.text(),
-                entry.cursor(),
-                blink,
-                &self.window_skin,
-                scale,
-            );
+        let draw = |target: &mut FrameBuffer| {
+            if let Some(message) = message {
+                // The continue icon shows while the message is alone: from a `\!` or from when all is
+                // shown, until it closes; without Text_Pause
+                // the engine's triangle blinks instead.
+                let blink = self.window_skin.pause.is_some()
+                    || (self.tick_count / TICKS_PER_INDICATOR_BLINK).is_multiple_of(2);
+                let waiting = (blink && choices.is_none() && message.shows_continue_icon())
+                    .then_some(continue_look);
+                render_message(
+                    target,
+                    &message.lines,
+                    (Some(message.reveal()), self.message_origin()),
+                    waiting,
+                    style,
+                );
+            }
+            if let Some(prompt) = choices {
+                render_choices(
+                    target,
+                    &prompt.options,
+                    prompt.cursor,
+                    placement,
+                    style,
+                    look,
+                );
+            }
+            if let Some(entry) = &self.text_entry {
+                let hint = if entry.is_cancellable() {
+                    "Enter: OK  Esc: Cancel"
+                } else {
+                    "Enter: OK"
+                };
+                let blink = (self.tick_count / TICKS_PER_INDICATOR_BLINK).is_multiple_of(2);
+                render_text_entry(
+                    target,
+                    &fonts,
+                    hint,
+                    entry.text(),
+                    entry.cursor(),
+                    blink,
+                    &self.window_skin,
+                    scale,
+                );
+            }
+        };
+        let glyphs = if retro {
+            Some(fonts.defer_glyphs(|| draw(&mut target)))
+        } else {
+            draw(&mut target);
+            None
+        };
+        if let (Some(mut presentation), Some(before)) = (presentation, drawn_over) {
+            presentation.enlarge_changes(&before, &target, enlargement);
+            fonts.draw_enlarged(&mut presentation, &glyphs.unwrap_or_default(), enlargement);
+            target = presentation;
         }
         drop(fonts);
-        *(if scale > 1 {
+        *(if enlargement > 1 {
             &mut self.presentation
         } else {
             &mut self.framebuffer

@@ -95,8 +95,9 @@ impl GlyphStyle {
             border_color: -1,
             shadow: fonts.text_shadow(),
             shadow_color: -1,
-            // Retro text is 1-bit on the logical layer, which only picture text is drawn on.
-            smooth: fonts.font_mode() != FontMode::OneBit,
+            // The antialias flag starts at 1 in smooth mode only; `\A+` and
+            // `\A-` switch it per string.
+            smooth: fonts.font_mode() == FontMode::Smooth,
         }
     }
 }
