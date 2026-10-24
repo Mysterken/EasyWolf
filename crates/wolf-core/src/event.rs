@@ -2127,10 +2127,10 @@ mod tests {
         runner.world.variables.set_int(scope, 9_000_016, 2);
         assert_eq!(
             answers(&mut runner),
-            [1, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24]
+            [1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23]
         );
-        // Game.exe's defaults, 16 and 5.
-        assert_eq!(answers(&mut runner_with(&[])), [1, 17, 22]);
+        // Game.exe's defaults, 16 and 5: the 16th tick held, the press counting as the first.
+        assert_eq!(answers(&mut runner_with(&[])), [1, 16, 21]);
     }
 
     #[test]
