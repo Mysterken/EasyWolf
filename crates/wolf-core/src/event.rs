@@ -15,6 +15,7 @@ use crate::collision::{CollisionWorld, MapCollision, Occupant, UnitOccupants, Wi
 use crate::common_event::{CommonEventDef, Trigger};
 use crate::contact::{self, EventBody, HalfPoint, StepUnit};
 use crate::database::{Databases, DbAddress, DbCell, DbKind};
+use crate::direction::Direction;
 use crate::input::{
     DirectionRepeat, DirectionState, HeldFrames, InputSnapshot, RepeatSettings, WaitCodes,
 };
@@ -28,6 +29,7 @@ use crate::parallel::{
 };
 use crate::player::Player;
 use crate::random::{RandomSource, SeededRandom};
+use crate::save::SavedEvent;
 use crate::screen::{CameraSpace, follow_camera};
 use crate::system_info::{
     NO_CHOICE_CURSOR, SYSTEM_CHOICE_CURSOR, SYSTEM_MESSAGE_SHOWING, SYSTEM_SCREEN_HEIGHT,
@@ -375,6 +377,38 @@ impl EventRunner {
             if let Some(actor) = self.actors.get_mut(i) {
                 actor.show_page(index, index.and_then(|i| event.pages.get(i)));
             }
+        }
+    }
+
+    /// Puts the map events back where a Game.exe save had them, by event ID
+    /// (the hero's and unknown IDs are passed over): position, facing and, when
+    /// it is not the page's own, the sheet drawn. Run once the map is loaded
+    /// and its actors are placed ([`Self::reset_actors`]).
+    pub fn restore_events(&mut self, saved: &[SavedEvent], events: &[WolfMapEvent]) {
+        for saved in saved {
+            let Ok(id) = u32::try_from(saved.id) else {
+                continue;
+            };
+            let Some(index) = events.iter().position(|event| event.id == id) else {
+                continue;
+            };
+            let Some(actor) = self.actors.get_mut(index) else {
+                continue;
+            };
+            let page_graphic = actor
+                .page
+                .and_then(|page| events[index].pages.get(page))
+                .map_or("", |page| page.graphic_name.as_str());
+            let sprite = (!saved.graphic.is_empty() && saved.graphic != page_graphic)
+                .then(|| saved.graphic.clone());
+            actor.restore(
+                HalfPoint {
+                    x: saved.position.0,
+                    y: saved.position.1,
+                },
+                Direction::from_numpad(saved.direction),
+                sprite,
+            );
         }
     }
 
@@ -1747,7 +1781,6 @@ mod tests {
     use crate::actor::{ROUTE_REPEAT, ROUTE_SKIP, ROUTE_WAIT};
     use crate::collision::MapCollision;
     use crate::common_event::CommonEvents;
-    use crate::direction::Direction;
     use crate::parallel::NO_MAP_EVENT;
     use crate::player::DEFAULT_WALK_TICKS;
     use crate::screen::SCROLL_INSTANT;
@@ -4298,10 +4331,85 @@ mod tests {
                 map_id: 4,
                 x: 2,
                 y: 3,
-                direction: 8
+                direction: 8,
+                events: Vec::new()
             })
         );
         assert_eq!((v(&runner, 5), v(&runner, 1)), (1, 0));
         assert!(runner.world.screen_transition.is_running());
+    }
+
+    #[test]
+    fn saved_events_go_back_where_a_save_had_them_by_id() {
+        let events = [
+            test_event(3, 1, 1, TRIGGER_AUTORUN, Vec::new()),
+            test_event(7, 2, 2, TRIGGER_AUTORUN, Vec::new()),
+        ];
+        let mut runner = runner_with(&[]);
+        runner.reset_actors(&events);
+        let saved = |id, position, graphic: &str, direction| crate::save::SavedEvent {
+            id,
+            position,
+            graphic: graphic.to_owned(),
+            direction,
+        };
+        runner.restore_events(
+            &[
+                saved(7, (9, 5), "CharaChip/Moved.png", 6),
+                // An ID the map does not have, and the hero's.
+                saved(99, (1, 1), "", 2),
+                saved(-2, (1, 1), "", 2),
+            ],
+            &events,
+        );
+        let moved = &runner.actors[1];
+        assert_eq!(moved.position(), HalfPoint { x: 9, y: 5 });
+        assert_eq!(moved.body.facing, Direction::Right);
+        assert_eq!(moved.sprite.as_deref(), Some("CharaChip/Moved.png"));
+        let kept = &runner.actors[0];
+        assert_eq!(kept.position(), HalfPoint::of_tile(1, 1));
+        assert_eq!(kept.sprite, None);
+    }
+
+    #[test]
+    fn a_saved_event_keeps_the_page_graphic_and_a_facing_it_cannot_hold() {
+        let mut events = [test_event(3, 1, 1, TRIGGER_AUTORUN, Vec::new())];
+        events[0].pages[0].graphic_name = WolfString::new("CharaChip/Page.png");
+        let mut runner = runner_with(&[]);
+        runner.reset_actors(&events);
+        let before = runner.actors[0].body.facing;
+        runner.restore_events(
+            &[crate::save::SavedEvent {
+                id: 3,
+                position: (2, 2),
+                graphic: "CharaChip/Page.png".to_owned(),
+                direction: 0,
+            }],
+            &events,
+        );
+        // The page's own sheet is not a route command 44 override.
+        assert_eq!(runner.actors[0].sprite, None);
+        assert_eq!(runner.actors[0].body.facing, before);
+        assert_eq!(runner.actors[0].position(), HalfPoint { x: 2, y: 2 });
+    }
+
+    #[test]
+    fn a_half_tile_event_is_restored_to_its_saved_position() {
+        let mut events = [test_event(3, 1, 1, TRIGGER_AUTORUN, Vec::new())];
+        events[0].pages[0].flags |= page_options::HALF_TILE_UP | page_options::HALF_TILE_LEFT;
+        let mut runner = runner_with(&[]);
+        runner.reset_actors(&events);
+        // The shifted event stands half a tile up / left of its tile.
+        assert_eq!(runner.actors[0].position(), HalfPoint { x: 1, y: 1 });
+        runner.restore_events(
+            &[crate::save::SavedEvent {
+                id: 3,
+                position: (5, 7),
+                graphic: String::new(),
+                direction: 2,
+            }],
+            &events,
+        );
+        assert_eq!(runner.actors[0].position(), HalfPoint { x: 5, y: 7 });
     }
 }
