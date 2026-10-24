@@ -775,16 +775,17 @@ mod tests {
         press_action(&mut host);
         assert_eq!(host.events.message(), Some("Well?"));
         assert!(host.events.interpreter.choices().is_some());
-        // Without Game.dat: centered on (10 x 32, 170) with margins of 14; in 16-pixel text "Yes" / "No" are 48 x 34 (rows 18
-        // apart), so the window is (282, 153), 76 x 62, past the screen's
-        // right edge.
+        // Without Game.dat the target is not a legacy one (the executable's
+        // own start is the screen branch): centered on (width /
+        // 2, height / 5) = (160, 48) with margins of 8; "Yes" / "No"
+        // are 48 x 38 in 16-pixel text, so the window is (128, 29), 64 x 54.
         let border = wolf_render::dialog::WINDOW_OUTER;
         host.render();
         // The message window draws no frame.
         assert_ne!(host.framebuffer.get_pixel(4, 170), Some(border));
         // The first frames fade in (64, 128, 192), then 255.
         assert_ne!(
-            host.framebuffer.get_pixel(282, 153),
+            host.framebuffer.get_pixel(128, 29),
             Some(border),
             "still fading in"
         );
@@ -792,8 +793,11 @@ mod tests {
             host.step();
         }
         host.render();
-        assert_eq!(host.framebuffer.get_pixel(282, 153), Some(border));
-        assert_eq!(host.framebuffer.get_pixel(282, 214), Some(border));
+        assert_eq!(host.framebuffer.get_pixel(128, 29), Some(border));
+        assert_eq!(host.framebuffer.get_pixel(128, 82), Some(border));
+        assert_eq!(host.framebuffer.get_pixel(191, 82), Some(border));
+        assert_ne!(host.framebuffer.get_pixel(192, 82), Some(border));
+        assert_ne!(host.framebuffer.get_pixel(128, 83), Some(border));
     }
 
     /// The Sample Game's continue icon and window defaults:
