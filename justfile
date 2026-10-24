@@ -151,6 +151,10 @@ golden-capture TARGET SCRIPT="" *EXTRA="":
 golden-all *EXTRA:
     cargo run -p wolf-host --example golden_compare -- --json .targets/golden_latest.json {{EXTRA}}; status=$?; python3 tools/generate_parity_manifest.py; exit $status
 
+# Score the engine's replay of a script that starts from a loaded save (sample_load: Game.exe and the engine load .targets/wolf_game/load_seed/Save, goldens in .targets/wolf_game/goldens_load, renders in renders_load): capture them first with `just golden-capture sample sample_load --mute`. Not part of golden-all or the parity atlas. EXTRA: the golden-all options, e.g. --masks, --tick-slack N
+golden-load *EXTRA:
+    cargo run -p wolf-host --example golden_compare -- --target sample_load --json .targets/golden_load_latest.json {{EXTRA}}
+
 # Package a game into a self-contained standalone desktop release (TARGET: sample, mf, v3, mayoroba)
 package TARGET="sample" OUT="dist":
     python3 tools/package_game.py --target {{TARGET}} --out-dir {{OUT}}

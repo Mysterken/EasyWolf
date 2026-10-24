@@ -62,6 +62,13 @@
 //! default, and a `tap` holds its key `hold_ms` (default `tap_hold_ms`, 100)
 //! and releases it.
 //!
+//! A script may start from a saved game: `seed_save = "load_seed"` names a folder (relative to the target's)
+//! whose `Save/` holds the `SaveData*.sav` and `System.sav` Game.exe starts with; the replay writes the same files
+//! into its in-memory saves before the first tick, and its `oracle` steps compare the engine's live variables with
+//! them. `goldens_dir = "goldens_load"` keeps the script's goldens (and, as `renders_load/`, its renders) apart
+//! from `goldens/`. Such a script is a `--target` of its own (`sample_load`) that the default run leaves out, so
+//! `just golden-all` scores the same checkpoints as before; `just golden-load` runs it.
+//!
 //! A script may declare `native_ups = 45.0`, the logic updates per wall second
 //! the native game ran at while the goldens were captured. Its `wait_ms` steps
 //! and tap holds then convert at that rate (`ticks = ms * native_ups / 1000`,
@@ -104,6 +111,9 @@ const TARGETS: [(&str, &str); 4] = [
     ("v3", "wolf_game_v3"),
     ("mayoroba", "mayoroba"),
 ];
+/// Scripts that start from a loaded save: the alias, the `.targets/` folder and the capture driver's target.
+/// `--target` accepts them; the default run (no `--target`) does not include them.
+const SCRIPT_TARGETS: [(&str, &str, &str); 1] = [("sample_load", "wolf_game", "sample")];
 const TICK_HZ: u64 = 60;
 const DEFAULT_TAP_HOLD_MS: u32 = 100;
 /// A static or text checkpoint is flagged `unsettled` when its scene had neither been unchanged for
@@ -225,6 +235,10 @@ struct Script {
     settle_ms: u32,
     /// How the goldens on disk were captured; `None` for goldens older than the method line.
     captured_with: Option<CaptureMethod>,
+    /// `seed_save`: the folder, relative to the target's, whose `Save/` the run starts with.
+    seed_save: Option<String>,
+    /// `goldens_dir`: the folder beside `goldens/` this script's goldens live in.
+    goldens_dir: Option<String>,
 }
 
 /// How a golden was captured, from the `captured_with` line `promote` writes into `goldens/script.toml`.
@@ -331,6 +345,8 @@ fn parse_script(text: &str) -> Step<Script> {
     let mut grab_ms = 0;
     let mut hook_grab_ms = 0;
     let mut settle_ms = DEFAULT_SETTLE_MS;
+    let mut seed_save = None;
+    let mut goldens_dir = None;
     let mut tables: Vec<Vec<(String, Value)>> = Vec::new();
     for (n, line) in text.lines().enumerate() {
         let line = line.trim();
@@ -377,6 +393,18 @@ fn parse_script(text: &str) -> Step<Script> {
             None if key.trim() == "settle_ms" => {
                 settle_ms =
                     settle_ms_of_value(&value).map_err(|why| format!("line {}: {why}", n + 1))?;
+            }
+            None if key.trim() == "seed_save" => {
+                seed_save = Some(
+                    folder_of_value("seed_save", &value, false)
+                        .map_err(|why| format!("line {}: {why}", n + 1))?,
+                );
+            }
+            None if key.trim() == "goldens_dir" => {
+                goldens_dir = Some(
+                    folder_of_value("goldens_dir", &value, true)
+                        .map_err(|why| format!("line {}: {why}", n + 1))?,
+                );
             }
             None => {}
         }
@@ -447,7 +475,32 @@ fn parse_script(text: &str) -> Step<Script> {
         hook_grab_ms,
         settle_ms,
         captured_with: None,
+        seed_save,
+        goldens_dir,
     })
+}
+
+/// A folder key of a script (`seed_save`, `goldens_dir`), checked as the capture driver checks it: a string, relative,
+/// without `..`, `.`, empty parts, backslashes or drives; `single` = one path component starting with `goldens`.
+fn folder_of_value(key: &str, value: &Value, single: bool) -> Step<String> {
+    let Value::Str(folder) = value else {
+        return Err(format!("{key} must be a string"));
+    };
+    let parts: Vec<&str> = folder.split('/').collect();
+    if folder.contains(['\\', ':'])
+        || parts.iter().any(|part| matches!(*part, "" | "." | ".."))
+        || (single && (parts.len() != 1 || !folder.starts_with("goldens")))
+    {
+        return Err(format!(
+            "{key} must be a {} inside the target's folder, got {folder:?}",
+            if single {
+                "folder name starting with \"goldens\""
+            } else {
+                "relative folder path"
+            }
+        ));
+    }
+    Ok(folder.clone())
 }
 
 /// A `settle_ms` value: an integer of 0..=30000 milliseconds, where 0 switches the unsettled flag off.
@@ -838,6 +891,82 @@ fn target_folder(alias: &str) -> Option<&'static str> {
         .iter()
         .find(|(name, _)| *name == alias)
         .map(|(_, folder)| *folder)
+        .or_else(|| {
+            SCRIPT_TARGETS
+                .iter()
+                .find(|(name, ..)| *name == alias)
+                .map(|(_, folder, _)| *folder)
+        })
+}
+
+/// The `just golden-capture` arguments that make an alias's goldens.
+fn capture_command(alias: &str) -> String {
+    SCRIPT_TARGETS
+        .iter()
+        .find(|(name, ..)| *name == alias)
+        .map_or_else(
+            || format!("just golden-capture {alias} {alias}"),
+            |(name, _, capture)| format!("just golden-capture {capture} {name}"),
+        )
+}
+
+/// The saved game a script starts from (`seed_save`): the files Game.exe is given in its `Save/`.
+#[derive(Debug, Clone)]
+struct SeedSave {
+    /// `<target>/<seed_save>/Save`, where the oracle reads the same files from.
+    dir: PathBuf,
+    /// Every `SaveData*.sav` and `System.sav` of it, by file name.
+    files: Vec<(String, Vec<u8>)>,
+}
+
+impl SeedSave {
+    /// The seed of `script` under the target folder `root`; `None` for a script without the key.
+    fn load(root: &Path, script: &Script) -> Step<Option<Self>> {
+        let Some(folder) = &script.seed_save else {
+            return Ok(None);
+        };
+        let dir = root.join(folder).join("Save");
+        let entries = std::fs::read_dir(&dir)
+            .map_err(|error| format!("seed_save: {}: {error}", dir.display()))?;
+        let mut files = Vec::new();
+        for entry in entries.filter_map(Result::ok) {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let wanted =
+                name == "System.sav" || (name.starts_with("SaveData") && name.ends_with(".sav"));
+            if wanted && entry.path().is_file() {
+                let bytes = std::fs::read(entry.path())
+                    .map_err(|error| format!("seed_save: {name}: {error}"))?;
+                files.push((name, bytes));
+            }
+        }
+        files.sort();
+        if !files.iter().any(|(name, _)| name != "System.sav")
+            || !files.iter().any(|(name, _)| name == "System.sav")
+        {
+            return Err(format!(
+                "seed_save: {} needs SaveData*.sav and System.sav",
+                dir.display()
+            ));
+        }
+        Ok(Some(Self { dir, files }))
+    }
+
+    /// The bytes of the seed's `file`.
+    fn bytes(&self, file: &str) -> Option<&[u8]> {
+        self.files
+            .iter()
+            .find(|(name, _)| name == file)
+            .map(|(_, bytes)| bytes.as_slice())
+    }
+}
+
+/// The replay's in-memory saves: empty, or holding the seed's files as `Save/<name>` before the first tick.
+fn seeded_saves(seed: Option<&SeedSave>) -> MemorySaves {
+    let saves = MemorySaves::new();
+    for (name, bytes) in seed.map_or(&[][..], |seed| seed.files.as_slice()) {
+        saves.write(&format!("Save/{name}"), bytes);
+    }
+    saves
 }
 
 // ---------------------------------------------------------------------------
@@ -1143,9 +1272,12 @@ fn engine_variables(
     live: &VariableStore,
     saves: &MemorySaves,
     file: &str,
+    seed: Option<&SeedSave>,
 ) -> (VariableStore, bool) {
+    // The seed's own file in the saves is what the game started with, not something the engine wrote.
     saves
         .file(&format!("Save/{file}"))
+        .filter(|bytes| seed.and_then(|seed| seed.bytes(file)) != Some(bytes.as_slice()))
         .and_then(|bytes| SaveData::from_bytes(&bytes))
         .map_or_else(|| (live.clone(), false), |data| (data.variables, true))
 }
@@ -1162,8 +1294,9 @@ fn run_oracle(
     source: &str,
     file: &str,
     tick: u64,
+    seed: Option<&SeedSave>,
 ) -> OracleResult {
-    let (engine, snapshot) = engine_variables(&host.events.world.variables, saves, file);
+    let (engine, snapshot) = engine_variables(&host.events.world.variables, saves, file, seed);
     let mut result = OracleResult {
         source: source.to_owned(),
         file: file.to_owned(),
@@ -1901,6 +2034,7 @@ impl Collector {
 fn shadow_pass(
     data_dir: &Path,
     script: &Script,
+    seed: Option<&SeedSave>,
     options: &Options,
     (holds, gives): (&BTreeSet<usize>, &std::collections::BTreeMap<usize, u32>),
     collector: &mut Collector,
@@ -1912,7 +2046,7 @@ fn shadow_pass(
     if let Some(mode) = options.picture_text {
         host.fonts.borrow().set_picture_text(mode);
     }
-    host.events.world.saves = Saves::new(Rc::new(MemorySaves::new()) as Rc<dyn SaveFiles>);
+    host.events.world.saves = Saves::new(Rc::new(seeded_saves(seed)) as Rc<dyn SaveFiles>);
     sync_first_frame(&mut host);
     for _ in 0..options.pre_ticks {
         host.step();
@@ -1978,6 +2112,7 @@ fn replay(
     goldens: &Path,
     native_root: &Path,
     script: &Script,
+    seed: Option<&SeedSave>,
     options: &Options,
 ) -> Step<Replay> {
     let mut host = boot(data_dir);
@@ -1990,8 +2125,9 @@ fn replay(
     let mut checkpoints = Vec::new();
     let mut characters = Vec::new();
     // The game's own saves (command 220) stay in memory: the oracle compares
-    // against what the engine wrote, and no file reaches the disk.
-    let saves = MemorySaves::new();
+    // against what the engine wrote, and no file reaches the disk. A script
+    // that starts from a saved game finds its files there before the first tick.
+    let saves = seeded_saves(seed);
     host.events.world.saves = Saves::new(Rc::new(saves.clone()) as Rc<dyn SaveFiles>);
     let sync = sync_first_frame(&mut host);
     for _ in 0..options.pre_ticks {
@@ -2122,6 +2258,9 @@ fn replay(
                 oracle_steps += 1;
                 // The promoted run's save first, then every captured run's own.
                 let mut sources = vec![("golden".to_owned(), goldens.join("Save").join(file))];
+                if let Some(seed) = seed.filter(|seed| seed.bytes(file).is_some()) {
+                    sources.insert(0, ("seed".to_owned(), seed.dir.join(file)));
+                }
                 let mut runs: Vec<_> = std::fs::read_dir(goldens.join("runs"))
                     .into_iter()
                     .flatten()
@@ -2137,7 +2276,7 @@ fn replay(
                 }
                 for (source, path) in sources {
                     if path.is_file() {
-                        oracles.push(run_oracle(&host, &saves, &path, &source, file, ticks));
+                        oracles.push(run_oracle(&host, &saves, &path, &source, file, ticks, seed));
                     }
                 }
             }
@@ -2287,7 +2426,14 @@ fn replay(
     }
     let mut collector = collector.into_inner();
     if !held_names.is_empty() {
-        shadow_pass(data_dir, script, options, (&holds, &gives), &mut collector);
+        shadow_pass(
+            data_dir,
+            script,
+            seed,
+            options,
+            (&holds, &gives),
+            &mut collector,
+        );
     }
     collector.finish();
     Ok(Replay {
@@ -2343,22 +2489,26 @@ fn run_target(alias: &str, options: &Options) -> Step<TargetRun> {
             data_dir.display()
         )));
     }
-    let goldens = options
-        .goldens
-        .clone()
-        .unwrap_or_else(|| root.join("goldens"));
-    if !goldens.is_dir() {
-        return Ok(TargetRun::Skipped(format!(
-            "no goldens in {} (run `just golden-capture {alias} {alias}` on Windows)",
-            goldens.display()
-        )));
-    }
     let script_path = options
         .script
         .clone()
         .unwrap_or_else(|| Path::new(SCRIPTS_DIR).join(format!("{alias}.toml")));
     let text = std::fs::read_to_string(&script_path)
         .map_err(|error| format!("{}: {error}", script_path.display()))?;
+    let script = parse_script(&text).map_err(|why| format!("{}: {why}", script_path.display()))?;
+    // A script with a `goldens_dir` keeps its goldens, and its renders (`renders_<suffix>`), beside the usual ones.
+    let goldens_dir = script.goldens_dir.clone().unwrap_or("goldens".to_owned());
+    let goldens = options
+        .goldens
+        .clone()
+        .unwrap_or_else(|| root.join(&goldens_dir));
+    if !goldens.is_dir() {
+        return Ok(TargetRun::Skipped(format!(
+            "no goldens in {} (run `{}` on Windows)",
+            goldens.display(),
+            capture_command(alias)
+        )));
+    }
     // How the native side was captured, from the script copy beside it; for a scratch folder
     // (`--native-dir`) its own copy, else its capture log, else the goldens' copy.
     let native_root = options
@@ -2379,8 +2529,7 @@ fn run_target(alias: &str, options: &Options) -> Step<TargetRun> {
             })
             .or_else(|| std::fs::read_to_string(&goldens_script).ok())
     };
-    let script = parse_script(&text)
-        .map_err(|why| format!("{}: {why}", script_path.display()))?
+    let script = script
         .captured_with_goldens(goldens_text.as_deref())
         .map_err(|why| format!("{}: {why}", goldens_script.display()))?;
     if options.print_plan {
@@ -2388,12 +2537,23 @@ fn run_target(alias: &str, options: &Options) -> Step<TargetRun> {
             println!("{tick:>7}  {row}");
         }
     }
-    let mut replayed = replay(&data_dir, &goldens, &native_root, &script, options)?;
+    let seed = SeedSave::load(&root, &script)?;
+    let mut replayed = replay(
+        &data_dir,
+        &goldens,
+        &native_root,
+        &script,
+        seed.as_ref(),
+        options,
+    )?;
     // A scratch native folder renders beside, not over, the goldens' renders.
     let render_root = if options.native_dir.is_some() {
         root.join("renders/scratch")
     } else {
-        root.join("renders")
+        root.join(format!(
+            "renders{}",
+            goldens_dir.strip_prefix("goldens").unwrap_or_default()
+        ))
     };
     let (renders, diffs, natives) = (
         render_root.join("gold"),
@@ -3366,7 +3526,7 @@ mod tests {
             ..SaveData::default()
         };
         assert!(saves.write("Save/AutoSave.sav", &at_220.to_bytes()));
-        let (variables, snapshot) = engine_variables(&store(13), &saves, "AutoSave.sav");
+        let (variables, snapshot) = engine_variables(&store(13), &saves, "AutoSave.sav", None);
         assert!(snapshot);
         assert_eq!(variables.globals.get(&7), Some(&0));
     }
@@ -3374,14 +3534,157 @@ mod tests {
     #[test]
     fn the_engine_is_compared_live_without_a_save_of_its_own() {
         let saves = MemorySaves::new();
-        let (variables, snapshot) = engine_variables(&store(13), &saves, "AutoSave.sav");
+        let (variables, snapshot) = engine_variables(&store(13), &saves, "AutoSave.sav", None);
         assert!(!snapshot);
         assert_eq!(variables.globals.get(&7), Some(&13));
         // A file that is not a save does not count either.
         assert!(saves.write("Save/AutoSave.sav", b"not a save"));
-        let (variables, snapshot) = engine_variables(&store(13), &saves, "AutoSave.sav");
+        let (variables, snapshot) = engine_variables(&store(13), &saves, "AutoSave.sav", None);
         assert!(!snapshot);
         assert_eq!(variables.globals.get(&7), Some(&13));
+    }
+
+    /// A seed folder `<scratch>/seed/Save` holding `files`.
+    fn seed_folder(scratch: &Scratch, files: &[(&str, &[u8])]) {
+        let save = scratch.0.join("seed/Save");
+        std::fs::create_dir_all(&save).unwrap();
+        for (name, bytes) in files {
+            std::fs::write(save.join(name), bytes).unwrap();
+        }
+    }
+
+    fn seeded_script() -> Script {
+        script_of("seed_save = \"seed\"\n[[step]]\nwait_ms = 1\n")
+    }
+
+    #[test]
+    fn a_script_names_its_seed_save_and_its_goldens_folder() {
+        let plain = script_of("[[step]]\nwait_ms = 1\n");
+        assert_eq!((plain.seed_save, plain.goldens_dir), (None, None));
+        let script = script_of(
+            "seed_save = \"load_seed\"\ngoldens_dir = \"goldens_load\"\n[[step]]\nwait_ms = 1\n",
+        );
+        assert_eq!(script.seed_save.as_deref(), Some("load_seed"));
+        assert_eq!(script.goldens_dir.as_deref(), Some("goldens_load"));
+        assert_eq!(
+            script_of("seed_save = \"a/b\"\n").seed_save.as_deref(),
+            Some("a/b")
+        );
+    }
+
+    #[test]
+    fn a_seed_save_or_goldens_folder_cannot_leave_the_target_folder() {
+        for bad in [
+            "seed_save = \"../x\"",
+            "seed_save = \"/x\"",
+            "seed_save = \"a/../x\"",
+            "seed_save = \"a\\\\b\"",
+            "seed_save = \"C:x\"",
+            "seed_save = \"\"",
+            "seed_save = 3",
+            "goldens_dir = \"a/b\"",
+            "goldens_dir = \"..\"",
+            "goldens_dir = \"renders\"",
+            "goldens_dir = 3",
+        ] {
+            assert!(parse_script(&format!("{bad}\n")).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_script_target_is_named_on_request_and_not_in_the_default_run() {
+        assert_eq!(target_folder("sample_load"), Some("wolf_game"));
+        assert_eq!(target_folder("sample"), Some("wolf_game"));
+        assert_eq!(
+            capture_command("sample_load"),
+            "just golden-capture sample sample_load"
+        );
+        assert_eq!(capture_command("v3"), "just golden-capture v3 v3");
+        let args = |list: &[&str]| list.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>();
+        let set = parse_options(&args(&[])).unwrap();
+        assert_eq!(set.targets, ["sample", "mf", "v3", "mayoroba"]);
+        let named = parse_options(&args(&["--target", "sample_load"])).unwrap();
+        assert_eq!(named.targets, ["sample_load"]);
+    }
+
+    #[test]
+    fn the_seed_is_read_from_the_save_folder_of_the_seed_save() {
+        let scratch = Scratch::new("seed_read");
+        seed_folder(
+            &scratch,
+            &[
+                ("SaveData01.sav", b"one"),
+                ("System.sav", b"sys"),
+                ("Other.txt", b"no"),
+            ],
+        );
+        let seed = SeedSave::load(&scratch.0, &seeded_script())
+            .unwrap()
+            .unwrap();
+        let names: Vec<_> = seed.files.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["SaveData01.sav", "System.sav"]);
+        assert_eq!(seed.bytes("SaveData01.sav"), Some(&b"one"[..]));
+        assert_eq!(seed.dir, scratch.0.join("seed/Save"));
+        // The in-memory saves hold them under the names the game reads.
+        let saves = seeded_saves(Some(&seed));
+        assert_eq!(saves.file("Save/System.sav"), Some(b"sys".to_vec()));
+        assert_eq!(saves.file("Save/Other.txt"), None);
+        assert_eq!(seeded_saves(None).file("Save/System.sav"), None);
+    }
+
+    #[test]
+    fn a_seed_without_a_save_or_the_system_data_is_refused_and_no_key_is_no_seed() {
+        let plain = script_of("[[step]]\nwait_ms = 1\n");
+        assert!(SeedSave::load(Path::new("."), &plain).unwrap().is_none());
+        let scratch = Scratch::new("seed_refused");
+        assert!(
+            SeedSave::load(&scratch.0, &seeded_script()).is_err(),
+            "no folder"
+        );
+        seed_folder(&scratch, &[("System.sav", b"sys")]);
+        assert!(
+            SeedSave::load(&scratch.0, &seeded_script()).is_err(),
+            "no save"
+        );
+        seed_folder(&scratch, &[("SaveData01.sav", b"one")]);
+        std::fs::remove_file(scratch.0.join("seed/Save/System.sav")).unwrap();
+        assert!(
+            SeedSave::load(&scratch.0, &seeded_script()).is_err(),
+            "no system data"
+        );
+    }
+
+    #[test]
+    fn the_seed_in_the_saves_is_not_the_engines_own_save() {
+        // A save the engine wrote itself is what the oracle compares; the seed's bytes, which
+        // are what the game started with, are not.
+        let bytes = SaveData {
+            variables: store(0),
+            ..SaveData::default()
+        }
+        .to_bytes();
+        let seed = SeedSave {
+            dir: PathBuf::new(),
+            files: vec![("SaveData01.sav".to_owned(), bytes.clone())],
+        };
+        let saves = seeded_saves(Some(&seed));
+        let (variables, snapshot) =
+            engine_variables(&store(13), &saves, "SaveData01.sav", Some(&seed));
+        assert!(!snapshot);
+        assert_eq!(variables.globals.get(&7), Some(&13));
+        // The same bytes without a seed are the engine's own save.
+        let (_, snapshot) = engine_variables(&store(13), &saves, "SaveData01.sav", None);
+        assert!(snapshot);
+        // A file the engine wrote over the seed's is.
+        let wrote = SaveData {
+            variables: store(5),
+            ..SaveData::default()
+        };
+        assert!(saves.write("Save/SaveData01.sav", &wrote.to_bytes()));
+        let (variables, snapshot) =
+            engine_variables(&store(13), &saves, "SaveData01.sav", Some(&seed));
+        assert!(snapshot);
+        assert_eq!(variables.globals.get(&7), Some(&5));
     }
 
     /// An outcome that scored `similarity`.
