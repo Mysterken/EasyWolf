@@ -546,6 +546,27 @@ impl EventActor {
         self.shift = (-at.x, -at.y);
     }
 
+    /// Puts the event back where a Game.exe save had it: at rest at
+    /// `position` (as [`Self::position`] reports it, so the half-tile shift
+    /// is added back), facing `facing` when the save holds one, drawing
+    /// `sprite` in place of its page's sheet.
+    pub fn restore(
+        &mut self,
+        position: HalfPoint,
+        facing: Option<Direction>,
+        sprite: Option<String>,
+    ) {
+        self.body.warp_to(HalfPoint {
+            x: position.x.saturating_add(self.shift.0),
+            y: position.y.saturating_add(self.shift.1),
+        });
+        if let Some(facing) = facing {
+            self.body.facing = facing;
+            self.saved_facing = None;
+        }
+        self.sprite = sprite;
+    }
+
     /// Where Game.exe has the event, in half tiles: its tile, or the tile
     /// it is stepping to (a step moves the position at once and the drawing
     /// follows), less its half-tile shift.

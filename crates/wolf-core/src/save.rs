@@ -256,6 +256,23 @@ pub struct SaveData {
     pub bgm_number: Option<i32>,
     /// The music file playing (system string 33), `""` for none.
     pub bgm_file: String,
+    /// Where the map events stood and what they showed, by event ID. Kept
+    /// from a Game.exe save only (an engine save leaves it empty), and
+    /// applied by the host once the map is loaded.
+    pub events: Vec<SavedEvent>,
+}
+
+/// A map event as a Game.exe save left it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedEvent {
+    /// The event's ID on its map.
+    pub id: i32,
+    /// Where it stood, in half tiles (Game.exe's own unit).
+    pub position: (i32, i32),
+    /// The character sheet it showed (`CharaChip/…png`), `""` for none.
+    pub graphic: String,
+    /// Its facing, numpad 1..9; 0 when the save holds no such facing.
+    pub direction: u8,
 }
 
 /// The container a [`NativeSave`] was read from and is written back to.
@@ -547,10 +564,7 @@ impl NativeSave {
 
     /// `bytes` (without a terminator) as text in the save's encoding.
     fn decode_text(&self, bytes: &[u8]) -> String {
-        match self.encoding {
-            WolfEncoding::ShiftJis => decode_shift_jis(bytes),
-            WolfEncoding::Utf8 => WolfString::decode(bytes, WolfEncoding::Utf8).0,
-        }
+        decode_text(bytes, self.encoding)
     }
 
     /// The offset of the variable store's first sub-block, after the salt
@@ -687,6 +701,487 @@ impl NativeSave {
     }
 }
 
+/// The layout of a Game.exe state stream. The stream is not self-describing:
+/// the header record's version magic picks the layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StateLayout {
+    /// Version magic `0x9B` (a Wolf game): no event tail after a map event, no
+    /// virtual-getter pair or trailing flag in a character.
+    a Wolf game,
+    /// Version magic `0x9E` (the Sample Game).
+    Sample,
+    /// Version magic `0xA0` (the v3 build): the system block holds one more
+    /// `i32`.
+    V3,
+}
+
+impl StateLayout {
+    /// The layout a header record with `magic` is read with; `None` for any
+    /// other build (a v2.x Wolf game's `0x7D` is an older layout, not decoded).
+    pub fn from_magic(magic: u16) -> Option<Self> {
+        match magic {
+            0x9B => Some(Self::a Wolf game),
+            0x9E => Some(Self::Sample),
+            0xA0 => Some(Self::V3),
+            _ => None,
+        }
+    }
+
+    /// Whether characters hold the two virtual-getter `i32` and the trailing
+    /// flag, and map events the event tail.
+    fn has_extended_characters(self) -> bool {
+        self != Self::a Wolf game
+    }
+}
+
+/// A character of the state stream (a map event, the hero or a follower), the
+/// fields the spec names; the rest of the object is skipped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeCharacter {
+    /// A map event's ID, `-2` for the hero, `-3..=-7` for the followers.
+    pub id: i32,
+    /// The position in half tiles (a tile is half of it, rounded down).
+    pub half_tile: (i32, i32),
+    /// The character sheet file (`CharaChip/…png`), `""` for none.
+    pub graphic: String,
+    /// The facing, numpad 1..9.
+    pub direction: i16,
+}
+
+/// The map record of the state stream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeMapState {
+    pub id: i32,
+    /// The screen scroll in quarter pixels.
+    pub camera: (i32, i32),
+    /// Width, height and layer count.
+    pub size: (u32, u32, u32),
+    pub events: Vec<NativeCharacter>,
+}
+
+/// What the state stream of a Game.exe save says about the map, the hero and
+/// the party (stages C1 and C2 of the spec); every other field is skipped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeState {
+    pub layout: StateLayout,
+    pub map: NativeMapState,
+    /// The music playing (system block), `""` for none.
+    pub bgm: String,
+    pub hero: NativeCharacter,
+    pub followers: Vec<NativeCharacter>,
+}
+
+/// Why a state stream could not be decoded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StateError {
+    /// The header record's version magic is not one of the decoded layouts.
+    UnsupportedVersion(u16),
+    /// The stream ends inside a field.
+    Truncated,
+    /// A count, length or id is outside what the layout allows, or the walk
+    /// did not reach the hero block.
+    Malformed,
+}
+
+impl fmt::Display for StateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnsupportedVersion(magic) => {
+                write!(f, "the state layout of version {magic:#x} is not decoded")
+            }
+            Self::Truncated => f.write_str("the save's state stream is cut short"),
+            Self::Malformed => f.write_str("the save's state stream does not follow its layout"),
+        }
+    }
+}
+
+impl std::error::Error for StateError {}
+
+impl NativeSave {
+    /// The map, hero and party the state stream holds (stages C1 and C2),
+    /// walked in the layout the header record's version magic picks. The
+    /// walk is checked at the hero block: the hero is id `-2` and the
+    /// followers `-3`, `-4`, …, or the layout did not fit.
+    pub fn native_state(&self) -> Result<NativeState, StateError> {
+        let magic = self.header.version_magic;
+        let layout = StateLayout::from_magic(magic).ok_or(StateError::UnsupportedVersion(magic))?;
+        let mut stream = StateReader {
+            rest: &self.state,
+            layout,
+            encoding: self.encoding,
+        };
+        stream.header_maps()?;
+        let map = stream.map_record()?;
+        let bgm = stream.system_block()?;
+        stream.variable_block()?;
+        let hero = stream.character()?;
+        if hero.id != HERO_ID {
+            return Err(StateError::Malformed);
+        }
+        let mut followers = Vec::new();
+        for n in 0..stream.count()? {
+            let follower = stream.character()?;
+            if i32::try_from(n)
+                .ok()
+                .and_then(|n| FOLLOWER_FIRST_ID.checked_sub(n))
+                != Some(follower.id)
+            {
+                return Err(StateError::Malformed);
+            }
+            followers.push(follower);
+        }
+        Ok(NativeState {
+            layout,
+            map,
+            bgm,
+            hero,
+            followers,
+        })
+    }
+}
+
+/// A numpad direction (1..9) from a state stream's `i16`; 0 for any other value.
+fn numpad(direction: i16) -> u8 {
+    u8::try_from(direction)
+        .ok()
+        .filter(|d| (1..=9).contains(d))
+        .unwrap_or(0)
+}
+
+/// The hero's character id in the state stream.
+const HERO_ID: i32 = -2;
+
+/// The first follower's id; the next ones count down from it.
+const FOLLOWER_FIRST_ID: i32 = -3;
+
+/// A cursor over a state stream: every read is bounds-checked, and a skip
+/// past the end is an error, never a panic or an allocation.
+struct StateReader<'a> {
+    rest: &'a [u8],
+    layout: StateLayout,
+    encoding: WolfEncoding,
+}
+
+impl StateReader<'_> {
+    fn take(&mut self, n: usize) -> Result<&[u8], StateError> {
+        let (head, rest) = self.rest.split_at_checked(n).ok_or(StateError::Truncated)?;
+        self.rest = rest;
+        Ok(head)
+    }
+
+    /// Passes over `n` bytes the walk does not interpret.
+    fn skip(&mut self, n: usize) -> Result<(), StateError> {
+        self.take(n).map(drop)
+    }
+
+    /// Passes over `n` words of 4 bytes.
+    fn skip_words(&mut self, n: usize) -> Result<(), StateError> {
+        self.skip(n.checked_mul(4).ok_or(StateError::Truncated)?)
+    }
+
+    fn u8(&mut self) -> Result<u8, StateError> {
+        Ok(self.take(1)?[0])
+    }
+
+    fn u16(&mut self) -> Result<u16, StateError> {
+        Ok(u16::from_le_bytes(
+            self.take(2)?
+                .try_into()
+                .map_err(|_| StateError::Truncated)?,
+        ))
+    }
+
+    fn i16(&mut self) -> Result<i16, StateError> {
+        Ok(self.u16()? as i16)
+    }
+
+    fn i32(&mut self) -> Result<i32, StateError> {
+        Ok(i32::from_le_bytes(
+            self.take(4)?
+                .try_into()
+                .map_err(|_| StateError::Truncated)?,
+        ))
+    }
+
+    /// A count of records. Counts are written as `i32` or `u32`; a negative
+    /// one is read as the huge number it is as `u32`, which the stream's
+    /// length rules out when the records are read.
+    fn count(&mut self) -> Result<usize, StateError> {
+        let n = self.i32()? as u32;
+        usize::try_from(n).map_err(|_| StateError::Malformed)
+    }
+
+    /// A non-negative `i32` field.
+    fn non_negative(&mut self) -> Result<u32, StateError> {
+        u32::try_from(self.i32()?).map_err(|_| StateError::Malformed)
+    }
+
+    /// `u16 n` then `n` bytes (the terminator is among them), as text.
+    fn s16(&mut self) -> Result<String, StateError> {
+        let len = usize::from(self.u16()?);
+        let encoding = self.encoding;
+        Ok(decode_terminated(self.take(len)?, encoding))
+    }
+
+    /// `i32 n` then `n` bytes, passed over.
+    fn skip_s32(&mut self) -> Result<(), StateError> {
+        let len = self.count()?;
+        self.skip(len)
+    }
+
+    /// `i32 n` then `n` words.
+    fn skip_vec32(&mut self) -> Result<(), StateError> {
+        let n = self.count()?;
+        self.skip_words(n)
+    }
+
+    /// `i32 n` then `n` of `each` bytes.
+    fn skip_records(&mut self, each: usize) -> Result<(), StateError> {
+        let n = self.count()?;
+        self.skip(n.checked_mul(each).ok_or(StateError::Truncated)?)
+    }
+
+    /// The two keyed maps of vectors that open the stream.
+    fn header_maps(&mut self) -> Result<(), StateError> {
+        for named in [false, true] {
+            for _ in 0..self.count()? {
+                self.skip(4)?;
+                if named {
+                    self.skip_s32()?;
+                }
+                for _ in 0..self.u16()? {
+                    let inner = usize::from(self.u16()?);
+                    self.skip_words(inner)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The map record: id, camera, size, the events.
+    fn map_record(&mut self) -> Result<NativeMapState, StateError> {
+        let id = self.i32()?;
+        let camera = (self.i32()?, self.i32()?);
+        let size = (
+            self.non_negative()?,
+            self.non_negative()?,
+            self.non_negative()?,
+        );
+        let tiles = [size.0, size.1, size.2]
+            .into_iter()
+            .try_fold(1usize, |area, side| {
+                area.checked_mul(usize::try_from(side).ok()?)
+            })
+            .ok_or(StateError::Truncated)?;
+        self.skip_words(tiles)?;
+        // The base chip name and the 31 auto-tile chip names, then the tile
+        // tag table.
+        for _ in 0..32 {
+            self.skip_s32()?;
+        }
+        self.skip_vec32()?;
+        let mut events = Vec::new();
+        for _ in 0..self.count()? {
+            events.push(self.character()?);
+            if self.layout.has_extended_characters() {
+                self.event_tail()?;
+            }
+        }
+        self.skip_words(11)?;
+        self.skip_vec32()?;
+        Ok(NativeMapState {
+            id,
+            camera,
+            size,
+            events,
+        })
+    }
+
+    /// What follows a map event in the later builds: a flag, and with it a
+    /// string of `u16 n` bytes.
+    fn event_tail(&mut self) -> Result<(), StateError> {
+        if self.u8()? != 0 {
+            let len = usize::from(self.u16()?);
+            self.skip(len)?;
+        }
+        Ok(())
+    }
+
+    /// A character object: a map event, the hero or a follower.
+    /// Only the id, half-tile position, graphic and direction are kept.
+    fn character(&mut self) -> Result<NativeCharacter, StateError> {
+        let extended = self.layout.has_extended_characters();
+        let id = self.i32()?;
+        let half_tile = (self.i32()?, self.i32()?);
+        // then the two virtual-getter results,.
+        self.skip(4 + 1)?;
+        if extended {
+            self.skip(8)?;
+        }
+        self.skip(4)?;
+        let graphic = self.s16()?;
+        //(opacity),.
+        self.skip(4)?;
+        let direction = self.i16()?;
+        //
+        self.skip(2 + 2)?;
+        self.move_route()?;
+        self.move_route()?;
+        // Four i16 counters, two i16, three flags.
+        self.skip(8 + 4 + 3)?;
+        self.skip_vec32()?;
+        // Two flags, eight words.
+        self.skip(2 + 32)?;
+        // The per-character string table: `i16 n` of (key, string).
+        for _ in 0..self.i16()?.max(0) {
+            self.skip(4)?;
+            self.s16()?;
+        }
+        //
+        self.skip(4 + 1 + 4 + 4 + 4 + 4)?;
+        // Four integer maps of (key, value).
+        if self.i32()? != 4 {
+            return Err(StateError::Malformed);
+        }
+        for _ in 0..4 {
+            self.skip_records(8)?;
+        }
+        // then the kind: 1 adds six words (the owning event's page
+        // and interpreter position).
+        self.skip(4)?;
+        if self.i32()? == 1 {
+            self.skip_words(6)?;
+        }
+        self.skip(4)?;
+        if extended && self.u8()? != 0 {
+            self.skip_words(8)?;
+        }
+        Ok(NativeCharacter {
+            id,
+            half_tile,
+            graphic,
+            direction,
+        })
+    }
+
+    /// A move route: six flags, then commands of an id, an
+    /// argument count, the arguments and a short string.
+    fn move_route(&mut self) -> Result<(), StateError> {
+        self.skip(6)?;
+        for _ in 0..self.count()? {
+            self.skip(1)?;
+            let args = usize::from(self.u8()?);
+            self.skip_words(args)?;
+            let len = usize::from(self.u8()?);
+            self.skip(len)?;
+        }
+        Ok(())
+    }
+
+    /// The system block, walked field by field; returns the
+    /// music playing.
+    fn system_block(&mut self) -> Result<String, StateError> {
+        self.skip(1 + 1 + 4 + 4 + 4)?;
+        self.skip_records(8)?;
+        self.skip_words(2 + 9)?;
+        self.skip(0x12 + 2 + 2 + 6 + 2 + 2)?;
+        self.skip_words(9)?;
+        self.skip(1 + 2 + 4 + 4 + 2 + 2 + 2 + 2 + 4 + 4 + 4 + 1)?;
+        self.skip_words(5)?;
+        self.skip(1)?;
+        for _ in 0..self.count()? {
+            self.skip_s32()?;
+        }
+        self.skip_vec32()?;
+        self.skip_words(11)?;
+        self.skip(2)?;
+        self.s16()?;
+        self.s16()?;
+        self.skip_words(4)?;
+        let bgm = self.s16()?;
+        self.skip_words(4)?;
+        for _ in 0..self.count()? {
+            self.skip(4)?;
+            self.s16()?;
+            self.skip_words(4)?;
+        }
+        self.s16()?;
+        self.s16()?;
+        self.skip(2)?;
+        for _ in 0..3 {
+            self.s16()?;
+        }
+        self.skip_words(5 + 8)?;
+        self.skip(2)?;
+        self.skip_words(4 + 2 * 12 + 4)?;
+        self.skip_s32()?;
+        for _ in 0..self.count()? {
+            self.skip_s32()?;
+        }
+        self.skip(14 + 0x100 + 2 + 4)?;
+        for _ in 0..self.count()? {
+            for _ in 0..self.count()? {
+                self.skip_s32()?;
+            }
+        }
+        for _ in 0..self.count()? {
+            self.skip_s32()?;
+            self.skip_s32()?;
+        }
+        self.skip_words(3)?;
+        if self.layout == StateLayout::V3 {
+            // written after.
+            self.skip(4)?;
+        }
+        if self.count()? != 0 {
+            self.skip(4)?;
+        }
+        Ok(bgm)
+    }
+
+    /// The variable block, passed over by its structure;
+    /// [`NativeSave::parse_variables`] reads it.
+    fn variable_block(&mut self) -> Result<(), StateError> {
+        self.skip(4)?;
+        for _ in 0..self.count()? {
+            for _ in 0..self.count()? {
+                let n = usize::from(self.u8()?);
+                self.skip_words(n)?;
+            }
+        }
+        for _ in 0..self.count()? {
+            self.skip_vec32()?;
+        }
+        for _ in 0..self.count()? {
+            self.skip_s32()?;
+        }
+        for _ in 0..self.count()? {
+            let n = usize::from(self.u8()?);
+            self.skip_words(n)?;
+        }
+        for _ in 0..self.count()? {
+            for _ in 0..self.u8()? {
+                self.skip_s32()?;
+            }
+        }
+        self.skip_records(5)
+    }
+}
+
+/// `bytes` up to the first terminator, as text in `encoding`.
+fn decode_terminated(bytes: &[u8], encoding: WolfEncoding) -> String {
+    let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+    decode_text(&bytes[..end], encoding)
+}
+
+/// `bytes` (without a terminator) as text in `encoding`.
+fn decode_text(bytes: &[u8], encoding: WolfEncoding) -> String {
+    match encoding {
+        WolfEncoding::ShiftJis => decode_shift_jis(bytes),
+        WolfEncoding::Utf8 => WolfString::decode(bytes, WolfEncoding::Utf8).0,
+    }
+}
+
 /// The first bytes of an engine save, then its format version.
 const MAGIC: &[u8; 8] = b"EWSAVE\0\x01";
 
@@ -768,12 +1263,54 @@ impl SaveData {
         if payload.first() != Some(&RECORD_DELIMITER) {
             return None;
         }
-        let (variables, common_selves) = NativeSave::parse(bytes).ok()?.parse_variables().ok()?;
-        Some(Self {
+        let native = NativeSave::parse(bytes).ok()?;
+        let (variables, common_selves) = native.parse_variables().ok()?;
+        let mut data = Self {
             variables,
             common_selves,
             ..Self::default()
-        })
+        };
+        // A build whose state layout is not decoded (a v2.x Wolf game) keeps its
+        // variables only.
+        if let Ok(state) = native.native_state() {
+            data.apply_state(&state);
+        }
+        Some(data)
+    }
+
+    /// Takes the map, the hero, the party and the map events from a decoded
+    /// Game.exe state. The stream holds half tiles (a tile is two of them,
+    /// the hero's start on the Sample Game's map 1 is half tile (30, 42) for
+    /// tile (15, 21)), so the hero's tile is half of its half tile. A state
+    /// without a map (id below 0) changes nothing. The camera, the music
+    /// and everything else the stream holds are not restored.
+    fn apply_state(&mut self, state: &NativeState) {
+        let Ok(map_id) = u32::try_from(state.map.id) else {
+            return;
+        };
+        self.map_id = map_id;
+        self.position = (
+            state.hero.half_tile.0.div_euclid(2),
+            state.hero.half_tile.1.div_euclid(2),
+        );
+        self.direction = numpad(state.hero.direction);
+        let mut sprites: [String; PARTY_SLOTS] = Default::default();
+        let members = std::iter::once(&state.hero).chain(&state.followers);
+        for (sprite, member) in sprites.iter_mut().zip(members) {
+            sprite.clone_from(&member.graphic);
+        }
+        self.party = Party::from_sprites(sprites);
+        self.events = state
+            .map
+            .events
+            .iter()
+            .map(|event| SavedEvent {
+                id: event.id,
+                position: event.half_tile,
+                graphic: event.graphic.clone(),
+                direction: numpad(event.direction),
+            })
+            .collect();
     }
 
     fn from_snapshot(bytes: &[u8]) -> Option<Self> {
@@ -821,6 +1358,7 @@ impl SaveData {
             direction,
             bgm_number,
             bgm_file,
+            events: Vec::new(),
         })
     }
 }
@@ -1470,5 +2008,785 @@ mod tests {
         assert!(!bytes.starts_with(MAGIC));
         assert_eq!(SaveData::from_bytes(&bytes), Some(data.clone()));
         assert_eq!(SaveData::from_bytes(&data.snapshot()), Some(data));
+    }
+}
+
+#[cfg(test)]
+mod state_tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    /// A little-endian byte writer for synthetic state streams.
+    #[derive(Default)]
+    struct W(Vec<u8>);
+
+    impl W {
+        fn zeros(&mut self, n: usize) {
+            self.0.resize(self.0.len() + n, 0);
+        }
+        fn u8(&mut self, v: u8) {
+            self.0.push(v);
+        }
+        fn u16(&mut self, v: u16) {
+            self.0.extend_from_slice(&v.to_le_bytes());
+        }
+        fn i16(&mut self, v: i16) {
+            self.0.extend_from_slice(&v.to_le_bytes());
+        }
+        fn i32(&mut self, v: i32) {
+            self.0.extend_from_slice(&v.to_le_bytes());
+        }
+        /// `u16 n` then `n` bytes, the terminator included.
+        fn s16(&mut self, text: &str) {
+            self.u16(u16::try_from(text.len() + 1).unwrap());
+            self.0.extend_from_slice(text.as_bytes());
+            self.0.push(0);
+        }
+        /// `i32 n` then `n` bytes, the terminator included.
+        fn s32(&mut self, text: &str) {
+            self.i32(i32::try_from(text.len() + 1).unwrap());
+            self.0.extend_from_slice(text.as_bytes());
+            self.0.push(0);
+        }
+    }
+
+    /// A character to write: `rich` adds the optional parts the walk must
+    /// skip (a move route, a string table entry, the kind-1 words, the
+    /// trailing flag's eight words).
+    struct Spec {
+        id: i32,
+        half: (i32, i32),
+        graphic: &'static str,
+        direction: i16,
+        rich: bool,
+    }
+
+    const fn spec(id: i32, half: (i32, i32), graphic: &'static str, direction: i16) -> Spec {
+        Spec {
+            id,
+            half,
+            graphic,
+            direction,
+            rich: false,
+        }
+    }
+
+    fn route(w: &mut W, commands: usize) {
+        w.zeros(6);
+        w.i32(i32::try_from(commands).unwrap());
+        for _ in 0..commands {
+            w.u8(7); // command id
+            w.u8(2); // two arguments
+            w.zeros(8);
+            w.u8(3); // a 3-byte string argument
+            w.zeros(3);
+        }
+    }
+
+    fn character(w: &mut W, layout: StateLayout, c: &Spec) {
+        w.i32(c.id);
+        w.i32(c.half.0);
+        w.i32(c.half.1);
+        w.i32(0xC0); // The record's next fields
+        w.u8(1); // The record's next fields
+        if layout.has_extended_characters() {
+            w.i32(-1);
+            w.i32(-1);
+        }
+        w.i32(9); // The record's next fields
+        w.s16(c.graphic);
+        w.i16(255);
+        w.i16(0);
+        w.i16(c.direction);
+        w.i16(1);
+        w.zeros(2); // The record's next fields
+        route(w, usize::from(c.rich));
+        route(w, 0);
+        w.zeros(8 + 4 + 3); // five-c.. i16 x6, three flags
+        w.i32(if c.rich { 2 } else { 0 }); // vector
+        if c.rich {
+            w.i32(11);
+            w.i32(12);
+        }
+        w.zeros(2);
+        w.zeros(32);
+        if c.rich {
+            w.i16(1);
+            w.i32(77);
+            w.s16("per-character");
+        } else {
+            w.i16(0);
+        }
+        w.zeros(4 + 1 + 4 + 4 + 4 + 4); //x50
+        w.i32(4);
+        for map in 0..4 {
+            if c.rich && map == 2 {
+                w.i32(2);
+                w.zeros(16);
+            } else {
+                w.i32(0);
+            }
+        }
+        w.i32(0); // The record's next fields
+        w.i32(i32::from(c.rich)); // kind
+        if c.rich {
+            w.zeros(24);
+        }
+        w.i32(0);
+        if layout.has_extended_characters() {
+            w.u8(u8::from(c.rich));
+            if c.rich {
+                w.zeros(32);
+            }
+        }
+    }
+
+    fn system_block(w: &mut W, layout: StateLayout, bgm: &str) {
+        w.zeros(1 + 1 + 4 + 4 + 4);
+        w.i32(1);
+        w.zeros(8);
+        w.zeros(11 * 4);
+        w.zeros(0x12 + 2 + 2 + 6 + 2 + 2);
+        w.zeros(9 * 4);
+        w.zeros(1 + 2 + 4 + 4 + 2 + 2 + 2 + 2 + 4 + 4 + 4 + 1);
+        w.zeros(5 * 4 + 1);
+        w.i32(2);
+        w.s32("ab");
+        w.s32("");
+        w.i32(2);
+        w.zeros(8);
+        w.zeros(11 * 4 + 2);
+        w.s16("first");
+        w.s16("");
+        w.zeros(16);
+        w.s16(bgm);
+        w.zeros(16);
+        w.i32(1);
+        w.i32(5);
+        w.s16("key");
+        w.zeros(16);
+        w.s16("");
+        w.s16("");
+        w.zeros(2);
+        w.s16("");
+        w.s16("");
+        w.s16("");
+        w.zeros(5 * 4 + 8 * 4 + 2 + 4 * 4 + 2 * 12 * 4 + 4 * 4);
+        w.s32("name");
+        w.i32(1);
+        w.s32("text");
+        w.zeros(14 + 0x100 + 2 + 4);
+        w.i32(1);
+        w.i32(2);
+        w.s32("a");
+        w.s32("b");
+        w.i32(1);
+        w.s32("p");
+        w.s32("q");
+        w.zeros(12);
+        if layout == StateLayout::V3 {
+            w.i32(1);
+        }
+        w.i32(1);
+        w.i32(0);
+    }
+
+    fn variable_block(w: &mut W) {
+        w.i32(0x2eea_2b64);
+        w.i32(1);
+        w.i32(1);
+        w.u8(2);
+        w.zeros(8);
+        w.i32(1);
+        w.i32(2);
+        w.zeros(8);
+        w.i32(1);
+        w.s32("v");
+        w.i32(1);
+        w.u8(1);
+        w.zeros(4);
+        w.i32(1);
+        w.u8(1);
+        w.s32("w");
+        w.i32(1);
+        w.i32(5);
+        w.u8(1);
+    }
+
+    struct Stream<'a> {
+        layout: StateLayout,
+        map_id: i32,
+        camera: (i32, i32),
+        size: (i32, i32, i32),
+        events: &'a [Spec],
+        bgm: &'a str,
+        hero: &'a Spec,
+        followers: &'a [Spec],
+    }
+
+    fn build(s: &Stream) -> Vec<u8> {
+        let mut w = W::default();
+        // Header maps: one entry in each.
+        w.i32(1);
+        w.i32(100);
+        w.u16(1);
+        w.u16(2);
+        w.zeros(8);
+        w.i32(1);
+        w.i32(200);
+        w.s32("name");
+        w.u16(1);
+        w.u16(1);
+        w.zeros(4);
+        // Map record.
+        w.i32(s.map_id);
+        w.i32(s.camera.0);
+        w.i32(s.camera.1);
+        w.i32(s.size.0);
+        w.i32(s.size.1);
+        w.i32(s.size.2);
+        w.zeros(4 * usize::try_from(s.size.0 * s.size.1 * s.size.2).unwrap());
+        w.s32("MapChip/base.png");
+        for i in 0..31 {
+            w.s32(&format!("MapChip/auto{i}.png"));
+        }
+        w.i32(3);
+        w.zeros(12);
+        w.i32(i32::try_from(s.events.len()).unwrap());
+        for (i, event) in s.events.iter().enumerate() {
+            character(&mut w, s.layout, event);
+            if s.layout.has_extended_characters() {
+                // The tail: absent, or a flagged string on the second event.
+                if i == 1 {
+                    w.u8(1);
+                    w.u16(4);
+                    w.0.extend_from_slice(b"note");
+                } else {
+                    w.u8(0);
+                }
+            }
+        }
+        w.zeros(11 * 4);
+        w.i32(1);
+        w.i32(5);
+        system_block(&mut w, s.layout, s.bgm);
+        variable_block(&mut w);
+        character(&mut w, s.layout, s.hero);
+        w.i32(i32::try_from(s.followers.len()).unwrap());
+        for follower in s.followers {
+            character(&mut w, s.layout, follower);
+        }
+        // The rest of the hero block, then a tail the decoder never reads.
+        w.zeros(2);
+        w.i32(0);
+        w.i32(0);
+        w.zeros(16);
+        w.0
+    }
+
+    fn followers() -> Vec<Spec> {
+        (0..5)
+            .map(|i| spec(-3 - i, (30 - i, 44 + i), "CharaChip/Friend.png", 2))
+            .collect()
+    }
+
+    fn events() -> Vec<Spec> {
+        vec![
+            spec(0, (10, 12), "CharaChip/Door.png", 4),
+            Spec {
+                rich: true,
+                ..spec(1, (21, 33), "", 8)
+            },
+            spec(5, (74, 3), "CharaChip/Npc.png", 6),
+        ]
+    }
+
+    fn decode(layout: StateLayout, rich_hero: bool) -> NativeState {
+        let events = events();
+        let followers = followers();
+        let hero = Spec {
+            rich: rich_hero,
+            ..spec(-2, (30, 46), "CharaChip/Hero.png", 2)
+        };
+        let bytes = build(&Stream {
+            layout,
+            map_id: 12,
+            camera: (352, 960),
+            size: (2, 3, 2),
+            events: &events,
+            bgm: "BGM/Town.mid",
+            hero: &hero,
+            followers: &followers,
+        });
+        let magic = match layout {
+            StateLayout::a Wolf game => 0x9B,
+            StateLayout::Sample => 0x9E,
+            StateLayout::V3 => 0xA0,
+        };
+        let native = NativeSave::new(
+            SaveHeaderRecord {
+                title_raw: b"T\0".to_vec(),
+                version_magic: magic,
+            },
+            bytes,
+            [1, 2, 3],
+        );
+        native.native_state().unwrap()
+    }
+
+    fn check(layout: StateLayout) {
+        for rich_hero in [false, true] {
+            let state = decode(layout, rich_hero);
+            assert_eq!(state.layout, layout);
+            assert_eq!(state.map.id, 12);
+            assert_eq!(state.map.camera, (352, 960));
+            assert_eq!(state.map.size, (2, 3, 2));
+            let seen: Vec<_> = state
+                .map
+                .events
+                .iter()
+                .map(|e| (e.id, e.half_tile, e.graphic.as_str(), e.direction))
+                .collect();
+            assert_eq!(
+                seen,
+                [
+                    (0, (10, 12), "CharaChip/Door.png", 4),
+                    (1, (21, 33), "", 8),
+                    (5, (74, 3), "CharaChip/Npc.png", 6),
+                ]
+            );
+            assert_eq!(state.bgm, "BGM/Town.mid");
+            assert_eq!(state.hero.id, -2);
+            assert_eq!(state.hero.half_tile, (30, 46));
+            assert_eq!(state.hero.graphic, "CharaChip/Hero.png");
+            assert_eq!(state.hero.direction, 2);
+            let ids: Vec<_> = state.followers.iter().map(|f| f.id).collect();
+            assert_eq!(ids, [-3, -4, -5, -6, -7]);
+            assert_eq!(state.followers[2].half_tile, (28, 46));
+        }
+    }
+
+    #[test]
+    fn a_mayoroba_stream_decodes() {
+        check(StateLayout::a Wolf game);
+    }
+
+    #[test]
+    fn a_sample_stream_decodes() {
+        check(StateLayout::Sample);
+    }
+
+    #[test]
+    fn a_v3_stream_decodes() {
+        check(StateLayout::V3);
+    }
+
+    #[test]
+    fn a_layout_is_chosen_by_the_version_magic_alone() {
+        assert_eq!(StateLayout::from_magic(0x9B), Some(StateLayout::a Wolf game));
+        assert_eq!(StateLayout::from_magic(0x9E), Some(StateLayout::Sample));
+        assert_eq!(StateLayout::from_magic(0xA0), Some(StateLayout::V3));
+        // a v2.x Wolf game (0x7D) and anything else are not decoded.
+        assert_eq!(StateLayout::from_magic(0x7D), None);
+        assert_eq!(StateLayout::from_magic(0x9F), None);
+        let native = NativeSave::new(
+            SaveHeaderRecord {
+                title_raw: b"T\0".to_vec(),
+                version_magic: 0x7D,
+            },
+            vec![0; 64],
+            [1, 2, 3],
+        );
+        assert_eq!(
+            native.native_state(),
+            Err(StateError::UnsupportedVersion(0x7D))
+        );
+    }
+
+    fn sample_stream() -> Vec<u8> {
+        let events = events();
+        let followers = followers();
+        build(&Stream {
+            layout: StateLayout::V3,
+            map_id: 1,
+            camera: (0, 0),
+            size: (2, 2, 1),
+            events: &events,
+            bgm: "",
+            hero: &spec(-2, (4, 4), "", 2),
+            followers: &followers,
+        })
+    }
+
+    fn v3_save(state: Vec<u8>) -> NativeSave {
+        NativeSave::new(
+            SaveHeaderRecord {
+                title_raw: b"T\0".to_vec(),
+                version_magic: 0xA0,
+            },
+            state,
+            [1, 2, 3],
+        )
+    }
+
+    #[test]
+    fn every_truncation_is_an_error_not_a_panic() {
+        let stream = sample_stream();
+        assert!(v3_save(stream.clone()).native_state().is_ok());
+        // The decoder stops after the followers, so cutting the unread tail
+        // changes nothing; every shorter stream must fail cleanly.
+        let needed = (0..=stream.len())
+            .find(|&n| v3_save(stream[..n].to_vec()).native_state().is_ok())
+            .unwrap();
+        assert!(needed > stream.len() - 40);
+        for n in 0..needed {
+            assert_eq!(
+                v3_save(stream[..n].to_vec()).native_state(),
+                Err(StateError::Truncated),
+                "cut at {n}"
+            );
+        }
+    }
+
+    #[test]
+    fn hostile_counts_and_sizes_fail_without_allocating() {
+        // An event count far past the stream.
+        let mut huge_events = sample_stream();
+        // The map record follows the header maps: id, camera, size, tiles
+        // (2x2x1), chip names, tag table, event count.
+        let at = events_count_offset(&huge_events);
+        huge_events[at..at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(v3_save(huge_events).native_state().is_err());
+
+        // A map whose tile area overflows.
+        let mut huge_map = sample_stream();
+        huge_map[HEADER_MAPS + 12..HEADER_MAPS + 24]
+            .copy_from_slice(&[0xFF, 0xFF, 0xFF, 0x7F].repeat(3));
+        assert!(v3_save(huge_map).native_state().is_err());
+
+        // Negative size.
+        let mut negative = sample_stream();
+        negative[HEADER_MAPS + 12..HEADER_MAPS + 16].copy_from_slice(&(-1i32).to_le_bytes());
+        assert_eq!(v3_save(negative).native_state(), Err(StateError::Malformed));
+
+        // Random garbage of every profile's magic.
+        for magic in [0x9B, 0x9E, 0xA0] {
+            let junk: Vec<u8> = (0..4096u32)
+                .map(|i| u8::try_from(i.wrapping_mul(2_654_435_761) >> 24).unwrap())
+                .collect();
+            let mut save = v3_save(junk);
+            save.header.version_magic = magic;
+            assert!(save.native_state().is_err());
+        }
+        assert!(v3_save(Vec::new()).native_state().is_err());
+    }
+
+    /// The bytes of the two header maps `build` writes: a 20-byte entry in
+    /// the first, a 25-byte one in the second.
+    const HEADER_MAPS: usize = 20 + 25;
+
+    /// The offset of the map event count in a stream `sample_stream` built.
+    fn events_count_offset(stream: &[u8]) -> usize {
+        let names: usize = 4
+            + "MapChip/base.png".len()
+            + 1
+            + (0..31)
+                .map(|i| 4 + format!("MapChip/auto{i}.png").len() + 1)
+                .sum::<usize>();
+        // Id, camera and size (24 bytes), 4 tiles, the names, the tag table.
+        let at = HEADER_MAPS + 24 + 16 + names + 4 + 12;
+        assert_eq!(
+            i32::from_le_bytes(stream[at - 16..at - 12].try_into().unwrap()),
+            3
+        );
+        at
+    }
+
+    #[test]
+    fn a_wrong_hero_id_means_the_walk_went_astray() {
+        let events = events();
+        let followers = followers();
+        let bytes = build(&Stream {
+            layout: StateLayout::V3,
+            map_id: 1,
+            camera: (0, 0),
+            size: (2, 2, 1),
+            events: &events,
+            bgm: "",
+            hero: &spec(-9, (4, 4), "", 2),
+            followers: &followers,
+        });
+        assert_eq!(v3_save(bytes).native_state(), Err(StateError::Malformed));
+    }
+
+    #[test]
+    fn the_wrong_layout_does_not_decode_by_luck() {
+        // A 0xA0 stream read as 0x9B has no extended characters.
+        let mut save = v3_save(sample_stream());
+        save.header.version_magic = 0x9B;
+        assert!(save.native_state().is_err());
+    }
+
+    /// A save under `.targets`; `None`, with a note, when absent.
+    fn target_save(path: &str) -> Option<NativeSave> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.targets")
+            .join(path);
+        let Ok(file) = std::fs::read(&path) else {
+            eprintln!("skipped: {} not found", path.display());
+            return None;
+        };
+        Some(NativeSave::parse(&file).unwrap_or_else(|e| panic!("{}: {e}", path.display())))
+    }
+
+    /// The numbers the spec's probe reports for a real save.
+    struct Expected {
+        layout: StateLayout,
+        map: i32,
+        camera: (i32, i32),
+        size: (u32, u32, u32),
+        events: usize,
+        hero: (i32, i32),
+        graphic: Option<&'static str>,
+    }
+
+    fn check_target(path: &str, want: &Expected) {
+        let Some(native) = target_save(path) else {
+            return;
+        };
+        let state = native
+            .native_state()
+            .unwrap_or_else(|e| panic!("{path}: {e}"));
+        assert_eq!(state.layout, want.layout, "{path}");
+        assert_eq!(state.map.id, want.map, "{path}");
+        assert_eq!(state.map.camera, want.camera, "{path}");
+        assert_eq!(state.map.events.len(), want.events, "{path}");
+        assert_eq!(state.hero.id, -2, "{path}");
+        assert_eq!(state.hero.half_tile, want.hero, "{path}");
+        assert_eq!(state.hero.direction, 2, "{path}");
+        if let Some(graphic) = want.graphic {
+            assert_eq!(state.hero.graphic, graphic, "{path}");
+        }
+        let ids: Vec<_> = state.followers.iter().map(|f| f.id).collect();
+        assert_eq!(ids, [-3, -4, -5, -6, -7], "{path}");
+        assert_eq!(state.map.size, want.size, "{path}");
+    }
+
+    #[test]
+    fn the_sample_golden_save_decodes() {
+        check_target(
+            "wolf_game/goldens/Save/SaveData01.sav",
+            &Expected {
+                layout: StateLayout::Sample,
+                map: 1,
+                camera: (352, 960),
+                size: (40, 30, 3),
+                events: 24,
+                hero: (30, 46),
+                graphic: Some("CharaChip/Special_Wolfarl.png"),
+            },
+        );
+    }
+
+    #[test]
+    fn the_owner_save_of_the_sample_game_decodes_with_the_v3_layout() {
+        check_target(
+            "wolf_game/Save/SaveData01.sav",
+            &Expected {
+                layout: StateLayout::V3,
+                map: 1,
+                camera: (352, 896),
+                size: (40, 30, 3),
+                events: 25,
+                hero: (30, 42),
+                graphic: None,
+            },
+        );
+    }
+
+    #[test]
+    fn the_v3_golden_save_decodes() {
+        check_target(
+            "wolf_game_v3/goldens/Save/SaveData01.sav",
+            &Expected {
+                layout: StateLayout::V3,
+                map: 1,
+                camera: (352, 960),
+                size: (40, 30, 3),
+                events: 25,
+                hero: (30, 46),
+                graphic: None,
+            },
+        );
+    }
+
+    #[test]
+    fn the_mayoroba_golden_save_decodes() {
+        check_target(
+            "mayoroba/goldens/Save/SaveData01.sav",
+            &Expected {
+                layout: StateLayout::a Wolf game,
+                map: 190,
+                camera: (0, 0),
+                size: (20, 15, 3),
+                events: 1,
+                hero: (22, 16),
+                graphic: Some("CharaChip/PC_Izumi.png"),
+            },
+        );
+        let state = target_save("mayoroba/goldens/Save/SaveData01.sav")
+            .map(|native| native.native_state().unwrap());
+        if let Some(state) = state {
+            assert!(state.followers.iter().all(|f| f.half_tile == (22, 16)));
+        }
+    }
+
+    #[test]
+    fn the_owner_save_names_the_music_the_system_block_holds() {
+        let Some(native) = target_save("wolf_game/Save/SaveData01.sav") else {
+            return;
+        };
+        assert_eq!(
+            native.native_state().unwrap().bgm,
+            "BGM/Town05_Kagamiyomi.mid"
+        );
+        // The golden saves hold no music name.
+        let Some(golden) = target_save("wolf_game/goldens/Save/SaveData01.sav") else {
+            return;
+        };
+        assert_eq!(golden.native_state().unwrap().bgm, "");
+    }
+
+    #[test]
+    fn mad_father_saves_are_not_decoded() {
+        let Some(native) = target_save("mad_father/Save/SaveData01.sav") else {
+            return;
+        };
+        assert_eq!(
+            native.native_state(),
+            Err(StateError::UnsupportedVersion(0x7D))
+        );
+    }
+
+    fn native_character(
+        id: i32,
+        half_tile: (i32, i32),
+        graphic: &str,
+        direction: i16,
+    ) -> NativeCharacter {
+        NativeCharacter {
+            id,
+            half_tile,
+            graphic: graphic.to_owned(),
+            direction,
+        }
+    }
+
+    fn state(map_id: i32) -> NativeState {
+        NativeState {
+            layout: StateLayout::Sample,
+            map: NativeMapState {
+                id: map_id,
+                camera: (0, 0),
+                size: (40, 30, 3),
+                events: vec![
+                    native_character(3, (21, 33), "CharaChip/Npc.png", 8),
+                    native_character(0, (10, 12), "", 4),
+                ],
+            },
+            bgm: "BGM/Town.mid".to_owned(),
+            hero: native_character(-2, (31, 47), "CharaChip/Hero.png", 6),
+            followers: vec![
+                native_character(-3, (30, 46), "CharaChip/Friend.png", 6),
+                native_character(-4, (30, 44), "", 6),
+            ],
+        }
+    }
+
+    #[test]
+    fn a_decoded_state_sets_the_map_the_hero_and_the_party() {
+        let mut data = SaveData::default();
+        data.apply_state(&state(12));
+        assert_eq!(data.map_id, 12);
+        // Half tiles halve to the tile the hero stands on; an odd one rounds
+        // down.
+        assert_eq!(data.position, (15, 23));
+        assert_eq!(data.direction, 6);
+        let sprites: Vec<_> = (0..PARTY_SLOTS).map(|i| data.party.sprite(i)).collect();
+        assert_eq!(
+            sprites,
+            ["CharaChip/Hero.png", "CharaChip/Friend.png", "", "", "", ""]
+        );
+    }
+
+    #[test]
+    fn a_decoded_state_keeps_every_map_event_by_id_in_half_tiles() {
+        let mut data = SaveData::default();
+        data.apply_state(&state(12));
+        assert_eq!(
+            data.events,
+            [
+                SavedEvent {
+                    id: 3,
+                    position: (21, 33),
+                    graphic: "CharaChip/Npc.png".to_owned(),
+                    direction: 8,
+                },
+                SavedEvent {
+                    id: 0,
+                    position: (10, 12),
+                    graphic: String::new(),
+                    direction: 4,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_state_without_a_map_leaves_the_save_as_it_was() {
+        // Map id -1 is the stream's default: no map was ever entered.
+        let mut data = SaveData::default();
+        data.apply_state(&state(-1));
+        assert_eq!(data, SaveData::default());
+    }
+
+    #[test]
+    fn a_native_save_restores_its_state_through_from_bytes() {
+        let Some(bytes) = std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../.targets/wolf_game/goldens/Save/SaveData01.sav"),
+        )
+        .ok() else {
+            eprintln!("skipped: the Sample golden save is absent");
+            return;
+        };
+        let data = SaveData::from_bytes(&bytes).unwrap();
+        assert_eq!(data.map_id, 1);
+        // Half tile (30, 46) is tile (15, 23).
+        assert_eq!(data.position, (15, 23));
+        assert_eq!(data.direction, 2);
+        assert_eq!(data.party.leader(), "CharaChip/Special_Wolfarl.png");
+        assert_eq!(data.events.len(), 24);
+        assert!(data.events.iter().all(|e| e.id >= 0));
+        // The variables still come from the store.
+        let native = NativeSave::parse(&bytes).unwrap();
+        let (variables, commons) = native.parse_variables().unwrap();
+        assert_eq!(data.variables, variables);
+        assert_eq!(data.common_selves, commons);
+    }
+
+    #[test]
+    fn a_mad_father_save_restores_its_variables_only() {
+        let Some(bytes) = std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../.targets/mad_father/Save/SaveData01.sav"),
+        )
+        .ok() else {
+            eprintln!("skipped: the v2.x Wolf game save is absent");
+            return;
+        };
+        let data = SaveData::from_bytes(&bytes).unwrap();
+        assert_eq!((data.map_id, data.position, data.direction), (0, (0, 0), 0));
+        assert!(data.events.is_empty());
     }
 }

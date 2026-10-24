@@ -427,9 +427,12 @@ impl EngineHost {
                 x,
                 y,
                 direction,
+                events,
             }) => {
-                if let Err(error) = self.transfer(map_id, x, y) {
-                    (self.warn)(&format!("loaded position skipped: {error:?}"));
+                match self.transfer(map_id, x, y) {
+                    // The map's actors are placed: put the saved ones back.
+                    Ok(()) => self.events.restore_events(&events, &self.map.events),
+                    Err(error) => (self.warn)(&format!("loaded position skipped: {error:?}")),
                 }
                 if let Some(facing) = Direction::from_numpad(direction) {
                     self.player.facing = facing;

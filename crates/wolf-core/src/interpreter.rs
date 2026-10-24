@@ -58,7 +58,7 @@ use crate::picture::{
 };
 use crate::picture_effect::{PatternMode, PictureEffect};
 use crate::random::{RandomSource, SeededRandom};
-use crate::save::{DEFAULT_SAVE_PATH, SYSTEM_SAVE_READ_CHECK, SaveData, Saves};
+use crate::save::{DEFAULT_SAVE_PATH, SYSTEM_SAVE_READ_CHECK, SaveData, SavedEvent, Saves};
 use crate::screen::{MapZoom, ScreenScroll, ScreenShake, ScreenTone};
 use crate::string_command::{
     SpecialSources, StringServices, TextInput, TextInputAnswer, TextInputRequest, decode_file,
@@ -668,12 +668,15 @@ pub enum InterpreterSignal {
     },
     /// Command 220 loaded a save: the variables, common self
     /// variables and party are restored and the event has ended; the host
-    /// moves the hero to `map_id` at `(x, y)`, facing `direction` (numpad).
+    /// moves the hero to `map_id` at tile `(x, y)`, facing `direction`
+    /// (numpad), and puts the map `events` back once the map is loaded (only
+    /// a Game.exe save holds them).
     GameLoaded {
         map_id: u32,
         x: i32,
         y: i32,
         direction: u8,
+        events: Vec<SavedEvent>,
     },
     /// Command 130. The host moves `target` (`-1` the hero), then calls
     /// [`EventInterpreter::resume`] again to continue the event.
@@ -1807,6 +1810,7 @@ impl EventInterpreter {
                             bgm_file: variables
                                 .system_string(SYSTEM_STRING_PLAYING_BGM)
                                 .to_owned(),
+                            events: Vec::new(),
                         };
                         saves.save(slot, &path, &data);
                         // The original returns 1 on every path.
@@ -1829,6 +1833,7 @@ impl EventInterpreter {
                             x: data.position.0,
                             y: data.position.1,
                             direction: data.direction,
+                            events: data.events.clone(),
                         };
                         let music = load_music(&data, databases);
                         let number = data.bgm_number;
@@ -8927,7 +8932,8 @@ mod tests {
                 map_id: 2,
                 x: 3,
                 y: 4,
-                direction: 6
+                direction: 6,
+                events: Vec::new()
             })
         );
         assert!(!interpreter.is_running());
@@ -9406,5 +9412,40 @@ mod tests {
                 overwrite(2, 5, 0, 2, 1, 1),
             ]
         );
+    }
+
+    #[test]
+    fn loading_a_game_exe_save_signals_its_hero_and_map_events() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.targets/wolf_game/goldens/Save/SaveData01.sav");
+        let Ok(bytes) = std::fs::read(&path) else {
+            eprintln!("skipped: {} not found", path.display());
+            return;
+        };
+        let memory = crate::save::MemorySaves::new();
+        crate::save::SaveFiles::write(&memory, "Save/Slot.sav", &bytes);
+        let world = EventWorld {
+            saves: Saves::new(Rc::new(memory)),
+            ..EventWorld::default()
+        };
+        let mut world = world;
+        world.databases.system = Some(crate::test_support::test_system_database());
+        let mut interpreter = EventInterpreter::new();
+        interpreter.start(
+            SCOPE,
+            &[save_name("Save/Slot.sav"), command(220, &[1, 3_000_005])],
+        );
+        let Some(InterpreterSignal::GameLoaded {
+            map_id,
+            x,
+            y,
+            direction,
+            events,
+        }) = interpreter.resume(NONE, &mut world)
+        else {
+            panic!("the Sample golden save did not load");
+        };
+        assert_eq!((map_id, x, y, direction), (1, 15, 23, 2));
+        assert_eq!(events.len(), 24);
     }
 }
