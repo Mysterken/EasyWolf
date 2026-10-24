@@ -7,8 +7,8 @@ use pretty_assertions::assert_eq;
 use wolf_core::contact::HalfPoint;
 use wolf_core::event::EventRunner;
 use wolf_core::{SaveData, SavedEvent};
-use wolf_parsers::WolfMap;
 use wolf_parsers::map::page_options;
+use wolf_parsers::{WolfEncoding, WolfMap};
 
 fn sample_file(path: &str) -> Option<Vec<u8>> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -22,7 +22,10 @@ fn sample_file(path: &str) -> Option<Vec<u8>> {
 }
 
 fn golden() -> Option<(SaveData, WolfMap)> {
-    let save = SaveData::from_bytes(&sample_file("goldens/Save/SaveData01.sav")?)?;
+    let save = SaveData::from_bytes(
+        &sample_file("goldens/Save/SaveData01.sav")?,
+        WolfEncoding::ShiftJis,
+    )?;
     let map = WolfMap::from_bytes(&sample_file("Data/MapData/SampleMapA.mps")?).ok()?;
     Some((save, map))
 }
@@ -58,7 +61,8 @@ fn the_owner_save_hero_stands_on_the_engines_map_1_start_tile() {
     // The engine places the hero of Sample map 1 at tile (15, 21), half tile
     // (30, 42) (the owner's save, written there, holds exactly that); the
     // golden was saved after two steps down: half tile (30, 46), tile (15, 23).
-    let Some(owner) = sample_file("Save/SaveData01.sav").and_then(|b| SaveData::from_bytes(&b))
+    let Some(owner) = sample_file("Save/SaveData01.sav")
+        .and_then(|b| SaveData::from_bytes(&b, WolfEncoding::ShiftJis))
     else {
         return;
     };

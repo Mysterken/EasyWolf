@@ -63,27 +63,53 @@ pub trait SaveFiles {
 }
 
 /// The host's [`SaveFiles`], if it installed one; without one, every save
-/// file is missing and nothing is written. It holds no game state, so any
-/// two compare equal.
+/// file is missing and nothing is written. It also knows the game's text
+/// encoding, which every string of a Game.exe save is in. It holds no game
+/// state, so any two compare equal.
 #[derive(Clone, Default)]
-pub struct Saves(Option<Rc<dyn SaveFiles>>);
+pub struct Saves {
+    files: Option<Rc<dyn SaveFiles>>,
+    encoding: WolfEncoding,
+}
 
 impl Saves {
+    /// The saves in `files`, their strings read as Shift-JIS until
+    /// [`Self::with_encoding`] says otherwise.
     pub fn new(files: Rc<dyn SaveFiles>) -> Self {
-        Self(Some(files))
+        Self {
+            files: Some(files),
+            encoding: WolfEncoding::default(),
+        }
+    }
+
+    /// The same saves, their strings read and written as `encoding`: the
+    /// game's text encoding ([`WolfEncoding::from_is_utf8`]).
+    pub fn with_encoding(mut self, encoding: WolfEncoding) -> Self {
+        self.encoding = encoding;
+        self
+    }
+
+    /// The encoding the strings of a Game.exe save are in.
+    pub fn encoding(&self) -> WolfEncoding {
+        self.encoding
+    }
+
+    /// The native save in `bytes`, with the game's text encoding.
+    fn native(&self, bytes: &[u8]) -> Result<NativeSave, SaveCipherError> {
+        NativeSave::parse(bytes).map(|save| save.with_encoding(self.encoding))
     }
 
     /// The save of `slot` and `path` ([`save_file_name`]), if the file is
     /// there and holds a save.
     pub fn load(&self, slot: i32, path: &str) -> Option<SaveData> {
         let file = save_file_name(slot, path)?;
-        SaveData::from_bytes(&self.0.as_ref()?.read(&file)?)
+        SaveData::from_bytes(&self.files.as_ref()?.read(&file)?, self.encoding)
     }
 
     /// Writes `data` as the save of `slot` and `path`, with system
     /// variable 24 set to 1 as Game.exe's writer sets it; false for a negative slot or when the host cannot write.
     pub fn save(&self, slot: i32, path: &str, data: &SaveData) -> bool {
-        let (Some(file), Some(files)) = (save_file_name(slot, path), self.0.as_ref()) else {
+        let (Some(file), Some(files)) = (save_file_name(slot, path), self.files.as_ref()) else {
             return false;
         };
         let mut data = data.clone();
@@ -93,7 +119,7 @@ impl Saves {
 
     /// The bytes of the save file of `slot` and `path`.
     fn read(&self, slot: i32, path: &str) -> Option<Vec<u8>> {
-        self.0.as_ref()?.read(&save_file_name(slot, path)?)
+        self.files.as_ref()?.read(&save_file_name(slot, path)?)
     }
 
     /// Number variable `var` of the save of `slot` and `path`. A negative
@@ -110,14 +136,14 @@ impl Saves {
             return 0;
         };
         let system_check = VarRef::decode(var) == VarRef::System(SYSTEM_SAVE_READ_CHECK);
-        if let Ok(native) = NativeSave::parse(&bytes) {
+        if let Ok(native) = self.native(&bytes) {
             return if system_check {
                 1
             } else {
                 native.get_int(var).unwrap_or(0)
             };
         }
-        let Some(data) = SaveData::from_bytes(&bytes) else {
+        let Some(data) = SaveData::from_bytes(&bytes, self.encoding) else {
             return 0;
         };
         if system_check {
@@ -136,10 +162,11 @@ impl Saves {
         let Some(bytes) = self.read(slot, path) else {
             return String::new();
         };
-        if let Ok(native) = NativeSave::parse(&bytes) {
+        if let Ok(native) = self.native(&bytes) {
             return native.get_string(var).unwrap_or_default();
         }
-        SaveData::from_bytes(&bytes).map_or_else(String::new, |data| data.string(var))
+        SaveData::from_bytes(&bytes, self.encoding)
+            .map_or_else(String::new, |data| data.string(var))
     }
 
     /// Command 222 with a number: sets variable `var` of the save of `slot`
@@ -183,15 +210,15 @@ impl Saves {
     ) -> bool {
         let (Some(bytes), Some(files), Some(file)) = (
             self.read(slot, path),
-            self.0.as_ref(),
+            self.files.as_ref(),
             save_file_name(slot, path),
         ) else {
             return false;
         };
-        if let Ok(mut save) = NativeSave::parse(&bytes) {
+        if let Ok(mut save) = self.native(&bytes) {
             return native(&mut save) && files.write(&file, &save.to_bytes());
         }
-        let Some(mut data) = SaveData::from_bytes(&bytes) else {
+        let Some(mut data) = SaveData::from_bytes(&bytes, self.encoding) else {
             return false;
         };
         engine(&mut data) && self.save(slot, path, &data)
@@ -200,7 +227,7 @@ impl Saves {
 
 impl fmt::Debug for Saves {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(if self.0.is_some() {
+        f.write_str(if self.files.is_some() {
             "Saves(installed)"
         } else {
             "Saves(none)"
@@ -1550,8 +1577,9 @@ impl SaveData {
 
     /// The save `bytes` hold: an unencrypted snapshot, a v2 or v3 container
     /// holding one, or a Game.exe save, of which the variables are kept.
-    /// `None` for anything else, or a save cut short.
-    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+    /// `None` for anything else, or a save cut short. The strings of a
+    /// Game.exe save are read as `encoding`, the game's text encoding.
+    pub fn from_bytes(bytes: &[u8], encoding: WolfEncoding) -> Option<Self> {
         if bytes.starts_with(MAGIC) {
             return Self::from_snapshot(bytes);
         }
@@ -1566,7 +1594,7 @@ impl SaveData {
         if payload.first() != Some(&RECORD_DELIMITER) {
             return None;
         }
-        let native = NativeSave::parse(bytes).ok()?;
+        let native = NativeSave::parse(bytes).ok()?.with_encoding(encoding);
         let (variables, common_selves) = native.parse_variables().ok()?;
         let mut data = Self {
             variables,
@@ -1976,14 +2004,23 @@ mod tests {
         data.bgm_number = Some(1);
         data.bgm_file = "BGM/a.mid".into();
         let bytes = data.to_bytes();
-        assert_eq!(SaveData::from_bytes(&bytes), Some(data.clone()));
+        assert_eq!(
+            SaveData::from_bytes(&bytes, WolfEncoding::ShiftJis),
+            Some(data.clone())
+        );
         assert_eq!(data.to_bytes(), bytes, "the same bytes each time");
         // Not a save, cut short, or with bytes left over.
-        assert_eq!(SaveData::from_bytes(b"WOLFSAVE"), None);
-        assert_eq!(SaveData::from_bytes(&bytes[..bytes.len() - 1]), None);
+        assert_eq!(
+            SaveData::from_bytes(b"WOLFSAVE", WolfEncoding::ShiftJis),
+            None
+        );
+        assert_eq!(
+            SaveData::from_bytes(&bytes[..bytes.len() - 1], WolfEncoding::ShiftJis),
+            None
+        );
         let mut longer = bytes;
         longer.push(0);
-        assert_eq!(SaveData::from_bytes(&longer), None);
+        assert_eq!(SaveData::from_bytes(&longer, WolfEncoding::ShiftJis), None);
     }
 
     /// A Game.exe save whose variable store holds ten banks (`[5, 6]`,
@@ -2323,8 +2360,14 @@ mod tests {
         let data = saved();
         let bytes = data.to_bytes();
         assert!(!bytes.starts_with(MAGIC));
-        assert_eq!(SaveData::from_bytes(&bytes), Some(data.clone()));
-        assert_eq!(SaveData::from_bytes(&data.snapshot()), Some(data));
+        assert_eq!(
+            SaveData::from_bytes(&bytes, WolfEncoding::ShiftJis),
+            Some(data.clone())
+        );
+        assert_eq!(
+            SaveData::from_bytes(&data.snapshot(), WolfEncoding::ShiftJis),
+            Some(data)
+        );
     }
 }
 
@@ -3077,7 +3120,7 @@ mod state_tests {
             eprintln!("skipped: the Sample golden save is absent");
             return;
         };
-        let data = SaveData::from_bytes(&bytes).unwrap();
+        let data = SaveData::from_bytes(&bytes, WolfEncoding::ShiftJis).unwrap();
         assert_eq!(data.map_id, 1);
         // Half tile (30, 46) is tile (15, 23).
         assert_eq!(data.position, (15, 23));
@@ -3102,7 +3145,7 @@ mod state_tests {
             eprintln!("skipped: the v2.x Wolf game save is absent");
             return;
         };
-        let data = SaveData::from_bytes(&bytes).unwrap();
+        let data = SaveData::from_bytes(&bytes, WolfEncoding::ShiftJis).unwrap();
         assert_eq!((data.map_id, data.position, data.direction), (0, (0, 0), 0));
         assert!(data.events.is_empty());
     }
@@ -3555,6 +3598,112 @@ mod state_tests {
         assert_eq!(native.get_string(cell(5, 0, 0)), None);
     }
 
+    /// The golden or reference save `path` of `.targets` as the one slot-1 file of a
+    /// [`Saves`] reading strings as `encoding`; `None` when absent.
+    fn saves_of(path: &str, encoding: WolfEncoding) -> Option<Saves> {
+        let file = std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../.targets")
+                .join(path),
+        )
+        .ok()?;
+        let files = MemorySaves::new();
+        files.write("Save/SaveData01.sav", &file);
+        Some(Saves::new(Rc::new(files)).with_encoding(encoding))
+    }
+
+    /// Cell `field` of row `row` of CDB type `type_id`.
+    fn cdb_cell(type_id: i32, row: i32, field: i32) -> i32 {
+        1_100_000_000 + type_id * 1_000_000 + row * 100 + field
+    }
+
+    #[test]
+    fn the_cdb_strings_of_a_utf8_game_read_as_utf8() {
+        // Type 0 row 0 of the v3 and a Wolf game golden saves (the slot list's name, class and
+        // sprite); under the default Shift-JIS they are mojibake.
+        for path in [
+            "wolf_game_v3/goldens/Save/SaveData01.sav",
+            "mayoroba/goldens/Save/SaveData01.sav",
+        ] {
+            let Some(saves) = saves_of(path, WolfEncoding::Utf8) else {
+                eprintln!("skipped: {path} is absent");
+                continue;
+            };
+            let row = |field| saves.string(1, DEFAULT_SAVE_PATH, cdb_cell(0, 0, field));
+            assert_eq!(row(0), "ヒーローさん", "{path}");
+            assert_eq!(row(1), "勇者", "{path}");
+            assert_eq!(row(2), "CharaChip/Chara_Hero3_USM.png", "{path}");
+            assert_eq!(saves.int(1, DEFAULT_SAVE_PATH, cdb_cell(0, 0, 5)), 99);
+            let unaware = saves_of(path, WolfEncoding::ShiftJis).unwrap();
+            assert_ne!(
+                unaware.string(1, DEFAULT_SAVE_PATH, cdb_cell(0, 0, 0)),
+                "ヒーローさん",
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_string_variable_of_a_utf8_save_reads_as_utf8() {
+        // `S[8]` of the Wolf game golden save; no v3 save holds a non-empty string variable.
+        let Some(saves) = saves_of("mayoroba/goldens/Save/SaveData01.sav", WolfEncoding::Utf8)
+        else {
+            return;
+        };
+        assert_eq!(saves.string(1, DEFAULT_SAVE_PATH, 3_000_008), "ﾌﾛｰﾄﾁｬﾝ");
+        assert_eq!(saves.encoding(), WolfEncoding::Utf8);
+    }
+
+    #[test]
+    fn the_sample_and_mad_father_saves_keep_reading_their_encoding() {
+        // Sample: UTF-8, English strings; a v2.x Wolf game: Shift-JIS.
+        if let Some(saves) = saves_of("wolf_game/goldens/Save/SaveData01.sav", WolfEncoding::Utf8) {
+            let name = |s: &Saves| s.string(1, DEFAULT_SAVE_PATH, cdb_cell(0, 0, 0));
+            assert_eq!(name(&saves), "The Hero");
+            assert_eq!(
+                name(&saves.clone().with_encoding(WolfEncoding::ShiftJis)),
+                "The Hero"
+            );
+        }
+        let Some(saves) = saves_of("mad_father/Save/SaveData01.sav", WolfEncoding::ShiftJis) else {
+            return;
+        };
+        assert_eq!(
+            saves.string(1, DEFAULT_SAVE_PATH, 3_000_002),
+            "2F:East Hall"
+        );
+        // Writing a Japanese string stores Shift-JIS bytes and reads back through the same encoding.
+        assert!(saves.set_string(1, DEFAULT_SAVE_PATH, 3_000_004, "日本語"));
+        assert_eq!(saves.string(1, DEFAULT_SAVE_PATH, 3_000_004), "日本語");
+        let raw = saves.read(1, DEFAULT_SAVE_PATH).unwrap();
+        let stored = NativeSave::parse(&raw).unwrap();
+        assert!(
+            stored
+                .state()
+                .windows(6)
+                .any(|w| w == encode_shift_jis("日本語").as_slice())
+        );
+    }
+
+    #[test]
+    fn a_load_decodes_the_strings_of_a_utf8_save() {
+        // `SaveData::from_bytes` takes the encoding: the CDB of the loaded data holds the UTF-8 text.
+        let Ok(bytes) = std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../.targets/wolf_game_v3/goldens/Save/SaveData01.sav"),
+        ) else {
+            return;
+        };
+        let name = |encoding| {
+            let data = SaveData::from_bytes(&bytes, encoding).unwrap();
+            let cdb = data.cdb.unwrap();
+            assert_eq!(cdb.len(), 20);
+            cdb[0].rows[0].string_values[0].to_string()
+        };
+        assert_eq!(name(WolfEncoding::Utf8), "ヒーローさん");
+        assert_ne!(name(WolfEncoding::ShiftJis), "ヒーローさん");
+    }
+
     #[test]
     fn the_slot_list_reads_the_cdb_of_a_native_save() {
         let native = native_with_tail(
@@ -3596,13 +3745,14 @@ mod state_tests {
                 eprintln!("skipped: {path} is absent");
                 continue;
             };
-            let data = SaveData::from_bytes(&bytes).unwrap();
+            let data = SaveData::from_bytes(&bytes, WolfEncoding::ShiftJis).unwrap();
             assert_eq!(data.cdb.as_ref().map(Vec::len), Some(types), "{path}");
             let ids: Vec<_> = data.pictures.iter().flatten().map(|p| p.id).collect();
             assert_eq!(ids, picture_ids, "{path}");
         }
         // An engine save holds neither: the load keeps the engine's.
-        let engine = SaveData::from_bytes(&SaveData::default().to_bytes()).unwrap();
+        let engine =
+            SaveData::from_bytes(&SaveData::default().to_bytes(), WolfEncoding::ShiftJis).unwrap();
         assert_eq!((engine.cdb, engine.pictures), (None, None));
     }
 

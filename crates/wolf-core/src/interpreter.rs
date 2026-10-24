@@ -8918,7 +8918,11 @@ mod tests {
         assert_eq!(world.variables.string(3), "inn");
         assert_eq!(v(&world, 11), 0);
         assert!(memory.file("Save/SaveData03.sav").is_none());
-        let saved = SaveData::from_bytes(&memory.file("Save/Slot.sav").unwrap()).unwrap();
+        let saved = SaveData::from_bytes(
+            &memory.file("Save/Slot.sav").unwrap(),
+            WolfEncoding::ShiftJis,
+        )
+        .unwrap();
         assert_eq!(
             (
                 saved.map_id,

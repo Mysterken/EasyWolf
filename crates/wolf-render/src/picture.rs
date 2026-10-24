@@ -258,9 +258,12 @@ pub fn render_pictures(
 /// presentation surface. Coordinates
 /// and sizes are scaled; text is laid out at `scale` times its font size
 /// and spacing and its glyphs drawn at that size, not enlarged afterwards;
-/// the corners of window pictures are `scale` times their cells. The
-/// outlines of shapes are `scale` pixels thick, except those of circles
-/// and triangles, which stay a pixel wide (provisional).
+/// the corners of window pictures are `scale` times their cells. Lines
+/// are `scale` times their width; the outlines of squares, circles and
+/// triangles stay one pixel wide, as the draw library's `DrawBox`,
+/// `DrawOval` and `DrawTriangle` draw them whatever the multiplier (a
+/// square's was measured on the native Sample and v3 frames, the others are
+/// provisional).
 pub fn render_pictures_scaled(
     dest: &mut FrameBuffer,
     fonts: &FontEngine,
@@ -1204,8 +1207,11 @@ fn draw_shape(
             direction: None, ..
         } => {}
         Shape::Square { filled: false } => {
-            // The outline is `scale` pixels thick, inside the box.
-            let (t_w, t_h) = (scale.min(w), scale.min(h));
+            // `DrawBox(..., fill = 0)` draws a 1-pixel outline inside the
+            // box at any multiplier: the native Sample and v3 menus at
+            // multiplier 2 have one row at the box's top and one at
+            // its bottom, whatever the picture's scale.
+            let (t_w, t_h) = (1.min(w), 1.min(h));
             let (right, bottom) = (
                 x.saturating_add(to_i32(w - t_w)),
                 y.saturating_add(to_i32(h - t_h)),
@@ -2814,9 +2820,38 @@ mod tests {
         let white = |x: u32, y: u32| fb.get_pixel(x, y) == Some(Color::WHITE);
         assert!(white(2, 2) && white(9, 9));
         assert!(!white(1, 2) && !white(10, 2) && !white(2, 10));
-        // The outline is as thick as the scale, around the 12 x 12 box.
-        assert!(white(16, 16) && white(17, 17) && white(16, 27));
-        assert!(!white(18, 18), "hollow");
+        // The outline is one pixel thick whatever the scale, around the 12 x 12 box.
+        assert!(white(16, 16) && white(16, 27) && white(27, 16) && white(27, 27));
+        assert!(!white(17, 17), "hollow");
+        assert!(!white(16, 28) && !white(15, 16), "inside the box");
+    }
+
+    #[test]
+    fn a_square_outline_is_one_pixel_thick_at_every_scale() {
+        // The portrait box of the Sample's menu, at the draw multipliers a game can have: the
+        // outline is the ring of the box's own border pixels, rows `top` and `top + h - 1`.
+        for scale in 1..=3u32 {
+            let window = PictureSource::Window {
+                file: "<SQUARE>FRAME".to_owned(),
+                width: 8,
+                height: 6,
+            };
+            let mut pictures = Pictures::new();
+            show(&mut pictures, 1, window, at(5, 3));
+            let fb = render_scaled(&pictures, &HashMap::new(), &HashMap::new(), (40, 40), scale);
+            let (w, h) = (8 * scale, 6 * scale);
+            let (x, y) = (5 * scale, 3 * scale);
+            let lit = (0..fb.height)
+                .flat_map(|py| (0..fb.width).map(move |px| (px, py)))
+                .filter(|&(px, py)| fb.get_pixel(px, py) == Some(Color::WHITE))
+                .count();
+            let ring = usize::try_from(2 * (w + h) - 4).unwrap();
+            assert_eq!(lit, ring, "scale {scale}");
+            let white = |px: u32, py: u32| fb.get_pixel(px, py) == Some(Color::WHITE);
+            assert!(white(x, y) && white(x + w - 1, y + h - 1), "scale {scale}");
+            assert!(white(x + w / 2, y) && white(x + w / 2, y + h - 1));
+            assert!(white(x, y + h / 2) && white(x + w - 1, y + h / 2));
+        }
     }
 
     #[test]
