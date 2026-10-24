@@ -174,11 +174,11 @@ impl FontMode {
 }
 
 /// The draw multiplier `e0` of a window drawn `scale`
-/// times larger than the logical screen: `2 * scale`, halved by the retro
-/// font mode's scale of 200 (section 3.1 of).
-pub fn draw_multiplier(scale: i32, retro: bool) -> i32 {
-    let e0 = scale.saturating_mul(2);
-    if retro { e0 / 2 } else { e0 }
+/// times larger than the frame the text is laid out on: `2 * scale`. In retro
+/// font mode (section 3.1 of) the text
+/// is laid out on the logical frame, whose `scale` is 1.
+pub fn draw_multiplier(scale: i32) -> i32 {
+    scale.saturating_mul(2)
 }
 
 /// How far a line break moves the pen past the line height, in pixels for
@@ -188,6 +188,15 @@ pub fn spacing_pixels(units: i32, e0: i32) -> i32 {
     units.saturating_mul(e0) / 2
 }
 
+/// `trunc(units * min(tile, 32) / 32)`: a spacing scaled by the tile size, as
+/// the legacy branch of the line break does.
+fn tile_scaled(units: i32, tile: i32) -> i32 {
+    units.saturating_mul(tile.min(LEGACY_TILE_CAP)) / LEGACY_TILE_CAP
+}
+
+/// The tile size the legacy line spacing scales by at most.
+const LEGACY_TILE_CAP: i32 = 32;
+
 /// Where the gap between text lines comes from.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum LineSpacing {
@@ -196,46 +205,78 @@ pub enum LineSpacing {
     /// Father and v2.24) are not confirmed.
     #[default]
     Fixed,
-    /// Read from `Game.dat` as the confirmed `Game.exe` does (section 10.1 of ).
+    /// Read from the variables as the confirmed `Game.exe` does (section 10.1
+    /// of ): in one of two
+    /// branches, which the target's `legacy_windows` flag picks.
     GameDat {
-        /// Settings byte 35 is 1 or more: without it the step adds nothing.
-        enabled: bool,
+        /// Settings byte 0, the tile size, which the legacy branch scales
+        /// the spacing by (capped at 32).
+        tile: i32,
+        /// The legacy branch (a Wolf game): the spacing scaled by the tile
+        /// size. Else the screen branch (Sample, v3): the spacing as is.
+        legacy: bool,
     },
 }
 
 impl LineSpacing {
-    /// The rule `settings` (a `Game.dat` settings vector) gives: only a
-    /// vector of [`LINE_SPACING_SETTINGS_LEN`] bytes or more is read, since
-    /// that is the executable that was confirmed (section 10.1, "Open for the
-    /// older builds"); a shorter one keeps [`Self::Fixed`].
+    /// The rule `settings` (a `Game.dat` settings vector) gives, in the
+    /// screen branch ([`Self::with_legacy`] switches): only a vector of
+    /// [`LINE_SPACING_SETTINGS_LEN`] bytes or more is read, since that is
+    /// the executable that was confirmed (section 10.1, "Open for the older
+    /// builds"); a shorter one keeps [`Self::Fixed`].
     pub fn from_settings(settings: &[u8]) -> Self {
         if settings.len() < LINE_SPACING_SETTINGS_LEN {
             return Self::Fixed;
         }
-        let byte = |index: usize| settings.get(index).copied().unwrap_or(0);
+        let tile = settings.get(SETTING_TILE_SIZE).copied().unwrap_or(0);
         Self::GameDat {
-            enabled: byte(SETTING_SCREEN_RELATIVE_WINDOWS) >= 1,
+            tile: i32::from(tile.cast_signed()),
+            legacy: false,
+        }
+    }
+
+    /// The rule in the legacy branch when `legacy`, else the screen branch.
+    /// [`Self::Fixed`] stays as it is.
+    #[must_use]
+    pub fn with_legacy(self, legacy: bool) -> Self {
+        match self {
+            Self::Fixed => Self::Fixed,
+            Self::GameDat { tile, .. } => Self::GameDat { tile, legacy },
         }
     }
 
     /// The spacing of message text, in units: `variable` (system variable
-    /// 158, 0 without byte 35), or `fixed` (the engine's constant) under
-    /// [`Self::Fixed`].
+    /// 158), or `fixed` (the engine's constant) under [`Self::Fixed`].
     pub fn message_units(self, fixed: i32, variable: i32) -> i32 {
         match self {
             Self::Fixed => fixed,
-            Self::GameDat { enabled: false } => 0,
             Self::GameDat { .. } => variable,
         }
     }
 
-    /// The pixels a spacing of `units` adds at `scale`, `retro` when the
-    /// font mode is [`FontMode::Retro`] (which halves the draw multiplier).
-    pub fn pixels(self, units: i32, scale: i32, retro: bool) -> i32 {
+    /// The pixels a spacing of `units` (system variable 158 or 159) adds at
+    /// `scale`, the scale of the frame the text is laid out on.
+    ///
+    /// Screen branch: `trunc(e0 * units / 2)`. Legacy branch: `units' =
+    /// trunc(units * min(tile, 32) / 32)`, then `trunc(e0 * units' / 2)`.
+    pub fn pixels(self, units: i32, scale: i32) -> i32 {
         match self {
             Self::Fixed => units.saturating_mul(scale),
-            Self::GameDat { enabled: false } => 0,
-            Self::GameDat { .. } => spacing_pixels(units, draw_multiplier(scale, retro)),
+            Self::GameDat { legacy: false, .. } => spacing_pixels(units, draw_multiplier(scale)),
+            Self::GameDat { tile, legacy: true } => {
+                spacing_pixels(tile_scaled(units, tile), draw_multiplier(scale))
+            }
+        }
+    }
+
+    /// [`Self::pixels`] for a `\space` override, whose legacy order is
+    /// `trunc(e0 * override / 2)` first and the tile scaling after.
+    pub fn override_pixels(self, units: i32, scale: i32) -> i32 {
+        match self {
+            Self::GameDat { tile, legacy: true } => {
+                tile_scaled(spacing_pixels(units, draw_multiplier(scale)), tile)
+            }
+            _ => self.pixels(units, scale),
         }
     }
 }
@@ -359,6 +400,12 @@ pub struct SystemInfo {
     /// `Game.dat` footer byte `0xC2` (2.0x data) or an adjusted version below
     /// 2.30, which is the word Game.exe compares (`*).
     pub legacy_choice_window: bool,
+    /// The target runs the confirmed executable's legacy window branch (what
+    /// its runtime settings cell 35 selects, which no `Game.dat` byte gives:
+    /// a Wolf game's byte is 1 and the cell 0, section 12 of), not the screen branch. Set by the
+    /// host from the target ([`Self::with_legacy_windows`]); not a system
+    /// variable.
+    pub legacy_windows: bool,
     /// Where the gap between text lines comes from (not a system variable).
     pub line_spacing: LineSpacing,
     /// The encoding of the game's text (Game.dat's mode byte, not a system
@@ -413,6 +460,7 @@ impl Default for SystemInfo {
             // Provisional: not confirmed before Game.dat is read.
             screen_relative_windows: false,
             legacy_choice_window: false,
+            legacy_windows: false,
             line_spacing: LineSpacing::Fixed,
             text_encoding: WolfEncoding::ShiftJis,
             // The settings initialiser's value.
@@ -424,6 +472,15 @@ impl Default for SystemInfo {
 }
 
 impl SystemInfo {
+    /// The values with the target's `legacy_windows` flag set, which the line
+    /// spacing follows.
+    #[must_use]
+    pub fn with_legacy_windows(mut self, legacy: bool) -> Self {
+        self.legacy_windows = legacy;
+        self.line_spacing = self.line_spacing.with_legacy(legacy);
+        self
+    }
+
     /// How far the game's characters step: [`Self::movement_unit`] read
     /// as Game.exe reads settings byte 8 (`1 + (byte == 1)`).
     pub fn step_unit(&self) -> StepUnit {
@@ -689,6 +746,7 @@ mod tests {
                 shadows: true,
                 screen_relative_windows: false,
                 legacy_choice_window: false,
+                legacy_windows: false,
                 line_spacing: LineSpacing::Fixed,
                 text_encoding: WolfEncoding::Utf8,
                 font_mode: FontMode::Smooth,
@@ -697,85 +755,139 @@ mod tests {
         );
     }
 
-    /// A `Game.dat` settings vector of `len` bytes with byte 11 `message`, byte 35 `flag`.
-    fn spacing_settings(len: usize, message: u8, flag: u8) -> Vec<u8> {
+    /// A `Game.dat` settings vector of `len` bytes with the tile size `tile` (byte 0).
+    fn spacing_settings(len: usize, tile: u8) -> Vec<u8> {
         let mut settings = vec![0; len];
-        settings[11] = message;
-        if let Some(byte) = settings.get_mut(35) {
-            *byte = flag;
-        }
+        settings[0] = tile;
         settings
     }
 
-    #[test]
-    fn line_spacing_is_byte_11_times_half_the_draw_multiplier() {
-        // `trunc(e0 * spacing / 2)`, `e0 = 2 * scale`.
-        let rule = LineSpacing::from_settings(&spacing_settings(0x29, 3, 1));
-        assert_eq!(rule.message_units(2, 3), 3);
-        // Sample at 640 x 480: 3 * 2 = 6.
-        assert_eq!(rule.pixels(3, 2, false), 6);
-        // a Wolf game's 6 on an unscaled frame: 6.
-        assert_eq!(rule.pixels(6, 1, false), 6);
-        assert_eq!(rule.pixels(0, 2, false), 0);
-        // Odd products truncate: 5 * 2 / 2 = 5, 5 * 1 / 2 = 2.
-        assert_eq!(rule.pixels(5, 1, false), 5);
-        assert_eq!(rule.pixels(5, 1, true), 2);
+    /// The rule of a vector of `len` bytes and tile size `tile` in the
+    /// `legacy` branch or the screen one.
+    fn rule(len: usize, tile: u8, legacy: bool) -> LineSpacing {
+        LineSpacing::from_settings(&spacing_settings(len, tile)).with_legacy(legacy)
     }
 
     #[test]
-    fn retro_halves_the_draw_multiplier() {
-        // Section 3.1: the scale-200 halving makes `e0` 1 on the logical frame.
-        assert_eq!(draw_multiplier(1, false), 2);
-        assert_eq!(draw_multiplier(2, false), 4);
-        assert_eq!(draw_multiplier(1, true), 1);
-        let rule = LineSpacing::from_settings(&spacing_settings(0x26, 6, 1));
-        // a Wolf game: choices trunc(9 / 2) = 4, messages trunc(6 / 2) = 3 logical pixels.
-        assert_eq!(rule.pixels(9, 1, true), 4);
-        assert_eq!(rule.pixels(rule.message_units(2, 6), 1, true), 3);
+    fn the_draw_multiplier_is_twice_the_scale_of_the_frame_the_text_is_laid_out_on() {
+        assert_eq!(draw_multiplier(1), 2, "the logical frame, retro included");
+        assert_eq!(draw_multiplier(2), 4);
     }
 
     #[test]
-    fn nothing_is_added_when_settings_byte_35_is_0() {
-        let rule = LineSpacing::from_settings(&spacing_settings(0x29, 3, 0));
-        assert_eq!(rule.message_units(2, 3), 0);
-        assert_eq!(rule.pixels(3, 2, false), 0);
-        assert_eq!(rule.pixels(9, 1, true), 0);
+    fn the_screen_branch_is_the_variable_times_half_the_draw_multiplier() {
+        // Sample at 640 x 480 (byte 11 = 3, scale 2): `trunc(4 * 3 / 2) = 6`,
+        // whatever the tile size.
+        for tile in [16, 32] {
+            let rule = rule(0x29, tile, false);
+            assert_eq!(rule.message_units(2, 3), 3);
+            assert_eq!(rule.pixels(3, 2), 6);
+            assert_eq!(rule.pixels(0, 2), 0);
+            // Odd products truncate: 5 * 2 / 2 = 5, 5 * 4 / 2 = 10.
+            assert_eq!(rule.pixels(5, 1), 5);
+            assert_eq!(rule.pixels(-1, 1), -1);
+        }
+        assert_eq!(rule(0x29, 16, false).pixels(9, 1), 9);
+    }
+
+    #[test]
+    fn mayoroba_choices_are_the_variable_scaled_by_the_tile_then_halved_by_e0() {
+        // Byte 12 = 9, tile 16, scale 1 (e0 = 2): `units' = trunc(9 * 16 / 32)
+        // = 4`, `trunc(2 * 4 / 2) = 4` logical pixels: rows 12 + 4 = 16 apart.
+        let rule = rule(0x29, 16, true);
+        assert_eq!(rule.pixels(9, 1), 4);
+        // The same rule at 2x (the presentation frame): twice that.
+        assert_eq!(rule.pixels(9, 2), 8);
+    }
+
+    #[test]
+    fn mayoroba_messages_are_three_logical_pixels() {
+        // Byte 11 = 6: `units' = 3`, `trunc(2 * 3 / 2) = 3`.
+        let rule = rule(0x29, 16, true);
+        assert_eq!(rule.message_units(2, 6), 6);
+        assert_eq!(rule.pixels(6, 1), 3);
+    }
+
+    #[test]
+    fn the_legacy_tile_is_capped_at_32() {
+        assert_eq!(rule(0x29, 32, true).pixels(6, 1), 6);
+        assert_eq!(rule(0x29, 48, true).pixels(6, 1), 6);
+        // A negative byte reads as a signed one and shrinks the spacing.
+        assert_eq!(rule(0x29, 0xf0, true).pixels(6, 2), -6);
+    }
+
+    #[test]
+    fn the_space_override_scales_by_the_tile_after_the_halving_in_the_legacy_branch() {
+        // Screen: `trunc(e0 * override / 2)`, as the variables.
+        let screen = rule(0x29, 16, false);
+        assert_eq!(screen.override_pixels(5, 2), 10);
+        assert_eq!(screen.override_pixels(5, 1), 5);
+        // Legacy, tile 16: `trunc(e0 * 5 / 2)` first, then `* 16 / 32`. At
+        // e0 = 2 that is 5 -> 2, as the variables' order gives.
+        let legacy = rule(0x29, 16, true);
+        assert_eq!(legacy.override_pixels(5, 1), 2);
+        assert_eq!(legacy.override_pixels(7, 1), 3);
+        assert_eq!(legacy.pixels(7, 1), 3);
+        // At e0 = 4 the orders part: `trunc(4 * 5 / 2) = 10` -> 5, where the
+        // variables give `trunc(5 * 16 / 32) = 2` -> `trunc(4 * 2 / 2) = 4`.
+        assert_eq!(legacy.override_pixels(5, 2), 5);
+        assert_eq!(legacy.pixels(5, 2), 4);
     }
 
     #[test]
     fn data_below_0x26_settings_bytes_keeps_the_fixed_constant() {
         // a v2.x Wolf game (0x15 bytes) and v2.24 (0x16): unconfirmed executables.
         for len in [0x15, 0x16, 0x25] {
-            let rule = LineSpacing::from_settings(&spacing_settings(len, 6, 1));
-            assert_eq!(rule, LineSpacing::Fixed, "{len:#x} bytes");
-            assert_eq!(rule.message_units(2, 6), 2);
-            assert_eq!(rule.pixels(2, 2, false), 4);
-            // The constant is never halved.
-            assert_eq!(rule.pixels(2, 1, true), 2);
+            for legacy in [false, true] {
+                let rule = rule(len, 16, legacy);
+                assert_eq!(rule, LineSpacing::Fixed, "{len:#x} bytes");
+                assert_eq!(rule.message_units(2, 6), 2);
+                assert_eq!(rule.pixels(2, 2), 4);
+                assert_eq!(rule.override_pixels(2, 1), 2);
+            }
         }
-        assert_ne!(
-            LineSpacing::from_settings(&spacing_settings(0x26, 6, 1)),
-            LineSpacing::Fixed
-        );
+        assert_ne!(rule(0x26, 16, false), LineSpacing::Fixed);
     }
 
     #[test]
-    fn the_line_spacing_comes_from_game_dat() {
+    fn the_legacy_flag_and_the_tile_size_come_from_the_target_and_game_dat() {
         let mut game = sample_game();
         assert_eq!(
             SystemInfo::from_game_dat(&game).line_spacing,
             LineSpacing::Fixed
         );
-        game.settings_bytes = spacing_settings(0x29, 3, 1);
+        game.settings_bytes = spacing_settings(0x29, 16);
+        game.settings_bytes[11] = 3;
         let info = SystemInfo::from_game_dat(&game);
+        assert!(!info.legacy_windows);
+        assert_eq!(
+            info.line_spacing,
+            LineSpacing::GameDat {
+                tile: 16,
+                legacy: false
+            }
+        );
         assert_eq!(info.line_spacing.message_units(2, info.message_spacing), 3);
+        let info = info.with_legacy_windows(true);
+        assert!(info.legacy_windows);
+        assert_eq!(
+            info.line_spacing,
+            LineSpacing::GameDat {
+                tile: 16,
+                legacy: true
+            }
+        );
+        // Not settings byte 35 of the file: it is 1 in a Wolf game's.
+        game.settings_bytes[35] = 1;
+        assert!(!SystemInfo::from_game_dat(&game).legacy_windows);
     }
 
     #[test]
     fn variables_158_and_159_start_at_bytes_11_and_12_or_the_initialisers_6() {
         let at = |vars: &VariableStore, n: u32| vars.get_int(SCOPE, 9_000_000 + n.cast_signed());
         let mut game = sample_game();
-        game.settings_bytes = spacing_settings(0x29, 3, 1);
+        game.settings_bytes = spacing_settings(0x29, 16);
+        game.settings_bytes[11] = 3;
         game.settings_bytes[12] = 5;
         let mut vars = VariableStore::new();
         SystemInfo::from_game_dat(&game).apply(&mut vars);

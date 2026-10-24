@@ -189,7 +189,7 @@ pub struct FontEngine {
     /// retro mode, the logical layer of picture text.
     font_mode: FontMode,
     /// Where the gap between text lines comes from (`Game.dat` settings
-    /// bytes 11 and 35).
+    /// byte 0 and the target).
     line_spacing: LineSpacing,
     /// System variable 158 "Line Spacing", what message text adds at a line
     /// break under [`LineSpacing::GameDat`]; kept by
@@ -390,13 +390,17 @@ impl FontEngine {
     }
 
     /// The pixels a line break adds for a spacing of `units` (the message
-    /// default, a `\space` override or the choice separation) in a window
-    /// drawn `scale` times larger than the logical screen: `trunc(e0 *
-    /// units / 2)`, `e0` halved in retro mode ([`LineSpacing::pixels`],
-    /// section 3.1 of).
+    /// default or the choice separation) in a window drawn `scale` times
+    /// larger than the frame the text is laid out on ([`LineSpacing::pixels`],
+    /// section 10.1 of).
     pub fn line_spacing_px(&self, units: i32, scale: i32) -> i32 {
-        self.line_spacing
-            .pixels(units, scale, self.font_mode == FontMode::Retro)
+        self.line_spacing.pixels(units, scale)
+    }
+
+    /// [`Self::line_spacing_px`] for a `\space` override
+    /// ([`LineSpacing::override_pixels`]).
+    pub fn line_spacing_override_px(&self, units: i32, scale: i32) -> i32 {
+        self.line_spacing.override_pixels(units, scale)
     }
 
     /// Sets how picture text is rasterised on the logical layer.

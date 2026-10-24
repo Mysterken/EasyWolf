@@ -37,7 +37,6 @@ use crate::assets::{
 };
 use crate::files::{GameFiles, data_path};
 use crate::fonts::{FontFace, FontLibrary, assign_fonts, game_font_library, primary_face};
-use crate::target::picture_order_for;
 use crate::text_entry::{EntryKey, TextEntry};
 
 /// Simulation ticks each autotile animation frame is shown for.
@@ -204,7 +203,7 @@ pub struct EngineHost {
     /// size ([`SystemInfo::legacy_choice_window`]).
     legacy_choice_window: bool,
     /// Where pictures are drawn against the scene and the windows; the game's
-    /// own order ([`picture_order_for`]), a host may override it.
+    /// own order ([`SystemInfo::legacy_windows`]), a host may override it.
     pub picture_order: PictureOrder,
     /// Icon (`\i[n]`) and inline (`\img[path]`) images of the texts shown
     /// so far.
@@ -300,7 +299,11 @@ impl EngineHost {
             continue_icon: ContinueIconState::default(),
             choice_center: loaded.system_info.choice_center(),
             legacy_choice_window: loaded.system_info.legacy_choice_window,
-            picture_order: picture_order_for(&loaded.title),
+            picture_order: if loaded.system_info.legacy_windows {
+                PictureOrder::Legacy
+            } else {
+                PictureOrder::AfterScene
+            },
             inline_images: InlineImages::new(),
             missing_images: HashSet::new(),
             skipped: Vec::new(),
@@ -1844,7 +1847,10 @@ mod tests {
         let mut host = EngineHost::new(AssetLoader::load_from(None));
         host.fonts
             .borrow_mut()
-            .set_line_spacing(LineSpacing::GameDat { enabled: true });
+            .set_line_spacing(LineSpacing::GameDat {
+                tile: 16,
+                legacy: false,
+            });
         let break_px = |host: &EngineHost| {
             let fonts = host.fonts.borrow();
             fonts.line_spacing_px(fonts.message_line_spacing(2), 2)
@@ -2059,13 +2065,13 @@ mod tests {
     }
 
     #[test]
-    fn a_game_takes_the_picture_order_of_its_title() {
+    fn a_game_takes_the_picture_order_of_its_target() {
         let mut loaded = AssetLoader::load_from(None);
         assert_eq!(
             EngineHost::new(loaded.clone()).picture_order,
             PictureOrder::AfterScene
         );
-        "迷宮郷まよろば".clone_into(&mut loaded.title);
+        loaded.system_info = loaded.system_info.with_legacy_windows(true);
         assert_eq!(EngineHost::new(loaded).picture_order, PictureOrder::Legacy);
     }
 

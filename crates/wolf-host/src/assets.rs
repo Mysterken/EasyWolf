@@ -21,6 +21,7 @@ use wolf_render::{
 };
 
 use crate::files::{GameFiles, data_path, join};
+use crate::target::target_for;
 
 pub const DEFAULT_TILE_SIZE: u32 = 16;
 pub const DEFAULT_RESOLUTION_WIDTH: u32 = 320;
@@ -193,7 +194,8 @@ impl AssetLoader {
                 .as_ref()
                 .map(SystemInfo::from_game_dat)
                 .unwrap_or_default()
-        };
+        }
+        .with_legacy_windows(target_for(&title).legacy_windows);
         // The tile size is Game.dat's settings byte 0: 16 in the
         // Sample Game, 32 in a v2.x Wolf game.
         // A game without Game.dat keeps the synthetic game's 16.
@@ -1028,6 +1030,7 @@ mod tests {
             (320, 240, 60)
         );
         assert_eq!(game.title, "New Game");
+        assert!(!game.system_info.legacy_windows, "not a listed target");
         assert_eq!((game.map.width, game.map.height), (20, 15));
         assert_eq!(game.map_id, Some(0));
         // SysDatabase type 7 row 0 "Starting Position": map 0 at (0, 0).
