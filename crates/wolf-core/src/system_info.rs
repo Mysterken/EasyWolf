@@ -103,11 +103,6 @@ const SETTING_ZERO_VOLUME_IS_FULL: usize = 39;
 /// Game.dat settings byte 5, read through by the character
 /// graphics: when 1, characters cast shadows.
 const SETTING_SHADOWS: usize = 5;
-/// Game.dat settings byte 35, read through by the window
-/// defaults and the choice window's placement:
-/// when 1 they follow the screen size, else the tile size. The
-/// Sample Game's is 1.
-const SETTING_SCREEN_RELATIVE_WINDOWS: usize = 35;
 /// `Game.dat` settings byte holding "Choice Separation" (sys 159): the gap
 /// between the choice window's rows. The Sample Game's
 /// is 5.
@@ -392,19 +387,18 @@ pub struct SystemInfo {
     /// Game.dat settings byte 5 is 1: characters cast the shadows of
     /// `SysDataBase` type 9 (not a system variable).
     pub shadows: bool,
-    /// Game.dat settings byte 35 is 1: the windows' defaults follow the
-    /// screen size, not the tile size (not a system variable).
-    pub screen_relative_windows: bool,
     /// The choice window is the one of data below version 2.30: sized from the
     /// tile size, no margins (not a system variable). The gate is the
     /// `Game.dat` footer byte `0xC2` (2.0x data) or an adjusted version below
     /// 2.30, which is the word Game.exe compares (`*).
     pub legacy_choice_window: bool,
     /// The target runs the confirmed executable's legacy window branch (what
-    /// its runtime settings cell 35 selects, which no `Game.dat` byte gives:
-    /// a Wolf game's byte is 1 and the cell 0, section 12 of), not the screen branch. Set by the
-    /// host from the target ([`Self::with_legacy_windows`]); not a system
-    /// variable.
+    /// its runtime settings cell 35 selects, read through by the
+    /// window defaults and the choice window's placement ): the defaults from the tile size, not the screen
+    /// size, and the line spacing scaled by the tile. No `Game.dat` byte
+    /// gives it (a Wolf game's byte 35 is 1 and the cell 0, section 12 of); the executable's own initial
+    /// value is the screen branch. Set by the host from the
+    /// target ([`Self::with_legacy_windows`]); not a system variable.
     pub legacy_windows: bool,
     /// Where the gap between text lines comes from (not a system variable).
     pub line_spacing: LineSpacing,
@@ -457,8 +451,6 @@ impl Default for SystemInfo {
             zero_volume_is_full: false,
             // Provisional: not confirmed before Game.dat is read.
             shadows: false,
-            // Provisional: not confirmed before Game.dat is read.
-            screen_relative_windows: false,
             legacy_choice_window: false,
             legacy_windows: false,
             line_spacing: LineSpacing::Fixed,
@@ -524,8 +516,6 @@ impl SystemInfo {
             zero_volume_is_full: setting(SETTING_ZERO_VOLUME_IS_FULL)
                 .map_or(defaults.zero_volume_is_full, |b| b == 1),
             shadows: setting(SETTING_SHADOWS).map_or(defaults.shadows, |b| b == 1),
-            screen_relative_windows: setting(SETTING_SCREEN_RELATIVE_WINDOWS)
-                .map_or(defaults.screen_relative_windows, |b| b == 1),
             legacy_choice_window: game.footer_byte == V2_GAME_DAT_FOOTER
                 || word(WORD_ADJUSTED_VERSION, defaults.adjusted_version) < CHOICE_MARGIN_VERSION,
             line_spacing: LineSpacing::from_settings(&game.settings_bytes),
@@ -572,7 +562,7 @@ impl SystemInfo {
     /// system variable object's constructor (1..=4;, 9;, 14), then once `Game.dat` is read, from the screen (physical size, then divided by the
     /// multiplier) or the tile size:
     ///
-    /// | Variable | Screen-relative (byte 35 = 1) | Else |
+    /// | Variable | Screen branch | Legacy branch ([`Self::legacy_windows`]) |
     /// |---|---|---|
     /// | 1..=4 window positions | -1 | -1 |
     /// | 5 continue icon X | `width / 2` | `10 × tile` |
@@ -592,7 +582,7 @@ impl SystemInfo {
             i64::from(self.screen_height) * m,
         );
         let tile = i64::from(self.tile_size);
-        let (icon_x, icon_y, margin) = if self.screen_relative_windows {
+        let (icon_x, icon_y, margin) = if !self.legacy_windows {
             #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
             let icon_y = (height as f64 * 4.3 / 15.0) as i64;
             (width / 2 / m, icon_y / m, width.min(height) / 30 / m)
@@ -661,7 +651,7 @@ impl SystemInfo {
             i64::from(self.screen_width) * m,
             i64::from(self.screen_height) * m,
         );
-        let (x, y) = if self.screen_relative_windows {
+        let (x, y) = if !self.legacy_windows {
             (width / 2 / m, height / 5 / m)
         } else {
             (10 * i64::from(self.tile_size), 170 / m)
@@ -744,7 +734,6 @@ mod tests {
                 },
                 zero_volume_is_full: false,
                 shadows: true,
-                screen_relative_windows: false,
                 legacy_choice_window: false,
                 legacy_windows: false,
                 line_spacing: LineSpacing::Fixed,
@@ -982,7 +971,7 @@ mod tests {
         let mut game = sample_game();
         game.settings_bytes = sample_game_settings();
         let info = SystemInfo::from_game_dat(&game);
-        assert!(info.screen_relative_windows);
+        assert!(!info.legacy_windows);
         // 320 / 2, trunc(240 × 4.3 / 15) = trunc(68.8), 240 / 30.
         assert_eq!(
             info.window_defaults(),
@@ -1043,18 +1032,22 @@ mod tests {
     }
 
     #[test]
-    fn the_choice_center_is_170_unless_settings_byte_35_is_1() {
+    fn the_choice_center_is_170_in_the_legacy_branch_whatever_settings_byte_35_says() {
         // loads 0xAA
-        // (170) for any other value; only 1 centers at height / 5. The
-        // Sample Game's byte is 1 (160, 48), so a game with 0 there is the
-        // one that gets 170.
+        // (170) for any other value; only 1 centers at height / 5. The cell
+        // is the target's flag, not the file's byte: a Wolf game's byte is 1 and
+        // its cell 0.
         let mut game = sample_game();
         game.settings_bytes = sample_game_settings();
-        assert_eq!(SystemInfo::from_game_dat(&game).choice_center(), (160, 48));
+        assert_eq!(game.settings_bytes[35], 1);
+        let screen = SystemInfo::from_game_dat(&game);
+        assert_eq!(screen.choice_center(), (160, 48));
+        let info = screen.with_legacy_windows(true);
+        assert_eq!(info.choice_center(), (160, 170));
+        assert_eq!(info.window_defaults()[4..6], [(5, 160), (6, 68)]);
+        // The file's byte 0 changes nothing.
         game.settings_bytes[35] = 0;
-        let info = SystemInfo::from_game_dat(&game);
-        assert!(!info.screen_relative_windows);
-        assert_eq!(info.choice_center().1, 170);
+        assert_eq!(SystemInfo::from_game_dat(&game).choice_center(), (160, 48));
         // The height part is divided by the multiplier: 85 logical, 170 at
         // presentation scale 2 (`ChoicePlacement::scaled`).
         let doubled = SystemInfo {
@@ -1070,6 +1063,7 @@ mod tests {
             screen_width: 640,
             screen_height: 480,
             tile_size: 32,
+            legacy_windows: true,
             ..SystemInfo::default()
         };
         let defaults = info.window_defaults();
