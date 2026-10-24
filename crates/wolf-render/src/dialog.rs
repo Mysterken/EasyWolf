@@ -1457,7 +1457,7 @@ mod tests {
     use super::*;
     use crate::test_support::{bitmap_fonts as bitmap, vector_fonts};
     use pretty_assertions::assert_eq;
-    use wolf_core::system_info::LineSpacing;
+    use wolf_core::system_info::{FontMode, LineSpacing};
     use wolf_core::text_codes::expand;
 
     const GREEN: Color = Color::rgb(0, 200, 0);
@@ -2689,11 +2689,15 @@ mod tests {
     #[test]
     fn choice_rows_are_the_separation_times_half_the_draw_multiplier_apart() {
         // Section 10.1: byte 12 (system variable 159) in choice mode, `trunc(e0
-        // * separation / 2)`.
+        // * separation / 2)`; retro halves `e0`: a Wolf game's 9 is 4 logical
+        // pixels, so rows 16 apart where `12 + 9` was 21.
         let names = options(&["Start", "Continue", "Quit"]);
-        let pitch = |rule: LineSpacing, separation, scale: u32| {
+        let pitch = |rule: LineSpacing, separation, scale: u32, retro: bool| {
             let mut fonts = vector_fonts();
             fonts.set_line_spacing(rule);
+            if retro {
+                fonts.set_font_mode(FontMode::Retro);
+            }
             let placement = ChoicePlacement {
                 separation,
                 ..SAMPLE_PLACEMENT
@@ -2708,15 +2712,17 @@ mod tests {
             enabled: true,
         };
         // The Sample Game at 2x: 5 -> 10, as before.
-        assert_eq!(pitch(game_dat, 5, 2), 10);
-        assert_eq!(pitch(game_dat, 9, 1), 9);
+        assert_eq!(pitch(game_dat, 5, 2, false), 10);
+        assert_eq!(pitch(game_dat, 9, 1, false), 9);
+        assert_eq!(pitch(game_dat, 9, 1, true), 4, "a Wolf game");
         let off = LineSpacing::GameDat {
             message: 3,
             enabled: false,
         };
-        assert_eq!(pitch(off, 5, 2), 0);
-        // a v2.x Wolf game, v2.24: the constant.
-        assert_eq!(pitch(LineSpacing::Fixed, 9, 1), 9);
+        assert_eq!(pitch(off, 5, 2, false), 0);
+        // a v2.x Wolf game, v2.24: the constant, whatever the mode.
+        assert_eq!(pitch(LineSpacing::Fixed, 9, 1, false), 9);
+        assert_eq!(pitch(LineSpacing::Fixed, 9, 1, true), 9);
     }
 
     #[test]

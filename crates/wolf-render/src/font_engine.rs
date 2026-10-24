@@ -381,9 +381,11 @@ impl FontEngine {
     /// The pixels a line break adds for a spacing of `units` (the message
     /// default, a `\space` override or the choice separation) in a window
     /// drawn `scale` times larger than the logical screen: `trunc(e0 *
-    /// units / 2)` ([`LineSpacing::pixels`]).
+    /// units / 2)`, `e0` halved in retro mode ([`LineSpacing::pixels`],
+    /// section 3.1 of).
     pub fn line_spacing_px(&self, units: i32, scale: i32) -> i32 {
-        self.line_spacing.pixels(units, scale, false)
+        self.line_spacing
+            .pixels(units, scale, self.font_mode == FontMode::Retro)
     }
 
     /// Sets how picture text is rasterised on the logical layer.
