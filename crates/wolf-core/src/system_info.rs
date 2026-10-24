@@ -115,6 +115,11 @@ const SETTING_LINE_SPACING: usize = 11;
 /// from `Game.dat`: the vector of the confirmed a Wolf game, Sample and v3
 /// executables. a v2.x Wolf game's is 0x15 bytes and v2.24's 0x16.
 const LINE_SPACING_SETTINGS_LEN: usize = 0x26;
+/// The length of the settings vector that has byte 35, the one the window
+/// defaults and the choice window's placement
+/// read through . a v2.x Wolf game's vector (0x15 bytes) and
+/// v2.24's (0x16) lack it.
+const WINDOW_BRANCH_SETTINGS_LEN: usize = 36;
 /// `Game.dat` settings byte 14: the font mode (read by the font
 /// manager's init; the editor's "Font Type" / "Retro Mode").
 const SETTING_FONT_MODE: usize = 14;
@@ -412,6 +417,11 @@ pub struct SystemInfo {
     /// value is the screen branch. Set by the host from the
     /// target ([`Self::with_legacy_windows`]); not a system variable.
     pub legacy_windows: bool,
+    /// `Game.dat`'s settings vector is shorter than
+    /// [`WINDOW_BRANCH_SETTINGS_LEN`]: a v2.x Wolf game's and v2.24's, whose
+    /// executables are unconfirmed (see [`Self::windows_use_tile_branch`]). False
+    /// without a `Game.dat`. Not a system variable.
+    pub short_settings: bool,
     /// Where the gap between text lines comes from (not a system variable).
     pub line_spacing: LineSpacing,
     /// The encoding of the game's text (Game.dat's mode byte, not a system
@@ -465,6 +475,7 @@ impl Default for SystemInfo {
             shadows: false,
             legacy_choice_window: false,
             legacy_windows: false,
+            short_settings: false,
             line_spacing: LineSpacing::Fixed,
             text_encoding: WolfEncoding::ShiftJis,
             // The settings initialiser's value.
@@ -483,6 +494,34 @@ impl SystemInfo {
         self.legacy_windows = legacy;
         self.line_spacing = self.line_spacing.with_legacy(legacy);
         self
+    }
+
+    /// True if the window defaults and the choice center take the tile
+    /// branch ([`Self::window_defaults`], [`Self::choice_center`]): the
+    /// target runs the executable's legacy branch ([`Self::legacy_windows`]),
+    /// or `Game.dat`'s settings vector has no byte 35 ([`Self::short_settings`]).
+    ///
+    /// The second case is the behaviour kept from before the branch followed
+    /// the target: those games' executables (a v2.x Wolf game, v2.24) are unconfirmed,
+    /// and with the file byte absent (not 1) their windows were always laid out
+    /// from the tile size. Nothing confirmed says that is right, nothing
+    /// contradicts it, and no golden checks it. A game without a `Game.dat`
+    /// keeps the screen branch, the executable's own initial cell.
+    /// Only the window defaults and the choice center ask: the picture order
+    /// and the line spacing follow [`Self::legacy_windows`] alone.
+    pub fn windows_use_tile_branch(&self) -> bool {
+        self.legacy_windows || self.short_settings
+    }
+
+    /// What the tile branch divides its margin and choice center height by:
+    /// [`Self::draw_multiplier`] for the confirmed legacy branch, variable 119
+    /// for the short-vector games, which kept the division they always had.
+    fn tile_branch_divisor(&self) -> i64 {
+        if self.legacy_windows {
+            self.draw_multiplier()
+        } else {
+            i64::from(self.resolution_multiplier.max(1))
+        }
     }
 
     /// The scale the legacy window branch divides by (at draw
@@ -545,6 +584,7 @@ impl SystemInfo {
             shadows: setting(SETTING_SHADOWS).map_or(defaults.shadows, |b| b == 1),
             legacy_choice_window: game.footer_byte == V2_GAME_DAT_FOOTER
                 || word(WORD_ADJUSTED_VERSION, defaults.adjusted_version) < CHOICE_MARGIN_VERSION,
+            short_settings: game.settings_bytes.len() < WINDOW_BRANCH_SETTINGS_LEN,
             line_spacing: LineSpacing::from_settings(&game.settings_bytes),
             text_encoding: WolfEncoding::from_is_utf8(game.is_utf8),
             font_mode: setting(SETTING_FONT_MODE)
@@ -589,7 +629,7 @@ impl SystemInfo {
     /// system variable object's constructor (1..=4;, 9;, 14), then once `Game.dat` is read, from the screen (physical size, then divided by the
     /// multiplier) or the tile size:
     ///
-    /// | Variable | Screen branch | Legacy branch ([`Self::legacy_windows`]) |
+    /// | Variable | Screen branch | Tile branch ([`Self::windows_use_tile_branch`]) |
     /// |---|---|---|
     /// | 1..=4 window positions | -1 | -1 |
     /// | 5 continue icon X | `width / 2` | `10 × tile` |
@@ -597,11 +637,12 @@ impl SystemInfo {
     /// | 8 base font size | `width >= 800`: 28, `>= 640`: 22, else 12 | same |
     /// | 9 message speed | 120 | 120 |
     /// | 14 show choice window | 1 | 1 |
-    /// | 26 / 27 choice margins | `min(width, height) / 30` | `14 / draw multiplier` ([`Self::draw_multiplier`]) |
+    /// | 26 / 27 choice margins | `min(width, height) / 30` | `14 / divisor` |
     /// | 125 font thickness | 5 | 5 |
     ///
-    /// Below version 2.30 the margins are -999. The Sample Game starts
-    /// with 160, 68, a base font size of 12 and margins of 8.
+    /// The divisor is [`Self::draw_multiplier`] for the legacy target and
+    /// variable 119 for a short settings vector. Below version 2.30 the
+    /// margins are -999. The Sample Game starts with 160, 68, a base font size of 12 and margins of 8.
     pub fn window_defaults(&self) -> [(u32, i32); 12] {
         let m = i64::from(self.resolution_multiplier.max(1));
         let (width, height) = (
@@ -609,7 +650,7 @@ impl SystemInfo {
             i64::from(self.screen_height) * m,
         );
         let tile = i64::from(self.tile_size);
-        let (icon_x, icon_y, margin) = if !self.legacy_windows {
+        let (icon_x, icon_y, margin) = if !self.windows_use_tile_branch() {
             #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
             let icon_y = (height as f64 * 4.3 / 15.0) as i64;
             (width / 2 / m, icon_y / m, width.min(height) / 30 / m)
@@ -619,7 +660,7 @@ impl SystemInfo {
             (
                 10 * tile,
                 icon_y,
-                LEGACY_WINDOW_MARGIN / self.draw_multiplier(),
+                LEGACY_WINDOW_MARGIN / self.tile_branch_divisor(),
             )
         };
         let margin = if self.adjusted_version >= CHOICE_MARGIN_VERSION {
@@ -682,12 +723,12 @@ impl SystemInfo {
             i64::from(self.screen_width) * m,
             i64::from(self.screen_height) * m,
         );
-        let (x, y) = if !self.legacy_windows {
+        let (x, y) = if !self.windows_use_tile_branch() {
             (width / 2 / m, height / 5 / m)
         } else {
             (
                 10 * i64::from(self.tile_size),
-                LEGACY_CHOICE_CENTER_Y / self.draw_multiplier(),
+                LEGACY_CHOICE_CENTER_Y / self.tile_branch_divisor(),
             )
         };
         let int = |value: i64| i32::try_from(value).unwrap_or(0);
@@ -770,6 +811,8 @@ mod tests {
                 shadows: true,
                 legacy_choice_window: false,
                 legacy_windows: false,
+                // The ten settings bytes stop short of byte 35.
+                short_settings: true,
                 line_spacing: LineSpacing::Fixed,
                 text_encoding: WolfEncoding::Utf8,
                 font_mode: FontMode::Smooth,
@@ -1123,6 +1166,50 @@ mod tests {
         };
         assert_eq!(screen.window_defaults()[9..11], [(26, 8), (27, 8)]);
         assert_eq!(screen.choice_center(), (160, 48));
+    }
+
+    #[test]
+    fn a_short_settings_vector_takes_the_tile_branch() {
+        // a v2.x Wolf game's vector is 21 bytes, v2.24's 22: no byte 35, and the
+        // unconfirmed executables kept laying their windows out from the tile
+        // size. The picture order and the line spacing stay as they were.
+        let game_with = |len: usize| {
+            let mut game = sample_game();
+            game.settings_bytes = sample_game_settings();
+            game.settings_bytes.resize(len, 0);
+            game
+        };
+        for len in [21, 22, 35] {
+            let info = SystemInfo::from_game_dat(&game_with(len));
+            assert!(info.short_settings, "{len} bytes");
+            assert!(!info.legacy_windows, "{len} bytes");
+            assert!(info.windows_use_tile_branch(), "{len} bytes");
+            assert_eq!(info.line_spacing, LineSpacing::Fixed, "{len} bytes");
+            // Tile 16 on a 320 x 240 screen: icon (160, 68.8 -> 68) as the
+            // tile branch gives, margins 14 and center (160, 170) divided
+            // by variable 119, as before the branch followed the target.
+            assert_eq!(info.window_defaults()[4..6], [(5, 160), (6, 68)], "{len}");
+            assert_eq!(info.window_defaults()[9..11], [(26, 14), (27, 14)], "{len}");
+            assert_eq!(info.choice_center(), (160, 170), "{len} bytes");
+        }
+        // 41 bytes (the Sample Game's) and 36 (byte 35 present): screen.
+        for len in [36, 41] {
+            let info = SystemInfo::from_game_dat(&game_with(len));
+            assert!(!info.short_settings, "{len} bytes");
+            assert!(!info.windows_use_tile_branch(), "{len} bytes");
+            assert_eq!(info.window_defaults()[9..11], [(26, 8), (27, 8)], "{len}");
+            assert_eq!(info.choice_center(), (160, 48), "{len} bytes");
+        }
+        // a Wolf game's flag is still the legacy branch, whatever the length.
+        let mayoroba = SystemInfo::from_game_dat(&game_with(41)).with_legacy_windows(true);
+        assert!(mayoroba.windows_use_tile_branch());
+        assert_eq!(mayoroba.choice_center(), (160, 85));
+        let short = SystemInfo::from_game_dat(&game_with(21)).with_legacy_windows(true);
+        assert_eq!(short.choice_center(), (160, 85));
+        // No Game.dat: the executable's own initial cell, the screen branch.
+        let none = SystemInfo::default();
+        assert!(!none.short_settings && !none.windows_use_tile_branch());
+        assert_eq!(none.choice_center(), (320, 96));
     }
 
     #[test]
