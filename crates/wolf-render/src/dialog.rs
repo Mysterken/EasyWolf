@@ -47,8 +47,8 @@ fn base_text_size(fonts: &FontEngine, scale: u32) -> i32 {
     fonts.scaled_layout_size(fonts.base_size(), scale_i32(scale))
 }
 
-/// Vertical advance per text line: the base font size and the default line
-/// spacing.
+/// Vertical advance per text line: the base font size and the line spacing
+/// ([`message_spacing_px`]).
 pub fn line_height(fonts: &FontEngine) -> i32 {
     line_height_scaled(fonts, 1)
 }
@@ -56,8 +56,18 @@ pub fn line_height(fonts: &FontEngine) -> i32 {
 /// [`line_height`] in a window drawn `scale` times larger: the font and the
 /// spacing both scale.
 fn line_height_scaled(fonts: &FontEngine, scale: u32) -> i32 {
-    base_text_size(fonts, scale)
-        .saturating_add(DEFAULT_LINE_SPACING.saturating_mul(scale_i32(scale)))
+    base_text_size(fonts, scale).saturating_add(message_spacing_px(fonts, scale))
+}
+
+/// What a line break of message text adds to the line height in a window
+/// drawn `scale` times larger: settings byte 11 through the draw multiplier,
+/// or the engine's constant where the executable is not confirmed (section 10.1
+/// of).
+fn message_spacing_px(fonts: &FontEngine, scale: u32) -> i32 {
+    fonts.line_spacing_px(
+        fonts.message_line_spacing(DEFAULT_LINE_SPACING),
+        scale_i32(scale),
+    )
 }
 
 fn line_height_px(fonts: &FontEngine, scale: u32) -> u32 {
@@ -471,7 +481,7 @@ impl DialogLayout {
                 &image_size,
                 scale,
             );
-            let content = laid_out.height + DEFAULT_LINE_SPACING.unsigned_abs() * scale.max(1);
+            let content = laid_out.height + message_spacing_px(fonts, scale).unsigned_abs();
             if content <= max_height || lines.len() <= 1 {
                 break (laid_out, content);
             }
@@ -893,7 +903,10 @@ pub struct ChoicePlacement {
     /// reaches this far past the text on each side.
     pub margin: (i32, i32),
     /// System variable 159 "Choice Separation": the gap between option
-    /// rows, which replaces the message line spacing.
+    /// rows, which replaces the message line spacing,
+    /// in units of half the draw multiplier: [`ChoiceLayout::scaled`] turns it
+    /// into pixels ([`FontEngine::line_spacing_px`]), so [`Self::scaled`]
+    /// leaves it.
     pub separation: i32,
     /// The tile size when the game's data version is below 2.30: Game.exe
     /// then sizes and draws the window from it and ignores the margins. `None` from 2.30 on.
@@ -903,7 +916,7 @@ pub struct ChoicePlacement {
 impl ChoicePlacement {
     /// The placement on a screen `scale` times the logical one: the
     /// coordinates, center and margins scale, the automatic marker -1
-    /// stays.
+    /// stays; the separation is not pixels yet.
     #[must_use]
     pub fn scaled(self, scale: u32) -> Self {
         let scale = to_i32(scale.max(1));
@@ -925,7 +938,7 @@ impl ChoicePlacement {
                 self.margin.0.saturating_mul(scale),
                 self.margin.1.saturating_mul(scale),
             ),
-            separation: self.separation.saturating_mul(scale),
+            separation: self.separation,
             legacy_tile: self.legacy_tile,
         }
     }
@@ -1009,7 +1022,9 @@ impl ChoiceLayout {
         // Rows of the base size, Sys 159 apart: n rows are n pitches less
         // the gap after the last one.
         let cell = base_text_size_px(fonts, scale);
-        let spacing = placement.separation.max(0).unsigned_abs();
+        let spacing = fonts
+            .line_spacing_px(placement.separation.max(0), to_i32(scale.max(1)))
+            .unsigned_abs();
         let pitch = cell.saturating_add(spacing);
         let max_rows = (screen_height.checked_sub(frame_y)? + spacing) / pitch.max(1);
         if max_width < cell || max_rows == 0 || options.is_empty() {
@@ -1442,6 +1457,7 @@ mod tests {
     use super::*;
     use crate::test_support::{bitmap_fonts as bitmap, vector_fonts};
     use pretty_assertions::assert_eq;
+    use wolf_core::system_info::LineSpacing;
     use wolf_core::text_codes::expand;
 
     const GREEN: Color = Color::rgb(0, 200, 0);
@@ -2588,7 +2604,9 @@ mod tests {
                 y: 140,
                 center: (320, 240),
                 margin: (16, 12),
-                separation: 10,
+                // The separation is in units, not pixels: the layout turns
+                // it into pixels with the draw multiplier.
+                separation: 5,
                 legacy_tile: Some(32),
             }
         );
@@ -2666,6 +2684,50 @@ mod tests {
         };
         let layout = ChoiceLayout::scaled(&fonts, (640, 480), &names, 0, tight, 2).unwrap();
         assert_eq!(layout.cursor_box(0).0.0, layout.text.0 - 2);
+    }
+
+    #[test]
+    fn choice_rows_are_the_separation_times_half_the_draw_multiplier_apart() {
+        // Section 10.1: byte 12 (system variable 159) in choice mode, `trunc(e0
+        // * separation / 2)`.
+        let names = options(&["Start", "Continue", "Quit"]);
+        let pitch = |rule: LineSpacing, separation, scale: u32| {
+            let mut fonts = vector_fonts();
+            fonts.set_line_spacing(rule);
+            let placement = ChoicePlacement {
+                separation,
+                ..SAMPLE_PLACEMENT
+            }
+            .scaled(scale);
+            let layout =
+                ChoiceLayout::scaled(&fonts, (640, 480), &names, 0, placement, scale).unwrap();
+            layout.row_pitch - to_i32(layout.text_height)
+        };
+        let game_dat = LineSpacing::GameDat {
+            message: 3,
+            enabled: true,
+        };
+        // The Sample Game at 2x: 5 -> 10, as before.
+        assert_eq!(pitch(game_dat, 5, 2), 10);
+        assert_eq!(pitch(game_dat, 9, 1), 9);
+        let off = LineSpacing::GameDat {
+            message: 3,
+            enabled: false,
+        };
+        assert_eq!(pitch(off, 5, 2), 0);
+        // a v2.x Wolf game, v2.24: the constant.
+        assert_eq!(pitch(LineSpacing::Fixed, 9, 1), 9);
+    }
+
+    #[test]
+    fn message_lines_are_a_font_and_the_spacing_apart() {
+        let mut fonts = vector_fonts().with_base_size(12);
+        assert_eq!(line_height_scaled(&fonts, 2), 24 + 2 * 2, "the constant");
+        fonts.set_line_spacing(LineSpacing::GameDat {
+            message: 3,
+            enabled: true,
+        });
+        assert_eq!(line_height_scaled(&fonts, 2), 24 + 6, "Sample: pitch 30");
     }
 
     #[test]

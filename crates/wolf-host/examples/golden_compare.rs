@@ -46,8 +46,9 @@
 //! engine's own text.
 //!
 //! `--trace-message FIRST:LAST:EVERY` prints the shown message, the interpreter, the typing speed
-//! (system variable 9) and the bright pixels of the native ink window (x 30..609, y 335..399,
-//! `min(r, g, b) > 200`) at those script ticks (`TRACE_MESSAGE_PNG=DIR` also saves the frames);
+//! (system variable 9), the top row of each text line (the measure of the native line tops) and the
+//! bright pixels of the native ink window (x 30..609, y 335..399, `min(r, g, b) > 200`) at those
+//! script ticks (`TRACE_MESSAGE_PNG=DIR` also saves the frames);
 //! `TRACE_WINDOW_SCORES=1` prints the similarity of every distinct engine frame of a burst window.
 //!
 //! `--json PATH` writes the results; `--against PATH` reads such a file and fails when a
@@ -2919,6 +2920,32 @@ fn print_text_picture(host: &EngineHost, text: &wolf_core::text_codes::ExpandedT
     }
 }
 
+/// The top row of each text line in the message rows of a 640 x 480 frame: where a run of rows with
+/// a bright pixel (`min(r, g, b) > 200`, x 30..609) starts after three rows without one, from
+/// y 335 to 449 (the measure of the native line tops).
+fn message_line_tops(frame: &image::RgbaImage) -> Vec<u32> {
+    let bright = |y: u32| {
+        (30..610u32).any(|x| {
+            frame
+                .get_pixel_checked(x, y)
+                .is_some_and(|p| p.0[..3].iter().min().is_some_and(|&m| m > 200))
+        })
+    };
+    let mut tops = Vec::new();
+    let mut quiet = 3;
+    for y in 335..frame.height().min(450) {
+        if bright(y) {
+            if quiet >= 3 {
+                tops.push(y);
+            }
+            quiet = 0;
+        } else {
+            quiet += 1;
+        }
+    }
+    tops
+}
+
 /// One `--trace-message` line: the shown message, the interpreter, and the bright pixels
 /// (`min(r, g, b) > 200`) of the frame in the message rows, drawn with and without the pictures
 /// drawn after the windows.
@@ -2948,6 +2975,7 @@ fn trace_message_state(host: &mut EngineHost, tick: u64) {
                 .is_some_and(|p| p.0[..3].iter().min().is_some_and(|&m| m > 200))
         })
         .count();
+    let tops = message_line_tops(&frame);
     let message = match host.events.shown_message() {
         None => "none".to_owned(),
         Some(message) => format!(
@@ -2968,7 +2996,7 @@ fn trace_message_state(host: &mut EngineHost, tick: u64) {
         ),
     };
     println!(
-        "  msg tick {tick}: {message}; running {} key-wait {} choices {} busy {}; speed (system variable 9) {}; line spacing (158) {}; ink {ink}",
+        "  msg tick {tick}: {message}; running {} key-wait {} choices {} busy {}; speed (system variable 9) {}; line spacing (158) {}; ink {ink}; line tops {tops:?}",
         host.events.interpreter.is_running(),
         host.events.interpreter.is_waiting_for_key(),
         host.events.interpreter.choices().is_some(),
