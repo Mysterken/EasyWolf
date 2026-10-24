@@ -20,7 +20,7 @@ use std::fmt;
 use std::rc::Rc;
 
 use fontdue::{Font, FontSettings, Metrics};
-use wolf_core::system_info::FontMode;
+use wolf_core::system_info::{FontMode, LineSpacing};
 
 use crate::bitmap_strike::BitmapStrikes;
 use crate::color::Color;
@@ -188,6 +188,9 @@ pub struct FontEngine {
     /// `Game.dat` settings byte 14: the default smoothing of text and, in
     /// retro mode, the logical layer of picture text.
     font_mode: FontMode,
+    /// Where the gap between text lines comes from (`Game.dat` settings
+    /// bytes 11 and 35).
+    line_spacing: LineSpacing,
     strike_cache: RefCell<HashMap<GlyphKey, Option<Rc<StrikeRaster>>>>,
 }
 
@@ -278,6 +281,7 @@ impl FontEngine {
             on_logical_layer: Cell::new(false),
             deferred: RefCell::new(None),
             font_mode: FontMode::default(),
+            line_spacing: LineSpacing::default(),
             strike_cache: RefCell::new(HashMap::new()),
         }
     }
@@ -359,6 +363,27 @@ impl FontEngine {
     /// logical layer.
     pub fn set_font_mode(&mut self, mode: FontMode) {
         self.font_mode = mode;
+    }
+
+    /// Sets where the gap between text lines comes from
+    /// ([`SystemInfo::line_spacing`](wolf_core::system_info::SystemInfo)).
+    pub fn set_line_spacing(&mut self, rule: LineSpacing) {
+        self.line_spacing = rule;
+    }
+
+    /// The default spacing of message text in units, for
+    /// [`Self::line_spacing_px`]: settings byte 11, or `fixed` where the
+    /// game's executable is not confirmed.
+    pub fn message_line_spacing(&self, fixed: i32) -> i32 {
+        self.line_spacing.message_units(fixed)
+    }
+
+    /// The pixels a line break adds for a spacing of `units` (the message
+    /// default, a `\space` override or the choice separation) in a window
+    /// drawn `scale` times larger than the logical screen: `trunc(e0 *
+    /// units / 2)` ([`LineSpacing::pixels`]).
+    pub fn line_spacing_px(&self, units: i32, scale: i32) -> i32 {
+        self.line_spacing.pixels(units, scale, false)
     }
 
     /// Sets how picture text is rasterised on the logical layer.

@@ -112,6 +112,14 @@ const SETTING_SCREEN_RELATIVE_WINDOWS: usize = 35;
 /// between the choice window's rows. The Sample Game's
 /// is 5.
 const SETTING_CHOICE_SEPARATION: usize = 12;
+/// `Game.dat` settings byte holding "Line Spacing" (sys 158): the pixels
+/// (in units of half the draw multiplier) a line break adds under message
+/// text.
+const SETTING_LINE_SPACING: usize = 11;
+/// The length of the settings vector from which the line spacing is read
+/// from `Game.dat`: the vector of the confirmed a Wolf game, Sample and v3
+/// executables. a v2.x Wolf game's is 0x15 bytes and v2.24's 0x16.
+const LINE_SPACING_SETTINGS_LEN: usize = 0x26;
 /// `Game.dat` settings byte 14: the font mode (read by the font
 /// manager's init; the editor's "Font Type" / "Retro Mode").
 const SETTING_FONT_MODE: usize = 14;
@@ -156,6 +164,75 @@ impl FontMode {
     /// Whether text is smoothed unless a string says `\A-`.
     pub fn is_smooth(self) -> bool {
         self == Self::Smooth
+    }
+}
+
+/// The draw multiplier `e0` of a window drawn `scale`
+/// times larger than the logical screen: `2 * scale`, halved by the retro
+/// font mode's scale of 200 (section 3.1 of).
+pub fn draw_multiplier(scale: i32, retro: bool) -> i32 {
+    let e0 = scale.saturating_mul(2);
+    if retro { e0 / 2 } else { e0 }
+}
+
+/// How far a line break moves the pen past the line height, in pixels for
+/// a spacing of `units` (the `Game.dat` byte or a `\space` override) at
+/// draw multiplier `e0`: `trunc(e0 * units / 2)`.
+pub fn spacing_pixels(units: i32, e0: i32) -> i32 {
+    units.saturating_mul(e0) / 2
+}
+
+/// Where the gap between text lines comes from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LineSpacing {
+    /// The engine's constant of 2 per unit of scale: the older executables
+    /// (`Game.dat` settings vectors below [`LINE_SPACING_SETTINGS_LEN`], Mad
+    /// Father and v2.24) are not confirmed.
+    #[default]
+    Fixed,
+    /// Read from `Game.dat` as the confirmed `Game.exe` does (section 10.1 of ).
+    GameDat {
+        /// Settings byte 11, system variable 158 "Line Spacing".
+        message: i32,
+        /// Settings byte 35 is 1 or more: without it the step adds nothing.
+        enabled: bool,
+    },
+}
+
+impl LineSpacing {
+    /// The rule `settings` (a `Game.dat` settings vector) gives: only a
+    /// vector of [`LINE_SPACING_SETTINGS_LEN`] bytes or more is read, since
+    /// that is the executable that was confirmed (section 10.1, "Open for the
+    /// older builds"); a shorter one keeps [`Self::Fixed`].
+    pub fn from_settings(settings: &[u8]) -> Self {
+        if settings.len() < LINE_SPACING_SETTINGS_LEN {
+            return Self::Fixed;
+        }
+        let byte = |index: usize| settings.get(index).copied().unwrap_or(0);
+        Self::GameDat {
+            message: i32::from(byte(SETTING_LINE_SPACING).cast_signed()),
+            enabled: byte(SETTING_SCREEN_RELATIVE_WINDOWS) >= 1,
+        }
+    }
+
+    /// The spacing of message text, in units: settings byte 11 (0 without
+    /// byte 35), or `fixed` (the engine's constant) under [`Self::Fixed`].
+    pub fn message_units(self, fixed: i32) -> i32 {
+        match self {
+            Self::Fixed => fixed,
+            Self::GameDat { enabled: false, .. } => 0,
+            Self::GameDat { message, .. } => message,
+        }
+    }
+
+    /// The pixels a spacing of `units` adds at `scale`, `retro` when the
+    /// font mode is [`FontMode::Retro`] (which halves the draw multiplier).
+    pub fn pixels(self, units: i32, scale: i32, retro: bool) -> i32 {
+        match self {
+            Self::Fixed => units.saturating_mul(scale),
+            Self::GameDat { enabled: false, .. } => 0,
+            Self::GameDat { .. } => spacing_pixels(units, draw_multiplier(scale, retro)),
+        }
     }
 }
 
@@ -275,6 +352,8 @@ pub struct SystemInfo {
     /// `Game.dat` footer byte `0xC2` (2.0x data) or an adjusted version below
     /// 2.30, which is the word Game.exe compares (`*).
     pub legacy_choice_window: bool,
+    /// Where the gap between text lines comes from (not a system variable).
+    pub line_spacing: LineSpacing,
     /// The encoding of the game's text (Game.dat's mode byte, not a system
     /// variable), whose bytes the message typewriter counts.
     pub text_encoding: WolfEncoding,
@@ -326,6 +405,7 @@ impl Default for SystemInfo {
             // Provisional: not confirmed before Game.dat is read.
             screen_relative_windows: false,
             legacy_choice_window: false,
+            line_spacing: LineSpacing::Fixed,
             text_encoding: WolfEncoding::ShiftJis,
             // The settings initialiser's value.
             font_mode: FontMode::Smooth,
@@ -381,6 +461,7 @@ impl SystemInfo {
                 .map_or(defaults.screen_relative_windows, |b| b == 1),
             legacy_choice_window: game.footer_byte == V2_GAME_DAT_FOOTER
                 || word(WORD_ADJUSTED_VERSION, defaults.adjusted_version) < CHOICE_MARGIN_VERSION,
+            line_spacing: LineSpacing::from_settings(&game.settings_bytes),
             text_encoding: WolfEncoding::from_is_utf8(game.is_utf8),
             font_mode: setting(SETTING_FONT_MODE)
                 .map_or(defaults.font_mode, FontMode::from_settings_byte),
@@ -596,10 +677,89 @@ mod tests {
                 shadows: true,
                 screen_relative_windows: false,
                 legacy_choice_window: false,
+                line_spacing: LineSpacing::Fixed,
                 text_encoding: WolfEncoding::Utf8,
                 font_mode: FontMode::Smooth,
                 frame_step: 1,
             }
+        );
+    }
+
+    /// A `Game.dat` settings vector of `len` bytes with byte 11 `message`, byte 35 `flag`.
+    fn spacing_settings(len: usize, message: u8, flag: u8) -> Vec<u8> {
+        let mut settings = vec![0; len];
+        settings[11] = message;
+        if let Some(byte) = settings.get_mut(35) {
+            *byte = flag;
+        }
+        settings
+    }
+
+    #[test]
+    fn line_spacing_is_byte_11_times_half_the_draw_multiplier() {
+        // `trunc(e0 * spacing / 2)`, `e0 = 2 * scale`.
+        let rule = LineSpacing::from_settings(&spacing_settings(0x29, 3, 1));
+        assert_eq!(rule.message_units(2), 3);
+        // Sample at 640 x 480: 3 * 2 = 6.
+        assert_eq!(rule.pixels(3, 2, false), 6);
+        // a Wolf game's 6 on an unscaled frame: 6.
+        assert_eq!(rule.pixels(6, 1, false), 6);
+        assert_eq!(rule.pixels(0, 2, false), 0);
+        // Odd products truncate: 5 * 2 / 2 = 5, 5 * 1 / 2 = 2.
+        assert_eq!(rule.pixels(5, 1, false), 5);
+        assert_eq!(rule.pixels(5, 1, true), 2);
+    }
+
+    #[test]
+    fn retro_halves_the_draw_multiplier() {
+        // Section 3.1: the scale-200 halving makes `e0` 1 on the logical frame.
+        assert_eq!(draw_multiplier(1, false), 2);
+        assert_eq!(draw_multiplier(2, false), 4);
+        assert_eq!(draw_multiplier(1, true), 1);
+        let rule = LineSpacing::from_settings(&spacing_settings(0x26, 6, 1));
+        // a Wolf game: choices trunc(9 / 2) = 4, messages trunc(6 / 2) = 3 logical pixels.
+        assert_eq!(rule.pixels(9, 1, true), 4);
+        assert_eq!(rule.pixels(rule.message_units(2), 1, true), 3);
+    }
+
+    #[test]
+    fn nothing_is_added_when_settings_byte_35_is_0() {
+        let rule = LineSpacing::from_settings(&spacing_settings(0x29, 3, 0));
+        assert_eq!(rule.message_units(2), 0);
+        assert_eq!(rule.pixels(3, 2, false), 0);
+        assert_eq!(rule.pixels(9, 1, true), 0);
+    }
+
+    #[test]
+    fn data_below_0x26_settings_bytes_keeps_the_fixed_constant() {
+        // a v2.x Wolf game (0x15 bytes) and v2.24 (0x16): unconfirmed executables.
+        for len in [0x15, 0x16, 0x25] {
+            let rule = LineSpacing::from_settings(&spacing_settings(len, 6, 1));
+            assert_eq!(rule, LineSpacing::Fixed, "{len:#x} bytes");
+            assert_eq!(rule.message_units(2), 2);
+            assert_eq!(rule.pixels(2, 2, false), 4);
+            // The constant is never halved.
+            assert_eq!(rule.pixels(2, 1, true), 2);
+        }
+        assert_ne!(
+            LineSpacing::from_settings(&spacing_settings(0x26, 6, 1)),
+            LineSpacing::Fixed
+        );
+    }
+
+    #[test]
+    fn the_line_spacing_comes_from_game_dat() {
+        let mut game = sample_game();
+        assert_eq!(
+            SystemInfo::from_game_dat(&game).line_spacing,
+            LineSpacing::Fixed
+        );
+        game.settings_bytes = spacing_settings(0x29, 3, 1);
+        assert_eq!(
+            SystemInfo::from_game_dat(&game)
+                .line_spacing
+                .message_units(2),
+            3
         );
     }
 

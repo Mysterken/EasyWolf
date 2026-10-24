@@ -315,6 +315,7 @@ impl EngineHost {
             fonts: Rc::new(RefCell::new({
                 let mut fonts = FontEngine::new().with_base_size(loaded.fonts.base_size);
                 fonts.set_font_mode(loaded.system_info.font_mode);
+                fonts.set_line_spacing(loaded.system_info.line_spacing);
                 fonts
             })),
             ui_scale: 1,

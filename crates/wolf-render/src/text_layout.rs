@@ -53,9 +53,10 @@ use wolf_core::text_codes::{Align, ExpandedText, FormatCode, InlineImage, Layout
 
 use crate::font_engine::{FONT_SLOTS, FontEngine, MAX_BORDER_WIDTH};
 
-/// Pixels added at a line break without `\space` (Game.exe reads it from
-/// `Game.dat`; which setting text pictures use is open): the gap between
-/// dialog lines, [`crate::dialog::LINE_HEIGHT`] less a glyph.
+/// Units of spacing added at a line break without `\space` where the game's
+/// executable is not confirmed (`LineSpacing::Fixed`: a v2.x Wolf game, v2.24): the
+/// gap between dialog lines, [`crate::dialog::LINE_HEIGHT`] less a glyph.
+/// Confirmed builds read `Game.dat` instead (`FontEngine::message_line_spacing`).
 pub const DEFAULT_LINE_SPACING: i32 = 2;
 /// Icon and image size before any `\isize`, in percent of the image.
 pub const DEFAULT_ICON_SIZE: i32 = 100;
@@ -224,6 +225,7 @@ struct Pen {
     /// The font slot, `\font[n]`.
     slot: usize,
     letter_spacing: i32,
+    /// `\space`, in units before the draw multiplier.
     line_spacing: Option<i32>,
     /// The line's height so far: its largest font or image, or `\m`.
     line_height: i32,
@@ -303,9 +305,10 @@ pub fn layout_with_images_scaled(
             } else {
                 pen.line_height
             };
-            let spacing = pen
+            let units = pen
                 .line_spacing
-                .unwrap_or(DEFAULT_LINE_SPACING.saturating_mul(scale));
+                .unwrap_or_else(|| fonts.message_line_spacing(DEFAULT_LINE_SPACING));
+            let spacing = fonts.line_spacing_px(units, scale);
             pen.x = 0;
             pen.y = pen.y.saturating_add(height).saturating_add(spacing);
             pen.line_height = pen.font;
@@ -524,7 +527,7 @@ fn apply(fonts: &FontEngine, code: LayoutCode, pen: &mut Pen, extent: &mut LineE
             pen.letter_spacing = spacing.saturating_mul(pen.scale);
         }
         LayoutCode::LineSpacing(spacing) => {
-            pen.line_spacing = Some(spacing.saturating_mul(pen.scale));
+            pen.line_spacing = Some(spacing);
         }
         LayoutCode::PenX(x) => {
             pen.x = x.saturating_mul(pen.scale);
@@ -590,6 +593,7 @@ mod tests {
     use crate::dialog::line_height;
     use crate::test_support::{bitmap_fonts as bitmap, vector_fonts};
     use pretty_assertions::assert_eq;
+    use wolf_core::system_info::LineSpacing;
     use wolf_core::text_codes::expand;
 
     fn laid_out(raw: &str) -> TextLayout {
@@ -1082,5 +1086,80 @@ mod tests {
             .map(|g| g.size)
             .collect();
         assert_eq!(small, [8]);
+    }
+
+    /// The pixels `rule` adds between the two lines of `raw` laid out at
+    /// `scale`, beyond the line height the layout gives with no spacing.
+    fn added(fonts: &mut FontEngine, rule: LineSpacing, raw: &str, scale: u32) -> i32 {
+        let text = expand(raw, |_, _| None);
+        let mut second_line = |rule| {
+            fonts.set_line_spacing(rule);
+            let layout = layout_with_images_scaled(fonts, &text, |_| None, scale);
+            layout.glyphs[layout.glyphs.len() - 1].y
+        };
+        let none = LineSpacing::GameDat {
+            message: 0,
+            enabled: false,
+        };
+        let base = second_line(none);
+        second_line(rule) - base
+    }
+
+    fn game_dat(message: i32) -> LineSpacing {
+        LineSpacing::GameDat {
+            message,
+            enabled: true,
+        }
+    }
+
+    #[test]
+    fn two_lines_are_a_font_and_byte_11_apart_at_the_sample_games_values() {
+        // Section 10.1: the Sample Game's 12 px base font at 2x is 24 px, and
+        // byte 11 = 3 adds `trunc(4 * 3 / 2) = 6`: the native pitch of 30
+        // (line tops 349 / 379 / 409), where the constant gave 28.
+        let mut fonts = vector_fonts().with_base_size(12);
+        assert_eq!(added(&mut fonts, LineSpacing::Fixed, "a\nb", 2), 4);
+        assert_eq!(added(&mut fonts, game_dat(3), "a\nb", 2), 6);
+        let text = expand("a\nb\nc", |_, _| None);
+        fonts.set_line_spacing(game_dat(3));
+        let ys: Vec<i32> = layout_with_images_scaled(&fonts, &text, |_| None, 2)
+            .glyphs
+            .iter()
+            .map(|g| g.y)
+            .collect();
+        assert_eq!(ys, [0, 30, 60]);
+        // Unscaled: `trunc(2 * 3 / 2) = 3`.
+        assert_eq!(added(&mut fonts, game_dat(3), "a\nb", 1), 3);
+    }
+
+    #[test]
+    fn the_space_override_wins_and_goes_through_the_same_halving() {
+        let mut fonts = vector_fonts().with_base_size(12);
+        // `\space[5]` at 2x: `trunc(4 * 5 / 2) = 10`, not byte 11's 6.
+        assert_eq!(added(&mut fonts, game_dat(3), "\\space[5]a\nb", 2), 10);
+        // At scale 1 the override 5 is `trunc(2 * 5 / 2) = 5`.
+        assert_eq!(added(&mut fonts, game_dat(3), "\\space[5]a\nb", 1), 5);
+    }
+
+    #[test]
+    fn no_spacing_is_added_without_settings_byte_35() {
+        let mut fonts = vector_fonts().with_base_size(12);
+        let off = LineSpacing::GameDat {
+            message: 3,
+            enabled: false,
+        };
+        assert_eq!(added(&mut fonts, off, "a\nb", 2), 0);
+        assert_eq!(added(&mut fonts, off, "\\space[5]a\nb", 2), 0);
+    }
+
+    #[test]
+    fn the_older_builds_keep_the_constant() {
+        let mut fonts = vector_fonts().with_base_size(12);
+        let fixed = LineSpacing::Fixed;
+        assert_eq!(
+            added(&mut fonts, fixed, "a\nb", 2),
+            2 * DEFAULT_LINE_SPACING
+        );
+        assert_eq!(added(&mut fonts, fixed, "a\nb", 1), DEFAULT_LINE_SPACING);
     }
 }
