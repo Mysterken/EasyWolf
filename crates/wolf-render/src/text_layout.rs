@@ -1139,6 +1139,10 @@ mod tests {
         assert_eq!(added(&mut fonts, game_dat(3), "\\space[5]a\nb", 2), 10);
         // At scale 1 the override 5 is `trunc(2 * 5 / 2) = 5`.
         assert_eq!(added(&mut fonts, game_dat(3), "\\space[5]a\nb", 1), 5);
+        // Odd products truncate: in retro mode 3 * 1 / 2 = 1.
+        assert_eq!(added(&mut fonts, game_dat(3), "\\space[3]a\nb", 1), 3);
+        fonts.set_font_mode(FontMode::Retro);
+        assert_eq!(added(&mut fonts, game_dat(3), "\\space[3]a\nb", 1), 1);
     }
 
     #[test]
@@ -1161,5 +1165,18 @@ mod tests {
             2 * DEFAULT_LINE_SPACING
         );
         assert_eq!(added(&mut fonts, fixed, "a\nb", 1), DEFAULT_LINE_SPACING);
+        // The constant is not halved in retro mode.
+        fonts.set_font_mode(FontMode::Retro);
+        assert_eq!(added(&mut fonts, fixed, "a\nb", 1), DEFAULT_LINE_SPACING);
+    }
+
+    #[test]
+    fn retro_lines_are_spaced_by_the_halved_draw_multiplier() {
+        // a Wolf game: byte 11 = 6, `e0 = 1` on the logical frame: `trunc(6 / 2)
+        // = 3`, not the 6 of an unscaled non-retro frame.
+        let mut fonts = vector_fonts().with_base_size(12);
+        assert_eq!(added(&mut fonts, game_dat(6), "a\nb", 1), 6);
+        fonts.set_font_mode(FontMode::Retro);
+        assert_eq!(added(&mut fonts, game_dat(6), "a\nb", 1), 3);
     }
 }
