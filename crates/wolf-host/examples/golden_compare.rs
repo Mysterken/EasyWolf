@@ -74,6 +74,10 @@
 //! and tap holds then convert at that rate (`ticks = ms * native_ups / 1000`,
 //! rounded on the running total of milliseconds so the sum does not drift).
 //!
+//! A script may declare `release_latency_ticks = 1` (default 0, at most 8): the ticks the game still sees a
+//! key down after the script's `key_up`, which a script whose native evidence shows the release arriving late
+//! sets (a `tap` is not delayed). The capture driver checks the key and the native capture ignores it.
+//!
 //! A script may also declare `grab_ms`: the capture driver's grab (`PrintWindow`)
 //! takes that long while the native game keeps updating, so after every
 //! `checkpoint` the plan advances `grab_ms` of game time, converted like a wait.
@@ -243,6 +247,8 @@ struct Script {
     seed_save: Option<String>,
     /// `goldens_dir`: the folder beside `goldens/` this script's goldens live in.
     goldens_dir: Option<String>,
+    /// `release_latency_ticks`: ticks the game still sees a key down after the script's `key_up`.
+    release_latency_ticks: u32,
 }
 
 /// How a golden was captured, from the `captured_with` line `promote` writes into `goldens/script.toml`.
@@ -351,6 +357,7 @@ fn parse_script(text: &str) -> Step<Script> {
     let mut settle_ms = DEFAULT_SETTLE_MS;
     let mut seed_save = None;
     let mut goldens_dir = None;
+    let mut release_latency_ticks = 0;
     let mut tables: Vec<Vec<(String, Value)>> = Vec::new();
     for (n, line) in text.lines().enumerate() {
         let line = line.trim();
@@ -409,6 +416,10 @@ fn parse_script(text: &str) -> Step<Script> {
                     folder_of_value("goldens_dir", &value, true)
                         .map_err(|why| format!("line {}: {why}", n + 1))?,
                 );
+            }
+            None if key.trim() == "release_latency_ticks" => {
+                release_latency_ticks = release_latency_of_value(&value)
+                    .map_err(|why| format!("line {}: {why}", n + 1))?;
             }
             None => {}
         }
@@ -481,7 +492,21 @@ fn parse_script(text: &str) -> Step<Script> {
         captured_with: None,
         seed_save,
         goldens_dir,
+        release_latency_ticks,
     })
+}
+
+/// The most ticks a script may declare for `release_latency_ticks`, as the capture driver checks it.
+const MAX_RELEASE_LATENCY_TICKS: u32 = 8;
+
+/// A `release_latency_ticks` value: an integer from 0 to [`MAX_RELEASE_LATENCY_TICKS`].
+fn release_latency_of_value(value: &Value) -> Step<u32> {
+    match value {
+        Value::Int(ticks) if *ticks <= MAX_RELEASE_LATENCY_TICKS => Ok(*ticks),
+        _ => Err(format!(
+            "release_latency_ticks needs an integer in 0..={MAX_RELEASE_LATENCY_TICKS}"
+        )),
+    }
 }
 
 /// A folder key of a script (`seed_save`, `goldens_dir`), checked as the capture driver checks it: a string, relative,
@@ -555,37 +580,45 @@ fn set_key(input: &mut InputSnapshot, key: &str, held: bool) -> Step {
     Ok(())
 }
 
-/// Ticks after the harness released a held key (`key_up`) that the game still sees it down.
-/// Native a Wolf game's save menu, `mayoroba_load_z` `z6_down`: the harness held `down` 354, 362 and
-/// 362 ms (15.9 to 16.3 ticks at the measured 45 updates a second) and the cursor moved twice in
-/// every run, the second move 16 ticks after the first. The direction repeat fires `first` = 16
-/// updates after the press (the counter is 0 on the press frame, confirmed in `Game.exe`), which a
-/// key seen down for 16 ticks cannot reach; seen for 17 it can. The release reaches the game about
-/// one update late (message loop and polling), a property of the capture, so the replay delivers
-/// every `key_up` this many ticks late. A `tap` keeps its plain hold (see [`Keys::tap_up`]).
-const RELEASE_LATENCY_TICKS: u32 = 1;
-
 /// The keys the replay holds for the engine: the snapshot of the tick, and the keys the harness
 /// has released that the game still sees down, with the ticks left.
+///
+/// A `key_up` reaches the game `release_latency` ticks late. That is a property of a script's
+/// native evidence, not a game rule (the menu repeat and walking share one input function): native
+/// a Wolf game's save menu, `mayoroba_load_z` `z6_down`, held `down` 354, 362 and 362 ms (15.9 to 16.3
+/// ticks at the measured 45 updates a second) and the cursor moved twice in every run, the second
+/// move 16 ticks after the first. The direction repeat fires `first` = 16 updates after the press
+/// (the counter is 0 on the press frame, confirmed in `Game.exe`), which a key seen down for 16 ticks
+/// cannot reach; seen for 17 it can. Native v3 walking (`v3_load` `04_hero_moved`) matches without
+/// it. A script sets `release_latency_ticks` where its evidence needs it (default 0). A `tap`
+/// keeps its plain hold (see [`Keys::tap_up`]).
 #[derive(Default)]
 struct Keys {
     input: InputSnapshot,
     releasing: Vec<(String, u32)>,
+    release_latency: u32,
 }
 
 impl Keys {
+    fn new(release_latency: u32) -> Self {
+        Self {
+            release_latency,
+            ..Self::default()
+        }
+    }
+
     fn down(&mut self, key: &str) -> Step {
         self.releasing.retain(|(late, _)| late != key);
         set_key(&mut self.input, key, true)
     }
 
-    /// A `key_up`: the game sees the key down for [`RELEASE_LATENCY_TICKS`] more ticks.
+    /// A `key_up`: the game sees the key down for the release latency more ticks.
     fn up(&mut self, key: &str) -> Step {
-        if RELEASE_LATENCY_TICKS == 0 {
+        if self.release_latency == 0 {
             return set_key(&mut self.input, key, false);
         }
         self.releasing.retain(|(late, _)| late != key);
-        self.releasing.push((key.to_owned(), RELEASE_LATENCY_TICKS));
+        self.releasing.push((key.to_owned(), self.release_latency));
         Ok(())
     }
 
@@ -2118,7 +2151,7 @@ fn shadow_pass(
     for _ in 0..options.pre_ticks {
         host.step();
     }
-    let mut keys = Keys::default();
+    let mut keys = Keys::new(script.release_latency_ticks);
     let mut clock = WaitClock::new(script.ups_milli);
     let mut ticks = 0u64;
     let mut run = |host: &mut EngineHost, keys: &mut Keys, count: u32, ticks: &mut u64| {
@@ -2189,7 +2222,7 @@ fn replay(
     }
     let mut oracles = Vec::new();
     let mut oracle_steps = 0;
-    let mut keys = Keys::default();
+    let mut keys = Keys::new(script.release_latency_ticks);
     let mut checkpoints = Vec::new();
     let mut characters = Vec::new();
     // The game's own saves (command 220) stay in memory: the oracle compares
@@ -3409,9 +3442,10 @@ mod tests {
 
     #[test]
     fn a_released_key_is_seen_down_for_the_release_latency_and_a_tap_is_not() {
-        // The ticks the game sees `key` down, `held` ticks after `key_down`.
-        let seen = |release: fn(&mut Keys, &str) -> Step, held: u32| {
-            let mut keys = Keys::default();
+        // The ticks the game sees `key` down, `held` ticks after `key_down`, with a script that
+        // declares `latency` ticks.
+        let seen = |release: fn(&mut Keys, &str) -> Step, latency: u32, held: u32| {
+            let mut keys = Keys::new(latency);
             keys.down("down").unwrap();
             let mut down = 0;
             for _ in 0..held {
@@ -3425,10 +3459,12 @@ mod tests {
             }
             down
         };
-        assert_eq!(seen(Keys::tap_up, 16), 16);
-        assert_eq!(seen(Keys::up, 16), 16 + RELEASE_LATENCY_TICKS);
+        assert_eq!(seen(Keys::tap_up, 1, 16), 16);
+        assert_eq!(seen(Keys::up, 0, 16), 16);
+        assert_eq!(seen(Keys::up, 1, 16), 17);
+        assert_eq!(seen(Keys::up, 3, 16), 19);
         // Pressed again before the late release is due, the key stays down.
-        let mut keys = Keys::default();
+        let mut keys = Keys::new(1);
         keys.down("down").unwrap();
         keys.up("down").unwrap();
         keys.down("down").unwrap();
@@ -3436,6 +3472,34 @@ mod tests {
             keys.tick();
         }
         assert!(keys.input.down);
+    }
+
+    #[test]
+    fn release_latency_ticks_is_a_script_key_that_defaults_to_zero() {
+        let latency = |text: &str| parse_script(text).map(|script| script.release_latency_ticks);
+        assert_eq!(latency("[[step]]\nwait_ms = 1\n"), Ok(0));
+        assert_eq!(latency("release_latency_ticks = 1\n"), Ok(1));
+        assert_eq!(latency("release_latency_ticks = 0 # none\n"), Ok(0));
+        assert_eq!(
+            latency(&format!(
+                "release_latency_ticks = {MAX_RELEASE_LATENCY_TICKS}\n"
+            )),
+            Ok(MAX_RELEASE_LATENCY_TICKS)
+        );
+        for bad in [
+            "release_latency_ticks = 9",
+            "release_latency_ticks = -1",
+            "release_latency_ticks = 1.5",
+            "release_latency_ticks = \"1\"",
+            "release_latency_ticks = true",
+        ] {
+            assert!(latency(&format!("{bad}\n")).is_err(), "{bad}");
+        }
+        // A key inside a step is not the script's.
+        assert_eq!(
+            latency("[[step]]\nrelease_latency_ticks = 3\nwait_ms = 1\n"),
+            Ok(0)
+        );
     }
 
     #[test]
