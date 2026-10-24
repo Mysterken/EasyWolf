@@ -45,8 +45,9 @@
 //! ticks). Without it, the empty window of the next message, one tick after the tap, outscored the
 //! engine's own text.
 //!
-//! `--trace-message FIRST:LAST:EVERY` prints the shown message, the interpreter and the bright
-//! pixels of the lower rows at those script ticks (`TRACE_MESSAGE_PNG=DIR` also saves the frames);
+//! `--trace-message FIRST:LAST:EVERY` prints the shown message, the interpreter, the typing speed
+//! (system variable 9) and the bright pixels of the native ink window (x 30..609, y 335..399,
+//! `min(r, g, b) > 200`) at those script ticks (`TRACE_MESSAGE_PNG=DIR` also saves the frames);
 //! `TRACE_WINDOW_SCORES=1` prints the similarity of every distinct engine frame of a burst window.
 //!
 //! `--json PATH` writes the results; `--against PATH` reads such a file and fails when a
@@ -2938,14 +2939,15 @@ fn trace_message_state(host: &mut EngineHost, tick: u64) {
     if let Ok(dir) = std::env::var("TRACE_MESSAGE_PNG") {
         let _ = frame.save(format!("{dir}/msg_{tick}.png"));
     }
-    let ink = frame
-        .rows()
-        .skip(frame.height() as usize * 340 / 480)
-        .map(|row| {
-            row.filter(|p| p.0[..3].iter().min().is_some_and(|&m| m > 200))
-                .count()
+    // The native measure of the message ink: the bright pixels of x 30..609, y 335..399 of a 640 x 480 frame.
+    let ink = (335..400u32)
+        .flat_map(|y| (30..610u32).map(move |x| (x, y)))
+        .filter(|&(x, y)| {
+            frame
+                .get_pixel_checked(x, y)
+                .is_some_and(|p| p.0[..3].iter().min().is_some_and(|&m| m > 200))
         })
-        .sum::<usize>();
+        .count();
     let message = match host.events.shown_message() {
         None => "none".to_owned(),
         Some(message) => format!(
@@ -2966,11 +2968,12 @@ fn trace_message_state(host: &mut EngineHost, tick: u64) {
         ),
     };
     println!(
-        "  msg tick {tick}: {message}; running {} key-wait {} choices {} busy {}; ink(y>=340/480) {ink}",
+        "  msg tick {tick}: {message}; running {} key-wait {} choices {} busy {}; speed (system variable 9) {}; ink {ink}",
         host.events.interpreter.is_running(),
         host.events.interpreter.is_waiting_for_key(),
         host.events.interpreter.choices().is_some(),
         host.events.is_busy(),
+        host.events.world.variables.system_var(9),
     );
 }
 
