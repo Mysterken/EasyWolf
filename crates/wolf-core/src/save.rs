@@ -50,6 +50,15 @@ use crate::variables::{
 /// System variable 24, "\[RO] Save Data Read Check (1:Success)".
 pub const SYSTEM_SAVE_READ_CHECK: u32 = 24;
 
+/// System variable 29, the play time in seconds (`Editor.Lang.SystemValue.txt`).
+pub const SYSTEM_PLAY_TIME: u32 = 29;
+
+/// The frames a second of the system block's play counter: its word reads 3622 in the save the slot list shows as 0:01, whose
+/// common event splits system variable 29 into `n / 3600` hours and
+/// `n % 3600 / 60` minutes. Inferred from the five saves we have, not confirmed
+/// in Game.exe's reader of the variable.
+const PLAY_FRAMES_PER_SECOND: i32 = 60;
+
 /// The file 221 / 222 / 220 use when no file name is given: slot `n` is
 /// `Save/SaveData<nn>.sav`.
 pub const DEFAULT_SAVE_PATH: &str = "Save/SaveData";
@@ -483,6 +492,8 @@ struct VariableLayout {
     /// Per global string: the offset of its length and its byte length.
     strings: Vec<(usize, usize)>,
     commons: CommonSelves,
+    /// The self variables of the events of every map the table holds.
+    map_selves: HashMap<(u32, u32), [i32; SELF_VARIABLE_COUNT]>,
 }
 
 impl VariableLayout {
@@ -496,11 +507,15 @@ impl VariableLayout {
 impl NativeSave {
     /// The variables Record 3 holds (§6): the global numbers (bank `b`,
     /// index `i` is `V[100_000 * b + i]`), the global strings, and the common
-    /// events' self variables (`C[0..5]` numbers, `C[5..10]` strings). Map
-    /// event self variables are not kept.
+    /// events' self variables (`C[0..5]` numbers, `C[5..10]` strings), and
+    /// the self variables of the events of other maps: the table at the head
+    /// of the store has one entry per map id, one record per event id, and a
+    /// record is the values of that event's self variables 0, 1, 2, .... The map the save
+    /// was made on keeps its own in its character records, not here.
     pub fn parse_variables(&self) -> Result<(VariableStore, CommonSelves), SaveError> {
         let layout = self.variable_layout()?;
         let mut variables = VariableStore::new();
+        variables.self_vars = layout.map_selves;
         for (b, &(start, len)) in (0u32..).zip(&layout.banks) {
             // `walk_variables` keeps every bank within `BANK_SIZE`.
             for i in 0..u32::try_from(len).unwrap_or(BANK_SIZE) {
@@ -517,10 +532,15 @@ impl NativeSave {
 
     /// Number variable `var` (`V[n]`, raw `2000000 + n`) or CDB cell
     /// (`1100000000 + type * 1000000 + row * 100 + field`), if the save holds
-    /// it. User and system database cells are not saved.
+    /// it, or the play time (system variable 29, in seconds). User and system
+    /// database cells and the other system variables are not saved.
     pub fn get_int(&self, var: i32) -> Option<i32> {
-        if let VarRef::Cdb(cell) = VarRef::decode(var) {
-            return self.native_tail().ok()?.cdb_int(cell);
+        match VarRef::decode(var) {
+            VarRef::Cdb(cell) => return self.native_tail().ok()?.cdb_int(cell),
+            VarRef::System(SYSTEM_PLAY_TIME) => {
+                return Some(self.native_state().ok()?.play_frames.max(0) / PLAY_FRAMES_PER_SECOND);
+            }
+            _ => {}
         }
         let at = self.int_offset(var)?;
         self.int_at(at)
@@ -652,25 +672,7 @@ impl NativeSave {
     fn has_variable_head(&self, start: usize) -> bool {
         let mut input = Reader(self.state.get(start..).unwrap_or_default());
         let head = (|| {
-            let map_count = input.u32()?;
-            // Sanity bounds: offsets that are not a store reject
-            // on their first count instead of walking toward the end.
-            if map_count > MAX_HEAD_MAPS {
-                return None;
-            }
-            for _ in 0..map_count {
-                let event_count = input.u32()?;
-                if event_count > MAX_HEAD_EVENTS {
-                    return None;
-                }
-                for _ in 0..event_count {
-                    let count = usize::from(input.u8()?);
-                    if count > MAX_HEAD_SELF_VARIABLES {
-                        return None;
-                    }
-                    input.take(count.checked_mul(4)?)?;
-                }
-            }
+            Self::walk_map_selves(&mut input, |_, _, _| ())?;
             (input.u32()? == BANK_COUNT).then_some(())?;
             (input.u32()? <= BANK_SIZE).then_some(())
         })();
@@ -686,13 +688,15 @@ impl NativeSave {
     fn walk_variables(&self, start: usize) -> Option<VariableLayout> {
         let mut input = Reader(self.state.get(start..)?);
         let offset = |input: &Reader| self.state.len() - input.0.len();
-        // 1: map event self variables, skipped.
-        for _ in 0..input.u32()? {
-            for _ in 0..input.u32()? {
-                let count = usize::from(input.u8()?);
-                input.take(count.checked_mul(4)?)?;
+        // 1: map event self variables, by map id and event id.
+        let mut map_selves = HashMap::new();
+        Self::walk_map_selves(&mut input, |map, event, values| {
+            let mut selves = [0; SELF_VARIABLE_COUNT];
+            for (slot, &value) in selves.iter_mut().zip(values) {
+                *slot = value;
             }
-        }
+            map_selves.insert((map, event), selves);
+        })?;
         // 2: global numbers, by bank; no more banks than ids address, none
         // longer than its id stride.
         let bank_count = input.u32()?;
@@ -741,7 +745,45 @@ impl NativeSave {
             banks,
             strings,
             commons,
+            map_selves,
         })
+    }
+
+    /// Walks Sub-block 1, the self variables of map events: `u32` maps,
+    /// each `u32` events, each `u8` count and that many `i32`. `keep` gets
+    /// the map id (the index of the entry), the event id (the index of the
+    /// record) and the values of every event that holds any. The counts are
+    /// held to what a game can have, so a walk that did not start at a
+    /// store ends at once ([`MAX_HEAD_MAPS`], [`MAX_HEAD_EVENTS`],
+    /// [`MAX_HEAD_SELF_VARIABLES`]).
+    fn walk_map_selves(
+        input: &mut Reader<'_>,
+        mut keep: impl FnMut(u32, u32, &[i32]),
+    ) -> Option<()> {
+        let map_count = input.u32()?;
+        if map_count > MAX_HEAD_MAPS {
+            return None;
+        }
+        for map in 0..map_count {
+            let event_count = input.u32()?;
+            if event_count > MAX_HEAD_EVENTS {
+                return None;
+            }
+            for event in 0..event_count {
+                let count = usize::from(input.u8()?);
+                if count > MAX_HEAD_SELF_VARIABLES {
+                    return None;
+                }
+                let mut values = [0; MAX_HEAD_SELF_VARIABLES];
+                for value in &mut values[..count] {
+                    *value = input.i32()?;
+                }
+                if count > 0 {
+                    keep(map, event, &values[..count]);
+                }
+            }
+        }
+        Some(())
     }
 }
 
@@ -811,6 +853,8 @@ pub struct NativeState {
     pub map: NativeMapState,
     /// The music playing (system block), `""` for none.
     pub bgm: String,
+    /// The frames played (system block), 60 to the second.
+    pub play_frames: i32,
     pub hero: NativeCharacter,
     pub followers: Vec<NativeCharacter>,
 }
@@ -871,7 +915,7 @@ impl NativeSave {
         };
         stream.header_maps()?;
         let map = stream.map_record()?;
-        let bgm = stream.system_block()?;
+        let (bgm, play_frames) = stream.system_block()?;
         stream.variable_block()?;
         let hero = stream.character()?;
         if hero.id != HERO_ID {
@@ -893,6 +937,7 @@ impl NativeSave {
             layout,
             map,
             bgm,
+            play_frames,
             hero,
             followers,
         };
@@ -1270,8 +1315,8 @@ impl StateReader<'_> {
     }
 
     /// The system block, walked field by field; returns the
-    /// music playing.
-    fn system_block(&mut self) -> Result<String, StateError> {
+    /// music playing and the play counter.
+    fn system_block(&mut self) -> Result<(String, i32), StateError> {
         self.skip(1 + 1 + 4 + 4 + 4)?;
         self.skip_records(8)?;
         self.skip_words(2 + 9)?;
@@ -1288,7 +1333,8 @@ impl StateReader<'_> {
         self.skip(2)?;
         self.s16()?;
         self.s16()?;
-        self.skip_words(4)?;
+        // then.
+        let [play_frames, ..] = self.words::<4>()?;
         let bgm = self.s16()?;
         self.skip_words(4)?;
         for _ in 0..self.count()? {
@@ -1327,7 +1373,7 @@ impl StateReader<'_> {
         if self.count()? != 0 {
             self.skip(4)?;
         }
-        Ok(bgm)
+        Ok((bgm, play_frames))
     }
 
     /// The variable block, passed over by its structure;
@@ -1619,13 +1665,18 @@ impl SaveData {
     /// Game.exe state. The stream holds half tiles (a tile is two of them,
     /// the hero's start on the Sample Game's map 1 is half tile (30, 42) for
     /// tile (15, 21)), so the hero's tile is half of its half tile. A state
-    /// without a map (id below 0) changes nothing. The camera, the music
-    /// and everything else the stream holds are not restored.
+    /// without a map (id below 0) changes nothing. The play time is system
+    /// variable 29. The camera, the music and everything else the stream holds
+    /// are not restored.
     fn apply_state(&mut self, state: &NativeState) {
         let Ok(map_id) = u32::try_from(state.map.id) else {
             return;
         };
         self.map_id = map_id;
+        self.variables.system.insert(
+            SYSTEM_PLAY_TIME,
+            state.play_frames.max(0) / PLAY_FRAMES_PER_SECOND,
+        );
         self.position = (
             state.hero.half_tile.0.div_euclid(2),
             state.hero.half_tile.1.div_euclid(2),
@@ -2099,6 +2150,130 @@ mod tests {
             state,
             [1, 2, 3],
         )
+    }
+
+    /// A Game.exe save whose store opens with the map self-variable table
+    /// `maps` (one entry per map id, each a slice of events, each event the
+    /// values of its self variables), then ten one-number banks and common
+    /// event 0 with `C[0] = 9`.
+    fn native_with_map_selves(maps: &[&[&[i32]]]) -> NativeSave {
+        let mut state = vec![0xAA; 10];
+        state.extend_from_slice(&0x26dc_6a11u32.to_le_bytes());
+        state.extend_from_slice(&u32::try_from(maps.len()).unwrap().to_le_bytes());
+        for events in maps {
+            state.extend_from_slice(&u32::try_from(events.len()).unwrap().to_le_bytes());
+            for values in *events {
+                state.push(u8::try_from(values.len()).unwrap());
+                values
+                    .iter()
+                    .for_each(|v| state.extend_from_slice(&v.to_le_bytes()));
+            }
+        }
+        let mut u32s = |values: &[u32]| {
+            values
+                .iter()
+                .for_each(|v| state.extend_from_slice(&v.to_le_bytes()));
+        };
+        u32s(&[10]);
+        for _ in 0..10 {
+            u32s(&[1, 3]);
+        }
+        u32s(&[0, 1]);
+        state.push(1);
+        state.extend_from_slice(&9i32.to_le_bytes());
+        state.extend_from_slice(&0u32.to_le_bytes());
+        NativeSave::new(
+            SaveHeaderRecord {
+                title_raw: b"T\0".to_vec(),
+                version_magic: 0x7D,
+            },
+            state,
+            [1, 2, 3],
+        )
+    }
+
+    #[test]
+    fn the_self_variables_of_other_maps_are_restored_by_map_and_event() {
+        // Entry 0 is empty, entry 1 holds one event, entry 2 three events (the
+        // second with no variables), entry 3 an event of twelve values of
+        // which a map event keeps ten.
+        let twelve: Vec<i32> = (1..=12).collect();
+        let native = native_with_map_selves(&[
+            &[],
+            &[&[0, 0, 0, 0, 0, 0, 11]],
+            &[&[166], &[], &[13, 10, 50]],
+            &[&twelve],
+        ]);
+        let (variables, _) = native.parse_variables().unwrap();
+        let mut wanted: HashMap<(u32, u32), [i32; SELF_VARIABLE_COUNT]> = HashMap::new();
+        wanted.insert((1, 0), [0, 0, 0, 0, 0, 0, 11, 0, 0, 0]);
+        wanted.insert((2, 0), [166, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        wanted.insert((2, 2), [13, 10, 50, 0, 0, 0, 0, 0, 0, 0]);
+        wanted.insert((3, 0), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+        assert_eq!(variables.self_vars, wanted);
+        // The rest of the store is read from where the table ends.
+        assert_eq!(variables.globals.get(&0), Some(&3));
+        assert_eq!(variables.globals.get(&900_000), Some(&3));
+    }
+
+    #[test]
+    fn a_store_without_map_self_variables_restores_none() {
+        let (variables, _) = native_with_map_selves(&[]).parse_variables().unwrap();
+        assert!(variables.self_vars.is_empty());
+        let (variables, _) = native_with_map_selves(&[&[], &[&[]]])
+            .parse_variables()
+            .unwrap();
+        assert!(variables.self_vars.is_empty());
+    }
+
+    #[test]
+    fn a_map_self_variable_table_cut_short_is_refused() {
+        let whole = native_with_map_selves(&[&[], &[&[1, 2, 3]], &[&[4]]]);
+        // Every cut inside the table (the salt's end to the first bank count)
+        // leaves no store, or one cut short; never a partial restore.
+        let table_start = 10 + 4;
+        let table_end = table_start + 4 + 4 + (4 + 1 + 12) + (4 + 1 + 4);
+        for end in table_start..table_end {
+            let cut = NativeSave::new(
+                whole.header.clone(),
+                whole.state()[..end].to_vec(),
+                whole.keys,
+            );
+            assert!(cut.parse_variables().is_err(), "cut at {end}");
+        }
+    }
+
+    #[test]
+    fn hostile_map_self_variable_counts_are_refused() {
+        // A table at offset 14 of a zero-filled state, so only the count under
+        // test stops the walk.
+        let refused = |head: &[u8]| {
+            let mut state = vec![0xAA; 14];
+            state.extend_from_slice(head);
+            state.extend_from_slice(&[0; 4096]);
+            let native = NativeSave::new(
+                SaveHeaderRecord {
+                    title_raw: b"T\0".to_vec(),
+                    version_magic: 0x7D,
+                },
+                state,
+                [1, 2, 3],
+            );
+            native.walk_variables(14).is_none()
+        };
+        let u32s =
+            |values: &[u32]| -> Vec<u8> { values.iter().flat_map(|v| v.to_le_bytes()).collect() };
+        assert!(
+            refused(&u32s(&[MAX_HEAD_MAPS + 1])),
+            "more maps than a game has"
+        );
+        assert!(
+            refused(&u32s(&[1, MAX_HEAD_EVENTS + 1])),
+            "more events than a map has"
+        );
+        let mut many_variables = u32s(&[1, 1]);
+        many_variables.push(u8::try_from(MAX_HEAD_SELF_VARIABLES + 1).unwrap());
+        assert!(refused(&many_variables), "more variables than an event has");
     }
 
     #[test]
@@ -3055,6 +3230,7 @@ mod state_tests {
                 ],
             },
             bgm: "BGM/Town.mid".to_owned(),
+            play_frames: 3622,
             hero: native_character(-2, (31, 47), "CharaChip/Hero.png", 6),
             followers: vec![
                 native_character(-3, (30, 46), "CharaChip/Friend.png", 6),
@@ -3103,6 +3279,21 @@ mod state_tests {
     }
 
     #[test]
+    fn a_state_restores_its_play_time_in_whole_seconds() {
+        let mut data = SaveData::default();
+        data.apply_state(&state(1));
+        assert_eq!(data.variables.system.get(&SYSTEM_PLAY_TIME), Some(&60));
+        let mut under_a_minute = state(1);
+        under_a_minute.play_frames = 59;
+        data.apply_state(&under_a_minute);
+        assert_eq!(data.variables.system.get(&SYSTEM_PLAY_TIME), Some(&0));
+        let mut wrapped = state(1);
+        wrapped.play_frames = -5;
+        data.apply_state(&wrapped);
+        assert_eq!(data.variables.system.get(&SYSTEM_PLAY_TIME), Some(&0));
+    }
+
+    #[test]
     fn a_state_without_a_map_leaves_the_save_as_it_was() {
         // Map id -1 is the stream's default: no map was ever entered.
         let mut data = SaveData::default();
@@ -3128,9 +3319,11 @@ mod state_tests {
         assert_eq!(data.party.leader(), "CharaChip/Special_Wolfarl.png");
         assert_eq!(data.events.len(), 24);
         assert!(data.events.iter().all(|e| e.id >= 0));
-        // The variables still come from the store.
+        // The variables still come from the store, and the play time (1993
+        // frames, 33 seconds) from the system block.
         let native = NativeSave::parse(&bytes).unwrap();
-        let (variables, commons) = native.parse_variables().unwrap();
+        let (mut variables, commons) = native.parse_variables().unwrap();
+        variables.system.insert(SYSTEM_PLAY_TIME, 33);
         assert_eq!(data.variables, variables);
         assert_eq!(data.common_selves, commons);
     }
