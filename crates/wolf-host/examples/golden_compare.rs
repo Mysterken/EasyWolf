@@ -2968,12 +2968,13 @@ fn trace_message_state(host: &mut EngineHost, tick: u64) {
         ),
     };
     println!(
-        "  msg tick {tick}: {message}; running {} key-wait {} choices {} busy {}; speed (system variable 9) {}; ink {ink}",
+        "  msg tick {tick}: {message}; running {} key-wait {} choices {} busy {}; speed (system variable 9) {}; line spacing (158) {}; ink {ink}",
         host.events.interpreter.is_running(),
         host.events.interpreter.is_waiting_for_key(),
         host.events.interpreter.choices().is_some(),
         host.events.is_busy(),
         host.events.world.variables.system_var(9),
+        host.events.world.variables.system_var(158),
     );
 }
 
