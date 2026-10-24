@@ -143,8 +143,16 @@ impl CommonEvents {
         let mut table = Self::default();
         for event in events {
             let def = Rc::new(CommonEventDef::from(event));
-            // The first of several events sharing a name wins.
-            table.by_name.entry(def.name.clone()).or_insert(def.id);
+            // Game.exe fills its name table with `table[name] = id` over the list, so the
+            // highest ID of several events sharing a name wins, and an unnamed event is
+            // never entered.
+            if !def.name.is_empty() {
+                table
+                    .by_name
+                    .entry(def.name.clone())
+                    .and_modify(|id| *id = (*id).max(def.id))
+                    .or_insert(def.id);
+            }
             if def.trigger != Trigger::CallOnly {
                 table.triggered.push(def.id);
             }
@@ -171,9 +179,9 @@ impl CommonEvents {
         self.get(*self.by_name.get(name)?)
     }
 
-    /// The ID of the last named `name`, by ID, unnamed events left out:
-    /// Game.exe's name table for the special commands (built
-    /// with `map[name] = id` over the list), unlike [`Self::by_name`].
+    /// The ID of the last event named `name`, unnamed events left out: the same
+    /// table as [`Self::by_name`] (Game.exe's special commands and command 300
+    /// share it), read without going through the definition.
     pub fn id_by_last_name(&self, name: &str) -> Option<u32> {
         if name.is_empty() {
             return None;
@@ -212,12 +220,37 @@ mod tests {
         assert_eq!(table.get(17).map(|e| e.return_index), Some(Some(10)));
         assert_eq!(
             table.by_name("X[Com]Get Item Quantity").map(|e| e.id),
-            Some(54)
+            Some(60),
+            "the last of two events with a name wins"
         );
         assert_eq!(table.get(60).map(|e| e.return_index), Some(None));
         assert!(table.get(1).is_none() && table.by_name("nope").is_none());
         assert_eq!(table.get(17).unwrap().default_numbers, [0, 1, 2, 3, 4]);
         assert!(CommonEvents::default().is_empty());
+    }
+
+    #[test]
+    fn a_name_resolves_to_its_last_event_and_unnamed_events_are_not_callable() {
+        // Listed out of ID order: the highest ID still wins, not the last listed.
+        let events = [
+            test_common_event(241, "Draw", 0, 0, None, vec![]),
+            test_common_event(94, "Draw", 0, 0, None, vec![]),
+            test_common_event(5, "", 0, 0, None, vec![]),
+            test_common_event(6, "", 0, 0, None, vec![]),
+        ];
+        let table = CommonEvents::new(&events);
+        assert_eq!(table.by_name("Draw").map(|e| e.id), Some(241));
+        assert_eq!(table.id_by_last_name("Draw"), Some(241));
+        assert!(
+            table.by_name("").is_none(),
+            "an empty name is never entered"
+        );
+        assert!(
+            table.by_name("Nobody").is_none(),
+            "an unknown name is a no-op"
+        );
+        assert_eq!(table.len(), 4, "unnamed events stay callable by ID");
+        assert!(table.get(5).is_some() && table.get(6).is_some());
     }
 
     #[test]
