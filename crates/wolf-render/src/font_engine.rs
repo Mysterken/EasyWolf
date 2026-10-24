@@ -20,6 +20,7 @@ use std::fmt;
 use std::rc::Rc;
 
 use fontdue::{Font, FontSettings, Metrics};
+use wolf_core::system_info::FontMode;
 
 use crate::bitmap_strike::BitmapStrikes;
 use crate::color::Color;
@@ -158,6 +159,9 @@ pub struct FontEngine {
     picture_text: Cell<PictureText>,
     /// Whether text is being laid out and drawn on the logical layer.
     on_logical_layer: Cell<bool>,
+    /// `Game.dat` settings byte 14: the default smoothing of text and, in
+    /// retro mode, the logical layer of picture text.
+    font_mode: FontMode,
     strike_cache: RefCell<HashMap<GlyphKey, Option<Rc<StrikeRaster>>>>,
 }
 
@@ -246,6 +250,7 @@ impl FontEngine {
             strikes: [None, None, None, None, None, None],
             picture_text: Cell::new(PictureText::default()),
             on_logical_layer: Cell::new(false),
+            font_mode: FontMode::default(),
             strike_cache: RefCell::new(HashMap::new()),
         }
     }
@@ -315,6 +320,18 @@ impl FontEngine {
         self.cache.borrow_mut().clear();
         self.strike_cache.borrow_mut().clear();
         Ok(())
+    }
+
+    /// The game's font mode (`Game.dat` settings byte 14).
+    pub fn font_mode(&self) -> FontMode {
+        self.font_mode
+    }
+
+    /// Sets the game's font mode: text is smoothed by default only in
+    /// [`FontMode::Smooth`], and [`FontMode::Retro`] draws picture text on the
+    /// logical layer.
+    pub fn set_font_mode(&mut self, mode: FontMode) {
+        self.font_mode = mode;
     }
 
     /// Sets how picture text is rasterised on the logical layer.
@@ -419,6 +436,14 @@ impl FontEngine {
             return None;
         }
         self.fonts[slot].as_ref()?.name()
+    }
+
+    /// The place and name of the font that draws `c` for `slot` (a slot's
+    /// own font, else the first that has the glyph; the fallbacks follow the
+    /// slots, `FONT_SLOTS` and above).
+    pub fn drawing_font(&self, slot: usize, c: char) -> Option<(usize, &str)> {
+        let (used, font) = self.face(slot, c)?;
+        Some((used, font.name().unwrap_or("")))
     }
 
     /// The name the fallback font gives itself.

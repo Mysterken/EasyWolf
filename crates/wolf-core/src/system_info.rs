@@ -112,12 +112,53 @@ const SETTING_SCREEN_RELATIVE_WINDOWS: usize = 35;
 /// between the choice window's rows. The Sample Game's
 /// is 5.
 const SETTING_CHOICE_SEPARATION: usize = 12;
+/// `Game.dat` settings byte 14: the font mode (read by the font
+/// manager's init; the editor's "Font Type" / "Retro Mode").
+const SETTING_FONT_MODE: usize = 14;
 /// System variable 156 "Character Movement Unit".
 const SYSTEM_MOVEMENT_UNIT: u32 = 156;
 /// System variable 159 "Choice Separation".
 pub const SYSTEM_CHOICE_SEPARATION: u32 = 159;
 /// Choice separation before `Game.dat` is read.
 const DEFAULT_CHOICE_SEPARATION: i32 = 6;
+/// Game.dat settings byte 14: the default font types of text, whether they
+/// are smoothed, and the text scale.
+///
+/// | Byte | Font types (plain / outlined) | Smoothed | Text scale |
+/// |---|---|---|---|
+/// | 0 | `0x22` / `0x23` (8x8 antialiased) | yes | 100 |
+/// | 1 | `0` / `1` (1-bit) | no | 100 |
+/// | 2 | `0` / `1` (1-bit) | no | 200 |
+///
+/// A `\A+` or `\A-` in a string overrides the smoothing. A value above 2 is
+/// not seen in any target and reads as smooth.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FontMode {
+    /// Smooth text at the presentation resolution (Sample, v3, a v2.x Wolf game).
+    #[default]
+    Smooth,
+    /// 1-bit text at the presentation resolution.
+    OneBit,
+    /// Retro: 1-bit text laid out at half scale and doubled (a Wolf game).
+    Retro,
+}
+
+impl FontMode {
+    /// The mode settings byte 14 gives.
+    pub fn from_settings_byte(byte: u8) -> Self {
+        match byte {
+            1 => Self::OneBit,
+            2 => Self::Retro,
+            _ => Self::Smooth,
+        }
+    }
+
+    /// Whether text is smoothed unless a string says `\A-`.
+    pub fn is_smooth(self) -> bool {
+        self == Self::Smooth
+    }
+}
+
 /// Game.exe's frames a second from which the frame step is 1.
 const BASE_FPS: i32 = 60;
 
@@ -237,6 +278,9 @@ pub struct SystemInfo {
     /// The encoding of the game's text (Game.dat's mode byte, not a system
     /// variable), whose bytes the message typewriter counts.
     pub text_encoding: WolfEncoding,
+    /// Game.dat settings byte 14 (not a system variable): the font types
+    /// text starts with and the text scale ([`FontMode`]).
+    pub font_mode: FontMode,
     /// Game.exe's frame step (not a system variable): the
     /// frames of a 60 frames a second game one frame stands for
     /// ([`frame_step`]).
@@ -283,6 +327,8 @@ impl Default for SystemInfo {
             screen_relative_windows: false,
             legacy_choice_window: false,
             text_encoding: WolfEncoding::ShiftJis,
+            // The settings initialiser's value.
+            font_mode: FontMode::Smooth,
             //'s value in the image's `.data`.
             frame_step: 1,
         }
@@ -336,6 +382,8 @@ impl SystemInfo {
             legacy_choice_window: game.footer_byte == V2_GAME_DAT_FOOTER
                 || word(WORD_ADJUSTED_VERSION, defaults.adjusted_version) < CHOICE_MARGIN_VERSION,
             text_encoding: WolfEncoding::from_is_utf8(game.is_utf8),
+            font_mode: setting(SETTING_FONT_MODE)
+                .map_or(defaults.font_mode, FontMode::from_settings_byte),
             frame_step: frame_step(game.fps),
             ..defaults
         }
@@ -549,9 +597,31 @@ mod tests {
                 screen_relative_windows: false,
                 legacy_choice_window: false,
                 text_encoding: WolfEncoding::Utf8,
+                font_mode: FontMode::Smooth,
                 frame_step: 1,
             }
         );
+    }
+
+    #[test]
+    fn the_font_mode_is_settings_byte_14() {
+        // The Sample Game's byte 14 is 0; a Wolf game's is 2 (retro). A Game.dat
+        // that stops short of it, and a value no target has, read as smooth.
+        let mut game = sample_game();
+        assert_eq!(SystemInfo::from_game_dat(&game).font_mode, FontMode::Smooth);
+        game.settings_bytes = sample_game_settings();
+        assert_eq!(SystemInfo::from_game_dat(&game).font_mode, FontMode::Smooth);
+        for (byte, mode) in [
+            (1, FontMode::OneBit),
+            (2, FontMode::Retro),
+            (3, FontMode::Smooth),
+        ] {
+            game.settings_bytes[14] = byte;
+            assert_eq!(SystemInfo::from_game_dat(&game).font_mode, mode);
+        }
+        assert!(FontMode::Smooth.is_smooth());
+        assert!(!FontMode::OneBit.is_smooth() && !FontMode::Retro.is_smooth());
+        assert_eq!(SystemInfo::default().font_mode, FontMode::Smooth);
     }
 
     #[test]

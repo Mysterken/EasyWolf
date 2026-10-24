@@ -2219,6 +2219,9 @@ fn replay(
                             picture.shown_pattern(),
                             picture.look
                         );
+                        if let wolf_core::picture::PictureSource::Text(text) = &picture.source {
+                            print_text_picture(&host, text);
+                        }
                     }
                 }
                 if list_pictures {
@@ -2882,6 +2885,37 @@ fn print_plans(options: &Options) -> ExitCode {
         }
     }
     ExitCode::SUCCESS
+}
+
+/// `--pictures`: a text picture's codes in order, and the face, size, border and shadow the layout
+/// gave its first glyph of each line.
+fn print_text_picture(host: &EngineHost, text: &wolf_core::text_codes::ExpandedText) {
+    let fonts = host.fonts.borrow();
+    for line in &text.lines {
+        println!("        spans {:?}", line.spans);
+    }
+    let layout = wolf_render::text_layout::layout_with_images(&fonts, text, |_| None);
+    let mut seen = Vec::new();
+    for glyph in &layout.glyphs {
+        let key = (glyph.font, glyph.size, glyph.style);
+        if seen.contains(&key) {
+            continue;
+        }
+        seen.push(key);
+        let paint = fonts.paint_for(&glyph.style, wolf_render::Color::WHITE);
+        println!(
+            "        glyph {:?}: slot {} drawn by {:?} size {} border {:?} shadow {:?} at distance {} smooth {} color {}",
+            glyph.c,
+            glyph.font,
+            fonts.drawing_font(glyph.font, glyph.c),
+            glyph.size,
+            paint.border,
+            paint.shadow,
+            fonts.shadow_distance(),
+            glyph.style.smooth,
+            glyph.style.font_color
+        );
+    }
 }
 
 /// One `--trace-message` line: the shown message, the interpreter, and the bright pixels

@@ -6,6 +6,7 @@
 //! frame_stats blocks FILE [X0 Y0 X1 Y1]          share of aligned 2x2 blocks of equal pixels
 //! frame_stats stems FILE X0 Y0 X1 Y1 [THRESHOLD] horizontal runs of bright pixels per row (stem widths)
 //! frame_stats diff FILE OTHER [X0 Y0 X1 Y1]      pixels that differ, and the rows holding most of them
+//! frame_stats bbox FILE X0 Y0 X1 Y1 [THRESHOLD]  bounding box of the bright pixels
 //! frame_stats crop FILE OUT X0 Y0 X1 Y1 SCALE    crop enlarged SCALE times
 //! ```
 
@@ -73,6 +74,27 @@ fn run(args: &[String]) -> Result<(), String> {
                     band * 32 + 31,
                     chunk.iter().sum::<u32>()
                 );
+            }
+        }
+        "bbox" => {
+            let (x0, y0, x1, y1) = rect(2)?;
+            let threshold = u8::try_from(number(args, 6).unwrap_or(200)).unwrap_or(200);
+            let lit: Vec<(u32, u32)> = (y0..y1)
+                .flat_map(|y| (x0..x1).map(move |x| (x, y)))
+                .filter(|&(x, y)| bright(x, y, threshold))
+                .collect();
+            let min = |f: fn(&(u32, u32)) -> u32| lit.iter().map(f).min();
+            let max = |f: fn(&(u32, u32)) -> u32| lit.iter().map(f).max();
+            match (min(|p| p.0), min(|p| p.1), max(|p| p.0), max(|p| p.1)) {
+                (Some(a), Some(b), Some(c), Some(d)) => {
+                    println!(
+                        "x {a}..={c} ({}) y {b}..={d} ({}) px {}",
+                        c - a + 1,
+                        d - b + 1,
+                        lit.len()
+                    );
+                }
+                _ => println!("none"),
             }
         }
         "px" => {

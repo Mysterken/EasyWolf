@@ -28,6 +28,7 @@ use std::collections::HashMap;
 use wolf_core::picture::{
     Anchor, BlendMode, Corners, FULL_PERCENT, Picture, PictureLook, PictureSource, Pictures,
 };
+use wolf_core::system_info::FontMode;
 use wolf_core::text_codes::{ExpandedText, InlineImage};
 
 use crate::color::Color;
@@ -437,7 +438,7 @@ pub fn draw_picture_scaled(
                 draw_window(dest, texture, (left, top), size, (paint, scale));
             }
         }
-        PictureSource::Text(text) if scale > 1 => {
+        PictureSource::Text(text) if scale > 1 && fonts.font_mode() == FontMode::Retro => {
             draw_logical_text(
                 dest,
                 (fonts, images, text),
@@ -2856,6 +2857,7 @@ mod tests {
         // right, not a block (the save menu's text natively shows 2 x 2
         // blocks with a 1-pixel shadow).
         let mut fonts = bitmap();
+        fonts.set_font_mode(FontMode::Retro);
         fonts.set_shadow_variable(1);
         let mut pictures = Pictures::new();
         let text = expand("I", |_, _| None);
@@ -2899,6 +2901,75 @@ mod tests {
         assert_eq!(at(7, 4), Color::BLACK);
         assert_eq!(at(6, 4), Color::RED, "and one pixel right");
         assert_eq!(at(15, 3), Color::RED, "not two pixels right");
+    }
+
+    #[test]
+    fn picture_text_is_drawn_on_the_logical_layer_only_in_retro_mode() {
+        // `Game.dat` settings byte 14: smooth games (Sample, v3) lay text pictures out at
+        // the presentation size and smooth them; the retro game rasterises them one bit per
+        // pixel at the logical size and doubles them; the 1-bit mode keeps the layout and
+        // loses the smoothing.
+        let render = |mode: FontMode, raw: &str| {
+            let mut fonts = FontEngine::new().with_base_size(8);
+            fonts
+                .load_font_bytes(0, &crate::test_support::synthetic_font("Test Sans"))
+                .unwrap();
+            fonts.set_font_mode(mode);
+            let mut pictures = Pictures::new();
+            show(
+                &mut pictures,
+                1,
+                PictureSource::Text(expand(raw, |_, _| None)),
+                at(2, 1),
+            );
+            let mut fb = FrameBuffer::new(48, 48);
+            fb.clear(Color::RED);
+            render_pictures_scaled(
+                &mut fb,
+                &fonts,
+                &pictures,
+                &HashMap::new(),
+                &HashMap::new(),
+                (0, 0),
+                2,
+            );
+            fb
+        };
+        let pixels = |fb: &FrameBuffer| -> Vec<Color> {
+            (0..fb.height)
+                .flat_map(|y| (0..fb.width).map(move |x| (x, y)))
+                .filter_map(|(x, y)| fb.get_pixel(x, y))
+                .collect()
+        };
+        let partial = |fb: &FrameBuffer| {
+            pixels(fb)
+                .iter()
+                .filter(|c| ![Color::RED, PICTURE_TEXT, Color::BLACK].contains(c))
+                .count()
+        };
+        let blocks = |fb: &FrameBuffer| {
+            (0..fb.height / 2).all(|by| {
+                (0..fb.width / 2).all(|bx| {
+                    let first = fb.get_pixel(bx * 2, by * 2);
+                    first == fb.get_pixel(bx * 2 + 1, by * 2)
+                        && first == fb.get_pixel(bx * 2, by * 2 + 1)
+                        && first == fb.get_pixel(bx * 2 + 1, by * 2 + 1)
+                })
+            })
+        };
+        let smooth = render(FontMode::Smooth, "m");
+        assert!(partial(&smooth) > 0, "smoothed edges");
+        assert!(!blocks(&smooth));
+        // `\A-` makes a string 1-bit in a smooth game.
+        assert_eq!(partial(&render(FontMode::Smooth, "\\A-m")), 0);
+        for mode in [FontMode::OneBit, FontMode::Retro] {
+            assert_eq!(partial(&render(mode, "m")), 0, "{mode:?} has no smoothing");
+        }
+        // The logical layer's glyphs are 2 x 2 blocks; the 1-bit mode's steps are one pixel.
+        let retro = render(FontMode::Retro, "m");
+        let one_bit = render(FontMode::OneBit, "m");
+        assert!(blocks(&retro));
+        assert!(!blocks(&one_bit));
     }
 
     #[test]
