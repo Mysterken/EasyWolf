@@ -7,6 +7,7 @@
 //! frame_stats stems FILE X0 Y0 X1 Y1 [THRESHOLD] horizontal runs of bright pixels per row (stem widths)
 //! frame_stats diff FILE OTHER [X0 Y0 X1 Y1]      pixels that differ, and the rows holding most of them
 //! frame_stats bbox FILE X0 Y0 X1 Y1 [THRESHOLD]  bounding box of the bright pixels
+//! frame_stats cols FILE X0 Y0 X1 Y1 [THRESHOLD [GAP]]  runs of columns holding pixels whose brightest channel exceeds THRESHOLD (glyph ink widths, coloured text too), and the word starts after GAP (default 4) empty columns, from the first ink column
 //! frame_stats crop FILE OUT X0 Y0 X1 Y1 SCALE    crop enlarged SCALE times
 //! ```
 
@@ -139,6 +140,38 @@ fn run(args: &[String]) -> Result<(), String> {
                 }
                 println!("y {y}: {runs:?}");
             }
+        }
+        "cols" => {
+            let (x0, y0, x1, y1) = rect(2)?;
+            let threshold = u8::try_from(number(args, 6).unwrap_or(128)).unwrap_or(128);
+            let gap = number(args, 7).unwrap_or(4);
+            let lit = |x: u32| {
+                (y0..y1)
+                    .any(|y| image.get_pixel(x, y).0[..3].iter().max().copied() > Some(threshold))
+            };
+            let mut runs: Vec<(u32, u32)> = Vec::new();
+            let mut start = None;
+            for x in x0..=x1 {
+                match (x < x1 && lit(x), start) {
+                    (true, None) => start = Some(x),
+                    (false, Some(s)) => {
+                        runs.push((s, x - s));
+                        start = None;
+                    }
+                    _ => {}
+                }
+            }
+            let first = runs.first().map_or(0, |run| run.0);
+            let mut words = Vec::new();
+            let mut previous_end = None;
+            for &(s, w) in &runs {
+                if previous_end.is_none_or(|end| s - end >= gap) {
+                    words.push(s - first);
+                }
+                previous_end = Some(s + w);
+            }
+            println!("runs (start, width): {runs:?}");
+            println!("word starts from the first ink: {words:?}");
         }
         "crop" => {
             let out = args.get(2).ok_or("no output")?;
