@@ -195,6 +195,58 @@ pub struct DbTypeDat {
     pub rows: Vec<DbRawDataRow>,
 }
 
+impl DbTypeDat {
+    /// Reads one type record, as the `.dat` stores it and as a Game.exe save
+    /// stores the changeable database: the `-2` separator, an unknown `u32`
+    /// (a string follows it when it is [`DATABASE_STRING_INDICATOR`]), the
+    /// field index infos, the row count, then per row the int values and the
+    /// string values. Counts are bounded before anything is allocated.
+    pub fn read<R: Read + Seek>(p: &mut R, encoding: WolfEncoding) -> ParserResult<Self> {
+        let mut separator = [0u8; 4];
+        p.read_exact(&mut separator)?;
+        if separator != DATABASE_TYPE_SEPARATOR {
+            return Err(ParserError::InvalidMagic {
+                file: DAT_FILE,
+                expected: format!("{DATABASE_TYPE_SEPARATOR:02X?}"),
+                found: format!("{separator:02X?}"),
+            });
+        }
+
+        let unknown1 = u32::read_le(p)?;
+        let fields_size = read_count(p, DAT_FILE, "fields size", MAX_FIELDS)?;
+        if unknown1 == DATABASE_STRING_INDICATOR {
+            let _unknown2 = read_str(p, encoding)?;
+        }
+
+        let index_infos = read_u32s(p, fields_size)?;
+        let int_count = index_infos
+            .iter()
+            .filter(|&&info| info < FIELD_STRING_BASE)
+            .count();
+        let string_count = index_infos.len() - int_count;
+
+        let data_count = read_count(p, DAT_FILE, "data row count", MAX_ROWS)?;
+        let mut rows = Vec::new();
+        for _ in 0..data_count {
+            let int_values = (0..int_count)
+                .map(|_| i32::read_le(p))
+                .collect::<Result<Vec<_>, _>>()?;
+            let string_values = read_strs(p, string_count, encoding)?;
+            rows.push(DbRawDataRow {
+                int_values,
+                string_values,
+            });
+        }
+
+        Ok(Self {
+            // Bounded by MAX_FIELDS above, so this cannot truncate.
+            fields_size: u32::try_from(fields_size).unwrap_or(u32::MAX),
+            index_infos,
+            rows,
+        })
+    }
+}
+
 /// Standalone parser for `<Name>.dat` binary instance files.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WolfDatabaseDat {
@@ -248,54 +300,10 @@ impl WolfDatabaseDat {
         };
 
         let p = &mut Cursor::new(payload.as_slice());
-        let count =
-            |r: &mut Cursor<&[u8]>, what: &str, max: usize| read_count(r, DAT_FILE, what, max);
-
-        let type_count = count(p, "type count", MAX_TYPES)?;
+        let type_count = read_count(p, DAT_FILE, "type count", MAX_TYPES)?;
         let mut types = Vec::with_capacity(type_count);
         for _ in 0..type_count {
-            let mut separator = [0u8; 4];
-            p.read_exact(&mut separator)?;
-            if separator != DATABASE_TYPE_SEPARATOR {
-                return Err(ParserError::InvalidMagic {
-                    file: DAT_FILE,
-                    expected: format!("{DATABASE_TYPE_SEPARATOR:02X?}"),
-                    found: format!("{separator:02X?}"),
-                });
-            }
-
-            let unknown1 = u32::read_le(p)?;
-            let fields_size = count(p, "fields size", MAX_FIELDS)?;
-            if unknown1 == DATABASE_STRING_INDICATOR {
-                let _unknown2 = read_str(p, encoding)?;
-            }
-
-            let index_infos = read_u32s(p, fields_size)?;
-            let int_count = index_infos
-                .iter()
-                .filter(|&&info| info < FIELD_STRING_BASE)
-                .count();
-            let string_count = index_infos.len() - int_count;
-
-            let data_count = count(p, "data row count", MAX_ROWS)?;
-            let mut rows = Vec::with_capacity(data_count);
-            for _ in 0..data_count {
-                let int_values = (0..int_count)
-                    .map(|_| i32::read_le(p))
-                    .collect::<Result<Vec<_>, _>>()?;
-                let string_values = read_strs(p, string_count, encoding)?;
-                rows.push(DbRawDataRow {
-                    int_values,
-                    string_values,
-                });
-            }
-
-            types.push(DbTypeDat {
-                // Bounded by MAX_FIELDS above, so this cannot truncate.
-                fields_size: u32::try_from(fields_size).unwrap_or(u32::MAX),
-                index_infos,
-                rows,
-            });
+            types.push(DbTypeDat::read(p, encoding)?);
         }
 
         let footer = u8::read_le(p)?;
@@ -605,6 +613,48 @@ mod tests {
             matches!(result, Err(ParserError::InvalidMagic { .. })),
             "{result:?}"
         );
+    }
+
+    #[test]
+    fn a_type_record_reads_alone_as_a_save_stores_it() {
+        // The record of `dat_payload` after the type count, then a type with
+        // the string indicator (a save writes both kinds).
+        let payload = dat_payload(0xC1);
+        let record = &payload[4..payload.len() - 1];
+        let mut cursor = Cursor::new(record);
+        let read = DbTypeDat::read(&mut cursor, WolfEncoding::Utf8).unwrap();
+        assert_eq!(cursor.position(), u64::try_from(record.len()).unwrap());
+        assert_eq!(read.fields_size, 4);
+        assert_eq!(read.rows[1].int_values, [30, 20]);
+        assert_eq!(read.rows[1].string_values[0].as_str(), "Ether");
+
+        let mut indicated = DATABASE_TYPE_SEPARATOR.to_vec();
+        indicated.extend(u32le(DATABASE_STRING_INDICATOR));
+        indicated.extend(u32le(1));
+        indicated.extend(wolf_str("extra"));
+        indicated.extend(u32le(FIELD_INT_BASE));
+        indicated.extend(u32le(1));
+        indicated.extend(u32le(7));
+        let read = DbTypeDat::read(&mut Cursor::new(&indicated), WolfEncoding::Utf8).unwrap();
+        assert_eq!(read.rows[0].int_values, [7]);
+
+        // Every shorter record ends inside a field: a truncation, never a
+        // wrong value.
+        for n in 0..record.len() {
+            let error =
+                DbTypeDat::read(&mut Cursor::new(&record[..n]), WolfEncoding::Utf8).unwrap_err();
+            assert!(error.is_truncation(), "cut at {n}: {error:?}");
+        }
+        // A bad separator and an excessive row count are not.
+        let mut bad = record.to_vec();
+        bad[0] = 0;
+        assert_invalid_magic(DbTypeDat::read(&mut Cursor::new(&bad), WolfEncoding::Utf8));
+        let mut rows = DATABASE_TYPE_SEPARATOR.to_vec();
+        rows.extend(u32le(0));
+        rows.extend(u32le(0));
+        rows.extend(u32le(u32::MAX));
+        let error = DbTypeDat::read(&mut Cursor::new(&rows), WolfEncoding::Utf8).unwrap_err();
+        assert!(!error.is_truncation(), "{error:?}");
     }
 
     #[test]

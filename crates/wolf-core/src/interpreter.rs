@@ -1811,6 +1811,8 @@ impl EventInterpreter {
                                 .system_string(SYSTEM_STRING_PLAYING_BGM)
                                 .to_owned(),
                             events: Vec::new(),
+                            cdb: None,
+                            pictures: None,
                         };
                         saves.save(slot, &path, &data);
                         // The original returns 1 on every path.
@@ -1837,7 +1839,7 @@ impl EventInterpreter {
                         };
                         let music = load_music(&data, databases);
                         let number = data.bgm_number;
-                        restore_save(data, variables, common_selves, party);
+                        restore_save(data, variables, common_selves, party, databases, pictures);
                         let (number, file) = match &music {
                             BgmChange::Play { file, .. } => (number, file.clone()),
                             BgmChange::Stop { .. } => (None, String::new()),
@@ -3771,15 +3773,30 @@ fn load_music(data: &SaveData, dbs: &Databases) -> BgmChange {
 
 /// Puts a loaded save's state into the world: its variables (the
 /// read-only system variables the host sets are kept), every common
-/// event's self variables and the party. System variable 24 reads 1, as
+/// event's self variables, the party, and, from a Game.exe save, the
+/// changeable database and the pictures. System variable 24 reads 1, as
 /// Game.exe's loader marks the state it read before copying
 /// it into the running game.
+///
+/// The save's database replaces the engine's values when its types and
+/// fields are the engine's ([`Databases::restore_variable`]); one that
+/// disagrees leaves the engine's untouched. The user and system databases
+/// are not saved. The save's pictures are the whole table, so the ones
+/// shown before the load go.
 fn restore_save(
     data: SaveData,
     vars: &mut VariableStore,
     common_selves: &mut CommonSelves,
     party: &mut Party,
+    databases: &mut Databases,
+    pictures: &mut Pictures,
 ) {
+    if let Some(cdb) = &data.cdb {
+        databases.restore_variable(cdb).ok();
+    }
+    if let Some(saved) = data.pictures.as_ref() {
+        pictures.replace(saved.iter().cloned());
+    }
     let mut loaded = data.variables;
     for (&n, &value) in &vars.system {
         if is_read_only_system(n) {
@@ -9447,5 +9464,187 @@ mod tests {
         };
         assert_eq!((map_id, x, y, direction), (1, 15, 23, 2));
         assert_eq!(events.len(), 24);
+    }
+
+    // ---- a native load replaces the changeable database and the pictures ----
+
+    /// A game's CDB from `.targets/<game>/Data/BasicData`, if present.
+    fn target_cdb(game: &str) -> Option<wolf_parsers::WolfDatabase> {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.targets")
+            .join(game)
+            .join("Data/BasicData");
+        let read = |name: &str| std::fs::read(dir.join(name)).ok();
+        let (project, dat) = (read("CDataBase.project")?, read("CDataBase.dat")?);
+        wolf_parsers::WolfDatabase::from_bytes(&project, &dat).ok()
+    }
+
+    /// The Game.exe save of `game` (`goldens/Save/SaveData01.sav`).
+    fn target_save_bytes(game: &str) -> Option<Vec<u8>> {
+        std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../.targets")
+                .join(game)
+                .join("goldens/Save/SaveData01.sav"),
+        )
+        .ok()
+    }
+
+    /// `world`, with the Game.exe save `bytes` loaded by command 220.
+    fn load_native(mut world: EventWorld, bytes: &[u8]) -> EventWorld {
+        let memory = crate::save::MemorySaves::new();
+        crate::save::SaveFiles::write(&memory, "Save/Slot.sav", bytes);
+        world.saves = Saves::new(Rc::new(memory));
+        world.databases.system = Some(crate::test_support::test_system_database());
+        let mut interpreter = EventInterpreter::new();
+        interpreter.start(
+            SCOPE,
+            &[save_name("Save/Slot.sav"), command(220, &[1, 3_000_005])],
+        );
+        let signal = interpreter.resume(NONE, &mut world);
+        assert!(matches!(signal, Some(InterpreterSignal::GameLoaded { .. })));
+        world
+    }
+
+    fn cdb_cell(world: &EventWorld, type_index: i32, row: i32, field: i32) -> Option<DbCell> {
+        world.databases.get(
+            DbKind::Variable,
+            &DbAddress {
+                type_name: None,
+                type_index,
+                data_name: None,
+                data_index: row,
+                field_name: None,
+                field_index: field,
+            },
+        )
+    }
+
+    /// A world holding `cdb` and the title screen's pictures.
+    fn world_before_load(cdb: wolf_parsers::WolfDatabase) -> EventWorld {
+        let mut world = EventWorld {
+            databases: Databases::new(None, Some(cdb), None),
+            ..EventWorld::default()
+        };
+        for id in [19_999, 12_000] {
+            world.pictures.apply(crate::picture::PictureCommand {
+                ids: (id, id),
+                delay: 0,
+                action: crate::picture::PictureAction::Show {
+                    source: PictureSource::File("Picture/TitleGraphic.png".to_owned()),
+                    change: PictureChange::default(),
+                },
+            });
+        }
+        assert_eq!(world.pictures.len(), 2);
+        world
+    }
+
+    #[test]
+    fn a_loaded_sample_save_brings_its_cdb_and_clears_the_pictures() {
+        let (Some(cdb), Some(bytes)) = (target_cdb("wolf_game"), target_save_bytes("wolf_game"))
+        else {
+            eprintln!("skipped: the Sample game or its golden save is absent");
+            return;
+        };
+        // The game moved on since the save: another party, level and name.
+        let mut played = cdb;
+        played.types[6].data[0].int_values[1] = 3;
+        played.types[0].data[12].int_values[0] = 9;
+        played.types[0].data[12].string_values[0] = WolfString::new("Edy");
+        let before = world_before_load(played);
+        assert_eq!(cdb_cell(&before, 6, 0, 1), Some(DbCell::Int(3)));
+        let world = load_native(before.clone(), &bytes);
+        // Party slot 1 is actor 12, whose level is 5 and whose name is
+        // "Wolfarl" (the preview of the save slot list).
+        assert_eq!(cdb_cell(&world, 6, 0, 1), Some(DbCell::Int(12)));
+        assert_eq!(cdb_cell(&world, 0, 12, 4), Some(DbCell::Int(5)));
+        assert_eq!(
+            cdb_cell(&world, 0, 12, 0),
+            Some(DbCell::Str("Wolfarl".to_owned()))
+        );
+        // The save's row counts: 17 actors, 200 rows in the last type.
+        let rows =
+            |w: &EventWorld, t: usize| w.databases.variable.as_ref().unwrap().types[t].data.len();
+        assert_eq!((rows(&world, 0), rows(&world, 19)), (17, 200));
+        // Nothing else of the databases moved.
+        assert_eq!(world.databases.user, before.databases.user);
+        assert_eq!(
+            world.databases.variable_rows,
+            before.databases.variable_rows
+        );
+        // The title's pictures are gone; the Sample save holds none.
+        assert!(world.pictures.is_empty());
+    }
+
+    #[test]
+    fn a_loaded_save_whose_schema_differs_leaves_the_cdb_alone() {
+        let (Some(cdb), Some(bytes)) = (target_cdb("wolf_game"), target_save_bytes("wolf_game"))
+        else {
+            eprintln!("skipped: the Sample game or its golden save is absent");
+            return;
+        };
+        // Another type count.
+        let mut fewer = cdb.clone();
+        fewer.types.pop();
+        let world = load_native(world_before_load(fewer.clone()), &bytes);
+        assert_eq!(world.databases.variable, Some(fewer));
+        // Another field count in one type.
+        let mut narrower = cdb.clone();
+        narrower.types[3].fields.pop();
+        let world = load_native(world_before_load(narrower.clone()), &bytes);
+        assert_eq!(world.databases.variable, Some(narrower));
+        // The pictures are the save's all the same.
+        assert!(world.pictures.is_empty());
+    }
+
+    #[test]
+    fn a_loaded_save_adopts_its_own_row_counts() {
+        let (Some(cdb), Some(bytes)) = (target_cdb("wolf_game"), target_save_bytes("wolf_game"))
+        else {
+            eprintln!("skipped: the Sample game or its golden save is absent");
+            return;
+        };
+        let mut engine = cdb.clone();
+        // Fewer rows than the save in type 0, more in type 19; the rows
+        // that stay keep their names.
+        engine.types[0].data.truncate(3);
+        let extra = engine.types[19].data[0].clone();
+        engine.types[19].data.extend(vec![extra; 5]);
+        let name = engine.types[0].data[1].name.clone();
+        let world = load_native(world_before_load(engine), &bytes);
+        let types = &world.databases.variable.as_ref().unwrap().types;
+        assert_eq!((types[0].data.len(), types[19].data.len()), (17, 200));
+        assert_eq!(types[0].data[1].name, name);
+        assert_eq!(cdb_cell(&world, 0, 16, 4), Some(DbCell::Int(1)));
+    }
+
+    #[test]
+    fn a_loaded_mayoroba_save_puts_its_black_picture_back() {
+        let (Some(cdb), Some(bytes)) = (target_cdb("mayoroba"), target_save_bytes("mayoroba"))
+        else {
+            eprintln!("skipped: a Wolf game or its golden save is absent");
+            return;
+        };
+        let world = load_native(world_before_load(cdb), &bytes);
+        let ids: Vec<_> = world.pictures.iter().map(|(id, _)| id).collect();
+        assert_eq!(ids, [5000]);
+        let black = world.pictures.get(5000).unwrap();
+        assert_eq!(
+            black.source,
+            PictureSource::File("Picture/COM_Black.png".to_owned())
+        );
+        assert_eq!(black.pattern, 1);
+        assert_eq!(
+            (black.look.x, black.look.y, black.look.opacity),
+            (0, 0, 255)
+        );
+        assert_eq!((black.look.zoom_width, black.look.zoom_height), (100, 100));
+        assert_eq!((black.look.angle, black.z_order), (0, 0));
+        assert!(!black.is_moving());
+        assert_eq!(
+            world.databases.variable.as_ref().map(|db| db.types.len()),
+            Some(80)
+        );
     }
 }

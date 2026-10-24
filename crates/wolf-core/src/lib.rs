@@ -48,7 +48,7 @@ pub use character_effect::{
 pub use collision::{CollisionWorld, MapCollision, Mover, Occupant, UnitOccupants, is_empty_tile};
 pub use common_event::{CommonEventDef, CommonEvents, StartCondition, Trigger};
 pub use contact::{HalfPoint, StepUnit};
-pub use database::{Databases, DbCell, DbKind};
+pub use database::{CdbMismatch, Databases, DbCell, DbKind};
 pub use direction::Direction;
 pub use event::{EventRunner, TRIGGER_ACTION_KEY, TRIGGER_PLAYER_TOUCH};
 pub use input::{InputSnapshot, KeyboardKeys, dik_code};
@@ -61,10 +61,14 @@ pub use key_permissions::{KeyMask, KeyPermissions};
 pub use map_info::{CharacterInfo, EventInfo, MapGrid, MapInfo};
 pub use panorama::{MapPanoramaSpec, PANORAMA_IMAGE_TYPE, map_panorama};
 pub use parallel::{NO_MAP_EVENT, ParallelCommonEvents};
-pub use picture::{Anchor, BlendMode, Picture, PictureLook, PictureSource, Pictures};
+pub use picture::{
+    Anchor, BlendMode, Picture, PictureLook, PictureSource, Pictures, RestoredPicture,
+};
 pub use player::{DEFAULT_SPRINT_TICKS, DEFAULT_WALK_TICKS, Player};
 pub use random::{RandomSource, SeededRandom};
-pub use save::{MemorySaves, SaveData, SaveFiles, SavedEvent, Saves};
+pub use save::{
+    MemorySaves, NativePicture, NativeSave, NativeTail, SaveData, SaveFiles, SavedEvent, Saves,
+};
 pub use string_command::{
     SpeechRequest, StringHost, StringServices, TextInput, TextInputAnswer, TextInputRequest,
 };
