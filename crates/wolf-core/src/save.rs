@@ -1300,7 +1300,7 @@ mod tests {
         // text). The v3 save has the same layout after 1875 more bytes of earlier records.
         for (path, offsets) in [
             ("wolf_game/goldens/Save/SaveData01.sav", 30_300..=30_500),
-            ("wolf_game_v3/goldens/Save/SaveData01.sav", 32_250..=32_250),
+            ("wolf_game_v3/goldens/Save/SaveData01.sav", 32_150..=32_350),
         ] {
             let Some(native) = golden_save(path) else {
                 continue;
