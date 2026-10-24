@@ -214,7 +214,7 @@ fn a_cursor_move_restarts_the_pulse_at_its_top() {
 /// The repeat of a held `down` on the confirmed schedule: the
 /// counter is 0 on the press frame, so the cursor moves again `first` = 16 ticks after the press
 /// frame (the 17th held tick), then every `next` = 5. The harness's release latency
-/// (`RELEASE_LATENCY_TICKS` of `golden_compare`) is what makes native's 354 ms hold a 17-tick one.
+/// (`release_latency_ticks = 1` of the Wolf game load scripts) makes native's 354 ms hold a 17-tick one.
 #[test]
 fn down_seen_sixteen_ticks_moves_once_seventeen_twice_sixteen_apart_then_every_five() {
     // The ticks the cursor lands on slots 2, 3 and 4, for a key the game sees down `ticks` ticks.
