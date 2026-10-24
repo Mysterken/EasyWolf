@@ -29,6 +29,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::io::Cursor;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
@@ -36,11 +37,14 @@ use wolf_parsers::save_cipher::{
     NativeSaveCipher, RECORD_DELIMITER, SaveCipherError, SaveHeaderRecord,
 };
 use wolf_parsers::text::{WolfEncoding, WolfString, decode_shift_jis, encode_shift_jis};
+use wolf_parsers::{DbRawDataRow, DbTypeDat, DbValueIndex, ParserError};
 
 use crate::party::{PARTY_SLOTS, Party};
+use crate::picture::{Corners, PictureLook, PictureSource, RestoredPicture};
+use crate::text_codes::expand;
 use crate::variables::{
-    COMMON_SELF_COUNT, COMMON_SELF_STRINGS, CommonSelves, EventScope, SELF_VARIABLE_COUNT, VarRef,
-    VariableStore,
+    COMMON_SELF_COUNT, COMMON_SELF_STRINGS, CommonSelves, DbRef, EventScope, SELF_VARIABLE_COUNT,
+    VarRef, VariableStore,
 };
 
 /// System variable 24, "\[RO] Save Data Read Check (1:Success)".
@@ -260,6 +264,13 @@ pub struct SaveData {
     /// from a Game.exe save only (an engine save leaves it empty), and
     /// applied by the host once the map is loaded.
     pub events: Vec<SavedEvent>,
+    /// The changeable database as a Game.exe save left it, one record per
+    /// type; `None` for an engine save, or a Game.exe save whose tail does
+    /// not decode (the load then keeps the engine's own values).
+    pub cdb: Option<Vec<DbTypeDat>>,
+    /// The pictures a Game.exe save held, which a load puts in place of the
+    /// shown ones; `None` as for [`Self::cdb`].
+    pub pictures: Option<Vec<RestoredPicture>>,
 }
 
 /// A map event as a Game.exe save left it.
@@ -477,18 +488,24 @@ impl NativeSave {
         Ok((variables, layout.commons))
     }
 
-    /// Number variable `var` (`V[n]`, raw `2000000 + n`), if the save holds
-    /// it.
+    /// Number variable `var` (`V[n]`, raw `2000000 + n`) or CDB cell
+    /// (`1100000000 + type * 1000000 + row * 100 + field`), if the save holds
+    /// it. User and system database cells are not saved.
     pub fn get_int(&self, var: i32) -> Option<i32> {
+        if let VarRef::Cdb(cell) = VarRef::decode(var) {
+            return self.native_tail().ok()?.cdb_int(cell);
+        }
         let at = self.int_offset(var)?;
         self.int_at(at)
     }
 
-    /// String variable `var` (`S[n]`, raw `3000000 + n`), if the save holds
-    /// it.
+    /// String variable `var` (`S[n]`, raw `3000000 + n`) or CDB string cell,
+    /// if the save holds it.
     pub fn get_string(&self, var: i32) -> Option<String> {
-        let VarRef::String(n) = VarRef::decode(var) else {
-            return None;
+        let n = match VarRef::decode(var) {
+            VarRef::String(n) => n,
+            VarRef::Cdb(cell) => return self.native_tail().ok()?.cdb_string(cell),
+            _ => return None,
         };
         let layout = self.variable_layout().ok()?;
         let &(at, len) = layout.strings.get(n as usize)?;
@@ -803,6 +820,21 @@ impl NativeSave {
     /// walk is checked at the hero block: the hero is id `-2` and the
     /// followers `-3`, `-4`, …, or the layout did not fit.
     pub fn native_state(&self) -> Result<NativeState, StateError> {
+        self.walk_head().map(|(state, _)| state)
+    }
+
+    /// The pictures and the changeable database the tail of the state stream
+    /// holds (stage D2): the walk of [`Self::native_state`], the rest of the
+    /// hero block, the picture section, the list, the marker and
+    /// the database. The walk must reach the closing zero byte.
+    pub fn native_tail(&self) -> Result<NativeTail, StateError> {
+        let (_, mut stream) = self.walk_head()?;
+        stream.tail()
+    }
+
+    /// The stream from its start to the end of the followers, and the reader
+    /// left there.
+    fn walk_head(&self) -> Result<(NativeState, StateReader<'_>), StateError> {
         let magic = self.header.version_magic;
         let layout = StateLayout::from_magic(magic).ok_or(StateError::UnsupportedVersion(magic))?;
         let mut stream = StateReader {
@@ -830,13 +862,145 @@ impl NativeSave {
             }
             followers.push(follower);
         }
-        Ok(NativeState {
+        let state = NativeState {
             layout,
             map,
             bgm,
             hero,
             followers,
-        })
+        };
+        Ok((state, stream))
+    }
+}
+
+/// A picture of the state stream (the record of), the fields a restore uses. Positions are whole pixels
+/// (the stream truncates the doubles).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativePicture {
+    /// The picture ID.
+    pub id: i32,
+    /// A text picture, whose `text` is the text.
+    pub is_text: bool,
+    /// A window picture.
+    pub is_window: bool,
+    /// The image file, or the text of a text picture.
+    pub text: String,
+    /// The window's width and height.
+    pub window_size: (i32, i32),
+    pub pattern: i32,
+    pub opacity: i32,
+    pub position: (i32, i32),
+    /// Zoom width and height, percent.
+    pub zoom: (i32, i32),
+    /// Tenths of a degree.
+    pub angle: i32,
+    /// Kept as read; the meaning is not known.
+    pub z_order: i32,
+    /// The free transform corners (set), at their target.
+    pub free_transform: Option<Corners>,
+    /// `-1` for a picture that is not moving.
+    pub frames_remaining: i32,
+    /// Whether any target half differs from its start half (position,
+    /// opacity, zoom, angle, corners). The pairs are unverified against a
+    /// moving picture; for a settled one they are equal.
+    pub halves_differ: bool,
+}
+
+impl NativePicture {
+    /// Whether the picture was moving when the save was made.
+    pub fn is_moving(&self) -> bool {
+        self.frames_remaining != IDLE_FRAMES
+    }
+
+    /// The picture as a load puts it back: at its target, idle, with the
+    /// default anchor, blend and color (the stream's values for those are
+    /// not decoded). A free transform only applies to a file picture.
+    pub fn restored(&self) -> RestoredPicture {
+        let source = if self.is_text {
+            PictureSource::Text(expand(&self.text, |_, _| None))
+        } else if self.is_window {
+            PictureSource::Window {
+                file: self.text.clone(),
+                width: self.window_size.0,
+                height: self.window_size.1,
+            }
+        } else {
+            PictureSource::File(self.text.clone())
+        };
+        let free_transform = self
+            .free_transform
+            .filter(|_| matches!(source, PictureSource::File(_)));
+        RestoredPicture {
+            id: self.id,
+            source,
+            pattern: self.pattern,
+            look: PictureLook {
+                x: self.position.0,
+                y: self.position.1,
+                opacity: self.opacity.clamp(0, 255),
+                zoom_width: self.zoom.0,
+                zoom_height: self.zoom.1,
+                angle: self.angle,
+                free_transform,
+                ..PictureLook::default()
+            },
+            z_order: self.z_order,
+        }
+    }
+}
+
+/// Of a picture that is not moving.
+const IDLE_FRAMES: i32 = -1;
+
+/// The tail of the state stream: the pictures and the changeable database
+/// (CDB). The list between them is passed over.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeTail {
+    pub pictures: Vec<NativePicture>,
+    /// One record per CDB type, in the `CDataBase.dat` layout: the index
+    /// infos say which fields are numbers and which are strings, the rows
+    /// hold the values at the time of the save.
+    pub cdb: Vec<DbTypeDat>,
+    /// Bytes after the closing zero: the container's `0x19` in every save we
+    /// have.
+    pub unread: usize,
+}
+
+impl NativeTail {
+    /// How many pictures were moving when the save was made.
+    pub fn moving_pictures(&self) -> usize {
+        self.pictures.iter().filter(|p| p.is_moving()).count()
+    }
+
+    /// The value slot of CDB cell `type_index`, `row` and `field` (an index
+    /// into the type's field list), if the save holds that row and field.
+    fn cdb_cell(&self, cell: DbRef) -> Option<(DbValueIndex, &DbRawDataRow)> {
+        let ty = self.cdb.get(usize::try_from(cell.type_index).ok()?)?;
+        let info = *ty
+            .index_infos
+            .get(usize::try_from(cell.field_index).ok()?)?;
+        let row = ty.rows.get(usize::try_from(cell.data_index).ok()?)?;
+        Some((DbValueIndex::from_index_info(info), row))
+    }
+
+    /// The number in a CDB cell; `None` for a cell that is out of range or
+    /// holds a string.
+    pub fn cdb_int(&self, cell: DbRef) -> Option<i32> {
+        match self.cdb_cell(cell)? {
+            (DbValueIndex::Int(slot), row) => row.int_values.get(slot).copied(),
+            _ => None,
+        }
+    }
+
+    /// The text in a CDB cell; `None` for a cell that is out of range or
+    /// holds a number.
+    pub fn cdb_string(&self, cell: DbRef) -> Option<String> {
+        match self.cdb_cell(cell)? {
+            (DbValueIndex::String(slot), row) => {
+                row.string_values.get(slot).map(|s| s.as_str().to_owned())
+            }
+            _ => None,
+        }
     }
 }
 
@@ -1166,6 +1330,145 @@ impl StateReader<'_> {
         }
         self.skip_records(5)
     }
+
+    /// `N` words.
+    fn words<const N: usize>(&mut self) -> Result<[i32; N], StateError> {
+        let mut words = [0; N];
+        for word in &mut words {
+            *word = self.i32()?;
+        }
+        Ok(words)
+    }
+
+    /// `i32 n` then `n` bytes, as text (the terminator is among them).
+    fn s32(&mut self) -> Result<String, StateError> {
+        let len = self.count()?;
+        let encoding = self.encoding;
+        Ok(decode_terminated(self.take(len)?, encoding))
+    }
+
+    /// What follows the followers: the rest of the hero block, the pictures,
+    /// the list, the marker, the changeable database and the
+    /// closing zero.
+    fn tail(&mut self) -> Result<NativeTail, StateError> {
+        // the vector, the two vectors.
+        self.skip(2)?;
+        self.skip_vec32()?;
+        self.skip_records(8)?;
+        let picture_count = usize::try_from(self.i16()?).map_err(|_| StateError::Malformed)?;
+        let mut pictures = Vec::new();
+        for _ in 0..picture_count {
+            pictures.push(self.picture()?);
+        }
+        // The list: (name, three words) records; empty in every
+        // save we have.
+        for _ in 0..self.count()? {
+            self.skip_s32()?;
+            self.skip_words(3)?;
+        }
+        if self.u8()? != TAIL_MARKER {
+            return Err(StateError::Malformed);
+        }
+        let mut cdb = Vec::new();
+        for _ in 0..self.count()? {
+            let mut cursor = Cursor::new(self.rest);
+            let record = DbTypeDat::read(&mut cursor, self.encoding).map_err(state_error)?;
+            let used = usize::try_from(cursor.position()).map_err(|_| StateError::Malformed)?;
+            self.skip(used)?;
+            cdb.push(record);
+        }
+        if self.u8()? != 0 {
+            return Err(StateError::Malformed);
+        }
+        Ok(NativeTail {
+            pictures,
+            cdb,
+            unread: self.rest.len(),
+        })
+    }
+
+    /// A picture record (Sample, a Wolf game, v3 build). The first of each pair of values is the target, the
+    /// second the start; the pairs are unverified, so a restore takes the
+    /// target and [`NativePicture::halves_differ`] says when they disagree.
+    fn picture(&mut self) -> Result<NativePicture, StateError> {
+        let id = self.i32()?;
+        //(erase finished, load error),.
+        self.skip(2 + 2)?;
+        let is_text = self.u8()? != 0;
+        let is_window = self.u8()? != 0;
+        let text = if self.layout == StateLayout::V3 {
+            self.s32()?
+        } else {
+            self.s16()?
+        };
+        // Position: X, Y target, X, Y start.
+        let [x, y, x_start, y_start] = self.words()?;
+        let [
+            window_w,
+            window_h,
+            pattern,
+            opacity,
+            opacity_start,
+            _,
+            frames_remaining,
+            _,
+        ] = self.words()?;
+        // Zoom: width, height target, width, height start.
+        let [zoom_w, zoom_h, zoom_w_start, zoom_h_start] = self.words()?;
+        let [angle, angle_start] = self.words()?;
+        // the color pair and its effect words, the effect state.
+        self.skip_words(6 + 10 + 8)?;
+        // then the free transform flag.
+        self.skip(2)?;
+        let transform = self.u8()? != 0;
+        // Corners: X ×4, Y ×4 target, then X ×4, Y ×4 start.
+        let corners: [i32; 16] = self.words()?;
+        let corner_pairs =
+            |at: usize| -> Corners { [0, 1, 2, 3].map(|i| (corners[at + i], corners[at + 4 + i])) };
+        // The effect state and shape fields.
+        self.skip_words(50)?;
+        for _ in 0..self.count()? {
+            self.skip_vec32()?;
+        }
+        // then (the z order) and.
+        let [_, _, _, _, _, _, _, z_order, _] = self.words()?;
+        if self.layout != StateLayout::a Wolf game && self.u8()? != 0 {
+            self.skip_words(13)?;
+        }
+        let (target, start) = (corner_pairs(0), corner_pairs(8));
+        Ok(NativePicture {
+            id,
+            is_text,
+            is_window,
+            text,
+            window_size: (window_w, window_h),
+            pattern,
+            opacity,
+            position: (x, y),
+            zoom: (zoom_w, zoom_h),
+            angle,
+            z_order,
+            free_transform: transform.then_some(target),
+            frames_remaining,
+            halves_differ: (x, y) != (x_start, y_start)
+                || opacity != opacity_start
+                || (zoom_w, zoom_h) != (zoom_w_start, zoom_h_start)
+                || angle != angle_start
+                || (transform && target != start),
+        })
+    }
+}
+
+/// The byte between the picture section and the changeable database.
+const TAIL_MARKER: u8 = 0x6f;
+
+/// A state error from a failed parse of a database record.
+fn state_error(error: ParserError) -> StateError {
+    if error.is_truncation() {
+        StateError::Truncated
+    } else {
+        StateError::Malformed
+    }
 }
 
 /// `bytes` up to the first terminator, as text in `encoding`.
@@ -1274,6 +1577,12 @@ impl SaveData {
         // variables only.
         if let Ok(state) = native.native_state() {
             data.apply_state(&state);
+            // Only a save of a map (`System.sav`'s is -1) holds a game.
+            if state.map.id >= 0
+                && let Ok(tail) = native.native_tail()
+            {
+                data.apply_tail(&tail);
+            }
         }
         Some(data)
     }
@@ -1311,6 +1620,12 @@ impl SaveData {
                 direction: numpad(event.direction),
             })
             .collect();
+    }
+
+    /// Takes the changeable database and the pictures from a decoded tail.
+    fn apply_tail(&mut self, tail: &NativeTail) {
+        self.cdb = Some(tail.cdb.clone());
+        self.pictures = Some(tail.pictures.iter().map(NativePicture::restored).collect());
     }
 
     fn from_snapshot(bytes: &[u8]) -> Option<Self> {
@@ -1359,6 +1674,8 @@ impl SaveData {
             bgm_number,
             bgm_file,
             events: Vec::new(),
+            cdb: None,
+            pictures: None,
         })
     }
 }
@@ -2788,5 +3105,598 @@ mod state_tests {
         let data = SaveData::from_bytes(&bytes).unwrap();
         assert_eq!((data.map_id, data.position, data.direction), (0, (0, 0), 0));
         assert!(data.events.is_empty());
+    }
+
+    // ---- the tail: pictures and the changeable database (stage D2) ----------
+
+    /// A picture to write: the values a restore uses, the others zero.
+    struct Pic {
+        id: i32,
+        text: &'static str,
+        is_text: bool,
+        is_window: bool,
+        window: (i32, i32),
+        position: (i32, i32),
+        pattern: i32,
+        opacity: i32,
+        zoom: (i32, i32),
+        angle: i32,
+        z_order: i32,
+        corners: Option<[(i32, i32); 4]>,
+        frames: i32,
+        /// The start half of the position, when it is not the target's.
+        start_position: Option<(i32, i32)>,
+    }
+
+    fn pic(id: i32, text: &'static str) -> Pic {
+        Pic {
+            id,
+            text,
+            is_text: false,
+            is_window: false,
+            window: (1, 1),
+            position: (0, 0),
+            pattern: 1,
+            opacity: 255,
+            zoom: (100, 100),
+            angle: 0,
+            z_order: 0,
+            corners: None,
+            frames: -1,
+            start_position: None,
+        }
+    }
+
+    fn picture(w: &mut W, layout: StateLayout, p: &Pic) {
+        w.i32(p.id);
+        w.zeros(2 + 2); // The record's next fields
+        w.u8(u8::from(p.is_text));
+        w.u8(u8::from(p.is_window));
+        if layout == StateLayout::V3 {
+            w.s32(p.text);
+        } else {
+            w.s16(p.text);
+        }
+        let start = p.start_position.unwrap_or(p.position);
+        for v in [p.position.0, p.position.1, start.0, start.1] {
+            w.i32(v);
+        }
+        for v in [
+            p.window.0, p.window.1, p.pattern, p.opacity, p.opacity, 0, p.frames, 1,
+        ] {
+            w.i32(v);
+        }
+        for v in [p.zoom.0, p.zoom.1, p.zoom.0, p.zoom.1] {
+            w.i32(v);
+        }
+        w.i32(p.angle);
+        w.i32(p.angle);
+        w.zeros(6 * 4);
+        w.i32(0x0064_6464);
+        w.i32(0x0064_6464);
+        w.zeros(8 * 4);
+        w.zeros(8 * 4);
+        w.zeros(2);
+        w.u8(u8::from(p.corners.is_some()));
+        let corners = p.corners.unwrap_or_default();
+        for _ in 0..2 {
+            for c in corners {
+                w.i32(c.0);
+            }
+            for c in corners {
+                w.i32(c.1);
+            }
+        }
+        w.zeros(50 * 4);
+        // A vector of two vectors, of one word and none.
+        w.i32(2);
+        w.i32(1);
+        w.i32(9);
+        w.i32(0);
+        for v in [0, 0, 0, 0, 0, 0, 0, p.z_order, 1] {
+            w.i32(v);
+        }
+        if layout != StateLayout::a Wolf game {
+            // The flag, and the 13 words it announces.
+            w.u8(1);
+            w.zeros(13 * 4);
+        }
+    }
+
+    /// One CDB type: its unknown word, its index infos and its rows (the
+    /// integer values, then the strings).
+    struct CdbType {
+        unknown: i32,
+        infos: Vec<i32>,
+        rows: Vec<(Vec<i32>, Vec<&'static str>)>,
+    }
+
+    fn cdb_type(w: &mut W, t: &CdbType) {
+        w.i32(-2);
+        w.i32(t.unknown);
+        w.i32(i32::try_from(t.infos.len()).unwrap());
+        if t.unknown == 0x1D4C0 {
+            w.s32("note");
+        }
+        for &info in &t.infos {
+            w.i32(info);
+        }
+        w.i32(i32::try_from(t.rows.len()).unwrap());
+        for (ints, strings) in &t.rows {
+            for &v in ints {
+                w.i32(v);
+            }
+            for s in strings {
+                w.s32(s);
+            }
+        }
+    }
+
+    /// The party type and an actor type with a name, a level and a nested
+    /// string field.
+    fn cdb_types() -> Vec<CdbType> {
+        vec![
+            CdbType {
+                unknown: 7,
+                infos: vec![2000, 1000, 1001, 2001],
+                rows: vec![
+                    (vec![5, 99], vec!["Wolfarl", "Guide"]),
+                    (vec![-1, 0], vec!["", "x"]),
+                ],
+            },
+            CdbType {
+                unknown: 0x1D4C0,
+                infos: vec![1000, 1001, 1002],
+                rows: vec![(vec![0, 12, -1], vec![])],
+            },
+        ]
+    }
+
+    /// The tail after the hero block: the picture section, the list, the
+    /// marker, the database and the closing bytes.
+    fn tail_bytes(layout: StateLayout, pictures: &[Pic], list: usize) -> Vec<u8> {
+        let mut w = W::default();
+        w.i16(i16::try_from(pictures.len()).unwrap());
+        for p in pictures {
+            picture(&mut w, layout, p);
+        }
+        w.i32(i32::try_from(list).unwrap());
+        for _ in 0..list {
+            w.s32("list entry");
+            w.zeros(12);
+        }
+        w.u8(0x6f);
+        let types = cdb_types();
+        w.i32(i32::try_from(types.len()).unwrap());
+        for t in &types {
+            cdb_type(&mut w, t);
+        }
+        w.u8(0);
+        w.u8(0x19);
+        w.0
+    }
+
+    fn native_with_tail(layout: StateLayout, tail: &[u8]) -> NativeSave {
+        let events = events();
+        let followers = followers();
+        let hero = spec(-2, (30, 46), "CharaChip/Hero.png", 2);
+        let mut bytes = build(&Stream {
+            layout,
+            map_id: 12,
+            camera: (352, 960),
+            size: (2, 3, 2),
+            events: &events,
+            bgm: "",
+            hero: &hero,
+            followers: &followers,
+        });
+        // `build` ends with 16 bytes the decoder never reads.
+        bytes.truncate(bytes.len() - 16);
+        bytes.extend_from_slice(tail);
+        let magic = match layout {
+            StateLayout::a Wolf game => 0x9B,
+            StateLayout::Sample => 0x9E,
+            StateLayout::V3 => 0xA0,
+        };
+        NativeSave::new(
+            SaveHeaderRecord {
+                title_raw: b"T\0".to_vec(),
+                version_magic: magic,
+            },
+            bytes,
+            [1, 2, 3],
+        )
+    }
+
+    const LAYOUTS: [StateLayout; 3] = [StateLayout::a Wolf game, StateLayout::Sample, StateLayout::V3];
+
+    fn pictures_under_test() -> Vec<Pic> {
+        vec![
+            Pic {
+                position: (12, -4),
+                pattern: 3,
+                opacity: 128,
+                zoom: (50, 75),
+                angle: 900,
+                z_order: -7,
+                ..pic(5000, "Picture/COM_Black.png")
+            },
+            Pic {
+                is_text: true,
+                ..pic(7, "Hello\\nworld")
+            },
+            Pic {
+                is_window: true,
+                window: (96, 32),
+                ..pic(8, "SystemFile/WindowBase.png")
+            },
+            Pic {
+                corners: Some([(1, 2), (30, 4), (5, 60), (70, 80)]),
+                frames: 12,
+                start_position: Some((3, 3)),
+                ..pic(9, "Picture/Moving.png")
+            },
+        ]
+    }
+
+    #[test]
+    fn the_tail_decodes_in_every_layout() {
+        for layout in LAYOUTS {
+            let native = native_with_tail(layout, &tail_bytes(layout, &pictures_under_test(), 2));
+            let tail = native
+                .native_tail()
+                .unwrap_or_else(|e| panic!("{layout:?}: {e}"));
+            assert_eq!(tail.unread, 1, "{layout:?}");
+            let [a, b, c, d] = &tail.pictures[..] else {
+                panic!("{layout:?}: {} pictures", tail.pictures.len());
+            };
+            assert_eq!((a.id, a.text.as_str()), (5000, "Picture/COM_Black.png"));
+            assert_eq!(a.position, (12, -4));
+            assert_eq!(
+                (a.pattern, a.opacity, a.zoom, a.angle),
+                (3, 128, (50, 75), 900)
+            );
+            assert_eq!(a.z_order, -7);
+            assert!(!a.is_moving() && !a.halves_differ && a.free_transform.is_none());
+            assert!(b.is_text && !b.is_window);
+            assert!(c.is_window && !c.is_text);
+            assert_eq!(c.window_size, (96, 32));
+            assert!(d.is_moving());
+            assert!(d.halves_differ, "its position halves differ");
+            assert_eq!(d.free_transform, Some([(1, 2), (30, 4), (5, 60), (70, 80)]));
+            assert_eq!(tail.moving_pictures(), 1);
+            assert_eq!(tail.cdb.len(), 2);
+            let party = &tail.cdb[0];
+            assert_eq!(party.index_infos, [2000, 1000, 1001, 2001]);
+            assert_eq!(party.rows[0].int_values, [5, 99]);
+            assert_eq!(party.rows[0].string_values[0].as_str(), "Wolfarl");
+            assert_eq!(party.rows[1].int_values, [-1, 0]);
+            assert_eq!(tail.cdb[1].rows[0].int_values, [0, 12, -1]);
+        }
+    }
+
+    #[test]
+    fn a_picture_less_tail_is_empty_and_a_restored_picture_is_settled() {
+        let native = native_with_tail(
+            StateLayout::Sample,
+            &tail_bytes(StateLayout::Sample, &[], 0),
+        );
+        assert!(native.native_tail().unwrap().pictures.is_empty());
+
+        let native = native_with_tail(
+            StateLayout::V3,
+            &tail_bytes(StateLayout::V3, &pictures_under_test(), 0),
+        );
+        let tail = native.native_tail().unwrap();
+        let restored: Vec<_> = tail.pictures.iter().map(NativePicture::restored).collect();
+        assert_eq!(restored[0].look.x, 12);
+        assert_eq!(restored[0].look.opacity, 128);
+        assert_eq!(restored[0].pattern, 3);
+        assert_eq!(restored[0].z_order, -7);
+        assert_eq!(
+            restored[0].source,
+            PictureSource::File("Picture/COM_Black.png".into())
+        );
+        assert!(matches!(restored[1].source, PictureSource::Text(_)));
+        assert_eq!(
+            restored[2].source,
+            PictureSource::Window {
+                file: "SystemFile/WindowBase.png".into(),
+                width: 96,
+                height: 32
+            }
+        );
+        // The moving picture is put at its target.
+        assert_eq!(
+            restored[3].look.free_transform,
+            Some([(1, 2), (30, 4), (5, 60), (70, 80)])
+        );
+    }
+
+    #[test]
+    fn every_truncation_of_the_tail_is_a_clean_error() {
+        for layout in LAYOUTS {
+            let tail = tail_bytes(layout, &pictures_under_test(), 1);
+            let full = native_with_tail(layout, &tail);
+            let stream = full.state().to_vec();
+            let head = stream.len() - tail.len();
+            let save = |n: usize| native_with_tail_state(layout, stream[..n].to_vec());
+            // Without the container's last byte the section is still whole.
+            assert_eq!(save(stream.len() - 1).native_tail().unwrap().unread, 0);
+            for n in 0..stream.len() - 1 {
+                assert_eq!(
+                    save(n).native_tail(),
+                    Err(StateError::Truncated),
+                    "{layout:?} cut at {n} (the tail starts at {head})"
+                );
+            }
+        }
+    }
+
+    fn native_with_tail_state(layout: StateLayout, state: Vec<u8>) -> NativeSave {
+        let mut native = native_with_tail(layout, &[]);
+        native.state = state;
+        native
+    }
+
+    /// `tail_bytes` with a few picture-less sections replaced.
+    fn hostile(
+        layout: StateLayout,
+        edit: impl FnOnce(&mut Vec<u8>),
+    ) -> Result<NativeTail, StateError> {
+        let mut tail = tail_bytes(layout, &[], 0);
+        edit(&mut tail);
+        native_with_tail(layout, &tail).native_tail()
+    }
+
+    #[test]
+    fn hostile_tails_fail_without_allocating() {
+        let layout = StateLayout::Sample;
+        // The picture count is an i16: negative is not a count.
+        assert_eq!(
+            hostile(layout, |t| t[..2].copy_from_slice(&(-1i16).to_le_bytes())),
+            Err(StateError::Malformed)
+        );
+        // 32767 pictures in a stream with none.
+        assert_eq!(
+            hostile(layout, |t| t[..2].copy_from_slice(&i16::MAX.to_le_bytes())),
+            Err(StateError::Truncated)
+        );
+        // A list count far past the stream.
+        assert_eq!(
+            hostile(layout, |t| t[2..6].copy_from_slice(&i32::MAX.to_le_bytes())),
+            Err(StateError::Truncated)
+        );
+        // The marker.
+        assert_eq!(hostile(layout, |t| t[6] = 0x6e), Err(StateError::Malformed));
+        // A type count far past the stream, and a negative one.
+        for count in [i32::MAX, -1] {
+            assert_eq!(
+                hostile(layout, |t| t[7..11].copy_from_slice(&count.to_le_bytes())),
+                Err(StateError::Truncated)
+            );
+        }
+        // A type that is not announced by the separator.
+        assert_eq!(
+            hostile(layout, |t| t[11..15].copy_from_slice(&5i32.to_le_bytes())),
+            Err(StateError::Malformed)
+        );
+        // The closing byte.
+        assert_eq!(
+            hostile(layout, |t| {
+                let n = t.len();
+                t[n - 2] = 1;
+            }),
+            Err(StateError::Malformed)
+        );
+    }
+
+    #[test]
+    fn hostile_database_sizes_are_malformed() {
+        let layout = StateLayout::a Wolf game;
+        let mut w = W::default();
+        w.i16(0);
+        w.i32(0);
+        w.u8(0x6f);
+        w.i32(1);
+        w.i32(-2);
+        w.i32(0);
+        w.i32(1_000_000); // fields size
+        let sized = native_with_tail(layout, &w.0).native_tail();
+        assert_eq!(sized, Err(StateError::Malformed));
+
+        let mut w = W::default();
+        w.i16(0);
+        w.i32(0);
+        w.u8(0x6f);
+        w.i32(1);
+        w.i32(-2);
+        w.i32(0);
+        w.i32(0); // no fields
+        w.i32(1_000_000); // rows
+        assert_eq!(
+            native_with_tail(layout, &w.0).native_tail(),
+            Err(StateError::Malformed)
+        );
+    }
+
+    #[test]
+    fn an_undecoded_build_has_no_tail() {
+        let mut native = native_with_tail(
+            StateLayout::Sample,
+            &tail_bytes(StateLayout::Sample, &[], 0),
+        );
+        native.header.version_magic = 0x7D;
+        assert_eq!(
+            native.native_tail(),
+            Err(StateError::UnsupportedVersion(0x7D))
+        );
+    }
+
+    #[test]
+    fn a_cdb_cell_reads_by_type_row_and_field() {
+        let native = native_with_tail(
+            StateLayout::Sample,
+            &tail_bytes(StateLayout::Sample, &[], 0),
+        );
+        let cell = |t: i32, r: i32, f: i32| 1_100_000_000 + t * 1_000_000 + r * 100 + f;
+        // Field 1 of type 0 is its first number (slot 0), field 0 its first
+        // string.
+        assert_eq!(native.get_int(cell(0, 0, 1)), Some(5));
+        assert_eq!(native.get_int(cell(0, 0, 2)), Some(99));
+        assert_eq!(native.get_string(cell(0, 0, 0)).as_deref(), Some("Wolfarl"));
+        assert_eq!(native.get_string(cell(0, 0, 3)).as_deref(), Some("Guide"));
+        assert_eq!(native.get_int(cell(1, 0, 1)), Some(12));
+        // Out of range, and the wrong kind, hold nothing.
+        for var in [cell(2, 0, 0), cell(0, 2, 1), cell(0, 0, 4), cell(0, 0, 0)] {
+            assert_eq!(native.get_int(var), None, "{var}");
+        }
+        assert_eq!(native.get_string(cell(0, 0, 1)), None);
+        assert_eq!(native.get_string(cell(5, 0, 0)), None);
+    }
+
+    #[test]
+    fn the_slot_list_reads_the_cdb_of_a_native_save() {
+        let native = native_with_tail(
+            StateLayout::Sample,
+            &tail_bytes(StateLayout::Sample, &[], 0),
+        );
+        let files = MemorySaves::new();
+        files.write("Save/SaveData01.sav", &native.to_bytes());
+        let saves = Saves::new(Rc::new(files));
+        let cell = |t: i32, r: i32, f: i32| 1_100_000_000 + t * 1_000_000 + r * 100 + f;
+        assert_eq!(saves.int(1, DEFAULT_SAVE_PATH, cell(1, 0, 1)), 12);
+        assert_eq!(saves.string(1, DEFAULT_SAVE_PATH, cell(0, 0, 0)), "Wolfarl");
+        // Out of range reads 0 and "", the map and common self variables 0.
+        assert_eq!(saves.int(1, DEFAULT_SAVE_PATH, cell(40, 0, 0)), 0);
+        assert_eq!(saves.int(1, DEFAULT_SAVE_PATH, cell(0, 9, 1)), 0);
+        assert_eq!(saves.string(1, DEFAULT_SAVE_PATH, cell(0, 0, 9)), "");
+        assert_eq!(saves.int(1, DEFAULT_SAVE_PATH, 1_100_001), 0);
+        assert_eq!(saves.int(1, DEFAULT_SAVE_PATH, 1_600_001), 0);
+        // A missing slot reads nothing.
+        assert_eq!(saves.int(2, DEFAULT_SAVE_PATH, cell(1, 0, 1)), 0);
+        // User and system database cells are not saved.
+        assert_eq!(saves.int(1, DEFAULT_SAVE_PATH, 1_000_000_001), 0);
+        assert_eq!(saves.int(1, DEFAULT_SAVE_PATH, 1_300_000_001), 0);
+    }
+
+    #[test]
+    fn a_native_save_load_carries_its_cdb_and_pictures() {
+        // The Sample golden holds no picture; the Wolf game one holds the
+        // black one.
+        for (path, types, picture_ids) in [
+            ("wolf_game/goldens/Save/SaveData01.sav", 20, Vec::new()),
+            ("mayoroba/goldens/Save/SaveData01.sav", 80, vec![5000]),
+        ] {
+            let Ok(bytes) = std::fs::read(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../.targets")
+                    .join(path),
+            ) else {
+                eprintln!("skipped: {path} is absent");
+                continue;
+            };
+            let data = SaveData::from_bytes(&bytes).unwrap();
+            assert_eq!(data.cdb.as_ref().map(Vec::len), Some(types), "{path}");
+            let ids: Vec<_> = data.pictures.iter().flatten().map(|p| p.id).collect();
+            assert_eq!(ids, picture_ids, "{path}");
+        }
+        // An engine save holds neither: the load keeps the engine's.
+        let engine = SaveData::from_bytes(&SaveData::default().to_bytes()).unwrap();
+        assert_eq!((engine.cdb, engine.pictures), (None, None));
+    }
+
+    /// The numbers the spec gives for the real saves' tails.
+    fn check_tail(path: &str, types: usize) -> Option<NativeTail> {
+        let native = target_save(path)?;
+        let tail = native
+            .native_tail()
+            .unwrap_or_else(|e| panic!("{path}: {e}"));
+        assert_eq!(tail.cdb.len(), types, "{path}");
+        // The walk ends on exactly `00 19`.
+        assert_eq!(tail.unread, 1, "{path}");
+        assert_eq!(
+            &native.state()[native.state().len() - 2..],
+            [0, 0x19],
+            "{path}"
+        );
+        let rows = |t: usize| tail.cdb[t].rows.len();
+        assert_eq!((rows(0), rows(19)), (17, 200), "{path}");
+        assert_eq!(tail.cdb[0].index_infos.len(), 59, "{path}");
+        assert_eq!(tail.cdb[6].rows[0].int_values[0], 0, "{path}");
+        Some(tail)
+    }
+
+    #[test]
+    fn the_sample_golden_tail_holds_the_cdb_and_no_pictures() {
+        let Some(tail) = check_tail("wolf_game/goldens/Save/SaveData01.sav", 20) else {
+            return;
+        };
+        assert!(tail.pictures.is_empty());
+        assert_eq!(tail.cdb[6].rows[0].int_values, [0, 12, -1, -1, -1, -1, -1]);
+        assert_eq!(
+            &tail.cdb[0].rows[0].int_values[..6],
+            [1, 99, 50, 50, 20, 20]
+        );
+        // Actor 12 (party slot 1): level 5, "Wolfarl".
+        let wolfarl = &tail.cdb[0].rows[12];
+        assert_eq!(wolfarl.int_values[0], 5);
+        assert_eq!(wolfarl.string_values[0].as_str(), "Wolfarl");
+    }
+
+    #[test]
+    fn the_owner_and_v3_golden_tails_hold_the_same_database_shape() {
+        for path in [
+            "wolf_game/Save/SaveData01.sav",
+            "wolf_game_v3/goldens/Save/SaveData01.sav",
+        ] {
+            if let Some(tail) = check_tail(path, 20) {
+                assert!(tail.pictures.is_empty(), "{path}");
+                assert_eq!(tail.cdb[6].rows[0].int_values[1], 12, "{path}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_mayoroba_golden_tail_holds_one_picture_and_80_types() {
+        let Some(tail) = check_tail("mayoroba/goldens/Save/SaveData01.sav", 80) else {
+            return;
+        };
+        let [black] = &tail.pictures[..] else {
+            panic!("{} pictures", tail.pictures.len());
+        };
+        assert_eq!(black.id, 5000);
+        assert_eq!(black.text, "Picture/COM_Black.png");
+        assert!(!black.is_text && !black.is_window);
+        assert_eq!(
+            (black.pattern, black.opacity, black.zoom, black.angle),
+            (1, 255, (100, 100), 0)
+        );
+        assert_eq!((black.position, black.z_order), ((0, 0), 0));
+        assert_eq!(black.free_transform, None);
+        assert!(!black.is_moving() && !black.halves_differ);
+        assert_eq!(tail.moving_pictures(), 0);
+    }
+
+    #[test]
+    fn the_real_saves_cdb_reads_through_the_slot_list() {
+        let Ok(bytes) = std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../.targets/wolf_game/goldens/Save/SaveData01.sav"),
+        ) else {
+            eprintln!("skipped: the Sample golden save is absent");
+            return;
+        };
+        let files = MemorySaves::new();
+        files.write("Save/SaveData01.sav", &bytes);
+        let saves = Saves::new(Rc::new(files));
+        let cell = |t: i32, r: i32, f: i32| 1_100_000_000 + t * 1_000_000 + r * 100 + f;
+        // Party slot 1 is actor 12: its level and name.
+        assert_eq!(saves.int(1, DEFAULT_SAVE_PATH, cell(6, 0, 1)), 12);
+        assert_eq!(saves.int(1, DEFAULT_SAVE_PATH, cell(0, 12, 4)), 5);
+        assert_eq!(
+            saves.string(1, DEFAULT_SAVE_PATH, cell(0, 12, 0)),
+            "Wolfarl"
+        );
     }
 }

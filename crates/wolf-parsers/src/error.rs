@@ -27,4 +27,16 @@ pub enum ParserError {
     Unsupported { file: &'static str, details: String },
 }
 
+impl ParserError {
+    /// Whether the input ended inside the structure being read, as opposed to
+    /// holding a wrong value.
+    pub fn is_truncation(&self) -> bool {
+        let ends = |error: &std::io::Error| error.kind() == std::io::ErrorKind::UnexpectedEof;
+        match self {
+            Self::Io(error) | Self::BinRead(binrw::Error::Io(error)) => ends(error),
+            _ => false,
+        }
+    }
+}
+
 pub type ParserResult<T> = Result<T, ParserError>;

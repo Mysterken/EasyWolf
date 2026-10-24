@@ -1,6 +1,6 @@
 //! The three game databases at runtime, read and written by command 250.
 
-use wolf_parsers::{DbDataEntry, DbValueIndex, WolfDatabase, WolfString};
+use wolf_parsers::{DbDataEntry, DbTypeDat, DbValueIndex, WolfDatabase, WolfString};
 
 /// Rows a variable database type can grow to on write. The Sample Game's
 /// inventory type ("┣ Owned Items") stores 10 rows while its items reach
@@ -57,6 +57,24 @@ pub struct DbAddress<'a> {
     pub field_index: i32,
 }
 
+/// Why a save's changeable database could not replace the engine's: the
+/// schemas disagree ([`Databases::restore_variable`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CdbMismatch {
+    /// The engine has no variable database.
+    NoDatabase,
+    /// The save has another number of types.
+    TypeCount { engine: usize, save: usize },
+    /// A type has another number of fields.
+    FieldCount {
+        type_index: usize,
+        engine: usize,
+        save: usize,
+    },
+    /// A field's value slot (number or string, and which) differs.
+    ValueSlot { type_index: usize, field: usize },
+}
+
 /// The user, variable and system databases, each absent when not loaded.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Databases {
@@ -84,6 +102,50 @@ impl Databases {
             system,
             variable_rows,
         }
+    }
+
+    /// Replaces the values of the variable database (CDB) with `saved`, the
+    /// records of a Game.exe save, as a load does: the save's row count wins
+    /// (a type can hold more or fewer rows than `CDataBase.dat`), and a
+    /// row keeps its name when the engine has a row there. Nothing changes
+    /// unless the save has the engine's types, each with its fields and
+    /// their value slots, and the engine has a variable database.
+    pub fn restore_variable(&mut self, saved: &[DbTypeDat]) -> Result<(), CdbMismatch> {
+        let database = self.variable.as_mut().ok_or(CdbMismatch::NoDatabase)?;
+        if database.types.len() != saved.len() {
+            return Err(CdbMismatch::TypeCount {
+                engine: database.types.len(),
+                save: saved.len(),
+            });
+        }
+        for (type_index, (engine, record)) in database.types.iter().zip(saved).enumerate() {
+            if engine.fields.len() != record.index_infos.len() {
+                return Err(CdbMismatch::FieldCount {
+                    type_index,
+                    engine: engine.fields.len(),
+                    save: record.index_infos.len(),
+                });
+            }
+            let slots = engine.fields.iter().zip(&record.index_infos);
+            for (field, (schema, &info)) in slots.enumerate() {
+                if schema.value_index != DbValueIndex::from_index_info(info) {
+                    return Err(CdbMismatch::ValueSlot { type_index, field });
+                }
+            }
+        }
+        for (engine, record) in database.types.iter_mut().zip(saved) {
+            let mut names = std::mem::take(&mut engine.data).into_iter().map(|d| d.name);
+            engine.data = record
+                .rows
+                .iter()
+                .map(|row| DbDataEntry {
+                    name: names.next().unwrap_or_default(),
+                    int_values: row.int_values.clone(),
+                    string_values: row.string_values.clone(),
+                })
+                .collect();
+        }
+        Ok(())
     }
 
     fn database(&self, kind: DbKind) -> Option<&WolfDatabase> {
@@ -506,5 +568,94 @@ mod tests {
         dbs.variable.as_mut().unwrap().types[1].data.truncate(1);
         assert!(dbs.reset_variable_type(1));
         assert_eq!((price(&dbs, 0), price(&dbs, 1)), (Some(5), Some(5)));
+    }
+
+    // ---- the save's values replace the variable database ---------------------
+
+    fn dat_type(infos: &[u32], rows: &[(&[i32], &[&str])]) -> DbTypeDat {
+        DbTypeDat {
+            fields_size: u32::try_from(infos.len()).unwrap(),
+            index_infos: infos.to_vec(),
+            rows: rows
+                .iter()
+                .map(|(ints, strings)| wolf_parsers::DbRawDataRow {
+                    int_values: ints.to_vec(),
+                    string_values: strings.iter().map(|s| WolfString::new(*s)).collect(),
+                })
+                .collect(),
+        }
+    }
+
+    /// The records of [`test_database`]'s schema, with other values and row
+    /// counts: three owned items, no item.
+    fn saved() -> Vec<DbTypeDat> {
+        vec![
+            dat_type(&[1000], &[(&[4], &[]), (&[5], &[]), (&[6], &[])]),
+            dat_type(&[2000, 1000], &[]),
+        ]
+    }
+
+    #[test]
+    fn a_save_replaces_the_values_and_the_row_counts() {
+        let mut dbs = databases();
+        dbs.variable.as_mut().unwrap().types[0].data[1].name = WolfString::new("second");
+        let user = dbs.user.clone();
+        assert_eq!(dbs.restore_variable(&saved()), Ok(()));
+        let types = &dbs.variable.as_ref().unwrap().types;
+        let owned: Vec<_> = types[0].data.iter().map(|d| d.int_values[0]).collect();
+        assert_eq!(owned, [4, 5, 6]);
+        assert!(types[1].data.is_empty());
+        // A row keeps its name while the engine has a row there.
+        assert_eq!(types[0].data[1].name.as_str(), "second");
+        assert_eq!(types[0].data[2].name.as_str(), "");
+        assert_eq!(
+            dbs.get(DbKind::Variable, &at("Owned Items", 2, "Owned Quantity")),
+            Some(DbCell::Int(6))
+        );
+        // The other databases and the reset row counts stay.
+        assert_eq!(dbs.user, user);
+        assert_eq!(dbs.variable_rows, [2, 2]);
+    }
+
+    #[test]
+    fn a_save_with_another_schema_changes_nothing() {
+        let unchanged = databases();
+        let attempt = |records: Vec<DbTypeDat>| {
+            let mut dbs = databases();
+            let result = dbs.restore_variable(&records);
+            assert_eq!(dbs, unchanged, "{result:?}");
+            result
+        };
+        let mut types = saved();
+        types.pop();
+        assert_eq!(
+            attempt(types),
+            Err(CdbMismatch::TypeCount { engine: 2, save: 1 })
+        );
+        let mut fields = saved();
+        fields[1] = dat_type(&[2000], &[]);
+        assert_eq!(
+            attempt(fields),
+            Err(CdbMismatch::FieldCount {
+                type_index: 1,
+                engine: 2,
+                save: 1
+            })
+        );
+        // The number and the string swapped places.
+        let mut slots = saved();
+        slots[1] = dat_type(&[1000, 2000], &[]);
+        assert_eq!(
+            attempt(slots),
+            Err(CdbMismatch::ValueSlot {
+                type_index: 1,
+                field: 0
+            })
+        );
+        let mut without = Databases::default();
+        assert_eq!(
+            without.restore_variable(&saved()),
+            Err(CdbMismatch::NoDatabase)
+        );
     }
 }

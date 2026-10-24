@@ -19,8 +19,8 @@ pub use common_event::{
     CommonEvent, CommonEventReturnValue, CommonEventTrigger, WolfCommonEventData,
 };
 pub use database::{
-    DbDataEntry, DbFieldSchema, DbType, DbValue, DbValueIndex, WolfDatabase, WolfDatabaseDat,
-    WolfDatabaseProject,
+    DbDataEntry, DbFieldSchema, DbRawDataRow, DbType, DbTypeDat, DbValue, DbValueIndex,
+    WolfDatabase, WolfDatabaseDat, WolfDatabaseProject,
 };
 pub use error::{ParserError, ParserResult};
 pub use game_dat::WolfGameDat;

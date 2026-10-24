@@ -499,9 +499,49 @@ pub struct Pictures {
     camera: (i32, i32),
 }
 
+/// A picture as a loaded Game.exe save puts it back: the settled state, at
+/// its target. What a save does not hold keeps a new picture's default.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestoredPicture {
+    pub id: i32,
+    pub source: PictureSource,
+    pub pattern: i32,
+    /// Position, opacity, zoom, angle and free transform corners; the color
+    /// is the default (unchanged).
+    pub look: PictureLook,
+    pub z_order: i32,
+}
+
 impl Pictures {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Makes `pictures` the whole table, as a load does: Game.exe's picture
+    /// list is the save's, so the pictures shown before, and the commands still
+    /// waiting for their delay, are gone. A restored picture is idle: no
+    /// motion, no effect.
+    pub fn replace(&mut self, pictures: impl IntoIterator<Item = RestoredPicture>) {
+        self.shown.clear();
+        self.pending.clear();
+        for restored in pictures {
+            self.shown.insert(
+                restored.id,
+                Picture {
+                    source: restored.source,
+                    anchor: Anchor::default(),
+                    blend: BlendMode::default(),
+                    divisions: (1, 1),
+                    pattern: restored.pattern,
+                    link_to_scroll: false,
+                    look: restored.look,
+                    effects: PictureEffects::default(),
+                    z_order: restored.z_order,
+                    motion: None,
+                    erasing: false,
+                },
+            );
+        }
     }
 
     /// Tells the pictures where the map camera is, in whole pixels
@@ -1838,5 +1878,41 @@ mod tests {
         let picture = pictures.get(1).unwrap();
         assert_eq!(picture.look.free_transform, None);
         assert_eq!((picture.look.x, picture.look.y), (12, 34));
+    }
+
+    #[test]
+    fn replace_makes_the_restored_pictures_the_whole_table() {
+        let mut pictures = Pictures::new();
+        pictures.apply(show(1, 5, 6));
+        pictures.apply(PictureCommand {
+            delay: 30,
+            ..show(2, 0, 0)
+        });
+        pictures.replace([RestoredPicture {
+            id: 5000,
+            source: file("Picture/COM_Black.png"),
+            pattern: 2,
+            look: PictureLook {
+                x: -3,
+                opacity: 128,
+                ..PictureLook::default()
+            },
+            z_order: 4,
+        }]);
+        assert_eq!(pictures.len(), 1);
+        let black = pictures.get(5000).unwrap();
+        assert_eq!(black.pattern, 2);
+        assert_eq!(
+            (black.look.x, black.look.opacity, black.z_order),
+            (-3, 128, 4)
+        );
+        assert!(!black.is_moving());
+        // The delayed show of the old table never runs.
+        for _ in 0..40 {
+            pictures.tick();
+        }
+        assert_eq!(pictures.len(), 1);
+        pictures.replace([]);
+        assert!(pictures.is_empty());
     }
 }
