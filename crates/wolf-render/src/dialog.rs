@@ -1457,7 +1457,7 @@ mod tests {
     use super::*;
     use crate::test_support::{bitmap_fonts as bitmap, vector_fonts};
     use pretty_assertions::assert_eq;
-    use wolf_core::system_info::{FontMode, LineSpacing};
+    use wolf_core::system_info::LineSpacing;
     use wolf_core::text_codes::expand;
 
     const GREEN: Color = Color::rgb(0, 200, 0);
@@ -2688,16 +2688,14 @@ mod tests {
 
     #[test]
     fn choice_rows_are_the_separation_times_half_the_draw_multiplier_apart() {
-        // Section 10.1: byte 12 (system variable 159) in choice mode, `trunc(e0
-        // * separation / 2)`; retro halves `e0`: a Wolf game's 9 is 4 logical
+        // Section 10.1: byte 12 (system variable 159) in choice mode. Screen
+        // branch `trunc(e0 * separation / 2)`; legacy branch the separation
+        // scaled by the tile first: a Wolf game's 9 at tile 16 is 4 logical
         // pixels, so rows 16 apart where `12 + 9` was 21.
         let names = options(&["Start", "Continue", "Quit"]);
-        let pitch = |rule: LineSpacing, separation, scale: u32, retro: bool| {
+        let pitch = |rule: LineSpacing, separation, scale: u32| {
             let mut fonts = vector_fonts();
             fonts.set_line_spacing(rule);
-            if retro {
-                fonts.set_font_mode(FontMode::Retro);
-            }
             let placement = ChoicePlacement {
                 separation,
                 ..SAMPLE_PLACEMENT
@@ -2707,23 +2705,30 @@ mod tests {
                 ChoiceLayout::scaled(&fonts, (640, 480), &names, 0, placement, scale).unwrap();
             layout.row_pitch - to_i32(layout.text_height)
         };
-        let game_dat = LineSpacing::GameDat { enabled: true };
+        let screen = LineSpacing::GameDat {
+            tile: 16,
+            legacy: false,
+        };
+        let legacy = LineSpacing::GameDat {
+            tile: 16,
+            legacy: true,
+        };
         // The Sample Game at 2x: 5 -> 10, as before.
-        assert_eq!(pitch(game_dat, 5, 2, false), 10);
-        assert_eq!(pitch(game_dat, 9, 1, false), 9);
-        assert_eq!(pitch(game_dat, 9, 1, true), 4, "a Wolf game");
-        let off = LineSpacing::GameDat { enabled: false };
-        assert_eq!(pitch(off, 5, 2, false), 0);
-        // a v2.x Wolf game, v2.24: the constant, whatever the mode.
-        assert_eq!(pitch(LineSpacing::Fixed, 9, 1, false), 9);
-        assert_eq!(pitch(LineSpacing::Fixed, 9, 1, true), 9);
+        assert_eq!(pitch(screen, 5, 2), 10);
+        assert_eq!(pitch(screen, 9, 1), 9);
+        assert_eq!(pitch(legacy, 9, 1), 4, "a Wolf game");
+        // a v2.x Wolf game, v2.24: the constant.
+        assert_eq!(pitch(LineSpacing::Fixed, 9, 1), 9);
     }
 
     #[test]
     fn message_lines_are_a_font_and_the_spacing_apart() {
         let mut fonts = vector_fonts().with_base_size(12);
         assert_eq!(line_height_scaled(&fonts, 2), 24 + 2 * 2, "the constant");
-        fonts.set_line_spacing(LineSpacing::GameDat { enabled: true });
+        fonts.set_line_spacing(LineSpacing::GameDat {
+            tile: 16,
+            legacy: false,
+        });
         fonts.set_message_spacing(3);
         assert_eq!(line_height_scaled(&fonts, 2), 24 + 6, "Sample: pitch 30");
     }

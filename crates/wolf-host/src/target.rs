@@ -2,23 +2,41 @@
 //! Behaviour that differs by game and that the game's files do not say.
 //!
 //! Game.exe reads some choices from runtime cells that no `Game.dat` byte
-//! gives: a Wolf game's settings byte 35 is 1 in the file and 0 at runtime, and why is not confirmed, so the games measured are listed here.
+//! gives: a Wolf game's settings byte 35 is 1 in the file and 0 at runtime, and what writes the cell is not confirmed, so the games measured
+//! are listed here, one flag each.
 
-use wolf_render::PictureOrder;
+/// What a game's executable does that its `Game.dat` does not say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Target {
+    /// The executable runs its legacy window branch (runtime settings cell
+    /// 35 is 0): the line spacing scaled by the tile size, the window
+    /// defaults from the tile size, and the pictures drawn in the legacy
+    /// order (negative IDs inside the scene, positive ones around the
+    /// windows). Else the screen branch, with every picture over
+    /// the scene.
+    pub legacy_windows: bool,
+}
 
-/// The titles (`Game.dat`) of the games measured to draw pictures in the
-/// legacy order: negative IDs inside the scene, positive ones around the
-/// windows. The Sample Game, its v3 build and a v2.x Wolf game are not
-/// measured, and keep every picture over the scene.
-const LEGACY_PICTURE_ORDER: [&str; 1] = ["迷宮郷まよろば"];
+/// The screen branch: the Sample Game, its v3 build, a v2.x Wolf game and v2.24
+/// (measured or not, nothing shows them in the legacy one).
+const SCREEN: Target = Target {
+    legacy_windows: false,
+};
 
-/// The picture order of the game titled `title`.
-pub fn picture_order_for(title: &str) -> PictureOrder {
-    if LEGACY_PICTURE_ORDER.contains(&title) {
-        PictureOrder::Legacy
-    } else {
-        PictureOrder::AfterScene
-    }
+/// The games measured to run the legacy branch, by `Game.dat` title.
+const TARGETS: [(&str, Target); 1] = [(
+    "迷宮郷まよろば",
+    Target {
+        legacy_windows: true,
+    },
+)];
+
+/// The target of the game titled `title`.
+pub fn target_for(title: &str) -> Target {
+    TARGETS
+        .iter()
+        .find(|(known, _)| *known == title)
+        .map_or(SCREEN, |&(_, target)| target)
 }
 
 #[cfg(test)]
@@ -26,12 +44,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mayoroba_draws_pictures_in_the_legacy_order() {
-        assert_eq!(picture_order_for("迷宮郷まよろば"), PictureOrder::Legacy);
+    fn mayoroba_runs_the_legacy_branch() {
+        assert!(target_for("迷宮郷まよろば").legacy_windows);
     }
 
     #[test]
-    fn the_other_games_keep_every_picture_over_the_scene() {
+    fn the_other_games_run_the_screen_branch() {
         for title in [
             "Wolfarl's Sample Game",
             "ウルファールのサンプルゲーム",
@@ -39,11 +57,7 @@ mod tests {
             "New Game",
             "",
         ] {
-            assert_eq!(
-                picture_order_for(title),
-                PictureOrder::AfterScene,
-                "{title}"
-            );
+            assert!(!target_for(title).legacy_windows, "{title}");
         }
     }
 }
