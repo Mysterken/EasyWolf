@@ -48,6 +48,7 @@
 //! the default font is as large as its base.
 
 use wolf_core::message::Reveal;
+use wolf_core::system_info::FontMode;
 use wolf_core::text_codes::{Align, ExpandedText, FormatCode, InlineImage, LayoutCode, TextSpan};
 
 use crate::font_engine::{FONT_SLOTS, FontEngine, MAX_BORDER_WIDTH};
@@ -80,7 +81,8 @@ pub struct GlyphStyle {
     pub shadow: bool,
     /// The shadow's color, as [`Self::border_color`] (`\cS`).
     pub shadow_color: i32,
-    /// Smooth edges (`\A+`, the default) or not (`\A-`).
+    /// Smooth edges (`\A+`, the default) or not (`\A-`; the default of the
+    /// 1-bit font mode).
     pub smooth: bool,
 }
 
@@ -93,7 +95,8 @@ impl GlyphStyle {
             border_color: -1,
             shadow: fonts.text_shadow(),
             shadow_color: -1,
-            smooth: true,
+            // Retro text is 1-bit on the logical layer, which only picture text is drawn on.
+            smooth: fonts.font_mode() != FontMode::OneBit,
         }
     }
 }

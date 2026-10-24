@@ -312,9 +312,11 @@ impl EngineHost {
             game_step_unit: loaded.system_info.step_unit(),
             frozen_frame: None,
             transition_images: HashMap::new(),
-            fonts: Rc::new(RefCell::new(
-                FontEngine::new().with_base_size(loaded.fonts.base_size),
-            )),
+            fonts: Rc::new(RefCell::new({
+                let mut fonts = FontEngine::new().with_base_size(loaded.fonts.base_size);
+                fonts.set_font_mode(loaded.system_info.font_mode);
+                fonts
+            })),
             ui_scale: 1,
             presentation: FrameBuffer::new(0, 0),
             font_names: loaded.fonts.names,

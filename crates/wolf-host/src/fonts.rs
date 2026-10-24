@@ -21,11 +21,14 @@ use crate::files::GameFiles;
 const FONT_EXTENSIONS: [&str; 3] = ["ttf", "otf", "ttc"];
 
 /// The weight of the primary font: system variable 125 defaults to 5, which
-/// GDI matches as `lfWeight` 500 and so to the Semibold face of a family that
-/// has one (`seguisb.ttf`). The Japanese fallbacks stay Regular: GDI
+/// `DxLib` passes to GDI as `lfWeight` 500 (`Thick * 100`).
+/// GDI takes the face of the family closest to it, the heavier on a tie: the
+/// Semibold face of a family that has one (`seguisb.ttf`, 600 and 400 are both
+/// 100 away), the Regular face of a family with only Regular and Bold
+/// (Meiryo, 400 against 700). The Japanese fallbacks stay Regular: GDI
 /// font linking of Segoe UI points to `YuGothR.ttc` and `meiryo.ttc`, whose
 /// Regular faces are narrower than Yu Gothic UI Semibold.
-pub const DEFAULT_UI_FONT_WEIGHT: fontdb::Weight = fontdb::Weight::SEMIBOLD;
+pub const DEFAULT_UI_FONT_WEIGHT: fontdb::Weight = fontdb::Weight(500);
 
 /// Families tried for the primary font when the game's is nowhere, the
 /// ones that also draw Japanese first (provisional: what Game.exe shows
@@ -281,6 +284,9 @@ impl FontLibrary {
                     face.style != fontdb::Style::Normal,
                     face.stretch != fontdb::Stretch::Normal,
                     face.weight.0.abs_diff(weight.0),
+                    // A tie goes to the heavier face, as GDI's matcher does (Segoe UI at
+                    // 500: Regular and Semibold are both 100 away, Semibold is drawn).
+                    std::cmp::Reverse(face.weight.0),
                 )
             })?;
         let name = face.families.first().map(|(name, _)| name.clone())?;
@@ -875,6 +881,30 @@ mod tests {
         );
         assert_eq!(engine.text_width(0, line, 24), width(&semibold));
         assert_ne!(width(&semibold), width(&regular));
+    }
+
+    #[test]
+    fn the_primary_weight_is_what_gdi_matches_for_lf_weight_500() {
+        // SysVar 125 = 5 is `lfWeight` 500: 100 from both Segoe UI's Regular and
+        // Semibold (the heavier wins the tie), but 100 from Meiryo's Regular and 200
+        // from its Bold.
+        let system = FontLibrary::system();
+        let same = |a: &FontFace, b: &FontFace| (&a.bytes, a.index) == (&b.bytes, b.index);
+        if let (Some(regular), Some(weighted)) = (
+            system.find("Meiryo"),
+            system.find_with_weight("Meiryo", DEFAULT_UI_FONT_WEIGHT),
+        ) {
+            assert!(same(&regular, &weighted), "Meiryo stays Regular");
+        }
+        if let (Some(regular), Some(weighted)) = (
+            system.find("Segoe UI"),
+            system.find_with_weight("Segoe UI", DEFAULT_UI_FONT_WEIGHT),
+        ) && system
+            .find_with_weight("Segoe UI", fontdb::Weight::SEMIBOLD)
+            .is_some_and(|semibold| !same(&regular, &semibold))
+        {
+            assert!(!same(&regular, &weighted), "Segoe UI takes Semibold");
+        }
     }
 
     #[test]
