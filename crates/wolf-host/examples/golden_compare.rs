@@ -7,6 +7,7 @@
 //! cargo run -p wolf-host --example golden_compare -- [--target sample|mf|v3|mayoroba]...
 //!     [--script FILE] [--goldens DIR] [--print-plan] [--tick-sweep NAME:FIRST:LAST]
 //!     [--shift-clusters NAME[,NAME]] [--strict] [--json PATH] [--against PATH]
+//!     [--trace-message FIRST:LAST:EVERY]
 //! ```
 //!
 //! Every checkpoint is scored by similarity (section 6;
@@ -35,6 +36,18 @@
 //! agreement of the last second, whose engine frames are rendered `MOTION_MS` of ticks before the
 //! search window so that none is skipped. `worst_tile` (the share of a 32 x 32 tile's judged pixels that still differ) is
 //! measured for every checkpoint; no verdict reads it.
+//!
+//! The native burst ends at the request and the script's next tap follows it at once, so the engine
+//! frames after the plan tick must come from the state at the request, not from the tap's. A
+//! checkpoint with a burst, whose next ops are taps and then a wait of more than `S` ticks, takes
+//! the ticks up to `T_c` from the main replay and those after from a shadow replay that holds
+//! those taps for `S` ticks (the wait gives the ticks back, so later checkpoints keep their plan
+//! ticks). Without it, the empty window of the next message, one tick after the tap, outscored the
+//! engine's own text.
+//!
+//! `--trace-message FIRST:LAST:EVERY` prints the shown message, the interpreter and the bright
+//! pixels of the lower rows at those script ticks (`TRACE_MESSAGE_PNG=DIR` also saves the frames);
+//! `TRACE_WINDOW_SCORES=1` prints the similarity of every distinct engine frame of a burst window.
 //!
 //! `--json PATH` writes the results; `--against PATH` reads such a file and fails when a
 //! checkpoint's similarity dropped by more than 0.5 point from it.
@@ -509,6 +522,60 @@ fn plan_rows(script: &Script) -> Vec<(u32, String)> {
     rows
 }
 
+/// The ticks a wait must keep after the checkpoint's input is held: a wait this long (more than
+/// the slack) can give the held ticks back.
+const HOLD_WAIT_MARGIN: u32 = 20;
+
+/// The input a checkpoint's native burst never saw: the frames the engine renders after the plan
+/// tick (up to `slack` of them) must come from the state at the request, but the script's next
+/// tap already runs there. A checkpoint with a burst whose next ops are taps, then a wait longer
+/// than `slack` plus [`HOLD_WAIT_MARGIN`] ticks, holds the taps for `slack` ticks; that wait gives
+/// the ticks back, so every later checkpoint stays on its plan tick.
+///
+/// Returns the checkpoint ops (indices into `script.steps`) that hold, and the ticks each wait
+/// op gives back.
+fn input_holds(
+    script: &Script,
+    has_burst: impl Fn(&str) -> bool,
+    slack: u32,
+) -> (BTreeSet<usize>, std::collections::BTreeMap<usize, u32>) {
+    let (mut holds, mut gives) = (BTreeSet::new(), std::collections::BTreeMap::new());
+    let mut clock = WaitClock::new(script.ups_milli);
+    for (index, op) in script.steps.iter().enumerate() {
+        match op {
+            Op::Wait(ms) => {
+                clock.wait(*ms);
+            }
+            Op::Tap(_, hold) => {
+                clock.wait(*hold);
+            }
+            Op::Checkpoint(spec) => {
+                clock.wait(script.checkpoint_ms());
+                if !has_burst(&spec.name) {
+                    continue;
+                }
+                let mut ahead = clock;
+                let mut next = index + 1;
+                while let Some(Op::Tap(_, hold)) = script.steps.get(next) {
+                    ahead.wait(*hold);
+                    next += 1;
+                }
+                if next == index + 1 {
+                    continue;
+                }
+                if let Some(Op::Wait(ms)) = script.steps.get(next)
+                    && ahead.wait(*ms) >= slack.saturating_add(HOLD_WAIT_MARGIN)
+                {
+                    holds.insert(index);
+                    gives.insert(next, slack);
+                }
+            }
+            Op::Oracle(_) | Op::KeyDown(_) | Op::KeyUp(_) => {}
+        }
+    }
+    (holds, gives)
+}
+
 /// The plan tick of every checkpoint, in script order (what [`plan_rows`] prints for them).
 fn checkpoint_ticks(script: &Script) -> Vec<u64> {
     let mut ticks = Vec::new();
@@ -581,6 +648,9 @@ struct Options {
     /// (negative: earlier, taken off the wait before it), then steps through `last`, diffing
     /// each frame against the golden, and stops the replay there.
     tick_sweep: Option<(String, i32, i32)>,
+    /// `(first, last, every)`: prints the message, interpreter and ink state at these script
+    /// ticks (diagnosing a missing message text).
+    trace_message: Option<(u64, u64, u64)>,
     /// How picture text is rasterised on the logical layer (`vector[:THRESHOLD]` or
     /// `strike[:EXTRA_PITCH[:ADVANCE_FROM_PPEM[:THRESHOLD]]]`); the engine's default when absent.
     picture_text: Option<wolf_render::PictureText>,
@@ -652,6 +722,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         idle_event: None,
         idle_sweep: None,
         tick_sweep: None,
+        trace_message: None,
         picture_text: None,
     };
     let mut args = args.iter();
@@ -724,6 +795,14 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
             }
             "--idle-sweep" => options.idle_sweep = Some(value("--idle-sweep")?),
             "--tick-sweep" => options.tick_sweep = Some(parse_tick_sweep(&value("--tick-sweep")?)?),
+            "--trace-message" => {
+                let text = value("--trace-message")?;
+                let numbers: Vec<u64> = text.split(':').filter_map(|n| n.parse().ok()).collect();
+                let &[first, last, every] = numbers.as_slice() else {
+                    return Err(format!("--trace-message: {text:?} is not FIRST:LAST:EVERY"));
+                };
+                options.trace_message = Some((first, last, every.max(1)));
+            }
             "--picture-text" => {
                 options.picture_text = Some(parse_picture_text(&value("--picture-text")?)?);
             }
@@ -1505,6 +1584,9 @@ struct Window {
     class: SceneClass,
     /// The time the scene must have been unchanged for the checkpoint not to be `unsettled`.
     settle_ms: u32,
+    /// The checkpoint's input is held: the main pass renders `lo..=t_c`, the shadow pass the
+    /// ticks after (`input_holds`).
+    held: bool,
     info: BurstInfo,
     /// Every rendered tick of `lo..=hi`: the motion check reads them.
     frames: DistinctFrames,
@@ -1523,7 +1605,20 @@ struct Collector {
 
 impl Collector {
     /// The windows of the checkpoints of `script` whose native side under `native_root` has a burst.
+    #[cfg(test)]
     fn plan(script: &Script, goldens: &Path, native_root: &Path, slack: u32) -> Self {
+        Self::plan_held(script, goldens, native_root, slack, &BTreeSet::new())
+    }
+
+    /// [`Self::plan`] with the checkpoints named in `held` taking their frames after the plan tick
+    /// from the shadow pass.
+    fn plan_held(
+        script: &Script,
+        goldens: &Path,
+        native_root: &Path,
+        slack: u32,
+        held: &BTreeSet<String>,
+    ) -> Self {
         let ticks = checkpoint_ticks(script);
         let specs = script.steps.iter().filter_map(|op| match op {
             Op::Checkpoint(spec) => Some(spec),
@@ -1554,6 +1649,7 @@ impl Collector {
                         slack,
                         class: spec.class,
                         settle_ms: script.settle_ms_of(spec),
+                        held: held.contains(&spec.name),
                         info,
                         frames: DistinctFrames::default(),
                         searched: DistinctFrames::default(),
@@ -1583,7 +1679,7 @@ impl Collector {
     fn record(&mut self, tick: u64, frame: &std::sync::Arc<image::RgbaImage>) {
         let hash = frame_hash(frame);
         for window in &mut self.windows {
-            if (window.lo..=window.hi).contains(&tick) {
+            if (window.lo..=window.hi).contains(&tick) && !(window.held && tick > window.t_c) {
                 window
                     .frames
                     .push_hashed(hash, std::sync::Arc::clone(frame), tick);
@@ -1596,10 +1692,37 @@ impl Collector {
         }
         let (closing, open): (Vec<_>, Vec<_>) = std::mem::take(&mut self.windows)
             .into_iter()
-            .partition(|w| w.hi == tick);
+            .partition(|w| w.hi == tick && !w.held);
         self.windows = open;
         for window in closing {
             self.close(window);
+        }
+    }
+
+    /// The shadow pass wants the engine frame of `tick`: the ticks after the plan tick of a held window.
+    fn wants_after(&self, tick: u64) -> bool {
+        self.windows
+            .iter()
+            .any(|w| w.held && (w.t_c + 1..=w.hi).contains(&tick))
+    }
+
+    /// The last tick the shadow pass has to run to.
+    fn last_held_tick(&self) -> Option<u64> {
+        self.windows.iter().filter(|w| w.held).map(|w| w.hi).max()
+    }
+
+    /// Adds the shadow pass's engine frame of `tick` to the held windows it falls after the plan tick of.
+    fn record_after(&mut self, tick: u64, frame: &std::sync::Arc<image::RgbaImage>) {
+        let hash = frame_hash(frame);
+        for window in &mut self.windows {
+            if window.held && (window.t_c + 1..=window.hi).contains(&tick) {
+                window
+                    .frames
+                    .push_hashed(hash, std::sync::Arc::clone(frame), tick);
+                window
+                    .searched
+                    .push_hashed(hash, std::sync::Arc::clone(frame), tick);
+            }
         }
     }
 
@@ -1675,6 +1798,32 @@ impl Collector {
                 "{name}: the engine frame and the burst differ in size"
             ));
         }
+        if std::env::var_os("TRACE_WINDOW_SCORES").is_some() {
+            for (index, ticks) in window.searched.labels.iter().enumerate() {
+                if let Ok((score, _)) =
+                    score_with(&window.searched.images[index], &native_frame, &volatile)
+                {
+                    let image = &window.searched.images[index];
+                    let ink = image
+                        .enumerate_pixels()
+                        .filter(|(_, y, p)| {
+                            *y >= image.height() * 340 / 480
+                                && *y < image.height() * 445 / 480
+                                && p.0[..3].iter().min().is_some_and(|&m| m > 200)
+                        })
+                        .count();
+                    println!(
+                        "  window score {} {name}: ink {ink} ticks {}..{} similarity {:.2} exact {:.2} misses {}",
+                        self.native_root.display(),
+                        ticks.first().copied().unwrap_or(0),
+                        ticks.last().copied().unwrap_or(0),
+                        score.similarity,
+                        score.exact_similarity,
+                        score.misses
+                    );
+                }
+            }
+        }
         let best = best_pair(&judge, &window.searched, &native, window.t_c, true)
             .ok_or_else(|| format!("{name}: no pair to score"))?;
         let engine = (*window.searched.images[best.engine]).clone();
@@ -1734,6 +1883,86 @@ impl Collector {
     }
 }
 
+/// The second pass of the checkpoints whose input is held ([`input_holds`]): the script again,
+/// with each such checkpoint's taps `tick_slack` ticks late (the wait after them gives the ticks
+/// back, so the later checkpoints stay on their plan ticks), feeding the frames after the plan
+/// ticks to the held windows. The main pass renders no frame there: its taps run at the plan
+/// tick, which the native burst never saw.
+fn shadow_pass(
+    data_dir: &Path,
+    script: &Script,
+    options: &Options,
+    (holds, gives): (&BTreeSet<usize>, &std::collections::BTreeMap<usize, u32>),
+    collector: &mut Collector,
+) {
+    let Some(last) = collector.last_held_tick() else {
+        return;
+    };
+    let mut host = boot(data_dir);
+    if let Some(mode) = options.picture_text {
+        host.fonts.borrow().set_picture_text(mode);
+    }
+    host.events.world.saves = Saves::new(Rc::new(MemorySaves::new()) as Rc<dyn SaveFiles>);
+    sync_first_frame(&mut host);
+    for _ in 0..options.pre_ticks {
+        host.step();
+    }
+    let mut input = InputSnapshot::default();
+    let mut clock = WaitClock::new(script.ups_milli);
+    let mut ticks = 0u64;
+    let mut run = |host: &mut EngineHost, input: &InputSnapshot, count: u32, ticks: &mut u64| {
+        for _ in 0..count {
+            host.input = *input;
+            host.step();
+            *ticks += 1;
+            if collector.wants_after(*ticks) {
+                host.render();
+                let frame = std::sync::Arc::new(frame_image(host.presentation()));
+                collector.record_after(*ticks, &frame);
+            }
+        }
+    };
+    for (index, op) in script.steps.iter().enumerate() {
+        if ticks >= last {
+            break;
+        }
+        match op {
+            Op::Wait(ms) => {
+                let count = clock.wait(*ms);
+                run(
+                    &mut host,
+                    &input,
+                    count.saturating_sub(gives.get(&index).copied().unwrap_or(0)),
+                    &mut ticks,
+                );
+            }
+            Op::KeyDown(key) => {
+                let _ = set_key(&mut input, key, true);
+            }
+            Op::KeyUp(key) => {
+                let _ = set_key(&mut input, key, false);
+            }
+            Op::Tap(key, hold) => {
+                let _ = set_key(&mut input, key, true);
+                run(&mut host, &input, clock.wait(*hold), &mut ticks);
+                let _ = set_key(&mut input, key, false);
+            }
+            Op::Checkpoint(_) => {
+                run(
+                    &mut host,
+                    &input,
+                    clock.wait(script.checkpoint_ms()),
+                    &mut ticks,
+                );
+                if holds.contains(&index) {
+                    run(&mut host, &input, options.tick_slack, &mut ticks);
+                }
+            }
+            Op::Oracle(_) => {}
+        }
+    }
+}
+
 fn replay(
     data_dir: &Path,
     goldens: &Path,
@@ -1761,13 +1990,39 @@ fn replay(
     let list_pictures = options.pictures;
     let trace_map = options.trace_map;
     let trace_every = options.trace_every;
+    let trace_message = options.trace_message;
     let mut ticks = 0u64;
     let mut clock = WaitClock::new(script.ups_milli);
     let sweeping = options.tick_sweep.is_some() || options.idle_sweep.is_some();
+    // The checkpoints whose frames after the plan tick come from the shadow pass.
+    let (holds, gives) = input_holds(
+        script,
+        |name| read_burst_info(native_root, name).is_some(),
+        options.tick_slack,
+    );
+    let held_names: BTreeSet<String> = if sweeping {
+        BTreeSet::new()
+    } else {
+        script
+            .steps
+            .iter()
+            .enumerate()
+            .filter_map(|(index, op)| match op {
+                Op::Checkpoint(spec) if holds.contains(&index) => Some(spec.name.clone()),
+                _ => None,
+            })
+            .collect()
+    };
     let collector = std::cell::RefCell::new(if sweeping {
         Collector::none()
     } else {
-        Collector::plan(script, goldens, native_root, options.tick_slack)
+        Collector::plan_held(
+            script,
+            goldens,
+            native_root,
+            options.tick_slack,
+            &held_names,
+        )
     });
     // The frame of a tick some burst window covers, drawn after the tick's step.
     let collect = |host: &mut EngineHost, tick: u64| {
@@ -1787,6 +2042,12 @@ fn replay(
             host.step();
             *ticks += 1;
             collect(host, *ticks);
+            if let Some((first, last, every)) = trace_message
+                && (first..=last).contains(ticks)
+                && (*ticks - first).is_multiple_of(every)
+            {
+                trace_message_state(host, *ticks);
+            }
             if host.events.map_id != map_watch.get().0 {
                 if trace_map == Some(map_watch.get().0) {
                     trace_map_state(host, *ticks - map_watch.get().1, "left the map");
@@ -2005,6 +2266,9 @@ fn replay(
         }
     }
     let mut collector = collector.into_inner();
+    if !held_names.is_empty() {
+        shadow_pass(data_dir, script, options, (&holds, &gives), &mut collector);
+    }
     collector.finish();
     Ok(Replay {
         oracle_steps,
@@ -2620,6 +2884,62 @@ fn print_plans(options: &Options) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// One `--trace-message` line: the shown message, the interpreter, and the bright pixels
+/// (`min(r, g, b) > 200`) of the frame in the message rows, drawn with and without the pictures
+/// drawn after the windows.
+fn trace_message_state(host: &mut EngineHost, tick: u64) {
+    let before = frame_image(host.presentation())
+        .pixels()
+        .filter(|p| p.0[..3].iter().min().is_some_and(|&m| m > 200))
+        .count();
+    println!("  frame before this render ink(all) {before}");
+    host.render();
+    let first = frame_image(host.presentation())
+        .pixels()
+        .filter(|p| p.0[..3].iter().min().is_some_and(|&m| m > 200))
+        .count();
+    println!("  first render ink(all) {first}");
+    host.render();
+    let frame = frame_image(host.presentation());
+    if let Ok(dir) = std::env::var("TRACE_MESSAGE_PNG") {
+        let _ = frame.save(format!("{dir}/msg_{tick}.png"));
+    }
+    let ink = frame
+        .rows()
+        .skip(frame.height() as usize * 340 / 480)
+        .map(|row| {
+            row.filter(|p| p.0[..3].iter().min().is_some_and(|&m| m > 200))
+                .count()
+        })
+        .sum::<usize>();
+    let message = match host.events.shown_message() {
+        None => "none".to_owned(),
+        Some(message) => format!(
+            "{:?} reveal {:?} complete {} origin {:?}",
+            message.text,
+            message.reveal(),
+            message.is_complete(),
+            (
+                host.events
+                    .world
+                    .variables
+                    .system_var(wolf_core::system_info::SYSTEM_MESSAGE_WINDOW_X),
+                host.events
+                    .world
+                    .variables
+                    .system_var(wolf_core::system_info::SYSTEM_MESSAGE_WINDOW_Y)
+            )
+        ),
+    };
+    println!(
+        "  msg tick {tick}: {message}; running {} key-wait {} choices {} busy {}; ink(y>=340/480) {ink}",
+        host.events.interpreter.is_running(),
+        host.events.interpreter.is_waiting_for_key(),
+        host.events.interpreter.choices().is_some(),
+        host.events.is_busy(),
+    );
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let options = match parse_options(&args) {
@@ -3071,6 +3391,48 @@ mod tests {
             .collect();
         assert_eq!(checkpoint_ticks(&script), from_rows);
         assert_eq!(from_rows.len(), 2);
+    }
+
+    #[test]
+    fn a_checkpoints_taps_are_held_when_the_wait_after_them_can_give_the_slack_back() {
+        // 45 updates a second: 2500 ms is 112 ticks, 400 ms is 18, 3000 ms is 135.
+        let script = script_of(
+            "native_ups = 45.0\ntap_hold_ms = 100\n\
+             [[step]]\ncheckpoint = \"a\"\n[[step]]\ntap = \"z\"\n[[step]]\nwait_ms = 2500\n\
+             [[step]]\ncheckpoint = \"b\"\n[[step]]\ntap = \"down\"\n[[step]]\nwait_ms = 400\n\
+             [[step]]\ncheckpoint = \"c\"\n[[step]]\nkey_down = \"down\"\n[[step]]\nwait_ms = 3000\n\
+             [[step]]\ncheckpoint = \"d\"\n[[step]]\ntap = \"z\"\n[[step]]\nwait_ms = 3000\n",
+        );
+        let (holds, gives) = input_holds(&script, |name| name != "d", 45);
+        // `a`: held, its wait (op 2) gives 45 ticks back. `b`: the wait is too short. `c`: a key
+        // goes down, not a tap. `d` has no burst.
+        assert_eq!(holds.into_iter().collect::<Vec<_>>(), [0]);
+        assert_eq!(gives.into_iter().collect::<Vec<_>>(), [(2, 45)]);
+    }
+
+    #[test]
+    fn a_held_window_takes_the_main_passs_frames_up_to_the_plan_tick_and_the_shadow_passs_after() {
+        let scratch = Scratch::new("held");
+        write_burst(&scratch.0, "a", &[1, 2], None, 3000);
+        let script = script_of(
+            "native_ups = 45.0\n[[step]]\nwait_ms = 1000\n[[step]]\ncheckpoint = \"a\"\n",
+        );
+        let held: BTreeSet<String> = ["a".to_owned()].into();
+        let mut collector = Collector::plan_held(&script, &scratch.0, &scratch.0, 5, &held);
+        let (t_c, hi) = (collector.windows[0].t_c, collector.windows[0].hi);
+        assert!(collector.wants(t_c) && collector.wants(hi));
+        assert!(!collector.wants_after(t_c) && collector.wants_after(t_c + 1));
+        let frame = std::sync::Arc::new(marked(1));
+        // The main pass's frames after the plan tick are dropped, and its last tick does not close
+        // the window: the shadow pass's frames still have to come.
+        collector.record(t_c, &frame);
+        collector.record(t_c + 1, &frame);
+        collector.record(hi, &frame);
+        assert_eq!(collector.windows.len(), 1);
+        assert_eq!(collector.windows[0].searched.pushed(), 1);
+        collector.record_after(t_c + 1, &std::sync::Arc::new(marked(2)));
+        assert_eq!(collector.windows[0].searched.pushed(), 2);
+        assert_eq!(collector.last_held_tick(), Some(hi));
     }
 
     #[test]
