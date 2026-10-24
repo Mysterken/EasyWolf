@@ -192,6 +192,18 @@ fn tile_scaled(units: i32, tile: i32) -> i32 {
 /// The tile size the legacy line spacing scales by at most.
 const LEGACY_TILE_CAP: i32 = 32;
 
+/// The largest game drawn enlarged: `Game.exe` blits a scene of up to 320 x
+/// 240 2x to its 640 x 480 back buffer, where the host's
+/// `use_high_res_ui` draws it likewise.
+const ENLARGED_SCREEN_WIDTH: i32 = 320;
+const ENLARGED_SCREEN_HEIGHT: i32 = 240;
+/// The scale such a game's world is drawn at (tiles of 16 px at 2x).
+const ENLARGED_DRAW_MULTIPLIER: i64 = 2;
+/// The legacy window branch's margin and choice center height before the
+/// division by the draw multiplier.
+const LEGACY_WINDOW_MARGIN: i64 = 14;
+const LEGACY_CHOICE_CENTER_Y: i64 = 170;
+
 /// Where the gap between text lines comes from.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum LineSpacing {
@@ -473,6 +485,21 @@ impl SystemInfo {
         self
     }
 
+    /// The scale the legacy window branch divides by (at draw
+    /// time, `golden_findings_round3b.md` sections 4 and 7): the one the
+    /// engine draws the game's world at, 2 for a game of up to 320 x 240,
+    /// else [`Self::resolution_multiplier`]. Not variable 119, which stays 1
+    /// in a small game; what sets is not confirmed.
+    pub fn draw_multiplier(&self) -> i64 {
+        if self.screen_width <= ENLARGED_SCREEN_WIDTH
+            && self.screen_height <= ENLARGED_SCREEN_HEIGHT
+        {
+            ENLARGED_DRAW_MULTIPLIER
+        } else {
+            i64::from(self.resolution_multiplier.max(1))
+        }
+    }
+
     /// How far the game's characters step: [`Self::movement_unit`] read
     /// as Game.exe reads settings byte 8 (`1 + (byte == 1)`).
     pub fn step_unit(&self) -> StepUnit {
@@ -570,7 +597,7 @@ impl SystemInfo {
     /// | 8 base font size | `width >= 800`: 28, `>= 640`: 22, else 12 | same |
     /// | 9 message speed | 120 | 120 |
     /// | 14 show choice window | 1 | 1 |
-    /// | 26 / 27 choice margins | `min(width, height) / 30` | `14` |
+    /// | 26 / 27 choice margins | `min(width, height) / 30` | `14 / draw multiplier` ([`Self::draw_multiplier`]) |
     /// | 125 font thickness | 5 | 5 |
     ///
     /// Below version 2.30 the margins are -999. The Sample Game starts
@@ -589,7 +616,11 @@ impl SystemInfo {
         } else {
             #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
             let icon_y = (tile as f64 * 4.3) as i64;
-            (10 * tile, icon_y, 14 / m)
+            (
+                10 * tile,
+                icon_y,
+                LEGACY_WINDOW_MARGIN / self.draw_multiplier(),
+            )
         };
         let margin = if self.adjusted_version >= CHOICE_MARGIN_VERSION {
             margin
@@ -643,8 +674,8 @@ impl SystemInfo {
 
     /// The point an automatically placed choice window's text is centered
     /// on (system variables 3 / 4 at -1): `(width / 2, height /
-    /// 5)` when screen-relative, else `(10 × tile, 170)` (the height part
-    /// divided by the multiplier). The Sample Game's is (160, 48).
+    /// 5)` when screen-relative, else `(10 × tile, 170 / draw multiplier)`
+    /// ([`Self::draw_multiplier`]). The Sample Game's is (160, 48).
     pub fn choice_center(&self) -> (i32, i32) {
         let m = i64::from(self.resolution_multiplier.max(1));
         let (width, height) = (
@@ -654,7 +685,10 @@ impl SystemInfo {
         let (x, y) = if !self.legacy_windows {
             (width / 2 / m, height / 5 / m)
         } else {
-            (10 * i64::from(self.tile_size), 170 / m)
+            (
+                10 * i64::from(self.tile_size),
+                LEGACY_CHOICE_CENTER_Y / self.draw_multiplier(),
+            )
         };
         let int = |value: i64| i32::try_from(value).unwrap_or(0);
         (int(x), int(y))
@@ -1043,18 +1077,52 @@ mod tests {
         let screen = SystemInfo::from_game_dat(&game);
         assert_eq!(screen.choice_center(), (160, 48));
         let info = screen.with_legacy_windows(true);
-        assert_eq!(info.choice_center(), (160, 170));
+        assert_eq!(info.choice_center(), (160, 85));
         assert_eq!(info.window_defaults()[4..6], [(5, 160), (6, 68)]);
         // The file's byte 0 changes nothing.
         game.settings_bytes[35] = 0;
         assert_eq!(SystemInfo::from_game_dat(&game).choice_center(), (160, 48));
-        // The height part is divided by the multiplier: 85 logical, 170 at
-        // presentation scale 2 (`ChoicePlacement::scaled`).
-        let doubled = SystemInfo {
-            resolution_multiplier: 2,
+        // The height part is divided by the draw multiplier, not variable
+        // 119: 85 logical for a game of up to 320 x 240 (drawn at 2x), 170
+        // for a larger one at multiplier 1.
+        assert_eq!(info.draw_multiplier(), 2);
+        assert_eq!(info.resolution_multiplier, 1);
+        assert_eq!(info.choice_center().1, 85);
+        let larger = SystemInfo {
+            screen_width: 640,
+            screen_height: 480,
             ..info
         };
-        assert_eq!(doubled.choice_center().1, 85);
+        assert_eq!(larger.choice_center().1, 170);
+        let multiplied = SystemInfo {
+            resolution_multiplier: 2,
+            ..larger
+        };
+        assert_eq!(multiplied.choice_center().1, 85);
+    }
+
+    #[test]
+    fn mayoroba_draws_at_2x_so_its_legacy_margin_is_7_and_its_choice_center_85() {
+        // Tile 16, the legacy branch, a 320 x 240 world drawn at 2x while
+        // variable 119 stays 1.
+        let mayoroba = SystemInfo {
+            screen_width: 320,
+            screen_height: 240,
+            tile_size: 16,
+            legacy_windows: true,
+            ..SystemInfo::default()
+        };
+        assert_eq!(mayoroba.resolution_multiplier, 1);
+        assert_eq!(mayoroba.draw_multiplier(), 2);
+        assert_eq!(mayoroba.window_defaults()[9..11], [(26, 7), (27, 7)]);
+        assert_eq!(mayoroba.choice_center(), (160, 85));
+        // The screen branch is unchanged.
+        let screen = SystemInfo {
+            legacy_windows: false,
+            ..mayoroba
+        };
+        assert_eq!(screen.window_defaults()[9..11], [(26, 8), (27, 8)]);
+        assert_eq!(screen.choice_center(), (160, 48));
     }
 
     #[test]
