@@ -1097,19 +1097,13 @@ mod tests {
             let layout = layout_with_images_scaled(fonts, &text, |_| None, scale);
             layout.glyphs[layout.glyphs.len() - 1].y
         };
-        let none = LineSpacing::GameDat {
-            message: 0,
-            enabled: false,
-        };
+        let none = LineSpacing::GameDat { enabled: false };
         let base = second_line(none);
         second_line(rule) - base
     }
 
-    fn game_dat(message: i32) -> LineSpacing {
-        LineSpacing::GameDat {
-            message,
-            enabled: true,
-        }
+    fn game_dat() -> LineSpacing {
+        LineSpacing::GameDat { enabled: true }
     }
 
     #[test]
@@ -1118,10 +1112,11 @@ mod tests {
         // byte 11 = 3 adds `trunc(4 * 3 / 2) = 6`: the native pitch of 30
         // (line tops 349 / 379 / 409), where the constant gave 28.
         let mut fonts = vector_fonts().with_base_size(12);
+        fonts.set_message_spacing(3);
         assert_eq!(added(&mut fonts, LineSpacing::Fixed, "a\nb", 2), 4);
-        assert_eq!(added(&mut fonts, game_dat(3), "a\nb", 2), 6);
+        assert_eq!(added(&mut fonts, game_dat(), "a\nb", 2), 6);
         let text = expand("a\nb\nc", |_, _| None);
-        fonts.set_line_spacing(game_dat(3));
+        fonts.set_line_spacing(game_dat());
         let ys: Vec<i32> = layout_with_images_scaled(&fonts, &text, |_| None, 2)
             .glyphs
             .iter()
@@ -1129,29 +1124,45 @@ mod tests {
             .collect();
         assert_eq!(ys, [0, 30, 60]);
         // Unscaled: `trunc(2 * 3 / 2) = 3`.
-        assert_eq!(added(&mut fonts, game_dat(3), "a\nb", 1), 3);
+        assert_eq!(added(&mut fonts, game_dat(), "a\nb", 1), 3);
+    }
+
+    #[test]
+    fn a_new_value_of_variable_158_moves_the_next_line_break() {
+        let mut fonts = vector_fonts().with_base_size(12);
+        fonts.set_line_spacing(game_dat());
+        let second_line = |fonts: &FontEngine| {
+            let text = expand("a\nb", |_, _| None);
+            layout_with_images_scaled(fonts, &text, |_| None, 2).glyphs[1].y
+        };
+        fonts.set_message_spacing(3);
+        let before = second_line(&fonts);
+        fonts.set_message_spacing(5);
+        assert_eq!(second_line(&fonts), before + 4, "2 units at 2x");
+        // The older builds ignore the variable.
+        fonts.set_line_spacing(LineSpacing::Fixed);
+        fonts.set_message_spacing(9);
+        assert_eq!(second_line(&fonts), before - 6 + 2 * DEFAULT_LINE_SPACING);
     }
 
     #[test]
     fn the_space_override_wins_and_goes_through_the_same_halving() {
         let mut fonts = vector_fonts().with_base_size(12);
         // `\space[5]` at 2x: `trunc(4 * 5 / 2) = 10`, not byte 11's 6.
-        assert_eq!(added(&mut fonts, game_dat(3), "\\space[5]a\nb", 2), 10);
+        assert_eq!(added(&mut fonts, game_dat(), "\\space[5]a\nb", 2), 10);
         // At scale 1 the override 5 is `trunc(2 * 5 / 2) = 5`.
-        assert_eq!(added(&mut fonts, game_dat(3), "\\space[5]a\nb", 1), 5);
+        assert_eq!(added(&mut fonts, game_dat(), "\\space[5]a\nb", 1), 5);
         // Odd products truncate: in retro mode 3 * 1 / 2 = 1.
-        assert_eq!(added(&mut fonts, game_dat(3), "\\space[3]a\nb", 1), 3);
+        assert_eq!(added(&mut fonts, game_dat(), "\\space[3]a\nb", 1), 3);
         fonts.set_font_mode(FontMode::Retro);
-        assert_eq!(added(&mut fonts, game_dat(3), "\\space[3]a\nb", 1), 1);
+        assert_eq!(added(&mut fonts, game_dat(), "\\space[3]a\nb", 1), 1);
     }
 
     #[test]
     fn no_spacing_is_added_without_settings_byte_35() {
         let mut fonts = vector_fonts().with_base_size(12);
-        let off = LineSpacing::GameDat {
-            message: 3,
-            enabled: false,
-        };
+        fonts.set_message_spacing(3);
+        let off = LineSpacing::GameDat { enabled: false };
         assert_eq!(added(&mut fonts, off, "a\nb", 2), 0);
         assert_eq!(added(&mut fonts, off, "\\space[5]a\nb", 2), 0);
     }
@@ -1159,6 +1170,7 @@ mod tests {
     #[test]
     fn the_older_builds_keep_the_constant() {
         let mut fonts = vector_fonts().with_base_size(12);
+        fonts.set_message_spacing(6);
         let fixed = LineSpacing::Fixed;
         assert_eq!(
             added(&mut fonts, fixed, "a\nb", 2),
@@ -1175,8 +1187,9 @@ mod tests {
         // a Wolf game: byte 11 = 6, `e0 = 1` on the logical frame: `trunc(6 / 2)
         // = 3`, not the 6 of an unscaled non-retro frame.
         let mut fonts = vector_fonts().with_base_size(12);
-        assert_eq!(added(&mut fonts, game_dat(6), "a\nb", 1), 6);
+        fonts.set_message_spacing(6);
+        assert_eq!(added(&mut fonts, game_dat(), "a\nb", 1), 6);
         fonts.set_font_mode(FontMode::Retro);
-        assert_eq!(added(&mut fonts, game_dat(6), "a\nb", 1), 3);
+        assert_eq!(added(&mut fonts, game_dat(), "a\nb", 1), 3);
     }
 }

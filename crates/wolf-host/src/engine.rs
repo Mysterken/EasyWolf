@@ -12,7 +12,7 @@ use wolf_core::picture::{Metrics, PictureMetrics, PictureSource};
 use wolf_core::system_info::{
     FontMode, SYSTEM_BASE_FONT_SIZE, SYSTEM_CHOICE_MARGIN_X, SYSTEM_CHOICE_MARGIN_Y,
     SYSTEM_CHOICE_SEPARATION, SYSTEM_CHOICE_WINDOW_X, SYSTEM_CHOICE_WINDOW_Y,
-    SYSTEM_CONTINUE_ICON_X, SYSTEM_CONTINUE_ICON_Y, SYSTEM_MESSAGE_WINDOW_X,
+    SYSTEM_CONTINUE_ICON_X, SYSTEM_CONTINUE_ICON_Y, SYSTEM_LINE_SPACING, SYSTEM_MESSAGE_WINDOW_X,
     SYSTEM_MESSAGE_WINDOW_Y, SYSTEM_SHOW_CHOICE_WINDOW, SYSTEM_TILE_SIZE,
 };
 use wolf_core::{
@@ -379,6 +379,7 @@ impl EngineHost {
     /// events or player movement (see [`EventRunner::tick`]), hero transfers,
     /// then camera.
     pub fn step(&mut self) {
+        self.sync_text_variables();
         self.tick_count = self.tick_count.wrapping_add(1);
         // Keeping the low 32 bits is harmless: the renderer wraps the frame
         // at each image's frame count.
@@ -783,6 +784,14 @@ impl EngineHost {
         }
     }
 
+    /// Hands the layout the system variables it reads as it breaks lines:
+    /// 158 "Line Spacing". (159 "Choice Separation" is read where the
+    /// choice window is placed.)
+    fn sync_text_variables(&mut self) {
+        let spacing = self.system_var(SYSTEM_LINE_SPACING);
+        self.fonts.borrow_mut().set_message_spacing(spacing);
+    }
+
     fn system_var(&self, n: u32) -> i32 {
         self.events.world.variables.system_var(n)
     }
@@ -1097,6 +1106,7 @@ impl EngineHost {
     /// 24); then the message and choice windows, if any, on
     /// [`Self::presentation`].
     pub fn render(&mut self) {
+        self.sync_text_variables();
         if self.render_scene() {
             self.render_windows();
             self.render_late_pictures();
@@ -1826,6 +1836,35 @@ mod tests {
         let host = EngineHost::new(AssetLoader::load_from(None));
         assert_eq!(host.fonts.borrow().base_size(), 16);
         assert!(host.fonts.borrow().loaded_slots().is_empty());
+    }
+
+    #[test]
+    fn the_line_break_follows_system_variable_158() {
+        use wolf_core::system_info::LineSpacing;
+        let mut host = EngineHost::new(AssetLoader::load_from(None));
+        host.fonts
+            .borrow_mut()
+            .set_line_spacing(LineSpacing::GameDat { enabled: true });
+        let break_px = |host: &EngineHost| {
+            let fonts = host.fonts.borrow();
+            fonts.line_spacing_px(fonts.message_line_spacing(2), 2)
+        };
+        host.events
+            .world
+            .variables
+            .system
+            .insert(SYSTEM_LINE_SPACING, 3);
+        host.step();
+        assert_eq!(break_px(&host), 6, "trunc(4 * 3 / 2)");
+        // Whatever sets the variable (events cannot: it is read-only to them),
+        // the next break moves by the new amount.
+        host.events
+            .world
+            .variables
+            .system
+            .insert(SYSTEM_LINE_SPACING, 5);
+        host.render();
+        assert_eq!(break_px(&host), 10, "trunc(4 * 5 / 2)");
     }
 
     #[test]

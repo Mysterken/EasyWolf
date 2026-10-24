@@ -2707,18 +2707,12 @@ mod tests {
                 ChoiceLayout::scaled(&fonts, (640, 480), &names, 0, placement, scale).unwrap();
             layout.row_pitch - to_i32(layout.text_height)
         };
-        let game_dat = LineSpacing::GameDat {
-            message: 3,
-            enabled: true,
-        };
+        let game_dat = LineSpacing::GameDat { enabled: true };
         // The Sample Game at 2x: 5 -> 10, as before.
         assert_eq!(pitch(game_dat, 5, 2, false), 10);
         assert_eq!(pitch(game_dat, 9, 1, false), 9);
         assert_eq!(pitch(game_dat, 9, 1, true), 4, "a Wolf game");
-        let off = LineSpacing::GameDat {
-            message: 3,
-            enabled: false,
-        };
+        let off = LineSpacing::GameDat { enabled: false };
         assert_eq!(pitch(off, 5, 2, false), 0);
         // a v2.x Wolf game, v2.24: the constant, whatever the mode.
         assert_eq!(pitch(LineSpacing::Fixed, 9, 1, false), 9);
@@ -2729,10 +2723,8 @@ mod tests {
     fn message_lines_are_a_font_and_the_spacing_apart() {
         let mut fonts = vector_fonts().with_base_size(12);
         assert_eq!(line_height_scaled(&fonts, 2), 24 + 2 * 2, "the constant");
-        fonts.set_line_spacing(LineSpacing::GameDat {
-            message: 3,
-            enabled: true,
-        });
+        fonts.set_line_spacing(LineSpacing::GameDat { enabled: true });
+        fonts.set_message_spacing(3);
         assert_eq!(line_height_scaled(&fonts, 2), 24 + 6, "Sample: pitch 30");
     }
 

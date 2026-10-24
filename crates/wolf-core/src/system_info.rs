@@ -125,10 +125,16 @@ const LINE_SPACING_SETTINGS_LEN: usize = 0x26;
 const SETTING_FONT_MODE: usize = 14;
 /// System variable 156 "Character Movement Unit".
 const SYSTEM_MOVEMENT_UNIT: u32 = 156;
+/// System variable 158 "Line Spacing".
+pub const SYSTEM_LINE_SPACING: u32 = 158;
 /// System variable 159 "Choice Separation".
 pub const SYSTEM_CHOICE_SEPARATION: u32 = 159;
-/// Choice separation before `Game.dat` is read.
+/// Choice separation before `Game.dat` is read: the initialiser's
+/// byte 12.
 const DEFAULT_CHOICE_SEPARATION: i32 = 6;
+/// Line spacing before `Game.dat` is read: the initialiser's byte 11. The file's vector overrides it, a vector shorter than 13
+/// bytes keeps it.
+pub const DEFAULT_LINE_SPACING_UNITS: i32 = 6;
 /// Game.dat settings byte 14: the default font types of text, whether they
 /// are smoothed, and the text scale.
 ///
@@ -192,8 +198,6 @@ pub enum LineSpacing {
     Fixed,
     /// Read from `Game.dat` as the confirmed `Game.exe` does (section 10.1 of ).
     GameDat {
-        /// Settings byte 11, system variable 158 "Line Spacing".
-        message: i32,
         /// Settings byte 35 is 1 or more: without it the step adds nothing.
         enabled: bool,
     },
@@ -210,18 +214,18 @@ impl LineSpacing {
         }
         let byte = |index: usize| settings.get(index).copied().unwrap_or(0);
         Self::GameDat {
-            message: i32::from(byte(SETTING_LINE_SPACING).cast_signed()),
             enabled: byte(SETTING_SCREEN_RELATIVE_WINDOWS) >= 1,
         }
     }
 
-    /// The spacing of message text, in units: settings byte 11 (0 without
-    /// byte 35), or `fixed` (the engine's constant) under [`Self::Fixed`].
-    pub fn message_units(self, fixed: i32) -> i32 {
+    /// The spacing of message text, in units: `variable` (system variable
+    /// 158, 0 without byte 35), or `fixed` (the engine's constant) under
+    /// [`Self::Fixed`].
+    pub fn message_units(self, fixed: i32, variable: i32) -> i32 {
         match self {
             Self::Fixed => fixed,
-            Self::GameDat { enabled: false, .. } => 0,
-            Self::GameDat { message, .. } => message,
+            Self::GameDat { enabled: false } => 0,
+            Self::GameDat { .. } => variable,
         }
     }
 
@@ -230,7 +234,7 @@ impl LineSpacing {
     pub fn pixels(self, units: i32, scale: i32, retro: bool) -> i32 {
         match self {
             Self::Fixed => units.saturating_mul(scale),
-            Self::GameDat { enabled: false, .. } => 0,
+            Self::GameDat { enabled: false } => 0,
             Self::GameDat { .. } => spacing_pixels(units, draw_multiplier(scale, retro)),
         }
     }
@@ -330,6 +334,9 @@ pub struct SystemInfo {
     pub resolution_multiplier: i32,
     /// 156: the characters' movement unit, 0 (half a tile) or 1 (a tile).
     pub movement_unit: i32,
+    /// 158: the line spacing of message text, in units of half the draw
+    /// multiplier (`Game.dat` settings byte 11).
+    pub message_spacing: i32,
     /// 159: the pixels between the choice window's rows.
     pub choice_separation: i32,
     /// The hero's "1x1 Hitbox" (not a system variable): it widens the
@@ -394,6 +401,7 @@ impl Default for SystemInfo {
             tile_size: 32,
             resolution_multiplier: 1,
             movement_unit: 0,
+            message_spacing: DEFAULT_LINE_SPACING_UNITS,
             choice_separation: DEFAULT_CHOICE_SEPARATION,
             hero_full_hitbox: false,
             // Provisional: Game.exe's values for settings bytes 1 and 2
@@ -444,6 +452,8 @@ impl SystemInfo {
                 .map_or(defaults.tile_size, |b| i32::from(b.cast_signed())),
             movement_unit: setting(SETTING_MOVEMENT_UNIT)
                 .map_or(defaults.movement_unit, |b| i32::from(b.cast_signed())),
+            message_spacing: setting(SETTING_LINE_SPACING)
+                .map_or(defaults.message_spacing, |b| i32::from(b.cast_signed())),
             choice_separation: setting(SETTING_CHOICE_SEPARATION)
                 .map_or(defaults.choice_separation, |b| i32::from(b.cast_signed())),
             hero_full_hitbox: setting(SETTING_DEFAULT_HITBOX)
@@ -471,7 +481,7 @@ impl SystemInfo {
     }
 
     /// Writes the values into `vars`' system variables 111..=119 (113 is
-    /// unused and reads 0), 156 and 159, then 84 and the master volumes
+    /// unused and reads 0), 156, 158 and 159, then 84 and the master volumes
     /// 100..=102.
     pub fn apply(&self, vars: &mut VariableStore) {
         let values = [
@@ -484,6 +494,7 @@ impl SystemInfo {
             (SYSTEM_TILE_SIZE, self.tile_size),
             (119, self.resolution_multiplier),
             (SYSTEM_MOVEMENT_UNIT, self.movement_unit),
+            (SYSTEM_LINE_SPACING, self.message_spacing),
             (SYSTEM_CHOICE_SEPARATION, self.choice_separation),
         ];
         for (n, value) in values {
@@ -666,7 +677,8 @@ mod tests {
                 tile_size: 16,
                 resolution_multiplier: 1,
                 movement_unit: 0,
-                // The ten settings bytes stop short of byte 12.
+                // The ten settings bytes stop short of bytes 11 and 12.
+                message_spacing: 6,
                 choice_separation: 6,
                 hero_full_hitbox: true,
                 character_settings: CharacterSettings {
@@ -699,7 +711,7 @@ mod tests {
     fn line_spacing_is_byte_11_times_half_the_draw_multiplier() {
         // `trunc(e0 * spacing / 2)`, `e0 = 2 * scale`.
         let rule = LineSpacing::from_settings(&spacing_settings(0x29, 3, 1));
-        assert_eq!(rule.message_units(2), 3);
+        assert_eq!(rule.message_units(2, 3), 3);
         // Sample at 640 x 480: 3 * 2 = 6.
         assert_eq!(rule.pixels(3, 2, false), 6);
         // a Wolf game's 6 on an unscaled frame: 6.
@@ -719,13 +731,13 @@ mod tests {
         let rule = LineSpacing::from_settings(&spacing_settings(0x26, 6, 1));
         // a Wolf game: choices trunc(9 / 2) = 4, messages trunc(6 / 2) = 3 logical pixels.
         assert_eq!(rule.pixels(9, 1, true), 4);
-        assert_eq!(rule.pixels(rule.message_units(2), 1, true), 3);
+        assert_eq!(rule.pixels(rule.message_units(2, 6), 1, true), 3);
     }
 
     #[test]
     fn nothing_is_added_when_settings_byte_35_is_0() {
         let rule = LineSpacing::from_settings(&spacing_settings(0x29, 3, 0));
-        assert_eq!(rule.message_units(2), 0);
+        assert_eq!(rule.message_units(2, 3), 0);
         assert_eq!(rule.pixels(3, 2, false), 0);
         assert_eq!(rule.pixels(9, 1, true), 0);
     }
@@ -736,7 +748,7 @@ mod tests {
         for len in [0x15, 0x16, 0x25] {
             let rule = LineSpacing::from_settings(&spacing_settings(len, 6, 1));
             assert_eq!(rule, LineSpacing::Fixed, "{len:#x} bytes");
-            assert_eq!(rule.message_units(2), 2);
+            assert_eq!(rule.message_units(2, 6), 2);
             assert_eq!(rule.pixels(2, 2, false), 4);
             // The constant is never halved.
             assert_eq!(rule.pixels(2, 1, true), 2);
@@ -755,12 +767,28 @@ mod tests {
             LineSpacing::Fixed
         );
         game.settings_bytes = spacing_settings(0x29, 3, 1);
-        assert_eq!(
-            SystemInfo::from_game_dat(&game)
-                .line_spacing
-                .message_units(2),
-            3
-        );
+        let info = SystemInfo::from_game_dat(&game);
+        assert_eq!(info.line_spacing.message_units(2, info.message_spacing), 3);
+    }
+
+    #[test]
+    fn variables_158_and_159_start_at_bytes_11_and_12_or_the_initialisers_6() {
+        let at = |vars: &VariableStore, n: u32| vars.get_int(SCOPE, 9_000_000 + n.cast_signed());
+        let mut game = sample_game();
+        game.settings_bytes = spacing_settings(0x29, 3, 1);
+        game.settings_bytes[12] = 5;
+        let mut vars = VariableStore::new();
+        SystemInfo::from_game_dat(&game).apply(&mut vars);
+        assert_eq!((at(&vars, 158), at(&vars, 159)), (3, 5));
+        // A vector too short for byte 11 or 12 keeps the executable's 6 there.
+        for (len, expected) in [(0, (6, 6)), (11, (6, 6)), (12, (0, 6)), (13, (0, 0))] {
+            game.settings_bytes = vec![0; len];
+            let mut vars = VariableStore::new();
+            SystemInfo::from_game_dat(&game).apply(&mut vars);
+            assert_eq!((at(&vars, 158), at(&vars, 159)), expected, "{len} bytes");
+        }
+        // Both are read-only for events (the setter stops at 150).
+        assert!(!vars.set_int(SCOPE, 9_000_000 + 158, 1));
     }
 
     #[test]

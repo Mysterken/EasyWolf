@@ -20,7 +20,7 @@ use std::fmt;
 use std::rc::Rc;
 
 use fontdue::{Font, FontSettings, Metrics};
-use wolf_core::system_info::{FontMode, LineSpacing};
+use wolf_core::system_info::{DEFAULT_LINE_SPACING_UNITS, FontMode, LineSpacing};
 
 use crate::bitmap_strike::BitmapStrikes;
 use crate::color::Color;
@@ -191,6 +191,10 @@ pub struct FontEngine {
     /// Where the gap between text lines comes from (`Game.dat` settings
     /// bytes 11 and 35).
     line_spacing: LineSpacing,
+    /// System variable 158 "Line Spacing", what message text adds at a line
+    /// break under [`LineSpacing::GameDat`]; kept by
+    /// [`Self::set_message_spacing`].
+    message_spacing: i32,
     strike_cache: RefCell<HashMap<GlyphKey, Option<Rc<StrikeRaster>>>>,
 }
 
@@ -282,6 +286,7 @@ impl FontEngine {
             deferred: RefCell::new(None),
             font_mode: FontMode::default(),
             line_spacing: LineSpacing::default(),
+            message_spacing: DEFAULT_LINE_SPACING_UNITS,
             strike_cache: RefCell::new(HashMap::new()),
         }
     }
@@ -371,11 +376,17 @@ impl FontEngine {
         self.line_spacing = rule;
     }
 
+    /// Sets the spacing of message text from system variable 158 "Line
+    /// Spacing", which the layout reads as it breaks a line.
+    pub fn set_message_spacing(&mut self, units: i32) {
+        self.message_spacing = units;
+    }
+
     /// The default spacing of message text in units, for
-    /// [`Self::line_spacing_px`]: settings byte 11, or `fixed` where the
+    /// [`Self::line_spacing_px`]: system variable 158, or `fixed` where the
     /// game's executable is not confirmed.
     pub fn message_line_spacing(&self, fixed: i32) -> i32 {
-        self.line_spacing.message_units(fixed)
+        self.line_spacing.message_units(fixed, self.message_spacing)
     }
 
     /// The pixels a line break adds for a spacing of `units` (the message
