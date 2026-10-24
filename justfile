@@ -53,6 +53,10 @@ audit:
 audit-mad-father:
     cargo run -p wolf-host --example audit_mad_father
 
+# Dump or diff the decoded state stream of native saves: FILE [--ints] [--out PATH], or A B --diff
+dump-save *ARGS:
+    cargo run -q -p wolf-core --example dump_save -- {{ARGS}}
+
 # Crop a Windows Snipping Tool window-mode screenshot to native game resolution
 crop-golden SRC DEST="":
     python3 tools/crop_golden.py {{SRC}} {{DEST}}
