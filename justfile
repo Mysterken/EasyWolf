@@ -151,9 +151,9 @@ golden-capture TARGET SCRIPT="" *EXTRA="":
 golden-all *EXTRA:
     cargo run -p wolf-host --example golden_compare -- --json .targets/golden_latest.json {{EXTRA}}; status=$?; python3 tools/generate_parity_manifest.py; exit $status
 
-# Score the engine's replay of the scripts that start from a loaded save (sample_load, v3_load, mayoroba_load: Game.exe and the engine load <game>/load_seed/Save, goldens in <game>/goldens_load, renders in renders_load): capture each first with `just golden-capture sample sample_load --mute` (or v3 v3_load, mayoroba mayoroba_load); a script without goldens is skipped. Not part of golden-all or the parity atlas. EXTRA: the golden-all options, e.g. --masks, --tick-slack N
+# Score the engine's replay of the scripts that start from a loaded save (sample_load, v3_load, mayoroba_load, mayoroba_load_z: Game.exe and the engine load <game>/load_seed/Save, goldens in <game>/goldens_load, renders in renders_load): capture each first with `just golden-capture sample sample_load --mute` (or v3 v3_load, mayoroba mayoroba_load, mayoroba mayoroba_load_z, whose goldens_load_z/ and renders_load_z/ are its own); a script without goldens is skipped. Not part of golden-all or the parity atlas. EXTRA: the golden-all options, e.g. --masks, --tick-slack N
 golden-load *EXTRA:
-    cargo run -p wolf-host --example golden_compare -- --target sample_load --target v3_load --target mayoroba_load --json .targets/golden_load_latest.json {{EXTRA}}
+    cargo run -p wolf-host --example golden_compare -- --target sample_load --target v3_load --target mayoroba_load --target mayoroba_load_z --json .targets/golden_load_latest.json {{EXTRA}}
 
 # Package a game into a self-contained standalone desktop release (TARGET: sample, mf, v3, mayoroba)
 package TARGET="sample" OUT="dist":

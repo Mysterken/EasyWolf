@@ -66,7 +66,7 @@
 //! whose `Save/` holds the `SaveData*.sav` and `System.sav` Game.exe starts with; the replay writes the same files
 //! into its in-memory saves before the first tick, and its `oracle` steps compare the engine's live variables with
 //! them. `goldens_dir = "goldens_load"` keeps the script's goldens (and, as `renders_load/`, its renders) apart
-//! from `goldens/`. Such a script is a `--target` of its own (`sample_load`, `v3_load`, `mayoroba_load`) that the default run
+//! from `goldens/`. Such a script is a `--target` of its own (`sample_load`, `v3_load`, `mayoroba_load`, `mayoroba_load_z`) that the default run
 //! leaves out, so `just golden-all` scores the same checkpoints as before; `just golden-load` runs them.
 //!
 //! A script may declare `native_ups = 45.0`, the logic updates per wall second
@@ -112,10 +112,11 @@ const TARGETS: [(&str, &str); 4] = [
 ];
 /// Scripts that start from a loaded save: the alias, the `.targets/` folder and the capture driver's target.
 /// `--target` accepts them; the default run (no `--target`) does not include them.
-const SCRIPT_TARGETS: [(&str, &str, &str); 3] = [
+const SCRIPT_TARGETS: [(&str, &str, &str); 4] = [
     ("sample_load", "wolf_game", "sample"),
     ("v3_load", "wolf_game_v3", "v3"),
     ("mayoroba_load", "mayoroba", "mayoroba"),
+    ("mayoroba_load_z", "mayoroba", "mayoroba"),
 ];
 const TICK_HZ: u64 = 60;
 const DEFAULT_TAP_HOLD_MS: u32 = 100;
@@ -3636,6 +3637,11 @@ mod tests {
         // The other two load scripts are registered the same way, in their own game's folder.
         assert_eq!(target_folder("v3_load"), Some("wolf_game_v3"));
         assert_eq!(target_folder("mayoroba_load"), Some("mayoroba"));
+        assert_eq!(target_folder("mayoroba_load_z"), Some("mayoroba"));
+        assert_eq!(
+            capture_command("mayoroba_load_z"),
+            "just golden-capture mayoroba mayoroba_load_z"
+        );
         assert_eq!(capture_command("v3_load"), "just golden-capture v3 v3_load");
         assert_eq!(
             capture_command("mayoroba_load"),
@@ -3651,6 +3657,8 @@ mod tests {
             // The title, the slot list, the arrival on map 190, the state after its autorun
             // transfer, the free map, the hero moved and the menu.
             ("mayoroba_load", 7),
+            // The same four checkpoints up to the transfer, then one after each of five `z` presses and a `down`.
+            ("mayoroba_load_z", 10),
         ] {
             let path = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../..")
@@ -3658,11 +3666,13 @@ mod tests {
                 .join(format!("{alias}.toml"));
             let script = script_of(&std::fs::read_to_string(&path).unwrap());
             assert_eq!(script.seed_save.as_deref(), Some("load_seed"), "{alias}");
-            assert_eq!(
-                script.goldens_dir.as_deref(),
-                Some("goldens_load"),
-                "{alias}"
-            );
+            // The `z` script keeps its goldens apart from mayoroba_load's.
+            let goldens = if alias == "mayoroba_load_z" {
+                "goldens_load_z"
+            } else {
+                "goldens_load"
+            };
+            assert_eq!(script.goldens_dir.as_deref(), Some(goldens), "{alias}");
             let count = script
                 .steps
                 .iter()
