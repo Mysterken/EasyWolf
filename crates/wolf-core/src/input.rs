@@ -424,11 +424,10 @@ impl Default for RepeatSettings {
 }
 
 /// The frames the 8-dir code has kept its direction, for the direction
-/// keys' repeat: 1 on the frame
-/// a code appears or changes, one more each frame it keeps, 0 on a frame it
-/// reads none. The press frame counts 1, not 0: native a Wolf game repeats a
-/// held `down` 15 ticks after its first move, and a key held 16 ticks
-/// repeats once (D7).
+/// keys' repeat: incremented
+/// every update, then zeroed when the code is none or differs from the frame
+/// before's (confirmed in both `Game.exe` builds). It is 0 on the press
+/// frame, so the first repeat comes `first` frames after it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct DirectionRepeat(i32);
 
@@ -439,10 +438,8 @@ impl DirectionRepeat {
     /// The count after a frame whose codes are `codes`, `previous` the
     /// frame before's (a 32-bit `inc`, so it wraps).
     pub fn next(self, codes: &DirectionCodes, previous: &DirectionCodes) -> Self {
-        if codes.eight.is_none() {
+        if codes.eight.is_none() || codes.eight != previous.eight {
             Self::NONE
-        } else if codes.eight != previous.eight {
-            Self(1)
         } else {
             Self(self.0.wrapping_add(1))
         }
@@ -1039,7 +1036,7 @@ mod tests {
 
     #[test]
     fn held_directions_repeat_after_the_first_wait_then_every_next() {
-        // the count is 1 on the frame
+        // the count is 0 on the frame
         // the 8-dir code changes; it repeats at the first wait, then every
         // next wait, with all four codes.
         let settings = RepeatSettings {
@@ -1049,8 +1046,8 @@ mod tests {
         };
         let held = waits(&["D"; 9], &settings);
         let four: Vec<u8> = held.iter().map(|w| w.four.map_or(0, |d| d as u8)).collect();
-        assert_eq!(four, [2, 0, 2, 0, 2, 0, 2, 0, 2]);
-        let repeated = &held[2];
+        assert_eq!(four, [2, 0, 0, 2, 0, 2, 0, 2, 0]);
+        let repeated = &held[3];
         assert_eq!(
             (repeated.eight, repeated.up_down, repeated.left_right),
             (Some(Direction::Down), Some(Direction::Down), None)
@@ -1061,12 +1058,12 @@ mod tests {
             .iter()
             .map(|w| w.eight.map_or(0, |d| d as u8))
             .collect();
-        assert_eq!(eight, [2, 0, 2, 3, 0, 3, 0]);
-        // Game.exe's defaults (16 / 5): the 16th frame held, then every 5.
+        assert_eq!(eight, [2, 0, 0, 3, 0, 0, 3]);
+        // Game.exe's defaults (16 / 5): the 17th frame held, then every 5.
         let four = |w: &WaitCodes| w.four;
         let defaults = wait_numpad(&["L"; 27], four);
         let answered: Vec<usize> = (0..defaults.len()).filter(|&i| defaults[i] != 0).collect();
-        assert_eq!(answered, [0, 15, 20, 25]);
+        assert_eq!(answered, [0, 16, 21, 26]);
     }
 
     #[test]

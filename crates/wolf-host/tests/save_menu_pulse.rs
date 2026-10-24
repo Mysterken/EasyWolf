@@ -6,8 +6,8 @@
 //! Native (`.targets/mayoroba/goldens_load_z`, the three runs): an unselected band reads 238; the
 //! selected one starts at 364..374 when the cursor lands, falls to 238 in 15 ticks, rises to 384 in
 //! 15 ticks and goes on (a triangle of 30 ticks; the burst's own frame counter counts presents,
-//! 1.5 ticks each, so its "10 + 10" is these 15 + 15). The second move of a held `down` came 15
-//! ticks after the first. Skipped without `.targets/`.
+//! 1.5 ticks each, so its "10 + 10" is these 15 + 15). The second move of a held `down` came 16
+//! ticks after the first (it was seen down for 17 ticks). Skipped without `.targets/`.
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -211,10 +211,13 @@ fn a_cursor_move_restarts_the_pulse_at_its_top() {
     }
 }
 
-/// Native a Wolf game held `down` 350 ms (16 ticks at 45 updates a second, the replay's own
-/// conversion): the cursor moved twice, 15 ticks apart (D7).
+/// The repeat of a held `down` on the confirmed schedule: the
+/// counter is 0 on the press frame, so the cursor moves again `first` = 16 ticks after the press
+/// frame (the 17th held tick), then every `next` = 5. The harness's release latency
+/// (`RELEASE_LATENCY_TICKS` of `golden_compare`) is what makes native's 354 ms hold a 17-tick one.
 #[test]
-fn down_held_sixteen_ticks_moves_the_cursor_twice_fifteen_ticks_apart() {
+fn down_seen_sixteen_ticks_moves_once_seventeen_twice_sixteen_apart_then_every_five() {
+    // The ticks the cursor lands on slots 2, 3 and 4, for a key the game sees down `ticks` ticks.
     let landings = |ticks: u32| {
         let mut replay = Replay::at_save_menu()?;
         replay.advance_to(HOLD_AT);
@@ -224,14 +227,21 @@ fn down_held_sixteen_ticks_moves_the_cursor_twice_fifteen_ticks_apart() {
         };
         let mut bands = replay.run_until(HOLD_AT + ticks, Some(&down));
         bands.extend(replay.run_until(HOLD_AT + 80, None));
-        Some((landing(&bands, 1), landing(&bands, 2)))
+        Some([1, 2, 3].map(|slot| landing(&bands, slot)))
     };
-    let Some((first, second)) = landings(16) else {
+    let Some([first, none, _]) = landings(16) else {
         return;
     };
+    assert!(first.is_some(), "the press moves the cursor to slot 2");
+    assert_eq!(none, None, "a key seen for 16 ticks repeats nothing");
+    let [first, second, none] = landings(17).unwrap();
     let (first, second) = (first.expect("slot 2"), second.expect("slot 3"));
-    assert_eq!(second - first, 15, "ticks between the two moves");
-    // One tick short of the first repeat: the cursor moves once.
-    let (_, none) = landings(15).unwrap();
-    assert_eq!(none, None, "a 15-tick hold repeats nothing");
+    assert_eq!(second - first, 16, "ticks between the first two moves");
+    assert_eq!(none, None, "the next repeat is 5 ticks on");
+    let [_, second, third] = landings(22).unwrap();
+    assert_eq!(
+        third.expect("slot 4") - second.expect("slot 3"),
+        5,
+        "ticks between the repeats"
+    );
 }
