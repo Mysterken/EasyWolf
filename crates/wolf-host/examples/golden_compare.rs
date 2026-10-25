@@ -55,6 +55,14 @@
 //! the engine loads and the face that weight would pick, and the codes of the shown message, choices and text
 //! pictures with the style of their first glyphs.
 //!
+//! Environment diagnostics, for a frame that differs from the native one (they change nothing when unset):
+//! `GOLDEN_HIDE_PICTURES=ID,ID` and `GOLDEN_HIDE_EVENTS=ID,ID` leave those pictures out of, and make those map events
+//! transparent in, every checkpoint frame; `GOLDEN_PROBE_PX=X,Y` and `GOLDEN_PROBE_EVENT=ID,ID` list the tile, the actors and
+//! the pictures under a frame pixel and the pages of map events at every checkpoint; `GOLDEN_WATCH_PICTURE=ID` and
+//! `GOLDEN_WATCH_EVENT=ID` print the tick a picture appears or an event's page changes; with `--engine-only`,
+//! `GOLDEN_RENDERS_DIR=DIR` writes the frames to `DIR/gold` instead of `renders*/gold` (`region_diff` counts a region's
+//! differing pixels).
+//!
 //! `--json PATH` writes the results; `--against PATH` reads such a file and fails when a
 //! checkpoint's similarity dropped by more than 0.5 point from it.
 //!
@@ -1508,6 +1516,210 @@ fn trace_map_state(host: &EngineHost, since: u64, note: &str) {
     );
 }
 
+/// Diagnostics for a frame that differs from the native one, read from the environment so no option
+/// reaches the scored runs: `GOLDEN_HIDE_PICTURES=ID,ID` drops those pictures and `GOLDEN_HIDE_EVENTS=ID,ID`
+/// makes those map events transparent before the checkpoint is drawn; `GOLDEN_PROBE_PX=X,Y` lists, for that
+/// pixel of the frame, the camera, the tile and its layers, the map events standing on it and the pictures.
+fn diagnostic_hides_and_probe(host: &mut EngineHost, name: &str) {
+    let ids = |var: &str| -> Vec<i64> {
+        std::env::var(var)
+            .ok()
+            .map(|text| {
+                text.split(',')
+                    .filter_map(|id| id.trim().parse().ok())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let hidden_pictures = ids("GOLDEN_HIDE_PICTURES");
+    if !hidden_pictures.is_empty() {
+        let kept: Vec<_> = host
+            .events
+            .world
+            .pictures
+            .restorable()
+            .into_iter()
+            .filter(|picture| !hidden_pictures.contains(&i64::from(picture.id)))
+            .collect();
+        host.events.world.pictures.replace(kept);
+    }
+    let hidden_events = ids("GOLDEN_HIDE_EVENTS");
+    for actor in &mut host.events.actors {
+        if actor
+            .event_id
+            .is_some_and(|id| hidden_events.contains(&i64::from(id)))
+        {
+            actor.opacity = 0;
+        }
+    }
+    // `GOLDEN_PROBE_EVENT=ID,ID` prints those map events' pages: trigger, conditions, graphic and commands.
+    for id in ids("GOLDEN_PROBE_EVENT") {
+        let Some(event) = host
+            .map
+            .events
+            .iter()
+            .find(|event| i64::from(event.id) == id)
+        else {
+            continue;
+        };
+        println!(
+            "  probe at {name}: map {} event {} at tile ({}, {}), {} page(s)",
+            host.events.map_id,
+            event.id,
+            event.x,
+            event.y,
+            event.pages.len()
+        );
+        println!(
+            "    self variables {:?}",
+            host.events
+                .world
+                .variables
+                .self_vars
+                .get(&(host.events.map_id, event.id))
+        );
+        for (index, page) in event.pages.iter().enumerate() {
+            println!(
+                "    page {index}: trigger {} conditions ops {:?} vars {:?} values {:?} graphic {:?}",
+                page.trigger_type,
+                page.condition_operators,
+                page.condition_variables,
+                page.condition_values,
+                page.graphic_name.as_str()
+            );
+            for command in &page.commands {
+                println!(
+                    "      {}{} {:?} {:?}",
+                    "  ".repeat(usize::from(command.branch_depth)),
+                    command.command_type,
+                    command.int_args,
+                    command
+                        .str_args
+                        .iter()
+                        .map(|text| text.as_str())
+                        .collect::<Vec<_>>()
+                );
+            }
+        }
+    }
+    let Some(pixel) = std::env::var("GOLDEN_PROBE_PX").ok().and_then(|text| {
+        let (x, y) = text.split_once(',')?;
+        Some((x.trim().parse::<i32>().ok()?, y.trim().parse::<i32>().ok()?))
+    }) else {
+        return;
+    };
+    let tile = i32::try_from(host.tile_size).unwrap_or(32);
+    #[allow(clippy::cast_possible_truncation)]
+    let (cam_x, cam_y) = (host.camera.x as i32, host.camera.y as i32);
+    // The frame may be drawn larger than the game's resolution (the UI scale).
+    let scale = i32::try_from(host.presentation().width / host.camera.viewport_width.max(1))
+        .unwrap_or(1)
+        .max(1);
+    let (world_x, world_y) = (pixel.0 / scale + cam_x, pixel.1 / scale + cam_y);
+    let (tx, ty) = (world_x.div_euclid(tile), world_y.div_euclid(tile));
+    println!(
+        "  probe at {name}: pixel {pixel:?} at scale {scale}, camera ({cam_x}, {cam_y}), tile size {tile}, world pixel ({world_x}, {world_y}) = tile ({tx}, {ty})"
+    );
+    let map = &host.map;
+    for dy in -1..=1 {
+        for dx in -1..=1 {
+            let (x, y) = (tx + dx, ty + dy);
+            let (Ok(ux), Ok(uy)) = (u32::try_from(x), u32::try_from(y)) else {
+                continue;
+            };
+            if ux >= map.width || uy >= map.height {
+                continue;
+            }
+            let layers: Vec<String> = (0..map.layer_count)
+                .map(|layer| {
+                    let index = (layer * map.height + uy) * map.width + ux;
+                    map.tiles
+                        .get(index as usize)
+                        .map_or("-".to_owned(), |id| id.to_string())
+                })
+                .collect();
+            println!("    tile ({x}, {y}) layers {layers:?}");
+        }
+    }
+    for actor in &host.events.actors {
+        let position = actor.position();
+        let graphic = actor
+            .event_id
+            .and_then(|id| host.map.events.iter().find(|event| event.id == id))
+            .zip(actor.page)
+            .and_then(|(event, page)| event.pages.get(page))
+            .map(|page| (page.graphic_name.as_str().to_owned(), page.graphic_tile_id));
+        println!(
+            "    event {:?} half {:?} page {:?} sprite {:?} graphic {:?} opacity {}",
+            actor.event_id, position, actor.page, actor.sprite, graphic, actor.opacity
+        );
+    }
+    for (id, picture) in host.events.world.pictures.iter() {
+        println!(
+            "    picture {id}: {:?} z {}",
+            picture.source.file(),
+            picture.z_order
+        );
+    }
+}
+
+/// `GOLDEN_WATCH_PICTURE=ID`: prints the tick at which that picture appears or goes, and the event
+/// that was running.
+fn watch_picture(host: &EngineHost, tick: u64) {
+    thread_local! {
+        static SEEN: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    }
+    watch_actor(host, tick);
+    let Some(id) = std::env::var("GOLDEN_WATCH_PICTURE")
+        .ok()
+        .and_then(|text| text.trim().parse::<i32>().ok())
+    else {
+        return;
+    };
+    let shown = host.events.world.pictures.get(id).is_some();
+    if SEEN.with(|seen| seen.replace(Some(shown))) != Some(shown) {
+        println!(
+            "  watch picture {id} at script tick {tick}: {} (map {}, scope {:?}, call stack {:?}, busy {})",
+            if shown { "shown" } else { "gone" },
+            host.events.map_id,
+            host.events.interpreter.scope(),
+            host.events.interpreter.call_stack(),
+            host.events.is_busy()
+        );
+    }
+}
+
+/// `GOLDEN_WATCH_EVENT=ID`: prints the ticks at which that map event's shown page or opacity changes,
+/// and the tick the map changes.
+fn watch_actor(host: &EngineHost, tick: u64) {
+    thread_local! {
+        static SEEN: std::cell::RefCell<Option<(u32, Option<usize>, u8)>> = const { std::cell::RefCell::new(None) };
+    }
+    let Some(id) = std::env::var("GOLDEN_WATCH_EVENT")
+        .ok()
+        .and_then(|text| text.trim().parse::<u32>().ok())
+    else {
+        return;
+    };
+    let state = host
+        .events
+        .actors
+        .iter()
+        .find(|actor| actor.event_id == Some(id))
+        .map(|actor| (host.events.map_id, actor.page, actor.opacity));
+    let Some(state) = state else { return };
+    if SEEN.with(|seen| seen.replace(Some(state))) != Some(state) {
+        println!(
+            "  watch event {id} at script tick {tick}: map {} page {:?} opacity {} (scope {:?}, busy {})",
+            state.0,
+            state.1,
+            state.2,
+            host.events.interpreter.scope(),
+            host.events.is_busy()
+        );
+    }
+}
+
 /// Ticks one step takes at each move speed 0..=6 (the engine's own table).
 const STEP_TICKS: [u32; 7] = [64, 32, 16, 8, 4, 2, 1];
 
@@ -2310,6 +2522,7 @@ fn replay(
             host.step();
             keys.tick();
             *ticks += 1;
+            watch_picture(host, *ticks);
             collect(host, *ticks);
             if let Some((first, last, every)) = trace_message
                 && (first..=last).contains(ticks)
@@ -2453,6 +2666,7 @@ fn replay(
                         ticks,
                     });
                 }
+                diagnostic_hides_and_probe(&mut host, name);
                 host.render();
                 let at = format!(
                     "tick {ticks:>4}, map {} ({}, {}) {:?}, step {} ticks; busy {}, tone {:?}, frozen {}",
@@ -2669,10 +2883,15 @@ fn run_target(alias: &str, options: &Options) -> Step<TargetRun> {
         options,
     )?;
     if options.engine_only {
-        let render_root = root.join(format!(
-            "renders{}",
-            goldens_dir.strip_prefix("goldens").unwrap_or_default()
-        ));
+        let render_root = std::env::var_os("GOLDEN_RENDERS_DIR").map_or_else(
+            || {
+                root.join(format!(
+                    "renders{}",
+                    goldens_dir.strip_prefix("goldens").unwrap_or_default()
+                ))
+            },
+            PathBuf::from,
+        );
         engine_frames(alias, &render_root.join("gold"), &replayed)?;
         return Ok(TargetRun::Done(Vec::new(), Box::new(replayed)));
     }
