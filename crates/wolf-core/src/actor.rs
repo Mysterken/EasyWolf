@@ -582,6 +582,16 @@ impl EventActor {
         self.sprite = sprite;
     }
 
+    /// The index of the page route command to run next.
+    pub fn route_index(&self) -> usize {
+        self.route_index
+    }
+
+    /// Resumes the page route at command `index`, as a save held the pointer.
+    pub fn restore_route_index(&mut self, index: usize) {
+        self.route_index = index;
+    }
+
     /// Where Game.exe has the event, in half tiles: its tile, or the tile
     /// it is stepping to (a step moves the position at once and the drawing
     /// follows), less its half-tile shift.
@@ -1880,6 +1890,23 @@ mod tests {
         let flags = ROUTE_SKIP | ROUTE_REPEAT;
         hero.start_forced_route(forced(flags, Vec::new()), &context, &mut DetachedHost);
         assert!(!hero.has_forced_route());
+    }
+
+    #[test]
+    fn a_restored_route_index_resumes_the_page_route_where_it_stood() {
+        // One command: move speed 1. A fresh event runs it; one restored
+        // past it (a save taken at the route's end) does not.
+        let route = || vec![cmd(29, &[1])];
+        let (event, mut fresh) = walker(2, 2, route(), 0);
+        run(&mut fresh, &event, (0, 0), 2);
+        assert_eq!((fresh.route_index(), fresh.move_speed), (1, 1));
+
+        let (event, mut resumed) = walker(2, 2, route(), 0);
+        let speed = resumed.move_speed;
+        resumed.restore_route_index(1);
+        assert_eq!(resumed.route_index(), 1);
+        run(&mut resumed, &event, (0, 0), 2);
+        assert_eq!(resumed.move_speed, speed);
     }
 
     #[test]

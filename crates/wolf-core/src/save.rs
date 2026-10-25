@@ -42,7 +42,7 @@ use wolf_parsers::{DbRawDataRow, DbTypeDat, DbValueIndex, WolfMap};
 use crate::collision::NO_TILE;
 use crate::native_characters::{LiveEvent, MapEventPages};
 use crate::native_patch::{PatchRefusal, PatchReport};
-use crate::native_stream::{Character, NativeStream, Picture, StateReader};
+use crate::native_stream::{Character, NativeStream, Picture, ROUTE_INDEX_AT, StateReader};
 use crate::party::{PARTY_SLOTS, Party};
 use crate::picture::{Corners, PictureLook, PictureSource, RestoredPicture};
 use crate::text_codes::expand;
@@ -512,6 +512,17 @@ fn is_common_self(var: i32) -> bool {
     (1_600_000..1_700_000).contains(&var)
 }
 
+/// How the music of a Game.exe save plays (system block ).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BgmLevels {
+    /// Percent, 100 by default.
+    pub volume: i32,
+    /// Percent, 100 by default.
+    pub pitch: i32,
+    /// -255..=255, 0 by default.
+    pub pan: i32,
+}
+
 /// What a save holds (the engine's format, not Game.exe's): the variables
 /// (normal, string, system, system strings, every map event's self
 /// variables), every common event's self variables, the party's sprites,
@@ -530,6 +541,9 @@ pub struct SaveData {
     pub bgm_number: Option<i32>,
     /// The music file playing (system string 33), `""` for none.
     pub bgm_file: String,
+    /// The volume, pitch and pan the music plays at, read from a Game.exe save; `None` for an
+    /// engine save, whose music plays at 100 %.
+    pub bgm_levels: Option<BgmLevels>,
     /// Where the map events stood and what they showed, by event ID. Kept
     /// from a Game.exe save only (an engine save leaves it empty), and
     /// applied by the host once the map is loaded.
@@ -667,6 +681,9 @@ pub struct SavedEvent {
     /// options, speeds and opacity a command may have changed); `None` for
     /// an event read from a Game.exe save.
     pub live: Option<LiveEvent>,
+    /// The page route's instruction pointer, read from a Game.exe save; `None` for an
+    /// engine save, which holds it in [`LiveEvent::route_index`].
+    pub route_index: Option<usize>,
 }
 
 /// The container a [`NativeSave`] was read from and is written back to.
@@ -1204,6 +1221,8 @@ pub struct NativeCharacter {
     /// The character's kind (in the `0x9B` layout): 1 holds the interpreter state
     /// of a running event.
     pub kind: i32,
+    /// The route instruction pointer: the index of the movement route command to run next.
+    pub route_index: i16,
 }
 
 /// The map record of the state stream.
@@ -1225,6 +1244,12 @@ pub struct NativeState {
     pub map: NativeMapState,
     /// The music playing (system block), `""` for none.
     pub bgm: String,
+    /// The volume of the music playing, 100 when the block lacks it.
+    pub bgm_volume: i32,
+    /// The pitch of the music playing, 100 when the block lacks it.
+    pub bgm_pitch: i32,
+    /// The pan of the music playing, 0 when the block lacks it.
+    pub bgm_pan: i32,
     /// The play time in whole seconds (system block, system variable 29).
     pub play_seconds: i32,
     /// The frames played (system block), 60 to the second.
@@ -1277,7 +1302,13 @@ impl NativeSave {
             direction: c.direction,
             erased: c.raw_c0_ba.bytes.get(4).is_some_and(|&flag| flag != 0),
             kind: c.kind,
+            route_index: c
+                .raw_counters
+                .bytes
+                .get(ROUTE_INDEX_AT..ROUTE_INDEX_AT + 2)
+                .map_or(0, |b| i16::from_le_bytes([b[0], b[1]])),
         };
+        let levels = head.system.bgm_levels();
         Ok(NativeState {
             layout,
             map: NativeMapState {
@@ -1296,6 +1327,9 @@ impl NativeSave {
                 .bgm()
                 .map(|bgm| bgm.text(encoding))
                 .unwrap_or_default(),
+            bgm_volume: levels.map_or(100, |l| l.volume),
+            bgm_pitch: levels.map_or(100, |l| l.pitch),
+            bgm_pan: levels.map_or(0, |l| l.pan),
             play_seconds: head.system.play_seconds().unwrap_or_default(),
             play_frames: head.system.play_frames().unwrap_or_default(),
             tiles: (!head.map.tiles_from_map_file).then(|| MapTiles {
@@ -1645,6 +1679,12 @@ impl SaveData {
         };
         self.map_id = map_id;
         self.camera = Some(state.map.camera);
+        self.bgm_file.clone_from(&state.bgm);
+        self.bgm_levels = Some(BgmLevels {
+            volume: state.bgm_volume,
+            pitch: state.bgm_pitch,
+            pan: state.bgm_pan,
+        });
         self.variables
             .system
             .insert(SYSTEM_PLAY_TIME, state.play_seconds.max(0));
@@ -1671,6 +1711,7 @@ impl SaveData {
                 direction: numpad(event.direction),
                 erased: event.erased && event.kind != 1,
                 live: None,
+                route_index: Some(usize::try_from(event.route_index).unwrap_or(0)),
             })
             .collect();
     }
@@ -1726,6 +1767,7 @@ impl SaveData {
             direction,
             bgm_number,
             bgm_file,
+            bgm_levels: None,
             events: Vec::new(),
             cdb: None,
             pictures: None,
@@ -2642,6 +2684,8 @@ mod state_tests {
         graphic: &'static str,
         direction: i16,
         rich: bool,
+        /// The route pointer.
+        route_index: i16,
     }
 
     const fn spec(id: i32, half: (i32, i32), graphic: &'static str, direction: i16) -> Spec {
@@ -2651,6 +2695,7 @@ mod state_tests {
             graphic,
             direction,
             rich: false,
+            route_index: 0,
         }
     }
 
@@ -2685,7 +2730,9 @@ mod state_tests {
         w.zeros(2); // The record's next fields
         route(w, usize::from(c.rich));
         route(w, 0);
-        w.zeros(8 + 4 + 3); // five-c.. i16 x6, three flags
+        w.zeros(8);
+        w.i16(c.route_index); // The record's next fields
+        w.zeros(5);
         w.i32(if c.rich { 2 } else { 0 }); // vector
         if c.rich {
             w.i32(11);
@@ -2743,7 +2790,11 @@ mod state_tests {
         w.s16("");
         w.zeros(16);
         w.s16(bgm);
-        w.zeros(16);
+        // the volume, the pitch, a counter and the pan.
+        w.i32(80);
+        w.i32(120);
+        w.i32(7);
+        w.i32(-30);
         w.i32(1);
         w.i32(5);
         w.s16("key");
@@ -2880,7 +2931,10 @@ mod state_tests {
                 rich: true,
                 ..spec(1, (21, 33), "", 8)
             },
-            spec(5, (74, 3), "CharaChip/Npc.png", 6),
+            Spec {
+                route_index: 4,
+                ..spec(5, (74, 3), "CharaChip/Npc.png", 6)
+            },
         ]
     }
 
@@ -2939,6 +2993,12 @@ mod state_tests {
                 ]
             );
             assert_eq!(state.bgm, "BGM/Town.mid");
+            assert_eq!(
+                (state.bgm_volume, state.bgm_pitch, state.bgm_pan),
+                (80, 120, -30)
+            );
+            let routes: Vec<_> = state.map.events.iter().map(|e| e.route_index).collect();
+            assert_eq!(routes, [0, 0, 4]);
             assert_eq!(state.hero.id, -2);
             assert_eq!(state.hero.half_tile, (30, 46));
             assert_eq!(state.hero.graphic, "CharaChip/Hero.png");
@@ -3264,6 +3324,7 @@ mod state_tests {
             direction,
             erased: false,
             kind: 0,
+            route_index: 0,
         }
     }
 
@@ -3280,6 +3341,9 @@ mod state_tests {
                 ],
             },
             bgm: "BGM/Town.mid".to_owned(),
+            bgm_volume: 80,
+            bgm_pitch: 120,
+            bgm_pan: -30,
             play_seconds: 79,
             play_frames: 3622,
             tiles: None,
@@ -3321,6 +3385,7 @@ mod state_tests {
                     direction: 8,
                     erased: false,
                     live: None,
+                    route_index: Some(0),
                 },
                 SavedEvent {
                     id: 0,
@@ -3329,8 +3394,34 @@ mod state_tests {
                     direction: 4,
                     erased: false,
                     live: None,
+                    route_index: Some(0),
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn a_decoded_state_keeps_the_route_pointer_of_each_event() {
+        let mut state = state(12);
+        state.map.events[0].route_index = 4;
+        let mut data = SaveData::default();
+        data.apply_state(&state);
+        let routes: Vec<_> = data.events.iter().map(|e| e.route_index).collect();
+        assert_eq!(routes, [Some(4), Some(0)]);
+    }
+
+    #[test]
+    fn a_decoded_state_keeps_the_music_playing_and_its_levels() {
+        let mut data = SaveData::default();
+        data.apply_state(&state(12));
+        assert_eq!(data.bgm_file, "BGM/Town.mid");
+        assert_eq!(
+            data.bgm_levels,
+            Some(BgmLevels {
+                volume: 80,
+                pitch: 120,
+                pan: -30
+            })
         );
     }
 

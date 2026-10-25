@@ -14,7 +14,7 @@ use wolf_parsers::RouteCommand;
 use wolf_parsers::map::{WolfEventPage, WolfMapEvent};
 use wolf_parsers::text::WolfEncoding;
 
-use crate::native_stream::{Character, Raw, RawText, names};
+use crate::native_stream::{Character, ROUTE_INDEX_AT, Raw, RawText, names};
 use crate::save::{SavedEvent, StateLayout};
 
 /// The route header of a character no forced route has overwritten.
@@ -117,6 +117,8 @@ pub struct LiveEvent {
     pub height: i32,
     /// Erased by command 173.
     pub erased: bool,
+    /// The page route's instruction pointer; `None` when the engine does not track it.
+    pub route_index: Option<usize>,
 }
 
 impl LiveEvent {
@@ -133,6 +135,7 @@ impl LiveEvent {
             pattern: page.map_or(0, |p| p.frame),
             height: 0,
             erased: false,
+            route_index: None,
         }
     }
 }
@@ -218,7 +221,7 @@ impl CharacterBuild<'_> {
                 )
             }
         };
-        let a4 = a4(saved.id, move_type, base, notes);
+        let a4 = a4(saved.id, move_type, live, base, notes);
 
         let mut c0_ba = Vec::new();
         c0_ba.extend(live.height.to_le_bytes());
@@ -360,14 +363,27 @@ impl CharacterBuild<'_> {
     }
 }
 
-/// 0 unless the page moves along its custom route, then the value
-/// of the base's character of the same event, else a guess that is reported.
-fn a4(id: i32, move_type: u8, base: Option<&Character>, notes: &mut BuildNotes) -> i16 {
+/// 0 unless the page moves along its custom route, then the pointer
+/// the engine tracks, else the value of the base's character of the same
+/// event, else a guess that is reported.
+fn a4(
+    id: i32,
+    move_type: u8,
+    live: &LiveEvent,
+    base: Option<&Character>,
+    notes: &mut BuildNotes,
+) -> i16 {
     if move_type != MOVE_CUSTOM {
         return 0;
     }
+    if let Some(index) = live.route_index {
+        return i16::try_from(index).unwrap_or(i16::MAX);
+    }
     let stored = base.and_then(|base| {
-        let bytes = base.raw_counters.bytes.get(8..10)?;
+        let bytes = base
+            .raw_counters
+            .bytes
+            .get(ROUTE_INDEX_AT..ROUTE_INDEX_AT + 2)?;
         Some(i16::from_le_bytes([bytes[0], bytes[1]]))
     });
     stored.unwrap_or_else(|| {
@@ -415,6 +431,7 @@ mod tests {
             direction: 6,
             erased: false,
             live: None,
+            route_index: None,
         }
     }
 
@@ -484,14 +501,28 @@ mod tests {
     }
 
     #[test]
-    fn a4_follows_the_base_for_a_custom_route_and_is_zero_otherwise() {
+    fn a4_follows_the_engine_then_the_base_for_a_custom_route_and_is_zero_otherwise() {
         let mut notes = BuildNotes::default();
-        assert_eq!(a4(1, 0, None, &mut notes), 0);
+        let unknown = LiveEvent::of_page(None, None);
+        assert_eq!(a4(1, 0, &unknown, None, &mut notes), 0);
         let (mut base, _) = build(StateLayout::Sample, Some(page()));
         base.raw_counters.bytes[8..10].copy_from_slice(&2i16.to_le_bytes());
-        assert_eq!(a4(1, MOVE_CUSTOM, Some(&base), &mut notes), 2);
+        assert_eq!(a4(1, MOVE_CUSTOM, &unknown, Some(&base), &mut notes), 2);
         assert!(notes.guessed_a4.is_empty());
-        assert_eq!(a4(1, MOVE_CUSTOM, None, &mut notes), CUSTOM_ROUTE_GUESS);
+        // The route pointer the engine tracks is written over the base's.
+        let tracked = LiveEvent {
+            route_index: Some(4),
+            ..unknown
+        };
+        assert_eq!(a4(1, MOVE_CUSTOM, &tracked, Some(&base), &mut notes), 4);
+        assert_eq!(a4(1, MOVE_CUSTOM, &tracked, None, &mut notes), 4);
+        assert!(notes.guessed_a4.is_empty());
+        // A page that does not run its own route holds none, whatever it was.
+        assert_eq!(a4(1, 0, &tracked, None, &mut notes), 0);
+        assert_eq!(
+            a4(1, MOVE_CUSTOM, &unknown, None, &mut notes),
+            CUSTOM_ROUTE_GUESS
+        );
         assert_eq!(notes.guessed_a4, [1]);
     }
 }

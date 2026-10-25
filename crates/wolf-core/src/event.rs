@@ -416,6 +416,9 @@ impl EventRunner {
                 Direction::from_numpad(saved.direction),
                 sprite,
             );
+            if let Some(index) = saved.route_index {
+                actor.restore_route_index(index);
+            }
             if saved.erased {
                 actor.restore_erased();
             }
@@ -507,6 +510,7 @@ impl EventRunner {
                 pattern: actor.pattern,
                 height: actor.height,
                 erased: actor.is_erased(),
+                route_index: Some(actor.route_index()),
             })
             .collect();
         MapInfo {
@@ -4397,6 +4401,7 @@ mod tests {
             direction,
             erased: false,
             live: None,
+            route_index: None,
         };
         runner.restore_events(
             &[
@@ -4417,6 +4422,29 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_event_resumes_its_route_where_the_save_had_it() {
+        let events = [
+            test_event(3, 1, 1, TRIGGER_AUTORUN, Vec::new()),
+            test_event(7, 2, 2, TRIGGER_AUTORUN, Vec::new()),
+        ];
+        let mut runner = runner_with(&[]);
+        runner.reset_actors(&events);
+        let saved = |id, route_index| crate::save::SavedEvent {
+            id,
+            position: (4, 4),
+            graphic: String::new(),
+            direction: 2,
+            erased: false,
+            live: None,
+            route_index,
+        };
+        runner.restore_events(&[saved(3, Some(4)), saved(7, None)], &events);
+        assert_eq!(runner.actors[0].route_index(), 4);
+        // A save without the pointer leaves the route at its start.
+        assert_eq!(runner.actors[1].route_index(), 0);
+    }
+
+    #[test]
     fn a_saved_event_keeps_the_page_graphic_and_a_facing_it_cannot_hold() {
         let mut events = [test_event(3, 1, 1, TRIGGER_AUTORUN, Vec::new())];
         events[0].pages[0].graphic_name = WolfString::new("CharaChip/Page.png");
@@ -4431,6 +4459,7 @@ mod tests {
                 direction: 0,
                 erased: false,
                 live: None,
+                route_index: None,
             }],
             &events,
         );
@@ -4464,6 +4493,7 @@ mod tests {
             direction: 2,
             erased,
             live: None,
+            route_index: None,
         };
         runner.restore_events(&[saved(3, true), saved(7, true)], &events);
         assert!(runner.actors[0].is_erased() && runner.actors[1].is_erased());
@@ -4503,6 +4533,7 @@ mod tests {
                 direction: 2,
                 erased: false,
                 live: None,
+                route_index: None,
             }],
             &events,
         );
@@ -4528,6 +4559,7 @@ mod tests {
                 direction: 2,
                 erased: false,
                 live: None,
+                route_index: None,
             }],
             &events,
         );

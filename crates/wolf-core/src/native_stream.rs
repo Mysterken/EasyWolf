@@ -22,7 +22,7 @@ use wolf_parsers::database::{
 };
 use wolf_parsers::text::{WolfEncoding, WolfString, encode_shift_jis};
 
-use crate::save::{StateError, StateLayout};
+use crate::save::{BgmLevels, StateError, StateLayout};
 
 /// The hero's character id in the state stream.
 const HERO_ID: i32 = -2;
@@ -262,6 +262,12 @@ pub struct MapRecord {
     pub raw_1e98: Raw,
 }
 
+/// Where the route instruction pointer sits in [`Character::raw_counters`], which starts: after the four words.
+pub const ROUTE_INDEX_AT: usize = 8;
+
+/// The run of the system block that holds the music levels.
+const BGM_LEVELS_RUN: &str = "+0xa58 +0xa5c +0xa60 +0xd90";
+
 /// One run of the system block, in stream order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SystemPart {
@@ -302,6 +308,23 @@ impl SystemBlock {
         self.parts.iter().find_map(|part| match part {
             SystemPart::Bgm(bgm) => Some(bgm),
             _ => None,
+        })
+    }
+
+    /// The volume, pitch and pan of the music playing.
+    pub fn bgm_levels(&self) -> Option<BgmLevels> {
+        let raw = self.parts.iter().find_map(|part| match part {
+            SystemPart::Raw(raw) if raw.name == BGM_LEVELS_RUN => Some(raw),
+            _ => None,
+        })?;
+        let word = |n: usize| {
+            let bytes = raw.bytes.get(4 * n..4 * n + 4)?;
+            Some(i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+        };
+        Some(BgmLevels {
+            volume: word(0)?,
+            pitch: word(1)?,
+            pan: word(3)?,
         })
     }
 
@@ -1431,7 +1454,7 @@ impl<'a> StateReader<'a> {
         parts.push(SystemPart::PlayFrames(self.i32()?));
         raw!("+0xa34 +0xa38 +0xa3c", 3 * 4);
         parts.push(SystemPart::Bgm(self.text16()?));
-        raw!("+0xa58 +0xa5c +0xa60 +0xd90", 4 * 4);
+        raw!(BGM_LEVELS_RUN, 4 * 4);
         walk!("+0x8e4 records (key, str16, 4 words)", true, |r| {
             for _ in 0..r.count()? {
                 r.skip(4)?;
