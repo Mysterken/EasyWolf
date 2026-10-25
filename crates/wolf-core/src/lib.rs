@@ -19,6 +19,7 @@ pub mod map_info;
 pub mod message;
 pub mod native_characters;
 pub mod native_patch;
+mod native_picture_templates;
 pub mod native_stream;
 pub mod panorama;
 pub mod parallel;

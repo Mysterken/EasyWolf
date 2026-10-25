@@ -19,6 +19,9 @@ use wolf_parsers::text::{WolfEncoding, WolfString};
 use wolf_parsers::{DbRawDataRow, DbTypeDat};
 
 use crate::native_characters::{BuildNotes, CharacterBuild, LiveEvent};
+use crate::native_picture_templates::{
+    SAMPLE_PICTURE_1, SAMPLE_PICTURE_2, V3_PICTURE_1, V3_PICTURE_2,
+};
 use crate::native_stream::{
     CdbRow, CdbType, Character, EventTail, MapEvent, NativeStream, Picture, RawText, SystemPart,
 };
@@ -351,21 +354,22 @@ impl NativeStream {
         let Some(shown) = &data.pictures else {
             return;
         };
-        // Only the Wolf game build has a picture record on file, so only it
-        // can be written from; the others keep none.
-        if self.layout != StateLayout::a Wolf game {
-            self.pictures.clear();
-            return;
-        }
         let base = std::mem::take(&mut self.pictures);
-        let Some(fallback) = base.first() else {
-            return;
-        };
+        let layout = self.layout;
+        // A picture is written over the base's picture of its id; without
+        // one, over the owner's picture of the layout (Sample and v3), or
+        // over the base's first picture (a Wolf game, the one build with
+        // neither).
         self.pictures = shown
             .iter()
-            .map(|picture| {
-                let template = base.iter().find(|p| p.id == picture.id);
-                write_picture(picture, template.unwrap_or(fallback), text)
+            .filter_map(|picture| {
+                let template = base
+                    .iter()
+                    .find(|p| p.id == picture.id)
+                    .cloned()
+                    .or_else(|| owner_template(layout, picture.id))
+                    .or_else(|| base.first().cloned())?;
+                Some(write_picture(picture, &template, layout, text))
             })
             .collect();
     }
@@ -618,10 +622,35 @@ fn cdb_row(
     }
 }
 
+/// The picture a command 150 made by hand in the layout's `Game.exe`
+/// (`native_picture_templates`), for a picture the base does not hold; `None`
+/// for a Wolf game, which has no such record.
+///
+/// The record of picture 2 differs from picture 1's in word 17 of its effect
+/// words (0 and 1), which is not understood: any other id takes
+/// picture 1's record.
+// TODO(E7c): (word 17 of `raw_effects_50`) is 0 for picture 1 and 1
+// for picture 2; what it holds (the id less one, the order of showing, a
+// slot) is not confirmed, so only ids 1 and 2 are known to write it right.
+fn owner_template(layout: StateLayout, id: i32) -> Option<Picture> {
+    let (first, second) = match layout {
+        StateLayout::a Wolf game => return None,
+        StateLayout::Sample => (SAMPLE_PICTURE_1, SAMPLE_PICTURE_2),
+        StateLayout::V3 => (V3_PICTURE_1, V3_PICTURE_2),
+    };
+    let record = if id == 2 { second } else { first };
+    Picture::from_record(record, layout).ok()
+}
+
 /// A picture from the engine's, over `template` (the base's picture of the
-/// same id, or the one picture on file): the rows the spec names are the
+/// same id, or the layout's owner picture): the rows the spec names are the
 /// engine's, a picture at rest at its target; the rest is the template's.
-fn write_picture(picture: &RestoredPicture, template: &Picture, text: Text) -> Picture {
+fn write_picture(
+    picture: &RestoredPicture,
+    template: &Picture,
+    layout: StateLayout,
+    text: Text,
+) -> Picture {
     let mut out = template.clone();
     out.id = picture.id;
     let look = &picture.look;
@@ -652,7 +681,15 @@ fn write_picture(picture: &RestoredPicture, template: &Picture, text: Text) -> P
     }
     out.pattern = picture.pattern;
     out.position = [look.x, look.y, look.x, look.y];
-    out.opacity_start = look.opacity;
+    // a Wolf game's picture on file has both opacity slots at the engine's
+    // value; the owner's pictures of the other two builds, shown by command
+    // 150 with 0 frames, have the start slot at 0 with the opacity at 255
+    // or 100. Their start stays the template's.
+    // TODO(E7c): what the start slot holds after a fade or a move is not
+    // confirmed.
+    if layout == StateLayout::a Wolf game {
+        out.opacity_start = look.opacity;
+    }
     // The stream's opacity is not limited to a byte, the engine's is.
     if template.opacity.clamp(0, 255) != look.opacity {
         out.opacity = look.opacity;
@@ -686,6 +723,36 @@ fn write_picture(picture: &RestoredPicture, template: &Picture, text: Text) -> P
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn the_owner_pictures_are_records_of_their_layout() {
+        for (layout, name) in [(StateLayout::Sample, "sample"), (StateLayout::V3, "v3")] {
+            for id in [1, 2] {
+                let picture = owner_template(layout, id).unwrap();
+                let record = picture.record(layout);
+                assert_eq!(
+                    Picture::from_record(&record, layout).as_ref(),
+                    Ok(&picture),
+                    "{name} {id}"
+                );
+                // Word 17 of the effect words,: 0 for picture 1, 1 for picture 2.
+                let words = &picture.raw_effects_50.bytes;
+                assert_eq!(words[17 * 4], u8::from(id == 2), "{name} {id}");
+                // The trailing flag is set, with its 13 words.
+                assert_eq!(picture.raw_flag_37c.bytes.len(), 1 + 13 * 4, "{name} {id}");
+            }
+            // Any other id takes picture 1's record.
+            assert_eq!(owner_template(layout, 7), owner_template(layout, 1));
+        }
+        assert_eq!(owner_template(StateLayout::a Wolf game, 1), None);
+    }
+
+    #[test]
+    fn the_duration_is_the_owners_per_layout() {
+        let duration = |layout| owner_template(layout, 1).unwrap().duration;
+        assert_eq!(duration(StateLayout::Sample), 1);
+        assert_eq!(duration(StateLayout::V3), 0);
+    }
 
     #[test]
     fn a_stored_direction_stays_while_it_reads_as_the_engines() {

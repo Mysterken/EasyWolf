@@ -63,6 +63,12 @@ fn slots() -> Vec<Slot> {
         let Some(game) = relative.components().next() else {
             continue;
         };
+        // The owner's hand-made saves are not a game folder: they have no
+        // `Data` of their own (`native_save_pictures` in wolf-host reads them
+        // with the data of the game they were made in).
+        if game.as_os_str() == "owner_saves" {
+            continue;
+        }
         let Ok(bytes) = std::fs::read(&file) else {
             continue;
         };

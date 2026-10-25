@@ -725,6 +725,25 @@ impl VariableBlock {
 }
 
 impl Picture {
+    /// The picture as the stream stores it in `layout`.
+    pub fn record(&self, layout: StateLayout) -> Vec<u8> {
+        let mut w = StreamWriter::new(false);
+        self.write(&mut w, layout);
+        w.out
+    }
+
+    /// The picture a stream record of `layout` holds; the record must be
+    /// the whole of `bytes`.
+    pub fn from_record(bytes: &[u8], layout: StateLayout) -> Result<Self, StateError> {
+        let mut reader = StateReader::new(bytes, layout);
+        let picture = reader.picture()?;
+        if reader.rest.is_empty() {
+            Ok(picture)
+        } else {
+            Err(StateError::Malformed)
+        }
+    }
+
     fn write(&self, w: &mut StreamWriter, layout: StateLayout) {
         w.i32(self.id);
         w.raw(&self.raw_310_311_300);
