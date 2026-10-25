@@ -89,7 +89,7 @@ async function bytesDuring(page, action) {
 
 const checks = {
   async loads({ page, open }) {
-    await open('');
+    await open('#mayoroba/c/01_title_screen');
     await settle(page);
     assert((await page.textContent('#vTitle')).trim().length > 0, 'no title');
     assert(await page.locator('#stageWrap img').count() > 0, 'no frame shown');
@@ -447,6 +447,56 @@ const checks = {
     const box = await loupe.boundingBox();
     assert(box && Math.abs(box.width - 160) < 2 && Math.abs(box.height - 160) < 2, 'loupe size ' + JSON.stringify(box));
     assert(Math.abs(box.x + 80 - (r.x + 100)) < 2 && Math.abs(box.y + 80 - (r.y + 80)) < 2, 'loupe not centred on the pointer');
+  },
+
+  async 'overview-landing'({ page, open }) {
+    const o = manifest().overview;
+    await open('');
+    await settle(page);
+    assert(await page.locator('#overview').isVisible(), 'Overview not shown on a page without a hash');
+    const text = await page.textContent('#overview');
+    assert(text.includes(`${o.passed} / ${o.checkpoints}`), 'pass count tile');
+    assert(text.includes(o.parity_index.toFixed(2)), 'parity index tile');
+    assert(text.includes('read it with the pass count'), 'parity index caveat');
+  },
+
+  async 'overview-strip-click'({ page, open }) {
+    const cps = manifest().targets.sample.checkpoints;
+    const lowest = cps.reduce((a, b) => (b.similarity < a.similarity ? b : a));
+    await open('#overview');
+    await settle(page);
+    await page.click(`#overview [data-dot="sample/${lowest.id}"]`, { force: true });
+    await page.waitForFunction((id) => location.hash === '#sample/c/' + id, lowest.id);
+    await page.waitForFunction((name) => document.querySelector('#vTitle').textContent.trim() === name, lowest.name);
+  },
+
+  async 'overview-health-filter'({ page, open }) {
+    const all = Object.values(manifest().targets).flatMap((t) => t.checkpoints);
+    const want = all.filter((c) => c.timing_suspect).length;
+    await open('#overview');
+    await settle(page);
+    await page.click('#overview [data-health="timing_suspect"]');
+    await page.waitForFunction(() => !document.querySelector('#overview') || document.querySelector('#overview').hidden);
+    const rows = await page.locator('#rows button').count();
+    assert(rows === want, `${rows} rows for ${want} timing suspects`);
+  },
+
+  async 'overview-history-empty'({ page, open }) {
+    await routeManifest(page, (d) => { d.history = []; });
+    await open('#overview');
+    await settle(page);
+    assert((await page.textContent('#overview')).includes('History starts with the next run.'), 'no empty-history text');
+  },
+
+  'overview-phone': {
+    context: { viewport: { width: 390, height: 800 } },
+    async run({ page, open, shot }) {
+      await open('#overview');
+      await settle(page);
+      const fits = await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
+      await shot('overview-phone.png');
+      assert(fits, 'horizontal scroll at phone width');
+    },
   },
 
   async 'file-protocol'({ page }) {
