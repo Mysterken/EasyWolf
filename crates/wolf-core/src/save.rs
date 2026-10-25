@@ -829,6 +829,11 @@ const MAX_HEAD_MAPS: u32 = 2_000;
 const MAX_HEAD_EVENTS: u32 = 10_000;
 const MAX_HEAD_SELF_VARIABLES: usize = 100;
 
+/// The fewest common events a scanned store holds: a game has dozens (Mad
+/// Father 91, the Sample Game 225, a Wolf game 520), while one accidental match
+/// inside event bytecode held a single one.
+const MIN_STORE_COMMONS: usize = 2;
+
 /// The longest string Game.exe's variable store holds, terminator included.
 const MAX_STRING_BYTES: usize = 32_001;
 
@@ -847,7 +852,7 @@ impl VariableLayout {
     /// Whether the store holds banks and common events, as a store written
     /// by Game.exe does; a run of zero bytes also reads as an empty one.
     fn is_populated(&self) -> bool {
-        !self.banks.is_empty() && self.commons.iter().next().is_some()
+        !self.banks.is_empty() && self.commons.iter().count() >= MIN_STORE_COMMONS
     }
 }
 
@@ -986,9 +991,11 @@ impl NativeSave {
             .get_or_init(|| self.locate_variable_record())
     }
 
-    /// Searches [`Self::state`] for the variable store's first sub-block.
-    /// `System.sav` (Record 1 holds map -1) has it at a fixed offset; in a
-    /// gameplay save, whose Records 1 and 2 vary in length, it is the first
+    /// Finds the variable store's first sub-block in [`Self::state`].
+    /// `System.sav` (Record 1 holds map -1) has it at a fixed offset. A
+    /// gameplay save of a decoded layout has it right after the system block
+    /// and the block's token, where the state stream's walk arrives. Any other
+    /// save, whose Records 1 and 2 vary in length, is searched for the first
     /// offset where a whole store reads. A store cut short is
     /// [`SaveError::Truncated`].
     fn locate_variable_record(&self) -> Result<usize, SaveError> {
@@ -999,6 +1006,9 @@ impl NativeSave {
         if self.int_at(0) == Some(-1) {
             let fixed = VARIABLE_RECORD_OFFSET + VARIABLE_SALT_LEN;
             return Some(fixed).filter(populated).ok_or(SaveError::Truncated);
+        }
+        if let Some(framed) = self.framed_variable_record() {
+            return Ok(framed);
         }
         let mut heads = (0..self.state.len()).filter(|&start| self.has_variable_head(start));
         let first_head = heads.next();
@@ -1011,6 +1021,16 @@ impl NativeSave {
             } else {
                 SaveError::NoVariableRecord
             })
+    }
+
+    /// Where the state stream's walk puts the variable store's first
+    /// sub-block (the system block, then the token that is the salt of §6.1),
+    /// if the layout is decoded, the walk reaches it and a store reads there.
+    fn framed_variable_record(&self) -> Option<usize> {
+        let (_, mut reader) = self.state_reader().ok()?;
+        let remaining = reader.remaining_at_variable_block().ok()?;
+        let start = (self.state.len() - remaining).checked_add(VARIABLE_SALT_LEN)?;
+        self.walk_variables(start).map(|_| start)
     }
 
     /// Whether Sub-block 1 reads from `start` and Sub-block 2 opens with
@@ -2065,7 +2085,8 @@ mod tests {
 
     /// A Game.exe save whose variable store holds ten banks (`[5, 6]`,
     /// `[7]`, seven empty ones and `[8]`), the strings "ab" and "", and
-    /// common event 0 with `C[0] = 9` and `C[5] = "hi"`, then a tail record.
+    /// common event 0 with `C[0] = 9` and `C[5] = "hi"` and an empty common
+    /// event 1, then a tail record.
     fn synthetic_native() -> NativeSave {
         let mut state = vec![0xAA; 10];
         let u32s = |state: &mut Vec<u8>, values: &[u32]| {
@@ -2079,9 +2100,11 @@ mod tests {
             &[0, 10, 2, 5, 6, 1, 7, 0, 0, 0, 0, 0, 0, 0, 1, 8, 2, 3],
         );
         state.extend_from_slice(b"ab\0");
-        u32s(&mut state, &[0, 1]);
+        u32s(&mut state, &[0, 2]);
         state.push(1);
-        u32s(&mut state, &[9, 1]);
+        u32s(&mut state, &[9]);
+        state.push(0);
+        u32s(&mut state, &[1]);
         state.push(1);
         u32s(&mut state, &[3]);
         state.extend_from_slice(b"hi\0");
@@ -2113,7 +2136,8 @@ mod tests {
     }
 
     /// A Game.exe save whose store holds `banks` (one slice of numbers
-    /// each), no strings and common event 0 with `C[0] = 9`.
+    /// each), no strings and common event 0 with `C[0] = 9` and an empty
+    /// common event 1.
     fn native_with_banks(banks: &[&[i32]]) -> NativeSave {
         let mut state = vec![0xAA; 10];
         state.extend_from_slice(&0x26dc_6a11u32.to_le_bytes());
@@ -2127,9 +2151,10 @@ mod tests {
             u32s(&[u32::try_from(bank.len()).unwrap()]);
             bank.iter().for_each(|&v| u32s(&[v as u32]));
         }
-        u32s(&[0, 1]);
+        u32s(&[0, 2]);
         state.push(1);
         state.extend_from_slice(&9i32.to_le_bytes());
+        state.push(0);
         state.extend_from_slice(&0u32.to_le_bytes());
         NativeSave::new(
             SaveHeaderRecord {
@@ -2144,7 +2169,7 @@ mod tests {
     /// A Game.exe save whose store opens with the map self-variable table
     /// `maps` (one entry per map id, each a slice of events, each event the
     /// values of its self variables), then ten one-number banks and common
-    /// event 0 with `C[0] = 9`.
+    /// event 0 with `C[0] = 9` and an empty common event 1.
     fn native_with_map_selves(maps: &[&[&[i32]]]) -> NativeSave {
         let mut state = vec![0xAA; 10];
         state.extend_from_slice(&0x26dc_6a11u32.to_le_bytes());
@@ -2167,9 +2192,10 @@ mod tests {
         for _ in 0..10 {
             u32s(&[1, 3]);
         }
-        u32s(&[0, 1]);
+        u32s(&[0, 2]);
         state.push(1);
         state.extend_from_slice(&9i32.to_le_bytes());
+        state.push(0);
         state.extend_from_slice(&0u32.to_le_bytes());
         NativeSave::new(
             SaveHeaderRecord {
@@ -2320,6 +2346,39 @@ mod tests {
         native.state[at..at + 4].copy_from_slice(&(BANK_SIZE + 1).to_le_bytes());
         let rebuilt = NativeSave::new(native.header.clone(), native.state.clone(), native.keys);
         assert_eq!(rebuilt.variable_record(), Err(SaveError::NoVariableRecord));
+    }
+
+    #[test]
+    fn a_scanned_store_needs_more_than_one_common_event() {
+        let native = native_with_banks(&[&[1][..]; 10]);
+        assert!(native.variable_record().is_ok());
+        // Drop common event 1: its slot count, and one from the count of
+        // common event numbers, which sits before the empty string count.
+        let mut state = native.state().to_vec();
+        let counts_at = state.len() - 14;
+        state[counts_at..counts_at + 4].copy_from_slice(&1u32.to_le_bytes());
+        state.remove(state.len() - 5);
+        let one = NativeSave::new(native.header.clone(), state, native.keys);
+        assert_eq!(one.variable_record(), Err(SaveError::Truncated));
+    }
+
+    #[test]
+    fn a_decoded_layout_takes_its_store_from_the_stream_not_a_scan() {
+        // The v3 owner saves hold a pattern in a map event's bytecode that
+        // reads as a store with one common event.
+        for (path, offset) in [
+            ("owner_saves/v3/saveA/SaveData02.sav", 32_257),
+            ("owner_saves/v3/saveB/SaveData01.sav", 32_250),
+        ] {
+            let Some(native) = golden_save(path) else {
+                continue;
+            };
+            assert_eq!(native.variable_record(), Ok(offset), "{path}");
+            let layout = native.variable_layout().unwrap();
+            let lens: Vec<usize> = layout.banks.iter().map(|&(_, len)| len).collect();
+            assert_eq!(lens, [18, 4, 5, 4, 1, 1, 1, 1, 1, 10], "{path}");
+            assert_eq!(layout.commons.iter().count(), 225, "{path}");
+        }
     }
 
     /// A save of a reference game's goldens; `None` when absent.
