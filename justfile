@@ -57,6 +57,10 @@ audit-mad-father:
 dump-save *ARGS:
     cargo run -q -p wolf-core --example dump_save -- {{ARGS}}
 
+# Write an engine-written seed slot: load the native save SRC as the slot game does, apply the edits (--hero X,Y, --var N=V, --cdb TYPE,ROW,FIELD=V; --data DIR when SRC is not below .targets/<game>/), save it with the native writer to OUT (a SaveDataNN.sav named as SRC, or a folder) and print the stream fields that differ from SRC; refuses when the writer falls back to the snapshot
+write-seed *ARGS:
+    cargo run -q -p wolf-host --example write_seed -- {{ARGS}}
+
 # Per layout, the character and system-block bytes equal in every native stream under .targets, and those that differ (spec E.4): [DIR] [--slots]
 save-invariants *ARGS:
     cargo run -q -p wolf-core --example save_invariants -- {{ARGS}}
@@ -158,6 +162,10 @@ golden-all *EXTRA:
 # Score the engine's replay of the scripts that start from a loaded save (sample_load, v3_load, mayoroba_load, mayoroba_load_z: Game.exe and the engine load <game>/load_seed/Save, goldens in <game>/goldens_load, renders in renders_load): capture each first with `just golden-capture sample sample_load --mute` (or v3 v3_load, mayoroba mayoroba_load, mayoroba mayoroba_load_z, whose goldens_load_z/ and renders_load_z/ are its own); a script without goldens is skipped. Not part of golden-all or the parity atlas. EXTRA: the golden-all options, e.g. --masks, --tick-slack N
 golden-load *EXTRA:
     cargo run -p wolf-host --example golden_compare -- --target sample_load --target v3_load --target mayoroba_load --target mayoroba_load_z --json .targets/golden_load_latest.json {{EXTRA}}
+
+# Replay the scripts that start from the engine-written seeds (sample_load_eng, v3_load_eng, mayoroba_load_eng: `just write-seed` made `seeds_engine/`) on the engine side only, no goldens needed: per checkpoint the engine frame's tick, mean level and hash, the frames in renders_load_eng/, and the oracle against the seed. They are scored once the owner has captured them natively. EXTRA: e.g. --goldens DIR to score the frames against another folder's goldens (the unedited native run's goldens_load: the checkpoints that drop are the ones the edits show in)
+golden-load-eng *EXTRA:
+    cargo run -q -p wolf-host --example golden_compare -- --engine-only --target sample_load_eng --target v3_load_eng --target mayoroba_load_eng {{EXTRA}}
 
 # Package a game into a self-contained standalone desktop release (TARGET: sample, mf, v3, mayoroba)
 package TARGET="sample" OUT="dist":

@@ -1,0 +1,87 @@
+# tools/golden_capture/scripts/sample_load_eng.toml
+# WOLF RPG Editor 2.24Z Sample Game, started from a saved game: title -> Continue -> Data 1 -> the loaded map
+# -> the same map a few seconds on -> the hero walks down -> the X menu. Game.exe and the engine load the same
+# save, so every state the engine restores wrongly or not at all shows up as a diff cluster.
+target = "sample"
+boot_timeout_ms = 30000
+tap_hold_ms = 100
+# The native game ran at about 45 logic updates per second (see sample.toml); waits and tap holds convert at it.
+native_ups = 45.0
+# The Save/ both sides start from: .targets/wolf_game/seeds_engine/Save/, written by `just write-seed` from
+# load_seed/Save/SaveData01.sav with the engine's native writer (spec save_format.md, stage E2b), and the same
+# System.sav. The edits, made in the engine after its load: V[10] = 77 (neither the slot list nor the menu draws a
+# variable in this game, so only the oracle compares it), CDB[0,12,4] = 17 (the "Lv" of the slot list and the menu, was
+# 5), and the hero two tiles up on map 1, (15, 23) to (15, 21), the tile of the owner's save. Steps and plan are
+# sample_load.toml's, so a native run says whether Game.exe accepts an engine-written save and shows the edits. Its
+# goldens go to goldens_load_eng/ (captured natively with the owner's approval).
+seed_save = "seeds_engine"
+# Runs, jitter and goldens go here, not to goldens/ (`just golden-all` and the parity atlas never read it).
+goldens_dir = "goldens_load_eng"
+
+[[step]]
+wait_ms = 6000
+
+# Title menu: Start / Continue / Quit. The title event (map TitleMap, command 35) puts the cursor on Continue when the
+# system data holds a last save number (Common 48 reads Save/System.sav into system variable 9000025), as it does for
+# the seed: a `down` would land on Quit, which ends the game and shows the title again. So `z` alone is Continue.
+[[step]]
+tap = "z"
+expect_change = true
+
+[[step]]
+wait_ms = 3000
+
+[[step]]
+checkpoint = "01_load_slots"
+class = "text"
+
+# Data 1 (the first slot is under the cursor); the load fade, then the map.
+[[step]]
+tap = "z"
+
+[[step]]
+wait_ms = 5000
+
+[[step]]
+checkpoint = "02_after_load"
+class = "static"
+
+# The replay-only check: the engine's variables after the load equal the seed's (the capture driver skips it).
+[[step]]
+oracle = "SaveData01.sav"
+
+# The same map a few seconds on (the villagers wander), as sample.toml's 04b.
+[[step]]
+wait_ms = 8000
+
+[[step]]
+checkpoint = "03_after_load_later"
+class = "static"
+
+# The hero walks down (sample.toml's 04c): the followers trail it, so this shows where they are.
+[[step]]
+key_down = "down"
+
+[[step]]
+wait_ms = 350
+
+[[step]]
+key_up = "down"
+
+[[step]]
+wait_ms = 1500
+
+[[step]]
+checkpoint = "04_hero_moved"
+class = "static"
+settle_ms = 400
+
+[[step]]
+tap = "x"
+
+[[step]]
+wait_ms = 2500
+
+[[step]]
+checkpoint = "05_menu_after_load"
+class = "text"

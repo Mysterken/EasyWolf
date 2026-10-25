@@ -7,7 +7,7 @@
 //! cargo run -p wolf-host --example golden_compare -- [--target sample|mf|v3|mayoroba]...
 //!     [--script FILE] [--goldens DIR] [--print-plan] [--tick-sweep NAME:FIRST:LAST]
 //!     [--shift-clusters NAME[,NAME]] [--strict] [--json PATH] [--against PATH]
-//!     [--trace-message FIRST:LAST:EVERY] [--trace-font]
+//!     [--trace-message FIRST:LAST:EVERY] [--trace-font] [--engine-only]
 //! ```
 //!
 //! Every checkpoint is scored by similarity (section 6;
@@ -67,7 +67,11 @@
 //! into its in-memory saves before the first tick, and its `oracle` steps compare the engine's live variables with
 //! them. `goldens_dir = "goldens_load"` keeps the script's goldens (and, as `renders_load/`, its renders) apart
 //! from `goldens/`. Such a script is a `--target` of its own (`sample_load`, `v3_load`, `mayoroba_load`, `mayoroba_load_z`) that the default run
-//! leaves out, so `just golden-all` scores the same checkpoints as before; `just golden-load` runs them.
+//! leaves out, so `just golden-all` scores the same checkpoints as before; `just golden-load` runs them. The `*_load_eng`
+//! scripts start from engine-written seeds (`seed_save = "seeds_engine"`) and have no goldens until the owner captures them
+//! natively; `--engine-only` replays a script without looking at any goldens (the capture method is taken as `hook`, the
+//! driver's default) and lists, per checkpoint, the engine frame's tick, mean level and hash, writes the frames to the
+//! renders folder and prints the oracle: `just golden-load-eng`.
 //!
 //! A script may declare `native_ups = 45.0`, the logic updates per wall second
 //! the native game ran at while the goldens were captured. Its `wait_ms` steps
@@ -116,11 +120,15 @@ const TARGETS: [(&str, &str); 4] = [
 ];
 /// Scripts that start from a loaded save: the alias, the `.targets/` folder and the capture driver's target.
 /// `--target` accepts them; the default run (no `--target`) does not include them.
-const SCRIPT_TARGETS: [(&str, &str, &str); 4] = [
+const SCRIPT_TARGETS: [(&str, &str, &str); 7] = [
     ("sample_load", "wolf_game", "sample"),
     ("v3_load", "wolf_game_v3", "v3"),
     ("mayoroba_load", "mayoroba", "mayoroba"),
     ("mayoroba_load_z", "mayoroba", "mayoroba"),
+    // The same scripts started from the engine-written seeds (`just write-seed`, `seeds_engine/`).
+    ("sample_load_eng", "wolf_game", "sample"),
+    ("v3_load_eng", "wolf_game_v3", "v3"),
+    ("mayoroba_load_eng", "mayoroba", "mayoroba"),
 ];
 const TICK_HZ: u64 = 60;
 const DEFAULT_TAP_HOLD_MS: u32 = 100;
@@ -774,6 +782,8 @@ struct Options {
     masks: bool,
     /// Exits 1 when any checkpoint fails.
     strict: bool,
+    /// Replays without goldens (`--engine-only`): the frames and the oracle, no scores.
+    engine_only: bool,
     /// Reads the native side (`NAME.png`, `NAME/burst.json` and its frames) from this folder
     /// instead of the goldens, and writes the renders to `renders/scratch/`.
     native_dir: Option<PathBuf>,
@@ -862,6 +872,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         pictures: false,
         masks: false,
         strict: false,
+        engine_only: false,
         native_dir: None,
         tick_slack: DEFAULT_TICK_SLACK,
         plan_only: false,
@@ -896,6 +907,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
             "--trace-font" => options.trace_font = true,
             "--masks" => options.masks = true,
             "--strict" => options.strict = true,
+            "--engine-only" => options.engine_only = true,
             "--plan-only" => options.plan_only = true,
             "--captured-with" => {
                 options.captured_with = Some(match value("--captured-with")?.as_str() {
@@ -2604,7 +2616,7 @@ fn run_target(alias: &str, options: &Options) -> Step<TargetRun> {
         .goldens
         .clone()
         .unwrap_or_else(|| root.join(&goldens_dir));
-    if !goldens.is_dir() {
+    if !goldens.is_dir() && !options.engine_only {
         return Ok(TargetRun::Skipped(format!(
             "no goldens in {} (run `{}` on Windows)",
             goldens.display(),
@@ -2618,7 +2630,10 @@ fn run_target(alias: &str, options: &Options) -> Step<TargetRun> {
         .clone()
         .unwrap_or_else(|| goldens.clone());
     let goldens_script = goldens.join("script.toml");
-    let goldens_text = if options.native_dir.is_none() {
+    let goldens_text = if options.engine_only {
+        // No native side to read it from: the capture driver's default.
+        Some("captured_with = \"hook\"\n".to_owned())
+    } else if options.native_dir.is_none() {
         std::fs::read_to_string(&goldens_script).ok()
     } else {
         std::fs::read_to_string(native_root.join("script.toml"))
@@ -2648,6 +2663,14 @@ fn run_target(alias: &str, options: &Options) -> Step<TargetRun> {
         seed.as_ref(),
         options,
     )?;
+    if options.engine_only {
+        let render_root = root.join(format!(
+            "renders{}",
+            goldens_dir.strip_prefix("goldens").unwrap_or_default()
+        ));
+        engine_frames(alias, &render_root.join("gold"), &replayed)?;
+        return Ok(TargetRun::Done(Vec::new(), Box::new(replayed)));
+    }
     // A scratch native folder renders beside, not over, the goldens' renders.
     let render_root = if options.native_dir.is_some() {
         root.join("renders/scratch")
@@ -2767,6 +2790,23 @@ fn run_target(alias: &str, options: &Options) -> Step<TargetRun> {
         outcomes.push(outcome);
     }
     Ok(TargetRun::Done(outcomes, Box::new(replayed)))
+}
+
+/// `--engine-only`: writes each checkpoint's engine frame to `renders` and lists its key numbers (the
+/// tick, the mean level of [`mean_level`] and the frame hash), which stand in for a score.
+fn engine_frames(alias: &str, renders: &Path, replayed: &Replay) -> Step<()> {
+    for (spec, frame, at) in &replayed.checkpoints {
+        let path = renders.join(format!("{}.png", spec.name));
+        save_image(&path, frame)?;
+        println!(
+            "[engine] {alias} {:<22} {at}  mean level {:>6.2}  hash {:016x}  {}",
+            spec.name,
+            mean_level(frame),
+            frame_hash(frame),
+            path.display()
+        );
+    }
+    Ok(())
 }
 
 /// The frame whose repeat captures give the checkpoint's volatile pixels: the goldens' own
@@ -3832,6 +3872,33 @@ mod tests {
                 .filter(|op| matches!(op, Op::Checkpoint(_)))
                 .count();
             assert_eq!(count, checkpoints, "{alias}");
+        }
+    }
+
+    #[test]
+    fn the_engine_seed_scripts_are_the_load_scripts_from_another_seed() {
+        for alias in ["sample_load", "v3_load", "mayoroba_load"] {
+            let read = |name: &str| {
+                let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../..")
+                    .join(SCRIPTS_DIR)
+                    .join(format!("{name}.toml"));
+                script_of(&std::fs::read_to_string(&path).unwrap())
+            };
+            let (base, engine) = (read(alias), read(&format!("{alias}_eng")));
+            assert_eq!(engine.seed_save.as_deref(), Some("seeds_engine"), "{alias}");
+            assert_eq!(
+                engine.goldens_dir.as_deref(),
+                Some("goldens_load_eng"),
+                "{alias}"
+            );
+            // The same steps at the same ticks: the two runs differ in the seed alone.
+            assert_eq!(plan_rows(&engine), plan_rows(&base), "{alias}");
+            assert_eq!(
+                target_folder(&format!("{alias}_eng")),
+                target_folder(alias),
+                "{alias}"
+            );
         }
     }
 
