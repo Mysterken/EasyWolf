@@ -101,8 +101,24 @@ fn resave(target: &str, save_dir: &str, keys: &[(Key, u32)]) -> Option<Vec<Strin
         host.step();
         ticks += 1;
     }
-    // Saved on the tick the saved map is reached: the game runs on after it (events move,
-    // parallel common events count), and a later save would differ for that, not the writer.
+    // The load's screen transition holds the event interpreters, so the save command
+    // would not run: saved on the first tick it is over. The game runs on until then (events
+    // move, parallel common events count), and a later save would differ for that, not the
+    // writer.
+    let mut held = 0;
+    while host
+        .events
+        .world
+        .screen_transition
+        .holds_events(&host.events.world.transition)
+    {
+        assert!(
+            held < LOAD_LIMIT,
+            "{target}: the load's transition did not end"
+        );
+        host.step();
+        held += 1;
+    }
 
     let command = EventCommand {
         command_type: OPCODE_SAVE_LOAD,
@@ -121,6 +137,7 @@ fn resave(target: &str, save_dir: &str, keys: &[(Key, u32)]) -> Option<Vec<Strin
         .resume(ControlInput::NONE, &mut host.events.world);
 
     let written = saves.read(SAVE_FILE).expect("the save was written");
+    assert_ne!(written, base_bytes, "{target}: nothing was written");
     let encoding = host.events.world.text_encoding;
     let stream = |bytes: &[u8]| {
         NativeSave::parse(bytes)
