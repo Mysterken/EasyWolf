@@ -71,7 +71,8 @@
 //! scripts start from engine-written seeds (`seed_save = "seeds_engine"`) and have no goldens until the owner captures them
 //! natively; `--engine-only` replays a script without looking at any goldens (the capture method is taken as `hook`, the
 //! driver's default) and lists, per checkpoint, the engine frame's tick, mean level and hash, writes the frames to the
-//! renders folder and prints the oracle: `just golden-load-eng`.
+//! renders folder and prints the oracle: `just golden-load-eng`. The `*_load_xfer` scripts do the same from seeds the engine wrote
+//! after a map transfer (`seed_save = "seeds_xfer"`, `just golden-load-xfer`).
 //!
 //! A script may declare `native_ups = 45.0`, the logic updates per wall second
 //! the native game ran at while the goldens were captured. Its `wait_ms` steps
@@ -120,7 +121,7 @@ const TARGETS: [(&str, &str); 4] = [
 ];
 /// Scripts that start from a loaded save: the alias, the `.targets/` folder and the capture driver's target.
 /// `--target` accepts them; the default run (no `--target`) does not include them.
-const SCRIPT_TARGETS: [(&str, &str, &str); 7] = [
+const SCRIPT_TARGETS: [(&str, &str, &str); 10] = [
     ("sample_load", "wolf_game", "sample"),
     ("v3_load", "wolf_game_v3", "v3"),
     ("mayoroba_load", "mayoroba", "mayoroba"),
@@ -129,6 +130,10 @@ const SCRIPT_TARGETS: [(&str, &str, &str); 7] = [
     ("sample_load_eng", "wolf_game", "sample"),
     ("v3_load_eng", "wolf_game_v3", "v3"),
     ("mayoroba_load_eng", "mayoroba", "mayoroba"),
+    // The seeds written after a map transfer (`just write-seed --map`, `seeds_xfer/`): the load lands on another map.
+    ("sample_load_xfer", "wolf_game", "sample"),
+    ("v3_load_xfer", "wolf_game_v3", "v3"),
+    ("mayoroba_load_xfer", "mayoroba", "mayoroba"),
 ];
 const TICK_HZ: u64 = 60;
 const DEFAULT_TAP_HOLD_MS: u32 = 100;
@@ -3899,6 +3904,44 @@ mod tests {
                 target_folder(alias),
                 "{alias}"
             );
+        }
+    }
+
+    #[test]
+    fn the_transfer_seed_scripts_land_on_another_map_from_their_own_seed() {
+        let read = |name: &str| {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join(SCRIPTS_DIR)
+                .join(format!("{name}.toml"));
+            script_of(&std::fs::read_to_string(&path).unwrap())
+        };
+        for alias in ["sample_load", "v3_load", "mayoroba_load"] {
+            let (base, xfer) = (read(alias), read(&format!("{alias}_xfer")));
+            assert_eq!(xfer.seed_save.as_deref(), Some("seeds_xfer"), "{alias}");
+            assert_eq!(
+                xfer.goldens_dir.as_deref(),
+                Some("goldens_load_xfer"),
+                "{alias}"
+            );
+            assert_eq!(
+                target_folder(&format!("{alias}_xfer")),
+                target_folder(alias),
+                "{alias}"
+            );
+            // The Sample and v3 plans are the load scripts' (the saved map is another one, the steps
+            // are the same); a Wolf game's load no longer runs an autorun transfer and a dialogue, so it
+            // has its own: the title, the slot list, the load, a few ticks on, the walk and the menu.
+            if alias == "mayoroba_load" {
+                let count = |script: &Script, f: fn(&Op) -> bool| {
+                    script.steps.iter().filter(|op| f(op)).count()
+                };
+                assert_eq!(count(&xfer, |op| matches!(op, Op::Checkpoint(_))), 6);
+                assert_eq!(count(&xfer, |op| matches!(op, Op::Oracle(_))), 1);
+                assert_eq!(xfer.release_latency_ticks, base.release_latency_ticks);
+            } else {
+                assert_eq!(plan_rows(&xfer), plan_rows(&base), "{alias}");
+            }
         }
     }
 

@@ -36,7 +36,10 @@ fn saves_under(dir: &Path, found: &mut Vec<PathBuf>) {
     }
 }
 
-/// The slot saves under `.targets`, with the game each is in.
+/// The slot saves under `.targets`, with the game each is in. The seeds the engine wrote after a map
+/// transfer (`seeds_xfer/`) are left out: they are this writer's output, and carry run-time state the
+/// events made on arrival (a Wolf game map 151's events 0 and 3 erase themselves) that no map file and
+/// variables give back.
 fn slot_saves() -> Vec<(String, PathBuf)> {
     let root = targets();
     let mut files = Vec::new();
@@ -45,6 +48,11 @@ fn slot_saves() -> Vec<(String, PathBuf)> {
     files
         .into_iter()
         .filter(|file| file.file_name().is_some_and(|name| name != "System.sav"))
+        .filter(|file| {
+            !file
+                .components()
+                .any(|part| part.as_os_str() == "seeds_xfer")
+        })
         .filter_map(|file| {
             let game = file
                 .strip_prefix(&root)
