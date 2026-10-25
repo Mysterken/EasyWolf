@@ -4374,7 +4374,8 @@ mod tests {
                 x: 2,
                 y: 3,
                 direction: 8,
-                events: Vec::new()
+                events: Vec::new(),
+                tiles: None,
             })
         );
         assert_eq!((v(&runner, 5), v(&runner, 1)), (1, 0));

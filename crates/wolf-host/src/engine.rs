@@ -431,10 +431,18 @@ impl EngineHost {
                 y,
                 direction,
                 events,
+                tiles,
             }) => {
                 match self.transfer(map_id, x, y) {
-                    // The map's actors are placed: put the saved ones back.
-                    Ok(()) => self.events.restore_events(&events, &self.map.events),
+                    // The map is built from its file: the saved tiles, size included, replace
+                    // the file's, then the map's actors are placed: put the saved
+                    // ones back.
+                    Ok(()) => {
+                        if let Some(tiles) = tiles {
+                            tiles.apply_to(&mut self.map);
+                        }
+                        self.events.restore_events(&events, &self.map.events);
+                    }
                     Err(error) => (self.warn)(&format!("loaded position skipped: {error:?}")),
                 }
                 if let Some(facing) = Direction::from_numpad(direction) {

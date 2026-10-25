@@ -243,8 +243,12 @@ pub struct MapRecord {
     pub camera: (i32, i32),
     /// Width, height and layer count.
     pub size: (u32, u32, u32),
-    /// Layer, then x, then y; `100000` is empty.
+    /// Layer, then x, then y; `100000` is empty. Empty when
+    /// [`Self::tiles_from_map_file`].
     pub tiles: Vec<i32>,
+    /// The stream holds one `-1` word and no tiles, which tells the reader to take the tiles from
+    /// the map file. Game.exe never writes it.
+    pub tiles_from_map_file: bool,
     /// The tileset base chip name.
     pub tileset_chip: RawText,
     /// The 31 auto-tile chip names.
@@ -262,6 +266,8 @@ pub struct MapRecord {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SystemPart {
     Raw(Raw),
+    /// The play time in whole seconds (system variable 29).
+    PlayTime(i32),
     /// The play counter, 60 to the second.
     PlayFrames(i32),
     /// The music playing, `u16` length.
@@ -275,6 +281,14 @@ pub struct SystemBlock {
 }
 
 impl SystemBlock {
+    /// The play time in seconds.
+    pub fn play_seconds(&self) -> Option<i32> {
+        self.parts.iter().find_map(|part| match part {
+            SystemPart::PlayTime(seconds) => Some(*seconds),
+            _ => None,
+        })
+    }
+
     /// The play counter.
     pub fn play_frames(&self) -> Option<i32> {
         self.parts.iter().find_map(|part| match part {
@@ -300,6 +314,7 @@ impl SystemBlock {
         for part in &self.parts {
             match part {
                 SystemPart::Raw(raw) => w.raw(raw),
+                SystemPart::PlayTime(seconds) => w.mark("+0x8d0", false, |w| w.i32(*seconds)),
                 SystemPart::PlayFrames(frames) => w.mark("+0xa00", false, |w| w.i32(*frames)),
                 SystemPart::Bgm(bgm) => w.mark("+0xa40", true, |w| w.text16(bgm)),
             }
@@ -531,7 +546,10 @@ impl NativeStream {
         field("map id", a.map.id == b.map.id);
         field("camera", a.map.camera == b.map.camera);
         field("map size", a.map.size == b.map.size);
-        field("tiles", a.map.tiles == b.map.tiles);
+        field(
+            "tiles",
+            a.map.tiles == b.map.tiles && a.map.tiles_from_map_file == b.map.tiles_from_map_file,
+        );
         field("tileset chip", a.map.tileset_chip == b.map.tileset_chip);
         field(
             "auto-tile chips",
@@ -642,7 +660,11 @@ impl MapRecord {
         w.u32(self.size.0);
         w.u32(self.size.1);
         w.u32(self.size.2);
-        w.words(&self.tiles);
+        if self.tiles_from_map_file {
+            w.i32(-1);
+        } else {
+            w.words(&self.tiles);
+        }
         w.text32(&self.tileset_chip);
         for chip in &self.autotile_chips {
             w.text32(chip);
@@ -931,6 +953,12 @@ impl<'a> StateReader<'a> {
         Ok(self.u32()? as i32)
     }
 
+    /// The next `i32`, without reading it.
+    fn peek_i32(&self) -> Result<i32, StateError> {
+        let word = self.rest.first_chunk::<4>().ok_or(StateError::Truncated)?;
+        Ok(i32::from_le_bytes(*word))
+    }
+
     /// A count of records. Counts are written as `i32` or `u32`; a negative
     /// one is read as the huge number it is as `u32`, which the stream's
     /// length rules out when the records are read.
@@ -1154,7 +1182,15 @@ impl<'a> StateReader<'a> {
                 area.checked_mul(usize::try_from(side).ok()?)
             })
             .ok_or(StateError::Truncated)?;
-        let tiles = self.words_vec(tile_count)?;
+        // The reader peeks one word: a `-1` is a marker followed by no tiles, any
+        // other word is the first tile.
+        let tiles_from_map_file = self.peek_i32()? == -1;
+        let tiles = if tiles_from_map_file {
+            self.i32()?;
+            Vec::new()
+        } else {
+            self.words_vec(tile_count)?
+        };
         // The base chip name and the 31 auto-tile chip names, then the tile
         // tag table.
         let tileset_chip = self.text32()?;
@@ -1180,6 +1216,7 @@ impl<'a> StateReader<'a> {
             camera,
             size,
             tiles,
+            tiles_from_map_file,
             tileset_chip,
             autotile_chips,
             tag_table,
@@ -1308,7 +1345,9 @@ impl<'a> StateReader<'a> {
                 parts.push(SystemPart::Raw(raw));
             }};
         }
-        raw!("+0x8cc +0x8cd +0x8d0 +0x8d4 +0x8dc", 1 + 1 + 4 + 4 + 4);
+        raw!("+0x8cc +0x8cd", 1 + 1);
+        parts.push(SystemPart::PlayTime(self.i32()?));
+        raw!("+0x8d4 +0x8dc", 4 + 4);
         walk!("+0x8e4 records (key, value)", false, |r| r.skip_records(8));
         raw!("+0x0 +0x938 +0x8f0 … +0x910", 4 * (2 + 9));
         raw!(

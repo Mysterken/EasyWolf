@@ -415,8 +415,14 @@ fn an_engine_value_changed_changes_only_its_field() {
             apply: |data| {
                 *data.variables.system.entry(SYSTEM_PLAY_TIME).or_default() += 5;
             },
-            fields: &["system: +0xa00"],
-            check: |_| {},
+            fields: &["system: +0x8d0", "system: +0xa00"],
+            // The frames read as the seconds the engine holds.
+            check: |s| {
+                assert_eq!(
+                    s.system.play_frames().unwrap() / 60,
+                    s.system.play_seconds().unwrap()
+                );
+            },
         },
         Change {
             what: "a number of the changeable database",
@@ -468,12 +474,8 @@ fn an_engine_value_changed_changes_only_its_field() {
         actual.sort();
         assert_eq!(actual, expected, "{}", change.what);
         (change.check)(&stream);
-        // The save reads back as what was written (the load keeps no tile
-        // changes and no music name).
+        // The save reads back as what was written (the load keeps no music name).
         let mut reloaded = saves.load(2, DEFAULT_SAVE_PATH).expect(change.what);
-        if changed.tiles.is_some() {
-            reloaded.tiles = changed.tiles.clone();
-        }
         if changed.bgm_file != reloaded.bgm_file {
             // A native load does not restore the music name either.
             reloaded.bgm_file.clone_from(&changed.bgm_file);
@@ -483,6 +485,52 @@ fn an_engine_value_changed_changes_only_its_field() {
             Vec::<&str>::new(),
             "{}: what a load gives differs from what was saved",
             change.what
+        );
+    }
+}
+
+/// The play time is written to (seconds) and (frames, 60 to the second), and a
+/// load gives system variable 29 back.
+#[test]
+fn the_play_time_is_written_in_seconds_and_frames_and_loads_back() {
+    for slot in slots() {
+        let (memory, saves) = saves_with(&slot);
+        let mut data = saves.load(1, DEFAULT_SAVE_PATH).expect("the slot loads");
+        let base_seconds = data.variables.system[&SYSTEM_PLAY_TIME];
+        assert_eq!(
+            Some(base_seconds),
+            stream_of(&slot.bytes, slot.encoding).system.play_seconds(),
+            "{}: the load takes variable 29 from +0x8d0",
+            slot.name
+        );
+        // The same seconds write nothing: is not derived from its field (they differ in a
+        // capture at 45 updates a second).
+        assert_eq!(
+            saves.write_save(2, DEFAULT_SAVE_PATH, &data),
+            SaveWrite::Native
+        );
+        let rewritten = stream_of(&memory.file("Save/SaveData02.sav").unwrap(), slot.encoding);
+        let base = stream_of(&slot.bytes, slot.encoding);
+        assert_eq!(rewritten.system.play_seconds(), base.system.play_seconds());
+        assert_eq!(rewritten.system.play_frames(), base.system.play_frames());
+
+        // Two hours and a bit: 7321 seconds.
+        data.variables.system.insert(SYSTEM_PLAY_TIME, 7321);
+        saves.write_save(2, DEFAULT_SAVE_PATH, &data);
+        let written = stream_of(&memory.file("Save/SaveData02.sav").unwrap(), slot.encoding);
+        assert_eq!(written.system.play_seconds(), Some(7321), "{}", slot.name);
+        assert_eq!(
+            written.system.play_frames(),
+            Some(7321 * 60),
+            "{}",
+            slot.name
+        );
+        let loaded = saves.load(2, DEFAULT_SAVE_PATH).expect("the slot loads");
+        assert_eq!(
+            loaded.variables.system.get(&SYSTEM_PLAY_TIME),
+            Some(&7321),
+            "{}",
+            slot.name
         );
     }
 }

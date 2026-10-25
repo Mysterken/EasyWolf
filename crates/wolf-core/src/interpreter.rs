@@ -676,13 +676,16 @@ pub enum InterpreterSignal {
     /// variables and party are restored and the event has ended; the host
     /// moves the hero to `map_id` at tile `(x, y)`, facing `direction`
     /// (numpad), and puts the map `events` back once the map is loaded (only
-    /// a Game.exe save holds them).
+    /// a Game.exe save holds them). The map's `tiles` are the save's, applied
+    /// after the map is built from its file and before the events are put back
+    /// (`None` for an engine save, or a stream that takes them from the file).
     GameLoaded {
         map_id: u32,
         x: i32,
         y: i32,
         direction: u8,
         events: Vec<SavedEvent>,
+        tiles: Option<MapTiles>,
     },
     /// Command 130. The host moves `target` (`-1` the hero), then calls
     /// [`EventInterpreter::resume`] again to continue the event.
@@ -1851,6 +1854,7 @@ impl EventInterpreter {
                             y: data.position.1,
                             direction: data.direction,
                             events: data.events.clone(),
+                            tiles: data.tiles.clone(),
                         };
                         let music = load_music(&data, databases);
                         let number = data.bgm_number;
@@ -9005,7 +9009,8 @@ mod tests {
                 x: 3,
                 y: 4,
                 direction: 6,
-                events: Vec::new()
+                events: Vec::new(),
+                tiles: None,
             })
         );
         assert!(!interpreter.is_running());
@@ -9513,6 +9518,7 @@ mod tests {
             y,
             direction,
             events,
+            ..
         }) = interpreter.resume(NONE, &mut world)
         else {
             panic!("the Sample golden save did not load");
