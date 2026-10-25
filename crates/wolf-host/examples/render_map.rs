@@ -17,6 +17,11 @@
 //! also draws the events' first pages in depth order, between the two tile
 //! passes. `--layer` draws a single pass without events.
 
+// Each example uses part of the PNG helpers.
+#[allow(dead_code)]
+#[path = "png_out/mod.rs"]
+mod png_out;
+
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -445,9 +450,7 @@ fn render_map(
     }
     let image = image::RgbaImage::from_raw(full_width, full_height, fb.to_rgba_bytes())
         .ok_or("framebuffer size does not match its pixels")?;
-    image
-        .save(output)
-        .map_err(|error| format!("cannot write {}: {error}", output.display()))?;
+    png_out::save_png(output, &image).map_err(|error| format!("cannot write {error}"))?;
     Ok(format!(
         "{}x{} tiles of {tile_size}px, {full_width}x{full_height} px",
         map.width, map.height

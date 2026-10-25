@@ -1013,13 +1013,7 @@ pub fn frame_image(frame: &FrameBuffer) -> image::RgbaImage {
 }
 
 pub fn save_image(path: &Path, image: &image::RgbaImage) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|error| format!("{}: {error}", parent.display()))?;
-    }
-    image
-        .save(path)
-        .map_err(|error| format!("{}: {error}", path.display()))
+    crate::png_out::save_png(path, image)
 }
 
 /// The largest shift `shift_probe` tries, in pixels.
