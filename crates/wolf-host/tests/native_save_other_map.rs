@@ -291,3 +291,26 @@ fn a_v3_save_written_on_another_map_holds_the_engines_state() {
     eprintln!("v3: {:?}, not in the stream: {:?}", run.how, run.lost);
     check_engine_fields(&run, 2);
 }
+
+/// `Game.exe` warps the followers to the hero on a transfer, so after one every follower stands on the
+/// hero's half-tile, even when the hero lands on the tile the base had it on: the base's followers
+/// (a trail behind the hero) are then on another map.
+#[test]
+fn followers_stand_on_the_hero_after_a_transfer_onto_the_bases_own_tile() {
+    // The golden Sample and v3 saves hold the hero at tile (15, 23) and the first follower a tile behind.
+    for (target, base_tile) in [("wolf_game", (15, 23)), ("wolf_game_v3", (15, 23))] {
+        let Some(run) = run(target, "goldens/Save", 2, base_tile) else {
+            return;
+        };
+        assert_eq!(run.how, SaveWrite::NativeRebuilt, "{target}");
+        let save = NativeSave::parse(&run.written)
+            .expect("a native save")
+            .with_encoding(run.host.events.world.text_encoding);
+        let state = save.native_state().expect("a state stream");
+        assert_eq!(state.hero.half_tile, (30, 46), "{target}");
+        assert_eq!(state.followers.len(), 5, "{target}");
+        for follower in &state.followers {
+            assert_eq!(follower.half_tile, state.hero.half_tile, "{target}");
+        }
+    }
+}

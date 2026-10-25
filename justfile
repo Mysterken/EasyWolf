@@ -57,7 +57,7 @@ audit-mad-father:
 dump-save *ARGS:
     cargo run -q -p wolf-core --example dump_save -- {{ARGS}}
 
-# Write an engine-written seed slot: load the native save SRC as the slot game does, apply the edits (--hero X,Y, --var N=V, --cdb TYPE,ROW,FIELD=V; --data DIR when SRC is not below .targets/<game>/), save it with the native writer to OUT (a SaveDataNN.sav named as SRC, or a folder) and print the stream fields that differ from SRC; refuses when the writer falls back to the snapshot
+# Write an engine-written seed slot: load the native save SRC as the slot game does, apply the edits (--map ID,X,Y, --hero X,Y, --var N=V, --cdb TYPE,ROW,FIELD=V, --erase-picture ID; --data DIR when SRC is not below .targets/<game>/), save it with the native writer to OUT (a SaveDataNN.sav named as SRC, or a folder) and print the stream fields that differ from SRC; refuses when the writer falls back to the snapshot
 write-seed *ARGS:
     cargo run -q -p wolf-host --example write_seed -- {{ARGS}}
 

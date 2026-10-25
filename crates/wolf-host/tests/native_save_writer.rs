@@ -149,12 +149,11 @@ fn resave(target: &str, save_dir: &str, keys: &[(Key, u32)]) -> Option<Vec<Strin
     Some(stream(&base_bytes).differences(&stream(&written)))
 }
 
-/// The fields a save of the Sample and v3 builds differs in after a load: the engine keeps no
-/// trail for followers whose hero walked before the save, and a native load restores no music
-/// (the gaps of the core gate test, `tests/native_writer.rs`).
+/// The field a save of the Sample and v3 builds differs in after a load: a native load restores no
+/// music (the gap of the core gate test, `tests/native_writer.rs`). The followers' trail stands,
+/// since the hero has not moved.
 fn is_known_gap(name: &str) -> bool {
-    (name.starts_with("follower ") && name.ends_with("half-tile y"))
-        || matches!(name, "followers" | "system: +0xa40")
+    name == "system: +0xa40"
 }
 
 #[test]

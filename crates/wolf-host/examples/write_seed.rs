@@ -4,7 +4,7 @@
 //! the E2 native writer) (next gate).
 //!
 //! ```text
-//! write_seed SRC OUT [--data DIR] [--map ID,X,Y] [--hero X,Y] [--var N=V]... [--cdb TYPE,ROW,FIELD=V]...
+//! write_seed SRC OUT [--data DIR] [--map ID,X,Y] [--hero X,Y] [--var N=V]... [--cdb TYPE,ROW,FIELD=V]... [--erase-picture ID]...
 //! ```
 //!
 //! `SRC` is a native `SaveDataNN.sav` of a game under `.targets/<game>/` (`--data` names the game's
@@ -15,7 +15,10 @@
 //! hero on that map); the slot must then come out as a rebuilt native save (`NativeRebuilt`).
 //! `--hero X,Y` moves the hero to a tile of the saved map, `--var N=V` sets V[N],
 //! `--cdb TYPE,ROW,FIELD=V` sets a cell of the changeable database (a number, or text for a string
-//! field). The fields of the written stream that differ from `SRC` are printed: the edits should be
+//! field). `--erase-picture ID` erases picture ID as an event does (command 150, erase, at once)
+//! after the load, the transfer and the other edits, just before the save: the state of a save a
+//! player makes once the map's own events have run (a transfer cuts an autorun event short, and a
+//! picture it would have erased stays); the picture counts are printed. The fields of the written stream that differ from `SRC` are printed: the edits should be
 //! the only ones. Exits 1, writing nothing, when the engine cannot write the slot as a native save
 //! (it would fall back to its own snapshot format) or a load, a transfer or an edit does not apply.
 
@@ -24,7 +27,7 @@ use std::process::ExitCode;
 use std::rc::Rc;
 
 use wolf_core::interpreter::{
-    ControlInput, OPCODE_SAVE_LOAD, OPCODE_TRANSFER, TRANSFER_TARGET_HERO,
+    ControlInput, OPCODE_PICTURE, OPCODE_SAVE_LOAD, OPCODE_TRANSFER, TRANSFER_TARGET_HERO,
 };
 use wolf_core::save::NativeSave;
 use wolf_core::variables::EventScope;
@@ -47,6 +50,7 @@ struct Options {
     hero: Option<(i32, i32)>,
     vars: Vec<(u32, i32)>,
     cdb: Vec<CdbEdit>,
+    erase_pictures: Vec<i32>,
 }
 
 struct CdbEdit {
@@ -59,7 +63,7 @@ struct CdbEdit {
 fn parse_args(args: &[String]) -> Result<Options, String> {
     let mut paths = Vec::new();
     let (mut data, mut map, mut hero) = (None, None, None);
-    let (mut vars, mut cdb) = (Vec::new(), Vec::new());
+    let (mut vars, mut cdb, mut erase_pictures) = (Vec::new(), Vec::new(), Vec::new());
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         let mut value = |name: &str| {
@@ -73,6 +77,14 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
             "--hero" => hero = Some(parse_pair(&value("--hero")?)?),
             "--var" => vars.push(parse_var(&value("--var")?)?),
             "--cdb" => cdb.push(parse_cdb(&value("--cdb")?)?),
+            "--erase-picture" => {
+                let id = value("--erase-picture")?;
+                erase_pictures.push(
+                    id.trim()
+                        .parse()
+                        .map_err(|_| format!("--erase-picture {id:?}: not a picture id"))?,
+                );
+            }
             flag if flag.starts_with("--") => return Err(format!("unknown option {flag}")),
             path => paths.push(PathBuf::from(path)),
         }
@@ -87,6 +99,7 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
         hero,
         vars,
         cdb,
+        erase_pictures,
     })
 }
 
@@ -327,6 +340,14 @@ fn run(options: &Options) -> Result<(), String> {
         held += 1;
     }
     println!("the load's transition held the events for {held} ticks");
+    if !options.erase_pictures.is_empty() {
+        let shown = host.events.world.pictures.len();
+        let left = erase_pictures(&mut host, scope, &options.erase_pictures)?;
+        println!(
+            "erased pictures {:?}: {shown} shown -> {left}",
+            options.erase_pictures
+        );
+    }
     let stamp = || {
         saves
             .list("Save")
@@ -374,6 +395,12 @@ fn run(options: &Options) -> Result<(), String> {
             ));
         }
     };
+    println!(
+        "pictures: {} shown by the engine, {} in the seed (SRC {})",
+        host.events.world.pictures.len(),
+        new.pictures.len(),
+        stream(&src_bytes).map_or(0, |old| old.pictures.len())
+    );
     let old = stream(&src_bytes).map_err(|why| format!("{file}: {why}"))?;
     let differences = old.differences(&new);
     println!("fields that differ from SRC ({}):", differences.len());
@@ -386,6 +413,33 @@ fn run(options: &Options) -> Result<(), String> {
     std::fs::write(&out, &written).map_err(|e| format!("{}: {e}", out.display()))?;
     println!("wrote {} ({} bytes)", out.display(), written.len());
     Ok(())
+}
+
+/// Erases each picture of `ids` with command 150 (erase, at once), as an event does, and gives the
+/// number of pictures left shown. A picture that is not shown, or stays, is an error.
+fn erase_pictures(host: &mut EngineHost, scope: EventScope, ids: &[i32]) -> Result<usize, String> {
+    /// Header of command 150: the erase operation.
+    const ERASE: i32 = 2;
+    for &id in ids {
+        if host.events.world.pictures.get(id).is_none() {
+            return Err(format!("--erase-picture {id}: no such picture is shown"));
+        }
+        let erase = EventCommand {
+            command_type: OPCODE_PICTURE,
+            int_args: vec![ERASE, id, 0],
+            branch_depth: 0,
+            str_args: Vec::new(),
+            route: None,
+        };
+        host.events.interpreter.start(scope, &[erase]);
+        host.events
+            .interpreter
+            .resume(ControlInput::NONE, &mut host.events.world);
+        if host.events.world.pictures.get(id).is_some() {
+            return Err(format!("--erase-picture {id}: the picture stayed"));
+        }
+    }
+    Ok(host.events.world.pictures.len())
 }
 
 fn apply_edits(host: &mut EngineHost, options: &Options, map: u32) -> Result<(), String> {
@@ -464,6 +518,10 @@ mod tests {
             "11=2",
             "--cdb",
             "2,1,0=hello",
+            "--erase-picture",
+            "5000",
+            "--erase-picture",
+            "7",
         ]))
         .unwrap();
         assert_eq!(o.map, Some((2, 5, 6)));
@@ -475,6 +533,34 @@ mod tests {
             (2, 1, 0)
         );
         assert_eq!(o.cdb[0].value, "hello");
+        assert_eq!(o.erase_pictures, [5000, 7]);
+    }
+
+    #[test]
+    fn a_picture_is_erased_by_command_150_and_one_not_shown_is_refused() {
+        use wolf_core::picture::{PictureAction, PictureChange, PictureCommand, PictureSource};
+
+        let mut host = EngineHost::new(AssetLoader::load_from(None));
+        let scope = EventScope {
+            map_id: 0,
+            event_id: 0,
+        };
+        for id in [5000, 7] {
+            host.events.world.pictures.apply(PictureCommand {
+                ids: (id, id),
+                delay: 0,
+                action: PictureAction::Show {
+                    source: PictureSource::File("Picture/Black.png".to_owned()),
+                    change: PictureChange::default(),
+                },
+            });
+        }
+        assert_eq!(host.events.world.pictures.len(), 2);
+        assert_eq!(erase_pictures(&mut host, scope, &[5000]), Ok(1));
+        assert!(host.events.world.pictures.get(5000).is_none());
+        assert!(host.events.world.pictures.get(7).is_some());
+        assert!(erase_pictures(&mut host, scope, &[5000]).is_err());
+        assert_eq!(host.events.world.pictures.len(), 1);
     }
 
     #[test]
@@ -485,6 +571,8 @@ mod tests {
             &["a", "b", "--map", "x,5,6"],
             &["a", "b", "--var", "x=1"],
             &["a", "b", "--cdb", "1,2=3"],
+            &["a", "b", "--erase-picture", "x"],
+            &["a", "b", "--erase-picture"],
             &["a", "b", "--nope"],
             &["a"],
         ] {
