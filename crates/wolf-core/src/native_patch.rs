@@ -18,8 +18,9 @@ use wolf_parsers::database::DATABASE_STRING_INDICATOR;
 use wolf_parsers::text::{WolfEncoding, WolfString};
 use wolf_parsers::{DbRawDataRow, DbTypeDat};
 
+use crate::native_characters::{BuildNotes, CharacterBuild, LiveEvent};
 use crate::native_stream::{
-    CdbRow, CdbType, Character, NativeStream, Picture, RawText, SystemPart,
+    CdbRow, CdbType, Character, EventTail, MapEvent, NativeStream, Picture, RawText, SystemPart,
 };
 use crate::picture::{PictureSource, RestoredPicture};
 use crate::save::{
@@ -33,36 +34,97 @@ use crate::variables::{
 /// Of a picture that is not moving.
 const IDLE_FRAMES: i32 = -1;
 
-/// The banks Game.exe's variable ids address, and the numbers in one.
-const BANK_COUNT: usize = 10;
+/// System variable 114, the adjusted version (x100) of `Game.dat`.
+const SYSTEM_ADJUSTED_VERSION: u32 = 114;
+
+/// The adjusted version from which a map event's tail holds its name.
+const EVENT_NAME_VERSION: i32 = 0x16c;
+
+/// The numbers in one bank of Game.exe's variable ids.
 const BANK_SIZE: u32 = 100_000;
 
 /// Why a base stream cannot be written over with the engine's state. The
 /// writer then leaves the snapshot to the caller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PatchRefusal {
-    /// The base is a save of another map than the game's.
+    /// The base is a save of another map than the game's, and the game gave
+    /// no map data to build the map's characters from.
     Map { base: i32, game: u32 },
-    /// The map's events are not the base's: the characters of a save are
-    /// matched to the live ones by id, in order.
+    /// The map's events are not the base's and the game gave no pages to
+    /// build them from: the characters of a save are matched to the live
+    /// ones by id, in order.
     EventIds,
     /// The engine's tiles are not the size of the base's map.
     TileSize,
+}
+
+/// A global number the stream has no place for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnwrittenNumber {
+    /// The number's index in the engine's table (`bank * 100000 + index`).
+    pub number: u32,
+    /// The length of its bank in the base, `None` when the base lacks the
+    /// bank.
+    pub bank_length: Option<usize>,
+}
+
+/// What the writer did beyond the plain patch, for the caller to report.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PatchReport {
+    /// Global numbers not written: a bank's length is a constant of the game
+    /// (E2c), so a number beyond it, or in a bank the base lacks, is lost in
+    /// a native save.
+    pub unwritten: Vec<UnwrittenNumber>,
+    /// Whether the map record was rebuilt from the engine's map (tiles,
+    /// tileset, event characters from the pages) and not patched.
+    pub rebuilt_map: bool,
+    /// What the rebuilt characters had to assume.
+    pub notes: BuildNotes,
+}
+
+impl PatchReport {
+    /// The losses and guesses, named like [`NativeStream::differences`]
+    /// names the fields in which a written stream differs from the engine's
+    /// state: never a value, never game text.
+    pub fn differences(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for lost in &self.unwritten {
+            let bank = lost.number / BANK_SIZE;
+            out.push(match lost.bank_length {
+                Some(len) => format!(
+                    "variables: V[{}] is beyond bank {bank} ({len} entries)",
+                    lost.number
+                ),
+                None => format!(
+                    "variables: V[{}] is in bank {bank}, which the base lacks",
+                    lost.number
+                ),
+            });
+        }
+        for id in &self.notes.without_page {
+            out.push(format!("event {id}: no page shown"));
+        }
+        for id in &self.notes.guessed_a4 {
+            out.push(format!("event {id}: +0xa4 guessed"));
+        }
+        out
+    }
 }
 
 impl NativeStream {
     /// Writes the engine's state over this stream: the map id, camera, tiles
     /// and the id, position, graphic and facing of each map event, the hero
     /// and the followers, the variable block, the music and the play time,
-    /// the changeable database and the pictures (E.3). Nothing changes when
-    /// the base cannot take the state.
-    pub fn patch(&mut self, data: &SaveData, encoding: WolfEncoding) -> Result<(), PatchRefusal> {
-        if i64::from(self.map.id) != i64::from(data.map_id) {
-            return Err(PatchRefusal::Map {
-                base: self.map.id,
-                game: data.map_id,
-            });
-        }
+    /// the changeable database and the pictures (E.3). On a base of another
+    /// map, or with other events, the map record is rebuilt from the engine's
+    /// map ([`Self::rebuild_map`]). Nothing changes when the base cannot take
+    /// the state.
+    pub fn patch(
+        &mut self,
+        data: &SaveData,
+        encoding: WolfEncoding,
+    ) -> Result<PatchReport, PatchRefusal> {
+        let same_map = i64::from(self.map.id) == i64::from(data.map_id);
         let same_events = self.map.events.len() == data.events.len()
             && self
                 .map
@@ -70,22 +132,126 @@ impl NativeStream {
                 .iter()
                 .zip(&data.events)
                 .all(|(event, saved)| event.character.id == saved.id);
-        if !same_events {
-            return Err(PatchRefusal::EventIds);
-        }
-        if let Some(tiles) = &data.tiles
-            && (tiles.size != self.map.size || tiles.ids.len() != self.map.tiles.len())
-        {
-            return Err(PatchRefusal::TileSize);
-        }
+        let mut report = PatchReport::default();
         let text = Text(encoding);
-        self.patch_map(data, text);
+        if same_map && same_events {
+            if let Some(tiles) = &data.tiles
+                && (tiles.size != self.map.size || tiles.ids.len() != self.map.tiles.len())
+            {
+                return Err(PatchRefusal::TileSize);
+            }
+            self.patch_map(data, text);
+        } else {
+            report.notes = self.rebuild_map(data, encoding).ok_or(if same_map {
+                PatchRefusal::EventIds
+            } else {
+                PatchRefusal::Map {
+                    base: self.map.id,
+                    game: data.map_id,
+                }
+            })?;
+            report.rebuilt_map = true;
+        }
         self.patch_hero(data, text);
-        self.patch_variables(&data.variables, &data.common_selves, text);
+        report.unwritten = self.patch_variables(&data.variables, &data.common_selves, text);
         self.patch_system(data, text);
         self.patch_cdb(data, text);
         self.patch_pictures(data, text);
-        Ok(())
+        Ok(report)
+    }
+
+    /// Rebuilds the map record from the engine's map (E3): the id, camera,
+    /// size and tiles, the chip names and tag table of the tileset, and every
+    /// map event's character from its page and the engine's live values. The
+    /// header maps, the 11 words after the events and the system block stay
+    /// the base's, and so does the trailing flag block of the characters.
+    /// `None`, with the stream unchanged, when the game gave no tiles,
+    /// tileset or pages for the map, or an event without a record of pages.
+    pub fn rebuild_map(&mut self, data: &SaveData, encoding: WolfEncoding) -> Option<BuildNotes> {
+        let tiles = data.tiles.as_ref()?;
+        let tileset = data.tileset.as_ref()?;
+        let pages = &data.event_pages;
+        let same_map = i64::from(self.map.id) == i64::from(data.map_id);
+        // The trailing flag block holds memory Game.exe left uninitialized
+        // (text fragments in the followers'); the map events of a save share
+        // one block, the hero's and followers' differ. A block of the base's
+        // events stands for them, else the hero's.
+        let flag_block = self
+            .map
+            .events
+            .first()
+            .map_or(&self.hero_block.hero.raw_flag_d8, |event| {
+                &event.character.raw_flag_d8
+            })
+            .clone();
+        let builder = CharacterBuild {
+            layout: self.layout,
+            encoding,
+            flag_block: &flag_block,
+        };
+        // An event tail carries the event's name from the engine version
+        // 3.64 on (`*>= 0x16c`, system variable 114); a game the
+        // engine does not know the version of follows its base.
+        let named = data
+            .variables
+            .system
+            .get(&SYSTEM_ADJUSTED_VERSION)
+            .map_or_else(
+                || {
+                    self.map
+                        .events
+                        .iter()
+                        .any(|event| event.tail.as_ref().is_some_and(|tail| tail.flag != 0))
+                },
+                |&version| version >= EVENT_NAME_VERSION,
+            );
+        let mut notes = BuildNotes::default();
+        let mut events = Vec::with_capacity(data.events.len());
+        for saved in &data.events {
+            let record = pages.event(u32::try_from(saved.id).ok()?)?;
+            let live = saved.live.unwrap_or_else(|| {
+                LiveEvent::of_page(record.pages.len().checked_sub(1), record.pages.last())
+            });
+            // The same ids on another map are other events: the base's
+            // character is of use only on the same map.
+            let base = same_map
+                .then(|| self.map.events.iter().find(|e| e.character.id == saved.id))
+                .flatten()
+                .map(|event| &event.character);
+            let character = builder.map_event(record, saved, &live, base, &mut notes);
+            let tail = self.layout.has_extended_characters().then(|| {
+                if named {
+                    EventTail {
+                        flag: 1,
+                        name: RawText::from_text(&record.name, encoding),
+                    }
+                } else {
+                    EventTail {
+                        flag: 0,
+                        name: RawText::default(),
+                    }
+                }
+            });
+            events.push(MapEvent { character, tail });
+        }
+        let text = Text(encoding);
+        let map = &mut self.map;
+        map.id = i32::try_from(data.map_id).ok()?;
+        map.size = tiles.size;
+        map.tiles.clone_from(&tiles.ids);
+        map.tileset_chip = text.kept(Some(&map.tileset_chip), &tileset.chip);
+        map.autotile_chips = tileset
+            .autotile_chips
+            .iter()
+            .zip(&map.autotile_chips)
+            .map(|(name, stored)| text.kept(Some(stored), name))
+            .collect();
+        map.tag_table.clone_from(&tileset.passability);
+        map.events = events;
+        if let Some(camera) = data.camera {
+            map.camera = camera;
+        }
+        Some(notes)
     }
 
     fn patch_map(&mut self, data: &SaveData, text: Text) {
@@ -118,13 +284,20 @@ impl NativeStream {
         }
     }
 
-    fn patch_variables(&mut self, variables: &VariableStore, commons: &CommonSelves, text: Text) {
+    fn patch_variables(
+        &mut self,
+        variables: &VariableStore,
+        commons: &CommonSelves,
+        text: Text,
+    ) -> Vec<UnwrittenNumber> {
         let block = &mut self.variables;
         block.map_selves = map_selves(&block.map_selves, variables);
+        let unwritten = unwritten_numbers(&block.banks, variables);
         block.banks = banks(&block.banks, variables);
         block.strings = strings(&block.strings, variables, text);
         block.common_ints = common_ints(&block.common_ints, commons);
         block.common_strings = common_strings(&block.common_strings, commons, text);
+        unwritten
     }
 
     fn patch_system(&mut self, data: &SaveData, text: Text) {
@@ -270,36 +443,39 @@ fn map_selves(base: &[Vec<Vec<i32>>], variables: &VariableStore) -> Vec<Vec<Vec<
         .collect()
 }
 
-/// The global number banks: as many as the base has, each at least as long
-/// as the base's and as the highest number set.
+/// The global numbers the base's banks have no place for. The length of a
+/// bank is a constant of the game (E2b, "Variable bank lengths"), so a number
+/// beyond a bank, or in a bank the base lacks, is lost; a zero there is what
+/// a bank reads anyway.
+fn unwritten_numbers(base: &[Vec<i32>], variables: &VariableStore) -> Vec<UnwrittenNumber> {
+    let mut lost: Vec<_> = variables
+        .globals
+        .iter()
+        .filter(|&(&n, &value)| {
+            let (bank, index) = ((n / BANK_SIZE) as usize, (n % BANK_SIZE) as usize);
+            value != 0 && base.get(bank).is_none_or(|values| index >= values.len())
+        })
+        .map(|(&number, _)| UnwrittenNumber {
+            number,
+            bank_length: base.get((number / BANK_SIZE) as usize).map(Vec::len),
+        })
+        .collect();
+    lost.sort_unstable_by_key(|lost| lost.number);
+    lost
+}
+
+/// The global number banks, exactly as long as the base's, with the engine's
+/// numbers in them.
 fn banks(base: &[Vec<i32>], variables: &VariableStore) -> Vec<Vec<i32>> {
     let mut banks: Vec<Vec<i32>> = base.to_vec();
-    for (&n, &value) in &variables.globals {
-        let (bank, index) = ((n / BANK_SIZE) as usize, (n % BANK_SIZE) as usize);
-        if bank >= BANK_COUNT {
-            continue;
-        }
-        if banks.len() <= bank {
-            if value == 0 {
-                continue;
-            }
-            banks.resize(bank + 1, Vec::new());
-        }
-        let bank = &mut banks[bank];
-        if bank.len() <= index {
-            if value == 0 {
-                continue;
-            }
-            bank.resize(index + 1, 0);
-        }
-        bank[index] = value;
-    }
     // A number the engine no longer holds reads 0.
     for (bank, values) in (0u32..).zip(&mut banks) {
         for (index, value) in (0u32..).zip(values.iter_mut()) {
-            if !variables.globals.contains_key(&(bank * BANK_SIZE + index)) {
-                *value = 0;
-            }
+            *value = variables
+                .globals
+                .get(&(bank * BANK_SIZE + index))
+                .copied()
+                .unwrap_or(0);
         }
     }
     banks

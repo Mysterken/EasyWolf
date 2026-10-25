@@ -269,6 +269,12 @@ fn run(options: &Options) -> Result<(), String> {
     if stamp() == before {
         return Err("the engine did not write the slot".to_owned());
     }
+    if let Some((how, report)) = host.events.world.saves.last_write() {
+        println!("write: {how:?}");
+        for line in report.differences() {
+            println!("  not in the stream: {line}");
+        }
+    }
     let written = saves
         .read(&format!("Save/{file}"))
         .ok_or("the engine wrote no slot")?;

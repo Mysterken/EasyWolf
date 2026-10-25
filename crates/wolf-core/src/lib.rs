@@ -17,6 +17,7 @@ pub mod key_permissions;
 pub mod map_edit;
 pub mod map_info;
 pub mod message;
+pub mod native_characters;
 pub mod native_patch;
 pub mod native_stream;
 pub mod panorama;
@@ -69,8 +70,9 @@ pub use picture::{
 pub use player::{DEFAULT_SPRINT_TICKS, DEFAULT_WALK_TICKS, Player};
 pub use random::{RandomSource, SeededRandom};
 pub use save::{
-    MapTiles, MemorySaves, NATIVE_MAGICS, NativeBase, NativePicture, NativeSave, NativeSkip,
-    NativeTail, SaveData, SaveEntropy, SaveFileInfo, SaveFiles, SaveWrite, SavedEvent, Saves,
+    MapTiles, MapTileset, MemorySaves, NATIVE_MAGICS, NativeBase, NativePicture, NativeSave,
+    NativeSkip, NativeTail, SaveData, SaveEntropy, SaveFileInfo, SaveFiles, SaveWrite, SavedEvent,
+    Saves,
 };
 pub use string_command::{
     SpeechRequest, StringHost, StringServices, TextInput, TextInputAnswer, TextInputRequest,

@@ -4,6 +4,8 @@
 use std::sync::Arc;
 
 use crate::contact::HalfPoint;
+use crate::native_characters::{LiveEvent, MapEventPages};
+use crate::save::MapTileset;
 
 /// Command 124 character fields, in the editor's order ("X Position
 /// (Standard); Y Position (Standard); X Position (Precise); Y Position
@@ -98,6 +100,9 @@ pub struct MapGrid {
     pub tags: Vec<u8>,
     /// Per cell: the tiles let a character in on all four edges.
     pub passable: Vec<bool>,
+    /// The tileset's chip files and passability flags, as a save holds them;
+    /// `None` when the tileset lacks the 31 auto-tile files of the build.
+    pub tileset: Option<MapTileset>,
 }
 
 impl MapGrid {
@@ -125,6 +130,12 @@ pub struct MapInfo {
     /// command changed it to), `""` for none; one per entry of
     /// [`Self::events`].
     pub graphics: Vec<String>,
+    /// What the engine tracks of each map event beyond its character: the
+    /// page shown, options, speeds, opacity, height; one per entry of
+    /// [`Self::events`].
+    pub looks: Vec<LiveEvent>,
+    /// The pages of the map's events, for a save of the map.
+    pub pages: MapEventPages,
     /// Pixels per tile, for the screen position fields.
     pub tile_size: i32,
     /// The screen's top-left corner on the map, in pixels (the camera,
@@ -470,6 +481,7 @@ mod tests {
                 tiles,
                 tags,
                 passable,
+                tileset: None,
             }),
             events: vec![
                 CharacterInfo {

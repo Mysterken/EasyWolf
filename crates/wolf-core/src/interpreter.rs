@@ -1814,6 +1814,8 @@ impl EventInterpreter {
                                 map_info.camera.1.saturating_mul(4),
                             )),
                             tiles: map_tiles(map_info),
+                            tileset: map_info.grid.tileset.clone(),
+                            event_pages: map_info.pages.clone(),
                             cdb: databases.variable_records(),
                             pictures: Some(pictures.restorable()),
                             variables: variables.clone(),
@@ -3829,12 +3831,14 @@ fn saved_events(map: &MapInfo) -> Vec<SavedEvent> {
     map.events
         .iter()
         .zip(&map.graphics)
-        .filter_map(|(character, graphic)| {
+        .enumerate()
+        .filter_map(|(i, (character, graphic))| {
             Some(SavedEvent {
                 id: i32::try_from(character.event?.id).ok()?,
                 position: (character.position.x, character.position.y),
                 graphic: graphic.clone(),
                 direction: character.direction,
+                live: map.looks.get(i).copied(),
             })
         })
         .collect()
@@ -7918,6 +7922,7 @@ mod tests {
             tiles,
             tags,
             passable,
+            tileset: None,
         });
         map
     }

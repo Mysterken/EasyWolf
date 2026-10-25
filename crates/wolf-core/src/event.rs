@@ -24,6 +24,7 @@ use crate::interpreter::{
 };
 use crate::map_info::{CharacterInfo, EventInfo, MapGrid, MapInfo};
 use crate::message::ShownMessage;
+use crate::native_characters::{LiveEvent, MapEventPages};
 use crate::parallel::{
     NO_MAP_EVENT, ParallelCommonEvents, ParallelMapEvents, ParallelPage, trigger_scope,
 };
@@ -213,6 +214,9 @@ pub struct EventRunner {
     /// The current map's tiles for command 124, rebuilt when the
     /// map's tile IDs change.
     grid: Arc<MapGrid>,
+    /// The pages of the map's events, kept for a save of the map; rebuilt
+    /// with the actors.
+    pages: MapEventPages,
 }
 
 impl Default for EventRunner {
@@ -237,6 +241,7 @@ impl Default for EventRunner {
             repeat: DirectionRepeat::NONE,
             route_sounds: Vec::new(),
             grid: Arc::default(),
+            pages: MapEventPages::default(),
         }
     }
 }
@@ -353,6 +358,7 @@ impl EventRunner {
     /// One actor per event at its map position, half a tile up / left as
     /// the page shown now asks.
     fn place_actors(&mut self, events: &[WolfMapEvent]) {
+        self.pages = MapEventPages::of_events(events);
         self.actors = events
             .iter()
             .map(|event| {
@@ -484,12 +490,29 @@ impl EventRunner {
                 }
             })
             .collect();
+        let looks = self
+            .actors
+            .iter()
+            .map(|actor| LiveEvent {
+                page: actor.page,
+                options: actor.options,
+                animation_frequency: actor.animation_frequency,
+                move_speed: actor.move_speed,
+                move_frequency: actor.move_frequency,
+                opacity: actor.opacity,
+                pattern: actor.pattern,
+                height: actor.height,
+                erased: actor.is_erased(),
+            })
+            .collect();
         MapInfo {
             map_id: self.map_id,
             size: (size(collision.map.width), size(collision.map.height)),
             hero,
             events,
             graphics,
+            looks,
+            pages: self.pages.clone(),
             tile_size,
             camera,
             grid: self.map_grid(collision),
@@ -504,6 +527,7 @@ impl EventRunner {
         if self.grid.size != (size(map.width), size(map.height))
             || self.grid.layers != map.layer_count as usize
             || self.grid.tiles != map.tiles
+            || !collision.is_tileset_of(&self.grid)
         {
             self.grid = Arc::new(collision.grid());
         }
@@ -4366,6 +4390,7 @@ mod tests {
             position,
             graphic: graphic.to_owned(),
             direction,
+            live: None,
         };
         runner.restore_events(
             &[
@@ -4398,6 +4423,7 @@ mod tests {
                 position: (2, 2),
                 graphic: "CharaChip/Page.png".to_owned(),
                 direction: 0,
+                live: None,
             }],
             &events,
         );
@@ -4421,6 +4447,7 @@ mod tests {
                 position: (5, 7),
                 graphic: String::new(),
                 direction: 2,
+                live: None,
             }],
             &events,
         );
