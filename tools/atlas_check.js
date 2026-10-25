@@ -190,6 +190,71 @@ const checks = {
     console.log(`     weight${baseline ? ' (baseline)' : ''}: startup ${(startup / 1024).toFixed(0)} KB, next checkpoint ${(one / 1024).toFixed(0)} KB`);
   },
 
+  async 'footer-wording'({ page, open }) {
+    await open('#sample/c/02_message_window');
+    await settle(page);
+    const foot = await page.textContent('#vFoot');
+    for (const want of ['Native reference', 'Engine frame', 'Native runs (noise mask)', 'Score at the planned tick', 'Tick offset']) {
+      assert(foot.includes(want), 'footer lacks ' + want);
+    }
+    for (const gone of ['Single-tick score', 'Engine tick vs plan', 'Native captures:']) {
+      assert(!foot.includes(gone), 'footer still says ' + gone);
+    }
+    await open('#mf/c/02_nursery_entry');
+    await page.waitForFunction(() => document.querySelector('#vFoot').textContent.includes('a single capture'));
+    assert((await page.textContent('#vFoot')).includes('at the planned tick (no search)'), 'a v2.x Wolf game engine frame wording');
+  },
+
+  async 'tooltip-allowance'({ page, open }) {
+    await open('#sample/c/02_message_window');
+    await settle(page);
+    const term = page.locator('#vFoot [data-term="allowance"]');
+    await term.hover();
+    await page.waitForSelector('#tip:not([hidden])', { timeout: 2000 });
+    const text = await page.textContent('#tip');
+    assert(text.includes('4×4') && text.includes('12 levels'), 'tooltip text: ' + text);
+    await page.mouse.move(5, 5);
+    await page.waitForSelector('#tip', { state: 'hidden', timeout: 2000 });
+    await term.focus();
+    await page.waitForSelector('#tip:not([hidden])', { timeout: 2000 });
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('#tip', { state: 'hidden', timeout: 2000 });
+  },
+
+  async 'glossary-dialog'({ page, open }) {
+    await open('#sample/c/02_message_window');
+    await settle(page);
+    await page.keyboard.press('?');
+    await page.waitForSelector('#glossary[open]', { timeout: 2000 });
+    const listed = await page.$$eval('#glossary dt', (dts) => dts.map((d) => d.textContent.trim()));
+    const labels = await page.evaluate(() => [...document.querySelectorAll('#glossary dt')].length);
+    assert(labels > 15, 'glossary lists ' + labels + ' terms');
+    assert(listed.includes('Without the font allowance') && listed.includes('Tick offset'), 'glossary lacks terms');
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('#glossary:not([open])', { state: 'attached', timeout: 2000 });
+  },
+
+  async 'no-null-text'({ page, open }) {
+    await open('');
+    await settle(page);
+    const bad = /\bnull\b|undefined|NaN/;
+    for (const [tid, t] of Object.entries(manifest().targets)) {
+      for (const c of t.checkpoints) {
+        await page.evaluate((h) => { location.hash = h; }, `#${tid}/c/${c.id}`);
+        await page.waitForFunction((name) => document.querySelector('#vTitle').textContent.trim() === name, c.name);
+        const text = await page.evaluate(() => document.body.innerText);
+        const found = text.match(bad);
+        assert(!found, `${tid}/${c.id}: page text has ` + (found && found[0]));
+        const tips = await page.evaluate(() => [...document.querySelectorAll('[data-term]')].map((n) => {
+          n.dispatchEvent(new FocusEvent('focus'));
+          return n.dataset.term + ': ' + document.querySelector('#tip').textContent;
+        }));
+        const wrong = tips.find((s) => bad.test(s));
+        assert(!wrong, `${tid}/${c.id}: tooltip ` + wrong);
+      }
+    }
+  },
+
   async 'file-protocol'({ page }) {
     await page.goto('file://' + path.join(REPO, pagePath) + '#sample/c/01_title_screen');
     await page.click('#listMaps');
