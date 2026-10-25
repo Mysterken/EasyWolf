@@ -122,6 +122,9 @@ use wolf_parsers::WolfEncoding;
 #[allow(dead_code)]
 #[path = "golden_support/mod.rs"]
 mod golden_support;
+#[allow(dead_code)]
+#[path = "png_out/mod.rs"]
+mod png_out;
 use golden_support::{
     BurstInfo, DistinctFrames, Judge, MOTION_MS, SceneClass, Score, SettledKind, Verdict,
     WorstTile, best_pair, diff_images, frame_hash, frame_image, load_burst_frames, native_runs,
