@@ -1348,7 +1348,8 @@ pub struct NativePicture {
     pub free_transform: Option<Corners>,
     /// `-1` for a picture that is not moving.
     pub frames_remaining: i32,
-    /// The order the pictures were shown in.
+    /// The rank the picture was shown at here. Game.exe holds the
+    /// showing event's caller line there, which nothing reads back.
     pub show_order: i32,
     /// Whether any target half differs from its start half (position,
     /// opacity, zoom, angle, corners). The pairs are unverified against a

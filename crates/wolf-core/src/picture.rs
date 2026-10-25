@@ -518,7 +518,8 @@ pub struct RestoredPicture {
     pub z_order: i32,
     /// The order the pictures were shown in: what a load reads from the
     /// save, and [`Pictures::restorable`] gives as the rank among the
-    /// pictures held (0 for the first shown).
+    /// pictures held (0 for the first shown). It is saved in the
+    /// word, which Game.exe uses as debug caller metadata and never to draw.
     pub show_order: i32,
 }
 
