@@ -413,6 +413,7 @@ mod tests {
             position: (11, 13),
             graphic: "CharaChip/A.png".to_owned(),
             direction: 6,
+            erased: false,
             live: None,
         }
     }

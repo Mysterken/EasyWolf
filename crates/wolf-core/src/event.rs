@@ -388,7 +388,8 @@ impl EventRunner {
 
     /// Puts the map events back where a Game.exe save had them, by event ID
     /// (the hero's and unknown IDs are passed over): position, facing and, when
-    /// it is not the page's own, the sheet drawn. Run once the map is loaded
+    /// it is not the page's own, the sheet drawn; an event saved erased
+    /// stays erased ([`EventActor::restore_erased`]). Run once the map is loaded
     /// and its actors are placed ([`Self::reset_actors`]).
     pub fn restore_events(&mut self, saved: &[SavedEvent], events: &[WolfMapEvent]) {
         for saved in saved {
@@ -415,6 +416,9 @@ impl EventRunner {
                 Direction::from_numpad(saved.direction),
                 sprite,
             );
+            if saved.erased {
+                actor.restore_erased();
+            }
         }
     }
 
@@ -4390,6 +4394,7 @@ mod tests {
             position,
             graphic: graphic.to_owned(),
             direction,
+            erased: false,
             live: None,
         };
         runner.restore_events(
@@ -4423,6 +4428,7 @@ mod tests {
                 position: (2, 2),
                 graphic: "CharaChip/Page.png".to_owned(),
                 direction: 0,
+                erased: false,
                 live: None,
             }],
             &events,
@@ -4431,6 +4437,78 @@ mod tests {
         assert_eq!(runner.actors[0].sprite, None);
         assert_eq!(runner.actors[0].body.facing, before);
         assert_eq!(runner.actors[0].position(), HalfPoint { x: 2, y: 2 });
+    }
+
+    #[test]
+    fn an_event_saved_erased_stays_erased_shows_no_page_and_never_starts() {
+        // Event 3 is an autorun that adds 1 to V[1]; event 7 is a talk event.
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let events = [
+            visible(test_event(3, 1, 1, TRIGGER_AUTORUN, vec![add(1, 1)])),
+            visible(test_event(
+                7,
+                5,
+                4,
+                TRIGGER_ACTION_KEY,
+                vec![message("Seven")],
+            )),
+        ];
+        let mut runner = runner_with(&[]);
+        runner.reset_actors(&events);
+        let saved = |id, erased| crate::save::SavedEvent {
+            id,
+            position: (2, 2),
+            graphic: String::new(),
+            direction: 2,
+            erased,
+            live: None,
+        };
+        runner.restore_events(&[saved(3, true), saved(7, true)], &events);
+        assert!(runner.actors[0].is_erased() && runner.actors[1].is_erased());
+        assert_eq!(runner.actors[1].page, None);
+        assert!(!runner.solid_event_tiles(&events).contains(&(5, 4)));
+        let mut player = Player::new(4, 4);
+        player.facing = Direction::Right;
+        let idle = held(None, false);
+        for _ in 0..4 {
+            runner.tick(&mut player, &idle, &events, &world);
+        }
+        assert_eq!((v(&runner, 1), runner.active_page(&events[0])), (0, None));
+        assert_eq!(talk(&mut runner, &mut player, &events, &world), None);
+        // A map update refreshes no page for it either.
+        runner.update_map(&events);
+        assert!(runner.actors[1].is_erased() && runner.active_page(&events[1]).is_none());
+    }
+
+    #[test]
+    fn an_event_saved_not_erased_runs_as_before() {
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let events = [visible(test_event(
+            3,
+            1,
+            1,
+            TRIGGER_AUTORUN,
+            vec![add(1, 1)],
+        ))];
+        let mut runner = runner_with(&[]);
+        runner.reset_actors(&events);
+        runner.restore_events(
+            &[crate::save::SavedEvent {
+                id: 3,
+                position: (2, 2),
+                graphic: String::new(),
+                direction: 2,
+                erased: false,
+                live: None,
+            }],
+            &events,
+        );
+        assert!(!runner.actors[0].is_erased());
+        let mut player = Player::new(4, 4);
+        runner.tick(&mut player, &held(None, false), &events, &world);
+        assert!(v(&runner, 1) > 0, "the autorun page ran");
     }
 
     #[test]
@@ -4447,6 +4525,7 @@ mod tests {
                 position: (5, 7),
                 graphic: String::new(),
                 direction: 2,
+                erased: false,
                 live: None,
             }],
             &events,

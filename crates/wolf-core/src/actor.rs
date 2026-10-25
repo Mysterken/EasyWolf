@@ -497,6 +497,21 @@ impl EventActor {
         self.erase.is_some_and(|erase| erase.done)
     }
 
+    /// A load put back an event Game.exe saved as erased (read
+    /// from the stream, the fade's counters not saved): it shows no page and
+    /// starts nothing, as if its erase had just ended, until the map loads
+    /// again.
+    pub fn restore_erased(&mut self) {
+        self.erase = Some(Erase {
+            remaining: -1,
+            total: -1,
+            start_opacity: i32::from(self.opacity),
+            done: true,
+        });
+        self.show_page(None, None);
+        self.sprite = None;
+    }
+
     /// Switches to page `index` (`page` being that page): a new page brings
     /// its facing, options, speeds, opacity, pattern and sprite, resets the
     /// step units, and restarts its route. A new facing

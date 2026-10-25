@@ -3838,6 +3838,7 @@ fn saved_events(map: &MapInfo) -> Vec<SavedEvent> {
                 position: (character.position.x, character.position.y),
                 graphic: graphic.clone(),
                 direction: character.direction,
+                erased: false,
                 live: map.looks.get(i).copied(),
             })
         })
