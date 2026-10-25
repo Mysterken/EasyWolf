@@ -990,6 +990,12 @@ pub(crate) struct MadFatherCharacter {
     /// The facing, which the turn routines (…) set to
     /// 2, 4, 6 and 8.
     pub(crate) direction: i16,
+    /// The erased flag, which the Erase Event command sets and the event
+    /// runner tests.
+    pub(crate) erased: bool,
+    /// The index of the move route command to run next; `None` for a
+    /// negative value.
+    pub(crate) route_index: Option<usize>,
 }
 
 /// The map record of a `0x7D` stream, the fields the state uses.
@@ -1577,8 +1583,10 @@ impl<'a> StateReader<'a> {
     fn mad_father_character(&mut self) -> Result<MadFatherCharacter, StateError> {
         let id = self.i32()?;
         let half_tile = (self.i32()?, self.i32()?);
-        //(`u8`),.
-        self.skip(4 + 1 + 4)?;
+        // then (`u8`), then.
+        self.skip(4)?;
+        let erased = self.u8()? != 0;
+        self.skip(4)?;
         let graphic = self.text16()?;
         //(`i16` each).
         self.skip(2 + 2)?;
@@ -1588,8 +1596,10 @@ impl<'a> StateReader<'a> {
         // Move routes .
         self.move_route()?;
         self.move_route()?;
-        //(`i16` each),.
-        self.skip(2 * 6 + 3)?;
+        //(`i16` each), then.
+        self.skip(2 * 4)?;
+        let route_index = usize::try_from(self.i16()?).ok();
+        self.skip(2 + 3)?;
         // The vector.
         self.skip_vec32()?;
         //
@@ -1599,6 +1609,8 @@ impl<'a> StateReader<'a> {
             half_tile,
             graphic,
             direction,
+            erased,
+            route_index,
         })
     }
 
