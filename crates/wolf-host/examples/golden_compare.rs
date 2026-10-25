@@ -2455,7 +2455,7 @@ fn replay(
                 }
                 host.render();
                 let at = format!(
-                    "map {} ({}, {}) {:?}, step {} ticks; busy {}, tone {:?}, frozen {}",
+                    "tick {ticks:>4}, map {} ({}, {}) {:?}, step {} ticks; busy {}, tone {:?}, frozen {}",
                     host.events.map_id,
                     host.player.tile_x,
                     host.player.tile_y,

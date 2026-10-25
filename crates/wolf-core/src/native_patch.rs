@@ -152,7 +152,7 @@ impl NativeStream {
             })?;
             report.rebuilt_map = true;
         }
-        self.patch_hero(data, text);
+        self.patch_hero(data, text, !same_map);
         report.unwritten = self.patch_variables(&data.variables, &data.common_selves, text);
         self.patch_system(data, text);
         self.patch_cdb(data, text);
@@ -266,21 +266,27 @@ impl NativeStream {
         }
     }
 
-    fn patch_hero(&mut self, data: &SaveData, text: Text) {
+    /// The hero's tile, facing and sheet. A hero on another tile than the
+    /// base's takes all five followers to its half-tile, as the transfer of
+    /// `Game.exe` warps them; so does a base of another map (`elsewhere`),
+    /// whose followers stand on that map's tiles. Otherwise the base's
+    /// followers stand, a trail behind a hero that walked. Their graphics are
+    /// always the base's.
+    fn patch_hero(&mut self, data: &SaveData, text: Text, elsewhere: bool) {
         let hero = &mut self.hero_block.hero;
         let (x, y) = data.position;
         let tile = |half: i32| half.div_euclid(2);
-        if (tile(hero.half_tile.0), tile(hero.half_tile.1)) != (x, y) {
+        let moved = (tile(hero.half_tile.0), tile(hero.half_tile.1)) != (x, y);
+        if moved {
             hero.half_tile = (x.saturating_mul(2), y.saturating_mul(2));
         }
         hero.direction = keep_direction(data.direction, hero.direction);
         text.keep(&mut hero.graphic, data.party.sprite(0));
-        let at = hero.half_tile;
-        // The engine does not move the followers: they stand on the hero's
-        // tile, with the sprite of their party slot.
-        for (slot, follower) in (1..).zip(&mut self.hero_block.followers) {
-            follower.half_tile = at;
-            text.keep(&mut follower.graphic, data.party.sprite(slot));
+        if moved || elsewhere {
+            let at = hero.half_tile;
+            for follower in &mut self.hero_block.followers {
+                follower.half_tile = at;
+            }
         }
     }
 

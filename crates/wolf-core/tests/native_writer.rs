@@ -132,25 +132,16 @@ fn save_again(slot: &Slot) -> (SaveWrite, NativeStream, SaveData) {
 }
 
 /// The fields in which a loaded save written again differs from its base,
-/// per layout, with what each is:
-///
-/// - the followers' vertical position: the engine stands them on the hero's
-///   tile ("a fresh game"), while the Sample and v3 saves we have, made after
-///   the hero walked, hold a trail (the first follower one tile behind the
-///   hero, the others two);
-/// - the music: a native load plays nothing, so the engine's
-///   playing music is `""` where four saves per layout hold a file.
+/// per layout, with what each is: the music, because a native load
+/// plays nothing, so the engine's playing music is `""` where four saves per
+/// layout hold a file. The followers are not among them: the hero has not
+/// moved, so the base's followers (a trail behind a hero that walked, in the
+/// Sample and v3 saves) stand.
 fn known_gaps() -> BTreeMap<&'static str, Vec<&'static str>> {
-    let followers = [
-        "follower -3: half-tile y",
-        "follower -4: half-tile y",
-        "follower -5: half-tile y",
-        "follower -6: half-tile y",
-        "follower -7: half-tile y",
-        "followers",
-        "system: +0xa40",
-    ];
-    BTreeMap::from([("Sample", followers.to_vec()), ("V3", followers.to_vec())])
+    BTreeMap::from([
+        ("Sample", vec!["system: +0xa40"]),
+        ("V3", vec!["system: +0xa40"]),
+    ])
 }
 
 #[test]
@@ -374,17 +365,6 @@ fn an_engine_value_changed_changes_only_its_field() {
             check: |_| {},
         },
         Change {
-            what: "a follower's sprite",
-            apply: |data| {
-                let mut sprites: [String; 6] = Default::default();
-                sprites[0] = "CharaChip/PC_Izumi.png".into();
-                sprites[1] = "CharaChip/Friend.png".into();
-                data.party = Party::from_sprites(sprites);
-            },
-            fields: &["follower -3: graphic", "followers"],
-            check: |_| {},
-        },
-        Change {
             what: "a self variable of a map event",
             apply: |data| {
                 data.variables.self_vars.insert((3, 0), [9; 10]);
@@ -504,6 +484,41 @@ fn an_engine_value_changed_changes_only_its_field() {
             "{}: what a load gives differs from what was saved",
             change.what
         );
+    }
+}
+
+/// A hero moved to another tile takes all five followers to its half-tile, as
+/// a transfer does in `Game.exe`, whatever trail the base held, and the
+/// followers keep the base's graphics.
+#[test]
+fn a_moved_hero_takes_every_follower_to_its_tile_and_they_keep_their_graphics() {
+    for slot in slots() {
+        let base = stream_of(&slot.bytes, slot.encoding);
+        let (memory, saves) = saves_with(&slot);
+        let mut data = saves.load(1, DEFAULT_SAVE_PATH).expect("the slot loads");
+        data.position.0 += 1;
+        // A follower's sprite in the party does not reach the stream.
+        let mut sprites: [String; 6] = std::array::from_fn(|k| data.party.sprite(k).to_owned());
+        sprites[1] = "CharaChip/Friend.png".into();
+        data.party = Party::from_sprites(sprites);
+        assert_eq!(
+            saves.write_save(2, DEFAULT_SAVE_PATH, &data),
+            SaveWrite::Native,
+            "{}",
+            slot.name
+        );
+        let written = stream_of(&memory.file("Save/SaveData02.sav").unwrap(), slot.encoding);
+        let hero = written.hero_block.hero.half_tile;
+        assert_eq!(written.hero_block.followers.len(), 5, "{}", slot.name);
+        for (follower, before) in written
+            .hero_block
+            .followers
+            .iter()
+            .zip(&base.hero_block.followers)
+        {
+            assert_eq!(follower.half_tile, hero, "{}", slot.name);
+            assert_eq!(follower.graphic, before.graphic, "{}", slot.name);
+        }
     }
 }
 
