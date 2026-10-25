@@ -13,8 +13,8 @@ use wolf_core::MemorySaves;
 use wolf_core::native_stream::NativeStream;
 use wolf_core::party::Party;
 use wolf_core::save::{
-    DEFAULT_SAVE_PATH, MapTiles, NATIVE_MAGICS, NativeSave, NativeSkip, SYSTEM_PLAY_TIME, SaveData,
-    SaveFiles, SaveWrite, Saves, StateLayout,
+    DEFAULT_SAVE_PATH, MapTiles, MapTileset, NATIVE_MAGICS, NativeSave, NativeSkip,
+    SYSTEM_PLAY_TIME, SaveData, SaveFiles, SaveWrite, Saves, StateLayout,
 };
 use wolf_parsers::{WolfEncoding, WolfGameDat, WolfString};
 
@@ -662,5 +662,119 @@ fn v_200_on_the_sample_game_leaves_bank_0_at_18_entries() {
     assert_eq!(
         report.differences(),
         ["variables: V[200] is beyond bank 0 (18 entries)"]
+    );
+}
+
+/// A game that has never been saved: no loaded save and an empty save folder. The writer starts from a fresh
+/// stream of the build, and the first patch rebuilds its map.
+#[test]
+fn a_fresh_game_without_prior_saves_produces_native_rebuilt() {
+    let encoding = WolfEncoding::Utf8;
+    for (layout, magic, bank_0_len) in [
+        (StateLayout::a Wolf game, 0x9B, 999),
+        (StateLayout::Sample, 0x9E, 18),
+        (StateLayout::V3, 0xA0, 18),
+    ] {
+        let memory = MemorySaves::new();
+        let saves = Saves::new(Rc::new(memory.clone()))
+            .with_encoding(encoding)
+            .with_title("Fresh Game")
+            .with_native_magic(Some(magic));
+        let party =
+            Party::from_sprites(["CharaChip/Hero.png", "", "", "", "", ""].map(str::to_owned));
+        let mut data = SaveData {
+            map_id: 1,
+            position: (3, 4),
+            direction: 4,
+            camera: Some((160, 240)),
+            party,
+            tiles: Some(MapTiles {
+                size: (2, 2, 3),
+                ids: (0..12).collect(),
+            }),
+            tileset: Some(MapTileset {
+                chip: "MapChip/Base.png".to_owned(),
+                autotile_chips: vec!["MapChip/Auto.png".to_owned(); 31],
+                passability: vec![0, 1, 2],
+            }),
+            ..SaveData::default()
+        };
+        data.variables.globals.insert(5, 77);
+
+        let name = format!("{layout:?}");
+        assert_eq!(
+            saves.write_save(1, DEFAULT_SAVE_PATH, &data),
+            SaveWrite::NativeRebuilt,
+            "{name}"
+        );
+        let bytes = memory.file(SLOT).expect("the slot was written");
+        let save = NativeSave::parse(&bytes)
+            .expect("a native save")
+            .with_encoding(encoding);
+        assert_eq!(save.header.title(), "Fresh Game", "{name}");
+        assert_eq!(save.header.version_magic, magic, "{name}");
+        let stream = save.native_stream().expect("a stream");
+        assert_eq!(stream.layout, layout, "{name}");
+        assert_eq!(stream.map.id, 1, "{name}");
+        assert_eq!(stream.map.camera, (160, 240), "{name}");
+        assert_eq!(stream.map.size, (2, 2, 3), "{name}");
+        assert_eq!(stream.map.tiles, (0..12).collect::<Vec<_>>(), "{name}");
+        assert_eq!(stream.map.tag_table, [0, 1, 2], "{name}");
+        let hero = &stream.hero_block.hero;
+        assert_eq!(hero.half_tile, (6, 8), "{name}");
+        assert_eq!(hero.direction, 4, "{name}");
+        assert_eq!(hero.graphic.text(encoding), "CharaChip/Hero.png", "{name}");
+        // The followers stand with the hero.
+        assert_eq!(stream.hero_block.followers.len(), 5, "{name}");
+        assert!(
+            stream
+                .hero_block
+                .followers
+                .iter()
+                .all(|follower| follower.half_tile == (6, 8)),
+            "{name}"
+        );
+        assert_eq!(stream.variables.banks[0].len(), bank_0_len, "{name}");
+        assert_eq!(stream.variables.banks[0][5], 77, "{name}");
+        // Nothing the engine did not write is left unread.
+        assert_eq!(stream.trailer, [0x19], "{name}");
+
+        // The save reads back as the game's own state.
+        let loaded = saves.load(1, DEFAULT_SAVE_PATH).expect("the slot loads");
+        assert_eq!(loaded.map_id, 1, "{name}");
+        assert_eq!(loaded.position, (3, 4), "{name}");
+        assert_eq!(loaded.variables.globals.get(&5), Some(&77), "{name}");
+    }
+}
+
+/// Without the map's tiles and tileset the rebuild has nothing to build from,
+/// and a build whose layout is not decoded has no fresh stream: the engine's
+/// snapshot is saved.
+#[test]
+fn a_fresh_game_that_cannot_be_rebuilt_stays_a_snapshot() {
+    let data = SaveData {
+        camera: Some((0, 0)),
+        ..SaveData::default()
+    };
+    let write = |magic| {
+        Saves::new(Rc::new(MemorySaves::new()))
+            .with_native_magic(Some(magic))
+            .write_save(1, DEFAULT_SAVE_PATH, &data)
+    };
+    assert_eq!(write(0x9E), SaveWrite::Snapshot(NativeSkip::NoBase));
+    let mut with_map = data.clone();
+    with_map.tiles = Some(MapTiles {
+        size: (0, 0, 0),
+        ids: Vec::new(),
+    });
+    with_map.tileset = Some(MapTileset {
+        chip: String::new(),
+        autotile_chips: Vec::new(),
+        passability: Vec::new(),
+    });
+    let saves = Saves::new(Rc::new(MemorySaves::new())).with_native_magic(Some(0x7D));
+    assert_eq!(
+        saves.write_save(1, DEFAULT_SAVE_PATH, &with_map),
+        SaveWrite::Snapshot(NativeSkip::NoBase)
     );
 }

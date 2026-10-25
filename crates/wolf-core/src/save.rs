@@ -43,7 +43,7 @@ use crate::collision::NO_TILE;
 use crate::native_characters::{LiveEvent, MapEventPages};
 use crate::native_patch::{PatchRefusal, PatchReport};
 use crate::native_stream::{
-    Character, MadFatherCharacter, MadFatherHead, NativeStream, Picture, ROUTE_INDEX_AT,
+    Character, MadFatherCharacter, MadFatherHead, NativeStream, Picture, ROUTE_INDEX_AT, RawText,
     StateReader,
 };
 use crate::party::{PARTY_SLOTS, Party};
@@ -105,6 +105,9 @@ pub struct Saves {
     /// ([`NATIVE_MAGICS`]); `None` when the build is not one we decoded, and
     /// then no native save is written.
     native_magic: Option<u16>,
+    /// The game's title, for the header record of a save written with no
+    /// base to copy it from ([`NativeSave::fresh_base`]).
+    title: String,
     /// The source of the container's keys, salt and swap bytes.
     entropy: Option<SaveEntropy>,
     /// How many bytes the default source gave.
@@ -166,10 +169,18 @@ impl Saves {
             files: Some(files),
             encoding: WolfEncoding::default(),
             native_magic: None,
+            title: String::new(),
             entropy: None,
             drawn: Rc::default(),
             last: Rc::default(),
         }
+    }
+
+    /// The same saves, titling a save written with no base to copy the
+    /// title from with `title`: the game's title.
+    pub fn with_title(mut self, title: impl Into<String>) -> Self {
+        self.title = title.into();
+        self
     }
 
     /// The same saves, writing Game.exe saves of the build whose version
@@ -313,15 +324,37 @@ impl Saves {
     /// The Game.exe save to write over: the one the game was loaded from, else
     /// the newest of the save folder that reads; either way one of the game's
     /// build.
+    ///
+    /// With neither (a game saved for the first time), a running game of a
+    /// decoded layout, one that gave its tiles and tileset, gets a fresh
+    /// base ([`NativeSave::fresh_base`]); the first patch rebuilds its map.
     fn base(&self, path: &str, magic: u16, data: &SaveData) -> Result<Rc<NativeSave>, NativeSkip> {
         let base = match &data.native_base.0 {
             Some(loaded) => Rc::clone(loaded),
-            None => self.newest_in_folder(path).ok_or(NativeSkip::NoBase)?,
+            None => match self.newest_in_folder(path) {
+                Some(newest) => newest,
+                None => return self.fresh_base(magic, data),
+            },
         };
         if base.header.version_magic != magic {
             return Err(NativeSkip::Layout);
         }
         Ok(base)
+    }
+
+    /// The base of a game with no save to write over. Without the map's
+    /// tiles and tileset the rebuild has nothing to build from, so the save
+    /// is the engine's snapshot.
+    fn fresh_base(&self, magic: u16, data: &SaveData) -> Result<Rc<NativeSave>, NativeSkip> {
+        if data.tiles.is_none() || data.tileset.is_none() {
+            return Err(NativeSkip::NoBase);
+        }
+        let layout = StateLayout::from_magic(magic)
+            .filter(|layout| layout.has_native_stream())
+            .ok_or(NativeSkip::NoBase)?;
+        NativeSave::fresh_base(layout, &self.title, self.encoding)
+            .map(Rc::new)
+            .map_err(|_| NativeSkip::NoBase)
     }
 
     /// The newest `SaveDataNN.sav` of `path`'s folder that is a Game.exe
@@ -731,6 +764,33 @@ impl NativeSave {
             encoding: WolfEncoding::ShiftJis,
             variable_offset: OnceLock::new(),
         }
+    }
+
+    /// The save of a game that has never been saved, to patch
+    /// ([`NativeStream::fresh`]): titled `title` and of `layout`'s build,
+    /// in the v3 container every decoded build writes.
+    ///
+    /// # Errors
+    ///
+    /// [`StateError::UnsupportedVersion`] for a layout without a native
+    /// stream.
+    pub fn fresh_base(
+        layout: StateLayout,
+        title: &str,
+        encoding: WolfEncoding,
+    ) -> Result<Self, StateError> {
+        let stream = NativeStream::fresh(layout, encoding)?;
+        let header = SaveHeaderRecord {
+            title_raw: RawText::from_text(title, encoding).0,
+            version_magic: layout.version_magic(),
+        };
+        Ok(
+            Self::new(header, stream.write(), [0; 3]).with_container(NativeContainer::V3 {
+                salt: 0,
+                byte11: 0,
+                byte14: 0,
+            }),
+        )
     }
 
     /// The same save, written back as `container`.
@@ -1206,6 +1266,16 @@ impl StateLayout {
             0x9E => Some(Self::Sample),
             0xA0 => Some(Self::V3),
             _ => None,
+        }
+    }
+
+    /// The version magic of the build, as the header record stores it.
+    pub fn version_magic(self) -> u16 {
+        match self {
+            Self::MadFather => MAD_FATHER_MAGIC,
+            Self::a Wolf game => 0x9B,
+            Self::Sample => 0x9E,
+            Self::V3 => 0xA0,
         }
     }
 

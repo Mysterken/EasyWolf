@@ -22,6 +22,7 @@ use wolf_parsers::database::{
 };
 use wolf_parsers::text::{WolfEncoding, WolfString, encode_shift_jis};
 
+use crate::native_fresh_templates::{MAYOROBA_SYSTEM, SAMPLE_SYSTEM, V3_SYSTEM};
 use crate::save::{BgmLevels, MAD_FATHER_MAGIC, StateError, StateLayout};
 
 /// The hero's character id in the state stream.
@@ -35,6 +36,30 @@ const TAIL_MARKER: u8 = 0x6f;
 
 /// The count a character writes before its integer maps (§C row 26).
 const CHARACTER_INT_MAPS: i32 = 4;
+
+/// How many followers follow the hero.
+const FRESH_FOLLOWERS: i32 = 5;
+
+/// The number a fresh stream's variable block starts with ('s
+/// result in every save of a game at its first frame).
+const FRESH_TOKEN: i32 = 0x2eea_2b64;
+
+/// The length of the vector of a fresh hero block, all zeros.
+const FRESH_VECTOR_128: u32 = 100;
+
+/// The auto-tile chip names of a map record.
+const AUTOTILE_CHIPS: usize = 31;
+
+/// The byte after the closing zero of every Game.exe save.
+const CONTAINER_TRAILER: u8 = 0x19;
+
+/// The trailing flag of a character in the `0x9E` and `0xA0` layouts: set,
+/// and none of the uninitialized memory a saved game's flag block holds in
+/// the words after it.
+const FRESH_FLAG_BLOCK: [u8; 33] = [
+    1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0,
+    0,
+];
 
 /// The names of the runs of a character, shared by the reader and the
 /// builder of [`crate::native_characters`].
@@ -180,6 +205,89 @@ pub struct Character {
 }
 
 impl Character {
+    /// The hero or a follower of a game that has never been saved
+    /// ([`NativeStream::fresh`]): at the origin, facing 2, with no graphic.
+    /// Every row is the value all the slot saves of the three builds share;
+    /// `pattern` is (the hero's and the followers' differ)
+    /// and `flag_block` the trailing flag, empty in the `0x9B` layout.
+    fn fresh(
+        id: i32,
+        layout: StateLayout,
+        encoding: WolfEncoding,
+        pattern: [u8; 4],
+        flag_block: &[u8],
+    ) -> Self {
+        let raw = |name, bytes: &[u8]| Raw {
+            name,
+            bytes: bytes.to_vec(),
+            text: false,
+        };
+        // A move route at rest: the default settings, no commands.
+        const ROUTE: [u8; 10] = [3, 3, 3, 0, 3, 2, 0, 0, 0, 0];
+        let graphic = RawText::from_text("", encoding);
+        // `i16` count 1: key 0 and the graphic's name, which is empty.
+        let mut strings_08 = vec![1, 0, 0, 0, 0, 0];
+        strings_08.extend(
+            u16::try_from(graphic.0.len())
+                .unwrap_or(u16::MAX)
+                .to_le_bytes(),
+        );
+        strings_08.extend(&graphic.0);
+        Self {
+            id,
+            half_tile: (0, 0),
+            raw_c0_ba: raw(names::C0_BA, &[0; 5]),
+            raw_getters: raw(
+                names::GETTERS,
+                if layout.has_extended_characters() {
+                    &[0; 8]
+                } else {
+                    &[]
+                },
+            ),
+            raw_44: raw(names::TILE, &[0xff; 4]),
+            graphic,
+            raw_48_4a: raw(names::OPACITY, &[0xff, 0, 0, 0]),
+            direction: 2,
+            raw_4e_56_57: raw(names::PATTERN, &pattern),
+            route_7c: raw(names::ROUTE_7C, &ROUTE),
+            route_90: raw(names::ROUTE_90, &ROUTE),
+            raw_counters: raw(
+                names::COUNTERS,
+                &[0, 0, 3, 0, 6, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0],
+            ),
+            raw_c4: raw(names::VECTOR_C4, &[0; 4]),
+            raw_a8_words: raw(
+                names::A8_WORDS,
+                &[
+                    1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0,
+                    0, 0, 0, 0, 0, 0, 0, 0,
+                ],
+            ),
+            strings_08: Raw {
+                name: names::STRINGS_08,
+                bytes: strings_08,
+                text: true,
+            },
+            raw_144_50: raw(
+                names::W144_50,
+                &[
+                    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0,
+                ],
+            ),
+            // The leading 4, then the four integer maps, each empty.
+            maps_1a4: raw(
+                names::MAPS_1A4,
+                &[4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            ),
+            raw_78: raw(names::W78, &[0; 4]),
+            kind: 0,
+            raw_interpreter: raw(names::INTERPRETER, &[]),
+            raw_11c: raw(names::W11C, &[0; 4]),
+            raw_flag_d8: raw(names::FLAG_D8, flag_block),
+        }
+    }
+
     /// Whether the character stands where a save does not change it: no move
     /// route and no running page.
     pub fn at_rest(&self) -> bool {
@@ -504,6 +612,119 @@ pub struct NativeStream {
 }
 
 impl NativeStream {
+    /// The stream of a game that has never been saved, for a base to patch: the system block of the
+    /// build at its first frame, a sentinel map (id `-1`, which no game map
+    /// shares, so the first patch rebuilds the map), the hero and the five
+    /// followers at rest, zeroed variable banks, and no pictures or database
+    /// types. `encoding` is the game's text encoding, the one every string
+    /// of the stream is in.
+    ///
+    /// # Errors
+    ///
+    /// [`StateError::UnsupportedVersion`] for a layout without a native
+    /// stream ([`StateLayout::MadFather`]).
+    pub fn fresh(layout: StateLayout, encoding: WolfEncoding) -> Result<Self, StateError> {
+        let (system, banks, words_1eb0) = match layout {
+            StateLayout::MadFather => return Err(StateError::UnsupportedVersion(MAD_FATHER_MAGIC)),
+            StateLayout::a Wolf game => (
+                MAYOROBA_SYSTEM,
+                vec![999, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+                [0, 0, 0, 0, 100, 100, 0, 0, 0, 0, 100],
+            ),
+            StateLayout::Sample => (
+                SAMPLE_SYSTEM,
+                vec![18, 4, 5, 4, 1, 1, 1, 1, 1, 10],
+                [160, 160, 120, 120, 100, 100, 10, 0, 160, 120, 100],
+            ),
+            StateLayout::V3 => (
+                V3_SYSTEM,
+                vec![18, 4, 5, 4, 1, 1, 1, 1, 1, 10],
+                [160, 160, 120, 120, 100, 100, 10, 0, 160, 120, 100],
+            ),
+        };
+        let mut reader = StateReader::new(system, layout);
+        let system = reader.system_block()?;
+        if !reader.rest.is_empty() {
+            return Err(StateError::Malformed);
+        }
+        let empty = || RawText::from_text("", encoding);
+        let fresh_raw = |name, bytes: Vec<u8>| Raw {
+            name,
+            bytes,
+            text: false,
+        };
+        let map = MapRecord {
+            id: -1,
+            camera: (0, 0),
+            size: (0, 0, 0),
+            tiles: Vec::new(),
+            tiles_from_map_file: false,
+            tileset_chip: empty(),
+            autotile_chips: vec![empty(); AUTOTILE_CHIPS],
+            tag_table: Vec::new(),
+            events: Vec::new(),
+            raw_1eb0: fresh_raw(
+                "+0x1eb0 … +0x1ed8",
+                words_1eb0
+                    .iter()
+                    .flat_map(|w: &i32| w.to_le_bytes())
+                    .collect(),
+            ),
+            raw_1e98: fresh_raw("+0x1e98 vector", vec![0; 4]),
+        };
+        let flag_block = if layout.has_extended_characters() {
+            FRESH_FLAG_BLOCK.to_vec()
+        } else {
+            Vec::new()
+        };
+        let hero = Character::fresh(HERO_ID, layout, encoding, [1, 0, 0, 0], &flag_block);
+        let followers = (0..FRESH_FOLLOWERS)
+            .map(|n| {
+                Character::fresh(
+                    FOLLOWER_FIRST_ID - n,
+                    layout,
+                    encoding,
+                    [1, 0, 0, 1],
+                    &flag_block,
+                )
+            })
+            .collect();
+        let hero_block = HeroBlock {
+            hero,
+            followers,
+            raw_251_bc: fresh_raw("+0x251 +0xbc", vec![0; 2]),
+            raw_128: fresh_raw(
+                "+0x128 vector",
+                FRESH_VECTOR_128
+                    .to_le_bytes()
+                    .into_iter()
+                    .chain(std::iter::repeat_n(0, 4 * FRESH_VECTOR_128 as usize))
+                    .collect(),
+            ),
+            raw_188_194: fresh_raw("+0x188 +0x194 pairs", vec![0; 4]),
+        };
+        Ok(Self {
+            layout,
+            header_maps: HeaderMaps::default(),
+            map,
+            system,
+            variables: VariableBlock {
+                token: FRESH_TOKEN,
+                map_selves: Vec::new(),
+                banks: banks.into_iter().map(|n| vec![0; n]).collect(),
+                strings: Vec::new(),
+                common_ints: Vec::new(),
+                common_strings: Vec::new(),
+                keyed: Vec::new(),
+            },
+            hero_block,
+            pictures: Vec::new(),
+            list: Vec::new(),
+            cdb: Vec::new(),
+            trailer: vec![CONTAINER_TRAILER],
+        })
+    }
+
     /// Reads `state` as a stream of `layout`: the whole of it, to the closing
     /// zero byte. The `0x7D` layout is not held
     /// ([`StateLayout::has_native_stream`]).
@@ -2017,5 +2238,86 @@ mod tests {
         record.extend_from_slice(&u32::MAX.to_le_bytes());
         let mut reader = StateReader::new(&record, StateLayout::Sample);
         assert_eq!(reader.cdb_type().unwrap_err(), StateError::Malformed);
+    }
+
+    const BUILT_LAYOUTS: [StateLayout; 3] =
+        [StateLayout::a Wolf game, StateLayout::Sample, StateLayout::V3];
+
+    #[test]
+    fn a_fresh_stream_reads_back_as_itself_in_every_decoded_layout() {
+        for layout in BUILT_LAYOUTS {
+            for encoding in [WolfEncoding::ShiftJis, WolfEncoding::Utf8] {
+                let fresh = NativeStream::fresh(layout, encoding).expect("a fresh stream");
+                let bytes = fresh.write();
+                let parsed = NativeStream::parse(&bytes, layout)
+                    .unwrap_or_else(|e| panic!("{layout:?} does not parse: {e}"));
+                assert_eq!(parsed, fresh, "{layout:?}");
+                assert_eq!(parsed.write(), bytes, "{layout:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_fresh_mayoroba_stream_is_the_size_the_spec_measured() {
+        // "Stage E7n": 6,688 bytes, the container's closing `0x19` among them.
+        let stream = NativeStream::fresh(StateLayout::a Wolf game, WolfEncoding::Utf8).unwrap();
+        assert_eq!(stream.write().len(), 6688);
+    }
+
+    #[test]
+    fn a_fresh_stream_holds_the_invariants_of_a_game_at_its_first_frame() {
+        for layout in BUILT_LAYOUTS {
+            let stream = NativeStream::fresh(layout, WolfEncoding::Utf8).unwrap();
+            assert_eq!(stream.map.id, -1, "{layout:?}");
+            assert_eq!(stream.map.autotile_chips.len(), AUTOTILE_CHIPS);
+            assert_eq!(stream.system.play_seconds(), Some(0), "{layout:?}");
+            assert_eq!(stream.system.play_frames(), Some(0), "{layout:?}");
+            assert_eq!(
+                stream.system.bgm().map(|b| b.text(WolfEncoding::Utf8)),
+                Some(String::new())
+            );
+            // The levels of a save with no music playing: a Wolf game's block
+            // holds 0 for the volume and the pitch, the others 100 and 0.
+            let (volume, pitch) = if layout == StateLayout::a Wolf game {
+                (0, 0)
+            } else {
+                (100, 0)
+            };
+            assert_eq!(
+                stream.system.bgm_levels(),
+                Some(BgmLevels {
+                    volume,
+                    pitch,
+                    pan: 0
+                }),
+                "{layout:?}"
+            );
+            let hero = &stream.hero_block.hero;
+            assert_eq!((hero.id, hero.direction), (-2, 2), "{layout:?}");
+            let ids: Vec<_> = stream.hero_block.followers.iter().map(|c| c.id).collect();
+            assert_eq!(ids, [-3, -4, -5, -6, -7], "{layout:?}");
+            assert_eq!(stream.hero_block.raw_128.bytes.len(), 404);
+            assert_eq!(stream.variables.token, 0x2eea_2b64);
+            assert_eq!(stream.variables.banks.len(), 10);
+            assert!(stream.variables.banks.iter().flatten().all(|&v| v == 0));
+            assert_eq!(
+                stream.hero_block.hero.raw_flag_d8.bytes.len(),
+                if layout.has_extended_characters() {
+                    33
+                } else {
+                    0
+                },
+                "{layout:?}"
+            );
+            assert!(stream.cdb.is_empty() && stream.pictures.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_layout_without_a_native_stream_has_no_fresh_stream() {
+        assert_eq!(
+            NativeStream::fresh(StateLayout::MadFather, WolfEncoding::Utf8).unwrap_err(),
+            StateError::UnsupportedVersion(MAD_FATHER_MAGIC)
+        );
     }
 }
