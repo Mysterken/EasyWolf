@@ -67,6 +67,20 @@ async function settle(page) {
 /** The image requests among `urls` from index `from` on, as decoded paths. */
 const imagesSince = (urls, from) => urls.slice(from).filter((u) => /\.png(\?|$)/.test(u)).map((u) => decodeURIComponent(u));
 
+/** A game's map list, from its parity_maps_<target>.js. */
+function mapsOf(tid) {
+  const file = path.join(path.dirname(path.join(REPO, pagePath)), `parity_maps_${tid}.js`);
+  const text = fs.readFileSync(file, 'utf8');
+  return JSON.parse(text.slice(text.lastIndexOf('] = ') + 4).trim().replace(/;$/, ''));
+}
+
+/** The first two a Wolf game maps with a split export, the first with events. */
+function layeredMaps() {
+  const maps = mapsOf('mayoroba').filter((m) => m.layers && m.layers.length);
+  const withEvents = maps.find((m) => m.event_count > 0 && m.layers.some((l) => l.kind === 'events'));
+  return [withEvents, maps.find((m) => m !== withEvents)];
+}
+
 /** The checkpoint ids of a target, in list order. */
 const checkpointIds = (tid) => manifest().targets[tid].checkpoints.map((c) => c.id);
 
@@ -497,6 +511,103 @@ const checks = {
       await shot('overview-phone.png');
       assert(fits, 'horizontal scroll at phone width');
     },
+  },
+
+  async 'map-preview-first'({ page, open, urls }) {
+    const [m] = layeredMaps();
+    await open('#mayoroba/m/' + encodeURIComponent(m.filename));
+    await settle(page);
+    const seen = imagesSince(urls, 0);
+    assert(seen.some((u) => u.includes(refPath(m.preview_rel))), 'preview not loaded');
+    assert(!seen.some((u) => /\/layers\/[^?]*\/layer\d/.test(u)), 'layer images loaded at Fit: ' + seen.filter((u) => /layer\d/.test(u)).join(', '));
+  },
+
+  async 'map-layers-lazy'({ page, open, urls }) {
+    const [m, other] = layeredMaps();
+    await open('#mayoroba/m/' + encodeURIComponent(m.filename));
+    await settle(page);
+    await page.click('#layersToggle');
+    await settle(page);
+    const shown = m.layers.filter((l) => l.kind !== 'collision');
+    for (const l of shown) {
+      const n = imagesSince(urls, 0).filter((u) => u.includes(refPath(l.rel))).length;
+      assert(n === 1, `${l.id} requested ${n} times`);
+    }
+    const collision = m.layers.find((l) => l.kind === 'collision');
+    assert(!imagesSince(urls, 0).some((u) => u.includes(refPath(collision.rel))), 'collision loaded while hidden');
+    await page.check('#layersPanel [data-layer-row="collision"] input[type="checkbox"]');
+    await settle(page);
+    assert(imagesSince(urls, 0).filter((u) => u.includes(refPath(collision.rel))).length === 1, 'collision not loaded once');
+    await page.evaluate((h) => { location.hash = h; }, '#mayoroba/m/' + encodeURIComponent(other.filename));
+    await settle(page);
+    const left = await page.$$eval('#stageWrap img[data-layer-id]', (imgs) => imgs.map((i) => i.getAttribute('src')));
+    assert(!left.some((s) => m.layers.some((l) => decodeURIComponent(s).includes(refPath(l.rel)))), 'previous map layers still in the page');
+  },
+
+  async 'map-solo-isolate'({ page, open }) {
+    const [m] = layeredMaps();
+    await open('#mayoroba/m/' + encodeURIComponent(m.filename));
+    await settle(page);
+    await page.click('#layersToggle');
+    await settle(page);
+    const visible = () => page.$$eval('#stageWrap img[data-layer-id]', (imgs) => imgs.filter((i) => getComputedStyle(i).display !== 'none').map((i) => i.dataset.layerId));
+    await page.click('#layersPanel [data-layer-row="layer1"] [data-solo]');
+    const solo = await visible();
+    assert(solo.length === 1 && solo[0] === 'layer1', 'solo shows ' + solo.join(','));
+    await page.click('#layersPanel [data-layer-row="layer1"] [data-solo]');
+    await page.hover('#layersPanel [data-layer-row="layer0"]');
+    await page.waitForTimeout(600); // the layers fade over 0.4 s
+    const opacities = await page.$$eval('#stageWrap img[data-layer-id]', (imgs) => imgs.filter((i) => getComputedStyle(i).display !== 'none')
+      .map((i) => [i.dataset.layerId, Number(getComputedStyle(i).opacity)]));
+    assert(opacities.every(([id, o]) => (id === 'layer0' ? o === 1 : Math.abs(o - 0.25) < 0.01)), 'isolate: ' + JSON.stringify(opacities));
+  },
+
+  async 'map-event-hover'({ page, open, urls }) {
+    const [m] = layeredMaps();
+    await open('#mayoroba/m/' + encodeURIComponent(m.filename));
+    await settle(page);
+    await page.click('#layersToggle');
+    await settle(page);
+    const detail = await page.evaluate((key) => window.PARITY_MAP_DETAIL && window.PARITY_MAP_DETAIL[key], 'mayoroba/' + m.stem);
+    assert(detail && detail.events.length, 'no map detail loaded');
+    const e = detail.events[0];
+    const box = await page.locator('#stageWrap .stage.mp').boundingBox();
+    await page.mouse.move(box.x + ((e.x + 0.5) / detail.width) * box.width, box.y + ((e.y + 0.5) / detail.height) * box.height);
+    await page.waitForSelector('#tip:not([hidden])', { timeout: 2000 });
+    const text = await page.textContent('#tip');
+    assert(text.includes(`#${e.id}`) && text.includes(e.name), 'tooltip: ' + text);
+    assert(urls.filter((u) => u.includes(refPath(m.detail_rel))).length === 1, 'map.js not requested once');
+  },
+
+  'map-build-up': {
+    context: { reducedMotion: 'reduce' },
+    async run({ page, open }) {
+      const [m] = layeredMaps();
+      await open('#mayoroba/m/' + encodeURIComponent(m.filename));
+      await settle(page);
+      await page.click('#layersToggle');
+      await settle(page);
+      await page.click('#buildUp');
+      const want = m.layers.filter((l) => l.kind !== 'collision').map((l) => l.id);
+      await page.waitForFunction((ids) => ids.every((id) => {
+        const img = document.querySelector(`#stageWrap img[data-layer-id="${id}"]`);
+        return img && getComputedStyle(img).display !== 'none' && Number(getComputedStyle(img).opacity) === 1;
+      }), want, { timeout: 5000 });
+      const transition = await page.$eval('#stageWrap img[data-layer-id]', (i) => getComputedStyle(i).transitionDuration);
+      assert(/^0s(, 0s)*$/.test(transition), 'transition under reduced motion: ' + transition);
+    },
+  },
+
+  async 'map-flat-fallback'({ page, open }) {
+    await page.route('**/parity_maps_mayoroba.js*', async (route) => {
+      const file = path.join(path.dirname(path.join(REPO, pagePath)), 'parity_maps_mayoroba.js');
+      await route.fulfill({ contentType: 'text/javascript', body: fs.readFileSync(file, 'utf8').replace(/"layers":\[[^\]]*\]/g, '"layers":null') });
+    });
+    const [m] = layeredMaps();
+    await open('#mayoroba/m/' + encodeURIComponent(m.filename));
+    await settle(page);
+    assert(await page.locator('#stageWrap img').count() >= 1, 'no flat image');
+    assert((await page.textContent('#vFoot')).includes('Flat render only: run just render-all-maps'), 'no fallback text');
   },
 
   async 'file-protocol'({ page }) {
