@@ -66,8 +66,10 @@ const DAT_MAGIC_MODE_INDEX: usize = 5;
 
 /// Upper bounds on the length fields, rejecting corrupt files before allocating.
 const MAX_TYPES: usize = 1024;
-const MAX_FIELDS: usize = 4096;
-const MAX_ROWS: usize = 65536;
+/// The most fields a type holds, and the most rows; a Game.exe save's
+/// changeable database is read within the same bounds.
+pub const MAX_FIELDS: usize = 4096;
+pub const MAX_ROWS: usize = 65536;
 const MAX_ARGS: usize = 65536;
 
 const PROJECT_FILE: &str = "Database (.project)";

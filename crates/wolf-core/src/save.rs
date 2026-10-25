@@ -29,7 +29,6 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::io::Cursor;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
@@ -37,8 +36,9 @@ use wolf_parsers::save_cipher::{
     NativeSaveCipher, RECORD_DELIMITER, SaveCipherError, SaveHeaderRecord,
 };
 use wolf_parsers::text::{WolfEncoding, WolfString, decode_shift_jis, encode_shift_jis};
-use wolf_parsers::{DbRawDataRow, DbTypeDat, DbValueIndex, ParserError};
+use wolf_parsers::{DbRawDataRow, DbTypeDat, DbValueIndex};
 
+use crate::native_stream::{Character, NativeStream, Picture, StateReader};
 use crate::party::{PARTY_SLOTS, Party};
 use crate::picture::{Corners, PictureLook, PictureSource, RestoredPicture};
 use crate::text_codes::expand;
@@ -815,7 +815,7 @@ impl StateLayout {
 
     /// Whether characters hold the two virtual-getter `i32` and the trailing
     /// flag, and map events the event tail.
-    fn has_extended_characters(self) -> bool {
+    pub(crate) fn has_extended_characters(self) -> bool {
         self != Self::a Wolf game
     }
 }
@@ -887,61 +887,74 @@ impl std::error::Error for StateError {}
 
 impl NativeSave {
     /// The map, hero and party the state stream holds (stages C1 and C2),
-    /// walked in the layout the header record's version magic picks. The
-    /// walk is checked at the hero block: the hero is id `-2` and the
-    /// followers `-3`, `-4`, …, or the layout did not fit.
+    /// read in the layout the header record's version magic picks. The read
+    /// is checked at the hero block: the hero is id `-2` and the followers
+    /// `-3`, `-4`, …, or the layout did not fit.
     pub fn native_state(&self) -> Result<NativeState, StateError> {
-        self.walk_head().map(|(state, _)| state)
+        let (layout, mut reader) = self.state_reader()?;
+        let head = reader.head()?;
+        let encoding = self.encoding;
+        let character = |c: &Character| NativeCharacter {
+            id: c.id,
+            half_tile: c.half_tile,
+            graphic: c.graphic.text(encoding),
+            direction: c.direction,
+        };
+        Ok(NativeState {
+            layout,
+            map: NativeMapState {
+                id: head.map.id,
+                camera: head.map.camera,
+                size: head.map.size,
+                events: head
+                    .map
+                    .events
+                    .iter()
+                    .map(|event| character(&event.character))
+                    .collect(),
+            },
+            bgm: head
+                .system
+                .bgm()
+                .map(|bgm| bgm.text(encoding))
+                .unwrap_or_default(),
+            play_frames: head.system.play_frames().unwrap_or_default(),
+            hero: character(&head.hero),
+            followers: head.followers.iter().map(character).collect(),
+        })
     }
 
     /// The pictures and the changeable database the tail of the state stream
-    /// holds (stage D2): the walk of [`Self::native_state`], the rest of the
+    /// holds (stage D2): the read of [`Self::native_state`], the rest of the
     /// hero block, the picture section, the list, the marker and
-    /// the database. The walk must reach the closing zero byte.
+    /// the database. The read must reach the closing zero byte.
     pub fn native_tail(&self) -> Result<NativeTail, StateError> {
-        let (_, mut stream) = self.walk_head()?;
-        stream.tail()
+        let stream = self.native_stream()?;
+        let encoding = self.encoding;
+        Ok(NativeTail {
+            pictures: stream
+                .pictures
+                .iter()
+                .map(|picture| NativePicture::from_stream(picture, encoding))
+                .collect(),
+            cdb: stream.cdb.iter().map(|ty| ty.decode(encoding)).collect(),
+            unread: stream.trailer.len(),
+        })
     }
 
-    /// The stream from its start to the end of the followers, and the reader
-    /// left there.
-    fn walk_head(&self) -> Result<(NativeState, StateReader<'_>), StateError> {
+    /// The whole state stream as a typed, lossless tree
+    /// ([`NativeStream`]): [`NativeStream::write`] gives the stream's bytes
+    /// back.
+    pub fn native_stream(&self) -> Result<NativeStream, StateError> {
+        let (layout, _) = self.state_reader()?;
+        NativeStream::parse(&self.state, layout)
+    }
+
+    /// A reader at the start of the state stream, and the layout it follows.
+    fn state_reader(&self) -> Result<(StateLayout, StateReader<'_>), StateError> {
         let magic = self.header.version_magic;
         let layout = StateLayout::from_magic(magic).ok_or(StateError::UnsupportedVersion(magic))?;
-        let mut stream = StateReader {
-            rest: &self.state,
-            layout,
-            encoding: self.encoding,
-        };
-        stream.header_maps()?;
-        let map = stream.map_record()?;
-        let (bgm, play_frames) = stream.system_block()?;
-        stream.variable_block()?;
-        let hero = stream.character()?;
-        if hero.id != HERO_ID {
-            return Err(StateError::Malformed);
-        }
-        let mut followers = Vec::new();
-        for n in 0..stream.count()? {
-            let follower = stream.character()?;
-            if i32::try_from(n)
-                .ok()
-                .and_then(|n| FOLLOWER_FIRST_ID.checked_sub(n))
-                != Some(follower.id)
-            {
-                return Err(StateError::Malformed);
-            }
-            followers.push(follower);
-        }
-        let state = NativeState {
-            layout,
-            map,
-            bgm,
-            play_frames,
-            hero,
-            followers,
-        };
-        Ok((state, stream))
+        Ok((layout, StateReader::new(&self.state, layout)))
     }
 }
 
@@ -979,6 +992,40 @@ pub struct NativePicture {
 }
 
 impl NativePicture {
+    /// The picture of a stream: the first of each pair of values is the
+    /// target, the second the start; the pairs are unverified, so a restore
+    /// takes the target and [`Self::halves_differ`] says when they disagree.
+    fn from_stream(picture: &Picture, encoding: WolfEncoding) -> Self {
+        let [x, y, x_start, y_start] = picture.position;
+        let [zoom_w, zoom_h, zoom_w_start, zoom_h_start] = picture.zoom;
+        // Corners: X ×4, Y ×4 target, then X ×4, Y ×4 start.
+        let corner_pairs = |at: usize| -> Corners {
+            [0, 1, 2, 3].map(|i| (picture.corners[at + i], picture.corners[at + 4 + i]))
+        };
+        let transform = picture.transform != 0;
+        let (target, start) = (corner_pairs(0), corner_pairs(8));
+        Self {
+            id: picture.id,
+            is_text: picture.is_text != 0,
+            is_window: picture.is_window != 0,
+            text: picture.text.text(encoding),
+            window_size: picture.window_size,
+            pattern: picture.pattern,
+            opacity: picture.opacity,
+            position: (x, y),
+            zoom: (zoom_w, zoom_h),
+            angle: picture.angle,
+            z_order: picture.z_order,
+            free_transform: transform.then_some(target),
+            frames_remaining: picture.frames_remaining,
+            halves_differ: (x, y) != (x_start, y_start)
+                || picture.opacity != picture.opacity_start
+                || (zoom_w, zoom_h) != (zoom_w_start, zoom_h_start)
+                || picture.angle != picture.angle_start
+                || (transform && target != start),
+        }
+    }
+
     /// Whether the picture was moving when the save was made.
     pub fn is_moving(&self) -> bool {
         self.frames_remaining != IDLE_FRAMES
@@ -1082,472 +1129,6 @@ fn numpad(direction: i16) -> u8 {
         .ok()
         .filter(|d| (1..=9).contains(d))
         .unwrap_or(0)
-}
-
-/// The hero's character id in the state stream.
-const HERO_ID: i32 = -2;
-
-/// The first follower's id; the next ones count down from it.
-const FOLLOWER_FIRST_ID: i32 = -3;
-
-/// A cursor over a state stream: every read is bounds-checked, and a skip
-/// past the end is an error, never a panic or an allocation.
-struct StateReader<'a> {
-    rest: &'a [u8],
-    layout: StateLayout,
-    encoding: WolfEncoding,
-}
-
-impl StateReader<'_> {
-    fn take(&mut self, n: usize) -> Result<&[u8], StateError> {
-        let (head, rest) = self.rest.split_at_checked(n).ok_or(StateError::Truncated)?;
-        self.rest = rest;
-        Ok(head)
-    }
-
-    /// Passes over `n` bytes the walk does not interpret.
-    fn skip(&mut self, n: usize) -> Result<(), StateError> {
-        self.take(n).map(drop)
-    }
-
-    /// Passes over `n` words of 4 bytes.
-    fn skip_words(&mut self, n: usize) -> Result<(), StateError> {
-        self.skip(n.checked_mul(4).ok_or(StateError::Truncated)?)
-    }
-
-    fn u8(&mut self) -> Result<u8, StateError> {
-        Ok(self.take(1)?[0])
-    }
-
-    fn u16(&mut self) -> Result<u16, StateError> {
-        Ok(u16::from_le_bytes(
-            self.take(2)?
-                .try_into()
-                .map_err(|_| StateError::Truncated)?,
-        ))
-    }
-
-    fn i16(&mut self) -> Result<i16, StateError> {
-        Ok(self.u16()? as i16)
-    }
-
-    fn i32(&mut self) -> Result<i32, StateError> {
-        Ok(i32::from_le_bytes(
-            self.take(4)?
-                .try_into()
-                .map_err(|_| StateError::Truncated)?,
-        ))
-    }
-
-    /// A count of records. Counts are written as `i32` or `u32`; a negative
-    /// one is read as the huge number it is as `u32`, which the stream's
-    /// length rules out when the records are read.
-    fn count(&mut self) -> Result<usize, StateError> {
-        let n = self.i32()? as u32;
-        usize::try_from(n).map_err(|_| StateError::Malformed)
-    }
-
-    /// A non-negative `i32` field.
-    fn non_negative(&mut self) -> Result<u32, StateError> {
-        u32::try_from(self.i32()?).map_err(|_| StateError::Malformed)
-    }
-
-    /// `u16 n` then `n` bytes (the terminator is among them), as text.
-    fn s16(&mut self) -> Result<String, StateError> {
-        let len = usize::from(self.u16()?);
-        let encoding = self.encoding;
-        Ok(decode_terminated(self.take(len)?, encoding))
-    }
-
-    /// `i32 n` then `n` bytes, passed over.
-    fn skip_s32(&mut self) -> Result<(), StateError> {
-        let len = self.count()?;
-        self.skip(len)
-    }
-
-    /// `i32 n` then `n` words.
-    fn skip_vec32(&mut self) -> Result<(), StateError> {
-        let n = self.count()?;
-        self.skip_words(n)
-    }
-
-    /// `i32 n` then `n` of `each` bytes.
-    fn skip_records(&mut self, each: usize) -> Result<(), StateError> {
-        let n = self.count()?;
-        self.skip(n.checked_mul(each).ok_or(StateError::Truncated)?)
-    }
-
-    /// The two keyed maps of vectors that open the stream.
-    fn header_maps(&mut self) -> Result<(), StateError> {
-        for named in [false, true] {
-            for _ in 0..self.count()? {
-                self.skip(4)?;
-                if named {
-                    self.skip_s32()?;
-                }
-                for _ in 0..self.u16()? {
-                    let inner = usize::from(self.u16()?);
-                    self.skip_words(inner)?;
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// The map record: id, camera, size, the events.
-    fn map_record(&mut self) -> Result<NativeMapState, StateError> {
-        let id = self.i32()?;
-        let camera = (self.i32()?, self.i32()?);
-        let size = (
-            self.non_negative()?,
-            self.non_negative()?,
-            self.non_negative()?,
-        );
-        let tiles = [size.0, size.1, size.2]
-            .into_iter()
-            .try_fold(1usize, |area, side| {
-                area.checked_mul(usize::try_from(side).ok()?)
-            })
-            .ok_or(StateError::Truncated)?;
-        self.skip_words(tiles)?;
-        // The base chip name and the 31 auto-tile chip names, then the tile
-        // tag table.
-        for _ in 0..32 {
-            self.skip_s32()?;
-        }
-        self.skip_vec32()?;
-        let mut events = Vec::new();
-        for _ in 0..self.count()? {
-            events.push(self.character()?);
-            if self.layout.has_extended_characters() {
-                self.event_tail()?;
-            }
-        }
-        self.skip_words(11)?;
-        self.skip_vec32()?;
-        Ok(NativeMapState {
-            id,
-            camera,
-            size,
-            events,
-        })
-    }
-
-    /// What follows a map event in the later builds: a flag, and with it a
-    /// string of `u16 n` bytes.
-    fn event_tail(&mut self) -> Result<(), StateError> {
-        if self.u8()? != 0 {
-            let len = usize::from(self.u16()?);
-            self.skip(len)?;
-        }
-        Ok(())
-    }
-
-    /// A character object: a map event, the hero or a follower.
-    /// Only the id, half-tile position, graphic and direction are kept.
-    fn character(&mut self) -> Result<NativeCharacter, StateError> {
-        let extended = self.layout.has_extended_characters();
-        let id = self.i32()?;
-        let half_tile = (self.i32()?, self.i32()?);
-        // then the two virtual-getter results,.
-        self.skip(4 + 1)?;
-        if extended {
-            self.skip(8)?;
-        }
-        self.skip(4)?;
-        let graphic = self.s16()?;
-        //(opacity),.
-        self.skip(4)?;
-        let direction = self.i16()?;
-        //
-        self.skip(2 + 2)?;
-        self.move_route()?;
-        self.move_route()?;
-        // Four i16 counters, two i16, three flags.
-        self.skip(8 + 4 + 3)?;
-        self.skip_vec32()?;
-        // Two flags, eight words.
-        self.skip(2 + 32)?;
-        // The per-character string table: `i16 n` of (key, string).
-        for _ in 0..self.i16()?.max(0) {
-            self.skip(4)?;
-            self.s16()?;
-        }
-        //
-        self.skip(4 + 1 + 4 + 4 + 4 + 4)?;
-        // Four integer maps of (key, value).
-        if self.i32()? != 4 {
-            return Err(StateError::Malformed);
-        }
-        for _ in 0..4 {
-            self.skip_records(8)?;
-        }
-        // then the kind: 1 adds six words (the owning event's page
-        // and interpreter position).
-        self.skip(4)?;
-        if self.i32()? == 1 {
-            self.skip_words(6)?;
-        }
-        self.skip(4)?;
-        if extended && self.u8()? != 0 {
-            self.skip_words(8)?;
-        }
-        Ok(NativeCharacter {
-            id,
-            half_tile,
-            graphic,
-            direction,
-        })
-    }
-
-    /// A move route: six flags, then commands of an id, an
-    /// argument count, the arguments and a short string.
-    fn move_route(&mut self) -> Result<(), StateError> {
-        self.skip(6)?;
-        for _ in 0..self.count()? {
-            self.skip(1)?;
-            let args = usize::from(self.u8()?);
-            self.skip_words(args)?;
-            let len = usize::from(self.u8()?);
-            self.skip(len)?;
-        }
-        Ok(())
-    }
-
-    /// The system block, walked field by field; returns the
-    /// music playing and the play counter.
-    fn system_block(&mut self) -> Result<(String, i32), StateError> {
-        self.skip(1 + 1 + 4 + 4 + 4)?;
-        self.skip_records(8)?;
-        self.skip_words(2 + 9)?;
-        self.skip(0x12 + 2 + 2 + 6 + 2 + 2)?;
-        self.skip_words(9)?;
-        self.skip(1 + 2 + 4 + 4 + 2 + 2 + 2 + 2 + 4 + 4 + 4 + 1)?;
-        self.skip_words(5)?;
-        self.skip(1)?;
-        for _ in 0..self.count()? {
-            self.skip_s32()?;
-        }
-        self.skip_vec32()?;
-        self.skip_words(11)?;
-        self.skip(2)?;
-        self.s16()?;
-        self.s16()?;
-        // then.
-        let [play_frames, ..] = self.words::<4>()?;
-        let bgm = self.s16()?;
-        self.skip_words(4)?;
-        for _ in 0..self.count()? {
-            self.skip(4)?;
-            self.s16()?;
-            self.skip_words(4)?;
-        }
-        self.s16()?;
-        self.s16()?;
-        self.skip(2)?;
-        for _ in 0..3 {
-            self.s16()?;
-        }
-        self.skip_words(5 + 8)?;
-        self.skip(2)?;
-        self.skip_words(4 + 2 * 12 + 4)?;
-        self.skip_s32()?;
-        for _ in 0..self.count()? {
-            self.skip_s32()?;
-        }
-        self.skip(14 + 0x100 + 2 + 4)?;
-        for _ in 0..self.count()? {
-            for _ in 0..self.count()? {
-                self.skip_s32()?;
-            }
-        }
-        for _ in 0..self.count()? {
-            self.skip_s32()?;
-            self.skip_s32()?;
-        }
-        self.skip_words(3)?;
-        if self.layout == StateLayout::V3 {
-            // written after.
-            self.skip(4)?;
-        }
-        if self.count()? != 0 {
-            self.skip(4)?;
-        }
-        Ok((bgm, play_frames))
-    }
-
-    /// The variable block, passed over by its structure;
-    /// [`NativeSave::parse_variables`] reads it.
-    fn variable_block(&mut self) -> Result<(), StateError> {
-        self.skip(4)?;
-        for _ in 0..self.count()? {
-            for _ in 0..self.count()? {
-                let n = usize::from(self.u8()?);
-                self.skip_words(n)?;
-            }
-        }
-        for _ in 0..self.count()? {
-            self.skip_vec32()?;
-        }
-        for _ in 0..self.count()? {
-            self.skip_s32()?;
-        }
-        for _ in 0..self.count()? {
-            let n = usize::from(self.u8()?);
-            self.skip_words(n)?;
-        }
-        for _ in 0..self.count()? {
-            for _ in 0..self.u8()? {
-                self.skip_s32()?;
-            }
-        }
-        self.skip_records(5)
-    }
-
-    /// `N` words.
-    fn words<const N: usize>(&mut self) -> Result<[i32; N], StateError> {
-        let mut words = [0; N];
-        for word in &mut words {
-            *word = self.i32()?;
-        }
-        Ok(words)
-    }
-
-    /// `i32 n` then `n` bytes, as text (the terminator is among them).
-    fn s32(&mut self) -> Result<String, StateError> {
-        let len = self.count()?;
-        let encoding = self.encoding;
-        Ok(decode_terminated(self.take(len)?, encoding))
-    }
-
-    /// What follows the followers: the rest of the hero block, the pictures,
-    /// the list, the marker, the changeable database and the
-    /// closing zero.
-    fn tail(&mut self) -> Result<NativeTail, StateError> {
-        // the vector, the two vectors.
-        self.skip(2)?;
-        self.skip_vec32()?;
-        self.skip_records(8)?;
-        let picture_count = usize::try_from(self.i16()?).map_err(|_| StateError::Malformed)?;
-        let mut pictures = Vec::new();
-        for _ in 0..picture_count {
-            pictures.push(self.picture()?);
-        }
-        // The list: (name, three words) records; empty in every
-        // save we have.
-        for _ in 0..self.count()? {
-            self.skip_s32()?;
-            self.skip_words(3)?;
-        }
-        if self.u8()? != TAIL_MARKER {
-            return Err(StateError::Malformed);
-        }
-        let mut cdb = Vec::new();
-        for _ in 0..self.count()? {
-            let mut cursor = Cursor::new(self.rest);
-            let record = DbTypeDat::read(&mut cursor, self.encoding).map_err(state_error)?;
-            let used = usize::try_from(cursor.position()).map_err(|_| StateError::Malformed)?;
-            self.skip(used)?;
-            cdb.push(record);
-        }
-        if self.u8()? != 0 {
-            return Err(StateError::Malformed);
-        }
-        Ok(NativeTail {
-            pictures,
-            cdb,
-            unread: self.rest.len(),
-        })
-    }
-
-    /// A picture record (Sample, a Wolf game, v3 build). The first of each pair of values is the target, the
-    /// second the start; the pairs are unverified, so a restore takes the
-    /// target and [`NativePicture::halves_differ`] says when they disagree.
-    fn picture(&mut self) -> Result<NativePicture, StateError> {
-        let id = self.i32()?;
-        //(erase finished, load error),.
-        self.skip(2 + 2)?;
-        let is_text = self.u8()? != 0;
-        let is_window = self.u8()? != 0;
-        let text = if self.layout == StateLayout::V3 {
-            self.s32()?
-        } else {
-            self.s16()?
-        };
-        // Position: X, Y target, X, Y start.
-        let [x, y, x_start, y_start] = self.words()?;
-        let [
-            window_w,
-            window_h,
-            pattern,
-            opacity,
-            opacity_start,
-            _,
-            frames_remaining,
-            _,
-        ] = self.words()?;
-        // Zoom: width, height target, width, height start.
-        let [zoom_w, zoom_h, zoom_w_start, zoom_h_start] = self.words()?;
-        let [angle, angle_start] = self.words()?;
-        // the color pair and its effect words, the effect state.
-        self.skip_words(6 + 10 + 8)?;
-        // then the free transform flag.
-        self.skip(2)?;
-        let transform = self.u8()? != 0;
-        // Corners: X ×4, Y ×4 target, then X ×4, Y ×4 start.
-        let corners: [i32; 16] = self.words()?;
-        let corner_pairs =
-            |at: usize| -> Corners { [0, 1, 2, 3].map(|i| (corners[at + i], corners[at + 4 + i])) };
-        // The effect state and shape fields.
-        self.skip_words(50)?;
-        for _ in 0..self.count()? {
-            self.skip_vec32()?;
-        }
-        // then (the z order) and.
-        let [_, _, _, _, _, _, _, z_order, _] = self.words()?;
-        if self.layout != StateLayout::a Wolf game && self.u8()? != 0 {
-            self.skip_words(13)?;
-        }
-        let (target, start) = (corner_pairs(0), corner_pairs(8));
-        Ok(NativePicture {
-            id,
-            is_text,
-            is_window,
-            text,
-            window_size: (window_w, window_h),
-            pattern,
-            opacity,
-            position: (x, y),
-            zoom: (zoom_w, zoom_h),
-            angle,
-            z_order,
-            free_transform: transform.then_some(target),
-            frames_remaining,
-            halves_differ: (x, y) != (x_start, y_start)
-                || opacity != opacity_start
-                || (zoom_w, zoom_h) != (zoom_w_start, zoom_h_start)
-                || angle != angle_start
-                || (transform && target != start),
-        })
-    }
-}
-
-/// The byte between the picture section and the changeable database.
-const TAIL_MARKER: u8 = 0x6f;
-
-/// A state error from a failed parse of a database record.
-fn state_error(error: ParserError) -> StateError {
-    if error.is_truncation() {
-        StateError::Truncated
-    } else {
-        StateError::Malformed
-    }
-}
-
-/// `bytes` up to the first terminator, as text in `encoding`.
-fn decode_terminated(bytes: &[u8], encoding: WolfEncoding) -> String {
-    let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
-    decode_text(&bytes[..end], encoding)
 }
 
 /// `bytes` (without a terminator) as text in `encoding`.
@@ -3573,6 +3154,67 @@ mod state_tests {
                 ..pic(9, "Picture/Moving.png")
             },
         ]
+    }
+
+    #[test]
+    fn the_stream_writes_back_the_bytes_it_read_in_every_layout() {
+        for layout in LAYOUTS {
+            let native = native_with_tail(layout, &tail_bytes(layout, &pictures_under_test(), 2));
+            let stream = native
+                .native_stream()
+                .unwrap_or_else(|e| panic!("{layout:?}: {e}"));
+            assert_eq!(stream.layout, layout);
+            assert_eq!(stream.write(), native.state(), "{layout:?}");
+            assert_eq!(stream.pictures.len(), 4);
+            assert_eq!(stream.list.len(), 2);
+            assert_eq!(stream.trailer, [0x19]);
+        }
+    }
+
+    #[test]
+    fn a_typed_field_changes_only_its_own_bytes() {
+        for layout in LAYOUTS {
+            let native = native_with_tail(layout, &tail_bytes(layout, &[], 0));
+            let mut stream = native.native_stream().expect("stream");
+            stream.hero_block.hero.half_tile = (31, 47);
+            stream.map.camera.0 += 4;
+            let written = stream.write();
+            assert_eq!(written.len(), native.state().len(), "{layout:?}");
+            let changed = written
+                .iter()
+                .zip(native.state())
+                .filter(|(a, b)| a != b)
+                .count();
+            assert_eq!(changed, 3, "{layout:?}: two half tiles and one camera byte");
+            let reread = NativeSave::new(native.header.clone(), written, native.keys)
+                .native_state()
+                .expect("state");
+            assert_eq!(reread.hero.half_tile, (31, 47));
+            assert_eq!(
+                reread.map.camera.0,
+                native.native_state().unwrap().map.camera.0 + 4
+            );
+        }
+    }
+
+    #[test]
+    fn a_stream_cut_anywhere_is_an_error_not_a_panic() {
+        let native = native_with_tail(
+            StateLayout::V3,
+            &tail_bytes(StateLayout::V3, &pictures_under_test(), 1),
+        );
+        let full = native.state().to_vec();
+        // The last byte is the container's `0x19`, after the closing zero.
+        for len in 0..full.len() - 1 {
+            let cut = NativeSave::new(native.header.clone(), full[..len].to_vec(), native.keys);
+            assert!(cut.native_stream().is_err(), "cut at {len}");
+        }
+        let closed = NativeSave::new(
+            native.header.clone(),
+            full[..full.len() - 1].to_vec(),
+            native.keys,
+        );
+        assert_eq!(closed.native_stream().expect("stream").trailer, []);
     }
 
     #[test]

@@ -57,6 +57,10 @@ audit-mad-father:
 dump-save *ARGS:
     cargo run -q -p wolf-core --example dump_save -- {{ARGS}}
 
+# Per layout, the character and system-block bytes equal in every native stream under .targets, and those that differ (spec E.4): [DIR] [--slots]
+save-invariants *ARGS:
+    cargo run -q -p wolf-core --example save_invariants -- {{ARGS}}
+
 # Crop a Windows Snipping Tool window-mode screenshot to native game resolution
 crop-golden SRC DEST="":
     python3 tools/crop_golden.py {{SRC}} {{DEST}}
