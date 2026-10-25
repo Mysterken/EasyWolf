@@ -1140,6 +1140,15 @@ impl<'a> StateReader<'a> {
         })
     }
 
+    /// How many bytes of the stream follow the system block: the variable
+    /// block's token and everything after it. The walk stops there.
+    pub(crate) fn remaining_at_variable_block(&mut self) -> Result<usize, StateError> {
+        self.header_maps()?;
+        self.map_record()?;
+        self.system_block()?;
+        Ok(self.rest.len())
+    }
+
     /// The rest of the hero block, the pictures, the list, the
     /// marker, the changeable database and the closing zero.
     pub(crate) fn finish(&mut self, head: StreamHead) -> Result<NativeStream, StateError> {
