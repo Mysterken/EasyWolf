@@ -121,6 +121,10 @@ pub struct MapInfo {
     pub hero: CharacterInfo,
     /// The map events, in map order.
     pub events: Vec<CharacterInfo>,
+    /// The character sheet each map event shows (its page's, or the one a
+    /// command changed it to), `""` for none; one per entry of
+    /// [`Self::events`].
+    pub graphics: Vec<String>,
     /// Pixels per tile, for the screen position fields.
     pub tile_size: i32,
     /// The screen's top-left corner on the map, in pixels (the camera,

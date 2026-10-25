@@ -1,6 +1,12 @@
 //! The three game databases at runtime, read and written by command 250.
 
-use wolf_parsers::{DbDataEntry, DbTypeDat, DbValueIndex, WolfDatabase, WolfString};
+use wolf_parsers::database::{FIELD_INT_BASE, FIELD_STRING_BASE};
+use wolf_parsers::{DbDataEntry, DbRawDataRow, DbTypeDat, DbValueIndex, WolfDatabase, WolfString};
+
+/// A value slot as the `u32` an index info adds to its base.
+fn slot_info(slot: usize) -> u32 {
+    u32::try_from(slot).unwrap_or(u32::MAX)
+}
 
 /// Rows a variable database type can grow to on write. The Sample Game's
 /// inventory type ("┣ Owned Items") stores 10 rows while its items reach
@@ -146,6 +152,48 @@ impl Databases {
                 .collect();
         }
         Ok(())
+    }
+
+    /// The variable database (CDB) as the records a save holds, one per type,
+    /// with the `.dat`'s unknown value and index infos
+    /// ([`Self::restore_variable`] reads the same shape); `None` without a
+    /// variable database. A type that did not come from a `.dat` has its
+    /// infos derived from its fields' value slots.
+    pub fn variable_records(&self) -> Option<Vec<DbTypeDat>> {
+        let database = self.variable.as_ref()?;
+        Some(
+            database
+                .types
+                .iter()
+                .map(|ty| {
+                    let index_infos = if ty.index_infos.len() == ty.fields.len() {
+                        ty.index_infos.clone()
+                    } else {
+                        ty.fields
+                            .iter()
+                            .map(|field| match field.value_index {
+                                DbValueIndex::Int(slot) => FIELD_INT_BASE + slot_info(slot),
+                                DbValueIndex::String(slot) => FIELD_STRING_BASE + slot_info(slot),
+                                DbValueIndex::Unassigned => 0,
+                            })
+                            .collect()
+                    };
+                    DbTypeDat {
+                        unknown1: ty.unknown1,
+                        fields_size: u32::try_from(index_infos.len()).unwrap_or(u32::MAX),
+                        index_infos,
+                        rows: ty
+                            .data
+                            .iter()
+                            .map(|row| DbRawDataRow {
+                                int_values: row.int_values.clone(),
+                                string_values: row.string_values.clone(),
+                            })
+                            .collect(),
+                    }
+                })
+                .collect(),
+        )
     }
 
     fn database(&self, kind: DbKind) -> Option<&WolfDatabase> {
@@ -574,6 +622,7 @@ mod tests {
 
     fn dat_type(infos: &[u32], rows: &[(&[i32], &[&str])]) -> DbTypeDat {
         DbTypeDat {
+            unknown1: 0,
             fields_size: u32::try_from(infos.len()).unwrap(),
             index_infos: infos.to_vec(),
             rows: rows
@@ -615,6 +664,28 @@ mod tests {
         // The other databases and the reset row counts stay.
         assert_eq!(dbs.user, user);
         assert_eq!(dbs.variable_rows, [2, 2]);
+    }
+
+    #[test]
+    fn the_variable_database_exports_the_records_a_save_holds() {
+        let mut dbs = databases();
+        let exported = dbs.variable_records().unwrap();
+        // The test types carry no `.dat` index infos, so they come from the
+        // value slots.
+        assert_eq!(exported[0].index_infos, [1000]);
+        assert_eq!(exported[1].index_infos, [2000, 1000]);
+        assert_eq!(exported[1].rows[0].string_values[0].as_str(), "Stone");
+        // What a save put in is what comes out, with the `.dat`'s own infos
+        // and unknown value kept per type.
+        let types = &mut dbs.variable.as_mut().unwrap().types;
+        types[0].unknown1 = 20_002;
+        types[0].index_infos = vec![1000];
+        assert_eq!(dbs.restore_variable(&saved()), Ok(()));
+        let exported = dbs.variable_records().unwrap();
+        assert_eq!(exported[0].unknown1, 20_002);
+        assert_eq!(exported[0].rows.len(), 3);
+        assert_eq!(exported[0].rows[2].int_values, [6]);
+        assert_eq!(Databases::default().variable_records(), None);
     }
 
     #[test]

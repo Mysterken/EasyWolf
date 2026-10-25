@@ -7,7 +7,7 @@ use std::path::{Component, Path, PathBuf};
 #[cfg(target_os = "android")]
 use std::rc::Rc;
 
-use wolf_core::{SaveFiles, StringHost};
+use wolf_core::{SaveFileInfo, SaveFiles, StringHost};
 pub use wolf_host::DirFiles;
 #[cfg(any(target_os = "android", test))]
 use wolf_host::GameFiles;
@@ -95,6 +95,10 @@ impl SaveFiles for GameFolder {
         path.parent()
             .is_none_or(|dir| std::fs::create_dir_all(dir).is_ok())
             && std::fs::write(path, bytes).is_ok()
+    }
+
+    fn list(&self, dir: &str) -> Vec<SaveFileInfo> {
+        wolf_host::list_save_folder(&self.root, dir)
     }
 }
 

@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use wolf_core::{SaveFiles, StringHost};
+use wolf_core::{SaveFileInfo, SaveFiles, StringHost};
 use wolf_host::{EngineHost, LoadedGame};
 
 /// Command 122's text files, under the game folder (the parent of `Data`;
@@ -34,6 +34,10 @@ impl SaveFiles for DesktopFiles {
         path.parent()
             .is_none_or(|dir| std::fs::create_dir_all(dir).is_ok())
             && std::fs::write(path, bytes).is_ok()
+    }
+
+    fn list(&self, dir: &str) -> Vec<SaveFileInfo> {
+        wolf_host::list_save_folder(&self.game_dir, dir)
     }
 }
 

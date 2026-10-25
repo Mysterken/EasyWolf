@@ -190,6 +190,9 @@ pub struct DbRawDataRow {
 /// A Database Type record set from `.dat`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DbTypeDat {
+    /// The `u32` after the separator, which a Game.exe save writes back as it
+    /// is (its meaning is not confirmed).
+    pub unknown1: u32,
     pub fields_size: u32,
     /// Per field: `FIELD_INT_BASE + slot` for an int value, `FIELD_STRING_BASE + slot`
     /// for a string value, where `slot` indexes the row's value list.
@@ -241,6 +244,7 @@ impl DbTypeDat {
         }
 
         Ok(Self {
+            unknown1,
             // Bounded by MAX_FIELDS above, so this cannot truncate.
             fields_size: u32::try_from(fields_size).unwrap_or(u32::MAX),
             index_infos,
@@ -377,6 +381,13 @@ pub struct DbType {
     pub description: WolfString,
     pub fields: Vec<DbFieldSchema>,
     pub data: Vec<DbDataEntry>,
+    /// The `.dat`'s unknown `u32` of this type ([`DbTypeDat::unknown1`]); 0
+    /// for a type that did not come from a `.dat`.
+    pub unknown1: u32,
+    /// The `.dat`'s index info of each field, as stored (a field the `.dat`
+    /// assigns no slot keeps its raw value); empty for a type that did not
+    /// come from a `.dat`.
+    pub index_infos: Vec<u32>,
 }
 
 impl DbType {
@@ -473,6 +484,8 @@ impl WolfDatabase {
                     description: schema.description,
                     fields: schema.fields,
                     data,
+                    unknown1: dat_type.unknown1,
+                    index_infos: dat_type.index_infos,
                 }
             })
             .collect();

@@ -32,6 +32,46 @@ pub fn join(dir: &str, file: &str) -> String {
     format!("{dir}/{}", data_path(file))
 }
 
+/// The files directly inside folder `dir` of the save folder `root`
+/// ([`wolf_core::SaveFiles::list`]), each named `dir/name`, with the time it
+/// was written. A `dir` that is absolute, names a drive (`:`) or steps up
+/// (`..`), or is not a folder, lists nothing.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn list_save_folder(root: &Path, dir: &str) -> Vec<wolf_core::save::SaveFileInfo> {
+    let relative = PathBuf::from(dir.replace('\\', "/"));
+    let inside = !dir.contains(':')
+        && relative
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)));
+    let Some(entries) = inside
+        .then(|| std::fs::read_dir(root.join(&relative)).ok())
+        .flatten()
+    else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let modified = entry
+                .metadata()
+                .and_then(|meta| meta.modified())
+                .ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|age| age.as_secs());
+            Some(wolf_core::save::SaveFileInfo {
+                name: if dir.is_empty() {
+                    name
+                } else {
+                    format!("{}/{name}", dir.trim_end_matches(['/', '\\']))
+                },
+                modified,
+            })
+        })
+        .collect()
+}
+
 /// The file at `relative` (`/`-separated) inside `root`, found by comparing
 /// each name ignoring case when the exact spelling is missing: the game's
 /// paths come from a case-insensitive Windows disk. `None` when nothing
@@ -682,6 +722,28 @@ mod tests {
             open_memory_files(files).read(sound),
             Some(b"loose".to_vec())
         );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_save_folder_lists_its_files_with_their_times_and_stays_inside_the_root() {
+        let dir = std::env::temp_dir().join(format!("easywolf-savelist-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Save/Nested")).unwrap();
+        std::fs::write(dir.join("Save/SaveData01.sav"), b"a").unwrap();
+        std::fs::write(dir.join("Save/System.sav"), b"b").unwrap();
+        let mut listed = list_save_folder(&dir, "Save");
+        listed.sort_by(|a, b| a.name.cmp(&b.name));
+        let names: Vec<_> = listed.iter().map(|info| info.name.as_str()).collect();
+        assert_eq!(names, ["Save/SaveData01.sav", "Save/System.sav"]);
+        assert!(listed.iter().all(|info| info.modified.is_some()));
+        // The root itself lists without a prefix; a folder that steps out, or
+        // names a drive, lists nothing.
+        assert!(list_save_folder(&dir, "").is_empty());
+        assert!(list_save_folder(&dir, "../Save").is_empty());
+        assert!(list_save_folder(&dir, "C:/Save").is_empty());
+        assert!(list_save_folder(&dir, "Missing").is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
