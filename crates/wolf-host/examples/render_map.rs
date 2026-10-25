@@ -6,7 +6,7 @@
 //!     [--target sample|mf|madfather|v3|mayoroba|v2|v224] [--data-dir DIR]
 //!     [--all] [-o PATH] [--events|--no-events]
 //!     [--layer all|0|1|2|ground|overhead] [--grid] [--collision]
-//!     [--autotile-frame N]
+//!     [--autotile-frame N] [--split]
 //! ```
 //!
 //! `<MAP>` is a map ID (`3`) or a file under `MapData/` (`003子供部屋.mps`,
@@ -16,16 +16,26 @@
 //! (star and triangle) tiles, which is the editor's Tile Mode. `--events`
 //! also draws the events' first pages in depth order, between the two tile
 //! passes. `--layer` draws a single pass without events.
+//!
+//! `--split` also writes each pass of a map as its own transparent PNG under
+//! `layers/<stem>/` beside the export (the parity atlas stacks them): the
+//! panorama, each layer's ground tiles, the events, the overhead tiles of all
+//! layers, the collision overlay, the autotile frames of each layer, a preview
+//! at most 1024 px on its longer side and `map.json` (layers, autotile frame
+//! counts, panorama, events). Stacking the panorama through the overhead tiles
+//! gives the `_events` export. Title maps keep only their flat export.
 
 // Each example uses part of the PNG helpers.
 #[allow(dead_code)]
 #[path = "png_out/mod.rs"]
 mod png_out;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use wolf_core::MapCollision;
+use wolf_core::collision::AUTOTILE_ID_BASE;
 use wolf_host::{AssetLoader, GameFiles, LoadedGame, MapAssets, assets, open_dir_files};
 use wolf_parsers::WolfMap;
 use wolf_render::entity::{event_entities, render_entities};
@@ -95,12 +105,14 @@ struct Options {
     grid: bool,
     collision: bool,
     autotile_frame: u32,
+    /// Also write each pass as a transparent layer (`layers/<stem>/`).
+    split: bool,
 }
 
 fn usage() -> String {
     "usage: render_map [--target sample|mf|madfather|v3|mayoroba|v2|v224] [--data-dir DIR] \
      [--all] [-o PATH] [--events|--no-events] [--layer all|0|1|2|ground|overhead] [--grid] \
-     [--collision] [--autotile-frame N] <MAP>|--all"
+     [--collision] [--autotile-frame N] [--split] <MAP>|--all"
         .to_owned()
 }
 
@@ -125,6 +137,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Options, String> {
     let mut grid = false;
     let mut collision = false;
     let mut autotile_frame = 0;
+    let mut split = false;
     let value = |args: &mut dyn Iterator<Item = String>, flag: &str| {
         args.next().ok_or_else(|| format!("{flag} needs a value"))
     };
@@ -142,6 +155,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Options, String> {
             }
             "--grid" => grid = true,
             "--collision" => collision = true,
+            "--split" => split = true,
             "--autotile-frame" => {
                 let text = value(&mut args, &arg)?;
                 autotile_frame = text
@@ -187,6 +201,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Options, String> {
         grid,
         collision,
         autotile_frame,
+        split,
     })
 }
 
@@ -344,6 +359,356 @@ fn draw_title_graphic(fb: &mut FrameBuffer, files: &dyn GameFiles, capture: Opti
     true
 }
 
+/// The map's panorama, its scroll flag and its file, when it has one that loads.
+fn load_panorama(
+    files: &dyn GameFiles,
+    game: &LoadedGame,
+    map_id: Option<u32>,
+) -> Option<(Texture, i32, String)> {
+    let spec = map_id.and_then(|id| wolf_core::map_panorama(&game.databases, id))??;
+    match assets::load_picture_texture(files, &spec.file) {
+        Some(texture) => Some((texture, spec.scroll_flag, spec.file)),
+        None => {
+            eprintln!("warning: panorama {} missing; left blank", spec.file);
+            None
+        }
+    }
+}
+
+/// What the passes of one map draw with.
+struct PassContext<'a> {
+    map: &'a WolfMap,
+    assets: &'a MapAssets,
+    tile_size: u32,
+    autotile_frame: u32,
+    diagonal_sprites: bool,
+    /// At the origin and as large as the map, so one pass draws every tile.
+    camera: Camera2D,
+    panorama: Option<(Texture, i32)>,
+}
+
+impl<'a> PassContext<'a> {
+    fn new(
+        map: &'a WolfMap,
+        assets: &'a MapAssets,
+        tile_size: u32,
+        autotile_frame: u32,
+        diagonal_sprites: bool,
+        panorama: Option<(Texture, i32)>,
+    ) -> Self {
+        let camera = Camera2D::new(
+            map.width.saturating_mul(tile_size),
+            map.height.saturating_mul(tile_size),
+        );
+        Self {
+            map,
+            assets,
+            tile_size,
+            autotile_frame,
+            diagonal_sprites,
+            camera,
+            panorama,
+        }
+    }
+
+    fn view(&self, autotile_frame: u32) -> TileMapView<'_> {
+        TileMapView {
+            map: self.map,
+            tileset: &self.assets.tileset,
+            texture: &self.assets.base_texture,
+            autotile_textures: &self.assets.autotile_textures,
+            autotile_frame,
+            tile_size: self.tile_size,
+        }
+    }
+
+    fn layers(&self) -> usize {
+        self.map.layer_count as usize
+    }
+}
+
+/// The tiles of every layer that `filter` accepts.
+fn draw_ground(fb: &mut FrameBuffer, ctx: &PassContext, filter: StarFilter) {
+    let view = ctx.view(ctx.autotile_frame);
+    (0..ctx.layers()).for_each(|layer| render_layer(fb, &ctx.camera, &view, layer, filter));
+}
+
+/// The events' first pages, in depth order.
+fn draw_events(fb: &mut FrameBuffer, ctx: &PassContext) {
+    let entities = event_entities(
+        &ctx.map.events,
+        &[],
+        |_| Some(0),
+        &ctx.assets.event_textures,
+        &[],
+        ctx.tile_size,
+        ctx.diagonal_sprites,
+    );
+    render_entities(
+        fb,
+        &ctx.camera,
+        &entities,
+        &ctx.assets.base_texture,
+        ctx.tile_size,
+    );
+}
+
+/// The editor's Tile Mode: ground tiles, then the events when `events`, then the overhead tiles.
+fn draw_all(fb: &mut FrameBuffer, ctx: &PassContext, events: bool) {
+    draw_ground(fb, ctx, StarFilter::NonStarOnly);
+    if events {
+        draw_events(fb, ctx);
+    }
+    draw_ground(fb, ctx, StarFilter::StarOnly);
+}
+
+/// One pass of a `--split` export, each drawn on its own transparent image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SplitPass {
+    Panorama,
+    /// A layer's ground (non-star) tiles.
+    Layer(usize),
+    Events,
+    /// The star tiles of every layer.
+    Overhead,
+    Collision,
+}
+
+impl SplitPass {
+    fn file_name(self) -> String {
+        match self {
+            Self::Panorama => "panorama.png".to_owned(),
+            Self::Layer(layer) => format!("layer{layer}.png"),
+            Self::Events => "events.png".to_owned(),
+            Self::Overhead => "overhead.png".to_owned(),
+            Self::Collision => "collision.png".to_owned(),
+        }
+    }
+}
+
+/// The passes of a map in stacking order: the order [`draw_all`] draws in, then the overlay.
+fn split_passes(layer_count: usize, has_panorama: bool, has_events: bool) -> Vec<SplitPass> {
+    has_panorama
+        .then_some(SplitPass::Panorama)
+        .into_iter()
+        .chain((0..layer_count).map(SplitPass::Layer))
+        .chain(has_events.then_some(SplitPass::Events))
+        .chain([SplitPass::Overhead, SplitPass::Collision])
+        .collect()
+}
+
+fn transparent(width: u32, height: u32) -> FrameBuffer {
+    let mut fb = FrameBuffer::new(width, height);
+    fb.clear(Color::TRANSPARENT);
+    fb
+}
+
+fn draw_split_pass(fb: &mut FrameBuffer, pass: SplitPass, ctx: &PassContext) {
+    match pass {
+        SplitPass::Panorama => {
+            if let Some((texture, scroll_flag)) = &ctx.panorama {
+                render_panorama(fb, texture, 0.0, 0.0, 0.0, 0.0, *scroll_flag);
+            }
+        }
+        SplitPass::Layer(layer) => {
+            let view = ctx.view(ctx.autotile_frame);
+            render_layer(fb, &ctx.camera, &view, layer, StarFilter::NonStarOnly);
+        }
+        SplitPass::Events => draw_events(fb, ctx),
+        SplitPass::Overhead => draw_ground(fb, ctx, StarFilter::StarOnly),
+        SplitPass::Collision => draw_collision(fb, ctx.map, ctx.assets, ctx.tile_size),
+    }
+}
+
+/// Per layer, the most frames among the autotiles it uses (an autotile image's width over the
+/// tile size); only layers with an animated autotile.
+fn autotile_frame_counts(map: &WolfMap, view: &TileMapView) -> BTreeMap<usize, u32> {
+    let cells = (map.width as usize).saturating_mul(map.height as usize);
+    let mut counts = BTreeMap::new();
+    for layer in 0..map.layer_count as usize {
+        let start = layer.saturating_mul(cells);
+        let frames = map
+            .tiles
+            .iter()
+            .skip(start)
+            .take(cells)
+            .filter(|&&raw| raw >= AUTOTILE_ID_BASE)
+            .filter_map(|&raw| {
+                let index = MapCollision::tile_slot(raw).checked_sub(1)?;
+                let texture = view.autotile_textures.get(index)?.as_ref()?;
+                Some((texture.width / view.tile_size.max(1)).max(1))
+            })
+            .max()
+            .unwrap_or(1);
+        if frames > 1 {
+            counts.insert(layer, frames);
+        }
+    }
+    counts
+}
+
+/// The longest side of a map preview.
+const PREVIEW_SIDE: u32 = 1024;
+
+/// A map's size scaled so its longer side is at most [`PREVIEW_SIDE`], rounded down.
+fn preview_size(width: u32, height: u32) -> (u32, u32) {
+    let longer = width.max(height);
+    if longer <= PREVIEW_SIDE {
+        return (width, height);
+    }
+    let scale = |side: u32| {
+        u32::try_from(u64::from(side) * u64::from(PREVIEW_SIDE) / u64::from(longer)).unwrap_or(1)
+    };
+    (scale(width).max(1), scale(height).max(1))
+}
+
+/// `fb` scaled to [`preview_size`], nearest neighbour.
+fn preview(fb: &FrameBuffer) -> FrameBuffer {
+    let (width, height) = preview_size(fb.width, fb.height);
+    let mut out = FrameBuffer::new(width, height);
+    let source = |dest: u32, size: u32, full: u32| {
+        u32::try_from(u64::from(dest) * u64::from(full) / u64::from(size.max(1))).unwrap_or(0)
+    };
+    for y in 0..height {
+        for x in 0..width {
+            if let Some(pixel) =
+                fb.get_pixel(source(x, width, fb.width), source(y, height, fb.height))
+            {
+                out.set_pixel(
+                    i32::try_from(x).unwrap_or(i32::MAX),
+                    i32::try_from(y).unwrap_or(i32::MAX),
+                    pixel,
+                );
+            }
+        }
+    }
+    out
+}
+
+/// `text` as a JSON string.
+fn json_string(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if u32::from(c) < 0x20 => out.push_str(&format!("\\u{:04x}", u32::from(c))),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// The `map.json` of a split export: size, layers, autotile frame counts, panorama and events.
+fn map_sidecar(
+    map: &WolfMap,
+    tile_size: u32,
+    layers: &[usize],
+    frames: &BTreeMap<usize, u32>,
+    panorama: Option<&str>,
+) -> String {
+    let layers: Vec<String> = layers.iter().map(ToString::to_string).collect();
+    let frames: Vec<String> = frames
+        .iter()
+        .map(|(layer, count)| format!("\"{layer}\":{count}"))
+        .collect();
+    let events: Vec<String> = map
+        .events
+        .iter()
+        .map(|event| {
+            format!(
+                "{{\"id\":{},\"name\":{},\"x\":{},\"y\":{},\"pages\":{}}}",
+                event.id,
+                json_string(&event.name.0),
+                event.x,
+                event.y,
+                event.pages.len()
+            )
+        })
+        .collect();
+    format!(
+        "{{\"width\":{},\"height\":{},\"tile_size\":{tile_size},\"layers\":[{}],\"autotile_frames\":{{{}}},\"panorama\":{},\"events\":[{}]}}\n",
+        map.width,
+        map.height,
+        layers.join(","),
+        frames.join(","),
+        panorama.map_or_else(|| "null".to_owned(), json_string),
+        events.join(",")
+    )
+}
+
+fn save_frame(fb: &FrameBuffer, path: &Path) -> Result<(), String> {
+    let image = image::RgbaImage::from_raw(fb.width, fb.height, fb.to_rgba_bytes())
+        .ok_or("framebuffer size does not match its pixels")?;
+    png_out::save_png(path, &image).map_err(|error| format!("cannot write {error}"))
+}
+
+/// Writes the `--split` export of `map` into `folder`; returns the summary for the progress line.
+fn render_split(
+    options: &Options,
+    files: &dyn GameFiles,
+    game: &LoadedGame,
+    map: &WolfMap,
+    map_id: Option<u32>,
+    folder: &Path,
+) -> Result<String, String> {
+    let tile_size = game.tile_size;
+    let mut missing = Vec::new();
+    let assets = AssetLoader::load_map_assets(files, map, tile_size, &mut missing);
+    let (width, height) = (
+        map.width.saturating_mul(tile_size),
+        map.height.saturating_mul(tile_size),
+    );
+    if width == 0 || height == 0 {
+        return Err(format!("map is empty ({}x{} tiles)", map.width, map.height));
+    }
+    let panorama = load_panorama(files, game, map_id);
+    let panorama_file = panorama.as_ref().map(|(_, _, file)| file.clone());
+    let ctx = PassContext::new(
+        map,
+        &assets,
+        tile_size,
+        options.autotile_frame,
+        game.system_info.character_settings.diagonal_sprites,
+        panorama.map(|(texture, scroll_flag, _)| (texture, scroll_flag)),
+    );
+    let passes = split_passes(ctx.layers(), ctx.panorama.is_some(), !map.events.is_empty());
+    for &pass in &passes {
+        let mut fb = transparent(width, height);
+        draw_split_pass(&mut fb, pass, &ctx);
+        save_frame(&fb, &folder.join(pass.file_name()))?;
+    }
+    let frames = autotile_frame_counts(map, &ctx.view(0));
+    for (&layer, &count) in &frames {
+        for frame in 1..count {
+            let mut fb = transparent(width, height);
+            render_layer(
+                &mut fb,
+                &ctx.camera,
+                &ctx.view(frame),
+                layer,
+                StarFilter::NonStarOnly,
+            );
+            save_frame(&fb, &folder.join(format!("layer{layer}_f{frame}.png")))?;
+        }
+    }
+    let mut combined = FrameBuffer::new(width, height);
+    draw_split_pass(&mut combined, SplitPass::Panorama, &ctx);
+    draw_all(&mut combined, &ctx, true);
+    save_frame(&preview(&combined), &folder.join("preview.png"))?;
+    let layers: Vec<usize> = (0..ctx.layers()).collect();
+    let sidecar = map_sidecar(map, tile_size, &layers, &frames, panorama_file.as_deref());
+    std::fs::write(folder.join("map.json"), sidecar)
+        .map_err(|error| format!("cannot write {}: {error}", folder.display()))?;
+    Ok(format!(
+        "{} layer files in {}",
+        passes.len() + frames.values().map(|&n| n as usize - 1).sum::<usize>(),
+        folder.display()
+    ))
+}
+
 /// Draws `map` into one full-size image and writes it to `output`; returns
 /// the size summary for the progress line.
 fn render_map(
@@ -369,64 +734,38 @@ fn render_map(
         return Err(format!("map is empty ({}x{} tiles)", map.width, map.height));
     }
     let mut fb = FrameBuffer::new(full_width, full_height);
-    // At the origin the camera shows every tile, so one pass draws the map.
-    let camera = Camera2D::new(full_width, full_height);
-    let view = TileMapView {
-        map,
-        tileset: &assets.tileset,
-        texture: &assets.base_texture,
-        autotile_textures: &assets.autotile_textures,
-        autotile_frame: options.autotile_frame,
-        tile_size,
-    };
-    let layers = map.layer_count as usize;
-
     // The panorama lies beneath the ground tiles, so only the passes that
     // draw layer 0 show it.
-    if matches!(options.pass, Pass::All | Pass::Ground | Pass::Layer(0)) {
-        let panorama = map_id.and_then(|id| wolf_core::map_panorama(&game.databases, id));
-        if let Some(Some(spec)) = panorama {
-            match assets::load_picture_texture(files, &spec.file) {
-                Some(texture) => {
-                    render_panorama(&mut fb, &texture, 0.0, 0.0, 0.0, 0.0, spec.scroll_flag);
-                }
-                None => eprintln!("warning: panorama {} missing; left blank", spec.file),
-            }
-        }
-    }
+    let panorama = matches!(options.pass, Pass::All | Pass::Ground | Pass::Layer(0))
+        .then(|| load_panorama(files, game, map_id))
+        .flatten()
+        .map(|(texture, scroll_flag, _)| (texture, scroll_flag));
+    let ctx = PassContext::new(
+        map,
+        &assets,
+        tile_size,
+        options.autotile_frame,
+        game.system_info.character_settings.diagonal_sprites,
+        panorama,
+    );
+    let layers = ctx.layers();
+    draw_split_pass(&mut fb, SplitPass::Panorama, &ctx);
 
     // A title map shows the game's title artwork under whatever tiles it has.
     let capture = title.capture.as_deref();
     let mut title_drawn = title.is_map && draw_title_graphic(&mut fb, files, capture);
 
-    let ground = |fb: &mut FrameBuffer, filter| {
-        (0..layers).for_each(|layer| render_layer(fb, &camera, &view, layer, filter));
-    };
     match options.pass {
-        Pass::All => {
-            ground(&mut fb, StarFilter::NonStarOnly);
-            if options.events {
-                let entities = event_entities(
-                    &map.events,
-                    &[],
-                    |_| Some(0),
-                    &assets.event_textures,
-                    &[],
-                    tile_size,
-                    game.system_info.character_settings.diagonal_sprites,
-                );
-                render_entities(&mut fb, &camera, &entities, &assets.base_texture, tile_size);
-            }
-            ground(&mut fb, StarFilter::StarOnly);
-        }
-        Pass::Ground => ground(&mut fb, StarFilter::NonStarOnly),
-        Pass::Overhead => ground(&mut fb, StarFilter::StarOnly),
+        Pass::All => draw_all(&mut fb, &ctx, options.events),
+        Pass::Ground => draw_ground(&mut fb, &ctx, StarFilter::NonStarOnly),
+        Pass::Overhead => draw_ground(&mut fb, &ctx, StarFilter::StarOnly),
         Pass::Layer(layer) => {
             if layer >= layers {
                 return Err(format!("map has {layers} layers; no layer {layer}"));
             }
+            let view = ctx.view(options.autotile_frame);
             for filter in [StarFilter::NonStarOnly, StarFilter::StarOnly] {
-                render_layer(&mut fb, &camera, &view, layer, filter);
+                render_layer(&mut fb, &ctx.camera, &view, layer, filter);
             }
         }
     }
@@ -444,13 +783,7 @@ fn render_map(
         draw_grid(&mut fb, tile_size);
     }
 
-    if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent)
-            .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
-    }
-    let image = image::RgbaImage::from_raw(full_width, full_height, fb.to_rgba_bytes())
-        .ok_or("framebuffer size does not match its pixels")?;
-    png_out::save_png(output, &image).map_err(|error| format!("cannot write {error}"))?;
+    save_frame(&fb, output)?;
     Ok(format!(
         "{}x{} tiles of {tile_size}px, {full_width}x{full_height} px",
         map.width, map.height
@@ -525,6 +858,11 @@ fn run_all(options: &Options, files: &dyn GameFiles, game: &LoadedGame) -> Resul
                     )?;
                     summary.push_str(&format!(" (+ {})", events_output.display()));
                 }
+                if options.split && !title.is_map {
+                    let layers = folder.join("layers").join(&stem);
+                    let split = render_split(options, files, game, &map, map_id, &layers)?;
+                    summary.push_str(&format!(" (+ {split})"));
+                }
                 Ok(summary)
             });
         match rendered {
@@ -562,6 +900,20 @@ fn run(options: &Options) -> Result<(), String> {
     let title = TitleInfo::new(options, map_arg);
     let summary = render_map(options, &*files, &game, &map, map_id, &title, &output)?;
     println!("{}: {summary}", output.display());
+    if options.split && !title.is_map {
+        let stem = output
+            .file_stem()
+            .map_or_else(|| map_arg.to_owned(), |s| s.to_string_lossy().into_owned());
+        let folder = output
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join("layers")
+            .join(stem);
+        println!(
+            "{}",
+            render_split(options, &*files, &game, &map, map_id, &folder)?
+        );
+    }
     Ok(())
 }
 
@@ -578,6 +930,193 @@ fn main() -> ExitCode {
         Err(message) => {
             eprintln!("error: {message}");
             ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, HashMap};
+
+    use super::*;
+    use wolf_core::collision::BASE_TILE_SLOT_OFFSET;
+    use wolf_parsers::map::{WolfEventPage, WolfMapEvent};
+    use wolf_parsers::tileset::passability::STAR_ABOVE;
+    use wolf_parsers::{WolfString, WolfTileSet};
+
+    const TILE: u32 = 4;
+    /// Base tiles 2 and 4 are drawn above characters.
+    const STAR_TILES: [u32; 2] = [2, 4];
+
+    fn tileset() -> WolfTileSet {
+        let mut passability_flags = vec![0; BASE_TILE_SLOT_OFFSET + 8];
+        for tile in STAR_TILES {
+            passability_flags[BASE_TILE_SLOT_OFFSET + tile as usize] = STAR_ABOVE;
+        }
+        WolfTileSet {
+            name: WolfString::new("test"),
+            base_tileset_file: WolfString::default(),
+            auto_tile_files: Vec::new(),
+            tag_numbers: Vec::new(),
+            passability_flags,
+        }
+    }
+
+    /// One row of 8 base tiles: white, green, blue, red, then half blue (the rest transparent).
+    fn tiles_texture() -> Texture {
+        let width = 8 * TILE;
+        let pixels = (0..TILE)
+            .flat_map(|y| {
+                (0..width).map(move |x| match x / TILE {
+                    0 => Color::WHITE,
+                    1 => Color::GREEN,
+                    2 => Color::BLUE,
+                    3 => Color::RED,
+                    4 if y < TILE / 2 => Color::rgba(0, 0, 255, 128),
+                    _ => Color::TRANSPARENT,
+                })
+            })
+            .collect();
+        Texture::from_rgba(width, TILE, pixels).unwrap()
+    }
+
+    fn assets() -> MapAssets {
+        MapAssets {
+            tileset: tileset(),
+            base_texture: tiles_texture(),
+            autotile_textures: Vec::new(),
+            event_textures: HashMap::new(),
+        }
+    }
+
+    fn page(graphic_tile_id: i32) -> WolfEventPage {
+        WolfEventPage {
+            graphic_tile_id,
+            graphic_name: WolfString::default(),
+            direction: 2,
+            frame: 1,
+            opacity: 255,
+            render_mode: 0,
+            trigger_type: 0,
+            condition_operators: [0x20; 4],
+            condition_variables: [0; 4],
+            condition_values: [0; 4],
+            movement_settings: [3; 3],
+            move_type: 0,
+            flags: 0x23,
+            route_flags: 0,
+            route: Vec::new(),
+            commands: Vec::new(),
+            shadow_graphic: 0,
+            contact_width: 0,
+            contact_height: 0,
+            extra_settings: Vec::new(),
+        }
+    }
+
+    /// 6 x 4 tiles in 3 layers: white ground, a row of star and plain tiles on layer 1, star tiles
+    /// on layer 2 (empty when `empty_top`), and one event drawn as base tile 3 at (1, 2).
+    fn map(empty_top: bool) -> WolfMap {
+        let ground = vec![1; 24];
+        let middle: Vec<u32> = (0..24).map(|i| [0, 2, 3, 0][i % 4]).collect();
+        let top: Vec<u32> = (0..24)
+            .map(|i| if empty_top || i % 5 != 0 { 0 } else { 4 })
+            .collect();
+        WolfMap {
+            is_utf8: true,
+            version: 0x67,
+            name: WolfString::default(),
+            tileset_id: 0,
+            width: 6,
+            height: 4,
+            layer_count: 3,
+            tiles: [ground, middle, top].concat(),
+            events: vec![WolfMapEvent {
+                id: 7,
+                name: WolfString::new("chest \"A\""),
+                x: 1,
+                y: 2,
+                pages: vec![page(4)],
+            }],
+            footer_byte: 0x66,
+        }
+    }
+
+    #[test]
+    fn split_passes_stack_in_the_combined_order() {
+        use SplitPass::{Collision, Events, Layer, Overhead, Panorama};
+        assert_eq!(
+            split_passes(3, true, true),
+            vec![
+                Panorama,
+                Layer(0),
+                Layer(1),
+                Layer(2),
+                Events,
+                Overhead,
+                Collision
+            ]
+        );
+        assert_eq!(
+            split_passes(2, false, false),
+            vec![Layer(0), Layer(1), Overhead, Collision]
+        );
+    }
+
+    #[test]
+    fn stacked_split_passes_equal_the_combined_render() {
+        let (map, assets) = (map(false), assets());
+        let ctx = PassContext::new(&map, &assets, TILE, 0, false, None);
+        let (width, height) = (6 * TILE, 4 * TILE);
+        let mut combined = FrameBuffer::new(width, height);
+        draw_all(&mut combined, &ctx, true);
+        let mut stacked = FrameBuffer::new(width, height);
+        for pass in split_passes(3, false, true) {
+            if pass == SplitPass::Collision {
+                continue;
+            }
+            let mut layer = transparent(width, height);
+            draw_split_pass(&mut layer, pass, &ctx);
+            for (dest, src) in stacked.pixels.iter_mut().zip(&layer.pixels) {
+                *dest = src.blend_over(*dest);
+            }
+        }
+        assert_eq!(stacked.pixels, combined.pixels);
+    }
+
+    #[test]
+    fn a_transparent_pass_leaves_untouched_pixels_clear() {
+        let (map, assets) = (map(true), assets());
+        let ctx = PassContext::new(&map, &assets, TILE, 0, false, None);
+        let mut fb = transparent(6 * TILE, 4 * TILE);
+        draw_split_pass(&mut fb, SplitPass::Layer(2), &ctx);
+        assert!(fb.pixels.iter().all(|pixel| pixel.a == 0));
+    }
+
+    #[test]
+    fn preview_fits_in_1024() {
+        assert_eq!(preview_size(2080, 2080), (1024, 1024));
+        assert_eq!(preview_size(1440, 2096), (703, 1024));
+        assert_eq!(preview_size(640, 480), (640, 480));
+        let fb = FrameBuffer::new(2048, 4);
+        let small = preview(&fb);
+        assert_eq!((small.width, small.height), (1024, 2));
+    }
+
+    #[test]
+    fn sidecar_lists_layers_frames_and_events() {
+        let frames = BTreeMap::from([(1, 3)]);
+        let json = map_sidecar(&map(false), TILE, &[0, 1, 2], &frames, None);
+        for part in [
+            "\"width\":6",
+            "\"height\":4",
+            "\"tile_size\":4",
+            "\"layers\":[0,1,2]",
+            "\"autotile_frames\":{\"1\":3}",
+            "\"panorama\":null",
+            "\"events\":[{\"id\":7,\"name\":\"chest \\\"A\\\"\",\"x\":1,\"y\":2,\"pages\":1}]",
+        ] {
+            assert!(json.contains(part), "{part} not in {json}");
         }
     }
 }

@@ -73,9 +73,9 @@ crop-golden SRC DEST="":
 render-map TARGET="mf" MAP="3" *EXTRA="":
     cargo run -p wolf-host --example render_map -- --target {{TARGET}} {{MAP}} {{EXTRA}}
 
-# Render every map of a target game to stitched PNGs (TARGET: sample, mf, v3, mayoroba)
+# Render every map of a target game to stitched PNGs, and each map's passes as transparent layers for the parity atlas's layer viewer (renders/maps/layers/<map>/; TARGET: sample, mf, v3, mayoroba)
 render-all-maps TARGET="mf" *EXTRA="":
-    cargo run -p wolf-host --example render_map -- --target {{TARGET}} --all {{EXTRA}}
+    cargo run -p wolf-host --example render_map -- --target {{TARGET}} --all --split {{EXTRA}}
     python3 tools/generate_parity_manifest.py
 
 # Generate the visual parity manifest and update the parity atlas
