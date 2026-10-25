@@ -17,6 +17,7 @@ pub mod key_permissions;
 pub mod map_edit;
 pub mod map_info;
 pub mod message;
+pub mod native_stream;
 pub mod panorama;
 pub mod parallel;
 pub mod party;

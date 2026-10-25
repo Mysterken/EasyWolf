@@ -1,0 +1,1517 @@
+// crates/wolf-core/src/native_stream.rs
+//! The decoded state stream of a Game.exe save as a typed, lossless tree
+//! (and "Stage E").
+//!
+//! [`NativeStream::parse`] reads the whole stream in the layout the header
+//! record's version magic picks ([`StateLayout`]); [`NativeStream::write`]
+//! gives the same bytes back. A field the spec names is typed. Every other
+//! field is kept as the bytes the stream holds ([`Raw`]), at its place and
+//! named by its object offset (`+0x...`), so a later decode replaces one
+//! `Raw` by typed fields without touching the rest. The stream carries no
+//! tags, so one description of its order serves both ways: the parse below
+//! is the only walker of the layouts, and `native_state` / `native_tail` of
+//! [`crate::save::NativeSave`] are projections of it.
+//!
+//! Strings are kept as stored ([`RawText`]: the bytes of the game's text
+//! encoding, the terminator among them), so a round trip needs no encoding
+//! and loses nothing.
+
+use wolf_parsers::database::{
+    DATABASE_STRING_INDICATOR, DATABASE_TYPE_SEPARATOR, DbRawDataRow, DbTypeDat, FIELD_STRING_BASE,
+    MAX_FIELDS, MAX_ROWS,
+};
+use wolf_parsers::text::{WolfEncoding, WolfString, encode_shift_jis};
+
+use crate::save::{StateError, StateLayout};
+
+/// The hero's character id in the state stream.
+const HERO_ID: i32 = -2;
+
+/// The first follower's id; the next ones count down from it.
+const FOLLOWER_FIRST_ID: i32 = -3;
+
+/// The byte between the picture section and the changeable database.
+const TAIL_MARKER: u8 = 0x6f;
+
+/// The count a character writes before its integer maps (§C row 26).
+const CHARACTER_INT_MAPS: i32 = 4;
+
+/// A run of the stream no field of the spec names (yet): its bytes as stored,
+/// counts and lengths of the run included, and the object offsets that name it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Raw {
+    /// The object offsets (`+0x...`) or the place that name the run.
+    pub name: &'static str,
+    pub bytes: Vec<u8>,
+    /// Whether the run holds game text, which reports must not show.
+    pub text: bool,
+}
+
+/// A string as the stream stores it: the bytes of the game's text encoding,
+/// the terminator among them. The length prefix (`u16` or `i32`) belongs to
+/// the field, not to the text.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RawText(pub Vec<u8>);
+
+impl RawText {
+    /// `text` in `encoding`, with the terminator.
+    pub fn from_text(text: &str, encoding: WolfEncoding) -> Self {
+        let mut bytes = match encoding {
+            WolfEncoding::ShiftJis => encode_shift_jis(text),
+            WolfEncoding::Utf8 => text.as_bytes().to_vec(),
+        };
+        bytes.push(0);
+        Self(bytes)
+    }
+
+    /// The text up to the first terminator.
+    pub fn text(&self, encoding: WolfEncoding) -> String {
+        let end = self.0.iter().position(|&b| b == 0).unwrap_or(self.0.len());
+        WolfString::decode(&self.0[..end], encoding).0
+    }
+}
+
+/// A run of the stream a report may show: its name, whether it is game text
+/// and its bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Piece {
+    pub name: &'static str,
+    pub text: bool,
+    pub bytes: Vec<u8>,
+}
+
+/// One entry of the two keyed maps of vectors that open the stream (§A). Empty in every save we have, so unverified against a stream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeaderEntry {
+    pub key: u32,
+    /// The name that follows the key in the second map; `None` in the first.
+    pub name: Option<RawText>,
+    /// `u16` groups of `u16` n, n words.
+    pub groups: Vec<Vec<i32>>,
+}
+
+/// §A: the keyed map and the named map.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HeaderMaps {
+    pub by_key: Vec<HeaderEntry>,
+    pub by_name: Vec<HeaderEntry>,
+}
+
+/// A character object (§C): a map event, the hero or a follower.
+/// The fields after the first three rows are named by their object offset.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Character {
+    /// A map event's ID, `-2` for the hero, `-3..=-7` for the followers.
+    pub id: i32,
+    /// The position in half tiles.
+    pub half_tile: (i32, i32),
+    /// (`i32`), (`u8`).
+    pub raw_c0_ba: Raw,
+    /// The two virtual getter results; empty in the `0x9B` layout.
+    pub raw_getters: Raw,
+    /// Kept as read; the meaning is not known.
+    pub raw_44: Raw,
+    /// The graphic file name (`CharaChip/…png`), `u16` length.
+    pub graphic: RawText,
+    /// (opacity),.
+    pub raw_48_4a: Raw,
+    /// The facing, numpad 1..9.
+    pub direction: i16,
+    /// Kept as read; the meaning is not known.
+    pub raw_4e_56_57: Raw,
+    /// Move route A, with its command count and commands.
+    pub route_7c: Raw,
+    /// Move route B.
+    pub route_90: Raw,
+    /// Kept as read; the meaning is not known.
+    pub raw_counters: Raw,
+    /// The vector, with its count.
+    pub raw_c4: Raw,
+    /// Kept as read; the meaning is not known.
+    pub raw_a8_words: Raw,
+    /// The string table, with its `i16` count.
+    pub strings_08: Raw,
+    /// Kept as read; the meaning is not known.
+    pub raw_144_50: Raw,
+    /// The four integer maps (…), with their leading `4`.
+    pub maps_1a4: Raw,
+    /// Kept as read; the meaning is not known.
+    pub raw_78: Raw,
+    /// The kind (in the `0x9B` layout); 1 adds the six
+    /// words of [`Self::raw_interpreter`].
+    pub kind: i32,
+    /// The owning event's page and interpreter position; empty unless
+    /// [`Self::kind`] is 1.
+    pub raw_interpreter: Raw,
+    /// The first word of the vector.
+    pub raw_11c: Raw,
+    /// The trailing flag and, when set,; empty in the `0x9B`
+    /// layout.
+    pub raw_flag_d8: Raw,
+}
+
+impl Character {
+    /// Whether the character stands where a save does not change it: no move
+    /// route and no running page.
+    pub fn at_rest(&self) -> bool {
+        let routes_empty = |route: &Raw| route.bytes.get(6..10) == Some(&[0, 0, 0, 0][..]);
+        routes_empty(&self.route_7c) && routes_empty(&self.route_90) && self.kind != 1
+    }
+
+    /// The runs of the character in stream order, for a report.
+    pub fn pieces(&self) -> Vec<Piece> {
+        pieces(|w| self.write(w))
+    }
+
+    fn write(&self, w: &mut StreamWriter) {
+        w.mark("id", false, |w| w.i32(self.id));
+        w.mark("half-tile x", false, |w| w.i32(self.half_tile.0));
+        w.mark("half-tile y", false, |w| w.i32(self.half_tile.1));
+        w.raw(&self.raw_c0_ba);
+        w.raw(&self.raw_getters);
+        w.raw(&self.raw_44);
+        w.mark("graphic", true, |w| w.text16(&self.graphic));
+        w.raw(&self.raw_48_4a);
+        w.mark("direction", false, |w| w.i16(self.direction));
+        w.raw(&self.raw_4e_56_57);
+        w.raw(&self.route_7c);
+        w.raw(&self.route_90);
+        w.raw(&self.raw_counters);
+        w.raw(&self.raw_c4);
+        w.raw(&self.raw_a8_words);
+        w.raw(&self.strings_08);
+        w.raw(&self.raw_144_50);
+        w.raw(&self.maps_1a4);
+        w.raw(&self.raw_78);
+        w.mark("kind", false, |w| w.i32(self.kind));
+        w.raw(&self.raw_interpreter);
+        w.raw(&self.raw_11c);
+        w.raw(&self.raw_flag_d8);
+    }
+}
+
+/// What follows a map event in the later builds: a flag, and with it the
+/// event's name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EventTail {
+    pub flag: u8,
+    /// `u16` length and bytes; empty when [`Self::flag`] is 0.
+    pub name: RawText,
+}
+
+/// A map event and its tail (`None` in the `0x9B` layout).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MapEvent {
+    pub character: Character,
+    pub tail: Option<EventTail>,
+}
+
+/// The map record (§B).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MapRecord {
+    pub id: i32,
+    /// The screen scroll in quarter pixels.
+    pub camera: (i32, i32),
+    /// Width, height and layer count.
+    pub size: (u32, u32, u32),
+    /// Layer, then x, then y; `100000` is empty.
+    pub tiles: Vec<i32>,
+    /// The tileset base chip name.
+    pub tileset_chip: RawText,
+    /// The 31 auto-tile chip names.
+    pub autotile_chips: Vec<RawText>,
+    /// The tile tag table.
+    pub tag_table: Vec<i32>,
+    pub events: Vec<MapEvent>,
+    /// The 11 `i32`.
+    pub raw_1eb0: Raw,
+    /// The vector, with its count.
+    pub raw_1e98: Raw,
+}
+
+/// One run of the system block, in stream order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SystemPart {
+    Raw(Raw),
+    /// The play counter, 60 to the second.
+    PlayFrames(i32),
+    /// The music playing, `u16` length.
+    Bgm(RawText),
+}
+
+/// The system block (§D).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SystemBlock {
+    pub parts: Vec<SystemPart>,
+}
+
+impl SystemBlock {
+    /// The play counter.
+    pub fn play_frames(&self) -> Option<i32> {
+        self.parts.iter().find_map(|part| match part {
+            SystemPart::PlayFrames(frames) => Some(*frames),
+            _ => None,
+        })
+    }
+
+    /// The music playing.
+    pub fn bgm(&self) -> Option<&RawText> {
+        self.parts.iter().find_map(|part| match part {
+            SystemPart::Bgm(bgm) => Some(bgm),
+            _ => None,
+        })
+    }
+
+    /// The runs of the block in stream order, for a report.
+    pub fn pieces(&self) -> Vec<Piece> {
+        pieces(|w| self.write(w))
+    }
+
+    fn write(&self, w: &mut StreamWriter) {
+        for part in &self.parts {
+            match part {
+                SystemPart::Raw(raw) => w.raw(raw),
+                SystemPart::PlayFrames(frames) => w.mark("+0xa00", false, |w| w.i32(*frames)),
+                SystemPart::Bgm(bgm) => w.mark("+0xa40", true, |w| w.text16(bgm)),
+            }
+        }
+    }
+}
+
+/// The variable block (§E).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VariableBlock {
+    /// The per-save number (the result of).
+    pub token: i32,
+    /// Self variables of map events: map id, then event id, then the values of
+    /// self variables 0, 1, 2, … (`u8` count each).
+    pub map_selves: Vec<Vec<Vec<i32>>>,
+    /// The global number banks (`V[100000 * bank + i]`).
+    pub banks: Vec<Vec<i32>>,
+    /// The global strings.
+    pub strings: Vec<RawText>,
+    /// The common events' self numbers (`u8` count each).
+    pub common_ints: Vec<Vec<i32>>,
+    /// The common events' self strings (`u8` count each).
+    pub common_strings: Vec<Vec<RawText>>,
+    /// The `(i32 key, u8 value)` table at the end; not decoded.
+    pub keyed: Vec<(i32, u8)>,
+}
+
+/// The hero block (§F).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeroBlock {
+    pub hero: Character,
+    /// Ids `-3`, `-4`, ….
+    pub followers: Vec<Character>,
+    /// Kept as read; the meaning is not known.
+    pub raw_251_bc: Raw,
+    /// The vector, with its count.
+    pub raw_128: Raw,
+    /// The pair lists, with their count.
+    pub raw_188_194: Raw,
+}
+
+/// A picture (the record of "Picture record"; offsets are the Sample build's).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Picture {
+    /// Kept as read; the meaning is not known.
+    pub id: i32,
+    /// Kept as read; the meaning is not known.
+    pub raw_310_311_300: Raw,
+    /// A text picture (the nonzero byte as stored).
+    pub is_text: u8,
+    /// A window picture.
+    pub is_window: u8,
+    /// The file name, or the text: `u16` length, `i32` in the `0xA0` layout.
+    pub text: RawText,
+    /// X, Y target, then X, Y start.
+    pub position: [i32; 4],
+    /// Kept as read; the meaning is not known.
+    pub window_size: (i32, i32),
+    pub pattern: i32,
+    pub opacity: i32,
+    pub opacity_start: i32,
+    /// Kept as read; the meaning is not known.
+    pub word_1f8: i32,
+    /// `-1` for a picture that is not moving.
+    pub frames_remaining: i32,
+    /// Kept as read; the meaning is not known.
+    pub duration: i32,
+    /// Width, height target, then start.
+    pub zoom: [i32; 4],
+    pub angle: i32,
+    pub angle_start: i32,
+    /// The color pair and the effect state of command 290.
+    pub raw_240_effects: Raw,
+    /// Kept as read; the meaning is not known.
+    pub raw_2fe_2ff: Raw,
+    /// The free transform flag.
+    pub transform: u8,
+    /// X ×4, Y ×4 target, then X ×4, Y ×4 start.
+    pub corners: [i32; 16],
+    /// The 50 effect and shape words.
+    pub raw_effects_50: Raw,
+    /// The vector of vectors, with its count.
+    pub raw_4e0: Raw,
+    /// Kept as read; the meaning is not known.
+    pub raw_52c_548: Raw,
+    /// Kept as read; the meaning is not known.
+    pub z_order: i32,
+    /// Kept as read; the meaning is not known.
+    pub raw_564: Raw,
+    /// The trailing flag and its 13 words; empty in the `0x9B` layout.
+    pub raw_flag_37c: Raw,
+}
+
+/// A record of the list: empty in every save we have.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListEntry {
+    pub name: RawText,
+    pub words: [i32; 3],
+}
+
+/// A row of the changeable database.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CdbRow {
+    pub ints: Vec<i32>,
+    pub strings: Vec<RawText>,
+}
+
+/// A type of the changeable database, in the layout of a `CDataBase.dat` type
+/// ("Stage D findings").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CdbType {
+    pub unknown1: u32,
+    /// The string that follows the field count when [`Self::unknown1`] is
+    /// [`DATABASE_STRING_INDICATOR`]; not seen in a save.
+    pub unknown2: Option<RawText>,
+    /// `< 2000`: integer slot `info - 1000`; `>= 2000`: string slot `info - 2000`.
+    pub index_infos: Vec<u32>,
+    pub rows: Vec<CdbRow>,
+}
+
+impl CdbType {
+    /// The type as the database parser decodes it, its strings read in
+    /// `encoding`.
+    pub fn decode(&self, encoding: WolfEncoding) -> DbTypeDat {
+        DbTypeDat {
+            fields_size: u32::try_from(self.index_infos.len()).unwrap_or(u32::MAX),
+            index_infos: self.index_infos.clone(),
+            rows: self
+                .rows
+                .iter()
+                .map(|row| DbRawDataRow {
+                    int_values: row.ints.clone(),
+                    string_values: row
+                        .strings
+                        .iter()
+                        .map(|s| WolfString::decode(&s.0, encoding))
+                        .collect(),
+                })
+                .collect(),
+        }
+    }
+}
+
+/// The whole decoded state stream (`NativeSave::state`), section by section in
+/// the order of "Top level".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeStream {
+    pub layout: StateLayout,
+    pub header_maps: HeaderMaps,
+    pub map: MapRecord,
+    pub system: SystemBlock,
+    pub variables: VariableBlock,
+    pub hero_block: HeroBlock,
+    pub pictures: Vec<Picture>,
+    /// The list.
+    pub list: Vec<ListEntry>,
+    /// One record per CDB type; the marker `0x6f` before and the zero byte
+    /// after it are constants.
+    pub cdb: Vec<CdbType>,
+    /// The bytes after the closing zero: the container's `0x19` in every save
+    /// we have.
+    pub trailer: Vec<u8>,
+}
+
+impl NativeStream {
+    /// Reads `state` as a stream of `layout`: the whole of it, to the closing
+    /// zero byte.
+    pub fn parse(state: &[u8], layout: StateLayout) -> Result<Self, StateError> {
+        let mut reader = StateReader::new(state, layout);
+        let head = reader.head()?;
+        reader.finish(head)
+    }
+
+    /// The stream as bytes: the bytes [`Self::parse`] read, when nothing was
+    /// changed.
+    pub fn write(&self) -> Vec<u8> {
+        let mut w = StreamWriter::new(false);
+        self.write_to(&mut w);
+        w.out
+    }
+
+    fn write_to(&self, w: &mut StreamWriter) {
+        self.header_maps.write(w);
+        self.map.write(w);
+        self.system.write(w);
+        self.variables.write(w);
+        self.hero_block.hero.write(w);
+        w.count(self.hero_block.followers.len());
+        for follower in &self.hero_block.followers {
+            follower.write(w);
+        }
+        w.raw(&self.hero_block.raw_251_bc);
+        w.raw(&self.hero_block.raw_128);
+        w.raw(&self.hero_block.raw_188_194);
+        w.i16(i16::try_from(self.pictures.len()).unwrap_or(i16::MAX));
+        for picture in &self.pictures {
+            picture.write(w, self.layout);
+        }
+        w.count(self.list.len());
+        for entry in &self.list {
+            w.text32(&entry.name);
+            w.words(&entry.words);
+        }
+        w.u8(TAIL_MARKER);
+        w.count(self.cdb.len());
+        for ty in &self.cdb {
+            ty.write(w);
+        }
+        w.u8(0);
+        w.bytes(&self.trailer);
+    }
+}
+
+impl HeaderMaps {
+    fn write(&self, w: &mut StreamWriter) {
+        for map in [&self.by_key, &self.by_name] {
+            w.count(map.len());
+            for entry in map {
+                w.u32(entry.key);
+                if let Some(name) = &entry.name {
+                    w.text32(name);
+                }
+                w.u16(u16::try_from(entry.groups.len()).unwrap_or(u16::MAX));
+                for group in &entry.groups {
+                    w.u16(u16::try_from(group.len()).unwrap_or(u16::MAX));
+                    w.words(group);
+                }
+            }
+        }
+    }
+}
+
+impl MapRecord {
+    fn write(&self, w: &mut StreamWriter) {
+        w.i32(self.id);
+        w.i32(self.camera.0);
+        w.i32(self.camera.1);
+        w.u32(self.size.0);
+        w.u32(self.size.1);
+        w.u32(self.size.2);
+        w.words(&self.tiles);
+        w.text32(&self.tileset_chip);
+        for chip in &self.autotile_chips {
+            w.text32(chip);
+        }
+        w.vec32(&self.tag_table);
+        w.count(self.events.len());
+        for event in &self.events {
+            event.character.write(w);
+            if let Some(tail) = &event.tail {
+                w.u8(tail.flag);
+                if tail.flag != 0 {
+                    w.text16(&tail.name);
+                }
+            }
+        }
+        w.raw(&self.raw_1eb0);
+        w.raw(&self.raw_1e98);
+    }
+}
+
+impl VariableBlock {
+    fn write(&self, w: &mut StreamWriter) {
+        w.i32(self.token);
+        w.count(self.map_selves.len());
+        for events in &self.map_selves {
+            w.count(events.len());
+            for values in events {
+                w.u8(u8::try_from(values.len()).unwrap_or(u8::MAX));
+                w.words(values);
+            }
+        }
+        w.count(self.banks.len());
+        for bank in &self.banks {
+            w.vec32(bank);
+        }
+        w.count(self.strings.len());
+        for string in &self.strings {
+            w.text32(string);
+        }
+        w.count(self.common_ints.len());
+        for values in &self.common_ints {
+            w.u8(u8::try_from(values.len()).unwrap_or(u8::MAX));
+            w.words(values);
+        }
+        w.count(self.common_strings.len());
+        for strings in &self.common_strings {
+            w.u8(u8::try_from(strings.len()).unwrap_or(u8::MAX));
+            for string in strings {
+                w.text32(string);
+            }
+        }
+        w.count(self.keyed.len());
+        for &(key, value) in &self.keyed {
+            w.i32(key);
+            w.u8(value);
+        }
+    }
+}
+
+impl Picture {
+    fn write(&self, w: &mut StreamWriter, layout: StateLayout) {
+        w.i32(self.id);
+        w.raw(&self.raw_310_311_300);
+        w.u8(self.is_text);
+        w.u8(self.is_window);
+        if layout == StateLayout::V3 {
+            w.text32(&self.text);
+        } else {
+            w.text16(&self.text);
+        }
+        w.words(&self.position);
+        w.i32(self.window_size.0);
+        w.i32(self.window_size.1);
+        w.i32(self.pattern);
+        w.i32(self.opacity);
+        w.i32(self.opacity_start);
+        w.i32(self.word_1f8);
+        w.i32(self.frames_remaining);
+        w.i32(self.duration);
+        w.words(&self.zoom);
+        w.i32(self.angle);
+        w.i32(self.angle_start);
+        w.raw(&self.raw_240_effects);
+        w.raw(&self.raw_2fe_2ff);
+        w.u8(self.transform);
+        w.words(&self.corners);
+        w.raw(&self.raw_effects_50);
+        w.raw(&self.raw_4e0);
+        w.raw(&self.raw_52c_548);
+        w.i32(self.z_order);
+        w.raw(&self.raw_564);
+        w.raw(&self.raw_flag_37c);
+    }
+}
+
+impl CdbType {
+    fn write(&self, w: &mut StreamWriter) {
+        w.bytes(&DATABASE_TYPE_SEPARATOR);
+        w.u32(self.unknown1);
+        w.count(self.index_infos.len());
+        if let Some(unknown2) = &self.unknown2 {
+            w.text32(unknown2);
+        }
+        for &info in &self.index_infos {
+            w.u32(info);
+        }
+        w.count(self.rows.len());
+        for row in &self.rows {
+            w.words(&row.ints);
+            for string in &row.strings {
+                w.text32(string);
+            }
+        }
+    }
+}
+
+/// The runs `write` emits, named.
+fn pieces(write: impl FnOnce(&mut StreamWriter)) -> Vec<Piece> {
+    let mut w = StreamWriter::new(true);
+    write(&mut w);
+    let out = w.out;
+    w.pieces
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(name, text, range)| Piece {
+            name,
+            text,
+            bytes: out[range].to_vec(),
+        })
+        .collect()
+}
+
+/// The stream's bytes, appended field by field; with `recording` it also
+/// notes where each named run lies.
+struct StreamWriter {
+    out: Vec<u8>,
+    pieces: Option<Vec<(&'static str, bool, std::ops::Range<usize>)>>,
+}
+
+impl StreamWriter {
+    fn new(recording: bool) -> Self {
+        Self {
+            out: Vec::new(),
+            pieces: recording.then(Vec::new),
+        }
+    }
+
+    /// Runs `write` and notes what it appended under `name`.
+    fn mark(&mut self, name: &'static str, text: bool, write: impl FnOnce(&mut Self)) {
+        let start = self.out.len();
+        write(self);
+        let end = self.out.len();
+        if let Some(pieces) = &mut self.pieces
+            && end > start
+        {
+            pieces.push((name, text, start..end));
+        }
+    }
+
+    fn raw(&mut self, raw: &Raw) {
+        self.mark(raw.name, raw.text, |w| w.bytes(&raw.bytes));
+    }
+
+    fn bytes(&mut self, bytes: &[u8]) {
+        self.out.extend_from_slice(bytes);
+    }
+
+    fn u8(&mut self, value: u8) {
+        self.out.push(value);
+    }
+
+    fn u16(&mut self, value: u16) {
+        self.bytes(&value.to_le_bytes());
+    }
+
+    fn i16(&mut self, value: i16) {
+        self.bytes(&value.to_le_bytes());
+    }
+
+    fn u32(&mut self, value: u32) {
+        self.bytes(&value.to_le_bytes());
+    }
+
+    fn i32(&mut self, value: i32) {
+        self.bytes(&value.to_le_bytes());
+    }
+
+    /// A count of records, as the `i32` the stream stores.
+    fn count(&mut self, count: usize) {
+        self.u32(u32::try_from(count).unwrap_or(u32::MAX));
+    }
+
+    fn words(&mut self, words: &[i32]) {
+        for &word in words {
+            self.i32(word);
+        }
+    }
+
+    /// `i32 n` then `n` words.
+    fn vec32(&mut self, words: &[i32]) {
+        self.count(words.len());
+        self.words(words);
+    }
+
+    /// `u16 n` then `n` bytes.
+    fn text16(&mut self, text: &RawText) {
+        self.u16(u16::try_from(text.0.len()).unwrap_or(u16::MAX));
+        self.bytes(&text.0);
+    }
+
+    /// `i32 n` then `n` bytes.
+    fn text32(&mut self, text: &RawText) {
+        self.count(text.0.len());
+        self.bytes(&text.0);
+    }
+}
+
+/// The sections up to the end of the followers: what the map, the party and
+/// the hero show, and the reader's way into the rest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StreamHead {
+    pub(crate) header_maps: HeaderMaps,
+    pub(crate) map: MapRecord,
+    pub(crate) system: SystemBlock,
+    pub(crate) variables: VariableBlock,
+    pub(crate) hero: Character,
+    pub(crate) followers: Vec<Character>,
+}
+
+/// A cursor over a state stream: every read is bounds-checked, and a skip
+/// past the end is an error, never a panic or an allocation.
+pub(crate) struct StateReader<'a> {
+    rest: &'a [u8],
+    layout: StateLayout,
+}
+
+impl<'a> StateReader<'a> {
+    pub(crate) fn new(state: &'a [u8], layout: StateLayout) -> Self {
+        Self {
+            rest: state,
+            layout,
+        }
+    }
+
+    fn take(&mut self, n: usize) -> Result<&'a [u8], StateError> {
+        let (head, rest) = self.rest.split_at_checked(n).ok_or(StateError::Truncated)?;
+        self.rest = rest;
+        Ok(head)
+    }
+
+    /// Passes over `n` bytes the walk does not interpret.
+    fn skip(&mut self, n: usize) -> Result<(), StateError> {
+        self.take(n).map(drop)
+    }
+
+    /// Passes over `n` words of 4 bytes.
+    fn skip_words(&mut self, n: usize) -> Result<(), StateError> {
+        self.skip(n.checked_mul(4).ok_or(StateError::Truncated)?)
+    }
+
+    fn u8(&mut self) -> Result<u8, StateError> {
+        Ok(self.take(1)?[0])
+    }
+
+    fn u16(&mut self) -> Result<u16, StateError> {
+        Ok(u16::from_le_bytes(
+            self.take(2)?
+                .try_into()
+                .map_err(|_| StateError::Truncated)?,
+        ))
+    }
+
+    fn i16(&mut self) -> Result<i16, StateError> {
+        Ok(self.u16()? as i16)
+    }
+
+    fn u32(&mut self) -> Result<u32, StateError> {
+        Ok(u32::from_le_bytes(
+            self.take(4)?
+                .try_into()
+                .map_err(|_| StateError::Truncated)?,
+        ))
+    }
+
+    fn i32(&mut self) -> Result<i32, StateError> {
+        Ok(self.u32()? as i32)
+    }
+
+    /// A count of records. Counts are written as `i32` or `u32`; a negative
+    /// one is read as the huge number it is as `u32`, which the stream's
+    /// length rules out when the records are read.
+    fn count(&mut self) -> Result<usize, StateError> {
+        usize::try_from(self.u32()?).map_err(|_| StateError::Malformed)
+    }
+
+    /// A non-negative `i32` field.
+    fn non_negative(&mut self) -> Result<u32, StateError> {
+        u32::try_from(self.i32()?).map_err(|_| StateError::Malformed)
+    }
+
+    /// `n` words.
+    fn words_vec(&mut self, n: usize) -> Result<Vec<i32>, StateError> {
+        let bytes = self.take(n.checked_mul(4).ok_or(StateError::Truncated)?)?;
+        Ok(bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|word| i32::from_le_bytes(*word))
+            .collect())
+    }
+
+    /// `N` words.
+    fn words<const N: usize>(&mut self) -> Result<[i32; N], StateError> {
+        let mut words = [0; N];
+        for word in &mut words {
+            *word = self.i32()?;
+        }
+        Ok(words)
+    }
+
+    /// `i32 n` then `n` words.
+    fn vec32(&mut self) -> Result<Vec<i32>, StateError> {
+        let n = self.count()?;
+        self.words_vec(n)
+    }
+
+    /// `u16 n` then `n` bytes (the terminator is among them).
+    fn text16(&mut self) -> Result<RawText, StateError> {
+        let len = usize::from(self.u16()?);
+        Ok(RawText(self.take(len)?.to_vec()))
+    }
+
+    /// `i32 n` then `n` bytes (the terminator is among them).
+    fn text32(&mut self) -> Result<RawText, StateError> {
+        let len = self.count()?;
+        Ok(RawText(self.take(len)?.to_vec()))
+    }
+
+    /// `u16 n` then `n` bytes, passed over.
+    fn skip_text16(&mut self) -> Result<(), StateError> {
+        let len = usize::from(self.u16()?);
+        self.skip(len)
+    }
+
+    /// `i32 n` then `n` bytes, passed over.
+    fn skip_text32(&mut self) -> Result<(), StateError> {
+        let len = self.count()?;
+        self.skip(len)
+    }
+
+    /// `i32 n` then `n` words, passed over.
+    fn skip_vec32(&mut self) -> Result<(), StateError> {
+        let n = self.count()?;
+        self.skip_words(n)
+    }
+
+    /// `i32 n` then `n` of `each` bytes, passed over.
+    fn skip_records(&mut self, each: usize) -> Result<(), StateError> {
+        let n = self.count()?;
+        self.skip(n.checked_mul(each).ok_or(StateError::Truncated)?)
+    }
+
+    /// `n` bytes of the stream as the run `name`.
+    fn raw(&mut self, name: &'static str, n: usize) -> Result<Raw, StateError> {
+        Ok(Raw {
+            name,
+            bytes: self.take(n)?.to_vec(),
+            text: false,
+        })
+    }
+
+    /// What `walk` passes over, as the run `name`: the way a run of a
+    /// structure the spec does not name is found and kept.
+    fn capture(
+        &mut self,
+        name: &'static str,
+        text: bool,
+        walk: impl FnOnce(&mut Self) -> Result<(), StateError>,
+    ) -> Result<Raw, StateError> {
+        let before = self.rest;
+        walk(self)?;
+        let used = before.len() - self.rest.len();
+        Ok(Raw {
+            name,
+            bytes: before[..used].to_vec(),
+            text,
+        })
+    }
+
+    /// The sections up to the end of the followers.
+    pub(crate) fn head(&mut self) -> Result<StreamHead, StateError> {
+        let header_maps = self.header_maps()?;
+        let map = self.map_record()?;
+        let system = self.system_block()?;
+        let variables = self.variable_block()?;
+        let hero = self.character()?;
+        if hero.id != HERO_ID {
+            return Err(StateError::Malformed);
+        }
+        let mut followers = Vec::new();
+        for n in 0..self.count()? {
+            let follower = self.character()?;
+            if i32::try_from(n)
+                .ok()
+                .and_then(|n| FOLLOWER_FIRST_ID.checked_sub(n))
+                != Some(follower.id)
+            {
+                return Err(StateError::Malformed);
+            }
+            followers.push(follower);
+        }
+        Ok(StreamHead {
+            header_maps,
+            map,
+            system,
+            variables,
+            hero,
+            followers,
+        })
+    }
+
+    /// The rest of the hero block, the pictures, the list, the
+    /// marker, the changeable database and the closing zero.
+    pub(crate) fn finish(&mut self, head: StreamHead) -> Result<NativeStream, StateError> {
+        let raw_251_bc = self.raw("+0x251 +0xbc", 2)?;
+        let raw_128 = self.capture("+0x128 vector", false, Self::skip_vec32)?;
+        let raw_188_194 = self.capture("+0x188 +0x194 pairs", false, |r| r.skip_records(8))?;
+        let picture_count = usize::try_from(self.i16()?).map_err(|_| StateError::Malformed)?;
+        let mut pictures = Vec::new();
+        for _ in 0..picture_count {
+            pictures.push(self.picture()?);
+        }
+        let mut list = Vec::new();
+        for _ in 0..self.count()? {
+            list.push(ListEntry {
+                name: self.text32()?,
+                words: self.words()?,
+            });
+        }
+        if self.u8()? != TAIL_MARKER {
+            return Err(StateError::Malformed);
+        }
+        let mut cdb = Vec::new();
+        for _ in 0..self.count()? {
+            cdb.push(self.cdb_type()?);
+        }
+        if self.u8()? != 0 {
+            return Err(StateError::Malformed);
+        }
+        Ok(NativeStream {
+            layout: self.layout,
+            header_maps: head.header_maps,
+            map: head.map,
+            system: head.system,
+            variables: head.variables,
+            hero_block: HeroBlock {
+                hero: head.hero,
+                followers: head.followers,
+                raw_251_bc,
+                raw_128,
+                raw_188_194,
+            },
+            pictures,
+            list,
+            cdb,
+            trailer: self.rest.to_vec(),
+        })
+    }
+
+    /// The two keyed maps of vectors that open the stream.
+    fn header_maps(&mut self) -> Result<HeaderMaps, StateError> {
+        let mut maps = HeaderMaps::default();
+        for named in [false, true] {
+            let mut entries = Vec::new();
+            for _ in 0..self.count()? {
+                let key = self.u32()?;
+                let name = if named { Some(self.text32()?) } else { None };
+                let mut groups = Vec::new();
+                for _ in 0..self.u16()? {
+                    let inner = usize::from(self.u16()?);
+                    groups.push(self.words_vec(inner)?);
+                }
+                entries.push(HeaderEntry { key, name, groups });
+            }
+            if named {
+                maps.by_name = entries;
+            } else {
+                maps.by_key = entries;
+            }
+        }
+        Ok(maps)
+    }
+
+    /// The map record.
+    fn map_record(&mut self) -> Result<MapRecord, StateError> {
+        let id = self.i32()?;
+        let camera = (self.i32()?, self.i32()?);
+        let size = (
+            self.non_negative()?,
+            self.non_negative()?,
+            self.non_negative()?,
+        );
+        let tile_count = [size.0, size.1, size.2]
+            .into_iter()
+            .try_fold(1usize, |area, side| {
+                area.checked_mul(usize::try_from(side).ok()?)
+            })
+            .ok_or(StateError::Truncated)?;
+        let tiles = self.words_vec(tile_count)?;
+        // The base chip name and the 31 auto-tile chip names, then the tile
+        // tag table.
+        let tileset_chip = self.text32()?;
+        let mut autotile_chips = Vec::new();
+        for _ in 0..31 {
+            autotile_chips.push(self.text32()?);
+        }
+        let tag_table = self.vec32()?;
+        let mut events = Vec::new();
+        for _ in 0..self.count()? {
+            let character = self.character()?;
+            let tail = if self.layout.has_extended_characters() {
+                Some(self.event_tail()?)
+            } else {
+                None
+            };
+            events.push(MapEvent { character, tail });
+        }
+        let raw_1eb0 = self.raw("+0x1eb0 … +0x1ed8", 11 * 4)?;
+        let raw_1e98 = self.capture("+0x1e98 vector", false, Self::skip_vec32)?;
+        Ok(MapRecord {
+            id,
+            camera,
+            size,
+            tiles,
+            tileset_chip,
+            autotile_chips,
+            tag_table,
+            events,
+            raw_1eb0,
+            raw_1e98,
+        })
+    }
+
+    /// What follows a map event in the later builds: a flag, and with it a
+    /// string of `u16 n` bytes.
+    fn event_tail(&mut self) -> Result<EventTail, StateError> {
+        let flag = self.u8()?;
+        let name = if flag != 0 {
+            self.text16()?
+        } else {
+            RawText::default()
+        };
+        Ok(EventTail { flag, name })
+    }
+
+    /// A character object: a map event, the hero or a follower.
+    fn character(&mut self) -> Result<Character, StateError> {
+        let extended = self.layout.has_extended_characters();
+        let id = self.i32()?;
+        let half_tile = (self.i32()?, self.i32()?);
+        let raw_c0_ba = self.raw("+0xc0 +0xba", 4 + 1)?;
+        let raw_getters = self.raw(
+            "virtual getters vtbl[+8] vtbl[+4]",
+            if extended { 8 } else { 0 },
+        )?;
+        let raw_44 = self.raw("+0x44", 4)?;
+        let graphic = self.text16()?;
+        let raw_48_4a = self.raw("+0x48 +0x4a", 4)?;
+        let direction = self.i16()?;
+        let raw_4e_56_57 = self.raw("+0x4e +0x56 +0x57", 2 + 2)?;
+        let route_7c = self.capture("+0x7c route", false, Self::move_route)?;
+        let route_90 = self.capture("+0x90 route", false, Self::move_route)?;
+        let raw_counters = self.raw(
+            "+0x5c +0x5e +0x62 +0x60 +0xa4 +0xa6 +0xaa +0xab +0xac",
+            8 + 4 + 3,
+        )?;
+        let raw_c4 = self.capture("+0xc4 vector", false, Self::skip_vec32)?;
+        let raw_a8_words = self.raw(
+            "+0xa8 +0xa9 +0x100 +0x104 +0x108 +0x10c +0xb0 +0x134 +0x140 +0x13c",
+            2 + 32,
+        )?;
+        // The per-character string table: `i16 n` of (key, string).
+        let strings_08 = self.capture("+0x08 string table", true, |r| {
+            for _ in 0..r.i16()?.max(0) {
+                r.skip(4)?;
+                r.skip_text16()?;
+            }
+            Ok(())
+        })?;
+        let raw_144_50 = self.raw(
+            "+0x144 +0x150 +0x158 +0x15c +0x148 +0x50",
+            4 + 1 + 4 + 4 + 4 + 4,
+        )?;
+        // Four integer maps of (key, value).
+        let maps_1a4 = self.capture("+0x1a4 four integer maps", false, |r| {
+            if r.i32()? != CHARACTER_INT_MAPS {
+                return Err(StateError::Malformed);
+            }
+            for _ in 0..4 {
+                r.skip_records(8)?;
+            }
+            Ok(())
+        })?;
+        let raw_78 = self.raw("+0x78", 4)?;
+        // The kind: 1 adds six words (the owning event's page and
+        // interpreter position).
+        let kind = self.i32()?;
+        let raw_interpreter = self.raw(
+            "page and interpreter words",
+            if kind == 1 { 6 * 4 } else { 0 },
+        )?;
+        let raw_11c = self.raw("+0x11c first word", 4)?;
+        let raw_flag_d8 = if extended {
+            self.capture("trailing flag +0xd8 … +0xf4", false, |r| {
+                if r.u8()? != 0 {
+                    r.skip_words(8)?;
+                }
+                Ok(())
+            })?
+        } else {
+            self.raw("trailing flag +0xd8 … +0xf4", 0)?
+        };
+        Ok(Character {
+            id,
+            half_tile,
+            raw_c0_ba,
+            raw_getters,
+            raw_44,
+            graphic,
+            raw_48_4a,
+            direction,
+            raw_4e_56_57,
+            route_7c,
+            route_90,
+            raw_counters,
+            raw_c4,
+            raw_a8_words,
+            strings_08,
+            raw_144_50,
+            maps_1a4,
+            raw_78,
+            kind,
+            raw_interpreter,
+            raw_11c,
+            raw_flag_d8,
+        })
+    }
+
+    /// A move route: six flags, then commands of an id, an
+    /// argument count, the arguments and a short string.
+    fn move_route(&mut self) -> Result<(), StateError> {
+        self.skip(6)?;
+        for _ in 0..self.count()? {
+            self.skip(1)?;
+            let args = usize::from(self.u8()?);
+            self.skip_words(args)?;
+            let len = usize::from(self.u8()?);
+            self.skip(len)?;
+        }
+        Ok(())
+    }
+
+    /// The system block, run by run in the order of §D.
+    fn system_block(&mut self) -> Result<SystemBlock, StateError> {
+        let mut parts = Vec::new();
+        macro_rules! raw {
+            ($name:expr, $n:expr) => {{
+                let raw = self.raw($name, $n)?;
+                parts.push(SystemPart::Raw(raw));
+            }};
+        }
+        macro_rules! walk {
+            ($name:expr, $text:expr, $walk:expr) => {{
+                let raw = self.capture($name, $text, $walk)?;
+                parts.push(SystemPart::Raw(raw));
+            }};
+        }
+        raw!("+0x8cc +0x8cd +0x8d0 +0x8d4 +0x8dc", 1 + 1 + 4 + 4 + 4);
+        walk!("+0x8e4 records (key, value)", false, |r| r.skip_records(8));
+        raw!("+0x0 +0x938 +0x8f0 … +0x910", 4 * (2 + 9));
+        raw!(
+            "+0x914 +0x926 +0x928 +0x92a +0x930 +0x932",
+            0x12 + 2 + 2 + 6 + 2 + 2
+        );
+        raw!("+0x93c … +0x95c", 4 * 9);
+        raw!(
+            "+0x970 +0x960 +0x964 +0x968 +0x972 +0x974 +0x980 +0x982 +0x988 +0x98c +0x990 +0x994",
+            1 + 2 + 4 + 4 + 2 + 2 + 2 + 2 + 4 + 4 + 4 + 1
+        );
+        raw!("+0x998 … +0x9a8 +0x9ac", 4 * 5 + 1);
+        walk!("+0x9b0 strings", true, |r| {
+            for _ in 0..r.count()? {
+                r.skip_text32()?;
+            }
+            Ok(())
+        });
+        walk!("+0x9c8 vector", false, Self::skip_vec32);
+        raw!("+0x9d4 … +0x9fc", 4 * 11);
+        raw!("+0x978", 2);
+        walk!("+0xa04", true, Self::skip_text16);
+        walk!("+0xa1c", true, Self::skip_text16);
+        parts.push(SystemPart::PlayFrames(self.i32()?));
+        raw!("+0xa34 +0xa38 +0xa3c", 3 * 4);
+        parts.push(SystemPart::Bgm(self.text16()?));
+        raw!("+0xa58 +0xa5c +0xa60 +0xd90", 4 * 4);
+        walk!("+0x8e4 records (key, str16, 4 words)", true, |r| {
+            for _ in 0..r.count()? {
+                r.skip(4)?;
+                r.skip_text16()?;
+                r.skip_words(4)?;
+            }
+            Ok(())
+        });
+        walk!("+0xa84", true, Self::skip_text16);
+        walk!("+0xa9c", true, Self::skip_text16);
+        raw!("+0xafc +0xafd", 2);
+        walk!("+0xab4", true, Self::skip_text16);
+        walk!("+0xae4", true, Self::skip_text16);
+        walk!("+0xacc", true, Self::skip_text16);
+        raw!("+0xb00 … +0xb10 +0xb44 … +0xb60", 4 * (5 + 8));
+        raw!("+0xb64 +0xb65", 2);
+        raw!(
+            "+0xb80 +0xb88 +0xb8c +0xb90, 24 words +0xb94 …, +0xc24 +0xc28 +0xc2c +0xc78",
+            4 * (4 + 2 * 12 + 4)
+        );
+        walk!("+0xc30", true, Self::skip_text32);
+        walk!("+0xc48 strings", true, |r| {
+            for _ in 0..r.count()? {
+                r.skip_text32()?;
+            }
+            Ok(())
+        });
+        raw!("+0xc7c … +0xc89", 14);
+        raw!("+0xc8a permission table", 0x100);
+        raw!("+0xd8a +0xd8b +0xd8c", 2 + 4);
+        walk!("+0x9bc string sets", true, |r| {
+            for _ in 0..r.count()? {
+                for _ in 0..r.count()? {
+                    r.skip_text32()?;
+                }
+            }
+            Ok(())
+        });
+        walk!("0xea4cc4 string pairs", true, |r| {
+            for _ in 0..r.count()? {
+                r.skip_text32()?;
+                r.skip_text32()?;
+            }
+            Ok(())
+        });
+        raw!("+0xd9c +0x984", 3 * 4);
+        if self.layout == StateLayout::V3 {
+            raw!("+0xdb0", 4);
+        }
+        walk!("+0xda0 vector", false, Self::skip_vec32);
+        Ok(SystemBlock { parts })
+    }
+
+    /// The variable block.
+    fn variable_block(&mut self) -> Result<VariableBlock, StateError> {
+        let token = self.i32()?;
+        let mut map_selves = Vec::new();
+        for _ in 0..self.count()? {
+            let mut events = Vec::new();
+            for _ in 0..self.count()? {
+                let n = usize::from(self.u8()?);
+                events.push(self.words_vec(n)?);
+            }
+            map_selves.push(events);
+        }
+        let mut banks = Vec::new();
+        for _ in 0..self.count()? {
+            banks.push(self.vec32()?);
+        }
+        let mut strings = Vec::new();
+        for _ in 0..self.count()? {
+            strings.push(self.text32()?);
+        }
+        let mut common_ints = Vec::new();
+        for _ in 0..self.count()? {
+            let n = usize::from(self.u8()?);
+            common_ints.push(self.words_vec(n)?);
+        }
+        let mut common_strings = Vec::new();
+        for _ in 0..self.count()? {
+            let mut group = Vec::new();
+            for _ in 0..self.u8()? {
+                group.push(self.text32()?);
+            }
+            common_strings.push(group);
+        }
+        let n = self.count()?;
+        let bytes = self.take(n.checked_mul(5).ok_or(StateError::Truncated)?)?;
+        let keyed = bytes
+            .as_chunks::<5>()
+            .0
+            .iter()
+            .map(|entry| {
+                (
+                    i32::from_le_bytes([entry[0], entry[1], entry[2], entry[3]]),
+                    entry[4],
+                )
+            })
+            .collect();
+        Ok(VariableBlock {
+            token,
+            map_selves,
+            banks,
+            strings,
+            common_ints,
+            common_strings,
+            keyed,
+        })
+    }
+
+    /// A picture record (Sample, a Wolf game, v3 build).
+    fn picture(&mut self) -> Result<Picture, StateError> {
+        let id = self.i32()?;
+        let raw_310_311_300 = self.raw("+0x310 +0x311 +0x300", 2 + 2)?;
+        let is_text = self.u8()?;
+        let is_window = self.u8()?;
+        let text = if self.layout == StateLayout::V3 {
+            self.text32()?
+        } else {
+            self.text16()?
+        };
+        let position = self.words()?;
+        let [
+            window_w,
+            window_h,
+            pattern,
+            opacity,
+            opacity_start,
+            word_1f8,
+            frames_remaining,
+            duration,
+        ] = self.words()?;
+        let zoom = self.words()?;
+        let [angle, angle_start] = self.words()?;
+        let raw_240_effects = self.raw(
+            "+0x240 … +0x254, colors, command 290 state",
+            4 * (6 + 10 + 8),
+        )?;
+        let raw_2fe_2ff = self.raw("+0x2fe +0x2ff", 2)?;
+        let transform = self.u8()?;
+        let corners = self.words()?;
+        let raw_effects_50 = self.raw("+0x3f8 … +0x4d4 effect and shape words", 4 * 50)?;
+        let raw_4e0 = self.capture("+0x4e0 vector of vectors", false, |r| {
+            for _ in 0..r.count()? {
+                r.skip_vec32()?;
+            }
+            Ok(())
+        })?;
+        let raw_52c_548 = self.raw("+0x52c +0x530 +0x538 +0x53c +0x540 +0x544 +0x548", 4 * 7)?;
+        let z_order = self.i32()?;
+        let raw_564 = self.raw("+0x564", 4)?;
+        let raw_flag_37c = if self.layout == StateLayout::a Wolf game {
+            self.raw("trailing flag +0x37c …", 0)?
+        } else {
+            self.capture("trailing flag +0x37c …", false, |r| {
+                if r.u8()? != 0 {
+                    r.skip_words(13)?;
+                }
+                Ok(())
+            })?
+        };
+        Ok(Picture {
+            id,
+            raw_310_311_300,
+            is_text,
+            is_window,
+            text,
+            position,
+            window_size: (window_w, window_h),
+            pattern,
+            opacity,
+            opacity_start,
+            word_1f8,
+            frames_remaining,
+            duration,
+            zoom,
+            angle,
+            angle_start,
+            raw_240_effects,
+            raw_2fe_2ff,
+            transform,
+            corners,
+            raw_effects_50,
+            raw_4e0,
+            raw_52c_548,
+            z_order,
+            raw_564,
+            raw_flag_37c,
+        })
+    }
+
+    /// A type of the changeable database, in the layout of a `CDataBase.dat`
+    /// type. Counts are bounded as the database parser bounds them.
+    fn cdb_type(&mut self) -> Result<CdbType, StateError> {
+        if self.take(4)? != DATABASE_TYPE_SEPARATOR {
+            return Err(StateError::Malformed);
+        }
+        let unknown1 = self.u32()?;
+        let fields = self.count()?;
+        if fields > MAX_FIELDS {
+            return Err(StateError::Malformed);
+        }
+        let unknown2 = if unknown1 == DATABASE_STRING_INDICATOR {
+            Some(self.text32()?)
+        } else {
+            None
+        };
+        let index_infos: Vec<u32> = self
+            .words_vec(fields)?
+            .into_iter()
+            .map(i32::cast_unsigned)
+            .collect();
+        let int_count = index_infos
+            .iter()
+            .filter(|&&info| info < FIELD_STRING_BASE)
+            .count();
+        let string_count = index_infos.len() - int_count;
+        let row_count = self.count()?;
+        if row_count > MAX_ROWS {
+            return Err(StateError::Malformed);
+        }
+        let mut rows = Vec::new();
+        for _ in 0..row_count {
+            let ints = self.words_vec(int_count)?;
+            let mut strings = Vec::new();
+            for _ in 0..string_count {
+                strings.push(self.text32()?);
+            }
+            rows.push(CdbRow { ints, strings });
+        }
+        Ok(CdbType {
+            unknown1,
+            unknown2,
+            index_infos,
+            rows,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    #[test]
+    fn raw_text_keeps_its_bytes_and_decodes_up_to_the_terminator() {
+        let text = RawText::from_text("CharaChip/a.png", WolfEncoding::Utf8);
+        assert_eq!(text.0.last(), Some(&0));
+        assert_eq!(text.text(WolfEncoding::Utf8), "CharaChip/a.png");
+        // Bytes after the terminator are kept but not read.
+        let padded = RawText(b"ab\0cd\0".to_vec());
+        assert_eq!(padded.text(WolfEncoding::Utf8), "ab");
+        assert_eq!(padded.0.len(), 6);
+        let sjis = RawText::from_text("マップ", WolfEncoding::ShiftJis);
+        assert_eq!(sjis.0, [0x83, 0x7D, 0x83, 0x62, 0x83, 0x76, 0]);
+        assert_eq!(sjis.text(WolfEncoding::ShiftJis), "マップ");
+    }
+
+    #[test]
+    fn a_cdb_record_reads_the_same_in_the_stream_and_in_the_database_parser() {
+        let mut record = DATABASE_TYPE_SEPARATOR.to_vec();
+        record.extend_from_slice(&7u32.to_le_bytes());
+        record.extend_from_slice(&3u32.to_le_bytes());
+        for info in [1000u32, 2000, 1001] {
+            record.extend_from_slice(&info.to_le_bytes());
+        }
+        record.extend_from_slice(&2u32.to_le_bytes());
+        for row in 0..2i32 {
+            record.extend_from_slice(&row.to_le_bytes());
+            record.extend_from_slice(&(row + 10).to_le_bytes());
+            record.extend_from_slice(&3u32.to_le_bytes());
+            record.extend_from_slice(b"ab\0");
+        }
+        let mut reader = StateReader::new(&record, StateLayout::Sample);
+        let ty = reader.cdb_type().expect("record");
+        assert!(reader.rest.is_empty());
+        let mut cursor = Cursor::new(&record);
+        let from_parser =
+            DbTypeDat::read(&mut cursor, WolfEncoding::Utf8).expect("database parser");
+        assert_eq!(usize::try_from(cursor.position()), Ok(record.len()));
+        assert_eq!(ty.decode(WolfEncoding::Utf8), from_parser);
+        let mut w = StreamWriter::new(false);
+        ty.write(&mut w);
+        assert_eq!(w.out, record);
+    }
+
+    #[test]
+    fn a_cdb_record_with_too_many_rows_is_malformed() {
+        let mut record = DATABASE_TYPE_SEPARATOR.to_vec();
+        record.extend_from_slice(&0u32.to_le_bytes());
+        record.extend_from_slice(&0u32.to_le_bytes());
+        record.extend_from_slice(&u32::MAX.to_le_bytes());
+        let mut reader = StateReader::new(&record, StateLayout::Sample);
+        assert_eq!(reader.cdb_type().unwrap_err(), StateError::Malformed);
+    }
+}
