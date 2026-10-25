@@ -1234,14 +1234,13 @@ pub struct NativeCharacter {
     pub graphic: String,
     /// The facing, numpad 1..9.
     pub direction: i16,
-    /// The erased flag, as stored; `false` in the `0x7D` layout,
-    /// whose flag is not read.
+    /// The erased flag as stored (in the `0x7D` layout).
     pub erased: bool,
     /// The character's kind (in the `0x9B` layout): 1 holds the interpreter state
     /// of a running event. 0 in the `0x7D` layout, whose record has no kind.
     pub kind: i32,
     /// The route instruction pointer: the index of the movement route command to run next.
-    /// 0 in the `0x7D` layout, whose pointer is not read.
+    /// In the `0x7D` layout it sits, and a negative value reads as 0.
     pub route_index: i16,
 }
 
@@ -1366,8 +1365,8 @@ impl NativeSave {
         })
     }
 
-    /// The state of a `0x7D` stream: the map and its events, the hero and
-    /// the followers. The system record is not read, so the music and the
+    /// The state of a `0x7D` stream: the map and its events (with their erased flags and route
+    /// pointers), the hero and the followers. The system record is not read, so the music and the
     /// play time are left unknown.
     fn mad_father_state(&self, head: &MadFatherHead) -> NativeState {
         let encoding = self.encoding;
@@ -1376,9 +1375,9 @@ impl NativeSave {
             half_tile: c.half_tile,
             graphic: c.graphic.text(encoding),
             direction: c.direction,
-            erased: false,
+            erased: c.erased,
             kind: 0,
-            route_index: 0,
+            route_index: c.route_index.map_or(0, |i| i16::try_from(i).unwrap_or(0)),
         };
         NativeState {
             layout: StateLayout::MadFather,
@@ -3554,6 +3553,33 @@ mod state_tests {
             return;
         };
         assert_eq!(golden.native_state().unwrap().bgm, "");
+    }
+
+    #[test]
+    fn mad_father_save_decodes_erased_flags_and_route_pointers() {
+        let Some(native) = target_save("mad_father/Save/SaveData01.sav") else {
+            return;
+        };
+        let state = native.native_state().unwrap();
+        // Only event 21 was erased; events 16, 19 and 20 are mid-route.
+        let erased: Vec<_> = state
+            .map
+            .events
+            .iter()
+            .filter(|e| e.erased)
+            .map(|e| e.id)
+            .collect();
+        assert_eq!(erased, [21]);
+        let routes: Vec<_> = state
+            .map
+            .events
+            .iter()
+            .filter(|e| e.route_index != 0)
+            .map(|e| (e.id, e.route_index))
+            .collect();
+        assert_eq!(routes, [(16, 1), (19, 1), (20, 1)]);
+        assert!(!state.hero.erased);
+        assert_eq!(state.hero.route_index, 0);
     }
 
     #[test]
