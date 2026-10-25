@@ -1,5 +1,6 @@
 //! Tile passability: the [`CollisionWorld`] interface and its map-backed implementation.
 
+use wolf_parsers::tileset::AUTOTILE_COUNT_V210;
 use wolf_parsers::tileset::passability::{
     ALL_BLOCKED, COUNTER, DOWN_BLOCKED, LEFT_BLOCKED, MATCH_LAYER_BELOW, QUARTER_TILE,
     RIGHT_BLOCKED, UP_BLOCKED,
@@ -9,6 +10,7 @@ use wolf_parsers::{WolfMap, WolfTileSet};
 use crate::contact::{HalfPoint, UNITS_PER_TILE};
 use crate::direction::Direction;
 use crate::map_info::MapGrid;
+use crate::save::MapTileset;
 
 /// Map tile IDs at or above this value are autotiles. In the WOLF RPG tile
 /// format, `id / AUTOTILE_ID_BASE` is 1 for the blank autotile chip (slot 0),
@@ -223,7 +225,40 @@ impl<'a> MapCollision<'a> {
             tiles: self.map.tiles.clone(),
             tags,
             passable,
+            tileset: self.map_tileset(),
         }
+    }
+
+    /// Whether `grid` was built from this tileset: its base chip file and
+    /// flag count are the tileset's (cheap enough to ask every tick).
+    pub fn is_tileset_of(&self, grid: &MapGrid) -> bool {
+        match &grid.tileset {
+            Some(held) => {
+                held.chip == self.tileset.base_tileset_file.as_str()
+                    && held.passability.len() == self.tileset.passability_flags.len()
+            }
+            None => self.tileset.auto_tile_files.len() != AUTOTILE_COUNT_V210,
+        }
+    }
+
+    /// The tileset's chip files and passability flags as a save holds them: the base chip
+    /// file, the 31 auto-tile files and the passability flags per tile slot. `None` for a
+    /// tileset of an older build, which lacks the 31 files.
+    fn map_tileset(&self) -> Option<MapTileset> {
+        let tileset = self.tileset;
+        (tileset.auto_tile_files.len() == AUTOTILE_COUNT_V210).then(|| MapTileset {
+            chip: tileset.base_tileset_file.as_str().to_owned(),
+            autotile_chips: tileset
+                .auto_tile_files
+                .iter()
+                .map(|file| file.as_str().to_owned())
+                .collect(),
+            passability: tileset
+                .passability_flags
+                .iter()
+                .map(|&flags| flags.cast_signed())
+                .collect(),
+        })
     }
 
     /// The tag number of the tile at `(x, y)` on `layer`.

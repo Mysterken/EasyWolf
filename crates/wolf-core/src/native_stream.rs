@@ -36,6 +36,28 @@ const TAIL_MARKER: u8 = 0x6f;
 /// The count a character writes before its integer maps (§C row 26).
 const CHARACTER_INT_MAPS: i32 = 4;
 
+/// The names of the runs of a character, shared by the reader and the
+/// builder of [`crate::native_characters`].
+pub(crate) mod names {
+    pub const C0_BA: &str = "+0xc0 +0xba";
+    pub const GETTERS: &str = "virtual getters vtbl[+8] vtbl[+4]";
+    pub const TILE: &str = "+0x44";
+    pub const OPACITY: &str = "+0x48 +0x4a";
+    pub const PATTERN: &str = "+0x4e +0x56 +0x57";
+    pub const ROUTE_7C: &str = "+0x7c route";
+    pub const ROUTE_90: &str = "+0x90 route";
+    pub const COUNTERS: &str = "+0x5c +0x5e +0x62 +0x60 +0xa4 +0xa6 +0xaa +0xab +0xac";
+    pub const VECTOR_C4: &str = "+0xc4 vector";
+    pub const A8_WORDS: &str = "+0xa8 +0xa9 +0x100 +0x104 +0x108 +0x10c +0xb0 +0x134 +0x140 +0x13c";
+    pub const STRINGS_08: &str = "+0x08 string table";
+    pub const W144_50: &str = "+0x144 +0x150 +0x158 +0x15c +0x148 +0x50";
+    pub const MAPS_1A4: &str = "+0x1a4 four integer maps";
+    pub const W78: &str = "+0x78";
+    pub const INTERPRETER: &str = "page and interpreter words";
+    pub const W11C: &str = "+0x11c first word";
+    pub const FLAG_D8: &str = "trailing flag +0xd8 … +0xf4";
+}
+
 /// A run of the stream no field of the spec names (yet): its bytes as stored,
 /// counts and lengths of the run included, and the object offsets that name it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1184,41 +1206,29 @@ impl<'a> StateReader<'a> {
         let extended = self.layout.has_extended_characters();
         let id = self.i32()?;
         let half_tile = (self.i32()?, self.i32()?);
-        let raw_c0_ba = self.raw("+0xc0 +0xba", 4 + 1)?;
-        let raw_getters = self.raw(
-            "virtual getters vtbl[+8] vtbl[+4]",
-            if extended { 8 } else { 0 },
-        )?;
-        let raw_44 = self.raw("+0x44", 4)?;
+        let raw_c0_ba = self.raw(names::C0_BA, 4 + 1)?;
+        let raw_getters = self.raw(names::GETTERS, if extended { 8 } else { 0 })?;
+        let raw_44 = self.raw(names::TILE, 4)?;
         let graphic = self.text16()?;
-        let raw_48_4a = self.raw("+0x48 +0x4a", 4)?;
+        let raw_48_4a = self.raw(names::OPACITY, 4)?;
         let direction = self.i16()?;
-        let raw_4e_56_57 = self.raw("+0x4e +0x56 +0x57", 2 + 2)?;
-        let route_7c = self.capture("+0x7c route", false, Self::move_route)?;
-        let route_90 = self.capture("+0x90 route", false, Self::move_route)?;
-        let raw_counters = self.raw(
-            "+0x5c +0x5e +0x62 +0x60 +0xa4 +0xa6 +0xaa +0xab +0xac",
-            8 + 4 + 3,
-        )?;
-        let raw_c4 = self.capture("+0xc4 vector", false, Self::skip_vec32)?;
-        let raw_a8_words = self.raw(
-            "+0xa8 +0xa9 +0x100 +0x104 +0x108 +0x10c +0xb0 +0x134 +0x140 +0x13c",
-            2 + 32,
-        )?;
+        let raw_4e_56_57 = self.raw(names::PATTERN, 2 + 2)?;
+        let route_7c = self.capture(names::ROUTE_7C, false, Self::move_route)?;
+        let route_90 = self.capture(names::ROUTE_90, false, Self::move_route)?;
+        let raw_counters = self.raw(names::COUNTERS, 8 + 4 + 3)?;
+        let raw_c4 = self.capture(names::VECTOR_C4, false, Self::skip_vec32)?;
+        let raw_a8_words = self.raw(names::A8_WORDS, 2 + 32)?;
         // The per-character string table: `i16 n` of (key, string).
-        let strings_08 = self.capture("+0x08 string table", true, |r| {
+        let strings_08 = self.capture(names::STRINGS_08, true, |r| {
             for _ in 0..r.i16()?.max(0) {
                 r.skip(4)?;
                 r.skip_text16()?;
             }
             Ok(())
         })?;
-        let raw_144_50 = self.raw(
-            "+0x144 +0x150 +0x158 +0x15c +0x148 +0x50",
-            4 + 1 + 4 + 4 + 4 + 4,
-        )?;
+        let raw_144_50 = self.raw(names::W144_50, 4 + 1 + 4 + 4 + 4 + 4)?;
         // Four integer maps of (key, value).
-        let maps_1a4 = self.capture("+0x1a4 four integer maps", false, |r| {
+        let maps_1a4 = self.capture(names::MAPS_1A4, false, |r| {
             if r.i32()? != CHARACTER_INT_MAPS {
                 return Err(StateError::Malformed);
             }
@@ -1227,24 +1237,21 @@ impl<'a> StateReader<'a> {
             }
             Ok(())
         })?;
-        let raw_78 = self.raw("+0x78", 4)?;
+        let raw_78 = self.raw(names::W78, 4)?;
         // The kind: 1 adds six words (the owning event's page and
         // interpreter position).
         let kind = self.i32()?;
-        let raw_interpreter = self.raw(
-            "page and interpreter words",
-            if kind == 1 { 6 * 4 } else { 0 },
-        )?;
-        let raw_11c = self.raw("+0x11c first word", 4)?;
+        let raw_interpreter = self.raw(names::INTERPRETER, if kind == 1 { 6 * 4 } else { 0 })?;
+        let raw_11c = self.raw(names::W11C, 4)?;
         let raw_flag_d8 = if extended {
-            self.capture("trailing flag +0xd8 … +0xf4", false, |r| {
+            self.capture(names::FLAG_D8, false, |r| {
                 if r.u8()? != 0 {
                     r.skip_words(8)?;
                 }
                 Ok(())
             })?
         } else {
-            self.raw("trailing flag +0xd8 … +0xf4", 0)?
+            self.raw(names::FLAG_D8, 0)?
         };
         Ok(Character {
             id,

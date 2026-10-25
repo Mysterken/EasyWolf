@@ -1,0 +1,496 @@
+// crates/wolf-core/src/native_characters.rs
+//! The character of a map event, built from the event's pages.
+//!
+//! A save on a map the base does not hold has no character to patch for the
+//! map's events, so each is built from the page the engine shows and the live
+//! values the engine tracks (position, facing, sheet, options, speeds,
+//! opacity). Every row not derived from the page is a constant of the event
+//! at rest, or is taken from the base and reported when it is a guess
+//! ([`BuildNotes`]).
+
+use std::sync::Arc;
+
+use wolf_parsers::RouteCommand;
+use wolf_parsers::map::{WolfEventPage, WolfMapEvent};
+use wolf_parsers::text::WolfEncoding;
+
+use crate::native_stream::{Character, Raw, RawText, names};
+use crate::save::{SavedEvent, StateLayout};
+
+/// The route header of a character no forced route has overwritten.
+const IDLE_ROUTE_HEADER: [u8; 6] = [3, 3, 3, 0, 3, 2];
+
+/// The value both virtual getters give for a map event.
+const EVENT_GETTER: i32 = -1;
+
+/// Move type 1: the custom route, the only page whose is not 0.
+const MOVE_CUSTOM: u8 = 1;
+
+/// The guess for a custom route the base does not hold (E3: 1 for
+/// the two events with one command, 2 for the one with five).
+const CUSTOM_ROUTE_GUESS: i16 = 1;
+
+/// What of one page of a map event a character holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageRecord {
+    /// The tileset tile drawn, `-1` for a character sheet or nothing.
+    pub tile_id: i32,
+    pub opacity: u8,
+    pub render_mode: u8,
+    pub direction: u8,
+    pub frame: u8,
+    /// Animation frequency, move speed, move frequency.
+    pub settings: [u8; 3],
+    pub move_type: u8,
+    pub flags: u8,
+    pub route_flags: u8,
+    pub shadow_graphic: u8,
+    pub route: Vec<RouteCommand>,
+}
+
+impl From<&WolfEventPage> for PageRecord {
+    fn from(page: &WolfEventPage) -> Self {
+        Self {
+            tile_id: page.graphic_tile_id,
+            opacity: page.opacity,
+            render_mode: page.render_mode,
+            direction: page.direction,
+            frame: page.frame,
+            settings: page.movement_settings,
+            move_type: page.move_type,
+            flags: page.flags,
+            route_flags: page.route_flags,
+            shadow_graphic: page.shadow_graphic,
+            route: page.route.clone(),
+        }
+    }
+}
+
+/// The pages of one map event.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EventRecord {
+    pub id: u32,
+    /// The event's name in the map file, which the event tail repeats.
+    pub name: String,
+    pub pages: Vec<PageRecord>,
+}
+
+/// The pages of every event of the map shown, in map order; shared, so that
+/// the snapshot of a running game does not copy them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MapEventPages(pub Arc<Vec<EventRecord>>);
+
+impl MapEventPages {
+    pub fn of_events(events: &[WolfMapEvent]) -> Self {
+        Self(Arc::new(
+            events
+                .iter()
+                .map(|event| EventRecord {
+                    id: event.id,
+                    name: event.name.as_str().to_owned(),
+                    pages: event.pages.iter().map(PageRecord::from).collect(),
+                })
+                .collect(),
+        ))
+    }
+
+    pub fn event(&self, id: u32) -> Option<&EventRecord> {
+        self.0.iter().find(|event| event.id == id)
+    }
+}
+
+/// The values of a map event the engine tracks, which a command may change
+/// from the page's: they replace the page's in the character.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LiveEvent {
+    /// The page shown, `None` when no page's conditions hold.
+    pub page: Option<usize>,
+    /// Option bits ([`wolf_parsers::map::page_options`]).
+    pub options: u8,
+    pub animation_frequency: u8,
+    pub move_speed: u8,
+    pub move_frequency: u8,
+    pub opacity: u8,
+    /// The sheet column drawn at rest.
+    pub pattern: u8,
+    /// Height off the ground.
+    pub height: i32,
+    /// Erased by command 173.
+    pub erased: bool,
+}
+
+impl LiveEvent {
+    /// An event that shows `page` as it starts: nothing changed from the
+    /// page's own values.
+    pub fn of_page(index: Option<usize>, page: Option<&PageRecord>) -> Self {
+        Self {
+            page: index,
+            options: page.map_or(0, |p| p.flags),
+            animation_frequency: page.map_or(DEFAULT_SETTING, |p| p.settings[0]),
+            move_speed: page.map_or(DEFAULT_SETTING, |p| p.settings[1]),
+            move_frequency: page.map_or(DEFAULT_SETTING, |p| p.settings[2]),
+            opacity: page.map_or(u8::MAX, |p| p.opacity),
+            pattern: page.map_or(0, |p| p.frame),
+            height: 0,
+            erased: false,
+        }
+    }
+}
+
+/// An animation frequency, move speed or move frequency of 3: "Standard".
+const DEFAULT_SETTING: u8 = 3;
+
+/// What a character with no page shown holds where a page would give a
+/// value, as the one such event of the Sample and v3 saves stores it (Sample
+/// event 9, "Cook (Bakery)", whose only page needs `V[0] == 1`); the spec took
+/// those for run-time overrides. They cover the option bits, the route flags,
+/// four counters, two flags, the start direction and pattern, and the current
+/// pattern.
+mod no_page {
+    pub const OPTIONS: u8 = 3;
+    pub const ROUTE_FLAGS: u8 = 2;
+    pub const COUNTERS: [i16; 4] = [0, 3, 6, 2];
+    pub const A8_FLAGS: [u8; 2] = [1, 0];
+    pub const START: i32 = (2 << 16) | 1;
+    pub const PATTERN: i16 = 1;
+    pub const MARK_57: u8 = 1;
+}
+
+/// What the builder had to assume, for the caller to report.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BuildNotes {
+    /// Events with no page shown: built as an empty character.
+    pub without_page: Vec<i32>,
+    /// Events with a custom route whose is a guess (E3).
+    pub guessed_a4: Vec<i32>,
+}
+
+/// The context a character is built in. `base` of [`Self::map_event`] is the
+/// character of the same event on the same map in the stream written over, if
+/// there is one.
+pub struct CharacterBuild<'a> {
+    pub layout: StateLayout,
+    pub encoding: WolfEncoding,
+    /// The base's hero, whose trailing flag block every character of a save
+    /// shares (absent in the `0x9B` layout).
+    pub flag_block: &'a Raw,
+}
+
+impl CharacterBuild<'_> {
+    /// The character of map event `saved` of `record`: the page `live` picks,
+    /// the engine's values over it.
+    pub fn map_event(
+        &self,
+        record: &EventRecord,
+        saved: &SavedEvent,
+        live: &LiveEvent,
+        base: Option<&Character>,
+        notes: &mut BuildNotes,
+    ) -> Character {
+        let page = live.page.and_then(|index| record.pages.get(index));
+        let extended = self.layout.has_extended_characters();
+        let text = |s: &str| RawText::from_text(s, self.encoding);
+        // The values a page gives, or the ones of a character with none.
+        let (move_type, route_flags, options, settings, opacity, pattern, start) = match page {
+            Some(p) => (
+                p.move_type,
+                p.route_flags,
+                live.options,
+                [
+                    live.animation_frequency,
+                    live.move_speed,
+                    live.move_frequency,
+                ],
+                live.opacity,
+                i16::from(live.pattern),
+                (i32::from(p.direction) << 16) | i32::from(p.frame),
+            ),
+            None => {
+                notes.without_page.push(saved.id);
+                (
+                    0,
+                    no_page::ROUTE_FLAGS,
+                    no_page::OPTIONS,
+                    [DEFAULT_SETTING; 3],
+                    u8::MAX,
+                    no_page::PATTERN,
+                    no_page::START,
+                )
+            }
+        };
+        let a4 = a4(saved.id, move_type, base, notes);
+
+        let mut c0_ba = Vec::new();
+        c0_ba.extend(live.height.to_le_bytes());
+        c0_ba.push(u8::from(live.erased));
+
+        let mut getters = Vec::new();
+        if extended {
+            getters.extend(EVENT_GETTER.to_le_bytes());
+            getters.extend(EVENT_GETTER.to_le_bytes());
+        }
+
+        let mut opacity_bytes = Vec::new();
+        opacity_bytes.extend(i16::from(opacity).to_le_bytes());
+        opacity_bytes.extend(i16::from(page.map_or(0, |p| p.render_mode)).to_le_bytes());
+
+        let mut pattern_bytes = Vec::new();
+        pattern_bytes.extend(pattern.to_le_bytes());
+        pattern_bytes.extend([0, if page.is_some() { 0 } else { no_page::MARK_57 }]);
+
+        let mut route = Vec::new();
+        route.extend(settings);
+        route.extend([move_type, options, route_flags]);
+        let commands = page.map_or(&[][..], |p| &p.route);
+        route.extend(
+            i32::try_from(commands.len())
+                .unwrap_or(i32::MAX)
+                .to_le_bytes(),
+        );
+        for command in commands {
+            route.push(command.id);
+            route.push(u8::try_from(command.args.len()).unwrap_or(u8::MAX));
+            for arg in &command.args {
+                route.extend(arg.to_le_bytes());
+            }
+            // The string argument of a route command: a NUL, as the map
+            // file's terminator (`01 00`).
+            route.extend([1, 0]);
+        }
+
+        let mut idle = IDLE_ROUTE_HEADER.to_vec();
+        idle.extend(0i32.to_le_bytes());
+
+        let [speed, frequency, animation] = if page.is_some() {
+            [settings[1], settings[2], settings[0]].map(i16::from)
+        } else {
+            let [_, speed, frequency, animation] = no_page::COUNTERS;
+            [speed, frequency, animation]
+        };
+        let mut counters = Vec::new();
+        counters.extend(i16::from(move_type).to_le_bytes());
+        counters.extend(speed.to_le_bytes());
+        counters.extend(frequency.to_le_bytes());
+        counters.extend(animation.to_le_bytes());
+        counters.extend(a4.to_le_bytes());
+        counters.extend([0; 2]);
+        // option bits 2 (fixed direction, seen in three
+        // events), 3 and 4 (pass-through, above characters: no event of the
+        // corpus has them).
+        counters.extend((2..=4).map(|bit| (options >> bit) & 1));
+
+        let flags = if page.is_some() {
+            [options & 1, (options >> 1) & 1]
+        } else {
+            no_page::A8_FLAGS
+        };
+        let mut a8 = flags.to_vec();
+        // The record's next fields
+        for word in [0i32, 0, 0, 0, 1, 0, 0, 0] {
+            a8.extend(word.to_le_bytes());
+        }
+
+        let mut w144 = Vec::new();
+        w144.extend(0i32.to_le_bytes());
+        w144.push(0);
+        w144.extend([0u8; 12]);
+        w144.extend(start.to_le_bytes());
+
+        let mut maps = Vec::new();
+        maps.extend(4i32.to_le_bytes());
+        maps.extend([0u8; 16]);
+
+        // The per-character string table: one string, the sheet, under key
+        // 0 while a page is shown.
+        let mut strings = Vec::new();
+        if page.is_some() {
+            let sheet = text(&saved.graphic);
+            strings.extend(1i16.to_le_bytes());
+            strings.extend(0u32.to_le_bytes());
+            strings.extend(
+                u16::try_from(sheet.0.len())
+                    .unwrap_or(u16::MAX)
+                    .to_le_bytes(),
+            );
+            strings.extend(&sheet.0);
+        } else {
+            strings.extend(0i16.to_le_bytes());
+        }
+
+        Character {
+            id: saved.id,
+            half_tile: saved.position,
+            raw_c0_ba: raw(names::C0_BA, c0_ba),
+            raw_getters: raw(names::GETTERS, getters),
+            raw_44: raw(
+                names::TILE,
+                page.map_or(-1, |p| p.tile_id).to_le_bytes().to_vec(),
+            ),
+            graphic: text(&saved.graphic),
+            raw_48_4a: raw(names::OPACITY, opacity_bytes),
+            direction: i16::from(saved.direction),
+            raw_4e_56_57: raw(names::PATTERN, pattern_bytes),
+            route_7c: raw(names::ROUTE_7C, route),
+            route_90: raw(names::ROUTE_90, idle),
+            raw_counters: raw(names::COUNTERS, counters),
+            raw_c4: raw(names::VECTOR_C4, vec![0; 4]),
+            raw_a8_words: raw(names::A8_WORDS, a8),
+            strings_08: Raw {
+                name: names::STRINGS_08,
+                bytes: strings,
+                text: true,
+            },
+            raw_144_50: raw(names::W144_50, w144),
+            maps_1a4: raw(names::MAPS_1A4, maps),
+            raw_78: raw(names::W78, vec![0; 4]),
+            kind: 0,
+            raw_interpreter: raw(names::INTERPRETER, Vec::new()),
+            raw_11c: raw(
+                names::W11C,
+                i32::from(page.map_or(0, |p| p.shadow_graphic))
+                    .to_le_bytes()
+                    .to_vec(),
+            ),
+            raw_flag_d8: if extended {
+                self.flag_block.clone()
+            } else {
+                raw(names::FLAG_D8, Vec::new())
+            },
+        }
+    }
+}
+
+/// 0 unless the page moves along its custom route, then the value
+/// of the base's character of the same event, else a guess that is reported.
+fn a4(id: i32, move_type: u8, base: Option<&Character>, notes: &mut BuildNotes) -> i16 {
+    if move_type != MOVE_CUSTOM {
+        return 0;
+    }
+    let stored = base.and_then(|base| {
+        let bytes = base.raw_counters.bytes.get(8..10)?;
+        Some(i16::from_le_bytes([bytes[0], bytes[1]]))
+    });
+    stored.unwrap_or_else(|| {
+        notes.guessed_a4.push(id);
+        CUSTOM_ROUTE_GUESS
+    })
+}
+
+fn raw(name: &'static str, bytes: Vec<u8>) -> Raw {
+    Raw {
+        name,
+        bytes,
+        text: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn page() -> PageRecord {
+        PageRecord {
+            tile_id: -1,
+            opacity: 255,
+            render_mode: 0,
+            direction: 2,
+            frame: 1,
+            settings: [3, 4, 5],
+            move_type: MOVE_CUSTOM,
+            flags: 0x27,
+            route_flags: 3,
+            shadow_graphic: 1,
+            route: vec![RouteCommand {
+                id: 7,
+                args: vec![-2, 9],
+            }],
+        }
+    }
+
+    fn saved() -> SavedEvent {
+        SavedEvent {
+            id: 4,
+            position: (11, 13),
+            graphic: "CharaChip/A.png".to_owned(),
+            direction: 6,
+            live: None,
+        }
+    }
+
+    fn build(layout: StateLayout, page: Option<PageRecord>) -> (Character, BuildNotes) {
+        let record = EventRecord {
+            id: 4,
+            name: "Name".to_owned(),
+            pages: page.into_iter().collect(),
+        };
+        let flag = raw(names::FLAG_D8, vec![1; 33]);
+        let builder = CharacterBuild {
+            layout,
+            encoding: WolfEncoding::Utf8,
+            flag_block: &flag,
+        };
+        let live = LiveEvent::of_page(Some(0), record.pages.first());
+        let mut notes = BuildNotes::default();
+        let character = builder.map_event(&record, &saved(), &live, None, &mut notes);
+        (character, notes)
+    }
+
+    #[test]
+    fn a_page_gives_its_rows_to_the_character() {
+        let (c, notes) = build(StateLayout::Sample, Some(page()));
+        assert_eq!((c.id, c.half_tile, c.direction), (4, (11, 13), 6));
+        assert_eq!(c.raw_44.bytes, (-1i32).to_le_bytes());
+        // Animation frequency, move speed, move frequency, move type, flags,
+        // route flags, then one command: id, two arguments, the NUL string.
+        assert_eq!(
+            c.route_7c.bytes,
+            [
+                3, 4, 5, 1, 0x27, 3, 1, 0, 0, 0, 7, 2, 0xFE, 0xFF, 0xFF, 0xFF, 9, 0, 0, 0, 1, 0
+            ]
+        );
+        // then (the guess), from
+        // the option bits 2, 3, 4.
+        assert_eq!(
+            c.raw_counters.bytes,
+            [1, 0, 4, 0, 5, 0, 3, 0, 1, 0, 0, 0, 1, 0, 0]
+        );
+        assert_eq!(notes.guessed_a4, [4]);
+        //from the option bits 0 and 1.
+        assert_eq!(&c.raw_a8_words.bytes[..2], [1, 1]);
+        // direction in the high half, pattern in the low.
+        assert_eq!(&c.raw_144_50.bytes[17..], (2i32 << 16 | 1).to_le_bytes());
+        assert_eq!(c.raw_11c.bytes, 1i32.to_le_bytes());
+        // The sheet under key 0 of the string table.
+        assert_eq!(&c.strings_08.bytes[..8], [1, 0, 0, 0, 0, 0, 16, 0]);
+        assert_eq!(c.raw_flag_d8.bytes, [1; 33]);
+        assert_eq!(c.raw_getters.bytes.len(), 8);
+    }
+
+    #[test]
+    fn the_mayoroba_layout_has_no_getters_and_no_flag_block() {
+        let (c, _) = build(StateLayout::a Wolf game, Some(page()));
+        assert!(c.raw_getters.bytes.is_empty());
+        assert!(c.raw_flag_d8.bytes.is_empty());
+    }
+
+    #[test]
+    fn a_character_with_no_page_is_the_one_cook_of_the_sample_saves() {
+        let (c, notes) = build(StateLayout::Sample, None);
+        assert_eq!(notes.without_page, [4]);
+        assert_eq!(&c.route_7c.bytes[..6], [3, 3, 3, 0, 3, 2]);
+        assert_eq!(c.raw_4e_56_57.bytes, [1, 0, 0, 1]);
+        assert_eq!(c.strings_08.bytes, [0, 0]);
+    }
+
+    #[test]
+    fn a4_follows_the_base_for_a_custom_route_and_is_zero_otherwise() {
+        let mut notes = BuildNotes::default();
+        assert_eq!(a4(1, 0, None, &mut notes), 0);
+        let (mut base, _) = build(StateLayout::Sample, Some(page()));
+        base.raw_counters.bytes[8..10].copy_from_slice(&2i16.to_le_bytes());
+        assert_eq!(a4(1, MOVE_CUSTOM, Some(&base), &mut notes), 2);
+        assert!(notes.guessed_a4.is_empty());
+        assert_eq!(a4(1, MOVE_CUSTOM, None, &mut notes), CUSTOM_ROUTE_GUESS);
+        assert_eq!(notes.guessed_a4, [1]);
+    }
+}

@@ -506,3 +506,96 @@ fn an_engine_value_changed_changes_only_its_field() {
         );
     }
 }
+
+/// E2c: a bank's length is a constant of the game. A number beyond a bank,
+/// or in a bank the base lacks, is not written (the bank keeps the base's
+/// length) and the write reports it.
+#[test]
+fn a_number_beyond_a_bank_is_not_written_and_is_reported() {
+    let slots = slots();
+    let mut layouts = std::collections::BTreeSet::new();
+    for slot in &slots {
+        // One save per layout is enough.
+        if !layouts.insert(format!("{:?}", slot.layout)) {
+            continue;
+        }
+        let base = stream_of(&slot.bytes, slot.encoding);
+        let lengths: Vec<usize> = base.variables.banks.iter().map(Vec::len).collect();
+        let (memory, saves) = saves_with(slot);
+        let mut data = saves.load(1, DEFAULT_SAVE_PATH).expect("the slot loads");
+        let beyond = u32::try_from(lengths[0]).unwrap();
+        let lacking = u32::try_from(lengths.len()).unwrap() * 100_000 + 1;
+        data.variables.globals.insert(beyond, 7);
+        data.variables.globals.insert(lacking, 9);
+        // A zero beyond the end is what the bank reads anyway.
+        data.variables.globals.insert(beyond + 1, 0);
+        let (outcome, report) = saves.write_save_reported(2, DEFAULT_SAVE_PATH, &data);
+        assert_eq!(outcome, SaveWrite::Native, "{}", slot.name);
+        let written = stream_of(&memory.file("Save/SaveData02.sav").unwrap(), slot.encoding);
+        assert_eq!(
+            written
+                .variables
+                .banks
+                .iter()
+                .map(Vec::len)
+                .collect::<Vec<_>>(),
+            lengths,
+            "{}: the banks' lengths",
+            slot.name
+        );
+        assert!(
+            !base
+                .differences(&written)
+                .contains(&"variables: banks".to_owned()),
+            "{}: the lost numbers changed a bank",
+            slot.name
+        );
+        assert_eq!(
+            report.unwritten,
+            [
+                wolf_core::native_patch::UnwrittenNumber {
+                    number: beyond,
+                    bank_length: Some(lengths[0]),
+                },
+                wolf_core::native_patch::UnwrittenNumber {
+                    number: lacking,
+                    bank_length: None,
+                },
+            ],
+            "{}",
+            slot.name
+        );
+        let named = report.differences();
+        assert_eq!(named.len(), 2, "{named:?}");
+        assert!(named[0].contains(&format!("V[{beyond}] is beyond bank 0")));
+        assert!(
+            named[1].contains("bank 10, which the base lacks"),
+            "{named:?}"
+        );
+    }
+    if layouts.is_empty() {
+        eprintln!("skipped: no saves under {}", targets().display());
+    }
+}
+
+/// The case E2b found: V[200] on the Sample Game, whose bank 0 has 18 entries,
+/// made the writer grow the bank to 201.
+#[test]
+fn v_200_on_the_sample_game_leaves_bank_0_at_18_entries() {
+    let slots = slots();
+    let Some(slot) = slots.iter().find(|slot| slot.layout == StateLayout::Sample) else {
+        return;
+    };
+    let (memory, saves) = saves_with(slot);
+    let mut data = saves.load(1, DEFAULT_SAVE_PATH).expect("the slot loads");
+    data.variables.globals.insert(200, 5);
+    let (outcome, report) = saves.write_save_reported(2, DEFAULT_SAVE_PATH, &data);
+    assert_eq!(outcome, SaveWrite::Native);
+    let written = stream_of(&memory.file("Save/SaveData02.sav").unwrap(), slot.encoding);
+    let lengths: Vec<_> = written.variables.banks.iter().map(Vec::len).collect();
+    assert_eq!(lengths, [18, 4, 5, 4, 1, 1, 1, 1, 1, 10]);
+    assert_eq!(
+        report.differences(),
+        ["variables: V[200] is beyond bank 0 (18 entries)"]
+    );
+}

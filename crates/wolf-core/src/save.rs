@@ -27,7 +27,7 @@
 //!   not change the running game's variable 24; loading one (220) brings
 //!   the save's 1 along.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fmt;
 use std::rc::Rc;
@@ -39,7 +39,8 @@ use wolf_parsers::save_cipher::{
 use wolf_parsers::text::{WolfEncoding, WolfString, decode_shift_jis, encode_shift_jis};
 use wolf_parsers::{DbRawDataRow, DbTypeDat, DbValueIndex};
 
-use crate::native_patch::PatchRefusal;
+use crate::native_characters::{LiveEvent, MapEventPages};
+use crate::native_patch::{PatchRefusal, PatchReport};
 use crate::native_stream::{Character, NativeStream, Picture, StateReader};
 use crate::party::{PARTY_SLOTS, Party};
 use crate::picture::{Corners, PictureLook, PictureSource, RestoredPicture};
@@ -104,6 +105,8 @@ pub struct Saves {
     entropy: Option<SaveEntropy>,
     /// How many bytes the default source gave.
     drawn: Rc<Cell<u64>>,
+    /// What the last write did, for a tool or a test to read.
+    last: Rc<RefCell<Option<(SaveWrite, PatchReport)>>>,
 }
 
 /// A source of random bytes for the container of a native save.
@@ -139,8 +142,12 @@ pub enum NativeSkip {
 /// What [`Saves::write_save`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SaveWrite {
-    /// A Game.exe save, written over a base.
+    /// A Game.exe save, written over a base of the same map and map events.
     Native,
+    /// A Game.exe save whose map record was rebuilt from the engine's map
+    /// (tiles, tileset, characters from the event pages): the base was on
+    /// another map or had other events.
+    NativeRebuilt,
     /// The engine's snapshot, for the reason given.
     Snapshot(NativeSkip),
     /// The host could not write, or the slot is negative.
@@ -157,6 +164,7 @@ impl Saves {
             native_magic: None,
             entropy: None,
             drawn: Rc::default(),
+            last: Rc::default(),
         }
     }
 
@@ -215,31 +223,68 @@ impl Saves {
     /// was loaded from, else the newest of the save folder. Without one the
     /// snapshot is written.
     pub fn write_save(&self, slot: i32, path: &str, data: &SaveData) -> SaveWrite {
+        self.write_save_reported(slot, path, data).0
+    }
+
+    /// [`Self::write_save`], with what the native writer lost or guessed
+    /// (empty for a snapshot).
+    pub fn write_save_reported(
+        &self,
+        slot: i32,
+        path: &str,
+        data: &SaveData,
+    ) -> (SaveWrite, PatchReport) {
+        let result = self.write_reported(slot, path, data);
+        *self.last.borrow_mut() = Some(result.clone());
+        result
+    }
+
+    /// What the last [`Self::write_save`] did, with what it lost or guessed.
+    pub fn last_write(&self) -> Option<(SaveWrite, PatchReport)> {
+        self.last.borrow().clone()
+    }
+
+    fn write_reported(&self, slot: i32, path: &str, data: &SaveData) -> (SaveWrite, PatchReport) {
         let (Some(file), Some(files)) = (save_file_name(slot, path), self.files.as_ref()) else {
-            return SaveWrite::Failed;
+            return (SaveWrite::Failed, PatchReport::default());
         };
         let mut data = data.clone();
         data.variables.system.insert(SYSTEM_SAVE_READ_CHECK, 1);
-        let (bytes, written) = match self.native_bytes(path, &data) {
-            Ok(bytes) => (bytes, SaveWrite::Native),
-            Err(skip) => (data.to_bytes(), SaveWrite::Snapshot(skip)),
+        let (bytes, written, report) = match self.native_bytes(path, &data) {
+            Ok((bytes, report)) => {
+                let written = if report.rebuilt_map {
+                    SaveWrite::NativeRebuilt
+                } else {
+                    SaveWrite::Native
+                };
+                (bytes, written, report)
+            }
+            Err(skip) => (
+                data.to_bytes(),
+                SaveWrite::Snapshot(skip),
+                PatchReport::default(),
+            ),
         };
         if files.write(&file, &bytes) {
-            written
+            (written, report)
         } else {
-            SaveWrite::Failed
+            (SaveWrite::Failed, report)
         }
     }
 
     /// The Game.exe save holding `data`, written over a base.
-    fn native_bytes(&self, path: &str, data: &SaveData) -> Result<Vec<u8>, NativeSkip> {
+    fn native_bytes(
+        &self,
+        path: &str,
+        data: &SaveData,
+    ) -> Result<(Vec<u8>, PatchReport), NativeSkip> {
         let magic = self.native_magic.ok_or(NativeSkip::UnknownBuild)?;
         if data.camera.is_none() {
             return Err(NativeSkip::NoGameState);
         }
         let base = self.base(path, magic, data)?;
         let mut stream = base.native_stream().map_err(|_| NativeSkip::NoBase)?;
-        stream
+        let report = stream
             .patch(data, self.encoding)
             .map_err(|refusal| match refusal {
                 PatchRefusal::Map { .. } => NativeSkip::Map,
@@ -255,9 +300,10 @@ impl Saves {
                 byte14: self.random(),
             },
         };
-        Ok(NativeSave::new(base.header.clone(), stream.write(), keys)
+        let bytes = NativeSave::new(base.header.clone(), stream.write(), keys)
             .with_container(container)
-            .to_bytes())
+            .to_bytes();
+        Ok((bytes, report))
     }
 
     /// The Game.exe save to write over: the one the game was loaded from, else
@@ -501,9 +547,27 @@ pub struct SaveData {
     /// them); `None` leaves the base's, as a load, which does not restore
     /// tile changes, gives.
     pub tiles: Option<MapTiles>,
+    /// The chip names and passability flags of the map's tileset, which a native
+    /// write onto a base of another map needs; `None` leaves the base's.
+    pub tileset: Option<MapTileset>,
+    /// The pages of the map's events, from which the characters of a map the
+    /// base does not hold are built.
+    pub event_pages: MapEventPages,
     /// The Game.exe save this game was loaded from, which a native write
     /// starts from.
     pub native_base: NativeBase,
+}
+
+/// The tileset of a map as the state stream holds it (§B rows 5 and 6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MapTileset {
+    /// The base chip file (`MapChip/…png`).
+    pub chip: String,
+    /// The 31 auto-tile chip files.
+    pub autotile_chips: Vec<String>,
+    /// The passability flags of each tile slot (`WolfTileSet::passability_flags`):
+    /// the "tag table" of the spec holds these, not the tag numbers.
+    pub passability: Vec<i32>,
 }
 
 /// The tiles of a map in the order of the state stream: layer, then column,
@@ -558,6 +622,10 @@ pub struct SavedEvent {
     pub graphic: String,
     /// Its facing, numpad 1..9; 0 when the save holds no such facing.
     pub direction: u8,
+    /// What the engine tracks of it beside the above (the page shown, the
+    /// options, speeds and opacity a command may have changed); `None` for
+    /// an event read from a Game.exe save.
+    pub live: Option<LiveEvent>,
 }
 
 /// The container a [`NativeSave`] was read from and is written back to.
@@ -1519,6 +1587,7 @@ impl SaveData {
                 position: event.half_tile,
                 graphic: event.graphic.clone(),
                 direction: numpad(event.direction),
+                live: None,
             })
             .collect();
     }
@@ -1579,6 +1648,8 @@ impl SaveData {
             pictures: None,
             camera: None,
             tiles: None,
+            tileset: None,
+            event_pages: MapEventPages::default(),
             native_base: NativeBase::default(),
         })
     }
@@ -3122,12 +3193,14 @@ mod state_tests {
                     position: (21, 33),
                     graphic: "CharaChip/Npc.png".to_owned(),
                     direction: 8,
+                    live: None,
                 },
                 SavedEvent {
                     id: 0,
                     position: (10, 12),
                     graphic: String::new(),
                     direction: 4,
+                    live: None,
                 },
             ]
         );
