@@ -160,7 +160,7 @@ const checks = {
     await page.waitForTimeout(300);
     const want = cps[5];
     assert((await page.textContent('#vTitle')).trim() === want.name, 'title is not ' + want.name);
-    const engine = await page.getAttribute('#stageWrap img[data-layer="engine"]', 'src');
+    const engine = await page.getAttribute('#stageWrap .stage > .cell img[data-layer="engine"]', 'src');
     assert(engine && decodeURIComponent(engine).includes(refPath(want.engine_rel)), 'engine frame is ' + engine);
   },
 
@@ -304,7 +304,7 @@ const checks = {
     await settle(page);
     await page.keyboard.press('m');
     await page.waitForTimeout(150);
-    const mask = page.locator('#stageWrap img[data-layer="mask"]');
+    const mask = page.locator('#stageWrap .stage > img[data-layer="mask"]');
     assert(await mask.isVisible(), 'mask not shown');
     const requested = urls.filter((u) => decodeURIComponent(u).includes(refPath(c.mask_rel)));
     assert(requested.length === 1, 'mask requested ' + requested.length + ' times');
@@ -337,9 +337,116 @@ const checks = {
     await settle(page);
     await page.keyboard.press('4');
     await page.waitForTimeout(150);
-    assert(await page.locator('#stageWrap img[data-layer="diff"]').isVisible(), 'diff image not shown');
+    assert(await page.locator('#stageWrap .stage > img[data-layer="diff"]').isVisible(), 'diff image not shown');
     assert(!(await page.locator('#clustersControl').isVisible()), 'clusters control shown');
     assert(!(await page.locator('#maskControl').isVisible()), 'mask control shown');
+  },
+
+  async 'wipe-keys'({ page, open }) {
+    await open('#sample/c/05_main_menu');
+    await settle(page);
+    const handle = page.locator('#stageWrap .handle');
+    const now = async () => Number(await handle.getAttribute('aria-valuenow'));
+    await handle.focus();
+    await page.keyboard.press('Home');
+    assert(await now() === 0, 'Home: ' + await now());
+    await page.keyboard.press('End');
+    assert(await now() === 100, 'End: ' + await now());
+    await page.keyboard.press('Shift+ArrowLeft');
+    assert(await now() === 90, 'Shift+ArrowLeft: ' + await now());
+    await page.keyboard.press('ArrowLeft');
+    assert(await now() === 88, 'ArrowLeft: ' + await now());
+    await handle.dblclick();
+    // pointer moves land on the next animation frame
+    await page.waitForFunction(() => document.querySelector('#stageWrap .handle').getAttribute('aria-valuenow') === '50', null, { timeout: 1000 })
+      .catch(() => {});
+    assert(await now() === 50, 'double-click: ' + await now());
+  },
+
+  async 'wipe-follow'({ page, open }) {
+    await open('#sample/c/05_main_menu');
+    await settle(page);
+    await page.keyboard.press('f');
+    const r = await page.locator('#stageWrap .stage > .cell.engine').boundingBox();
+    await page.mouse.move(r.x + r.width * 0.25, r.y + r.height / 2);
+    await page.waitForTimeout(100);
+    const now = Number(await page.getAttribute('#stageWrap .handle', 'aria-valuenow'));
+    assert(Math.abs(now - 25) <= 1, 'follow: ' + now);
+  },
+
+  async 'wipe-orientation'({ page, open }) {
+    await open('#sample/c/05_main_menu');
+    await settle(page);
+    await page.keyboard.press('o');
+    await page.waitForTimeout(100);
+    assert(await page.locator('#stageWrap .stage.wipe-h').count() === 1, 'no wipe-h class');
+    const clip = await page.locator('#stageWrap .stage > .cell.native').evaluate((n) => getComputedStyle(n).clipPath);
+    assert(/^inset\(50%( 0(px)?){1,3}\)$/.test(clip), 'clip-path ' + clip);
+  },
+
+  async 'wipe-labels-fade'({ page, open }) {
+    await open('#sample/c/05_main_menu');
+    await settle(page);
+    const opacity = (sel) => page.locator(sel).evaluate((n) => Number(getComputedStyle(n).opacity));
+    assert(await opacity('#stageWrap .stage > .cell.engine .tag') === 1, 'engine tag faded at 50');
+    assert(await opacity('#stageWrap .stage > .cell.native .tag') === 1, 'native tag faded at 50');
+    await page.locator('#stageWrap .handle').focus();
+    await page.keyboard.press('Home');
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('ArrowRight');
+    await page.waitForTimeout(400);
+    assert(await opacity('#stageWrap .stage > .cell.engine .tag') < 0.5, 'engine tag not faded at 4');
+  },
+
+  blink: {
+    async run({ page, open }) {
+      const shownTag = () => page.evaluate(() => [...document.querySelectorAll('#stageWrap .stage > .cell .tag')]
+        .filter((n) => getComputedStyle(n).display !== 'none' && getComputedStyle(n.parentElement).visibility !== 'hidden')
+        .map((n) => n.textContent).join(','));
+      await open('#sample/c/05_main_menu');
+      await settle(page);
+      await page.keyboard.press('5');
+      await page.waitForTimeout(50);
+      if (await page.isChecked('#blinkAuto')) await page.click('#blinkAuto');
+      await page.evaluate(() => document.activeElement.blur());
+      const first = await shownTag();
+      await page.keyboard.press('Space');
+      await page.waitForTimeout(50);
+      const second = await shownTag();
+      assert(new Set([first, second]).size === 2 && [first, second].every((s) => ['EASYWolf', 'Game.exe'].includes(s)), `tags ${first} / ${second}`);
+      await page.click('#blinkAuto');
+      const a = await shownTag();
+      await page.waitForFunction((before) => {
+        const shown = [...document.querySelectorAll('#stageWrap .stage > .cell .tag')]
+          .filter((n) => getComputedStyle(n).display !== 'none' && getComputedStyle(n.parentElement).visibility !== 'hidden')
+          .map((n) => n.textContent).join(',');
+        return shown !== before;
+      }, a, { timeout: 600 });
+    },
+  },
+
+  'blink-reduced-motion': {
+    context: { reducedMotion: 'reduce' },
+    async run({ page, open }) {
+      await open('#sample/c/05_main_menu');
+      await settle(page);
+      await page.keyboard.press('5');
+      await page.waitForTimeout(50);
+      assert(!(await page.isChecked('#blinkAuto')), 'Auto is on under reduced motion');
+    },
+  },
+
+  async loupe({ page, open }) {
+    await open('#sample/c/05_main_menu');
+    await settle(page);
+    await page.keyboard.press('l');
+    const r = await page.locator('#stageWrap .stage > .cell.engine').boundingBox();
+    await page.mouse.move(r.x + 100, r.y + 80);
+    await page.waitForTimeout(100);
+    const loupe = page.locator('#stageWrap .loupe');
+    const box = await loupe.boundingBox();
+    assert(box && Math.abs(box.width - 160) < 2 && Math.abs(box.height - 160) < 2, 'loupe size ' + JSON.stringify(box));
+    assert(Math.abs(box.x + 80 - (r.x + 100)) < 2 && Math.abs(box.y + 80 - (r.y + 80)) < 2, 'loupe not centred on the pointer');
   },
 
   async 'file-protocol'({ page }) {
