@@ -724,13 +724,21 @@ impl VariableBlock {
     }
 }
 
-/// The word of `raw_effects_50` that holds the order the pictures were shown
-/// in.
+/// The word of `raw_effects_50`. Game.exe fills it with the
+/// 0-based bytecode command line of the event that showed the picture, the
+/// last word of its debug caller tuple (map, map event, common event, line); the draw order ignores it, which
+/// sorts by `(z_order, id)` only.
+///
+/// The engine does not record the caller, so it keeps the picture's rank
+/// among the pictures shown here, which is all a load needs to restore the
+/// relative order the pictures were shown in.
 const SHOW_ORDER_WORD: usize = 17;
 
 impl Picture {
-    /// The order the picture was shown in among the pictures of the save (0
-    /// for the first shown),; `None` when the effect run is short.
+    /// The word, which this engine stores as the rank the picture
+    /// was shown at among the pictures of the save (0 for the first shown);
+    /// Game.exe's own value is a caller line number, debug metadata only (see
+    /// [`SHOW_ORDER_WORD`]). `None` when the effect run is short.
     pub fn show_order(&self) -> Option<i32> {
         let at = SHOW_ORDER_WORD * 4;
         let word = self.raw_effects_50.bytes.get(at..at + 4)?;

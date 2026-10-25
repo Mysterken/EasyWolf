@@ -740,6 +740,7 @@ mod tests {
         assert_eq!(owner_template(StateLayout::a Wolf game), None);
     }
 
+    /// Word 17 is, the caller line slot that holds the rank here.
     #[test]
     fn the_show_order_is_word_17_of_the_effect_run() {
         let mut picture = owner_template(StateLayout::Sample).unwrap();
