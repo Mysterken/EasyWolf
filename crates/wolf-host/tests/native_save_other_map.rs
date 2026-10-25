@@ -244,7 +244,7 @@ fn check_engine_fields(run: &Run, other: u32) {
 
     // §D: the play time (system variable 29, seconds) and the music.
     let seconds = host.events.world.variables.system_var(29);
-    assert_eq!(state.play_frames / 60, seconds);
+    assert_eq!(state.play_seconds, seconds);
 
     // §E: the variable block is the engine's, to the length of the base's banks.
     let (variables, commons) = save.parse_variables().expect("the variable block");

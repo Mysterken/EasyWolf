@@ -37,8 +37,9 @@ use wolf_parsers::save_cipher::{
     NativeSaveCipher, RECORD_DELIMITER, SaveCipherError, SaveHeaderRecord,
 };
 use wolf_parsers::text::{WolfEncoding, WolfString, decode_shift_jis, encode_shift_jis};
-use wolf_parsers::{DbRawDataRow, DbTypeDat, DbValueIndex};
+use wolf_parsers::{DbRawDataRow, DbTypeDat, DbValueIndex, WolfMap};
 
+use crate::collision::NO_TILE;
 use crate::native_characters::{LiveEvent, MapEventPages};
 use crate::native_patch::{PatchRefusal, PatchReport};
 use crate::native_stream::{Character, NativeStream, Picture, StateReader};
@@ -544,8 +545,9 @@ pub struct SaveData {
     /// when the engine has no camera to give (a snapshot).
     pub camera: Option<(i32, i32)>,
     /// The map's tiles as the engine shows them (map chip commands change
-    /// them); `None` leaves the base's, as a load, which does not restore
-    /// tile changes, gives.
+    /// them). A native write puts them in the stream, `None` leaves the base's; a native load
+    /// puts the stream's in the map ([`MapTiles::apply_to`]), `None` when the stream takes them
+    /// from the map file.
     pub tiles: Option<MapTiles>,
     /// The chip names and passability flags of the map's tileset, which a native
     /// write onto a base of another map needs; `None` leaves the base's.
@@ -595,6 +597,41 @@ impl MapTiles {
             .map(|(layer, x, y)| i32::try_from(tiles[(layer * h + y) * w + x]).ok())
             .collect::<Option<Vec<_>>>()?;
         Some(Self { size, ids })
+    }
+
+    /// Makes `map` the map this record describes: Game.exe loads the map file first,
+    /// then the record overwrites the width, height, layer count and every tile, so the saved
+    /// size wins. A saved id the engine cannot hold (below 0) keeps the map file's cell at the
+    /// same layer, column and row; a cell the map file has no such place for (a larger saved
+    /// map, or a file that omits its grid) is empty. Nothing changes when the record is not a
+    /// whole grid of its size.
+    pub fn apply_to(&self, map: &mut WolfMap) {
+        let (w, h, layers) = (
+            self.size.0 as usize,
+            self.size.1 as usize,
+            self.size.2 as usize,
+        );
+        if w.checked_mul(h).and_then(|cells| cells.checked_mul(layers)) != Some(self.ids.len()) {
+            return;
+        }
+        let kept = |layer: usize, x: usize, y: usize| {
+            let (old_w, old_h) = (map.width as usize, map.height as usize);
+            (x < old_w && y < old_h && layer < map.layer_count as usize)
+                .then(|| map.tiles.get((layer * old_h + y) * old_w + x).copied())
+                .flatten()
+                .unwrap_or(NO_TILE)
+        };
+        // Stream order is layer, column, row; the map's is layer, row, column.
+        let mut tiles = vec![NO_TILE; self.ids.len()];
+        for (at, &id) in self.ids.iter().enumerate() {
+            let (layer, x, y) = (at / (w * h), at % (w * h) / h, at % h);
+            tiles[(layer * h + y) * w + x] =
+                u32::try_from(id).unwrap_or_else(|_| kept(layer, x, y));
+        }
+        map.width = self.size.0;
+        map.height = self.size.1;
+        map.layer_count = self.size.2;
+        map.tiles = tiles;
     }
 }
 
@@ -848,7 +885,7 @@ impl NativeSave {
         match VarRef::decode(var) {
             VarRef::Cdb(cell) => return self.native_tail().ok()?.cdb_int(cell),
             VarRef::System(SYSTEM_PLAY_TIME) => {
-                return Some(self.native_state().ok()?.play_frames.max(0) / PLAY_FRAMES_PER_SECOND);
+                return Some(self.native_state().ok()?.play_seconds.max(0));
             }
             _ => {}
         }
@@ -1168,8 +1205,12 @@ pub struct NativeState {
     pub map: NativeMapState,
     /// The music playing (system block), `""` for none.
     pub bgm: String,
+    /// The play time in whole seconds (system block, system variable 29).
+    pub play_seconds: i32,
     /// The frames played (system block), 60 to the second.
     pub play_frames: i32,
+    /// The map's tiles; `None` when the stream tells the reader to take them from the map file.
+    pub tiles: Option<MapTiles>,
     pub hero: NativeCharacter,
     pub followers: Vec<NativeCharacter>,
 }
@@ -1235,7 +1276,12 @@ impl NativeSave {
                 .bgm()
                 .map(|bgm| bgm.text(encoding))
                 .unwrap_or_default(),
+            play_seconds: head.system.play_seconds().unwrap_or_default(),
             play_frames: head.system.play_frames().unwrap_or_default(),
+            tiles: (!head.map.tiles_from_map_file).then(|| MapTiles {
+                size: head.map.size,
+                ids: head.map.tiles.clone(),
+            }),
             hero: character(&head.hero),
             followers: head.followers.iter().map(character).collect(),
         })
@@ -1566,18 +1612,18 @@ impl SaveData {
     /// the hero's start on the Sample Game's map 1 is half tile (30, 42) for
     /// tile (15, 21)), so the hero's tile is half of its half tile. A state
     /// without a map (id below 0) changes nothing. The play time is system
-    /// variable 29. The camera, the music and everything else the stream holds
-    /// are not restored.
+    /// variable 29. The tiles are the stream's. The camera, the music and everything else
+    /// the stream holds are not restored.
     fn apply_state(&mut self, state: &NativeState) {
         let Ok(map_id) = u32::try_from(state.map.id) else {
             return;
         };
         self.map_id = map_id;
         self.camera = Some(state.map.camera);
-        self.variables.system.insert(
-            SYSTEM_PLAY_TIME,
-            state.play_frames.max(0) / PLAY_FRAMES_PER_SECOND,
-        );
+        self.variables
+            .system
+            .insert(SYSTEM_PLAY_TIME, state.play_seconds.max(0));
+        self.tiles.clone_from(&state.tiles);
         self.position = (
             state.hero.half_tile.0.div_euclid(2),
             state.hero.half_tile.1.div_euclid(2),
@@ -3170,7 +3216,9 @@ mod state_tests {
                 ],
             },
             bgm: "BGM/Town.mid".to_owned(),
+            play_seconds: 79,
             play_frames: 3622,
+            tiles: None,
             hero: native_character(-2, (31, 47), "CharaChip/Hero.png", 6),
             followers: vec![
                 native_character(-3, (30, 46), "CharaChip/Friend.png", 6),
@@ -3240,18 +3288,87 @@ mod state_tests {
     }
 
     #[test]
-    fn a_state_restores_its_play_time_in_whole_seconds() {
+    fn a_state_restores_its_play_time_from_the_seconds_word() {
+        // The original counts wall-clock seconds, not / 60 (79 s at 3622 frames).
         let mut data = SaveData::default();
         data.apply_state(&state(1));
-        assert_eq!(data.variables.system.get(&SYSTEM_PLAY_TIME), Some(&60));
-        let mut under_a_minute = state(1);
-        under_a_minute.play_frames = 59;
-        data.apply_state(&under_a_minute);
-        assert_eq!(data.variables.system.get(&SYSTEM_PLAY_TIME), Some(&0));
+        assert_eq!(data.variables.system.get(&SYSTEM_PLAY_TIME), Some(&79));
         let mut wrapped = state(1);
-        wrapped.play_frames = -5;
+        wrapped.play_seconds = -5;
         data.apply_state(&wrapped);
         assert_eq!(data.variables.system.get(&SYSTEM_PLAY_TIME), Some(&0));
+    }
+
+    #[test]
+    fn a_state_takes_the_tiles_of_its_stream() {
+        let mut data = SaveData::default();
+        let mut with_tiles = state(1);
+        with_tiles.tiles = Some(MapTiles {
+            size: (1, 2, 1),
+            ids: vec![7, 8],
+        });
+        data.apply_state(&with_tiles);
+        assert_eq!(data.tiles, with_tiles.tiles);
+        // A stream that takes its tiles from the map file leaves none.
+        data.apply_state(&state(1));
+        assert_eq!(data.tiles, None);
+    }
+
+    fn tiles(size: (u32, u32, u32), ids: Vec<i32>) -> MapTiles {
+        MapTiles { size, ids }
+    }
+
+    #[test]
+    fn saved_tiles_replace_the_map_files_in_the_maps_own_order() {
+        // 2 x 2, one layer. The stream runs column by column: (0,0) (0,1) (1,0) (1,1).
+        let mut map = crate::test_support::map(2, 2, &[&[1, 2, 3, 4]]);
+        tiles((2, 2, 1), vec![10, 30, 20, 40]).apply_to(&mut map);
+        assert_eq!(map.tiles, [10, 20, 30, 40]);
+        assert_eq!((map.width, map.height, map.layer_count), (2, 2, 1));
+    }
+
+    #[test]
+    fn a_saved_id_the_engine_cannot_hold_keeps_the_map_files_cell() {
+        let mut map = crate::test_support::map(2, 1, &[&[5, 6], &[7, 8]]);
+        tiles((2, 1, 2), vec![-1, 60, 70, -1]).apply_to(&mut map);
+        assert_eq!(map.tiles, [5, 60, 70, 8]);
+    }
+
+    #[test]
+    fn the_saved_size_wins_over_the_map_files() {
+        // The file is 2 x 1 with one layer; the save is 3 x 2 with two. The file's cells stay
+        // where a saved id is negative; places the file has none for are empty.
+        let mut map = crate::test_support::map(2, 1, &[&[5, 6]]);
+        let saved = tiles(
+            (3, 2, 2),
+            // Layer 0: columns 0, 1, 2 (rows 0, 1); layer 1 the same.
+            vec![-1, 1, -1, 2, -1, 3, 4, 5, 6, 7, 8, 9],
+        );
+        saved.apply_to(&mut map);
+        assert_eq!((map.width, map.height, map.layer_count), (3, 2, 2));
+        assert_eq!(
+            map.tiles,
+            // Layer 0 rows: [5 6 empty] [1 2 3]; layer 1 rows: [4 6 8] [5 7 9].
+            [5, 6, NO_TILE, 1, 2, 3, 4, 6, 8, 5, 7, 9]
+        );
+    }
+
+    #[test]
+    fn a_map_file_without_a_grid_has_empty_cells_where_a_saved_id_is_negative() {
+        let mut map = crate::test_support::map(2, 1, &[]);
+        map.width = 2;
+        map.height = 1;
+        map.layer_count = 1;
+        tiles((2, 1, 1), vec![-1, 9]).apply_to(&mut map);
+        assert_eq!(map.tiles, [NO_TILE, 9]);
+    }
+
+    #[test]
+    fn a_record_that_is_not_a_whole_grid_changes_nothing() {
+        let mut map = crate::test_support::map(2, 1, &[&[5, 6]]);
+        let before = map.clone();
+        tiles((2, 2, 1), vec![1, 2, 3]).apply_to(&mut map);
+        assert_eq!(map, before);
     }
 
     #[test]
@@ -3280,11 +3397,11 @@ mod state_tests {
         assert_eq!(data.party.leader(), "CharaChip/Special_Wolfarl.png");
         assert_eq!(data.events.len(), 24);
         assert!(data.events.iter().all(|e| e.id >= 0));
-        // The variables still come from the store, and the play time (1993
-        // frames, 33 seconds) from the system block.
+        // The variables still come from the store, and the play time (43 seconds at
+        // 1993 frames) from the system block.
         let native = NativeSave::parse(&bytes).unwrap();
         let (mut variables, commons) = native.parse_variables().unwrap();
-        variables.system.insert(SYSTEM_PLAY_TIME, 33);
+        variables.system.insert(SYSTEM_PLAY_TIME, 43);
         assert_eq!(data.variables, variables);
         assert_eq!(data.common_selves, commons);
     }

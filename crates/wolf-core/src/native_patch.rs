@@ -239,6 +239,7 @@ impl NativeStream {
         map.id = i32::try_from(data.map_id).ok()?;
         map.size = tiles.size;
         map.tiles.clone_from(&tiles.ids);
+        map.tiles_from_map_file = false;
         map.tileset_chip = text.kept(Some(&map.tileset_chip), &tileset.chip);
         map.autotile_chips = tileset
             .autotile_chips
@@ -260,6 +261,7 @@ impl NativeStream {
         }
         if let Some(MapTiles { ids, .. }) = &data.tiles {
             self.map.tiles.clone_from(ids);
+            self.map.tiles_from_map_file = false;
         }
         for (event, saved) in self.map.events.iter_mut().zip(&data.events) {
             patch_event(&mut event.character, saved, text);
@@ -307,18 +309,23 @@ impl NativeStream {
     }
 
     fn patch_system(&mut self, data: &SaveData, text: Text) {
-        let seconds = data
-            .variables
-            .system
-            .get(&SYSTEM_PLAY_TIME)
-            .copied()
-            .unwrap_or(0);
+        // The engine's clock is system variable 29, in seconds; it keeps no frame
+        // counter. A game that holds no variable 29 leaves both words as the base has them.
+        let seconds = data.variables.system.get(&SYSTEM_PLAY_TIME).copied();
+        let base_seconds = self.system.play_seconds();
         for part in &mut self.system.parts {
             match part {
-                // The engine counts seconds, the stream frames: the frames of
-                // the base stand while they read as the same seconds.
+                SystemPart::PlayTime(stored) => {
+                    if let Some(seconds) = seconds {
+                        *stored = seconds;
+                    }
+                }
+                // The frames of the base stand while the seconds do; when they moved, the frames
+                // are those that read as the seconds.
                 SystemPart::PlayFrames(frames) => {
-                    if (*frames).max(0) / PLAY_FRAMES_PER_SECOND != seconds {
+                    if let Some(seconds) = seconds
+                        && base_seconds != Some(seconds)
+                    {
                         *frames = seconds.saturating_mul(PLAY_FRAMES_PER_SECOND);
                     }
                 }

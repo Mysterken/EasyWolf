@@ -95,26 +95,26 @@ fn a_table_entry_is_a_map_id_and_a_record_an_event_id() {
 }
 
 #[test]
-fn the_play_time_of_a_save_is_its_frame_counter_in_seconds() {
-    // System variable 29, in seconds. The system block's word counts frames at 60 a
-    // second: 3622 in the Wolf game seed, which the slot list shows as 0:01, and 1993 and 1960
-    // in the Sample and v3 saves, which it shows as 0:00 (the common event splits the seconds
-    // into hours and minutes).
+fn the_play_time_of_a_save_is_its_seconds_word() {
+    // System variable 29, in seconds: the system block's word, which counts wall-clock
+    // seconds (the spec's E7a trace). It is not / 60: the Wolf game seed holds 3622
+    // frames and 79 seconds, which the slot list shows as 0:01 (the common event splits the
+    // seconds into hours and minutes).
     for (file, encoding, seconds) in [
         (
             "mayoroba/load_seed/Save/SaveData01.sav",
             WolfEncoding::Utf8,
-            60,
+            79,
         ),
         (
             "wolf_game/goldens/Save/SaveData01.sav",
             WolfEncoding::Utf8,
-            33,
+            43,
         ),
         (
             "wolf_game_v3/goldens/Save/SaveData01.sav",
             WolfEncoding::Utf8,
-            32,
+            42,
         ),
     ] {
         let Some(bytes) = target_file(file) else {
@@ -137,6 +137,6 @@ fn a_slot_reads_the_play_time_of_its_save() {
     let files = MemorySaves::new();
     files.write("Save/SaveData01.sav", &bytes);
     let saves = Saves::new(Rc::new(files)).with_encoding(WolfEncoding::Utf8);
-    assert_eq!(saves.int(1, DEFAULT_SAVE_PATH, 9_000_029), 60);
+    assert_eq!(saves.int(1, DEFAULT_SAVE_PATH, 9_000_029), 79);
     assert_eq!(saves.int(2, DEFAULT_SAVE_PATH, 9_000_029), 0, "no save");
 }
