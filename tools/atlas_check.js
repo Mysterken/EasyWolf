@@ -255,6 +255,27 @@ const checks = {
     }
   },
 
+  async 'scene-notes'({ page, open }) {
+    await open('');
+    await settle(page);
+    for (const [tid, t] of Object.entries(manifest().targets)) {
+      for (const c of t.checkpoints) {
+        await page.evaluate((h) => { location.hash = h; }, `#${tid}/c/${c.id}`);
+        await page.waitForFunction((name) => document.querySelector('#vTitle').textContent.trim() === name, c.name);
+        const note = await page.textContent('#vNote');
+        for (const want of ['Scene', 'Observed difference', 'Cause']) assert(note.includes(want), `${tid}/${c.id}: no ${want} row`);
+        assert(note.includes(c.scene.scene), `${tid}/${c.id}: scene text missing`);
+      }
+    }
+  },
+
+  async 'scene-stale'({ page, open }) {
+    await routeManifest(page, (d) => { d.targets.sample.checkpoints.forEach((c) => { if (c.scene) { c.scene.stale = true; c.scene.written_at = 12.5; } }); });
+    await open('#sample/c/02_message_window');
+    await settle(page);
+    assert((await page.textContent('#vNote')).includes('Written when the score was 12.5 %; may be stale.'), 'no stale line');
+  },
+
   async 'file-protocol'({ page }) {
     await page.goto('file://' + path.join(REPO, pagePath) + '#sample/c/01_title_screen');
     await page.click('#listMaps');
