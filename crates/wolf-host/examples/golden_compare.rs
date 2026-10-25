@@ -7,7 +7,7 @@
 //! cargo run -p wolf-host --example golden_compare -- [--target sample|mf|v3|mayoroba]...
 //!     [--script FILE] [--goldens DIR] [--print-plan] [--tick-sweep NAME:FIRST:LAST]
 //!     [--shift-clusters NAME[,NAME]] [--strict] [--json PATH] [--against PATH]
-//!     [--trace-message FIRST:LAST:EVERY] [--trace-font] [--engine-only]
+//!     [--trace-message FIRST:LAST:EVERY] [--trace-font] [--engine-only] [--save-goldens TARGET]...
 //! ```
 //!
 //! Every checkpoint is scored by similarity (section 6;
@@ -81,6 +81,16 @@
 //! driver's default) and lists, per checkpoint, the engine frame's tick, mean level and hash, writes the frames to the
 //! renders folder and prints the oracle: `just golden-load-eng`. The `*_load_xfer` scripts do the same from seeds the engine wrote
 //! after a map transfer (`seed_save = "seeds_xfer"`, `just golden-load-xfer`).
+//!
+//! A save-state catalog replaces a script: every folder
+//! `.targets/<game>/save_goldens/<checkpoint>/` holds the `SaveData01.sav` and `System.sav` the owner saved natively
+//! and the native burst of the load (`<checkpoint>.png`, `<checkpoint>/burst.json`, the layout of a `goldens/` folder).
+//! `--save-goldens <game>` (an alias such as `sample`, or the `.targets/` folder name) runs every checkpoint of the
+//! catalog; `--target <checkpoint>` (or `<game>/<checkpoint>`, when two games share a name) runs one, resolved
+//! when the run starts, so no checkpoint is registered at compile time. The replay seeds its in-memory saves with the two
+//! files, takes the game's load path (title, Continue, Data 1) and scores the frame it settles on against the burst; the
+//! game's `<alias>_load.toml` (else `<alias>.toml`) gives the timing keys, the first wait and the tap hold. The frames
+//! are written to `renders_save/<checkpoint>/`. A catalog is never part of the default run.
 //!
 //! A script may declare `native_ups = 45.0`, the logic updates per wall second
 //! the native game ran at while the goldens were captured. Its `wait_ms` steps
@@ -774,6 +784,8 @@ fn checkpoint_ticks(script: &Script) -> Vec<u64> {
 
 struct Options {
     targets: Vec<String>,
+    /// `--save-goldens`: games whose whole save-state catalog is run, after the `--target`s.
+    save_goldens: Vec<String>,
     script: Option<PathBuf>,
     goldens: Option<PathBuf>,
     print_plan: bool,
@@ -879,6 +891,7 @@ fn parse_tick_sweep(text: &str) -> Result<(String, i32, i32), String> {
 fn parse_options(args: &[String]) -> Result<Options, String> {
     let mut options = Options {
         targets: Vec::new(),
+        save_goldens: Vec::new(),
         script: None,
         goldens: None,
         print_plan: false,
@@ -913,6 +926,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         };
         match flag.as_str() {
             "--target" => options.targets.push(value("--target")?),
+            "--save-goldens" => options.save_goldens.push(value("--save-goldens")?),
             "--script" => options.script = Some(PathBuf::from(value("--script")?)),
             "--goldens" => options.goldens = Some(PathBuf::from(value("--goldens")?)),
             "--print-plan" => options.print_plan = true,
@@ -995,7 +1009,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
             other => return Err(format!("unknown argument {other:?}")),
         }
     }
-    if options.targets.is_empty() {
+    if options.targets.is_empty() && options.save_goldens.is_empty() {
         options.targets = TARGETS
             .iter()
             .map(|(alias, _)| (*alias).to_owned())
@@ -1026,6 +1040,194 @@ fn capture_command(alias: &str) -> String {
             || format!("just golden-capture {alias} {alias}"),
             |(name, _, capture)| format!("just golden-capture {capture} {name}"),
         )
+}
+
+// ---------------------------------------------------------------------------
+// Save-state catalog
+// ---------------------------------------------------------------------------
+
+/// The folder of a game's catalog under its `.targets/` folder.
+const SAVE_GOLDENS_DIR: &str = "save_goldens";
+/// Where the renders of a catalog checkpoint go, one folder per checkpoint, under the game's folder.
+const SAVE_GOLDEN_RENDERS: &str = "renders_save";
+/// The wait before the title when the game's scripts have none to copy.
+const SAVE_GOLDEN_BOOT_MS: u32 = 6000;
+/// The wait for the slot list after Continue.
+const SAVE_GOLDEN_SLOTS_MS: u32 = 3000;
+/// The wait after choosing Data 1 until the loaded map has settled (the load fade, then the map at rest);
+/// the burst scoring absorbs the rest through `--tick-slack`.
+const SAVE_GOLDEN_SETTLE_MS: u32 = 5000;
+
+/// One checkpoint of a game's save-state catalog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SaveGolden {
+    /// The checkpoint's folder name, which also names its checkpoint and its target.
+    name: String,
+    /// The game's `.targets/` folder.
+    folder: String,
+    /// `.targets/<folder>/save_goldens/<name>`: the saves and the native burst.
+    dir: PathBuf,
+}
+
+/// A target name that is one path component: no separators, drives, `.` or `..`.
+fn plain_name(name: &str) -> bool {
+    !(name.is_empty() || matches!(name, "." | "..") || name.contains(['/', '\\', ':']))
+}
+
+/// The `.targets/` folder an alias, or a folder name, stands for: a reference game, a script of one,
+/// else a folder of `targets` itself.
+fn game_folder(targets: &Path, name: &str) -> Option<String> {
+    target_folder(name)
+        .map(str::to_owned)
+        .or_else(|| (plain_name(name) && targets.join(name).is_dir()).then(|| name.to_owned()))
+}
+
+/// The reference game's alias whose `.targets/` folder is `folder`.
+fn game_alias(folder: &str) -> Option<&'static str> {
+    TARGETS
+        .iter()
+        .find(|(_, name)| *name == folder)
+        .map(|(alias, _)| *alias)
+}
+
+/// Every checkpoint folder of `folder`'s catalog under `targets`, by name; none when it has no catalog.
+fn catalog_of(targets: &Path, folder: &str) -> Vec<SaveGolden> {
+    let dir = targets.join(folder).join(SAVE_GOLDENS_DIR);
+    let mut found: Vec<SaveGolden> = std::fs::read_dir(&dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().is_dir())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| plain_name(name))
+        .map(|name| SaveGolden {
+            dir: dir.join(&name),
+            folder: folder.to_owned(),
+            name,
+        })
+        .collect();
+    found.sort_by(|a, b| a.name.cmp(&b.name));
+    found
+}
+
+/// The catalog checkpoint a `--target` names: `<checkpoint>` found in any game's catalog, or
+/// `<game>/<checkpoint>`. `Ok(None)` when no catalog holds it, an error when two games do.
+fn find_save_golden(targets: &Path, alias: &str) -> Step<Option<SaveGolden>> {
+    let found: Vec<SaveGolden> = match alias.split_once('/') {
+        Some((game, name)) => {
+            if !plain_name(name) {
+                return Err(format!("{alias:?} is not <game>/<checkpoint>"));
+            }
+            game_folder(targets, game)
+                .into_iter()
+                .flat_map(|folder| catalog_of(targets, &folder))
+                .filter(|save| save.name == name)
+                .collect()
+        }
+        None if plain_name(alias) => std::fs::read_dir(targets)
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.path().is_dir())
+            .flat_map(|entry| catalog_of(targets, &entry.file_name().to_string_lossy()))
+            .filter(|save| save.name == alias)
+            .collect(),
+        None => Vec::new(),
+    };
+    match found.as_slice() {
+        [] => Ok(None),
+        [one] => Ok(Some(one.clone())),
+        several => Err(format!(
+            "checkpoint {alias:?} is in several catalogs ({}); name it <game>/<checkpoint>",
+            several
+                .iter()
+                .map(|save| save.folder.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
+}
+
+/// Replaces each `--save-goldens GAME` by the catalog's checkpoints (`<game folder>/<checkpoint>`, sorted)
+/// at the end of `options.targets`. A game without checkpoints is returned as a skip note, not an error:
+/// the recipe passes on a checkout without the games.
+fn expand_save_goldens(targets: &Path, options: &mut Options) -> Step<Vec<(String, String)>> {
+    let mut skipped = Vec::new();
+    for game in std::mem::take(&mut options.save_goldens) {
+        let folder = game_folder(targets, &game).ok_or_else(|| {
+            format!(
+                "--save-goldens {game:?}: not a reference game or a folder of {}",
+                targets.display()
+            )
+        })?;
+        let catalog = catalog_of(targets, &folder);
+        if catalog.is_empty() {
+            skipped.push((
+                format!("--save-goldens {game}"),
+                format!(
+                    "no checkpoints in {}",
+                    targets.join(&folder).join(SAVE_GOLDENS_DIR).display()
+                ),
+            ));
+        }
+        for save in catalog {
+            let alias = format!("{}/{}", save.folder, save.name);
+            if !options.targets.contains(&alias) {
+                options.targets.push(alias);
+            }
+        }
+    }
+    Ok(skipped)
+}
+
+/// Whether `dir` holds a native frame (`NAME.png`) or burst (`NAME/burst.json`) for checkpoint `name`.
+fn has_golden(dir: &Path, name: &str) -> bool {
+    dir.join(format!("{name}.png")).is_file() || read_burst_info(dir, name).is_some()
+}
+
+/// The script that loads a catalog checkpoint: title, Continue, Data 1, the settle wait, one checkpoint.
+/// The timing keys (`native_ups`, grab times, key release latency), the first wait and the tap hold are
+/// the game's own: those of its `<alias>_load.toml`, else of its `<alias>.toml`, else the defaults.
+fn save_golden_script(save: &SaveGolden, scripts: &Path) -> Step<Script> {
+    let base = game_alias(&save.folder)
+        .into_iter()
+        .flat_map(|alias| [format!("{alias}_load"), alias.to_owned()])
+        .map(|name| scripts.join(format!("{name}.toml")))
+        .find_map(|path| {
+            let text = std::fs::read_to_string(&path).ok()?;
+            Some(parse_script(&text).map_err(|why| format!("{}: {why}", path.display())))
+        })
+        .unwrap_or_else(|| parse_script(""))?;
+    let boot = base.steps.iter().find_map(|op| match op {
+        Op::Wait(ms) => Some(*ms),
+        _ => None,
+    });
+    let hold = base.steps.iter().find_map(|op| match op {
+        Op::Tap(_, hold) => Some(*hold),
+        _ => None,
+    });
+    let tap = || Op::Tap("z".to_owned(), hold.unwrap_or(DEFAULT_TAP_HOLD_MS));
+    Ok(Script {
+        steps: vec![
+            Op::Wait(boot.unwrap_or(SAVE_GOLDEN_BOOT_MS)),
+            // The title's cursor starts on Continue: `System.sav` records a last save.
+            tap(),
+            Op::Wait(SAVE_GOLDEN_SLOTS_MS),
+            // Data 1 is under the slot list's cursor.
+            tap(),
+            Op::Wait(SAVE_GOLDEN_SETTLE_MS),
+            Op::Checkpoint(CheckpointSpec {
+                name: save.name.clone(),
+                class: SceneClass::Static,
+                masks: Vec::new(),
+                settle_ms: None,
+            }),
+        ],
+        seed_save: None,
+        goldens_dir: None,
+        captured_with: None,
+        ..base
+    })
 }
 
 /// The saved game a script starts from (`seed_save`): the files Game.exe is given in its `Save/`.
@@ -1067,6 +1269,23 @@ impl SeedSave {
             ));
         }
         Ok(Some(Self { dir, files }))
+    }
+
+    /// The seed of a catalog checkpoint: its `SaveData01.sav` (Data 1, the slot the load path chooses) and `System.sav`.
+    fn from_checkpoint(save: &SaveGolden) -> Step<Self> {
+        let files = ["SaveData01.sav", "System.sav"]
+            .into_iter()
+            .map(|name| {
+                let path = save.dir.join(name);
+                std::fs::read(&path)
+                    .map(|bytes| (name.to_owned(), bytes))
+                    .map_err(|error| format!("{}: {error}", path.display()))
+            })
+            .collect::<Step<Vec<_>>>()?;
+        Ok(Self {
+            dir: save.dir.clone(),
+            files,
+        })
     }
 
     /// The bytes of the seed's `file`.
@@ -2813,8 +3032,22 @@ enum TargetRun {
 }
 
 fn run_target(alias: &str, options: &Options) -> Step<TargetRun> {
-    let folder = target_folder(alias).ok_or_else(|| format!("unknown target {alias:?}"))?;
-    let root = Path::new(TARGETS_DIR).join(folder);
+    let targets = Path::new(TARGETS_DIR);
+    // A catalog checkpoint is looked up when the run starts, after the scripted targets.
+    let save = match target_folder(alias) {
+        Some(_) => None,
+        None => Some(find_save_golden(targets, alias)?.ok_or_else(|| {
+            format!(
+                "unknown target {alias:?} (no game, script or save_goldens checkpoint of that name)"
+            )
+        })?),
+    };
+    let folder = save
+        .as_ref()
+        .map(|save| save.folder.as_str())
+        .or_else(|| target_folder(alias))
+        .ok_or_else(|| format!("unknown target {alias:?}"))?;
+    let root = targets.join(folder);
     let data_dir = root.join("Data");
     if !data_dir.is_dir() {
         return Ok(TargetRun::Skipped(format!(
@@ -2822,24 +3055,53 @@ fn run_target(alias: &str, options: &Options) -> Step<TargetRun> {
             data_dir.display()
         )));
     }
-    let script_path = options
-        .script
-        .clone()
-        .unwrap_or_else(|| Path::new(SCRIPTS_DIR).join(format!("{alias}.toml")));
-    let text = std::fs::read_to_string(&script_path)
-        .map_err(|error| format!("{}: {error}", script_path.display()))?;
-    let script = parse_script(&text).map_err(|why| format!("{}: {why}", script_path.display()))?;
-    // A script with a `goldens_dir` keeps its goldens, and its renders (`renders_<suffix>`), beside the usual ones.
+    let (script, script_label) = match (&options.script, &save) {
+        (Some(path), _) => (None, path.clone()),
+        (None, Some(save)) => (
+            Some(save_golden_script(save, Path::new(SCRIPTS_DIR))?),
+            save.dir.clone(),
+        ),
+        (None, None) => (None, Path::new(SCRIPTS_DIR).join(format!("{alias}.toml"))),
+    };
+    let script = match script {
+        Some(script) => script,
+        None => {
+            let text = std::fs::read_to_string(&script_label)
+                .map_err(|error| format!("{}: {error}", script_label.display()))?;
+            parse_script(&text).map_err(|why| format!("{}: {why}", script_label.display()))?
+        }
+    };
+    // A script with a `goldens_dir` keeps its goldens, and its renders (`renders_<suffix>`), beside the usual ones;
+    // a catalog checkpoint keeps both in its own folders.
     let goldens_dir = script.goldens_dir.clone().unwrap_or("goldens".to_owned());
-    let goldens = options
-        .goldens
-        .clone()
-        .unwrap_or_else(|| root.join(&goldens_dir));
-    if !goldens.is_dir() && !options.engine_only {
+    let goldens = options.goldens.clone().unwrap_or_else(|| {
+        save.as_ref()
+            .map_or_else(|| root.join(&goldens_dir), |save| save.dir.clone())
+    });
+    let renders_dir = save.as_ref().map_or_else(
+        || {
+            root.join(format!(
+                "renders{}",
+                goldens_dir.strip_prefix("goldens").unwrap_or_default()
+            ))
+        },
+        |save| root.join(SAVE_GOLDEN_RENDERS).join(&save.name),
+    );
+    let missing_goldens = match &save {
+        Some(save) => !goldens.is_dir() || !has_golden(&goldens, &save.name),
+        None => !goldens.is_dir(),
+    };
+    if missing_goldens && !options.engine_only {
+        let how = match &save {
+            Some(save) => format!(
+                "put the native burst of the load in it: {0}.png and {0}/burst.json",
+                save.name
+            ),
+            None => format!("run `{}` on Windows", capture_command(alias)),
+        };
         return Ok(TargetRun::Skipped(format!(
-            "no goldens in {} (run `{}` on Windows)",
+            "no goldens in {} ({how})",
             goldens.display(),
-            capture_command(alias)
         )));
     }
     // How the native side was captured, from the script copy beside it; for a scratch folder
@@ -2873,7 +3135,10 @@ fn run_target(alias: &str, options: &Options) -> Step<TargetRun> {
             println!("{tick:>7}  {row}");
         }
     }
-    let seed = SeedSave::load(&root, &script)?;
+    let seed = match &save {
+        Some(save) => Some(SeedSave::from_checkpoint(save)?),
+        None => SeedSave::load(&root, &script)?,
+    };
     let mut replayed = replay(
         &data_dir,
         &goldens,
@@ -2883,15 +3148,8 @@ fn run_target(alias: &str, options: &Options) -> Step<TargetRun> {
         options,
     )?;
     if options.engine_only {
-        let render_root = std::env::var_os("GOLDEN_RENDERS_DIR").map_or_else(
-            || {
-                root.join(format!(
-                    "renders{}",
-                    goldens_dir.strip_prefix("goldens").unwrap_or_default()
-                ))
-            },
-            PathBuf::from,
-        );
+        let render_root = std::env::var_os("GOLDEN_RENDERS_DIR")
+            .map_or_else(|| renders_dir.clone(), PathBuf::from);
         engine_frames(alias, &render_root.join("gold"), &replayed)?;
         return Ok(TargetRun::Done(Vec::new(), Box::new(replayed)));
     }
@@ -2899,10 +3157,7 @@ fn run_target(alias: &str, options: &Options) -> Step<TargetRun> {
     let render_root = if options.native_dir.is_some() {
         root.join("renders/scratch")
     } else {
-        root.join(format!(
-            "renders{}",
-            goldens_dir.strip_prefix("goldens").unwrap_or_default()
-        ))
+        renders_dir
     };
     let (renders, diffs, natives) = (
         render_root.join("gold"),
@@ -2924,7 +3179,9 @@ fn run_target(alias: &str, options: &Options) -> Step<TargetRun> {
             print_shift_clusters(alias, &goldens, name, actual, characters);
         }
         let mut outcome = Outcome {
-            target: alias.to_owned(),
+            target: save
+                .as_ref()
+                .map_or_else(|| alias.to_owned(), |save| save.name.clone()),
             name: name.clone(),
             class: *class,
             result: Err(format!("no golden frame {}", golden_path.display())),
@@ -3406,13 +3663,24 @@ fn print_outcomes(outcomes: &[Outcome]) {
 /// `--plan-only`: the tick plan of every target's script, no game needed.
 fn print_plans(options: &Options) -> ExitCode {
     for alias in &options.targets {
-        let path = options
+        let mut path = options
             .script
             .clone()
             .unwrap_or_else(|| Path::new(SCRIPTS_DIR).join(format!("{alias}.toml")));
-        let script = std::fs::read_to_string(&path)
-            .map_err(|error| error.to_string())
-            .and_then(|text| parse_script(&text));
+        let save = match target_folder(alias) {
+            Some(_) => Ok(None),
+            None => find_save_golden(Path::new(TARGETS_DIR), alias),
+        };
+        let script = match (save, &options.script) {
+            (Err(why), _) => Err(why),
+            (Ok(Some(save)), None) => {
+                path = save.dir.clone();
+                save_golden_script(&save, Path::new(SCRIPTS_DIR))
+            }
+            _ => std::fs::read_to_string(&path)
+                .map_err(|error| error.to_string())
+                .and_then(|text| parse_script(&text)),
+        };
         match script {
             Ok(mut script) => {
                 script.captured_with = Some(options.captured_with.unwrap_or(CaptureMethod::Hook));
@@ -3595,20 +3863,32 @@ fn trace_message_state(host: &mut EngineHost, tick: u64) {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let options = match parse_options(&args) {
+    let mut options = match parse_options(&args) {
         Ok(options) => options,
         Err(why) => {
             eprintln!("{why}");
             return ExitCode::from(2);
         }
     };
+    let mut skipped = BTreeSet::new();
+    match expand_save_goldens(Path::new(TARGETS_DIR), &mut options) {
+        Ok(notes) => {
+            for (what, why) in notes {
+                println!("[SKIP] {what}: {why}");
+                skipped.insert(what);
+            }
+        }
+        Err(why) => {
+            eprintln!("{why}");
+            return ExitCode::from(2);
+        }
+    }
     if options.plan_only {
         return print_plans(&options);
     }
     let mut outcomes = Vec::new();
     let mut errors = 0;
     let mut oracle_failures = 0;
-    let mut skipped = BTreeSet::new();
     for alias in &options.targets {
         match run_target(alias, &options) {
             Ok(TargetRun::Skipped(why)) => {
@@ -4064,6 +4344,174 @@ mod tests {
             capture_command("mayoroba_load"),
             "just golden-capture mayoroba mayoroba_load"
         );
+    }
+
+    /// A `.targets/`-like folder with a catalog: `games` = (game folder, checkpoint names), each checkpoint holding
+    /// the two saves.
+    fn catalog_root(test: &str, games: &[(&str, &[&str])]) -> Scratch {
+        let scratch = Scratch::new(test);
+        for (folder, names) in games {
+            std::fs::create_dir_all(scratch.0.join(folder).join("Data")).unwrap();
+            for name in *names {
+                let dir = scratch.0.join(folder).join(SAVE_GOLDENS_DIR).join(name);
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(dir.join("SaveData01.sav"), format!("{folder}/{name}")).unwrap();
+                std::fs::write(dir.join("System.sav"), b"system").unwrap();
+            }
+        }
+        scratch
+    }
+
+    #[test]
+    fn a_checkpoint_resolves_without_a_compile_time_entry() {
+        let root = catalog_root(
+            "catalog_resolve",
+            &[
+                ("wolf_game", &["mapB_static", "mapA_static", "shared"]),
+                ("mayoroba", &["shared"]),
+            ],
+        );
+        let found = find_save_golden(&root.0, "mapA_static").unwrap().unwrap();
+        assert_eq!(found.folder, "wolf_game");
+        assert_eq!(found.dir, root.0.join("wolf_game/save_goldens/mapA_static"));
+        // A name two catalogs hold needs its game; the game may be an alias or the folder.
+        assert!(find_save_golden(&root.0, "shared").is_err());
+        for game in ["wolf_game", "sample"] {
+            let named = find_save_golden(&root.0, &format!("{game}/shared"));
+            assert_eq!(named.unwrap().unwrap().folder, "wolf_game", "{game}");
+        }
+        assert_eq!(find_save_golden(&root.0, "nowhere").unwrap(), None);
+        // No path component leaves the catalog.
+        for bad in [
+            "..",
+            "a/../b",
+            "wolf_game/..",
+            "wolf_game/a/b",
+            "wolf_game\\x",
+        ] {
+            assert!(
+                matches!(find_save_golden(&root.0, bad), Ok(None) | Err(_)),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_scripted_target_wins_over_a_checkpoint_of_its_name() {
+        // `run_target` asks `target_folder` first: a catalog cannot shadow `sample_load`.
+        let root = catalog_root("catalog_shadow", &[("wolf_game", &["sample_load"])]);
+        assert_eq!(target_folder("sample_load"), Some("wolf_game"));
+        assert!(find_save_golden(&root.0, "sample_load").unwrap().is_some());
+    }
+
+    #[test]
+    fn save_goldens_expands_to_the_sorted_checkpoints_and_leaves_the_default_run_alone() {
+        let root = catalog_root(
+            "catalog_expand",
+            &[("wolf_game", &["b_static", "a_static"]), ("mayoroba", &[])],
+        );
+        let args = |list: &[&str]| list.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>();
+        let mut options = parse_options(&args(&["--save-goldens", "wolf_game"])).unwrap();
+        // The catalog alone: the four reference games are not added.
+        assert!(options.targets.is_empty());
+        assert!(
+            expand_save_goldens(&root.0, &mut options)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            options.targets,
+            ["wolf_game/a_static", "wolf_game/b_static"]
+        );
+        // Beside a `--target`, once each; a game without checkpoints is a skip, an unknown game an error.
+        let mut options = parse_options(&args(&[
+            "--target",
+            "wolf_game/a_static",
+            "--save-goldens",
+            "sample",
+            "--save-goldens",
+            "mayoroba",
+        ]))
+        .unwrap();
+        let skipped = expand_save_goldens(&root.0, &mut options).unwrap();
+        assert_eq!(
+            options.targets,
+            ["wolf_game/a_static", "wolf_game/b_static"]
+        );
+        assert_eq!(skipped.len(), 1);
+        let mut options = parse_options(&args(&["--save-goldens", "nope"])).unwrap();
+        assert!(expand_save_goldens(&root.0, &mut options).is_err());
+        assert_eq!(
+            parse_options(&args(&[])).unwrap().targets,
+            ["sample", "mf", "v3", "mayoroba"]
+        );
+    }
+
+    #[test]
+    fn a_checkpoint_seeds_slot_one_and_the_system_data() {
+        let root = catalog_root("catalog_seed", &[("wolf_game", &["a_static"])]);
+        let save = find_save_golden(&root.0, "a_static").unwrap().unwrap();
+        let seed = SeedSave::from_checkpoint(&save).unwrap();
+        assert_eq!(
+            seed.bytes("SaveData01.sav"),
+            Some(&b"wolf_game/a_static"[..])
+        );
+        assert_eq!(seed.bytes("System.sav"), Some(&b"system"[..]));
+        let saves = seeded_saves(Some(&seed));
+        assert_eq!(
+            saves.read("Save/SaveData01.sav").as_deref(),
+            Some(&b"wolf_game/a_static"[..])
+        );
+        std::fs::remove_file(save.dir.join("System.sav")).unwrap();
+        assert!(SeedSave::from_checkpoint(&save).is_err());
+    }
+
+    #[test]
+    fn a_checkpoint_script_takes_the_load_path_with_its_games_timing() {
+        let scripts = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(SCRIPTS_DIR);
+        let save = |folder: &str| SaveGolden {
+            name: "a_static".to_owned(),
+            folder: folder.to_owned(),
+            dir: PathBuf::from("x"),
+        };
+        let sample = save_golden_script(&save("wolf_game"), &scripts).unwrap();
+        // Title, Continue, the slot list, Data 1, the settle wait, the one checkpoint: nothing else, no seed folder.
+        let kinds: Vec<&str> = sample
+            .steps
+            .iter()
+            .map(|op| match op {
+                Op::Wait(_) => "wait",
+                Op::Tap(key, _) if key == "z" => "z",
+                Op::Checkpoint(spec) if spec.name == "a_static" => "checkpoint",
+                _ => "other",
+            })
+            .collect();
+        assert_eq!(kinds, ["wait", "z", "wait", "z", "wait", "checkpoint"]);
+        assert_eq!((sample.seed_save, sample.goldens_dir), (None, None));
+        // The timing keys are the game's: sample_load's 45 updates per second, a Wolf game's key release latency
+        // and its longer wait for the title.
+        let sample_load =
+            parse_script(&std::fs::read_to_string(scripts.join("sample_load.toml")).unwrap())
+                .unwrap();
+        assert_eq!(sample.ups_milli, sample_load.ups_milli);
+        let mayoroba = save_golden_script(&save("mayoroba"), &scripts).unwrap();
+        assert_eq!(mayoroba.release_latency_ticks, 1);
+        assert_eq!(mayoroba.steps[0], Op::Wait(9000));
+        // A folder no script knows runs on the defaults.
+        let other = save_golden_script(&save("unscripted"), &scripts).unwrap();
+        assert_eq!(other.steps[0], Op::Wait(SAVE_GOLDEN_BOOT_MS));
+        assert_eq!(other.ups_milli, 60_000);
+    }
+
+    #[test]
+    fn a_checkpoint_needs_a_native_frame_or_burst_to_have_goldens() {
+        let root = catalog_root("catalog_goldens", &[("wolf_game", &["a_static"])]);
+        let dir = root.0.join("wolf_game/save_goldens/a_static");
+        assert!(!has_golden(&dir, "a_static"));
+        std::fs::write(dir.join("a_static.png"), b"").unwrap();
+        assert!(has_golden(&dir, "a_static"));
     }
 
     #[test]
