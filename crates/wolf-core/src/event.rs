@@ -765,7 +765,13 @@ impl EventRunner {
     ) -> Option<InterpreterSignal> {
         let pages = self.parallel_pages(events);
         self.parallel_events.keep(&pages);
-        let autonomous = self.world.events_move_during_main || !self.interpreter.is_running();
+        // A transition that holds the events freezes the characters' routes
+        // too (leaves the event loop while the freeze flag is set).
+        let autonomous = (self.world.events_move_during_main || !self.interpreter.is_running())
+            && !self
+                .world
+                .screen_transition
+                .holds_events(&self.world.transition);
         let mut transfer = None;
         for (index, event) in events.iter().enumerate() {
             if index < self.actors.len() {

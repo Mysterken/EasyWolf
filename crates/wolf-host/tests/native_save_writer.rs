@@ -149,12 +149,11 @@ fn resave(target: &str, save_dir: &str, keys: &[(Key, u32)]) -> Option<Vec<Strin
     Some(stream(&base_bytes).differences(&stream(&written)))
 }
 
-/// What a save of the Sample and v3 builds differs in after a load. The goblin of event 21: a native
-/// load resumes it at its route pointer, so it walks on during the load's transition,
-/// which holds the event interpreters and the hero, not the characters' routes. The music: a golden saved in silence loads into a map whose own event starts the town music, so
-/// the engine writes it back. The followers' trail stands, since the hero has not moved.
+/// What a save of the Sample and v3 builds differs in after a load. The music: a golden
+/// saved in silence loads into a map whose own event starts the town music, so the engine writes it
+/// back. The followers' trail stands, since the hero has not moved.
 fn is_known_gap(name: &str) -> bool {
-    name == "system: +0xa40" || name.starts_with("event 21: ")
+    name == "system: +0xa40"
 }
 
 #[test]
