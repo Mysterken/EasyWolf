@@ -3270,6 +3270,7 @@ version = "0.1.0"
 dependencies = [
  "fontdb",
  "image",
+ "png",
  "pretty_assertions",
  "rayon",
  "wolf-core",
