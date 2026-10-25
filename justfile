@@ -167,6 +167,10 @@ golden-load *EXTRA:
 golden-load-eng *EXTRA:
     cargo run -q -p wolf-host --example golden_compare -- --engine-only --target sample_load_eng --target v3_load_eng --target mayoroba_load_eng {{EXTRA}}
 
+# Replay the scripts that start from the engine-written seeds saved after a map transfer (sample_load_xfer, v3_load_xfer, mayoroba_load_xfer: `just write-seed ... --map ID,X,Y` made `seeds_xfer/`, so the load lands on another map than the source save's) on the engine side only, as golden-load-eng does: per checkpoint the engine frame's tick, mean level and hash, the frames in renders_load_xfer/, and the oracle against the seed. They are scored once the owner has captured them natively. EXTRA as golden-load-eng
+golden-load-xfer *EXTRA:
+    cargo run -q -p wolf-host --example golden_compare -- --engine-only --target sample_load_xfer --target v3_load_xfer --target mayoroba_load_xfer {{EXTRA}}
+
 # Package a game into a self-contained standalone desktop release (TARGET: sample, mf, v3, mayoroba)
 package TARGET="sample" OUT="dist":
     python3 tools/package_game.py --target {{TARGET}} --out-dir {{OUT}}

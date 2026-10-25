@@ -4,26 +4,31 @@
 //! the E2 native writer) (next gate).
 //!
 //! ```text
-//! write_seed SRC OUT [--data DIR] [--hero X,Y] [--var N=V]... [--cdb TYPE,ROW,FIELD=V]...
+//! write_seed SRC OUT [--data DIR] [--map ID,X,Y] [--hero X,Y] [--var N=V]... [--cdb TYPE,ROW,FIELD=V]...
 //! ```
 //!
 //! `SRC` is a native `SaveDataNN.sav` of a game under `.targets/<game>/` (`--data` names the game's
 //! `Data` folder when `SRC` lies elsewhere); the other `.sav` files of its folder are given to the
 //! engine too. `OUT` is the file to write, named as the slot (`SaveDataNN.sav`), or a folder to
-//! write it in. `--hero X,Y` moves the hero to a tile of the saved map, `--var N=V` sets V[N],
+//! write it in. `--map ID,X,Y` transfers the hero to tile (X, Y) of map ID, by running command 130
+//! as an event would and waiting until it is over, before the other edits (`--hero` then moves the
+//! hero on that map); the slot must then come out as a rebuilt native save (`NativeRebuilt`).
+//! `--hero X,Y` moves the hero to a tile of the saved map, `--var N=V` sets V[N],
 //! `--cdb TYPE,ROW,FIELD=V` sets a cell of the changeable database (a number, or text for a string
 //! field). The fields of the written stream that differ from `SRC` are printed: the edits should be
 //! the only ones. Exits 1, writing nothing, when the engine cannot write the slot as a native save
-//! (it would fall back to its own snapshot format) or a load or an edit does not apply.
+//! (it would fall back to its own snapshot format) or a load, a transfer or an edit does not apply.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
 
-use wolf_core::interpreter::{ControlInput, OPCODE_SAVE_LOAD};
+use wolf_core::interpreter::{
+    ControlInput, OPCODE_SAVE_LOAD, OPCODE_TRANSFER, TRANSFER_TARGET_HERO,
+};
 use wolf_core::save::NativeSave;
 use wolf_core::variables::EventScope;
-use wolf_core::{DbCell, DbKind, InputSnapshot, MemorySaves, SaveFiles};
+use wolf_core::{DbCell, DbKind, InputSnapshot, MemorySaves, SaveFiles, SaveWrite};
 use wolf_host::{AssetLoader, EngineHost, open_dir_files};
 use wolf_parsers::EventCommand;
 
@@ -38,6 +43,7 @@ struct Options {
     src: PathBuf,
     out: PathBuf,
     data: Option<PathBuf>,
+    map: Option<(u32, i32, i32)>,
     hero: Option<(i32, i32)>,
     vars: Vec<(u32, i32)>,
     cdb: Vec<CdbEdit>,
@@ -52,7 +58,8 @@ struct CdbEdit {
 
 fn parse_args(args: &[String]) -> Result<Options, String> {
     let mut paths = Vec::new();
-    let (mut data, mut hero, mut vars, mut cdb) = (None, None, Vec::new(), Vec::new());
+    let (mut data, mut map, mut hero) = (None, None, None);
+    let (mut vars, mut cdb) = (Vec::new(), Vec::new());
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         let mut value = |name: &str| {
@@ -62,6 +69,7 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
         };
         match arg.as_str() {
             "--data" => data = Some(PathBuf::from(value("--data")?)),
+            "--map" => map = Some(parse_map(&value("--map")?)?),
             "--hero" => hero = Some(parse_pair(&value("--hero")?)?),
             "--var" => vars.push(parse_var(&value("--var")?)?),
             "--cdb" => cdb.push(parse_cdb(&value("--cdb")?)?),
@@ -75,10 +83,25 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
         src,
         out,
         data,
+        map,
         hero,
         vars,
         cdb,
     })
+}
+
+/// The map argument of command 130 for map `id`.
+fn target_arg(id: u32) -> Result<i32, String> {
+    i32::try_from(id).map_err(|_| format!("--map: map id {id} is too large"))
+}
+
+fn parse_map(text: &str) -> Result<(u32, i32, i32), String> {
+    let (id, tile) = text
+        .split_once(',')
+        .ok_or_else(|| format!("{text:?}: expected ID,X,Y"))?;
+    let id = id.trim().parse().map_err(|_| format!("{text:?}: bad ID"))?;
+    let (x, y) = parse_pair(tile).map_err(|_| format!("{text:?}: expected ID,X,Y"))?;
+    Ok((id, x, y))
 }
 
 fn parse_pair(text: &str) -> Result<(i32, i32), String> {
@@ -232,6 +255,58 @@ fn run(options: &Options) -> Result<(), String> {
         host.player.tile_x, host.player.tile_y
     );
 
+    let mut map = map;
+    if let Some((target, x, y)) = options.map {
+        // Command 130 as an event runs it (the hero, the tile in tiles, no transition), so the
+        // map, its events and the camera are those of a real transfer.
+        let transfer = EventCommand {
+            command_type: OPCODE_TRANSFER,
+            int_args: vec![TRANSFER_TARGET_HERO, x, y, target_arg(target)?, 0],
+            branch_depth: 0,
+            str_args: Vec::new(),
+            route: None,
+        };
+        let before = host.events.world.variables.globals.clone();
+        host.events.interpreter.start(scope, &[transfer]);
+        let mut took = 0;
+        for tick in 0.. {
+            let settled = host.events.map_id == target
+                && !host.events.interpreter.is_running()
+                && !host
+                    .events
+                    .world
+                    .screen_transition
+                    .holds_events(&host.events.world.transition);
+            if settled {
+                break;
+            }
+            if tick >= LOAD_LIMIT {
+                return Err(format!("--map: the transfer did not reach map {target}"));
+            }
+            host.step();
+            took = tick + 1;
+        }
+        map = target;
+        println!(
+            "transferred to map {target} in {took} ticks, hero tile ({}, {})",
+            host.player.tile_x, host.player.tile_y
+        );
+        // Whatever else the map's events did while the transfer ran is part of the state saved.
+        let globals = &host.events.world.variables.globals;
+        let mut changed: Vec<_> = globals
+            .iter()
+            .filter(|&(n, value)| before.get(n).copied().unwrap_or(0) != *value)
+            .map(|(&n, &value)| (n, before.get(&n).copied().unwrap_or(0), value))
+            .collect();
+        changed.sort_unstable();
+        for (n, from, to) in changed {
+            println!("  while it ran: V[{n}] {from} -> {to}");
+        }
+        if (host.player.tile_x, host.player.tile_y) != (x, y) {
+            return Err(format!("--map: the hero is not at ({x}, {y})"));
+        }
+    }
+
     apply_edits(&mut host, options, map)?;
 
     // The load's screen transition holds the event interpreters: the save command
@@ -273,6 +348,11 @@ fn run(options: &Options) -> Result<(), String> {
         println!("write: {how:?}");
         for line in report.differences() {
             println!("  not in the stream: {line}");
+        }
+        if options.map.is_some() && !matches!(how, SaveWrite::NativeRebuilt) {
+            return Err(format!(
+                "--map: the slot was written as {how:?}, not NativeRebuilt"
+            ));
         }
     }
     let written = saves
@@ -374,6 +454,8 @@ mod tests {
         let o = parse_args(&args(&[
             "a/SaveData01.sav",
             "out/",
+            "--map",
+            "2,5,6",
             "--hero",
             "3,4",
             "--var",
@@ -384,6 +466,7 @@ mod tests {
             "2,1,0=hello",
         ]))
         .unwrap();
+        assert_eq!(o.map, Some((2, 5, 6)));
         assert_eq!(o.hero, Some((3, 4)));
         assert_eq!(o.vars, [(10, -5), (11, 2)]);
         assert_eq!(o.cdb.len(), 1);
@@ -398,6 +481,8 @@ mod tests {
     fn bad_options_are_refused() {
         for bad in [
             &["a", "b", "--hero", "3"][..],
+            &["a", "b", "--map", "2,5"],
+            &["a", "b", "--map", "x,5,6"],
             &["a", "b", "--var", "x=1"],
             &["a", "b", "--cdb", "1,2=3"],
             &["a", "b", "--nope"],
