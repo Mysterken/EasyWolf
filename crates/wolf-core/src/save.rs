@@ -1348,6 +1348,8 @@ pub struct NativePicture {
     pub free_transform: Option<Corners>,
     /// `-1` for a picture that is not moving.
     pub frames_remaining: i32,
+    /// The order the pictures were shown in.
+    pub show_order: i32,
     /// Whether any target half differs from its start half (position,
     /// opacity, zoom, angle, corners). The pairs are unverified against a
     /// moving picture; for a settled one they are equal.
@@ -1381,6 +1383,7 @@ impl NativePicture {
             z_order: picture.z_order,
             free_transform: transform.then_some(target),
             frames_remaining: picture.frames_remaining,
+            show_order: picture.show_order().unwrap_or(0),
             halves_differ: (x, y) != (x_start, y_start)
                 || picture.opacity != picture.opacity_start
                 || (zoom_w, zoom_h) != (zoom_w_start, zoom_h_start)
@@ -1427,6 +1430,7 @@ impl NativePicture {
                 ..PictureLook::default()
             },
             z_order: self.z_order,
+            show_order: self.show_order,
         }
     }
 }

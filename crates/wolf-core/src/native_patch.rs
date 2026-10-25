@@ -19,9 +19,7 @@ use wolf_parsers::text::{WolfEncoding, WolfString};
 use wolf_parsers::{DbRawDataRow, DbTypeDat};
 
 use crate::native_characters::{BuildNotes, CharacterBuild, LiveEvent};
-use crate::native_picture_templates::{
-    SAMPLE_PICTURE_1, SAMPLE_PICTURE_2, V3_PICTURE_1, V3_PICTURE_2,
-};
+use crate::native_picture_templates::{SAMPLE_PICTURE, V3_PICTURE};
 use crate::native_stream::{
     CdbRow, CdbType, Character, EventTail, MapEvent, NativeStream, Picture, RawText, SystemPart,
 };
@@ -356,18 +354,21 @@ impl NativeStream {
         };
         let base = std::mem::take(&mut self.pictures);
         let layout = self.layout;
+        // The saved list is sorted by picture id.
+        let mut shown: Vec<_> = shown.iter().collect();
+        shown.sort_by_key(|picture| picture.id);
         // A picture is written over the base's picture of its id; without
         // one, over the owner's picture of the layout (Sample and v3), or
         // over the base's first picture (a Wolf game, the one build with
         // neither).
         self.pictures = shown
-            .iter()
+            .into_iter()
             .filter_map(|picture| {
                 let template = base
                     .iter()
                     .find(|p| p.id == picture.id)
                     .cloned()
-                    .or_else(|| owner_template(layout, picture.id))
+                    .or_else(|| owner_template(layout))
                     .or_else(|| base.first().cloned())?;
                 Some(write_picture(picture, &template, layout, text))
             })
@@ -624,21 +625,14 @@ fn cdb_row(
 
 /// The picture a command 150 made by hand in the layout's `Game.exe`
 /// (`native_picture_templates`), for a picture the base does not hold; `None`
-/// for a Wolf game, which has no such record.
-///
-/// The record of picture 2 differs from picture 1's in word 17 of its effect
-/// words (0 and 1), which is not understood: any other id takes
-/// picture 1's record.
-// TODO(E7c): (word 17 of `raw_effects_50`) is 0 for picture 1 and 1
-// for picture 2; what it holds (the id less one, the order of showing, a
-// slot) is not confirmed, so only ids 1 and 2 are known to write it right.
-fn owner_template(layout: StateLayout, id: i32) -> Option<Picture> {
-    let (first, second) = match layout {
+/// for a Wolf game, which has no such record. The owner's two pictures differ
+/// only in the rows the writer sets, so one record serves any id.
+fn owner_template(layout: StateLayout) -> Option<Picture> {
+    let record = match layout {
         StateLayout::a Wolf game => return None,
-        StateLayout::Sample => (SAMPLE_PICTURE_1, SAMPLE_PICTURE_2),
-        StateLayout::V3 => (V3_PICTURE_1, V3_PICTURE_2),
+        StateLayout::Sample => SAMPLE_PICTURE,
+        StateLayout::V3 => V3_PICTURE,
     };
-    let record = if id == 2 { second } else { first };
     Picture::from_record(record, layout).ok()
 }
 
@@ -716,6 +710,11 @@ fn write_picture(
         None => out.transform = 0,
     }
     out.z_order = picture.z_order;
+    // a Wolf game's picture on file is a game-made one, whose word holds 10;
+    // its base's stays.
+    if layout != StateLayout::a Wolf game {
+        out.set_show_order(picture.show_order);
+    }
     out
 }
 
@@ -726,30 +725,35 @@ mod tests {
 
     #[test]
     fn the_owner_pictures_are_records_of_their_layout() {
-        for (layout, name) in [(StateLayout::Sample, "sample"), (StateLayout::V3, "v3")] {
-            for id in [1, 2] {
-                let picture = owner_template(layout, id).unwrap();
-                let record = picture.record(layout);
-                assert_eq!(
-                    Picture::from_record(&record, layout).as_ref(),
-                    Ok(&picture),
-                    "{name} {id}"
-                );
-                // Word 17 of the effect words,: 0 for picture 1, 1 for picture 2.
-                let words = &picture.raw_effects_50.bytes;
-                assert_eq!(words[17 * 4], u8::from(id == 2), "{name} {id}");
-                // The trailing flag is set, with its 13 words.
-                assert_eq!(picture.raw_flag_37c.bytes.len(), 1 + 13 * 4, "{name} {id}");
-            }
-            // Any other id takes picture 1's record.
-            assert_eq!(owner_template(layout, 7), owner_template(layout, 1));
+        for layout in [StateLayout::Sample, StateLayout::V3] {
+            let picture = owner_template(layout).unwrap();
+            let record = picture.record(layout);
+            assert_eq!(
+                Picture::from_record(&record, layout).as_ref(),
+                Ok(&picture),
+                "{layout:?}"
+            );
+            assert_eq!(picture.show_order(), Some(0), "{layout:?}");
+            // The trailing flag is set, with its 13 words.
+            assert_eq!(picture.raw_flag_37c.bytes.len(), 1 + 13 * 4, "{layout:?}");
         }
-        assert_eq!(owner_template(StateLayout::a Wolf game, 1), None);
+        assert_eq!(owner_template(StateLayout::a Wolf game), None);
+    }
+
+    #[test]
+    fn the_show_order_is_word_17_of_the_effect_run() {
+        let mut picture = owner_template(StateLayout::Sample).unwrap();
+        picture.set_show_order(0x0102_0304);
+        assert_eq!(picture.show_order(), Some(0x0102_0304));
+        assert_eq!(picture.raw_effects_50.bytes[68..72], [4, 3, 2, 1]);
+        picture.raw_effects_50.bytes.truncate(10);
+        picture.set_show_order(1);
+        assert_eq!(picture.show_order(), None);
     }
 
     #[test]
     fn the_duration_is_the_owners_per_layout() {
-        let duration = |layout| owner_template(layout, 1).unwrap().duration;
+        let duration = |layout| owner_template(layout).unwrap().duration;
         assert_eq!(duration(StateLayout::Sample), 1);
         assert_eq!(duration(StateLayout::V3), 0);
     }

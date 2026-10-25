@@ -724,7 +724,28 @@ impl VariableBlock {
     }
 }
 
+/// The word of `raw_effects_50` that holds the order the pictures were shown
+/// in.
+const SHOW_ORDER_WORD: usize = 17;
+
 impl Picture {
+    /// The order the picture was shown in among the pictures of the save (0
+    /// for the first shown),; `None` when the effect run is short.
+    pub fn show_order(&self) -> Option<i32> {
+        let at = SHOW_ORDER_WORD * 4;
+        let word = self.raw_effects_50.bytes.get(at..at + 4)?;
+        Some(i32::from_le_bytes(word.try_into().ok()?))
+    }
+
+    /// Sets [`Self::show_order`]; nothing changes when the effect run is
+    /// short.
+    pub fn set_show_order(&mut self, order: i32) {
+        let at = SHOW_ORDER_WORD * 4;
+        if let Some(word) = self.raw_effects_50.bytes.get_mut(at..at + 4) {
+            word.copy_from_slice(&order.to_le_bytes());
+        }
+    }
+
     /// The picture as the stream stores it in `layout`.
     pub fn record(&self, layout: StateLayout) -> Vec<u8> {
         let mut w = StreamWriter::new(false);

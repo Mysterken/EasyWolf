@@ -227,6 +227,10 @@ pub struct Picture {
     motion: Option<Motion>,
     /// Removed when its motion ends.
     erasing: bool,
+    /// When the picture was created, counted in the pictures shown: a show
+    /// over a shown picture keeps it. A loaded picture has the order its
+    /// save gives.
+    shown_at: i64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -497,6 +501,8 @@ pub struct Pictures {
     /// The map camera in whole pixels, which pictures linked to the scroll
     /// are set against ([`Self::set_camera`]).
     camera: (i32, i32),
+    /// The creation index the next new picture takes.
+    next_shown: i64,
 }
 
 /// A picture as a loaded Game.exe save puts it back: the settled state, at
@@ -510,6 +516,10 @@ pub struct RestoredPicture {
     /// is the default (unchanged).
     pub look: PictureLook,
     pub z_order: i32,
+    /// The order the pictures were shown in: what a load reads from the
+    /// save, and [`Pictures::restorable`] gives as the rank among the
+    /// pictures held (0 for the first shown).
+    pub show_order: i32,
 }
 
 impl Pictures {
@@ -524,7 +534,10 @@ impl Pictures {
     pub fn replace(&mut self, pictures: impl IntoIterator<Item = RestoredPicture>) {
         self.shown.clear();
         self.pending.clear();
+        self.next_shown = 0;
         for restored in pictures {
+            let shown_at = i64::from(restored.show_order);
+            self.next_shown = self.next_shown.max(shown_at + 1);
             self.shown.insert(
                 restored.id,
                 Picture {
@@ -539,14 +552,23 @@ impl Pictures {
                     z_order: restored.z_order,
                     motion: None,
                     erasing: false,
+                    shown_at,
                 },
             );
         }
     }
 
     /// The pictures as a save holds them: each at the target of its move or
-    /// fade, by ascending ID. A picture on its way out is left out.
+    /// fade, by ascending ID, with the order they were shown in among
+    /// themselves. A picture on its way out is left out.
     pub fn restorable(&self) -> Vec<RestoredPicture> {
+        let mut by_creation: Vec<_> = self
+            .shown
+            .iter()
+            .filter(|(_, picture)| !picture.erasing)
+            .map(|(&id, picture)| (picture.shown_at, id))
+            .collect();
+        by_creation.sort_unstable();
         self.shown
             .iter()
             .filter(|(_, picture)| !picture.erasing)
@@ -556,6 +578,11 @@ impl Pictures {
                 pattern: picture.pattern,
                 look: picture.target(),
                 z_order: picture.z_order,
+                show_order: by_creation
+                    .iter()
+                    .position(|&(_, other)| other == id)
+                    .and_then(|rank| i32::try_from(rank).ok())
+                    .unwrap_or(0),
             })
             .collect()
     }
@@ -707,7 +734,9 @@ impl Pictures {
                     z_order: 0,
                     motion: None,
                     erasing: false,
+                    shown_at: self.next_shown,
                 };
+                self.next_shown += 1;
                 picture.transition(full, change.duration);
                 picture
             }
@@ -1944,6 +1973,7 @@ mod tests {
                 ..PictureLook::default()
             },
             z_order: 4,
+            show_order: 10,
         }]);
         assert_eq!(pictures.len(), 1);
         let black = pictures.get(5000).unwrap();
@@ -1960,5 +1990,46 @@ mod tests {
         assert_eq!(pictures.len(), 1);
         pictures.replace([]);
         assert!(pictures.is_empty());
+    }
+    fn orders(pictures: &Pictures) -> Vec<(i32, i32)> {
+        pictures
+            .restorable()
+            .iter()
+            .map(|p| (p.id, p.show_order))
+            .collect()
+    }
+
+    #[test]
+    fn the_show_order_is_the_rank_of_creation_and_the_list_is_by_id() {
+        let mut pictures = Pictures::new();
+        pictures.apply(show(7, 0, 0));
+        pictures.apply(show(3, 0, 0));
+        assert_eq!(orders(&pictures), [(3, 1), (7, 0)]);
+        // A show over a shown picture keeps its place.
+        pictures.apply(show(7, 5, 5));
+        assert_eq!(orders(&pictures), [(3, 1), (7, 0)]);
+        // The order is among the pictures held: an erased one leaves none,
+        // and a new picture is the last.
+        pictures.apply(erase((7, 7), 0));
+        pictures.apply(show(1, 0, 0));
+        assert_eq!(orders(&pictures), [(1, 1), (3, 0)]);
+    }
+
+    #[test]
+    fn a_loaded_picture_keeps_the_order_its_save_gives() {
+        let restored = |id, show_order| RestoredPicture {
+            id,
+            source: file("Picture/A.png"),
+            pattern: 1,
+            look: PictureLook::default(),
+            z_order: 0,
+            show_order,
+        };
+        let mut pictures = Pictures::new();
+        pictures.replace([restored(3, 1), restored(7, 0)]);
+        assert_eq!(orders(&pictures), [(3, 1), (7, 0)]);
+        // A picture shown after the load is the last shown.
+        pictures.apply(show(1, 0, 0));
+        assert_eq!(orders(&pictures), [(1, 2), (3, 1), (7, 0)]);
     }
 }

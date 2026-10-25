@@ -216,6 +216,16 @@ fn erase(host: &mut EngineHost, scope: EventScope, id: i32) {
     );
 }
 
+/// The stream of `SaveData02` in `saves` (a folder below `.targets`), made by the owner.
+fn owner_stream(game: &Game, saves: &str) -> NativeStream {
+    let bytes = std::fs::read(targets().join(saves).join("SaveData02.sav")).unwrap();
+    NativeSave::parse(&bytes)
+        .unwrap()
+        .with_encoding(written_encoding(game))
+        .native_stream()
+        .unwrap()
+}
+
 fn picture(stream: &NativeStream, id: i32) -> &Picture {
     stream
         .pictures
@@ -298,12 +308,7 @@ fn pictures_shown_over_a_base_without_any_equal_the_owners(game: &Game) {
         return;
     };
     assert!(base.pictures.is_empty(), "{}: the base", game.name);
-    let owner = std::fs::read(targets().join(game.saves).join("SaveData02.sav")).unwrap();
-    let owner = NativeSave::parse(&owner)
-        .unwrap()
-        .with_encoding(written_encoding(game))
-        .native_stream()
-        .unwrap();
+    let owner = owner_stream(game, game.saves);
     assert_eq!(written.pictures.len(), 2, "{}", game.name);
     for (id, ..) in OWNER_PICTURES {
         let (ours, theirs) = (picture(&written, id), picture(&owner, id));
@@ -342,7 +347,14 @@ fn an_erased_picture_is_not_written(game: &Game) {
         return;
     };
     assert_eq!(written.pictures.len(), 1, "{}", game.name);
-    assert_eq!(picture(&written, 2), picture(&source, 2), "{}", game.name);
+    // Picture 2 was shown second; held alone it is the first of the pictures held, and that
+    // order is the only word that changes.
+    let (kept, was) = (picture(&written, 2), picture(&source, 2));
+    assert_eq!(was.show_order(), Some(1), "{}", game.name);
+    assert_eq!(kept.show_order(), Some(0), "{}", game.name);
+    let mut was = was.clone();
+    was.set_show_order(0);
+    assert_eq!(kept, &was, "{}", game.name);
 
     let Some((_, none)) = load_edit_save(game, 2, |host, scope| {
         erase(host, scope, 1);
@@ -371,12 +383,7 @@ fn another_picture_has_its_own_rows_and_the_first_pictures_rest(game: &Game) {
     }) else {
         return;
     };
-    let owner = std::fs::read(targets().join(game.saves).join("SaveData02.sav")).unwrap();
-    let owner = NativeSave::parse(&owner)
-        .unwrap()
-        .with_encoding(written_encoding(game))
-        .native_stream()
-        .unwrap();
+    let owner = owner_stream(game, game.saves);
     assert_eq!(written.pictures.len(), 1, "{}", game.name);
     let (ours, first) = (picture(&written, 7), picture(&owner, 1));
     assert_eq!(
@@ -403,4 +410,81 @@ fn the_sample_picture_7_has_its_own_rows_and_the_first_pictures_rest() {
 #[test]
 fn the_v3_picture_7_has_its_own_rows_and_the_first_pictures_rest() {
     another_picture_has_its_own_rows_and_the_first_pictures_rest(&V3);
+}
+
+/// The owner's saves C and D: pictures 3 and 7 shown in either order from `saveA`'s save without
+/// a picture. The saved list is sorted by id, and word 17 of the effect run is the show order.
+fn the_show_order_is_written_and_the_list_is_sorted_by_id(saves: &str, order: [i32; 2]) {
+    let game = &SAMPLE;
+    // The owner's values (command 150 `(0,id,0,1,1,1,opacity,250,y,100,0)`).
+    let pictures = [
+        (3, "Picture/FaceGraphic_Yuichi.png", 140, 150),
+        (7, "Picture/FaceGraphic_Wolfarl.png", 60, 255),
+    ];
+    let Some((base, written)) = load_edit_save(game, 1, |host, scope| {
+        for id in order {
+            let (id, file, y, opacity) = *pictures.iter().find(|p| p.0 == id).unwrap();
+            let args = vec![0, id, 0, 1, 1, 1, opacity, 250, y, 100, 0];
+            host.events.interpreter.start(
+                scope,
+                &[command(
+                    OPCODE_PICTURE,
+                    args,
+                    vec![WolfString(file.to_owned())],
+                )],
+            );
+            host.events
+                .interpreter
+                .resume(ControlInput::NONE, &mut host.events.world);
+            assert!(host.events.world.pictures.get(id).is_some());
+        }
+    }) else {
+        return;
+    };
+    assert!(base.pictures.is_empty());
+    let owner = owner_stream(game, saves);
+    let ids = |stream: &NativeStream| stream.pictures.iter().map(|p| p.id).collect::<Vec<_>>();
+    let words = |stream: &NativeStream| {
+        stream
+            .pictures
+            .iter()
+            .map(|p| p.show_order())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&owner), [3, 7], "{saves}: the owner's list");
+    assert_eq!(ids(&written), ids(&owner), "{saves}");
+    assert_eq!(words(&written), words(&owner), "{saves}");
+    // Word 9 of the trailing flag is a heap pointer of the game that saved (`0x66c3470` in A,
+    // `0x5f03098` in C, `0x5f030a0` in D), the same in both pictures of a save and no game value:
+    // the engine writes the template's, so it is masked on both sides and nothing else is.
+    let masked = |stream: &NativeStream| {
+        let mut pictures = stream.pictures.clone();
+        for picture in &mut pictures {
+            let flag = &mut picture.raw_flag_37c.bytes;
+            assert_eq!(flag[0], 1, "{saves}: the trailing flag");
+            let pointer = 1 + 9 * 4..1 + 10 * 4;
+            assert_ne!(flag[pointer.clone()], [0; 4], "{saves}: the pointer");
+            flag[pointer].fill(0);
+        }
+        pictures
+    };
+    assert_eq!(masked(&written), masked(&owner), "{saves}");
+    for id in [3, 7] {
+        let (ours, theirs) = (picture(&written, id), picture(&owner, id));
+        assert_eq!(
+            differing_fields(ours, theirs),
+            ["raw_flag_37c"],
+            "{saves}: picture {id}"
+        );
+    }
+}
+
+#[test]
+fn pictures_7_then_3_are_written_in_the_owners_order() {
+    the_show_order_is_written_and_the_list_is_sorted_by_id("owner_saves/sample/saveC", [7, 3]);
+}
+
+#[test]
+fn pictures_3_then_7_are_written_in_the_owners_order() {
+    the_show_order_is_written_and_the_list_is_sorted_by_id("owner_saves/sample/saveD", [3, 7]);
 }
