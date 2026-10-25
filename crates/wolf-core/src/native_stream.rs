@@ -619,12 +619,21 @@ impl NativeStream {
     /// types. `encoding` is the game's text encoding, the one every string
     /// of the stream is in.
     ///
+    /// `custom_banks` are the capacities the game's system database declares
+    /// for the ten variable banks (its types 14 to 23); when it gives at least
+    /// ten, the first ten size the banks (a bank holds at least one number),
+    /// else the build's own sizes stand.
+    ///
     /// # Errors
     ///
     /// [`StateError::UnsupportedVersion`] for a layout without a native
     /// stream ([`StateLayout::MadFather`]).
-    pub fn fresh(layout: StateLayout, encoding: WolfEncoding) -> Result<Self, StateError> {
-        let (system, banks, words_1eb0) = match layout {
+    pub fn fresh(
+        layout: StateLayout,
+        encoding: WolfEncoding,
+        custom_banks: Option<&[usize]>,
+    ) -> Result<Self, StateError> {
+        let (system, mut banks, words_1eb0) = match layout {
             StateLayout::MadFather => return Err(StateError::UnsupportedVersion(MAD_FATHER_MAGIC)),
             StateLayout::a Wolf game => (
                 MAYOROBA_SYSTEM,
@@ -642,6 +651,9 @@ impl NativeStream {
                 [160, 160, 120, 120, 100, 100, 10, 0, 160, 120, 100],
             ),
         };
+        if let Some(declared) = custom_banks.and_then(|banks| banks.first_chunk::<10>()) {
+            banks = declared.iter().map(|&n| n.max(1)).collect();
+        }
         let mut reader = StateReader::new(system, layout);
         let system = reader.system_block()?;
         if !reader.rest.is_empty() {
@@ -2247,7 +2259,7 @@ mod tests {
     fn a_fresh_stream_reads_back_as_itself_in_every_decoded_layout() {
         for layout in BUILT_LAYOUTS {
             for encoding in [WolfEncoding::ShiftJis, WolfEncoding::Utf8] {
-                let fresh = NativeStream::fresh(layout, encoding).expect("a fresh stream");
+                let fresh = NativeStream::fresh(layout, encoding, None).expect("a fresh stream");
                 let bytes = fresh.write();
                 let parsed = NativeStream::parse(&bytes, layout)
                     .unwrap_or_else(|e| panic!("{layout:?} does not parse: {e}"));
@@ -2260,14 +2272,14 @@ mod tests {
     #[test]
     fn the_fresh_mayoroba_stream_is_the_size_the_spec_measured() {
         // "Stage E7n": 6,688 bytes, the container's closing `0x19` among them.
-        let stream = NativeStream::fresh(StateLayout::a Wolf game, WolfEncoding::Utf8).unwrap();
+        let stream = NativeStream::fresh(StateLayout::a Wolf game, WolfEncoding::Utf8, None).unwrap();
         assert_eq!(stream.write().len(), 6688);
     }
 
     #[test]
     fn a_fresh_stream_holds_the_invariants_of_a_game_at_its_first_frame() {
         for layout in BUILT_LAYOUTS {
-            let stream = NativeStream::fresh(layout, WolfEncoding::Utf8).unwrap();
+            let stream = NativeStream::fresh(layout, WolfEncoding::Utf8, None).unwrap();
             assert_eq!(stream.map.id, -1, "{layout:?}");
             assert_eq!(stream.map.autotile_chips.len(), AUTOTILE_CHIPS);
             assert_eq!(stream.system.play_seconds(), Some(0), "{layout:?}");
@@ -2316,8 +2328,42 @@ mod tests {
     #[test]
     fn a_layout_without_a_native_stream_has_no_fresh_stream() {
         assert_eq!(
-            NativeStream::fresh(StateLayout::MadFather, WolfEncoding::Utf8).unwrap_err(),
+            NativeStream::fresh(StateLayout::MadFather, WolfEncoding::Utf8, None).unwrap_err(),
             StateError::UnsupportedVersion(MAD_FATHER_MAGIC)
+        );
+    }
+
+    #[test]
+    fn a_fresh_stream_takes_the_bank_capacities_the_game_declares() {
+        let banks = |layout, declared: Option<&[usize]>| {
+            let stream = NativeStream::fresh(layout, WolfEncoding::Utf8, declared).unwrap();
+            let lengths: Vec<_> = stream.variables.banks.iter().map(Vec::len).collect();
+            // Whatever the banks, the stream still reads back as itself.
+            let bytes = stream.write();
+            assert_eq!(NativeStream::parse(&bytes, layout).unwrap(), stream);
+            lengths
+        };
+        for layout in BUILT_LAYOUTS {
+            // A bank of no entries holds one; more than ten are not read.
+            assert_eq!(
+                banks(layout, Some(&[0, 3, 1, 1, 1, 1, 1, 1, 1, 2, 99])),
+                [1, 3, 1, 1, 1, 1, 1, 1, 1, 2],
+                "{layout:?}"
+            );
+            // Fewer than ten leaves the build's.
+            assert_eq!(
+                banks(layout, Some(&[50, 10])),
+                banks(layout, None),
+                "{layout:?}"
+            );
+        }
+        assert_eq!(
+            banks(StateLayout::Sample, None),
+            [18, 4, 5, 4, 1, 1, 1, 1, 1, 10]
+        );
+        assert_eq!(
+            banks(StateLayout::a Wolf game, None),
+            [999, 1, 1, 1, 1, 1, 1, 1, 1, 1]
         );
     }
 }

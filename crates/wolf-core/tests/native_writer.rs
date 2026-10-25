@@ -665,6 +665,28 @@ fn v_200_on_the_sample_game_leaves_bank_0_at_18_entries() {
     );
 }
 
+/// The state of a game that has never been saved, on a two by two map.
+fn fresh_game() -> SaveData {
+    let party = Party::from_sprites(["CharaChip/Hero.png", "", "", "", "", ""].map(str::to_owned));
+    SaveData {
+        map_id: 1,
+        position: (3, 4),
+        direction: 4,
+        camera: Some((160, 240)),
+        party,
+        tiles: Some(MapTiles {
+            size: (2, 2, 3),
+            ids: (0..12).collect(),
+        }),
+        tileset: Some(MapTileset {
+            chip: "MapChip/Base.png".to_owned(),
+            autotile_chips: vec!["MapChip/Auto.png".to_owned(); 31],
+            passability: vec![0, 1, 2],
+        }),
+        ..SaveData::default()
+    }
+}
+
 /// A game that has never been saved: no loaded save and an empty save folder. The writer starts from a fresh
 /// stream of the build, and the first patch rebuilds its map.
 #[test]
@@ -680,25 +702,7 @@ fn a_fresh_game_without_prior_saves_produces_native_rebuilt() {
             .with_encoding(encoding)
             .with_title("Fresh Game")
             .with_native_magic(Some(magic));
-        let party =
-            Party::from_sprites(["CharaChip/Hero.png", "", "", "", "", ""].map(str::to_owned));
-        let mut data = SaveData {
-            map_id: 1,
-            position: (3, 4),
-            direction: 4,
-            camera: Some((160, 240)),
-            party,
-            tiles: Some(MapTiles {
-                size: (2, 2, 3),
-                ids: (0..12).collect(),
-            }),
-            tileset: Some(MapTileset {
-                chip: "MapChip/Base.png".to_owned(),
-                autotile_chips: vec!["MapChip/Auto.png".to_owned(); 31],
-                passability: vec![0, 1, 2],
-            }),
-            ..SaveData::default()
-        };
+        let mut data = fresh_game();
         data.variables.globals.insert(5, 77);
 
         let name = format!("{layout:?}");
@@ -777,4 +781,53 @@ fn a_fresh_game_that_cannot_be_rebuilt_stays_a_snapshot() {
         saves.write_save(1, DEFAULT_SAVE_PATH, &with_map),
         SaveWrite::Snapshot(NativeSkip::NoBase)
     );
+}
+
+/// The game's system database declares the capacities of the ten banks
+/// (types 14 to 23), and a fresh save is sized by them, not by the build.
+#[test]
+fn a_fresh_game_sizes_its_banks_by_the_capacities_it_declares() {
+    let declared = [50, 10, 5, 4, 1, 1, 1, 1, 1, 20];
+    for magic in [0x9B, 0x9E, 0xA0] {
+        let memory = MemorySaves::new();
+        let saves = Saves::new(Rc::new(memory.clone()))
+            .with_encoding(WolfEncoding::Utf8)
+            .with_native_magic(Some(magic));
+        let mut data = fresh_game();
+        data.bank_capacities = Some(declared);
+        data.variables.globals.insert(49, 7);
+        assert_eq!(
+            saves.write_save(1, DEFAULT_SAVE_PATH, &data),
+            SaveWrite::NativeRebuilt,
+            "{magic:#x}"
+        );
+        let save = NativeSave::parse(&memory.file(SLOT).unwrap()).expect("a native save");
+        let stream = save.native_stream().expect("a stream");
+        let lengths: Vec<_> = stream.variables.banks.iter().map(Vec::len).collect();
+        assert_eq!(lengths, declared, "{magic:#x}");
+        // A number in the declared range is written, not dropped.
+        assert_eq!(stream.variables.banks[0][49], 7, "{magic:#x}");
+
+        // Without declared capacities the build's own stand.
+        let memory = MemorySaves::new();
+        let saves = Saves::new(Rc::new(memory.clone()))
+            .with_encoding(WolfEncoding::Utf8)
+            .with_native_magic(Some(magic));
+        saves.write_save(1, DEFAULT_SAVE_PATH, &fresh_game());
+        let save = NativeSave::parse(&memory.file(SLOT).unwrap()).expect("a native save");
+        let lengths: Vec<_> = save
+            .native_stream()
+            .expect("a stream")
+            .variables
+            .banks
+            .iter()
+            .map(Vec::len)
+            .collect();
+        let expected: &[usize] = if magic == 0x9B {
+            &[999, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+        } else {
+            &[18, 4, 5, 4, 1, 1, 1, 1, 1, 10]
+        };
+        assert_eq!(lengths, expected, "{magic:#x}");
+    }
 }

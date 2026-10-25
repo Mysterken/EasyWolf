@@ -1833,6 +1833,7 @@ impl EventInterpreter {
                                 .system_string(SYSTEM_STRING_PLAYING_BGM)
                                 .to_owned(),
                             bgm_levels: None,
+                            bank_capacities: databases.bank_capacities(),
                         };
                         saves.save(slot, &path, &data);
                         // The original returns 1 on every path.
