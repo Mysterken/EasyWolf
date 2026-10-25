@@ -1185,7 +1185,88 @@ fn has_golden(dir: &Path, name: &str) -> bool {
     dir.join(format!("{name}.png")).is_file() || read_burst_info(dir, name).is_some()
 }
 
-/// The script that loads a catalog checkpoint: title, Continue, Data 1, the settle wait, one checkpoint.
+/// What a checkpoint does after the load settles, named by its folder's suffix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SaveAction {
+    /// `_static`, or no suffix: the idle map.
+    Static,
+    /// `_talk<N>`: the action key `N` times, into a message window.
+    Talk(u32),
+    /// `_step<N>`: `N` steps the way the hero faces in the save.
+    Step(u32),
+    /// `_menu`: the menu key once.
+    Menu,
+}
+
+/// How long a step tap is held, and the wait after it for the hero to arrive and the scene to rest.
+const SAVE_GOLDEN_STEP_HOLD_MS: u32 = 180;
+const SAVE_GOLDEN_STEP_WAIT_MS: u32 = 800;
+/// The wait after each action key of a talk checkpoint, for the typewriter text to finish.
+const SAVE_GOLDEN_TALK_WAIT_MS: u32 = 2000;
+/// The wait after the menu key, for the menu to slide in.
+const SAVE_GOLDEN_MENU_WAIT_MS: u32 = 1500;
+
+impl SaveAction {
+    /// The action a checkpoint `name` ends in: `_static`, `_talk[N]`, `_step[N]` or `_menu`, `N >= 1`
+    /// (1 when omitted). Any other name is a static checkpoint.
+    fn of(name: &str) -> Self {
+        let Some((_, suffix)) = name.rsplit_once('_') else {
+            return Self::Static;
+        };
+        let counted = |word: &str| {
+            let digits = suffix.strip_prefix(word)?;
+            if digits.is_empty() {
+                return Some(1);
+            }
+            if !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            digits.parse::<u32>().ok().map(|n| n.max(1))
+        };
+        if suffix == "menu" {
+            Self::Menu
+        } else if let Some(n) = counted("talk") {
+            Self::Talk(n)
+        } else if let Some(n) = counted("step") {
+            Self::Step(n)
+        } else {
+            Self::Static
+        }
+    }
+
+    /// What the checkpoint's scene shows.
+    fn class(self) -> SceneClass {
+        match self {
+            Self::Static | Self::Step(_) => SceneClass::Static,
+            Self::Talk(_) | Self::Menu => SceneClass::Text,
+        }
+    }
+}
+
+/// The arrow key that walks the way a hero faces (numpad direction: 2 down, 4 left, 6 right, 8 up).
+fn facing_key(direction: i16) -> Step<&'static str> {
+    match direction {
+        2 => Ok("down"),
+        4 => Ok("left"),
+        6 => Ok("right"),
+        8 => Ok("up"),
+        other => Err(format!("the hero faces {other}, not 2, 4, 6 or 8")),
+    }
+}
+
+/// The key that walks the way the hero of `save`'s Data 1 faces.
+fn saved_facing_key(save: &SaveGolden) -> Step<&'static str> {
+    let path = save.dir.join("SaveData01.sav");
+    let bytes = std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let stream = wolf_core::save::NativeSave::parse(&bytes)
+        .map_err(|why| format!("{}: {why:?}", path.display()))?
+        .native_stream()
+        .map_err(|why| format!("{}: {why:?}", path.display()))?;
+    facing_key(stream.hero_block.hero.direction).map_err(|why| format!("{}: {why}", path.display()))
+}
+
+/// The script that loads a catalog checkpoint: title, Continue, Data 1, the settle wait, the keys its
+/// suffix asks for ([`SaveAction`]), one checkpoint.
 /// The timing keys (`native_ups`, grab times, key release latency), the first wait and the tap hold are
 /// the game's own: those of its `<alias>_load.toml`, else of its `<alias>.toml`, else the defaults.
 fn save_golden_script(save: &SaveGolden, scripts: &Path) -> Step<Script> {
@@ -1206,23 +1287,46 @@ fn save_golden_script(save: &SaveGolden, scripts: &Path) -> Step<Script> {
         Op::Tap(_, hold) => Some(*hold),
         _ => None,
     });
-    let tap = || Op::Tap("z".to_owned(), hold.unwrap_or(DEFAULT_TAP_HOLD_MS));
+    let hold = hold.unwrap_or(DEFAULT_TAP_HOLD_MS);
+    let tap = |key: &str, hold: u32| Op::Tap(key.to_owned(), hold);
+    let mut steps = vec![
+        Op::Wait(boot.unwrap_or(SAVE_GOLDEN_BOOT_MS)),
+        // The title's cursor starts on Continue: `System.sav` records a last save.
+        tap("z", hold),
+        Op::Wait(SAVE_GOLDEN_SLOTS_MS),
+        // Data 1 is under the slot list's cursor.
+        tap("z", hold),
+        Op::Wait(SAVE_GOLDEN_SETTLE_MS),
+    ];
+    let action = SaveAction::of(&save.name);
+    match action {
+        SaveAction::Static => {}
+        SaveAction::Talk(n) => {
+            for _ in 0..n {
+                steps.extend([tap("z", hold), Op::Wait(SAVE_GOLDEN_TALK_WAIT_MS)]);
+            }
+        }
+        SaveAction::Step(n) => {
+            let key = saved_facing_key(save)?;
+            for _ in 0..n {
+                steps.extend([
+                    tap(key, SAVE_GOLDEN_STEP_HOLD_MS),
+                    Op::Wait(SAVE_GOLDEN_STEP_WAIT_MS),
+                ]);
+            }
+        }
+        SaveAction::Menu => {
+            steps.extend([tap("x", hold), Op::Wait(SAVE_GOLDEN_MENU_WAIT_MS)]);
+        }
+    }
+    steps.push(Op::Checkpoint(CheckpointSpec {
+        name: save.name.clone(),
+        class: action.class(),
+        masks: Vec::new(),
+        settle_ms: None,
+    }));
     Ok(Script {
-        steps: vec![
-            Op::Wait(boot.unwrap_or(SAVE_GOLDEN_BOOT_MS)),
-            // The title's cursor starts on Continue: `System.sav` records a last save.
-            tap(),
-            Op::Wait(SAVE_GOLDEN_SLOTS_MS),
-            // Data 1 is under the slot list's cursor.
-            tap(),
-            Op::Wait(SAVE_GOLDEN_SETTLE_MS),
-            Op::Checkpoint(CheckpointSpec {
-                name: save.name.clone(),
-                class: SceneClass::Static,
-                masks: Vec::new(),
-                settle_ms: None,
-            }),
-        ],
+        steps,
         seed_save: None,
         goldens_dir: None,
         captured_with: None,
@@ -4503,6 +4607,87 @@ mod tests {
         let other = save_golden_script(&save("unscripted"), &scripts).unwrap();
         assert_eq!(other.steps[0], Op::Wait(SAVE_GOLDEN_BOOT_MS));
         assert_eq!(other.ups_milli, 60_000);
+    }
+
+    #[test]
+    fn a_checkpoint_name_ends_in_the_action_the_replay_takes() {
+        for (name, action) in [
+            ("a_static", SaveAction::Static),
+            ("plain", SaveAction::Static),
+            ("a_talk", SaveAction::Talk(1)),
+            ("a_Lady_talk3", SaveAction::Talk(3)),
+            ("a_talk0", SaveAction::Talk(1)),
+            ("a_step", SaveAction::Step(1)),
+            ("a_fight_step2", SaveAction::Step(2)),
+            ("a_menu", SaveAction::Menu),
+            // The suffix is the last word and the whole of it.
+            ("a_talk_static", SaveAction::Static),
+            ("a_talkative", SaveAction::Static),
+            ("a_step2x", SaveAction::Static),
+            ("a_menu2", SaveAction::Static),
+            ("talk3", SaveAction::Static),
+        ] {
+            assert_eq!(SaveAction::of(name), action, "{name}");
+        }
+        assert_eq!(SaveAction::Talk(2).class(), SceneClass::Text);
+        assert_eq!(SaveAction::Menu.class(), SceneClass::Text);
+        assert_eq!(SaveAction::Step(2).class(), SceneClass::Static);
+    }
+
+    #[test]
+    fn the_hero_steps_the_way_the_save_faces() {
+        let keys: Vec<_> = [2, 4, 6, 8].map(facing_key).into_iter().collect();
+        assert_eq!(keys, [Ok("down"), Ok("left"), Ok("right"), Ok("up")]);
+        assert!(facing_key(5).is_err());
+    }
+
+    #[test]
+    fn a_talk_or_menu_checkpoint_presses_its_key_and_waits_before_the_checkpoint() {
+        let scripts = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(SCRIPTS_DIR);
+        let script = |name: &str| {
+            let save = SaveGolden {
+                name: name.to_owned(),
+                folder: "unscripted".to_owned(),
+                dir: PathBuf::from("x"),
+            };
+            save_golden_script(&save, &scripts).unwrap().steps
+        };
+        let load = script("a_static");
+        let hold = DEFAULT_TAP_HOLD_MS;
+        let tail = |steps: &[Op]| steps[load.len() - 1..steps.len() - 1].to_vec();
+        let talk = script("a_Lady_talk3");
+        assert_eq!(talk[..load.len() - 1], load[..load.len() - 1]);
+        let press = [
+            Op::Tap("z".to_owned(), hold),
+            Op::Wait(SAVE_GOLDEN_TALK_WAIT_MS),
+        ];
+        assert_eq!(
+            tail(&talk),
+            press.iter().cloned().cycle().take(6).collect::<Vec<_>>()
+        );
+        let menu = script("a_menu");
+        assert_eq!(
+            tail(&menu),
+            [
+                Op::Tap("x".to_owned(), hold),
+                Op::Wait(SAVE_GOLDEN_MENU_WAIT_MS)
+            ]
+        );
+        for steps in [&talk, &menu] {
+            let Some(Op::Checkpoint(spec)) = steps.last() else {
+                panic!("a checkpoint ends the script");
+            };
+            assert_eq!(spec.class, SceneClass::Text);
+        }
+        // A step reads the save's facing: without the save it is refused, not guessed.
+        let save = SaveGolden {
+            name: "a_step".to_owned(),
+            folder: "unscripted".to_owned(),
+            dir: PathBuf::from("x"),
+        };
+        assert!(save_golden_script(&save, &scripts).is_err());
     }
 
     #[test]
