@@ -288,7 +288,9 @@ fn main() -> ExitCode {
             continue;
         };
         let magic = save.header.version_magic;
-        let Some(layout) = StateLayout::from_magic(magic) else {
+        let Some(layout) =
+            StateLayout::from_magic(magic).filter(|layout| layout.has_native_stream())
+        else {
             skipped += 1;
             continue;
         };
