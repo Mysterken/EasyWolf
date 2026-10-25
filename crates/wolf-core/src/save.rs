@@ -352,7 +352,8 @@ impl Saves {
         let layout = StateLayout::from_magic(magic)
             .filter(|layout| layout.has_native_stream())
             .ok_or(NativeSkip::NoBase)?;
-        NativeSave::fresh_base(layout, &self.title, self.encoding)
+        let banks = data.bank_capacities.as_ref().map(|banks| banks.as_slice());
+        NativeSave::fresh_base(layout, &self.title, self.encoding, banks)
             .map(Rc::new)
             .map_err(|_| NativeSkip::NoBase)
     }
@@ -608,6 +609,10 @@ pub struct SaveData {
     /// The Game.exe save this game was loaded from, which a native write
     /// starts from.
     pub native_base: NativeBase,
+    /// The capacities the game's system database declares for the ten
+    /// variable banks (types 14 to 23), which size the banks of a save
+    /// written with no base; `None` when the game gave none.
+    pub bank_capacities: Option<[usize; 10]>,
 }
 
 /// The tileset of a map as the state stream holds it (§B rows 5 and 6).
@@ -768,7 +773,8 @@ impl NativeSave {
 
     /// The save of a game that has never been saved, to patch
     /// ([`NativeStream::fresh`]): titled `title` and of `layout`'s build,
-    /// in the v3 container every decoded build writes.
+    /// in the v3 container every decoded build writes. `custom_banks` are
+    /// the game's declared bank capacities, if it gave any.
     ///
     /// # Errors
     ///
@@ -778,8 +784,9 @@ impl NativeSave {
         layout: StateLayout,
         title: &str,
         encoding: WolfEncoding,
+        custom_banks: Option<&[usize]>,
     ) -> Result<Self, StateError> {
-        let stream = NativeStream::fresh(layout, encoding)?;
+        let stream = NativeStream::fresh(layout, encoding, custom_banks)?;
         let header = SaveHeaderRecord {
             title_raw: RawText::from_text(title, encoding).0,
             version_magic: layout.version_magic(),
@@ -1910,6 +1917,7 @@ impl SaveData {
             tileset: None,
             event_pages: MapEventPages::default(),
             native_base: NativeBase::default(),
+            bank_capacities: None,
         })
     }
 }

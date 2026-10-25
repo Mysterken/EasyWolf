@@ -81,6 +81,10 @@ pub enum CdbMismatch {
     ValueSlot { type_index: usize, field: usize },
 }
 
+/// The index of the system database type that sizes variable bank 0; the
+/// nine types after it size banks 1 to 9.
+const FIRST_BANK_TYPE: usize = 14;
+
 /// The user, variable and system databases, each absent when not loaded.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Databases {
@@ -108,6 +112,20 @@ impl Databases {
             system,
             variable_rows,
         }
+    }
+
+    /// The capacities the system database declares for the ten variable
+    /// banks: the data rows of its types 14 to 23, at least 1 each (a type it
+    /// lacks counts as 1). `None` without a system database. A fresh save is
+    /// sized by them.
+    pub fn bank_capacities(&self) -> Option<[usize; 10]> {
+        let database = self.system.as_ref()?;
+        Some(std::array::from_fn(|bank| {
+            database
+                .types
+                .get(FIRST_BANK_TYPE + bank)
+                .map_or(1, |ty| ty.data.len().max(1))
+        }))
     }
 
     /// Replaces the values of the variable database (CDB) with `saved`, the
@@ -479,6 +497,38 @@ mod tests {
 
     fn databases() -> Databases {
         Databases::new(Some(test_database()), Some(test_database()), None)
+    }
+
+    #[test]
+    fn the_system_database_types_14_to_23_declare_the_bank_capacities() {
+        use wolf_parsers::database::WolfDatabase;
+        let empty = test_database().types.remove(0);
+        let with_rows = |rows: usize| {
+            let mut ty = empty.clone();
+            ty.data = vec![ty.data[0].clone(); rows];
+            ty
+        };
+        assert_eq!(Databases::default().bank_capacities(), None);
+        // 14 types before the banks, then 50, 0 (counts as 1) and 3 rows.
+        let mut types = vec![with_rows(9); 14];
+        types.extend([with_rows(50), with_rows(0), with_rows(3)]);
+        let system = WolfDatabase {
+            is_utf8: true,
+            types: types.clone(),
+        };
+        let dbs = Databases::new(None, None, Some(system));
+        // The types the database lacks count as 1.
+        assert_eq!(dbs.bank_capacities(), Some([50, 1, 3, 1, 1, 1, 1, 1, 1, 1]));
+        types.extend(vec![with_rows(4); 7]);
+        let dbs = Databases::new(
+            None,
+            None,
+            Some(WolfDatabase {
+                is_utf8: true,
+                types,
+            }),
+        );
+        assert_eq!(dbs.bank_capacities(), Some([50, 1, 3, 4, 4, 4, 4, 4, 4, 4]));
     }
 
     #[test]
