@@ -75,7 +75,9 @@ fn slots() -> Vec<Slot> {
         let Ok(save) = NativeSave::parse(&bytes) else {
             continue;
         };
-        let Some(layout) = StateLayout::from_magic(save.header.version_magic) else {
+        let Some(layout) = StateLayout::from_magic(save.header.version_magic)
+            .filter(|layout| layout.has_native_stream())
+        else {
             continue;
         };
         let game_dat = root.join(game.as_os_str()).join("Data/BasicData/Game.dat");

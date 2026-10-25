@@ -58,7 +58,9 @@ fn every_native_stream_survives_parse_and_write() {
             not_native += 1;
             continue;
         };
-        let Some(layout) = StateLayout::from_magic(save.header.version_magic) else {
+        let Some(layout) = StateLayout::from_magic(save.header.version_magic)
+            .filter(|layout| layout.has_native_stream())
+        else {
             other_layout += 1;
             continue;
         };

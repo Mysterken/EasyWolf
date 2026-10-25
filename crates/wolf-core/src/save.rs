@@ -42,7 +42,10 @@ use wolf_parsers::{DbRawDataRow, DbTypeDat, DbValueIndex, WolfMap};
 use crate::collision::NO_TILE;
 use crate::native_characters::{LiveEvent, MapEventPages};
 use crate::native_patch::{PatchRefusal, PatchReport};
-use crate::native_stream::{Character, NativeStream, Picture, ROUTE_INDEX_AT, StateReader};
+use crate::native_stream::{
+    Character, MadFatherCharacter, MadFatherHead, NativeStream, Picture, ROUTE_INDEX_AT,
+    StateReader,
+};
 use crate::party::{PARTY_SLOTS, Party};
 use crate::picture::{Corners, PictureLook, PictureSource, RestoredPicture};
 use crate::text_codes::expand;
@@ -907,7 +910,7 @@ impl NativeSave {
         match VarRef::decode(var) {
             VarRef::Cdb(cell) => return self.native_tail().ok()?.cdb_int(cell),
             VarRef::System(SYSTEM_PLAY_TIME) => {
-                return Some(self.native_state().ok()?.play_seconds.max(0));
+                return self.native_state().ok()?.play_seconds.map(|s| s.max(0));
             }
             _ => {}
         }
@@ -1175,6 +1178,11 @@ impl NativeSave {
 /// the header record's version magic picks the layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StateLayout {
+    /// Version magic `0x7D` (a v2.x Wolf game, a WOLF 2 build): no header maps, the
+    /// map events inside the map record, the party after the variable store,
+    /// and an older, shorter character record. Read up to the party only:
+    /// [`NativeStream`] does not hold it.
+    MadFather,
     /// Version magic `0x9B` (a Wolf game): no event tail after a map event, no
     /// virtual-getter pair or trailing flag in a character.
     a Wolf game,
@@ -1185,11 +1193,15 @@ pub enum StateLayout {
     V3,
 }
 
+/// The version magic of the [`StateLayout::MadFather`] layout.
+pub(crate) const MAD_FATHER_MAGIC: u16 = 0x7D;
+
 impl StateLayout {
     /// The layout a header record with `magic` is read with; `None` for any
-    /// other build (a v2.x Wolf game's `0x7D` is an older layout, not decoded).
+    /// other build.
     pub fn from_magic(magic: u16) -> Option<Self> {
         match magic {
+            MAD_FATHER_MAGIC => Some(Self::MadFather),
             0x9B => Some(Self::a Wolf game),
             0x9E => Some(Self::Sample),
             0xA0 => Some(Self::V3),
@@ -1197,10 +1209,16 @@ impl StateLayout {
         }
     }
 
+    /// Whether [`NativeStream`] reads the whole stream, and so a native
+    /// writer can write over it: every layout but a v2.x Wolf game's.
+    pub fn has_native_stream(self) -> bool {
+        self != Self::MadFather
+    }
+
     /// Whether characters hold the two virtual-getter `i32` and the trailing
     /// flag, and map events the event tail.
     pub(crate) fn has_extended_characters(self) -> bool {
-        self != Self::a Wolf game
+        matches!(self, Self::Sample | Self::V3)
     }
 }
 
@@ -1216,12 +1234,14 @@ pub struct NativeCharacter {
     pub graphic: String,
     /// The facing, numpad 1..9.
     pub direction: i16,
-    /// The erased flag, as stored.
+    /// The erased flag, as stored; `false` in the `0x7D` layout,
+    /// whose flag is not read.
     pub erased: bool,
     /// The character's kind (in the `0x9B` layout): 1 holds the interpreter state
-    /// of a running event.
+    /// of a running event. 0 in the `0x7D` layout, whose record has no kind.
     pub kind: i32,
     /// The route instruction pointer: the index of the movement route command to run next.
+    /// 0 in the `0x7D` layout, whose pointer is not read.
     pub route_index: i16,
 }
 
@@ -1238,6 +1258,8 @@ pub struct NativeMapState {
 
 /// What the state stream of a Game.exe save says about the map, the hero and
 /// the party (stages C1 and C2 of the spec); every other field is skipped.
+/// The `0x7D` layout's system record is passed over, so its music is `""` at
+/// the default levels and its play time `None`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeState {
     pub layout: StateLayout,
@@ -1251,9 +1273,9 @@ pub struct NativeState {
     /// The pan of the music playing, 0 when the block lacks it.
     pub bgm_pan: i32,
     /// The play time in whole seconds (system block, system variable 29).
-    pub play_seconds: i32,
+    pub play_seconds: Option<i32>,
     /// The frames played (system block), 60 to the second.
-    pub play_frames: i32,
+    pub play_frames: Option<i32>,
     /// The map's tiles; `None` when the stream tells the reader to take them from the map file.
     pub tiles: Option<MapTiles>,
     pub hero: NativeCharacter,
@@ -1293,6 +1315,9 @@ impl NativeSave {
     /// `-3`, `-4`, …, or the layout did not fit.
     pub fn native_state(&self) -> Result<NativeState, StateError> {
         let (layout, mut reader) = self.state_reader()?;
+        if layout == StateLayout::MadFather {
+            return Ok(self.mad_father_state(&reader.mad_father_head()?));
+        }
         let head = reader.head()?;
         let encoding = self.encoding;
         let character = |c: &Character| NativeCharacter {
@@ -1330,8 +1355,8 @@ impl NativeSave {
             bgm_volume: levels.map_or(100, |l| l.volume),
             bgm_pitch: levels.map_or(100, |l| l.pitch),
             bgm_pan: levels.map_or(0, |l| l.pan),
-            play_seconds: head.system.play_seconds().unwrap_or_default(),
-            play_frames: head.system.play_frames().unwrap_or_default(),
+            play_seconds: head.system.play_seconds(),
+            play_frames: head.system.play_frames(),
             tiles: (!head.map.tiles_from_map_file).then(|| MapTiles {
                 size: head.map.size,
                 ids: head.map.tiles.clone(),
@@ -1339,6 +1364,43 @@ impl NativeSave {
             hero: character(&head.hero),
             followers: head.followers.iter().map(character).collect(),
         })
+    }
+
+    /// The state of a `0x7D` stream: the map and its events, the hero and
+    /// the followers. The system record is not read, so the music and the
+    /// play time are left unknown.
+    fn mad_father_state(&self, head: &MadFatherHead) -> NativeState {
+        let encoding = self.encoding;
+        let character = |c: &MadFatherCharacter| NativeCharacter {
+            id: c.id,
+            half_tile: c.half_tile,
+            graphic: c.graphic.text(encoding),
+            direction: c.direction,
+            erased: false,
+            kind: 0,
+            route_index: 0,
+        };
+        NativeState {
+            layout: StateLayout::MadFather,
+            map: NativeMapState {
+                id: head.map.id,
+                camera: head.map.camera,
+                size: head.map.size,
+                events: head.map.events.iter().map(character).collect(),
+            },
+            bgm: String::new(),
+            bgm_volume: 100,
+            bgm_pitch: 100,
+            bgm_pan: 0,
+            play_seconds: None,
+            play_frames: None,
+            tiles: Some(MapTiles {
+                size: head.map.size,
+                ids: head.map.tiles.clone(),
+            }),
+            hero: character(&head.hero),
+            followers: head.followers.iter().map(character).collect(),
+        }
     }
 
     /// The pictures and the changeable database the tail of the state stream
@@ -1651,8 +1713,8 @@ impl SaveData {
             ..Self::default()
         };
         let native = Rc::new(native);
-        // A build whose state layout is not decoded (a v2.x Wolf game) keeps its
-        // variables only.
+        // A build whose state layout is not decoded keeps its variables only.
+        // a v2.x Wolf game's state decodes, but its tail does not.
         if let Ok(state) = native.native_state() {
             data.native_base = NativeBase(Some(Rc::clone(&native)));
             data.apply_state(&state);
@@ -1671,8 +1733,9 @@ impl SaveData {
     /// the hero's start on the Sample Game's map 1 is half tile (30, 42) for
     /// tile (15, 21)), so the hero's tile is half of its half tile. A state
     /// without a map (id below 0) changes nothing. The play time is system
-    /// variable 29. The tiles are the stream's. The camera, the music and everything else
-    /// the stream holds are not restored.
+    /// variable 29, left as the store has it when the layout's
+    /// stream is not read that far. The tiles are the stream's. The camera, the music and
+    /// everything else the stream holds are not restored.
     fn apply_state(&mut self, state: &NativeState) {
         let Ok(map_id) = u32::try_from(state.map.id) else {
             return;
@@ -1685,9 +1748,11 @@ impl SaveData {
             pitch: state.bgm_pitch,
             pan: state.bgm_pan,
         });
-        self.variables
-            .system
-            .insert(SYSTEM_PLAY_TIME, state.play_seconds.max(0));
+        if let Some(seconds) = state.play_seconds {
+            self.variables
+                .system
+                .insert(SYSTEM_PLAY_TIME, seconds.max(0));
+        }
         self.tiles.clone_from(&state.tiles);
         self.position = (
             state.hero.half_tile.0.div_euclid(2),
@@ -2956,6 +3021,7 @@ mod state_tests {
             followers: &followers,
         });
         let magic = match layout {
+            StateLayout::MadFather => unreachable!("`build` writes the later layouts"),
             StateLayout::a Wolf game => 0x9B,
             StateLayout::Sample => 0x9E,
             StateLayout::V3 => 0xA0,
@@ -3029,21 +3095,211 @@ mod state_tests {
         assert_eq!(StateLayout::from_magic(0x9B), Some(StateLayout::a Wolf game));
         assert_eq!(StateLayout::from_magic(0x9E), Some(StateLayout::Sample));
         assert_eq!(StateLayout::from_magic(0xA0), Some(StateLayout::V3));
-        // a v2.x Wolf game (0x7D) and anything else are not decoded.
-        assert_eq!(StateLayout::from_magic(0x7D), None);
+        assert_eq!(StateLayout::from_magic(0x7D), Some(StateLayout::MadFather));
+        // Anything else is not decoded.
         assert_eq!(StateLayout::from_magic(0x9F), None);
         let native = NativeSave::new(
             SaveHeaderRecord {
                 title_raw: b"T\0".to_vec(),
-                version_magic: 0x7D,
+                version_magic: 0x9F,
             },
             vec![0; 64],
             [1, 2, 3],
         );
         assert_eq!(
             native.native_state(),
-            Err(StateError::UnsupportedVersion(0x7D))
+            Err(StateError::UnsupportedVersion(0x9F))
         );
+        let layouts = [
+            StateLayout::MadFather,
+            StateLayout::a Wolf game,
+            StateLayout::Sample,
+            StateLayout::V3,
+        ];
+        let lossless: Vec<_> = layouts.map(StateLayout::has_native_stream).into();
+        assert_eq!(lossless, [false, true, true, true]);
+    }
+
+    // ---- the 0x7D layout (a v2.x Wolf game) ---------------------------------------
+
+    /// A `0x7D` character; `rich` adds a move route command and
+    /// a word in the vector.
+    fn mad_father_character(w: &mut W, c: &Spec) {
+        w.i32(c.id);
+        w.i32(c.half.0);
+        w.i32(c.half.1);
+        w.zeros(4 + 1); // The record's next fields
+        w.i32(-1); // The record's next fields
+        w.s16(c.graphic);
+        w.i16(255); // The record's next fields
+        w.i16(0); // The record's next fields
+        w.i16(c.direction); // The record's next fields
+        w.i16(1); // The record's next fields
+        w.zeros(2); // The record's next fields
+        route(w, usize::from(c.rich));
+        route(w, 0);
+        w.zeros(2 * 6 + 3);
+        w.i32(i32::from(c.rich)); // vector
+        if c.rich {
+            w.i32(7);
+        }
+        w.zeros(2 + 4 * 4);
+        w.i32(2); // The record's next fields
+    }
+
+    /// A `0x7D` stream: the map record and its events, the system record,
+    /// the variable store (no keyed table) and the party, then bytes the
+    /// decoder never reads.
+    fn mad_father_stream(hero: &Spec, followers: &[Spec]) -> Vec<u8> {
+        let mut w = W::default();
+        w.i32(4);
+        w.i32(16);
+        w.i32(32);
+        w.i32(2);
+        w.i32(3);
+        for tile in 0..2 * 3 * 3 {
+            w.i32(100_000 + tile);
+        }
+        w.s32("MapChip/base.png");
+        for i in 0..15 {
+            w.s32(&format!("MapChip/auto{i}.png"));
+        }
+        w.i32(2);
+        w.zeros(8);
+        let events = events();
+        w.i32(i32::try_from(events.len()).unwrap());
+        for event in &events {
+            mad_father_character(&mut w, event);
+        }
+        w.zeros(11 * 4);
+        w.i32(1);
+        w.i32(9);
+        // The system record.
+        w.zeros(183);
+        w.i32(1);
+        w.s32("x");
+        w.i32(1);
+        w.i32(-1);
+        w.zeros(4 * 11 + 2);
+        w.s16("");
+        w.s16("window");
+        w.zeros(16);
+        w.s16("");
+        w.zeros(12);
+        w.s16("Fog/a.png");
+        w.zeros(12);
+        w.s16("");
+        w.s16("");
+        w.zeros(2);
+        for _ in 0..3 {
+            w.s16("");
+        }
+        w.zeros(12);
+        // The variable store, which ends with the common strings.
+        let mut store = W::default();
+        variable_block(&mut store);
+        store.0.truncate(store.0.len() - 4 - 4 - 1);
+        w.0.extend_from_slice(&store.0);
+        mad_father_character(&mut w, hero);
+        w.i32(i32::try_from(followers.len()).unwrap());
+        for follower in followers {
+            mad_father_character(&mut w, follower);
+        }
+        // The rest of the party, then records 5 to 7.
+        w.zeros(2);
+        w.i32(0);
+        w.zeros(16);
+        w.0
+    }
+
+    fn mad_father_save(state: Vec<u8>) -> NativeSave {
+        NativeSave::new(
+            SaveHeaderRecord {
+                title_raw: b"a v2.x Wolf game\0".to_vec(),
+                version_magic: 0x7D,
+            },
+            state,
+            [1, 2, 3],
+        )
+    }
+
+    fn mad_father_hero() -> Spec {
+        Spec {
+            rich: true,
+            ..spec(-2, (16, 14), "CharaChip/Hero.png", 8)
+        }
+    }
+
+    #[test]
+    fn a_mad_father_stream_decodes() {
+        let followers = followers();
+        let state = mad_father_save(mad_father_stream(&mad_father_hero(), &followers))
+            .native_state()
+            .unwrap();
+        assert_eq!(state.layout, StateLayout::MadFather);
+        assert_eq!(
+            (state.map.id, state.map.camera, state.map.size),
+            (4, (16, 32), (2, 3, 3))
+        );
+        let tiles = state.tiles.unwrap();
+        assert_eq!(tiles.size, (2, 3, 3));
+        assert_eq!(tiles.ids, (100_000..100_018).collect::<Vec<_>>());
+        let seen: Vec<_> = state
+            .map
+            .events
+            .iter()
+            .map(|e| (e.id, e.half_tile, e.graphic.as_str(), e.direction))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (0, (10, 12), "CharaChip/Door.png", 4),
+                (1, (21, 33), "", 8),
+                (5, (74, 3), "CharaChip/Npc.png", 6),
+            ]
+        );
+        assert_eq!(
+            (state.hero.id, state.hero.half_tile, state.hero.direction),
+            (-2, (16, 14), 8)
+        );
+        assert_eq!(state.hero.graphic, "CharaChip/Hero.png");
+        let ids: Vec<_> = state.followers.iter().map(|f| f.id).collect();
+        assert_eq!(ids, [-3, -4, -5, -6, -7]);
+        assert_eq!(state.followers[2].half_tile, (28, 46));
+    }
+
+    #[test]
+    fn every_truncation_of_a_mad_father_stream_is_an_error() {
+        let stream = mad_father_stream(&mad_father_hero(), &followers());
+        let needed = (0..=stream.len())
+            .find(|&n| mad_father_save(stream[..n].to_vec()).native_state().is_ok())
+            .unwrap();
+        // The decoder stops after the followers.
+        assert_eq!(needed, stream.len() - 2 - 4 - 16);
+        for n in 0..needed {
+            assert_eq!(
+                mad_father_save(stream[..n].to_vec()).native_state(),
+                Err(StateError::Truncated),
+                "cut at {n}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_mad_father_party_out_of_order_is_malformed() {
+        let followers = followers();
+        let not_the_hero = spec(-3, (16, 14), "", 8);
+        assert_eq!(
+            mad_father_save(mad_father_stream(&not_the_hero, &followers)).native_state(),
+            Err(StateError::Malformed)
+        );
+        let swapped = [spec(-4, (0, 0), "", 2), spec(-3, (0, 0), "", 2)];
+        assert_eq!(
+            mad_father_save(mad_father_stream(&mad_father_hero(), &swapped)).native_state(),
+            Err(StateError::Malformed)
+        );
+        // A later layout's stream does not read as a v2.x Wolf game's by luck.
+        assert!(mad_father_save(sample_stream()).native_state().is_err());
     }
 
     fn sample_stream() -> Vec<u8> {
@@ -3301,14 +3557,79 @@ mod state_tests {
     }
 
     #[test]
-    fn mad_father_saves_are_not_decoded() {
+    fn mad_father_save_decodes_state() {
         let Some(native) = target_save("mad_father/Save/SaveData01.sav") else {
             return;
         };
+        let state = native.native_state().unwrap();
+        assert_eq!(state.layout, StateLayout::MadFather);
+        assert_eq!(state.map.id, 4);
+        assert_eq!(state.map.camera, (0, 0));
+        assert_eq!(state.map.size, (20, 15, 3));
+        let ids: Vec<_> = state.map.events.iter().map(|e| e.id).collect();
+        assert_eq!(ids, (0..24).collect::<Vec<_>>());
         assert_eq!(
-            native.native_state(),
+            (state.map.events[0].half_tile, state.map.events[0].direction),
+            ((28, 12), 2)
+        );
+        assert_eq!(
+            state.map.events[0].graphic,
+            "CharaChip/[オブジェクト]扉.png"
+        );
+        assert_eq!(state.hero.id, -2);
+        assert_eq!(state.hero.half_tile, (16, 14));
+        assert_eq!(state.hero.direction, 8);
+        assert_eq!(state.hero.graphic, "CharaChip/[キャラ]アヤ.png");
+        let followers: Vec<_> = state
+            .followers
+            .iter()
+            .map(|f| (f.id, f.half_tile, f.direction, f.graphic.as_str()))
+            .collect();
+        assert_eq!(
+            followers,
+            [
+                (-3, (14, 14), 4, ""),
+                (-4, (16, 14), 4, ""),
+                (-5, (18, 14), 4, ""),
+                (-6, (20, 14), 4, ""),
+                (-7, (22, 14), 4, ""),
+            ]
+        );
+        assert!(state.tiles.is_some());
+        // The system record is passed over: no music and no play time.
+        assert_eq!((state.bgm.as_str(), state.play_seconds), ("", None));
+        // There is no lossless stream of the layout, so no tail either.
+        assert_eq!(
+            native.native_stream(),
             Err(StateError::UnsupportedVersion(0x7D))
         );
+    }
+
+    #[test]
+    fn the_mad_father_save_holds_the_tiles_of_its_map_file() {
+        let Some(native) = target_save("mad_father/Save/SaveData01.sav") else {
+            return;
+        };
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.targets/mad_father/Data/MapData/004二階東廊下.mps");
+        let Ok(file) = std::fs::read(&path) else {
+            eprintln!("skipped: {} not found", path.display());
+            return;
+        };
+        let map = WolfMap::from_bytes(&file).unwrap();
+        let tiles = native.native_state().unwrap().tiles.unwrap();
+        let size = (map.width, map.height, map.layer_count);
+        assert_eq!(MapTiles::from_rows(size, &map.tiles), Some(tiles));
+    }
+
+    #[test]
+    fn the_mad_father_store_is_found_by_the_stream_walk() {
+        let Some(native) = target_save("mad_father/Save/SaveData01.sav") else {
+            return;
+        };
+        // Records 1 and 2 end at 0x24e1, then the store's token.
+        assert_eq!(native.framed_variable_record(), Some(0x24e1 + 4));
+        assert!(native.parse_variables().is_ok());
     }
 
     fn native_character(
@@ -3344,8 +3665,8 @@ mod state_tests {
             bgm_volume: 80,
             bgm_pitch: 120,
             bgm_pan: -30,
-            play_seconds: 79,
-            play_frames: 3622,
+            play_seconds: Some(79),
+            play_frames: Some(3622),
             tiles: None,
             hero: native_character(-2, (31, 47), "CharaChip/Hero.png", 6),
             followers: vec![
@@ -3449,9 +3770,15 @@ mod state_tests {
         data.apply_state(&state(1));
         assert_eq!(data.variables.system.get(&SYSTEM_PLAY_TIME), Some(&79));
         let mut wrapped = state(1);
-        wrapped.play_seconds = -5;
+        wrapped.play_seconds = Some(-5);
         data.apply_state(&wrapped);
         assert_eq!(data.variables.system.get(&SYSTEM_PLAY_TIME), Some(&0));
+        // A stream not read as far as its play time leaves the store's.
+        data.variables.system.insert(SYSTEM_PLAY_TIME, 12);
+        let mut unread = state(1);
+        unread.play_seconds = None;
+        data.apply_state(&unread);
+        assert_eq!(data.variables.system.get(&SYSTEM_PLAY_TIME), Some(&12));
     }
 
     #[test]
@@ -3562,7 +3889,7 @@ mod state_tests {
     }
 
     #[test]
-    fn a_mad_father_save_restores_its_variables_only() {
+    fn a_mad_father_save_restores_its_map_hero_and_variables() {
         let Some(bytes) = std::fs::read(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../.targets/mad_father/Save/SaveData01.sav"),
@@ -3572,8 +3899,18 @@ mod state_tests {
             return;
         };
         let data = SaveData::from_bytes(&bytes, WolfEncoding::ShiftJis).unwrap();
-        assert_eq!((data.map_id, data.position, data.direction), (0, (0, 0), 0));
-        assert!(data.events.is_empty());
+        // Half tile (16, 14) is tile (8, 7).
+        assert_eq!((data.map_id, data.position, data.direction), (4, (8, 7), 8));
+        assert_eq!(data.party.leader(), "CharaChip/[キャラ]アヤ.png");
+        assert_eq!(data.events.len(), 24);
+        assert!(data.tiles.is_some());
+        // No tail: the pictures and the changeable database stay unset.
+        assert_eq!((data.pictures.is_none(), data.cdb.is_none()), (true, true));
+        // The variables come from the store, the play time included.
+        let native = NativeSave::parse(&bytes).unwrap();
+        let (variables, commons) = native.parse_variables().unwrap();
+        assert_eq!(data.variables, variables);
+        assert_eq!(data.common_selves, commons);
     }
 
     // ---- the tail: pictures and the changeable database (stage D2) ----------
@@ -3763,6 +4100,7 @@ mod state_tests {
         bytes.truncate(bytes.len() - 16);
         bytes.extend_from_slice(tail);
         let magic = match layout {
+            StateLayout::MadFather => unreachable!("`build` writes the later layouts"),
             StateLayout::a Wolf game => 0x9B,
             StateLayout::Sample => 0x9E,
             StateLayout::V3 => 0xA0,

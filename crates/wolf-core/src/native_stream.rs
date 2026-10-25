@@ -22,7 +22,7 @@ use wolf_parsers::database::{
 };
 use wolf_parsers::text::{WolfEncoding, WolfString, encode_shift_jis};
 
-use crate::save::{BgmLevels, StateError, StateLayout};
+use crate::save::{BgmLevels, MAD_FATHER_MAGIC, StateError, StateLayout};
 
 /// The hero's character id in the state stream.
 const HERO_ID: i32 = -2;
@@ -505,8 +505,12 @@ pub struct NativeStream {
 
 impl NativeStream {
     /// Reads `state` as a stream of `layout`: the whole of it, to the closing
-    /// zero byte.
+    /// zero byte. The `0x7D` layout is not held
+    /// ([`StateLayout::has_native_stream`]).
     pub fn parse(state: &[u8], layout: StateLayout) -> Result<Self, StateError> {
+        if !layout.has_native_stream() {
+            return Err(StateError::UnsupportedVersion(MAD_FATHER_MAGIC));
+        }
         let mut reader = StateReader::new(state, layout);
         let head = reader.head()?;
         reader.finish(head)
@@ -965,6 +969,54 @@ pub(crate) struct StreamHead {
     pub(crate) followers: Vec<Character>,
 }
 
+/// The layer count of a `0x7D` map record, which stores the width and the
+/// height only.
+const MAD_FATHER_LAYERS: u32 = 3;
+
+/// The auto-tile chip names of a `0x7D` map record (15 from
+/// version `0x73` on, 7 before).
+const MAD_FATHER_AUTOTILES: usize = 15;
+
+/// A character of the `0x7D` layout, the fields the state uses;
+/// the rest of the record is passed over.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MadFatherCharacter {
+    /// A map event's ID, `-2` for the hero, `-3..=-7` for the followers.
+    pub(crate) id: i32,
+    /// The position in half tiles.
+    pub(crate) half_tile: (i32, i32),
+    /// The graphic file name, `u16` length.
+    pub(crate) graphic: RawText,
+    /// The facing, which the turn routines (…) set to
+    /// 2, 4, 6 and 8.
+    pub(crate) direction: i16,
+}
+
+/// The map record of a `0x7D` stream, the fields the state uses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MadFatherMap {
+    pub(crate) id: i32,
+    /// The screen scroll.
+    pub(crate) camera: (i32, i32),
+    /// Width, height and layer count.
+    pub(crate) size: (u32, u32, u32),
+    /// Layer, then x, then y, as [`MapRecord::tiles`].
+    pub(crate) tiles: Vec<i32>,
+    /// The map events, which this layout keeps in the map record.
+    pub(crate) events: Vec<MadFatherCharacter>,
+}
+
+/// What a `0x7D` stream holds up to the end of the followers (a v2.x Wolf game,
+/// the load path of): the map record with its events, then,
+/// after a system record and the variable store, the party.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MadFatherHead {
+    pub(crate) map: MadFatherMap,
+    pub(crate) hero: MadFatherCharacter,
+    /// Ids `-3`, `-4`, ….
+    pub(crate) followers: Vec<MadFatherCharacter>,
+}
+
 /// A cursor over a state stream: every read is bounds-checked, and a skip
 /// past the end is an error, never a panic or an allocation.
 pub(crate) struct StateReader<'a> {
@@ -1137,22 +1189,7 @@ impl<'a> StateReader<'a> {
         let map = self.map_record()?;
         let system = self.system_block()?;
         let variables = self.variable_block()?;
-        let hero = self.character()?;
-        if hero.id != HERO_ID {
-            return Err(StateError::Malformed);
-        }
-        let mut followers = Vec::new();
-        for n in 0..self.count()? {
-            let follower = self.character()?;
-            if i32::try_from(n)
-                .ok()
-                .and_then(|n| FOLLOWER_FIRST_ID.checked_sub(n))
-                != Some(follower.id)
-            {
-                return Err(StateError::Malformed);
-            }
-            followers.push(follower);
-        }
+        let (hero, followers) = self.party(Self::character, |c| c.id)?;
         Ok(StreamHead {
             header_maps,
             map,
@@ -1163,12 +1200,63 @@ impl<'a> StateReader<'a> {
         })
     }
 
+    /// The hero (id `-2`), then the follower count and the followers (ids
+    /// `-3`, `-4`, …), each read by `read`; an id out of that order means the
+    /// walk went astray.
+    fn party<C>(
+        &mut self,
+        read: impl Fn(&mut Self) -> Result<C, StateError>,
+        id: impl Fn(&C) -> i32,
+    ) -> Result<(C, Vec<C>), StateError> {
+        let hero = read(self)?;
+        if id(&hero) != HERO_ID {
+            return Err(StateError::Malformed);
+        }
+        let mut followers = Vec::new();
+        for n in 0..self.count()? {
+            let follower = read(self)?;
+            if i32::try_from(n)
+                .ok()
+                .and_then(|n| FOLLOWER_FIRST_ID.checked_sub(n))
+                != Some(id(&follower))
+            {
+                return Err(StateError::Malformed);
+            }
+            followers.push(follower);
+        }
+        Ok((hero, followers))
+    }
+
+    /// The records of a `0x7D` stream up to the end of the followers, in the
+    /// order of a v2.x Wolf game's reader: the map record,
+    /// the system record, the variable store, then
+    /// the party (the hero, the follower count, the followers).
+    /// There are no header maps. The record readers test the version magic
+    /// before each field later builds added; at `0x7D` every such field is
+    /// present.
+    pub(crate) fn mad_father_head(&mut self) -> Result<MadFatherHead, StateError> {
+        let map = self.mad_father_map()?;
+        self.mad_father_system()?;
+        self.variable_block()?;
+        let (hero, followers) = self.party(Self::mad_father_character, |c| c.id)?;
+        Ok(MadFatherHead {
+            map,
+            hero,
+            followers,
+        })
+    }
+
     /// How many bytes of the stream follow the system block: the variable
     /// block's token and everything after it. The walk stops there.
     pub(crate) fn remaining_at_variable_block(&mut self) -> Result<usize, StateError> {
-        self.header_maps()?;
-        self.map_record()?;
-        self.system_block()?;
+        if self.layout == StateLayout::MadFather {
+            self.mad_father_map()?;
+            self.mad_father_system()?;
+        } else {
+            self.header_maps()?;
+            self.map_record()?;
+            self.system_block()?;
+        }
         Ok(self.rest.len())
     }
 
@@ -1410,6 +1498,110 @@ impl<'a> StateReader<'a> {
         Ok(())
     }
 
+    /// The map record of a `0x7D` stream: the id, the camera,
+    /// the width and the height, the tiles of three layers, the base chip
+    /// name, the auto-tile chip names, the tile tag table and the map
+    /// events, then 11 words and the vector.
+    /// Unlike the later layouts, the tiles have no `-1` marker.
+    fn mad_father_map(&mut self) -> Result<MadFatherMap, StateError> {
+        let id = self.i32()?;
+        let camera = (self.i32()?, self.i32()?);
+        let size = (
+            self.non_negative()?,
+            self.non_negative()?,
+            MAD_FATHER_LAYERS,
+        );
+        let tile_count = [size.0, size.1, size.2]
+            .into_iter()
+            .try_fold(1usize, |area, side| {
+                area.checked_mul(usize::try_from(side).ok()?)
+            })
+            .ok_or(StateError::Truncated)?;
+        let tiles = self.words_vec(tile_count)?;
+        self.skip_text32()?;
+        for _ in 0..MAD_FATHER_AUTOTILES {
+            self.skip_text32()?;
+        }
+        self.skip_vec32()?;
+        let mut events = Vec::new();
+        for _ in 0..self.count()? {
+            events.push(self.mad_father_character()?);
+        }
+        self.skip_words(11)?;
+        self.skip_vec32()?;
+        Ok(MadFatherMap {
+            id,
+            camera,
+            size,
+            tiles,
+            events,
+        })
+    }
+
+    /// The system record of a `0x7D` stream (the object), passed over: fixed fields, a vector of strings and one of
+    /// words, then fields and `u16`-length strings.
+    fn mad_father_system(&mut self) -> Result<(), StateError> {
+        // six words, (18 bytes),.
+        self.skip(2 + 4 * 6 + 4 * 9 + 0x12 + 2 + 2 + 6 + 2 + 2 + 4 * 9)?;
+        //
+        self.skip(1 + 2 + 4 + 4 + 2 * 4 + 4 * 3 + 1 + 4 * 5 + 1)?;
+        // strings, `i32` lengths.
+        for _ in 0..self.count()? {
+            self.skip_text32()?;
+        }
+        self.skip_vec32()?;
+        //
+        self.skip(4 * 11 + 2)?;
+        // then.
+        self.skip_text16()?;
+        self.skip_text16()?;
+        self.skip_words(4)?;
+        //
+        for _ in 0..2 {
+            self.skip_text16()?;
+            self.skip_words(3)?;
+        }
+        //
+        self.skip_text16()?;
+        self.skip_text16()?;
+        self.skip(2)?;
+        // then.
+        for _ in 0..3 {
+            self.skip_text16()?;
+        }
+        self.skip_words(3)
+    }
+
+    /// A character of the `0x7D` layout: a map event, the hero
+    /// or a follower.
+    fn mad_father_character(&mut self) -> Result<MadFatherCharacter, StateError> {
+        let id = self.i32()?;
+        let half_tile = (self.i32()?, self.i32()?);
+        //(`u8`),.
+        self.skip(4 + 1 + 4)?;
+        let graphic = self.text16()?;
+        //(`i16` each).
+        self.skip(2 + 2)?;
+        let direction = self.i16()?;
+        //(`i16`),.
+        self.skip(2 + 1 + 1)?;
+        // Move routes .
+        self.move_route()?;
+        self.move_route()?;
+        //(`i16` each),.
+        self.skip(2 * 6 + 3)?;
+        // The vector.
+        self.skip_vec32()?;
+        //
+        self.skip(2 + 4 * 4 + 4)?;
+        Ok(MadFatherCharacter {
+            id,
+            half_tile,
+            graphic,
+            direction,
+        })
+    }
+
     /// The system block, run by run in the order of §D.
     fn system_block(&mut self) -> Result<SystemBlock, StateError> {
         let mut parts = Vec::new();
@@ -1540,6 +1732,18 @@ impl<'a> StateReader<'a> {
                 group.push(self.text32()?);
             }
             common_strings.push(group);
+        }
+        // The `0x7D` store ends with the common strings.
+        if self.layout == StateLayout::MadFather {
+            return Ok(VariableBlock {
+                token,
+                map_selves,
+                banks,
+                strings,
+                common_ints,
+                common_strings,
+                keyed: Vec::new(),
+            });
         }
         let n = self.count()?;
         let bytes = self.take(n.checked_mul(5).ok_or(StateError::Truncated)?)?;

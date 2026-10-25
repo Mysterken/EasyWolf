@@ -625,11 +625,12 @@ fn cdb_row(
 
 /// The picture a command 150 made by hand in the layout's `Game.exe`
 /// (`native_picture_templates`), for a picture the base does not hold; `None`
-/// for a Wolf game, which has no such record. The owner's two pictures differ
-/// only in the rows the writer sets, so one record serves any id.
+/// for a Wolf game, which has no such record, and a v2.x Wolf game, which has no
+/// native stream. The owner's two pictures differ only in the rows the
+/// writer sets, so one record serves any id.
 fn owner_template(layout: StateLayout) -> Option<Picture> {
     let record = match layout {
-        StateLayout::a Wolf game => return None,
+        StateLayout::MadFather | StateLayout::a Wolf game => return None,
         StateLayout::Sample => SAMPLE_PICTURE,
         StateLayout::V3 => V3_PICTURE,
     };
