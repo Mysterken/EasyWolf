@@ -59,7 +59,8 @@ use crate::picture::{
 use crate::picture_effect::{PatternMode, PictureEffect};
 use crate::random::{RandomSource, SeededRandom};
 use crate::save::{
-    DEFAULT_SAVE_PATH, MapTiles, NativeBase, SYSTEM_SAVE_READ_CHECK, SaveData, SavedEvent, Saves,
+    BgmLevels, DEFAULT_SAVE_PATH, MapTiles, NativeBase, SYSTEM_SAVE_READ_CHECK, SaveData,
+    SavedEvent, Saves,
 };
 use crate::screen::{MapZoom, ScreenScroll, ScreenShake, ScreenTone};
 use crate::string_command::{
@@ -1831,6 +1832,7 @@ impl EventInterpreter {
                             bgm_file: variables
                                 .system_string(SYSTEM_STRING_PLAYING_BGM)
                                 .to_owned(),
+                            bgm_levels: None,
                         };
                         saves.save(slot, &path, &data);
                         // The original returns 1 on every path.
@@ -3770,23 +3772,37 @@ fn write_save_command(command: &EventCommand, scope: &Scope<'_>, saves: &Saves) 
     true
 }
 
-/// The music a loaded save plays: its BGM list row, else its file at
-/// 100 %, else none.
+/// The music a loaded save plays: its BGM list row, else its file at the
+/// levels the save held (100 % for an engine save), else none.
 fn load_music(data: &SaveData, dbs: &Databases) -> BgmChange {
-    let play = |file: String, volume, pitch| BgmChange::Play {
+    let play = |file: String, volume, pitch, pan| BgmChange::Play {
         file,
         volume,
         pitch,
         fade: 0,
         start: 0,
-        pan: 0,
+        pan,
     };
     match data
         .bgm_number
         .and_then(|n| list_entry(dbs, BGM_LIST_TYPE, n))
     {
-        Some((file, volume, pitch)) => play(file, volume, pitch),
-        None if !data.bgm_file.is_empty() => play(data.bgm_file.clone(), 100, 100),
+        Some((file, volume, pitch)) => play(file, volume, pitch, 0),
+        None if !data.bgm_file.is_empty() => {
+            let levels = data.bgm_levels.unwrap_or(BgmLevels {
+                volume: 100,
+                pitch: 100,
+                pan: 0,
+            });
+            // A pitch of 0 or less plays at 100 %; the Sample and v3 saves hold 0
+            // there while their music plays.
+            play(
+                data.bgm_file.clone(),
+                levels.volume,
+                bgm_pitch_percent(levels.pitch),
+                levels.pan,
+            )
+        }
         None => BgmChange::Stop { fade: 0 },
     }
 }
@@ -3844,6 +3860,7 @@ fn saved_events(map: &MapInfo) -> Vec<SavedEvent> {
                 direction: character.direction,
                 erased: false,
                 live: map.looks.get(i).copied(),
+                route_index: None,
             })
         })
         .collect()
@@ -8928,6 +8945,41 @@ mod tests {
                 pan: 0,
             })]
         );
+    }
+
+    #[test]
+    fn a_loaded_save_resumes_its_music_at_the_levels_it_held() {
+        let databases = Databases::new(None, None, None);
+        let mut data = SaveData {
+            bgm_file: "BGM/Town.mid".into(),
+            ..SaveData::default()
+        };
+        let play = |volume, pitch, pan| BgmChange::Play {
+            file: "BGM/Town.mid".into(),
+            volume,
+            pitch,
+            fade: 0,
+            start: 0,
+            pan,
+        };
+        // An engine save holds no levels: the file plays at 100 %.
+        assert_eq!(load_music(&data, &databases), play(100, 100, 0));
+        // A Game.exe save holds the volume, the pitch and the pan.
+        data.bgm_levels = Some(crate::save::BgmLevels {
+            volume: 80,
+            pitch: 120,
+            pan: -30,
+        });
+        assert_eq!(load_music(&data, &databases), play(80, 120, -30));
+        // A pitch of 0, as the Sample and v3 saves hold, plays at 100 %.
+        data.bgm_levels = Some(crate::save::BgmLevels {
+            volume: 100,
+            pitch: 0,
+            pan: 0,
+        });
+        assert_eq!(load_music(&data, &databases), play(100, 100, 0));
+        data.bgm_file.clear();
+        assert_eq!(load_music(&data, &databases), BgmChange::Stop { fade: 0 });
     }
 
     /// `S[5] = name`, as CE 131 keeps the file name in `C[5]`.

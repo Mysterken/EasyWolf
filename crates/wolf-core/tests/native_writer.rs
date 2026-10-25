@@ -138,16 +138,10 @@ fn save_again(slot: &Slot) -> (SaveWrite, NativeStream, SaveData) {
 }
 
 /// The fields in which a loaded save written again differs from its base,
-/// per layout, with what each is: the music, because a native load
-/// plays nothing, so the engine's playing music is `""` where four saves per
-/// layout hold a file. The followers are not among them: the hero has not
-/// moved, so the base's followers (a trail behind a hero that walked, in the
-/// Sample and v3 saves) stand.
+/// per layout. None is known: a native load plays the music the save held, so the engine writes it back, and the followers stand with the
+/// hero, who has not moved.
 fn known_gaps() -> BTreeMap<&'static str, Vec<&'static str>> {
-    BTreeMap::from([
-        ("Sample", vec!["system: +0xa40"]),
-        ("V3", vec!["system: +0xa40"]),
-    ])
+    BTreeMap::new()
 }
 
 #[test]
