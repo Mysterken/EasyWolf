@@ -36,5 +36,9 @@ test = true
 name = "region_diff"
 test = true
 
+[[example]]
+name = "render_map"
+test = true
+
 [lints]
 workspace = true
