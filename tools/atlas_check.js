@@ -26,6 +26,9 @@ const args = process.argv.slice(2);
 const flag = (name) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
 const only = flag('--only') ? flag('--only').split(',') : null;
 const pagePath = flag('--page') || 'docs/visual_parity_atlas.html';
+// A folder holding an older visual_parity_atlas.html and parity_manifest.js to serve instead
+// (weight-report's "before" figures).
+const baseline = flag('--baseline');
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
@@ -61,6 +64,27 @@ async function settle(page) {
   await page.waitForLoadState('networkidle');
 }
 
+/** The image requests among `urls` from index `from` on, as decoded paths. */
+const imagesSince = (urls, from) => urls.slice(from).filter((u) => /\.png(\?|$)/.test(u)).map((u) => decodeURIComponent(u));
+
+/** The checkpoint ids of a target, in list order. */
+const checkpointIds = (tid) => manifest().targets[tid].checkpoints.map((c) => c.id);
+
+/** The path of an image ref (without its version). */
+const refPath = (ref) => ref.split('?v=')[0];
+
+/** Sum of the response sizes the page receives while `action` runs and the network settles. */
+async function bytesDuring(page, action) {
+  let total = 0;
+  const onResponse = async (r) => { try { total += (await r.body()).length; } catch (e) { /* redirects have no body */ } };
+  page.on('response', onResponse);
+  await action();
+  await settle(page);
+  await page.waitForTimeout(200);
+  page.off('response', onResponse);
+  return total;
+}
+
 // --- checks -------------------------------------------------------------------------------
 
 const checks = {
@@ -92,8 +116,78 @@ const checks = {
       await page.waitForFunction(() => document.querySelector('#rows').textContent.includes('Map data not found'));
       await page.click('#listCheckpoints');
       assert(await page.locator('#rows button').count() > 0, 'checkpoints not listed after the failed map load');
-      assert(await page.locator('#stageWrap img').count() > 0, 'no frame after the failed map load');
+      await page.waitForSelector('#stageWrap img', { timeout: 5000 });
     },
+  },
+
+  async 'mode-switch-no-request'({ page, open, urls }) {
+    await open('#sample/c/05_main_menu');
+    await settle(page);
+    const from = urls.length;
+    for (const key of ['1', '2', '3', '4', '2', '1']) {
+      await page.keyboard.press(key);
+      await page.waitForTimeout(80);
+    }
+    await settle(page);
+    const fresh = imagesSince(urls, from);
+    assert(fresh.length === 0, 'switching views requested ' + fresh.join(', '));
+  },
+
+  async 'neighbour-preloaded'({ page, open, urls }) {
+    const ids = checkpointIds('sample');
+    const i = ids.indexOf('05_main_menu');
+    const next = manifest().targets.sample.checkpoints[i + 1];
+    await open('#sample/c/05_main_menu');
+    await settle(page);
+    const seen = imagesSince(urls, 0);
+    for (const ref of [next.engine_rel, next.native_rel]) {
+      assert(seen.some((u) => u.includes(refPath(ref))), 'neighbour not preloaded: ' + refPath(ref));
+    }
+    const from = urls.length;
+    await page.keyboard.press('ArrowDown');
+    await settle(page);
+    const again = imagesSince(urls, from).filter((u) => [next.engine_rel, next.native_rel].some((r) => u.includes(refPath(r))));
+    assert(again.length === 0, 'neighbour requested again: ' + again.join(', '));
+    assert((await page.textContent('#vTitle')).trim() === next.name, 'title is not the next checkpoint');
+  },
+
+  async 'rapid-navigation'({ page, open }) {
+    const cps = manifest().targets.sample.checkpoints;
+    await open('#sample/c/' + cps[0].id);
+    await settle(page);
+    for (let k = 0; k < 5; k += 1) await page.keyboard.press('ArrowDown');
+    await settle(page);
+    await page.waitForTimeout(300);
+    const want = cps[5];
+    assert((await page.textContent('#vTitle')).trim() === want.name, 'title is not ' + want.name);
+    const engine = await page.getAttribute('#stageWrap img[data-layer="engine"]', 'src');
+    assert(engine && decodeURIComponent(engine).includes(refPath(want.engine_rel)), 'engine frame is ' + engine);
+  },
+
+  async 'resize-keeps-stage'({ page, open }) {
+    await open('#sample/c/05_main_menu');
+    await settle(page);
+    const before = await page.$('#stageWrap .stage');
+    assert(before, 'no stage');
+    await page.setViewportSize({ width: 1000, height: 700 });
+    await page.waitForTimeout(400);
+    assert(await before.evaluate((n) => n.isConnected), 'the stage was rebuilt on resize');
+    const fits = await page.evaluate(() => {
+      const s = document.querySelector('#stageWrap .stage').getBoundingClientRect();
+      const w = document.querySelector('#stageWrap').getBoundingClientRect();
+      return s.width <= w.width + 1 && s.height <= w.height + 1 && s.width > 100;
+    });
+    assert(fits, 'the stage does not fit the stage area');
+  },
+
+  async 'weight-report'({ page, open }) {
+    if (baseline) {
+      await page.route('**/docs/visual_parity_atlas.html*', (route) => route.fulfill({ path: path.join(baseline, 'visual_parity_atlas.html') }));
+      await page.route('**/docs/parity_manifest.js*', (route) => route.fulfill({ path: path.join(baseline, 'parity_manifest.js') }));
+    }
+    const startup = await bytesDuring(page, () => open('#sample/c/01_title_screen'));
+    const one = await bytesDuring(page, () => page.click('#rows li:nth-child(3) button'));
+    console.log(`     weight${baseline ? ' (baseline)' : ''}: startup ${(startup / 1024).toFixed(0)} KB, next checkpoint ${(one / 1024).toFixed(0)} KB`);
   },
 
   async 'file-protocol'({ page }) {
