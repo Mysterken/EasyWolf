@@ -58,7 +58,9 @@ use crate::picture::{
 };
 use crate::picture_effect::{PatternMode, PictureEffect};
 use crate::random::{RandomSource, SeededRandom};
-use crate::save::{DEFAULT_SAVE_PATH, SYSTEM_SAVE_READ_CHECK, SaveData, SavedEvent, Saves};
+use crate::save::{
+    DEFAULT_SAVE_PATH, MapTiles, NativeBase, SYSTEM_SAVE_READ_CHECK, SaveData, SavedEvent, Saves,
+};
 use crate::screen::{MapZoom, ScreenScroll, ScreenShake, ScreenTone};
 use crate::string_command::{
     SpecialSources, StringServices, TextInput, TextInputAnswer, TextInputRequest, decode_file,
@@ -465,6 +467,10 @@ pub struct EventWorld {
     /// Rectangles of map tiles command 242 overwrote, oldest first, which
     /// the host applies to its map ([`crate::map_edit::TileGrid::overwrite`]).
     pub map_chip_overwrites: Vec<ChipOverwrite>,
+    /// The Game.exe save the running game was loaded from (command 220),
+    /// which a later save is written over; none for a game that was not
+    /// loaded.
+    pub loaded_save: NativeBase,
 }
 
 impl EventWorld {
@@ -1364,6 +1370,7 @@ impl EventInterpreter {
             close_message_request,
             screen_scroll,
             map_chip_overwrites,
+            loaded_save,
         } = world;
         // A message dismissed this call (or closed by `answer_prompt`) stays
         // up if a choice follows it.
@@ -1800,6 +1807,15 @@ impl EventInterpreter {
                         // The frame's own common self variables are in
                         // `common_selves` too.
                         let data = SaveData {
+                            native_base: loaded_save.clone(),
+                            events: saved_events(map_info),
+                            camera: Some((
+                                map_info.camera.0.saturating_mul(4),
+                                map_info.camera.1.saturating_mul(4),
+                            )),
+                            tiles: map_tiles(map_info),
+                            cdb: databases.variable_records(),
+                            pictures: Some(pictures.restorable()),
                             variables: variables.clone(),
                             common_selves: common_selves.clone(),
                             party: party.clone(),
@@ -1810,9 +1826,6 @@ impl EventInterpreter {
                             bgm_file: variables
                                 .system_string(SYSTEM_STRING_PLAYING_BGM)
                                 .to_owned(),
-                            events: Vec::new(),
-                            cdb: None,
-                            pictures: None,
                         };
                         saves.save(slot, &path, &data);
                         // The original returns 1 on every path.
@@ -1839,6 +1852,7 @@ impl EventInterpreter {
                         };
                         let music = load_music(&data, databases);
                         let number = data.bgm_number;
+                        loaded_save.clone_from(&data.native_base);
                         restore_save(data, variables, common_selves, party, databases, pictures);
                         let (number, file) = match &music {
                             BgmChange::Play { file, .. } => (number, file.clone()),
@@ -3807,6 +3821,37 @@ fn restore_save(
     *vars = loaded;
     *common_selves = data.common_selves;
     *party = data.party;
+}
+
+/// The map events as a Game.exe save lists them: id, position, the graphic
+/// shown and the facing, in map order, erased ones too.
+fn saved_events(map: &MapInfo) -> Vec<SavedEvent> {
+    map.events
+        .iter()
+        .zip(&map.graphics)
+        .filter_map(|(character, graphic)| {
+            Some(SavedEvent {
+                id: i32::try_from(character.event?.id).ok()?,
+                position: (character.position.x, character.position.y),
+                graphic: graphic.clone(),
+                direction: character.direction,
+            })
+        })
+        .collect()
+}
+
+/// The map's tiles as the state stream holds them.
+fn map_tiles(map: &MapInfo) -> Option<MapTiles> {
+    let grid = &*map.grid;
+    let size = |n: i32| u32::try_from(n).ok();
+    MapTiles::from_rows(
+        (
+            size(grid.size.0)?,
+            size(grid.size.1)?,
+            u32::try_from(grid.layers).ok()?,
+        ),
+        &grid.tiles,
+    )
 }
 
 /// A file name from a string variable, as Game.exe cleans it: the `\`

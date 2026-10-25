@@ -447,6 +447,19 @@ impl EventRunner {
             tile_tag: i32::from(collision.tile_tag(hero_position.x, hero_position.y)),
             solid: false,
         };
+        let graphics = self
+            .actors
+            .iter()
+            .zip(events)
+            .map(|(actor, event)| {
+                actor.sprite.clone().unwrap_or_else(|| {
+                    actor
+                        .page
+                        .and_then(|i| event.pages.get(i))
+                        .map_or_else(String::new, |page| page.graphic_name.as_str().to_owned())
+                })
+            })
+            .collect();
         let events = self
             .actors
             .iter()
@@ -476,6 +489,7 @@ impl EventRunner {
             size: (size(collision.map.width), size(collision.map.height)),
             hero,
             events,
+            graphics,
             tile_size,
             camera,
             grid: self.map_grid(collision),

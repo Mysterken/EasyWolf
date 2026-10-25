@@ -157,6 +157,8 @@ pub fn test_database() -> WolfDatabase {
         description: WolfString::default(),
         fields: vec![field("Owned Quantity", 0, DbValueIndex::Int(0))],
         data: vec![row(vec![0], &[]), row(vec![3], &[])],
+        unknown1: 0,
+        index_infos: Vec::new(),
     };
     let items = DbType {
         name: WolfString::new("Items"),
@@ -166,6 +168,8 @@ pub fn test_database() -> WolfDatabase {
             field("Price", 5, DbValueIndex::Int(0)),
         ],
         data: vec![row(vec![1], &["Stone"]), row(vec![8], &["Herb"])],
+        unknown1: 0,
+        index_infos: Vec::new(),
     };
     WolfDatabase {
         is_utf8: true,
@@ -239,6 +243,8 @@ pub fn db_type(name: &str, fields: Vec<DbFieldSchema>, data: Vec<DbDataEntry>) -
         description: WolfString::default(),
         fields,
         data,
+        unknown1: 0,
+        index_infos: Vec::new(),
     }
 }
 

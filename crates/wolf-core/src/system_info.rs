@@ -26,6 +26,7 @@ use wolf_parsers::{WolfEncoding, WolfGameDat};
 
 use crate::actor::CharacterSettings;
 use crate::contact::StepUnit;
+use crate::save::NATIVE_MAGICS;
 use crate::variables::VariableStore;
 
 /// Game.exe 3.691's version as system variable 115 reports it: the file
@@ -427,6 +428,10 @@ pub struct SystemInfo {
     /// The encoding of the game's text (Game.dat's mode byte, not a system
     /// variable), whose bytes the message typewriter counts.
     pub text_encoding: WolfEncoding,
+    /// The version magic the game's `Game.exe` writes into its saves, by the
+    /// length of `Game.dat`'s settings ([`crate::save::NATIVE_MAGICS`]);
+    /// `None` for a build whose save layout is not decoded.
+    pub native_save_magic: Option<u16>,
     /// Game.dat settings byte 14 (not a system variable): the font types
     /// text starts with and the text scale ([`FontMode`]).
     pub font_mode: FontMode,
@@ -478,6 +483,7 @@ impl Default for SystemInfo {
             short_settings: false,
             line_spacing: LineSpacing::Fixed,
             text_encoding: WolfEncoding::ShiftJis,
+            native_save_magic: None,
             // The settings initialiser's value.
             font_mode: FontMode::Smooth,
             //'s value in the image's `.data`.
@@ -587,6 +593,10 @@ impl SystemInfo {
             short_settings: game.settings_bytes.len() < WINDOW_BRANCH_SETTINGS_LEN,
             line_spacing: LineSpacing::from_settings(&game.settings_bytes),
             text_encoding: WolfEncoding::from_is_utf8(game.is_utf8),
+            native_save_magic: NATIVE_MAGICS
+                .iter()
+                .find(|&&(len, _)| len == game.settings_bytes.len())
+                .map(|&(_, magic)| magic),
             font_mode: setting(SETTING_FONT_MODE)
                 .map_or(defaults.font_mode, FontMode::from_settings_byte),
             frame_step: frame_step(game.fps),
@@ -815,6 +825,8 @@ mod tests {
                 short_settings: true,
                 line_spacing: LineSpacing::Fixed,
                 text_encoding: WolfEncoding::Utf8,
+                // Ten settings bytes: a build whose saves are not decoded.
+                native_save_magic: None,
                 font_mode: FontMode::Smooth,
                 frame_step: 1,
             }
@@ -898,6 +910,20 @@ mod tests {
         // variables give `trunc(5 * 16 / 32) = 2` -> `trunc(4 * 2 / 2) = 4`.
         assert_eq!(legacy.override_pixels(5, 2), 5);
         assert_eq!(legacy.pixels(5, 2), 4);
+    }
+
+    #[test]
+    fn the_settings_length_picks_the_build_whose_saves_are_written() {
+        let magic = |len: usize| {
+            SystemInfo::from_game_dat(&game_dat(vec![0; len], Vec::new())).native_save_magic
+        };
+        // a Wolf game, the Sample Game and the v3 build; a v2.x Wolf game (0x15), v2.24
+        // (0x16) and anything else write no Game.exe save.
+        assert_eq!(
+            [0x26, 0x29, 0x2b].map(magic),
+            [Some(0x9B), Some(0x9E), Some(0xA0)]
+        );
+        assert_eq!([0x15, 0x16, 0x27, 0x2a, 0x2c].map(magic), [None; 5]);
     }
 
     #[test]

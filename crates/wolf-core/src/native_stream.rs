@@ -80,17 +80,24 @@ pub struct Piece {
     pub bytes: Vec<u8>,
 }
 
-/// One entry of the two keyed maps of vectors that open the stream (§A). Empty in every save we have, so unverified against a stream.
+/// What an entry of the header maps is keyed by: the first map by a `u32`,
+/// the second by a name alone, with no key before it (write path).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HeaderKey {
+    Key(u32),
+    Name(RawText),
+}
+
+/// One entry of the two maps of vectors that open the stream (§A). Empty in every save we have, so the byte order is verified by
+/// the code only.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeaderEntry {
-    pub key: u32,
-    /// The name that follows the key in the second map; `None` in the first.
-    pub name: Option<RawText>,
+    pub key: HeaderKey,
     /// `u16` groups of `u16` n, n words.
     pub groups: Vec<Vec<i32>>,
 }
 
-/// §A: the keyed map and the named map.
+/// §A: the map keyed by a number and the map keyed by a name.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HeaderMaps {
     pub by_key: Vec<HeaderEntry>,
@@ -396,6 +403,7 @@ impl CdbType {
     /// `encoding`.
     pub fn decode(&self, encoding: WolfEncoding) -> DbTypeDat {
         DbTypeDat {
+            unknown1: self.unknown1,
             fields_size: u32::try_from(self.index_infos.len()).unwrap_or(u32::MAX),
             index_infos: self.index_infos.clone(),
             rows: self
@@ -484,14 +492,115 @@ impl NativeStream {
     }
 }
 
+impl NativeStream {
+    /// The names of the fields in which `other` differs from this stream,
+    /// for a report: a section's field, or a character's run named by its
+    /// object offsets. Never the bytes themselves, which may be game text.
+    pub fn differences(&self, other: &Self) -> Vec<String> {
+        let (a, b) = (self, other);
+        let mut out = Vec::new();
+        let mut field = |name: &str, same: bool| {
+            if !same {
+                out.push(name.to_owned());
+            }
+        };
+        field("layout", a.layout == b.layout);
+        field("header maps", a.header_maps == b.header_maps);
+        field("map id", a.map.id == b.map.id);
+        field("camera", a.map.camera == b.map.camera);
+        field("map size", a.map.size == b.map.size);
+        field("tiles", a.map.tiles == b.map.tiles);
+        field("tileset chip", a.map.tileset_chip == b.map.tileset_chip);
+        field(
+            "auto-tile chips",
+            a.map.autotile_chips == b.map.autotile_chips,
+        );
+        field("tag table", a.map.tag_table == b.map.tag_table);
+        field("map record +0x1eb0", a.map.raw_1eb0 == b.map.raw_1eb0);
+        field("map record +0x1e98", a.map.raw_1e98 == b.map.raw_1e98);
+        let (x, y) = (&a.variables, &b.variables);
+        field("variables: token", x.token == y.token);
+        field(
+            "variables: self variables of maps",
+            x.map_selves == y.map_selves,
+        );
+        field("variables: banks", x.banks == y.banks);
+        field("variables: strings", x.strings == y.strings);
+        field(
+            "variables: common event numbers",
+            x.common_ints == y.common_ints,
+        );
+        field(
+            "variables: common event strings",
+            x.common_strings == y.common_strings,
+        );
+        field("variables: keyed table", x.keyed == y.keyed);
+        field("pictures", a.pictures == b.pictures);
+        field("list", a.list == b.list);
+        field("trailer", a.trailer == b.trailer);
+        field("cdb", a.cdb == b.cdb);
+        field(
+            "followers",
+            a.hero_block.followers == b.hero_block.followers,
+        );
+        field(
+            "hero block rest",
+            a.hero_block.raw_251_bc == b.hero_block.raw_251_bc
+                && a.hero_block.raw_128 == b.hero_block.raw_128
+                && a.hero_block.raw_188_194 == b.hero_block.raw_188_194,
+        );
+        if a.map.events.len() == b.map.events.len() {
+            for (x, y) in a.map.events.iter().zip(&b.map.events) {
+                let what = format!("event {}", x.character.id);
+                piece_differences(
+                    &what,
+                    &x.character.pieces(),
+                    &y.character.pieces(),
+                    &mut out,
+                );
+                if x.tail != y.tail {
+                    out.push(format!("{what}: tail"));
+                }
+            }
+        } else {
+            out.push("event count".into());
+        }
+        piece_differences(
+            "hero",
+            &a.hero_block.hero.pieces(),
+            &b.hero_block.hero.pieces(),
+            &mut out,
+        );
+        for (x, y) in a.hero_block.followers.iter().zip(&b.hero_block.followers) {
+            let what = format!("follower {}", x.id);
+            piece_differences(&what, &x.pieces(), &y.pieces(), &mut out);
+        }
+        piece_differences("system", &a.system.pieces(), &b.system.pieces(), &mut out);
+        out
+    }
+}
+
+/// The names of the runs in which two lists of pieces differ.
+fn piece_differences(what: &str, a: &[Piece], b: &[Piece], out: &mut Vec<String>) {
+    if a.len() != b.len() {
+        out.push(format!("{what}: {} runs against {}", a.len(), b.len()));
+        return;
+    }
+    for (x, y) in a.iter().zip(b) {
+        if x.bytes != y.bytes {
+            out.push(format!("{what}: {}", x.name));
+        }
+    }
+}
+
 impl HeaderMaps {
     fn write(&self, w: &mut StreamWriter) {
         for map in [&self.by_key, &self.by_name] {
             w.count(map.len());
             for entry in map {
-                w.u32(entry.key);
-                if let Some(name) = &entry.name {
-                    w.text32(name);
+                match &entry.key {
+                    HeaderKey::Key(key) => w.u32(*key),
+                    HeaderKey::Name(name) => w.text32(name),
                 }
                 w.u16(u16::try_from(entry.groups.len()).unwrap_or(u16::MAX));
                 for group in &entry.groups {
@@ -987,14 +1096,17 @@ impl<'a> StateReader<'a> {
         for named in [false, true] {
             let mut entries = Vec::new();
             for _ in 0..self.count()? {
-                let key = self.u32()?;
-                let name = if named { Some(self.text32()?) } else { None };
+                let key = if named {
+                    HeaderKey::Name(self.text32()?)
+                } else {
+                    HeaderKey::Key(self.u32()?)
+                };
                 let mut groups = Vec::new();
                 for _ in 0..self.u16()? {
                     let inner = usize::from(self.u16()?);
                     groups.push(self.words_vec(inner)?);
                 }
-                entries.push(HeaderEntry { key, name, groups });
+                entries.push(HeaderEntry { key, groups });
             }
             if named {
                 maps.by_name = entries;
@@ -1503,6 +1615,56 @@ mod tests {
         let mut w = StreamWriter::new(false);
         ty.write(&mut w);
         assert_eq!(w.out, record);
+    }
+
+    /// `groups` as the header maps store a value: `u16 outer`, then per group
+    /// `u16 inner` and `inner` words.
+    fn push_groups(bytes: &mut Vec<u8>, groups: &[&[i32]]) {
+        bytes.extend_from_slice(&u16::try_from(groups.len()).unwrap().to_le_bytes());
+        for group in groups {
+            bytes.extend_from_slice(&u16::try_from(group.len()).unwrap().to_le_bytes());
+            for word in *group {
+                bytes.extend_from_slice(&word.to_le_bytes());
+            }
+        }
+    }
+
+    /// The two header maps with one entry each: the first keyed by a `u32`,
+    /// the second by a name only, with no key before it.
+    fn header_map_bytes() -> Vec<u8> {
+        let mut bytes = 1i32.to_le_bytes().to_vec(); // n1
+        bytes.extend_from_slice(&7u32.to_le_bytes()); // the key
+        push_groups(&mut bytes, &[&[10, 11], &[]]);
+        bytes.extend_from_slice(&1i32.to_le_bytes()); // n2
+        bytes.extend_from_slice(&3i32.to_le_bytes()); // the name's length, terminator included
+        bytes.extend_from_slice(b"ab\0");
+        push_groups(&mut bytes, &[&[-5]]);
+        bytes
+    }
+
+    #[test]
+    fn the_second_header_map_has_a_name_and_no_key() {
+        let bytes = header_map_bytes();
+        let mut reader = StateReader::new(&bytes, StateLayout::Sample);
+        let maps = reader.header_maps().expect("two maps");
+        assert!(reader.rest.is_empty(), "{} bytes left", reader.rest.len());
+        assert_eq!(
+            maps.by_key,
+            [HeaderEntry {
+                key: HeaderKey::Key(7),
+                groups: vec![vec![10, 11], vec![]],
+            }]
+        );
+        assert_eq!(
+            maps.by_name,
+            [HeaderEntry {
+                key: HeaderKey::Name(RawText(b"ab\0".to_vec())),
+                groups: vec![vec![-5]],
+            }]
+        );
+        let mut w = StreamWriter::new(false);
+        maps.write(&mut w);
+        assert_eq!(w.out, bytes);
     }
 
     #[test]

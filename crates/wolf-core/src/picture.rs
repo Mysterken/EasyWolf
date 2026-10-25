@@ -544,6 +544,22 @@ impl Pictures {
         }
     }
 
+    /// The pictures as a save holds them: each at the target of its move or
+    /// fade, by ascending ID. A picture on its way out is left out.
+    pub fn restorable(&self) -> Vec<RestoredPicture> {
+        self.shown
+            .iter()
+            .filter(|(_, picture)| !picture.erasing)
+            .map(|(&id, picture)| RestoredPicture {
+                id,
+                source: picture.source.clone(),
+                pattern: picture.pattern,
+                look: picture.target(),
+                z_order: picture.z_order,
+            })
+            .collect()
+    }
+
     /// Tells the pictures where the map camera is, in whole pixels
     /// (truncated toward 0): a picture linked to the scroll is set in
     /// screen coordinates and stored in map coordinates.
@@ -1878,6 +1894,36 @@ mod tests {
         let picture = pictures.get(1).unwrap();
         assert_eq!(picture.look.free_transform, None);
         assert_eq!((picture.look.x, picture.look.y), (12, 34));
+    }
+
+    #[test]
+    fn restorable_pictures_are_the_settled_state_at_their_targets() {
+        let mut pictures = Pictures::new();
+        pictures.apply(show(1, 5, 6));
+        pictures.apply(show(2, 0, 0));
+        pictures.apply(moved(
+            2,
+            PictureChange {
+                x: Some(100),
+                duration: 20,
+                ..PictureChange::default()
+            },
+        ));
+        pictures.tick();
+        assert!(pictures.get(2).unwrap().is_moving());
+        // A picture on its way out is going away, so a save leaves it out.
+        pictures.apply(show(3, 1, 1));
+        pictures.apply(erase((3, 3), 10));
+        let restorable = pictures.restorable();
+        let summary: Vec<_> = restorable
+            .iter()
+            .map(|p| (p.id, p.look.x, p.look.y, p.pattern, p.z_order))
+            .collect();
+        assert_eq!(summary, [(1, 5, 6, 1, 0), (2, 100, 0, 1, 0)]);
+        // Putting them back and asking again gives the same list.
+        let mut again = Pictures::new();
+        again.replace(restorable.clone());
+        assert_eq!(again.restorable(), restorable);
     }
 
     #[test]

@@ -1,0 +1,508 @@
+// crates/wolf-core/tests/native_writer.rs
+//! The native save writer against every slot save under `.targets`
+//! (E.5 steps 1 to 3): a save loaded
+//! and saved again with no change gives the base's stream back, and a change
+//! to one engine-owned value changes only that field. Skipped when
+//! `.targets` is absent.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use wolf_core::MemorySaves;
+use wolf_core::native_stream::NativeStream;
+use wolf_core::party::Party;
+use wolf_core::save::{
+    DEFAULT_SAVE_PATH, MapTiles, NATIVE_MAGICS, NativeSave, NativeSkip, SYSTEM_PLAY_TIME, SaveData,
+    SaveFiles, SaveWrite, Saves, StateLayout,
+};
+use wolf_parsers::{WolfEncoding, WolfGameDat, WolfString};
+
+const SLOT: &str = "Save/SaveData01.sav";
+
+fn targets() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets")
+}
+
+fn saves_under(dir: &Path, found: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            saves_under(&path, found);
+        } else if path.extension().is_some_and(|ext| ext == "sav") {
+            found.push(path);
+        }
+    }
+}
+
+/// A slot save of a decoded layout, with what the game says of itself.
+struct Slot {
+    name: String,
+    bytes: Vec<u8>,
+    layout: StateLayout,
+    encoding: WolfEncoding,
+    magic: u16,
+}
+
+/// Every slot save (not `System.sav`) of the three decoded layouts, with the
+/// encoding and build `Game.dat` of its game gives.
+fn slots() -> Vec<Slot> {
+    let root = targets();
+    let mut files = Vec::new();
+    saves_under(&root, &mut files);
+    files.sort();
+    let mut slots = Vec::new();
+    for file in files {
+        if file.file_name().is_some_and(|name| name == "System.sav") {
+            continue;
+        }
+        let relative = file.strip_prefix(&root).unwrap_or(&file);
+        let Some(game) = relative.components().next() else {
+            continue;
+        };
+        let Ok(bytes) = std::fs::read(&file) else {
+            continue;
+        };
+        let Ok(save) = NativeSave::parse(&bytes) else {
+            continue;
+        };
+        let Some(layout) = StateLayout::from_magic(save.header.version_magic) else {
+            continue;
+        };
+        let game_dat = root.join(game.as_os_str()).join("Data/BasicData/Game.dat");
+        let game_dat = std::fs::read(game_dat)
+            .ok()
+            .and_then(|bytes| WolfGameDat::from_bytes(&bytes).ok())
+            .expect("the game of a save has a Game.dat");
+        let magic = NATIVE_MAGICS
+            .iter()
+            .find(|&&(len, _)| len == game_dat.settings_bytes.len())
+            .map(|&(_, magic)| magic)
+            .expect("the settings length of a decoded build");
+        if magic != save.header.version_magic {
+            // A save of another build in the folder of this game: Game.exe
+            // of this game would not read it, and the writer must not write
+            // over it.
+            eprintln!(
+                "skipped {}: version {:#x}, the game's build writes {magic:#x}",
+                relative.display(),
+                save.header.version_magic
+            );
+            continue;
+        }
+        slots.push(Slot {
+            name: relative.display().to_string(),
+            bytes,
+            layout,
+            encoding: WolfEncoding::from_is_utf8(game_dat.is_utf8),
+            magic,
+        });
+    }
+    slots
+}
+
+/// A `Saves` over memory holding `bytes` as slot 1.
+fn saves_with(slot: &Slot) -> (MemorySaves, Saves) {
+    let memory = MemorySaves::new();
+    memory.write(SLOT, &slot.bytes);
+    let saves = Saves::new(Rc::new(memory.clone()))
+        .with_encoding(slot.encoding)
+        .with_native_magic(Some(slot.magic));
+    (memory, saves)
+}
+
+fn stream_of(bytes: &[u8], encoding: WolfEncoding) -> NativeStream {
+    NativeSave::parse(bytes)
+        .expect("a native save")
+        .with_encoding(encoding)
+        .native_stream()
+        .expect("a stream")
+}
+
+/// Loads slot 1 and saves it again as slot 2, no change; the stream written.
+fn save_again(slot: &Slot) -> (SaveWrite, NativeStream, SaveData) {
+    let (memory, saves) = saves_with(slot);
+    let data = saves.load(1, DEFAULT_SAVE_PATH).expect("the slot loads");
+    let outcome = saves.write_save(2, DEFAULT_SAVE_PATH, &data);
+    let written = memory.file("Save/SaveData02.sav").expect("written");
+    (outcome, stream_of(&written, slot.encoding), data)
+}
+
+/// The fields in which a loaded save written again differs from its base,
+/// per layout, with what each is:
+///
+/// - the followers' vertical position: the engine stands them on the hero's
+///   tile ("a fresh game"), while the Sample and v3 saves we have, made after
+///   the hero walked, hold a trail (the first follower one tile behind the
+///   hero, the others two);
+/// - the music: a native load plays nothing, so the engine's
+///   playing music is `""` where four saves per layout hold a file.
+fn known_gaps() -> BTreeMap<&'static str, Vec<&'static str>> {
+    let followers = [
+        "follower -3: half-tile y",
+        "follower -4: half-tile y",
+        "follower -5: half-tile y",
+        "follower -6: half-tile y",
+        "follower -7: half-tile y",
+        "followers",
+        "system: +0xa40",
+    ];
+    BTreeMap::from([("Sample", followers.to_vec()), ("V3", followers.to_vec())])
+}
+
+#[test]
+fn a_loaded_save_saved_again_gives_the_base_back_per_layout() {
+    let slots = slots();
+    if slots.is_empty() {
+        eprintln!("skipped: no saves under {}", targets().display());
+        return;
+    }
+    // Per layout, the fields that differ and in how many saves.
+    let mut report: BTreeMap<String, BTreeMap<String, usize>> = BTreeMap::new();
+    let mut counted: BTreeMap<String, usize> = BTreeMap::new();
+    for slot in &slots {
+        let layout = format!("{:?}", slot.layout);
+        *counted.entry(layout.clone()).or_default() += 1;
+        let (outcome, written, _) = save_again(slot);
+        assert_eq!(outcome, SaveWrite::Native, "{}", slot.name);
+        let base = stream_of(&slot.bytes, slot.encoding);
+        for name in base.differences(&written) {
+            *report
+                .entry(layout.clone())
+                .or_default()
+                .entry(name)
+                .or_default() += 1;
+        }
+    }
+    for (layout, count) in &counted {
+        eprintln!("{layout}: {count} saves");
+        for (field, saves) in report.get(layout).into_iter().flatten() {
+            eprintln!("   differs: {field} (in {saves})");
+        }
+    }
+    // The gaps known today are listed here: a field outside them differing,
+    // or one of them closing, fails the test.
+    assert_eq!(
+        report
+            .iter()
+            .map(|(layout, fields)| (layout.as_str(), fields.keys().map(String::as_str).collect()))
+            .collect::<BTreeMap<_, Vec<_>>>(),
+        known_gaps(),
+        "fields that differ after saving a loaded save again: {report:#?}"
+    );
+}
+
+#[test]
+fn a_save_without_a_base_or_with_another_map_stays_a_snapshot() {
+    let Some(slot) = slots().into_iter().next() else {
+        return;
+    };
+    let (memory, saves) = saves_with(&slot);
+    let data = saves.load(1, DEFAULT_SAVE_PATH).expect("the slot loads");
+    // The unknown build: no native save at all.
+    let unknown = saves.clone().with_native_magic(None);
+    assert_eq!(
+        unknown.write_save(2, DEFAULT_SAVE_PATH, &data),
+        SaveWrite::Snapshot(NativeSkip::UnknownBuild)
+    );
+    // Another map than the base's.
+    let mut elsewhere = data.clone();
+    elsewhere.map_id += 1;
+    assert_eq!(
+        saves.write_save(2, DEFAULT_SAVE_PATH, &elsewhere),
+        SaveWrite::Snapshot(NativeSkip::Map)
+    );
+    // Other map events than the base's.
+    let mut other_events = data.clone();
+    other_events.events.pop();
+    assert_eq!(
+        saves.write_save(2, DEFAULT_SAVE_PATH, &other_events),
+        SaveWrite::Snapshot(NativeSkip::Events)
+    );
+    // A snapshot of variables is not a running game.
+    let mut snapshot = data.clone();
+    snapshot.camera = None;
+    assert_eq!(
+        saves.write_save(2, DEFAULT_SAVE_PATH, &snapshot),
+        SaveWrite::Snapshot(NativeSkip::NoGameState)
+    );
+    // A base of another build.
+    let other_build = saves.clone().with_native_magic(Some(slot.magic ^ 1));
+    assert_eq!(
+        other_build.write_save(2, DEFAULT_SAVE_PATH, &data),
+        SaveWrite::Snapshot(NativeSkip::Layout)
+    );
+    // No base: the game was not loaded from a save and the folder has none.
+    let empty = Saves::new(Rc::new(MemorySaves::new()))
+        .with_encoding(slot.encoding)
+        .with_native_magic(Some(slot.magic));
+    let mut fresh = data.clone();
+    fresh.native_base = Default::default();
+    assert_eq!(
+        empty.write_save(2, DEFAULT_SAVE_PATH, &fresh),
+        SaveWrite::Snapshot(NativeSkip::NoBase)
+    );
+    // The folder's newest native save serves as the base.
+    assert_eq!(
+        saves.write_save(3, DEFAULT_SAVE_PATH, &fresh),
+        SaveWrite::Native
+    );
+    // A slot that cannot be named is not written.
+    assert_eq!(
+        saves.write_save(-1, DEFAULT_SAVE_PATH, &data),
+        SaveWrite::Failed
+    );
+    // Nothing was written for it, so nothing was lost either.
+    assert!(memory.file("Save/SaveData-1.sav").is_none());
+}
+
+/// The fields of two saves' data that differ.
+fn data_diff(a: &SaveData, b: &SaveData) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    let mut field = |name: &'static str, same: bool| {
+        if !same {
+            out.push(name);
+        }
+    };
+    field("variables", a.variables == b.variables);
+    field("common_selves", a.common_selves == b.common_selves);
+    field("party", a.party == b.party);
+    field("map_id", a.map_id == b.map_id);
+    field("position", a.position == b.position);
+    field("direction", a.direction == b.direction);
+    field("bgm_number", a.bgm_number == b.bgm_number);
+    field("bgm_file", a.bgm_file == b.bgm_file);
+    field("events", a.events == b.events);
+    field("cdb", a.cdb == b.cdb);
+    field("pictures", a.pictures == b.pictures);
+    field("camera", a.camera == b.camera);
+    field("tiles", a.tiles == b.tiles);
+    out
+}
+
+/// One change to what the engine holds, the fields of the stream it must
+/// change (as [`diff`] names them), and a check of the written stream.
+struct Change {
+    what: &'static str,
+    apply: fn(&mut SaveData),
+    fields: &'static [&'static str],
+    check: fn(&NativeStream),
+}
+
+#[test]
+fn an_engine_value_changed_changes_only_its_field() {
+    let slots = slots();
+    let Some(slot) = slots
+        .iter()
+        .find(|slot| slot.layout == StateLayout::a Wolf game)
+    else {
+        return;
+    };
+    let base = stream_of(&slot.bytes, slot.encoding);
+    let event = base.map.events[0].character.id;
+    assert_eq!(event, 0, "the Wolf game map's one event");
+    let changes = [
+        Change {
+            what: "camera",
+            apply: |data| data.camera = data.camera.map(|(x, y)| (x + 4, y)),
+            fields: &["camera"],
+            check: |s| assert_eq!(s.map.camera.0 % 4, 0),
+        },
+        Change {
+            what: "a map tile",
+            apply: |data| {
+                data.tiles = Some(MapTiles {
+                    size: (20, 15, 3),
+                    ids: (0..900).collect(),
+                });
+            },
+            fields: &["tiles"],
+            check: |s| assert_eq!(s.map.tiles[899], 899),
+        },
+        Change {
+            what: "an event's position",
+            apply: |data| data.events[0].position.0 += 1,
+            fields: &["event 0: half-tile x"],
+            check: |_| {},
+        },
+        Change {
+            what: "an event's graphic",
+            apply: |data| data.events[0].graphic = "CharaChip/Other.png".into(),
+            fields: &["event 0: graphic"],
+            check: |_| {},
+        },
+        Change {
+            what: "an event's facing",
+            apply: |data| data.events[0].direction = 8,
+            fields: &["event 0: direction"],
+            check: |s| assert_eq!(s.map.events[0].character.direction, 8),
+        },
+        Change {
+            what: "the hero's tile",
+            apply: |data| data.position.0 += 1,
+            fields: &[
+                "hero: half-tile x",
+                "follower -3: half-tile x",
+                "follower -4: half-tile x",
+                "follower -5: half-tile x",
+                "follower -6: half-tile x",
+                "follower -7: half-tile x",
+                "followers",
+            ],
+            check: |s| {
+                let hero = s.hero_block.hero.half_tile;
+                assert!(s.hero_block.followers.iter().all(|f| f.half_tile == hero));
+            },
+        },
+        Change {
+            what: "the hero's facing",
+            apply: |data| data.direction = 4,
+            fields: &["hero: direction"],
+            check: |s| assert_eq!(s.hero_block.hero.direction, 4),
+        },
+        Change {
+            what: "the leader's sprite",
+            apply: |data| {
+                let mut sprites: [String; 6] = Default::default();
+                sprites[0] = "CharaChip/Leader.png".into();
+                data.party = Party::from_sprites(sprites);
+            },
+            fields: &["hero: graphic"],
+            check: |_| {},
+        },
+        Change {
+            what: "a follower's sprite",
+            apply: |data| {
+                let mut sprites: [String; 6] = Default::default();
+                sprites[0] = "CharaChip/PC_Izumi.png".into();
+                sprites[1] = "CharaChip/Friend.png".into();
+                data.party = Party::from_sprites(sprites);
+            },
+            fields: &["follower -3: graphic", "followers"],
+            check: |_| {},
+        },
+        Change {
+            what: "a self variable of a map event",
+            apply: |data| {
+                data.variables.self_vars.insert((3, 0), [9; 10]);
+            },
+            fields: &["variables: self variables of maps"],
+            check: |s| assert_eq!(s.variables.map_selves[3][0], [9; 10]),
+        },
+        Change {
+            what: "a global number",
+            apply: |data| {
+                data.variables.globals.insert(1, 77);
+            },
+            fields: &["variables: banks"],
+            check: |s| assert_eq!(s.variables.banks[0][1], 77),
+        },
+        Change {
+            what: "a global string",
+            apply: |data| {
+                data.variables.strings.insert(2, "changed".into());
+            },
+            fields: &["variables: strings"],
+            check: |_| {},
+        },
+        Change {
+            what: "a common event's self number",
+            apply: |data| {
+                data.common_selves.get_mut(3).set_int(1, 42);
+            },
+            fields: &["variables: common event numbers"],
+            check: |s| assert_eq!(s.variables.common_ints[3][1], 42),
+        },
+        Change {
+            what: "a common event's self string",
+            apply: |data| {
+                data.common_selves.get_mut(3).set_string(5, "note");
+            },
+            fields: &["variables: common event strings"],
+            check: |_| {},
+        },
+        Change {
+            what: "the music",
+            apply: |data| data.bgm_file = "BGM/Other.ogg".into(),
+            fields: &["system: +0xa40"],
+            check: |_| {},
+        },
+        Change {
+            what: "the play time",
+            apply: |data| {
+                *data.variables.system.entry(SYSTEM_PLAY_TIME).or_default() += 5;
+            },
+            fields: &["system: +0xa00"],
+            check: |_| {},
+        },
+        Change {
+            what: "a number of the changeable database",
+            apply: |data| {
+                let cdb = data.cdb.as_mut().unwrap();
+                let ty = cdb
+                    .iter_mut()
+                    .find(|ty| !ty.rows.is_empty() && !ty.rows[0].int_values.is_empty());
+                ty.unwrap().rows[0].int_values[0] += 1;
+            },
+            fields: &["cdb"],
+            check: |_| {},
+        },
+        Change {
+            what: "a string of the changeable database",
+            apply: |data| {
+                let cdb = data.cdb.as_mut().unwrap();
+                let ty = cdb
+                    .iter_mut()
+                    .find(|ty| !ty.rows.is_empty() && !ty.rows[0].string_values.is_empty());
+                ty.unwrap().rows[0].string_values[0] = WolfString::new("Changed");
+            },
+            fields: &["cdb"],
+            check: |_| {},
+        },
+        Change {
+            what: "a picture's position",
+            apply: |data| data.pictures.as_mut().unwrap()[0].look.x += 5,
+            fields: &["pictures"],
+            check: |s| assert_eq!(s.pictures[0].position[0], s.pictures[0].position[2]),
+        },
+    ];
+    let (memory, saves) = saves_with(slot);
+    let data = saves.load(1, DEFAULT_SAVE_PATH).unwrap();
+    for change in &changes {
+        let mut changed = data.clone();
+        (change.apply)(&mut changed);
+        assert_eq!(
+            saves.write_save(2, DEFAULT_SAVE_PATH, &changed),
+            SaveWrite::Native,
+            "{}",
+            change.what
+        );
+        let written = memory.file("Save/SaveData02.sav").unwrap();
+        let stream = stream_of(&written, slot.encoding);
+        let mut expected: Vec<_> = change.fields.iter().map(|s| (*s).to_owned()).collect();
+        let mut actual = base.differences(&stream);
+        expected.sort();
+        actual.sort();
+        assert_eq!(actual, expected, "{}", change.what);
+        (change.check)(&stream);
+        // The save reads back as what was written (the load keeps no tile
+        // changes and no music name).
+        let mut reloaded = saves.load(2, DEFAULT_SAVE_PATH).expect(change.what);
+        if changed.tiles.is_some() {
+            reloaded.tiles = changed.tiles.clone();
+        }
+        if changed.bgm_file != reloaded.bgm_file {
+            // A native load does not restore the music name either.
+            reloaded.bgm_file.clone_from(&changed.bgm_file);
+        }
+        assert_eq!(
+            data_diff(&reloaded, &changed),
+            Vec::<&str>::new(),
+            "{}: what a load gives differs from what was saved",
+            change.what
+        );
+    }
+}

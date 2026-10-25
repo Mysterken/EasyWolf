@@ -27,6 +27,7 @@
 //!   not change the running game's variable 24; loading one (220) brings
 //!   the save's 1 along.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::fmt;
 use std::rc::Rc;
@@ -38,6 +39,7 @@ use wolf_parsers::save_cipher::{
 use wolf_parsers::text::{WolfEncoding, WolfString, decode_shift_jis, encode_shift_jis};
 use wolf_parsers::{DbRawDataRow, DbTypeDat, DbValueIndex};
 
+use crate::native_patch::PatchRefusal;
 use crate::native_stream::{Character, NativeStream, Picture, StateReader};
 use crate::party::{PARTY_SLOTS, Party};
 use crate::picture::{Corners, PictureLook, PictureSource, RestoredPicture};
@@ -57,7 +59,7 @@ pub const SYSTEM_PLAY_TIME: u32 = 29;
 /// common event splits system variable 29 into `n / 3600` hours and
 /// `n % 3600 / 60` minutes. Inferred from the five saves we have, not confirmed
 /// in Game.exe's reader of the variable.
-const PLAY_FRAMES_PER_SECOND: i32 = 60;
+pub(crate) const PLAY_FRAMES_PER_SECOND: i32 = 60;
 
 /// The file 221 / 222 / 220 use when no file name is given: slot `n` is
 /// `Save/SaveData<nn>.sav`.
@@ -69,6 +71,21 @@ pub trait SaveFiles {
     fn read(&self, file: &str) -> Option<Vec<u8>>;
     /// Replaces `file` with `bytes`, creating it; false when it cannot.
     fn write(&self, file: &str, bytes: &[u8]) -> bool;
+    /// The files directly inside the folder `dir` (`"Save"`), named as
+    /// [`Self::read`] takes them; empty for a host that cannot list.
+    fn list(&self, _dir: &str) -> Vec<SaveFileInfo> {
+        Vec::new()
+    }
+}
+
+/// A file [`SaveFiles::list`] found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SaveFileInfo {
+    /// The name [`SaveFiles::read`] takes.
+    pub name: String,
+    /// When it was last written, in seconds on any clock that only grows;
+    /// `None` when the host does not know.
+    pub modified: Option<u64>,
 }
 
 /// The host's [`SaveFiles`], if it installed one; without one, every save
@@ -79,6 +96,55 @@ pub trait SaveFiles {
 pub struct Saves {
     files: Option<Rc<dyn SaveFiles>>,
     encoding: WolfEncoding,
+    /// The version magic the game's `Game.exe` build writes
+    /// ([`NATIVE_MAGICS`]); `None` when the build is not one we decoded, and
+    /// then no native save is written.
+    native_magic: Option<u16>,
+    /// The source of the container's keys, salt and swap bytes.
+    entropy: Option<SaveEntropy>,
+    /// How many bytes the default source gave.
+    drawn: Rc<Cell<u64>>,
+}
+
+/// A source of random bytes for the container of a native save.
+pub type SaveEntropy = Rc<dyn Fn() -> u8>;
+
+/// The version magic a `Game.exe` writes, by the length of the settings in
+/// its `Game.dat` (the byte at offset 10 of the file): a Wolf game `0x26`, the
+/// Sample Game `0x29`, the v3 build `0x2b`. A correlation over three builds
+/// (E.1), not a confirmed rule.
+pub const NATIVE_MAGICS: [(usize, u16); 3] = [(0x26, 0x9B), (0x29, 0x9E), (0x2b, 0xA0)];
+
+/// Why a save was written as the engine's snapshot and not as a Game.exe
+/// save.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NativeSkip {
+    /// The game's build is not one whose layout is decoded.
+    UnknownBuild,
+    /// The data is a snapshot of variables, not the state of a running game.
+    NoGameState,
+    /// No Game.exe save to write over: the game was not loaded from one, and
+    /// the save folder holds none.
+    NoBase,
+    /// The base is a save of another build than the game's.
+    Layout,
+    /// The base is a save of another map than the game is on.
+    Map,
+    /// The base's map events are not the live map's.
+    Events,
+    /// The engine's tiles are not the size of the base's map.
+    TileSize,
+}
+
+/// What [`Saves::write_save`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SaveWrite {
+    /// A Game.exe save, written over a base.
+    Native,
+    /// The engine's snapshot, for the reason given.
+    Snapshot(NativeSkip),
+    /// The host could not write, or the slot is negative.
+    Failed,
 }
 
 impl Saves {
@@ -88,7 +154,29 @@ impl Saves {
         Self {
             files: Some(files),
             encoding: WolfEncoding::default(),
+            native_magic: None,
+            entropy: None,
+            drawn: Rc::default(),
         }
+    }
+
+    /// The same saves, writing Game.exe saves of the build whose version
+    /// magic is `magic` ([`NATIVE_MAGICS`]).
+    pub fn with_native_magic(mut self, magic: Option<u16>) -> Self {
+        self.native_magic = magic;
+        self
+    }
+
+    /// The version magic Game.exe saves are written with, if any.
+    pub fn native_magic(&self) -> Option<u16> {
+        self.native_magic
+    }
+
+    /// The same saves, drawing the container's random bytes from `entropy`
+    /// instead of the built-in sequence.
+    pub fn with_entropy(mut self, entropy: SaveEntropy) -> Self {
+        self.entropy = Some(entropy);
+        self
     }
 
     /// The same saves, their strings read and written as `encoding`: the
@@ -117,13 +205,112 @@ impl Saves {
 
     /// Writes `data` as the save of `slot` and `path`, with system
     /// variable 24 set to 1 as Game.exe's writer sets it; false for a negative slot or when the host cannot write.
+    /// A Game.exe save when one can be written ([`Self::write_save`]).
     pub fn save(&self, slot: i32, path: &str, data: &SaveData) -> bool {
+        self.write_save(slot, path, data) != SaveWrite::Failed
+    }
+
+    /// [`Self::save`], saying what was written. The state is written over a
+    /// Game.exe save of the same build, map and map events: the one `data`
+    /// was loaded from, else the newest of the save folder. Without one the
+    /// snapshot is written.
+    pub fn write_save(&self, slot: i32, path: &str, data: &SaveData) -> SaveWrite {
         let (Some(file), Some(files)) = (save_file_name(slot, path), self.files.as_ref()) else {
-            return false;
+            return SaveWrite::Failed;
         };
         let mut data = data.clone();
         data.variables.system.insert(SYSTEM_SAVE_READ_CHECK, 1);
-        files.write(&file, &data.to_bytes())
+        let (bytes, written) = match self.native_bytes(path, &data) {
+            Ok(bytes) => (bytes, SaveWrite::Native),
+            Err(skip) => (data.to_bytes(), SaveWrite::Snapshot(skip)),
+        };
+        if files.write(&file, &bytes) {
+            written
+        } else {
+            SaveWrite::Failed
+        }
+    }
+
+    /// The Game.exe save holding `data`, written over a base.
+    fn native_bytes(&self, path: &str, data: &SaveData) -> Result<Vec<u8>, NativeSkip> {
+        let magic = self.native_magic.ok_or(NativeSkip::UnknownBuild)?;
+        if data.camera.is_none() {
+            return Err(NativeSkip::NoGameState);
+        }
+        let base = self.base(path, magic, data)?;
+        let mut stream = base.native_stream().map_err(|_| NativeSkip::NoBase)?;
+        stream
+            .patch(data, self.encoding)
+            .map_err(|refusal| match refusal {
+                PatchRefusal::Map { .. } => NativeSkip::Map,
+                PatchRefusal::EventIds => NativeSkip::Events,
+                PatchRefusal::TileSize => NativeSkip::TileSize,
+            })?;
+        let keys = [self.random(), self.random(), self.random()];
+        let container = match base.container {
+            NativeContainer::V2 => NativeContainer::V2,
+            NativeContainer::V3 { .. } => NativeContainer::V3 {
+                salt: self.random(),
+                byte11: self.random(),
+                byte14: self.random(),
+            },
+        };
+        Ok(NativeSave::new(base.header.clone(), stream.write(), keys)
+            .with_container(container)
+            .to_bytes())
+    }
+
+    /// The Game.exe save to write over: the one the game was loaded from, else
+    /// the newest of the save folder that reads; either way one of the game's
+    /// build.
+    fn base(&self, path: &str, magic: u16, data: &SaveData) -> Result<Rc<NativeSave>, NativeSkip> {
+        let base = match &data.native_base.0 {
+            Some(loaded) => Rc::clone(loaded),
+            None => self.newest_in_folder(path).ok_or(NativeSkip::NoBase)?,
+        };
+        if base.header.version_magic != magic {
+            return Err(NativeSkip::Layout);
+        }
+        Ok(base)
+    }
+
+    /// The newest `SaveDataNN.sav` of `path`'s folder that is a Game.exe
+    /// save: the latest modification, the highest slot among equals.
+    fn newest_in_folder(&self, path: &str) -> Option<Rc<NativeSave>> {
+        let files = self.files.as_ref()?;
+        let (dir, stem) = path.rsplit_once(['/', '\\']).unwrap_or(("", path));
+        let stem = stem.to_lowercase();
+        let mut found: Vec<_> = files
+            .list(dir)
+            .into_iter()
+            .filter_map(|info| {
+                let name = info.name.rsplit(['/', '\\']).next()?.to_lowercase();
+                let slot = name.strip_prefix(&stem)?.strip_suffix(".sav")?;
+                let slot: u32 = slot.parse().ok().filter(|_| slot.len() >= 2)?;
+                Some((info.modified, slot, info.name))
+            })
+            .collect();
+        found.sort_by_key(|a| std::cmp::Reverse((a.0, a.1)));
+        found.into_iter().find_map(|(_, _, name)| {
+            let save = NativeSave::parse(&files.read(&name)?).ok()?;
+            Some(Rc::new(save.with_encoding(self.encoding)))
+        })
+    }
+
+    /// A random byte for a container: the injected source's, else the next of
+    /// a fixed sequence (any value reads back).
+    fn random(&self) -> u8 {
+        if let Some(entropy) = &self.entropy {
+            return entropy();
+        }
+        let n = self.drawn.get();
+        self.drawn.set(n.wrapping_add(1));
+        // SplitMix64 of the count.
+        let mut z = n
+            .wrapping_add(0x9E37_79B9_7F4A_7C15)
+            .wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        (z ^ (z >> 31)).to_le_bytes()[0]
     }
 
     /// The bytes of the save file of `slot` and `path`.
@@ -307,7 +494,58 @@ pub struct SaveData {
     /// The pictures a Game.exe save held, which a load puts in place of the
     /// shown ones; `None` as for [`Self::cdb`].
     pub pictures: Option<Vec<RestoredPicture>>,
+    /// The screen scroll in quarter pixels, as the stream stores it; `None`
+    /// when the engine has no camera to give (a snapshot).
+    pub camera: Option<(i32, i32)>,
+    /// The map's tiles as the engine shows them (map chip commands change
+    /// them); `None` leaves the base's, as a load, which does not restore
+    /// tile changes, gives.
+    pub tiles: Option<MapTiles>,
+    /// The Game.exe save this game was loaded from, which a native write
+    /// starts from.
+    pub native_base: NativeBase,
 }
+
+/// The tiles of a map in the order of the state stream: layer, then column,
+/// then row. The ids are the map file's (the Sample Game's map 1 saved by
+/// Game.exe holds the ids of `SampleMapA.mps` unchanged).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MapTiles {
+    /// Width, height and layer count.
+    pub size: (u32, u32, u32),
+    pub ids: Vec<i32>,
+}
+
+impl MapTiles {
+    /// The tiles of a map held layer by layer, row by row (`MapGrid`,
+    /// `WolfMap`), in the stream's order; `None` when `tiles` is not a
+    /// whole grid of the size, or holds an id a stream cannot (the stream
+    /// then keeps its own tiles).
+    pub fn from_rows(size: (u32, u32, u32), tiles: &[u32]) -> Option<Self> {
+        let (w, h, layers) = (size.0 as usize, size.1 as usize, size.2 as usize);
+        if w.checked_mul(h)?.checked_mul(layers)? != tiles.len() {
+            return None;
+        }
+        let ids = (0..layers)
+            .flat_map(|layer| (0..w).flat_map(move |x| (0..h).map(move |y| (layer, x, y))))
+            .map(|(layer, x, y)| i32::try_from(tiles[(layer * h + y) * w + x]).ok())
+            .collect::<Option<Vec<_>>>()?;
+        Some(Self { size, ids })
+    }
+}
+
+/// A Game.exe save kept to be written over. It holds no game state, so any
+/// two compare equal (as [`Saves`] do).
+#[derive(Debug, Clone, Default)]
+pub struct NativeBase(pub Option<Rc<NativeSave>>);
+
+impl PartialEq for NativeBase {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for NativeBase {}
 
 /// A map event as a Game.exe save left it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1124,7 +1362,7 @@ impl NativeTail {
 }
 
 /// A numpad direction (1..9) from a state stream's `i16`; 0 for any other value.
-fn numpad(direction: i16) -> u8 {
+pub(crate) fn numpad(direction: i16) -> u8 {
     u8::try_from(direction)
         .ok()
         .filter(|d| (1..=9).contains(d))
@@ -1228,9 +1466,11 @@ impl SaveData {
             common_selves,
             ..Self::default()
         };
+        let native = Rc::new(native);
         // A build whose state layout is not decoded (a v2.x Wolf game) keeps its
         // variables only.
         if let Ok(state) = native.native_state() {
+            data.native_base = NativeBase(Some(Rc::clone(&native)));
             data.apply_state(&state);
             // Only a save of a map (`System.sav`'s is -1) holds a game.
             if state.map.id >= 0
@@ -1254,6 +1494,7 @@ impl SaveData {
             return;
         };
         self.map_id = map_id;
+        self.camera = Some(state.map.camera);
         self.variables.system.insert(
             SYSTEM_PLAY_TIME,
             state.play_frames.max(0) / PLAY_FRAMES_PER_SECOND,
@@ -1336,6 +1577,9 @@ impl SaveData {
             events: Vec::new(),
             cdb: None,
             pictures: None,
+            camera: None,
+            tiles: None,
+            native_base: NativeBase::default(),
         })
     }
 }
@@ -1420,11 +1664,16 @@ impl Reader<'_> {
     }
 }
 
+/// A file of [`MemorySaves`] and the write count at which it was last written.
+type WrittenFile = (Vec<u8>, u64);
+
 /// [`SaveFiles`] in memory, shared between clones: for tests and hosts
 /// without storage.
 #[derive(Debug, Clone, Default)]
 pub struct MemorySaves {
-    files: Rc<std::cell::RefCell<HashMap<String, Vec<u8>>>>,
+    /// Each file with the count of writes when it was last written.
+    files: Rc<std::cell::RefCell<HashMap<String, WrittenFile>>>,
+    writes: Rc<Cell<u64>>,
 }
 
 impl MemorySaves {
@@ -1434,7 +1683,10 @@ impl MemorySaves {
 
     /// The bytes of `file`, if written.
     pub fn file(&self, file: &str) -> Option<Vec<u8>> {
-        self.files.borrow().get(file).cloned()
+        self.files
+            .borrow()
+            .get(file)
+            .map(|(bytes, _)| bytes.clone())
     }
 }
 
@@ -1444,10 +1696,32 @@ impl SaveFiles for MemorySaves {
     }
 
     fn write(&self, file: &str, bytes: &[u8]) -> bool {
+        let stamp = self.writes.get() + 1;
+        self.writes.set(stamp);
         self.files
             .borrow_mut()
-            .insert(file.to_owned(), bytes.to_vec());
+            .insert(file.to_owned(), (bytes.to_vec(), stamp));
         true
+    }
+
+    fn list(&self, dir: &str) -> Vec<SaveFileInfo> {
+        let prefix = if dir.is_empty() {
+            String::new()
+        } else {
+            format!("{dir}/")
+        };
+        self.files
+            .borrow()
+            .iter()
+            .filter(|(name, _)| {
+                name.strip_prefix(&prefix)
+                    .is_some_and(|rest| !rest.contains('/'))
+            })
+            .map(|(name, &(_, stamp))| SaveFileInfo {
+                name: name.clone(),
+                modified: Some(stamp),
+            })
+            .collect()
     }
 }
 
@@ -2348,8 +2622,8 @@ mod state_tests {
         w.u16(1);
         w.u16(2);
         w.zeros(8);
+        // The second map's entry has a name and no key.
         w.i32(1);
-        w.i32(200);
         w.s32("name");
         w.u16(1);
         w.u16(1);
@@ -2598,8 +2872,8 @@ mod state_tests {
     }
 
     /// The bytes of the two header maps `build` writes: a 20-byte entry in
-    /// the first, a 25-byte one in the second.
-    const HEADER_MAPS: usize = 20 + 25;
+    /// the first, a 21-byte one in the second (a name and no key).
+    const HEADER_MAPS: usize = 20 + 21;
 
     /// The offset of the map event count in a stream `sample_stream` built.
     fn events_count_offset(stream: &[u8]) -> usize {
