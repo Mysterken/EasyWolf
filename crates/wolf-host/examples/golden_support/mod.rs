@@ -29,6 +29,8 @@ pub const MIN_JUDGED_DENOMINATOR: u64 = 2;
 pub const VOLATILE_COLOR: [u8; 4] = [40, 90, 255, 255];
 pub const FORGIVEN_COLOR: [u8; 4] = [255, 160, 0, 255];
 pub const MISS_COLOR: [u8; 4] = [255, 0, 0, 255];
+/// The class mask's palette, by index: unchanged (transparent), differs, forgiven, volatile.
+pub const CLASS_PALETTE: [[u8; 4]; 4] = [[0, 0, 0, 0], MISS_COLOR, FORGIVEN_COLOR, VOLATILE_COLOR];
 
 /// What a checkpoint shows, as a label only: the verdict ignores it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1012,6 +1014,19 @@ pub fn frame_image(frame: &FrameBuffer) -> image::RgbaImage {
         .expect("a frame holds width x height pixels")
 }
 
+/// The class of each pixel of a diff image as an index into [`CLASS_PALETTE`]: 1 differs, 2
+/// forgiven, 3 volatile, 0 anything else (the dimmed native pixel of an unchanged one).
+pub fn class_indices(diff: &image::RgbaImage) -> image::GrayImage {
+    image::GrayImage::from_fn(diff.width(), diff.height(), |x, y| {
+        image::Luma([match diff.get_pixel(x, y).0 {
+            MISS_COLOR => 1,
+            FORGIVEN_COLOR => 2,
+            VOLATILE_COLOR => 3,
+            _ => 0,
+        }])
+    })
+}
+
 pub fn save_image(path: &Path, image: &image::RgbaImage) -> Result<(), String> {
     crate::png_out::save_png(path, image)
 }
@@ -1134,6 +1149,16 @@ mod tests {
             image.put_pixel(x, 0, WHITE);
         }
         image
+    }
+
+    #[test]
+    fn class_indices_maps_the_three_classes() {
+        let mut diff = image::RgbaImage::new(4, 1);
+        diff.put_pixel(0, 0, image::Rgba(MISS_COLOR));
+        diff.put_pixel(1, 0, image::Rgba(FORGIVEN_COLOR));
+        diff.put_pixel(2, 0, image::Rgba(VOLATILE_COLOR));
+        diff.put_pixel(3, 0, image::Rgba([20, 20, 20, 255]));
+        assert_eq!(class_indices(&diff).as_raw(), &vec![1, 2, 3, 0]);
     }
 
     #[test]

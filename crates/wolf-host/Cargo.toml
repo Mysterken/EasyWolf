@@ -20,6 +20,8 @@ fontdb = { version = "0.16", features = ["fs", "memmap", "fontconfig"] }
 rayon = "1.10"
 
 [dev-dependencies]
+# Indexed (palette) PNG output for the golden tools' class masks; image writes none.
+png = "0.18"
 pretty_assertions = "1.4"
 image = { version = "0.25", default-features = false, features = ["png"] }
 wolf-render = { path = "../wolf-render", features = ["test-support"] }

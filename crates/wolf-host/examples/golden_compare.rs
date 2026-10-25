@@ -127,8 +127,8 @@ mod golden_support;
 mod png_out;
 use golden_support::{
     BurstInfo, DistinctFrames, Judge, MOTION_MS, SceneClass, Score, SettledKind, Verdict,
-    WorstTile, best_pair, diff_images, frame_hash, frame_image, load_burst_frames, native_runs,
-    read_burst_info, save_image, score_with, settledness, volatile_mask, worst_tile,
+    WorstTile, best_pair, class_indices, diff_images, frame_hash, frame_image, load_burst_frames,
+    native_runs, read_burst_info, save_image, score_with, settledness, volatile_mask, worst_tile,
 };
 
 const TARGETS_DIR: &str = ".targets";
@@ -1433,8 +1433,13 @@ struct Outcome {
     best_run: Option<usize>,
     /// Layout probe of the diff (only for checkpoints that do not pass).
     probe: Option<String>,
-    /// Bounding boxes of the diff's pixel clusters (`--masks`).
-    clusters: Vec<String>,
+    /// Bounding boxes of the diff's pixel clusters, as text (`--masks`).
+    cluster_lines: Vec<String>,
+    /// The diff's pixel clusters as `(pixels, (x0, y0, x1, y1))`; the JSON lists the
+    /// `JSON_CLUSTERS` largest of at least `JSON_CLUSTER_MIN_PX`.
+    clusters: Vec<(usize, (u32, u32, u32, u32))>,
+    /// The class mask written beside the diff (`NAME_gold_mask.png`).
+    class_mask: Option<PathBuf>,
     /// The best pair of a checkpoint scored against a native burst.
     burst: Option<BurstReport>,
     /// The single-frame similarity: the engine frame at the plan tick against `NAME.png`.
@@ -1469,7 +1474,7 @@ fn json_escape(text: &str) -> String {
 }
 
 /// The results as JSON, one checkpoint per line (what [`baseline`] reads back).
-fn results_json(outcomes: &[Outcome]) -> String {
+fn results_json(outcomes: &[Outcome], tick_slack: u32) -> String {
     let rows: Vec<String> = outcomes
         .iter()
         .map(|o| {
@@ -1481,7 +1486,7 @@ fn results_json(outcomes: &[Outcome]) -> String {
                     score.exact_similarity,
                     score.judged_percent,
                     score.verdict.label(),
-                    burst_json(o)
+                    burst_json(o, tick_slack)
                 ),
                 Err(why) => format!(
                     "{{\"target\":\"{target}\",\"name\":\"{name}\",\"verdict\":\"uncomparable\",\"error\":\"{}\"}}",
@@ -1498,7 +1503,7 @@ fn results_json(outcomes: &[Outcome]) -> String {
 
 /// The fields a burst adds after the old ones (`,"key":value` each): the best pair's tick,
 /// native frame and counts, the single-frame similarity and the paths of the files written.
-fn burst_json(o: &Outcome) -> String {
+fn burst_json(o: &Outcome, tick_slack: u32) -> String {
     let number = |value: Option<i64>| value.map_or_else(|| "null".to_owned(), |n| n.to_string());
     let path = |path: &Option<PathBuf>| {
         path.as_ref().map_or_else(
@@ -1557,6 +1562,20 @@ fn burst_json(o: &Outcome) -> String {
     fields.push(format!("\"engine_frame\":{}", path(&o.engine_frame)));
     fields.push(format!("\"native_frame\":{}", path(&o.native_frame)));
     fields.push(format!("\"diff\":{}", path(&o.mask)));
+    fields.push(format!("\"class_mask\":{}", path(&o.class_mask)));
+    let mut largest: Vec<_> = o
+        .clusters
+        .iter()
+        .filter(|&&(pixels, _)| pixels >= JSON_CLUSTER_MIN_PX)
+        .collect();
+    largest.sort_by_key(|&&(pixels, _)| std::cmp::Reverse(pixels));
+    let clusters: Vec<String> = largest
+        .iter()
+        .take(JSON_CLUSTERS)
+        .map(|(pixels, (x0, y0, x1, y1))| format!("[{pixels},{x0},{y0},{x1},{y1}]"))
+        .collect();
+    fields.push(format!("\"clusters\":[{}]", clusters.join(",")));
+    fields.push(format!("\"tick_slack\":{tick_slack}"));
     format!(",{}", fields.join(","))
 }
 
@@ -1614,6 +1633,10 @@ fn regressions(baseline: &[(String, String, f64)], outcomes: &[Outcome]) -> Vec<
         })
         .collect()
 }
+
+/// The most clusters a checkpoint's JSON row lists, and the fewest pixels a listed one has.
+const JSON_CLUSTERS: usize = 8;
+const JSON_CLUSTER_MIN_PX: usize = 20;
 
 /// Side of the grid cells [`diff_clusters`] groups the differing pixels by.
 const CLUSTER_CELL: u32 = 8;
@@ -3297,7 +3320,9 @@ fn run_target(alias: &str, options: &Options) -> Step<TargetRun> {
             engine_at: at.clone(),
             best_run: None,
             probe: None,
+            cluster_lines: Vec::new(),
             clusters: Vec::new(),
+            class_mask: None,
             burst: None,
             last_frame_similarity: None,
             engine_frame: None,
@@ -3351,6 +3376,14 @@ fn run_target(alias: &str, options: &Options) -> Step<TargetRun> {
                 save_image(&native_path, &native)?;
                 let mask_path = diffs.join(format!("{name}_gold_diff.png"));
                 save_image(&mask_path, &mask)?;
+                let class_path = diffs.join(format!("{name}_gold_mask.png"));
+                png_out::save_indexed_png(
+                    &class_path,
+                    &class_indices(&mask),
+                    &golden_support::CLASS_PALETTE,
+                )?;
+                outcome.class_mask = Some(class_path);
+                outcome.clusters = cluster_boxes(&mask);
                 outcome.worst_tile = worst_tile(&mask);
                 outcome.engine_frame = Some(engine_path);
                 outcome.native_frame = Some(native_path);
@@ -3360,7 +3393,7 @@ fn run_target(alias: &str, options: &Options) -> Step<TargetRun> {
                     outcome.probe = layout_probe(&engine, &native);
                 }
                 if options.masks {
-                    outcome.clusters = diff_clusters(&mask);
+                    outcome.cluster_lines = diff_clusters(&mask);
                     if !masks.is_empty() {
                         outcome.masked = Some(
                             mask.enumerate_pixels()
@@ -3761,7 +3794,7 @@ fn print_outcomes(outcomes: &[Outcome]) {
         if let Some(probe) = &o.probe {
             println!("{:<9} {:<28} {probe}", "", "");
         }
-        for cluster in &o.clusters {
+        for cluster in &o.cluster_lines {
             println!("{:<9} {:<28} cluster {cluster}", "", "");
         }
     }
@@ -4036,7 +4069,7 @@ fn main() -> ExitCode {
     let failed = count(Verdict::Fail);
     let uncomparable = outcomes.iter().filter(|o| o.result.is_err()).count();
     if let Some(path) = &options.json {
-        match std::fs::write(path, results_json(&outcomes)) {
+        match std::fs::write(path, results_json(&outcomes, options.tick_slack)) {
             Ok(()) => println!("results written to {}", path.display()),
             Err(error) => {
                 eprintln!("{}: {error}", path.display());
@@ -4896,6 +4929,39 @@ mod tests {
         assert_eq!(variables.globals.get(&7), Some(&5));
     }
 
+    #[test]
+    fn results_json_lists_the_largest_clusters_and_the_slack() {
+        let mut outcome = scored("sample", "05_main_menu", 97.0);
+        outcome.clusters = [900, 15, 700, 500, 19, 400, 300, 200, 100, 50]
+            .iter()
+            .enumerate()
+            .map(|(i, &pixels)| {
+                let at = u32::try_from(i).unwrap() * 10;
+                (pixels, (at, at, at + 5, at + 6))
+            })
+            .collect();
+        outcome.class_mask = Some(PathBuf::from("renders/diff/05_main_menu_gold_mask.png"));
+        let text = results_json(&[outcome], 45);
+        assert_eq!(
+            text.lines()
+                .filter(|line| line.contains("\"name\""))
+                .count(),
+            1
+        );
+        assert!(text.contains("\"tick_slack\":45"), "{text}");
+        assert!(
+            text.contains(
+                "\"clusters\":[[900,0,0,5,6],[700,20,20,25,26],[500,30,30,35,36],[400,50,50,55,56],\
+                 [300,60,60,65,66],[200,70,70,75,76],[100,80,80,85,86],[50,90,90,95,96]]"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains("\"class_mask\":\"renders/diff/05_main_menu_gold_mask.png\""),
+            "{text}"
+        );
+    }
+
     /// An outcome that scored `similarity`.
     fn scored(target: &str, name: &str, similarity: f64) -> Outcome {
         let verdict = if similarity >= 98.0 {
@@ -4923,7 +4989,9 @@ mod tests {
             engine_at: String::new(),
             best_run: None,
             probe: None,
+            cluster_lines: Vec::new(),
             clusters: Vec::new(),
+            class_mask: None,
             burst: None,
             last_frame_similarity: None,
             engine_frame: None,
@@ -5591,7 +5659,7 @@ mod tests {
             y: 96,
         });
         found.mask = Some(PathBuf::from("renders/diff/01_title_gold_diff.png"));
-        let text = results_json(&[found, scored("sample", "02", 97.0)]);
+        let text = results_json(&[found, scored("sample", "02", 97.0)], DEFAULT_TICK_SLACK);
         let first = text.lines().nth(1).unwrap();
         assert!(first.starts_with("{\"target\":\"sample\",\"name\":\"01_title\",\"similarity\":98.50,\"exact_similarity\":98.50,\"judged_percent\":100.0,\"verdict\":\"pass\""), "{first}");
         for field in [
@@ -5655,7 +5723,7 @@ mod tests {
             result: Err("size mismatch: engine 4x4, native 5x5".to_owned()),
             ..scored("sample", "gone", 0.0)
         });
-        let text = results_json(&outcomes);
+        let text = results_json(&outcomes, DEFAULT_TICK_SLACK);
         assert!(text.contains("\"similarity\":99.58"), "{text}");
         assert_eq!(
             baseline(&text),
