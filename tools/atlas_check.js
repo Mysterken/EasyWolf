@@ -276,6 +276,72 @@ const checks = {
     assert((await page.textContent('#vNote')).includes('Written when the score was 12.5 %; may be stale.'), 'no stale line');
   },
 
+  async 'cluster-boxes'({ page, open }) {
+    const c = manifest().targets.sample.checkpoints.find((x) => x.id === '05_main_menu');
+    await open('#sample/c/05_main_menu');
+    await settle(page);
+    await page.keyboard.press('4');
+    await page.waitForTimeout(150);
+    const boxes = await page.locator('#stageWrap .cluster-box').count();
+    assert(boxes === c.clusters.length, `${boxes} boxes for ${c.clusters.length} clusters`);
+    const [px, x0, y0, x1, y1] = c.clusters[0];
+    const foot = await page.textContent('#vFoot');
+    assert(foot.includes(`#1 ${px} px at (${x0},${y0})-(${x1},${y1})`), 'footer lacks cluster #1');
+    await page.click('#vFoot [data-cluster="0"]');
+    await page.waitForTimeout(400);
+    assert(await page.getAttribute('#zooms [data-zoom="2"]', 'aria-pressed') === 'true', 'zoom is not 2x');
+    const visible = await page.evaluate(() => {
+      const b = document.querySelector('#stageWrap .cluster-box').getBoundingClientRect();
+      const w = document.querySelector('#stageWrap').getBoundingClientRect();
+      return b.left >= w.left - 1 && b.right <= w.right + 1 && b.top >= w.top - 1 && b.bottom <= w.bottom + 1;
+    });
+    assert(visible, 'cluster #1 is not scrolled into view');
+  },
+
+  async 'mask-overlay'({ page, open, urls }) {
+    const c = manifest().targets.sample.checkpoints.find((x) => x.id === '05_main_menu');
+    await open('#sample/c/05_main_menu');
+    await settle(page);
+    await page.keyboard.press('m');
+    await page.waitForTimeout(150);
+    const mask = page.locator('#stageWrap img[data-layer="mask"]');
+    assert(await mask.isVisible(), 'mask not shown');
+    const requested = urls.filter((u) => decodeURIComponent(u).includes(refPath(c.mask_rel)));
+    assert(requested.length === 1, 'mask requested ' + requested.length + ' times');
+    await page.evaluate(() => { const r = document.querySelector('#maskOpacity'); r.value = '30'; r.dispatchEvent(new Event('input')); });
+    const opacity = await mask.evaluate((n) => getComputedStyle(n).opacity);
+    assert(Math.abs(Number(opacity) - 0.3) < 0.01, 'mask opacity ' + opacity);
+    await page.keyboard.press('m');
+    await page.waitForTimeout(150);
+    assert(!(await mask.isVisible()), 'mask still shown');
+  },
+
+  async 'worst-tile-hover'({ page, open }) {
+    const c = manifest().targets.sample.checkpoints.find((x) => x.id === '05_main_menu');
+    await open('#sample/c/05_main_menu');
+    await settle(page);
+    await page.hover('#vFoot [data-row="worst_tile"]');
+    const box = page.locator('#stageWrap .worst-tile-box');
+    await box.waitFor({ state: 'visible', timeout: 2000 });
+    const left = await box.evaluate((n) => n.style.left);
+    assert(left === `${(c.worst_tile.x / c.width) * 100}%`, 'worst tile box at ' + left);
+  },
+
+  async 'legacy-manifest'({ page, open }) {
+    await routeManifest(page, (d) => {
+      for (const t of Object.values(d.targets)) {
+        for (const c of t.checkpoints) { delete c.clusters; delete c.mask_rel; delete c.tick_slack; delete c.native_frames; }
+      }
+    });
+    await open('#sample/c/05_main_menu');
+    await settle(page);
+    await page.keyboard.press('4');
+    await page.waitForTimeout(150);
+    assert(await page.locator('#stageWrap img[data-layer="diff"]').isVisible(), 'diff image not shown');
+    assert(!(await page.locator('#clustersControl').isVisible()), 'clusters control shown');
+    assert(!(await page.locator('#maskControl').isVisible()), 'mask control shown');
+  },
+
   async 'file-protocol'({ page }) {
     await page.goto('file://' + path.join(REPO, pagePath) + '#sample/c/01_title_screen');
     await page.click('#listMaps');
