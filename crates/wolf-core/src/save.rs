@@ -622,6 +622,10 @@ pub struct SavedEvent {
     pub graphic: String,
     /// Its facing, numpad 1..9; 0 when the save holds no such facing.
     pub direction: u8,
+    /// Erased and staying so: Game.exe's of a kind-0 character, read from a Game.exe save
+    /// (a kind-1 event is set up again on load, which clears it). The engine's own saves hold the
+    /// flag in [`LiveEvent::erased`].
+    pub erased: bool,
     /// What the engine tracks of it beside the above (the page shown, the
     /// options, speeds and opacity a command may have changed); `None` for
     /// an event read from a Game.exe save.
@@ -1138,6 +1142,11 @@ pub struct NativeCharacter {
     pub graphic: String,
     /// The facing, numpad 1..9.
     pub direction: i16,
+    /// The erased flag, as stored.
+    pub erased: bool,
+    /// The character's kind (in the `0x9B` layout): 1 holds the interpreter state
+    /// of a running event.
+    pub kind: i32,
 }
 
 /// The map record of the state stream.
@@ -1205,6 +1214,8 @@ impl NativeSave {
             half_tile: c.half_tile,
             graphic: c.graphic.text(encoding),
             direction: c.direction,
+            erased: c.raw_c0_ba.bytes.get(4).is_some_and(|&flag| flag != 0),
+            kind: c.kind,
         };
         Ok(NativeState {
             layout,
@@ -1587,6 +1598,7 @@ impl SaveData {
                 position: event.half_tile,
                 graphic: event.graphic.clone(),
                 direction: numpad(event.direction),
+                erased: event.erased && event.kind != 1,
                 live: None,
             })
             .collect();
@@ -3140,6 +3152,8 @@ mod state_tests {
             half_tile,
             graphic: graphic.to_owned(),
             direction,
+            erased: false,
+            kind: 0,
         }
     }
 
@@ -3193,6 +3207,7 @@ mod state_tests {
                     position: (21, 33),
                     graphic: "CharaChip/Npc.png".to_owned(),
                     direction: 8,
+                    erased: false,
                     live: None,
                 },
                 SavedEvent {
@@ -3200,10 +3215,28 @@ mod state_tests {
                     position: (10, 12),
                     graphic: String::new(),
                     direction: 4,
+                    erased: false,
                     live: None,
                 },
             ]
         );
+    }
+
+    #[test]
+    fn a_decoded_state_keeps_the_erased_flag_of_kind_0_events_only() {
+        // The original survives a load for a kind-0 character; a kind-1 event is set up again, which clears it.
+        let mut state = state(12);
+        let flagged = |id, kind| NativeCharacter {
+            erased: true,
+            kind,
+            ..native_character(id, (1, 1), "", 2)
+        };
+        state.map.events = vec![flagged(5, 0), flagged(6, 1)];
+        state.map.events.push(native_character(7, (1, 1), "", 2));
+        let mut data = SaveData::default();
+        data.apply_state(&state);
+        let erased: Vec<_> = data.events.iter().map(|e| (e.id, e.erased)).collect();
+        assert_eq!(erased, [(5, true), (6, false), (7, false)]);
     }
 
     #[test]
