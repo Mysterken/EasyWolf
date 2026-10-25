@@ -33,9 +33,9 @@ lint:
 test:
     cargo test --workspace
 
-# Offline tests of the Python golden-capture tooling (frame hook protocol, burst selection, run checks, promotion)
+# Offline tests of the Python golden-capture tooling (frame hook protocol, burst selection, run checks, promotion) and of the parity atlas data generator
 test-tools:
-    python3 -m unittest tools/test_golden_hook.py
+    python3 -m unittest tools/test_golden_hook.py tools/test_generate_parity_manifest.py
 
 # Run wolf-parsers test fixtures specifically (v3 and v2.24 synthetic fixtures, no .targets/ needed)
 test-fixtures:
