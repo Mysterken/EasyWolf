@@ -29,6 +29,10 @@ wolf-render = { path = "../wolf-render", features = ["test-support"] }
 # The gold-master tool's own tests (script parsing, budget rule) run with the
 # workspace's.
 [[example]]
+name = "generate_save_goldens"
+test = true
+
+[[example]]
 name = "golden_compare"
 test = true
 
