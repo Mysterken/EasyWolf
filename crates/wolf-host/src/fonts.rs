@@ -33,7 +33,7 @@ pub const DEFAULT_UI_FONT_WEIGHT: fontdb::Weight = fontdb::Weight(500);
 /// Families tried for the primary font when the game's is nowhere, the
 /// ones that also draw Japanese first (provisional: what Game.exe shows
 /// without its font is not confirmed).
-const PRIMARY_FALLBACKS: [&str; 19] = [
+const PRIMARY_FALLBACKS: [&str; 25] = [
     "Meiryo",
     "Yu Gothic",
     "MS Gothic",
@@ -44,12 +44,18 @@ const PRIMARY_FALLBACKS: [&str; 19] = [
     "IPAGothic",
     "TakaoPGothic",
     "VL Gothic",
+    "MotoyaLMaru",
     "Droid Sans Fallback",
+    "Noto Serif CJK JP",
+    "Noto Sans CJK SC",
+    "Noto Sans CJK TC",
+    "Noto Sans CJK KR",
     "Segoe UI",
     "Liberation Sans",
     "Arial",
     "Arimo",
     "Noto Sans",
+    "Roboto",
     "DejaVu Sans",
     "Helvetica",
     "Ubuntu",
@@ -71,12 +77,12 @@ const WINDOWS_SANS: [&str; 7] = [
 /// advance widths first (Liberation Sans and Arimo are metric-compatible
 /// with Arial) and the wide `DejaVu Sans` only as a last resort of the
 /// primary font's list.
-const SANS_ALIASES: [&str; 4] = ["Liberation Sans", "Arial", "Arimo", "Noto Sans"];
+const SANS_ALIASES: [&str; 5] = ["Liberation Sans", "Arial", "Arimo", "Noto Sans", "Roboto"];
 
 /// Families that draw the kana and kanji Latin fonts lack, the proportional
 /// UI faces first: Game.exe's wrapping and spacing follow them, not the
 /// full-width book and monospace faces.
-const JAPANESE_FALLBACKS: [&str; 15] = [
+const JAPANESE_FALLBACKS: [&str; 18] = [
     "Yu Gothic UI",
     "Meiryo UI",
     "MS UI Gothic",
@@ -92,6 +98,9 @@ const JAPANESE_FALLBACKS: [&str; 15] = [
     "IPAGothic",
     "TakaoPGothic",
     "VL Gothic",
+    "Noto Serif CJK JP",
+    "MotoyaLMaru",
+    "MotoyaGothic",
 ];
 
 /// Families that draw symbols Latin and Japanese UI fonts lack, such as the
@@ -110,6 +119,19 @@ const SYMBOL_FALLBACKS: [&str; 6] = [
 /// BIZ `UDGothic`, whose glyphs would otherwise be the 8 x 8 bitmap font's.
 #[cfg(not(target_arch = "wasm32"))]
 const HOST_WINDOWS_FONT_DIRS: [&str; 2] = ["/mnt/c/Windows/Fonts", "/c/Windows/Fonts"];
+
+/// Where Android keeps its fonts: the system partition, the updatable
+/// fonts, and the vendor partitions. `fontdb` loads no system fonts on
+/// Android, so [`FontLibrary::system`] scans these itself; without them every
+/// text falls back to the 8 x 8 bitmap font.
+#[cfg(target_os = "android")]
+const ANDROID_FONT_DIRS: [&str; 5] = [
+    "/system/fonts",
+    "/system/font",
+    "/data/fonts/files",
+    "/product/fonts",
+    "/system_ext/fonts",
+];
 
 /// The files of a Windows font folder the games and the fallback tables
 /// name. Scanning the whole folder (hundreds of files, ~500 MB) over WSL's
@@ -188,7 +210,7 @@ impl FontLibrary {
     }
 
     /// The fonts installed on the host: the platform's font folders and
-    /// fontconfig's, and on a Unix host the Windows fonts a mounted C:
+    /// fontconfig's, on Android the folders of [`ANDROID_FONT_DIRS`], and on a Unix host the Windows fonts a mounted C:
     /// drive holds ([`HOST_WINDOWS_FONT_FILES`] of [`HOST_WINDOWS_FONT_DIRS`]).
     /// The library is indexed once per process and cloned on later calls.
     #[cfg(not(target_arch = "wasm32"))]
@@ -198,6 +220,16 @@ impl FontLibrary {
             .get_or_init(|| {
                 let mut library = Self::new();
                 library.db.load_system_fonts();
+                #[cfg(target_os = "android")]
+                {
+                    for dir in ANDROID_FONT_DIRS
+                        .map(std::path::Path::new)
+                        .iter()
+                        .filter(|dir| dir.is_dir())
+                    {
+                        library.db.load_fonts_dir(dir);
+                    }
+                }
                 for dir in HOST_WINDOWS_FONT_DIRS
                     .map(std::path::Path::new)
                     .iter()
@@ -646,6 +678,35 @@ mod tests {
     }
 
     #[test]
+    fn roboto_stands_in_for_a_windows_sans_on_android() {
+        // Android ships Roboto, not Liberation Sans or Arial; the wide DejaVu
+        // Sans is still the last resort.
+        let mut engine = FontEngine::new();
+        assign_fonts(
+            &mut engine,
+            &names(["Segoe UI", "Arial", "", ""]),
+            &FontLibrary::new(),
+            Some(&library(&["DejaVu Sans", "Roboto"])),
+        );
+        assert_eq!(engine.font_name(0), Some("Roboto"));
+        assert_eq!(engine.font_name(1), Some("Roboto"));
+    }
+
+    #[test]
+    fn android_cjk_families_stand_in_for_a_missing_primary() {
+        for family in ["Noto Serif CJK JP", "Noto Sans CJK KR", "MotoyaLMaru"] {
+            let mut engine = FontEngine::new();
+            assign_fonts(
+                &mut engine,
+                &names(["Missing", "", "", ""]),
+                &FontLibrary::new(),
+                Some(&library(&[family])),
+            );
+            assert_eq!(engine.font_name(0), Some(family));
+        }
+    }
+
+    #[test]
     fn a_named_sub_font_aliases_too() {
         let system = library(&["DejaVu Sans", "Liberation Sans"]);
         let mut engine = FontEngine::new();
@@ -790,6 +851,9 @@ mod tests {
                 "IPAGothic",
                 "TakaoPGothic",
                 "VL Gothic",
+                "Noto Serif CJK JP",
+                "MotoyaLMaru",
+                "MotoyaGothic",
             ]
         );
         let system = library(&["Meiryo UI", "Yu Gothic UI"]);
