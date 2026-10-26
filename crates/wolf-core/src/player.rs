@@ -498,7 +498,7 @@ impl Player {
 
     /// Counts `frame_step` toward the next walk pattern: past
     /// the frequency's threshold the cycle moves on and the count restarts, so at frequency 2 a pattern lasts 11 frame steps.
-    fn advance_animation(&mut self, frame_step: u32) {
+    pub(crate) fn advance_animation(&mut self, frame_step: u32) {
         self.accumulator += f64::from(frame_step.max(1)) * DEFAULT_STEP_ACCUMULATION;
         if self.accumulator > animation_threshold(self.animation_frequency) {
             self.accumulator = 0.0;
