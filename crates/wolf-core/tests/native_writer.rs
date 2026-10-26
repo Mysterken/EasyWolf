@@ -75,9 +75,7 @@ fn slots() -> Vec<Slot> {
         let Ok(save) = NativeSave::parse(&bytes) else {
             continue;
         };
-        let Some(layout) = StateLayout::from_magic(save.header.version_magic)
-            .filter(|layout| layout.has_native_stream())
-        else {
+        let Some(layout) = StateLayout::from_magic(save.header.version_magic) else {
             continue;
         };
         let game_dat = root.join(game.as_os_str()).join("Data/BasicData/Game.dat");
@@ -495,7 +493,11 @@ fn an_engine_value_changed_changes_only_its_field() {
 /// load gives system variable 29 back.
 #[test]
 fn the_play_time_is_written_in_seconds_and_frames_and_loads_back() {
-    for slot in slots() {
+    // The `0x7D` system record is not decoded, so it holds no play time to write.
+    for slot in slots()
+        .into_iter()
+        .filter(|slot| slot.layout != StateLayout::MadFather)
+    {
         let (memory, saves) = saves_with(&slot);
         let mut data = saves.load(1, DEFAULT_SAVE_PATH).expect("the slot loads");
         let base_seconds = data.variables.system[&SYSTEM_PLAY_TIME];
@@ -776,10 +778,11 @@ fn a_fresh_game_that_cannot_be_rebuilt_stays_a_snapshot() {
         autotile_chips: Vec::new(),
         passability: Vec::new(),
     });
+    // The `0x7D` layout has a fresh stream, but no rebuild of its map from the engine's.
     let saves = Saves::new(Rc::new(MemorySaves::new())).with_native_magic(Some(0x7D));
     assert_eq!(
         saves.write_save(1, DEFAULT_SAVE_PATH, &with_map),
-        SaveWrite::Snapshot(NativeSkip::NoBase)
+        SaveWrite::Snapshot(NativeSkip::Map)
     );
 }
 

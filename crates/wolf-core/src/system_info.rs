@@ -917,13 +917,13 @@ mod tests {
         let magic = |len: usize| {
             SystemInfo::from_game_dat(&game_dat(vec![0; len], Vec::new())).native_save_magic
         };
-        // a Wolf game, the Sample Game and the v3 build; a v2.x Wolf game (0x15), v2.24
+        // a v2.x Wolf game, a Wolf game, the Sample Game and the v3 build; v2.24
         // (0x16) and anything else write no Game.exe save.
         assert_eq!(
-            [0x26, 0x29, 0x2b].map(magic),
-            [Some(0x9B), Some(0x9E), Some(0xA0)]
+            [0x15, 0x26, 0x29, 0x2b].map(magic),
+            [Some(0x7D), Some(0x9B), Some(0x9E), Some(0xA0)]
         );
-        assert_eq!([0x15, 0x16, 0x27, 0x2a, 0x2c].map(magic), [None; 5]);
+        assert_eq!([0x16, 0x27, 0x2a, 0x2c].map(magic), [None; 4]);
     }
 
     #[test]

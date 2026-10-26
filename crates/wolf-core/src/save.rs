@@ -43,8 +43,7 @@ use crate::collision::NO_TILE;
 use crate::native_characters::{LiveEvent, MapEventPages};
 use crate::native_patch::{PatchRefusal, PatchReport};
 use crate::native_stream::{
-    Character, MadFatherCharacter, MadFatherHead, NativeStream, Picture, ROUTE_INDEX_AT, RawText,
-    StateReader,
+    Character, NativeStream, Picture, ROUTE_INDEX_AT, RawText, StateReader,
 };
 use crate::party::{PARTY_SLOTS, Party};
 use crate::picture::{Corners, PictureLook, PictureSource, RestoredPicture};
@@ -120,10 +119,12 @@ pub struct Saves {
 pub type SaveEntropy = Rc<dyn Fn() -> u8>;
 
 /// The version magic a `Game.exe` writes, by the length of the settings in
-/// its `Game.dat` (the byte at offset 10 of the file): a Wolf game `0x26`, the
-/// Sample Game `0x29`, the v3 build `0x2b`. A correlation over three builds
-/// (E.1), not a confirmed rule.
-pub const NATIVE_MAGICS: [(usize, u16); 3] = [(0x26, 0x9B), (0x29, 0x9E), (0x2b, 0xA0)];
+/// its `Game.dat` (the byte at offset 10 of the file): a v2.x Wolf game `0x15`,
+/// a Wolf game `0x26`, the Sample Game `0x29`, the v3 build `0x2b`. A
+/// correlation over four builds (E.1), not a
+/// confirmed rule.
+pub const NATIVE_MAGICS: [(usize, u16); 4] =
+    [(0x15, 0x7D), (0x26, 0x9B), (0x29, 0x9E), (0x2b, 0xA0)];
 
 /// Why a save was written as the engine's snapshot and not as a Game.exe
 /// save.
@@ -349,9 +350,7 @@ impl Saves {
         if data.tiles.is_none() || data.tileset.is_none() {
             return Err(NativeSkip::NoBase);
         }
-        let layout = StateLayout::from_magic(magic)
-            .filter(|layout| layout.has_native_stream())
-            .ok_or(NativeSkip::NoBase)?;
+        let layout = StateLayout::from_magic(magic).ok_or(NativeSkip::NoBase)?;
         let banks = data.bank_capacities.as_ref().map(|banks| banks.as_slice());
         NativeSave::fresh_base(layout, &self.title, self.encoding, banks)
             .map(Rc::new)
@@ -1253,8 +1252,7 @@ impl NativeSave {
 pub enum StateLayout {
     /// Version magic `0x7D` (a v2.x Wolf game, a WOLF 2 build): no header maps, the
     /// map events inside the map record, the party after the variable store,
-    /// and an older, shorter character record. Read up to the party only:
-    /// [`NativeStream`] does not hold it.
+    /// an older, shorter character record, and no keyed table or list.
     MadFather,
     /// Version magic `0x9B` (a Wolf game): no event tail after a map event, no
     /// virtual-getter pair or trailing flag in a character.
@@ -1290,12 +1288,6 @@ impl StateLayout {
             Self::Sample => 0x9E,
             Self::V3 => 0xA0,
         }
-    }
-
-    /// Whether [`NativeStream`] reads the whole stream, and so a native
-    /// writer can write over it: every layout but a v2.x Wolf game's.
-    pub fn has_native_stream(self) -> bool {
-        self != Self::MadFather
     }
 
     /// Whether characters hold the two virtual-getter `i32` and the trailing
@@ -1397,9 +1389,6 @@ impl NativeSave {
     /// `-3`, `-4`, …, or the layout did not fit.
     pub fn native_state(&self) -> Result<NativeState, StateError> {
         let (layout, mut reader) = self.state_reader()?;
-        if layout == StateLayout::MadFather {
-            return Ok(self.mad_father_state(&reader.mad_father_head()?));
-        }
         let head = reader.head()?;
         let encoding = self.encoding;
         let character = |c: &Character| NativeCharacter {
@@ -1409,11 +1398,19 @@ impl NativeSave {
             direction: c.direction,
             erased: c.raw_c0_ba.bytes.get(4).is_some_and(|&flag| flag != 0),
             kind: c.kind,
-            route_index: c
-                .raw_counters
-                .bytes
-                .get(ROUTE_INDEX_AT..ROUTE_INDEX_AT + 2)
-                .map_or(0, |b| i16::from_le_bytes([b[0], b[1]])),
+            route_index: {
+                let index = c
+                    .raw_counters
+                    .bytes
+                    .get(ROUTE_INDEX_AT..ROUTE_INDEX_AT + 2)
+                    .map_or(0, |b| i16::from_le_bytes([b[0], b[1]]));
+                // The `0x7D` layout's index reads as none when negative.
+                if layout == StateLayout::MadFather {
+                    index.max(0)
+                } else {
+                    index
+                }
+            },
         };
         let levels = head.system.bgm_levels();
         Ok(NativeState {
@@ -1448,49 +1445,18 @@ impl NativeSave {
         })
     }
 
-    /// The state of a `0x7D` stream: the map and its events (with their erased flags and route
-    /// pointers), the hero and the followers. The system record is not read, so the music and the
-    /// play time are left unknown.
-    fn mad_father_state(&self, head: &MadFatherHead) -> NativeState {
-        let encoding = self.encoding;
-        let character = |c: &MadFatherCharacter| NativeCharacter {
-            id: c.id,
-            half_tile: c.half_tile,
-            graphic: c.graphic.text(encoding),
-            direction: c.direction,
-            erased: c.erased,
-            kind: 0,
-            route_index: c.route_index.map_or(0, |i| i16::try_from(i).unwrap_or(0)),
-        };
-        NativeState {
-            layout: StateLayout::MadFather,
-            map: NativeMapState {
-                id: head.map.id,
-                camera: head.map.camera,
-                size: head.map.size,
-                events: head.map.events.iter().map(character).collect(),
-            },
-            bgm: String::new(),
-            bgm_volume: 100,
-            bgm_pitch: 100,
-            bgm_pan: 0,
-            play_seconds: None,
-            play_frames: None,
-            tiles: Some(MapTiles {
-                size: head.map.size,
-                ids: head.map.tiles.clone(),
-            }),
-            hero: character(&head.hero),
-            followers: head.followers.iter().map(character).collect(),
-        }
-    }
-
     /// The pictures and the changeable database the tail of the state stream
     /// holds (stage D2): the read of [`Self::native_state`], the rest of the
     /// hero block, the picture section, the list, the marker and
     /// the database. The read must reach the closing zero byte.
     pub fn native_tail(&self) -> Result<NativeTail, StateError> {
         let stream = self.native_stream()?;
+        // The pictures of a `0x7D` stream are held undecoded, so there is
+        // nothing of them for a restore, and the engine does not restore
+        // that layout's database yet.
+        if stream.layout == StateLayout::MadFather {
+            return Err(StateError::UnsupportedVersion(MAD_FATHER_MAGIC));
+        }
         let encoding = self.encoding;
         Ok(NativeTail {
             pictures: stream
@@ -3210,14 +3176,21 @@ mod state_tests {
             native.native_state(),
             Err(StateError::UnsupportedVersion(0x9F))
         );
-        let layouts = [
+    }
+
+    #[test]
+    fn every_layout_names_the_game_dat_settings_length_that_writes_it() {
+        let magics: Vec<_> = NATIVE_MAGICS.iter().map(|&(_, magic)| magic).collect();
+        for layout in [
             StateLayout::MadFather,
             StateLayout::a Wolf game,
             StateLayout::Sample,
             StateLayout::V3,
-        ];
-        let lossless: Vec<_> = layouts.map(StateLayout::has_native_stream).into();
-        assert_eq!(lossless, [false, true, true, true]);
+        ] {
+            assert!(magics.contains(&layout.version_magic()), "{layout:?}");
+        }
+        // a v2.x Wolf game's `Game.dat` settings are 21 bytes long.
+        assert!(NATIVE_MAGICS.contains(&(0x15, 0x7D)));
     }
 
     // ---- the 0x7D layout (a v2.x Wolf game) ---------------------------------------
@@ -3662,7 +3635,7 @@ mod state_tests {
             return;
         };
         let state = native.native_state().unwrap();
-        // Only event 21 was erased; events 16, 19 and 20 are mid-route.
+        // Only event 21 was erased; events 19 and 20 are mid-route.
         let erased: Vec<_> = state
             .map
             .events
@@ -3678,7 +3651,7 @@ mod state_tests {
             .filter(|e| e.route_index != 0)
             .map(|e| (e.id, e.route_index))
             .collect();
-        assert_eq!(routes, [(16, 1), (19, 1), (20, 1)]);
+        assert_eq!(routes, [(19, 1), (20, 1)]);
         assert!(!state.hero.erased);
         assert_eq!(state.hero.route_index, 0);
     }
@@ -3715,19 +3688,23 @@ mod state_tests {
         assert_eq!(
             followers,
             [
-                (-3, (14, 14), 4, ""),
-                (-4, (16, 14), 4, ""),
-                (-5, (18, 14), 4, ""),
-                (-6, (20, 14), 4, ""),
-                (-7, (22, 14), 4, ""),
+                (-3, (16, 16), 4, ""),
+                (-4, (18, 16), 4, ""),
+                (-5, (20, 16), 4, ""),
+                (-6, (22, 16), 4, ""),
+                (-7, (24, 16), 4, ""),
             ]
         );
         assert!(state.tiles.is_some());
         // The system record is passed over: no music and no play time.
         assert_eq!((state.bgm.as_str(), state.play_seconds), ("", None));
-        // There is no lossless stream of the layout, so no tail either.
+        // The stream is held whole, but its pictures are not decoded, so a restore has no tail.
         assert_eq!(
-            native.native_stream(),
+            native.native_stream().unwrap().layout,
+            StateLayout::MadFather
+        );
+        assert_eq!(
+            native.native_tail(),
             Err(StateError::UnsupportedVersion(0x7D))
         );
     }
@@ -4521,10 +4498,10 @@ mod state_tests {
             StateLayout::Sample,
             &tail_bytes(StateLayout::Sample, &[], 0),
         );
-        native.header.version_magic = 0x7D;
+        native.header.version_magic = 0x9F;
         assert_eq!(
             native.native_tail(),
-            Err(StateError::UnsupportedVersion(0x7D))
+            Err(StateError::UnsupportedVersion(0x9F))
         );
     }
 
