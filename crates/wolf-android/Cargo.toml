@@ -54,6 +54,7 @@ assets = "assets"
 # Folding or unfolding changes the screen size and layout; handling them here
 # keeps Android from relaunching the NativeActivity.
 [package.metadata.android.application.activity]
+orientation = "sensorLandscape"
 config_changes = "orientation|keyboardHidden|screenSize|smallestScreenSize|screenLayout|uiMode|density"
 
 [package.metadata.android.sdk]
