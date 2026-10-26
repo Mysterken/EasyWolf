@@ -641,7 +641,15 @@ impl<C: CollisionWorld> CollisionWorld for UnitOccupants<'_, C> {
             units: 1,
             full_hitbox: false,
         };
-        !self.in_the_way(mid, mover) && !self.in_the_way(end, mover)
+        if self.in_the_way(mid, mover) || self.in_the_way(end, mover) {
+            return false;
+        }
+        // A diagonal does not cut the corner of a character either: the
+        // tiles beside it, one on each axis, must be free too.
+        direction.components().is_none_or(|(horizontal, vertical)| {
+            !self.in_the_way(from.toward_units(horizontal, 2), mover)
+                && !self.in_the_way(from.toward_units(vertical, 2), mover)
+        })
     }
 
     fn can_land(&self, x: i32, y: i32) -> bool {
@@ -1411,5 +1419,33 @@ mod tests {
         // is refused by tile (14, 10) under the hero's second half column.
         assert!(step((25, 20), Direction::Right));
         assert!(!step((26, 20), Direction::Right));
+    }
+
+    #[test]
+    fn a_whole_tile_diagonal_test_refuses_an_occupied_corner() {
+        let ground = vec![FLOOR; 40];
+        let map = map(8, 5, &[&ground]);
+        let tileset = test_tileset();
+        let open = MapCollision::new(&map, &tileset);
+        let occupant = |tile: (i32, i32)| Occupant {
+            at: HalfPoint::of_tile(tile.0, tile.1),
+            full_hitbox: false,
+            has_graphic: true,
+            is_hero: false,
+        };
+        let passable = |occupants: &[Occupant]| {
+            let world = UnitOccupants {
+                world: &open,
+                occupants,
+                mover_is_hero: false,
+                mover_has_graphic: true,
+            };
+            world.is_passable(3, 1, Direction::DownRight)
+        };
+        // (3, 1) down-right to (4, 2) passes the tiles (4, 1) and (3, 2).
+        assert!(passable(&[]));
+        assert!(!passable(&[occupant((4, 1))]), "horizontal corner");
+        assert!(!passable(&[occupant((3, 2))]), "vertical corner");
+        assert!(passable(&[occupant((2, 1))]), "off the corners");
     }
 }

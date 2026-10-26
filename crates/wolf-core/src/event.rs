@@ -609,37 +609,56 @@ impl EventRunner {
     /// The characters tests a step against with half-tile
     /// movement: every map event but `except` showing a page,
     /// neither erased nor passing through, at its position; and the hero
-    /// when `hero` is given.
+    /// when `hero` is given. A character midway through a step holds both
+    /// where it started and where it is going, so a path never leads into
+    /// the back of one.
     fn unit_occupants(
         &self,
         events: &[WolfMapEvent],
         except: Option<usize>,
         hero: Option<&Player>,
     ) -> Vec<Occupant> {
-        let mut occupants: Vec<Occupant> = (0..events.len())
-            .filter(|&index| Some(index) != except)
-            .filter_map(|index| {
-                let page = self.active_page(events.get(index)?)?;
-                let actor = self.actors.get(index)?;
-                (!actor.is_erased() && !actor.has_option(page_options::PASS_THROUGH)).then(|| {
-                    Occupant {
-                        at: actor.position(),
-                        full_hitbox: actor.has_option(page_options::HITBOX_1X1),
-                        has_graphic: Self::shows_graphic(actor, page),
-                        is_hero: false,
-                    }
-                })
-            })
-            .collect();
+        let mut occupants = Vec::new();
+        for index in (0..events.len()).filter(|&index| Some(index) != except) {
+            let (Some(page), Some(actor)) = (
+                events.get(index).and_then(|event| self.active_page(event)),
+                self.actors.get(index),
+            ) else {
+                continue;
+            };
+            if actor.is_erased() || actor.has_option(page_options::PASS_THROUGH) {
+                continue;
+            }
+            let held = Occupant {
+                at: actor.shifted_point(actor.body.position()),
+                full_hitbox: actor.has_option(page_options::HITBOX_1X1),
+                has_graphic: Self::shows_graphic(actor, page),
+                is_hero: false,
+            };
+            occupants.push(held);
+            if actor.body.is_moving {
+                occupants.push(Occupant {
+                    at: actor.shifted_point(actor.body.target_position()),
+                    ..held
+                });
+            }
+        }
         if let Some(player) = hero
             && !self.hero.has_option(page_options::PASS_THROUGH)
         {
-            occupants.push(Occupant {
-                at: Self::hero_position(player),
+            let held = Occupant {
+                at: player.position(),
                 full_hitbox: self.hero_full_hitbox,
                 has_graphic: true,
                 is_hero: true,
-            });
+            };
+            occupants.push(held);
+            if player.is_moving {
+                occupants.push(Occupant {
+                    at: player.target_position(),
+                    ..held
+                });
+            }
         }
         occupants
     }
@@ -4572,5 +4591,58 @@ mod tests {
             &events,
         );
         assert_eq!(runner.actors[0].position(), HalfPoint { x: 5, y: 7 });
+    }
+
+    #[test]
+    fn a_moving_character_holds_where_it_started_and_where_it_is_going() {
+        // Half-tile movement: a character midway between two positions is in
+        // the way at both, so a path never routes into its back.
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let events = [test_event(3, 1, 1, 0, Vec::new())];
+        let mut runner = runner_with(&[]);
+        runner.step_unit = StepUnit::Half;
+        runner.reset_actors(&events);
+        runner.hero_full_hitbox = true;
+        let spots = |runner: &EventRunner, player: &Player| {
+            let mut spots: Vec<(bool, HalfPoint)> = runner
+                .unit_occupants(&events, None, Some(player))
+                .iter()
+                .map(|occupant| (occupant.is_hero, occupant.at))
+                .collect();
+            spots.sort_by_key(|&(hero, at)| (hero, at.x, at.y));
+            spots
+        };
+        let (event_at, hero_at) = (HalfPoint { x: 2, y: 2 }, HalfPoint { x: 4, y: 4 });
+        let mut player = Player::new(2, 2);
+        assert_eq!(
+            spots(&runner, &player),
+            [(false, event_at), (true, hero_at)],
+            "at rest, one position each"
+        );
+
+        // The hero steps a half tile right.
+        let right = held(Some(Direction::Right), false);
+        runner.tick(&mut player, &right, &events, &world);
+        assert!(player.is_moving);
+        let hero_to = HalfPoint { x: 5, y: 4 };
+        assert_eq!(
+            spots(&runner, &player),
+            [(false, event_at), (true, hero_at), (true, hero_to)],
+        );
+
+        // The event steps a half tile down.
+        let tile = &world;
+        assert!(runner.actors[0].body.begin_step(Direction::Down, 8, tile));
+        let event_to = HalfPoint { x: 2, y: 3 };
+        assert_eq!(
+            spots(&runner, &player),
+            [
+                (false, event_at),
+                (false, event_to),
+                (true, hero_at),
+                (true, hero_to)
+            ],
+        );
     }
 }
