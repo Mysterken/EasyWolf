@@ -194,3 +194,7 @@ setup-hooks:
 # Clean build artifacts
 clean:
     cargo clean
+
+# Package a game into a self-contained standalone Android APK (TARGET: sample, mf, v3, mayoroba)
+apk TARGET="sample" OUT="dist/android" *EXTRA="":
+    python3 tools/package_apk.py --target {{TARGET}} --out-dir {{OUT}} {{EXTRA}}
