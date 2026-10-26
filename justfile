@@ -61,6 +61,10 @@ dump-save *ARGS:
 write-seed *ARGS:
     cargo run -q -p wolf-host --example write_seed -- {{ARGS}}
 
+# Generate the save-state catalog of a game from its maps, one native save per checkpoint (<Map>_static, <Map>_<Event>_talk1, <Map>_step1) under .targets/<game>/save_goldens/; promoted checkpoints are kept. EXTRA: --data DIR, --out-dir DIR, --types static,talk,step, --max-per-map N, --map ID, --dry-run, --force
+generate-save-goldens TARGET="sample" *EXTRA="":
+    cargo run -p wolf-host --example generate_save_goldens -- {{TARGET}} {{EXTRA}}
+
 # Per layout, the character and system-block bytes equal in every native stream under .targets, and those that differ (spec E.4): [DIR] [--slots]
 save-invariants *ARGS:
     cargo run -q -p wolf-core --example save_invariants -- {{ARGS}}

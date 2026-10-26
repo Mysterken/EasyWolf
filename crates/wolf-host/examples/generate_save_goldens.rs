@@ -1,0 +1,1321 @@
+// crates/wolf-host/examples/generate_save_goldens.rs
+//! Generates the save-state catalog of a game: for each
+//! map of the game it finds a tile to stand on, a tile facing an event that talks, and a tile with
+//! an open step in front, puts a fresh game's hero there with command 130 as an event would, saves
+//! the slot with command 220 (the native writer) and writes the slot as a checkpoint folder of
+//! `.targets/<game>/save_goldens/`, the catalog `golden_compare --save-goldens` replays and
+//! `tools/golden_capture.py capture-saves` captures natively.
+//!
+//! ```text
+//! generate_save_goldens TARGET [--data DIR] [--out-dir DIR] [--types static,talk,step]
+//!     [--max-per-map N] [--map ID] [--dry-run] [--force]
+//! ```
+//!
+//! `TARGET` is a reference game (`sample`, `mf`, `v3`, `mayoroba`), a folder of `.targets/`, or the
+//! folder of a game (its `Data` folder, `Save/System.sav` and `save_goldens/` are then looked for
+//! inside it). The checkpoints are `<MapStem>_static` (the free tile nearest the map's centre,
+//! facing down), `<MapStem>_<Event>_talk1` (the tile in front of the first event, in the order of
+//! the map, that starts on the action key and shows a message or choices, the hero facing it, across
+//! a counter when one is in the way) and `<MapStem>_step1` (a free tile with a free tile in front
+//! of it); `--max-per-map` keeps the first N of them in that order. A checkpoint whose
+//! `<checkpoint>/<checkpoint>.png` golden was promoted is kept unless `--force`. `--dry-run` scans
+//! the maps and prints the checkpoints without writing, or running a map's events: a map whose
+//! events do not end is found only by a run.
+//!
+//! Deviations from the specification, each from the engine's own rules:
+//! - A tile is free, and an event solid, by what the engine says of the event page that is shown on
+//!   a fresh game (`EventRunner::solid_event_tiles`, `shown_page_index`), not of page 0; a hero
+//!   never stands on the tile of a shown event (a touch event would fire on the load's first step).
+//! - A counter in front of an event is crossed from every side, not only from above: the action key
+//!   looks past a counter in the facing direction (`mark_action_events`).
+//! - The system variables of the system block (message window, key repeat) are not written: they
+//!   are the engine's own after the game's common events ran, as in a game played to the map, and a
+//!   fixed set would be one game's.
+//! - A map whose events do not end after the transfer (an autorun loop), or leave the hero
+//!   elsewhere, is skipped by the run, not by reading its pages.
+//! - `System.sav` is Game.exe's: the engine never writes one, so each checkpoint gets a copy of the
+//!   one Game.exe wrote for the game (its `Save/`, else the catalog's, else a seed folder's), and a
+//!   game without one is warned about.
+//!
+//! A build whose saves the engine does not write natively (a v2.x Wolf game's) is refused, and a map the
+//! engine can only save as its own snapshot (a tileset short of the 31 auto-tile files) is skipped
+//! with its reason. Exits 1 when a checkpoint could not be written or does not read back as asked.
+
+use std::collections::{HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::rc::Rc;
+
+use wolf_core::interpreter::{
+    ControlInput, OPCODE_CHOICES, OPCODE_MESSAGE, OPCODE_SAVE_LOAD, OPCODE_TRANSFER,
+    TRANSFER_TARGET_HERO,
+};
+use wolf_core::save::NativeSave;
+use wolf_core::variables::EventScope;
+use wolf_core::{
+    Direction, InputSnapshot, MapCollision, MemorySaves, SaveWrite, TRIGGER_ACTION_KEY,
+};
+use wolf_host::{AssetLoader, EngineHost, GameFiles, LoadedGame, open_dir_files};
+use wolf_parsers::EventCommand;
+
+const TARGETS_DIR: &str = ".targets";
+/// Reference games: the alias and the `.targets/` folder (those of `golden_compare`).
+const TARGETS: [(&str, &str); 4] = [
+    ("sample", "wolf_game"),
+    ("mf", "mad_father"),
+    ("v3", "wolf_game_v3"),
+    ("mayoroba", "mayoroba"),
+];
+const SAVE_GOLDENS_DIR: &str = "save_goldens";
+/// The slot every checkpoint is saved to, and the one the capture loads.
+const SLOT: i32 = 1;
+const SLOT_FILE: &str = "SaveData01.sav";
+const SYSTEM_FILE: &str = "System.sav";
+/// A map file of this size or less holds no map (a stub the editor left).
+const STUB_MAP_BYTES: usize = 51;
+/// The most checkpoints a map gets unless `--max-per-map` says otherwise.
+const DEFAULT_MAX_PER_MAP: usize = 3;
+/// The most ticks the title may take to show its prompt; a game with none starts on its first map.
+const TITLE_LIMIT: u32 = 600;
+/// Ticks a title prompt may take to close after it was answered.
+const CHOICE_CLOSE_TICKS: u32 = 10;
+/// Ticks a key is held, and then released, by a tap.
+const TAP_TICKS: u32 = 3;
+/// The most ticks a transfer may take to settle (the same as `write_seed`'s load).
+const SETTLE_LIMIT: u32 = 1200;
+const SAVE_MODE_SAVE: i32 = 0;
+
+type Tile = (i32, i32);
+
+/// The kinds of checkpoint, in the order a map's are generated and truncated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Static,
+    Talk,
+    Step,
+}
+
+impl Kind {
+    const ALL: [Self; 3] = [Self::Static, Self::Talk, Self::Step];
+
+    fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.name() == name)
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Static => "static",
+            Self::Talk => "talk",
+            Self::Step => "step",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Options {
+    target: String,
+    data: Option<PathBuf>,
+    out_dir: Option<PathBuf>,
+    types: Vec<Kind>,
+    max_per_map: usize,
+    map: Option<u32>,
+    dry_run: bool,
+    force: bool,
+}
+
+fn parse_args(args: &[String]) -> Result<Options, String> {
+    let mut target = None;
+    let mut options = Options {
+        target: String::new(),
+        data: None,
+        out_dir: None,
+        types: Kind::ALL.to_vec(),
+        max_per_map: DEFAULT_MAX_PER_MAP,
+        map: None,
+        dry_run: false,
+        force: false,
+    };
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let mut value = |name: &str| {
+            args.next()
+                .cloned()
+                .ok_or_else(|| format!("{name} needs a value"))
+        };
+        match arg.as_str() {
+            "--data" => options.data = Some(PathBuf::from(value("--data")?)),
+            "--out-dir" => options.out_dir = Some(PathBuf::from(value("--out-dir")?)),
+            "--types" => options.types = parse_types(&value("--types")?)?,
+            "--max-per-map" => {
+                let text = value("--max-per-map")?;
+                options.max_per_map = text
+                    .trim()
+                    .parse()
+                    .ok()
+                    .filter(|&n| n > 0)
+                    .ok_or_else(|| format!("--max-per-map {text:?}: not a positive number"))?;
+            }
+            "--map" => {
+                let text = value("--map")?;
+                options.map = Some(
+                    text.trim()
+                        .parse()
+                        .map_err(|_| format!("--map {text:?}: not a map ID"))?,
+                );
+            }
+            "--dry-run" => options.dry_run = true,
+            "--force" => options.force = true,
+            flag if flag.starts_with("--") => return Err(format!("unknown option {flag}")),
+            name => {
+                if target.replace(name.to_owned()).is_some() {
+                    return Err("expected one TARGET".to_owned());
+                }
+            }
+        }
+    }
+    options.target = target.ok_or("expected a TARGET, see the module documentation")?;
+    Ok(options)
+}
+
+/// The kinds named by `--types`, in generation order, each once.
+fn parse_types(text: &str) -> Result<Vec<Kind>, String> {
+    let mut named = Vec::new();
+    for name in text.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+        named.push(Kind::parse(name).ok_or_else(|| {
+            format!("--types {name:?}: expected static, talk or step (comma-separated)")
+        })?);
+    }
+    if named.is_empty() {
+        return Err("--types names no checkpoint type".to_owned());
+    }
+    Ok(Kind::ALL
+        .into_iter()
+        .filter(|kind| named.contains(kind))
+        .collect())
+}
+
+/// Where a game's files are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Paths {
+    /// The game's folder: `Save/System.sav` is below it.
+    game: PathBuf,
+    data: PathBuf,
+    out: PathBuf,
+}
+
+fn resolve(options: &Options, targets: &Path) -> Result<Paths, String> {
+    let named = TARGETS
+        .iter()
+        .find(|(alias, _)| *alias == options.target)
+        .map(|(_, folder)| targets.join(folder));
+    let in_targets = targets.join(&options.target);
+    let game = named
+        .or_else(|| in_targets.is_dir().then_some(in_targets))
+        .or_else(|| {
+            let path = PathBuf::from(&options.target);
+            path.is_dir().then_some(path)
+        })
+        .ok_or_else(|| {
+            format!(
+                "{:?}: not a reference game, a folder of {} or a game folder",
+                options.target,
+                targets.display()
+            )
+        })?;
+    let data = options.data.clone().unwrap_or_else(|| game.join("Data"));
+    if !data.is_dir() {
+        return Err(format!("{}: not a folder (see --data)", data.display()));
+    }
+    let out = options
+        .out_dir
+        .clone()
+        .unwrap_or_else(|| game.join(SAVE_GOLDENS_DIR));
+    Ok(Paths { game, data, out })
+}
+
+// ---------------------------------------------------------------------------
+// Choosing the checkpoints of a map
+// ---------------------------------------------------------------------------
+
+/// An event that starts on the action key and talks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Talker {
+    id: u32,
+    name: String,
+    at: Tile,
+}
+
+impl Talker {
+    /// The event's name as a part of a checkpoint's name.
+    fn label(&self) -> String {
+        let name = sanitize(&self.name);
+        if name.is_empty() {
+            format!("ev{}", self.id)
+        } else {
+            name
+        }
+    }
+}
+
+/// `name` without what a checkpoint's folder name should not hold: only letters, digits and `_` stay.
+fn sanitize(name: &str) -> String {
+    name.chars()
+        .filter(|c| c.is_alphanumeric() || *c == '_')
+        .collect()
+}
+
+/// What the choice of checkpoints reads of a map in its fresh state.
+#[derive(Debug, Clone, Default)]
+struct Scene {
+    width: i32,
+    height: i32,
+    /// Tiles the hero cannot cross on all four edges.
+    blocked: HashSet<Tile>,
+    /// Tiles with the counter attribute.
+    counters: HashSet<Tile>,
+    /// Tiles of the events the hero cannot walk through.
+    solid: HashSet<Tile>,
+    /// Tiles of every event that shows a page.
+    occupied: HashSet<Tile>,
+    talkers: Vec<Talker>,
+}
+
+impl Scene {
+    fn in_bounds(&self, (x, y): Tile) -> bool {
+        (0..self.width).contains(&x) && (0..self.height).contains(&y)
+    }
+
+    fn open(&self, tile: Tile) -> bool {
+        self.in_bounds(tile) && !self.blocked.contains(&tile)
+    }
+
+    /// A tile the hero may be saved on: open, with no shown event on it.
+    fn standable(&self, tile: Tile) -> bool {
+        self.open(tile) && !self.occupied.contains(&tile)
+    }
+
+    /// A tile the hero may step onto: open and not solid with an event.
+    fn walkable(&self, tile: Tile) -> bool {
+        self.open(tile) && !self.solid.contains(&tile)
+    }
+}
+
+/// The tiles of a `width` x `height` map, the centre first and then outward, breadth first.
+fn scan_order(width: i32, height: i32) -> Vec<Tile> {
+    if width <= 0 || height <= 0 {
+        return Vec::new();
+    }
+    let start = (width / 2, height / 2);
+    let mut seen = HashSet::from([start]);
+    let mut queue = VecDeque::from([start]);
+    let mut order = Vec::new();
+    while let Some(tile) = queue.pop_front() {
+        order.push(tile);
+        for direction in Direction::CARDINAL {
+            let (dx, dy) = direction.to_delta();
+            let next = (tile.0 + dx, tile.1 + dy);
+            if (0..width).contains(&next.0) && (0..height).contains(&next.1) && seen.insert(next) {
+                queue.push_back(next);
+            }
+        }
+    }
+    order
+}
+
+/// One checkpoint to write.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Candidate {
+    kind: Kind,
+    /// The part of the name after the map's stem.
+    suffix: String,
+    hero: Tile,
+    facing: Direction,
+    /// The event the hero faces, for a talk checkpoint.
+    event: Option<(u32, String)>,
+}
+
+impl Candidate {
+    fn name(&self, stem: &str) -> String {
+        format!("{stem}_{}", self.suffix)
+    }
+}
+
+fn static_candidate(scene: &Scene) -> Option<Candidate> {
+    let hero = scan_order(scene.width, scene.height)
+        .into_iter()
+        .find(|&tile| scene.standable(tile))?;
+    Some(Candidate {
+        kind: Kind::Static,
+        suffix: "static".to_owned(),
+        hero,
+        facing: Direction::Down,
+        event: None,
+    })
+}
+
+/// The directions the hero may face an event in, with the tile it stands on for each: the hero is
+/// above an event it faces down.
+const TALK_FACINGS: [Direction; 4] = [
+    Direction::Down,
+    Direction::Up,
+    Direction::Left,
+    Direction::Right,
+];
+
+fn talk_candidate(scene: &Scene) -> Option<Candidate> {
+    scene.talkers.iter().find_map(|talker| {
+        let before = |facing: Direction, tiles: i32| {
+            let (dx, dy) = facing.to_delta();
+            (talker.at.0 - dx * tiles, talker.at.1 - dy * tiles)
+        };
+        // Beside the event first, then across a counter.
+        let beside = TALK_FACINGS
+            .into_iter()
+            .map(|facing| (facing, before(facing, 1)));
+        let across = TALK_FACINGS
+            .into_iter()
+            .filter(|&facing| scene.counters.contains(&before(facing, 1)))
+            .map(|facing| (facing, before(facing, 2)));
+        let (facing, hero) = beside
+            .chain(across)
+            .find(|&(_, stand)| scene.standable(stand))?;
+        Some(Candidate {
+            kind: Kind::Talk,
+            suffix: format!("{}_talk1", talker.label()),
+            hero,
+            facing,
+            event: Some((talker.id, talker.name.clone())),
+        })
+    })
+}
+
+fn step_candidate(scene: &Scene) -> Option<Candidate> {
+    scan_order(scene.width, scene.height)
+        .into_iter()
+        .filter(|&tile| scene.standable(tile))
+        .find_map(|hero| {
+            let facing = Direction::CARDINAL.into_iter().find(|facing| {
+                let (dx, dy) = facing.to_delta();
+                scene.walkable((hero.0 + dx, hero.1 + dy))
+            })?;
+            Some(Candidate {
+                kind: Kind::Step,
+                suffix: "step1".to_owned(),
+                hero,
+                facing,
+                event: None,
+            })
+        })
+}
+
+/// The checkpoints of a map: of each of `kinds` the one it has, the first `max` of them.
+fn candidates(scene: &Scene, kinds: &[Kind], max: usize) -> Vec<Candidate> {
+    Kind::ALL
+        .into_iter()
+        .filter(|kind| kinds.contains(kind))
+        .filter_map(|kind| match kind {
+            Kind::Static => static_candidate(scene),
+            Kind::Talk => talk_candidate(scene),
+            Kind::Step => step_candidate(scene),
+        })
+        .take(max)
+        .collect()
+}
+
+/// What the engine says of the map loaded in `host`, before any event ran.
+fn scene_of(host: &EngineHost) -> Scene {
+    let map = &host.map;
+    let width = i32::try_from(map.width).unwrap_or(0);
+    let height = i32::try_from(map.height).unwrap_or(0);
+    let collision = MapCollision::new(map, &host.tileset);
+    let mut scene = Scene {
+        width,
+        height,
+        solid: host
+            .events
+            .solid_event_tiles(&map.events)
+            .into_iter()
+            .collect(),
+        ..Scene::default()
+    };
+    for tile in (0..height).flat_map(|y| (0..width).map(move |x| (x, y))) {
+        if !collision.is_fully_passable(tile.0, tile.1) {
+            scene.blocked.insert(tile);
+        }
+        if collision.has_counter(tile.0, tile.1) {
+            scene.counters.insert(tile);
+        }
+    }
+    for (index, event) in map.events.iter().enumerate() {
+        let Some(page) = host
+            .events
+            .shown_page_index(event)
+            .and_then(|page| event.pages.get(page))
+        else {
+            continue;
+        };
+        let at = host.events.event_position(index, event);
+        scene.occupied.insert(at);
+        let talks = page
+            .commands
+            .iter()
+            .any(|c| matches!(c.command_type, OPCODE_MESSAGE | OPCODE_CHOICES));
+        if page.trigger_type == TRIGGER_ACTION_KEY && talks {
+            scene.talkers.push(Talker {
+                id: event.id,
+                name: event.name.as_str().to_owned(),
+                at,
+            });
+        }
+    }
+    scene
+}
+
+// ---------------------------------------------------------------------------
+// Running the engine
+// ---------------------------------------------------------------------------
+
+/// A fresh game of the loaded one. The system fonts and the high-resolution UI of the golden
+/// replay's hosts are left out: a save holds neither, and loading the fonts takes seconds a host.
+fn boot(loaded: &LoadedGame) -> EngineHost {
+    let mut host = EngineHost::new(loaded.clone());
+    host.set_warning_sink(Box::new(|_| {}));
+    host.use_game_step_unit();
+    host
+}
+
+fn command(command_type: u32, int_args: Vec<i32>) -> EventCommand {
+    EventCommand {
+        command_type,
+        int_args,
+        branch_depth: 0,
+        str_args: Vec::new(),
+        route: None,
+    }
+}
+
+/// Runs the engine until it is on `map`, no event runs and no screen transition holds the events.
+fn settle(host: &mut EngineHost, map: u32) -> Result<(), String> {
+    for _ in 0..SETTLE_LIMIT {
+        let settled = host.events.map_id == map
+            && !host.events.interpreter.is_running()
+            && !host
+                .events
+                .world
+                .screen_transition
+                .holds_events(&host.events.world.transition);
+        if settled {
+            return Ok(());
+        }
+        host.step();
+    }
+    Err(format!(
+        "map {map} did not settle in {SETTLE_LIMIT} ticks (its events do not end, or lead away)"
+    ))
+}
+
+/// Holds `key` for a few ticks and releases it.
+fn tap(host: &mut EngineHost, key: fn(&mut InputSnapshot)) {
+    let mut held = InputSnapshot::default();
+    key(&mut held);
+    host.input = held;
+    for _ in 0..TAP_TICKS {
+        host.step();
+    }
+    host.input = InputSnapshot::default();
+    for _ in 0..TAP_TICKS {
+        host.step();
+    }
+}
+
+/// The option of a title prompt to answer: one that skips (a prologue), else the first.
+fn title_answer(options: &[String]) -> usize {
+    options
+        .iter()
+        .position(|option| {
+            let option = option.to_lowercase();
+            option.contains("skip") || option.contains("スキップ")
+        })
+        .unwrap_or(0)
+}
+
+/// Starts a new game as a player does: the title's prompts answered ([`title_answer`]), which the
+/// game's own events follow (they clear the title's pictures and take the hero to the first map).
+/// A game whose title shows no prompt is left as it is. The options answered, as the title shows them.
+fn start_new_game(host: &mut EngineHost) -> Result<Vec<String>, String> {
+    let title_map = host.events.map_id;
+    let mut answered = Vec::new();
+    let mut waited = 0;
+    while host.events.interpreter.choices().is_none() {
+        if waited >= TITLE_LIMIT {
+            return Ok(answered);
+        }
+        host.step();
+        waited += 1;
+    }
+    for _ in 0..SETTLE_LIMIT {
+        if host.events.map_id != title_map {
+            return Ok(answered);
+        }
+        let Some(prompt) = host.events.interpreter.choices() else {
+            host.step();
+            continue;
+        };
+        let wanted = title_answer(&prompt.options);
+        answered.push(prompt.options.get(wanted).cloned().unwrap_or_default());
+        // The cursor wraps: at most one lap reaches the option.
+        for _ in 0..=prompt.options.len() {
+            if host
+                .events
+                .interpreter
+                .choices()
+                .is_none_or(|p| p.cursor == wanted)
+            {
+                break;
+            }
+            tap(host, |input| input.down = true);
+        }
+        tap(host, |input| input.action = true);
+        // The prompt closes a tick or two after the confirm.
+        for _ in 0..CHOICE_CLOSE_TICKS {
+            if host.events.interpreter.choices().is_none() {
+                break;
+            }
+            host.step();
+        }
+    }
+    Err(format!(
+        "the title's answers {answered:?} did not leave map {title_map} in {SETTLE_LIMIT} ticks"
+    ))
+}
+
+/// Why a checkpoint was not written.
+#[derive(Debug)]
+enum Fault {
+    /// The map's own events do not allow the checkpoint: nothing is wrong with the tool.
+    Skip(String),
+    /// The checkpoint could not be made.
+    Failed(String),
+}
+
+/// The bytes of `SaveData01.sav` of a fresh game whose hero was put on `candidate`'s tile of `map_id`.
+fn synthesize(loaded: &LoadedGame, map_id: u32, candidate: &Candidate) -> Result<Vec<u8>, Fault> {
+    let mut host = boot(loaded);
+    let saves = Rc::new(MemorySaves::new());
+    host.set_save_files(saves.clone());
+    start_new_game(&mut host).map_err(Fault::Failed)?;
+    let scope = EventScope {
+        map_id: host.events.map_id,
+        event_id: 0,
+    };
+    host.input = InputSnapshot::default();
+    let target = i32::try_from(map_id).map_err(|_| Fault::Failed(format!("map ID {map_id}")))?;
+    // Command 130 as an event runs it (the hero, the tile in tiles, no transition, the facing in
+    // `int_args[5]`), so the map, its events and the camera are those of a real transfer.
+    let (x, y) = candidate.hero;
+    let facing = i32::from(candidate.facing as u8);
+    host.events.interpreter.start(
+        scope,
+        &[command(
+            OPCODE_TRANSFER,
+            vec![TRANSFER_TARGET_HERO, x, y, target, 0, facing],
+        )],
+    );
+    settle(&mut host, map_id).map_err(Fault::Skip)?;
+    let at = (host.player.tile_x, host.player.tile_y);
+    if at != candidate.hero {
+        return Err(Fault::Skip(format!(
+            "the hero is on {at:?} after the transfer, not on {:?}",
+            candidate.hero
+        )));
+    }
+
+    host.events.interpreter.start(
+        scope,
+        &[command(OPCODE_SAVE_LOAD, vec![SAVE_MODE_SAVE, SLOT])],
+    );
+    host.events
+        .interpreter
+        .resume(ControlInput::NONE, &mut host.events.world);
+    match host.events.world.saves.last_write() {
+        Some((SaveWrite::NativeRebuilt, _)) => {}
+        Some((SaveWrite::Snapshot(why), _)) => {
+            return Err(Fault::Skip(format!(
+                "the engine can only save this map as its own snapshot ({why:?}), not as a native save"
+            )));
+        }
+        Some((how, _)) => {
+            return Err(Fault::Failed(format!(
+                "the slot was written as {how:?}, not as a rebuilt native save"
+            )));
+        }
+        None => {
+            return Err(Fault::Failed(
+                "the engine did not write the slot".to_owned(),
+            ));
+        }
+    }
+    let bytes = saves
+        .file(&format!("Save/{SLOT_FILE}"))
+        .ok_or_else(|| Fault::Failed("the engine wrote no slot file".to_owned()))?;
+    let state = NativeSave::parse(&bytes)
+        .map(|save| save.with_encoding(host.events.world.text_encoding))
+        .map_err(|e| Fault::Failed(format!("the slot is no native save: {e}")))?
+        .native_state()
+        .map_err(|e| Fault::Failed(format!("the slot has no state stream: {e}")))?;
+    let saved_tile = (
+        state.hero.half_tile.0.div_euclid(2),
+        state.hero.half_tile.1.div_euclid(2),
+    );
+    if state.map.id != target
+        || saved_tile != candidate.hero
+        || state.hero.direction != i16::from(candidate.facing as u8)
+    {
+        return Err(Fault::Failed(format!(
+            "the slot holds map {} tile {saved_tile:?} facing {}, not map {map_id} tile {:?} facing {}",
+            state.map.id, state.hero.direction, candidate.hero, candidate.facing as u8,
+        )));
+    }
+    Ok(bytes)
+}
+
+// ---------------------------------------------------------------------------
+// The catalog on disk
+// ---------------------------------------------------------------------------
+
+/// The `System.sav` Game.exe wrote for the game, which the engine never writes: the game's own
+/// `Save/`, else a checkpoint already in the catalog, else the `Save/` of a seed folder of the game
+/// (`<game>/<folder>/Save/`), the first of each in name order.
+fn find_system_save(game: &Path, out: &Path) -> Option<PathBuf> {
+    let subfolders = |dir: &Path| -> Vec<PathBuf> {
+        let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir())
+            .collect();
+        found.sort();
+        found
+    };
+    let own = game.join("Save").join(SYSTEM_FILE);
+    let checkpoints = subfolders(out).into_iter().map(|dir| dir.join(SYSTEM_FILE));
+    let seeds = subfolders(game)
+        .into_iter()
+        .map(|dir| dir.join("Save").join(SYSTEM_FILE));
+    std::iter::once(own)
+        .chain(checkpoints)
+        .chain(seeds)
+        .find(|path| path.is_file())
+}
+
+/// Whether the checkpoint's native golden was promoted (`<name>/<name>.png`).
+fn is_promoted(out: &Path, name: &str) -> bool {
+    out.join(name).join(format!("{name}.png")).is_file()
+}
+
+fn write_checkpoint(
+    out: &Path,
+    name: &str,
+    save: &[u8],
+    system: Option<&[u8]>,
+) -> Result<(), String> {
+    let dir = out.join(name);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let write = |file: &str, bytes: &[u8]| {
+        let path = dir.join(file);
+        std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))
+    };
+    write(SLOT_FILE, save)?;
+    if let Some(system) = system {
+        write(SYSTEM_FILE, system)?;
+    }
+    Ok(())
+}
+
+/// What a run did, by checkpoint and map.
+#[derive(Debug, Default)]
+struct Tally {
+    written: usize,
+    kept: usize,
+    planned: usize,
+    skipped_checkpoints: usize,
+    skipped_maps: usize,
+    failed: usize,
+}
+
+/// The map IDs of the game (the rows of the map settings of the system database).
+fn map_ids(loaded: &LoadedGame) -> Result<Vec<u32>, String> {
+    let rows = loaded
+        .databases
+        .system
+        .as_ref()
+        .and_then(|database| database.types.first())
+        .map(|map_settings| map_settings.data.len())
+        .ok_or("the game has no system database (its map settings name the maps)")?;
+    Ok((0..rows).filter_map(|id| u32::try_from(id).ok()).collect())
+}
+
+/// The stem of map `id`'s file, if it holds a map.
+fn map_stem(files: &dyn GameFiles, id: u32) -> Result<String, String> {
+    let stem = AssetLoader::map_file_name(files, id).ok_or("no map file")?;
+    let bytes = files
+        .read(&format!("MapData/{stem}.mps"))
+        .unwrap_or_default();
+    if bytes.len() <= STUB_MAP_BYTES {
+        return Err(format!("a stub map file ({} bytes)", bytes.len()));
+    }
+    Ok(match sanitize(&stem) {
+        clean if clean.is_empty() => format!("map{id}"),
+        clean => clean,
+    })
+}
+
+fn run(options: &Options) -> Result<Tally, String> {
+    let paths = resolve(options, Path::new(TARGETS_DIR))?;
+    let files = open_dir_files(&paths.data);
+    let loaded = AssetLoader::load_from(Some(Rc::clone(&files)));
+    let ids = match options.map {
+        Some(id) => vec![id],
+        None => map_ids(&loaded)?
+            .into_iter()
+            .filter(|&id| id != 0)
+            .collect(),
+    };
+    let system_path = find_system_save(&paths.game, &paths.out);
+    let system = system_path
+        .as_ref()
+        .and_then(|path| std::fs::read(path).ok());
+    match (&system_path, options.dry_run) {
+        (Some(path), false) => println!("{SYSTEM_FILE}: copied from {}", path.display()),
+        (None, false) => eprintln!(
+            "warning: no {SYSTEM_FILE} of {} was found: the checkpoints are written without one, and \
+             the title's Continue needs it (put the one Game.exe wrote in {}/Save)",
+            paths.game.display(),
+            paths.game.display()
+        ),
+        (_, true) => {}
+    }
+    println!(
+        "{} -> {} ({} map(s){})",
+        paths.data.display(),
+        paths.out.display(),
+        ids.len(),
+        if options.dry_run { ", dry run" } else { "" }
+    );
+
+    // What stops every checkpoint alike is said once: a build whose saves the engine does not write
+    // natively, and a title that cannot be passed.
+    let mut probe = boot(&loaded);
+    if probe.events.world.saves.native_magic().is_none() {
+        let note = "the engine writes no native saves of this build (its Game.dat settings are not a decoded layout)";
+        if !options.dry_run {
+            return Err(note.to_owned());
+        }
+        println!("note: {note}");
+    }
+    if !options.dry_run {
+        let answered = start_new_game(&mut probe)?;
+        println!("new game: the title's answers {answered:?}");
+    }
+
+    // One host walks the maps; the checkpoints are made by hosts of their own.
+    let mut scanner = boot(&loaded);
+    let mut tally = Tally::default();
+    for id in ids {
+        let stem = match map_stem(&*files, id) {
+            Ok(stem) => stem,
+            Err(why) => {
+                println!("map {id}: skipped ({why})");
+                tally.skipped_maps += 1;
+                continue;
+            }
+        };
+        if let Err(why) = scanner.transfer(id, 0, 0) {
+            println!("map {id} {stem}: skipped (cannot be loaded: {why:?})");
+            tally.skipped_maps += 1;
+            continue;
+        }
+        let scene = scene_of(&scanner);
+        let chosen = candidates(&scene, &options.types, options.max_per_map);
+        println!(
+            "map {id} {stem} ({}x{}): {} checkpoint(s)",
+            scene.width,
+            scene.height,
+            chosen.len()
+        );
+        if options.dry_run && !scene.talkers.is_empty() {
+            let talkers: Vec<_> = scene
+                .talkers
+                .iter()
+                .map(|t| format!("{} {:?} {:?}", t.id, t.name, t.at))
+                .collect();
+            println!("  events that talk: {}", talkers.join(", "));
+        }
+        for candidate in chosen {
+            let made = (id, stem.as_str());
+            checkpoint(
+                options,
+                &paths,
+                &loaded,
+                system.as_deref(),
+                made,
+                &candidate,
+                &mut tally,
+            );
+        }
+    }
+    Ok(tally)
+}
+
+fn checkpoint(
+    options: &Options,
+    paths: &Paths,
+    loaded: &LoadedGame,
+    system: Option<&[u8]>,
+    (id, stem): (u32, &str),
+    candidate: &Candidate,
+    tally: &mut Tally,
+) {
+    let name = candidate.name(stem);
+    let event = candidate
+        .event
+        .as_ref()
+        .map_or_else(String::new, |(id, name)| format!(" event {id} {name:?}"));
+    let place = format!(
+        "{name}: hero {:?} facing {:?}{event}",
+        candidate.hero, candidate.facing
+    );
+    let promoted = is_promoted(&paths.out, &name);
+    if promoted && !options.force {
+        println!("  {place} - kept (promoted, --force overwrites)");
+        tally.kept += 1;
+    } else if options.dry_run {
+        let note = if promoted {
+            " (promoted: --force overwrites)"
+        } else {
+            ""
+        };
+        println!("  {place}{note}");
+        tally.planned += 1;
+    } else {
+        match synthesize(loaded, id, candidate)
+            .map_err(|fault| match fault {
+                Fault::Skip(why) => (false, why),
+                Fault::Failed(why) => (true, why),
+            })
+            .and_then(|save| {
+                write_checkpoint(&paths.out, &name, &save, system).map_err(|why| (true, why))
+            }) {
+            Ok(()) => {
+                println!("  {place} - written");
+                tally.written += 1;
+            }
+            Err((false, why)) => {
+                println!("  {place} - skipped ({why})");
+                tally.skipped_checkpoints += 1;
+            }
+            Err((true, why)) => {
+                println!("  {place} - FAILED ({why})");
+                tally.failed += 1;
+            }
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match parse_args(&args).and_then(|options| run(&options)) {
+        Ok(tally) => {
+            println!(
+                "{} written, {} kept, {} planned, {} skipped, {} map(s) skipped, {} failed",
+                tally.written,
+                tally.kept,
+                tally.planned,
+                tally.skipped_checkpoints,
+                tally.skipped_maps,
+                tally.failed
+            );
+            if tally.failed == 0 {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
+        }
+        Err(why) => {
+            eprintln!("generate_save_goldens: {why}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    fn scene(width: i32, height: i32) -> Scene {
+        Scene {
+            width,
+            height,
+            ..Scene::default()
+        }
+    }
+
+    fn talker(id: u32, name: &str, at: Tile) -> Talker {
+        Talker {
+            id,
+            name: name.to_owned(),
+            at,
+        }
+    }
+
+    /// A folder below the system's temp folder, empty and unique to the test.
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("generate_save_goldens_{name}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn the_defaults_and_the_options_are_read() {
+        let o = parse_args(&args(&["sample"])).unwrap();
+        assert_eq!(o.target, "sample");
+        assert_eq!(o.types, Kind::ALL);
+        assert_eq!(o.max_per_map, 3);
+        assert!(!o.dry_run && !o.force && o.map.is_none() && o.data.is_none());
+
+        let o = parse_args(&args(&[
+            "--dry-run",
+            "mf",
+            "--data",
+            "d",
+            "--out-dir",
+            "o",
+            "--types",
+            "step, static",
+            "--max-per-map",
+            "2",
+            "--map",
+            "7",
+            "--force",
+        ]))
+        .unwrap();
+        assert_eq!(o.target, "mf");
+        assert_eq!(o.data, Some(PathBuf::from("d")));
+        assert_eq!(o.out_dir, Some(PathBuf::from("o")));
+        assert_eq!(o.types, [Kind::Static, Kind::Step]);
+        assert_eq!((o.max_per_map, o.map), (2, Some(7)));
+        assert!(o.dry_run && o.force);
+    }
+
+    #[test]
+    fn bad_options_are_refused() {
+        for bad in [
+            &[][..],
+            &["a", "b"],
+            &["a", "--types", "talk,fight"],
+            &["a", "--types", ","],
+            &["a", "--max-per-map", "0"],
+            &["a", "--max-per-map", "x"],
+            &["a", "--map", "-1"],
+            &["a", "--map"],
+            &["a", "--nope"],
+        ] {
+            assert!(parse_args(&args(bad)).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_target_is_a_reference_game_a_folder_of_targets_or_a_game_folder() {
+        let root = scratch("resolve");
+        let targets = root.join("targets");
+        std::fs::create_dir_all(targets.join("other/Data")).unwrap();
+        std::fs::create_dir_all(root.join("game/Data")).unwrap();
+        let options = |target: &str| parse_args(&args(&[target])).unwrap();
+
+        // An alias names its folder whether or not it exists; the data folder must.
+        assert!(resolve(&options("sample"), &targets).is_err());
+        let found = resolve(&options("other"), &targets).unwrap();
+        assert_eq!(found.data, targets.join("other/Data"));
+        assert_eq!(found.out, targets.join("other/save_goldens"));
+        let path = root.join("game");
+        let found = resolve(&options(path.to_str().unwrap()), &targets).unwrap();
+        assert_eq!(found.game, path);
+        assert!(resolve(&options("nowhere"), &targets).is_err());
+
+        let mut custom = options("other");
+        custom.out_dir = Some(PathBuf::from("elsewhere"));
+        assert_eq!(
+            resolve(&custom, &targets).unwrap().out,
+            Path::new("elsewhere")
+        );
+        custom.data = Some(root.join("missing"));
+        assert!(resolve(&custom, &targets).is_err());
+    }
+
+    #[test]
+    fn names_keep_letters_digits_and_underscores() {
+        assert_eq!(sanitize("Goal_Lady"), "Goal_Lady");
+        assert_eq!(sanitize(" Old man #2 "), "Oldman2");
+        assert_eq!(sanitize("003子供部屋"), "003子供部屋");
+        assert_eq!(sanitize("!?"), "");
+        assert_eq!(talker(9, "!?", (0, 0)).label(), "ev9");
+        assert_eq!(talker(9, "chest", (0, 0)).label(), "chest");
+    }
+
+    #[test]
+    fn the_scan_starts_at_the_centre_and_covers_the_map_once() {
+        let order = scan_order(5, 4);
+        assert_eq!(order[0], (2, 2));
+        assert_eq!(order.len(), 20);
+        assert_eq!(order.iter().collect::<HashSet<_>>().len(), 20);
+        assert!(scan_order(0, 3).is_empty());
+        assert_eq!(scan_order(1, 1), [(0, 0)]);
+    }
+
+    #[test]
+    fn the_static_tile_is_the_free_tile_nearest_the_centre() {
+        let mut s = scene(5, 5);
+        let c = static_candidate(&s).unwrap();
+        assert_eq!(
+            (c.hero, c.facing, c.suffix.as_str()),
+            ((2, 2), Direction::Down, "static")
+        );
+
+        s.blocked.insert((2, 2));
+        s.occupied.insert((2, 3));
+        let next = static_candidate(&s).unwrap().hero;
+        assert_ne!(next, (2, 2));
+        assert_ne!(next, (2, 3));
+        assert_eq!(
+            (next.0 - 2).abs() + (next.1 - 2).abs(),
+            1,
+            "still next to the centre"
+        );
+
+        s.blocked.extend(scan_order(5, 5));
+        assert_eq!(static_candidate(&s), None);
+    }
+
+    #[test]
+    fn the_hero_faces_the_first_talker_from_a_free_tile_beside_it() {
+        let mut s = scene(6, 6);
+        s.talkers = vec![talker(5, "Professor", (3, 3))];
+        let c = talk_candidate(&s).unwrap();
+        assert_eq!(
+            (c.hero, c.facing, c.suffix.as_str()),
+            ((3, 2), Direction::Down, "Professor_talk1")
+        );
+        assert_eq!(c.event, Some((5, "Professor".to_owned())));
+
+        // Above is blocked: from below, facing up.
+        s.blocked.insert((3, 2));
+        let c = talk_candidate(&s).unwrap();
+        assert_eq!((c.hero, c.facing), ((3, 4), Direction::Up));
+        // Below holds a shown event: from the right, facing left.
+        s.occupied.insert((3, 4));
+        let c = talk_candidate(&s).unwrap();
+        assert_eq!((c.hero, c.facing), ((4, 3), Direction::Left));
+        s.blocked.insert((4, 3));
+        let c = talk_candidate(&s).unwrap();
+        assert_eq!((c.hero, c.facing), ((2, 3), Direction::Right));
+    }
+
+    #[test]
+    fn a_talker_behind_a_counter_is_faced_across_it() {
+        let mut s = scene(6, 6);
+        s.talkers = vec![talker(1, "Clerk", (3, 1))];
+        // The tiles beside the clerk but the one below, across the counter, are walls.
+        s.blocked.extend([(3, 0), (2, 1), (4, 1), (3, 2)]);
+        s.counters.insert((3, 2));
+        let c = talk_candidate(&s).unwrap();
+        assert_eq!((c.hero, c.facing), ((3, 3), Direction::Up));
+
+        // The same counter on the other side of the clerk is crossed facing down.
+        let mut s = scene(6, 6);
+        s.talkers = vec![talker(1, "Clerk", (3, 3))];
+        s.blocked.extend([(3, 4), (2, 3), (4, 3), (3, 2)]);
+        s.counters.insert((3, 2));
+        let c = talk_candidate(&s).unwrap();
+        assert_eq!((c.hero, c.facing), ((3, 1), Direction::Down));
+
+        // No counter, no standing two tiles away.
+        s.counters.clear();
+        assert_eq!(talk_candidate(&s), None);
+    }
+
+    #[test]
+    fn a_talker_that_cannot_be_faced_gives_way_to_the_next() {
+        let mut s = scene(4, 4);
+        s.talkers = vec![talker(1, "Walled", (0, 0)), talker(2, "Open", (2, 2))];
+        s.blocked.extend([(1, 0), (0, 1)]);
+        let c = talk_candidate(&s).unwrap();
+        assert_eq!(c.event, Some((2, "Open".to_owned())));
+        s.talkers.clear();
+        assert_eq!(talk_candidate(&s), None);
+    }
+
+    #[test]
+    fn the_step_tile_has_a_walkable_tile_in_front() {
+        let mut s = scene(5, 5);
+        let c = step_candidate(&s).unwrap();
+        assert_eq!(
+            (c.hero, c.facing, c.suffix.as_str()),
+            ((2, 2), Direction::Down, "step1")
+        );
+
+        // A solid event below and a wall left of the centre: the hero faces right.
+        s.solid.insert((2, 3));
+        s.blocked.insert((1, 2));
+        assert_eq!(step_candidate(&s).unwrap().facing, Direction::Right);
+
+        // Hemmed in at the centre: the scan goes on to the next tile.
+        s.solid.insert((3, 2));
+        s.blocked.insert((2, 1));
+        let c = step_candidate(&s).unwrap();
+        assert_ne!(c.hero, (2, 2));
+        let (dx, dy) = c.facing.to_delta();
+        assert!(s.walkable((c.hero.0 + dx, c.hero.1 + dy)));
+
+        // A one-tile map has nowhere to step.
+        assert_eq!(step_candidate(&scene(1, 1)), None);
+    }
+
+    #[test]
+    fn a_map_gets_its_kinds_in_order_up_to_the_maximum() {
+        let mut s = scene(6, 6);
+        s.talkers = vec![talker(1, "Sign", (4, 4))];
+        let names = |s: &Scene, kinds: &[Kind], max| -> Vec<String> {
+            candidates(s, kinds, max)
+                .iter()
+                .map(|c| c.name("Map"))
+                .collect()
+        };
+        assert_eq!(
+            names(&s, &Kind::ALL, 3),
+            ["Map_static", "Map_Sign_talk1", "Map_step1"]
+        );
+        assert_eq!(names(&s, &Kind::ALL, 2), ["Map_static", "Map_Sign_talk1"]);
+        assert_eq!(
+            names(&s, &[Kind::Step, Kind::Talk], 3),
+            ["Map_Sign_talk1", "Map_step1"]
+        );
+        assert_eq!(names(&s, &[Kind::Step], 1), ["Map_step1"]);
+        s.talkers.clear();
+        assert_eq!(names(&s, &Kind::ALL, 3), ["Map_static", "Map_step1"]);
+    }
+
+    #[test]
+    fn only_a_checkpoint_with_its_png_is_promoted() {
+        let out = scratch("promoted");
+        write_checkpoint(&out, "A_static", b"save", Some(b"system")).unwrap();
+        assert!(!is_promoted(&out, "A_static"));
+        std::fs::write(out.join("A_static/A_static.png"), b"png").unwrap();
+        assert!(is_promoted(&out, "A_static"));
+        assert!(!is_promoted(&out, "B_static"));
+    }
+
+    #[test]
+    fn a_checkpoint_folder_holds_the_slot_and_the_system_save() {
+        let out = scratch("write");
+        write_checkpoint(&out, "A_step1", b"save", Some(b"system")).unwrap();
+        assert_eq!(
+            std::fs::read(out.join("A_step1/SaveData01.sav")).unwrap(),
+            b"save"
+        );
+        assert_eq!(
+            std::fs::read(out.join("A_step1/System.sav")).unwrap(),
+            b"system"
+        );
+
+        // Without a system save the slot alone is written, over an earlier one.
+        write_checkpoint(&out, "B_step1", b"one", None).unwrap();
+        write_checkpoint(&out, "B_step1", b"two", None).unwrap();
+        assert_eq!(
+            std::fs::read(out.join("B_step1/SaveData01.sav")).unwrap(),
+            b"two"
+        );
+        assert!(!out.join("B_step1/System.sav").exists());
+    }
+
+    #[test]
+    fn the_system_save_is_the_games_own_else_the_catalogs_else_a_seed_folders() {
+        let root = scratch("system");
+        let (game, out) = (root.join("game"), root.join("game/save_goldens"));
+        let put = |dir: &str, bytes: &[u8]| {
+            let dir = game.join(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("System.sav"), bytes).unwrap();
+        };
+        assert_eq!(find_system_save(&game, &out), None);
+
+        put("load_seed/Save", b"seed");
+        let found = find_system_save(&game, &out).unwrap();
+        assert_eq!(std::fs::read(found).unwrap(), b"seed");
+
+        put("save_goldens/B_static", b"catalog b");
+        put("save_goldens/A_static", b"catalog a");
+        let found = find_system_save(&game, &out).unwrap();
+        assert_eq!(std::fs::read(found).unwrap(), b"catalog a");
+
+        put("Save", b"own");
+        let found = find_system_save(&game, &out).unwrap();
+        assert_eq!(std::fs::read(found).unwrap(), b"own");
+    }
+
+    /// The Sample Game's data folder, when the checkout has the games.
+    fn sample_data() -> Option<PathBuf> {
+        let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.targets/wolf_game/Data");
+        data.is_dir().then_some(data)
+    }
+
+    #[test]
+    fn the_sample_game_gives_native_checkpoints_on_its_maps() {
+        let Some(data) = sample_data() else {
+            return;
+        };
+        let files = open_dir_files(&data);
+        let loaded = AssetLoader::load_from(Some(Rc::clone(&files)));
+        let ids = map_ids(&loaded).unwrap();
+        assert!(ids.len() > 1);
+        let mut scanner = boot(&loaded);
+        let mut made = 0;
+        for id in ids.into_iter().filter(|&id| id != 0) {
+            if map_stem(&*files, id).is_err() || scanner.transfer(id, 0, 0).is_err() {
+                continue;
+            }
+            let scene = scene_of(&scanner);
+            let chosen = candidates(&scene, &Kind::ALL, DEFAULT_MAX_PER_MAP);
+            let first = chosen.first().expect("a map with a free tile");
+            assert!(scene.standable(first.hero), "map {id}");
+            let bytes = match synthesize(&loaded, id, first) {
+                Ok(bytes) => bytes,
+                Err(Fault::Skip(_)) => continue,
+                Err(Fault::Failed(why)) => panic!("map {id}: {why}"),
+            };
+            let (variables, _) = NativeSave::parse(&bytes)
+                .unwrap_or_else(|e| panic!("map {id}: {e}"))
+                .parse_variables()
+                .unwrap();
+            // The message and choice window variables of the system block are what the game's
+            // common events set (those of the native Goal Lady save), not a fixed set.
+            let system = |n| variables.system.get(&n).copied();
+            let window = [1, 20, 172, 160, 70, 160, 60];
+            for (n, value) in (0..).zip(window) {
+                assert_eq!(system(n), Some(value), "map {id}: system variable {n}");
+            }
+            assert_eq!(
+                (system(15), system(16)),
+                (Some(14), Some(8)),
+                "map {id}: key repeat"
+            );
+            made += 1;
+        }
+        assert!(made > 0, "no map of the Sample Game gave a checkpoint");
+    }
+}
