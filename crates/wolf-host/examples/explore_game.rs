@@ -624,7 +624,7 @@ impl Bot {
         let here = (self.host.player.tile_x, self.host.player.tile_y);
         let engine_step = {
             let collision = MapCollision::new(&self.host.map, &self.host.tileset);
-            auto_move_step(&collision, here, stand).filter(|direction| {
+            auto_move_step(&collision, here, stand, false).filter(|direction| {
                 let (dx, dy) = direction.to_delta();
                 !obstacles.contains(&(here.0 + dx, here.1 + dy))
             })

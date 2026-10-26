@@ -304,7 +304,7 @@
 
     /** The manifest's file list, or none when there is no manifest. */
     async function listFiles() {
-      const response = await fetch(new URL("manifest.json", gameUrl));
+      const response = await fetch(new URL("manifest.json", gameUrl), { cache: "no-store" });
       if (!response.ok) return [];
       const files = await response.json();
       if (!Array.isArray(files)) throw new Error("manifest.json is not a list of paths");
@@ -318,7 +318,7 @@
       const worker = async () => {
         while (next < files.length) {
           const path = files[next++];
-          const response = await fetch(dataUrl(path));
+          const response = await fetch(dataUrl(path), { cache: "no-store" });
           if (!response.ok) throw new Error(`${path}: HTTP ${response.status}`);
           game.add_file(path, new Uint8Array(await response.arrayBuffer()));
           show(`Loading game data… ${++done} / ${files.length}`);
@@ -336,7 +336,7 @@
       }
       const url = new URL(soundfontUrl, location.href);
       try {
-        const response = await fetch(url);
+        const response = await fetch(url, { cache: "no-store" });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         runner.set_soundfont(new Uint8Array(await response.arrayBuffer()));
         console.info(`EasyWolf: SoundFont ${url} loaded`);

@@ -315,12 +315,6 @@ pub struct EventActor {
     /// between tiles; the page moves once it is above
     /// `20 * move_frequency^2`.
     idle_frames: i32,
-    /// Idle animation progress: what a standing character adds
-    /// each frame, passing the animation frequency's threshold takes the
-    /// next pattern and starts over.
-    accumulator: f64,
-    /// Step of the idle cycle (`0..4`).
-    cycle_index: u8,
     /// Frames left of a jump (route command 21); the route
     /// waits for it.
     jump: u32,
@@ -401,8 +395,6 @@ impl EventActor {
             route_index: 0,
             wait: 0,
             idle_frames: 0,
-            accumulator: 0.0,
-            cycle_index: 0,
             jump: 0,
             jump_half: 0,
             finished: false,
@@ -611,7 +603,7 @@ impl EventActor {
     }
 
     /// The body's position `at`, less the event's half-tile shift.
-    fn shifted_point(&self, at: HalfPoint) -> HalfPoint {
+    pub(crate) fn shifted_point(&self, at: HalfPoint) -> HalfPoint {
         HalfPoint {
             x: at.x.saturating_sub(self.shift.0),
             y: at.y.saturating_sub(self.shift.1),
@@ -665,10 +657,10 @@ impl EventActor {
         std::iter::once(here).chain((self.body.is_moving && target != here).then_some(target))
     }
 
-    /// The idle animation's progress: the accumulator and the
-    /// step of the idle cycle.
+    /// The animation's progress: the accumulator and the step
+    /// of the cycle, which walking and idling share.
     pub fn idle_progress(&self) -> (f64, u8) {
-        (self.accumulator, self.cycle_index)
+        (self.body.accumulator, self.body.cycle_index)
     }
 
     /// The sheet column to draw on tick `tick`: the walk cycle while
@@ -681,7 +673,7 @@ impl EventActor {
                 return self.body.animation_column();
             }
         } else if self.has_option(page_options::IDLE_ANIMATION) {
-            return idle_pattern(self.pattern, self.cycle_index);
+            return idle_pattern(self.pattern, self.body.cycle_index);
         }
         usize::from(self.pattern)
     }
@@ -888,17 +880,17 @@ impl EventActor {
             self.reset_idle_animation();
             return;
         }
-        self.accumulator += IDLE_ACCUMULATION * f64::from(step);
-        if self.accumulator > animation_threshold(self.animation_frequency) {
-            self.cycle_index = next_cycle_index(self.cycle_index);
-            self.accumulator = 0.0;
+        self.body.accumulator += IDLE_ACCUMULATION * f64::from(step);
+        if self.body.accumulator > animation_threshold(self.animation_frequency) {
+            self.body.cycle_index = next_cycle_index(self.body.cycle_index);
+            self.body.accumulator = 0.0;
         }
     }
 
-    /// The idle animation back at its base pattern and no progress.
+    /// The cycle back at its base pattern and no progress.
     fn reset_idle_animation(&mut self) {
-        self.cycle_index = 0;
-        self.accumulator = 0.0;
+        self.body.cycle_index = 0;
+        self.body.accumulator = 0.0;
     }
 
     /// On a tile with no jump under way (the runners' entry test).
@@ -1308,17 +1300,21 @@ impl EventActor {
                 // Waypoints are whole tiles: midway into one in half-tile
                 // mode (`half != (0, 0)`) the actor finishes the step in its
                 // current facing before the path is looked at again. Turning on the half-tile seam clips the
-                // corner walls beside it.
+                // corner walls beside it. When the way on is refused (a
+                // character stepped in front), Game.exe drops the waypoint and searches anew; here the actor backs off
+                // to the tile centre so the next frame's search starts on
+                // a whole tile instead of pushing at the obstacle forever.
                 // A refused step does not turn the actor (passes
                 // `turn_first = 0`), and the path goes around the solid
                 // characters in `context.world`.
-                let direction = if self.body.half != (0, 0) {
-                    Some(self.body.facing)
+                let stepped = if self.body.half != (0, 0) {
+                    self.try_step(self.body.facing, false, context)
+                        || self.try_step(self.body.facing.opposite(), false, context)
                 } else {
-                    auto_move_step(context.world, here, goal)
+                    let allow_diagonals = context.settings.directions != 4;
+                    auto_move_step(context.world, here, goal, allow_diagonals)
+                        .is_some_and(|direction| self.try_step(direction, false, context))
                 };
-                let stepped =
-                    direction.is_some_and(|direction| self.try_step(direction, false, context));
                 // Runs until it arrives; only "Skip" drops a stuck one.
                 done(!stepped && skip)
             }
@@ -1791,6 +1787,64 @@ mod tests {
             (at(&actor), actor.body.half),
             ((1, 2), (0, 0)),
             "arrives cleanly at (1, 2): {visited:?}"
+        );
+    }
+
+    #[test]
+    fn auto_move_backs_off_a_seam_when_an_obstacle_blocks_the_way() {
+        // Half-tile steps along row 4 toward (6, 4). The actor rests on the
+        // seam between (4, 4) and (5, 4) when a character steps onto (5, 4):
+        // forward is refused, so it backs onto (4, 4) instead of wedging
+        // there, and from the tile the path goes round the character.
+        let (m, t) = (map(9, 9, &[&[0; 81]]), tileset(&[(1, ALL_BLOCKED)]));
+        let tiles = MapCollision::new(&m, &t);
+        let (event, mut actor) = walker(4, 4, vec![cmd(60, &[6, 4])], 0);
+        actor.body.step_units = Some(1);
+        // Resting on the seam, facing right.
+        actor.body.warp_to(HalfPoint { x: 9, y: 8 });
+        actor.face(Direction::Right);
+        assert_eq!((at(&actor), actor.body.half), ((4, 4), (1, 0)));
+
+        let occupants = [Occupant {
+            at: HalfPoint::of_tile(5, 4),
+            full_hitbox: false,
+            has_graphic: true,
+            is_hero: false,
+        }];
+        let world = UnitOccupants {
+            world: &tiles,
+            occupants: &occupants,
+            mover_is_hero: false,
+            mover_has_graphic: true,
+        };
+        let blocked = RouteContext {
+            map: &tiles,
+            world: &world,
+            leader: (8, 8),
+            hero: HalfPoint::of_tile(8, 8),
+            settings: CharacterSettings::default(),
+            frame_step: 1,
+        };
+        let mut trail = Vec::new();
+        for _ in 0..400 {
+            actor.tick(&event.pages[0], &blocked, &mut DetachedHost, true);
+            trail.push((at(&actor), actor.body.half));
+            if trail.last() == Some(&((6, 4), (0, 0))) {
+                break;
+            }
+        }
+        assert!(
+            trail.contains(&((4, 4), (0, 0))),
+            "backed off to the tile centre: {trail:?}"
+        );
+        assert_eq!(
+            trail.last(),
+            Some(&((6, 4), (0, 0))),
+            "then detoured round the character: {trail:?}"
+        );
+        assert!(
+            !trail.iter().any(|&(tile, _)| tile == (5, 4)),
+            "never through the character's tile"
         );
     }
 
