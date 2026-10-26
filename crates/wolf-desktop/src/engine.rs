@@ -1034,12 +1034,23 @@ mod tests {
         };
         assert_eq!(at(&host), (32, 17));
         let mut visited = vec![at(&host)];
+        // The walk cycle runs across his steps: the sheet shows his feet
+        // moving, not only the neutral column.
+        let mut walking = std::collections::BTreeSet::new();
         for _ in 0..3_000 {
             host.step();
             if visited.last() != Some(&at(&host)) {
                 visited.push(at(&host));
             }
+            let actor = &host.events.actors[goblin];
+            if actor.body.is_moving {
+                walking.insert(actor.sheet_column());
+            }
         }
+        assert!(
+            walking.contains(&1) && walking.contains(&0) && walking.contains(&2),
+            "walking columns: {walking:?}"
+        );
         let down = visited.iter().position(|&p| p == (30, 24));
         let back = down.and_then(|i| visited[i..].iter().position(|&p| p == (32, 17)));
         assert!(down.is_some() && back.is_some(), "path: {visited:?}");
