@@ -966,6 +966,12 @@ impl NativeSave {
         for (s, &(at, len)) in (0u32..).zip(&layout.strings) {
             variables.strings.insert(s, self.string_at(at + 4, len));
         }
+        // The message and choice window variables live in the state stream's
+        // system block, not in the variable record. A build whose stream is
+        // not decoded keeps the variable record only.
+        if let Ok(stream) = self.native_stream() {
+            variables.system.extend(stream.system.system_variables());
+        }
         Ok((variables, layout.commons))
     }
 
@@ -2575,6 +2581,23 @@ mod tests {
             return None;
         };
         Some(NativeSave::parse(&file).unwrap_or_else(|e| panic!("{}: {e}", path.display())))
+    }
+
+    #[test]
+    fn a_native_save_gives_the_system_variables_of_its_stream() {
+        // The save made while Goal Lady talks: message window on portrait 1 at
+        // (20, 172), choice window at (160, 70), continue icon at (160, 60).
+        let Some(native) =
+            golden_save("wolf_game/save_goldens/SampleMapA_Goal_Lady_talk3/SaveData01.sav")
+        else {
+            return;
+        };
+        let (variables, _) = native.parse_variables().unwrap();
+        let system = |n: u32| variables.system.get(&n).copied();
+        assert_eq!(
+            [0, 1, 2, 3, 4, 5, 6].map(system),
+            [1, 20, 172, 160, 70, 160, 60].map(Some)
+        );
     }
 
     #[test]

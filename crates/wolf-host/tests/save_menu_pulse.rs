@@ -212,11 +212,12 @@ fn a_cursor_move_restarts_the_pulse_at_its_top() {
 }
 
 /// The repeat of a held `down` on the confirmed schedule: the
-/// counter is 0 on the press frame, so the cursor moves again `first` = 16 ticks after the press
-/// frame (the 17th held tick), then every `next` = 5. The harness's release latency
-/// (`release_latency_ticks = 1` of the Wolf game load scripts) makes native's 354 ms hold a 17-tick one.
+/// counter is 0 on the press frame, so the cursor moves again `first` ticks after the press frame
+/// (the `first + 1`-th held tick), then every `next`. The seed save's state stream holds system
+/// variables 15 and 16 at 14 and 8, which the load restores; a game that
+/// leaves them alone reads the constructor's 16 and 5.
 #[test]
-fn down_seen_sixteen_ticks_moves_once_seventeen_twice_sixteen_apart_then_every_five() {
+fn down_seen_fourteen_ticks_moves_once_fifteen_twice_fourteen_apart_then_every_eight() {
     // The ticks the cursor lands on slots 2, 3 and 4, for a key the game sees down `ticks` ticks.
     let landings = |ticks: u32| {
         let mut replay = Replay::at_save_menu()?;
@@ -229,19 +230,19 @@ fn down_seen_sixteen_ticks_moves_once_seventeen_twice_sixteen_apart_then_every_f
         bands.extend(replay.run_until(HOLD_AT + 80, None));
         Some([1, 2, 3].map(|slot| landing(&bands, slot)))
     };
-    let Some([first, none, _]) = landings(16) else {
+    let Some([first, none, _]) = landings(14) else {
         return;
     };
     assert!(first.is_some(), "the press moves the cursor to slot 2");
-    assert_eq!(none, None, "a key seen for 16 ticks repeats nothing");
-    let [first, second, none] = landings(17).unwrap();
+    assert_eq!(none, None, "a key seen for 14 ticks repeats nothing");
+    let [first, second, none] = landings(15).unwrap();
     let (first, second) = (first.expect("slot 2"), second.expect("slot 3"));
-    assert_eq!(second - first, 16, "ticks between the first two moves");
-    assert_eq!(none, None, "the next repeat is 5 ticks on");
-    let [_, second, third] = landings(22).unwrap();
+    assert_eq!(second - first, 14, "ticks between the first two moves");
+    assert_eq!(none, None, "the next repeat is 8 ticks on");
+    let [_, second, third] = landings(23).unwrap();
     assert_eq!(
         third.expect("slot 4") - second.expect("slot 3"),
-        5,
+        8,
         "ticks between the repeats"
     );
 }

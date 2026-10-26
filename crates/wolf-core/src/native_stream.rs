@@ -375,6 +375,13 @@ pub const ROUTE_INDEX_AT: usize = 8;
 
 /// The run of the system block that holds the music levels.
 const BGM_LEVELS_RUN: &str = "+0xa58 +0xa5c +0xa60 +0xd90";
+/// The run holding the message window words (§D).
+const WINDOW_WORDS_RUN: &str = "+0x0 +0x938 +0x8f0 … +0x910";
+/// The run holding the font size word (§D).
+const FONT_WORDS_RUN: &str = "+0x93c … +0x95c";
+/// The run holding the key repeat, message speed and choice words (§D).
+const MESSAGE_WORDS_RUN: &str =
+    "+0x970 +0x960 +0x964 +0x968 +0x972 +0x974 +0x980 +0x982 +0x988 +0x98c +0x990 +0x994";
 
 /// One run of the system block, in stream order.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -387,6 +394,41 @@ pub enum SystemPart {
     /// The music playing, `u16` length.
     Bgm(RawText),
 }
+
+/// How the reads a system variable out of the system block.
+#[derive(Debug, Clone, Copy)]
+enum SystemField {
+    /// A `u8` read as a signed byte (`movsx`).
+    I8,
+    /// A `u16` read as a signed word (`movsx`).
+    I16,
+    I32,
+}
+
+/// The system variables the system block holds: the variable, the run and
+/// the offset in it, and the width. The cases of the getter's switch give the object offset, the run of §D the place in the stream.
+/// Variable 12 is a global, 13 is computed, and the rest are
+/// not in the stream.
+const SYSTEM_FIELDS: [(u32, &str, usize, SystemField); 18] = [
+    (0, WINDOW_WORDS_RUN, 8, SystemField::I32),
+    (1, WINDOW_WORDS_RUN, 12, SystemField::I32),
+    (2, WINDOW_WORDS_RUN, 16, SystemField::I32),
+    (3, WINDOW_WORDS_RUN, 20, SystemField::I32),
+    (4, WINDOW_WORDS_RUN, 24, SystemField::I32),
+    (5, MESSAGE_WORDS_RUN, 11, SystemField::I16),
+    (6, MESSAGE_WORDS_RUN, 13, SystemField::I16),
+    (7, WINDOW_WORDS_RUN, 40, SystemField::I32),
+    (8, FONT_WORDS_RUN, 0, SystemField::I32),
+    (9, MESSAGE_WORDS_RUN, 19, SystemField::I32),
+    (10, MESSAGE_WORDS_RUN, 27, SystemField::I32),
+    (11, MESSAGE_WORDS_RUN, 23, SystemField::I32),
+    (14, MESSAGE_WORDS_RUN, 31, SystemField::I8),
+    (15, MESSAGE_WORDS_RUN, 3, SystemField::I32),
+    (16, MESSAGE_WORDS_RUN, 7, SystemField::I32),
+    (17, WINDOW_WORDS_RUN, 28, SystemField::I32),
+    (18, WINDOW_WORDS_RUN, 32, SystemField::I32),
+    (19, WINDOW_WORDS_RUN, 36, SystemField::I32),
+];
 
 /// The system block (§D).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -409,6 +451,32 @@ impl SystemBlock {
             SystemPart::PlayFrames(frames) => Some(*frames),
             _ => None,
         })
+    }
+
+    /// The system variables the block holds (the message window, the choice
+    /// window, the key repeat and the like), as (variable, value) pairs in
+    /// variable order. A variable whose run is missing or short is left out.
+    pub fn system_variables(&self) -> Vec<(u32, i32)> {
+        let run = |name: &str| {
+            self.parts.iter().find_map(|part| match part {
+                SystemPart::Raw(raw) if raw.name == name => Some(raw.bytes.as_slice()),
+                _ => None,
+            })
+        };
+        SYSTEM_FIELDS
+            .iter()
+            .filter_map(|&(n, name, at, field)| {
+                let bytes = run(name)?;
+                let value = match field {
+                    SystemField::I8 => i32::from(i8::from_le_bytes([*bytes.get(at)?])),
+                    SystemField::I16 => {
+                        i32::from(i16::from_le_bytes(bytes.get(at..at + 2)?.try_into().ok()?))
+                    }
+                    SystemField::I32 => i32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?),
+                };
+                Some((n, value))
+            })
+            .collect()
     }
 
     /// The music playing.
@@ -1866,14 +1934,14 @@ impl<'a> StateReader<'a> {
         parts.push(SystemPart::PlayTime(self.i32()?));
         raw!("+0x8d4 +0x8dc", 4 + 4);
         walk!("+0x8e4 records (key, value)", false, |r| r.skip_records(8));
-        raw!("+0x0 +0x938 +0x8f0 … +0x910", 4 * (2 + 9));
+        raw!(WINDOW_WORDS_RUN, 4 * (2 + 9));
         raw!(
             "+0x914 +0x926 +0x928 +0x92a +0x930 +0x932",
             0x12 + 2 + 2 + 6 + 2 + 2
         );
-        raw!("+0x93c … +0x95c", 4 * 9);
+        raw!(FONT_WORDS_RUN, 4 * 9);
         raw!(
-            "+0x970 +0x960 +0x964 +0x968 +0x972 +0x974 +0x980 +0x982 +0x988 +0x98c +0x990 +0x994",
+            MESSAGE_WORDS_RUN,
             1 + 2 + 4 + 4 + 2 + 2 + 2 + 2 + 4 + 4 + 4 + 1
         );
         raw!("+0x998 … +0x9a8 +0x9ac", 4 * 5 + 1);
@@ -2149,6 +2217,78 @@ mod tests {
 
     use super::*;
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn the_system_block_gives_the_system_variables_it_holds() {
+        let run = |name: &'static str, bytes: Vec<u8>| {
+            SystemPart::Raw(Raw {
+                name,
+                bytes,
+                text: false,
+            })
+        };
+        let mut window = vec![0u8; 44];
+        for (n, value) in [
+            (2, 1),
+            (3, 20),
+            (4, 172),
+            (5, 160),
+            (6, 70),
+            (7, 3),
+            (8, 4),
+            (9, 5),
+            (10, 6),
+        ] {
+            window[4 * n..4 * n + 4].copy_from_slice(&i32::to_le_bytes(value));
+        }
+        let mut message = vec![0u8; 32];
+        message[3..7].copy_from_slice(&16i32.to_le_bytes());
+        message[7..11].copy_from_slice(&5i32.to_le_bytes());
+        message[11..13].copy_from_slice(&(-160i16).to_le_bytes());
+        message[13..15].copy_from_slice(&60i16.to_le_bytes());
+        message[19..23].copy_from_slice(&9i32.to_le_bytes());
+        message[23..27].copy_from_slice(&11i32.to_le_bytes());
+        message[27..31].copy_from_slice(&10i32.to_le_bytes());
+        message[31] = 0xff;
+        let block = SystemBlock {
+            parts: vec![
+                run(WINDOW_WORDS_RUN, window),
+                run(FONT_WORDS_RUN, 24i32.to_le_bytes().to_vec()),
+                run(MESSAGE_WORDS_RUN, message),
+            ],
+        };
+        let values: std::collections::BTreeMap<u32, i32> =
+            block.system_variables().into_iter().collect();
+        // The getter's switch: 10 is and 11 is, 15 and 16 are, 17..=19.
+        let want = [
+            (0, 1),
+            (1, 20),
+            (2, 172),
+            (3, 160),
+            (4, 70),
+            (5, -160),
+            (6, 60),
+            (7, 6),
+            (8, 24),
+            (9, 9),
+            (10, 10),
+            (11, 11),
+            (14, -1),
+            (15, 16),
+            (16, 5),
+            (17, 3),
+            (18, 4),
+            (19, 5),
+        ];
+        assert_eq!(values, want.into_iter().collect());
+
+        // A missing or short run leaves its variables out.
+        let short = SystemBlock {
+            parts: vec![run(WINDOW_WORDS_RUN, vec![0; 12])],
+        };
+        assert_eq!(short.system_variables(), [(0, 0)]);
+        assert!(SystemBlock { parts: vec![] }.system_variables().is_empty());
+    }
 
     #[test]
     fn raw_text_keeps_its_bytes_and_decodes_up_to_the_terminator() {
