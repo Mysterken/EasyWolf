@@ -34,7 +34,6 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use image::codecs::png::CompressionType;
 use wolf_core::MapCollision;
 use wolf_core::collision::AUTOTILE_ID_BASE;
 use wolf_host::{AssetLoader, GameFiles, LoadedGame, MapAssets, assets, open_dir_files};
@@ -641,20 +640,9 @@ fn map_sidecar(
 }
 
 fn save_frame(fb: &FrameBuffer, path: &Path) -> Result<(), String> {
-    save_frame_with(fb, path, CompressionType::Best)
-}
-
-/// The split export's passes are mostly transparent and many per map: the default level keeps
-/// `render-all-maps` near its old time at a small cost in size.
-fn save_frame_with(
-    fb: &FrameBuffer,
-    path: &Path,
-    compression: CompressionType,
-) -> Result<(), String> {
     let image = image::RgbaImage::from_raw(fb.width, fb.height, fb.to_rgba_bytes())
         .ok_or("framebuffer size does not match its pixels")?;
-    png_out::save_png_with(path, &image, compression)
-        .map_err(|error| format!("cannot write {error}"))
+    png_out::save_png(path, &image).map_err(|error| format!("cannot write {error}"))
 }
 
 /// One map to export: its data, its loaded images and its ID.
@@ -705,11 +693,7 @@ fn render_split(
     for &pass in &passes {
         let mut fb = transparent(width, height);
         draw_split_pass(&mut fb, pass, &ctx);
-        save_frame_with(
-            &fb,
-            &folder.join(pass.file_name()),
-            CompressionType::Default,
-        )?;
+        save_frame(&fb, &folder.join(pass.file_name()))?;
     }
     let frames = autotile_frame_counts(map, &ctx.view(0));
     for (&layer, &count) in &frames {
@@ -722,11 +706,7 @@ fn render_split(
                 layer,
                 StarFilter::NonStarOnly,
             );
-            save_frame_with(
-                &fb,
-                &folder.join(format!("layer{layer}_f{frame}.png")),
-                CompressionType::Default,
-            )?;
+            save_frame(&fb, &folder.join(format!("layer{layer}_f{frame}.png")))?;
         }
     }
     let mut combined = FrameBuffer::new(width, height);
