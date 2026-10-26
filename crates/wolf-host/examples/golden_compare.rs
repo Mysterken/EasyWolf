@@ -1054,12 +1054,12 @@ const SAVE_GOLDENS_DIR: &str = "save_goldens";
 /// Where the renders of a catalog checkpoint go, one folder per checkpoint, under the game's folder.
 const SAVE_GOLDEN_RENDERS: &str = "renders_save";
 /// The wait before the title when the game's scripts have none to copy.
-const SAVE_GOLDEN_BOOT_MS: u32 = 6000;
+const SAVE_GOLDEN_BOOT_MS: u32 = 2500;
 /// The wait for the slot list after Continue.
-const SAVE_GOLDEN_SLOTS_MS: u32 = 3000;
+const SAVE_GOLDEN_SLOTS_MS: u32 = 1500;
 /// The wait after choosing Data 1 until the loaded map has settled (the load fade, then the map at rest);
 /// the burst scoring absorbs the rest through `--tick-slack`.
-const SAVE_GOLDEN_SETTLE_MS: u32 = 5000;
+const SAVE_GOLDEN_SETTLE_MS: u32 = 3500;
 
 /// One checkpoint of a game's save-state catalog.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1203,7 +1203,7 @@ enum SaveAction {
 
 /// How long a step tap is held, and the wait after it for the hero to arrive and the scene to rest.
 const SAVE_GOLDEN_STEP_HOLD_MS: u32 = 180;
-const SAVE_GOLDEN_STEP_WAIT_MS: u32 = 800;
+const SAVE_GOLDEN_STEP_WAIT_MS: u32 = 1800;
 /// The wait after each action key of a talk checkpoint, for the typewriter text to finish.
 const SAVE_GOLDEN_TALK_WAIT_MS: u32 = 2000;
 /// The wait after the menu key, for the menu to slide in.
