@@ -1299,14 +1299,23 @@ impl EventActor {
             },
             route::AUTO_MOVE_POSITION => {
                 let goal = (arg(0), arg(1));
-                if here == goal {
+                if here == goal && self.body.half == (0, 0) {
                     return Outcome::Done;
                 }
+                // Waypoints are whole tiles: midway into one in half-tile
+                // mode (`half != (0, 0)`) the actor finishes the step in its
+                // current facing before the path is looked at again. Turning on the half-tile seam clips the
+                // corner walls beside it.
                 // A refused step does not turn the actor (passes
                 // `turn_first = 0`), and the path goes around the solid
                 // characters in `context.world`.
-                let stepped = auto_move_step(context.world, here, goal)
-                    .is_some_and(|direction| self.try_step(direction, false, context));
+                let direction = if self.body.half != (0, 0) {
+                    Some(self.body.facing)
+                } else {
+                    auto_move_step(context.world, here, goal)
+                };
+                let stepped =
+                    direction.is_some_and(|direction| self.try_step(direction, false, context));
                 // Runs until it arrives; only "Skip" drops a stuck one.
                 done(!stepped && skip)
             }
@@ -1751,6 +1760,35 @@ mod tests {
         assert!(actor.body.is_moving, "a detour is under way");
         assert_ne!(actor.body.facing, Direction::Right);
         assert_ne!((actor.body.target_x, actor.body.target_y), (2, 1));
+    }
+
+    #[test]
+    fn auto_move_completes_half_tile_traversal_before_turning_corners() {
+        // An L-corner: the wall at (2, 2) sits below (2, 1). From (2, 1) to
+        // (1, 2) the actor must reach (1, 1) before turning down; turning
+        // down at (1.5, 1) would clip the wall at (2, 2).
+        let mut tiles = vec![0; 81];
+        tiles[2 * 9 + 2] = 1;
+        let (m, t) = (map(9, 9, &[&tiles]), tileset(&[(1, ALL_BLOCKED)]));
+        let tiles = MapCollision::new(&m, &t);
+        let context = context(&tiles, (8, 8));
+        let (event, mut actor) = walker(2, 1, vec![cmd(60, &[1, 2])], 0);
+        // Half-tile steps (one position unit each).
+        actor.body.step_units = Some(1);
+
+        let mut visited = Vec::new();
+        for _ in 0..200 {
+            if at(&actor) == (1, 2) && actor.body.half == (0, 0) {
+                break;
+            }
+            actor.tick(&event.pages[0], &context, &mut DetachedHost, true);
+            visited.push((actor.body.tile_x, actor.body.tile_y, actor.body.half));
+        }
+        assert_eq!(
+            (at(&actor), actor.body.half),
+            ((1, 2), (0, 0)),
+            "arrives cleanly at (1, 2): {visited:?}"
+        );
     }
 
     #[test]
