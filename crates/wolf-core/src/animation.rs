@@ -1,5 +1,5 @@
-//! Character sheet animation of map events: the sheet column each page
-//! shows, and the idle animation's timing.
+//! Character sheet animation: the sheet column each page shows, and the
+//! timing the idle and walk animations of every character share.
 
 use wolf_parsers::map::WolfEventPage;
 
@@ -7,19 +7,29 @@ use wolf_parsers::map::WolfEventPage;
 /// per frame step (Game.exe, the double at `ds:).
 pub(crate) const IDLE_ACCUMULATION: f64 = 0.75;
 
-/// The accumulator value a standing character must pass to take its next
-/// idle pattern, by animation frequency `0..=6` (the table at
-/// `ds:, compared ).
-const IDLE_THRESHOLDS: [f64; 7] = [0.0, 6.0, 10.0, 16.0, 24.0, 60.0, 84.0];
+/// What a moving character with "Walk Animation" adds to its accumulator
+/// per frame step (the same double as [`IDLE_ACCUMULATION`]).
+pub const WALK_ACCUMULATION: f64 = 0.75;
+
+/// What a moving character with "Idle Animation", the hero's default, adds
+/// to its accumulator per frame step.
+pub const DEFAULT_STEP_ACCUMULATION: f64 = 1.0;
+
+/// The accumulator value a character must pass to take its next pattern,
+/// by animation frequency `0..=6` (the table at `ds:, compared ).
+pub const ANIM_THRESHOLDS: [f64; 7] = [0.0, 6.0, 10.0, 16.0, 24.0, 60.0, 84.0];
+
+/// The sheet columns of a moving character's cycle from base pattern 1: neutral, right foot, neutral, left foot.
+pub const WALK_CYCLE_SEQUENCE: [usize; 4] = [1, 2, 1, 0];
 
 /// Steps of the idle cycle: neutral, then pattern 2, neutral,
 /// pattern 0 for a base pattern of 1.
 const IDLE_CYCLE: u8 = 4;
 
 /// The accumulator value above which animation frequency `frequency`
-/// (clamped to `0..=6`) takes its next idle pattern.
-pub(crate) fn idle_threshold(frequency: u8) -> f64 {
-    IDLE_THRESHOLDS[usize::from(frequency).min(IDLE_THRESHOLDS.len() - 1)]
+/// (clamped to `0..=6`) takes its next pattern.
+pub fn animation_threshold(frequency: u8) -> f64 {
+    ANIM_THRESHOLDS[usize::from(frequency).min(ANIM_THRESHOLDS.len() - 1)]
 }
 
 /// The idle cycle step after `cycle_index`.
@@ -62,9 +72,9 @@ mod tests {
 
     #[test]
     fn thresholds_follow_the_traced_table() {
-        let table: Vec<f64> = (0..=6).map(idle_threshold).collect();
+        let table: Vec<f64> = (0..=6).map(animation_threshold).collect();
         assert_eq!(table, [0.0, 6.0, 10.0, 16.0, 24.0, 60.0, 84.0]);
-        assert_eq!(idle_threshold(200), 84.0, "clamped to the slowest");
+        assert_eq!(animation_threshold(200), 84.0, "clamped to the slowest");
     }
 
     #[test]

@@ -1,54 +1,68 @@
 //! Auto Move pathfinding for route commands: the first step of a shortest
-//! path over fully passable tiles.
+//! path over tile edges the world lets a character cross.
 
 use std::collections::{HashMap, VecDeque};
 
-use crate::collision::MapCollision;
+use crate::collision::CollisionWorld;
 use crate::direction::Direction;
 
 /// Tiles searched before giving up, bounding the work on huge maps.
 const MAX_SEARCHED_TILES: usize = 1 << 16;
 
+/// The order the search tries a tile's neighbours in, so ties
+/// between equally short paths go to the first.
+pub const AUTO_MOVE_DIRECTIONS: [Direction; 4] = [
+    Direction::Up,
+    Direction::Right,
+    Direction::Down,
+    Direction::Left,
+];
+
 /// The first step from `from` toward `to` along a shortest 4-directional
-/// path whose tiles (after `from`) are all fully passable
-/// ([`MapCollision::is_fully_passable`]). Events are ignored, as in the
-/// editor's "Short/Simple (Ignores Events)" mode. `None` when already there
-/// or when no path exists.
+/// path. Each step must leave its tile and enter the next
+/// through the edges between them ([`CollisionWorld::is_passable`]), so a
+/// `world` that holds the solid characters routes around them. `None` when
+/// already there or when no path exists.
 ///
-/// Neighbours are tried down, left, right, up, so ties go to that order.
-/// Provisional: neither the search nor the tie order is confirmed in Game.exe.
-pub fn auto_move_step(
-    map: &MapCollision<'_>,
+/// The first path found in [`AUTO_MOVE_DIRECTIONS`] order wins ties.
+pub fn auto_move_step<C: CollisionWorld>(
+    world: &C,
     from: (i32, i32),
     to: (i32, i32),
 ) -> Option<Direction> {
-    if from == to || !map.is_fully_passable(to.0, to.1) {
+    if from == to || !world.on_map(to.0, to.1) {
         return None;
     }
-    // Search backwards from the goal, so each tile's parent is its next step.
-    let mut next: HashMap<(i32, i32), (i32, i32)> = HashMap::new();
-    let mut queue = VecDeque::from([to]);
-    next.insert(to, to);
+    // The first step of the way to each tile reached.
+    let mut first: HashMap<(i32, i32), Direction> = HashMap::new();
+    let mut queue = VecDeque::from([from]);
     while let Some(tile) = queue.pop_front() {
-        if next.len() > MAX_SEARCHED_TILES {
+        if first.len() > MAX_SEARCHED_TILES {
             return None;
         }
-        for direction in Direction::CARDINAL {
+        for direction in AUTO_MOVE_DIRECTIONS {
             let (dx, dy) = direction.to_delta();
             let (Some(x), Some(y)) = (tile.0.checked_add(dx), tile.1.checked_add(dy)) else {
                 continue;
             };
-            if next.contains_key(&(x, y)) {
+            let next = (x, y);
+            if next == from || first.contains_key(&next) || !world.on_map(x, y) {
                 continue;
             }
-            if (x, y) == from {
-                // The step from `from` goes to `tile`, opposite `direction`.
-                return Some(direction.opposite());
+            if !world.is_passable(tile.0, tile.1, direction) {
+                continue;
             }
-            if map.is_fully_passable(x, y) {
-                next.insert((x, y), tile);
-                queue.push_back((x, y));
+            // Every step, the one out of `from` included, was just checked.
+            let step = if tile == from {
+                direction
+            } else {
+                first[&tile]
+            };
+            if next == to {
+                return Some(step);
             }
+            first.insert(next, step);
+            queue.push_back(next);
         }
     }
     None
@@ -57,13 +71,14 @@ pub fn auto_move_step(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::collision::{MapCollision, WithOccupants};
     use crate::test_support::{map, tileset};
     use pretty_assertions::assert_eq;
     use wolf_parsers::tileset::passability::{ALL_BLOCKED, DOWN_BLOCKED};
 
     const F: u32 = 1;
     const W: u32 = 2;
-    /// Passable except through its bottom edge: not fully passable.
+    /// Passable except through its bottom edge.
     const L: u32 = 3;
 
     fn step(cells: &[u32], width: u32, from: (i32, i32), to: (i32, i32)) -> Option<Direction> {
@@ -92,14 +107,63 @@ mod tests {
         // From (0, 0) to (2, 0): down and around the wall.
         assert_eq!(step(&cells, 3, (0, 0), (2, 0)), Some(Direction::Down));
         assert_eq!(step(&cells, 3, (2, 2), (2, 0)), Some(Direction::Up));
-        // A tile blocked on one edge is not fully passable: never on a path.
+        // A tile blocked on one edge can still be crossed through the others.
         #[rustfmt::skip]
         let ledge = [
             F, L, F,
             F, W, F,
             F, F, F,
         ];
-        assert_eq!(step(&ledge, 3, (0, 0), (2, 0)), Some(Direction::Down));
+        assert_eq!(step(&ledge, 3, (0, 0), (2, 0)), Some(Direction::Right));
+    }
+
+    #[test]
+    fn ties_go_up_right_down_left() {
+        let open = [F; 25];
+        // Both Right-then-Down and Down-then-Right are shortest.
+        assert_eq!(step(&open, 5, (0, 0), (2, 2)), Some(Direction::Right));
+        assert_eq!(step(&open, 5, (4, 4), (2, 2)), Some(Direction::Up));
+        assert_eq!(step(&open, 5, (0, 4), (2, 2)), Some(Direction::Up));
+    }
+
+    #[test]
+    fn detours_around_solid_characters() {
+        let open = [F; 9];
+        let m = map(3, 3, &[&open]);
+        let t = tileset(&[(W, ALL_BLOCKED), (L, DOWN_BLOCKED)]);
+        let tiles = MapCollision::new(&m, &t);
+        // Straight along the top row, until someone stands on it.
+        assert_eq!(
+            auto_move_step(&tiles, (0, 0), (2, 0)),
+            Some(Direction::Right)
+        );
+        let occupied = [(1, 0)];
+        let world = WithOccupants {
+            world: &tiles,
+            occupied: &occupied,
+        };
+        assert_eq!(
+            auto_move_step(&world, (0, 0), (2, 0)),
+            Some(Direction::Down)
+        );
+        // Boxed in by characters: no way, and no step into one.
+        let boxed = [(1, 0), (0, 1)];
+        let world = WithOccupants {
+            world: &tiles,
+            occupied: &boxed,
+        };
+        assert_eq!(auto_move_step(&world, (0, 0), (2, 2)), None);
+    }
+
+    #[test]
+    fn never_steps_through_a_shut_edge_of_the_start() {
+        // `from` cannot be left downward, so the way round is the long one.
+        #[rustfmt::skip]
+        let cells = [
+            L, F,
+            F, F,
+        ];
+        assert_eq!(step(&cells, 2, (0, 0), (0, 1)), Some(Direction::Right));
     }
 
     #[test]
@@ -111,7 +175,7 @@ mod tests {
             F, F, F,
         ];
         assert_eq!(step(&walled, 3, (0, 0), (2, 2)), None);
-        // The goal itself must be fully passable, and on the map.
+        // The goal itself must be enterable, and on the map.
         assert_eq!(step(&walled, 3, (2, 2), (1, 1)), None);
         assert_eq!(step(&walled, 3, (2, 2), (5, 5)), None);
     }
