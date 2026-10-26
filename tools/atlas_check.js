@@ -290,6 +290,17 @@ const checks = {
     assert((await page.textContent('#vNote')).includes('Written when the score was 12.5 %; may be stale.'), 'no stale line');
   },
 
+  async 'checkpoint-grid'({ page, open }) {
+    await open('#sample/c/05_main_menu');
+    await settle(page);
+    await page.keyboard.press('g');
+    await page.waitForTimeout(100);
+    const grid = page.locator('#stageWrap .stage > .overlays .grid-overlay');
+    assert(await grid.isVisible(), 'no tile grid on the checkpoint');
+    const size = await grid.evaluate((n) => n.style.backgroundSize);
+    assert(size === '5% 6.66667%', 'grid size ' + size);
+  },
+
   async 'cluster-boxes'({ page, open }) {
     const c = manifest().targets.sample.checkpoints.find((x) => x.id === '05_main_menu');
     await open('#sample/c/05_main_menu');
@@ -502,6 +513,24 @@ const checks = {
     assert((await page.textContent('#overview')).includes('History starts with the next run.'), 'no empty-history text');
   },
 
+  async 'overview-missing-data'({ page, open }) {
+    await routeManifest(page, (d) => { delete d.overview; });
+    await open('#overview');
+    await settle(page);
+    assert((await page.textContent('#overview')).includes('Overview data missing'), 'no message without overview data');
+  },
+
+  async 'overview-no-comparable'({ page, open }) {
+    await routeManifest(page, (d) => {
+      Object.assign(d.overview, { passed: 0, checkpoints: 0, parity_index: null, strict_index: null, shortfall: 0, pixel_perfect: 0, per_target: {}, by_class: {}, allowance_top: [] });
+      d.overview.health.lowest_judged = null;
+    });
+    await open('#overview');
+    await settle(page);
+    const text = await page.textContent('#overview');
+    assert(text.includes('0 / 0') && text.includes('n/a') && !/NaN|undefined|null/.test(text), 'overview text: ' + text.slice(0, 200));
+  },
+
   'overview-phone': {
     context: { viewport: { width: 390, height: 800 } },
     async run({ page, open, shot }) {
@@ -579,6 +608,39 @@ const checks = {
     assert(urls.filter((u) => u.includes(refPath(m.detail_rel))).length === 1, 'map.js not requested once');
   },
 
+  async 'map-opacity-keys'({ page, open }) {
+    const [m] = layeredMaps();
+    await open('#mayoroba/m/' + encodeURIComponent(m.filename));
+    await settle(page);
+    await page.click('#layersToggle');
+    await settle(page);
+    const slider = '#layersPanel [data-layer-row="layer0"] input[type="range"]';
+    await page.focus(slider);
+    for (let k = 0; k < 10; k += 1) await page.keyboard.press('ArrowLeft');
+    const state = await page.evaluate((sel) => {
+      const r = document.querySelector(sel);
+      return { value: r.value, focused: document.activeElement === r };
+    }, slider);
+    assert(state.value === '90' && state.focused, 'slider after 10 steps: ' + JSON.stringify(state));
+    const opacity = await page.$eval('#stageWrap img[data-layer-id="layer0"]', (i) => i.style.opacity);
+    assert(opacity === '0.9', 'layer0 opacity ' + opacity);
+  },
+
+  async 'map-autotile-play'({ page, open }) {
+    const m = mapsOf('sample').find((x) => x.layers && Object.keys(x.frames || {}).length);
+    assert(m, 'no Sample map with animated autotiles');
+    await open('#sample/m/' + encodeURIComponent(m.filename));
+    await settle(page);
+    await page.click('#layersToggle');
+    await settle(page);
+    const row = await page.$('#layersPanel [data-layer-row="layer0"]');
+    const before = await page.textContent('#autotileFrame');
+    await page.click('#autotilePlay');
+    await page.waitForFunction((b) => document.querySelector('#autotileFrame').textContent !== b, before, { timeout: 3000 });
+    assert(await row.evaluate((n) => n.isConnected), 'the panel was rebuilt while playing');
+    assert((await page.textContent('#autotilePlay')).trim() === 'Pause', 'play button not toggled');
+  },
+
   'map-build-up': {
     context: { reducedMotion: 'reduce' },
     async run({ page, open }) {
@@ -608,6 +670,30 @@ const checks = {
     await settle(page);
     assert(await page.locator('#stageWrap img').count() >= 1, 'no flat image');
     assert((await page.textContent('#vFoot')).includes('Flat render only: run just render-all-maps'), 'no fallback text');
+  },
+
+  async 'shortcut-modifiers'({ page, open }) {
+    await open('#sample/c/05_main_menu');
+    await settle(page);
+    for (const key of ['Control+c', 'Control+f', 'Meta+m', 'Alt+g']) await page.keyboard.press(key);
+    await page.waitForTimeout(100);
+    const toggles = await page.evaluate(() => ['clustersToggle', 'followToggle', 'maskToggle', 'grid'].map((id) => document.getElementById(id).checked));
+    assert(toggles.every((on) => !on), 'a modified key toggled ' + JSON.stringify(toggles));
+    const [m] = layeredMaps();
+    await open('#mayoroba/m/' + encodeURIComponent(m.filename));
+    await settle(page);
+    await page.click('#layersToggle');
+    await page.focus('#layersPanel [data-layer-row="layer0"] select');
+    await page.keyboard.press('g');
+    assert(!(await page.isChecked('#grid')), 'a key typed in a select toggled the grid');
+  },
+
+  async 'diff-term-wording'({ page, open }) {
+    await open('#sample/c/05_main_menu');
+    await settle(page);
+    await page.focus('#modes [data-mode="diff"]');
+    const text = await page.textContent('#tip');
+    assert(text.includes('engine frame') && !text.includes('native frame dimmed'), 'Differences explanation: ' + text);
   },
 
   async 'file-protocol'({ page }) {
