@@ -22,7 +22,7 @@ use wolf_host::{EngineHost, EntryKey};
 
 use crate::audio::AudioControl;
 use crate::hud::draw_hud;
-use crate::input::TouchTracker;
+use crate::input::{TouchControl, TouchTracker};
 use crate::scaler::blit_framebuffer;
 use crate::text_entry::entry_key;
 use crate::timestep::FixedTimestep;
@@ -163,8 +163,20 @@ impl MobileApp {
     }
 
     /// A touch event: fingers landing, sliding and lifting. A cancelled touch
-    /// (the system took it over) is a lift.
+    /// (the system took it over) is a lift. While the input box is open, the
+    /// Confirm and Cancel buttons submit and cancel it, so hiding the soft
+    /// keyboard never leaves the player stuck; other touches do nothing.
     pub fn on_touch(&mut self, id: u64, phase: TouchPhase, x: f64, y: f64) {
+        if self.host.text_entry.is_some() {
+            if phase == TouchPhase::Started {
+                match self.tracker.layout().classify(x, y) {
+                    TouchControl::Confirm => self.host.text_entry_key(EntryKey::Submit),
+                    TouchControl::Cancel => self.host.text_entry_key(EntryKey::Cancel),
+                    _ => {}
+                }
+            }
+            return;
+        }
         match phase {
             TouchPhase::Started => self.tracker.press(id, x, y),
             TouchPhase::Moved => self.tracker.moved(id, x, y),
@@ -181,15 +193,43 @@ impl MobileApp {
     }
 
     /// A key press or release. The Back button is the cancel key while the
-    /// game runs, and cancels the input box while it is open.
+    /// game runs, and cancels the input box while it is open; an input box
+    /// that cannot be cancelled is submitted instead, as Back is how the soft
+    /// keyboard is dismissed and the player must not be stuck behind it.
     pub fn on_key(&mut self, logical: &Key, text: Option<&str>, state: ElementState, repeat: bool) {
-        if self.host.text_entry.is_some() && state.is_pressed() {
-            if let Some(key) = entry_key(logical, text, repeat) {
+        if let Some(entry) = &self.host.text_entry {
+            if !state.is_pressed() {
+                return;
+            }
+            if matches!(logical, Key::Named(NamedKey::BrowserBack)) {
+                if !repeat {
+                    let key = if entry.is_cancellable() {
+                        EntryKey::Cancel
+                    } else {
+                        EntryKey::Submit
+                    };
+                    self.host.text_entry_key(key);
+                }
+            } else if let Some(key) = entry_key(logical, text, repeat) {
                 self.host.text_entry_key(key);
             }
         } else if matches!(logical, Key::Named(NamedKey::BrowserBack)) {
             self.back_held = state.is_pressed();
         }
+    }
+
+    /// Text the input method committed. Soft keyboards send their Enter / Done
+    /// action as a newline in the commit: that submits instead of typing.
+    fn on_ime_commit(&mut self, text: String) {
+        if !text.contains(['\n', '\r']) {
+            self.host.text_entry_key(EntryKey::Text(text));
+            return;
+        }
+        let typed = text.trim_matches(['\n', '\r']);
+        if !typed.is_empty() {
+            self.host.text_entry_key(EntryKey::Text(typed.to_owned()));
+        }
+        self.host.text_entry_key(EntryKey::Submit);
     }
 
     /// The gamepad state for the next tick: the touches, and Back as cancel.
@@ -219,15 +259,15 @@ impl MobileApp {
         TickReport { ticks, text_entry }
     }
 
-    /// The gamepad steps aside for the soft keyboard when an input box
-    /// opened since `was_open` (hiding it lets go of every finger), and comes
-    /// back when it closed. Returns the new state if it changed.
+    /// The gamepad lets go of every finger when an input box opened since
+    /// `was_open` or closed (its touches belong to the box meanwhile: see
+    /// [`Self::on_touch`]). Returns the new state if it changed.
     fn follow_text_entry(&mut self, was_open: bool) -> Option<bool> {
         let open = self.host.text_entry.is_some();
         if open == was_open {
             return None;
         }
-        self.tracker.set_enabled(!open);
+        self.tracker.release_all();
         self.back_held = false;
         Some(open)
     }
@@ -296,7 +336,7 @@ impl ApplicationHandler for MobileApp {
                     event.repeat,
                 );
             }
-            WindowEvent::Ime(Ime::Commit(text)) => self.host.text_entry_key(EntryKey::Text(text)),
+            WindowEvent::Ime(Ime::Commit(text)) => self.on_ime_commit(text),
             // Lifts are not delivered once the window loses focus.
             WindowEvent::Focused(focused) => {
                 if !focused {
@@ -436,22 +476,77 @@ mod tests {
     #[test]
     fn the_gamepad_steps_aside_while_the_input_box_is_open() {
         let mut app = app();
-        let confirm = app.tracker().layout().confirm;
+        let layout = *app.tracker().layout();
+        let confirm = layout.confirm;
         app.on_touch(1, TouchPhase::Started, confirm.x, confirm.y);
         open_input_box(&mut app, true);
         assert_eq!(app.follow_text_entry(false), Some(true));
-        assert!(!app.tracker().is_enabled());
+        assert!(app.tracker().is_enabled(), "the controls stay on screen");
         assert_eq!(app.tracker().snapshot(), InputSnapshot::default());
-        // A touch while typing is ignored, and nothing is reported twice.
-        app.on_touch(2, TouchPhase::Started, confirm.x, confirm.y);
-        assert_eq!(app.tracker().snapshot(), InputSnapshot::default());
+        // A touch on the D-pad or the sub button is not a game input, and
+        // nothing is reported twice.
+        for control in [layout.dpad, layout.sub] {
+            app.on_touch(2, TouchPhase::Started, control.x, control.y);
+            assert_eq!(app.tracker().snapshot(), InputSnapshot::default());
+        }
         assert_eq!(app.follow_text_entry(true), None);
 
         app.host.text_entry = None;
         assert_eq!(app.follow_text_entry(true), Some(false));
-        assert!(app.tracker().is_enabled());
         app.on_touch(3, TouchPhase::Started, confirm.x, confirm.y);
         assert!(app.tracker().snapshot().action);
+    }
+
+    #[test]
+    fn the_confirm_button_submits_the_input_box() {
+        let mut app = app();
+        open_input_box(&mut app, false);
+        app.on_ime_commit("hi".into());
+        let confirm = app.tracker().layout().confirm;
+        app.on_touch(1, TouchPhase::Started, confirm.x, confirm.y);
+        assert!(app.host().text_entry.is_none(), "the box ended");
+        assert_eq!(app.tracker().snapshot(), InputSnapshot::default());
+        // The lift after the box closed is harmless.
+        app.on_touch(1, TouchPhase::Ended, confirm.x, confirm.y);
+        assert_eq!(app.tracker().snapshot(), InputSnapshot::default());
+    }
+
+    #[test]
+    fn the_cancel_button_cancels_only_a_cancellable_input_box() {
+        let mut app = app();
+        let cancel = app.tracker().layout().cancel;
+        open_input_box(&mut app, false);
+        app.on_touch(1, TouchPhase::Started, cancel.x, cancel.y);
+        assert!(app.host().text_entry.is_some());
+
+        open_input_box(&mut app, true);
+        app.on_touch(2, TouchPhase::Started, cancel.x, cancel.y);
+        assert!(app.host().text_entry.is_none());
+    }
+
+    #[test]
+    fn a_newline_commit_submits_the_input_box() {
+        let mut app = app();
+        open_input_box(&mut app, true);
+        app.on_ime_commit("ab".into());
+        assert_eq!(app.host().text_entry.as_ref().unwrap().text(), "ab");
+        app.on_ime_commit("c\n".into());
+        assert!(app.host().text_entry.is_none(), "typed and submitted");
+
+        // A bare Enter commit submits what was typed without adding a line.
+        open_input_box(&mut app, true);
+        app.on_ime_commit("ab".into());
+        app.on_ime_commit("\r\n".into());
+        assert!(app.host().text_entry.is_none());
+    }
+
+    #[test]
+    fn back_submits_an_input_box_that_cannot_be_cancelled() {
+        let mut app = app();
+        open_input_box(&mut app, false);
+        app.on_key(&back(), None, ElementState::Pressed, false);
+        assert!(app.host().text_entry.is_none(), "the player is not stuck");
+        assert!(!app.back_held);
     }
 
     #[test]
