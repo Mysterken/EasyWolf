@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use wolf_core::event::UNKNOWN_MAP_ID;
+use wolf_core::follower::FOLLOWER_COUNT;
 use wolf_core::interpreter::TRANSFER_TARGET_HERO;
 use wolf_core::map_edit::TileGrid;
 use wolf_core::picture::{Metrics, PictureMetrics, PictureSource};
@@ -155,6 +156,12 @@ pub struct EngineHost {
     /// The party leader's sprite file the player texture was loaded from
     /// (command 270); empty until events set one.
     leader_sprite: String,
+    /// The sprite files of party slots 1..=5 the follower textures were
+    /// loaded from (command 270); empty for an unused slot.
+    follower_sprites: [String; FOLLOWER_COUNT],
+    /// The followers' sheets by party slot - 1; `None` for an unused slot
+    /// or a sprite that could not be loaded.
+    follower_textures: [Option<Texture>; FOLLOWER_COUNT],
     /// Character sheets of the map's events, by page `graphic_name`.
     pub event_textures: HashMap<String, Texture>,
     /// Shadow images by shadow number (`SysDataBase` type 9), empty when
@@ -277,6 +284,8 @@ impl EngineHost {
             tick_count: 0,
             player_texture: loaded.player_texture,
             leader_sprite: String::new(),
+            follower_sprites: Default::default(),
+            follower_textures: Default::default(),
             event_textures: loaded.event_textures,
             shadow_textures: Vec::new(),
             camera: Camera2D::new(loaded.resolution_width, loaded.resolution_height),
@@ -468,6 +477,7 @@ impl EngineHost {
         self.capture_frozen_frame();
         self.load_transition_image();
         self.load_leader_sprite();
+        self.load_follower_sprites();
         for command in self.events.take_unsupported() {
             (self.warn)(&format!("skipped {}", self.describe(&command)));
             self.skipped.push(command);
@@ -705,6 +715,29 @@ impl EngineHost {
         match load_picture_texture(files, leader) {
             Some(texture) => self.player_texture = Some(texture),
             None => (self.warn)(&format!("leader sprite {leader:?} not found")),
+        }
+    }
+
+    /// Loads the sheet of each party follower (slots 1..=5 of command 270)
+    /// whose sprite changed; an empty slot has none.
+    fn load_follower_sprites(&mut self) {
+        for slot in 0..FOLLOWER_COUNT {
+            let sprite = self.events.world.party.sprite(slot + 1);
+            if sprite == self.follower_sprites[slot] {
+                continue;
+            }
+            self.follower_sprites[slot] = sprite.to_owned();
+            self.follower_textures[slot] = None;
+            if sprite.is_empty() {
+                continue;
+            }
+            let Some(files) = self.files.as_deref() else {
+                continue;
+            };
+            match load_picture_texture(files, sprite) {
+                Some(texture) => self.follower_textures[slot] = Some(texture),
+                None => (self.warn)(&format!("follower sprite {sprite:?} not found")),
+            }
         }
     }
 
@@ -1238,6 +1271,28 @@ impl EngineHost {
                     .with_lift_and_shadow(hero.lift(tile_size), shadow),
             );
         }
+        // The followers are drawn while the hero is, among the other
+        // characters by depth, with the hero's shadow image.
+        if hero.opacity > 0 {
+            for (slot, follower) in self.player.followers.iter().enumerate() {
+                if self.events.world.party.sprite(slot + 1).is_empty() {
+                    continue;
+                }
+                let Some(texture) = self.follower_textures[slot].as_ref() else {
+                    continue;
+                };
+                let shadow = self
+                    .shadow_textures
+                    .first()
+                    .and_then(Option::as_ref)
+                    .map(|texture| Shadow { texture, height: 0 });
+                entities.push(
+                    RenderEntity::follower(follower, texture, self.tile_size)
+                        .with_diagonal_sprites(diagonal_sprites)
+                        .with_lift_and_shadow(0, shadow),
+                );
+            }
+        }
         let scene = Scene {
             tilemap: TileMapView {
                 map: &self.map,
@@ -1602,6 +1657,50 @@ mod tests {
         host.load_leader_sprite();
         assert!(host.player_texture.is_none());
         assert_eq!(host.leader_sprite, "");
+    }
+
+    #[test]
+    fn follower_textures_follow_the_party_slots() {
+        let mut host = EngineHost::new(AssetLoader::load_from(None));
+        // Unused slots have no sheet.
+        host.load_follower_sprites();
+        assert!(host.follower_textures.iter().all(Option::is_none));
+        // A slot filled with a sprite the host cannot load warns and keeps
+        // none, without asking again until the slot changes.
+        // (Party position 1 is the leader, 2 the first follower.)
+        host.events.world.party.insert(2, "CharaChip/Friend.png");
+        host.load_follower_sprites();
+        assert_eq!(host.follower_sprites[0], "CharaChip/Friend.png");
+        assert!(host.follower_textures[0].is_none());
+        // A slot taken away is forgotten.
+        host.events.world.party.remove(2);
+        host.load_follower_sprites();
+        assert_eq!(host.follower_sprites[0], "");
+    }
+
+    #[test]
+    fn followers_are_drawn_beside_the_hero_while_it_shows() {
+        let mut host = EngineHost::new(AssetLoader::load_from(None));
+        host.events.world.party.insert(2, "CharaChip/Friend.png");
+        // Borrow the hero's sheet for the follower, one tile off the hero.
+        host.follower_sprites[0] = "CharaChip/Friend.png".to_owned();
+        host.follower_textures[0].clone_from(&host.player_texture);
+        let (x, y) = (host.player.tile_x, host.player.tile_y);
+        host.player.followers[0].warp(x - 1, y, host.player.facing);
+        host.render();
+        let with_follower = host.framebuffer.pixels.clone();
+        host.follower_textures[0] = None;
+        host.render();
+        assert_ne!(host.framebuffer.pixels, with_follower, "follower drawn");
+
+        // A transparent hero takes the party with it.
+        host.follower_textures[0].clone_from(&host.player_texture);
+        host.events.hero.opacity = 0;
+        host.render();
+        let hidden = host.framebuffer.pixels.clone();
+        host.follower_textures[0] = None;
+        host.render();
+        assert_eq!(host.framebuffer.pixels, hidden);
     }
 
     #[test]

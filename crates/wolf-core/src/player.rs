@@ -3,6 +3,7 @@
 use crate::collision::{CollisionWorld, Mover};
 use crate::contact::{HalfPoint, STEP_UNITS, UNITS_PER_TILE};
 use crate::direction::Direction;
+use crate::follower::{FOLLOWER_COUNT, Follower};
 use crate::input::InputSnapshot;
 
 /// Ticks per tile step when walking (at 60 Hz: 7.5 tiles/s).
@@ -63,7 +64,7 @@ fn pixel_axis(
 }
 
 /// Sprite sheet column of the neutral standing pose.
-const NEUTRAL_COLUMN: usize = 1;
+pub(crate) const NEUTRAL_COLUMN: usize = 1;
 /// Walking frames by sprite sheet column: neutral, left foot, neutral, right foot.
 pub(crate) const ANIM_SEQUENCE: [u8; 4] = [1, 0, 1, 2];
 
@@ -109,6 +110,9 @@ pub struct Player {
     /// Ticks elapsed in the current step, `0..step_duration`.
     pub step_progress: u8,
     pub step_duration: u8,
+    /// The party's followers, slots 1..=5: each steps to where the character
+    /// ahead of it stood when the hero starts a step ([`Self::lead_followers`]).
+    pub followers: [Follower; FOLLOWER_COUNT],
     anim_index: usize,
     anim_tick: u8,
 }
@@ -130,6 +134,11 @@ impl Player {
             is_moving: false,
             step_progress: 0,
             step_duration: DEFAULT_WALK_TICKS,
+            followers: std::array::from_fn(|i| {
+                let mut follower = Follower::new(i + 1);
+                follower.warp(tile_x, tile_y, Direction::Down);
+                follower
+            }),
             anim_index: 0,
             anim_tick: 0,
         }
@@ -183,6 +192,28 @@ impl Player {
             at.y.rem_euclid(UNITS_PER_TILE),
         );
         self.target_half = self.half;
+        self.warp_followers_to_leader();
+    }
+
+    /// Command 270 "Warp All Followers to Leader": every follower stands at
+    /// rest on the player's position, facing as it does.
+    pub fn warp_followers_to_leader(&mut self) {
+        let (at, facing) = (self.position(), self.facing);
+        for follower in &mut self.followers {
+            follower.warp_to(at, facing);
+        }
+    }
+
+    /// The hero starts a step from `from`: the first follower steps to
+    /// `from`, each next one to where the one before it stood, all for
+    /// [`Self::step_duration`] ticks (Game.exe).
+    fn lead_followers(&mut self, from: HalfPoint) {
+        let mut ahead = from;
+        for follower in &mut self.followers {
+            let stood = follower.position();
+            follower.start_step(ahead, self.step_duration);
+            ahead = stood;
+        }
     }
 
     fn point(x: i32, y: i32, half: (i32, i32)) -> HalfPoint {
@@ -229,6 +260,10 @@ impl Player {
         self.step_progress = 0;
         self.anim_index = 0;
         self.anim_tick = 0;
+        let (facing, tile) = (self.facing, (self.tile_x, self.tile_y));
+        for follower in &mut self.followers {
+            follower.warp(tile.0, tile.1, facing);
+        }
     }
 
     /// Advances the player by one 60 Hz tick: [`Self::advance_step`], then
@@ -283,6 +318,9 @@ impl Player {
     /// [`Self::advance_step`] with the step taking `frame_step` ticks of
     /// progress at once, Game.exe's `speed × ; the walk animation counts the same.
     pub fn advance_step_by(&mut self, frame_step: u32) -> bool {
+        for follower in &mut self.followers {
+            follower.advance_step_by(frame_step);
+        }
         if !self.is_moving {
             return false;
         }
@@ -328,6 +366,7 @@ impl Player {
         if self.is_moving || !self.step_open(direction, collision) {
             return false;
         }
+        let from = self.position();
         self.set_target(self.step_target(direction));
         self.is_moving = true;
         self.step_progress = 0;
@@ -335,12 +374,16 @@ impl Player {
             None => duration.max(1),
             Some(units) => Self::unit_duration(duration, units),
         };
+        self.lead_followers(from);
         true
     }
 
     /// Restarts the walk cycle at its neutral pose, as on coming to rest;
     /// not while [`Self::walking_pose`] keeps it going.
     pub fn reset_animation(&mut self) {
+        for follower in self.followers.iter_mut().filter(|f| !f.is_moving) {
+            follower.reset_animation();
+        }
         if self.walking_pose {
             return;
         }
@@ -449,6 +492,7 @@ impl Player {
         let Some(step) = candidates.find(|&step| self.step_open(step, collision)) else {
             return;
         };
+        let from = self.position();
         self.set_target(self.step_target(step));
         self.is_moving = true;
         self.step_progress = 0;
@@ -456,6 +500,7 @@ impl Player {
             None => DEFAULT_WALK_TICKS,
             Some(units) => Self::unit_duration(DEFAULT_WALK_TICKS, units),
         };
+        self.lead_followers(from);
     }
 }
 
@@ -1014,5 +1059,181 @@ mod tests {
         player.walking_pose = false;
         player.reset_animation();
         assert_eq!(player.animation_column(), 1);
+    }
+
+    /// The tiles of the five followers.
+    fn follower_tiles(player: &Player) -> Vec<(i32, i32)> {
+        player
+            .followers
+            .iter()
+            .map(|f| (f.tile_x, f.tile_y))
+            .collect()
+    }
+
+    #[test]
+    fn followers_start_stacked_on_the_player() {
+        let player = Player::new(3, 4);
+        assert_eq!(
+            player.followers.iter().map(|f| f.slot).collect::<Vec<_>>(),
+            [1, 2, 3, 4, 5]
+        );
+        assert_eq!(follower_tiles(&player), vec![(3, 4); 5]);
+        assert!(player.followers.iter().all(|f| !f.is_moving));
+    }
+
+    #[test]
+    fn followers_trail_the_player_over_three_steps() {
+        let world = open_grid();
+        let mut player = Player::new(0, 0);
+        let steps = |player: &mut Player| {
+            player.tick(&hold(Direction::Right), &world);
+            ticks(player, IDLE, usize::from(DEFAULT_WALK_TICKS), &world);
+        };
+
+        // The first step: the first follower is told to stand where the hero
+        // stood, which is where it already is, so the stack stays at rest.
+        player.tick(&hold(Direction::Right), &world);
+        assert!(player.followers.iter().all(|f| !f.is_moving));
+        ticks(&mut player, IDLE, usize::from(DEFAULT_WALK_TICKS), &world);
+        assert_eq!(player.tile_x, 1);
+        assert_eq!(follower_tiles(&player), vec![(0, 0); 5]);
+
+        // The second: the first follower steps to the hero's old tile, the
+        // others to where their predecessor stood, so they stay.
+        player.tick(&hold(Direction::Right), &world);
+        assert!(player.followers[0].is_moving);
+        assert_eq!(player.followers[0].facing, Direction::Right);
+        assert!(player.followers[1..].iter().all(|f| !f.is_moving));
+        ticks(&mut player, IDLE, usize::from(DEFAULT_WALK_TICKS), &world);
+        assert_eq!(player.tile_x, 2);
+        assert_eq!(
+            follower_tiles(&player),
+            vec![(1, 0), (0, 0), (0, 0), (0, 0), (0, 0)]
+        );
+
+        // The third: the second follower sets off too.
+        player.tick(&hold(Direction::Right), &world);
+        assert_eq!(
+            player
+                .followers
+                .iter()
+                .map(|f| f.is_moving)
+                .collect::<Vec<_>>(),
+            [true, true, false, false, false]
+        );
+        ticks(&mut player, IDLE, usize::from(DEFAULT_WALK_TICKS), &world);
+        assert_eq!(
+            follower_tiles(&player),
+            vec![(2, 0), (1, 0), (0, 0), (0, 0), (0, 0)]
+        );
+
+        // Three more: the whole party is strung out behind the hero.
+        for _ in 0..3 {
+            steps(&mut player);
+        }
+        assert_eq!(player.tile_x, 6);
+        assert_eq!(
+            follower_tiles(&player),
+            vec![(5, 0), (4, 0), (3, 0), (2, 0), (1, 0)]
+        );
+    }
+
+    #[test]
+    fn followers_step_in_time_with_the_player() {
+        let world = open_grid();
+        let mut player = Player::new(0, 0);
+        for _ in 0..2 {
+            player.tick(&hold(Direction::Right), &world);
+            ticks(&mut player, IDLE, usize::from(DEFAULT_WALK_TICKS), &world);
+        }
+        player.tick(&hold(Direction::Right), &world);
+        let follower = &player.followers[0];
+        assert_eq!(follower.step_duration, player.step_duration);
+        assert_eq!(follower.step_progress, player.step_progress);
+        ticks(&mut player, IDLE, 4, &world);
+        // Half way: one tile behind the hero, 16 px apart at 32 px tiles.
+        let (hero, behind) = (
+            player.render_position(32.0),
+            player.followers[0].render_position(32.0),
+        );
+        assert_eq!(hero.0 - behind.0, 64.0 - 32.0);
+        assert_eq!(player.followers[0].animation_column(), 0);
+    }
+
+    #[test]
+    fn followers_stop_neutral_on_their_tiles() {
+        let world = open_grid();
+        let mut player = Player::new(0, 0);
+        for _ in 0..3 {
+            player.tick(&hold(Direction::Down), &world);
+            ticks(&mut player, IDLE, usize::from(DEFAULT_WALK_TICKS), &world);
+        }
+        player.tick(&IDLE, &world);
+        assert!(!player.is_moving);
+        assert!(player.followers.iter().all(|f| !f.is_moving));
+        assert!(player.followers.iter().all(|f| f.animation_column() == 1));
+        assert_eq!(player.followers[0].facing, Direction::Down);
+    }
+
+    #[test]
+    fn a_blocked_step_does_not_move_the_followers() {
+        let world = Grid {
+            walls: vec![(4, 4)],
+            ..open_grid()
+        };
+        let mut player = Player::new(3, 4);
+        ticks(&mut player, hold(Direction::Right), 5, &world);
+        assert!(player.followers.iter().all(|f| !f.is_moving));
+        assert_eq!(follower_tiles(&player), vec![(3, 4); 5]);
+    }
+
+    #[test]
+    fn warping_stacks_the_followers_on_the_player() {
+        let world = open_grid();
+        let mut player = Player::new(0, 0);
+        for _ in 0..4 {
+            player.tick(&hold(Direction::Right), &world);
+            ticks(&mut player, IDLE, usize::from(DEFAULT_WALK_TICKS), &world);
+        }
+        assert_ne!(follower_tiles(&player), vec![(4, 0); 5]);
+
+        player.facing = Direction::Up;
+        player.warp(7, 2);
+        assert_eq!(follower_tiles(&player), vec![(7, 2); 5]);
+        assert!(
+            player
+                .followers
+                .iter()
+                .all(|f| !f.is_moving && f.facing == Direction::Up)
+        );
+
+        player.warp_to(HalfPoint { x: 11, y: 5 });
+        for follower in &player.followers {
+            assert_eq!(follower.position(), HalfPoint { x: 11, y: 5 });
+        }
+
+        // After a warp they unfold behind the hero again.
+        player.tick(&hold(Direction::Left), &world);
+        ticks(&mut player, IDLE, usize::from(DEFAULT_WALK_TICKS), &world);
+        player.tick(&hold(Direction::Left), &world);
+        assert!(player.followers[0].is_moving);
+        assert!(player.followers[1..].iter().all(|f| !f.is_moving));
+    }
+
+    #[test]
+    fn warp_followers_to_leader_leaves_the_player_alone() {
+        let world = open_grid();
+        let mut player = Player::new(0, 0);
+        for _ in 0..3 {
+            player.tick(&hold(Direction::Right), &world);
+            ticks(&mut player, IDLE, usize::from(DEFAULT_WALK_TICKS), &world);
+        }
+        player.tick(&hold(Direction::Down), &world);
+        assert!(player.is_moving && player.followers[0].is_moving);
+        player.warp_followers_to_leader();
+        assert!(player.is_moving, "the leader's step goes on");
+        assert_eq!(follower_tiles(&player), vec![(3, 0); 5]);
+        assert!(player.followers.iter().all(|f| !f.is_moving));
+        assert!(player.followers.iter().all(|f| f.facing == Direction::Down));
     }
 }
