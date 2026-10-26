@@ -618,14 +618,11 @@ fn set_key(input: &mut InputSnapshot, key: &str, held: bool) -> Step {
 /// has released that the game still sees down, with the ticks left.
 ///
 /// A `key_up` reaches the game `release_latency` ticks late. That is a property of a script's
-/// native evidence, not a game rule (the menu repeat and walking share one input function): native
-/// a Wolf game's save menu, `mayoroba_load_z` `z6_down`, held `down` 354, 362 and 362 ms (15.9 to 16.3
-/// ticks at the measured 45 updates a second) and the cursor moved twice in every run, the second
-/// move 16 ticks after the first. The direction repeat fires `first` = 16 updates after the press
-/// (the counter is 0 on the press frame, confirmed in `Game.exe`), which a key seen down for 16 ticks
-/// cannot reach; seen for 17 it can. Native v3 walking (`v3_load` `04_hero_moved`) matches without
-/// it. A script sets `release_latency_ticks` where its evidence needs it (default 0). A `tap`
-/// keeps its plain hold (see [`Keys::tap_up`]).
+/// native evidence, not a game rule (the menu repeat and walking share one input function). No
+/// script sets it now: a Wolf game's load scripts did, to reach a repeat after 16 ticks from a 354 ms
+/// hold, but the save they load holds a key repeat of 14 and 8 (system variables 15 and 16), which
+/// the hold reaches, and the goldens score the same with 0 and 1. A `tap` keeps its plain hold
+/// (see [`Keys::tap_up`]).
 #[derive(Default)]
 struct Keys {
     input: InputSnapshot,
@@ -4637,7 +4634,7 @@ mod tests {
                 .unwrap();
         assert_eq!(sample.ups_milli, sample_load.ups_milli);
         let mayoroba = save_golden_script(&save("mayoroba"), &scripts).unwrap();
-        assert_eq!(mayoroba.release_latency_ticks, 1);
+        assert_eq!(mayoroba.release_latency_ticks, 0);
         assert_eq!(mayoroba.steps[0], Op::Wait(9000));
         // A folder no script knows runs on the defaults.
         let other = save_golden_script(&save("unscripted"), &scripts).unwrap();
