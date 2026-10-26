@@ -345,7 +345,9 @@ fn family_key(name: &str) -> String {
         })
         .filter(|c| !c.is_whitespace() && *c != '\u{3000}')
         .collect();
-    let lower = narrowed.to_lowercase();
+    // `@Name` is the vertical writing version of `Name`, the same font file
+    // (the full-width `＠` is narrowed above).
+    let lower = narrowed.trim_start_matches('@').to_lowercase();
     for (japanese, own) in FAMILY_ALIASES {
         if lower == japanese.to_lowercase() {
             return own.split_whitespace().collect();
@@ -389,6 +391,25 @@ pub struct FontAssignment {
     pub family: String,
 }
 
+/// The weight `slot` asks of the family `name`: the primary font's own, and
+/// the sub-fonts' what their names say, "Arial Black" being the heaviest.
+fn slot_target_weight(slot: usize, name: &str, primary: fontdb::Weight) -> fontdb::Weight {
+    if slot == 0 {
+        return primary;
+    }
+    let key = family_key(name);
+    if key.contains("black") || key.contains("heavy") {
+        fontdb::Weight::BLACK
+    } else if key.contains("semibold") {
+        // Checked before "bold", which it contains.
+        fontdb::Weight::SEMIBOLD
+    } else if key.contains("bold") {
+        fontdb::Weight::BOLD
+    } else {
+        fontdb::Weight::NORMAL
+    }
+}
+
 /// The face `name` gets in `slot`, as `assign_fonts` finds it: the family in
 /// the weight the slot takes, else its Windows alias, else (the primary font)
 /// a stand-in family. `libraries` are searched in order.
@@ -398,48 +419,60 @@ fn find_slot_face(slot: usize, name: &str, libraries: &[&FontLibrary]) -> Option
 
 /// [`find_slot_face`] with `primary` as the weight the primary font takes
 /// (system variable 125 times 100, the engine's constant being
-/// [`DEFAULT_UI_FONT_WEIGHT`]); the sub-fonts stay regular.
+/// [`DEFAULT_UI_FONT_WEIGHT`]); a sub-font takes the weight its name says
+/// ([`slot_target_weight`]).
 fn find_slot_face_weighted(
     slot: usize,
     name: &str,
     libraries: &[&FontLibrary],
     primary: fontdb::Weight,
 ) -> Option<FontFace> {
-    let weight = if slot == 0 {
-        primary
-    } else {
-        fontdb::Weight::NORMAL
-    };
-    let find = |family: &str| {
+    let name = name.trim();
+    // An unnamed sub-font is none; an unnamed primary font is a stand-in.
+    if name.is_empty() && slot != 0 {
+        return None;
+    }
+    let weight = slot_target_weight(slot, name, primary);
+    let find = |family: &str, weight: fontdb::Weight| {
         libraries
             .iter()
             .find_map(|library| library.find_with_weight(family, weight))
     };
-    let found = match name.trim() {
-        "" => None,
-        name => find(name).or_else(|| {
-            let key = family_key(name);
-            // Arial Black is Arial in its heaviest weight.
-            let heavy = key == "arialblack";
-            WINDOWS_SANS
-                .contains(&key.as_str())
-                .then(|| {
-                    SANS_ALIASES.iter().find_map(|family| {
-                        if heavy {
-                            libraries.iter().find_map(|l| l.find_heavy(family))
-                        } else {
-                            find(family)
-                        }
-                    })
-                })
+    find(name, weight)
+        .or_else(|| {
+            // "Segoe UI Bold" is Segoe UI's Bold face, and Arial Black is
+            // Arial in its heaviest weight.
+            let (base, weight) = style_suffix(name).unwrap_or((name, weight));
+            (base != name)
+                .then(|| find(base, weight))
                 .flatten()
-        }),
-    };
-    found.or_else(|| {
-        (slot == 0)
-            .then(|| PRIMARY_FALLBACKS.iter().find_map(|family| find(family)))
-            .flatten()
-    })
+                .or_else(|| {
+                    WINDOWS_SANS
+                        .contains(&family_key(base).as_str())
+                        .then(|| SANS_ALIASES.iter().find_map(|family| find(family, weight)))
+                        .flatten()
+                })
+        })
+        .or_else(|| {
+            PRIMARY_FALLBACKS
+                .iter()
+                .find_map(|family| find(family, weight))
+        })
+}
+
+/// The base family and the weight of a name that ends in a style, such as
+/// "Segoe UI Bold".
+fn style_suffix(name: &str) -> Option<(&str, fontdb::Weight)> {
+    const STYLES: [(&str, fontdb::Weight); 4] = [
+        ("semibold", fontdb::Weight::SEMIBOLD),
+        ("bold", fontdb::Weight::BOLD),
+        ("black", fontdb::Weight::BLACK),
+        ("heavy", fontdb::Weight::BLACK),
+    ];
+    let lower = name.to_ascii_lowercase();
+    let (style, weight) = STYLES.iter().find(|(style, _)| lower.ends_with(style))?;
+    let base = name[..name.len() - style.len()].trim_end_matches([' ', '\u{3000}', '-', '_']);
+    (!base.is_empty()).then_some((base, *weight))
 }
 
 /// The face the primary font would get for `name` at `weight`, the
@@ -517,12 +550,32 @@ mod tests {
     use super::*;
     use crate::files::MemoryFiles;
     use pretty_assertions::assert_eq;
-    use wolf_render::test_font::{TestGlyph, synthetic_font, synthetic_font_with};
+    use wolf_render::test_font::{
+        TEST_GLYPHS, TestGlyph, synthetic_font, synthetic_font_with, synthetic_font_with_tables,
+    };
 
     fn library(families: &[&str]) -> FontLibrary {
         let mut library = FontLibrary::new();
         for family in families {
             library.add_font_data(synthetic_font(family));
+        }
+        library
+    }
+
+    /// A font of `family` whose OS/2 table gives it `weight`.
+    fn weighted_font(family: &str, weight: u16) -> Vec<u8> {
+        let mut os2 = vec![0u8; 78];
+        os2[4..6].copy_from_slice(&weight.to_be_bytes());
+        synthetic_font_with_tables(family, &TEST_GLYPHS, 800, vec![(*b"OS/2", os2)])
+    }
+
+    /// A library holding `family` in each of `weights`.
+    fn weighted_library(faces: &[(&str, &[u16])]) -> FontLibrary {
+        let mut library = FontLibrary::new();
+        for (family, weights) in faces {
+            for weight in *weights {
+                library.add_font_data(weighted_font(family, *weight));
+            }
         }
         library
     }
@@ -755,13 +808,121 @@ mod tests {
             &FontLibrary::new(),
             Some(&system),
         );
-        // Japanese-capable families come first; a missing sub-font stays
-        // empty and draws as the primary.
-        assert_eq!(engine.loaded_slots(), [0]);
+        // Japanese-capable families come first; a missing sub-font takes
+        // the same stand-in rather than staying empty.
+        assert_eq!(engine.loaded_slots(), [0, 1]);
         assert_eq!(engine.font_name(0), Some("Noto Sans CJK JP"));
+        assert_eq!(engine.font_name(1), Some("Noto Sans CJK JP"));
         // (The synthetic DejaVu Sans has no `✔`, so it is also the symbol
         // fallback; the real one has it.)
-        assert_eq!(assigned.iter().filter(|a| a.slot.is_some()).count(), 1);
+        assert_eq!(assigned.iter().filter(|a| a.slot.is_some()).count(), 2);
+    }
+
+    #[test]
+    fn sub_font_target_weights_follow_the_family_name() {
+        let primary = DEFAULT_UI_FONT_WEIGHT;
+        let weight = |slot, name| slot_target_weight(slot, name, primary);
+        assert_eq!(weight(0, "Arial Black"), primary);
+        assert_eq!(weight(1, "Arial Black"), fontdb::Weight::BLACK);
+        assert_eq!(weight(2, "Segoe UI Heavy"), fontdb::Weight::BLACK);
+        assert_eq!(weight(3, "Segoe UI Bold"), fontdb::Weight::BOLD);
+        assert_eq!(weight(1, "Segoe UI Semibold"), fontdb::Weight::SEMIBOLD);
+        assert_eq!(weight(1, "Meiryo"), fontdb::Weight::NORMAL);
+        assert_eq!(weight(2, ""), fontdb::Weight::NORMAL);
+    }
+
+    #[test]
+    fn sub_font_arial_black_resolves_heavy_weight_when_aliasing_or_falling_back() {
+        // Aliased to a sans family: its heaviest face, not the Regular one.
+        let sans = weighted_library(&[("Liberation Sans", &[400, 700])]);
+        let face = find_slot_face(1, "Arial Black", &[&sans]).unwrap();
+        assert_eq!(
+            (face.family.as_str(), face.weight),
+            ("Liberation Sans", 700)
+        );
+        // Falling back to a primary stand-in: its Black face when it has one.
+        let cjk = weighted_library(&[("Noto Sans CJK JP", &[400, 700, 900])]);
+        let face = find_slot_face(1, "Arial Black", &[&cjk]).unwrap();
+        assert_eq!(
+            (face.family.as_str(), face.weight),
+            ("Noto Sans CJK JP", 900)
+        );
+        let mut engine = FontEngine::new();
+        assign_fonts(
+            &mut engine,
+            &names(["Segoe UI", "Arial Black", "", ""]),
+            &FontLibrary::new(),
+            Some(&cjk),
+        );
+        assert_eq!(engine.loaded_slots(), [0, 1]);
+        // The primary font stays at its own weight.
+        let primary = find_slot_face(0, "Segoe UI", &[&cjk]).unwrap();
+        assert_eq!(primary.weight, 400);
+    }
+
+    #[test]
+    fn style_suffixes_in_a_family_name_select_that_weight_of_the_base_family() {
+        let segoe = weighted_library(&[("Segoe UI", &[400, 600, 700])]);
+        let weight = |slot, name| find_slot_face(slot, name, &[&segoe]).unwrap().weight;
+        assert_eq!(weight(1, "Segoe UI Bold"), 700);
+        assert_eq!(weight(1, "Segoe UI Semibold"), 600);
+        assert_eq!(weight(0, "Segoe UI Bold"), 700);
+        assert_eq!(weight(1, "Segoe UI"), 400);
+        // A missing base family still aliases at the suffix's weight.
+        let liberation = weighted_library(&[("Liberation Sans", &[400, 700])]);
+        let face = find_slot_face(1, "Segoe UI Bold", &[&liberation]).unwrap();
+        assert_eq!(
+            (face.family.as_str(), face.weight),
+            ("Liberation Sans", 700)
+        );
+    }
+
+    #[test]
+    fn vertical_at_prefix_in_font_family_is_stripped_to_match_base_family() {
+        let library = library(&["MS Mincho"]);
+        assert_eq!(library.find("@ＭＳ 明朝").unwrap().family, "MS Mincho");
+        assert_eq!(library.find("＠ＭＳ 明朝").unwrap().family, "MS Mincho");
+        assert_eq!(library.find("@MS Mincho").unwrap().family, "MS Mincho");
+        assert_eq!(library.find("@"), None);
+        let found = find_slot_face(2, "@ＭＳ 明朝", &[&library]).unwrap();
+        assert_eq!(found.family, "MS Mincho");
+    }
+
+    #[test]
+    fn empty_sub_font_slots_remain_unassigned() {
+        let system = library(&["Noto Sans CJK JP"]);
+        let mut engine = FontEngine::new();
+        assign_fonts(
+            &mut engine,
+            &names(["Segoe UI", "", "", " "]),
+            &FontLibrary::new(),
+            Some(&system),
+        );
+        assert_eq!(engine.loaded_slots(), [0]);
+        for slot in 1..FONT_SLOTS {
+            assert_eq!(find_slot_face(slot, "", &[&system]), None);
+        }
+        assert_eq!(find_slot_face(3, " ", &[&system]), None);
+    }
+
+    #[test]
+    fn named_sub_font_missing_from_host_falls_back_to_primary_fallbacks() {
+        let system = library(&["Noto Sans CJK JP"]);
+        let mut engine = FontEngine::new();
+        assign_fonts(
+            &mut engine,
+            &names(["Segoe UI", "", "onryou", "Meiryo"]),
+            &FontLibrary::new(),
+            Some(&system),
+        );
+        assert_eq!(engine.loaded_slots(), [0, 2, 3]);
+        assert_eq!(engine.font_name(2), Some("Noto Sans CJK JP"));
+        // A bold sub-font takes the stand-in's bold face.
+        let cjk = weighted_library(&[("Noto Sans CJK JP", &[400, 700])]);
+        let face = find_slot_face(2, "onryou Bold", &[&cjk]).unwrap();
+        assert_eq!(face.weight, 700);
+        // Nothing to stand in: the slot stays empty.
+        assert_eq!(find_slot_face(2, "onryou", &[&FontLibrary::new()]), None);
     }
 
     #[test]
