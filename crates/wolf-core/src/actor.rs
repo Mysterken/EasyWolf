@@ -534,6 +534,7 @@ impl EventActor {
             }
             self.options = page.flags;
             self.animation_frequency = page.animation_frequency();
+            self.body.animation_frequency = self.animation_frequency;
             self.move_speed = page.move_speed();
             self.move_frequency = page.move_frequency();
             self.opacity = page.opacity;
@@ -837,11 +838,8 @@ impl EventActor {
         host: &mut impl RouteHost,
     ) {
         let step = context.frame_step.max(1);
-        if self.body.is_moving {
-            if !self.body.advance_step_by(step) {
-                return;
-            }
-            self.body.reset_animation();
+        if self.body.is_moving && !self.body.advance_step_by(step) {
+            return;
         }
         if self.jump > 0 {
             self.jump = self.jump.saturating_sub(step);
@@ -866,13 +864,17 @@ impl EventActor {
             self.jump = self.jump.saturating_sub(step);
         } else if self.body.is_moving {
             if self.body.advance_step_by(step) {
-                self.body.reset_animation();
                 self.idle_frames = self.idle_frames.saturating_add(idle);
             } else {
                 self.idle_frames = 0;
             }
         } else {
             self.idle_frames = self.idle_frames.saturating_add(idle);
+            // The walk cycle runs on across the steps of a route and is
+            // back at neutral once the character has rested.
+            if !self.has_option(page_options::IDLE_ANIMATION) && self.idle_frames > 1 {
+                self.body.reset_animation();
+            }
             self.update_idle_animation(step);
         }
     }
@@ -1233,6 +1235,7 @@ impl EventActor {
             }
             route::SET_ANIMATION_FREQUENCY => {
                 self.animation_frequency = level(arg(0));
+                self.body.animation_frequency = self.animation_frequency;
                 Outcome::Next
             }
             route::OPTION_FIRST..=route::OPTION_LAST => {
@@ -2259,6 +2262,58 @@ mod tests {
         assert_eq!(columns[250], 2, "first step is pattern 2");
         assert_eq!(columns[255], 2, "held for one more interval");
         assert_eq!(columns[299], 1, "idle animation off again");
+    }
+
+    /// The sheet columns drawn while the actor is stepping, each once per
+    /// run of equal columns.
+    fn walk_columns(actor: &mut EventActor, event: &WolfMapEvent, ticks: usize) -> Vec<usize> {
+        let mut columns = Vec::new();
+        for _ in 0..ticks {
+            run(actor, event, (8, 8), 1);
+            if actor.body.is_moving && columns.last() != Some(&actor.sheet_column()) {
+                columns.push(actor.sheet_column());
+            }
+        }
+        columns
+    }
+
+    #[test]
+    fn walk_animation_runs_on_across_consecutive_steps() {
+        // Move speed 3 is 8 ticks a step; frequency 2 passes its threshold
+        // 10 on the 11th tick of walking, so the cycle only moves on if a
+        // step's arrival leaves it alone.
+        let route = vec![cmd(2, &[]); 6];
+        let (event, mut actor) = walker(1, 1, route, 0);
+        actor.options = page_options::WALK_ANIMATION;
+        actor.animation_frequency = 2;
+        actor.body.animation_frequency = 2;
+        let columns = walk_columns(&mut actor, &event, 48);
+        assert_eq!(columns, [1, 2, 1, 0, 1]);
+        assert!(at(&actor).0 >= 6, "steps run back to back");
+    }
+
+    #[test]
+    fn walk_animation_returns_to_neutral_after_resting_two_frames() {
+        let (event, mut actor) = walker(1, 1, vec![cmd(2, &[]), cmd(2, &[]), cmd(47, &[1000])], 0);
+        actor.options = page_options::WALK_ANIMATION;
+        actor.animation_frequency = 2;
+        actor.body.animation_frequency = 2;
+        // One frame between the steps does not count as walking.
+        let columns = walk_columns(&mut actor, &event, 12);
+        assert_eq!(columns, [1, 2], "right foot after 11 ticks of walking");
+        run(&mut actor, &event, (8, 8), 20);
+        assert!(!actor.body.is_moving);
+        assert_eq!(actor.body.cycle_index, 0);
+        assert_eq!(actor.sheet_column(), 1);
+    }
+
+    #[test]
+    fn a_page_and_its_route_set_the_walk_animation_frequency() {
+        let (event, mut actor) = walker(1, 1, vec![cmd(31, &[5]), cmd(47, &[1000])], 0);
+        assert_eq!(actor.body.animation_frequency, 3, "the page's");
+        run(&mut actor, &event, (8, 8), 1);
+        assert_eq!(actor.animation_frequency, 5);
+        assert_eq!(actor.body.animation_frequency, 5, "the route command's");
     }
 
     /// A [`RouteHost`] whose random values, variables, sounds and sprites

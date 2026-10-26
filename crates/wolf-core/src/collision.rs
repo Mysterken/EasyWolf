@@ -632,19 +632,24 @@ impl<C: CollisionWorld> CollisionWorld for UnitOccupants<'_, C> {
         if !self.world.is_passable(from_x, from_y, direction) {
             return false;
         }
-        // Whole-tile path tests (auto-move) enter the tile a full step
-        // away, as a mover of two units.
-        let (dx, dy) = direction.to_delta();
-        let to = HalfPoint::of_tile(from_x.saturating_add(dx), from_y.saturating_add(dy));
+        // A whole-tile path test (auto-move) is two half-tile steps: the
+        // half position between the tiles, then the tile itself.
+        let from = HalfPoint::of_tile(from_x, from_y);
+        let mid = from.toward_units(direction, 1);
+        let end = from.toward_units(direction, 2);
+        let mover = Mover {
+            units: 1,
+            full_hitbox: false,
+        };
+        !self.in_the_way(mid, mover) && !self.in_the_way(end, mover)
+    }
+
+    fn can_land(&self, x: i32, y: i32) -> bool {
         let mover = Mover {
             units: 2,
             full_hitbox: false,
         };
-        !self.in_the_way(to, mover)
-    }
-
-    fn can_land(&self, x: i32, y: i32) -> bool {
-        self.world.can_land(x, y)
+        self.world.can_land(x, y) && !self.in_the_way(HalfPoint::of_tile(x, y), mover)
     }
 
     fn on_map(&self, x: i32, y: i32) -> bool {
@@ -1327,6 +1332,43 @@ mod tests {
         assert!(npc.is_passable(2, 1, Direction::Right));
         assert!(npc.is_passable(2, 2, Direction::Left));
         assert!(!npc.is_passable(0, 0, Direction::Left));
+    }
+
+    #[test]
+    fn a_whole_tile_path_test_sees_a_character_on_the_half_tile_seam() {
+        let ground = vec![FLOOR; 40];
+        let map = map(8, 5, &[&ground]);
+        let tileset = test_tileset();
+        let open = MapCollision::new(&map, &tileset);
+        // Tile (3, 1) down to (3, 2) passes the half row (6, 3) before it
+        // reaches (6, 4); a character standing on that seam is in the way.
+        let seam = [Occupant {
+            at: at(6, 3),
+            full_hitbox: false,
+            has_graphic: true,
+            is_hero: false,
+        }];
+        let npc = UnitOccupants {
+            world: &open,
+            occupants: &seam,
+            mover_is_hero: false,
+            mover_has_graphic: true,
+        };
+        assert!(!npc.is_passable(3, 1, Direction::Down));
+        // The same character does not hold the tiles it is not near.
+        assert!(npc.is_passable(4, 1, Direction::Down));
+        assert!(npc.is_passable(3, 3, Direction::Down));
+        // Landing on a tile counts the character standing on it, too.
+        let on_tile = [Occupant {
+            at: HalfPoint::of_tile(5, 2),
+            ..seam[0]
+        }];
+        let blocked = UnitOccupants {
+            occupants: &on_tile,
+            ..npc
+        };
+        assert!(!blocked.can_land(5, 2));
+        assert!(blocked.can_land(2, 2));
     }
 
     #[test]
