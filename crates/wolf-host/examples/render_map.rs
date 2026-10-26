@@ -6,7 +6,7 @@
 //!     [--target sample|mf|madfather|v3|mayoroba|v2|v224] [--data-dir DIR]
 //!     [--all] [-o PATH] [--events|--no-events]
 //!     [--layer all|0|1|2|ground|overhead] [--grid] [--collision]
-//!     [--autotile-frame N] [--split]
+//!     [--autotile-frame N] [--split] [--jobs N]
 //! ```
 //!
 //! `<MAP>` is a map ID (`3`) or a file under `MapData/` (`003子供部屋.mps`,
@@ -24,6 +24,10 @@
 //! at most 1024 px on its longer side and `map.json` (layers, autotile frame
 //! counts, panorama, events). Stacking the panorama through the overhead tiles
 //! gives the `_events` export. Title maps keep only their flat export.
+//!
+//! `--all` exports several maps at once (`--jobs N`, default one per core up to 8); each
+//! worker thread opens its own view of the game files, and the progress lines come in
+//! completion order.
 
 // Each example uses part of the PNG helpers.
 #[allow(dead_code)]
@@ -66,6 +70,10 @@ const TITLE_MAPS: [&str; 2] = ["TitleMap", "タイトル"];
 /// not an image file in their data.
 const TITLE_CAPTURE: &str = "renders/actual/01_title_screen.png";
 
+/// The most worker threads `--all` starts unasked: every worker holds a map's images, and the
+/// encoder, not the core count, bounds the gain beyond this.
+const MAX_DEFAULT_JOBS: usize = 8;
+
 const GRID_COLOR: Color = Color::rgba(255, 255, 255, 48);
 const SOLID_COLOR: Color = Color::rgba(255, 0, 0, 72);
 const COUNTER_COLOR: Color = Color::rgba(0, 120, 255, 72);
@@ -107,12 +115,14 @@ struct Options {
     autotile_frame: u32,
     /// Also write each pass as a transparent layer (`layers/<stem>/`).
     split: bool,
+    /// Worker threads for `--all`; `None` picks one per core, up to [`MAX_DEFAULT_JOBS`].
+    jobs: Option<usize>,
 }
 
 fn usage() -> String {
     "usage: render_map [--target sample|mf|madfather|v3|mayoroba|v2|v224] [--data-dir DIR] \
      [--all] [-o PATH] [--events|--no-events] [--layer all|0|1|2|ground|overhead] [--grid] \
-     [--collision] [--autotile-frame N] [--split] <MAP>|--all"
+     [--collision] [--autotile-frame N] [--split] [--jobs N] <MAP>|--all"
         .to_owned()
 }
 
@@ -138,6 +148,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Options, String> {
     let mut collision = false;
     let mut autotile_frame = 0;
     let mut split = false;
+    let mut jobs = None;
     let value = |args: &mut dyn Iterator<Item = String>, flag: &str| {
         args.next().ok_or_else(|| format!("{flag} needs a value"))
     };
@@ -156,6 +167,15 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Options, String> {
             "--grid" => grid = true,
             "--collision" => collision = true,
             "--split" => split = true,
+            "--jobs" => {
+                let text = value(&mut args, &arg)?;
+                jobs = Some(
+                    text.parse::<usize>()
+                        .ok()
+                        .filter(|&count| count > 0)
+                        .ok_or_else(|| format!("bad job count '{text}'"))?,
+                );
+            }
             "--autotile-frame" => {
                 let text = value(&mut args, &arg)?;
                 autotile_frame = text
@@ -202,6 +222,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Options, String> {
         collision,
         autotile_frame,
         split,
+        jobs,
     })
 }
 
@@ -811,9 +832,98 @@ fn map_paths(files: &dyn GameFiles) -> Vec<String> {
     paths
 }
 
+/// Calls `work(&state, index)` for every index in `0..count` on up to `jobs` threads and
+/// returns the results in index order. Each thread builds its own `state` with `init`, so the
+/// state (an `Rc` of game files, say) never crosses threads.
+fn for_each_index<S, R: Send>(
+    count: usize,
+    jobs: usize,
+    init: impl Fn() -> S + Sync,
+    work: impl Fn(&S, usize) -> R + Sync,
+) -> Vec<R> {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let worker = || {
+        let state = init();
+        let mut done = Vec::new();
+        loop {
+            let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if index >= count {
+                return done;
+            }
+            done.push((index, work(&state, index)));
+        }
+    };
+    let threads = jobs.clamp(1, count.max(1));
+    let mut done: Vec<(usize, R)> = if threads == 1 {
+        worker()
+    } else {
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..threads).map(|_| scope.spawn(worker)).collect();
+            handles
+                .into_iter()
+                .flat_map(|handle| handle.join().expect("an export worker panicked"))
+                .collect()
+        })
+    };
+    done.sort_unstable_by_key(|(index, _)| *index);
+    done.into_iter().map(|(_, result)| result).collect()
+}
+
+/// Exports the map at `path` (flat, with events, and split) into `folder`; returns the summary
+/// for the progress line.
+fn export_map(
+    options: &Options,
+    files: &dyn GameFiles,
+    game: &LoadedGame,
+    folder: &Path,
+    path: &str,
+) -> Result<String, String> {
+    let stem = Path::new(path)
+        .file_stem()
+        .map_or_else(|| path.to_owned(), |s| s.to_string_lossy().into_owned());
+    let output = folder.join(format!("{stem}.png"));
+    let bytes = files
+        .read(path)
+        .ok_or_else(|| "cannot read the file".to_owned())?;
+    let map = WolfMap::from_bytes(&bytes).map_err(|error| format!("cannot parse: {error:?}"))?;
+    if map.width == 0 || map.height == 0 {
+        // A deleted editor placeholder, not a failure.
+        return Ok("skipped (empty 0x0 map)".to_owned());
+    }
+    let map_id = resolve_map_id(files, path);
+    let title = TitleInfo::new(options, path);
+    // The clean tilemap, then the event layer on top of it when the map has events.
+    let clean = Options {
+        events: false,
+        ..options.clone()
+    };
+    let assets = load_assets(files, &map, game.tile_size);
+    let input = MapInput {
+        map: &map,
+        assets: &assets,
+        id: map_id,
+    };
+    let mut summary = render_map(&clean, files, game, &input, &title, &output)?;
+    if !map.events.is_empty() {
+        let with_events = Options {
+            events: true,
+            ..options.clone()
+        };
+        let events_output = folder.join(format!("{stem}_events.png"));
+        render_map(&with_events, files, game, &input, &title, &events_output)?;
+        summary.push_str(&format!(" (+ {})", events_output.display()));
+    }
+    if options.split && !title.is_map {
+        let layers = folder.join("layers").join(&stem);
+        let split = render_split(options, files, game, &input, &layers)?;
+        summary.push_str(&format!(" (+ {split})"));
+    }
+    Ok(summary)
+}
+
 /// Exports every map in `MapData/` into one folder; empty placeholder maps are
 /// skipped, and maps that fail are reported and make the run fail at the end.
-fn run_all(options: &Options, files: &dyn GameFiles, game: &LoadedGame) -> Result<(), String> {
+fn run_all(options: &Options, files: &dyn GameFiles) -> Result<(), String> {
     let paths = map_paths(files);
     if paths.is_empty() {
         return Err("no .mps files in MapData/".to_owned());
@@ -824,63 +934,37 @@ fn run_all(options: &Options, files: &dyn GameFiles, game: &LoadedGame) -> Resul
         .unwrap_or_else(|| output_folder(options));
     std::fs::create_dir_all(&folder)
         .map_err(|error| format!("cannot create {}: {error}", folder.display()))?;
-    let mut failed = 0;
-    for (index, path) in paths.iter().enumerate() {
-        let stem = Path::new(path)
-            .file_stem()
-            .map_or_else(|| path.clone(), |s| s.to_string_lossy().into_owned());
-        let output = folder.join(format!("{stem}.png"));
-        let progress = format!("[{}/{}] {}", index + 1, paths.len(), output.display());
-        let rendered = files
-            .read(path)
-            .ok_or_else(|| "cannot read the file".to_owned())
-            .and_then(|bytes| {
-                WolfMap::from_bytes(&bytes).map_err(|error| format!("cannot parse: {error:?}"))
-            })
-            .and_then(|map| {
-                if map.width == 0 || map.height == 0 {
-                    // A deleted editor placeholder, not a failure.
-                    return Ok("skipped (empty 0x0 map)".to_owned());
-                }
-                let map_id = resolve_map_id(files, path);
-                let title = TitleInfo::new(options, path);
-                // The clean tilemap, then the event layer on top of it when
-                // the map has events.
-                let clean = Options {
-                    events: false,
-                    ..options.clone()
-                };
-                let assets = load_assets(files, &map, game.tile_size);
-                let input = MapInput {
-                    map: &map,
-                    assets: &assets,
-                    id: map_id,
-                };
-                let mut summary = render_map(&clean, files, game, &input, &title, &output)?;
-                if !map.events.is_empty() {
-                    let with_events = Options {
-                        events: true,
-                        ..options.clone()
-                    };
-                    let events_output = folder.join(format!("{stem}_events.png"));
-                    render_map(&with_events, files, game, &input, &title, &events_output)?;
-                    summary.push_str(&format!(" (+ {})", events_output.display()));
-                }
-                if options.split && !title.is_map {
-                    let layers = folder.join("layers").join(&stem);
-                    let split = render_split(options, files, game, &input, &layers)?;
-                    summary.push_str(&format!(" (+ {split})"));
-                }
-                Ok(summary)
-            });
-        match rendered {
-            Ok(summary) => println!("{progress}: {summary}"),
-            Err(message) => {
-                eprintln!("{progress}: error: {message}");
-                failed += 1;
+    let jobs = options.jobs.unwrap_or_else(|| {
+        std::thread::available_parallelism().map_or(1, |cores| cores.get().min(MAX_DEFAULT_JOBS))
+    });
+    let outcomes = for_each_index(
+        paths.len(),
+        jobs,
+        || {
+            let files = open_dir_files(&options.data_dir);
+            let game = AssetLoader::load_from(Some(files.clone()));
+            (files, game)
+        },
+        |(files, game), index| {
+            let path = &paths[index];
+            let stem = Path::new(path)
+                .file_stem()
+                .map_or_else(|| path.clone(), |s| s.to_string_lossy().into_owned());
+            let progress = format!(
+                "[{}/{}] {}",
+                index + 1,
+                paths.len(),
+                folder.join(format!("{stem}.png")).display()
+            );
+            let outcome = export_map(options, &**files, game, &folder, path);
+            match &outcome {
+                Ok(summary) => println!("{progress}: {summary}"),
+                Err(message) => eprintln!("{progress}: error: {message}"),
             }
-        }
-    }
+            outcome.is_ok()
+        },
+    );
+    let failed = outcomes.iter().filter(|ok| !**ok).count();
     if failed == 0 {
         Ok(())
     } else {
@@ -898,7 +982,7 @@ fn run(options: &Options) -> Result<(), String> {
     let files = open_dir_files(&options.data_dir);
     let game = AssetLoader::load_from(Some(files.clone()));
     let Some(map_arg) = options.map.as_deref().filter(|_| !options.all) else {
-        return run_all(options, &*files, &game);
+        return run_all(options, &*files);
     };
     let (map, map_id) = load_map_arg(&*files, map_arg)?;
     let output = options
@@ -1132,5 +1216,54 @@ mod tests {
         ] {
             assert!(json.contains(part), "{part} not in {json}");
         }
+    }
+
+    #[test]
+    fn workers_handle_every_index_once_and_return_results_in_order() {
+        let seen = std::sync::Mutex::new(Vec::new());
+        let results = for_each_index(
+            20,
+            4,
+            || (),
+            |(), index| {
+                seen.lock().unwrap().push(index);
+                index * 10
+            },
+        );
+        assert_eq!(results, (0..20).map(|i| i * 10).collect::<Vec<_>>());
+        let mut seen = seen.into_inner().unwrap();
+        seen.sort_unstable();
+        assert_eq!(seen, (0..20).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn each_worker_builds_its_own_state_and_never_more_than_the_job_count() {
+        let built = std::sync::atomic::AtomicUsize::new(0);
+        for_each_index(
+            50,
+            3,
+            || built.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
+            |_, _| (),
+        );
+        let built = built.into_inner();
+        assert!((1..=3).contains(&built), "{built} workers");
+        // Fewer items than jobs: no idle worker is built.
+        let built = std::sync::atomic::AtomicUsize::new(0);
+        for_each_index(
+            2,
+            8,
+            || built.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
+            |_, _| (),
+        );
+        assert!(built.into_inner() <= 2);
+    }
+
+    #[test]
+    fn jobs_option_is_parsed_and_zero_is_rejected() {
+        let parse = |args: &[&str]| parse_args(args.iter().map(|a| (*a).to_owned()));
+        assert_eq!(parse(&["--all", "--jobs", "3"]).unwrap().jobs, Some(3));
+        assert_eq!(parse(&["--all"]).unwrap().jobs, None);
+        assert!(parse(&["--all", "--jobs", "0"]).is_err());
+        assert!(parse(&["--all", "--jobs", "x"]).is_err());
     }
 }
