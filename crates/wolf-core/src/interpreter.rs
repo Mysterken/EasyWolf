@@ -3640,7 +3640,7 @@ fn screen_tone_command(command: &EventCommand, scope: &Scope<'_>) -> Option<(boo
 /// - `4`: a party operation, bits 4..8 in the editor's order ("Push Members
 ///   to Front; Erase All Members; Warp All Followers to Leader; ..."): `1`
 ///   erases every slot (CE 80 line 12), `2` warps the followers to the
-///   leader (CE 39; followers are not simulated, so nothing moves), `5` / `6`
+///   leader (CE 39, [`CharacterChange::WarpFollowers`]), `5` / `6`
 ///   make the hero transparent / opaque, `7` / `8` save and load the slots.
 ///
 /// Skipped (false): removing (`0`) and the other member operations (`2`,
@@ -3934,10 +3934,10 @@ fn apply_party_command(
             party.remove_matching(&file);
             true
         }),
-        // Follower operations, which the engine does not simulate: synchro
-        // on / off (3, 4), following on / off (9, 10).
+        // Follower operations the engine does not model: synchro on / off
+        // (3, 4), following on / off (9, 10).
         (4, 3 | 4 | 9 | 10) => true,
-        // Make the party transparent / opaque: the hero's opacity; followers are not simulated.
+        // Make the party transparent / opaque: the hero's opacity, which the followers are drawn with.
         (4, op @ (5 | 6)) => {
             character_changes.push(CharacterChangeRequest {
                 target: RouteTarget::Hero,
@@ -3962,7 +3962,14 @@ fn apply_party_command(
             party.push_to_front();
             true
         }
-        (4, 2) => true,
+        // Warp the followers onto the hero (CE 39).
+        (4, 2) => {
+            character_changes.push(CharacterChangeRequest {
+                target: RouteTarget::Hero,
+                change: CharacterChange::WarpFollowers,
+            });
+            true
+        }
         _ => false,
     }
 }
@@ -6570,6 +6577,28 @@ mod tests {
         assert_eq!(world.party.sprite(1), "CharaChip/Follower.png");
         assert_eq!(world.party.sprite(2), "");
         assert_eq!(interpreter.take_unsupported(), []);
+    }
+
+    #[test]
+    fn party_operation_2_asks_the_hero_to_warp_the_followers() {
+        // CE 39: "Warp All Followers to Leader", header `0x24`.
+        let mut world = EventWorld::default();
+        let mut interpreter = EventInterpreter::new();
+        interpreter.start(SCOPE, &[command(270, &[0x24])]);
+        assert_eq!(
+            interpreter.resume(NONE, &mut world),
+            Some(InterpreterSignal::Completed)
+        );
+        assert_eq!(interpreter.take_unsupported(), []);
+        let changes: Vec<_> = world
+            .character_changes
+            .iter()
+            .map(|request| (request.target, request.change))
+            .collect();
+        assert_eq!(
+            changes,
+            [(RouteTarget::Hero, CharacterChange::WarpFollowers)]
+        );
     }
 
     #[test]

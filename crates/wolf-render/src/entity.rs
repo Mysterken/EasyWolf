@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use wolf_core::actor::EventActor;
-use wolf_core::{CharacterEffects, Player, event_sheet_column};
+use wolf_core::{CharacterEffects, Follower, Player, event_sheet_column};
 use wolf_parsers::map::{WolfEventPage, WolfMapEvent};
 
 use crate::camera::Camera2D;
@@ -74,6 +74,25 @@ impl<'a> RenderEntity<'a> {
                 texture,
                 column: player.animation_column(),
                 facing: player.facing.into(),
+            },
+            opacity: u8::MAX,
+            tint: [0; 3],
+            lift: 0.0,
+            shadow: None,
+            diagonal_sprites: false,
+        }
+    }
+
+    /// A party follower's current frame at its interpolated position.
+    pub fn follower(follower: &Follower, texture: &'a Texture, tile_size: u32) -> Self {
+        let (world_x, world_y) = follower.render_position(tile_size as f32);
+        Self {
+            world_x,
+            world_y,
+            graphic: EntityGraphic::Sheet {
+                texture,
+                column: follower.animation_column(),
+                facing: follower.facing.into(),
             },
             opacity: u8::MAX,
             tint: [0; 3],
@@ -736,6 +755,30 @@ mod tests {
             crate::sprite::facing_frame_rect(72, 128, column, facing, false),
             Some(Rect::new(24, 32, 24, 32))
         );
+    }
+
+    #[test]
+    fn follower_entity_follows_the_follower() {
+        let sheet = solid_sheet(Color::RED);
+        let mut follower = Follower::new(1);
+        follower.warp(2, 5, wolf_core::Direction::Right);
+        let entity = RenderEntity::follower(&follower, &sheet, 16);
+        assert_eq!((entity.world_x, entity.world_y), (32.0, 80.0));
+        assert_eq!(entity.opacity, 255);
+        let EntityGraphic::Sheet { column, facing, .. } = entity.graphic else {
+            panic!("expected a sheet graphic");
+        };
+        assert_eq!((column, facing), (1, SheetFacing::cardinal(2)));
+
+        // Mid-step it is drawn between its tiles, in the walk cycle.
+        follower.start_step(wolf_core::HalfPoint::of_tile(3, 5), 8);
+        follower.advance_step_by(4);
+        let entity = RenderEntity::follower(&follower, &sheet, 16);
+        assert_eq!((entity.world_x, entity.world_y), (40.0, 80.0));
+        let EntityGraphic::Sheet { column, .. } = entity.graphic else {
+            panic!("expected a sheet graphic");
+        };
+        assert_eq!(column, 0);
     }
 
     /// Tiles and sheet cells of the shadow tests.

@@ -10,6 +10,7 @@ pub mod contact;
 pub mod database;
 pub mod direction;
 pub mod event;
+pub mod follower;
 pub mod input;
 pub mod interpreter;
 pub mod key_input;
@@ -56,6 +57,7 @@ pub use contact::{HalfPoint, StepUnit};
 pub use database::{CdbMismatch, Databases, DbCell, DbKind};
 pub use direction::Direction;
 pub use event::{EventRunner, TRIGGER_ACTION_KEY, TRIGGER_PLAYER_TOUCH};
+pub use follower::Follower;
 pub use input::{InputSnapshot, KeyboardKeys, dik_code};
 pub use interpreter::{
     ChoiceCancel, ChoicePrompt, ControlInput, EventInterpreter, EventWorld, InterpreterSignal,

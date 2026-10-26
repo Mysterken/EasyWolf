@@ -99,6 +99,11 @@ pub enum CharacterChange {
     /// Not command 290: the party operations "Make Party Transparent" (0)
     /// and "Make Party Opaque" (255) of command 270 set the hero's opacity.
     Opacity(u8),
+    /// Not command 290: the party operation "Warp All Followers to Leader"
+    /// (4, 2) of command 270 puts the followers on the
+    /// hero's position, at rest (CE 39), see
+    /// [`crate::Player::warp_followers_to_leader`].
+    WarpFollowers,
 }
 
 /// A setting command 290 changed on a character, applied by the

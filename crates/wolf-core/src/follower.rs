@@ -1,0 +1,286 @@
+//! Party followers: the caterpillar of up to five characters trailing the hero
+//! (Game.exe's follower characters).
+//!
+//! A follower never decides where to go. When the hero starts a step, each
+//! follower starts a step of the same length to where the character ahead of
+//! it stood ([`crate::Player`] hands the chain down), so the party unfolds one
+//! tile at a time behind the hero. Followers are non-solid: nothing in the
+//! collision test consults them.
+
+use crate::contact::{HalfPoint, UNITS_PER_TILE};
+use crate::direction::Direction;
+use crate::player::{ANIM_SEQUENCE, NEUTRAL_COLUMN};
+
+/// Followers in a party: slots 1..=5 behind the leader.
+pub const FOLLOWER_COUNT: usize = 5;
+
+/// One party follower, on the same tile grid as the hero.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Follower {
+    /// Party slot, 1..=5.
+    pub slot: usize,
+    /// The tile holding the position.
+    pub tile_x: i32,
+    pub tile_y: i32,
+    /// Destination of the current step; equals the tile position at rest.
+    pub target_x: i32,
+    pub target_y: i32,
+    /// Units (0 or 1) the position lies right of / below the tile.
+    pub half: (i32, i32),
+    /// The same for the step's destination.
+    pub target_half: (i32, i32),
+    pub facing: Direction,
+    pub is_moving: bool,
+    /// Ticks elapsed in the current step, `0..step_duration`.
+    pub step_progress: u8,
+    pub step_duration: u8,
+    pub anim_index: usize,
+    pub anim_tick: u8,
+}
+
+impl Follower {
+    /// A follower of party `slot` at rest on tile `(0, 0)`.
+    pub fn new(slot: usize) -> Self {
+        Self {
+            slot,
+            tile_x: 0,
+            tile_y: 0,
+            target_x: 0,
+            target_y: 0,
+            half: (0, 0),
+            target_half: (0, 0),
+            facing: Direction::Down,
+            is_moving: false,
+            step_progress: 0,
+            step_duration: 0,
+            anim_index: 0,
+            anim_tick: 0,
+        }
+    }
+
+    fn point(x: i32, y: i32, half: (i32, i32)) -> HalfPoint {
+        HalfPoint {
+            x: x.saturating_mul(UNITS_PER_TILE).saturating_add(half.0),
+            y: y.saturating_mul(UNITS_PER_TILE).saturating_add(half.1),
+        }
+    }
+
+    /// The position in half tiles: the tile and the half-tile offset.
+    pub fn position(&self) -> HalfPoint {
+        Self::point(self.tile_x, self.tile_y, self.half)
+    }
+
+    /// Where the step under way leads (the position at rest).
+    pub fn target_position(&self) -> HalfPoint {
+        Self::point(self.target_x, self.target_y, self.target_half)
+    }
+
+    /// Places the follower at rest on tile `(x, y)`, facing `facing`.
+    pub fn warp(&mut self, x: i32, y: i32, facing: Direction) {
+        self.warp_to(HalfPoint::of_tile(x, y), facing);
+    }
+
+    /// Places the follower at rest at `at`, in half tiles, facing `facing`.
+    pub fn warp_to(&mut self, at: HalfPoint, facing: Direction) {
+        self.tile_x = at.x.div_euclid(UNITS_PER_TILE);
+        self.tile_y = at.y.div_euclid(UNITS_PER_TILE);
+        self.half = (
+            at.x.rem_euclid(UNITS_PER_TILE),
+            at.y.rem_euclid(UNITS_PER_TILE),
+        );
+        self.target_x = self.tile_x;
+        self.target_y = self.tile_y;
+        self.target_half = self.half;
+        self.facing = facing;
+        self.is_moving = false;
+        self.step_progress = 0;
+        self.reset_animation();
+    }
+
+    /// Starts a step of `duration` ticks to `to`, facing the way it leads
+    /// (the facing stays when it does not change the position). A step to
+    /// where the follower already stands leaves it at rest.
+    pub fn start_step(&mut self, to: HalfPoint, duration: u8) {
+        let from = self.position();
+        if from == to {
+            return;
+        }
+        if let Some(facing) = Direction::from_delta(to.x - from.x, to.y - from.y) {
+            self.facing = facing;
+        }
+        self.target_x = to.x.div_euclid(UNITS_PER_TILE);
+        self.target_y = to.y.div_euclid(UNITS_PER_TILE);
+        self.target_half = (
+            to.x.rem_euclid(UNITS_PER_TILE),
+            to.y.rem_euclid(UNITS_PER_TILE),
+        );
+        self.is_moving = true;
+        self.step_progress = 0;
+        self.step_duration = duration.max(1);
+    }
+
+    /// Advances a step under way by `frame_step` ticks (a step of 0 acts as
+    /// 1), with its walk animation, like [`crate::Player::advance_step_by`].
+    /// Returns true when the step arrived on its target.
+    pub fn advance_step_by(&mut self, frame_step: u32) -> bool {
+        if !self.is_moving {
+            return false;
+        }
+        let step = u8::try_from(frame_step.max(1)).unwrap_or(u8::MAX);
+        self.step_progress = self.step_progress.saturating_add(step);
+        self.advance_animation(step);
+        if self.step_progress < self.step_duration {
+            return false;
+        }
+        self.tile_x = self.target_x;
+        self.tile_y = self.target_y;
+        self.half = self.target_half;
+        self.is_moving = false;
+        self.step_progress = 0;
+        true
+    }
+
+    /// Two animation frames per step, so a full cycle spans two steps.
+    fn advance_animation(&mut self, step: u8) {
+        self.anim_tick = self.anim_tick.saturating_add(step);
+        if self.anim_tick >= (self.step_duration / 2).max(1) {
+            self.anim_tick = 0;
+            self.anim_index = (self.anim_index + 1) % ANIM_SEQUENCE.len();
+        }
+    }
+
+    /// Restarts the walk cycle at its neutral pose.
+    pub fn reset_animation(&mut self) {
+        self.anim_index = 0;
+        self.anim_tick = 0;
+    }
+
+    /// Sprite sheet column to draw (0: left foot, 1: neutral, 2: right foot).
+    pub fn animation_column(&self) -> usize {
+        if self.is_moving {
+            usize::from(ANIM_SEQUENCE[self.anim_index % ANIM_SEQUENCE.len()])
+        } else {
+            NEUTRAL_COLUMN
+        }
+    }
+
+    /// Pixel position for rendering, interpolated between tiles while moving.
+    pub fn render_position(&self, tile_size: f32) -> (f32, f32) {
+        let unit = tile_size / UNITS_PER_TILE as f32;
+        let at = self.position();
+        let (mut x, mut y) = (at.x as f32, at.y as f32);
+        if self.is_moving && self.step_duration > 0 {
+            let to = self.target_position();
+            let t = f32::from(self.step_progress) / f32::from(self.step_duration);
+            x += (to.x - at.x) as f32 * t;
+            y += (to.y - at.y) as f32 * t;
+        }
+        (x * unit, y * unit)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    fn tile(x: i32, y: i32) -> HalfPoint {
+        HalfPoint::of_tile(x, y)
+    }
+
+    #[test]
+    fn starts_at_rest_and_neutral() {
+        let follower = Follower::new(3);
+        assert_eq!(follower.slot, 3);
+        assert!(!follower.is_moving);
+        assert_eq!(follower.animation_column(), 1);
+        assert_eq!(follower.render_position(16.0), (0.0, 0.0));
+    }
+
+    #[test]
+    fn warp_places_it_at_rest_facing() {
+        let mut follower = Follower::new(1);
+        follower.start_step(tile(1, 0), 8);
+        follower.warp(4, 5, Direction::Up);
+        assert_eq!(follower.position(), tile(4, 5));
+        assert_eq!(follower.target_position(), tile(4, 5));
+        assert_eq!(follower.facing, Direction::Up);
+        assert!(!follower.is_moving);
+
+        follower.warp_to(HalfPoint { x: 7, y: 3 }, Direction::Left);
+        assert_eq!((follower.tile_x, follower.tile_y), (3, 1));
+        assert_eq!(follower.half, (1, 1));
+        assert_eq!(follower.position(), HalfPoint { x: 7, y: 3 });
+    }
+
+    #[test]
+    fn a_step_to_its_own_position_stays_idle() {
+        let mut follower = Follower::new(1);
+        follower.warp(2, 2, Direction::Left);
+        follower.start_step(tile(2, 2), 8);
+        assert!(!follower.is_moving);
+        assert_eq!(follower.facing, Direction::Left);
+    }
+
+    #[test]
+    fn a_step_faces_its_way_and_arrives_after_its_duration() {
+        let mut follower = Follower::new(1);
+        follower.warp(2, 2, Direction::Down);
+        follower.start_step(tile(3, 2), 8);
+        assert!(follower.is_moving);
+        assert_eq!(follower.facing, Direction::Right);
+        assert_eq!(follower.target_position(), tile(3, 2));
+        for _ in 1..8 {
+            assert!(!follower.advance_step_by(1));
+        }
+        assert!(follower.advance_step_by(1));
+        assert_eq!((follower.tile_x, follower.tile_y), (3, 2));
+        assert!(!follower.is_moving);
+        assert_eq!(follower.step_progress, 0);
+        assert!(!follower.advance_step_by(1), "nothing left to advance");
+    }
+
+    #[test]
+    fn steps_advance_by_the_frame_step() {
+        let mut follower = Follower::new(1);
+        follower.start_step(tile(0, 1), 8);
+        assert!(!follower.advance_step_by(0));
+        assert_eq!(follower.step_progress, 1);
+        assert!(!follower.advance_step_by(3));
+        assert!(follower.advance_step_by(4));
+    }
+
+    #[test]
+    fn walking_cycles_the_animation_columns() {
+        let mut follower = Follower::new(1);
+        follower.start_step(tile(4, 0), 8);
+        let mut columns = vec![follower.animation_column()];
+        for _ in 0..4 {
+            follower.advance_step_by(1);
+            columns.push(follower.animation_column());
+        }
+        // A frame holds for half a step (4 ticks): 1 -> 0 afterwards.
+        assert_eq!(columns, [1, 1, 1, 1, 0]);
+
+        follower.warp(0, 0, Direction::Down);
+        assert_eq!(follower.animation_column(), 1);
+        follower.start_step(tile(1, 0), 8);
+        assert_eq!(follower.animation_column(), 1, "the cycle starts over");
+    }
+
+    #[test]
+    fn render_position_interpolates() {
+        let mut follower = Follower::new(1);
+        follower.warp(2, 3, Direction::Down);
+        follower.start_step(tile(3, 3), 8);
+        assert_eq!(follower.render_position(32.0), (64.0, 96.0));
+        follower.advance_step_by(2);
+        assert_eq!(follower.render_position(32.0), (72.0, 96.0));
+        follower.advance_step_by(6);
+        assert_eq!(follower.render_position(32.0), (96.0, 96.0));
+
+        follower.start_step(tile(3, 2), 8);
+        follower.advance_step_by(4);
+        assert_eq!(follower.render_position(32.0), (96.0, 80.0));
+    }
+}

@@ -1818,11 +1818,13 @@ fn change_settings(actor: &mut EventActor, change: CharacterChange) {
     }
 }
 
-/// The body's part of a command 290 change (types 8 and 9).
+/// The body's part of a command 290 change (types 8 and 9) and of the
+/// party operation "Warp All Followers to Leader".
 fn change_body(body: &mut Player, change: CharacterChange) {
     match change {
         CharacterChange::WalkingPose(on) => body.walking_pose = on,
         CharacterChange::Facing(facing) => body.facing = facing,
+        CharacterChange::WarpFollowers => body.warp_followers_to_leader(),
         _ => {}
     }
 }
