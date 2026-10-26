@@ -32,7 +32,7 @@
 use wolf_parsers::map::{WolfEventPage, WolfMapEvent, page_options};
 use wolf_parsers::{MovementRoute, RouteCommand};
 
-use crate::animation::{IDLE_ACCUMULATION, idle_pattern, idle_threshold, next_cycle_index};
+use crate::animation::{IDLE_ACCUMULATION, animation_threshold, idle_pattern, next_cycle_index};
 use crate::character_effect::CharacterEffects;
 use crate::collision::{CollisionWorld, MapCollision, PassThrough};
 use crate::contact::{self, HalfPoint, UNITS_PER_TILE};
@@ -887,7 +887,7 @@ impl EventActor {
             return;
         }
         self.accumulator += IDLE_ACCUMULATION * f64::from(step);
-        if self.accumulator > idle_threshold(self.animation_frequency) {
+        if self.accumulator > animation_threshold(self.animation_frequency) {
             self.cycle_index = next_cycle_index(self.cycle_index);
             self.accumulator = 0.0;
         }
@@ -1302,8 +1302,11 @@ impl EventActor {
                 if here == goal {
                     return Outcome::Done;
                 }
-                let stepped = auto_move_step(context.map, here, goal)
-                    .is_some_and(|direction| self.try_step(direction, true, context));
+                // A refused step does not turn the actor (passes
+                // `turn_first = 0`), and the path goes around the solid
+                // characters in `context.world`.
+                let stepped = auto_move_step(context.world, here, goal)
+                    .is_some_and(|direction| self.try_step(direction, false, context));
                 // Runs until it arrives; only "Skip" drops a stuck one.
                 done(!stepped && skip)
             }
@@ -1533,6 +1536,7 @@ fn toward(from: (i32, i32), to: (i32, i32)) -> Option<Direction> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::collision::{Occupant, UnitOccupants};
     use crate::test_support::{map, test_event, tileset};
     use pretty_assertions::assert_eq;
     use wolf_parsers::WolfMap;
@@ -1709,6 +1713,43 @@ mod tests {
         run(&mut actor, &event, (0, 0), 6 * 8 + 2);
         assert_eq!(at(&actor), (4, 2));
         assert_eq!(actor.body.facing, Direction::Left, "then the next command");
+    }
+
+    #[test]
+    fn a_refused_auto_move_step_does_not_turn() {
+        // The tiles are open, but a character stands in the half-tile step
+        // to the right: Auto Move does not turn first.
+        let (event, mut actor) = walker(1, 1, vec![cmd(60, &[3, 1])], 0);
+        let (m, t) = floor();
+        let tiles = MapCollision::new(&m, &t);
+        let occupants = [Occupant {
+            at: HalfPoint::of_tile(2, 1),
+            full_hitbox: true,
+            has_graphic: true,
+            is_hero: false,
+        }];
+        let world = UnitOccupants {
+            world: &tiles,
+            occupants: &occupants,
+            mover_is_hero: false,
+            mover_has_graphic: true,
+        };
+        let context = RouteContext {
+            map: &tiles,
+            world: &world,
+            leader: (8, 8),
+            hero: HalfPoint::of_tile(8, 8),
+            settings: CharacterSettings::default(),
+            frame_step: 1,
+        };
+        actor.body.step_units = Some(contact::STEP_UNITS);
+        let facing = actor.body.facing;
+        assert_ne!(facing, Direction::Right);
+        for _ in 0..4 {
+            actor.tick(&event.pages[0], &context, &mut DetachedHost, true);
+        }
+        assert_eq!((at(&actor), actor.body.is_moving), ((1, 1), false));
+        assert_eq!(actor.body.facing, facing);
     }
 
     #[test]

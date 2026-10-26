@@ -7,15 +7,16 @@
 //! tile at a time behind the hero. Followers are non-solid: nothing in the
 //! collision test consults them.
 
+use crate::animation::{DEFAULT_STEP_ACCUMULATION, WALK_CYCLE_SEQUENCE, animation_threshold};
 use crate::contact::{HalfPoint, UNITS_PER_TILE};
 use crate::direction::Direction;
-use crate::player::{ANIM_SEQUENCE, NEUTRAL_COLUMN};
+use crate::player::NEUTRAL_COLUMN;
 
 /// Followers in a party: slots 1..=5 behind the leader.
 pub const FOLLOWER_COUNT: usize = 5;
 
 /// One party follower, on the same tile grid as the hero.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Follower {
     /// Party slot, 1..=5.
     pub slot: usize,
@@ -34,8 +35,12 @@ pub struct Follower {
     /// Ticks elapsed in the current step, `0..step_duration`.
     pub step_progress: u8,
     pub step_duration: u8,
-    pub anim_index: usize,
-    pub anim_tick: u8,
+    /// Frame steps counted toward the next walk pattern, as the hero's
+    /// ([`crate::Player::accumulator`]).
+    pub accumulator: f64,
+    pub cycle_index: u8,
+    /// Animation frequency picking the accumulator's threshold; 2, the hero's.
+    pub animation_frequency: u8,
 }
 
 impl Follower {
@@ -53,8 +58,9 @@ impl Follower {
             is_moving: false,
             step_progress: 0,
             step_duration: 0,
-            anim_index: 0,
-            anim_tick: 0,
+            accumulator: 0.0,
+            cycle_index: 0,
+            animation_frequency: 2,
         }
     }
 
@@ -128,7 +134,7 @@ impl Follower {
         }
         let step = u8::try_from(frame_step.max(1)).unwrap_or(u8::MAX);
         self.step_progress = self.step_progress.saturating_add(step);
-        self.advance_animation(step);
+        self.advance_animation(frame_step);
         if self.step_progress < self.step_duration {
             return false;
         }
@@ -140,25 +146,26 @@ impl Follower {
         true
     }
 
-    /// Two animation frames per step, so a full cycle spans two steps.
-    fn advance_animation(&mut self, step: u8) {
-        self.anim_tick = self.anim_tick.saturating_add(step);
-        if self.anim_tick >= (self.step_duration / 2).max(1) {
-            self.anim_tick = 0;
-            self.anim_index = (self.anim_index + 1) % ANIM_SEQUENCE.len();
+    /// Counts `frame_step` toward the next walk pattern, as
+    /// [`crate::Player`] does for the hero.
+    fn advance_animation(&mut self, frame_step: u32) {
+        self.accumulator += f64::from(frame_step.max(1)) * DEFAULT_STEP_ACCUMULATION;
+        if self.accumulator > animation_threshold(self.animation_frequency) {
+            self.accumulator = 0.0;
+            self.cycle_index = (self.cycle_index + 1) % 4;
         }
     }
 
     /// Restarts the walk cycle at its neutral pose.
     pub fn reset_animation(&mut self) {
-        self.anim_index = 0;
-        self.anim_tick = 0;
+        self.cycle_index = 0;
+        self.accumulator = 0.0;
     }
 
     /// Sprite sheet column to draw (0: left foot, 1: neutral, 2: right foot).
     pub fn animation_column(&self) -> usize {
         if self.is_moving {
-            usize::from(ANIM_SEQUENCE[self.anim_index % ANIM_SEQUENCE.len()])
+            WALK_CYCLE_SEQUENCE[usize::from(self.cycle_index % 4)]
         } else {
             NEUTRAL_COLUMN
         }
@@ -253,14 +260,20 @@ mod tests {
     #[test]
     fn walking_cycles_the_animation_columns() {
         let mut follower = Follower::new(1);
-        follower.start_step(tile(4, 0), 8);
+        assert_eq!(follower.animation_frequency, 2);
+        follower.start_step(tile(10, 0), 200);
         let mut columns = vec![follower.animation_column()];
-        for _ in 0..4 {
+        for _ in 0..43 {
             follower.advance_step_by(1);
             columns.push(follower.animation_column());
         }
-        // A frame holds for half a step (4 ticks): 1 -> 0 afterwards.
-        assert_eq!(columns, [1, 1, 1, 1, 0]);
+        // The count passes the threshold of 10 on the 11th frame step, so a
+        // pattern lasts 11 ticks: 1 -> 2 -> 1 -> 0, like the hero's.
+        let expected: Vec<usize> = [(1, 11), (2, 11), (1, 11), (0, 11)]
+            .into_iter()
+            .flat_map(|(column, ticks)| vec![column; ticks])
+            .collect();
+        assert_eq!(columns, expected);
 
         follower.warp(0, 0, Direction::Down);
         assert_eq!(follower.animation_column(), 1);

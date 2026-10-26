@@ -771,14 +771,14 @@ mod tests {
         assert_eq!((column, facing), (1, SheetFacing::cardinal(2)));
 
         // Mid-step it is drawn between its tiles, in the walk cycle.
-        follower.start_step(wolf_core::HalfPoint::of_tile(3, 5), 8);
-        follower.advance_step_by(4);
+        follower.start_step(wolf_core::HalfPoint::of_tile(3, 5), 22);
+        follower.advance_step_by(11);
         let entity = RenderEntity::follower(&follower, &sheet, 16);
         assert_eq!((entity.world_x, entity.world_y), (40.0, 80.0));
         let EntityGraphic::Sheet { column, .. } = entity.graphic else {
             panic!("expected a sheet graphic");
         };
-        assert_eq!(column, 0);
+        assert_eq!(column, 2, "the right foot comes first");
     }
 
     /// Tiles and sheet cells of the shadow tests.

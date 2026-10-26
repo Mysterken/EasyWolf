@@ -1,5 +1,6 @@
 //! Player entity: grid movement, sub-tile interpolation, and the walking animation cycle.
 
+use crate::animation::{DEFAULT_STEP_ACCUMULATION, WALK_CYCLE_SEQUENCE, animation_threshold};
 use crate::collision::{CollisionWorld, Mover};
 use crate::contact::{HalfPoint, STEP_UNITS, UNITS_PER_TILE};
 use crate::direction::Direction;
@@ -65,8 +66,9 @@ fn pixel_axis(
 
 /// Sprite sheet column of the neutral standing pose.
 pub(crate) const NEUTRAL_COLUMN: usize = 1;
-/// Walking frames by sprite sheet column: neutral, left foot, neutral, right foot.
-pub(crate) const ANIM_SEQUENCE: [u8; 4] = [1, 0, 1, 2];
+/// The walk animation's frequency: a pattern change
+/// after 11 frame steps.
+const DEFAULT_ANIMATION_FREQUENCY: u8 = 2;
 
 /// The player character on the tile grid.
 ///
@@ -78,7 +80,7 @@ pub(crate) const ANIM_SEQUENCE: [u8; 4] = [1, 0, 1, 2];
 /// half a tile instead: it may stand half a tile right of or below
 /// its tile ([`Self::half`]), steps by that many units, and asks
 /// [`CollisionWorld::is_unit_step_open`] (Game.exe's).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Player {
     /// The tile holding the position (Game.exe's position halved).
     pub tile_x: i32,
@@ -113,8 +115,12 @@ pub struct Player {
     /// The party's followers, slots 1..=5: each steps to where the character
     /// ahead of it stood when the hero starts a step ([`Self::lead_followers`]).
     pub followers: [Follower; FOLLOWER_COUNT],
-    anim_index: usize,
-    anim_tick: u8,
+    /// Frame steps counted toward the next walk pattern.
+    pub accumulator: f64,
+    /// Step of the walk cycle ([`WALK_CYCLE_SEQUENCE`]).
+    pub cycle_index: u8,
+    /// Animation frequency picking the accumulator's threshold.
+    pub animation_frequency: u8,
 }
 
 impl Player {
@@ -139,15 +145,16 @@ impl Player {
                 follower.warp(tile_x, tile_y, Direction::Down);
                 follower
             }),
-            anim_index: 0,
-            anim_tick: 0,
+            accumulator: 0.0,
+            cycle_index: 0,
+            animation_frequency: DEFAULT_ANIMATION_FREQUENCY,
         }
     }
 
     /// Sprite sheet column to draw (0: left foot, 1: neutral, 2: right foot).
     pub fn animation_column(&self) -> usize {
         if self.is_moving || self.walking_pose {
-            usize::from(ANIM_SEQUENCE[self.anim_index % ANIM_SEQUENCE.len()])
+            WALK_CYCLE_SEQUENCE[usize::from(self.cycle_index % 4)]
         } else {
             NEUTRAL_COLUMN
         }
@@ -258,8 +265,8 @@ impl Player {
         self.target_half = (0, 0);
         self.is_moving = false;
         self.step_progress = 0;
-        self.anim_index = 0;
-        self.anim_tick = 0;
+        self.cycle_index = 0;
+        self.accumulator = 0.0;
         let (facing, tile) = (self.facing, (self.tile_x, self.tile_y));
         for follower in &mut self.followers {
             follower.warp(tile.0, tile.1, facing);
@@ -326,7 +333,7 @@ impl Player {
         }
         let step = u8::try_from(frame_step.max(1)).unwrap_or(u8::MAX);
         self.step_progress = self.step_progress.saturating_add(step);
-        self.advance_animation(step);
+        self.advance_animation(frame_step);
         if self.step_progress < self.step_duration {
             return false;
         }
@@ -387,8 +394,8 @@ impl Player {
         if self.walking_pose {
             return;
         }
-        self.anim_index = 0;
-        self.anim_tick = 0;
+        self.cycle_index = 0;
+        self.accumulator = 0.0;
     }
 
     /// One frame of [`Self::walking_pose`] at rest: the walk cycle goes on
@@ -400,7 +407,7 @@ impl Player {
     /// [`Self::tick_walking_pose`] counting `frame_step` animation ticks.
     pub fn tick_walking_pose_by(&mut self, frame_step: u32) {
         if self.walking_pose && !self.is_moving {
-            self.advance_animation(u8::try_from(frame_step.max(1)).unwrap_or(u8::MAX));
+            self.advance_animation(frame_step);
         }
     }
 
@@ -470,12 +477,13 @@ impl Player {
         }
     }
 
-    /// Two animation frames per step, so a full cycle spans two steps.
-    fn advance_animation(&mut self, step: u8) {
-        self.anim_tick = self.anim_tick.saturating_add(step);
-        if self.anim_tick >= (self.step_duration / 2).max(1) {
-            self.anim_tick = 0;
-            self.anim_index = (self.anim_index + 1) % ANIM_SEQUENCE.len();
+    /// Counts `frame_step` toward the next walk pattern: past
+    /// the frequency's threshold the cycle moves on and the count restarts, so at frequency 2 a pattern lasts 11 frame steps.
+    fn advance_animation(&mut self, frame_step: u32) {
+        self.accumulator += f64::from(frame_step.max(1)) * DEFAULT_STEP_ACCUMULATION;
+        if self.accumulator > animation_threshold(self.animation_frequency) {
+            self.accumulator = 0.0;
+            self.cycle_index = (self.cycle_index + 1) % 4;
         }
     }
 
@@ -680,14 +688,19 @@ mod tests {
     fn walking_cycles_animation_columns() {
         let world = open_grid();
         let mut player = Player::new(0, 0);
-        let columns: Vec<usize> = (0..20)
+        assert_eq!(player.animation_frequency, 2);
+        let columns: Vec<usize> = (0..43)
             .map(|_| {
                 player.tick(&hold(Direction::Right), &world);
                 player.animation_column()
             })
             .collect();
-        // Each frame holds for half a step (4 ticks): 1 -> 0 -> 1 -> 2 -> 1.
-        let expected: Vec<usize> = [1, 0, 1, 2, 1].into_iter().flat_map(|c| [c; 4]).collect();
+        // The count passes the threshold of 10 on the 11th frame step, so
+        // each pattern lasts 11 ticks: 1 -> 2 -> 1 -> 0.
+        let expected: Vec<usize> = [(1, 11), (2, 11), (1, 11), (0, 10)]
+            .into_iter()
+            .flat_map(|(column, ticks)| vec![column; ticks])
+            .collect();
         assert_eq!(columns, expected);
 
         // Releasing finishes the current step, then returns to neutral.
@@ -695,11 +708,13 @@ mod tests {
         assert!(!player.is_moving);
         assert_eq!(player.animation_column(), 1);
 
-        // The next walk starts the cycle from the beginning.
+        // The next walk starts the cycle from the beginning, with the right foot.
         player.tick(&hold(Direction::Right), &world);
         assert_eq!(player.animation_column(), 1);
-        ticks(&mut player, hold(Direction::Right), 4, &world);
-        assert_eq!(player.animation_column(), 0);
+        ticks(&mut player, hold(Direction::Right), 10, &world);
+        assert_eq!(player.animation_column(), 1);
+        ticks(&mut player, hold(Direction::Right), 1, &world);
+        assert_eq!(player.animation_column(), 2);
     }
 
     #[test]
@@ -710,13 +725,16 @@ mod tests {
         };
         let mut player = Player::new(0, 0);
         // Step to x = 1; on the arrival tick the chained step hits the wall, with
-        // the cycle at index 2. Without a reset the next walk would start mid-cycle.
+        // the count at 8. Without a reset the next walk would change pattern
+        // after 3 ticks instead of 11.
         ticks(&mut player, hold(Direction::Right), 12, &world);
         assert_eq!((player.tile_x, player.is_moving), (1, false));
         player.tick(&hold(Direction::Down), &world);
         assert_eq!(player.animation_column(), 1);
-        ticks(&mut player, hold(Direction::Down), 4, &world);
-        assert_eq!(player.animation_column(), 0, "cycle restarted");
+        ticks(&mut player, hold(Direction::Down), 10, &world);
+        assert_eq!(player.animation_column(), 1, "no early change");
+        ticks(&mut player, hold(Direction::Down), 1, &world);
+        assert_eq!(player.animation_column(), 2, "cycle restarted: right foot");
     }
 
     #[test]
@@ -1048,7 +1066,7 @@ mod tests {
     fn walking_pose_animates_at_rest() {
         let mut player = Player::new(2, 2);
         player.walking_pose = true;
-        let columns: Vec<usize> = (0..12)
+        let columns: Vec<usize> = (0..44)
             .map(|_| {
                 player.tick_walking_pose();
                 player.reset_animation();
@@ -1157,7 +1175,30 @@ mod tests {
             player.followers[0].render_position(32.0),
         );
         assert_eq!(hero.0 - behind.0, 64.0 - 32.0);
-        assert_eq!(player.followers[0].animation_column(), 0);
+        assert_eq!(
+            player.followers[0].animation_column(),
+            player.animation_column()
+        );
+    }
+
+    #[test]
+    fn followers_walk_the_same_cycle_as_the_player() {
+        let world = open_grid();
+        let mut player = Player::new(0, 0);
+        // The first follower has nowhere to go on the hero's first step; from
+        // its first step on it counts like the hero.
+        let mut columns = Vec::new();
+        for _ in 0..42 {
+            player.tick(&hold(Direction::Right), &world);
+            if player.followers[0].is_moving {
+                columns.push(player.followers[0].animation_column());
+            }
+        }
+        let expected: Vec<usize> = [(1, 11), (2, 11), (1, 11)]
+            .into_iter()
+            .flat_map(|(column, ticks)| vec![column; ticks])
+            .collect();
+        assert_eq!(columns[..33], expected);
     }
 
     #[test]
