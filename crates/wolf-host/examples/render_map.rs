@@ -34,6 +34,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use image::codecs::png::CompressionType;
 use wolf_core::MapCollision;
 use wolf_core::collision::AUTOTILE_ID_BASE;
 use wolf_host::{AssetLoader, GameFiles, LoadedGame, MapAssets, assets, open_dir_files};
@@ -640,9 +641,37 @@ fn map_sidecar(
 }
 
 fn save_frame(fb: &FrameBuffer, path: &Path) -> Result<(), String> {
+    save_frame_with(fb, path, CompressionType::Best)
+}
+
+/// The split export's passes are mostly transparent and many per map: the default level keeps
+/// `render-all-maps` near its old time at a small cost in size.
+fn save_frame_with(
+    fb: &FrameBuffer,
+    path: &Path,
+    compression: CompressionType,
+) -> Result<(), String> {
     let image = image::RgbaImage::from_raw(fb.width, fb.height, fb.to_rgba_bytes())
         .ok_or("framebuffer size does not match its pixels")?;
-    png_out::save_png(path, &image).map_err(|error| format!("cannot write {error}"))
+    png_out::save_png_with(path, &image, compression)
+        .map_err(|error| format!("cannot write {error}"))
+}
+
+/// One map to export: its data, its loaded images and its ID.
+struct MapInput<'a> {
+    map: &'a WolfMap,
+    assets: &'a MapAssets,
+    id: Option<u32>,
+}
+
+/// A map's tileset, autotile and character images, loaded once for all of its exports.
+fn load_assets(files: &dyn GameFiles, map: &WolfMap, tile_size: u32) -> MapAssets {
+    let mut missing = Vec::new();
+    let assets = AssetLoader::load_map_assets(files, map, tile_size, &mut missing);
+    for what in &missing {
+        eprintln!("warning: {what} missing; using a synthetic stand-in");
+    }
+    assets
 }
 
 /// Writes the `--split` export of `map` into `folder`; returns the summary for the progress line.
@@ -650,13 +679,11 @@ fn render_split(
     options: &Options,
     files: &dyn GameFiles,
     game: &LoadedGame,
-    map: &WolfMap,
-    map_id: Option<u32>,
+    input: &MapInput,
     folder: &Path,
 ) -> Result<String, String> {
+    let (map, assets, map_id) = (input.map, input.assets, input.id);
     let tile_size = game.tile_size;
-    let mut missing = Vec::new();
-    let assets = AssetLoader::load_map_assets(files, map, tile_size, &mut missing);
     let (width, height) = (
         map.width.saturating_mul(tile_size),
         map.height.saturating_mul(tile_size),
@@ -668,7 +695,7 @@ fn render_split(
     let panorama_file = panorama.as_ref().map(|(_, _, file)| file.clone());
     let ctx = PassContext::new(
         map,
-        &assets,
+        assets,
         tile_size,
         options.autotile_frame,
         game.system_info.character_settings.diagonal_sprites,
@@ -678,7 +705,11 @@ fn render_split(
     for &pass in &passes {
         let mut fb = transparent(width, height);
         draw_split_pass(&mut fb, pass, &ctx);
-        save_frame(&fb, &folder.join(pass.file_name()))?;
+        save_frame_with(
+            &fb,
+            &folder.join(pass.file_name()),
+            CompressionType::Default,
+        )?;
     }
     let frames = autotile_frame_counts(map, &ctx.view(0));
     for (&layer, &count) in &frames {
@@ -691,7 +722,11 @@ fn render_split(
                 layer,
                 StarFilter::NonStarOnly,
             );
-            save_frame(&fb, &folder.join(format!("layer{layer}_f{frame}.png")))?;
+            save_frame_with(
+                &fb,
+                &folder.join(format!("layer{layer}_f{frame}.png")),
+                CompressionType::Default,
+            )?;
         }
     }
     let mut combined = FrameBuffer::new(width, height);
@@ -715,18 +750,13 @@ fn render_map(
     options: &Options,
     files: &dyn GameFiles,
     game: &LoadedGame,
-    map: &WolfMap,
-    map_id: Option<u32>,
+    input: &MapInput,
     title: &TitleInfo,
     output: &Path,
 ) -> Result<String, String> {
+    let (map, assets, map_id) = (input.map, input.assets, input.id);
     // The tile size and sprite cut are the game's settings, not the map's.
     let tile_size = game.tile_size;
-    let mut missing = Vec::new();
-    let assets = AssetLoader::load_map_assets(files, map, tile_size, &mut missing);
-    for what in &missing {
-        eprintln!("warning: {what} missing; using a synthetic stand-in");
-    }
 
     let full_width = map.width.saturating_mul(tile_size);
     let full_height = map.height.saturating_mul(tile_size);
@@ -742,7 +772,7 @@ fn render_map(
         .map(|(texture, scroll_flag, _)| (texture, scroll_flag));
     let ctx = PassContext::new(
         map,
-        &assets,
+        assets,
         tile_size,
         options.autotile_frame,
         game.system_info.character_settings.diagonal_sprites,
@@ -777,7 +807,7 @@ fn render_map(
         eprintln!("note: drew the game's title graphic");
     }
     if options.collision {
-        draw_collision(&mut fb, map, &assets, tile_size);
+        draw_collision(&mut fb, map, assets, tile_size);
     }
     if options.grid {
         draw_grid(&mut fb, tile_size);
@@ -840,27 +870,25 @@ fn run_all(options: &Options, files: &dyn GameFiles, game: &LoadedGame) -> Resul
                     events: false,
                     ..options.clone()
                 };
-                let mut summary = render_map(&clean, files, game, &map, map_id, &title, &output)?;
+                let assets = load_assets(files, &map, game.tile_size);
+                let input = MapInput {
+                    map: &map,
+                    assets: &assets,
+                    id: map_id,
+                };
+                let mut summary = render_map(&clean, files, game, &input, &title, &output)?;
                 if !map.events.is_empty() {
                     let with_events = Options {
                         events: true,
                         ..options.clone()
                     };
                     let events_output = folder.join(format!("{stem}_events.png"));
-                    render_map(
-                        &with_events,
-                        files,
-                        game,
-                        &map,
-                        map_id,
-                        &title,
-                        &events_output,
-                    )?;
+                    render_map(&with_events, files, game, &input, &title, &events_output)?;
                     summary.push_str(&format!(" (+ {})", events_output.display()));
                 }
                 if options.split && !title.is_map {
                     let layers = folder.join("layers").join(&stem);
-                    let split = render_split(options, files, game, &map, map_id, &layers)?;
+                    let split = render_split(options, files, game, &input, &layers)?;
                     summary.push_str(&format!(" (+ {split})"));
                 }
                 Ok(summary)
@@ -898,7 +926,13 @@ fn run(options: &Options) -> Result<(), String> {
         .clone()
         .unwrap_or_else(|| default_output(options, map_arg));
     let title = TitleInfo::new(options, map_arg);
-    let summary = render_map(options, &*files, &game, &map, map_id, &title, &output)?;
+    let assets = load_assets(&*files, &map, game.tile_size);
+    let input = MapInput {
+        map: &map,
+        assets: &assets,
+        id: map_id,
+    };
+    let summary = render_map(options, &*files, &game, &input, &title, &output)?;
     println!("{}: {summary}", output.display());
     if options.split && !title.is_map {
         let stem = output
@@ -911,7 +945,7 @@ fn run(options: &Options) -> Result<(), String> {
             .join(stem);
         println!(
             "{}",
-            render_split(options, &*files, &game, &map, map_id, &folder)?
+            render_split(options, &*files, &game, &input, &folder)?
         );
     }
     Ok(())
