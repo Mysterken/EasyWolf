@@ -629,7 +629,18 @@ impl<C: CollisionWorld> UnitOccupants<'_, C> {
 
 impl<C: CollisionWorld> CollisionWorld for UnitOccupants<'_, C> {
     fn is_passable(&self, from_x: i32, from_y: i32, direction: Direction) -> bool {
-        self.world.is_passable(from_x, from_y, direction)
+        if !self.world.is_passable(from_x, from_y, direction) {
+            return false;
+        }
+        // Whole-tile path tests (auto-move) enter the tile a full step
+        // away, as a mover of two units.
+        let (dx, dy) = direction.to_delta();
+        let to = HalfPoint::of_tile(from_x.saturating_add(dx), from_y.saturating_add(dy));
+        let mover = Mover {
+            units: 2,
+            full_hitbox: false,
+        };
+        !self.in_the_way(to, mover)
     }
 
     fn can_land(&self, x: i32, y: i32) -> bool {
@@ -1288,6 +1299,34 @@ mod tests {
         assert!(!walker.is_unit_step_open(at(5, 3), Direction::Right, half(false)));
         assert!(!walker.is_unit_step_open(at(5, 2), Direction::Right, half(false)));
         assert!(walker.is_unit_step_open(at(5, 4), Direction::Right, half(false)));
+    }
+
+    #[test]
+    fn a_whole_tile_path_test_sees_the_characters_on_tiles() {
+        let ground = vec![FLOOR; 40];
+        let map = map(8, 5, &[&ground]);
+        let tileset = test_tileset();
+        let open = MapCollision::new(&map, &tileset);
+        let door = [Occupant {
+            at: HalfPoint::of_tile(3, 2),
+            full_hitbox: false,
+            has_graphic: true,
+            is_hero: false,
+        }];
+        let npc = UnitOccupants {
+            world: &open,
+            occupants: &door,
+            mover_is_hero: false,
+            mover_has_graphic: true,
+        };
+        // The tile with the character is not entered, from any side.
+        assert!(!npc.is_passable(2, 2, Direction::Right));
+        assert!(!npc.is_passable(4, 2, Direction::Left));
+        assert!(!npc.is_passable(3, 1, Direction::Down));
+        // Other tiles stay open, and walls still stop the step.
+        assert!(npc.is_passable(2, 1, Direction::Right));
+        assert!(npc.is_passable(2, 2, Direction::Left));
+        assert!(!npc.is_passable(0, 0, Direction::Left));
     }
 
     #[test]

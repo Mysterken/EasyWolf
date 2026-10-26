@@ -112,9 +112,12 @@ pub struct Player {
     /// Ticks elapsed in the current step, `0..step_duration`.
     pub step_progress: u8,
     pub step_duration: u8,
-    /// The party's followers, slots 1..=5: each steps to where the character
-    /// ahead of it stood when the hero starts a step ([`Self::lead_followers`]).
+    /// The party's followers, slots 1..=5: each steps to where the hero
+    /// stood some steps ago when it starts a step ([`Self::lead_followers`]).
     pub followers: [Follower; FOLLOWER_COUNT],
+    /// Where the hero started its latest steps, newest first: the step
+    /// history the followers trail along (Game.exe's).
+    step_history: Vec<HalfPoint>,
     /// Frame steps counted toward the next walk pattern.
     pub accumulator: f64,
     /// Step of the walk cycle ([`WALK_CYCLE_SEQUENCE`]).
@@ -145,6 +148,7 @@ impl Player {
                 follower.warp(tile_x, tile_y, Direction::Down);
                 follower
             }),
+            step_history: vec![HalfPoint::of_tile(tile_x, tile_y)],
             accumulator: 0.0,
             cycle_index: 0,
             animation_frequency: DEFAULT_ANIMATION_FREQUENCY,
@@ -209,17 +213,31 @@ impl Player {
         for follower in &mut self.followers {
             follower.warp_to(at, facing);
         }
+        self.step_history = vec![at];
     }
 
-    /// The hero starts a step from `from`: the first follower steps to
-    /// `from`, each next one to where the one before it stood, all for
-    /// [`Self::step_duration`] ticks (Game.exe).
+    /// Steps of the hero between one follower and the next: a whole tile,
+    /// so 2 steps in half-tile units and 1 in whole-tile movement (the
+    /// spacing multiplies the follower's index by).
+    fn follower_spacing(&self) -> usize {
+        match self.step_units {
+            Some(1) => 2,
+            _ => 1,
+        }
+    }
+
+    /// The hero starts a step from `from`: follower `k` (from 0) steps to
+    /// where the hero started the step `spacing * (k + 1) - 1` steps back,
+    /// all for [`Self::step_duration`] ticks (Game.exe). A party
+    /// longer than the walk so far stays on the oldest position.
     fn lead_followers(&mut self, from: HalfPoint) {
-        let mut ahead = from;
-        for follower in &mut self.followers {
-            let stood = follower.position();
-            follower.start_step(ahead, self.step_duration);
-            ahead = stood;
+        let spacing = self.follower_spacing();
+        self.step_history.insert(0, from);
+        self.step_history.truncate(spacing * FOLLOWER_COUNT);
+        let oldest = self.step_history.len() - 1;
+        for (k, follower) in self.followers.iter_mut().enumerate() {
+            let to = self.step_history[(spacing * (k + 1) - 1).min(oldest)];
+            follower.start_step(to, self.step_duration);
         }
     }
 
@@ -271,6 +289,7 @@ impl Player {
         for follower in &mut self.followers {
             follower.warp(tile.0, tile.1, facing);
         }
+        self.step_history = vec![HalfPoint::of_tile(tile.0, tile.1)];
     }
 
     /// Advances the player by one 60 Hz tick: [`Self::advance_step`], then
@@ -1154,6 +1173,66 @@ mod tests {
             follower_tiles(&player),
             vec![(5, 0), (4, 0), (3, 0), (2, 0), (1, 0)]
         );
+    }
+
+    /// The half-tile `x` of each follower.
+    fn follower_units(player: &Player) -> Vec<i32> {
+        player.followers.iter().map(|f| f.position().x).collect()
+    }
+
+    #[test]
+    fn followers_keep_a_whole_tile_behind_in_half_tile_steps() {
+        let world = open_grid();
+        let mut player = Player::new(0, 0);
+        player.step_units = Some(1);
+        let half_step = |player: &mut Player| {
+            player.tick(&hold(Direction::Right), &world);
+            while player.is_moving {
+                player.advance_step();
+            }
+        };
+
+        // Two half-tile steps: the first follower still has a tile to the
+        // hero, so it stays.
+        half_step(&mut player);
+        half_step(&mut player);
+        assert_eq!(player.position().x, 2);
+        assert_eq!(follower_units(&player), [0; 5]);
+
+        // From then on it trails the hero by two units, and each next one
+        // by two more.
+        half_step(&mut player);
+        assert_eq!(player.position().x, 3);
+        assert_eq!(follower_units(&player), [1, 0, 0, 0, 0]);
+        for _ in 0..9 {
+            half_step(&mut player);
+        }
+        assert_eq!(player.position().x, 12);
+        assert_eq!(follower_units(&player), [10, 8, 6, 4, 2]);
+    }
+
+    #[test]
+    fn warping_the_followers_restarts_their_half_tile_trail() {
+        let world = open_grid();
+        let mut player = Player::new(0, 0);
+        player.step_units = Some(1);
+        for _ in 0..6 {
+            player.tick(&hold(Direction::Right), &world);
+            while player.is_moving {
+                player.advance_step();
+            }
+        }
+        player.warp_followers_to_leader();
+        assert_eq!(follower_units(&player), [6; 5]);
+        for _ in 0..3 {
+            player.tick(&hold(Direction::Right), &world);
+            while player.is_moving {
+                player.advance_step();
+            }
+        }
+        // Not drawn back to where the party walked before the warp.
+        assert_eq!(player.position().x, 9);
+        assert_eq!(follower_units(&player), [7, 6, 6, 6, 6]);
     }
 
     #[test]

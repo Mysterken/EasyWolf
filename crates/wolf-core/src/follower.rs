@@ -2,9 +2,10 @@
 //! (Game.exe's follower characters).
 //!
 //! A follower never decides where to go. When the hero starts a step, each
-//! follower starts a step of the same length to where the character ahead of
-//! it stood ([`crate::Player`] hands the chain down), so the party unfolds one
-//! tile at a time behind the hero. Followers are non-solid: nothing in the
+//! follower starts a step of the same length to a position from the hero's
+//! step history ([`crate::Player`] hands them out), a whole tile behind the
+//! character ahead of it, so the party unfolds one tile at a time behind the
+//! hero. Followers are non-solid: nothing in the
 //! collision test consults them.
 
 use crate::animation::{DEFAULT_STEP_ACCUMULATION, WALK_CYCLE_SEQUENCE, animation_threshold};

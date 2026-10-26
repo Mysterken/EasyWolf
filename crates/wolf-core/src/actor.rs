@@ -1716,9 +1716,10 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_auto_move_step_does_not_turn() {
-        // The tiles are open, but a character stands in the half-tile step
-        // to the right: Auto Move does not turn first.
+    fn auto_move_goes_around_a_character_in_the_way() {
+        // The tiles are open, but a character stands on the tile to the
+        // right: the path search sees it (`UnitOccupants`), so the actor
+        // leaves by another side instead of pushing against it.
         let (event, mut actor) = walker(1, 1, vec![cmd(60, &[3, 1])], 0);
         let (m, t) = floor();
         let tiles = MapCollision::new(&m, &t);
@@ -1743,13 +1744,13 @@ mod tests {
             frame_step: 1,
         };
         actor.body.step_units = Some(contact::STEP_UNITS);
-        let facing = actor.body.facing;
-        assert_ne!(facing, Direction::Right);
+        assert_ne!(actor.body.facing, Direction::Right);
         for _ in 0..4 {
             actor.tick(&event.pages[0], &context, &mut DetachedHost, true);
         }
-        assert_eq!((at(&actor), actor.body.is_moving), ((1, 1), false));
-        assert_eq!(actor.body.facing, facing);
+        assert!(actor.body.is_moving, "a detour is under way");
+        assert_ne!(actor.body.facing, Direction::Right);
+        assert_ne!((actor.body.target_x, actor.body.target_y), (2, 1));
     }
 
     #[test]
