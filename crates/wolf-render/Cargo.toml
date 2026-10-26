@@ -13,6 +13,9 @@ wolf-core = { path = "../wolf-core" }
 wolf-parsers = { path = "../wolf-parsers" }
 # Pure-Rust TrueType/OpenType rasterizer (no FreeType), builds for wasm32.
 fontdue = "0.9"
+# fontdue builds ttf-parser without variable fonts; enabling the feature here
+# (unified by Cargo) lets it outline the CFF2 glyphs of Android's NotoSansCJK.
+ttf-parser = { version = "0.25", features = ["variable-fonts"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 thiserror = "2.0"
 
