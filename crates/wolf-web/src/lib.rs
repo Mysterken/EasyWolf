@@ -39,7 +39,7 @@ use web_sys::{
     CompositionEvent, Document, Event, Gamepad, GamepadButton, GamepadMappingType,
     HtmlCanvasElement, HtmlInputElement, InputEvent, KeyboardEvent, Navigator, Window,
 };
-use wolf_core::{InputSnapshot, SeededRandom};
+use wolf_core::{InputSnapshot, SeededRandom, StepUnit};
 use wolf_host::{AssetLoader, EngineHost, EntryKey, GameFiles, MemoryFiles};
 
 use crate::audio::WebAudio;
@@ -135,8 +135,8 @@ impl WebGame {
         #[allow(clippy::cast_possible_truncation)]
         let seed = js_sys::Date::now() as u64;
         host.events.world.random = SeededRandom::new(seed);
-        if !self.whole_tile_step {
-            host.use_game_step_unit();
+        if self.whole_tile_step {
+            host.events.step_unit = StepUnit::Whole;
         }
         host.set_window_active(document.has_focus().unwrap_or(true));
         host.render();

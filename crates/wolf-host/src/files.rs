@@ -72,6 +72,69 @@ pub fn list_save_folder(root: &Path, dir: &str) -> Vec<wolf_core::save::SaveFile
         .collect()
 }
 
+/// A filesystem-backed game folder: save files (commands 220..222) and the
+/// text files of command 122, both under one root (the game folder, the parent
+/// of `Data`). A name that is absolute, names a drive (`:`) or steps up (`..`)
+/// is refused.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiskGameFolder {
+    root: PathBuf,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl DiskGameFolder {
+    /// The folder at `root`, which saves land inside as `Save/SaveData01.sav`.
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    /// The folder the game reads and writes below.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    fn path(&self, file: &str) -> Option<PathBuf> {
+        let relative = PathBuf::from(file.replace('\\', "/"));
+        let inside = !file.contains(':')
+            && relative
+                .components()
+                .all(|part| matches!(part, std::path::Component::Normal(_)));
+        inside.then(|| self.root.join(relative))
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl wolf_core::SaveFiles for DiskGameFolder {
+    fn read(&self, file: &str) -> Option<Vec<u8>> {
+        std::fs::read(self.path(file)?).ok()
+    }
+
+    fn write(&self, file: &str, bytes: &[u8]) -> bool {
+        let Some(path) = self.path(file) else {
+            return false;
+        };
+        path.parent()
+            .is_none_or(|dir| std::fs::create_dir_all(dir).is_ok())
+            && std::fs::write(path, bytes).is_ok()
+    }
+
+    fn list(&self, dir: &str) -> Vec<wolf_core::save::SaveFileInfo> {
+        list_save_folder(&self.root, dir)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl wolf_core::StringHost for DiskGameFolder {
+    fn read_file(&self, file: &str) -> Option<Vec<u8>> {
+        <Self as wolf_core::SaveFiles>::read(self, file)
+    }
+
+    fn write_file(&self, file: &str, bytes: &[u8]) -> bool {
+        <Self as wolf_core::SaveFiles>::write(self, file, bytes)
+    }
+}
+
 /// The file at `relative` (`/`-separated) inside `root`, found by comparing
 /// each name ignoring case when the exact spelling is missing: the game's
 /// paths come from a case-insensitive Windows disk. `None` when nothing
@@ -743,6 +806,65 @@ mod tests {
         assert!(list_save_folder(&dir, "../Save").is_empty());
         assert!(list_save_folder(&dir, "C:/Save").is_empty());
         assert!(list_save_folder(&dir, "Missing").is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn saves_are_written_under_the_folder_and_read_back() {
+        use wolf_core::SaveFiles;
+        let dir = std::env::temp_dir().join(format!("easywolf-diskgame-{}", std::process::id()));
+        let folder = DiskGameFolder::new(dir.clone());
+        assert_eq!(folder.root(), dir);
+        assert_eq!(SaveFiles::read(&folder, "Save/SaveData01.sav"), None);
+        assert!(SaveFiles::write(&folder, "Save\\SaveData01.sav", b"slot"));
+        assert_eq!(
+            std::fs::read(dir.join("Save/SaveData01.sav")).unwrap(),
+            b"slot"
+        );
+        assert_eq!(
+            SaveFiles::read(&folder, "Save/SaveData01.sav"),
+            Some(b"slot".to_vec())
+        );
+        let listed = SaveFiles::list(&folder, "Save");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].name, "Save/SaveData01.sav");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn names_outside_the_folder_are_refused() {
+        use wolf_core::{SaveFiles, StringHost};
+        let dir = std::env::temp_dir().join(format!("easywolf-diskjail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let folder = DiskGameFolder::new(dir.join("game"));
+        for name in [
+            "../escape.sav",
+            "Save/../../escape.sav",
+            "..\\escape.sav",
+            "/etc/passwd",
+            "C:\\Windows\\win.ini",
+            "C:evil",
+        ] {
+            assert!(!SaveFiles::write(&folder, name, b"x"), "{name}");
+            assert_eq!(SaveFiles::read(&folder, name), None, "{name}");
+            assert!(!folder.write_file(name, b"x"), "{name}");
+            assert_eq!(folder.read_file(name), None, "{name}");
+        }
+        assert!(!dir.join("escape.sav").exists());
+        assert!(!dir.join("game").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn text_files_share_the_folder() {
+        use wolf_core::StringHost;
+        let dir = std::env::temp_dir().join(format!("easywolf-disktext-{}", std::process::id()));
+        let folder = DiskGameFolder::new(dir.clone());
+        assert!(folder.write_file("Data\\note.txt", b"hello"));
+        assert_eq!(folder.read_file("Data/note.txt"), Some(b"hello".to_vec()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

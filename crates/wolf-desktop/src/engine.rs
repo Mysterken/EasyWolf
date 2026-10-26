@@ -4,72 +4,15 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use wolf_core::{SaveFileInfo, SaveFiles, StringHost};
-use wolf_host::{EngineHost, LoadedGame};
-
-/// Command 122's text files, under the game folder (the parent of `Data`;
-/// event paths read `Data/...`). No speech: the speech command leaves its
-/// text.
-struct DesktopFiles {
-    game_dir: PathBuf,
-}
-
-impl DesktopFiles {
-    fn path(&self, file: &str) -> PathBuf {
-        self.game_dir.join(file.replace('\\', "/"))
-    }
-}
-
-/// Save files (commands 220..222) under the game folder: a name that is
-/// absolute, names a drive (`:`) or steps up (`..`) is refused.
-impl SaveFiles for DesktopFiles {
-    fn read(&self, file: &str) -> Option<Vec<u8>> {
-        std::fs::read(self.save_path(file)?).ok()
-    }
-
-    fn write(&self, file: &str, bytes: &[u8]) -> bool {
-        let Some(path) = self.save_path(file) else {
-            return false;
-        };
-        path.parent()
-            .is_none_or(|dir| std::fs::create_dir_all(dir).is_ok())
-            && std::fs::write(path, bytes).is_ok()
-    }
-
-    fn list(&self, dir: &str) -> Vec<SaveFileInfo> {
-        wolf_host::list_save_folder(&self.game_dir, dir)
-    }
-}
-
-impl DesktopFiles {
-    fn save_path(&self, file: &str) -> Option<PathBuf> {
-        let relative = PathBuf::from(file.replace('\\', "/"));
-        let inside = !file.contains(':')
-            && relative
-                .components()
-                .all(|part| matches!(part, std::path::Component::Normal(_)));
-        inside.then(|| self.game_dir.join(relative))
-    }
-}
-
-impl StringHost for DesktopFiles {
-    fn read_file(&self, file: &str) -> Option<Vec<u8>> {
-        std::fs::read(self.path(file)).ok()
-    }
-
-    fn write_file(&self, file: &str, bytes: &[u8]) -> bool {
-        std::fs::write(self.path(file), bytes).is_ok()
-    }
-}
+use wolf_core::StepUnit;
+use wolf_host::{DiskGameFolder, EngineHost, LoadedGame};
 
 /// `loaded`'s runner, keeping saves and text files in the folder around
 /// `data_dir` (the game folder) when there is one.
 pub fn desktop_host(loaded: LoadedGame, data_dir: Option<&Path>) -> EngineHost {
     let mut host = EngineHost::new(loaded);
     if let Some(game_dir) = data_dir.and_then(Path::parent) {
-        host.set_game_folder(Rc::new(DesktopFiles {
-            game_dir: game_dir.to_path_buf(),
-        }));
+        host.set_game_folder(Rc::new(DiskGameFolder::new(game_dir)));
     }
     host
 }
@@ -79,15 +22,15 @@ pub fn desktop_host(loaded: LoadedGame, data_dir: Option<&Path>) -> EngineHost {
 /// before the game's unit became the default.
 pub const WHOLE_TILE_STEP_VAR: &str = "EASYWOLF_WHOLE_TILE_STEP";
 
-/// Moves `host`'s characters in the game's own unit (half tiles when
-/// Game.dat settings byte 8 is not 1) unless `whole_tiles` asks for the
-/// debug override. Returns whether the game's unit is in force.
+/// Keeps `host`'s characters in the game's own unit (half tiles when
+/// Game.dat settings byte 8 is not 1), which [`EngineHost::new`] already
+/// set, unless `whole_tiles` asks for the debug override. Returns whether
+/// the characters move in half tiles.
 pub fn configure_step_unit(host: &mut EngineHost, whole_tiles: bool) -> bool {
     if whole_tiles {
-        return false;
+        host.events.step_unit = StepUnit::Whole;
     }
-    host.use_game_step_unit();
-    true
+    host.events.step_unit == StepUnit::Half
 }
 
 /// The font files (`*.ttf`, `*.otf`, `*.ttc`) directly inside `dir`, with
@@ -131,7 +74,7 @@ mod tests {
     use pretty_assertions::assert_eq;
     use wolf_core::{
         CollisionWorld, DEFAULT_WALK_TICKS, Direction, InlineImage, InputSnapshot, MapCollision,
-        StepUnit,
+        SaveFiles, StepUnit, StringHost,
     };
     use wolf_host::assets::SYNTHETIC_STAR_CELL;
     use wolf_host::engine::TICKS_PER_AUTOTILE_FRAME;
@@ -196,6 +139,8 @@ mod tests {
     #[test]
     fn walls_stop_the_player() {
         let mut host = synthetic_host();
+        // Whole-tile steps: the wall stops the player on a tile boundary.
+        host.events.step_unit = StepUnit::Whole;
         walk(&mut host, Direction::Left, 200);
         host.step();
         assert_eq!(host.player.tile_x, 1, "stopped by the perimeter wall");
@@ -607,6 +552,8 @@ mod tests {
     #[test]
     fn touch_transfer_events_move_the_player() {
         let mut host = fixture_host();
+        // One whole-tile step reaches the transfer event's tile.
+        host.events.step_unit = StepUnit::Whole;
         // The blank project starts at (0, 0); walk up from mid-map.
         host.player.warp(10, 7);
         let (px, py) = (host.player.tile_x, host.player.tile_y);
@@ -1078,6 +1025,9 @@ mod tests {
         let Some(mut host) = sample_host() else {
             return;
         };
+        // The route is pinned in whole-tile steps; half-tile auto-move has
+        // no recorded reference route yet.
+        host.events.step_unit = StepUnit::Whole;
         // The Auto-Move Goblin (event 21) at (32, 17): face left, wait 30,
         // auto-move to (30, 24), wait 30, auto-move back, repeating.
         let goblin = event_index(&host, 21);
@@ -1921,12 +1871,12 @@ mod tests {
     #[test]
     fn sample_game_half_tile_movement_is_the_desktop_default() {
         // the Sample Game's Game.dat settings byte 8 is 0, "0.5
-        // Tile". The bare host moves whole tiles; the desktop's boot path
-        // (`configure_step_unit`, as `main` calls it) moves half tiles.
+        // Tile". The host starts in the game's unit, and the desktop's boot
+        // path (`configure_step_unit`, as `main` calls it) keeps it.
         let Some(mut host) = sample_host() else {
             return;
         };
-        assert_eq!(host.events.step_unit, StepUnit::Whole);
+        assert_eq!(host.events.step_unit, StepUnit::Half);
         assert!(configure_step_unit(&mut host, false));
         assert_eq!(host.events.step_unit, StepUnit::Half);
         settle_boot(&mut host);
@@ -1950,6 +1900,7 @@ mod tests {
         let Some(mut host) = sample_host() else {
             return;
         };
+        assert_eq!(host.events.step_unit, StepUnit::Half);
         assert!(!configure_step_unit(&mut host, true));
         assert_eq!(host.events.step_unit, StepUnit::Whole);
     }
@@ -1962,7 +1913,7 @@ mod tests {
             return;
         };
         assert_eq!(host.events.step_unit, StepUnit::Whole);
-        assert!(configure_step_unit(&mut host, false));
+        assert!(!configure_step_unit(&mut host, false));
         assert_eq!(host.events.step_unit, StepUnit::Whole);
     }
 
@@ -2052,25 +2003,6 @@ mod tests {
         assert_eq!(audio.log().bgm_history.len(), 1);
         host.transfer(3, 7, 27).unwrap();
         assert_eq!(audio.log().bgm_history.len(), 2);
-    }
-
-    #[test]
-    fn save_files_stay_in_the_game_folder() {
-        let dir = std::env::temp_dir().join(format!("easywolf-saves-{}", std::process::id()));
-        let files = DesktopFiles {
-            game_dir: dir.clone(),
-        };
-        assert!(SaveFiles::write(&files, "Save\\SaveData01.sav", b"bytes"));
-        assert_eq!(
-            SaveFiles::read(&files, "Save/SaveData01.sav").as_deref(),
-            Some(&b"bytes"[..])
-        );
-        assert!(dir.join("Save/SaveData01.sav").is_file(), "folder created");
-        for outside in ["../x.sav", "Save/../../x.sav", "/tmp/x.sav", "C:/x.sav"] {
-            assert!(!SaveFiles::write(&files, outside, b"x"), "{outside}");
-            assert_eq!(SaveFiles::read(&files, outside), None, "{outside}");
-        }
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Talks to `SampleMapA` event 14 "Effect Lady" at (19, 23) and picks

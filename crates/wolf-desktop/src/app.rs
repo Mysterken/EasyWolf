@@ -10,12 +10,11 @@ use winit::dpi::{LogicalSize, PhysicalSize};
 use winit::event::{Ime, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::window::{Window, WindowAttributes, WindowId};
-use wolf_host::{EngineHost, EntryKey};
+use wolf_host::{EngineHost, EntryKey, FixedTimestep};
 
 use crate::input_map::InputMap;
 use crate::scaler::scale_framebuffer;
 use crate::text_entry::entry_key;
-use crate::timestep::FixedTimestep;
 use crate::wgpu_presenter::WgpuPresenter;
 
 type Surface = softbuffer::Surface<Arc<Window>, Arc<Window>>;

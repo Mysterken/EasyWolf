@@ -18,14 +18,13 @@ use winit::event::{ElementState, Ime, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowAttributes, WindowId};
-use wolf_host::{EngineHost, EntryKey};
+use wolf_host::{EngineHost, EntryKey, FixedTimestep};
 
 use crate::audio::AudioControl;
 use crate::hud::draw_hud;
 use crate::input::{TouchControl, TouchTracker};
 use crate::scaler::blit_framebuffer;
 use crate::text_entry::entry_key;
-use crate::timestep::FixedTimestep;
 
 type Surface = softbuffer::Surface<Arc<Window>, Arc<Window>>;
 
