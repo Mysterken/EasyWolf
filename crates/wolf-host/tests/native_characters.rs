@@ -13,7 +13,7 @@ use wolf_core::collision::MapCollision;
 use wolf_core::event::active_page_index;
 use wolf_core::native_characters::{LiveEvent, MapEventPages};
 use wolf_core::native_stream::NativeStream;
-use wolf_core::save::{MapTiles, NativeSave};
+use wolf_core::save::{MapTiles, NativeSave, StateLayout};
 use wolf_core::{SaveData, SystemInfo};
 use wolf_host::{AssetLoader, open_dir_files};
 use wolf_parsers::{WolfEncoding, WolfGameDat, WolfTileSetData};
@@ -98,6 +98,10 @@ fn load(game: &str, file: &Path) -> Option<Loaded> {
         .with_encoding(encoding)
         .native_stream()
         .ok()?;
+    // The engine does not rebuild the map record of the `0x7D` layout.
+    if base.layout == StateLayout::MadFather {
+        return None;
+    }
     let mut data = SaveData::from_bytes(&bytes, encoding)?;
     let map = AssetLoader::load_map_by_id(&*files, data.map_id)?;
     let tilesets = WolfTileSetData::from_bytes(

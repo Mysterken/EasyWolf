@@ -11,7 +11,7 @@
 //! ```
 //!
 //! `DIR` defaults to the workspace's `.targets`. `--slots` keeps the `SaveDataNN.sav` slots and
-//! leaves `System.sav` out. Identical streams count once. a v2.x Wolf game (layout `0x7D`) is skipped.
+//! leaves `System.sav` out. Identical streams count once.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
@@ -288,9 +288,7 @@ fn main() -> ExitCode {
             continue;
         };
         let magic = save.header.version_magic;
-        let Some(layout) =
-            StateLayout::from_magic(magic).filter(|layout| layout.has_native_stream())
-        else {
+        let Some(layout) = StateLayout::from_magic(magic) else {
             skipped += 1;
             continue;
         };

@@ -2,8 +2,8 @@
 //! `NativeStream` against every native save under `.targets`
 //! (E.5 steps 1 and 2): parse then write
 //! gives the decoded state back byte for byte, and a `NativeSave` of the
-//! rewritten stream parses back to the same state and tail. a v2.x Wolf game's
-//! layout (`0x7D`) is skipped. Skipped when `.targets` is absent.
+//! rewritten stream parses back to the same state and tail, in every decoded
+//! layout, a v2.x Wolf game's (`0x7D`) among them. Skipped when `.targets` is absent.
 
 use std::path::{Path, PathBuf};
 
@@ -58,9 +58,7 @@ fn every_native_stream_survives_parse_and_write() {
             not_native += 1;
             continue;
         };
-        let Some(layout) = StateLayout::from_magic(save.header.version_magic)
-            .filter(|layout| layout.has_native_stream())
-        else {
+        let Some(layout) = StateLayout::from_magic(save.header.version_magic) else {
             other_layout += 1;
             continue;
         };

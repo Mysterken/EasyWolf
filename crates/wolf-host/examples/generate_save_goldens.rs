@@ -37,9 +37,10 @@
 //!   one Game.exe wrote for the game (its `Save/`, else the catalog's, else a seed folder's), and a
 //!   game without one is warned about.
 //!
-//! A build whose saves the engine does not write natively (a v2.x Wolf game's) is refused, and a map the
-//! engine can only save as its own snapshot (a tileset short of the 31 auto-tile files) is skipped
-//! with its reason. Exits 1 when a checkpoint could not be written or does not read back as asked.
+//! A build whose saves the engine does not write natively (a `Game.dat` whose settings are not a
+//! decoded layout) is refused, and a map the engine can only save as its own snapshot (a tileset
+//! short of the 31 auto-tile files; any map of a v2.x Wolf game's layout `0x7D`, whose map record the
+//! engine does not rebuild) is skipped with its reason. Exits 1 when a checkpoint could not be written or does not read back as asked.
 
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};

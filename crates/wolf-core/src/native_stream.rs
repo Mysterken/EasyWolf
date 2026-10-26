@@ -22,8 +22,8 @@ use wolf_parsers::database::{
 };
 use wolf_parsers::text::{WolfEncoding, WolfString, encode_shift_jis};
 
-use crate::native_fresh_templates::{MAYOROBA_SYSTEM, SAMPLE_SYSTEM, V3_SYSTEM};
-use crate::save::{BgmLevels, MAD_FATHER_MAGIC, StateError, StateLayout};
+use crate::native_fresh_templates::{MAD_FATHER_SYSTEM, MAYOROBA_SYSTEM, SAMPLE_SYSTEM, V3_SYSTEM};
+use crate::save::{BgmLevels, StateError, StateLayout};
 
 /// The hero's character id in the state stream.
 const HERO_ID: i32 = -2;
@@ -81,7 +81,28 @@ pub(crate) mod names {
     pub const INTERPRETER: &str = "page and interpreter words";
     pub const W11C: &str = "+0x11c first word";
     pub const FLAG_D8: &str = "trailing flag +0xd8 … +0xf4";
+
+    // The runs of a `0x7D` character, whose object has other offsets.
+    pub const MF_C4_BE: &str = "+0xc4 +0xbe";
+    pub const MF_W24: &str = "+0x24";
+    pub const MF_W44_46: &str = "+0x44 +0x46";
+    pub const MF_W4A_50_51: &str = "+0x4a +0x50 +0x51";
+    pub const MF_COUNTERS: &str = "+0x56 +0x58 +0x5c +0x5a +0xa8 +0xaa +0xae +0xaf +0xb0";
+    pub const MF_VECTOR_C8: &str = "+0xc8 vector";
+    pub const MF_TAIL: &str = "+0xac +0xad +0x108 … +0x114 +0xb4";
 }
+
+/// The layer count of a `0x7D` map record, which stores the width and the
+/// height only.
+const MAD_FATHER_LAYERS: u32 = 3;
+
+/// The auto-tile chip names of a `0x7D` map record (15 from
+/// version `0x73` on, 7 before).
+const MAD_FATHER_AUTOTILES: usize = 15;
+
+/// The bytes of a `0x7D` picture after its text, the same for
+/// every picture we have.
+const MAD_FATHER_PICTURE_REST: usize = 275;
 
 /// A run of the stream no field of the spec names (yet): its bytes as stored,
 /// counts and lengths of the run included, and the object offsets that name it.
@@ -288,6 +309,51 @@ impl Character {
         }
     }
 
+    /// The hero or a follower of a `0x7D` game that has never been saved: the
+    /// rows [`Self::fresh`] sets, in the shorter record of that build. Every
+    /// run is the value the party has in the owner's `System.sav`, but for
+    /// the erased flag, which that file holds uninitialized memory in.
+    fn fresh_mad_father(id: i32, encoding: WolfEncoding, pattern: [u8; 4]) -> Self {
+        let raw = |name, bytes: &[u8]| Raw {
+            name,
+            bytes: bytes.to_vec(),
+            text: false,
+        };
+        // A move route at rest: the default settings, no commands.
+        const ROUTE: [u8; 10] = [3, 3, 3, 0, 3, 2, 0, 0, 0, 0];
+        // The original is 1 and is 2, the rest of the run zero.
+        const TAIL: [u8; 22] = [
+            1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0,
+        ];
+        Self {
+            id,
+            half_tile: (0, 0),
+            raw_c0_ba: raw(names::MF_C4_BE, &[0; 5]),
+            raw_getters: raw(names::GETTERS, &[]),
+            raw_44: raw(names::MF_W24, &[0xff; 4]),
+            graphic: RawText::from_text("", encoding),
+            raw_48_4a: raw(names::MF_W44_46, &[0xff, 0, 0, 0]),
+            direction: 2,
+            raw_4e_56_57: raw(names::MF_W4A_50_51, &pattern),
+            route_7c: raw(names::ROUTE_7C, &ROUTE),
+            route_90: raw(names::ROUTE_90, &ROUTE),
+            raw_counters: raw(
+                names::MF_COUNTERS,
+                &[0, 0, 3, 0, 6, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0],
+            ),
+            raw_c4: raw(names::MF_VECTOR_C8, &[0; 4]),
+            raw_a8_words: raw(names::MF_TAIL, &TAIL),
+            strings_08: raw(names::STRINGS_08, &[]),
+            raw_144_50: raw(names::W144_50, &[]),
+            maps_1a4: raw(names::MAPS_1A4, &[]),
+            raw_78: raw(names::W78, &[]),
+            kind: 0,
+            raw_interpreter: raw(names::INTERPRETER, &[]),
+            raw_11c: raw(names::W11C, &[]),
+            raw_flag_d8: raw(names::FLAG_D8, &[]),
+        }
+    }
+
     /// Whether the character stands where a save does not change it: no move
     /// route and no running page.
     pub fn at_rest(&self) -> bool {
@@ -298,6 +364,27 @@ impl Character {
     /// The runs of the character in stream order, for a report.
     pub fn pieces(&self) -> Vec<Piece> {
         pieces(|w| self.write(w))
+    }
+
+    /// The character as a `0x7D` stream stores it, the shorter
+    /// record of that build: its runs sit in the fields of the later layouts
+    /// that hold the same object members, the fields of what the later builds
+    /// added are empty, and there is no kind word.
+    fn write_0x7d(&self, w: &mut StreamWriter) {
+        w.mark("id", false, |w| w.i32(self.id));
+        w.mark("half-tile x", false, |w| w.i32(self.half_tile.0));
+        w.mark("half-tile y", false, |w| w.i32(self.half_tile.1));
+        w.raw(&self.raw_c0_ba);
+        w.raw(&self.raw_44);
+        w.mark("graphic", true, |w| w.text16(&self.graphic));
+        w.raw(&self.raw_48_4a);
+        w.mark("direction", false, |w| w.i16(self.direction));
+        w.raw(&self.raw_4e_56_57);
+        w.raw(&self.route_7c);
+        w.raw(&self.route_90);
+        w.raw(&self.raw_counters);
+        w.raw(&self.raw_c4);
+        w.raw(&self.raw_a8_words);
     }
 
     fn write(&self, w: &mut StreamWriter) {
@@ -372,6 +459,15 @@ pub struct MapRecord {
 
 /// Where the route instruction pointer sits in [`Character::raw_counters`], which starts: after the four words.
 pub const ROUTE_INDEX_AT: usize = 8;
+
+/// The 11 words and the vector that close the map record of a `0x7D` stream.
+const MAD_FATHER_WORDS_RUN: &str = "+0x8ec … +0x914";
+const MAD_FATHER_VECTOR_RUN: &str = "+0x8cc vector";
+
+/// The system record of a `0x7D` stream, which is kept whole.
+const MAD_FATHER_SYSTEM_RUN: &str = "0x7D system record (+0x8a8 … +0xb04)";
+/// What a `0x7D` picture holds after its text.
+const MAD_FATHER_PICTURE_RUN: &str = "0x7D picture, after the text";
 
 /// The run of the system block that holds the music levels.
 const BGM_LEVELS_RUN: &str = "+0xa58 +0xa5c +0xa60 +0xd90";
@@ -605,6 +701,10 @@ pub struct Picture {
     pub raw_564: Raw,
     /// The trailing flag and its 13 words; empty in the `0x9B` layout.
     pub raw_flag_37c: Raw,
+    /// The `0x7D` layout, whose record is not decoded after its text: the
+    /// bytes from there on, with every field from [`Self::position`] on left
+    /// zero. Empty in the other layouts.
+    pub raw_7d_rest: Raw,
 }
 
 /// A record of the list: empty in every save we have.
@@ -694,15 +794,19 @@ impl NativeStream {
     ///
     /// # Errors
     ///
-    /// [`StateError::UnsupportedVersion`] for a layout without a native
-    /// stream ([`StateLayout::MadFather`]).
+    /// [`StateError::Malformed`] if a template of the layout does not read as
+    /// the record it stands for.
     pub fn fresh(
         layout: StateLayout,
         encoding: WolfEncoding,
         custom_banks: Option<&[usize]>,
     ) -> Result<Self, StateError> {
         let (system, mut banks, words_1eb0) = match layout {
-            StateLayout::MadFather => return Err(StateError::UnsupportedVersion(MAD_FATHER_MAGIC)),
+            StateLayout::MadFather => (
+                MAD_FATHER_SYSTEM,
+                vec![49, 4, 1, 1, 1, 1, 1, 1, 2, 49],
+                [0, 0, 0, 0, 100, 100, 0, 0, 0, 0, 100],
+            ),
             StateLayout::a Wolf game => (
                 MAYOROBA_SYSTEM,
                 vec![999, 1, 1, 1, 1, 1, 1, 1, 1, 1],
@@ -722,8 +826,13 @@ impl NativeStream {
         if let Some(declared) = custom_banks.and_then(|banks| banks.first_chunk::<10>()) {
             banks = declared.iter().map(|&n| n.max(1)).collect();
         }
+        let mad_father = layout == StateLayout::MadFather;
         let mut reader = StateReader::new(system, layout);
-        let system = reader.system_block()?;
+        let system = if mad_father {
+            reader.mad_father_system()?
+        } else {
+            reader.system_block()?
+        };
         if !reader.rest.is_empty() {
             return Err(StateError::Malformed);
         }
@@ -736,38 +845,55 @@ impl NativeStream {
         let map = MapRecord {
             id: -1,
             camera: (0, 0),
-            size: (0, 0, 0),
+            size: (0, 0, if mad_father { MAD_FATHER_LAYERS } else { 0 }),
             tiles: Vec::new(),
             tiles_from_map_file: false,
             tileset_chip: empty(),
-            autotile_chips: vec![empty(); AUTOTILE_CHIPS],
+            autotile_chips: vec![
+                empty();
+                if mad_father {
+                    MAD_FATHER_AUTOTILES
+                } else {
+                    AUTOTILE_CHIPS
+                }
+            ],
             tag_table: Vec::new(),
             events: Vec::new(),
             raw_1eb0: fresh_raw(
-                "+0x1eb0 … +0x1ed8",
+                if mad_father {
+                    MAD_FATHER_WORDS_RUN
+                } else {
+                    "+0x1eb0 … +0x1ed8"
+                },
                 words_1eb0
                     .iter()
                     .flat_map(|w: &i32| w.to_le_bytes())
                     .collect(),
             ),
-            raw_1e98: fresh_raw("+0x1e98 vector", vec![0; 4]),
+            raw_1e98: fresh_raw(
+                if mad_father {
+                    MAD_FATHER_VECTOR_RUN
+                } else {
+                    "+0x1e98 vector"
+                },
+                vec![0; 4],
+            ),
         };
         let flag_block = if layout.has_extended_characters() {
             FRESH_FLAG_BLOCK.to_vec()
         } else {
             Vec::new()
         };
-        let hero = Character::fresh(HERO_ID, layout, encoding, [1, 0, 0, 0], &flag_block);
+        let character = |id, pattern| {
+            if mad_father {
+                Character::fresh_mad_father(id, encoding, pattern)
+            } else {
+                Character::fresh(id, layout, encoding, pattern, &flag_block)
+            }
+        };
+        let hero = character(HERO_ID, [1, 0, 0, 0]);
         let followers = (0..FRESH_FOLLOWERS)
-            .map(|n| {
-                Character::fresh(
-                    FOLLOWER_FIRST_ID - n,
-                    layout,
-                    encoding,
-                    [1, 0, 0, 1],
-                    &flag_block,
-                )
-            })
+            .map(|n| character(FOLLOWER_FIRST_ID - n, [1, 0, 0, 1]))
             .collect();
         let hero_block = HeroBlock {
             hero,
@@ -781,7 +907,11 @@ impl NativeStream {
                     .chain(std::iter::repeat_n(0, 4 * FRESH_VECTOR_128 as usize))
                     .collect(),
             ),
-            raw_188_194: fresh_raw("+0x188 +0x194 pairs", vec![0; 4]),
+            // The `0x7D` party has no pair lists.
+            raw_188_194: fresh_raw(
+                "+0x188 +0x194 pairs",
+                if mad_father { Vec::new() } else { vec![0; 4] },
+            ),
         };
         Ok(Self {
             layout,
@@ -806,12 +936,8 @@ impl NativeStream {
     }
 
     /// Reads `state` as a stream of `layout`: the whole of it, to the closing
-    /// zero byte. The `0x7D` layout is not held
-    /// ([`StateLayout::has_native_stream`]).
+    /// zero byte.
     pub fn parse(state: &[u8], layout: StateLayout) -> Result<Self, StateError> {
-        if !layout.has_native_stream() {
-            return Err(StateError::UnsupportedVersion(MAD_FATHER_MAGIC));
-        }
         let mut reader = StateReader::new(state, layout);
         let head = reader.head()?;
         reader.finish(head)
@@ -825,11 +951,51 @@ impl NativeStream {
         w.out
     }
 
+    /// The stream of the `0x7D` layout: seven records in a row,
+    /// without the header maps and the list of the later layouts.
+    ///
+    /// 1. the map, its events inside it;
+    /// 2. the system block;
+    /// 3. the variable store, which ends with the common strings;
+    /// 4. the party: the hero, the followers, two bytes and the
+    ///    vector of 100 words;
+    /// 5. the pictures;
+    /// 6. the changeable database, behind the marker `0x6f`;
+    /// 7. the audio loop channel: one zero byte.
+    ///
+    /// The closing `0x19` of the container is the trailer.
+    fn write_0x7d(&self, w: &mut StreamWriter) {
+        self.map.write_0x7d(w);
+        self.system.write(w);
+        self.variables.write(w, self.layout);
+        self.hero_block.hero.write_0x7d(w);
+        w.count(self.hero_block.followers.len());
+        for follower in &self.hero_block.followers {
+            follower.write_0x7d(w);
+        }
+        w.raw(&self.hero_block.raw_251_bc);
+        w.raw(&self.hero_block.raw_128);
+        w.i16(i16::try_from(self.pictures.len()).unwrap_or(i16::MAX));
+        for picture in &self.pictures {
+            picture.write(w, self.layout);
+        }
+        w.u8(TAIL_MARKER);
+        w.count(self.cdb.len());
+        for ty in &self.cdb {
+            ty.write(w);
+        }
+        w.u8(0);
+        w.bytes(&self.trailer);
+    }
+
     fn write_to(&self, w: &mut StreamWriter) {
+        if self.layout == StateLayout::MadFather {
+            return self.write_0x7d(w);
+        }
         self.header_maps.write(w);
         self.map.write(w);
         self.system.write(w);
-        self.variables.write(w);
+        self.variables.write(w, self.layout);
         self.hero_block.hero.write(w);
         w.count(self.hero_block.followers.len());
         for follower in &self.hero_block.followers {
@@ -981,6 +1147,29 @@ impl HeaderMaps {
 }
 
 impl MapRecord {
+    /// The map record of a `0x7D` stream: the width and the
+    /// height, three layers of tiles with no `-1` marker, 15 auto-tile chip
+    /// names, and the events as `0x7D` characters with no tail.
+    fn write_0x7d(&self, w: &mut StreamWriter) {
+        w.i32(self.id);
+        w.i32(self.camera.0);
+        w.i32(self.camera.1);
+        w.u32(self.size.0);
+        w.u32(self.size.1);
+        w.words(&self.tiles);
+        w.text32(&self.tileset_chip);
+        for chip in &self.autotile_chips {
+            w.text32(chip);
+        }
+        w.vec32(&self.tag_table);
+        w.count(self.events.len());
+        for event in &self.events {
+            event.character.write_0x7d(w);
+        }
+        w.raw(&self.raw_1eb0);
+        w.raw(&self.raw_1e98);
+    }
+
     fn write(&self, w: &mut StreamWriter) {
         w.i32(self.id);
         w.i32(self.camera.0);
@@ -1014,7 +1203,9 @@ impl MapRecord {
 }
 
 impl VariableBlock {
-    fn write(&self, w: &mut StreamWriter) {
+    /// The store; the `0x7D` layout ends it with the common strings, where
+    /// the later ones add the keyed table.
+    fn write(&self, w: &mut StreamWriter, layout: StateLayout) {
         w.i32(self.token);
         w.count(self.map_selves.len());
         for events in &self.map_selves {
@@ -1044,6 +1235,9 @@ impl VariableBlock {
                 w.text32(string);
             }
         }
+        if layout == StateLayout::MadFather {
+            return;
+        }
         w.count(self.keyed.len());
         for &(key, value) in &self.keyed {
             w.i32(key);
@@ -1063,6 +1257,51 @@ impl VariableBlock {
 const SHOW_ORDER_WORD: usize = 17;
 
 impl Picture {
+    /// A picture of the `0x7D` layout: what is decoded of it, and the rest of
+    /// the record as it was stored.
+    fn mad_father(
+        id: i32,
+        raw_310_311_300: Raw,
+        [is_text, is_window]: [u8; 2],
+        text: RawText,
+        raw_7d_rest: Raw,
+    ) -> Self {
+        let none = |name| Raw {
+            name,
+            bytes: Vec::new(),
+            text: false,
+        };
+        Self {
+            id,
+            raw_310_311_300,
+            is_text,
+            is_window,
+            text,
+            position: [0; 4],
+            window_size: (0, 0),
+            pattern: 0,
+            opacity: 0,
+            opacity_start: 0,
+            word_1f8: 0,
+            frames_remaining: 0,
+            duration: 0,
+            zoom: [0; 4],
+            angle: 0,
+            angle_start: 0,
+            raw_240_effects: none("+0x240 … +0x254, colors, command 290 state"),
+            raw_2fe_2ff: none("+0x2fe +0x2ff"),
+            transform: 0,
+            corners: [0; 16],
+            raw_effects_50: none("+0x3f8 … +0x4d4 effect and shape words"),
+            raw_4e0: none("+0x4e0 vector of vectors"),
+            raw_52c_548: none("+0x52c +0x530 +0x538 +0x53c +0x540 +0x544 +0x548"),
+            z_order: 0,
+            raw_564: none("+0x564"),
+            raw_flag_37c: none("trailing flag +0x37c …"),
+            raw_7d_rest,
+        }
+    }
+
     /// The word, which this engine stores as the rank the picture
     /// was shown at among the pictures of the save (0 for the first shown);
     /// Game.exe's own value is a caller line number, debug metadata only (see
@@ -1106,6 +1345,11 @@ impl Picture {
         w.raw(&self.raw_310_311_300);
         w.u8(self.is_text);
         w.u8(self.is_window);
+        if layout == StateLayout::MadFather {
+            w.text16(&self.text);
+            w.raw(&self.raw_7d_rest);
+            return;
+        }
         if layout == StateLayout::V3 {
             w.text32(&self.text);
         } else {
@@ -1268,60 +1512,6 @@ pub(crate) struct StreamHead {
     pub(crate) variables: VariableBlock,
     pub(crate) hero: Character,
     pub(crate) followers: Vec<Character>,
-}
-
-/// The layer count of a `0x7D` map record, which stores the width and the
-/// height only.
-const MAD_FATHER_LAYERS: u32 = 3;
-
-/// The auto-tile chip names of a `0x7D` map record (15 from
-/// version `0x73` on, 7 before).
-const MAD_FATHER_AUTOTILES: usize = 15;
-
-/// A character of the `0x7D` layout, the fields the state uses;
-/// the rest of the record is passed over.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct MadFatherCharacter {
-    /// A map event's ID, `-2` for the hero, `-3..=-7` for the followers.
-    pub(crate) id: i32,
-    /// The position in half tiles.
-    pub(crate) half_tile: (i32, i32),
-    /// The graphic file name, `u16` length.
-    pub(crate) graphic: RawText,
-    /// The facing, which the turn routines (…) set to
-    /// 2, 4, 6 and 8.
-    pub(crate) direction: i16,
-    /// The erased flag, which the Erase Event command sets and the event
-    /// runner tests.
-    pub(crate) erased: bool,
-    /// The index of the move route command to run next; `None` for a
-    /// negative value.
-    pub(crate) route_index: Option<usize>,
-}
-
-/// The map record of a `0x7D` stream, the fields the state uses.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct MadFatherMap {
-    pub(crate) id: i32,
-    /// The screen scroll.
-    pub(crate) camera: (i32, i32),
-    /// Width, height and layer count.
-    pub(crate) size: (u32, u32, u32),
-    /// Layer, then x, then y, as [`MapRecord::tiles`].
-    pub(crate) tiles: Vec<i32>,
-    /// The map events, which this layout keeps in the map record.
-    pub(crate) events: Vec<MadFatherCharacter>,
-}
-
-/// What a `0x7D` stream holds up to the end of the followers (a v2.x Wolf game,
-/// the load path of): the map record with its events, then,
-/// after a system record and the variable store, the party.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct MadFatherHead {
-    pub(crate) map: MadFatherMap,
-    pub(crate) hero: MadFatherCharacter,
-    /// Ids `-3`, `-4`, ….
-    pub(crate) followers: Vec<MadFatherCharacter>,
 }
 
 /// A cursor over a state stream: every read is bounds-checked, and a skip
@@ -1492,6 +1682,9 @@ impl<'a> StateReader<'a> {
 
     /// The sections up to the end of the followers.
     pub(crate) fn head(&mut self) -> Result<StreamHead, StateError> {
+        if self.layout == StateLayout::MadFather {
+            return self.mad_father_head();
+        }
         let header_maps = self.header_maps()?;
         let map = self.map_record()?;
         let system = self.system_block()?;
@@ -1541,13 +1734,16 @@ impl<'a> StateReader<'a> {
     /// There are no header maps. The record readers test the version magic
     /// before each field later builds added; at `0x7D` every such field is
     /// present.
-    pub(crate) fn mad_father_head(&mut self) -> Result<MadFatherHead, StateError> {
+    fn mad_father_head(&mut self) -> Result<StreamHead, StateError> {
         let map = self.mad_father_map()?;
-        self.mad_father_system()?;
-        self.variable_block()?;
+        let system = self.mad_father_system()?;
+        let variables = self.variable_block()?;
         let (hero, followers) = self.party(Self::mad_father_character, |c| c.id)?;
-        Ok(MadFatherHead {
+        Ok(StreamHead {
+            header_maps: HeaderMaps::default(),
             map,
+            system,
+            variables,
             hero,
             followers,
         })
@@ -1572,14 +1768,20 @@ impl<'a> StateReader<'a> {
     pub(crate) fn finish(&mut self, head: StreamHead) -> Result<NativeStream, StateError> {
         let raw_251_bc = self.raw("+0x251 +0xbc", 2)?;
         let raw_128 = self.capture("+0x128 vector", false, Self::skip_vec32)?;
-        let raw_188_194 = self.capture("+0x188 +0x194 pairs", false, |r| r.skip_records(8))?;
+        // The `0x7D` party has no pair lists, and its stream no list.
+        let mad_father = self.layout == StateLayout::MadFather;
+        let raw_188_194 = if mad_father {
+            self.raw("+0x188 +0x194 pairs", 0)?
+        } else {
+            self.capture("+0x188 +0x194 pairs", false, |r| r.skip_records(8))?
+        };
         let picture_count = usize::try_from(self.i16()?).map_err(|_| StateError::Malformed)?;
         let mut pictures = Vec::new();
         for _ in 0..picture_count {
             pictures.push(self.picture()?);
         }
         let mut list = Vec::new();
-        for _ in 0..self.count()? {
+        for _ in 0..if mad_father { 0 } else { self.count()? } {
             list.push(ListEntry {
                 name: self.text32()?,
                 words: self.words()?,
@@ -1810,7 +2012,7 @@ impl<'a> StateReader<'a> {
     /// name, the auto-tile chip names, the tile tag table and the map
     /// events, then 11 words and the vector.
     /// Unlike the later layouts, the tiles have no `-1` marker.
-    fn mad_father_map(&mut self) -> Result<MadFatherMap, StateError> {
+    fn mad_father_map(&mut self) -> Result<MapRecord, StateError> {
         let id = self.i32()?;
         let camera = (self.i32()?, self.i32()?);
         let size = (
@@ -1825,29 +2027,48 @@ impl<'a> StateReader<'a> {
             })
             .ok_or(StateError::Truncated)?;
         let tiles = self.words_vec(tile_count)?;
-        self.skip_text32()?;
+        let tileset_chip = self.text32()?;
+        let mut autotile_chips = Vec::new();
         for _ in 0..MAD_FATHER_AUTOTILES {
-            self.skip_text32()?;
+            autotile_chips.push(self.text32()?);
         }
-        self.skip_vec32()?;
+        let tag_table = self.vec32()?;
         let mut events = Vec::new();
         for _ in 0..self.count()? {
-            events.push(self.mad_father_character()?);
+            events.push(MapEvent {
+                character: self.mad_father_character()?,
+                tail: None,
+            });
         }
-        self.skip_words(11)?;
-        self.skip_vec32()?;
-        Ok(MadFatherMap {
+        let raw_1eb0 = self.raw(MAD_FATHER_WORDS_RUN, 11 * 4)?;
+        let raw_1e98 = self.capture(MAD_FATHER_VECTOR_RUN, false, Self::skip_vec32)?;
+        Ok(MapRecord {
             id,
             camera,
             size,
             tiles,
+            tiles_from_map_file: false,
+            tileset_chip,
+            autotile_chips,
+            tag_table,
             events,
+            raw_1eb0,
+            raw_1e98,
         })
     }
 
-    /// The system record of a `0x7D` stream (the object), passed over: fixed fields, a vector of strings and one of
-    /// words, then fields and `u16`-length strings.
-    fn mad_father_system(&mut self) -> Result<(), StateError> {
+    /// The system record of a `0x7D` stream (the object), kept as one run: its fields are not decoded.
+    fn mad_father_system(&mut self) -> Result<SystemBlock, StateError> {
+        let raw = self.capture(MAD_FATHER_SYSTEM_RUN, true, Self::mad_father_system_walk)?;
+        Ok(SystemBlock {
+            parts: vec![SystemPart::Raw(raw)],
+        })
+    }
+
+    /// The fields of the system record of a `0x7D` stream: fixed fields, a
+    /// vector of strings and one of words, then fields and `u16`-length
+    /// strings.
+    fn mad_father_system_walk(&mut self) -> Result<(), StateError> {
         // six words, (18 bytes),.
         self.skip(2 + 4 * 6 + 4 * 9 + 0x12 + 2 + 2 + 6 + 2 + 2 + 4 * 9)?;
         //
@@ -1880,38 +2101,59 @@ impl<'a> StateReader<'a> {
     }
 
     /// A character of the `0x7D` layout: a map event, the hero
-    /// or a follower.
-    fn mad_father_character(&mut self) -> Result<MadFatherCharacter, StateError> {
+    /// or a follower. Its runs are kept in the fields of the later layouts
+    /// that hold the same members of the object ([`Character::write_0x7d`]);
+    /// the fields those builds added are empty.
+    fn mad_father_character(&mut self) -> Result<Character, StateError> {
         let id = self.i32()?;
         let half_tile = (self.i32()?, self.i32()?);
-        // then (`u8`), then.
-        self.skip(4)?;
-        let erased = self.u8()? != 0;
-        self.skip(4)?;
+        // then (`u8`, the erased flag the Erase Event command
+        // sets).
+        let raw_c0_ba = self.raw(names::MF_C4_BE, 4 + 1)?;
+        let raw_getters = self.raw(names::GETTERS, 0)?;
+        //
+        let raw_44 = self.raw(names::MF_W24, 4)?;
         let graphic = self.text16()?;
         //(`i16` each).
-        self.skip(2 + 2)?;
+        let raw_48_4a = self.raw(names::MF_W44_46, 2 + 2)?;
         let direction = self.i16()?;
         //(`i16`),.
-        self.skip(2 + 1 + 1)?;
+        let raw_4e_56_57 = self.raw(names::MF_W4A_50_51, 2 + 1 + 1)?;
         // Move routes .
-        self.move_route()?;
-        self.move_route()?;
-        //(`i16` each), then.
-        self.skip(2 * 4)?;
-        let route_index = usize::try_from(self.i16()?).ok();
-        self.skip(2 + 3)?;
+        let route_7c = self.capture(names::ROUTE_7C, false, Self::move_route)?;
+        let route_90 = self.capture(names::ROUTE_90, false, Self::move_route)?;
+        //(`i16` each), then (`i16`, the
+        // index of the move route command to run next),. The index sits at [`ROUTE_INDEX_AT`], as the
+        // later layouts' does.
+        let raw_counters = self.raw(names::MF_COUNTERS, 2 * 4 + 2 + 2 + 3)?;
         // The vector.
-        self.skip_vec32()?;
+        let raw_c4 = self.capture(names::MF_VECTOR_C8, false, Self::skip_vec32)?;
         //
-        self.skip(2 + 4 * 4 + 4)?;
-        Ok(MadFatherCharacter {
+        let raw_a8_words = self.raw(names::MF_TAIL, 2 + 4 * 4 + 4)?;
+        let empty = |this: &mut Self, name| this.raw(name, 0);
+        Ok(Character {
             id,
             half_tile,
+            raw_c0_ba,
+            raw_getters,
+            raw_44,
             graphic,
+            raw_48_4a,
             direction,
-            erased,
-            route_index,
+            raw_4e_56_57,
+            route_7c,
+            route_90,
+            raw_counters,
+            raw_c4,
+            raw_a8_words,
+            strings_08: empty(self, names::STRINGS_08)?,
+            raw_144_50: empty(self, names::W144_50)?,
+            maps_1a4: empty(self, names::MAPS_1A4)?,
+            raw_78: empty(self, names::W78)?,
+            kind: 0,
+            raw_interpreter: empty(self, names::INTERPRETER)?,
+            raw_11c: empty(self, names::W11C)?,
+            raw_flag_d8: empty(self, names::FLAG_D8)?,
         })
     }
 
@@ -2088,6 +2330,17 @@ impl<'a> StateReader<'a> {
         let raw_310_311_300 = self.raw("+0x310 +0x311 +0x300", 2 + 2)?;
         let is_text = self.u8()?;
         let is_window = self.u8()?;
+        if self.layout == StateLayout::MadFather {
+            let text = self.text16()?;
+            let rest = self.raw(MAD_FATHER_PICTURE_RUN, MAD_FATHER_PICTURE_REST)?;
+            return Ok(Picture::mad_father(
+                id,
+                raw_310_311_300,
+                [is_text, is_window],
+                text,
+                rest,
+            ));
+        }
         let text = if self.layout == StateLayout::V3 {
             self.text32()?
         } else {
@@ -2160,6 +2413,7 @@ impl<'a> StateReader<'a> {
             z_order,
             raw_564,
             raw_flag_37c,
+            raw_7d_rest: self.raw(MAD_FATHER_PICTURE_RUN, 0)?,
         })
     }
 
@@ -2466,11 +2720,102 @@ mod tests {
     }
 
     #[test]
-    fn a_layout_without_a_native_stream_has_no_fresh_stream() {
+    fn a_fresh_mad_father_stream_reads_back_as_itself() {
+        for encoding in [WolfEncoding::ShiftJis, WolfEncoding::Utf8] {
+            let fresh = NativeStream::fresh(StateLayout::MadFather, encoding, None)
+                .expect("a fresh 0x7D stream");
+            let bytes = fresh.write();
+            let parsed = NativeStream::parse(&bytes, StateLayout::MadFather)
+                .unwrap_or_else(|e| panic!("0x7D does not parse: {e}"));
+            assert_eq!(parsed, fresh);
+            assert_eq!(parsed.write(), bytes);
+            // Record 7 is one zero byte, then the container's closing delimiter.
+            assert_eq!(bytes.last_chunk::<2>(), Some(&[0, CONTAINER_TRAILER]));
+        }
+    }
+
+    #[test]
+    fn a_fresh_mad_father_stream_holds_the_invariants_of_its_layout() {
+        let stream = NativeStream::fresh(StateLayout::MadFather, WolfEncoding::Utf8, None).unwrap();
+        assert_eq!(stream.layout, StateLayout::MadFather);
+        // No header maps; a sentinel map of 15 auto-tile chips, no tiles.
+        assert_eq!(stream.header_maps, HeaderMaps::default());
+        assert_eq!(stream.map.id, -1);
+        assert_eq!(stream.map.autotile_chips.len(), MAD_FATHER_AUTOTILES);
+        assert!(stream.map.tiles.is_empty());
+        // The variable store ends with the common strings: no keyed table.
+        assert!(stream.variables.keyed.is_empty());
+        assert_eq!(stream.variables.banks.len(), 10);
+        let hero = &stream.hero_block.hero;
+        assert_eq!((hero.id, hero.direction), (-2, 2));
+        let ids: Vec<_> = stream.hero_block.followers.iter().map(|c| c.id).collect();
+        assert_eq!(ids, [-3, -4, -5, -6, -7]);
+        assert_eq!(stream.hero_block.raw_128.bytes.len(), 404);
+        // The layout has no list and no pair lists in the party.
+        assert!(stream.list.is_empty() && stream.hero_block.raw_188_194.bytes.is_empty());
+        assert!(stream.pictures.is_empty() && stream.cdb.is_empty());
+        assert_eq!(stream.trailer, [CONTAINER_TRAILER]);
+    }
+
+    #[test]
+    fn a_mad_father_character_is_the_shorter_record_of_its_layout() {
+        let stream = NativeStream::fresh(StateLayout::MadFather, WolfEncoding::Utf8, None).unwrap();
+        // 12 bytes of id and position, 5 + 4, the graphic (`u16`
+        // length, here the terminator alone), 4 + 2 + 4, two move routes of
+        // 10 bytes, 15, an empty vector (4) and 22.
+        let hero = &stream.hero_block.hero;
+        let mut w = StreamWriter::new(false);
+        hero.write_0x7d(&mut w);
         assert_eq!(
-            NativeStream::fresh(StateLayout::MadFather, WolfEncoding::Utf8, None).unwrap_err(),
-            StateError::UnsupportedVersion(MAD_FATHER_MAGIC)
+            w.out.len(),
+            12 + 5 + 4 + (2 + 1) + 4 + 2 + 4 + 10 + 10 + 15 + 4 + 22
         );
+        let mut reader = StateReader::new(&w.out, StateLayout::MadFather);
+        assert_eq!(reader.mad_father_character().unwrap(), *hero);
+        assert!(reader.rest.is_empty());
+    }
+
+    #[test]
+    fn a_mad_father_stream_with_events_and_a_picture_reads_back_as_itself() {
+        let mut stream =
+            NativeStream::fresh(StateLayout::MadFather, WolfEncoding::ShiftJis, None).unwrap();
+        stream.map.id = 4;
+        stream.map.size = (2, 2, MAD_FATHER_LAYERS);
+        stream.map.tiles = (0..2 * 2 * 3).collect();
+        stream.map.tag_table = vec![0, 1, 2];
+        let mut event = stream.hero_block.hero.clone();
+        event.id = 0;
+        event.half_tile = (28, 12);
+        stream.map.events = vec![MapEvent {
+            character: event,
+            tail: None,
+        }];
+        // A picture record: the id, 4 bytes, the two flags, the text, the rest.
+        let mut record = 500i32.to_le_bytes().to_vec();
+        record.extend([0, 0, 1, 0, 0, 0]);
+        record.extend(10u16.to_le_bytes());
+        record.extend(b"Fog/a.png\0");
+        record.extend([7; MAD_FATHER_PICTURE_REST]);
+        stream.pictures = vec![Picture::from_record(&record, StateLayout::MadFather).unwrap()];
+        assert_eq!(stream.pictures[0].record(StateLayout::MadFather), record);
+        let bytes = stream.write();
+        let parsed = NativeStream::parse(&bytes, StateLayout::MadFather).unwrap();
+        assert_eq!(parsed, stream);
+        assert_eq!(parsed.write(), bytes);
+    }
+
+    #[test]
+    fn every_truncation_of_a_fresh_mad_father_stream_is_an_error() {
+        let bytes = NativeStream::fresh(StateLayout::MadFather, WolfEncoding::Utf8, None)
+            .unwrap()
+            .write();
+        // The last byte is the container's trailer, which a stream may lack.
+        for n in 0..bytes.len() - 1 {
+            assert!(
+                NativeStream::parse(&bytes[..n], StateLayout::MadFather).is_err(),
+                "{n} bytes parse"
+            );
+        }
     }
 
     #[test]
