@@ -2,14 +2,21 @@
 //! Letterboxing / pillarboxing of the presentation surface into the screen,
 //! and the blit into softbuffer's `0x00RRGGBB` pixels.
 //!
-//! The scale is the largest whole number that fits both axes. A screen
-//! smaller than the surface scales it down to fit instead, keeping the
-//! aspect ratio. Everything outside the viewport is black.
+//! The scale is the largest whole number that fits both axes, as long as
+//! that is at least 2x and covers [`MIN_INTEGER_COVERAGE`] of the screen.
+//! Otherwise (an ultra-tall cover screen, a near-square tablet, a screen
+//! smaller than the surface) the surface is scaled by the fractional factor
+//! that just fits, keeping the aspect ratio. Everything outside the viewport
+//! is black.
 
 use wolf_render::{Color, FrameBuffer};
 
 /// Black, for the margins around the viewport.
 pub const MARGIN_PIXEL: u32 = 0;
+
+/// The share of the screen a whole-number scale has to cover to be kept over
+/// the fractional fit, as a percentage.
+pub const MIN_INTEGER_COVERAGE: u64 = 65;
 
 /// Converts a color to softbuffer's pixel format, `0x00RRGGBB`: the top byte
 /// must be zero, so alpha is dropped (the frame is composited over an opaque
@@ -42,16 +49,20 @@ impl Viewport {
             return empty;
         }
         let whole = (screen_width / src_width).min(screen_height / src_height);
-        let (width, height) = if whole >= 1 {
-            (src_width * whole, src_height * whole)
-        } else {
-            let ratio = (f64::from(screen_width) / f64::from(src_width))
-                .min(f64::from(screen_height) / f64::from(src_height));
-            (
-                scaled_side(src_width, ratio, screen_width),
-                scaled_side(src_height, ratio, screen_height),
-            )
-        };
+        let integer = (whole >= 2).then(|| (src_width * whole, src_height * whole));
+        let (width, height) = integer
+            .filter(|&(w, h)| {
+                u64::from(w) * u64::from(h) * 100
+                    >= MIN_INTEGER_COVERAGE * u64::from(screen_width) * u64::from(screen_height)
+            })
+            .unwrap_or_else(|| {
+                let ratio = (f64::from(screen_width) / f64::from(src_width))
+                    .min(f64::from(screen_height) / f64::from(src_height));
+                (
+                    scaled_side(src_width, ratio, screen_width),
+                    scaled_side(src_height, ratio, screen_height),
+                )
+            });
         Self {
             x: (screen_width - width) / 2,
             y: (screen_height - height) / 2,
@@ -168,28 +179,53 @@ mod tests {
 
     #[test]
     fn pillarboxes_a_wide_screen() {
-        // 2400 x 1080: 3 fits across but only 2 down.
-        assert_eq!(Viewport::fit(640, 480, 2400, 1080), vp(560, 60, 1280, 960));
-        // 1920 x 1080 (16:9).
-        assert_eq!(Viewport::fit(640, 480, 1920, 1080), vp(320, 60, 1280, 960));
+        // 2400 x 1080: 2x would cover 47%, so the height-limited 2.25x wins.
+        assert_eq!(Viewport::fit(640, 480, 2400, 1080), vp(480, 0, 1440, 1080));
+        // 1920 x 1080 (16:9): 2x covers 59%, so 2.25x again.
+        assert_eq!(Viewport::fit(640, 480, 1920, 1080), vp(240, 0, 1440, 1080));
     }
 
     #[test]
     fn letterboxes_a_tall_screen() {
-        // 1080 x 2400: only 1 fits across.
-        assert_eq!(Viewport::fit(640, 480, 1080, 2400), vp(220, 960, 640, 480));
-        // 1440 x 3200: 2 fits across, 6 down.
-        assert_eq!(Viewport::fit(640, 480, 1440, 3200), vp(80, 1120, 1280, 960));
+        // 1080 x 2400: the width limits it to 1.6875x.
+        assert_eq!(Viewport::fit(640, 480, 1080, 2400), vp(0, 795, 1080, 810));
+        // 1440 x 3200: 2x would cover 26%, so 2.25x.
+        assert_eq!(Viewport::fit(640, 480, 1440, 3200), vp(0, 1060, 1440, 1080));
     }
 
     #[test]
-    fn the_scale_is_the_smaller_whole_factor() {
-        for (sw, sh) in [(800, 600), (1366, 768), (2560, 1440), (3840, 2160)] {
+    fn foldable_screens_are_filled() {
+        // Honor Magic V2 cover display: ultra-tall.
+        assert_eq!(Viewport::fit(640, 480, 1060, 2376), vp(0, 790, 1060, 795));
+        // Honor Magic V2 main display: near-square.
+        assert_eq!(Viewport::fit(640, 480, 2156, 2344), vp(0, 363, 2156, 1617));
+    }
+
+    #[test]
+    fn a_whole_scale_is_kept_when_it_covers_enough_of_the_screen() {
+        // Exactly 2x and 3x, and 2x on a screen just under 4:3 (80%).
+        assert_eq!(Viewport::fit(640, 480, 1280, 960), vp(0, 0, 1280, 960));
+        assert_eq!(Viewport::fit(640, 480, 1920, 1440), vp(0, 0, 1920, 1440));
+        assert_eq!(Viewport::fit(640, 480, 1400, 1000), vp(60, 20, 1280, 960));
+        // 2560 x 1440: 3x covers 75%.
+        assert_eq!(Viewport::fit(640, 480, 2560, 1440), vp(320, 0, 1920, 1440));
+    }
+
+    #[test]
+    fn the_fit_keeps_the_aspect_ratio_and_stays_on_screen() {
+        for (sw, sh) in [
+            (800, 600),
+            (1366, 768),
+            (1060, 2376),
+            (2156, 2344),
+            (3840, 2160),
+        ] {
             let v = Viewport::fit(640, 480, sw, sh);
-            let whole = (sw / 640).min(sh / 480);
-            assert_eq!((v.width, v.height), (640 * whole, 480 * whole), "{sw}x{sh}");
-            assert_eq!(v.x, (sw - v.width) / 2);
-            assert_eq!(v.y, (sh - v.height) / 2);
+            assert!(v.x + v.width <= sw && v.y + v.height <= sh, "{sw}x{sh}");
+            assert_eq!((v.x, v.y), ((sw - v.width) / 2, (sh - v.height) / 2));
+            // One screen axis is filled, and 4:3 holds to rounding.
+            assert!(v.width == sw || v.height == sh, "{sw}x{sh}");
+            assert!((v.width * 3).abs_diff(v.height * 4) <= 4, "{sw}x{sh}");
         }
     }
 
@@ -325,7 +361,7 @@ mod tests {
         let (w, h) = (2400, 1080);
         let mut dst = vec![GARBAGE; (w * h) as usize];
         let v = blit_framebuffer(&src, &mut dst, w, h);
-        assert_eq!(v, vp(560, 60, 1280, 960));
+        assert_eq!(v, vp(480, 0, 1440, 1080));
         for y in 0..h {
             for x in 0..w {
                 let inside =
