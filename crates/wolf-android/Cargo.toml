@@ -51,6 +51,11 @@ package = "com.easywolf.engine"
 apk_label = "EasyWolf"
 assets = "assets"
 
+# Folding or unfolding changes the screen size and layout; handling them here
+# keeps Android from relaunching the NativeActivity.
+[package.metadata.android.application.activity]
+config_changes = "orientation|keyboardHidden|screenSize|smallestScreenSize|screenLayout|uiMode|density"
+
 [package.metadata.android.sdk]
 min_sdk_version = 26
 target_sdk_version = 34

@@ -57,8 +57,29 @@ impl Presenter {
         if let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) {
             match self.surface.resize(w, h) {
                 Ok(()) => self.size = size,
-                Err(e) => log::warn!("Failed to resize surface: {e}"),
+                Err(e) => {
+                    // Folding or unfolding makes the system destroy and recreate
+                    // the native window; bind a fresh surface to it.
+                    log::warn!("Failed to resize surface: {e}; re-creating it");
+                    self.recreate_surface(w, h, size);
+                }
             }
+        }
+    }
+
+    fn recreate_surface(&mut self, w: NonZeroU32, h: NonZeroU32, size: PhysicalSize<u32>) {
+        let rebuilt = softbuffer::Context::new(self.window.clone()).and_then(|context| {
+            let mut surface = softbuffer::Surface::new(&context, self.window.clone())?;
+            surface.resize(w, h)?;
+            Ok((context, surface))
+        });
+        match rebuilt {
+            Ok((context, surface)) => {
+                self.surface = surface;
+                self._context = context;
+                self.size = size;
+            }
+            Err(e) => log::warn!("Failed to re-create the surface: {e}"),
         }
     }
 

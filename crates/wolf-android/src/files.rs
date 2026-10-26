@@ -161,6 +161,26 @@ impl ApkFiles {
         wolf_host::mount_archives(Rc::new(self))
     }
 
+    /// The files in the asset folder `asset_dir`, named as inside `dir`.
+    fn list_asset_dir(&self, asset_dir: &str, dir: &str) -> Vec<String> {
+        let Ok(name) = std::ffi::CString::new(asset_dir) else {
+            return Vec::new();
+        };
+        self.manager
+            .open_dir(&name)
+            .into_iter()
+            .flatten()
+            .map(|file| {
+                let file = file.to_string_lossy();
+                if dir.is_empty() {
+                    file.into_owned()
+                } else {
+                    format!("{dir}/{file}")
+                }
+            })
+            .collect()
+    }
+
     fn asset_path(&self, path: &str) -> String {
         let path = path.trim_matches('/');
         match (self.prefix.is_empty(), path.is_empty()) {
@@ -175,35 +195,32 @@ impl ApkFiles {
 impl GameFiles for ApkFiles {
     fn read(&self, path: &str) -> Option<Vec<u8>> {
         use std::io::Read;
-        let name = std::ffi::CString::new(self.asset_path(path)).ok()?;
-        let mut asset = self.manager.open(&name)?;
+        let open = |asset_path: &str| {
+            let name = std::ffi::CString::new(asset_path).ok()?;
+            self.manager.open(&name)
+        };
+        // Files bundled beside `Data` (the SoundFont) sit at the assets root.
+        let mut asset = open(&self.asset_path(path)).or_else(|| {
+            (!self.prefix.is_empty())
+                .then(|| open(path.trim_matches('/')))
+                .flatten()
+        })?;
         let mut bytes = Vec::new();
         asset.read_to_end(&mut bytes).ok()?;
         Some(bytes)
     }
 
     /// The files directly inside `dir` (the NDK lists no sub-folders),
-    /// sorted.
+    /// sorted. The game's root also lists the files at the assets root
+    /// when the APK keeps the `Data` folder's name.
     fn list(&self, dir: &str) -> Vec<String> {
         let dir = dir.trim_matches('/');
-        let Ok(name) = std::ffi::CString::new(self.asset_path(dir)) else {
-            return Vec::new();
-        };
-        let mut entries: Vec<String> = self
-            .manager
-            .open_dir(&name)
-            .into_iter()
-            .flatten()
-            .map(|file| {
-                let file = file.to_string_lossy();
-                if dir.is_empty() {
-                    file.into_owned()
-                } else {
-                    format!("{dir}/{file}")
-                }
-            })
-            .collect();
+        let mut entries = self.list_asset_dir(&self.asset_path(dir), dir);
+        if dir.is_empty() && !self.prefix.is_empty() {
+            entries.extend(self.list_asset_dir("", ""));
+        }
         entries.sort();
+        entries.dedup();
         entries
     }
 }

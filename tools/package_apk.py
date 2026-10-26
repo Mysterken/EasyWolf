@@ -31,6 +31,12 @@ TARGETS_DIR = ROOT / ".targets"
 ANDROID_CRATE_DIR = ROOT / "crates" / "wolf-android"
 STAGING_ASSETS_DIR = ANDROID_CRATE_DIR / "assets"
 
+# Fallback General MIDI SoundFont, tried in order, when the game ships none.
+DEFAULT_SOUNDFONTS = [
+    ROOT / "crates" / "wolf-web" / "game" / "soundfont.sf2",
+    ROOT / "soundfont.sf2",
+]
+
 TARGETS = {
     "sample": "wolf_game",
     "mf": "mad_father",
@@ -97,6 +103,16 @@ def tree_stats(folder):
     return count, size
 
 
+def count_midi(bgm_dir):
+    """Number of MIDI tracks under Data/BGM, which are silent without a SoundFont."""
+    if not bgm_dir.is_dir():
+        return 0
+    return sum(
+        1 for path in bgm_dir.rglob("*")
+        if path.is_file() and path.suffix.lower() in {".mid", ".midi"}
+    )
+
+
 def find_soundfonts(game_dir, extra):
     found = sorted(
         path for path in game_dir.iterdir()
@@ -104,6 +120,10 @@ def find_soundfonts(game_dir, extra):
     )
     if extra:
         found.append(extra)
+    if not found:
+        # The Sample Game's music is all MIDI, which needs a SoundFont to be heard.
+        found.extend(path for path in DEFAULT_SOUNDFONTS if path.is_file())
+        del found[1:]
     return found
 
 
@@ -131,8 +151,10 @@ def stage_assets(data_dir, soundfonts):
     shutil.copytree(data_dir, dest_data, ignore=should_ignore_asset)
 
     if soundfonts:
-        # Bundled soundfont is copied to assets/soundfont.sf2
+        # Bundled soundfont is copied to assets/soundfont.sf2 and, where the
+        # engine's Data-rooted file listing finds it, to assets/Data/soundfont.sf2
         shutil.copy2(soundfonts[0], STAGING_ASSETS_DIR / "soundfont.sf2")
+        shutil.copy2(soundfonts[0], dest_data / "soundfont.sf2")
 
 
 def build_apk(release=True, env=None):
@@ -155,7 +177,7 @@ def build_apk(release=True, env=None):
     return apk_path
 
 
-def smoke_check(apk_path, expected_count, soundfonts):
+def smoke_check(apk_path, expected_count, soundfonts, midi_count=0):
     """Verifies APK contents: native so, manifest, and asset tree parity."""
     with zipfile.ZipFile(apk_path, "r") as zf:
         namelist = set(zf.namelist())
@@ -172,7 +194,7 @@ def smoke_check(apk_path, expected_count, soundfonts):
         if len(asset_files) != expected_count:
             fail(f"asset count mismatch in APK: {len(asset_files)} vs expected {expected_count}")
 
-        if soundfonts and "assets/soundfont.sf2" not in namelist:
+        if (soundfonts or midi_count) and "assets/soundfont.sf2" not in namelist:
             fail(f"{apk_path}: expected assets/soundfont.sf2 was not packaged")
 
     print(f"Smoke check passed: valid APK container, {len(asset_files)} asset files verified")
@@ -204,9 +226,11 @@ def package_apk(args):
 
     staged_count = 0
     staged_size = 0
+    midi_count = 0
     try:
         stage_assets(data_dir, soundfonts)
         staged_count, staged_size = tree_stats(STAGING_ASSETS_DIR / "Data")
+        midi_count = count_midi(STAGING_ASSETS_DIR / "Data" / "BGM")
         built_apk = build_apk(release=not args.dev, env=env)
         shutil.copy2(built_apk, dest_apk)
     finally:
@@ -220,7 +244,7 @@ def package_apk(args):
     print(f"  SoundFonts: {', '.join(s.name for s in soundfonts) or 'none'}")
 
     if not args.no_smoke:
-        smoke_check(dest_apk, staged_count, soundfonts)
+        smoke_check(dest_apk, staged_count, soundfonts, midi_count)
     print(f"OK: {dest_apk}")
 
 

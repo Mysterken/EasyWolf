@@ -35,6 +35,9 @@ const BUTTON_RADIUS: f64 = 0.075;
 const BUTTON_SPACING: f64 = 2.0;
 /// Gap between a control and the screen edge, as a fraction of the shorter side.
 const MARGIN: f64 = 0.04;
+/// The longest side the controls are sized from, in pixels: a thumb does not
+/// double when a foldable opens.
+const MAX_UNIT: f64 = 1080.0;
 /// A touch within this many button radii of a button's center presses it; the
 /// buttons are `BUTTON_SPACING` radii apart, so the nearest one wins.
 const BUTTON_HIT: f64 = 1.3;
@@ -86,10 +89,11 @@ pub struct HudLayout {
 
 impl HudLayout {
     /// The layout for a `width` x `height` window, sized by its shorter side
-    /// so it fits a phone held either way.
+    /// (up to [`MAX_UNIT`]) so it fits a phone held either way and does not
+    /// grow past a thumb on a tablet or an unfolded foldable.
     pub fn new(width: u32, height: u32) -> Self {
         let (w, h) = (f64::from(width), f64::from(height));
-        let unit = w.min(h);
+        let unit = w.min(h).min(MAX_UNIT);
         let margin = unit * MARGIN;
         let dpad_radius = unit * DPAD_RADIUS;
         let radius = unit * BUTTON_RADIUS;
@@ -264,8 +268,14 @@ impl TouchTracker {
     /// their keyboard keys for command 123.
     pub fn snapshot(&self) -> InputSnapshot {
         let direction = self.dpad_direction();
-        let confirm = self.is_held(TouchControl::Confirm) || self.is_held(TouchControl::GameArea);
-        let cancel = self.is_held(TouchControl::Cancel);
+        // One finger on the game confirms; a two-finger tap cancels.
+        let game_fingers = self
+            .touches
+            .iter()
+            .filter(|touch| touch.control == TouchControl::GameArea)
+            .count();
+        let confirm = self.is_held(TouchControl::Confirm) || game_fingers == 1;
+        let cancel = self.is_held(TouchControl::Cancel) || game_fingers >= 2;
         let sub = self.is_held(TouchControl::Sub);
         let dash = self.is_held(TouchControl::Dash);
 
@@ -345,6 +355,21 @@ mod tests {
         }
         assert!(layout.dpad.x - layout.dpad.radius >= 0.0);
         assert!(layout.dpad.y + layout.dpad.radius <= h);
+    }
+
+    #[test]
+    fn controls_stop_growing_past_the_thumb_limit() {
+        let phone = HudLayout::new(1080, 2400);
+        // The unfolded 2156 x 2344 screen is sized as a 1080 unit, not 2156.
+        let tablet = HudLayout::new(2156, 2344);
+        assert_eq!(tablet.dpad.radius, phone.dpad.radius);
+        assert_eq!(tablet.confirm.radius, phone.confirm.radius);
+        // Still anchored to the bottom corners.
+        let (w, h) = (2156.0, 2344.0);
+        assert!(tablet.dpad.x < w / 4.0 && tablet.dpad.y > h * 0.75);
+        assert!(tablet.dash.x > w * 0.75 && tablet.confirm.y > h * 0.75);
+        // Below the limit the layout still follows the shorter side.
+        assert!(HudLayout::new(720, 1600).dpad.radius < phone.dpad.radius);
     }
 
     #[test]
@@ -503,6 +528,33 @@ mod tests {
         assert!(key_held(&s, "KeyZ"));
         t.release(1);
         assert_eq!(t.snapshot(), InputSnapshot::default());
+    }
+
+    #[test]
+    fn two_fingers_on_the_game_cancel() {
+        let mut t = tracker();
+        let (x, y) = (f64::from(W) / 2.0, f64::from(H) / 3.0);
+        t.press(1, x, y);
+        let s = t.snapshot();
+        assert!(s.action && !s.cancel);
+        t.press(2, x + 100.0, y);
+        let s = t.snapshot();
+        assert!(s.cancel && !s.action);
+        assert!(key_held(&s, "KeyX") && !key_held(&s, "KeyZ"));
+        t.release(2);
+        let s = t.snapshot();
+        assert!(s.action && !s.cancel);
+    }
+
+    #[test]
+    fn two_fingers_on_the_game_keep_a_held_confirm_button() {
+        let mut t = tracker();
+        let (x, y) = center(t.layout().confirm);
+        t.press(1, x, y);
+        t.press(2, 1000.0, 300.0);
+        t.press(3, 1100.0, 300.0);
+        let s = t.snapshot();
+        assert!(s.action && s.cancel);
     }
 
     #[test]
