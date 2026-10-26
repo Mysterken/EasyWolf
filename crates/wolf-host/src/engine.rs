@@ -240,7 +240,7 @@ pub struct EngineHost {
     /// Command 175 ended the game: the platform shell quits.
     pub should_exit: bool,
     /// The game's "Default Character Movement Unit" (Game.dat settings
-    /// byte 8), run only after [`Self::use_game_step_unit`].
+    /// byte 8), which [`Self::use_game_step_unit`] restores.
     game_step_unit: StepUnit,
     /// How many times larger than the scene the windows and their text are
     /// drawn (1: on the scene itself); see [`Self::use_high_res_ui`].
@@ -296,7 +296,11 @@ impl EngineHost {
             input: InputSnapshot::default(),
             tile_size: loaded.tile_size,
             clear_color: Color::BLACK,
-            events: EventRunner::new(),
+            events: {
+                let mut runner = EventRunner::new();
+                runner.step_unit = loaded.system_info.step_unit();
+                runner
+            },
             files: loaded.files,
             audio: Box::new(NullAudio),
             mixer: AudioMixer::new(),
@@ -567,8 +571,9 @@ impl EngineHost {
     }
 
     /// Moves the characters in the game's own unit: half tiles
-    /// when Game.dat settings byte 8 is not 1, as in the Sample Game. The
-    /// engine moves whole tiles until this is called.
+    /// when Game.dat settings byte 8 is not 1, as in the Sample Game. That is
+    /// already the unit from [`Self::new`]; this restores it after a caller
+    /// changed `events.step_unit`.
     pub fn use_game_step_unit(&mut self) {
         self.events.step_unit = self.game_step_unit;
     }

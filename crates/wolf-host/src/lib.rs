@@ -12,11 +12,12 @@ pub mod files;
 pub mod fonts;
 pub mod target;
 pub mod text_entry;
+pub mod timestep;
 
 pub use assets::{AssetLoader, LoadedGame, MapAssets};
 pub use engine::{EngineHost, TransferError, WarningSink};
 #[cfg(not(target_arch = "wasm32"))]
-pub use files::{DirFiles, list_save_folder, open_archive_files, open_dir_files};
+pub use files::{DirFiles, DiskGameFolder, list_save_folder, open_archive_files, open_dir_files};
 pub use files::{
     FallbackFiles, GameFiles, MemoryFiles, WolfArchiveFiles, is_archive_name, mount_archives,
     open_memory_files, resolve_ignoring_case,
@@ -25,3 +26,4 @@ pub use fonts::{
     FontAssignment, FontFace, FontLibrary, assign_fonts, game_font_library, primary_face,
 };
 pub use text_entry::{EntryKey, TextEntry};
+pub use timestep::{FixedTimestep, MAX_CATCH_UP_TICKS};

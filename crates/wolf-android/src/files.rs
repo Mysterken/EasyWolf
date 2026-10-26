@@ -1,13 +1,11 @@
 // crates/wolf-android/src/files.rs
 //! Where the game's files live on the device: the `Data` folder
-//! sideloaded onto the storage or packed into the APK, and the private folder
-//! holding the saves.
+//! sideloaded onto the storage or packed into the APK.
 
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 #[cfg(target_os = "android")]
 use std::rc::Rc;
 
-use wolf_core::{SaveFileInfo, SaveFiles, StringHost};
 pub use wolf_host::DirFiles;
 #[cfg(any(target_os = "android", test))]
 use wolf_host::GameFiles;
@@ -57,59 +55,6 @@ pub fn font_files_in(dir: &Path) -> Vec<Vec<u8>> {
         .into_iter()
         .filter_map(|path| std::fs::read(path).ok())
         .collect()
-}
-
-/// The folder the game writes to: save files (commands 220..222) and the
-/// text files of command 122. Paths are relative to it; a name that is
-/// absolute, names a drive (`:`) or steps up (`..`) is refused.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GameFolder {
-    root: PathBuf,
-}
-
-impl GameFolder {
-    /// The folder at `root`, which saves land inside as `Save/SaveData01.sav`.
-    pub fn new(root: PathBuf) -> Self {
-        Self { root }
-    }
-
-    fn path(&self, file: &str) -> Option<PathBuf> {
-        let relative = PathBuf::from(file.replace('\\', "/"));
-        let inside = !file.contains(':')
-            && relative
-                .components()
-                .all(|part| matches!(part, Component::Normal(_)));
-        inside.then(|| self.root.join(relative))
-    }
-}
-
-impl SaveFiles for GameFolder {
-    fn read(&self, file: &str) -> Option<Vec<u8>> {
-        std::fs::read(self.path(file)?).ok()
-    }
-
-    fn write(&self, file: &str, bytes: &[u8]) -> bool {
-        let Some(path) = self.path(file) else {
-            return false;
-        };
-        path.parent()
-            .is_none_or(|dir| std::fs::create_dir_all(dir).is_ok())
-            && std::fs::write(path, bytes).is_ok()
-    }
-
-    fn list(&self, dir: &str) -> Vec<SaveFileInfo> {
-        wolf_host::list_save_folder(&self.root, dir)
-    }
-}
-
-impl StringHost for GameFolder {
-    fn read_file(&self, file: &str) -> Option<Vec<u8>> {
-        SaveFiles::read(self, file)
-    }
-
-    fn write_file(&self, file: &str, bytes: &[u8]) -> bool {
-        SaveFiles::write(self, file, bytes)
-    }
 }
 
 /// A `Data` folder packed into the APK, read through the NDK's asset manager.
@@ -343,49 +288,5 @@ mod tests {
         );
         assert_eq!(files.list(""), vec!["Font.ttf", "MapData"]);
         assert!(files.list("CharaChip").is_empty());
-    }
-
-    #[test]
-    fn saves_are_written_under_the_folder_and_read_back() {
-        let temp = TempDir::new();
-        let folder = GameFolder::new(temp.0.clone());
-        assert_eq!(SaveFiles::read(&folder, "Save/SaveData01.sav"), None);
-        assert!(SaveFiles::write(&folder, "Save\\SaveData01.sav", b"slot"));
-        assert_eq!(
-            std::fs::read(temp.0.join("Save/SaveData01.sav")).unwrap(),
-            b"slot"
-        );
-        assert_eq!(
-            SaveFiles::read(&folder, "Save/SaveData01.sav"),
-            Some(b"slot".to_vec())
-        );
-    }
-
-    #[test]
-    fn names_outside_the_folder_are_refused() {
-        let temp = TempDir::new();
-        let folder = GameFolder::new(temp.0.join("game"));
-        for name in [
-            "../escape.sav",
-            "Save/../../escape.sav",
-            "..\\escape.sav",
-            "/etc/passwd",
-            "C:\\Windows\\win.ini",
-            "C:evil",
-        ] {
-            assert!(!SaveFiles::write(&folder, name, b"x"), "{name}");
-            assert_eq!(SaveFiles::read(&folder, name), None, "{name}");
-            assert!(!folder.write_file(name, b"x"), "{name}");
-        }
-        assert!(!temp.0.join("escape.sav").exists());
-        assert!(!temp.0.join("game").exists());
-    }
-
-    #[test]
-    fn text_files_share_the_folder() {
-        let temp = TempDir::new();
-        let folder = GameFolder::new(temp.0.clone());
-        assert!(folder.write_file("Data\\note.txt", b"hello"));
-        assert_eq!(folder.read_file("Data/note.txt"), Some(b"hello".to_vec()));
     }
 }

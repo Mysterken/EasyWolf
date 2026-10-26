@@ -17,7 +17,6 @@ mod input_map;
 mod midi;
 mod scaler;
 mod text_entry;
-mod timestep;
 mod wgpu_presenter;
 
 use std::path::PathBuf;
@@ -86,13 +85,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // The game's own movement unit (half tiles in the Sample Game),
     // unless the debug override asks for whole tiles.
     let whole_tiles = std::env::var_os(engine::WHOLE_TILE_STEP_VAR).is_some_and(|v| v == "1");
-    if engine::configure_step_unit(&mut host, whole_tiles) {
-        println!("  Movement:    the game's unit");
-    } else {
+    let half_tiles = engine::configure_step_unit(&mut host, whole_tiles);
+    if whole_tiles {
         println!(
             "  Movement:    whole tiles ({}=1)",
             engine::WHOLE_TILE_STEP_VAR
         );
+    } else if half_tiles {
+        println!("  Movement:    the game's unit (half tiles)");
+    } else {
+        println!("  Movement:    the game's unit (whole tiles)");
     }
     let audio = DesktopAudio::new(data_dir);
     println!(

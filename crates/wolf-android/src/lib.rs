@@ -15,7 +15,6 @@ pub mod input;
 pub mod midi;
 pub mod scaler;
 pub mod text_entry;
-pub mod timestep;
 
 #[cfg(target_os = "android")]
 mod entry {
@@ -26,11 +25,11 @@ mod entry {
     use winit::event_loop::EventLoop;
     use winit::platform::android::EventLoopBuilderExtAndroid;
     use winit::platform::android::activity::AndroidApp;
-    use wolf_host::{AssetLoader, EngineHost, GameFiles};
+    use wolf_host::{AssetLoader, DiskGameFolder, EngineHost, GameFiles};
 
     use crate::app::MobileApp;
     use crate::audio::AndroidAudio;
-    use crate::files::{ApkFiles, GameFolder, find_sideloaded_data, font_files_in};
+    use crate::files::{ApkFiles, find_sideloaded_data, font_files_in};
 
     /// The game's files: a sideloaded `Data` folder, else the APK's assets;
     /// `None` runs the synthetic game. The sideloaded folder is also returned
@@ -59,7 +58,7 @@ mod entry {
         host.set_audio(Box::new(audio));
         // Saves live in the app's private storage, whatever the game's source.
         if let Some(dir) = app.internal_data_path() {
-            host.set_game_folder(Rc::new(GameFolder::new(dir)));
+            host.set_game_folder(Rc::new(DiskGameFolder::new(dir)));
         }
         if let Some(game_dir) = data_dir.as_deref().and_then(Path::parent) {
             host.add_game_fonts(font_files_in(game_dir));
