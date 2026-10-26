@@ -1025,9 +1025,6 @@ mod tests {
         let Some(mut host) = sample_host() else {
             return;
         };
-        // The route is pinned in whole-tile steps; half-tile auto-move has
-        // no recorded reference route yet.
-        host.events.step_unit = StepUnit::Whole;
         // The Auto-Move Goblin (event 21) at (32, 17): face left, wait 30,
         // auto-move to (30, 24), wait 30, auto-move back, repeating.
         let goblin = event_index(&host, 21);
