@@ -1307,12 +1307,12 @@ impl EventActor {
                 // `context.world`; when that finds none (a character holds
                 // the only way) Game.exe searches again on the map alone, which points straight at the obstacle.
                 let stepped = if self.body.half != (0, 0) {
-                    self.try_step(self.body.facing, false, context)
+                    self.try_step(self.body.facing, true, context)
                 } else {
                     let allow_diagonals = context.settings.directions != 4;
                     let direction = auto_move_step(context.world, here, goal, allow_diagonals)
                         .or_else(|| auto_move_step(context.map, here, goal, allow_diagonals));
-                    direction.is_some_and(|direction| self.try_step(direction, false, context))
+                    direction.is_some_and(|direction| self.try_step(direction, true, context))
                 };
                 // Runs until it arrives; only "Skip" drops a stuck one.
                 done(!stepped && skip)
@@ -1422,10 +1422,11 @@ impl EventActor {
     /// commands) the character turns before the test, so it turns even when
     /// the step cannot be made; without (random moves and steps forward) it
     /// turns only with the step. A step that starts resets the move
-    /// frequency timer. A step that cannot start still turns the character
-    /// toward it and keeps its walk cycle going (leaves the
-    /// position alone and is 0), so it walks in place against
-    /// the obstacle. True when it started.
+    /// frequency timer. A refused `turn_first` step still turns the
+    /// character toward it and keeps its walk cycle going (
+    /// leaves the position alone and is 0), so it walks in place
+    /// against the obstacle; a refused step without `turn_first` changes
+    /// nothing. True when it started.
     fn try_step<C: CollisionWorld>(
         &mut self,
         direction: Direction,
@@ -1446,9 +1447,12 @@ impl EventActor {
         } else {
             self.body.begin_step(direction, duration, context.world)
         };
-        self.face(direction);
-        self.idle_frames = 0;
-        if !started {
+        if started {
+            self.face(direction);
+            self.idle_frames = 0;
+        } else if turn_first {
+            self.face(direction);
+            self.idle_frames = 0;
             self.body.advance_animation(context.frame_step);
         }
         let units = self.body.step_units.unwrap_or(contact::STEP_UNITS);
@@ -2879,7 +2883,7 @@ mod tests {
     }
 
     #[test]
-    fn blocked_random_steps_face_the_wall_and_do_not_wait_again() {
+    fn blocked_random_steps_neither_turn_nor_wait_again() {
         // Left of the wall at (4, 4): roll 0, then direction 2 (right).
         let (event, mut actor) = mover(3, 4, MOVE_TYPE_RANDOM, 0);
         let mut host = TestHost {
@@ -2888,11 +2892,7 @@ mod tests {
         };
         run_with(&mut actor, &event, (8, 8), 1, &mut host);
         assert!(!actor.body.is_moving);
-        assert_eq!(
-            actor.body.facing,
-            Direction::Right,
-            "a refused step turns the character toward the wall"
-        );
+        assert_eq!(actor.body.facing, Direction::Down, "no turn");
         // The timer stayed above the threshold: it tries again next frame.
         run_with(&mut actor, &event, (8, 8), 1, &mut host);
         assert!(host.rolls.is_empty());
