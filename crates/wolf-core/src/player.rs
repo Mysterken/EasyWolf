@@ -373,11 +373,24 @@ impl Player {
     /// Whether a step toward `direction` is open: the whole-tile test, or
     /// Game.exe's in half-tile units.
     fn step_open<C: CollisionWorld>(&self, direction: Direction, collision: &C) -> bool {
+        self.step_open_from(self.position(), direction, collision)
+    }
+
+    /// [`Self::step_open`] from `at`, a position the character is not at:
+    /// Game.exe's `CanMove(x, y, direction)`, which the
+    /// diagonal steps ask of the positions around them.
+    pub fn step_open_from<C: CollisionWorld>(
+        &self,
+        at: HalfPoint,
+        direction: Direction,
+        collision: &C,
+    ) -> bool {
         match self.step_units {
-            None => collision.is_passable(self.tile_x, self.tile_y, direction),
-            Some(units) => {
-                collision.is_unit_step_open(self.position(), direction, self.mover(units))
+            None => {
+                let (x, y) = at.tile();
+                collision.is_passable(x, y, direction)
             }
+            Some(units) => collision.is_unit_step_open(at, direction, self.mover(units)),
         }
     }
 
@@ -392,8 +405,18 @@ impl Player {
         if self.is_moving || !self.step_open(direction, collision) {
             return false;
         }
+        self.begin_step_to(self.step_target(direction), duration)
+    }
+
+    /// Starts a step of `duration` ticks to `to` without asking the map:
+    /// the caller has tested the way. Returns whether it started (not while
+    /// a step is under way).
+    pub fn begin_step_to(&mut self, to: HalfPoint, duration: u8) -> bool {
+        if self.is_moving {
+            return false;
+        }
         let from = self.position();
-        self.set_target(self.step_target(direction));
+        self.set_target(to);
         self.is_moving = true;
         self.step_progress = 0;
         self.step_duration = match self.step_units {

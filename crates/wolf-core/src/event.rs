@@ -1424,6 +1424,9 @@ impl EventRunner {
             leader: (player.tile_x, player.tile_y),
             hero: Self::hero_position(player),
             settings: self.character_settings,
+            // The map's loop setting is a database value no loaded data
+            // feeds yet.
+            map_loop: (false, false),
             frame_step: self.world.frame_step,
         };
         let scope = EventScope {
@@ -1661,6 +1664,9 @@ impl EventRunner {
             leader: (player.tile_x, player.tile_y),
             hero: Self::hero_position(player),
             settings: self.character_settings,
+            // The map's loop setting is a database value no loaded data
+            // feeds yet.
+            map_loop: (false, false),
             frame_step: self.world.frame_step,
         };
         let mut host = RouteWorld::new(
