@@ -2333,12 +2333,12 @@ mod tests {
     }
 
     #[test]
-    fn auto_move_enters_the_tile_its_last_step_headed_to_not_the_one_it_faces() {
+    fn auto_move_starts_on_the_tile_toward_the_goal_whatever_its_last_step() {
         // Stopped half a tile on from tile (4, 4) toward (5, 4), where a
-        // character stands, in a one-wide corridor. A search may start on a
-        // held tile, so planning works from the tile being entered, (5, 4),
-        // and not from (4, 4). That tile comes from the direction of the
-        // last step; the facing has turned since.
+        // character stands, in a one-wide corridor. `Game.exe` rounds the
+        // start tile toward the goal: for
+        // the goal (7, 4) that is (5, 4), a held tile a search may start
+        // on, whichever way the last step or the facing points.
         let (m, t) = corridor();
         let tiles = MapCollision::new(&m, &t);
         let planned = |step: Direction, facing: Direction| {
@@ -2350,14 +2350,8 @@ mod tests {
             run_blocked(&mut actor, &event, &tiles, Some((5, 4)), 1);
             actor.plan.is_some()
         };
-        assert!(
-            planned(Direction::Right, Direction::Left),
-            "entering (5, 4)"
-        );
-        assert!(
-            !planned(Direction::Left, Direction::Right),
-            "entering (4, 4)"
-        );
+        assert!(planned(Direction::Right, Direction::Left), "from (5, 4)");
+        assert!(planned(Direction::Left, Direction::Right), "from (5, 4)");
     }
 
     #[test]
