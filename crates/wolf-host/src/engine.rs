@@ -1706,6 +1706,26 @@ mod tests {
     }
 
     #[test]
+    fn follower_route_44_sheet_overrides_party_sprite_in_host() {
+        let mut host = EngineHost::new(AssetLoader::load_from(None));
+        host.events.world.party.insert(2, "CharaChip/Friend.png");
+        host.load_follower_sprites();
+        assert_eq!(host.follower_sprites[0], "CharaChip/Friend.png");
+        // Route command 44 on the follower sets its own sheet, which wins
+        // over the party slot.
+        host.events
+            .follower_actor_mut(0)
+            .expect("follower 0")
+            .sprite = Some("CharaChip/Mask.png".to_owned());
+        host.load_follower_sprites();
+        assert_eq!(host.follower_sprites[0], "CharaChip/Mask.png");
+        // An emptied party slot still draws the sheet the route assigned.
+        host.events.world.party.remove(2);
+        host.load_follower_sprites();
+        assert_eq!(host.follower_sprites[0], "CharaChip/Mask.png");
+    }
+
+    #[test]
     fn followers_are_drawn_beside_the_hero_while_it_shows() {
         let mut host = EngineHost::new(AssetLoader::load_from(None));
         host.events.world.party.insert(2, "CharaChip/Friend.png");
