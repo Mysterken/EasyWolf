@@ -161,8 +161,8 @@ impl Ease {
         };
     }
 
-    fn tick(&mut self, step: u32) {
-        self.remaining = self.remaining.saturating_sub(step);
+    fn tick(&mut self) {
+        self.remaining = self.remaining.saturating_sub(1);
     }
 }
 
@@ -177,11 +177,11 @@ struct Shake {
 }
 
 impl Shake {
-    fn tick(&mut self, step: u32) {
+    fn tick(&mut self) {
         if self.times <= 0 {
             return;
         }
-        self.timer = self.timer.saturating_sub(step);
+        self.timer = self.timer.saturating_sub(1);
         if self.timer == 0 {
             // An endless shake alternates between two counts.
             if self.times >= ENDLESS_SHAKE && self.times % 2 == 0 {
@@ -579,21 +579,15 @@ impl PictureEffects {
         }
     }
 
-    /// Advances one frame at the full 60 frames a second.
+    /// Advances one frame. Every countdown drops by one whatever the frame
+    /// step: the durations were divided by it when the effect was set up
+    /// (spec 21.4).
     pub fn tick(&mut self) {
-        self.tick_by(1);
-    }
-
-    /// Advances one frame: the countdowns drop by `frame_step`. The blink's phase is not a
-    /// countdown and is not confirmed; it advances one per frame, as does the
-    /// auto scale's counter and the zoom's frames left.
-    pub fn tick_by(&mut self, frame_step: u32) {
-        let step = frame_step.max(1);
-        self.flash_remaining = self.flash_remaining.saturating_sub(step);
-        self.color.iter_mut().for_each(|ease| ease.tick(step));
-        self.shift.0.tick(step);
-        self.shift.1.tick(step);
-        self.shake.tick(step);
+        self.flash_remaining = self.flash_remaining.saturating_sub(1);
+        self.color.iter_mut().for_each(Ease::tick);
+        self.shift.0.tick();
+        self.shift.1.tick();
+        self.shake.tick();
         self.blink.tick();
         if let Some(auto) = &mut self.auto_pattern {
             auto.tick();
@@ -744,32 +738,38 @@ mod tests {
     }
 
     #[test]
-    fn color_changes_and_flashes_count_down_by_the_frame_step() {
-        //: two frames pass per tick at a step of 2.
+    fn color_changes_and_flashes_count_down_one_per_frame() {
+        // one count per frame; the setup already divided the duration.
         let mut effects = PictureEffects::default();
         effects.apply(PictureEffect::AdjustColor {
             color: color(-100, -100, -100),
             duration: 4,
         });
-        effects.tick_by(2);
+        effects.tick();
+        effects.tick();
         assert_eq!(effects.tint(), [-127; 3], "halfway after two frames");
-        effects.tick_by(2);
+        effects.tick();
+        effects.tick();
         assert_eq!(effects.tint(), [-254; 3]);
         let mut effects = PictureEffects::default();
         effects.apply(PictureEffect::Flash {
             color: color(200, -100, -100),
             duration: 4,
         });
-        effects.tick_by(2);
+        effects.tick();
+        effects.tick();
         assert_eq!(effects.tint(), [254, -127, -127]);
-        effects.tick_by(2);
+        effects.tick();
+        effects.tick();
         assert_eq!(effects.tint(), [0; 3]);
         // Overshooting the frames left settles at the end.
         effects.apply(PictureEffect::Flash {
             color: color(200, -100, -100),
             duration: 1,
         });
-        effects.tick_by(60);
+        for _ in 0..60 {
+            effects.tick();
+        }
         assert_eq!(effects.tint(), [0; 3]);
     }
 
@@ -1035,7 +1035,7 @@ mod tests {
         let mut effects = PictureEffects::default();
         effects.apply(auto_scale(12, 12, 10, 2));
         for _ in 0..10 {
-            effects.tick_by(2);
+            effects.tick();
         }
         assert_eq!(effects.zoom_delta().0, 12.0, "10 ticks, 10 counts");
     }
@@ -1171,8 +1171,8 @@ mod tests {
     fn a_zoom_counts_one_per_frame_whatever_the_frame_step() {
         let mut effects = PictureEffects::default();
         effects.apply(zoom(0, 0, 200, 4));
-        effects.tick_by(2);
-        effects.tick_by(2);
+        effects.tick();
+        effects.tick();
         assert_eq!(effects.zoom(), look((0, 0), 150), "two frames of four");
     }
 }
