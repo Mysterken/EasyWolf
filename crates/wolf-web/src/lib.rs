@@ -37,7 +37,8 @@ use std::rc::Rc;
 use wasm_bindgen::prelude::*;
 use web_sys::{
     CompositionEvent, Document, Event, Gamepad, GamepadButton, GamepadMappingType,
-    HtmlCanvasElement, HtmlInputElement, InputEvent, KeyboardEvent, Navigator, Window,
+    HtmlCanvasElement, HtmlInputElement, InputEvent, KeyboardEvent, Navigator, PointerEvent,
+    Window,
 };
 use wolf_core::{InputSnapshot, SeededRandom, StepUnit};
 use wolf_host::{AssetLoader, EngineHost, EntryKey, GameFiles, MemoryFiles};
@@ -48,6 +49,7 @@ use crate::clock::TickClock;
 use crate::folder::{LocalStorage, WebFolder};
 use crate::input::{
     KeyMap, composition_end_edit, either, entry_key, gamepad_snapshot, input_event_edit,
+    screen_point,
 };
 
 /// The game before it starts: the `Data` folder as the page fetched it.
@@ -282,6 +284,8 @@ impl Runner {
         for _ in 0..ticks {
             self.host.step();
         }
+        // A click made between frames has now been seen by a tick.
+        self.keys.end_frame();
         self.sync_text_entry();
         self.audio.pump();
         self.host.render();
@@ -316,6 +320,20 @@ impl Runner {
             }
             let _ = self.ime_input.blur();
             let _ = self.presenter.canvas().focus();
+        }
+    }
+
+    /// The mouse, pen or finger on the canvas: where it is on the game's
+    /// screen and which buttons it holds. The box and the touch gamepad are
+    /// not the canvas, so they never reach here.
+    fn pointer(&mut self, event: &PointerEvent) {
+        let canvas = self.presenter.canvas();
+        let rect = canvas.get_bounding_client_rect();
+        let screen = (self.host.framebuffer.width, self.host.framebuffer.height);
+        let client = (f64::from(event.client_x()), f64::from(event.client_y()));
+        let rect = (rect.left(), rect.top(), rect.width(), rect.height());
+        if let Some(point) = screen_point(client, rect, screen) {
+            self.keys.set_pointer(point, event.buttons());
         }
     }
 
@@ -421,6 +439,20 @@ fn listen(window: &Window, runner: &Rc<RefCell<Runner>>) -> Result<(), JsValue> 
         window.add_event_listener_with_callback(name, listener.as_ref().unchecked_ref())?;
         listener.forget();
     }
+    // The pointer is the canvas's; a right click is the game's, not the
+    // page's menu.
+    let canvas = runner.borrow().presenter.canvas().clone();
+    for name in ["pointerdown", "pointermove", "pointerup", "pointercancel"] {
+        let runner = runner.clone();
+        let listener = Closure::<dyn FnMut(PointerEvent)>::new(move |event: PointerEvent| {
+            runner.borrow_mut().pointer(&event);
+        });
+        canvas.add_event_listener_with_callback(name, listener.as_ref().unchecked_ref())?;
+        listener.forget();
+    }
+    let menu = Closure::<dyn FnMut(Event)>::new(|event: Event| event.prevent_default());
+    canvas.add_event_listener_with_callback("contextmenu", menu.as_ref().unchecked_ref())?;
+    menu.forget();
     listen_ime(&runner.borrow().ime_input, runner)?;
     for (name, focused) in [("focus", true), ("blur", false)] {
         let runner = runner.clone();
