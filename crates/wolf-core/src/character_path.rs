@@ -90,15 +90,24 @@ pub(crate) fn budget(options: u8, from: (i32, i32), to: (i32, i32)) -> i64 {
 impl Plan {
     /// Mode 1 of: plans to `goal` from the tile the character
     /// stands on or, when that finds nothing and it is between tiles, from
-    /// the tile it is entering. `None`: no path.
+    /// the tile it is entering. `None`: no path. Only [`LARGE_BUDGET`]
+    /// (routes 61 and 161) searches among the characters; the others plan
+    /// over the tiles alone (skips the obstacle table when its
+    /// argument 2 is 0), and meet a character on the way as a
+    /// detour that finds no way round.
     pub(crate) fn start(mover: &Mover<'_>, goal: (i32, i32), options: u8) -> Option<Self> {
         let here = tile_of(mover.position);
         let entering = mover.entering();
         let second = (mover.between_tiles() && entering != here).then_some(entering);
+        let entities = if options & LARGE_BUDGET != 0 {
+            mover.entities
+        } else {
+            &[]
+        };
         [Some(here), second]
             .into_iter()
             .flatten()
-            .find_map(|start| mover.search(start, goal, options))
+            .find_map(|start| mover.search_among(entities, start, goal, options))
             .map(|waypoints| Self {
                 options,
                 goal,
@@ -212,6 +221,17 @@ impl Mover<'_> {
     /// The shared search from `start` to `goal` with the budget of
     /// [`budget`]; the tiles from `start` to `goal`, or `None`.
     fn search(&self, start: (i32, i32), goal: (i32, i32), options: u8) -> Option<Vec<(i32, i32)>> {
+        self.search_among(self.entities, start, goal, options)
+    }
+
+    /// [`Self::search`] with `entities` as the characters in the way.
+    fn search_among(
+        &self,
+        entities: &[Entity],
+        start: (i32, i32),
+        goal: (i32, i32),
+        options: u8,
+    ) -> Option<Vec<(i32, i32)>> {
         let query = Query {
             eight: self.eight_directions,
             v2: false,
@@ -220,7 +240,7 @@ impl Mover<'_> {
             goal,
             pop_limit: budget(options, start, goal),
         };
-        match solve(&query, self.tiles, self.entities, self.id) {
+        match solve(&query, self.tiles, entities, self.id) {
             Answer::Path(path) => Some(path),
             Answer::NoPath | Answer::TooFar => None,
         }
@@ -404,7 +424,21 @@ mod tests {
         let floor = floor(8, 1);
         let held = [character(7, (3, 0))];
         let me = mover(&floor, &held, (2, 0));
-        assert_eq!(Plan::start(&me, (6, 0), REPLAN), None);
+        assert_eq!(Plan::start(&me, (6, 0), REPLAN | LARGE_BUDGET), None);
+    }
+
+    #[test]
+    fn only_the_large_budget_plans_among_the_characters() {
+        // The original skips the obstacle table without it: the same
+        // wall of characters is no obstacle to the first search.
+        let floor = floor(8, 1);
+        let held = [character(7, (3, 0))];
+        let me = mover(&floor, &held, (2, 0));
+        for options in [0, REPLAN] {
+            let plan = Plan::start(&me, (6, 0), options).expect("a path over the tiles");
+            assert_eq!(plan.waypoints.back(), Some(&(6, 0)), "options {options}");
+        }
+        assert_eq!(Plan::start(&me, (6, 0), LARGE_BUDGET), None);
     }
 
     #[test]
@@ -416,12 +450,12 @@ mod tests {
         let held = [character(7, (2, 0))];
         let mut me = mover(&floor, &held, (3, 0));
         me.heading = (1, 0);
-        let plan = Plan::start(&me, (5, 0), REPLAN).expect("a path from tile 2");
+        let plan = Plan::start(&me, (5, 0), REPLAN | LARGE_BUDGET).expect("a path from tile 2");
         assert_eq!(plan.waypoints.front(), Some(&(2, 0)));
         // Heading back to tile 1, the neighbour is the tile it is on: no
         // second try.
         me.heading = (-1, 0);
-        assert_eq!(Plan::start(&me, (5, 0), REPLAN), None);
+        assert_eq!(Plan::start(&me, (5, 0), REPLAN | LARGE_BUDGET), None);
     }
 
     #[test]

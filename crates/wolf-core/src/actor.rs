@@ -32,7 +32,10 @@
 use wolf_parsers::map::{WolfEventPage, WolfMapEvent, page_options};
 use wolf_parsers::{MovementRoute, RouteCommand};
 
-use crate::animation::{IDLE_ACCUMULATION, animation_threshold, idle_pattern, next_cycle_index};
+use crate::animation::{
+    DEFAULT_STEP_ACCUMULATION, IDLE_ACCUMULATION, WALK_ACCUMULATION, animation_threshold,
+    idle_pattern, next_cycle_index,
+};
 use crate::character_effect::CharacterEffects;
 use crate::character_path::{LARGE_BUDGET, Mover, Next, Plan, REPLAN};
 use crate::collision::{CollisionWorld, MapCollision, PassThrough};
@@ -366,6 +369,10 @@ pub struct EventActor {
     /// between tiles; the page moves once it is above
     /// `20 * move_frequency^2`.
     idle_frames: i32,
+    /// The last frame's step toward an obstacle was refused and turned the
+    /// character: it walks in place, and the next frame's animation update
+    /// takes the walking rate (see [`Self::update_pushing_animation`]).
+    pushing: bool,
     /// Frames left of a jump (route command 21); the route
     /// waits for it.
     jump: u32,
@@ -453,6 +460,7 @@ impl EventActor {
             route_index: 0,
             wait: 0,
             idle_frames: 0,
+            pushing: false,
             jump: 0,
             jump_half: 0,
             finished: false,
@@ -903,6 +911,9 @@ impl EventActor {
         host: &mut impl RouteHost,
     ) {
         let step = context.frame_step.max(1);
+        if std::mem::take(&mut self.pushing) && self.at_rest() {
+            self.update_pushing_animation(step);
+        }
         if self.body.is_moving && !self.body.advance_step_by(step) {
             return;
         }
@@ -925,6 +936,7 @@ impl EventActor {
     /// 0 between tiles.
     fn update_body(&mut self, step: u32) {
         let idle = i32::try_from(step).unwrap_or(i32::MAX);
+        let pushing = std::mem::take(&mut self.pushing);
         if self.jump > 0 {
             self.jump = self.jump.saturating_sub(step);
         } else if self.body.is_moving {
@@ -935,12 +947,34 @@ impl EventActor {
             }
         } else {
             self.idle_frames = self.idle_frames.saturating_add(idle);
+            if pushing {
+                self.update_pushing_animation(step);
+                return;
+            }
             // The walk cycle runs on across the steps of a route and is
             // back at neutral once the character has rested.
             if !self.has_option(page_options::IDLE_ANIMATION) && self.idle_frames > 1 {
                 self.body.reset_animation();
             }
             self.update_idle_animation(step);
+        }
+    }
+
+    /// The walk cycle of a character that tried to step into an obstacle
+    /// last frame: a refused step never touches the accumulator, so the one update of the frame is all it
+    /// gains, `1.0` per frame step with "Idle Animation" and `0.75`
+    /// otherwise, and above the frequency's threshold the cycle takes its
+    /// next step and the accumulator starts over.
+    fn update_pushing_animation(&mut self, step: u32) {
+        let rate = if self.has_option(page_options::IDLE_ANIMATION) {
+            DEFAULT_STEP_ACCUMULATION
+        } else {
+            WALK_ACCUMULATION
+        };
+        self.body.accumulator += rate * f64::from(step);
+        if self.body.accumulator > animation_threshold(self.animation_frequency) {
+            self.body.cycle_index = next_cycle_index(self.body.cycle_index);
+            self.body.accumulator = 0.0;
         }
     }
 
@@ -1589,10 +1623,11 @@ impl EventActor {
     /// the step cannot be made; without (random moves and steps forward) it
     /// turns only with the step. A step that starts resets the move
     /// frequency timer. A refused `turn_first` step still turns the
-    /// character toward it and keeps its walk cycle going (
-    /// leaves the position alone and is 0), so it walks in place
-    /// against the obstacle; a refused step without `turn_first` changes
-    /// nothing. True when it started.
+    /// character toward it and keeps its walk cycle going, so it walks in
+    /// place against the obstacle; the cycle runs on in the frame's
+    /// animation update, once (leaves the accumulator alone, and
+    /// the timer keeps counting). A refused step without `turn_first`
+    /// changes nothing. True when it started.
     fn try_step<C: CollisionWorld>(
         &mut self,
         direction: Direction,
@@ -1617,8 +1652,7 @@ impl EventActor {
             self.idle_frames = 0;
         } else if turn_first {
             self.face(direction);
-            self.idle_frames = 0;
-            self.body.advance_animation(context.frame_step);
+            self.pushing = true;
         }
         self.record_step(direction, started);
         started
@@ -2308,7 +2342,7 @@ mod tests {
         let (m, t) = corridor();
         let tiles = MapCollision::new(&m, &t);
         let planned = |step: Direction, facing: Direction| {
-            let (event, mut actor) = walker(4, 4, vec![cmd(60, &[7, 4])], 0);
+            let (event, mut actor) = walker(4, 4, vec![cmd(61, &[7, 4])], 0);
             actor.body.step_units = Some(1);
             actor.body.half = (1, 0);
             actor.last_direction = Some(step);
@@ -2371,21 +2405,75 @@ mod tests {
     #[test]
     fn auto_move_without_a_path_waits_unless_the_route_skips() {
         // A character already holds the corridor when the command starts:
-        // there is no plan. It keeps trying, and walks as soon as the way
+        // route 61 plans among the characters (route 60 over the tiles
+        // alone), so there is no plan. It keeps trying, and walks as soon as the way
         // clears; with "Skip" the command is dropped at once.
         let (m, t) = corridor();
         let tiles = MapCollision::new(&m, &t);
-        let (event, mut actor) = walker(3, 4, vec![cmd(60, &[7, 4]), cmd(9, &[])], 0);
+        let (event, mut actor) = walker(3, 4, vec![cmd(61, &[7, 4]), cmd(9, &[])], 0);
         let held = run_blocked(&mut actor, &event, &tiles, Some((5, 4)), 20);
         assert!(held.iter().all(|&pos| pos == ((3, 4), (0, 0))), "{held:?}");
         assert_ne!(actor.body.facing, Direction::Left, "still on the command");
         let freed = run_blocked(&mut actor, &event, &tiles, None, 80);
         assert_eq!(freed.last().map(|p| p.0), Some((7, 4)));
 
-        let (event, mut skipping) = walker(3, 4, vec![cmd(60, &[7, 4]), cmd(9, &[])], ROUTE_SKIP);
+        let (event, mut skipping) = walker(3, 4, vec![cmd(61, &[7, 4]), cmd(9, &[])], ROUTE_SKIP);
         let held = run_blocked(&mut skipping, &event, &tiles, Some((5, 4)), 20);
         assert!(held.iter().all(|&pos| pos == ((3, 4), (0, 0))), "{held:?}");
         assert_eq!(skipping.body.facing, Direction::Left, "went on to the next");
+    }
+
+    #[test]
+    fn auto_move_60_plans_over_the_tiles_when_a_character_holds_the_way_at_the_start() {
+        // The first search of routes 59 and 60 ignores the characters
+        // (with argument 2 0), so the trip starts: the actor
+        // walks up to the character, faces it and walks in place, and goes
+        // on once the way clears.
+        let (m, t) = corridor();
+        let tiles = MapCollision::new(&m, &t);
+        let (event, mut actor) = walker(3, 4, vec![cmd(60, &[7, 4])], 0);
+        let walked = run_blocked(&mut actor, &event, &tiles, Some((5, 4)), 60);
+        assert!(actor.plan.is_some(), "the plan was made");
+        assert_eq!(walked.last(), Some(&((4, 4), (0, 0))), "{walked:?}");
+        assert!(
+            walked.iter().all(|&(tile, _)| tile.0 <= 4),
+            "never into the character: {walked:?}"
+        );
+        assert_eq!(actor.body.facing, Direction::Right, "faces the character");
+
+        let freed = run_blocked(&mut actor, &event, &tiles, None, 60);
+        assert_eq!(freed.last(), Some(&((7, 4), (0, 0))), "{freed:?}");
+    }
+
+    #[test]
+    fn a_character_pushing_against_an_obstacle_walks_at_the_normal_cadence() {
+        // A refused step leaves the accumulator alone; the frame adds
+        // 0.75 once, so the cycle moves on every `6 / 0.75` frames and a
+        // little more (the accumulator must pass the threshold).
+        let (m, t) = corridor();
+        let tiles = MapCollision::new(&m, &t);
+        let (event, mut actor) = walker(3, 4, vec![cmd(60, &[7, 4])], 0);
+        actor.options = page_options::WALK_ANIMATION;
+        actor.animation_frequency = 1;
+        actor.body.animation_frequency = 1;
+        run_blocked(&mut actor, &event, &tiles, Some((5, 4)), 40);
+        assert_eq!(at(&actor), (4, 4));
+        let mut changes = Vec::new();
+        let mut last = actor.body.cycle_index;
+        for frame in 0..60 {
+            run_blocked(&mut actor, &event, &tiles, Some((5, 4)), 1);
+            if actor.body.cycle_index != last {
+                last = actor.body.cycle_index;
+                changes.push(frame);
+            }
+        }
+        // 6.0 / 0.75 = 8 frames reach the threshold, one more passes it.
+        let period = 9;
+        assert!(changes.len() >= 5, "keeps cycling: {changes:?}");
+        assert!(
+            changes.windows(2).all(|pair| pair[1] - pair[0] == period),
+            "every {period} frames, no speed-up: {changes:?}"
+        );
     }
 
     #[test]
@@ -2679,15 +2767,11 @@ mod tests {
 
     #[test]
     fn auto_move_once_plans_again_each_run_and_walks_round_a_new_obstacle() {
-        // A repeating route: each run plans from where the actor stands
-        // against the characters that are there now, so even the strict
-        // variant (no look-ahead detour) goes round one that stepped onto
-        // the old path.
-        for id in [
-            route::AUTO_MOVE_STRICT_ONCE,
-            route::AUTO_MOVE_POSITION_ONCE,
-            route::AUTO_MOVE_LARGE_ONCE,
-        ] {
+        // A repeating route: each run plans again from where the actor
+        // stands. Only the large variant plans among the characters; the
+        // position variant goes round one on the way by its detour searches,
+        // and the strict one (neither) walks up to it.
+        for id in [route::AUTO_MOVE_POSITION_ONCE, route::AUTO_MOVE_LARGE_ONCE] {
             let (m, t) = floor();
             let tiles = MapCollision::new(&m, &t);
             let (event, mut actor) = walker(1, 1, vec![cmd(id, &[6, 1])], ROUTE_REPEAT);
@@ -2703,6 +2787,21 @@ mod tests {
             );
             assert_eq!(walked.last(), Some(&((6, 1), (0, 0))), "{id}: {walked:?}");
         }
+    }
+
+    #[test]
+    fn auto_move_strict_once_walks_up_to_a_character_on_its_new_plan() {
+        let (m, t) = floor();
+        let tiles = MapCollision::new(&m, &t);
+        let id = route::AUTO_MOVE_STRICT_ONCE;
+        let (event, mut actor) = walker(1, 1, vec![cmd(id, &[6, 1])], ROUTE_REPEAT);
+        run_blocked(&mut actor, &event, &tiles, None, 1);
+        let walked = run_blocked(&mut actor, &event, &tiles, Some((3, 1)), 160);
+        assert!(
+            walked.iter().all(|&(tile, _)| tile.1 == 1 && tile.0 <= 2),
+            "stays on row 1 before the character: {walked:?}"
+        );
+        assert_eq!(walked.last(), Some(&((2, 1), (0, 0))), "{walked:?}");
     }
 
     #[test]
@@ -2736,7 +2835,7 @@ mod tests {
         // of stepping back and forth.
         let (m, t) = corridor();
         let tiles = MapCollision::new(&m, &t);
-        let (event, mut actor) = walker(4, 4, vec![cmd(60, &[6, 4])], 0);
+        let (event, mut actor) = walker(4, 4, vec![cmd(61, &[6, 4])], 0);
         actor.body.step_units = Some(1);
         actor.body.warp_to(HalfPoint { x: 9, y: 8 });
         actor.face(Direction::Right);
