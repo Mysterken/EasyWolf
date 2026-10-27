@@ -207,6 +207,43 @@ fn the_hero_walks_to_each_clicked_tile_not_down_the_diagonal() {
     }
 }
 
+/// Clicks tile `target` and records each position (in half tiles) the hero's step reaches until it
+/// stands still on the tile.
+fn walked_path(host: &mut EngineHost, target: (i32, i32)) -> Vec<(i32, i32)> {
+    click_on_tile(host, target);
+    let mut path = Vec::new();
+    for _ in 0..900 {
+        host.step();
+        let at = host.player.target_position();
+        if path.last() != Some(&(at.x, at.y)) {
+            path.push((at.x, at.y));
+        }
+        if hero_tile(host) == target && !host.player.is_moving {
+            break;
+        }
+    }
+    path
+}
+
+#[test]
+fn the_hero_steps_diagonally_on_its_way() {
+    // Game.exe's approach (route command 54) steps in all eight directions: the cells the
+    // pathfinder joins diagonally are walked with steps that change both coordinates at once (even
+    // the way left along the hero's row cuts a corner round the obstacles there).
+    for target in [(5, 8), (25, 12), (3, 18), (30, 20)] {
+        let Some(mut host) = switched_on() else {
+            return;
+        };
+        let path = walked_path(&mut host, target);
+        assert_eq!(hero_tile(&host), target, "{target:?}");
+        let diagonals = path
+            .windows(2)
+            .filter(|pair| pair[0].0 != pair[1].0 && pair[0].1 != pair[1].1)
+            .count();
+        assert!(diagonals > 0, "{target:?} has no diagonal step: {path:?}");
+    }
+}
+
 #[test]
 fn the_hero_walks_to_the_clicked_tile_whichever_scope_switched_it_on() {
     for event_id in [PIRATE, NO_MAP_EVENT] {

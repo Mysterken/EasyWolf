@@ -234,6 +234,9 @@ pub struct RouteContext<'a, C> {
     /// being stepped to), which "Face Toward Leader" turns to.
     pub hero: HalfPoint,
     pub settings: CharacterSettings,
+    /// Whether the map wraps on its x / y axis, which approach coordinates (route command 54) go
+    /// the short way round.
+    pub map_loop: (bool, bool),
     /// Game.exe's frame step (`60 / fps`): a step's progress,
     /// a jump, a route wait and the move frequency timer count by it.
     pub frame_step: u32,
@@ -345,6 +348,10 @@ pub struct EventActor {
     shift: (i32, i32),
     /// The last step a route command tried, for the event's touch check.
     attempt: Option<StepAttempt>,
+    /// The direction of the last step that started, which a
+    /// blocked diagonal approach reads; its value at creation is not
+    /// confirmed, so none.
+    last_direction: Option<Direction>,
     /// Turned toward the hero when it started as the main event.
     turned_on_start: bool,
     /// The facing before that turn, put back when the event
@@ -418,6 +425,7 @@ impl EventActor {
             forced: None,
             shift: (0, 0),
             attempt: None,
+            last_direction: None,
             turned_on_start: false,
             saved_facing: None,
             erase: None,
@@ -1332,14 +1340,14 @@ impl EventActor {
             route::APPROACH_POSITION => {
                 // Compared in position units, not tiles: with half-tile
                 // steps the tile changes a unit before its centre, and CE 40
-                // reissues the step until the hero stands on the centre.
-                // Game.exe's own comparison is not confirmed; this follows CE
-                // 40's data. With whole-tile steps it is the tile's.
-                let goal = HalfPoint::of_tile(value(&*host, 0), value(&*host, 1));
-                let at = self.position();
-                match toward((at.x, at.y), (goal.x, goal.y)) {
-                    Some(direction) => done(self.step(direction, flags, context)),
+                // reissues the step until the hero stands on the centre
+                // (spec 12.3).
+                let goal = (value(&*host, 0), value(&*host, 1));
+                match self.approach(goal, context, host) {
                     None => Outcome::Done,
+                    // a step that took ends the command, and
+                    // so does "Skip" (flags 2) whatever happened.
+                    Some(took) => done(took || skip),
                 }
             }
             route::AUTO_MOVE_POSITION => {
@@ -1486,8 +1494,7 @@ impl EventActor {
         if turn_first {
             self.face(direction);
         }
-        let level = usize::from(self.move_speed).min(MOVE_SPEED_TICKS.len() - 1);
-        let duration = MOVE_SPEED_TICKS[level];
+        let duration = self.step_ticks();
         // A pass-through character is held by the map's edge only.
         let started = if self.has_option(page_options::PASS_THROUGH) {
             let world = PassThrough {
@@ -1505,12 +1512,188 @@ impl EventActor {
             self.idle_frames = 0;
             self.body.advance_animation(context.frame_step);
         }
+        self.record_step(direction, started);
+        started
+    }
+
+    /// Notes the step toward `direction` that was tried, for the touch
+    /// check, and its direction when it started.
+    fn record_step(&mut self, direction: Direction, started: bool) {
         let units = self.body.step_units.unwrap_or(contact::STEP_UNITS);
         self.attempt = Some(StepAttempt {
             target: self.shifted_point(self.body.position().toward_units(direction, units)),
             refused: !started,
         });
-        started
+        if started {
+            self.last_direction = Some(direction);
+        }
+    }
+
+    /// Whether the step toward `direction` from the position `at` is open
+    /// to this character (`CanMove`).
+    fn can_step_from<C: CollisionWorld>(
+        &self,
+        at: HalfPoint,
+        direction: Direction,
+        context: &RouteContext<'_, C>,
+    ) -> bool {
+        if self.has_option(page_options::PASS_THROUGH) {
+            let world = PassThrough {
+                world: context.world,
+            };
+            self.body.step_open_from(at, direction, &world)
+        } else {
+            self.body.step_open_from(at, direction, context.world)
+        }
+    }
+
+    /// Route command 54 (with `isEvent = 0`, spec 12.3): one
+    /// step toward the tile `goal`, by the setting "Character Movement
+    /// Direction". `None` when the character is on the goal; otherwise
+    /// whether the step took (the setting being neither 4 nor 8, it never
+    /// does).
+    fn approach<C: CollisionWorld>(
+        &mut self,
+        goal: (i32, i32),
+        context: &RouteContext<'_, C>,
+        host: &mut impl RouteHost,
+    ) -> Option<bool> {
+        let at = self.position();
+        let (width, height) = (context.map.map.width, context.map.map.height);
+        let extent = |tiles: u32| i32::try_from(tiles).unwrap_or(i32::MAX).wrapping_mul(2);
+        let difference = |here: i32, goal: i32, looping: bool, tiles: u32| {
+            let delta = here.wrapping_sub(goal.wrapping_mul(UNITS_PER_TILE));
+            let mut best = delta;
+            if looping {
+                let size = extent(tiles);
+                let candidates = [
+                    here.wrapping_sub(size)
+                        .wrapping_sub(goal.wrapping_mul(UNITS_PER_TILE)),
+                    here.wrapping_add(size)
+                        .wrapping_sub(goal.wrapping_mul(UNITS_PER_TILE)),
+                ];
+                for candidate in candidates {
+                    if candidate.unsigned_abs() < best.unsigned_abs() {
+                        best = candidate;
+                    }
+                }
+            }
+            best
+        };
+        let dx = difference(at.x, goal.0, context.map_loop.0, width);
+        let dy = difference(at.y, goal.1, context.map_loop.1, height);
+        if dx == 0 && dy == 0 {
+            return None;
+        }
+        Some(match context.settings.directions {
+            8 => {
+                let direction = match (dx.signum(), dy.signum()) {
+                    (-1, 1) => Direction::UpRight,
+                    (-1, -1) => Direction::DownRight,
+                    (1, 1) => Direction::UpLeft,
+                    (1, -1) => Direction::DownLeft,
+                    (-1, _) => Direction::Right,
+                    (1, _) => Direction::Left,
+                    (_, -1) => Direction::Down,
+                    _ => Direction::Up,
+                };
+                match direction.components() {
+                    Some((side, vertical)) => {
+                        self.step_diagonal(direction, side, vertical, context)
+                    }
+                    None => self.try_step(direction, true, context),
+                }
+            }
+            4 => {
+                // The longer axis first, a tie by the roll's parity; the
+                // other axis when that step cannot be made.
+                let (mut along_x, mut along_y) = (dx.unsigned_abs(), dy.unsigned_abs());
+                if along_x == along_y {
+                    if host.random() & 1 == 0 {
+                        along_x += 1;
+                    } else {
+                        along_y += 1;
+                    }
+                }
+                let horizontal = if dx < 1 {
+                    Direction::Right
+                } else {
+                    Direction::Left
+                };
+                let vertical = if dy < 1 {
+                    Direction::Down
+                } else {
+                    Direction::Up
+                };
+                let (first, second, second_off) = if along_x <= along_y {
+                    (vertical, horizontal, dx != 0)
+                } else {
+                    (horizontal, vertical, dy != 0)
+                };
+                self.try_step(first, true, context)
+                    || (second_off && self.try_step(second, true, context))
+            }
+            _ => false,
+        })
+    }
+
+    /// A diagonal step of the approach (spec 12.4) toward `direction`, made of `side` and
+    /// `vertical`: taken when the four cardinal steps around it are open;
+    /// otherwise the character slides along one axis, the vertical one
+    /// unless that was its last step. True when a step started.
+    fn step_diagonal<C: CollisionWorld>(
+        &mut self,
+        direction: Direction,
+        side: Direction,
+        vertical: Direction,
+        context: &RouteContext<'_, C>,
+    ) -> bool {
+        // The turn comes first, as a cardinal step's does: with diagonal
+        // sprites the diagonal, else the vertical part, or the side when
+        // the character faces the opposite one.
+        self.face(if context.settings.diagonal_sprites {
+            direction
+        } else if self.body.facing == side.opposite() {
+            side
+        } else {
+            vertical
+        });
+        let units = self.body.step_units.unwrap_or(contact::STEP_UNITS);
+        let at = self.body.position();
+        let toward = |from: HalfPoint, direction: Direction| from.toward_units(direction, units);
+        let open = |from, direction| self.can_step_from(from, direction, context);
+        let clear = open(at, vertical)
+            && open(toward(at, vertical), side)
+            && open(at, side)
+            && open(toward(at, side), vertical);
+        if clear {
+            let started = self
+                .body
+                .begin_step_to(toward(at, direction), self.step_ticks());
+            self.record_step(direction, started);
+            return started;
+        }
+        let slide = if self.last_direction != Some(vertical) && open(at, vertical) {
+            Some(vertical)
+        } else if open(at, side) {
+            Some(side)
+        } else if open(at, vertical) {
+            Some(vertical)
+        } else {
+            None
+        };
+        match slide {
+            Some(axis) => self.try_step(axis, true, context),
+            None => {
+                self.record_step(direction, false);
+                false
+            }
+        }
+    }
+
+    /// Ticks a whole-tile step takes at the character's move speed.
+    fn step_ticks(&self) -> u8 {
+        MOVE_SPEED_TICKS[usize::from(self.move_speed).min(MOVE_SPEED_TICKS.len() - 1)]
     }
 }
 
@@ -1649,6 +1832,7 @@ mod tests {
             leader,
             hero: HalfPoint::of_tile(leader.0, leader.1),
             settings: CharacterSettings::default(),
+            map_loop: (false, false),
             frame_step: 1,
         }
     }
@@ -1806,6 +1990,7 @@ mod tests {
             leader: (8, 8),
             hero: HalfPoint::of_tile(8, 8),
             settings: CharacterSettings::default(),
+            map_loop: (false, false),
             frame_step: 1,
         };
         actor.body.step_units = Some(contact::STEP_UNITS);
@@ -1889,6 +2074,7 @@ mod tests {
             leader: (8, 8),
             hero: HalfPoint::of_tile(8, 8),
             settings: CharacterSettings::default(),
+            map_loop: (false, false),
             frame_step: 1,
         };
         (0..ticks)
@@ -2337,6 +2523,349 @@ mod tests {
             hero.tick_hero(&context, &mut host);
         }
         assert_eq!(hero.position(), HalfPoint::of_tile(2, 3));
+    }
+
+    /// A host whose random value is `0`'s or `1`'s parity, as set.
+    struct Roll(u32);
+
+    impl RouteHost for Roll {
+        fn random(&mut self) -> u32 {
+            self.0
+        }
+
+        fn value(&self, raw: i32) -> i32 {
+            if raw < 1_000_000 { raw } else { 0 }
+        }
+
+        fn set_value(&mut self, _raw: i32, _value: i32) {}
+
+        fn play_sound(&mut self, _row: i32) {}
+
+        fn character_sprite(&self, _row: i32) -> Option<String> {
+            None
+        }
+    }
+
+    /// A 9 x 9 open floor with walls on `walls`.
+    fn walled(walls: &[(i32, i32)]) -> (WolfMap, WolfTileSet) {
+        let mut tiles = vec![0; 81];
+        for &(x, y) in walls {
+            tiles[usize::try_from(y * 9 + x).unwrap()] = 1;
+        }
+        (map(9, 9, &[&tiles]), tileset(&[(1, ALL_BLOCKED)]))
+    }
+
+    /// The hero after one `54` toward the tile `goal` at `Sys155 ==
+    /// directions`, on a floor with `walls`.
+    struct Approach {
+        hero: EventActor,
+    }
+
+    fn approach_from(
+        hero: EventActor,
+        goal: (i32, i32),
+        directions: u8,
+        flags: u8,
+        walls: &[(i32, i32)],
+        host: &mut impl RouteHost,
+    ) -> Approach {
+        let (m, t) = walled(walls);
+        let tiles = MapCollision::new(&m, &t);
+        let mut context = context(&tiles, (8, 8));
+        context.settings.directions = directions;
+        let mut hero = hero;
+        hero.start_forced_route(
+            forced(
+                flags,
+                vec![cmd(route::APPROACH_POSITION, &[goal.0, goal.1])],
+            ),
+            None,
+            &context,
+            host,
+        );
+        Approach { hero }
+    }
+
+    fn hero_on(x: i32, y: i32) -> EventActor {
+        let mut hero = EventActor::hero();
+        hero.body.warp(x, y);
+        hero
+    }
+
+    fn approach(
+        from: (i32, i32),
+        goal: (i32, i32),
+        directions: u8,
+        flags: u8,
+        walls: &[(i32, i32)],
+    ) -> Approach {
+        approach_from(
+            hero_on(from.0, from.1),
+            goal,
+            directions,
+            flags,
+            walls,
+            &mut DetachedHost,
+        )
+    }
+
+    impl Approach {
+        fn target(&self) -> (i32, i32) {
+            (self.hero.body.target_x, self.hero.body.target_y)
+        }
+
+        /// Whether the route moved on past its one command.
+        fn consumed(&self) -> bool {
+            self.hero
+                .forced
+                .as_ref()
+                .is_some_and(|forced| forced.index > 0)
+        }
+    }
+
+    #[test]
+    fn approach_steps_diagonally_in_each_of_the_eight_directions() {
+        // Sys155 == 8: any goal off both axes is a diagonal step, whether
+        // or not the offsets are equal.
+        for (goal, target) in [
+            ((1, 5), (1, 5)),
+            ((2, 5), (2, 5)),
+            ((3, 5), (3, 5)),
+            ((1, 6), (1, 6)),
+            ((3, 6), (3, 6)),
+            ((1, 7), (1, 7)),
+            ((2, 7), (2, 7)),
+            ((3, 7), (3, 7)),
+            ((6, 1), (3, 5)),
+            ((0, 8), (1, 7)),
+            ((2, 0), (2, 5)),
+        ] {
+            let call = approach((2, 6), goal, 8, ROUTE_SKIP, &[]);
+            assert_eq!(call.target(), target, "toward {goal:?}");
+        }
+    }
+
+    #[test]
+    fn approach_goes_diagonal_then_straight_when_the_offsets_differ() {
+        // dx = -4, dy = -2 in half tiles: a diagonal step, then right.
+        let (m, t) = walled(&[]);
+        let tiles = MapCollision::new(&m, &t);
+        let mut context = context(&tiles, (8, 8));
+        context.settings.directions = 8;
+        let mut hero = hero_on(2, 6);
+        let route = forced(
+            ROUTE_SKIP | ROUTE_REPEAT,
+            vec![cmd(route::APPROACH_POSITION, &[4, 7])],
+        );
+        hero.start_forced_route(route, None, &context, &mut DetachedHost);
+        let mut path = vec![(hero.body.target_x, hero.body.target_y)];
+        for _ in 0..40 {
+            hero.tick_hero(&context, &mut DetachedHost);
+            let target = (hero.body.target_x, hero.body.target_y);
+            if path.last() != Some(&target) {
+                path.push(target);
+            }
+        }
+        assert_eq!(path, [(3, 7), (4, 7)]);
+    }
+
+    #[test]
+    fn a_diagonal_with_a_blocked_corner_neighbour_is_refused() {
+        // Up-left from (2, 6): the left neighbour (1, 6) is a wall, so the
+        // diagonal to the open (1, 5) is refused; the hero slides up.
+        let call = approach((2, 6), (1, 5), 8, ROUTE_SKIP, &[(1, 6)]);
+        assert_eq!(call.target(), (2, 5));
+        assert_eq!(call.hero.last_direction, Some(Direction::Up));
+        // The same through the tile above.
+        let call = approach((2, 6), (1, 5), 8, ROUTE_SKIP, &[(2, 5)]);
+        assert_eq!(call.target(), (1, 6), "slides left");
+        assert_eq!(call.hero.last_direction, Some(Direction::Left));
+    }
+
+    #[test]
+    fn a_blocked_diagonal_slides_vertically_unless_that_was_the_last_step() {
+        // The diagonal's own tile (1, 5) is a wall.
+        let walls = [(1, 5)];
+        let call = approach((2, 6), (1, 5), 8, ROUTE_SKIP, &walls);
+        assert_eq!(call.target(), (2, 5), "vertical first");
+        let mut hero = hero_on(2, 6);
+        hero.last_direction = Some(Direction::Up);
+        let call = approach_from(hero, (1, 5), 8, ROUTE_SKIP, &walls, &mut DetachedHost);
+        assert_eq!(call.target(), (1, 6), "not into the same wall twice");
+        // Nothing open to slide on: the hero stays.
+        let call = approach((2, 6), (1, 5), 8, ROUTE_SKIP, &[(1, 5), (1, 6), (2, 5)]);
+        assert_eq!(call.target(), (2, 6));
+        // When only the vertical part is open it is taken even as the last.
+        let mut hero = hero_on(2, 6);
+        hero.last_direction = Some(Direction::Up);
+        let call = approach_from(
+            hero,
+            (1, 5),
+            8,
+            ROUTE_SKIP,
+            &[(1, 5), (1, 6)],
+            &mut DetachedHost,
+        );
+        assert_eq!(call.target(), (2, 5));
+    }
+
+    #[test]
+    fn steps_record_the_last_direction() {
+        let call = approach((2, 6), (3, 7), 8, ROUTE_SKIP, &[]);
+        assert_eq!(call.hero.last_direction, Some(Direction::DownRight));
+        let call = approach((2, 6), (2, 7), 8, ROUTE_SKIP, &[]);
+        assert_eq!(call.hero.last_direction, Some(Direction::Down));
+        let call = approach((2, 6), (2, 6), 8, ROUTE_SKIP, &[]);
+        assert_eq!(call.hero.last_direction, None, "no step");
+    }
+
+    #[test]
+    fn a_diagonal_step_faces_by_the_sprite_setting_and_the_current_side() {
+        let facing_after = |facing, goal: (i32, i32), diagonal_sprites| {
+            let (m, t) = walled(&[]);
+            let tiles = MapCollision::new(&m, &t);
+            let mut context = context(&tiles, (8, 8));
+            context.settings = CharacterSettings {
+                diagonal_sprites,
+                directions: 8,
+            };
+            let mut hero = hero_on(2, 6);
+            hero.body.facing = facing;
+            hero.start_forced_route(
+                forced(
+                    ROUTE_SKIP,
+                    vec![cmd(route::APPROACH_POSITION, &[goal.0, goal.1])],
+                ),
+                None,
+                &context,
+                &mut DetachedHost,
+            );
+            hero.body.facing
+        };
+        use Direction::{Down, DownRight, Left, Right, Up, UpLeft};
+        // Diagonal sprites: the diagonal.
+        assert_eq!(facing_after(Down, (1, 5), true), UpLeft);
+        assert_eq!(facing_after(Down, (3, 7), true), DownRight);
+        // Without: the vertical part...
+        assert_eq!(facing_after(Down, (1, 5), false), Up);
+        assert_eq!(facing_after(Right, (3, 5), false), Up);
+        assert_eq!(facing_after(Left, (1, 7), false), Down);
+        // ...unless the character faces the opposite side: that side's.
+        assert_eq!(facing_after(Right, (1, 5), false), Left);
+        assert_eq!(facing_after(Right, (1, 7), false), Left);
+        assert_eq!(facing_after(Left, (3, 5), false), Right);
+        assert_eq!(facing_after(Left, (3, 7), false), Right);
+        assert_eq!(facing_after(Up, (3, 7), false), Down);
+    }
+
+    #[test]
+    fn a_diagonal_step_does_not_turn_a_fixed_direction() {
+        let mut hero = hero_on(2, 6);
+        hero.options |= page_options::FIXED_DIRECTION;
+        let call = approach_from(hero, (1, 5), 8, ROUTE_SKIP, &[], &mut DetachedHost);
+        assert_eq!(call.target(), (1, 5));
+        assert_eq!(call.hero.body.facing, Direction::Down);
+    }
+
+    #[test]
+    fn four_directions_step_along_the_longer_axis_first() {
+        // dx = 8, dy = 2: right; dx = 2, dy = 8: up.
+        assert_eq!(
+            approach((2, 6), (6, 5), 4, ROUTE_SKIP, &[]).target(),
+            (3, 6)
+        );
+        assert_eq!(
+            approach((2, 6), (3, 2), 4, ROUTE_SKIP, &[]).target(),
+            (2, 5)
+        );
+        // Never diagonally.
+        assert_eq!(
+            approach((2, 6), (3, 4), 4, ROUTE_SKIP, &[]).target(),
+            (2, 5)
+        );
+    }
+
+    #[test]
+    fn four_directions_use_the_other_axis_when_the_first_is_blocked() {
+        // Right is a wall; the goal is also above.
+        let call = approach((2, 6), (6, 5), 4, ROUTE_SKIP, &[(3, 6)]);
+        assert_eq!(call.target(), (2, 5));
+        // On the same row there is no other axis.
+        let call = approach((2, 6), (6, 6), 4, ROUTE_SKIP, &[(3, 6)]);
+        assert_eq!(call.target(), (2, 6));
+        // Vertical first, blocked, then sideways.
+        let call = approach((2, 6), (3, 2), 4, ROUTE_SKIP, &[(2, 5)]);
+        assert_eq!(call.target(), (3, 6));
+    }
+
+    #[test]
+    fn four_directions_break_a_tie_by_the_random_parity() {
+        // dx = -2, dy = -2: an even roll adds to the horizontal difference
+        // (horizontal first), an odd roll to the vertical (vertical first).
+        let tie = |roll| {
+            approach_from(hero_on(2, 6), (3, 7), 4, ROUTE_SKIP, &[], &mut Roll(roll)).target()
+        };
+        assert_eq!(tie(0), (3, 6));
+        assert_eq!(tie(2), (3, 6));
+        assert_eq!(tie(1), (2, 7));
+        assert_eq!(tie(7), (2, 7));
+    }
+
+    #[test]
+    fn other_movement_settings_do_not_approach() {
+        for directions in [0, 2, 6] {
+            let call = approach((2, 6), (6, 5), directions, 0, &[]);
+            assert_eq!(call.target(), (2, 6));
+            assert!(!call.consumed(), "not done at {directions}");
+        }
+        let call = approach((2, 6), (6, 5), 6, ROUTE_SKIP, &[]);
+        assert!(call.consumed(), "skip consumes it");
+    }
+
+    #[test]
+    fn arriving_ends_the_command_without_a_step() {
+        for directions in [4, 8] {
+            let call = approach((2, 6), (2, 6), directions, 0, &[]);
+            assert_eq!(call.target(), (2, 6));
+            assert!(call.consumed(), "done at {directions}");
+        }
+    }
+
+    #[test]
+    fn a_refused_approach_is_retried_unless_the_route_skips() {
+        let walls = [(3, 6)];
+        let kept = approach((2, 6), (6, 6), 4, 0, &walls);
+        assert!(!kept.consumed(), "retried next frame");
+        let kept = approach((2, 6), (6, 6), 8, 0, &walls);
+        assert!(!kept.consumed(), "retried next frame");
+        let spent = approach((2, 6), (6, 6), 8, ROUTE_SKIP, &walls);
+        assert!(spent.consumed(), "flags 2 consume it");
+        let stepped = approach((2, 6), (6, 6), 8, 0, &[]);
+        assert!(stepped.hero.body.is_moving);
+        assert!(stepped.consumed(), "the step took");
+    }
+
+    #[test]
+    fn a_looping_axis_approaches_by_the_shorter_way() {
+        // On a 9-wide map, from tile 0 to tile 8 is one tile to the left.
+        let facing = |loops| {
+            let (m, t) = walled(&[]);
+            let tiles = MapCollision::new(&m, &t);
+            let mut context = context(&tiles, (8, 8));
+            context.settings.directions = 8;
+            context.map_loop = loops;
+            let mut hero = hero_on(0, 4);
+            hero.start_forced_route(
+                forced(ROUTE_SKIP, vec![cmd(route::APPROACH_POSITION, &[8, 4])]),
+                None,
+                &context,
+                &mut DetachedHost,
+            );
+            hero.body.facing
+        };
+        assert_eq!(facing((false, false)), Direction::Right);
+        assert_eq!(facing((true, false)), Direction::Left);
+        assert_eq!(facing((false, true)), Direction::Right, "the other axis");
     }
 
     #[test]
