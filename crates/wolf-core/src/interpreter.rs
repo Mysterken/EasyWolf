@@ -1545,6 +1545,8 @@ impl EventInterpreter {
                         common_events,
                         map_events: map_event_names,
                         host: strings,
+                        map: map_info,
+                        this_event: Some(event.scope.event_id).filter(|&id| id != NO_MAP_EVENT),
                     };
                     apply_string_operation(command, &mut scope, &sources)
                 }
@@ -3001,6 +3003,9 @@ struct StringSources<'a> {
     common_events: &'a CommonEvents,
     map_events: &'a [(u32, String)],
     host: &'a StringServices,
+    /// The map the path search reads, and the map event running.
+    map: &'a MapInfo,
+    this_event: Option<u32>,
 }
 
 /// Command 122, `[dest, flags, ..]` (Game.exe ). The low nibble of `flags` picks the source (jump table):
@@ -3132,6 +3137,8 @@ fn apply_string_operation(
                     map_events: sources.map_events,
                     databases: scope.databases(),
                     host: sources.host,
+                    map: sources.map,
+                    this_event: sources.this_event,
                 };
                 match run_special_command(&source, &special) {
                     Some(answer) => answer,
@@ -5324,6 +5331,86 @@ mod tests {
             self.0.borrow_mut().insert(path.to_owned(), bytes.to_vec());
             true
         }
+    }
+
+    /// A 6 x 3 floor of real tiles as a `MapInfo`: the hero on (0, 1) and
+    /// event 5, with a graphic, on (3, 1).
+    fn find_path_map() -> MapInfo {
+        use crate::collision::MapCollision;
+        use crate::contact::HalfPoint;
+        use crate::map_info::{CharacterInfo, EventInfo};
+        use crate::native_characters::LiveEvent;
+        use crate::test_support::{map, tileset};
+        let ground = [1u32; 18];
+        let layout = map(6, 3, &[&ground]);
+        let mut tiles = tileset(&[]);
+        tiles.auto_tile_files = (1..=31)
+            .map(|n| WolfString::new(format!("MapChip/Auto{n}.png")))
+            .collect();
+        let grid = MapCollision::new(&layout, &tiles).grid();
+        let character = |x, y| CharacterInfo {
+            position: HalfPoint::of_tile(x, y),
+            ..CharacterInfo::default()
+        };
+        let mut npc = character(3, 1);
+        npc.solid = true;
+        npc.event = Some(EventInfo {
+            id: 5,
+            page: Some(0),
+            trigger: 0,
+            range: (0, 0),
+            erased: false,
+        });
+        MapInfo {
+            size: (6, 3),
+            hero: character(0, 1),
+            events: vec![npc],
+            graphics: vec!["CharaChip/npc.png".to_owned()],
+            looks: vec![LiveEvent::of_page(Some(0), None)],
+            tile_size: 32,
+            grid: std::sync::Arc::new(grid),
+            ..MapInfo::default()
+        }
+    }
+
+    #[test]
+    fn find_path_dir_answers_through_command_122() {
+        // CE 40's form: the string command with the hidden-code flag 0x40200.
+        let ask = |dest, text: &str| EventCommand {
+            str_args: vec![WolfString::new(text)],
+            ..command(122, &[dest, 262_656, 0])
+        };
+        let (mut interpreter, mut world) = run(&[
+            ask(
+                3_000_000,
+                "<<FIND_PATH_DIR8/v2/NO_LOOP/SX=0/SY=1/EX=5/EY=1/LEN=1/EXE=20000/MOVE_EV=-999>>",
+            ),
+            ask(
+                3_000_001,
+                "<<FIND_PATH_DIR8/v2/NO_LOOP/SX=0/SY=1/EX=5/EY=1/POS/EXE=20000/MOVE_EV=-2>>",
+            ),
+            ask(
+                3_000_002,
+                "<<FIND_PATH_DIR8/v2/NO_LOOP/SX=0/SY=1/EX=3/EY=1/LEN=1/EXE=20000/MOVE_EV=-2>>",
+            ),
+            ask(3_000_003, "<<XY_FIND_PATH_DIR8/SX=0/SY=0/EX=1/EY=1>>"),
+        ]);
+        world.map_info = find_path_map();
+        interpreter.resume(NONE, &mut world);
+        // No mover: the NPC is ignored and the way is straight.
+        assert_eq!(world.variables.string(0), "6");
+        // The hero walks around the NPC on (3, 1) and still arrives.
+        let route = world.variables.string(1).to_owned();
+        assert!(
+            route.starts_with("1,1/") && route.ends_with("5,1/END"),
+            "{route}"
+        );
+        assert!(!route.contains("3,1/"), "{route}");
+        // The NPC's own tile can be a destination (the 2x2 rule).
+        assert_eq!(world.variables.string(2), "6");
+        // The sibling command is not implemented: reported (and logged).
+        let skipped = interpreter.take_unsupported();
+        assert_eq!(skipped.iter().map(|c| c.index).collect::<Vec<_>>(), [3]);
     }
 
     #[test]

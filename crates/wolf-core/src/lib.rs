@@ -10,6 +10,7 @@ pub mod contact;
 pub mod database;
 pub mod direction;
 pub mod event;
+pub mod find_path;
 pub mod follower;
 pub mod input;
 pub mod interpreter;
