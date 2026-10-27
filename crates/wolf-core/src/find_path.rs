@@ -11,7 +11,8 @@
 //!
 //! Left out (the sample game never uses them): `/TIME`, `/STEP` (no debug
 //! text), `/XY=`, `/XYN=` (the array is left untouched), the loop-override
-//! border rebuild (the effective loop flags are the ones in the command) and
+//! border rebuild (the effective loop flags are the command's, or the map's
+//! when it names none) and
 //! `<<XY_FIND_PATH_DIR`. Each logs a warning instead of failing silently.
 
 use crate::collision::UnitTiles;
@@ -137,7 +138,8 @@ impl Entity {
 
 /// Runs the command in `text` (which starts with [`PREFIX`]) on the map and
 /// returns its answer, which replaces the text. `this_event` is the map event
-/// running the command, for `/MOVE_EV=-1`.
+/// running the command, for `/MOVE_EV=-1`; `map_loop` the map's own loop
+/// setting, for a command that names none.
 ///
 /// `None` when the map has no tileset the half-tile tests can read. The
 /// answer is empty for a command that does not parse.
@@ -146,8 +148,9 @@ pub fn run_find_path(
     tiles: Option<&dyn PathTiles>,
     entities: &[Entity],
     this_event: Option<u32>,
+    map_loop: (bool, bool),
 ) -> String {
-    let Some(request) = Request::parse(text) else {
+    let Some(request) = Request::parse(text, map_loop) else {
         return String::new();
     };
     request.warn_unsupported(text);
@@ -186,8 +189,8 @@ struct Request {
 impl Request {
     /// `<<FIND_PATH_DIR{4|8}[/v2][/NO_LOOP|/LOOP_X|/LOOP_Y|/LOOP_XY]/SX=a/SY=b/EX=c/EY=d[…]>>`.
     /// `None` when the direction count is not 4 or 8 or a required key is
-    /// missing.
-    fn parse(text: &str) -> Option<Self> {
+    /// missing. Without any of the loop keys the search follows `map_loop`.
+    fn parse(text: &str, map_loop: (bool, bool)) -> Option<Self> {
         let rest = text.strip_prefix(PREFIX)?;
         let eight_directions = match parse_leading_int(rest) {
             4 => false,
@@ -207,10 +210,10 @@ impl Request {
             (true, false)
         } else if rest.contains("/LOOP_Y") {
             (false, true)
-        } else {
-            // `/NO_LOOP`, or nothing: the map's own, which the engine does not
-            // loop.
+        } else if rest.contains("/NO_LOOP") {
             (false, false)
+        } else {
+            map_loop
         };
         let unsupported = ["/TIME", "/STEP", "/XY=", "/XYN="]
             .into_iter()
@@ -935,7 +938,7 @@ mod tests {
     }
 
     fn find(world: &Walls, command: &str) -> String {
-        run_find_path(command, Some(world), &[], None)
+        run_find_path(command, Some(world), &[], None, (false, false))
     }
 
     fn command(mode: &str, from: (i32, i32), to: (i32, i32), extra: &str) -> String {
@@ -1020,9 +1023,30 @@ mod tests {
     }
 
     #[test]
+    fn a_command_without_a_loop_key_follows_the_maps_loop() {
+        let parse = |options: &str, map_loop| {
+            let text = command("4", (0, 0), (1, 1), options);
+            Request::parse(&text, map_loop).unwrap().loops
+        };
+        let looping = (true, true);
+        assert_eq!(parse("", looping), looping, "no key: the map's");
+        assert_eq!(parse("/NO_LOOP", looping), (false, false), "overridden");
+        assert_eq!(parse("/LOOP_X", (false, true)), (true, false));
+        assert_eq!(parse("/LOOP_Y", (true, false)), (false, true));
+        assert_eq!(parse("/LOOP_XY", (false, false)), (true, true));
+        assert_eq!(parse("", (false, false)), (false, false));
+    }
+
+    #[test]
     fn the_map_without_a_tileset_cannot_make_path_data() {
         assert_eq!(
-            run_find_path(&command("4", (0, 0), (1, 1), ""), None, &[], None),
+            run_find_path(
+                &command("4", (0, 0), (1, 1), ""),
+                None,
+                &[],
+                None,
+                (false, false)
+            ),
             "<<CONTINUE>> Making Path Data"
         );
     }
@@ -1290,6 +1314,7 @@ mod tests {
             Some(world),
             entities,
             this,
+            (false, false),
         )
     }
 
@@ -1430,6 +1455,7 @@ mod tests {
             Some(&world),
             &entities,
             None,
+            (false, false),
         );
         assert_eq!(answer, "26/END");
     }

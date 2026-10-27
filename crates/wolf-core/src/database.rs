@@ -1,7 +1,26 @@
 //! The three game databases at runtime, read and written by command 250.
 
+use crate::audio::{MAP_SETTINGS_TYPE, system_cell};
 use wolf_parsers::database::{FIELD_INT_BASE, FIELD_STRING_BASE};
 use wolf_parsers::{DbDataEntry, DbRawDataRow, DbTypeDat, DbValueIndex, WolfDatabase, WolfString};
+
+/// Map settings field holding the loop setting (`Loop: 1 Horz/2 Vert/3 Both`).
+const MAP_LOOP_FIELD: i32 = 3;
+
+/// Whether map `map_id` wraps on its x / y axis: its "Map Settings" row's
+/// loop field, 1 for x, 2 for y, 3 for both, anything else for neither
+/// (Game.exe's map loader, spec 20.1).
+pub fn map_loop(databases: &Databases, map_id: u32) -> (bool, bool) {
+    let Ok(row) = i32::try_from(map_id) else {
+        return (false, false);
+    };
+    match system_cell(databases, MAP_SETTINGS_TYPE, row, MAP_LOOP_FIELD) {
+        Some(DbCell::Int(1)) => (true, false),
+        Some(DbCell::Int(2)) => (false, true),
+        Some(DbCell::Int(3)) => (true, true),
+        _ => (false, false),
+    }
+}
 
 /// A value slot as the `u32` an index info adds to its base.
 fn slot_info(slot: usize) -> u32 {
@@ -497,6 +516,46 @@ mod tests {
 
     fn databases() -> Databases {
         Databases::new(Some(test_database()), Some(test_database()), None)
+    }
+
+    /// A system database whose "Map Settings" rows (maps 0..) have the loop
+    /// values `loops` in the "Loop" field (field 3, the third integer).
+    fn databases_looping(loops: &[i32]) -> Databases {
+        use crate::test_support::{db_type, field, row};
+        use wolf_parsers::{DbValueIndex, WolfDatabase};
+        let fields = vec![
+            field("Map Filename", 0, DbValueIndex::String(0)),
+            field("BGM", 0, DbValueIndex::Int(0)),
+            field("BGS", 0, DbValueIndex::Int(1)),
+            field("Loop", 0, DbValueIndex::Int(2)),
+        ];
+        let rows = loops
+            .iter()
+            .map(|&looping| row(vec![-1, -1, looping], &["MapData/x.mps"]))
+            .collect();
+        Databases {
+            system: Some(WolfDatabase {
+                is_utf8: true,
+                types: vec![db_type("Map Settings", fields, rows)],
+            }),
+            ..Databases::default()
+        }
+    }
+
+    #[test]
+    fn a_maps_loop_field_picks_the_looping_axes() {
+        // Spec 20.1: 1 loops x, 2 loops y, 3 both; anything else neither.
+        let dbs = databases_looping(&[0, 1, 2, 3, 4, -1]);
+        let loops = |map| map_loop(&dbs, map);
+        assert_eq!(loops(0), (false, false));
+        assert_eq!(loops(1), (true, false));
+        assert_eq!(loops(2), (false, true));
+        assert_eq!(loops(3), (true, true));
+        assert_eq!(loops(4), (false, false), "an unknown value");
+        assert_eq!(loops(5), (false, false), "a negative value");
+        assert_eq!(loops(6), (false, false), "no such map row");
+        assert_eq!(loops(u32::MAX), (false, false), "an id past i32");
+        assert_eq!(map_loop(&Databases::default(), 1), (false, false));
     }
 
     #[test]

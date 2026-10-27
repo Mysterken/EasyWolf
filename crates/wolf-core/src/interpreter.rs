@@ -4039,9 +4039,9 @@ const COLORS_GIVEN: i32 = 2;
 ///   `SampleMapA` event 20: `[448, 0, 10, 10, 1, 0, 0]`).
 ///
 /// Zoom (4) and the other later types are not decoded.
-/// Game.exe divides durations of 2 or more by its frame skip divisor (1 at
-/// full speed); only the pattern switch does so here, the other effects
-/// count down by it instead ([`crate::picture::Pictures::tick_measured_by`]).
+/// Game.exe's setter divides a duration of 2 or more by its
+/// frame skip divisor (1 at full speed) before any type reads it, so every
+/// effect here gets the divided duration.
 fn effect_command(
     command: &EventCommand,
     scope: &Scope<'_>,
@@ -4056,7 +4056,12 @@ fn effect_command(
     let ticks = |index: usize| value(index).map_or(0, |n| u32::try_from(n).unwrap_or(0));
     let (first, last) = (value(2)?, value(3)?);
     let (p1, p2, p3) = (value(4)?, value(5)?, value(6)?);
-    let duration = ticks(1);
+    let raw_duration = ticks(1);
+    let duration = if raw_duration >= 2 {
+        raw_duration / frame_step.max(1)
+    } else {
+        raw_duration
+    };
     let color = [p1, p2, p3].map(PictureEffect::channel);
     let effect = match (header >> 4) & 0xFF {
         0 => PictureEffect::Flash { color, duration },
@@ -4092,12 +4097,7 @@ fn effect_command(
         kind @ 8..=10 => PictureEffect::AutoPattern {
             first: p1,
             last: p2,
-            // Durations of 2 or more are divided by the frame skip divisor before the switch counts them.
-            interval: if duration >= 2 {
-                duration / frame_step.max(1)
-            } else {
-                duration
-            },
+            interval: duration,
             mode: match kind {
                 8 => PatternMode::Once,
                 9 => PatternMode::Loop,
@@ -8729,6 +8729,39 @@ mod tests {
         assert_eq!(zoom(&world, 7), wanted);
         assert_eq!(zoom(&world, 8), wanted);
         assert_eq!(zoom(&world, 6), None);
+    }
+
+    #[test]
+    fn every_effect_type_takes_a_duration_divided_by_the_frame_step() {
+        // The original divides a duration of 2 or more by the frame step
+        // before any type reads it (spec 21.2); 0 and 1 are left alone.
+        let zoom_percent = |frame_step: u32, duration: i32, ticks: usize| {
+            let mut world = EventWorld::default();
+            world.pictures.apply(crate::picture::PictureCommand {
+                ids: (7, 7),
+                delay: 0,
+                action: crate::picture::PictureAction::Show {
+                    source: PictureSource::File("Picture/A.png".to_owned()),
+                    change: PictureChange::default(),
+                },
+            });
+            world.frame_step = frame_step;
+            let commands = [command(290, &[64, duration, 7, 7, 160, 120, 300])];
+            assert_eq!(skipped_running(&mut world, &commands), []);
+            (0..ticks).for_each(|_| world.pictures.tick());
+            world
+                .pictures
+                .get(7)
+                .unwrap()
+                .effects
+                .zoom()
+                .map(|zoom| zoom.percent)
+        };
+        assert_eq!(zoom_percent(1, 10, 5), Some(200), "halfway at full speed");
+        assert_eq!(zoom_percent(2, 10, 5), Some(300), "done after 10 / 2");
+        assert_eq!(zoom_percent(2, 10, 4), Some(260));
+        assert_eq!(zoom_percent(4, 10, 2), Some(300), "10 / 4 = 2");
+        assert_eq!(zoom_percent(2, 1, 1), Some(300), "1 is not divided");
     }
 
     #[test]
