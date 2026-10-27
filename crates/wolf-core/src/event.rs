@@ -1784,6 +1784,12 @@ impl EventRunner {
         self.follower_actors.get(slot)
     }
 
+    /// [`Self::follower_actor`] for a caller that sets the route settings
+    /// directly, as a host test seeding a sheet does.
+    pub fn follower_actor_mut(&mut self, slot: usize) -> Option<&mut EventActor> {
+        self.follower_actors.get_mut(slot)
+    }
+
     /// One frame of each follower running a forced route (command 201 on
     /// `-3..=-7`); the others trail the hero as the player moves
     /// them.
@@ -3157,6 +3163,42 @@ mod tests {
         runner.tick(&mut player, &held(None, false), &[], &world);
         assert_eq!(runner.follower_actor(1).map(|a| a.opacity), Some(40));
         assert_eq!(runner.follower_actor(0).map(|a| a.opacity), Some(255));
+    }
+
+    #[test]
+    fn a_follower_route_with_command_44_sets_follower_sprite() {
+        // Route command 44 on a follower (target -3) picks row 1 of
+        // "Character Sprites" for that follower alone.
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let commands = vec![
+            move_route(-3, ROUTE_SKIP | ROUTE_WAIT, &[(44, &[1])]),
+            message("done"),
+        ];
+        let events = [visible(test_event(3, 4, 5, TRIGGER_ACTION_KEY, commands))];
+        let mut runner = EventRunner::new();
+        runner.world.databases.system = Some(crate::test_support::test_system_database());
+        runner.reset_actors(&events);
+        let mut player = Player::new(4, 4);
+        assert_eq!(
+            runner.follower_actor(0).and_then(|a| a.sprite.as_deref()),
+            None
+        );
+        assert_eq!(talk(&mut runner, &mut player, &events, &world), None);
+        let right = held(Some(Direction::Right), false);
+        for _ in 0..20 {
+            if runner.tick(&mut player, &right, &events, &world) == shown("done") {
+                break;
+            }
+        }
+        assert_eq!(
+            runner.follower_actor(0).and_then(|a| a.sprite.as_deref()),
+            Some("CharaChip/Mask.png")
+        );
+        assert_eq!(
+            runner.follower_actor(1).and_then(|a| a.sprite.as_deref()),
+            None
+        );
     }
 
     #[test]
