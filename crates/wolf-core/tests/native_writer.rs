@@ -778,11 +778,24 @@ fn a_fresh_game_that_cannot_be_rebuilt_stays_a_snapshot() {
         autotile_chips: Vec::new(),
         passability: Vec::new(),
     });
-    // The `0x7D` layout has a fresh stream, but no rebuild of its map from the engine's.
+    // The `0x7D` layout has a fresh stream and rebuilds its map from the engine's.
     let saves = Saves::new(Rc::new(MemorySaves::new())).with_native_magic(Some(0x7D));
+    assert_eq!(
+        saves.write_save(1, DEFAULT_SAVE_PATH, &data),
+        SaveWrite::Snapshot(NativeSkip::NoBase)
+    );
+    // A tileset that does not name the 15 chips of the record is refused.
     assert_eq!(
         saves.write_save(1, DEFAULT_SAVE_PATH, &with_map),
         SaveWrite::Snapshot(NativeSkip::Map)
+    );
+    let mut with_chips = with_map.clone();
+    if let Some(tileset) = &mut with_chips.tileset {
+        tileset.autotile_chips = vec![String::new(); 15];
+    }
+    assert_eq!(
+        saves.write_save(1, DEFAULT_SAVE_PATH, &with_chips),
+        SaveWrite::NativeRebuilt
     );
 }
 

@@ -192,6 +192,9 @@ impl CharacterBuild<'_> {
     ) -> Character {
         let page = live.page.and_then(|index| record.pages.get(index));
         let extended = self.layout.has_extended_characters();
+        // The `0x7D` record has none of the string table, the maps or the words the later builds
+        // added: those runs stay empty, as in a stream read from a save.
+        let mad_father = self.layout == StateLayout::MadFather;
         let text = |s: &str| RawText::from_text(s, self.encoding);
         // The values a page gives, or the ones of a character with none.
         let (move_type, route_flags, options, settings, opacity, pattern, start) = match page {
@@ -288,9 +291,15 @@ impl CharacterBuild<'_> {
             no_page::A8_FLAGS
         };
         let mut a8 = flags.to_vec();
-        // The record's next fields
-        for word in [0i32, 0, 0, 0, 1, 0, 0, 0] {
-            a8.extend(word.to_le_bytes());
+        if mad_father {
+            //… (16 zero bytes), (2)
+            a8.extend([0u8; 16]);
+            a8.extend(2i32.to_le_bytes());
+        } else {
+            // The record's next fields
+            for word in [0i32, 0, 0, 0, 1, 0, 0, 0] {
+                a8.extend(word.to_le_bytes());
+            }
         }
 
         let mut w144 = Vec::new();
@@ -340,19 +349,23 @@ impl CharacterBuild<'_> {
             raw_a8_words: raw(names::A8_WORDS, a8),
             strings_08: Raw {
                 name: names::STRINGS_08,
-                bytes: strings,
-                text: true,
+                bytes: if mad_father { Vec::new() } else { strings },
+                text: !mad_father,
             },
-            raw_144_50: raw(names::W144_50, w144),
-            maps_1a4: raw(names::MAPS_1A4, maps),
-            raw_78: raw(names::W78, vec![0; 4]),
+            raw_144_50: raw(names::W144_50, if mad_father { Vec::new() } else { w144 }),
+            maps_1a4: raw(names::MAPS_1A4, if mad_father { Vec::new() } else { maps }),
+            raw_78: raw(names::W78, if mad_father { Vec::new() } else { vec![0; 4] }),
             kind: 0,
             raw_interpreter: raw(names::INTERPRETER, Vec::new()),
             raw_11c: raw(
                 names::W11C,
-                i32::from(page.map_or(0, |p| p.shadow_graphic))
-                    .to_le_bytes()
-                    .to_vec(),
+                if mad_father {
+                    Vec::new()
+                } else {
+                    i32::from(page.map_or(0, |p| p.shadow_graphic))
+                        .to_le_bytes()
+                        .to_vec()
+                },
             ),
             raw_flag_d8: if extended {
                 self.flag_block.clone()
@@ -451,6 +464,29 @@ mod tests {
         let mut notes = BuildNotes::default();
         let character = builder.map_event(&record, &saved(), &live, None, &mut notes);
         (character, notes)
+    }
+
+    #[test]
+    fn a_mad_father_character_keeps_to_the_shorter_record() {
+        let (c, _) = build(StateLayout::MadFather, Some(page()));
+        //… (zeroes), (2).
+        let tail = &c.raw_a8_words.bytes;
+        assert_eq!(tail.len(), 2 + 16 + 4);
+        assert_eq!(tail[2..18], [0; 16]);
+        assert_eq!(tail[18..], 2i32.to_le_bytes());
+        // What the later builds added is left empty.
+        for raw in [
+            &c.raw_getters,
+            &c.strings_08,
+            &c.raw_144_50,
+            &c.maps_1a4,
+            &c.raw_78,
+            &c.raw_11c,
+            &c.raw_flag_d8,
+        ] {
+            assert!(raw.bytes.is_empty(), "{}", raw.name);
+        }
+        assert_eq!(c.raw_counters.bytes.len(), 15);
     }
 
     #[test]

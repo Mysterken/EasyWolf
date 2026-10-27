@@ -169,13 +169,13 @@ impl NativeStream {
     /// `None`, with the stream unchanged, when the game gave no tiles,
     /// tileset or pages for the map, or an event without a record of pages.
     pub fn rebuild_map(&mut self, data: &SaveData, encoding: WolfEncoding) -> Option<BuildNotes> {
-        // The characters the builder makes are the later layouts'; how the engine's pages fill the
-        // shorter `0x7D` record is not specified, so that layout's map is not rebuilt.
-        if self.layout == StateLayout::MadFather {
-            return None;
-        }
         let tiles = data.tiles.as_ref()?;
         let tileset = data.tileset.as_ref()?;
+        // The tileset names the chips the record stores: a count of another build's would leave
+        // part of the record stale.
+        if tileset.autotile_chips.len() != self.map.autotile_chips.len() {
+            return None;
+        }
         let pages = &data.event_pages;
         let same_map = i64::from(self.map.id) == i64::from(data.map_id);
         // The trailing flag block holds memory Game.exe left uninitialized
