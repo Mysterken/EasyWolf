@@ -15,6 +15,7 @@ mod audio;
 mod engine;
 mod input_map;
 mod midi;
+mod pointer_map;
 mod scaler;
 mod text_entry;
 mod wgpu_presenter;

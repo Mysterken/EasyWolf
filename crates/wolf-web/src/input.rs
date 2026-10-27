@@ -42,7 +42,7 @@
 //! character the layout types.
 
 use wolf_core::{InputSnapshot, MouseState};
-use wolf_host::EntryKey;
+use wolf_host::{EntryKey, Pointer, ViewRect};
 
 /// How far the left stick must lean (of 1.0) to hold a direction.
 pub const STICK_DEAD_ZONE: f64 = 0.3;
@@ -62,28 +62,26 @@ const PAD_RIGHT: usize = 15;
 const PAD_NUMBERED: usize = 12;
 
 /// `PointerEvent.buttons` bits.
-pub const POINTER_LEFT: u16 = 1;
-pub const POINTER_RIGHT: u16 = 2;
-pub const POINTER_MIDDLE: u16 = 4;
+pub use wolf_host::{POINTER_LEFT, POINTER_MIDDLE, POINTER_RIGHT};
 
 /// Where a pointer at `client` (CSS pixels of the page) is on the game's
 /// screen, for a canvas whose bounding box is `rect` (`left, top, width,
 /// height`) and a game `screen` of this many pixels. `None` before the page
 /// has laid the canvas out. Points outside the canvas fall outside the
 /// screen.
-#[allow(clippy::cast_possible_truncation)]
 pub fn screen_point(
     client: (f64, f64),
     rect: (f64, f64, f64, f64),
     screen: (u32, u32),
 ) -> Option<(i32, i32)> {
     let (left, top, width, height) = rect;
-    if !(width > 0.0 && height > 0.0 && client.0.is_finite() && client.1.is_finite()) {
-        return None;
+    ViewRect {
+        left,
+        top,
+        width,
+        height,
     }
-    let x = (client.0 - left) * f64::from(screen.0) / width;
-    let y = (client.1 - top) * f64::from(screen.1) / height;
-    Some((x.floor() as i32, y.floor() as i32))
+    .logical(client, screen)
 }
 
 /// The game keys a standard-mapping gamepad holds: `buttons` are the
@@ -139,10 +137,7 @@ pub struct KeyMap {
     touch: InputSnapshot,
     pad: InputSnapshot,
     /// The mouse, pen or finger on the canvas, in the game's screen pixels.
-    pointer: MouseState,
-    /// The buttons that went down since the last frame ran, so a click
-    /// shorter than a frame is still one press.
-    pressed: MouseState,
+    pointer: Pointer,
 }
 
 impl KeyMap {
@@ -152,14 +147,8 @@ impl KeyMap {
 
     /// The game keys held by the keyboard, the touch gamepad or a gamepad.
     pub fn snapshot(&self) -> InputSnapshot {
-        let (held, pressed) = (self.pointer, self.pressed);
         InputSnapshot {
-            mouse: MouseState {
-                left: held.left || pressed.left,
-                right: held.right || pressed.right,
-                middle: held.middle || pressed.middle,
-                ..held
-            },
+            mouse: self.pointer.mouse(),
             ..either(either(self.keys, self.touch), self.pad)
         }
     }
@@ -167,25 +156,14 @@ impl KeyMap {
     /// Records where the pointer is on the game's screen and which buttons
     /// it holds (DOM `PointerEvent.buttons`: [`POINTER_LEFT`],
     /// [`POINTER_RIGHT`], [`POINTER_MIDDLE`]). A touch holds the left one.
-    pub fn set_pointer(&mut self, (x, y): (i32, i32), buttons: u16) {
-        let held = |bit| buttons & bit != 0;
-        let before = self.pointer;
-        self.pointer = MouseState {
-            x,
-            y,
-            left: held(POINTER_LEFT),
-            right: held(POINTER_RIGHT),
-            middle: held(POINTER_MIDDLE),
-        };
-        self.pressed.left |= self.pointer.left && !before.left;
-        self.pressed.right |= self.pointer.right && !before.right;
-        self.pressed.middle |= self.pointer.middle && !before.middle;
+    pub fn set_pointer(&mut self, position: (i32, i32), buttons: u16) {
+        self.pointer.set(position, buttons);
     }
 
     /// Forgets the presses a frame has now seen; call after a frame ran its
     /// ticks.
     pub fn end_frame(&mut self) {
-        self.pressed = MouseState::NONE;
+        self.pointer.end_frame();
     }
 
     /// Records a press or release of the key at DOM `code`; true when the

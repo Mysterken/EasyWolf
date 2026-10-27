@@ -1,5 +1,6 @@
 //! Aspect-preserving integer scaling with letterbox / pillarbox margins.
 
+use wolf_host::ViewRect;
 use wolf_render::{Color, FrameBuffer};
 
 /// Black, for the margins around the scaled image.
@@ -9,6 +10,58 @@ pub const MARGIN_PIXEL: u32 = 0;
 /// must be zero, so alpha is dropped (the frame is composited over an opaque clear).
 pub const fn to_surface_pixel(color: Color) -> u32 {
     color.to_u32_argb() & 0x00FF_FFFF
+}
+
+/// How [`scale_framebuffer`] places a `src` image in a `dst` window, both in
+/// pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Layout {
+    /// Whole-number factor, at least 1.
+    scale: usize,
+    /// Margins when the image is smaller than the window...
+    offset: (usize, usize),
+    /// ...or the cropped border when it is larger (only possible at 1x).
+    crop: (usize, usize),
+    /// The scaled image's size, before cropping.
+    view: (usize, usize),
+}
+
+impl Layout {
+    /// `None` if either size has a zero side.
+    fn new(src: (usize, usize), dst: (usize, usize)) -> Option<Self> {
+        let ((sw, sh), (dw, dh)) = (src, dst);
+        if dw == 0 || dh == 0 || sw == 0 || sh == 0 {
+            return None;
+        }
+        let scale = (dw / sw).min(dh / sh).max(1);
+        let view = (sw * scale, sh * scale);
+        Some(Self {
+            scale,
+            offset: (dw.saturating_sub(view.0) / 2, dh.saturating_sub(view.1) / 2),
+            crop: (view.0.saturating_sub(dw) / 2, view.1.saturating_sub(dh) / 2),
+            view,
+        })
+    }
+}
+
+/// Where [`scale_framebuffer`] draws a `frame` (width, height) image in a
+/// `window` of this many pixels: the rectangle that maps a window pixel to
+/// the frame's pixels, which starts before the window's edge when the image
+/// is cropped. Empty for an empty frame or window.
+pub fn view_rect(frame: (u32, u32), window: (u32, u32)) -> ViewRect {
+    let size = |(w, h): (u32, u32)| (w as usize, h as usize);
+    let Some(layout) = Layout::new(size(frame), size(window)) else {
+        return ViewRect::from_pixels(0, 0, 0, 0);
+    };
+    let origin = |offset: usize, crop: usize| {
+        i64::try_from(offset).unwrap_or(0) - i64::try_from(crop).unwrap_or(0)
+    };
+    ViewRect::from_pixels(
+        origin(layout.offset.0, layout.crop.0),
+        origin(layout.offset.1, layout.crop.1),
+        u32::try_from(layout.view.0).unwrap_or(u32::MAX),
+        u32::try_from(layout.view.1).unwrap_or(u32::MAX),
+    )
 }
 
 /// Nearest-neighbor upscales `src` by the largest integer factor that fits
@@ -25,16 +78,18 @@ pub fn scale_framebuffer(src: &FrameBuffer, dst: &mut [u32], dst_width: u32, dst
     dst.fill(MARGIN_PIXEL);
 
     let (sw, sh) = (src.width as usize, src.height as usize);
-    if dw == 0 || dh == 0 || sw == 0 || sh == 0 || src.pixels.len() < sw * sh {
+    if src.pixels.len() < sw * sh {
         return;
     }
-
-    let scale = (dw / sw).min(dh / sh).max(1);
-    let (view_w, view_h) = (sw * scale, sh * scale);
-    // Margins when the image is smaller than the destination...
-    let (offset_x, offset_y) = (dw.saturating_sub(view_w) / 2, dh.saturating_sub(view_h) / 2);
-    // ...or the cropped border when it is larger (only possible at 1x).
-    let (crop_x, crop_y) = (view_w.saturating_sub(dw) / 2, view_h.saturating_sub(dh) / 2);
+    let Some(Layout {
+        scale,
+        offset: (offset_x, offset_y),
+        crop: (crop_x, crop_y),
+        view: (view_w, view_h),
+    }) = Layout::new((sw, sh), (dw, dh))
+    else {
+        return;
+    };
     let (visible_w, visible_h) = (view_w.min(dw), view_h.min(dh));
 
     let mut previous_row: Option<(usize, usize)> = None;
@@ -190,5 +245,60 @@ mod tests {
         let mut src = quad();
         src.pixels.pop();
         assert_eq!(scaled(&src, 4, 4), vec![M; 16]);
+    }
+
+    /// A frame whose pixel (x, y) is the colour `x + 256 * y`... small enough
+    /// for a test: each pixel names its own coordinates.
+    fn coordinates(w: u32, h: u32) -> FrameBuffer {
+        let mut fb = FrameBuffer::new(w, h);
+        for y in 0..h {
+            for x in 0..w {
+                fb.pixels[(y * w + x) as usize] =
+                    Color::rgb(u8::try_from(x).unwrap(), u8::try_from(y).unwrap(), 1);
+            }
+        }
+        fb
+    }
+
+    #[test]
+    fn the_view_rect_is_where_the_frame_is_drawn() {
+        // For every window pixel: the margin has no frame pixel, the rest
+        // shows the frame pixel the view rect maps it to. Windows that
+        // pillarbox, letterbox, fit exactly, take the 3x factor and crop.
+        let frame = coordinates(4, 3);
+        for (w, h) in [
+            (4, 3),
+            (8, 6),
+            (13, 7),
+            (10, 20),
+            (9, 9),
+            (3, 2),
+            (2, 5),
+            (1, 1),
+        ] {
+            let drawn = scaled(&frame, w, h);
+            let view = view_rect((4, 3), (w, h));
+            for y in 0..h {
+                for x in 0..w {
+                    let at = view.logical((f64::from(x), f64::from(y)), (4, 3));
+                    let pixel = drawn[(y * w + x) as usize];
+                    match at {
+                        Some((lx, ly)) if (0..4).contains(&lx) && (0..3).contains(&ly) => {
+                            let color =
+                                Color::rgb(u8::try_from(lx).unwrap(), u8::try_from(ly).unwrap(), 1);
+                            assert_eq!(pixel, to_surface_pixel(color), "{w}x{h} at {x},{y}");
+                        }
+                        _ => assert_eq!(pixel, M, "{w}x{h} margin at {x},{y}"),
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_view_rect_of_nothing_is_empty() {
+        for (frame, window) in [((0, 3), (4, 4)), ((4, 3), (0, 4)), ((4, 0), (4, 0))] {
+            assert_eq!(view_rect(frame, window).logical((1.0, 1.0), (4, 3)), None);
+        }
     }
 }

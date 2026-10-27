@@ -8,7 +8,9 @@ use std::path::PathBuf;
 use pretty_assertions::assert_eq;
 use wolf_core::input::MouseState;
 use wolf_core::{EventScope, InputSnapshot, NO_MAP_EVENT};
-use wolf_host::{AssetLoader, EngineHost, open_dir_files};
+use wolf_host::{
+    AssetLoader, EngineHost, MappedPoint, POINTER_LEFT, PointerInput, ViewRect, open_dir_files,
+};
 use wolf_parsers::{EventCommand, WolfString};
 
 /// `SampleMapA`'s ID and the common event of the click-move.
@@ -197,4 +199,89 @@ fn an_event_that_starts_drops_the_pending_move() {
     }
     assert_eq!(cself(&host, 36), 0, "the move is dropped");
     assert_eq!(cself(&host, 39), 0);
+}
+
+/// The window pixel at the centre of tile `(x, y)` for a game drawn in `view`.
+fn window_point(host: &EngineHost, view: &ViewRect, (x, y): (i32, i32)) -> (f64, f64) {
+    let tile = host.tile_size as i32;
+    let camera = host.events.world.variables.camera;
+    let screen = (
+        f64::from(host.framebuffer.width),
+        f64::from(host.framebuffer.height),
+    );
+    let logical = (
+        f64::from(x * tile + tile / 2 - camera.0),
+        f64::from(y * tile + tile / 2 - camera.1),
+    );
+    (
+        view.left + logical.0 * view.width / screen.0,
+        view.top + logical.1 * view.height / screen.1,
+    )
+}
+
+#[test]
+fn a_click_in_a_letterboxed_window_picks_the_tile_under_it() {
+    let Some(mut host) = switched_on() else {
+        return;
+    };
+    // A 1600 x 900 window: the 4:3 game is 1200 x 900 with 200 px bars.
+    let (width, height) = (
+        f64::from(host.framebuffer.width),
+        f64::from(host.framebuffer.height),
+    );
+    let scale = (1600.0 / width).min(900.0 / height);
+    let view = ViewRect {
+        left: (1600.0 - width * scale) / 2.0,
+        top: (900.0 - height * scale) / 2.0,
+        width: width * scale,
+        height: height * scale,
+    };
+    let screen = (host.framebuffer.width, host.framebuffer.height);
+    let mut pointer = PointerInput::new();
+    let at = |point| view.map(point, screen);
+    // A press in the left bar is no click: the destination stays unset.
+    pointer.button(POINTER_LEFT, true, at((100.0, 450.0)));
+    host.input.mouse = pointer.mouse();
+    host.step();
+    pointer.button(POINTER_LEFT, false, at((100.0, 450.0)));
+    host.input.mouse = pointer.mouse();
+    host.step();
+    assert_eq!((cself(&host, 20), cself(&host, 21)), (0, 0), "the bar");
+    // A click on a tile of the game, however short.
+    let point = window_point(&host, &view, (18, 20));
+    pointer.button(POINTER_LEFT, true, at(point));
+    pointer.button(POINTER_LEFT, false, at(point));
+    host.input.mouse = pointer.mouse();
+    host.step();
+    pointer.end_frame();
+    assert_eq!((cself(&host, 20), cself(&host, 21)), (18, 20));
+}
+
+#[test]
+fn a_tap_with_one_finger_picks_the_tile_under_it() {
+    let Some(mut host) = switched_on() else {
+        return;
+    };
+    let screen = (host.framebuffer.width, host.framebuffer.height);
+    // A phone held wide: 2400 x 1080 with the game scaled to fit.
+    let scale = (2400.0 / f64::from(screen.0)).min(1080.0 / f64::from(screen.1));
+    let view = ViewRect {
+        left: (2400.0 - f64::from(screen.0) * scale) / 2.0,
+        top: (1080.0 - f64::from(screen.1) * scale) / 2.0,
+        width: f64::from(screen.0) * scale,
+        height: f64::from(screen.1) * scale,
+    };
+    let mut pointer = PointerInput::new();
+    let point = window_point(&host, &view, (16, 19));
+    let at: Option<MappedPoint> = view.map(point, screen);
+    assert!(pointer.touch_start(1, at));
+    host.input.mouse = pointer.mouse();
+    host.step();
+    // A second finger does not move it.
+    assert!(!pointer.touch_start(2, view.map((10.0, 10.0), screen)));
+    pointer.touch_end(1);
+    pointer.end_frame();
+    host.input.mouse = pointer.mouse();
+    host.step();
+    assert_eq!((cself(&host, 20), cself(&host, 21)), (16, 19));
 }

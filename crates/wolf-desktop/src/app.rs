@@ -7,12 +7,14 @@ use std::time::Instant;
 
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalSize};
-use winit::event::{Ime, WindowEvent};
+use winit::event::{ElementState, Ime, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::window::{Window, WindowAttributes, WindowId};
-use wolf_host::{EngineHost, EntryKey, FixedTimestep};
+use wolf_core::InputSnapshot;
+use wolf_host::{EngineHost, EntryKey, FixedTimestep, MappedPoint, PointerInput};
 
 use crate::input_map::InputMap;
+use crate::pointer_map::{Geometry, button_bit, view_rect};
 use crate::scaler::scale_framebuffer;
 use crate::text_entry::entry_key;
 use crate::wgpu_presenter::WgpuPresenter;
@@ -191,6 +193,14 @@ impl PresenterBackend {
             Self::Softbuffer(presenter) => presenter.present(host),
         }
     }
+
+    /// How this backend places the game in the window.
+    fn geometry(&self) -> Geometry {
+        match self {
+            Self::Wgpu(_) => Geometry::Fractional,
+            Self::Softbuffer(_) => Geometry::Integer,
+        }
+    }
 }
 
 /// The desktop host: forwards keyboard input to the engine, ticks it at a fixed
@@ -198,6 +208,11 @@ impl PresenterBackend {
 pub struct DesktopApp {
     host: EngineHost,
     input_map: InputMap,
+    /// The mouse and the first finger on a touch screen.
+    pointer: PointerInput,
+    /// Where the mouse last was, in window pixels: a button press carries no
+    /// position of its own.
+    cursor: Option<(f64, f64)>,
     title: String,
     /// Initial window size as a multiple of the logical resolution.
     scale: u32,
@@ -214,11 +229,31 @@ impl DesktopApp {
         Self {
             host,
             input_map: InputMap::new(),
+            pointer: PointerInput::new(),
+            cursor: None,
             title,
             scale: scale.max(1),
             timestep: FixedTimestep::new(fps, Instant::now()),
             presenter: None,
         }
+    }
+}
+
+impl DesktopApp {
+    /// A window position on the game's screen, through the way the active
+    /// presenter drew the game in the window (the margins around it are not
+    /// the game). `None` before there is a window.
+    fn map_point(&self, position: (f64, f64)) -> Option<MappedPoint> {
+        let presenter = self.presenter.as_ref()?;
+        let size = presenter.window().inner_size();
+        let frame = self.host.presentation();
+        let view = view_rect(
+            presenter.geometry(),
+            (size.width, size.height),
+            (frame.width, frame.height),
+        );
+        let screen = (self.host.framebuffer.width, self.host.framebuffer.height);
+        view.map(position, screen)
     }
 }
 
@@ -274,10 +309,33 @@ impl ApplicationHandler for DesktopApp {
                 }
             }
             WindowEvent::Ime(Ime::Commit(text)) => self.host.text_entry_key(EntryKey::Text(text)),
+            WindowEvent::CursorMoved { position, .. } => {
+                let position = (position.x, position.y);
+                self.cursor = Some(position);
+                self.pointer.cursor(self.map_point(position));
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                if let Some(bit) = button_bit(button) {
+                    let at = self.cursor.and_then(|position| self.map_point(position));
+                    self.pointer.button(bit, state == ElementState::Pressed, at);
+                }
+            }
+            // A touch screen: the first finger on the game is the left button.
+            WindowEvent::Touch(touch) => {
+                let at = self.map_point((touch.location.x, touch.location.y));
+                match touch.phase {
+                    TouchPhase::Started => {
+                        self.pointer.touch_start(touch.id, at);
+                    }
+                    TouchPhase::Moved => self.pointer.touch_move(touch.id, at),
+                    TouchPhase::Ended | TouchPhase::Cancelled => self.pointer.touch_end(touch.id),
+                }
+            }
             // Releases are not delivered while unfocused; never leave keys stuck.
             WindowEvent::Focused(focused) => {
                 if !focused {
                     self.input_map.release_all();
+                    self.pointer.release_all();
                 }
                 self.host.set_window_active(focused);
             }
@@ -306,16 +364,22 @@ impl ApplicationHandler for DesktopApp {
         let ticks = self.timestep.advance(Instant::now());
         if ticks > 0 {
             let typing = self.host.text_entry.is_some();
-            self.host.input = self.input_map.snapshot;
+            self.host.input = InputSnapshot {
+                mouse: self.pointer.mouse(),
+                ..self.input_map.snapshot
+            };
             for _ in 0..ticks {
                 self.host.step();
             }
+            // A click made between ticks has now been seen by one.
+            self.pointer.end_frame();
             // An input box opened: keys held until now are let go, and the
             // input method may compose text for it.
             let opened = self.host.text_entry.is_some();
             if opened != typing {
                 if opened {
                     self.input_map.release_all();
+                    self.pointer.release_all();
                 }
                 presenter.window().set_ime_allowed(opened);
             }

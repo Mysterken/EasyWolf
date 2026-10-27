@@ -1,0 +1,550 @@
+//! The pointer of a frontend as the game's mouse ([`MouseState`]): where the
+//! game's screen sits in the window ([`ViewRect`]), which finger or button
+//! drives the pointer ([`PointerInput`]), and a press that is kept for the
+//! frame that follows it ([`Pointer`]).
+//!
+//! Nothing here knows winit, a canvas or Android: the frontend gives pixel
+//! positions of its window (or canvas) and the rectangle its presenter drew
+//! the game into.
+
+use wolf_core::MouseState;
+
+/// `PointerEvent.buttons` bits, which the frontends use for their buttons
+/// too.
+pub const POINTER_LEFT: u16 = 1;
+pub const POINTER_RIGHT: u16 = 2;
+pub const POINTER_MIDDLE: u16 = 4;
+
+/// Where the game's screen is drawn in a window or canvas, in the window's
+/// pixels. The rectangle may reach past the window (a presenter that crops).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ViewRect {
+    pub left: f64,
+    pub top: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// A window position on the game's screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MappedPoint {
+    /// In game pixels, held inside the screen: a point in the black bars or
+    /// beyond the window is the nearest edge pixel.
+    pub position: (i32, i32),
+    /// The point is on the drawn game, not in a margin around it. Only such
+    /// a point may start a click.
+    pub inside: bool,
+}
+
+impl ViewRect {
+    /// The rectangle of whole pixels.
+    pub fn from_pixels(x: i64, y: i64, width: u32, height: u32) -> Self {
+        #[allow(clippy::cast_precision_loss)]
+        Self {
+            left: x as f64,
+            top: y as f64,
+            width: f64::from(width),
+            height: f64::from(height),
+        }
+    }
+
+    /// Where `point` (window pixels) is on a game `screen` of this many
+    /// pixels, not held to it: negative or past the size outside the
+    /// rectangle. Fractions fall to the pixel below. `None` for a rectangle
+    /// with no area (before the window has a size) or a point that is not a
+    /// number.
+    #[allow(clippy::cast_possible_truncation)]
+    pub fn logical(&self, point: (f64, f64), screen: (u32, u32)) -> Option<(i32, i32)> {
+        if !(self.width > 0.0 && self.height > 0.0 && point.0.is_finite() && point.1.is_finite()) {
+            return None;
+        }
+        let x = (point.0 - self.left) * f64::from(screen.0) / self.width;
+        let y = (point.1 - self.top) * f64::from(screen.1) / self.height;
+        Some((x.floor() as i32, y.floor() as i32))
+    }
+
+    /// [`Self::logical`] held to the screen, with whether it was on it.
+    pub fn map(&self, point: (f64, f64), screen: (u32, u32)) -> Option<MappedPoint> {
+        let (x, y) = self.logical(point, screen)?;
+        let (w, h) = (to_i32(screen.0), to_i32(screen.1));
+        Some(MappedPoint {
+            position: (x.clamp(0, (w - 1).max(0)), y.clamp(0, (h - 1).max(0))),
+            inside: (0..w).contains(&x) && (0..h).contains(&y),
+        })
+    }
+}
+
+fn to_i32(value: u32) -> i32 {
+    i32::try_from(value).unwrap_or(i32::MAX)
+}
+
+/// The pointer and the buttons it holds, with the presses a frame has not
+/// seen yet: a click shorter than a frame is still one press.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Pointer {
+    held: MouseState,
+    /// The buttons that went down since the last frame ran.
+    pressed: MouseState,
+}
+
+impl Pointer {
+    /// Records where the pointer is on the game's screen and which buttons
+    /// it holds ([`POINTER_LEFT`], [`POINTER_RIGHT`], [`POINTER_MIDDLE`]).
+    pub fn set(&mut self, (x, y): (i32, i32), buttons: u16) {
+        let held = |bit| buttons & bit != 0;
+        let before = self.held;
+        self.held = MouseState {
+            x,
+            y,
+            left: held(POINTER_LEFT),
+            right: held(POINTER_RIGHT),
+            middle: held(POINTER_MIDDLE),
+        };
+        self.pressed.left |= self.held.left && !before.left;
+        self.pressed.right |= self.held.right && !before.right;
+        self.pressed.middle |= self.held.middle && !before.middle;
+    }
+
+    /// The mouse the next tick sees: a button is down while held, and for
+    /// the frame after a press that ended before the frame ran.
+    pub fn mouse(&self) -> MouseState {
+        let (held, pressed) = (self.held, self.pressed);
+        MouseState {
+            left: held.left || pressed.left,
+            right: held.right || pressed.right,
+            middle: held.middle || pressed.middle,
+            ..held
+        }
+    }
+
+    /// Forgets the presses a frame has now seen; call after a frame ran its
+    /// ticks.
+    pub fn end_frame(&mut self) {
+        self.pressed = MouseState::NONE;
+    }
+}
+
+/// A mouse and fingers driving one [`Pointer`].
+///
+/// A button or finger counts only if it went down on the drawn game
+/// ([`MappedPoint::inside`]): a press in a margin never becomes a click,
+/// even if the pointer slides onto the game while it is held. A button held
+/// on the game keeps its click when the pointer leaves it, so a drag is not
+/// cut off; the position stays at the nearest edge pixel.
+///
+/// The first finger that goes down on the game drives the pointer, as the
+/// left button. The other fingers are ignored: they neither move it nor
+/// click, and a finger that lands while another one drives it is not picked
+/// up when that one lifts.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct PointerInput {
+    pointer: Pointer,
+    position: (i32, i32),
+    /// The mouse buttons that went down on the game and are still down.
+    buttons: u16,
+    /// The finger driving the pointer.
+    finger: Option<u64>,
+}
+
+impl PointerInput {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The mouse moved. `None` (no usable position) leaves it where it was.
+    pub fn cursor(&mut self, at: Option<MappedPoint>) {
+        if let Some(at) = at {
+            self.position = at.position;
+        }
+        self.apply();
+    }
+
+    /// A mouse button (`bit` is one of [`POINTER_LEFT`], [`POINTER_RIGHT`],
+    /// [`POINTER_MIDDLE`]) went down or up with the pointer at `at`.
+    pub fn button(&mut self, bit: u16, pressed: bool, at: Option<MappedPoint>) {
+        if let Some(at) = at {
+            self.position = at.position;
+        }
+        if !pressed {
+            self.buttons &= !bit;
+        } else if at.is_some_and(|at| at.inside) {
+            self.buttons |= bit;
+        }
+        self.apply();
+    }
+
+    /// A finger landed at `at`. True if it now drives the pointer.
+    pub fn touch_start(&mut self, id: u64, at: Option<MappedPoint>) -> bool {
+        if self.finger.is_some_and(|driver| driver != id) {
+            return false;
+        }
+        let Some(at) = at.filter(|at| at.inside) else {
+            return false;
+        };
+        self.finger = Some(id);
+        self.position = at.position;
+        self.apply();
+        true
+    }
+
+    /// A finger slid to `at`; only the one driving the pointer counts.
+    pub fn touch_move(&mut self, id: u64, at: Option<MappedPoint>) {
+        if self.finger != Some(id) {
+            return;
+        }
+        if let Some(at) = at {
+            self.position = at.position;
+        }
+        self.apply();
+    }
+
+    /// A finger lifted, or the system took the touch away.
+    pub fn touch_end(&mut self, id: u64) {
+        if self.finger == Some(id) {
+            self.finger = None;
+            self.apply();
+        }
+    }
+
+    /// The finger driving the pointer, if any.
+    pub fn finger(&self) -> Option<u64> {
+        self.finger
+    }
+
+    /// Lets go of every button and finger, e.g. when the window loses focus
+    /// and no release events will arrive. The position stays.
+    pub fn release_all(&mut self) {
+        self.buttons = 0;
+        self.finger = None;
+        self.apply();
+        self.pointer.end_frame();
+    }
+
+    /// The mouse the next tick sees ([`Pointer::mouse`]).
+    pub fn mouse(&self) -> MouseState {
+        self.pointer.mouse()
+    }
+
+    /// Call after a frame ran its ticks ([`Pointer::end_frame`]).
+    pub fn end_frame(&mut self) {
+        self.pointer.end_frame();
+    }
+
+    fn apply(&mut self) {
+        let touch = if self.finger.is_some() {
+            POINTER_LEFT
+        } else {
+            0
+        };
+        self.pointer.set(self.position, self.buttons | touch);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    /// A 320 x 240 game drawn 3x in a 1280 x 720 window: 960 x 720, centred.
+    fn pillarboxed() -> ViewRect {
+        ViewRect::from_pixels(160, 0, 960, 720)
+    }
+
+    const SCREEN: (u32, u32) = (320, 240);
+
+    fn on_game(x: i32, y: i32) -> Option<MappedPoint> {
+        Some(MappedPoint {
+            position: (x, y),
+            inside: true,
+        })
+    }
+
+    fn in_margin(x: i32, y: i32) -> Option<MappedPoint> {
+        Some(MappedPoint {
+            position: (x, y),
+            inside: false,
+        })
+    }
+
+    #[test]
+    fn the_corners_and_centre_of_the_view_map_to_the_game_screen() {
+        let view = pillarboxed();
+        let at = |x, y| view.logical((x, y), SCREEN);
+        assert_eq!(at(160.0, 0.0), Some((0, 0)), "top-left pixel");
+        assert_eq!(at(640.0, 360.0), Some((160, 120)), "centre");
+        assert_eq!(at(1119.0, 719.0), Some((319, 239)), "bottom-right pixel");
+        // One pixel past each edge of the view is one pixel past the screen.
+        assert_eq!(at(1120.0, 720.0), Some((320, 240)));
+        assert_eq!(at(159.0, -1.0), Some((-1, -1)));
+        // Three window pixels are one game pixel; fractions fall below.
+        assert_eq!(at(162.9, 2.9), Some((0, 0)));
+        assert_eq!(at(163.0, 3.0), Some((1, 1)));
+    }
+
+    #[test]
+    fn a_point_in_the_bars_is_held_to_the_edge_and_is_not_inside() {
+        let view = pillarboxed();
+        let map = |x, y| view.map((x, y), SCREEN).unwrap();
+        let bar = map(10.0, 360.0);
+        assert_eq!((bar.position, bar.inside), ((0, 120), false), "left bar");
+        let bar = map(1270.0, 700.0);
+        assert_eq!((bar.position, bar.inside), ((319, 233), false), "right bar");
+        let on = map(160.0, 0.0);
+        assert_eq!((on.position, on.inside), ((0, 0), true), "the corner");
+        let past = map(1119.9, 719.9);
+        assert_eq!((past.position, past.inside), ((319, 239), true));
+        let beyond = map(1120.0, 720.0);
+        assert_eq!((beyond.position, beyond.inside), ((319, 239), false));
+        // A letterboxed window: bars above and below.
+        let wide = ViewRect::from_pixels(0, 120, 640, 480);
+        let above = wide.map((100.0, 60.0), (640, 480)).unwrap();
+        assert_eq!((above.position, above.inside), ((100, 0), false));
+    }
+
+    #[test]
+    fn odd_window_sizes_and_fractional_views_stay_inside_the_screen() {
+        // 1001 x 777 window, a 4:3 view of 1000 x 750 plus a rounding margin.
+        let view = ViewRect {
+            left: 0.5,
+            top: 13.5,
+            width: 1000.0,
+            height: 750.0,
+        };
+        let at = |x, y| view.map((x, y), (640, 480)).unwrap();
+        assert_eq!(at(0.5, 13.5).position, (0, 0));
+        assert_eq!(at(1000.4, 763.4).position, (639, 479));
+        assert!(at(1000.4, 763.4).inside);
+        assert!(!at(1000.6, 763.4).inside);
+        // The middle of the window is the middle of the screen.
+        assert_eq!(at(500.5, 388.5).position, (320, 240));
+    }
+
+    #[test]
+    fn a_cropped_view_wider_than_the_window_maps_through_its_origin() {
+        // A 2 x 2 window showing the middle of a 4 x 4 frame at 1x: the
+        // view starts one pixel to the left of and above the window.
+        let view = ViewRect::from_pixels(-1, -1, 4, 4);
+        assert_eq!(view.logical((0.0, 0.0), (4, 4)), Some((1, 1)));
+        assert_eq!(view.logical((1.0, 1.0), (4, 4)), Some((2, 2)));
+    }
+
+    #[test]
+    fn a_hidpi_window_maps_in_physical_pixels() {
+        // The window reports physical pixels for its size and the pointer
+        // alike, so a 2x display is the same view twice as large.
+        let one = ViewRect::from_pixels(160, 0, 960, 720);
+        let two = ViewRect::from_pixels(320, 0, 1920, 1440);
+        for (x, y) in [(160.0, 0.0), (640.0, 360.0), (1100.0, 700.0)] {
+            assert_eq!(
+                one.logical((x, y), SCREEN),
+                two.logical((x * 2.0, y * 2.0), SCREEN)
+            );
+        }
+    }
+
+    #[test]
+    fn a_view_with_no_area_or_a_point_that_is_not_a_number_maps_nowhere() {
+        let empty = ViewRect::from_pixels(0, 0, 0, 0);
+        assert_eq!(empty.logical((1.0, 1.0), SCREEN), None);
+        assert_eq!(empty.map((1.0, 1.0), SCREEN), None);
+        let view = pillarboxed();
+        assert_eq!(view.logical((f64::NAN, 1.0), SCREEN), None);
+        assert_eq!(view.logical((1.0, f64::INFINITY), SCREEN), None);
+    }
+
+    #[test]
+    fn a_pointer_reports_its_position_and_buttons() {
+        let mut pointer = Pointer::default();
+        assert_eq!(pointer.mouse(), MouseState::NONE);
+        pointer.set((40, 50), POINTER_LEFT);
+        let mouse = pointer.mouse();
+        assert_eq!((mouse.x, mouse.y), (40, 50));
+        assert_eq!(
+            (mouse.left, mouse.right, mouse.middle),
+            (true, false, false)
+        );
+        pointer.end_frame();
+        pointer.set((41, 51), POINTER_RIGHT | POINTER_MIDDLE);
+        let mouse = pointer.mouse();
+        assert_eq!((mouse.left, mouse.right, mouse.middle), (false, true, true));
+    }
+
+    #[test]
+    fn a_click_shorter_than_a_frame_is_still_seen_once() {
+        let mut pointer = Pointer::default();
+        pointer.set((8, 9), POINTER_LEFT);
+        pointer.set((8, 9), 0);
+        assert!(pointer.mouse().left, "the press is kept for one frame");
+        pointer.end_frame();
+        assert!(!pointer.mouse().left, "and only that one");
+        // A button still held stays held after the frame.
+        pointer.set((8, 9), POINTER_LEFT);
+        pointer.end_frame();
+        assert!(pointer.mouse().left);
+    }
+
+    #[test]
+    fn a_mouse_click_on_the_game_is_a_press_then_a_release() {
+        let mut input = PointerInput::new();
+        input.cursor(on_game(10, 20));
+        assert_eq!(
+            input.mouse(),
+            MouseState {
+                x: 10,
+                y: 20,
+                ..MouseState::NONE
+            }
+        );
+        input.button(POINTER_LEFT, true, on_game(10, 20));
+        assert!(input.mouse().left);
+        input.end_frame();
+        assert!(input.mouse().left, "held");
+        input.button(POINTER_LEFT, false, on_game(10, 20));
+        assert!(!input.mouse().left);
+        input.button(POINTER_RIGHT, true, on_game(10, 20));
+        input.button(POINTER_MIDDLE, true, on_game(10, 20));
+        let mouse = input.mouse();
+        assert_eq!((mouse.right, mouse.middle), (true, true));
+    }
+
+    #[test]
+    fn a_click_that_starts_in_a_margin_never_reaches_the_game() {
+        let mut input = PointerInput::new();
+        input.button(POINTER_LEFT, true, in_margin(0, 120));
+        assert!(!input.mouse().left, "no press from the bar");
+        // Sliding onto the game with the button still down is not a click.
+        input.cursor(on_game(5, 120));
+        assert!(!input.mouse().left);
+        assert_eq!(input.mouse().x, 5, "but the pointer follows");
+        input.button(POINTER_LEFT, false, on_game(5, 120));
+        assert!(!input.mouse().left);
+        // The press was never seen, so the release left no latched click.
+        assert_eq!(
+            input.mouse(),
+            MouseState {
+                x: 5,
+                y: 120,
+                ..MouseState::NONE
+            }
+        );
+    }
+
+    #[test]
+    fn a_drag_off_the_game_keeps_its_button_and_the_edge_position() {
+        let mut input = PointerInput::new();
+        input.button(POINTER_LEFT, true, on_game(300, 100));
+        input.end_frame();
+        input.cursor(in_margin(319, 100));
+        let mouse = input.mouse();
+        assert_eq!((mouse.left, mouse.x, mouse.y), (true, 319, 100));
+        // A release in the margin still lets go.
+        input.button(POINTER_LEFT, false, in_margin(319, 100));
+        assert!(!input.mouse().left);
+    }
+
+    #[test]
+    fn a_button_with_no_usable_position_still_changes() {
+        let mut input = PointerInput::new();
+        input.cursor(on_game(7, 8));
+        input.button(POINTER_LEFT, true, None);
+        assert!(!input.mouse().left, "unknown where: not on the game");
+        input.button(POINTER_LEFT, true, on_game(7, 8));
+        input.button(POINTER_LEFT, false, None);
+        input.end_frame();
+        assert!(!input.mouse().left, "a release always lets go");
+        assert_eq!((input.mouse().x, input.mouse().y), (7, 8));
+    }
+
+    #[test]
+    fn the_first_finger_on_the_game_is_the_left_button() {
+        let mut input = PointerInput::new();
+        assert!(input.touch_start(7, on_game(100, 50)));
+        let mouse = input.mouse();
+        assert_eq!((mouse.left, mouse.x, mouse.y), (true, 100, 50));
+        input.touch_move(7, on_game(110, 60));
+        let mouse = input.mouse();
+        assert_eq!((mouse.left, mouse.x, mouse.y), (true, 110, 60));
+        input.touch_end(7);
+        let mouse = input.mouse();
+        assert_eq!((mouse.left, mouse.x, mouse.y), (true, 110, 60), "latched");
+        input.end_frame();
+        let mouse = input.mouse();
+        assert_eq!((mouse.left, mouse.x, mouse.y), (false, 110, 60), "lifted");
+    }
+
+    #[test]
+    fn a_tap_shorter_than_a_frame_still_clicks_once() {
+        let mut input = PointerInput::new();
+        input.touch_start(1, on_game(20, 30));
+        input.touch_end(1);
+        assert!(input.mouse().left);
+        input.end_frame();
+        assert!(!input.mouse().left);
+    }
+
+    #[test]
+    fn other_fingers_are_ignored_while_the_first_drives_the_pointer() {
+        let mut input = PointerInput::new();
+        assert!(input.touch_start(1, on_game(10, 10)));
+        assert!(!input.touch_start(2, on_game(200, 200)), "a second finger");
+        input.touch_move(2, on_game(210, 210));
+        assert_eq!((input.mouse().x, input.mouse().y), (10, 10));
+        input.touch_end(2);
+        assert!(input.mouse().left, "lifting it changes nothing");
+        // Lifting the first lets go, though the second is still down: it
+        // does not take over.
+        input.touch_start(3, on_game(1, 1));
+        input.touch_end(1);
+        input.end_frame();
+        assert!(!input.mouse().left);
+        input.touch_move(3, on_game(5, 5));
+        assert!(!input.mouse().left);
+        assert_eq!(input.finger(), None);
+    }
+
+    #[test]
+    fn a_finger_that_lands_in_a_margin_does_not_drive_the_pointer() {
+        let mut input = PointerInput::new();
+        assert!(!input.touch_start(1, in_margin(0, 100)));
+        assert!(!input.touch_start(2, None));
+        assert_eq!(input.mouse(), MouseState::NONE);
+        // The next finger on the game may.
+        assert!(input.touch_start(3, on_game(4, 4)));
+        // The same finger landing again keeps the pointer.
+        assert!(input.touch_start(3, on_game(6, 6)));
+        assert_eq!((input.mouse().x, input.mouse().y), (6, 6));
+    }
+
+    #[test]
+    fn a_finger_that_slides_off_the_game_keeps_the_edge_position() {
+        let mut input = PointerInput::new();
+        input.touch_start(1, on_game(318, 100));
+        input.end_frame();
+        input.touch_move(1, in_margin(319, 100));
+        let mouse = input.mouse();
+        assert_eq!((mouse.left, mouse.x), (true, 319));
+    }
+
+    #[test]
+    fn releasing_everything_lets_go_without_a_phantom_click() {
+        let mut input = PointerInput::new();
+        input.button(POINTER_LEFT, true, on_game(9, 9));
+        input.touch_start(4, on_game(9, 9));
+        input.release_all();
+        assert_eq!(
+            input.mouse(),
+            MouseState {
+                x: 9,
+                y: 9,
+                ..MouseState::NONE
+            }
+        );
+        assert_eq!(input.finger(), None);
+        // The mouse and a finger hold the left button together.
+        input.button(POINTER_LEFT, true, on_game(9, 9));
+        input.touch_start(4, on_game(9, 9));
+        input.button(POINTER_LEFT, false, on_game(9, 9));
+        input.end_frame();
+        assert!(input.mouse().left, "the finger still holds it");
+    }
+}
