@@ -152,14 +152,22 @@ pub mod route {
     pub const PATTERN_5: u8 = 57;
     /// Height off the ground `args[0]`.
     pub const SET_HEIGHT: u8 = 58;
+    /// One step toward an event, or the hero (`-2`), as 54 steps toward a
+    /// position (`0x35`, spec 17.1).
+    pub const APPROACH_EVENT: u8 = 53;
     /// Auto Move to a position along a plan made once and never searched
-    /// again (`0x3d`, options 0).
+    /// again (`0x3b`, options 0).
     pub const AUTO_MOVE_STRICT: u8 = 59;
     /// Auto Move to a position: walks a path until it arrives, searching
     /// again round what steps onto it (options 1).
     pub const AUTO_MOVE_POSITION: u8 = 60;
     /// [`AUTO_MOVE_POSITION`] with the large search budget (options 0x11).
     pub const AUTO_MOVE_LARGE: u8 = 61;
+    /// `59..=61` that take one step along a fresh plan, drop the plan and
+    /// end (`0x9f..=0xa1`, spec 17.2).
+    pub const AUTO_MOVE_STRICT_ONCE: u8 = 159;
+    pub const AUTO_MOVE_POSITION_ONCE: u8 = 160;
+    pub const AUTO_MOVE_LARGE_ONCE: u8 = 161;
     /// Jump to map position `(args[0], args[1])`.
     pub const JUMP_TO_POSITION: u8 = 62;
 }
@@ -181,6 +189,10 @@ const TOWARD_HERO_RANGE: i64 = 20;
 /// only shows in a jump's length; with the game's unit
 /// ([`crate::StepUnit::Half`]) steps move by it too.
 const DEFAULT_STEP_UNITS: i32 = 1;
+/// Pixels past its position from which route command 53 aims one position
+/// unit further on (the tile size, 32, divided by 4; the engine
+/// does not carry the tile size of that global).
+const FRACTION_ROUNDS_UP: i32 = 8;
 /// Added to a jump's distance in its duration.
 const JUMP_FRAMES_BASE: i32 = 15;
 /// Opacity of a character before its page sets one.
@@ -1354,32 +1366,42 @@ impl EventActor {
                 self.height = value(&*host, 0);
                 Outcome::Next
             }
-            route::APPROACH_POSITION => {
+            route::APPROACH_POSITION | route::APPROACH_EVENT => {
                 // Compared in position units, not tiles: with half-tile
                 // steps the tile changes a unit before its centre, and CE 40
                 // reissues the step until the hero stands on the centre
                 // (spec 12.3).
-                let goal = (value(&*host, 0), value(&*host, 1));
-                match self.approach(goal, context, host) {
+                let goal = if command.id == route::APPROACH_EVENT {
+                    // No character to approach is no step (spec 17.1).
+                    approach_event_goal(value(&*host, 0), context)
+                } else {
+                    Some(tile_units((value(&*host, 0), value(&*host, 1))))
+                };
+                match goal.and_then(|goal| self.approach(goal, context, host)) {
                     None => Outcome::Done,
                     // a step that took ends the command, and
                     // so does "Skip" (flags 2) whatever happened.
                     Some(took) => done(took || skip),
                 }
             }
-            route::AUTO_MOVE_STRICT | route::AUTO_MOVE_POSITION | route::AUTO_MOVE_LARGE => {
+            route::AUTO_MOVE_STRICT
+            | route::AUTO_MOVE_POSITION
+            | route::AUTO_MOVE_LARGE
+            | route::AUTO_MOVE_STRICT_ONCE
+            | route::AUTO_MOVE_POSITION_ONCE
+            | route::AUTO_MOVE_LARGE_ONCE => {
                 let goal = (value(&*host, 0), value(&*host, 1));
-                let options = match command.id {
-                    route::AUTO_MOVE_STRICT => 0,
-                    route::AUTO_MOVE_POSITION => REPLAN,
-                    _ => REPLAN | LARGE_BUDGET,
+                // 159..=161 are 59..=61 that drop their plan after the step.
+                let (options, once) = match command.id {
+                    route::AUTO_MOVE_STRICT => (0, false),
+                    route::AUTO_MOVE_POSITION => (REPLAN, false),
+                    route::AUTO_MOVE_LARGE => (REPLAN | LARGE_BUDGET, false),
+                    route::AUTO_MOVE_STRICT_ONCE => (0, true),
+                    route::AUTO_MOVE_POSITION_ONCE => (REPLAN, true),
+                    _ => (REPLAN | LARGE_BUDGET, true),
                 };
-                self.auto_move(options, goal, skip, context, host)
+                self.auto_move(options, once, goal, skip, context, host)
             }
-            // Not implemented yet, in the movement table (approach event 53,
-            // Auto Move toward an event 159..=161): skipped, ending the
-            // frame.
-            53 | 159..=161 => Outcome::Done,
             // Commands the runner has no case for (42, 43, above 58) move on
             // in the same frame.
             _ => Outcome::Next,
@@ -1392,9 +1414,14 @@ impl EventActor {
     /// ([`Self::approach`]). The command ends when the plan is spent. A
     /// goal with no path, or a step that did not take, ends it only under
     /// "Skip"; otherwise the next try plans again or steps again.
+    ///
+    /// `once` is commands 159..=161 (spec 17.2): the plan is dropped right
+    /// after the step, which ends the command like route command 54's
+    /// does, so the next run plans again.
     fn auto_move<C: CollisionWorld>(
         &mut self,
         options: u8,
+        once: bool,
         goal: (i32, i32),
         skip: bool,
         context: &RouteContext<'_, C>,
@@ -1428,7 +1455,15 @@ impl EventActor {
             Next::Step(tile) => {
                 // a step that did not move the character
                 // drops the command under "Skip".
-                if self.approach(tile, context, host) == Some(true) {
+                let took = self.approach(tile_units(tile), context, host) == Some(true);
+                if once {
+                    self.plan = None;
+                    if took || skip {
+                        Outcome::Done
+                    } else {
+                        Outcome::Retry
+                    }
+                } else if took {
                     Outcome::Retry
                 } else if skip {
                     self.plan = None;
@@ -1439,7 +1474,7 @@ impl EventActor {
             }
             Next::Arrive(tile) => {
                 self.plan = None;
-                let _ = self.approach(tile, context, host);
+                let _ = self.approach(tile_units(tile), context, host);
                 Outcome::Done
             }
             Next::Turn(direction) => {
@@ -1612,11 +1647,11 @@ impl EventActor {
         }
     }
 
-    /// Route command 54 (with `isEvent = 0`, spec 12.3): one
-    /// step toward the tile `goal`, by the setting "Character Movement
-    /// Direction". `None` when the character is on the goal; otherwise
-    /// whether the step took (the setting being neither 4 nor 8, it never
-    /// does).
+    /// Route commands 53 and 54 (spec 12.3 and 17.1): one step
+    /// toward `goal`, in position units, by the setting "Character
+    /// Movement Direction". `None` when the character is on the goal;
+    /// otherwise whether the step took (the setting being neither 4 nor 8,
+    /// it never does).
     fn approach<C: CollisionWorld>(
         &mut self,
         goal: (i32, i32),
@@ -1627,15 +1662,13 @@ impl EventActor {
         let (width, height) = (context.map.map.width, context.map.map.height);
         let extent = |tiles: u32| i32::try_from(tiles).unwrap_or(i32::MAX).wrapping_mul(2);
         let difference = |here: i32, goal: i32, looping: bool, tiles: u32| {
-            let delta = here.wrapping_sub(goal.wrapping_mul(UNITS_PER_TILE));
+            let delta = here.wrapping_sub(goal);
             let mut best = delta;
             if looping {
                 let size = extent(tiles);
                 let candidates = [
-                    here.wrapping_sub(size)
-                        .wrapping_sub(goal.wrapping_mul(UNITS_PER_TILE)),
-                    here.wrapping_add(size)
-                        .wrapping_sub(goal.wrapping_mul(UNITS_PER_TILE)),
+                    here.wrapping_sub(size).wrapping_sub(goal),
+                    here.wrapping_add(size).wrapping_sub(goal),
                 ];
                 for candidate in candidates {
                     if candidate.unsigned_abs() < best.unsigned_abs() {
@@ -1760,6 +1793,40 @@ impl EventActor {
     fn step_ticks(&self) -> u8 {
         MOVE_SPEED_TICKS[usize::from(self.move_speed).min(MOVE_SPEED_TICKS.len() - 1)]
     }
+}
+
+/// The position of tile `tile`, in position units.
+fn tile_units((x, y): (i32, i32)) -> (i32, i32) {
+    (
+        x.wrapping_mul(UNITS_PER_TILE),
+        y.wrapping_mul(UNITS_PER_TILE),
+    )
+}
+
+/// Route command 53's goal in position units (mode 1, spec
+/// 17.1): the position of the map event `id`, or of the hero for `-2`
+/// (the leader's), each axis one unit on when the character's pixel
+/// fraction is [`FRACTION_ROUNDS_UP`] or more (both axes read the x fraction). `None` for `-1`, a follower (`-3` and below, not modelled),
+/// an event the map does not have and a map with no events, which end the
+/// command like a step that is not needed.
+fn approach_event_goal<C>(id: i32, context: &RouteContext<'_, C>) -> Option<(i32, i32)> {
+    let (x, y, fraction) = match id {
+        find_path::HERO => {
+            let fraction = context
+                .entities
+                .iter()
+                .find(|entity| entity.id == find_path::HERO)
+                .map_or(0, |entity| entity.fraction);
+            (context.hero.x, context.hero.y, fraction)
+        }
+        0.. => {
+            let event = context.entities.iter().find(|entity| entity.id == id)?;
+            (event.half.0, event.half.1, event.fraction)
+        }
+        _ => return None,
+    };
+    let round = i32::from(fraction >= FRACTION_ROUNDS_UP);
+    Some((x.wrapping_add(round), y.wrapping_add(round)))
 }
 
 /// Random Move's direction from the raw value `roll`: with
@@ -2109,6 +2176,7 @@ mod tests {
             pass_through: false,
             has_graphic: true,
             full_hitbox: false,
+            fraction: 0,
         }
     }
 
@@ -2290,6 +2358,214 @@ mod tests {
         run(&mut actor, &event, (0, 0), 6 * 8 + 2);
         assert_eq!(at(&actor), (4, 2));
         assert_eq!(actor.body.facing, Direction::Left, "then the next command");
+    }
+
+    /// A map event standing at `half`, with `fraction` pixels past it.
+    fn event_entity(id: i32, half: (i32, i32), fraction: i32) -> Entity {
+        Entity {
+            id,
+            half,
+            fraction,
+            ..blocker_entity((0, 0))
+        }
+    }
+
+    /// Runs `with` on a context over the open floor, the hero on tile
+    /// `hero`, `entities` as the obstacle table and `directions` as Sys155.
+    fn among<R>(
+        entities: &[Entity],
+        hero: (i32, i32),
+        directions: u8,
+        with: impl FnOnce(&RouteContext<'_, MapCollision<'_>>) -> R,
+    ) -> R {
+        let (m, t) = floor();
+        let tiles = MapCollision::new(&m, &t);
+        let mut context = context(&tiles, hero);
+        context.entities = entities;
+        context.settings.directions = directions;
+        with(&context)
+    }
+
+    fn tick_among(
+        actor: &mut EventActor,
+        event: &WolfMapEvent,
+        entities: &[Entity],
+        hero: (i32, i32),
+        directions: u8,
+        ticks: usize,
+    ) {
+        among(entities, hero, directions, |context| {
+            for _ in 0..ticks {
+                actor.tick(&event.pages[0], context, &mut DetachedHost, true);
+            }
+        });
+    }
+
+    #[test]
+    fn approach_event_aims_at_the_event_rounded_up_by_its_pixel_fraction() {
+        //mode 1: the event's half-tile position, plus one per
+        // axis from a fraction of 8 pixels (tile size 32 / 4), read for both axes.
+        let goal = |fraction| {
+            let entities = [event_entity(5, (12, 6), fraction)];
+            among(&entities, (0, 0), 4, |context| {
+                approach_event_goal(5, context)
+            })
+        };
+        assert_eq!(goal(0), Some((12, 6)));
+        assert_eq!(goal(7), Some((12, 6)), "under the threshold");
+        assert_eq!(goal(8), Some((13, 7)), "at the threshold, on both axes");
+    }
+
+    #[test]
+    fn approach_event_aims_at_the_hero_with_the_heros_fraction() {
+        let hero = |fraction| event_entity(find_path::HERO, (0, 0), fraction);
+        let goal = |entities: &[Entity]| {
+            among(entities, (3, 2), 4, |context| {
+                approach_event_goal(-2, context)
+            })
+        };
+        assert_eq!(goal(&[]), Some((6, 4)), "the leader's position");
+        assert_eq!(goal(&[hero(8)]), Some((7, 5)));
+        assert_eq!(goal(&[hero(3)]), Some((6, 4)));
+    }
+
+    #[test]
+    fn approach_event_has_no_goal_for_no_character() {
+        let entities = [event_entity(5, (12, 6), 0)];
+        let goal = |id, entities: &[Entity]| {
+            among(entities, (3, 2), 4, |context| {
+                approach_event_goal(id, context)
+            })
+        };
+        assert_eq!(goal(-1, &entities), None, "-1");
+        assert_eq!(goal(6, &entities), None, "no such event");
+        assert_eq!(goal(-3, &entities), None, "followers are not modelled");
+        assert_eq!(goal(5, &[]), None, "a map with no events");
+    }
+
+    #[test]
+    fn approach_event_walks_up_to_a_standing_event_and_stops_without_a_step() {
+        // The hero repeats `53`; each run is one step (spec 12.2), and on
+        // the event's position the call reports no step and does not move.
+        let entities = [event_entity(5, (12, 4), 0)];
+        let (m, t) = floor();
+        let tiles = MapCollision::new(&m, &t);
+        let mut context = context(&tiles, (8, 8));
+        context.entities = &entities;
+        let mut host = DetachedHost;
+        let mut hero = hero_on(1, 1);
+        hero.start_forced_route(
+            forced(ROUTE_REPEAT, vec![cmd(route::APPROACH_EVENT, &[5])]),
+            None,
+            &context,
+            &mut host,
+        );
+        for _ in 0..200 {
+            hero.tick_hero(&context, &mut host);
+        }
+        assert_eq!(hero.position(), HalfPoint::of_tile(6, 2));
+        assert!(!hero.body.is_moving, "no step under way");
+        for _ in 0..20 {
+            hero.tick_hero(&context, &mut host);
+            assert_eq!(hero.position(), HalfPoint::of_tile(6, 2));
+            assert!(!hero.body.is_moving, "stays without a step");
+        }
+    }
+
+    #[test]
+    fn approach_event_follows_the_hero() {
+        // Event 0 repeats `53 -2` and ends on the hero's tile.
+        let (event, mut actor) =
+            walker(1, 1, vec![cmd(route::APPROACH_EVENT, &[-2])], ROUTE_REPEAT);
+        tick_among(&mut actor, &event, &[], (6, 1), 4, 100);
+        assert_eq!(at(&actor), (6, 1));
+        assert!(!actor.body.is_moving);
+    }
+
+    #[test]
+    fn approach_event_with_a_missing_id_ends_the_command() {
+        for id in [-1, 42, -3] {
+            let (event, mut actor) = walker(
+                1,
+                1,
+                vec![cmd(route::APPROACH_EVENT, &[id]), cmd(9, &[])],
+                0,
+            );
+            let entities = [event_entity(5, (12, 4), 0)];
+            tick_among(&mut actor, &event, &entities, (6, 1), 4, 2);
+            assert_eq!(at(&actor), (1, 1), "id {id}: no step");
+            assert!(!actor.body.is_moving, "id {id}: no step");
+            assert_eq!(actor.body.facing, Direction::Left, "id {id}: next command");
+        }
+    }
+
+    #[test]
+    fn auto_move_once_takes_one_step_then_goes_on_to_the_next_command() {
+        for id in [
+            route::AUTO_MOVE_STRICT_ONCE,
+            route::AUTO_MOVE_POSITION_ONCE,
+            route::AUTO_MOVE_LARGE_ONCE,
+        ] {
+            let (event, mut actor) = walker(1, 1, vec![cmd(id, &[6, 1]), cmd(9, &[])], 0);
+            tick_among(&mut actor, &event, &[], (8, 8), 4, 1);
+            assert!(actor.body.is_moving, "{id}: a step is under way");
+            assert_eq!((actor.body.target_x, actor.body.target_y), (2, 1), "{id}");
+            assert!(actor.plan.is_none(), "{id}: the plan is dropped");
+            tick_among(&mut actor, &event, &[], (8, 8), 4, 9);
+            assert_eq!(at(&actor), (2, 1), "{id}: one step only");
+            assert_eq!(actor.body.facing, Direction::Left, "{id}: next command");
+        }
+    }
+
+    #[test]
+    fn auto_move_once_plans_again_each_run_and_walks_round_a_new_obstacle() {
+        // A repeating route: each run plans from where the actor stands
+        // against the characters that are there now, so even the strict
+        // variant (no look-ahead detour) goes round one that stepped onto
+        // the old path.
+        for id in [
+            route::AUTO_MOVE_STRICT_ONCE,
+            route::AUTO_MOVE_POSITION_ONCE,
+            route::AUTO_MOVE_LARGE_ONCE,
+        ] {
+            let (m, t) = floor();
+            let tiles = MapCollision::new(&m, &t);
+            let (event, mut actor) = walker(1, 1, vec![cmd(id, &[6, 1])], ROUTE_REPEAT);
+            run_blocked(&mut actor, &event, &tiles, None, 1);
+            let walked = run_blocked(&mut actor, &event, &tiles, Some((3, 1)), 160);
+            assert!(
+                walked.iter().all(|&(tile, _)| tile != (3, 1)),
+                "{id}: walks round the character: {walked:?}"
+            );
+            assert!(
+                walked.iter().any(|&(tile, _)| tile.1 != 1),
+                "{id}: left row 1: {walked:?}"
+            );
+            assert_eq!(walked.last(), Some(&((6, 1), (0, 0))), "{id}: {walked:?}");
+        }
+    }
+
+    #[test]
+    fn auto_move_once_waits_for_a_step_unless_the_route_skips() {
+        // With Sys155 = 0 no step is ever made: the command waits (plan
+        // dropped, planned again next try), and under "Skip" it ends.
+        for id in [
+            route::AUTO_MOVE_STRICT_ONCE,
+            route::AUTO_MOVE_POSITION_ONCE,
+            route::AUTO_MOVE_LARGE_ONCE,
+        ] {
+            let route = vec![cmd(id, &[6, 1]), cmd(9, &[])];
+            let (event, mut waiting) = walker(1, 1, route.clone(), 0);
+            tick_among(&mut waiting, &event, &[], (8, 8), 0, 20);
+            assert_ne!(waiting.body.facing, Direction::Left, "{id}: still waiting");
+            assert!(waiting.plan.is_none(), "{id}: no plan kept");
+            assert_eq!(at(&waiting), (1, 1), "{id}");
+
+            let (event, mut skipping) = walker(1, 1, route, ROUTE_SKIP);
+            tick_among(&mut skipping, &event, &[], (8, 8), 0, 3);
+            assert_eq!(skipping.body.facing, Direction::Left, "{id}: skipped on");
+            assert!(skipping.plan.is_none(), "{id}: no plan kept");
+        }
     }
 
     #[test]

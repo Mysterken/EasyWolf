@@ -624,6 +624,7 @@ impl EventRunner {
             pass_through: self.hero.has_option(page_options::PASS_THROUGH),
             has_graphic: true,
             full_hitbox: self.hero_full_hitbox,
+            fraction: player.pixel.0,
         };
         let map_events = events.iter().enumerate().map(|(index, event)| {
             let actor = self.actors.get(index);
@@ -640,6 +641,7 @@ impl EventRunner {
                     _ => false,
                 },
                 full_hitbox: actor.is_some_and(|a| a.has_option(page_options::HITBOX_1X1)),
+                fraction: actor.map_or(0, |a| a.body.pixel.0),
             }
         });
         std::iter::once(hero).chain(map_events).collect()
