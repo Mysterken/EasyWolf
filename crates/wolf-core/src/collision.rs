@@ -334,7 +334,7 @@ impl<'a> MapCollision<'a> {
     }
 
     /// The tile stack as the half-tile tests read it.
-    fn unit_tiles(&self) -> UnitTiles<'_> {
+    pub(crate) fn unit_tiles(&self) -> UnitTiles<'_> {
         UnitTiles {
             size: (
                 i32::try_from(self.map.width).unwrap_or(0),

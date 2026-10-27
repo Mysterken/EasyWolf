@@ -17,6 +17,7 @@ use crate::common_event::{CommonEventDef, Trigger};
 use crate::contact::{self, EventBody, HalfPoint, StepUnit};
 use crate::database::{Databases, DbAddress, DbCell, DbKind};
 use crate::direction::Direction;
+use crate::find_path::{self, Entity};
 use crate::input::{
     DirectionRepeat, DirectionState, HeldFrames, InputSnapshot, RepeatSettings, WaitCodes,
 };
@@ -608,6 +609,40 @@ impl EventRunner {
             actor.body.step_units = half.then_some(actor.step_units);
             actor.body.full_hitbox = actor.has_option(page_options::HITBOX_1X1);
         }
+    }
+
+    /// The hero and the map events as the path search's obstacle table
+    /// holds them (spec 7.5), at the positions they have now.
+    fn path_entities(&self, events: &[WolfMapEvent], player: &Player) -> Vec<Entity> {
+        let hero = Entity {
+            id: find_path::HERO,
+            half: {
+                let at = Self::hero_position(player);
+                (at.x, at.y)
+            },
+            hidden: false,
+            pass_through: self.hero.has_option(page_options::PASS_THROUGH),
+            has_graphic: true,
+            full_hitbox: self.hero_full_hitbox,
+        };
+        let map_events = events.iter().enumerate().map(|(index, event)| {
+            let actor = self.actors.get(index);
+            let page = self.active_page(event);
+            let at = actor.map_or(HalfPoint::of_tile(event.x, event.y), EventActor::position);
+            Entity {
+                id: i32::try_from(event.id).unwrap_or(-1),
+                half: (at.x, at.y),
+                hidden: page.is_none() || actor.is_none_or(EventActor::is_erased),
+                pass_through: actor.is_some_and(|a| a.has_option(page_options::PASS_THROUGH)),
+                has_graphic: match (actor, page) {
+                    (Some(actor), Some(page)) => Self::shows_graphic(actor, page),
+                    (None, Some(page)) => page.has_graphic(),
+                    _ => false,
+                },
+                full_hitbox: actor.is_some_and(|a| a.has_option(page_options::HITBOX_1X1)),
+            }
+        });
+        std::iter::once(hero).chain(map_events).collect()
     }
 
     /// The characters tests a step against with half-tile
@@ -1418,6 +1453,7 @@ impl EventRunner {
         autonomous: bool,
         start: Option<MoveRoute>,
     ) {
+        let entities = self.path_entities(events, player);
         let context = RouteContext {
             map,
             world,
@@ -1427,6 +1463,7 @@ impl EventRunner {
             // The map's loop setting is a database value no loaded data
             // feeds yet.
             map_loop: (false, false),
+            entities: &entities,
             frame_step: self.world.frame_step,
         };
         let scope = EventScope {
@@ -1639,14 +1676,14 @@ impl EventRunner {
                 mover_is_hero: true,
                 mover_has_graphic: true,
             };
-            self.step_hero_with(player, map, &world, start);
+            self.step_hero_with(player, events, map, &world, start);
         } else {
             let occupied = self.solid_event_tiles(events);
             let world = WithOccupants {
                 world: map,
                 occupied: &occupied,
             };
-            self.step_hero_with(player, map, &world, start);
+            self.step_hero_with(player, events, map, &world, start);
         }
     }
 
@@ -1654,10 +1691,12 @@ impl EventRunner {
     fn step_hero_with<C: CollisionWorld>(
         &mut self,
         player: &mut Player,
+        events: &[WolfMapEvent],
         map: &MapCollision<'_>,
         world: &C,
         start: Option<MoveRoute>,
     ) {
+        let entities = self.path_entities(events, player);
         let context = RouteContext {
             map,
             world,
@@ -1667,6 +1706,7 @@ impl EventRunner {
             // The map's loop setting is a database value no loaded data
             // feeds yet.
             map_loop: (false, false),
+            entities: &entities,
             frame_step: self.world.frame_step,
         };
         let mut host = RouteWorld::new(

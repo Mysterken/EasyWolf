@@ -6,7 +6,8 @@
 //! with **no closed set**, the cost 100 / 101 per step, a hand-copied binary
 //! heap whose tie-breaks decide between equally long paths, and a pop budget
 //! (`/EXE=`). It must not be "improved": the results are reproduced as the
-//! executable gives them.
+//! executable gives them. Auto Move plans with the same search
+//! ([`crate::character_path`]).
 //!
 //! Left out (the sample game never uses them): `/TIME`, `/STEP` (no debug
 //! text), `/XY=`, `/XYN=` (the array is left untouched), the loop-override
@@ -35,7 +36,7 @@ const CONTESTED: i32 = 0x7fff_ffff;
 /// `/MOVE_EV=` omitted: no event blocking.
 const NO_MOVER: i32 = -999;
 /// The hero as `/MOVE_EV=` names it.
-const HERO: i32 = -2;
+pub(crate) const HERO: i32 = -2;
 /// The lowest `/MOVE_EV=` that builds the obstacle table.
 const LOWEST_TABLE_MOVER: i32 = -7;
 
@@ -259,8 +260,60 @@ fn node_index(x: i32, y: i32, height: i32) -> usize {
 }
 
 fn search(request: &Request, tiles: &dyn PathTiles, entities: &[Entity], mover: i32) -> String {
+    let query = Query {
+        eight: request.eight_directions,
+        v2: request.v2,
+        loops: request.loops,
+        start: request.start,
+        goal: request.goal,
+        pop_limit: request.pop_limit(),
+    };
+    match solve(&query, tiles, entities, mover) {
+        Answer::Path(path) => render(&path, request, tiles.size()),
+        Answer::NoPath => NO_PATH.to_owned(),
+        Answer::TooFar => TOO_FAR.to_owned(),
+    }
+}
+
+/// One run of the shared search as its callers
+/// set it up: `FIND_PATH_DIR` and the character path API
+/// ([`crate::character_path`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Query {
+    pub eight: bool,
+    /// Refuses a blocked destination instead of opening it (spec 7.3).
+    pub v2: bool,
+    pub loops: (bool, bool),
+    pub start: (i32, i32),
+    pub goal: (i32, i32),
+    /// Pops allowed before the search gives up.
+    pub pop_limit: i64,
+}
+
+/// What the search found (spec 7.7).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Answer {
+    /// The tiles from the start to the goal, both included.
+    Path(Vec<(i32, i32)>),
+    NoPath,
+    /// The pop budget ran out first.
+    TooFar,
+}
+
+/// Runs `query` on `tiles` with the obstacle table of `entities` for the
+/// character `mover` (a map event's ID, [`HERO`], or one below
+/// [`LOWEST_TABLE_MOVER`] for none).
+pub(crate) fn solve(
+    query: &Query,
+    tiles: &dyn PathTiles,
+    entities: &[Entity],
+    mover: i32,
+) -> Answer {
     let (width, height) = tiles.size();
-    let loops = request.loops;
+    if width <= 0 || height <= 0 {
+        return Answer::NoPath;
+    }
+    let loops = query.loops;
     let mut grid = StaticGrid::build(tiles, loops);
 
     // v2 tests the destination before wrapping; the other mode after, and
@@ -268,18 +321,18 @@ fn search(request: &Request, tiles: &dyn PathTiles, entities: &[Entity], mover: 
     let blocked_destination = |x: i32, y: i32| {
         !tiles.tile_open(x.wrapping_mul(2), y.wrapping_mul(2), 10, 0, false, loops)
     };
-    if request.v2 && blocked_destination(request.goal.0, request.goal.1) {
-        return NO_PATH.to_owned();
+    if query.v2 && blocked_destination(query.goal.0, query.goal.1) {
+        return Answer::NoPath;
     }
     let start = (
-        wrap_into(request.start.0, width),
-        wrap_into(request.start.1, height),
+        wrap_into(query.start.0, width),
+        wrap_into(query.start.1, height),
     );
     let goal = (
-        wrap_into(request.goal.0, width),
-        wrap_into(request.goal.1, height),
+        wrap_into(query.goal.0, width),
+        wrap_into(query.goal.1, height),
     );
-    if !request.v2 && blocked_destination(goal.0, goal.1) {
+    if !query.v2 && blocked_destination(goal.0, goal.1) {
         grid.open_destination(goal);
     }
 
@@ -292,22 +345,22 @@ fn search(request: &Request, tiles: &dyn PathTiles, entities: &[Entity], mover: 
         grid: &grid,
         size: (width, height),
         loops,
-        eight: request.eight_directions,
+        eight: query.eight,
         obstacles: consulted,
     }
-    .run(start, goal, request.pop_limit());
+    .run(start, goal, query.pop_limit);
 
     // Spec 7.7.
     if !outcome.found && outcome.open_empty {
-        return NO_PATH.to_owned();
+        return Answer::NoPath;
     }
-    if i64::from(outcome.pops) >= request.pop_limit() {
-        return TOO_FAR.to_owned();
+    if i64::from(outcome.pops) >= query.pop_limit {
+        return Answer::TooFar;
     }
     if !outcome.found {
-        return NO_PATH.to_owned();
+        return Answer::NoPath;
     }
-    render(&outcome.path, request, (width, height))
+    Answer::Path(outcome.path)
 }
 
 /// The edge-mask grid, one byte per tile, column-major (spec 7.4): bit `i` of
@@ -456,13 +509,13 @@ impl StaticGrid {
 }
 
 /// The entity obstacle table (spec 7.5), one `i32` per tile, column-major.
-struct ObstacleTable {
+pub(crate) struct ObstacleTable {
     cells: Vec<i32>,
     height: i32,
 }
 
 impl ObstacleTable {
-    fn build(
+    pub(crate) fn build(
         entities: &[Entity],
         mover: i32,
         (width, height): (i32, i32),
@@ -522,17 +575,20 @@ impl ObstacleTable {
             .then(|| node_index(x, y, self.height))
     }
 
-    fn blocks(&self, x: i32, y: i32) -> bool {
-        self.cells
-            .get(node_index(x, y, self.height))
-            .is_some_and(|&value| value >= 1)
+    /// Whether a character holds tile `(x, y)`; off the map, nobody does.
+    pub(crate) fn blocks(&self, x: i32, y: i32) -> bool {
+        (0..self.height).contains(&y)
+            && self
+                .cells
+                .get(node_index(x, y, self.height))
+                .is_some_and(|&value| value >= 1)
     }
 }
 
 /// The tiles an entity holds (spec 7.5): two wide when its half x is odd; at
 /// an odd half y, one row below it with the standard hitbox and two rows with
 /// the 1x1 hitbox; one row at an even half y.
-fn footprint(entity: &Entity) -> impl Iterator<Item = (i32, i32)> {
+pub(crate) fn footprint(entity: &Entity) -> impl Iterator<Item = (i32, i32)> + use<> {
     let (half_x, half_y) = entity.half;
     let columns = if half_x % 2 != 0 { 2 } else { 1 };
     let x = half_x.div_euclid(2);

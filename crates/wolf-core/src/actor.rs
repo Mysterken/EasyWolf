@@ -34,10 +34,11 @@ use wolf_parsers::{MovementRoute, RouteCommand};
 
 use crate::animation::{IDLE_ACCUMULATION, animation_threshold, idle_pattern, next_cycle_index};
 use crate::character_effect::CharacterEffects;
+use crate::character_path::{LARGE_BUDGET, Mover, Next, Plan, REPLAN};
 use crate::collision::{CollisionWorld, MapCollision, PassThrough};
 use crate::contact::{self, HalfPoint, UNITS_PER_TILE};
 use crate::direction::Direction;
-use crate::path::auto_move_step;
+use crate::find_path::{self, Entity};
 use crate::player::Player;
 
 /// Page move type running [`WolfEventPage::route`] ("Custom").
@@ -151,8 +152,14 @@ pub mod route {
     pub const PATTERN_5: u8 = 57;
     /// Height off the ground `args[0]`.
     pub const SET_HEIGHT: u8 = 58;
-    /// Auto Move to a position: walks a path until it arrives.
+    /// Auto Move to a position along a plan made once and never searched
+    /// again (`0x3d`, options 0).
+    pub const AUTO_MOVE_STRICT: u8 = 59;
+    /// Auto Move to a position: walks a path until it arrives, searching
+    /// again round what steps onto it (options 1).
     pub const AUTO_MOVE_POSITION: u8 = 60;
+    /// [`AUTO_MOVE_POSITION`] with the large search budget (options 0x11).
+    pub const AUTO_MOVE_LARGE: u8 = 61;
     /// Jump to map position `(args[0], args[1])`.
     pub const JUMP_TO_POSITION: u8 = 62;
 }
@@ -237,6 +244,10 @@ pub struct RouteContext<'a, C> {
     /// Whether the map wraps on its x / y axis, which approach coordinates (route command 54) go
     /// the short way round.
     pub map_loop: (bool, bool),
+    /// Every character as the path search's obstacle table sees it, the
+    /// hero and the map events at their positions now (spec 7.5). Auto Move
+    /// plans and re-plans around them.
+    pub entities: &'a [Entity],
     /// Game.exe's frame step (`60 / fps`): a step's progress,
     /// a jump, a route wait and the move frequency timer count by it.
     pub frame_step: u32,
@@ -352,6 +363,9 @@ pub struct EventActor {
     /// blocked diagonal approach reads; its value at creation is not
     /// confirmed, so none.
     last_direction: Option<Direction>,
+    /// The plan of the Auto Move command under way;
+    /// none between commands.
+    plan: Option<Plan>,
     /// Turned toward the hero when it started as the main event.
     turned_on_start: bool,
     /// The facing before that turn, put back when the event
@@ -426,6 +440,7 @@ impl EventActor {
             shift: (0, 0),
             attempt: None,
             last_direction: None,
+            plan: None,
             turned_on_start: false,
             saved_facing: None,
             erase: None,
@@ -450,6 +465,7 @@ impl EventActor {
         });
         self.wait = 0;
         self.saved_facing = None;
+        self.plan = None;
     }
 
     /// Command 201's setter: [`Self::force_route`],
@@ -554,6 +570,7 @@ impl EventActor {
         self.route_index = 0;
         self.wait = 0;
         self.finished = false;
+        self.plan = None;
         if let Some(page) = page {
             let facing = Direction::from_numpad(page.direction).unwrap_or(Direction::Down);
             if facing != self.body.facing {
@@ -1350,38 +1367,86 @@ impl EventActor {
                     Some(took) => done(took || skip),
                 }
             }
-            route::AUTO_MOVE_POSITION => {
+            route::AUTO_MOVE_STRICT | route::AUTO_MOVE_POSITION | route::AUTO_MOVE_LARGE => {
                 let goal = (value(&*host, 0), value(&*host, 1));
-                if here == goal && self.body.half == (0, 0) {
-                    return Outcome::Done;
-                }
-                // Waypoints are whole tiles: midway into one in half-tile
-                // mode (`half != (0, 0)`) the actor finishes the step in its
-                // current facing before the path is looked at again. Turning on the half-tile seam clips the
-                // corner walls beside it. A refused step leaves the actor
-                // where it is: it never backs off, but walks in place
-                // against the obstacle ([`Self::try_step`]) until the way
-                // clears. The path goes around the solid characters in
-                // `context.world`; when that finds none (a character holds
-                // the only way) Game.exe searches again on the map alone, which points straight at the obstacle.
-                let stepped = if self.body.half != (0, 0) {
-                    self.try_step(self.body.facing, true, context)
-                } else {
-                    let allow_diagonals = context.settings.directions != 4;
-                    let direction = auto_move_step(context.world, here, goal, allow_diagonals)
-                        .or_else(|| auto_move_step(context.map, here, goal, allow_diagonals));
-                    direction.is_some_and(|direction| self.try_step(direction, true, context))
+                let options = match command.id {
+                    route::AUTO_MOVE_STRICT => 0,
+                    route::AUTO_MOVE_POSITION => REPLAN,
+                    _ => REPLAN | LARGE_BUDGET,
                 };
-                // Runs until it arrives; only "Skip" drops a stuck one.
-                done(!stepped && skip)
+                self.auto_move(options, goal, skip, context, host)
             }
             // Not implemented yet, in the movement table (approach event 53,
-            // Auto Move toward an event 59, 61, 159..=161): skipped, ending
-            // the frame.
-            53 | 59 | 61 | 159..=161 => Outcome::Done,
+            // Auto Move toward an event 159..=161): skipped, ending the
+            // frame.
+            53 | 159..=161 => Outcome::Done,
             // Commands the runner has no case for (42, 43, above 58) move on
             // in the same frame.
             _ => Outcome::Next,
+        }
+    }
+
+    /// Auto Move to `goal` (route commands 59..=61, spec 15):
+    /// plans on the command's first try, then follows the plan a step a
+    /// try ([`Plan::follow`]), each step made as route command 54 makes it
+    /// ([`Self::approach`]). The command ends when the plan is spent. A
+    /// goal with no path, or a step that did not take, ends it only under
+    /// "Skip"; otherwise the next try plans again or steps again.
+    fn auto_move<C: CollisionWorld>(
+        &mut self,
+        options: u8,
+        goal: (i32, i32),
+        skip: bool,
+        context: &RouteContext<'_, C>,
+        host: &mut impl RouteHost,
+    ) -> Outcome {
+        let tiles = context.map.unit_tiles();
+        let at = self.position();
+        let mover = Mover {
+            id: self
+                .event_id
+                .map_or(find_path::HERO, |id| i32::try_from(id).unwrap_or(-1)),
+            position: (at.x, at.y),
+            heading: self.last_direction.unwrap_or(self.body.facing).to_delta(),
+            full_hitbox: self.body.full_hitbox,
+            eight_directions: context.settings.directions == 8,
+            loops: context.map_loop,
+            tiles: &tiles,
+            entities: context.entities,
+        };
+        let planning = self.plan.is_none();
+        if planning {
+            match Plan::start(&mover, goal, options) {
+                Some(plan) => self.plan = Some(plan),
+                None => return if skip { Outcome::Done } else { Outcome::Retry },
+            }
+        }
+        let Some(next) = self.plan.as_mut().map(|plan| plan.follow(&mover, planning)) else {
+            return Outcome::Retry;
+        };
+        match next {
+            Next::Step(tile) => {
+                // a step that did not move the character
+                // drops the command under "Skip".
+                if self.approach(tile, context, host) == Some(true) {
+                    Outcome::Retry
+                } else if skip {
+                    self.plan = None;
+                    Outcome::Done
+                } else {
+                    Outcome::Retry
+                }
+            }
+            Next::Arrive(tile) => {
+                self.plan = None;
+                let _ = self.approach(tile, context, host);
+                Outcome::Done
+            }
+            Next::Turn(direction) => {
+                self.plan = None;
+                self.face(direction);
+                Outcome::Done
+            }
         }
     }
 
@@ -1833,6 +1898,7 @@ mod tests {
             hero: HalfPoint::of_tile(leader.0, leader.1),
             settings: CharacterSettings::default(),
             map_loop: (false, false),
+            entities: &[],
             frame_step: 1,
         }
     }
@@ -1984,6 +2050,7 @@ mod tests {
             mover_is_hero: false,
             mover_has_graphic: true,
         };
+        let entities = [blocker_entity((2, 1))];
         let context = RouteContext {
             map: &tiles,
             world: &world,
@@ -1991,6 +2058,7 @@ mod tests {
             hero: HalfPoint::of_tile(8, 8),
             settings: CharacterSettings::default(),
             map_loop: (false, false),
+            entities: &entities,
             frame_step: 1,
         };
         actor.body.step_units = Some(contact::STEP_UNITS);
@@ -2032,6 +2100,18 @@ mod tests {
         );
     }
 
+    /// A standing character on tile `(x, y)` as the path search sees it.
+    fn blocker_entity((x, y): (i32, i32)) -> Entity {
+        Entity {
+            id: 99,
+            half: (x * 2, y * 2),
+            hidden: false,
+            pass_through: false,
+            has_graphic: true,
+            full_hitbox: false,
+        }
+    }
+
     /// A one-tile-wide corridor along row 4 of a 9x9 map (walls above and
     /// below), so no detour exists round a character standing in it.
     fn corridor() -> (WolfMap, WolfTileSet) {
@@ -2068,6 +2148,7 @@ mod tests {
             mover_is_hero: false,
             mover_has_graphic: true,
         };
+        let entities: Vec<Entity> = blocker.map(blocker_entity).into_iter().collect();
         let context = RouteContext {
             map: tiles,
             world: &world,
@@ -2075,6 +2156,7 @@ mod tests {
             hero: HalfPoint::of_tile(8, 8),
             settings: CharacterSettings::default(),
             map_loop: (false, false),
+            entities: &entities,
             frame_step: 1,
         };
         (0..ticks)
@@ -2086,31 +2168,100 @@ mod tests {
     }
 
     #[test]
-    fn auto_move_walks_in_place_against_a_character_blocking_the_only_path() {
-        // Row 4 is the only way to (6, 4) and a character stands on (5, 4):
-        // the path search finds nothing, the map-only search points at the
-        // character and the step is refused. The actor stays
-        // put, turned toward it, its legs still cycling; once the way is
-        // clear it walks on to the goal.
+    fn auto_move_walks_in_place_against_a_character_that_blocks_the_only_path() {
+        // Row 4 is the only way to (7, 4). A character steps onto (5, 4)
+        // after the plan is made: the re-plan at (4, 4) finds no detour, so
+        // the actor goes on along its own plan into the character: it stays put, turned toward it, its legs still
+        // cycling; once the way is clear it walks on to the goal.
         let (m, t) = corridor();
         let tiles = MapCollision::new(&m, &t);
-        let (event, mut actor) = walker(4, 4, vec![cmd(60, &[6, 4])], 0);
-        assert_ne!(actor.body.facing, Direction::Right);
+        let (event, mut actor) = walker(3, 4, vec![cmd(60, &[7, 4])], 0);
+        run_blocked(&mut actor, &event, &tiles, None, 1);
         let mut cycles = std::collections::BTreeSet::new();
-        let blocked = run_blocked(&mut actor, &event, &tiles, Some((5, 4)), 40);
+        let blocked = run_blocked(&mut actor, &event, &tiles, Some((5, 4)), 60);
         for _ in 0..40 {
             run_blocked(&mut actor, &event, &tiles, Some((5, 4)), 1);
             cycles.insert(actor.body.cycle_index);
         }
         assert!(
-            blocked.iter().all(|&pos| pos == ((4, 4), (0, 0))),
+            blocked[20..].iter().all(|&pos| pos == ((4, 4), (0, 0))),
             "never moves nor backs off: {blocked:?}"
         );
         assert_eq!(actor.body.facing, Direction::Right, "faces the obstacle");
         assert!(cycles.len() > 1, "walks in place: {cycles:?}");
 
         let freed = run_blocked(&mut actor, &event, &tiles, None, 60);
-        assert_eq!(freed.last(), Some(&((6, 4), (0, 0))), "{freed:?}");
+        assert_eq!(freed.last(), Some(&((7, 4), (0, 0))), "{freed:?}");
+    }
+
+    #[test]
+    fn auto_move_replans_around_a_character_that_steps_onto_its_path() {
+        // Open floor; the plan runs along row 1. A character steps onto
+        // (3, 1) once the actor has set off: the actor never stands on that
+        // tile and still arrives.
+        let (m, t) = floor();
+        let tiles = MapCollision::new(&m, &t);
+        let (event, mut actor) = walker(1, 1, vec![cmd(60, &[6, 1])], 0);
+        let first = run_blocked(&mut actor, &event, &tiles, None, 1);
+        assert_eq!(first[0].0, (1, 1), "the plan is made before the step");
+        let walked = run_blocked(&mut actor, &event, &tiles, Some((3, 1)), 120);
+        assert!(
+            walked.iter().all(|&(tile, _)| tile != (3, 1)),
+            "walks round the character: {walked:?}"
+        );
+        assert_eq!(walked.last(), Some(&((6, 1), (0, 0))), "{walked:?}");
+        assert!(
+            walked.iter().any(|&(tile, _)| tile.1 != 1),
+            "left row 1 to do it: {walked:?}"
+        );
+    }
+
+    #[test]
+    fn auto_move_59_follows_its_plan_without_a_detour() {
+        // The same obstacle as above: route 59 never re-plans, so it walks
+        // up to the character and waits there.
+        let (m, t) = floor();
+        let tiles = MapCollision::new(&m, &t);
+        let (event, mut actor) = walker(1, 1, vec![cmd(59, &[6, 1])], 0);
+        run_blocked(&mut actor, &event, &tiles, None, 1);
+        let walked = run_blocked(&mut actor, &event, &tiles, Some((3, 1)), 120);
+        assert!(
+            walked.iter().all(|&(tile, _)| tile.1 == 1 && tile.0 <= 2),
+            "stays on row 1 before the character: {walked:?}"
+        );
+        assert_eq!(walked.last(), Some(&((2, 1), (0, 0))), "{walked:?}");
+        assert_eq!(actor.body.facing, Direction::Right, "pressing on");
+
+        let freed = run_blocked(&mut actor, &event, &tiles, None, 80);
+        assert_eq!(freed.last(), Some(&((6, 1), (0, 0))), "{freed:?}");
+    }
+
+    #[test]
+    fn auto_move_without_a_path_waits_unless_the_route_skips() {
+        // A character already holds the corridor when the command starts:
+        // there is no plan. It keeps trying, and walks as soon as the way
+        // clears; with "Skip" the command is dropped at once.
+        let (m, t) = corridor();
+        let tiles = MapCollision::new(&m, &t);
+        let (event, mut actor) = walker(3, 4, vec![cmd(60, &[7, 4]), cmd(9, &[])], 0);
+        let held = run_blocked(&mut actor, &event, &tiles, Some((5, 4)), 20);
+        assert!(held.iter().all(|&pos| pos == ((3, 4), (0, 0))), "{held:?}");
+        assert_ne!(actor.body.facing, Direction::Left, "still on the command");
+        let freed = run_blocked(&mut actor, &event, &tiles, None, 80);
+        assert_eq!(freed.last().map(|p| p.0), Some((7, 4)));
+
+        let (event, mut skipping) = walker(3, 4, vec![cmd(60, &[7, 4]), cmd(9, &[])], ROUTE_SKIP);
+        let held = run_blocked(&mut skipping, &event, &tiles, Some((5, 4)), 20);
+        assert!(held.iter().all(|&pos| pos == ((3, 4), (0, 0))), "{held:?}");
+        assert_eq!(skipping.body.facing, Direction::Left, "went on to the next");
+    }
+
+    #[test]
+    fn auto_move_61_walks_like_60() {
+        let (event, mut actor) = walker(4, 6, vec![cmd(61, &[4, 2]), cmd(9, &[])], 0);
+        run(&mut actor, &event, (0, 0), 6 * 8 + 2);
+        assert_eq!(at(&actor), (4, 2));
+        assert_eq!(actor.body.facing, Direction::Left, "then the next command");
     }
 
     #[test]
