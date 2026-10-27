@@ -324,10 +324,12 @@ impl PictureLayer<'_> {
     }
 }
 
-/// The picture's look with its auto scale added to the zoom percents. The
-/// draw sums them in a double; where that sum is cut to whole percents is not
-/// confirmed, so it is rounded to the nearest percent here.
-fn pulsed_look(picture: &Picture) -> PictureLook {
+/// The picture's look with its effects' zoom: the auto scale added to the
+/// zoom percents, then the zoom effect's percent multiplied in (the size
+/// scale times `percent / 100`,; where the position moves is
+/// [`spread`]). The draw sums in a double; where those sums are cut to whole
+/// percents is not confirmed, so they are rounded to the nearest percent here.
+fn effect_look(picture: &Picture) -> PictureLook {
     let mut look = picture.look;
     let (dx, dy) = picture.effects.zoom_delta();
     if (dx, dy) != (0.0, 0.0) {
@@ -339,7 +341,27 @@ fn pulsed_look(picture: &Picture) -> PictureLook {
         look.zoom_width = add(look.zoom_width, dx);
         look.zoom_height = add(look.zoom_height, dy);
     }
+    if let Some(zoom) = picture.effects.zoom() {
+        let times = |percent: i32| {
+            let product = i64::from(percent) * i64::from(zoom.percent) / i64::from(FULL_PERCENT);
+            i32::try_from(product).unwrap_or(i32::MAX)
+        };
+        look.zoom_width = times(look.zoom_width);
+        look.zoom_height = times(look.zoom_height);
+    }
     look
+}
+
+/// One axis of a position `p` under a zoom of `percent` about `centre`:
+/// `(p - centre) * (percent - 100) / 100` is added. The
+/// fraction is rounded to the nearest pixel; the draw's rounding is not
+/// confirmed.
+fn spread(p: i32, centre: i32, percent: i32) -> i32 {
+    let gap = f64::from(p) - f64::from(centre);
+    let add = gap * f64::from(percent - FULL_PERCENT) / f64::from(FULL_PERCENT);
+    #[allow(clippy::cast_possible_truncation)]
+    let add = add.round() as i32;
+    p.saturating_add(add)
 }
 
 /// Draws one picture.
@@ -367,7 +389,7 @@ pub fn draw_picture_scaled(
     let scale = scale.max(1);
     let factor = to_i32(scale);
     let grow = |(px, py): (i32, i32)| (px.saturating_mul(factor), py.saturating_mul(factor));
-    let look = &pulsed_look(picture);
+    let look = &effect_look(picture);
     let opacity = u8::try_from(look.opacity.clamp(0, 255)).unwrap_or(u8::MAX);
     if opacity == 0 {
         return;
@@ -379,14 +401,23 @@ pub fn draw_picture_scaled(
         blend: picture.blend,
     };
     // From picture coordinates to the frame: the effect offset, less the
-    // camera for pictures linked to the map scroll.
+    // camera for pictures linked to the map scroll, then spread from the
+    // zoom effect's centre (a point of the game's screen).
     let (shift_x, shift_y) = picture.effects.offset();
+    let about = picture.effects.zoom();
     let to_frame = |(px, py): (i32, i32)| {
         let (px, py) = (px.saturating_add(shift_x), py.saturating_add(shift_y));
-        if picture.link_to_scroll {
+        let (px, py) = if picture.link_to_scroll {
             (px.saturating_sub(scroll.0), py.saturating_sub(scroll.1))
         } else {
             (px, py)
+        };
+        match about {
+            Some(zoom) => (
+                spread(px, zoom.centre.0, zoom.percent),
+                spread(py, zoom.centre.1, zoom.percent),
+            ),
+            None => (px, py),
         }
     };
     let (x, y) = to_frame((look.x, look.y));
@@ -1726,6 +1757,82 @@ mod tests {
         // Frame 1: 1.2 points, 101 %; frame 3: 3.6 points, 104 %.
         assert_eq!(pulsed_extent(100, (12, 12), 21 + 2).0, 101);
         assert_eq!(pulsed_extent(100, (12, 12), 3).0, 104);
+    }
+
+    /// A 100 x 50 white picture at `(100, 80)` of a black 600 x 400 frame
+    /// (surface `scale` times larger), its own zoom `own` percent, zoomed at
+    /// once by `percent` about `centre`: the box the white part fills as
+    /// `(left, top, width, height)`.
+    fn zoomed_box(own: i32, centre: (i32, i32), percent: i32, scale: u32) -> (u32, u32, u32, u32) {
+        let images = textures(&[("box.png", solid(100, 50, Color::WHITE))]);
+        let mut pictures = Pictures::new();
+        let change = PictureChange {
+            zoom_width: Some(own),
+            zoom_height: Some(own),
+            ..at(100, 80)
+        };
+        show(&mut pictures, 1, file("box.png"), change);
+        effect(
+            &mut pictures,
+            1,
+            PictureEffect::Zoom {
+                x: centre.0,
+                y: centre.1,
+                percent,
+                duration: 0,
+            },
+        );
+        let mut fb = FrameBuffer::new(600 * scale, 400 * scale);
+        render_pictures_scaled(
+            &mut fb,
+            &bitmap(),
+            &pictures,
+            &images,
+            &HashMap::new(),
+            (0, 0),
+            scale,
+        );
+        let white: Vec<(u32, u32)> = (0..fb.height)
+            .flat_map(|y| (0..fb.width).map(move |x| (x, y)))
+            .filter(|&(x, y)| fb.get_pixel(x, y) == Some(Color::WHITE))
+            .collect();
+        let left = white.iter().map(|p| p.0).min().unwrap();
+        let top = white.iter().map(|p| p.1).min().unwrap();
+        let right = white.iter().map(|p| p.0).max().unwrap();
+        let bottom = white.iter().map(|p| p.1).max().unwrap();
+        (left, top, right - left + 1, bottom - top + 1)
+    }
+
+    #[test]
+    fn a_zoom_about_the_pictures_own_corner_only_grows_it() {
+        assert_eq!(zoomed_box(100, (100, 80), 100, 1), (100, 80, 100, 50));
+        assert_eq!(zoomed_box(100, (100, 80), 200, 1), (100, 80, 200, 100));
+    }
+
+    #[test]
+    fn a_zoom_about_another_point_moves_the_picture_away_from_it() {
+        // (P - centre) * (percent - 100) / 100 is added to the position:
+        // (100, 80) -> (200, 160) about the origin at 200 %.
+        assert_eq!(zoomed_box(100, (0, 0), 200, 1), (200, 160, 200, 100));
+        // About (150, 120), halfway across the box, at 300 %: the corner
+        // goes from -50 / -40 to -100 / -80 around that point.
+        assert_eq!(zoomed_box(100, (150, 120), 300, 1), (0, 0, 300, 150));
+    }
+
+    #[test]
+    fn a_zoom_below_natural_size_pulls_the_picture_toward_the_point() {
+        assert_eq!(zoomed_box(100, (0, 0), 50, 1), (50, 40, 50, 25));
+    }
+
+    #[test]
+    fn a_zoom_multiplies_the_pictures_own_zoom() {
+        // 200 % of its own, then 150 % about its corner: 300 %.
+        assert_eq!(zoomed_box(200, (100, 80), 150, 1), (100, 80, 300, 150));
+    }
+
+    #[test]
+    fn a_zoom_centre_is_in_game_pixels_before_the_surface_scale() {
+        assert_eq!(zoomed_box(100, (0, 0), 200, 2), (400, 320, 400, 200));
     }
 
     #[test]

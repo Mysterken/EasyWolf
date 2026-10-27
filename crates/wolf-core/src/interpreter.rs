@@ -4072,6 +4072,12 @@ fn effect_command(
             times: p3,
             half_period: duration,
         },
+        4 => PictureEffect::Zoom {
+            x: p1,
+            y: p2,
+            percent: p3,
+            duration,
+        },
         kind @ (5 | 6) => PictureEffect::Blink {
             color,
             interval: duration,
@@ -8690,9 +8696,39 @@ mod tests {
         let delta = |id| world.pictures.get(id).unwrap().effects.zoom_delta();
         assert_eq!(delta(7), (12.0, 12.0));
         assert_eq!(delta(6), (0.0, 0.0));
-        // Zoom (type 4) is still not decoded.
-        let commands = [command(290, &[64, 10, 7, 7, 12, 12, 2])];
+        // Type 11 is not decoded.
+        let commands = [command(290, &[176, 10, 7, 7, 12, 12, 2])];
         assert_eq!(skipped_running(&mut world, &commands), [(290, 0)]);
+    }
+
+    #[test]
+    fn effects_type_4_zooms_the_pictures_in_its_range_about_a_point() {
+        // `[header, duration, first, last, X, Y, percent]`, header `0x40`.
+        let mut world = EventWorld::default();
+        for id in [6, 7, 8] {
+            world.pictures.apply(crate::picture::PictureCommand {
+                ids: (id, id),
+                delay: 0,
+                action: crate::picture::PictureAction::Show {
+                    source: PictureSource::File("Picture/A.png".to_owned()),
+                    change: PictureChange::default(),
+                },
+            });
+        }
+        let commands = [command(290, &[64, 10, 8, 7, 160, 120, 300])];
+        assert_eq!(skipped_running(&mut world, &commands), []);
+        let zoom = |world: &EventWorld, id| world.pictures.get(id).unwrap().effects.zoom();
+        assert_eq!(zoom(&world, 6), None, "outside the range");
+        for _ in 0..10 {
+            world.pictures.tick();
+        }
+        let wanted = Some(crate::picture_effect::ZoomLook {
+            centre: (160, 120),
+            percent: 300,
+        });
+        assert_eq!(zoom(&world, 7), wanted);
+        assert_eq!(zoom(&world, 8), wanted);
+        assert_eq!(zoom(&world, 6), None);
     }
 
     #[test]

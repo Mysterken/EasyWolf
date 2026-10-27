@@ -43,6 +43,17 @@ pub enum PictureEffect {
         half_period: u32,
         rest: i32,
     },
+    /// Type 4 ("Zoom"), `[header, duration, first ID, last ID, p1, p2, p3,
+    /// _]`: over `duration` frames the picture is magnified to `percent`
+    /// about the screen point `(x, y)`. A zoom set while another runs
+    /// continues from the look the first shows now; a `duration` of 0 applies
+    /// at once.
+    Zoom {
+        x: i32,
+        y: i32,
+        percent: i32,
+        duration: u32,
+    },
     /// Types 8 ("Auto Switch Pattern (One)"), 9 (Loop) and 10 (Round Trip),
     /// `[header, interval, first ID, last ID, first, last, _]`: the
     /// pattern goes from `first` to `last` one step every `interval` frames
@@ -289,6 +300,109 @@ impl AutoScale {
     }
 }
 
+/// The zoom a picture is drawn with: magnified by `percent` about the point
+/// `centre` of the game's screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ZoomLook {
+    pub centre: (i32, i32),
+    pub percent: i32,
+}
+
+/// A zoom as Game.exe keeps it (setter case 4 of, update, draw).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Zoom {
+    /// Where the zoom ends: centre and percent.
+    centre: (i32, i32),
+    percent: i32,
+    /// Where it started.
+    from_centre: (i32, i32),
+    from_percent: i32,
+    /// Frames the zoom lasts and frames left.
+    duration: i32,
+    remaining: i32,
+}
+
+impl Default for Zoom {
+    fn default() -> Self {
+        Self {
+            centre: (0, 0),
+            percent: NEUTRAL,
+            from_centre: (0, 0),
+            from_percent: NEUTRAL,
+            duration: 0,
+            remaining: 0,
+        }
+    }
+}
+
+impl Zoom {
+    /// Zooms to `percent` about `centre` over `duration` frames, from the
+    /// look this zoom shows now (the setter). A picture at
+    /// natural size zooms about the new centre from the first frame.
+    fn restart(&mut self, centre: (i32, i32), percent: i32, duration: u32) {
+        let span = i64::from(self.duration.max(1));
+        let left = i64::from(self.remaining);
+        let blend = |to: i32, from: i32| {
+            let step = (i64::from(to) - i64::from(from)) * left / span;
+            i32::try_from(i64::from(to) - step).unwrap_or(to)
+        };
+        let from_percent = blend(self.percent, self.from_percent);
+        let from_centre = if from_percent == NEUTRAL {
+            centre
+        } else {
+            (
+                blend(self.centre.0, self.from_centre.0),
+                blend(self.centre.1, self.from_centre.1),
+            )
+        };
+        let duration = i32::try_from(duration).unwrap_or(i32::MAX);
+        *self = Self {
+            centre,
+            percent,
+            from_centre,
+            from_percent,
+            duration,
+            remaining: duration,
+        };
+    }
+
+    /// One frame, whatever the frame step: when the last one passes, the
+    /// start percent becomes the target.
+    fn tick(&mut self) {
+        if self.remaining > 0 {
+            self.remaining -= 1;
+            if self.remaining <= 0 {
+                self.from_percent = self.percent;
+            }
+        }
+    }
+
+    /// The look the draw computes: `None` when both the target
+    /// and the start percent are natural size.
+    fn look(&self) -> Option<ZoomLook> {
+        if self.percent == NEUTRAL && self.from_percent == NEUTRAL {
+            return None;
+        }
+        if self.remaining < 1 {
+            return Some(ZoomLook {
+                centre: self.centre,
+                percent: self.percent,
+            });
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let left = self.remaining as f32 / self.duration as f32;
+        #[allow(clippy::cast_precision_loss)]
+        let at = |to: i32, from: i32| truncate(f64::from(to as f32 - (to - from) as f32 * left));
+        Some(ZoomLook {
+            centre: (
+                at(self.centre.0, self.from_centre.0),
+                at(self.centre.1, self.from_centre.1),
+            ),
+            percent: at(self.percent, self.from_percent),
+        })
+    }
+}
+
 /// The return leg of a round trip.
 const RETURN_LEG: i32 = -2;
 
@@ -372,6 +486,7 @@ pub struct PictureEffects {
     blink: Blink,
     auto_pattern: Option<AutoPattern>,
     auto_scale: AutoScale,
+    zoom: Zoom,
 }
 
 impl Default for PictureEffects {
@@ -386,6 +501,7 @@ impl Default for PictureEffects {
             blink: Blink::default(),
             auto_pattern: None,
             auto_scale: AutoScale::default(),
+            zoom: Zoom::default(),
         }
     }
 }
@@ -452,6 +568,12 @@ impl PictureEffects {
                 half_period,
                 rest,
             } => self.auto_scale = AutoScale::new((x, y), half_period, rest),
+            PictureEffect::Zoom {
+                x,
+                y,
+                percent,
+                duration,
+            } => self.zoom.restart((x, y), percent, duration),
             // Set on the picture by [`crate::picture::Pictures`].
             PictureEffect::ZOrder(_) => {}
         }
@@ -464,7 +586,7 @@ impl PictureEffects {
 
     /// Advances one frame: the countdowns drop by `frame_step`. The blink's phase is not a
     /// countdown and is not confirmed; it advances one per frame, as does the
-    /// auto scale's counter.
+    /// auto scale's counter and the zoom's frames left.
     pub fn tick_by(&mut self, frame_step: u32) {
         let step = frame_step.max(1);
         self.flash_remaining = self.flash_remaining.saturating_sub(step);
@@ -477,6 +599,7 @@ impl PictureEffects {
             auto.tick();
         }
         self.auto_scale.tick();
+        self.zoom.tick();
     }
 
     /// The pattern an auto switch shows, or `None` when the picture has
@@ -530,9 +653,18 @@ impl PictureEffects {
         self.auto_scale.delta()
     }
 
+    /// The zoom about a screen point to draw the picture with, `None` when
+    /// it has none.
+    pub fn zoom(&self) -> Option<ZoomLook> {
+        self.zoom.look()
+    }
+
     /// True when nothing changes how the picture is drawn.
     pub fn is_idle(&self) -> bool {
-        self.offset() == (0, 0) && self.tint() == [0; 3] && self.zoom_delta() == (0.0, 0.0)
+        self.offset() == (0, 0)
+            && self.tint() == [0; 3]
+            && self.zoom_delta() == (0.0, 0.0)
+            && self.zoom().is_none_or(|zoom| zoom.percent == NEUTRAL)
     }
 }
 
@@ -917,5 +1049,130 @@ mod tests {
             effects.tick();
         }
         assert!(!effects.is_idle());
+    }
+
+    fn zoom(x: i32, y: i32, percent: i32, duration: u32) -> PictureEffect {
+        PictureEffect::Zoom {
+            x,
+            y,
+            percent,
+            duration,
+        }
+    }
+
+    fn look((x, y): (i32, i32), percent: i32) -> Option<ZoomLook> {
+        Some(ZoomLook {
+            centre: (x, y),
+            percent,
+        })
+    }
+
+    #[test]
+    fn a_picture_without_a_zoom_shows_none() {
+        let mut effects = PictureEffects::default();
+        assert_eq!(effects.zoom(), None);
+        effects.tick();
+        assert_eq!(effects.zoom(), None);
+    }
+
+    #[test]
+    fn a_zoom_from_natural_size_grows_about_its_own_centre() {
+        let mut effects = PictureEffects::default();
+        effects.apply(zoom(50, 60, 200, 4));
+        let mut seen = vec![effects.zoom()];
+        for _ in 0..5 {
+            effects.tick();
+            seen.push(effects.zoom());
+        }
+        let centre = (50, 60);
+        assert_eq!(
+            seen,
+            [
+                look(centre, 100),
+                look(centre, 125),
+                look(centre, 150),
+                look(centre, 175),
+                look(centre, 200),
+                look(centre, 200),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_zoom_moves_its_centre_and_percent_in_a_straight_line() {
+        let mut effects = PictureEffects::default();
+        effects.apply(zoom(100, 40, 200, 0));
+        assert_eq!(effects.zoom(), look((100, 40), 200), "at once");
+        // From a zoomed look the centre does not jump to the new one.
+        effects.apply(zoom(300, 200, 400, 4));
+        let mut seen = vec![effects.zoom()];
+        for _ in 0..4 {
+            effects.tick();
+            seen.push(effects.zoom());
+        }
+        assert_eq!(
+            seen,
+            [
+                look((100, 40), 200),
+                look((150, 80), 250),
+                look((200, 120), 300),
+                look((250, 160), 350),
+                look((300, 200), 400),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_second_zoom_continues_from_the_look_of_the_first_half_way() {
+        let mut effects = PictureEffects::default();
+        effects.apply(zoom(100, 100, 200, 4));
+        effects.tick();
+        effects.tick();
+        assert_eq!(effects.zoom(), look((100, 100), 150));
+        effects.apply(zoom(300, 100, 300, 4));
+        assert_eq!(effects.zoom(), look((100, 100), 150), "no jump");
+        effects.tick();
+        effects.tick();
+        assert_eq!(effects.zoom(), look((200, 100), 225));
+        for _ in 0..2 {
+            effects.tick();
+        }
+        assert_eq!(effects.zoom(), look((300, 100), 300));
+    }
+
+    #[test]
+    fn a_zoom_of_zero_frames_applies_at_once_and_stays() {
+        let mut effects = PictureEffects::default();
+        effects.apply(zoom(10, 20, 150, 0));
+        assert_eq!(effects.zoom(), look((10, 20), 150));
+        effects.tick();
+        assert_eq!(effects.zoom(), look((10, 20), 150));
+        // And back to natural size at once: the zoom stays "active" (its
+        // start percent is still 150) but draws as nothing.
+        effects.apply(zoom(10, 20, 100, 0));
+        assert_eq!(effects.zoom(), look((10, 20), 100));
+        assert!(effects.is_idle());
+    }
+
+    #[test]
+    fn zooming_back_to_natural_size_ends_idle() {
+        let mut effects = PictureEffects::default();
+        effects.apply(zoom(10, 20, 200, 0));
+        assert!(!effects.is_idle());
+        effects.apply(zoom(10, 20, 100, 2));
+        effects.tick();
+        assert_eq!(effects.zoom(), look((10, 20), 150));
+        effects.tick();
+        assert_eq!(effects.zoom(), None);
+        assert!(effects.is_idle());
+    }
+
+    #[test]
+    fn a_zoom_counts_one_per_frame_whatever_the_frame_step() {
+        let mut effects = PictureEffects::default();
+        effects.apply(zoom(0, 0, 200, 4));
+        effects.tick_by(2);
+        effects.tick_by(2);
+        assert_eq!(effects.zoom(), look((0, 0), 150), "two frames of four");
     }
 }
