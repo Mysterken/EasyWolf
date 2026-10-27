@@ -126,11 +126,7 @@ fn a_click_makes_a_destination_and_a_first_step() {
     for _ in 0..3 {
         host.step();
     }
-    // Only the marker's auto-scale is left out.
-    assert_eq!(
-        unsupported(&host),
-        ["290 [112, 10, 1600090, 1600090, 12, 12, 2]"]
-    );
+    assert_eq!(unsupported(&host), Vec::<String>::new());
     // The map's size and loop mode, read by `124` and `250`.
     assert_eq!((cself(&host, 44), cself(&host, 45)), (40, 30));
     assert_eq!(
