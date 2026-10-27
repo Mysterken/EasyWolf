@@ -288,7 +288,13 @@ pub fn run_special_command(text: &str, sources: &SpecialSources<'_>) -> Option<S
         let tiles = sources.map.grid.unit_tiles();
         let tiles = tiles.as_ref().map(|tiles| tiles as &dyn PathTiles);
         let entities = Entity::of_map(sources.map);
-        return Some(run_find_path(text, tiles, &entities, sources.this_event));
+        return Some(run_find_path(
+            text,
+            tiles,
+            &entities,
+            sources.this_event,
+            sources.map.map_loop,
+        ));
     }
     if text.starts_with(find_path::XY_PREFIX) {
         log::warn!("{} is not implemented: {text}", find_path::XY_PREFIX);

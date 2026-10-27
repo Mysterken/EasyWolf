@@ -364,6 +364,7 @@ impl EngineHost {
             .with_encoding(loaded.system_info.text_encoding)
             .with_native_magic(loaded.system_info.native_save_magic);
         host.events.world.databases = loaded.databases;
+        host.events.refresh_map_loop();
         host.events.world.common_events = loaded.common_events;
         host.events.world.metrics = Metrics::new(Rc::new(FileMetrics {
             files: host.files.clone(),
@@ -530,6 +531,7 @@ impl EngineHost {
             }
         }
         self.events.map_id = self.start.map_id.unwrap_or(UNKNOWN_MAP_ID);
+        self.events.refresh_map_loop();
         self.player.facing = Direction::Down;
         self.update_camera();
     }
@@ -943,6 +945,7 @@ impl EngineHost {
         self.autotile_textures = autotile_textures;
         self.event_textures = event_textures;
         self.events.map_id = map_id;
+        self.events.refresh_map_loop();
         self.events.reset_actors(&self.map.events);
         self.change_bgm(map_id);
         self.change_panorama(map_id);

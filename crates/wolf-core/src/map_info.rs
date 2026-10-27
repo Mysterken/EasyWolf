@@ -158,6 +158,9 @@ pub struct MapInfo {
     pub grid: Arc<MapGrid>,
     /// The hero has the "1x1 Hitbox" (the search obstacle table's, [`crate::find_path`]).
     pub hero_full_hitbox: bool,
+    /// The map wraps on its x / y axis,
+    /// which `FIND_PATH_DIR` follows when the command names no loop.
+    pub map_loop: (bool, bool),
 }
 
 /// Who `id` names in command 124's character form.

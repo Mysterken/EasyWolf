@@ -1351,7 +1351,13 @@ mod tests {
         assign_autotile_files(&mut tileset, AUTOTILE_COUNT_V210);
         let world = MapCollision::new(&map, &tileset);
         let command = "<<FIND_PATH_DIR4/v2/NO_LOOP/SX=0/SY=0/EX=4/EY=0/POS>>";
-        let direct = run_find_path(command, Some(&world.unit_tiles()), &[], None);
+        let direct = run_find_path(
+            command,
+            Some(&world.unit_tiles()),
+            &[],
+            None,
+            (false, false),
+        );
         // Six steps (several routes tie), through the gap at (2, 1) only.
         let cells: Vec<&str> = direct
             .trim_end_matches("END")
@@ -1371,6 +1377,7 @@ mod tests {
             grid.unit_tiles().as_ref().map(|t| t as _),
             &[],
             None,
+            (false, false),
         );
         assert_eq!(from_grid, direct);
     }

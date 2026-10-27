@@ -491,12 +491,12 @@ fn the_quarter_tile_destination_check_matches_game_exe_on_nine_tiles_of_the_samp
             };
             // With `/v2` the refused destination is no path.
             assert_eq!(
-                run_find_path(&command("/v2"), Some(&engine), &[], None),
+                run_find_path(&command("/v2"), Some(&engine), &[], None, (false, false)),
                 "<<NoPath>>",
                 "/v2, {directions} directions, ({x}, {y})"
             );
             // Without it the destination is opened and the search finds a way in.
-            let path = run_find_path(&command(""), Some(&engine), &[], None);
+            let path = run_find_path(&command(""), Some(&engine), &[], None, (false, false));
             assert!(
                 path.ends_with("/END"),
                 "{directions} directions, ({x}, {y}): {path}"

@@ -57,7 +57,7 @@ pub use character_effect::{
 pub use collision::{CollisionWorld, MapCollision, Mover, Occupant, UnitOccupants, is_empty_tile};
 pub use common_event::{CommonEventDef, CommonEvents, StartCondition, Trigger};
 pub use contact::{HalfPoint, StepUnit};
-pub use database::{CdbMismatch, Databases, DbCell, DbKind};
+pub use database::{CdbMismatch, Databases, DbCell, DbKind, map_loop};
 pub use direction::Direction;
 pub use event::{EventRunner, TRIGGER_ACTION_KEY, TRIGGER_PLAYER_TOUCH};
 pub use follower::Follower;

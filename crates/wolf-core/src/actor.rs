@@ -39,6 +39,7 @@ use crate::collision::{CollisionWorld, MapCollision, PassThrough};
 use crate::contact::{self, HalfPoint, UNITS_PER_TILE};
 use crate::direction::Direction;
 use crate::find_path::{self, Entity};
+use crate::follower::Follower;
 use crate::player::Player;
 
 /// Page move type running [`WolfEventPage::route`] ("Custom").
@@ -265,6 +266,9 @@ pub struct RouteContext<'a, C> {
     /// The project's tile size in pixels ([`crate::SystemInfo::tile_size`]),
     /// a quarter of which is route command 53's rounding threshold.
     pub tile_size: i32,
+    /// The party's followers in slot order: the characters
+    /// route command 53 reaches with ids `-3` and below.
+    pub followers: &'a [Follower],
 }
 
 /// What route commands reach beyond the map: variables, random
@@ -1806,13 +1810,13 @@ fn tile_units((x, y): (i32, i32)) -> (i32, i32) {
 }
 
 /// Route command 53's goal in position units (mode 1, spec
-/// 17.1): the position of the map event `id`, or of the hero for `-2`
-/// (the leader's), each axis one unit on when the character's pixel
-/// fraction is a quarter of the tile size or more (both axes read the x
-/// fraction). `None` for a map with no events (tested before the
-/// id, so for the hero too), `-1`, a follower (`-3` and below, not modelled)
-/// and an event the map does not have, which end the command like a step
-/// that is not needed.
+/// 17.1, 22): the position of the map event `id`, of the hero for `-2`
+/// (the leader's) or of the party follower `-3 - id` for `-3` and below,
+/// each axis one unit on when the character's pixel fraction is a quarter
+/// of the tile size or more (both axes read the x fraction).
+/// `None` for a map with no events (tested before the id, so for the hero
+/// too), `-1`, a follower the party does not have and an event the map does
+/// not have, which end the command like a step that is not needed.
 fn approach_event_goal<C>(id: i32, context: &RouteContext<'_, C>) -> Option<(i32, i32)> {
     if !context.entities.iter().any(|entity| entity.id >= 0) {
         return None;
@@ -1830,11 +1834,27 @@ fn approach_event_goal<C>(id: i32, context: &RouteContext<'_, C>) -> Option<(i32
             let event = context.entities.iter().find(|entity| entity.id == id)?;
             (event.half.0, event.half.1, event.fraction)
         }
+        ..=-3 => {
+            let index = usize::try_from(-3 - id).ok()?;
+            let follower = context.followers.get(index)?;
+            let at = follower.position();
+            (at.x, at.y, follower_fraction(follower, context.tile_size))
+        }
         _ => return None,
     };
     let threshold = context.tile_size / FRACTION_ROUNDS_UP_DIVISOR;
     let round = i32::from(fraction >= threshold);
     Some((x.wrapping_add(round), y.wrapping_add(round)))
+}
+
+/// The pixels a follower is past its position: how far its step under way
+/// has come over one position unit, 0 at rest.
+fn follower_fraction(follower: &Follower, tile_size: i32) -> i32 {
+    if !follower.is_moving {
+        return 0;
+    }
+    i32::from(follower.step_progress) * (tile_size / UNITS_PER_TILE)
+        / i32::from(follower.step_duration.max(1))
 }
 
 /// Random Move's direction from the raw value `roll`: with
@@ -1976,6 +1996,7 @@ mod tests {
             entities: &[],
             frame_step: 1,
             tile_size: 32,
+            followers: &[],
         }
     }
 
@@ -2137,6 +2158,7 @@ mod tests {
             entities: &entities,
             frame_step: 1,
             tile_size: 32,
+            followers: &[],
         };
         actor.body.step_units = Some(contact::STEP_UNITS);
         assert_ne!(actor.body.facing, Direction::Right);
@@ -2237,6 +2259,7 @@ mod tests {
             entities: &entities,
             frame_step: 1,
             tile_size: 32,
+            followers: &[],
         };
         (0..ticks)
             .map(|_| {
@@ -2491,8 +2514,67 @@ mod tests {
         };
         assert_eq!(goal(-1, &entities), None, "-1");
         assert_eq!(goal(6, &entities), None, "no such event");
-        assert_eq!(goal(-3, &entities), None, "followers are not modelled");
+        assert_eq!(goal(-3, &entities), None, "no followers in the party");
         assert_eq!(goal(5, &[]), None, "a map with no events");
+    }
+
+    /// Route command 53's goal for `id` with `followers` in the party, an
+    /// event on the map and the hero on tile `(3, 2)`.
+    fn goal_with_followers(id: i32, followers: &[Follower]) -> Option<(i32, i32)> {
+        let entities = [event_entity(5, (12, 6), 0)];
+        let (m, t) = floor();
+        let tiles = MapCollision::new(&m, &t);
+        let context = RouteContext {
+            entities: &entities,
+            followers,
+            ..context(&tiles, (3, 2))
+        };
+        approach_event_goal(id, &context)
+    }
+
+    fn follower_at(slot: usize, tile: (i32, i32), half: (i32, i32)) -> Follower {
+        let mut follower = Follower::new(slot);
+        follower.warp_to(
+            HalfPoint {
+                x: tile.0 * 2 + half.0,
+                y: tile.1 * 2 + half.1,
+            },
+            Direction::Down,
+        );
+        follower
+    }
+
+    #[test]
+    fn approach_event_aims_at_the_follower_the_id_counts_from_minus_3() {
+        // Spec 22.2: `-3` is the first follower, `-4` the second.
+        let followers = [
+            follower_at(1, (4, 3), (0, 0)),
+            follower_at(2, (7, 1), (1, 0)),
+        ];
+        assert_eq!(goal_with_followers(-3, &followers), Some((8, 6)));
+        assert_eq!(goal_with_followers(-4, &followers), Some((15, 2)));
+    }
+
+    #[test]
+    fn approach_event_rounds_a_moving_follower_up_from_a_quarter_tile() {
+        // A step half done is 8 of the 16 pixels of a position unit at 32
+        // pixels a tile: the threshold (8) is reached. Under it, it is not.
+        let mut follower = follower_at(1, (4, 3), (0, 0));
+        follower.start_step(HalfPoint { x: 9, y: 6 }, 10);
+        follower.step_progress = 4;
+        assert_eq!(goal_with_followers(-3, &[follower.clone()]), Some((8, 6)));
+        follower.step_progress = 5;
+        assert_eq!(goal_with_followers(-3, &[follower]), Some((9, 7)));
+    }
+
+    #[test]
+    fn approach_event_ends_for_a_follower_the_party_does_not_have() {
+        let followers = [follower_at(1, (4, 3), (0, 0))];
+        assert_eq!(goal_with_followers(-4, &followers), None, "one follower");
+        assert_eq!(goal_with_followers(-10, &followers), None, "far past it");
+        assert_eq!(goal_with_followers(i32::MIN, &followers), None);
+        assert_eq!(goal_with_followers(-3, &[]), None, "no followers");
+        assert_eq!(goal_with_followers(-1, &followers), None, "-1 stays none");
     }
 
     #[test]

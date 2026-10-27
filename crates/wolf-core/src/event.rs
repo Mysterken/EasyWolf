@@ -15,7 +15,7 @@ use crate::character_effect::CharacterChange;
 use crate::collision::{CollisionWorld, MapCollision, Occupant, UnitOccupants, WithOccupants};
 use crate::common_event::{CommonEventDef, Trigger};
 use crate::contact::{self, EventBody, HalfPoint, StepUnit};
-use crate::database::{Databases, DbAddress, DbCell, DbKind};
+use crate::database::{Databases, DbAddress, DbCell, DbKind, map_loop};
 use crate::direction::Direction;
 use crate::find_path::{self, Entity};
 use crate::input::{
@@ -202,6 +202,9 @@ pub struct EventRunner {
     /// `*), for pixel movement (command 290 type 7) and route
     /// command 53's rounding; set by the host, 16 unless changed.
     pub tile_size: i32,
+    /// Whether the current map wraps on its x / y axis (Game.exe's, set from the map's loop setting by
+    /// [`Self::refresh_map_loop`] whenever the host loads a map).
+    pub map_loop: (bool, bool),
     /// Start marks (Game.exe's), one per map event in map order:
     /// set by the hero's action-key and touch checks, cleared when the
     /// event starts as the main event.
@@ -239,6 +242,7 @@ impl Default for EventRunner {
             step_unit: StepUnit::Whole,
             frame_command_limit: FRAME_COMMAND_LIMIT,
             tile_size: DEFAULT_TILE_SIZE,
+            map_loop: (false, false),
             marks: Vec::new(),
             previous: InputSnapshot::default(),
             held_frames: HeldFrames::NONE,
@@ -254,6 +258,13 @@ impl Default for EventRunner {
 impl EventRunner {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Reads the loop setting of the current map from the system database
+    /// ([`map_loop`]); the host calls it after setting [`Self::map_id`] or
+    /// the databases.
+    pub fn refresh_map_loop(&mut self) {
+        self.map_loop = map_loop(&self.world.databases, self.map_id);
     }
 
     /// True while an event runs; the player does not move meanwhile.
@@ -530,6 +541,7 @@ impl EventRunner {
             camera,
             grid: self.map_grid(collision),
             hero_full_hitbox: self.hero_full_hitbox,
+            map_loop: self.map_loop,
         }
     }
 
@@ -1463,12 +1475,11 @@ impl EventRunner {
             leader: (player.tile_x, player.tile_y),
             hero: Self::hero_position(player),
             settings: self.character_settings,
-            // The map's loop setting is a database value no loaded data
-            // feeds yet.
-            map_loop: (false, false),
+            map_loop: self.map_loop,
             entities: &entities,
             frame_step: self.world.frame_step,
             tile_size: self.tile_size,
+            followers: &player.followers,
         };
         let scope = EventScope {
             map_id: self.map_id,
@@ -1701,18 +1712,19 @@ impl EventRunner {
         start: Option<MoveRoute>,
     ) {
         let entities = self.path_entities(events, player);
+        // The player is swapped into the hero's body while the route runs.
+        let followers = player.followers.clone();
         let context = RouteContext {
             map,
             world,
             leader: (player.tile_x, player.tile_y),
             hero: Self::hero_position(player),
             settings: self.character_settings,
-            // The map's loop setting is a database value no loaded data
-            // feeds yet.
-            map_loop: (false, false),
+            map_loop: self.map_loop,
             entities: &entities,
             frame_step: self.world.frame_step,
             tile_size: self.tile_size,
+            followers: &followers,
         };
         let mut host = RouteWorld::new(
             &mut self.world,
