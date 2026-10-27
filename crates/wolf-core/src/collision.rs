@@ -333,148 +333,37 @@ impl<'a> MapCollision<'a> {
         })
     }
 
-    /// Game.exe's: the passability slot of the tile under half
-    /// position `(x, y)` on `layer` (the position halved, wrapping around
-    /// the map): `raw / 100000 − 1` for autotiles, `raw + 32` for base tiles,
-    /// read as a signed number (an unset `-1` is slot 31). `None` off the
-    /// layers.
-    fn unit_tile_slot(&self, x: i32, y: i32, layer: usize) -> Option<i64> {
-        let width = i32::try_from(self.map.width).ok().filter(|&w| w > 0)?;
-        let height = i32::try_from(self.map.height).ok().filter(|&h| h > 0)?;
-        let column = x.rem_euclid(width * UNITS_PER_TILE) / UNITS_PER_TILE;
-        let row = y.rem_euclid(height * UNITS_PER_TILE) / UNITS_PER_TILE;
-        let cell = self.cell_index(column, row)?;
-        let stride = (self.map.width as usize).checked_mul(self.map.height as usize)?;
-        let raw = *self
-            .map
-            .tiles
-            .get(layer.checked_mul(stride)?.checked_add(cell)?)?;
-        let raw = i64::from(raw.cast_signed());
-        let base = i64::from(AUTOTILE_ID_BASE);
-        Some(if raw >= base {
-            raw / base - 1
-        } else {
-            raw + BASE_TILE_SLOT_OFFSET as i64
-        })
+    /// The tile stack as the half-tile tests read it.
+    fn unit_tiles(&self) -> UnitTiles<'_> {
+        UnitTiles {
+            size: (
+                i32::try_from(self.map.width).unwrap_or(0),
+                i32::try_from(self.map.height).unwrap_or(0),
+            ),
+            layers: self.map.layer_count as usize,
+            tiles: &self.map.tiles,
+            flags: PassabilityFlags::Unsigned(&self.tileset.passability_flags),
+        }
     }
 
-    /// The flags of [`Self::unit_tile_slot`]; `None` for a slot the
-    /// tileset does not define (Game.exe refuses those steps).
+    /// The flags of the tile under half position `(x, y)` on `layer`
+    /// ([`UnitTiles::tile_flags`]).
     fn unit_tile_flags(&self, x: i32, y: i32, layer: usize) -> Option<u32> {
-        let slot = usize::try_from(self.unit_tile_slot(x, y, layer)?).ok()?;
-        self.tileset.passability_flags.get(slot).copied()
+        self.unit_tiles().tile_flags(x, y, layer)
     }
 
     /// Game.exe's: half position `(x, y)` is on the map, `y` one
     /// unit above it allowed for a 1x1 hitbox (no looping maps).
     fn unit_in_bounds(&self, x: i32, y: i32, full_hitbox: bool) -> bool {
-        let width = i32::try_from(self.map.width).unwrap_or(0);
-        let height = i32::try_from(self.map.height).unwrap_or(0);
-        (0..width * UNITS_PER_TILE - 1).contains(&x)
-            && (-i32::from(full_hitbox)..height * UNITS_PER_TILE - 1).contains(&y)
+        self.unit_tiles()
+            .in_bounds(x, y, full_hitbox, (false, false))
     }
 
-    /// Game.exe's (x, y, dir, …, units, hitbox)`: the
-    /// tiles under a character at half position `(x, y)` let it leave
-    /// (or, called with the opposite direction at the destination, enter)
-    /// toward numpad direction `dir`. It reads the character's feet: the
-    /// half row `y + 1`, in both half columns `x` and `x + 1`. In each
-    /// column, from the top layer down (empty slot 0 skipped), the first
-    /// tile without "match layer below" decides:
-    /// - a quarter tile (`0x20`) refuses with `units == 2` and any of its
-    ///   four low bits, else when the quarter the half position falls in is
-    ///   set (`1` lower right, `2` lower left, `4` upper right, `8` upper
-    ///   left);
-    /// - another tile refuses when fully blocked (`0xF`), and for a step
-    ///   that crosses one of its edges when that edge is blocked: with
-    ///   `units == 2` always; with `units == 1` only where the half
-    ///   position lies on the tile's edge (left / right: by `x`'s parity
-    ///   and the column; down: even `y`; up: odd `y`).
-    ///
-    /// Diagonal directions test only what Game.exe's bit table gives them
-    /// (`1 << (dir / 2 − 1)`); direction 0 tests only full blocks.
+    /// Game.exe's on this map ([`UnitTiles::tiles_open`], no
+    /// looping axes).
     pub fn unit_tiles_open(&self, x: i32, y: i32, dir: i32, units: i32, full_hitbox: bool) -> bool {
-        if !self.unit_in_bounds(x, y, full_hitbox) {
-            return false;
-        }
-        let row = y + 1;
-        let shift = dir / 2 - 1;
-        let dir_bit = if (0..4).contains(&shift) {
-            1u32 << shift
-        } else {
-            0
-        };
-        let x_odd = x % 2 == 1;
-        let x_even = x & 1 == 0;
-        let layers = self.map.layer_count as usize;
-        for column in 0..2 {
-            let cx = x + column;
-            let Some(mut layer) = layers.checked_sub(1) else {
-                continue;
-            };
-            loop {
-                let mut slot = self.unit_tile_slot(cx, row, layer);
-                while slot == Some(0) && layer >= 1 {
-                    layer -= 1;
-                    slot = self.unit_tile_slot(cx, row, layer);
-                }
-                let Some(flags) = slot
-                    .and_then(|slot| usize::try_from(slot).ok())
-                    .and_then(|slot| self.tileset.passability_flags.get(slot).copied())
-                else {
-                    return false;
-                };
-                if flags & QUARTER_TILE != 0 {
-                    if units == 2 && flags & ALL_BLOCKED != 0 {
-                        return false;
-                    }
-                    let quarter = match (cx % 2 == 1, row % 2 == 1) {
-                        (false, true) => LEFT_BLOCKED,
-                        (false, false) => UP_BLOCKED,
-                        (true, false) => RIGHT_BLOCKED,
-                        (true, true) => DOWN_BLOCKED,
-                    };
-                    if flags & quarter != 0 {
-                        return false;
-                    }
-                } else {
-                    let edge = match (dir, column) {
-                        (6, 0) => flags & RIGHT_BLOCKED != 0 && x_odd,
-                        (4, 1) => flags & LEFT_BLOCKED != 0 && x_odd,
-                        _ => false,
-                    };
-                    if edge {
-                        return false;
-                    }
-                    let blocked = if flags & dir_bit == 0 || units != 1 {
-                        units == 2
-                            && match dir {
-                                2 => flags & DOWN_BLOCKED != 0,
-                                8 => flags & UP_BLOCKED != 0,
-                                4 => flags & LEFT_BLOCKED != 0,
-                                6 => flags & RIGHT_BLOCKED != 0,
-                                _ => false,
-                            }
-                    } else {
-                        match dir {
-                            6 => column == 0 && flags & RIGHT_BLOCKED != 0 && x_even,
-                            4 => column == 0 && flags & LEFT_BLOCKED != 0 && x_even,
-                            2 => y & 1 == 0 && flags & DOWN_BLOCKED != 0,
-                            8 => y % 2 == 1 && flags & UP_BLOCKED != 0,
-                            _ => false,
-                        }
-                    };
-                    if blocked || flags & ALL_BLOCKED == ALL_BLOCKED {
-                        return false;
-                    }
-                }
-                if flags & MATCH_LAYER_BELOW == 0 || layer == 0 {
-                    break;
-                }
-                layer -= 1;
-            }
-        }
-        true
+        self.unit_tiles()
+            .tiles_open(x, y, dir, units, full_hitbox, (false, false))
     }
 
     /// Game.exe's tile part of : the destination is on
@@ -552,6 +441,196 @@ impl<'a> MapCollision<'a> {
         // The first step succeeding implies the corner tile is on the map.
         self.cardinal_step_open(from_x, from_y, first)
             && self.cardinal_step_open(from_x.saturating_add(dx), from_y.saturating_add(dy), second)
+    }
+}
+
+/// The tile stack under half-tile positions, as Game.exe's and its
+/// twin on the map object read it. It borrows the tiles and the
+/// passability flags, so both a [`MapCollision`] and a [`MapGrid`] snapshot
+/// can answer the half-tile tests.
+pub struct UnitTiles<'a> {
+    /// Width and height in tiles.
+    pub size: (i32, i32),
+    pub layers: usize,
+    /// Raw tile IDs, layer by layer, row by row.
+    pub tiles: &'a [u32],
+    pub flags: PassabilityFlags<'a>,
+}
+
+/// The passability flags per tile slot, as a tileset ([`WolfTileSet`]) or a
+/// save's copy of it ([`MapTileset`]) holds them.
+#[derive(Debug, Clone, Copy)]
+pub enum PassabilityFlags<'a> {
+    Unsigned(&'a [u32]),
+    Signed(&'a [i32]),
+}
+
+impl PassabilityFlags<'_> {
+    /// The flags of `slot`; `None` for a slot the tileset does not define.
+    fn get(&self, slot: usize) -> Option<u32> {
+        match self {
+            Self::Unsigned(flags) => flags.get(slot).copied(),
+            Self::Signed(flags) => flags.get(slot).map(|&flags| flags.cast_unsigned()),
+        }
+    }
+}
+
+impl UnitTiles<'_> {
+    /// Game.exe's: the passability slot of the tile under half
+    /// position `(x, y)` on `layer` (the position halved, wrapping around
+    /// the map): `raw / 100000 − 1` for autotiles, `raw + 32` for base tiles,
+    /// read as a signed number (an unset `-1` is slot 31). `None` off the
+    /// layers.
+    fn tile_slot(&self, x: i32, y: i32, layer: usize) -> Option<i64> {
+        let (width, height) = self.size;
+        if width <= 0 || height <= 0 {
+            return None;
+        }
+        let column = usize::try_from(x.rem_euclid(width * UNITS_PER_TILE) / UNITS_PER_TILE).ok()?;
+        let row = usize::try_from(y.rem_euclid(height * UNITS_PER_TILE) / UNITS_PER_TILE).ok()?;
+        let (width, height) = (usize::try_from(width).ok()?, usize::try_from(height).ok()?);
+        let cell = row.checked_mul(width)?.checked_add(column)?;
+        let stride = width.checked_mul(height)?;
+        let raw = *self
+            .tiles
+            .get(layer.checked_mul(stride)?.checked_add(cell)?)?;
+        let raw = i64::from(raw.cast_signed());
+        let base = i64::from(AUTOTILE_ID_BASE);
+        Some(if raw >= base {
+            raw / base - 1
+        } else {
+            raw + BASE_TILE_SLOT_OFFSET as i64
+        })
+    }
+
+    /// The flags of [`Self::tile_slot`]; `None` for a slot the tileset does
+    /// not define (Game.exe refuses those steps).
+    pub fn tile_flags(&self, x: i32, y: i32, layer: usize) -> Option<u32> {
+        let slot = usize::try_from(self.tile_slot(x, y, layer)?).ok()?;
+        self.flags.get(slot)
+    }
+
+    /// Game.exe's: half position `(x, y)` is on the
+    /// map, `y` one unit above it allowed for a 1x1 hitbox. An axis in
+    /// `loops` has no edge; the tile lookup wraps it. (The trace gives the
+    /// lower `y` bound without saying whether a looping `y` skips it; both
+    /// bounds are skipped here.)
+    pub fn in_bounds(&self, x: i32, y: i32, full_hitbox: bool, loops: (bool, bool)) -> bool {
+        let (width, height) = self.size;
+        (loops.0 || (0..width * UNITS_PER_TILE - 1).contains(&x))
+            && (loops.1 || (-i32::from(full_hitbox)..height * UNITS_PER_TILE - 1).contains(&y))
+    }
+
+    /// Game.exe's (x, y, dir, …, units, hitbox)`: the
+    /// tiles under a character at half position `(x, y)` let it leave
+    /// (or, called with the opposite direction at the destination, enter)
+    /// toward numpad direction `dir`. It reads the character's feet: the
+    /// half row `y + 1`, in both half columns `x` and `x + 1`. In each
+    /// column, from the top layer down (empty slot 0 skipped), the first
+    /// tile without "match layer below" decides:
+    /// - a quarter tile (`0x20`) refuses with `units == 2` and any of its
+    ///   four low bits, else when the quarter the half position falls in is
+    ///   set (`1` lower right, `2` lower left, `4` upper right, `8` upper
+    ///   left);
+    /// - another tile refuses when fully blocked (`0xF`), and for a step
+    ///   that crosses one of its edges when that edge is blocked: with
+    ///   `units == 2` always; with `units == 1` only where the half
+    ///   position lies on the tile's edge (left / right: by `x`'s parity
+    ///   and the column; down: even `y`; up: odd `y`).
+    ///
+    /// Diagonal directions test only what Game.exe's bit table gives them
+    /// (`1 << (dir / 2 − 1)`); direction 0 tests only full blocks.
+    /// `loops` are the axes that wrap ([`Self::in_bounds`]).
+    pub fn tiles_open(
+        &self,
+        x: i32,
+        y: i32,
+        dir: i32,
+        units: i32,
+        full_hitbox: bool,
+        loops: (bool, bool),
+    ) -> bool {
+        if !self.in_bounds(x, y, full_hitbox, loops) {
+            return false;
+        }
+        let row = y + 1;
+        let shift = dir / 2 - 1;
+        let dir_bit = if (0..4).contains(&shift) {
+            1u32 << shift
+        } else {
+            0
+        };
+        let x_odd = x % 2 == 1;
+        let x_even = x & 1 == 0;
+        let layers = self.layers;
+        for column in 0..2 {
+            let cx = x + column;
+            let Some(mut layer) = layers.checked_sub(1) else {
+                continue;
+            };
+            loop {
+                let mut slot = self.tile_slot(cx, row, layer);
+                while slot == Some(0) && layer >= 1 {
+                    layer -= 1;
+                    slot = self.tile_slot(cx, row, layer);
+                }
+                let Some(flags) = slot
+                    .and_then(|slot| usize::try_from(slot).ok())
+                    .and_then(|slot| self.flags.get(slot))
+                else {
+                    return false;
+                };
+                if flags & QUARTER_TILE != 0 {
+                    if units == 2 && flags & ALL_BLOCKED != 0 {
+                        return false;
+                    }
+                    let quarter = match (cx % 2 == 1, row % 2 == 1) {
+                        (false, true) => LEFT_BLOCKED,
+                        (false, false) => UP_BLOCKED,
+                        (true, false) => RIGHT_BLOCKED,
+                        (true, true) => DOWN_BLOCKED,
+                    };
+                    if flags & quarter != 0 {
+                        return false;
+                    }
+                } else {
+                    let edge = match (dir, column) {
+                        (6, 0) => flags & RIGHT_BLOCKED != 0 && x_odd,
+                        (4, 1) => flags & LEFT_BLOCKED != 0 && x_odd,
+                        _ => false,
+                    };
+                    if edge {
+                        return false;
+                    }
+                    let blocked = if flags & dir_bit == 0 || units != 1 {
+                        units == 2
+                            && match dir {
+                                2 => flags & DOWN_BLOCKED != 0,
+                                8 => flags & UP_BLOCKED != 0,
+                                4 => flags & LEFT_BLOCKED != 0,
+                                6 => flags & RIGHT_BLOCKED != 0,
+                                _ => false,
+                            }
+                    } else {
+                        match dir {
+                            6 => column == 0 && flags & RIGHT_BLOCKED != 0 && x_even,
+                            4 => column == 0 && flags & LEFT_BLOCKED != 0 && x_even,
+                            2 => y & 1 == 0 && flags & DOWN_BLOCKED != 0,
+                            8 => y % 2 == 1 && flags & UP_BLOCKED != 0,
+                            _ => false,
+                        }
+                    };
+                    if blocked || flags & ALL_BLOCKED == ALL_BLOCKED {
+                        return false;
+                    }
+                }
+                if flags & MATCH_LAYER_BELOW == 0 || layer == 0 {
+                    break;
+                }
+                layer -= 1;
+            }
+        }
+        true
     }
 }
 
@@ -1214,6 +1293,86 @@ mod tests {
         };
         assert!(!world.is_unit_step_open(at(2, 2), Direction::Down, whole));
         assert!(world.is_unit_step_open(at(2, 2), Direction::Right, whole));
+    }
+
+    #[test]
+    fn the_path_search_tests_read_the_tiles_at_units_0_and_2() {
+        // The v2 destination check is (2x, 2y, 10, .., 0, 0)` and
+        // the static grid's `(2x, 2y, dir, .., 2, 1)`: a ledge (down edge
+        // blocked) at (1, 1), a wall at (2, 1), a quarter tile at (3, 1).
+        const QUARTERED: u32 = 6;
+        let mut ground = [FLOOR; 20];
+        ground[5 + 1] = LEDGE;
+        ground[5 + 2] = WALL;
+        ground[5 + 3] = QUARTERED;
+        let map = map(5, 4, &[&ground]);
+        let tileset = tileset(&[
+            (WALL, ALL_BLOCKED),
+            (LEDGE, DOWN_BLOCKED),
+            (QUARTERED, QUARTER_TILE | DOWN_BLOCKED),
+        ]);
+        let tiles = MapCollision::new(&map, &tileset);
+        let tiles = tiles.unit_tiles();
+        let open =
+            |x, y, dir, units, hitbox| tiles.tiles_open(x, y, dir, units, hitbox, (false, false));
+        // Units 0, no direction: only a fully blocked tile refuses.
+        assert!(open(2, 2, 10, 0, false), "the ledge is a destination");
+        assert!(!open(4, 2, 10, 0, false), "the wall is not");
+        // A quarter tile refuses by the quarter under the half position at
+        // units 0 (event_dispatch.md), and by any low bit at units 2.
+        assert!(!open(6, 2, 10, 0, false), "(6, 3): the lower left quarter");
+        assert!(open(6, 1, 10, 0, false), "(6, 2): the upper half is open");
+        assert!(!open(6, 1, 2, 2, true), "units 2: any low bit refuses");
+        // Units 2 refuses only the edge the character crosses.
+        assert!(!open(2, 2, 2, 2, true), "down through the ledge");
+        assert!(open(2, 2, 8, 2, true), "up out of the ledge");
+        assert!(open(2, 2, 6, 2, true), "sideways across it");
+        // Rows from -1 (1x1 hitbox) and columns to 2W - 2.
+        assert!(open(0, -1, 2, 2, true));
+        assert!(!open(0, -1, 2, 2, false));
+        assert!(open(8, 0, 6, 2, true), "x = 2W - 2 is the last column");
+        assert!(!open(9, 0, 6, 2, true));
+        assert!(
+            tiles.in_bounds(-7, 0, true, (true, false)),
+            "a looping x has no edge"
+        );
+    }
+
+    #[test]
+    fn a_path_is_found_over_real_tiles_and_over_a_saved_grid() {
+        use crate::find_path::run_find_path;
+        // A wall column at x = 2 with a gap in row 1.
+        let mut ground = [FLOOR; 15];
+        ground[2] = WALL;
+        ground[5 + 2] = FLOOR;
+        ground[10 + 2] = WALL;
+        let map = map(5, 3, &[&ground]);
+        let mut tileset = tileset(&[(WALL, ALL_BLOCKED)]);
+        assign_autotile_files(&mut tileset, AUTOTILE_COUNT_V210);
+        let world = MapCollision::new(&map, &tileset);
+        let command = "<<FIND_PATH_DIR4/v2/NO_LOOP/SX=0/SY=0/EX=4/EY=0/POS>>";
+        let direct = run_find_path(command, Some(&world.unit_tiles()), &[], None);
+        // Six steps (several routes tie), through the gap at (2, 1) only.
+        let cells: Vec<&str> = direct
+            .trim_end_matches("END")
+            .split_terminator('/')
+            .collect();
+        assert_eq!(cells.len(), 6, "{direct}");
+        assert!(cells.contains(&"2,1"), "{direct}");
+        assert!(
+            !cells.contains(&"2,0") && !cells.contains(&"2,2"),
+            "{direct}"
+        );
+        assert_eq!(cells.last(), Some(&"4,0"));
+        // The snapshot command 124 and the path search read gives the same.
+        let grid = world.grid();
+        let from_grid = run_find_path(
+            command,
+            grid.unit_tiles().as_ref().map(|t| t as _),
+            &[],
+            None,
+        );
+        assert_eq!(from_grid, direct);
     }
 
     #[test]

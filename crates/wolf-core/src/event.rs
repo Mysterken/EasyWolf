@@ -524,6 +524,7 @@ impl EventRunner {
             tile_size,
             camera,
             grid: self.map_grid(collision),
+            hero_full_hitbox: self.hero_full_hitbox,
         }
     }
 

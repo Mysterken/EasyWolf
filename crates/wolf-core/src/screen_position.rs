@@ -1,4 +1,3 @@
-// crates/wolf-core/src/screen_position.rs
 //! Command 124's map-position sub-modes that convert between screen pixels
 //! and map tiles, zoom aware (Game.exe 3.733 handler, spec
 //! `native_click_move_trace.md` section 6).

@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use crate::collision::{PassabilityFlags, UnitTiles};
 use crate::contact::HalfPoint;
 use crate::native_characters::{LiveEvent, MapEventPages};
 use crate::save::MapTileset;
@@ -106,6 +107,18 @@ pub struct MapGrid {
 }
 
 impl MapGrid {
+    /// The tiles as the half-tile passability tests read them; `None` when
+    /// the grid has no tileset ([`Self::tileset`]).
+    pub fn unit_tiles(&self) -> Option<UnitTiles<'_>> {
+        let tileset = self.tileset.as_ref()?;
+        Some(UnitTiles {
+            size: self.size,
+            layers: self.layers,
+            tiles: &self.tiles,
+            flags: PassabilityFlags::Signed(&tileset.passability),
+        })
+    }
+
     /// Index of `(x, y)` within one layer, `None` off the map.
     fn cell(&self, x: i32, y: i32) -> Option<usize> {
         let (width, height) = self.size;
@@ -143,6 +156,8 @@ pub struct MapInfo {
     pub camera: (i32, i32),
     /// The map's tiles, for command 124's map coordinate form.
     pub grid: Arc<MapGrid>,
+    /// The hero has the "1x1 Hitbox" (the search obstacle table's, [`crate::find_path`]).
+    pub hero_full_hitbox: bool,
 }
 
 /// Who `id` names in command 124's character form.

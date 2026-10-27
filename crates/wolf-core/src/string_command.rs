@@ -13,7 +13,9 @@ use wolf_parsers::text::{decode_shift_jis, encode_shift_jis};
 
 use crate::common_event::CommonEvents;
 use crate::database::{Databases, DbKind};
+use crate::find_path::{self, Entity, PathTiles, run_find_path};
 use crate::interpreter::parse_leading_int;
+use crate::map_info::MapInfo;
 
 /// What command 122 asks of the host: text files and speech.
 pub trait StringHost {
@@ -193,6 +195,10 @@ pub struct SpecialSources<'a> {
     pub map_events: &'a [(u32, String)],
     pub databases: &'a Databases,
     pub host: &'a StringServices,
+    /// The map the path search reads, and the map event running the command
+    /// (`/MOVE_EV=-1`).
+    pub map: &'a MapInfo,
+    pub this_event: Option<u32>,
 }
 
 /// The `>>` every command needs.
@@ -277,6 +283,16 @@ pub fn run_special_command(text: &str, sources: &SpecialSources<'_>) -> Option<S
     }
     if let Some(rest) = text.strip_prefix(IS_NUMBER) {
         return Some(is_number_field(rest, sources.databases));
+    }
+    if text.starts_with(find_path::PREFIX) {
+        let tiles = sources.map.grid.unit_tiles();
+        let tiles = tiles.as_ref().map(|tiles| tiles as &dyn PathTiles);
+        let entities = Entity::of_map(sources.map);
+        return Some(run_find_path(text, tiles, &entities, sources.this_event));
+    }
+    if text.starts_with(find_path::XY_PREFIX) {
+        log::warn!("{} is not implemented: {text}", find_path::XY_PREFIX);
+        return None;
     }
     if let Some(rest) = text.strip_prefix(SPEECH) {
         let request = speech_request(rest);
@@ -451,6 +467,8 @@ mod tests {
             map_events,
             databases: &databases,
             host: &host,
+            map: &MapInfo::default(),
+            this_event: None,
         };
         run_special_command(text, &sources)
     }
@@ -541,6 +559,8 @@ mod tests {
             map_events: &[],
             databases: &databases,
             host: &host,
+            map: &MapInfo::default(),
+            this_event: None,
         };
         let ask = |text: &str| run_special_command(text, &sources).unwrap_or_default();
         assert_eq!(ask("<<GET_ISNUMBER_UDB/TYPE=1/ITEM=0>>"), "0");
@@ -619,6 +639,8 @@ mod tests {
             map_events: &[],
             databases: &databases,
             host: &services,
+            map: &MapInfo::default(),
+            this_event: None,
         };
         assert_eq!(run_special_command(text, &sources).as_deref(), Some("1"));
         assert_eq!(
