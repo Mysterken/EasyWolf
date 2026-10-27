@@ -198,8 +198,9 @@ pub struct EventRunner {
     /// Commands the main event may run in one tick, chained events
     /// included ([`FRAME_COMMAND_LIMIT`] unless changed).
     pub frame_command_limit: u64,
-    /// Pixels per tile (Game.exe's), for pixel movement
-    /// (command 290 type 7); set by the host, 16 unless changed.
+    /// Pixels per tile ([`crate::SystemInfo::tile_size`], Game.exe's
+    /// `*), for pixel movement (command 290 type 7) and route
+    /// command 53's rounding; set by the host, 16 unless changed.
     pub tile_size: i32,
     /// Start marks (Game.exe's), one per map event in map order:
     /// set by the hero's action-key and touch checks, cleared when the
@@ -1467,6 +1468,7 @@ impl EventRunner {
             map_loop: (false, false),
             entities: &entities,
             frame_step: self.world.frame_step,
+            tile_size: self.tile_size,
         };
         let scope = EventScope {
             map_id: self.map_id,
@@ -1710,6 +1712,7 @@ impl EventRunner {
             map_loop: (false, false),
             entities: &entities,
             frame_step: self.world.frame_step,
+            tile_size: self.tile_size,
         };
         let mut host = RouteWorld::new(
             &mut self.world,
