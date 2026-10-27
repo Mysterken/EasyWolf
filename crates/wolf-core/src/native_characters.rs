@@ -520,6 +520,33 @@ mod tests {
     }
 
     #[test]
+    fn a_mad_father_character_takes_its_option_bits_in_the_order_of_its_build() {
+        // Options 0x27: bits 0, 1, 2 and 5; pass-through (3) and above characters (4) clear.
+        let (c, _) = build(StateLayout::MadFather, Some(page()));
+        assert_eq!(c.raw_4e_56_57.bytes[3], 0);
+        //walk animation (bit 1), idle animation (bit 0).
+        assert_eq!(&c.raw_a8_words.bytes[..2], [1, 1]);
+        // Fixed direction (bit 2), above characters (bit 4), then zero.
+        assert_eq!(&c.raw_counters.bytes[12..], [1, 0, 0]);
+
+        let mut passing = page();
+        passing.flags = 0b1_0010;
+        let (c, _) = build(StateLayout::MadFather, Some(passing));
+        assert_eq!(&c.raw_a8_words.bytes[..2], [1, 0]);
+        assert_eq!(&c.raw_counters.bytes[12..], [0, 1, 0]);
+        let mut passing = page();
+        passing.flags = 0b0_1000;
+        let (c, _) = build(StateLayout::MadFather, Some(passing));
+        assert_eq!(c.raw_4e_56_57.bytes[3], 1);
+
+        // With no page: the mark, walk animation on, the rest clear.
+        let (c, _) = build(StateLayout::MadFather, None);
+        assert_eq!(c.raw_4e_56_57.bytes[3], no_page::MARK_57);
+        assert_eq!(&c.raw_a8_words.bytes[..2], [1, 0]);
+        assert_eq!(&c.raw_counters.bytes[12..], [0, 0, 0]);
+    }
+
+    #[test]
     fn a_page_gives_its_rows_to_the_character() {
         let (c, notes) = build(StateLayout::Sample, Some(page()));
         assert_eq!((c.id, c.half_tile, c.direction), (4, (11, 13), 6));
