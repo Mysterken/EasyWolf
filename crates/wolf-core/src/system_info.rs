@@ -648,7 +648,8 @@ impl SystemInfo {
 
     /// The values Game.exe starts the window system variables with: its
     /// system variable object's constructor (1..=4;, 9;, 14), then once `Game.dat` is read, from the screen (physical size, then divided by the
-    /// multiplier) or the tile size:
+    /// multiplier) or the tile size (3.733 reads it, see
+    /// [`Self::tile_size`]):
     ///
     /// | Variable | Screen branch | Tile branch ([`Self::windows_use_tile_branch`]) |
     /// |---|---|---|

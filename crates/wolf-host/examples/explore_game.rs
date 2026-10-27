@@ -26,8 +26,8 @@ use std::process::ExitCode;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use wolf_core::find_path::run_find_path;
 use wolf_core::message::ShownMessage;
-use wolf_core::path::auto_move_step;
 use wolf_core::{Direction, InputSnapshot, MapCollision, TRIGGER_ACTION_KEY, TRIGGER_PLAYER_TOUCH};
 use wolf_host::{AssetLoader, EngineHost, GameFiles, open_dir_files};
 use wolf_render::FrameBuffer;
@@ -613,7 +613,22 @@ impl Bot {
     // Moving
     // -----------------------------------------------------------------------
 
-    /// One tile toward `stand`: the engine's own Auto Move step, unless that
+    /// The first step of the engine's own path search (`<<FIND_PATH_DIR4>>`,
+    /// refusing a blocked destination) from `here` to `stand`, over the map's
+    /// tiles alone: events do not block it. `None` when there is no way, no
+    /// tileset, or nothing to walk.
+    fn engine_step(&self, here: (i32, i32), stand: (i32, i32)) -> Option<Direction> {
+        let tiles = self.host.events.world.map_info.grid.unit_tiles()?;
+        let command = format!(
+            "<<FIND_PATH_DIR4/v2/SX={}/SY={}/EX={}/EY={}>>",
+            here.0, here.1, stand.0, stand.1
+        );
+        let answer = run_find_path(&command, Some(&tiles), &[], None, (false, false));
+        let digit = u8::try_from(answer.chars().next()?.to_digit(10)?).ok()?;
+        Direction::from_numpad(digit)
+    }
+
+    /// One tile toward `stand`: the engine's own path search, unless that
     /// walks into an obstacle (it ignores events), then the bot's path.
     fn walk_toward(
         &mut self,
@@ -622,13 +637,10 @@ impl Bot {
         obstacles: &HashSet<(i32, i32)>,
     ) -> Run {
         let here = (self.host.player.tile_x, self.host.player.tile_y);
-        let engine_step = {
-            let collision = MapCollision::new(&self.host.map, &self.host.tileset);
-            auto_move_step(&collision, here, stand, false).filter(|direction| {
-                let (dx, dy) = direction.to_delta();
-                !obstacles.contains(&(here.0 + dx, here.1 + dy))
-            })
-        };
+        let engine_step = self.engine_step(here, stand).filter(|direction| {
+            let (dx, dy) = direction.to_delta();
+            !obstacles.contains(&(here.0 + dx, here.1 + dy))
+        });
         let direction = engine_step.or_else(|| {
             // The tile on the way from `here` is the one whose parent is `here`.
             reach.contains_key(&stand).then_some(())?;

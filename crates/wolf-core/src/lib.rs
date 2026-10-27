@@ -28,7 +28,6 @@ pub mod native_stream;
 pub mod panorama;
 pub mod parallel;
 pub mod party;
-pub mod path;
 pub mod picture;
 pub mod picture_effect;
 pub mod player;
