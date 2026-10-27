@@ -93,6 +93,9 @@ pub struct Entity {
     pub has_graphic: bool,
     /// "1x1 Hitbox" (for the hero).
     pub full_hitbox: bool,
+    /// The pixels the character stands right of its position (for the hero); route command 53 rounds its target up
+    /// by it.
+    pub fraction: i32,
 }
 
 impl Entity {
@@ -106,6 +109,8 @@ impl Entity {
             pass_through: false,
             has_graphic: true,
             full_hitbox: map.hero_full_hitbox,
+            // The map snapshot carries no pixel offsets.
+            fraction: 0,
         };
         let events = map.events.iter().enumerate().map(|(i, event)| {
             let info = event.event.as_ref();
@@ -123,6 +128,7 @@ impl Entity {
                 has_graphic: event.solid
                     || map.graphics.get(i).is_some_and(|sheet| !sheet.is_empty()),
                 full_hitbox: options & wolf_parsers::map::page_options::HITBOX_1X1 != 0,
+                fraction: 0,
             }
         });
         std::iter::once(hero).chain(events).collect()
@@ -1270,6 +1276,7 @@ mod tests {
             pass_through: false,
             has_graphic: true,
             full_hitbox: false,
+            fraction: 0,
         }
     }
 

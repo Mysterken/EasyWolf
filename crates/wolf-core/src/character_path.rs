@@ -240,6 +240,7 @@ impl Mover<'_> {
             pass_through: false,
             has_graphic: true,
             full_hitbox: self.full_hitbox,
+            fraction: 0,
         })
     }
 
@@ -346,6 +347,7 @@ mod tests {
             pass_through: false,
             has_graphic: true,
             full_hitbox: false,
+            fraction: 0,
         }
     }
 
