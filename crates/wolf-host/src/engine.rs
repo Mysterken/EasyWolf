@@ -732,7 +732,13 @@ impl EngineHost {
     /// whose sprite changed; an empty slot has none.
     fn load_follower_sprites(&mut self) {
         for slot in 0..FOLLOWER_COUNT {
-            let sprite = self.events.world.party.sprite(slot + 1);
+            // A sheet set by route command 44 on the follower wins over the
+            // party's.
+            let sprite = self
+                .events
+                .follower_actor(slot)
+                .and_then(|actor| actor.sprite.as_deref())
+                .unwrap_or_else(|| self.events.world.party.sprite(slot + 1));
             if sprite == self.follower_sprites[slot] {
                 continue;
             }
@@ -1278,6 +1284,7 @@ impl EngineHost {
         if let Some(texture) = self.player_texture.as_ref().filter(|_| hero.opacity > 0) {
             entities.push(
                 RenderEntity::player(&self.player, texture, self.tile_size)
+                    .with_opacity(hero.opacity)
                     .with_diagonal_sprites(diagonal_sprites)
                     .with_effects(&hero.effects)
                     .with_lift_and_shadow(hero.lift(tile_size), shadow),
@@ -1287,12 +1294,19 @@ impl EngineHost {
         // characters by depth, with the hero's shadow image.
         if hero.opacity > 0 {
             for (slot, follower) in self.player.followers.iter().enumerate() {
-                if self.events.world.party.sprite(slot + 1).is_empty() {
+                if self.follower_sprites[slot].is_empty() {
                     continue;
                 }
                 let Some(texture) = self.follower_textures[slot].as_ref() else {
                     continue;
                 };
+                let opacity = self
+                    .events
+                    .follower_actor(slot)
+                    .map_or(hero.opacity, |actor| actor.opacity);
+                if opacity == 0 {
+                    continue;
+                }
                 let shadow = self
                     .shadow_textures
                     .first()
@@ -1300,6 +1314,7 @@ impl EngineHost {
                     .map(|texture| Shadow { texture, height: 0 });
                 entities.push(
                     RenderEntity::follower(follower, texture, self.tile_size)
+                        .with_opacity(opacity)
                         .with_diagonal_sprites(diagonal_sprites)
                         .with_lift_and_shadow(0, shadow),
                 );
@@ -1713,6 +1728,38 @@ mod tests {
         host.follower_textures[0] = None;
         host.render();
         assert_eq!(host.framebuffer.pixels, hidden);
+    }
+
+    #[test]
+    fn a_follower_is_drawn_at_its_own_opacity() {
+        use wolf_core::actor::RouteTarget;
+        use wolf_core::{CharacterChange, CharacterChangeRequest};
+        let mut host = EngineHost::new(AssetLoader::load_from(None));
+        host.events.world.party.insert(2, "CharaChip/Friend.png");
+        host.follower_sprites[0] = "CharaChip/Friend.png".to_owned();
+        host.follower_textures[0].clone_from(&host.player_texture);
+        let (x, y) = (host.player.tile_x, host.player.tile_y);
+        host.player.followers[0].warp(x - 1, y, host.player.facing);
+        host.render();
+        let opaque = host.framebuffer.pixels.clone();
+
+        // Command 290 on the first follower: opacity 0 hides it alone.
+        host.events
+            .world
+            .character_changes
+            .push(CharacterChangeRequest {
+                target: RouteTarget::Follower(0),
+                change: CharacterChange::Opacity(0),
+            });
+        host.step();
+        let (x, y) = (host.player.tile_x, host.player.tile_y);
+        host.player.followers[0].warp(x - 1, y, host.player.facing);
+        host.render();
+        let hidden = host.framebuffer.pixels.clone();
+        host.follower_textures[0] = None;
+        host.render();
+        assert_eq!(host.framebuffer.pixels, hidden, "follower not drawn");
+        assert_ne!(hidden, opaque);
     }
 
     #[test]

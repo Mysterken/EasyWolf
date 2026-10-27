@@ -1777,6 +1777,13 @@ impl EventRunner {
         }
     }
 
+    /// The route settings of follower `slot` (0 for party position 2):
+    /// its opacity and the sheet route command 44 set. `None` past the last
+    /// follower.
+    pub fn follower_actor(&self, slot: usize) -> Option<&EventActor> {
+        self.follower_actors.get(slot)
+    }
+
     /// One frame of each follower running a forced route (command 201 on
     /// `-3..=-7`); the others trail the hero as the player moves
     /// them.
@@ -3130,6 +3137,26 @@ mod tests {
             [(1, 2), (2, 2), (1, 2), (1, 2), (1, 2)]
         );
         assert!(player.followers.iter().all(|f| !f.routed), "released");
+    }
+
+    #[test]
+    fn follower_actors_are_readable_by_slot() {
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let mut runner = EventRunner::new();
+        let mut player = Player::new(1, 2);
+        assert_eq!(runner.follower_actor(0).map(|a| a.opacity), Some(255));
+        assert!(runner.follower_actor(FOLLOWER_COUNT).is_none());
+        runner
+            .world
+            .character_changes
+            .push(crate::CharacterChangeRequest {
+                target: RouteTarget::Follower(1),
+                change: CharacterChange::Opacity(40),
+            });
+        runner.tick(&mut player, &held(None, false), &[], &world);
+        assert_eq!(runner.follower_actor(1).map(|a| a.opacity), Some(40));
+        assert_eq!(runner.follower_actor(0).map(|a| a.opacity), Some(255));
     }
 
     #[test]

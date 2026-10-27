@@ -112,6 +112,12 @@ impl<'a> RenderEntity<'a> {
         }
     }
 
+    /// This entity drawn at `opacity` (255 is opaque, 0 invisible).
+    #[must_use]
+    pub fn with_opacity(self, opacity: u8) -> Self {
+        Self { opacity, ..self }
+    }
+
     /// This entity lifted `lift` pixels (see [`Self::lift`]) and casting
     /// `shadow`.
     #[must_use]
@@ -755,6 +761,15 @@ mod tests {
             crate::sprite::facing_frame_rect(72, 128, column, facing, false),
             Some(Rect::new(24, 32, 24, 32))
         );
+    }
+
+    #[test]
+    fn with_opacity_replaces_only_the_opacity() {
+        let sheet = solid_sheet(Color::RED);
+        let player = Player::new(2, 5);
+        let entity = RenderEntity::player(&player, &sheet, 16).with_opacity(90);
+        assert_eq!(entity.opacity, 90);
+        assert_eq!((entity.world_x, entity.world_y), (32.0, 80.0));
     }
 
     #[test]
