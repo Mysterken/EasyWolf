@@ -6,11 +6,14 @@
 use std::path::PathBuf;
 
 use pretty_assertions::assert_eq;
+use wolf_core::collision::{PassabilityFlags, UnitTiles};
+use wolf_core::find_path::{PathTiles, run_find_path};
 use wolf_core::input::MouseState;
 use wolf_core::{EventScope, InputSnapshot, NO_MAP_EVENT};
 use wolf_host::{
     AssetLoader, EngineHost, MappedPoint, POINTER_LEFT, PointerInput, ViewRect, open_dir_files,
 };
+use wolf_parsers::tileset::passability::{ALL_BLOCKED, QUARTER_TILE};
 use wolf_parsers::{EventCommand, WolfString};
 
 /// `SampleMapA`'s ID and the common event of the click-move.
@@ -284,4 +287,165 @@ fn a_tap_with_one_finger_picks_the_tile_under_it() {
     host.input.mouse = pointer.mouse();
     host.step();
     assert_eq!((cself(&host, 20), cself(&host, 21)), (16, 19));
+}
+
+/// The half-tile test with the quarter-tile rule of `native_click_move_trace.md` §7.4: a quarter
+/// tile (`0x20`) refuses only with `units == 2`, so any other `units` sees it with its four low
+/// bits clear. The engine's own test (`UnitTiles::tiles_open`) also refuses a quarter tile at
+/// other `units` when the quarter the half position falls in is set. Only the search's `units`
+/// of 0 (the destination check) and 2 (the edges) are asked, so that is the only place the two
+/// readings can part. Neither reading is declared right here: see the test below.
+struct SpecQuarterTiles<'a> {
+    engine: UnitTiles<'a>,
+    /// The tileset with the low four bits of every quarter tile cleared.
+    stripped: &'a [i32],
+}
+
+impl PathTiles for SpecQuarterTiles<'_> {
+    fn size(&self) -> (i32, i32) {
+        self.engine.size
+    }
+
+    fn tile_open(
+        &self,
+        x: i32,
+        y: i32,
+        dir: i32,
+        units: i32,
+        full_hitbox: bool,
+        loops: (bool, bool),
+    ) -> bool {
+        if units == 2 {
+            return self.engine.tiles_open(x, y, dir, units, full_hitbox, loops);
+        }
+        let spec = UnitTiles {
+            size: self.engine.size,
+            layers: self.engine.layers,
+            tiles: self.engine.tiles,
+            flags: PassabilityFlags::Signed(self.stripped),
+        };
+        spec.tiles_open(x, y, dir, units, full_hitbox, loops)
+    }
+}
+
+/// Where the engine's quarter-tile rule and the spec's §7.4 reading part on `SampleMapA`, asked
+/// the way CE 40 asks (from the pirate's tile (17, 16), no obstacles, every tile of the map as
+/// the destination, 4 and 8 directions, with and without `/v2`). This pins the divergence as it
+/// is; it does not say which reading is Game.exe's, and changing the engine to match either one
+/// should change this test with it.
+///
+/// The destination check is the only place the search asks `units` other than 2. Without `/v2`
+/// a refused destination is opened (spec §7.3), with `/v2` it is `<<NoPath>>`. On these nine
+/// tiles (all quarter tiles with a partial block, flags 0x23 / 0x25 / 0x2a) the engine refuses
+/// the destination and so opens it and finds a path; under the spec reading it is not refused,
+/// stays closed (its edges refuse a step in), and there is no path. With `/v2` both readings
+/// give `<<NoPath>>` on all of them.
+#[test]
+fn the_quarter_tile_readings_part_on_nine_tiles_of_the_sample_map() {
+    let Some(host) = switched_on() else {
+        return;
+    };
+    let grid = host.events.world.map_info.grid.clone();
+    let (Some(engine), Some(tileset)) = (grid.unit_tiles(), grid.tileset.as_ref()) else {
+        panic!("SampleMapA has no tileset");
+    };
+    let stripped: Vec<i32> = tileset
+        .passability
+        .iter()
+        .map(|&flags| {
+            if flags.cast_unsigned() & QUARTER_TILE != 0 {
+                (flags.cast_unsigned() & !ALL_BLOCKED).cast_signed()
+            } else {
+                flags
+            }
+        })
+        .collect();
+    let spec = SpecQuarterTiles {
+        engine: UnitTiles {
+            size: engine.size,
+            layers: engine.layers,
+            tiles: engine.tiles,
+            flags: PassabilityFlags::Signed(&tileset.passability),
+        },
+        stripped: &stripped,
+    };
+    let (width, height) = engine.size;
+    let every_tile = || (0..width).flat_map(|x| (0..height).map(move |y| (x, y)));
+
+    // The comparison is not vacuous: quarter tiles are on the map.
+    let quarters = every_tile()
+        .filter(|&(x, y)| {
+            (0..engine.layers).any(|layer| {
+                engine
+                    .tile_flags(x * 2, y * 2, layer)
+                    .is_some_and(|flags| flags & QUARTER_TILE != 0)
+            })
+        })
+        .count();
+    assert_eq!(quarters, 15, "cells holding a quarter tile");
+
+    // The search asks the half-tile test with `units` other than 2 only to check the
+    // destination (`units` 0), and asks it the same way for the edges in both readings, so two
+    // searches can part only at a destination the check answers differently for. Find those on
+    // every tile of the map, then run the searches for them (and for a tile both readings
+    // agree on, as a control).
+    let destination_open = |tiles: &dyn PathTiles, (x, y): (i32, i32)| {
+        tiles.tile_open(x * 2, y * 2, 10, 0, false, (false, false))
+    };
+    let parting: Vec<_> = every_tile()
+        .filter(|&at| destination_open(&engine, at) != destination_open(&spec, at))
+        .collect();
+
+    // (directions, v2, x, y) of each search the readings answer differently, with both answers.
+    let mut differences = Vec::new();
+    for directions in [4, 8] {
+        for v2 in [false, true] {
+            for (x, y) in parting.iter().copied().chain([(13, 20)]) {
+                let command = format!(
+                    "<<FIND_PATH_DIR{directions}{}/SX=17/SY=16/EX={x}/EY={y}/EXE=20000/MOVE_EV=-999>>",
+                    if v2 { "/v2" } else { "" }
+                );
+                let ours = run_find_path(&command, Some(&engine), &[], None);
+                let theirs = run_find_path(&command, Some(&spec), &[], None);
+                if ours != theirs {
+                    differences.push((directions, v2, x, y, ours, theirs));
+                }
+            }
+        }
+    }
+
+    let tiles = [
+        (29, 5),
+        (29, 6),
+        (29, 7),
+        (29, 8),
+        (35, 5),
+        (35, 6),
+        (35, 7),
+        (35, 8),
+        (37, 18),
+    ];
+    assert_eq!(
+        parting, tiles,
+        "the destination check parts on these tiles only"
+    );
+    let spots: Vec<_> = differences.iter().map(|d| (d.0, d.1, d.2, d.3)).collect();
+    let expected: Vec<_> = [4, 8]
+        .into_iter()
+        .flat_map(|directions| tiles.map(|(x, y)| (directions, false, x, y)))
+        .collect();
+    assert_eq!(spots, expected);
+    for (.., theirs) in &differences {
+        assert_eq!(theirs, "<<NoPath>>");
+    }
+    // Two of the engine's answers, in full.
+    let path = |directions, x, y| {
+        let (_, _, _, _, ours, _) = differences
+            .iter()
+            .find(|d| (d.0, d.2, d.3) == (directions, x, y))
+            .expect("a difference");
+        ours.clone()
+    };
+    assert_eq!(path(4, 29, 5), "66688888668868886686666/END");
+    assert_eq!(path(8, 37, 18), "36666666336666666696/END");
 }
