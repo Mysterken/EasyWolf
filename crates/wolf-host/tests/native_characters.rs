@@ -98,7 +98,8 @@ fn load(game: &str, file: &Path) -> Option<Loaded> {
         .with_encoding(encoding)
         .native_stream()
         .ok()?;
-    // The engine does not rebuild the map record of the `0x7D` layout.
+    // The option bits of a `0x7D` character and its
+    // are not mapped from the page's, so a rebuilt record differs from the saved one in those runs.
     if base.layout == StateLayout::MadFather {
         return None;
     }

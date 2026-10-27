@@ -39,8 +39,9 @@
 //!
 //! A build whose saves the engine does not write natively (a `Game.dat` whose settings are not a
 //! decoded layout) is refused, and a map the engine can only save as its own snapshot (a tileset
-//! short of the 31 auto-tile files; any map of a v2.x Wolf game's layout `0x7D`, whose map record the
-//! engine does not rebuild) is skipped with its reason. Exits 1 when a checkpoint could not be written or does not read back as asked.
+//! short of the auto-tile files its build saves, 31, or 15 for a v2.x Wolf game's layout `0x7D`) is
+//! skipped with its reason. Exits 1 when a checkpoint could not be written or does not read back as
+//! asked.
 
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};

@@ -1,10 +1,10 @@
 //! Tile passability: the [`CollisionWorld`] interface and its map-backed implementation.
 
-use wolf_parsers::tileset::AUTOTILE_COUNT_V210;
 use wolf_parsers::tileset::passability::{
     ALL_BLOCKED, COUNTER, DOWN_BLOCKED, LEFT_BLOCKED, MATCH_LAYER_BELOW, QUARTER_TILE,
     RIGHT_BLOCKED, UP_BLOCKED,
 };
+use wolf_parsers::tileset::{AUTOTILE_COUNT_V209, AUTOTILE_COUNT_V210};
 use wolf_parsers::{WolfMap, WolfTileSet};
 
 use crate::contact::{HalfPoint, UNITS_PER_TILE};
@@ -105,6 +105,12 @@ pub trait CollisionWorld {
 pub struct MapCollision<'a> {
     pub map: &'a WolfMap,
     pub tileset: &'a WolfTileSet,
+}
+
+/// Whether a tileset of `count` auto-tile files is one a save holds: the 31 of the later builds, or
+/// the 15 of a v2.x Wolf game's.
+fn has_saved_autotile_count(count: usize) -> bool {
+    count == AUTOTILE_COUNT_V210 || count == AUTOTILE_COUNT_V209
 }
 
 impl<'a> MapCollision<'a> {
@@ -237,16 +243,16 @@ impl<'a> MapCollision<'a> {
                 held.chip == self.tileset.base_tileset_file.as_str()
                     && held.passability.len() == self.tileset.passability_flags.len()
             }
-            None => self.tileset.auto_tile_files.len() != AUTOTILE_COUNT_V210,
+            None => !has_saved_autotile_count(self.tileset.auto_tile_files.len()),
         }
     }
 
     /// The tileset's chip files and passability flags as a save holds them: the base chip
-    /// file, the 31 auto-tile files and the passability flags per tile slot. `None` for a
-    /// tileset of an older build, which lacks the 31 files.
+    /// file, its auto-tile files (31, or the 15 of a v2.x Wolf game's build) and the passability flags
+    /// per tile slot. `None` for a tileset of any other count.
     fn map_tileset(&self) -> Option<MapTileset> {
         let tileset = self.tileset;
-        (tileset.auto_tile_files.len() == AUTOTILE_COUNT_V210).then(|| MapTileset {
+        has_saved_autotile_count(tileset.auto_tile_files.len()).then(|| MapTileset {
             chip: tileset.base_tileset_file.as_str().to_owned(),
             autotile_chips: tileset
                 .auto_tile_files
