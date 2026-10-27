@@ -4028,13 +4028,17 @@ const COLORS_GIVEN: i32 = 2;
 /// - `3` shake by `(p1, p2)` pixels for `p3` half swings, `duration` frames
 ///   per half swing;
 /// - `5` blink A and `6` blink B: color `p1..p3` every `duration` frames;
+/// - `7` auto scale: the zoom swells by up to `(p1, p2)` percent points and
+///   back over `2 * duration` frames, resting `p3` frames each cycle; counts
+///   one per frame, not by the frame step. The marker of CE 40: `[112, 10,
+///   1600090, 1600090, 12, 12, 2]`;
 /// - `8` auto switch pattern (One), `9` (Loop) and `10` (Round Trip): from pattern `p1` to `p2`, one step every
 ///   `duration` frames (`p3` unused). a Wolf game map 151 event 0: `[128, 2,
 ///   -1510, -1510, 1, 4, 0]`, `[144, 5, -1520, -1520, 1, 4, 0]`;
 /// - `28` change Z-order to `p1` (Sample Game
 ///   `SampleMapA` event 20: `[448, 0, 10, 10, 1, 0, 0]`).
 ///
-/// Zoom (4), auto scale (7) and the other later types are not decoded.
+/// Zoom (4) and the other later types are not decoded.
 /// Game.exe divides durations of 2 or more by its frame skip divisor (1 at
 /// full speed); only the pattern switch does so here, the other effects
 /// count down by it instead ([`crate::picture::Pictures::tick_measured_by`]).
@@ -4072,6 +4076,12 @@ fn effect_command(
             color,
             interval: duration,
             auto_flash: kind == 6,
+        },
+        7 => PictureEffect::AutoScale {
+            x: p1,
+            y: p2,
+            half_period: duration,
+            rest: p3,
         },
         kind @ 8..=10 => PictureEffect::AutoPattern {
             first: p1,
@@ -8644,6 +8654,45 @@ mod tests {
         assert_eq!(seen[1], [2, 1, 3]);
         assert_eq!(seen[4], [3, 2, 2]);
         assert_eq!(seen[11], [4, 3, 1]);
+    }
+
+    #[test]
+    fn effects_type_7_pulses_the_pictures_in_its_range_only() {
+        // CE 40's click-move marker: `[112, 10, 1600090, 1600090, 12, 12, 2]`.
+        // CE 40 line 172: the picture ID is the event's own `C[90]`.
+        let marker = test_common_event(
+            40,
+            "Click move",
+            0,
+            0,
+            None,
+            vec![
+                command(121, &[1_600_090, 7, 0, 0]),
+                command(290, &[112, 10, 1_600_090, 1_600_090, 12, 12, 2]),
+            ],
+        );
+        let mut world = world_with(vec![marker]);
+        for id in [6, 7] {
+            world.pictures.apply(crate::picture::PictureCommand {
+                ids: (id, id),
+                delay: 0,
+                action: crate::picture::PictureAction::Show {
+                    source: PictureSource::File("Picture/A.png".to_owned()),
+                    change: PictureChange::default(),
+                },
+            });
+        }
+        let commands = [command(210, &[500_040, 0])];
+        assert_eq!(skipped_running(&mut world, &commands), []);
+        for _ in 0..10 {
+            world.pictures.tick();
+        }
+        let delta = |id| world.pictures.get(id).unwrap().effects.zoom_delta();
+        assert_eq!(delta(7), (12.0, 12.0));
+        assert_eq!(delta(6), (0.0, 0.0));
+        // Zoom (type 4) is still not decoded.
+        let commands = [command(290, &[64, 10, 7, 7, 12, 12, 2])];
+        assert_eq!(skipped_running(&mut world, &commands), [(290, 0)]);
     }
 
     #[test]

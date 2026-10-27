@@ -324,6 +324,24 @@ impl PictureLayer<'_> {
     }
 }
 
+/// The picture's look with its auto scale added to the zoom percents. The
+/// draw sums them in a double; where that sum is cut to whole percents is not
+/// confirmed, so it is rounded to the nearest percent here.
+fn pulsed_look(picture: &Picture) -> PictureLook {
+    let mut look = picture.look;
+    let (dx, dy) = picture.effects.zoom_delta();
+    if (dx, dy) != (0.0, 0.0) {
+        let add = |percent: i32, delta: f64| {
+            #[allow(clippy::cast_possible_truncation)]
+            let sum = (f64::from(percent) + delta).round() as i32;
+            sum
+        };
+        look.zoom_width = add(look.zoom_width, dx);
+        look.zoom_height = add(look.zoom_height, dy);
+    }
+    look
+}
+
 /// Draws one picture.
 pub fn draw_picture(
     dest: &mut FrameBuffer,
@@ -349,7 +367,7 @@ pub fn draw_picture_scaled(
     let scale = scale.max(1);
     let factor = to_i32(scale);
     let grow = |(px, py): (i32, i32)| (px.saturating_mul(factor), py.saturating_mul(factor));
-    let look = &picture.look;
+    let look = &pulsed_look(picture);
     let opacity = u8::try_from(look.opacity.clamp(0, 255)).unwrap_or(u8::MAX);
     if opacity == 0 {
         return;
@@ -1643,6 +1661,71 @@ mod tests {
         // additive pass), -254 blue is 1/255 of it.
         assert_eq!(fb.get_pixel(4, 3), Some(Color::rgb(199, 100, 0)));
         assert_eq!(fb.get_pixel(5, 4), Some(Color::rgb(199, 100, 0)));
+    }
+
+    /// A 100 x 50 white picture at the origin of a black 300 x 200 frame,
+    /// pulsing by `(x, y)` percent points, drawn after `ticks` frames, with the
+    /// extent of the white part.
+    fn pulsed_extent(zoom: i32, (x, y): (i32, i32), ticks: usize) -> (u32, u32) {
+        let images = textures(&[("box.png", solid(100, 50, Color::WHITE))]);
+        let mut pictures = Pictures::new();
+        let change = PictureChange {
+            zoom_width: Some(zoom),
+            zoom_height: Some(zoom),
+            ..at(0, 0)
+        };
+        show(&mut pictures, 1, file("box.png"), change);
+        effect(
+            &mut pictures,
+            1,
+            PictureEffect::AutoScale {
+                x,
+                y,
+                half_period: 10,
+                rest: 2,
+            },
+        );
+        for _ in 0..ticks {
+            pictures.tick();
+        }
+        let mut fb = FrameBuffer::new(300, 200);
+        render_pictures(
+            &mut fb,
+            &bitmap(),
+            &pictures,
+            &images,
+            &HashMap::new(),
+            (0, 0),
+        );
+        let white = |x, y| fb.get_pixel(x, y) == Some(Color::WHITE);
+        let width = (0..300).take_while(|&x| white(x, 0)).count();
+        let height = (0..200).take_while(|&y| white(0, y)).count();
+        (
+            u32::try_from(width).unwrap(),
+            u32::try_from(height).unwrap(),
+        )
+    }
+
+    #[test]
+    fn auto_scale_draws_a_picture_larger_at_the_peak_of_its_pulse() {
+        assert_eq!(pulsed_extent(100, (12, 12), 0), (100, 50), "at rest");
+        // 112 % of 100 x 50.
+        assert_eq!(pulsed_extent(100, (12, 12), 10), (112, 56));
+        assert_eq!(pulsed_extent(100, (12, 12), 20), (100, 50), "and back");
+    }
+
+    #[test]
+    fn auto_scale_adds_to_the_zoom_and_scales_each_axis_alone() {
+        assert_eq!(pulsed_extent(200, (12, 40), 10), (212, 120));
+        // A halfway frame lands on a whole percent point: 106 %.
+        assert_eq!(pulsed_extent(100, (12, 12), 5), (106, 53));
+    }
+
+    #[test]
+    fn auto_scale_rounds_the_zoom_to_the_nearest_percent() {
+        // Frame 1: 1.2 points, 101 %; frame 3: 3.6 points, 104 %.
+        assert_eq!(pulsed_extent(100, (12, 12), 21 + 2).0, 101);
+        assert_eq!(pulsed_extent(100, (12, 12), 3).0, 104);
     }
 
     #[test]

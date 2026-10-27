@@ -34,6 +34,15 @@ pub enum PictureEffect {
         interval: u32,
         auto_flash: bool,
     },
+    /// Type 7 ("Auto Scale"), `[header, duration, first ID, last ID, p1, p2,
+    /// p3, _]`: the zoom swells by up to `(x, y)` percent points and
+    /// back over `2 * half_period` frames, then rests `rest` frames; 0 stops.
+    AutoScale {
+        x: i32,
+        y: i32,
+        half_period: u32,
+        rest: i32,
+    },
     /// Types 8 ("Auto Switch Pattern (One)"), 9 (Loop) and 10 (Round Trip),
     /// `[header, interval, first ID, last ID, first, last, _]`: the
     /// pattern goes from `first` to `last` one step every `interval` frames
@@ -231,6 +240,55 @@ impl Blink {
     }
 }
 
+/// An auto scale as Game.exe keeps it (setter case 7 of, update).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct AutoScale {
+    /// Amplitudes in percent points.
+    amplitude: (i32, i32),
+    /// The half period, 0 for no effect.
+    half: i32,
+    /// Ticks resting at the end of each cycle.
+    rest: i32,
+    /// Counts down from `2 * half`; the swell is drawn while it is not
+    /// negative.
+    counter: i32,
+}
+
+impl AutoScale {
+    fn new(amplitude: (i32, i32), half_period: u32, rest: i32) -> Self {
+        let half = i32::try_from(half_period).unwrap_or(i32::MAX);
+        Self {
+            amplitude,
+            half,
+            rest,
+            counter: half.wrapping_mul(2),
+        }
+    }
+
+    /// One frame, whatever the frame step.
+    fn tick(&mut self) {
+        if self.half > 0 {
+            self.counter = self.counter.wrapping_sub(1);
+            if self.counter <= self.rest.wrapping_neg() {
+                self.counter = self.half.wrapping_mul(2);
+            }
+        }
+    }
+
+    /// Percent points added to the zoom: a triangle wave of the counter
+    /// (`half - |counter - half|`) scaled to each amplitude in single
+    /// precision, as the draw computes it.
+    fn delta(&self) -> (f64, f64) {
+        if self.half == 0 || self.counter < 0 {
+            return (0.0, 0.0);
+        }
+        let wave = i64::from(self.half) - (i64::from(self.counter) - i64::from(self.half)).abs();
+        #[allow(clippy::cast_precision_loss)]
+        let along = |amplitude: i32| f64::from(wave as f32 * amplitude as f32 / self.half as f32);
+        (along(self.amplitude.0), along(self.amplitude.1))
+    }
+}
+
 /// The return leg of a round trip.
 const RETURN_LEG: i32 = -2;
 
@@ -313,6 +371,7 @@ pub struct PictureEffects {
     shake: Shake,
     blink: Blink,
     auto_pattern: Option<AutoPattern>,
+    auto_scale: AutoScale,
 }
 
 impl Default for PictureEffects {
@@ -326,6 +385,7 @@ impl Default for PictureEffects {
             shake: Shake::default(),
             blink: Blink::default(),
             auto_pattern: None,
+            auto_scale: AutoScale::default(),
         }
     }
 }
@@ -386,6 +446,12 @@ impl PictureEffects {
                 interval,
                 mode,
             } => self.auto_pattern = Some(AutoPattern::new(first, last, interval, mode)),
+            PictureEffect::AutoScale {
+                x,
+                y,
+                half_period,
+                rest,
+            } => self.auto_scale = AutoScale::new((x, y), half_period, rest),
             // Set on the picture by [`crate::picture::Pictures`].
             PictureEffect::ZOrder(_) => {}
         }
@@ -397,7 +463,8 @@ impl PictureEffects {
     }
 
     /// Advances one frame: the countdowns drop by `frame_step`. The blink's phase is not a
-    /// countdown and is not confirmed; it advances one per frame.
+    /// countdown and is not confirmed; it advances one per frame, as does the
+    /// auto scale's counter.
     pub fn tick_by(&mut self, frame_step: u32) {
         let step = frame_step.max(1);
         self.flash_remaining = self.flash_remaining.saturating_sub(step);
@@ -409,6 +476,7 @@ impl PictureEffects {
         if let Some(auto) = &mut self.auto_pattern {
             auto.tick();
         }
+        self.auto_scale.tick();
     }
 
     /// The pattern an auto switch shows, or `None` when the picture has
@@ -455,9 +523,16 @@ impl PictureEffects {
         })
     }
 
+    /// Percent points the auto scale adds to the picture's horizontal and
+    /// vertical zoom (100 is natural size), `(0.0, 0.0)` when it is not
+    /// swelling.
+    pub fn zoom_delta(&self) -> (f64, f64) {
+        self.auto_scale.delta()
+    }
+
     /// True when nothing changes how the picture is drawn.
     pub fn is_idle(&self) -> bool {
-        self.offset() == (0, 0) && self.tint() == [0; 3]
+        self.offset() == (0, 0) && self.tint() == [0; 3] && self.zoom_delta() == (0.0, 0.0)
     }
 }
 
@@ -723,5 +798,124 @@ mod tests {
         let mut effects = PictureEffects::default();
         effects.apply(auto_pattern(1, 4, 1, PatternMode::Loop));
         assert!(effects.is_idle());
+    }
+
+    fn auto_scale(x: i32, y: i32, half_period: u32, rest: i32) -> PictureEffect {
+        PictureEffect::AutoScale {
+            x,
+            y,
+            half_period,
+            rest,
+        }
+    }
+
+    /// The horizontal zoom delta after the setter and each of `ticks` frames.
+    fn deltas(effects: &mut PictureEffects, ticks: usize) -> Vec<f64> {
+        let mut seen = vec![effects.zoom_delta().0];
+        for _ in 0..ticks {
+            effects.tick();
+            seen.push(effects.zoom_delta().0);
+        }
+        seen
+    }
+
+    #[test]
+    fn a_picture_without_auto_scale_has_no_zoom_delta() {
+        let mut effects = PictureEffects::default();
+        assert_eq!(effects.zoom_delta(), (0.0, 0.0));
+        effects.tick();
+        assert_eq!(effects.zoom_delta(), (0.0, 0.0));
+    }
+
+    #[test]
+    fn auto_scale_pulses_out_and_back_then_rests() {
+        // The click-move marker: `290 [112, 10, 1600090, 1600090, 12, 12, 2]`.
+        let mut effects = PictureEffects::default();
+        effects.apply(auto_scale(12, 12, 10, 2));
+        let seen = deltas(&mut effects, 44);
+        // Counter 20 (nothing), 10 (the peak), 0 (back to nothing), -1
+        // (resting), then 20 again.
+        assert_eq!(seen[0], 0.0);
+        assert_eq!(seen[5], 6.0);
+        assert_eq!(seen[10], 12.0);
+        assert_eq!(seen[15], 6.0);
+        assert_eq!(seen[20], 0.0);
+        assert_eq!(seen[21], 0.0, "counter -1 is not drawn");
+        assert_eq!(seen[22], 0.0, "reset to 20");
+        assert_eq!(seen[23], 1.2000000476837158, "19 steps of 12/10 in f32");
+        assert_eq!(seen[32], 12.0, "a period of 22 frames");
+        assert_eq!(seen[10..=21], seen[32..=43]);
+    }
+
+    #[test]
+    fn auto_scale_without_rest_never_draws_counter_zero() {
+        let mut effects = PictureEffects::default();
+        effects.apply(auto_scale(8, 8, 2, 0));
+        // Counters 4, 3, 2, 1, then the decrement reaches 0 and resets to 4.
+        assert_eq!(
+            deltas(&mut effects, 8),
+            [0.0, 4.0, 8.0, 4.0, 0.0, 4.0, 8.0, 4.0, 0.0]
+        );
+    }
+
+    #[test]
+    fn auto_scale_scales_each_axis_by_its_own_amplitude() {
+        let mut effects = PictureEffects::default();
+        effects.apply(auto_scale(12, -6, 10, 2));
+        for _ in 0..10 {
+            effects.tick();
+        }
+        assert_eq!(effects.zoom_delta(), (12.0, -6.0));
+    }
+
+    #[test]
+    fn auto_scale_of_zero_duration_stops() {
+        let mut effects = PictureEffects::default();
+        effects.apply(auto_scale(12, 12, 10, 2));
+        for _ in 0..10 {
+            effects.tick();
+        }
+        assert_eq!(effects.zoom_delta().0, 12.0);
+        effects.apply(auto_scale(12, 12, 0, 2));
+        assert_eq!(effects.zoom_delta(), (0.0, 0.0));
+        effects.tick();
+        assert_eq!(effects.zoom_delta(), (0.0, 0.0));
+        assert!(effects.is_idle());
+    }
+
+    #[test]
+    fn a_second_auto_scale_restarts_the_counter_and_replaces_the_amplitudes() {
+        let mut effects = PictureEffects::default();
+        effects.apply(auto_scale(12, 12, 10, 2));
+        for _ in 0..7 {
+            effects.tick();
+        }
+        effects.apply(auto_scale(4, 2, 4, 0));
+        assert_eq!(effects.zoom_delta(), (0.0, 0.0), "counter back at 8");
+        for _ in 0..4 {
+            effects.tick();
+        }
+        assert_eq!(effects.zoom_delta(), (4.0, 2.0));
+    }
+
+    #[test]
+    fn auto_scale_counts_one_per_frame_whatever_the_frame_step() {
+        let mut effects = PictureEffects::default();
+        effects.apply(auto_scale(12, 12, 10, 2));
+        for _ in 0..10 {
+            effects.tick_by(2);
+        }
+        assert_eq!(effects.zoom_delta().0, 12.0, "10 ticks, 10 counts");
+    }
+
+    #[test]
+    fn a_pulsing_picture_is_not_idle() {
+        let mut effects = PictureEffects::default();
+        effects.apply(auto_scale(12, 12, 10, 2));
+        assert!(effects.is_idle(), "at the foot of the pulse");
+        for _ in 0..10 {
+            effects.tick();
+        }
+        assert!(!effects.is_idle());
     }
 }
