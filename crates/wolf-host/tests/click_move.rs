@@ -1,0 +1,200 @@
+//! Common event 40 "■左クリック自動移動切り替え" of the Woditor 3.733 sample (the click-move
+//! the 自動移動海賊 of `SampleMapA` switches on): turned on with the call the pirate makes, it
+//! turns a click into a destination tile, asks `<<FIND_PATH_DIR…>>` for the way, and walks the
+//! hero there.. Skipped without `.targets/`.
+
+use std::path::PathBuf;
+
+use pretty_assertions::assert_eq;
+use wolf_core::input::MouseState;
+use wolf_core::{EventScope, InputSnapshot, NO_MAP_EVENT};
+use wolf_host::{AssetLoader, EngineHost, open_dir_files};
+use wolf_parsers::{EventCommand, WolfString};
+
+/// `SampleMapA`'s ID and the common event of the click-move.
+const MAP: u32 = 1;
+const CLICK_MOVE: u32 = 40;
+
+fn sample() -> Option<EngineHost> {
+    let data = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/wolf_game_v3/Data");
+    if !data.is_dir() {
+        eprintln!("skipped: {} not found", data.display());
+        return None;
+    }
+    Some(EngineHost::new(AssetLoader::load_from(Some(
+        open_dir_files(&data),
+    ))))
+}
+
+/// The pirate's `300 [0, 1, 1] "■左クリック自動移動切り替え"`: switch the click-move on.
+fn switch_on() -> EventCommand {
+    EventCommand {
+        command_type: 300,
+        int_args: vec![0, 1, 1],
+        branch_depth: 0,
+        str_args: vec![WolfString::new("■左クリック自動移動切り替え")],
+        route: None,
+    }
+}
+
+fn cself(host: &EngineHost, n: usize) -> i32 {
+    host.events
+        .world
+        .common_selves
+        .get(CLICK_MOVE)
+        .map_or(0, |event| event.int(n))
+}
+
+/// The click-move on, with the hero on tile `(13, 18)` of `SampleMapA` (open ground).
+fn switched_on() -> Option<EngineHost> {
+    let mut host = sample()?;
+    host.transfer(MAP, 13, 18).expect("SampleMapA");
+    let scope = EventScope {
+        map_id: MAP,
+        event_id: NO_MAP_EVENT,
+    };
+    host.events.interpreter.start(scope, &[switch_on()]);
+    for _ in 0..10 {
+        host.step();
+    }
+    Some(host)
+}
+
+/// Presses the left button at the centre of tile `(x, y)`.
+fn click_on_tile(host: &mut EngineHost, (x, y): (i32, i32)) {
+    let tile = host.tile_size as i32;
+    let camera = host.events.world.variables.camera;
+    host.input = InputSnapshot {
+        mouse: MouseState {
+            x: x * tile + tile / 2 - camera.0,
+            y: y * tile + tile / 2 - camera.1,
+            left: true,
+            ..MouseState::default()
+        },
+        ..InputSnapshot::default()
+    };
+    host.step();
+    host.input.mouse.left = false;
+}
+
+#[test]
+fn switching_the_click_move_on_starts_its_parallel_run() {
+    let Some(host) = switched_on() else {
+        return;
+    };
+    assert_eq!(cself(&host, 99), 1, "the parallel run is on");
+    assert_eq!(cself(&host, 0), 0, "the mode is spent");
+    assert_eq!(
+        host.events.world.variables.system_var(155),
+        8,
+        "8 directions"
+    );
+}
+
+/// What CE 40 asks for that the engine does not play yet: the white target
+/// marker's auto-scale (`290` type 7), which no specification decodes.
+fn unsupported(host: &EngineHost) -> Vec<String> {
+    host.skipped
+        .iter()
+        .map(|command| format!("{} {:?}", command.opcode, command.int_args))
+        .collect()
+}
+
+fn hero_tile(host: &EngineHost) -> (i32, i32) {
+    (host.player.tile_x, host.player.tile_y)
+}
+
+#[test]
+fn a_click_makes_a_destination_and_a_first_step() {
+    let Some(mut host) = switched_on() else {
+        return;
+    };
+    click_on_tile(&mut host, (18, 20));
+    for _ in 0..3 {
+        host.step();
+    }
+    // Only the marker's auto-scale is left out.
+    assert_eq!(
+        unsupported(&host),
+        ["290 [112, 10, 1600090, 1600090, 12, 12, 2]"]
+    );
+    // The map's size and loop mode, read by `124` and `250`.
+    assert_eq!((cself(&host, 44), cself(&host, 45)), (40, 30));
+    assert_eq!(
+        host.events
+            .world
+            .common_selves
+            .get(CLICK_MOVE)
+            .unwrap()
+            .string(6),
+        "/NO_LOOP"
+    );
+    // The tile that was clicked, and the first tile of the way there.
+    assert_eq!((cself(&host, 20), cself(&host, 21)), (18, 20));
+    assert_eq!(cself(&host, 36), 1, "a move is pending");
+    assert_eq!(
+        (cself(&host, 54), cself(&host, 55)),
+        (14, 19),
+        "one step toward (18, 20)"
+    );
+}
+
+#[test]
+fn the_hero_walks_to_the_clicked_tile() {
+    let Some(mut host) = switched_on() else {
+        return;
+    };
+    click_on_tile(&mut host, (18, 20));
+    for _ in 0..600 {
+        host.step();
+        if hero_tile(&host) == (18, 20) && !host.player.is_moving {
+            break;
+        }
+    }
+    assert_eq!(hero_tile(&host), (18, 20));
+}
+
+#[test]
+fn a_click_on_a_wall_makes_no_path() {
+    let Some(mut host) = switched_on() else {
+        return;
+    };
+    // The map's top-left corner is a wall.
+    click_on_tile(&mut host, (0, 0));
+    for _ in 0..5 {
+        host.step();
+    }
+    assert_eq!(cself(&host, 36), 0, "no move is pending");
+    assert_eq!(hero_tile(&host), (13, 18), "the hero stays");
+}
+
+#[test]
+fn an_event_that_starts_drops_the_pending_move() {
+    let Some(mut host) = switched_on() else {
+        return;
+    };
+    click_on_tile(&mut host, (18, 20));
+    for _ in 0..3 {
+        host.step();
+    }
+    assert_eq!(cself(&host, 36), 1, "a move is pending");
+    // Any event running (system variable 13) cancels it, as `111 [1, Sys13]`
+    // at the top of the parallel run says.
+    let message = EventCommand {
+        command_type: 101,
+        int_args: vec![0],
+        branch_depth: 0,
+        str_args: vec![WolfString::new("stop")],
+        route: None,
+    };
+    let scope = EventScope {
+        map_id: MAP,
+        event_id: NO_MAP_EVENT,
+    };
+    host.events.interpreter.start(scope, &[message]);
+    for _ in 0..3 {
+        host.step();
+    }
+    assert_eq!(cself(&host, 36), 0, "the move is dropped");
+    assert_eq!(cself(&host, 39), 0);
+}

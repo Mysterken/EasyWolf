@@ -39,8 +39,9 @@
 //!
 //! The mouse device reads its mode from bits 0..4 ([`MouseReadMode`]):
 //! the buttons (bits 4, 5, 6 of the left, right and middle one, codes 20, 21
-//! and 22), the pointer's x and y, or the wheel. The input has no mouse yet,
-//! so every read gives 0, as a game with the mouse idle.
+//! and 22), the pointer's x and y, or the wheel. The input's
+//! [`crate::input::MouseState`] answers them; without one the mouse is idle
+//! and every read gives 0.
 //!
 //! Not supported (the command is skipped and its variable reads 0): the
 //! stick and touch devices (4 and up) and a single basic key. The Sample
@@ -344,8 +345,7 @@ impl KeyInput {
             KeyDevice::Basic => self.basic_code(input, wait.is_some()),
             KeyDevice::Keyboard { key } => keyboard_code(input, key, self.read, wait),
             KeyDevice::Pad { key } => pad_code(input, key, self.read, wait),
-            // No mouse state in the input: the mouse is idle.
-            KeyDevice::Mouse { .. } => 0,
+            KeyDevice::Mouse { mode } => mouse_code(input, mode, self.read, wait.is_some()),
         }
     }
 
@@ -513,6 +513,33 @@ fn keyboard_code(input: &ControlInput, key: Option<i32>, read: KeyRead, wait: Op
         .map_or(0, |code| KEYBOARD_CODE_BASE + i32::from(code))
 }
 
+/// A mouse read: the position of the pointer, or for the
+/// buttons the code of the first one read that matches (left 20, right 21,
+/// middle 22), which a pressed or released read judges from the frame before
+/// as a key's does. The wheel is not kept: it reads 0.
+fn mouse_code(input: &ControlInput, mode: MouseReadMode, read: KeyRead, wait: bool) -> i32 {
+    match mode {
+        MouseReadMode::PositionX => input.held.mouse.x,
+        MouseReadMode::PositionY => input.held.mouse.y,
+        MouseReadMode::Wheel => 0,
+        MouseReadMode::Buttons {
+            left,
+            right,
+            middle,
+        } => {
+            let (now, before) = (input.held.mouse, input.previous.mouse);
+            [
+                (left, 20, now.left, before.left),
+                (right, 21, now.right, before.right),
+                (middle, 22, now.middle, before.middle),
+            ]
+            .into_iter()
+            .find(|&(asked, _, now, before)| asked && key_matches(read, now, before, wait))
+            .map_or(0, |(_, code, _, _)| code)
+        }
+    }
+}
+
 /// A pad read: a code from 301 to 320 is that button alone
 /// (316..320 name none and read 0), its code if it matches; any other
 /// reads the first button that matches, from button 1. A held read's wait
@@ -653,6 +680,79 @@ mod tests {
         );
         // Without mouse telemetry nothing is clicked.
         assert_eq!(click.code(&InputSnapshot::default()), 0);
+    }
+
+    #[test]
+    fn the_mouse_buttons_read_20_21_and_22_when_pressed() {
+        use crate::input::MouseState;
+        let mouse = |left, right, middle| InputSnapshot {
+            mouse: MouseState {
+                x: 40,
+                y: 50,
+                left,
+                right,
+                middle,
+            },
+            ..InputSnapshot::default()
+        };
+        // The frame a button goes down (nothing was held before).
+        let press = |input: &KeyInput, now: InputSnapshot| input.poll(&ControlInput::press(now));
+        // CE 40's `0x20310`: the left button, read 2 (pressed this frame).
+        let left = decode(&[1_600_010, 131_856]).unwrap();
+        assert_eq!(press(&left, mouse(true, false, false)), 20);
+        assert_eq!(press(&left, mouse(false, true, true)), 0, "other buttons");
+        // The right (`0x20320`) and the middle (`0x20340`) button.
+        let right = decode(&[1_600_010, 0x2_0320]).unwrap();
+        let middle = decode(&[1_600_010, 0x2_0340]).unwrap();
+        assert_eq!(press(&right, mouse(false, true, false)), 21);
+        assert_eq!(press(&middle, mouse(false, false, true)), 22);
+        // A button read together answers with the first one down.
+        let any = decode(&[1_600_010, 0x2_0370]).unwrap();
+        assert_eq!(press(&any, mouse(false, true, true)), 21);
+        assert_eq!(press(&any, mouse(true, true, true)), 20);
+    }
+
+    #[test]
+    fn a_held_button_is_pressed_once_and_released_once() {
+        use crate::input::MouseState;
+        let down = InputSnapshot {
+            mouse: MouseState {
+                left: true,
+                ..MouseState::default()
+            },
+            ..InputSnapshot::default()
+        };
+        let up = InputSnapshot::default();
+        let step = |before: InputSnapshot, now: InputSnapshot| ControlInput {
+            held: now,
+            previous: before,
+            pressed: now.pressed_since(&before),
+            ..ControlInput::press(now)
+        };
+        let pressed = decode(&[0, 0x2_0310]).unwrap();
+        let held = decode(&[0, 0x1_0310]).unwrap();
+        let released = decode(&[0, 0x3_0310]).unwrap();
+        assert_eq!(pressed.poll(&step(up, down)), 20, "the frame it goes down");
+        assert_eq!(pressed.poll(&step(down, down)), 0, "not again while held");
+        assert_eq!(held.poll(&step(down, down)), 20);
+        assert_eq!(released.poll(&step(down, up)), 20);
+        assert_eq!(released.poll(&step(up, up)), 0);
+    }
+
+    #[test]
+    fn the_mouse_position_reads_the_pointer_and_the_wheel_nothing() {
+        use crate::input::MouseState;
+        let at = InputSnapshot {
+            mouse: MouseState {
+                x: 123,
+                y: -4,
+                ..MouseState::default()
+            },
+            ..InputSnapshot::default()
+        };
+        assert_eq!(decode(&[0, 0x301]).unwrap().code(&at), 123);
+        assert_eq!(decode(&[0, 0x302]).unwrap().code(&at), -4);
+        assert_eq!(decode(&[0, 0x303]).unwrap().code(&at), 0);
     }
 
     #[test]

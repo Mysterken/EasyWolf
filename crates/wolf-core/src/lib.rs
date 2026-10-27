@@ -60,7 +60,7 @@ pub use database::{CdbMismatch, Databases, DbCell, DbKind};
 pub use direction::Direction;
 pub use event::{EventRunner, TRIGGER_ACTION_KEY, TRIGGER_PLAYER_TOUCH};
 pub use follower::Follower;
-pub use input::{InputSnapshot, KeyboardKeys, dik_code};
+pub use input::{InputSnapshot, KeyboardKeys, MouseState, dik_code};
 pub use interpreter::{
     ChoiceCancel, ChoicePrompt, ControlInput, EventInterpreter, EventWorld, InterpreterSignal,
     UnsupportedCommand,

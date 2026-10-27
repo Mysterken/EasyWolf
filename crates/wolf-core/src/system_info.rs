@@ -126,6 +126,13 @@ const WINDOW_BRANCH_SETTINGS_LEN: usize = 36;
 const SETTING_FONT_MODE: usize = 14;
 /// System variable 156 "Character Movement Unit".
 const SYSTEM_MOVEMENT_UNIT: u32 = 156;
+/// System variable 155, "[RO] Character Movement Direction (4/8)": the
+/// `Game.dat` settings byte 2 ([`SETTING_MOVE_DIRECTIONS`]).
+const SYSTEM_MOVE_DIRECTIONS: u32 = 155;
+/// System variables 71 and 72, "Mouse X / Y", in pixels of the
+/// game's screen; the runner refreshes them every tick.
+pub const SYSTEM_MOUSE_X: u32 = 71;
+pub const SYSTEM_MOUSE_Y: u32 = 72;
 /// System variable 158 "Line Spacing".
 pub const SYSTEM_LINE_SPACING: u32 = 158;
 /// System variable 159 "Choice Separation".
@@ -605,8 +612,8 @@ impl SystemInfo {
     }
 
     /// Writes the values into `vars`' system variables 111..=119 (113 is
-    /// unused and reads 0), 156, 158 and 159, then 84 and the master volumes
-    /// 100..=102.
+    /// unused and reads 0), 155, 156, 158 and 159, then 84 and the master
+    /// volumes 100..=102.
     pub fn apply(&self, vars: &mut VariableStore) {
         let values = [
             (SYSTEM_WINDOW_ACTIVE, i32::from(self.window_active)),
@@ -617,6 +624,10 @@ impl SystemInfo {
             (SYSTEM_SCREEN_HEIGHT, self.screen_height),
             (SYSTEM_TILE_SIZE, self.tile_size),
             (119, self.resolution_multiplier),
+            (
+                SYSTEM_MOVE_DIRECTIONS,
+                i32::from(self.character_settings.directions),
+            ),
             (SYSTEM_MOVEMENT_UNIT, self.movement_unit),
             (SYSTEM_LINE_SPACING, self.message_spacing),
             (SYSTEM_CHOICE_SEPARATION, self.choice_separation),
@@ -1099,6 +1110,29 @@ mod tests {
         assert_eq!(vars.get_int(SCOPE, 9_000_002), -1);
         assert_eq!(vars.get_int(SCOPE, 9_000_026), 8);
         assert!(vars.set_int(SCOPE, 9_000_026, 3), "events may change them");
+    }
+
+    #[test]
+    fn apply_sets_the_movement_direction_count_for_common_event_40() {
+        // System variable 155, "[RO] Character Movement Direction (4/8)":
+        // Game.dat settings byte 2. CE 40 builds `<<FIND_PATH_DIR\cself[53]..>>`
+        // from it, so 0 would answer nothing.
+        for directions in [4, 8] {
+            let info = SystemInfo {
+                character_settings: CharacterSettings {
+                    directions,
+                    ..CharacterSettings::default()
+                },
+                ..SystemInfo::default()
+            };
+            let mut vars = VariableStore::new();
+            info.apply(&mut vars);
+            assert_eq!(vars.get_int(SCOPE, 9_000_155), i32::from(directions));
+        }
+        assert!(
+            !VariableStore::new().set_int(SCOPE, 9_000_155, 8),
+            "read-only"
+        );
     }
 
     #[test]

@@ -166,6 +166,31 @@ pub struct InputSnapshot {
     /// Gamepad buttons for command 123's pad device: bit `n` is pad button
     /// `n + 1` (code `301 + n`).
     pub pad_buttons: u16,
+    /// The pointer, for command 123's mouse device and system variables 71 /
+    /// 72. A touch screen reports its tap as the left button.
+    pub mouse: MouseState,
+}
+
+/// The pointer and its buttons for one tick. The position is in pixels of
+/// the game's screen (the logical resolution), the host's to convert.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MouseState {
+    pub x: i32,
+    pub y: i32,
+    pub left: bool,
+    pub right: bool,
+    pub middle: bool,
+}
+
+impl MouseState {
+    /// No button down, the pointer at the corner.
+    pub const NONE: Self = Self {
+        x: 0,
+        y: 0,
+        left: false,
+        right: false,
+        middle: false,
+    };
 }
 
 impl InputSnapshot {
@@ -181,6 +206,7 @@ impl InputSnapshot {
         sub: false,
         keys: KeyboardKeys::NONE,
         pad_buttons: 0,
+        mouse: MouseState::NONE,
     };
 
     /// The buttons held in `self` that were not held in `before`.
@@ -197,6 +223,13 @@ impl InputSnapshot {
             sub: pressed(self.sub, before.sub),
             keys: self.keys.pressed_since(&before.keys),
             pad_buttons: self.pad_buttons & !before.pad_buttons,
+            // The pointer stays where it is; only the buttons are edges.
+            mouse: MouseState {
+                left: pressed(self.mouse.left, before.mouse.left),
+                right: pressed(self.mouse.right, before.mouse.right),
+                middle: pressed(self.mouse.middle, before.mouse.middle),
+                ..self.mouse
+            },
         }
     }
 
