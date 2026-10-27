@@ -68,6 +68,8 @@ pub enum RouteTarget {
     Hero,
     /// The map event with this ID.
     Event(u32),
+    /// A party follower, `0..=4` for the IDs `-3..=-7` (Game.exe).
+    Follower(usize),
 }
 
 /// A route command 201 gave a character, applied by the

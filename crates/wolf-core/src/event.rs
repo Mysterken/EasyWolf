@@ -18,6 +18,7 @@ use crate::contact::{self, EventBody, HalfPoint, StepUnit};
 use crate::database::{Databases, DbAddress, DbCell, DbKind, map_loop};
 use crate::direction::Direction;
 use crate::find_path::{self, Entity};
+use crate::follower::FOLLOWER_COUNT;
 use crate::input::{
     DirectionRepeat, DirectionState, HeldFrames, InputSnapshot, RepeatSettings, WaitCodes,
 };
@@ -182,6 +183,9 @@ pub struct EventRunner {
     /// The hero's route settings and forced route (command 201); the
     /// player is its body while a forced route runs.
     pub hero: EventActor,
+    /// The followers' route settings and forced routes (command 201 on
+    /// `-3..=-7`); the follower is the body while one runs.
+    follower_actors: [EventActor; FOLLOWER_COUNT],
     /// The hero's "1x1 Hitbox": Game.dat settings byte 9 is 1 (the Sample
     /// Game's), set by the host from [`crate::SystemInfo`].
     pub hero_full_hitbox: bool,
@@ -237,6 +241,7 @@ impl Default for EventRunner {
             parallel: ParallelCommonEvents::new(),
             parallel_events: ParallelMapEvents::new(),
             hero: EventActor::hero(),
+            follower_actors: std::array::from_fn(|_| EventActor::hero()),
             hero_full_hitbox: false,
             character_settings: CharacterSettings::default(),
             step_unit: StepUnit::Whole,
@@ -1088,6 +1093,7 @@ impl EventRunner {
         self.parallel = ParallelCommonEvents::new();
         self.parallel_events = ParallelMapEvents::new();
         self.hero = EventActor::hero();
+        self.follower_actors = std::array::from_fn(|_| EventActor::hero());
         self.actors.clear();
         self.marks.clear();
         self.previous = InputSnapshot::default();
@@ -1267,6 +1273,7 @@ impl EventRunner {
         } else {
             player.advance_step_by(self.world.frame_step);
         }
+        self.tick_followers(player, events, map);
         player.tick_walking_pose_by(self.world.frame_step);
         self.hero.effects.tick();
         let arrived = was_moving && player.position() != from;
@@ -1511,6 +1518,7 @@ impl EventRunner {
                 .iter()
                 .position(|event| event.id == id)
                 .and_then(|index| self.actors.get_mut(index)),
+            RouteTarget::Follower(k) => self.follower_actors.get_mut(k),
         }
     }
 
@@ -1525,6 +1533,11 @@ impl EventRunner {
         for request in std::mem::take(&mut self.world.move_routes) {
             match request.target {
                 RouteTarget::Hero => self.step_hero(player, events, map, Some(request)),
+                RouteTarget::Follower(k) => {
+                    if k < FOLLOWER_COUNT {
+                        self.step_follower(k, player, events, map, Some(request));
+                    }
+                }
                 RouteTarget::Event(id) => {
                     if let Some(index) = events.iter().position(|event| event.id == id)
                         && index < self.actors.len()
@@ -1550,8 +1563,22 @@ impl EventRunner {
     ) {
         self.apply_hero_writes(player);
         for request in std::mem::take(&mut self.world.character_changes) {
+            if let RouteTarget::Follower(k) = request.target {
+                // Route settings and the facing; the rest of command 290 is
+                // not modelled on followers.
+                if let Some(actor) = self.follower_actors.get_mut(k) {
+                    change_settings(actor, request.change);
+                }
+                if let (CharacterChange::Facing(facing), Some(follower)) =
+                    (request.change, player.followers.get_mut(k))
+                {
+                    follower.facing = facing;
+                }
+                continue;
+            }
             let index = match request.target {
                 RouteTarget::Hero => None,
+                RouteTarget::Follower(_) => continue,
                 RouteTarget::Event(id) => match events.iter().position(|event| event.id == id) {
                     Some(index) if index < self.actors.len() => Some(index),
                     _ => continue,
@@ -1750,16 +1777,112 @@ impl EventRunner {
         }
     }
 
+    /// One frame of each follower running a forced route (command 201 on
+    /// `-3..=-7`); the others trail the hero as the player moves
+    /// them.
+    fn tick_followers(
+        &mut self,
+        player: &mut Player,
+        events: &[WolfMapEvent],
+        map: &MapCollision<'_>,
+    ) {
+        for k in 0..FOLLOWER_COUNT {
+            if self.follower_actors[k].has_forced_route() {
+                self.step_follower(k, player, events, map, None);
+            }
+        }
+    }
+
+    /// One pass of follower `k`'s route runner, as [`Self::step_hero`] does
+    /// the hero's; steps are tested against the map and the solid events.
+    /// The follower is led by its route while it runs, and trails the hero
+    /// again once it ends.
+    fn step_follower(
+        &mut self,
+        k: usize,
+        player: &mut Player,
+        events: &[WolfMapEvent],
+        map: &MapCollision<'_>,
+        start: Option<MoveRoute>,
+    ) {
+        if self.step_unit == StepUnit::Half {
+            let occupants = self.unit_occupants(events, None, None);
+            let world = UnitOccupants {
+                world: map,
+                occupants: &occupants,
+                mover_is_hero: true,
+                mover_has_graphic: true,
+            };
+            self.step_follower_with(k, player, events, map, &world, start);
+        } else {
+            let occupied = self.solid_event_tiles(events);
+            let world = WithOccupants {
+                world: map,
+                occupied: &occupied,
+            };
+            self.step_follower_with(k, player, events, map, &world, start);
+        }
+    }
+
+    /// [`Self::step_follower`] against `world`.
+    fn step_follower_with<C: CollisionWorld>(
+        &mut self,
+        k: usize,
+        player: &mut Player,
+        events: &[WolfMapEvent],
+        map: &MapCollision<'_>,
+        world: &C,
+        start: Option<MoveRoute>,
+    ) {
+        let entities = self.path_entities(events, player);
+        let followers = player.followers.clone();
+        let context = RouteContext {
+            map,
+            world,
+            leader: (player.tile_x, player.tile_y),
+            hero: Self::hero_position(player),
+            settings: self.character_settings,
+            map_loop: self.map_loop,
+            entities: &entities,
+            frame_step: self.world.frame_step,
+            tile_size: self.tile_size,
+            followers: &followers,
+        };
+        let mut host = RouteWorld::new(
+            &mut self.world,
+            &mut self.route_sounds,
+            trigger_scope(self.map_id),
+        );
+        let actor = &mut self.follower_actors[k];
+        actor.body.step_units = player.step_units;
+        actor.body.full_hitbox = player.full_hitbox;
+        player.followers[k].lend_to(&mut actor.body);
+        match start {
+            Some(request) => {
+                actor.start_forced_route(request.route, request.common_event, &context, &mut host);
+            }
+            None => actor.tick_hero(&context, &mut host),
+        }
+        player.followers[k].take_from(&actor.body);
+        player.followers[k].routed = actor.has_forced_route();
+    }
+
     /// The characters running a forced route.
     fn routes_running(&self, events: &[WolfMapEvent]) -> Vec<RouteTarget> {
         let hero = self.hero.has_forced_route().then_some(RouteTarget::Hero);
+        let followers = self
+            .follower_actors
+            .iter()
+            .enumerate()
+            .filter(|(_, actor)| actor.has_forced_route())
+            .map(|(k, _)| RouteTarget::Follower(k));
         let events = self
             .actors
             .iter()
             .zip(events)
             .filter(|(actor, _)| actor.has_forced_route())
             .map(|(_, event)| RouteTarget::Event(event.id));
-        hero.into_iter().chain(events).collect()
+        hero.into_iter().chain(followers).chain(events).collect()
     }
 
     /// Tiles of the events the player cannot walk through: those whose
@@ -1942,6 +2065,8 @@ fn change_body(body: &mut Player, change: CharacterChange) {
         CharacterChange::WalkingPose(on) => body.walking_pose = on,
         CharacterChange::Facing(facing) => body.facing = facing,
         CharacterChange::WarpFollowers => body.warp_followers_to_leader(),
+        CharacterChange::PartySynchro(on) => body.synchro = on,
+        CharacterChange::PartyFollowing(on) => body.following = on,
         _ => {}
     }
 }
@@ -2967,6 +3092,99 @@ mod tests {
             runner.tick(&mut player, &right, &events, &world);
         }
         assert_eq!(runner.world.routes_running, []);
+    }
+
+    #[test]
+    fn a_follower_route_walks_the_follower_and_can_be_waited_for() {
+        // Command 201 on `-4`, follower 1: the event waits for the
+        // route, the follower steps right off the stack, the hero stays.
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let commands = vec![
+            move_route(-4, ROUTE_SKIP | ROUTE_WAIT, &[(2, &[])]),
+            message("done"),
+        ];
+        let events = [visible(test_event(3, 1, 3, TRIGGER_ACTION_KEY, commands))];
+        let mut runner = EventRunner::new();
+        runner.reset_actors(&events);
+        let mut player = Player::new(1, 2);
+        assert_eq!(talk(&mut runner, &mut player, &events, &world), None);
+        assert_eq!(runner.world.routes_running, [RouteTarget::Follower(1)]);
+        assert!(player.followers[1].is_moving);
+        let mut shown_at = None;
+        for tick in 3..=30 {
+            if runner.tick(&mut player, &held(None, false), &events, &world) == shown("done") {
+                shown_at = Some(tick);
+                break;
+            }
+        }
+        assert!(shown_at.is_some(), "the wait ended");
+        assert!(runner.world.routes_running.is_empty());
+        assert_eq!((player.tile_x, player.tile_y), (1, 2));
+        assert_eq!(
+            player
+                .followers
+                .iter()
+                .map(|f| (f.tile_x, f.tile_y))
+                .collect::<Vec<_>>(),
+            [(1, 2), (2, 2), (1, 2), (1, 2), (1, 2)]
+        );
+        assert!(player.followers.iter().all(|f| !f.routed), "released");
+    }
+
+    #[test]
+    fn a_hero_step_does_not_lead_a_follower_under_a_route() {
+        // A repeating route that only waits keeps follower 0 under route
+        // while the hero walks away; the others still trail the hero.
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let events = [test_event(
+            2,
+            0,
+            0,
+            TRIGGER_PARALLEL,
+            vec![move_route(-3, ROUTE_REPEAT, &[(29, &[3])])],
+        )];
+        let mut runner = EventRunner::new();
+        runner.reset_actors(&events);
+        let mut player = Player::new(1, 4);
+        let right = held(Some(Direction::Right), false);
+        for _ in 0..40 {
+            runner.tick(&mut player, &right, &events, &world);
+        }
+        assert!(player.tile_x >= 4, "the hero walked");
+        assert_eq!(runner.world.routes_running, [RouteTarget::Follower(0)]);
+        assert_eq!(
+            (player.followers[0].tile_x, player.followers[0].tile_y),
+            (1, 4)
+        );
+        assert!(player.followers[1].tile_x > 1, "the others trail");
+    }
+
+    #[test]
+    fn party_synchro_and_following_changes_reach_the_players_followers() {
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let mut runner = EventRunner::new();
+        let mut player = Player::new(4, 4);
+        let change = |change| crate::character_effect::CharacterChangeRequest {
+            target: RouteTarget::Hero,
+            change,
+        };
+        runner.world.character_changes.extend([
+            change(CharacterChange::PartySynchro(true)),
+            change(CharacterChange::PartyFollowing(false)),
+        ]);
+        runner.tick(&mut player, &held(None, false), &[], &world);
+        assert!(player.synchro);
+        assert!(!player.following);
+        runner.world.character_changes.extend([
+            change(CharacterChange::PartySynchro(false)),
+            change(CharacterChange::PartyFollowing(true)),
+        ]);
+        runner.tick(&mut player, &held(None, false), &[], &world);
+        assert!(!player.synchro);
+        assert!(player.following);
     }
 
     /// Next-only hero route of a command 201, CE 384's shape: speed, idle

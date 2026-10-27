@@ -11,7 +11,7 @@
 use crate::animation::{DEFAULT_STEP_ACCUMULATION, WALK_CYCLE_SEQUENCE, animation_threshold};
 use crate::contact::{HalfPoint, UNITS_PER_TILE};
 use crate::direction::Direction;
-use crate::player::NEUTRAL_COLUMN;
+use crate::player::{NEUTRAL_COLUMN, Player};
 
 /// Followers in a party: slots 1..=5 behind the leader.
 pub const FOLLOWER_COUNT: usize = 5;
@@ -42,6 +42,9 @@ pub struct Follower {
     pub cycle_index: u8,
     /// Animation frequency picking the accumulator's threshold; 2, the hero's.
     pub animation_frequency: u8,
+    /// A forced route (command 201) moves the follower: the hero's
+    /// steps do not lead it and the route advances its steps.
+    pub routed: bool,
 }
 
 impl Follower {
@@ -62,6 +65,7 @@ impl Follower {
             accumulator: 0.0,
             cycle_index: 0,
             animation_frequency: 2,
+            routed: false,
         }
     }
 
@@ -80,6 +84,39 @@ impl Follower {
     /// Where the step under way leads (the position at rest).
     pub fn target_position(&self) -> HalfPoint {
         Self::point(self.target_x, self.target_y, self.target_half)
+    }
+
+    /// Copies the follower's place and step into `body`, the [`Player`] an
+    /// [`crate::EventActor`] runs the follower's forced route on.
+    pub(crate) fn lend_to(&self, body: &mut Player) {
+        body.tile_x = self.tile_x;
+        body.tile_y = self.tile_y;
+        body.target_x = self.target_x;
+        body.target_y = self.target_y;
+        body.half = self.half;
+        body.target_half = self.target_half;
+        body.facing = self.facing;
+        body.is_moving = self.is_moving;
+        body.step_progress = self.step_progress;
+        body.step_duration = self.step_duration;
+        body.accumulator = self.accumulator;
+        body.cycle_index = self.cycle_index;
+    }
+
+    /// Takes back what a route did to `body` ([`Self::lend_to`]).
+    pub(crate) fn take_from(&mut self, body: &Player) {
+        self.tile_x = body.tile_x;
+        self.tile_y = body.tile_y;
+        self.target_x = body.target_x;
+        self.target_y = body.target_y;
+        self.half = body.half;
+        self.target_half = body.target_half;
+        self.facing = body.facing;
+        self.is_moving = body.is_moving;
+        self.step_progress = body.step_progress;
+        self.step_duration = body.step_duration;
+        self.accumulator = body.accumulator;
+        self.cycle_index = body.cycle_index;
     }
 
     /// Places the follower at rest on tile `(x, y)`, facing `facing`.

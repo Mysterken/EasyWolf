@@ -119,6 +119,15 @@ const STRING_CUT_AFTER: i32 = 0xB00;
 const STRING_LOAD_FILE: i32 = 0x500;
 /// Save to File: the destination's text goes to the file the source names.
 const STRING_SAVE_FILE: i32 = 0x600;
+/// Get File List of Folder: the names in the folder the source names,
+/// joined by `\n`.
+const STRING_LIST_FOLDER: i32 = 0x700;
+/// Load File (Decrypt): the file's text, read without the destination.
+const STRING_LOAD_DECRYPT: i32 = 0xe00;
+/// What a folder listing answers for an empty or unlistable path.
+const STRING_FOLDER_ERROR: &str = "<<ERROR>>";
+/// What a decrypting load answers for a file it cannot open.
+const STRING_NO_FILE: &str = "<NoFile>";
 /// The special command `<<NAME>>` of the source (→).
 const STRING_SPECIAL: i32 = 0x40200;
 /// Command 122 source 3: keyboard input.
@@ -3071,6 +3080,8 @@ fn apply_string_operation(
             | STRING_CUT_UP_TO
             | STRING_CUT_AFTER
             | STRING_SPECIAL
+            | STRING_LIST_FOLDER
+            | STRING_LOAD_DECRYPT
     ) {
         return false;
     }
@@ -3162,6 +3173,17 @@ fn apply_string_operation(
             };
             current + &expanded(scope, &decode_file(&bytes, encoding))
         }
+        STRING_LIST_FOLDER => {
+            let folder = source.trim_end_matches(['/', '\\']);
+            let names = (!folder.is_empty())
+                .then(|| sources.host.list_folder(folder))
+                .flatten();
+            names.map_or_else(|| STRING_FOLDER_ERROR.to_owned(), |names| names.join("\n"))
+        }
+        STRING_LOAD_DECRYPT => sources.host.read_file(&source).map_or_else(
+            || STRING_NO_FILE.to_owned(),
+            |bytes| decode_file(&bytes, encoding),
+        ),
         STRING_SAVE_FILE => {
             if may_save_to(&source) {
                 sources
@@ -3662,7 +3684,8 @@ fn screen_tone_command(command: &EventCommand, scope: &Scope<'_>) -> Option<(boo
 ///   to Front; Erase All Members; Warp All Followers to Leader; ..."): `1`
 ///   erases every slot (CE 80 line 12), `2` warps the followers to the
 ///   leader (CE 39, [`CharacterChange::WarpFollowers`]), `5` / `6`
-///   make the hero transparent / opaque, `7` / `8` save and load the slots.
+///   make the hero transparent / opaque, `7` / `8` save and load the slots; `3` / `4` switch the followers' synchro with the hero on /
+///   off and `9` / `10` their following.
 ///
 /// Skipped (false): removing (`0`) and the other member operations (`2`,
 /// `3`), the other party operations, positions outside 1..=6.
@@ -3680,12 +3703,13 @@ fn transition_command(command: &EventCommand, scope: &Scope<'_>) -> Option<(i32,
 }
 
 /// The character command 201's resolved first argument names (Game.exe): `-2` the hero, `-1` the map event running (none when a
-/// triggered common event runs), `n >= 0` map event `n`. `-7..=-3` name the
-/// followers, which are not simulated; lower values name nothing.
+/// triggered common event runs), `n >= 0` map event `n`. `-3..=-7` name
+/// followers 0..=4; lower values name nothing.
 fn route_target(id: i32, running: EventScope) -> Option<RouteTarget> {
     match id {
         -2 => Some(RouteTarget::Hero),
         -1 => (running.event_id != NO_MAP_EVENT).then_some(RouteTarget::Event(running.event_id)),
+        -7..=-3 => usize::try_from(-3 - id).ok().map(RouteTarget::Follower),
         _ => u32::try_from(id).ok().map(RouteTarget::Event),
     }
 }
@@ -3955,9 +3979,18 @@ fn apply_party_command(
             party.remove_matching(&file);
             true
         }),
-        // Follower operations the engine does not model: synchro on / off
-        // (3, 4), following on / off (9, 10).
-        (4, 3 | 4 | 9 | 10) => true,
+        // Synchro on / off: the followers step with the
+        // hero. Following on / off: they trail it or stay.
+        (4, op @ (3 | 4 | 9 | 10)) => {
+            character_changes.push(CharacterChangeRequest {
+                target: RouteTarget::Hero,
+                change: match op {
+                    3 | 4 => CharacterChange::PartySynchro(op == 3),
+                    _ => CharacterChange::PartyFollowing(op == 9),
+                },
+            });
+            true
+        }
         // Make the party transparent / opaque: the hero's opacity, which the followers are drawn with.
         (4, op @ (5 | 6)) => {
             character_changes.push(CharacterChangeRequest {
@@ -5482,6 +5515,88 @@ mod tests {
         );
     }
 
+    /// Folders in memory: each path lists its entries.
+    #[derive(Default)]
+    struct MemoryFolders {
+        folders: std::collections::HashMap<String, Vec<String>>,
+        files: std::collections::HashMap<String, Vec<u8>>,
+    }
+
+    impl crate::string_command::StringHost for MemoryFolders {
+        fn read_file(&self, path: &str) -> Option<Vec<u8>> {
+            self.files.get(path).cloned()
+        }
+
+        fn list_folder(&self, folder_path: &str) -> Option<Vec<String>> {
+            self.folders.get(folder_path).cloned()
+        }
+    }
+
+    #[test]
+    fn folder_listings_join_the_names_and_flag_missing_folders() {
+        // Game.exe: names joined by "\n"; an empty path, a path
+        // that is no folder and a host that cannot list answer `<<ERROR>>`;
+        // trailing slashes are trimmed; an empty folder lists as "".
+        let named = |dest: i32, file: &str| EventCommand {
+            str_args: vec![WolfString::new(file)],
+            ..command(122, &[dest, 0x700, 0])
+        };
+        let commands = [
+            named(3_000_000, "Save/"),
+            named(3_000_001, "Save\\\\"),
+            named(3_000_002, "Empty"),
+            named(3_000_003, "Missing"),
+            named(3_000_004, ""),
+            named(3_000_005, "/"),
+        ];
+        let mut host = MemoryFolders::default();
+        host.folders.insert(
+            "Save".to_owned(),
+            vec!["a.sav".to_owned(), "b.sav".to_owned()],
+        );
+        host.folders.insert("Empty".to_owned(), Vec::new());
+        let (mut interpreter, mut world) = run(&commands);
+        world.strings = StringServices::new(Rc::new(host));
+        for dest in 0..6 {
+            world.variables.set_string(3_000_000 + dest, "stale");
+        }
+        interpreter.resume(NONE, &mut world);
+        assert_eq!(world.variables.string(0), "a.sav\nb.sav");
+        assert_eq!(world.variables.string(1), "a.sav\nb.sav");
+        assert_eq!(world.variables.string(2), "");
+        assert_eq!(world.variables.string(3), "<<ERROR>>");
+        assert_eq!(world.variables.string(4), "<<ERROR>>");
+        assert_eq!(world.variables.string(5), "<<ERROR>>");
+        assert!(interpreter.take_unsupported().is_empty());
+
+        // Without a host nothing can be listed.
+        let (mut interpreter, mut world) = run(&commands[..1]);
+        interpreter.resume(NONE, &mut world);
+        assert_eq!(world.variables.string(0), "<<ERROR>>");
+    }
+
+    #[test]
+    fn decrypting_loads_replace_the_destination_or_answer_no_file() {
+        // Game.exe: the destination is not read first; a file
+        // that cannot be opened answers `<NoFile>`.
+        let named = |dest: i32, file: &str| EventCommand {
+            str_args: vec![WolfString::new(file)],
+            ..command(122, &[dest, 0xe00, 0])
+        };
+        let mut host = MemoryFolders::default();
+        host.files
+            .insert("Save/note.txt".to_owned(), b"hello".to_vec());
+        let (mut interpreter, mut world) =
+            run(&[named(3_000_000, "Save/note.txt"), named(3_000_001, "gone")]);
+        world.strings = StringServices::new(Rc::new(host));
+        world.variables.set_string(3_000_000, "old");
+        world.variables.set_string(3_000_001, "old");
+        interpreter.resume(NONE, &mut world);
+        assert_eq!(world.variables.string(0), "hello");
+        assert_eq!(world.variables.string(1), "<NoFile>");
+        assert!(interpreter.take_unsupported().is_empty());
+    }
+
     #[test]
     fn string_operations_expand_value_codes_first() {
         // Sample Game CE 179 "Enemy: Draw One" lines 197 / 203: C[7] holds
@@ -6817,6 +6932,55 @@ mod tests {
     }
 
     #[test]
+    fn party_operations_3_4_9_and_10_ask_the_hero_to_switch_synchro_and_following() {
+        // Game.exe: headers `0x34` / `0x44` set the synchro flag,
+        // `0x94` / `0xa4` the following flag.
+        let mut world = EventWorld::default();
+        let commands = [0x34, 0x44, 0x94, 0xa4].map(|header| command(270, &[header]));
+        let mut interpreter = EventInterpreter::new();
+        interpreter.start(SCOPE, &commands);
+        assert_eq!(
+            interpreter.resume(NONE, &mut world),
+            Some(InterpreterSignal::Completed)
+        );
+        assert_eq!(interpreter.take_unsupported(), []);
+        let changes: Vec<_> = world
+            .character_changes
+            .iter()
+            .map(|request| (request.target, request.change))
+            .collect();
+        assert_eq!(
+            changes,
+            [
+                (RouteTarget::Hero, CharacterChange::PartySynchro(true)),
+                (RouteTarget::Hero, CharacterChange::PartySynchro(false)),
+                (RouteTarget::Hero, CharacterChange::PartyFollowing(true)),
+                (RouteTarget::Hero, CharacterChange::PartyFollowing(false)),
+            ]
+        );
+    }
+
+    #[test]
+    fn route_targets_minus_3_to_minus_7_name_the_followers() {
+        // Game.exe: `-3` is follower 0, `-7` follower 4, `-8`
+        // nothing.
+        let running = EventScope {
+            map_id: 1,
+            event_id: 4,
+        };
+        for (id, follower) in [(-3, 0), (-4, 1), (-5, 2), (-6, 3), (-7, 4)] {
+            assert_eq!(
+                route_target(id, running),
+                Some(RouteTarget::Follower(follower)),
+                "{id}"
+            );
+        }
+        assert_eq!(route_target(-8, running), None);
+        assert_eq!(route_target(i32::MIN, running), None);
+        assert_eq!(route_target(-2, running), Some(RouteTarget::Hero));
+    }
+
+    #[test]
     fn party_operations_5_to_8_make_transparent_opaque_save_and_load() {
         // a v2.x Wolf game: headers `0x54`,
         // `0x64`, `0x74` and `0x84`.
@@ -6960,7 +7124,8 @@ mod tests {
             [
                 RouteTarget::Hero,
                 RouteTarget::Event(7),
-                RouteTarget::Event(5)
+                RouteTarget::Event(5),
+                RouteTarget::Follower(0),
             ]
         );
         assert_eq!(Some(&world.move_routes[0].route), speed.route.as_ref());

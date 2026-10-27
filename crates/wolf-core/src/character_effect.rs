@@ -104,6 +104,14 @@ pub enum CharacterChange {
     /// hero's position, at rest (CE 39), see
     /// [`crate::Player::warp_followers_to_leader`].
     WarpFollowers,
+    /// Not command 290: the party operations "Party Synchro ON / OFF" (3, 4)
+    /// of command 270: while on, the followers step
+    /// with the hero in the hero's direction instead of trailing it.
+    PartySynchro(bool),
+    /// Not command 290: the party operations "Following ON / OFF" (9, 10)
+    /// of command 270: while off, the followers stay
+    /// where they are when the hero walks.
+    PartyFollowing(bool),
 }
 
 /// A setting command 290 changed on a character, applied by the
