@@ -189,10 +189,9 @@ const TOWARD_HERO_RANGE: i64 = 20;
 /// only shows in a jump's length; with the game's unit
 /// ([`crate::StepUnit::Half`]) steps move by it too.
 const DEFAULT_STEP_UNITS: i32 = 1;
-/// Pixels past its position from which route command 53 aims one position
-/// unit further on (the tile size, 32, divided by 4; the engine
-/// does not carry the tile size of that global).
-const FRACTION_ROUNDS_UP: i32 = 8;
+/// The divisor of the tile size that gives the pixels past its position from
+/// which route command 53 aims one position unit further on (`*, the project's tile size, divided by 4, signed; spec 17.4).
+const FRACTION_ROUNDS_UP_DIVISOR: i32 = 4;
 /// Added to a jump's distance in its duration.
 const JUMP_FRAMES_BASE: i32 = 15;
 /// Opacity of a character before its page sets one.
@@ -263,6 +262,9 @@ pub struct RouteContext<'a, C> {
     /// Game.exe's frame step (`60 / fps`): a step's progress,
     /// a jump, a route wait and the move frequency timer count by it.
     pub frame_step: u32,
+    /// The project's tile size in pixels ([`crate::SystemInfo::tile_size`]),
+    /// a quarter of which is route command 53's rounding threshold.
+    pub tile_size: i32,
 }
 
 /// What route commands reach beyond the map: variables, random
@@ -1806,10 +1808,15 @@ fn tile_units((x, y): (i32, i32)) -> (i32, i32) {
 /// Route command 53's goal in position units (mode 1, spec
 /// 17.1): the position of the map event `id`, or of the hero for `-2`
 /// (the leader's), each axis one unit on when the character's pixel
-/// fraction is [`FRACTION_ROUNDS_UP`] or more (both axes read the x fraction). `None` for `-1`, a follower (`-3` and below, not modelled),
-/// an event the map does not have and a map with no events, which end the
-/// command like a step that is not needed.
+/// fraction is a quarter of the tile size or more (both axes read the x
+/// fraction). `None` for a map with no events (tested before the
+/// id, so for the hero too), `-1`, a follower (`-3` and below, not modelled)
+/// and an event the map does not have, which end the command like a step
+/// that is not needed.
 fn approach_event_goal<C>(id: i32, context: &RouteContext<'_, C>) -> Option<(i32, i32)> {
+    if !context.entities.iter().any(|entity| entity.id >= 0) {
+        return None;
+    }
     let (x, y, fraction) = match id {
         find_path::HERO => {
             let fraction = context
@@ -1825,7 +1832,8 @@ fn approach_event_goal<C>(id: i32, context: &RouteContext<'_, C>) -> Option<(i32
         }
         _ => return None,
     };
-    let round = i32::from(fraction >= FRACTION_ROUNDS_UP);
+    let threshold = context.tile_size / FRACTION_ROUNDS_UP_DIVISOR;
+    let round = i32::from(fraction >= threshold);
     Some((x.wrapping_add(round), y.wrapping_add(round)))
 }
 
@@ -1967,6 +1975,7 @@ mod tests {
             map_loop: (false, false),
             entities: &[],
             frame_step: 1,
+            tile_size: 32,
         }
     }
 
@@ -2127,6 +2136,7 @@ mod tests {
             map_loop: (false, false),
             entities: &entities,
             frame_step: 1,
+            tile_size: 32,
         };
         actor.body.step_units = Some(contact::STEP_UNITS);
         assert_ne!(actor.body.facing, Direction::Right);
@@ -2226,6 +2236,7 @@ mod tests {
             map_loop: (false, false),
             entities: &entities,
             frame_step: 1,
+            tile_size: 32,
         };
         (0..ticks)
             .map(|_| {
@@ -2378,11 +2389,23 @@ mod tests {
         directions: u8,
         with: impl FnOnce(&RouteContext<'_, MapCollision<'_>>) -> R,
     ) -> R {
+        among_sized(32, entities, hero, directions, with)
+    }
+
+    /// [`among`] in a project whose tiles are `tile_size` pixels.
+    fn among_sized<R>(
+        tile_size: i32,
+        entities: &[Entity],
+        hero: (i32, i32),
+        directions: u8,
+        with: impl FnOnce(&RouteContext<'_, MapCollision<'_>>) -> R,
+    ) -> R {
         let (m, t) = floor();
         let tiles = MapCollision::new(&m, &t);
         let mut context = context(&tiles, hero);
         context.entities = entities;
         context.settings.directions = directions;
+        context.tile_size = tile_size;
         with(&context)
     }
 
@@ -2404,7 +2427,8 @@ mod tests {
     #[test]
     fn approach_event_aims_at_the_event_rounded_up_by_its_pixel_fraction() {
         //mode 1: the event's half-tile position, plus one per
-        // axis from a fraction of 8 pixels (tile size 32 / 4), read for both axes.
+        // axis from a fraction of a quarter tile (32 / 4 = 8 pixels here),
+        // read for both axes.
         let goal = |fraction| {
             let entities = [event_entity(5, (12, 6), fraction)];
             among(&entities, (0, 0), 4, |context| {
@@ -2417,16 +2441,44 @@ mod tests {
     }
 
     #[test]
+    fn approach_event_rounds_from_a_quarter_of_the_project_tile_size() {
+        // Spec 17.4: the threshold is `tile_size / 4`, signed division: 4, 8,
+        // 10 and 12 pixels for the tile sizes 16, 32, 40 and 48.
+        let goal = |tile_size, fraction| {
+            let entities = [event_entity(5, (12, 6), fraction)];
+            among_sized(tile_size, &entities, (0, 0), 4, |context| {
+                approach_event_goal(5, context)
+            })
+        };
+        for (tile_size, threshold) in [(16, 4), (32, 8), (40, 10), (48, 12)] {
+            assert_eq!(
+                goal(tile_size, threshold - 1),
+                Some((12, 6)),
+                "tile {tile_size}, under {threshold}"
+            );
+            assert_eq!(
+                goal(tile_size, threshold),
+                Some((13, 7)),
+                "tile {tile_size}, at {threshold}"
+            );
+        }
+        assert_eq!(goal(16, 4), Some((13, 7)), "4 rounds up at 16 pixels");
+        assert_eq!(goal(48, 8), Some((12, 6)), "8 does not at 48 pixels");
+        assert_eq!(goal(48, 12), Some((13, 7)), "12 does at 48 pixels");
+    }
+
+    #[test]
     fn approach_event_aims_at_the_hero_with_the_heros_fraction() {
         let hero = |fraction| event_entity(find_path::HERO, (0, 0), fraction);
+        let other = event_entity(5, (12, 6), 0);
         let goal = |entities: &[Entity]| {
             among(entities, (3, 2), 4, |context| {
                 approach_event_goal(-2, context)
             })
         };
-        assert_eq!(goal(&[]), Some((6, 4)), "the leader's position");
-        assert_eq!(goal(&[hero(8)]), Some((7, 5)));
-        assert_eq!(goal(&[hero(3)]), Some((6, 4)));
+        assert_eq!(goal(&[other]), Some((6, 4)), "the leader's position");
+        assert_eq!(goal(&[hero(8), other]), Some((7, 5)));
+        assert_eq!(goal(&[hero(3), other]), Some((6, 4)));
     }
 
     #[test]
@@ -2441,6 +2493,27 @@ mod tests {
         assert_eq!(goal(6, &entities), None, "no such event");
         assert_eq!(goal(-3, &entities), None, "followers are not modelled");
         assert_eq!(goal(5, &[]), None, "a map with no events");
+    }
+
+    #[test]
+    fn approach_event_ends_for_every_id_on_a_map_with_no_events() {
+        // The original tests the empty event table before it looks at the id
+        // (spec 17.4), so even the hero (-2) is no goal. The hero is in the
+        // obstacle table all the same.
+        let hero = event_entity(find_path::HERO, (0, 0), 8);
+        let goal = |id| {
+            among(&[hero], (3, 2), 4, |context| {
+                approach_event_goal(id, context)
+            })
+        };
+        for id in [-3, -2, -1, 0, 5] {
+            assert_eq!(goal(id), None, "id {id}");
+        }
+        let with_event = [hero, event_entity(5, (12, 6), 0)];
+        let goal = among(&with_event, (3, 2), 4, |context| {
+            approach_event_goal(-2, context)
+        });
+        assert_eq!(goal, Some((7, 5)), "one event brings the hero back");
     }
 
     #[test]
@@ -2474,10 +2547,12 @@ mod tests {
 
     #[test]
     fn approach_event_follows_the_hero() {
-        // Event 0 repeats `53 -2` and ends on the hero's tile.
+        // Event 0 repeats `53 -2` and ends on the hero's tile. The map has
+        // that one event, so the id branch is reached (spec 17.4).
         let (event, mut actor) =
             walker(1, 1, vec![cmd(route::APPROACH_EVENT, &[-2])], ROUTE_REPEAT);
-        tick_among(&mut actor, &event, &[], (6, 1), 4, 100);
+        let entities = [event_entity(0, (2, 2), 0)];
+        tick_among(&mut actor, &event, &entities, (6, 1), 4, 100);
         assert_eq!(at(&actor), (6, 1));
         assert!(!actor.body.is_moving);
     }
