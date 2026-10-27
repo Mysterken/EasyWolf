@@ -59,6 +59,8 @@ pub trait SaveStore: fmt::Debug {
     fn get(&self, key: &str) -> Option<String>;
     /// Stores `value` at `key`; false when the store refuses it (full).
     fn set(&self, key: &str, value: &str) -> bool;
+    /// Every key in the store, in no particular order.
+    fn keys(&self) -> Vec<String>;
 }
 
 /// The page's `localStorage`.
@@ -98,6 +100,13 @@ impl SaveStore for LocalStorage {
             );
         }
         stored
+    }
+
+    fn keys(&self) -> Vec<String> {
+        let count = self.storage.length().unwrap_or(0);
+        (0..count)
+            .filter_map(|index| self.storage.key(index).ok().flatten())
+            .collect()
     }
 }
 
@@ -241,9 +250,9 @@ impl StringHost for WebFolder {
         self.write_path(file, bytes)
     }
 
-    /// The entry names of the folder, sorted: the written files and the
-    /// fetched `Data` folder's, without `.` and `..`. `None` when nothing
-    /// is inside it.
+    /// The entry names of the folder, sorted: the written files, those
+    /// persisted in the store and the fetched `Data` folder's, without `.`
+    /// and `..`. `None` when nothing is inside it.
     fn list_folder(&self, folder: &str) -> Option<Vec<String>> {
         let dir = if folder.trim_matches(['/', '\\', '.']).is_empty() {
             String::new()
@@ -269,6 +278,17 @@ impl StringHost for WebFolder {
             .filter_map(|rest| rest.split('/').next())
             .map(str::to_owned)
             .collect();
+        if let Some(store) = &self.store {
+            let storage_prefix = format!("{}{prefix}", self.prefix);
+            names.extend(
+                store
+                    .keys()
+                    .iter()
+                    .filter_map(|key| key.strip_prefix(&storage_prefix))
+                    .filter_map(|rest| rest.split('/').next())
+                    .map(str::to_owned),
+            );
+        }
         if let Some(data) = &self.data {
             match dir.split_once('/') {
                 _ if dir.is_empty() => names.push("Data".to_owned()),
@@ -325,6 +345,10 @@ mod tests {
                 .borrow_mut()
                 .insert(key.to_owned(), value.to_owned());
             true
+        }
+
+        fn keys(&self) -> Vec<String> {
+            self.values.borrow().keys().cloned().collect()
         }
     }
 
@@ -509,6 +533,43 @@ mod tests {
         assert_eq!(names("Missing"), None);
         assert_eq!(names("../Save"), None);
         assert_eq!(WebFolder::new(None, "").list_folder("Save"), None);
+    }
+
+    #[test]
+    fn folders_list_entries_persisted_in_store() {
+        let store = MemoryStore::default();
+        for key in [
+            "easywolf:my-game:save:Save/SaveData01.sav",
+            "easywolf:my-game:save:Save/SaveData02.sav",
+            "easywolf:other-game:save:Save/SaveData99.sav",
+            "unrelated:key",
+        ] {
+            store
+                .values
+                .borrow_mut()
+                .insert(key.to_owned(), "00".into());
+        }
+        // A new page load: nothing was read or written yet.
+        let folder = WebFolder::new(None, "My Game").with_store(Box::new(store.clone()));
+        assert_eq!(
+            folder.list_folder("Save"),
+            Some(vec!["SaveData01.sav".into(), "SaveData02.sav".into()])
+        );
+        assert_eq!(folder.list_folder(""), Some(vec!["Save".into()]));
+        assert_eq!(folder.list_folder("."), Some(vec!["Save".into()]));
+        // Another game's namespace holds only its own save.
+        assert_eq!(
+            WebFolder::new(None, "Other Game")
+                .with_store(Box::new(store.clone()))
+                .list_folder("Save"),
+            Some(vec!["SaveData99.sav".into()])
+        );
+        assert_eq!(
+            WebFolder::new(None, "Other Title")
+                .with_store(Box::new(store))
+                .list_folder("Save"),
+            None
+        );
     }
 
     #[test]
