@@ -115,6 +115,12 @@ pub struct Player {
     /// The party's followers, slots 1..=5: each steps to where the hero
     /// stood some steps ago when it starts a step ([`Self::lead_followers`]).
     pub followers: [Follower; FOLLOWER_COUNT],
+    /// Whether the followers trail the hero (Game.exe, command
+    /// 270 "Following ON / OFF"); off, they stay where they are.
+    pub following: bool,
+    /// Whether the followers step with the hero in its direction instead of
+    /// trailing it (command 270 "Party Synchro ON / OFF").
+    pub synchro: bool,
     /// Where the hero started its latest steps, newest first: the step
     /// history the followers trail along (Game.exe's).
     step_history: Vec<HalfPoint>,
@@ -143,6 +149,8 @@ impl Player {
             is_moving: false,
             step_progress: 0,
             step_duration: DEFAULT_WALK_TICKS,
+            following: true,
+            synchro: false,
             followers: std::array::from_fn(|i| {
                 let mut follower = Follower::new(i + 1);
                 follower.warp(tile_x, tile_y, Direction::Down);
@@ -234,9 +242,27 @@ impl Player {
         let spacing = self.follower_spacing();
         self.step_history.insert(0, from);
         self.step_history.truncate(spacing * FOLLOWER_COUNT);
+        if !self.following {
+            return;
+        }
         let oldest = self.step_history.len() - 1;
+        let step = (
+            self.target_position().x - from.x,
+            self.target_position().y - from.y,
+        );
         for (k, follower) in self.followers.iter_mut().enumerate() {
-            let to = self.step_history[(spacing * (k + 1) - 1).min(oldest)];
+            if follower.routed {
+                continue;
+            }
+            let to = if self.synchro {
+                let at = follower.position();
+                HalfPoint {
+                    x: at.x.saturating_add(step.0),
+                    y: at.y.saturating_add(step.1),
+                }
+            } else {
+                self.step_history[(spacing * (k + 1) - 1).min(oldest)]
+            };
             follower.start_step(to, self.step_duration);
         }
     }
@@ -344,7 +370,7 @@ impl Player {
     /// [`Self::advance_step`] with the step taking `frame_step` ticks of
     /// progress at once, Game.exe's `speed × ; the walk animation counts the same.
     pub fn advance_step_by(&mut self, frame_step: u32) -> bool {
-        for follower in &mut self.followers {
+        for follower in self.followers.iter_mut().filter(|f| !f.routed) {
             follower.advance_step_by(frame_step);
         }
         if !self.is_moving {
@@ -1196,6 +1222,65 @@ mod tests {
             follower_tiles(&player),
             vec![(5, 0), (4, 0), (3, 0), (2, 0), (1, 0)]
         );
+    }
+
+    #[test]
+    fn followers_stay_put_while_following_is_off() {
+        // Command 270 "Following OFF".
+        let world = open_grid();
+        let mut player = Player::new(2, 0);
+        player.following = false;
+        for _ in 0..3 {
+            player.tick(&hold(Direction::Right), &world);
+            ticks(&mut player, IDLE, usize::from(DEFAULT_WALK_TICKS), &world);
+        }
+        assert_eq!(player.tile_x, 5);
+        assert!(player.followers.iter().all(|f| !f.is_moving));
+        assert_eq!(follower_tiles(&player), vec![(2, 0); 5]);
+        player.following = true;
+        player.tick(&hold(Direction::Right), &world);
+        assert!(player.followers[0].is_moving, "trailing resumes");
+    }
+
+    #[test]
+    fn synchro_followers_step_with_the_hero_in_its_direction() {
+        // Command 270 "Party Synchro ON": the same step
+        // at the same time, keeping the offsets between the characters.
+        let world = open_grid();
+        let mut player = Player::new(2, 2);
+        player.followers[1].warp(1, 2, Direction::Down);
+        player.synchro = true;
+        player.tick(&hold(Direction::Right), &world);
+        assert!(player.followers.iter().all(|f| f.is_moving));
+        assert!(
+            player
+                .followers
+                .iter()
+                .all(|f| f.facing == Direction::Right)
+        );
+        ticks(&mut player, IDLE, usize::from(DEFAULT_WALK_TICKS), &world);
+        assert_eq!(
+            follower_tiles(&player),
+            vec![(3, 2), (2, 2), (3, 2), (3, 2), (3, 2)]
+        );
+    }
+
+    #[test]
+    fn a_follower_under_a_route_is_not_led_by_the_hero() {
+        let world = open_grid();
+        let mut player = Player::new(0, 0);
+        for _ in 0..2 {
+            player.tick(&hold(Direction::Right), &world);
+            ticks(&mut player, IDLE, usize::from(DEFAULT_WALK_TICKS), &world);
+        }
+        player.followers[0].routed = true;
+        player.tick(&hold(Direction::Right), &world);
+        assert!(!player.followers[0].is_moving, "the route moves it");
+        assert!(player.followers[1].is_moving);
+        // A routed follower's step is advanced by its route, not the hero.
+        player.followers[0].start_step(HalfPoint::of_tile(5, 5), 8);
+        player.advance_step_by(1);
+        assert_eq!(player.followers[0].step_progress, 0);
     }
 
     /// The half-tile `x` of each follower.

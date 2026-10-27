@@ -33,6 +33,14 @@ pub trait StringHost {
         false
     }
 
+    /// The names of the entries in the folder at `folder_path` (same
+    /// spelling as [`Self::read_file`]), without `.` and `..`; `None` when
+    /// there is no such folder.
+    fn list_folder(&self, folder_path: &str) -> Option<Vec<String>> {
+        let _ = folder_path;
+        None
+    }
+
     /// Speaks `request` (Game.exe uses the Windows speech API). False when
     /// it cannot: the command then leaves its text as it was.
     fn speak(&self, request: &SpeechRequest<'_>) -> bool {
@@ -60,6 +68,10 @@ impl StringServices {
         self.0
             .as_ref()
             .is_some_and(|host| host.write_file(path, bytes))
+    }
+
+    pub fn list_folder(&self, folder_path: &str) -> Option<Vec<String>> {
+        self.0.as_ref()?.list_folder(folder_path)
     }
 
     pub fn speak(&self, request: &SpeechRequest<'_>) -> bool {

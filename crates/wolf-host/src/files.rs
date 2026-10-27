@@ -133,6 +133,19 @@ impl wolf_core::StringHost for DiskGameFolder {
     fn write_file(&self, file: &str, bytes: &[u8]) -> bool {
         <Self as wolf_core::SaveFiles>::write(self, file, bytes)
     }
+
+    /// The entry names of the folder (`FindFirstFileW`, minus `.` and `..`), sorted; `None` when it is no folder inside the game
+    /// folder.
+    fn list_folder(&self, folder: &str) -> Option<Vec<String>> {
+        let mut names: Vec<String> = std::fs::read_dir(self.path(folder)?)
+            .ok()?
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name != "." && name != "..")
+            .collect();
+        names.sort();
+        Some(names)
+    }
 }
 
 /// The file at `relative` (`/`-separated) inside `root`, found by comparing
@@ -865,6 +878,34 @@ mod tests {
         let folder = DiskGameFolder::new(dir.clone());
         assert!(folder.write_file("Data\\note.txt", b"hello"));
         assert_eq!(folder.read_file("Data/note.txt"), Some(b"hello".to_vec()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn folders_list_their_entries_by_name_and_refuse_the_rest() {
+        use wolf_core::StringHost;
+        let dir = std::env::temp_dir().join(format!("easywolf-disklist-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Save/Sub")).unwrap();
+        std::fs::create_dir_all(dir.join("Empty")).unwrap();
+        std::fs::write(dir.join("Save/b.sav"), b"b").unwrap();
+        std::fs::write(dir.join("Save/a.sav"), b"a").unwrap();
+        let folder = DiskGameFolder::new(dir.clone());
+        assert_eq!(
+            folder.list_folder("Save"),
+            Some(vec![
+                "Sub".to_owned(),
+                "a.sav".to_owned(),
+                "b.sav".to_owned()
+            ])
+        );
+        assert_eq!(folder.list_folder("Save\\Sub"), Some(Vec::new()));
+        assert_eq!(folder.list_folder("Empty"), Some(Vec::new()));
+        assert_eq!(folder.list_folder("Missing"), None);
+        assert_eq!(folder.list_folder("Save/a.sav"), None, "a file");
+        assert_eq!(folder.list_folder("../"), None, "outside the folder");
+        assert_eq!(folder.list_folder("/etc"), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
