@@ -2195,6 +2195,34 @@ mod tests {
     }
 
     #[test]
+    fn auto_move_enters_the_tile_its_last_step_headed_to_not_the_one_it_faces() {
+        // Stopped half a tile on from tile (4, 4) toward (5, 4), where a
+        // character stands, in a one-wide corridor. A search may start on a
+        // held tile, so planning works from the tile being entered, (5, 4),
+        // and not from (4, 4). That tile comes from the direction of the
+        // last step; the facing has turned since.
+        let (m, t) = corridor();
+        let tiles = MapCollision::new(&m, &t);
+        let planned = |step: Direction, facing: Direction| {
+            let (event, mut actor) = walker(4, 4, vec![cmd(60, &[7, 4])], 0);
+            actor.body.step_units = Some(1);
+            actor.body.half = (1, 0);
+            actor.last_direction = Some(step);
+            actor.body.facing = facing;
+            run_blocked(&mut actor, &event, &tiles, Some((5, 4)), 1);
+            actor.plan.is_some()
+        };
+        assert!(
+            planned(Direction::Right, Direction::Left),
+            "entering (5, 4)"
+        );
+        assert!(
+            !planned(Direction::Left, Direction::Right),
+            "entering (4, 4)"
+        );
+    }
+
+    #[test]
     fn auto_move_replans_around_a_character_that_steps_onto_its_path() {
         // Open floor; the plan runs along row 1. A character steps onto
         // (3, 1) once the actor has set off: the actor never stands on that
