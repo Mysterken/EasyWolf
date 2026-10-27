@@ -367,7 +367,7 @@ impl Picture {
     /// Advances the motion and the effects one tick; true when an erase
     /// finished.
     fn tick(&mut self, step: u32) -> bool {
-        self.effects.tick_by(step);
+        self.effects.tick();
         let Some(motion) = &mut self.motion else {
             return self.erasing;
         };

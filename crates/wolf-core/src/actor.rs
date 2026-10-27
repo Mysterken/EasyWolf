@@ -1837,7 +1837,7 @@ fn approach_event_goal<C>(id: i32, context: &RouteContext<'_, C>) -> Option<(i32
         ..=-3 => {
             let index = usize::try_from(-3 - id).ok()?;
             let follower = context.followers.get(index)?;
-            let at = follower.position();
+            let at = follower.target_position();
             (at.x, at.y, follower_fraction(follower, context.tile_size))
         }
         _ => return None,
@@ -2559,12 +2559,13 @@ mod tests {
     fn approach_event_rounds_a_moving_follower_up_from_a_quarter_tile() {
         // A step half done is 8 of the 16 pixels of a position unit at 32
         // pixels a tile: the threshold (8) is reached. Under it, it is not.
+        // The goal is the step's destination, as the hero's.
         let mut follower = follower_at(1, (4, 3), (0, 0));
         follower.start_step(HalfPoint { x: 9, y: 6 }, 10);
         follower.step_progress = 4;
-        assert_eq!(goal_with_followers(-3, &[follower.clone()]), Some((8, 6)));
+        assert_eq!(goal_with_followers(-3, &[follower.clone()]), Some((9, 6)));
         follower.step_progress = 5;
-        assert_eq!(goal_with_followers(-3, &[follower]), Some((9, 7)));
+        assert_eq!(goal_with_followers(-3, &[follower]), Some((10, 7)));
     }
 
     #[test]
