@@ -10,6 +10,7 @@ pub mod assets;
 pub mod engine;
 pub mod files;
 pub mod fonts;
+pub mod pointer;
 pub mod target;
 pub mod text_entry;
 pub mod timestep;
@@ -24,6 +25,9 @@ pub use files::{
 };
 pub use fonts::{
     FontAssignment, FontFace, FontLibrary, assign_fonts, game_font_library, primary_face,
+};
+pub use pointer::{
+    MappedPoint, POINTER_LEFT, POINTER_MIDDLE, POINTER_RIGHT, Pointer, PointerInput, ViewRect,
 };
 pub use text_entry::{EntryKey, TextEntry};
 pub use timestep::{FixedTimestep, MAX_CATCH_UP_TICKS};

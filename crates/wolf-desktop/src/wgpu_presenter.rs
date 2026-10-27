@@ -12,7 +12,7 @@ use std::thread::{self, Thread};
 
 use winit::dpi::PhysicalSize;
 use winit::window::Window;
-use wolf_host::EngineHost;
+use wolf_host::{EngineHost, ViewRect};
 use wolf_render::FrameBuffer;
 
 /// Why the GPU pipeline could not be set up.
@@ -62,6 +62,19 @@ pub fn letterbox(viewport: (u32, u32), frame: (u32, u32)) -> [f32; 4] {
     let scale = (vw / fw).min(vh / fh);
     let (width, height) = (fw * scale, fh * scale);
     [(vw - width) * 0.5, (vh - height) * 0.5, width, height]
+}
+
+/// Where [`letterbox`] draws a `frame` (width, height) image in a `window`
+/// of this many pixels, for mapping the pointer back to the frame. Empty if
+/// either is empty.
+pub fn view_rect(window: (u32, u32), frame: (u32, u32)) -> ViewRect {
+    let [left, top, width, height] = letterbox(window, frame).map(f64::from);
+    ViewRect {
+        left,
+        top,
+        width,
+        height,
+    }
 }
 
 /// The surface format to render to: `Bgra8UnormSrgb` or `Rgba8UnormSrgb` when
@@ -506,6 +519,34 @@ mod tests {
         assert_eq!(
             letterbox((1000, 720), (640, 480)),
             [20.0, 0.0, 960.0, 720.0]
+        );
+    }
+
+    #[test]
+    fn the_view_rect_maps_the_window_onto_the_frame() {
+        // 1600 x 900 window, 640 x 480 frame: 1200 x 900 centred, 200 px
+        // of bar either side.
+        let view = view_rect((1600, 900), (640, 480));
+        let map = |x, y| view.map((x, y), (320, 240)).unwrap();
+        assert_eq!(map(200.0, 0.0).position, (0, 0));
+        assert!(map(200.0, 0.0).inside);
+        assert_eq!(map(800.0, 450.0).position, (160, 120));
+        assert_eq!(map(1399.0, 899.0).position, (319, 239));
+        assert!(map(1399.0, 899.0).inside);
+        assert!(!map(1400.0, 450.0).inside, "the right bar");
+        assert!(!map(199.0, 450.0).inside, "the left bar");
+        // A tall window has bars above and below.
+        let tall = view_rect((640, 960), (640, 480));
+        let at = |y| tall.map((10.0, y), (640, 480)).unwrap();
+        assert_eq!((at(239.0).inside, at(240.0).inside), (false, true));
+        assert_eq!((at(719.0).inside, at(720.0).inside), (true, false));
+    }
+
+    #[test]
+    fn the_view_rect_of_an_empty_window_maps_nowhere() {
+        assert_eq!(
+            view_rect((0, 480), (640, 480)).logical((1.0, 1.0), (640, 480)),
+            None
         );
     }
 
