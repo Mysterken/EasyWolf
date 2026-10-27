@@ -241,9 +241,61 @@ impl StringHost for WebFolder {
         self.write_path(file, bytes)
     }
 
+    /// The entry names of the folder, sorted: the written files and the
+    /// fetched `Data` folder's, without `.` and `..`. `None` when nothing
+    /// is inside it.
+    fn list_folder(&self, folder: &str) -> Option<Vec<String>> {
+        let dir = if folder.trim_matches(['/', '\\', '.']).is_empty() {
+            String::new()
+        } else {
+            let path = folder_path(folder)?;
+            // `Data` is matched ignoring case, as reads do.
+            match path.split_once('/') {
+                Some((top, rest)) if top.eq_ignore_ascii_case("Data") => format!("Data/{rest}"),
+                None if path.eq_ignore_ascii_case("Data") => "Data".to_owned(),
+                _ => path,
+            }
+        };
+        let prefix = if dir.is_empty() {
+            String::new()
+        } else {
+            format!("{dir}/")
+        };
+        let mut names: Vec<String> = self
+            .written
+            .borrow()
+            .keys()
+            .filter_map(|path| path.strip_prefix(&prefix))
+            .filter_map(|rest| rest.split('/').next())
+            .map(str::to_owned)
+            .collect();
+        if let Some(data) = &self.data {
+            match dir.split_once('/') {
+                _ if dir.is_empty() => names.push("Data".to_owned()),
+                None if dir.eq_ignore_ascii_case("Data") => names.extend(data_names(&**data, "")),
+                Some((top, rest)) if top.eq_ignore_ascii_case("Data") => {
+                    names.extend(data_names(&**data, rest));
+                }
+                _ => {}
+            }
+        }
+        names.retain(|name| !name.is_empty() && name != "." && name != "..");
+        names.sort();
+        names.dedup();
+        (!names.is_empty()).then_some(names)
+    }
+
     fn speak(&self, request: &SpeechRequest<'_>) -> bool {
         speech::speak(request)
     }
+}
+
+/// The entry names directly inside `dir` of the fetched `Data` folder.
+fn data_names(data: &dyn GameFiles, dir: &str) -> Vec<String> {
+    data.list(dir)
+        .into_iter()
+        .filter_map(|path| path.rsplit('/').next().map(str::to_owned))
+        .collect()
 }
 
 #[cfg(test)]
@@ -430,6 +482,33 @@ mod tests {
             WebFolder::new(None, "").read_file("Data/Text/Intro.txt"),
             None
         );
+    }
+
+    #[test]
+    fn folders_list_written_and_fetched_entries() {
+        let mut data = MemoryFiles::new();
+        data.insert("Text/Intro.txt", b"hello".to_vec());
+        data.insert("Text/Sub/Deep.txt", b"deep".to_vec());
+        data.insert("Map.dat", b"m".to_vec());
+        let folder = WebFolder::new(Some(Rc::new(data)), "");
+        assert!(SaveFiles::write(&folder, r"Save\SaveData02.sav", b"b"));
+        assert!(SaveFiles::write(&folder, "Save/SaveData01.sav", b"a"));
+        assert!(folder.write_file("Data/Text/Log.txt", b"x"));
+
+        let names = |dir: &str| folder.list_folder(dir);
+        assert_eq!(
+            names("Save"),
+            Some(vec!["SaveData01.sav".into(), "SaveData02.sav".into()])
+        );
+        assert_eq!(
+            names(r"data\Text"),
+            Some(vec!["Intro.txt".into(), "Log.txt".into(), "Sub".into()])
+        );
+        assert_eq!(names("Data"), Some(vec!["Map.dat".into(), "Text".into()]));
+        assert_eq!(names("."), Some(vec!["Data".into(), "Save".into()]));
+        assert_eq!(names("Missing"), None);
+        assert_eq!(names("../Save"), None);
+        assert_eq!(WebFolder::new(None, "").list_folder("Save"), None);
     }
 
     #[test]
