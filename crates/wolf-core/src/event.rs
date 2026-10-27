@@ -33,8 +33,8 @@ use crate::random::{RandomSource, SeededRandom};
 use crate::save::SavedEvent;
 use crate::screen::{CameraSpace, follow_camera};
 use crate::system_info::{
-    NO_CHOICE_CURSOR, SYSTEM_CHOICE_CURSOR, SYSTEM_MESSAGE_SHOWING, SYSTEM_SCREEN_HEIGHT,
-    SYSTEM_SCREEN_WIDTH,
+    NO_CHOICE_CURSOR, SYSTEM_CHOICE_CURSOR, SYSTEM_MESSAGE_SHOWING, SYSTEM_MOUSE_X, SYSTEM_MOUSE_Y,
+    SYSTEM_SCREEN_HEIGHT, SYSTEM_SCREEN_WIDTH,
 };
 use crate::variables::{Comparison, EventScope, HeroFields, HeroWrite, VariableStore};
 
@@ -915,6 +915,7 @@ impl EventRunner {
         self.world.screen_scroll.begin_frame();
         self.sync_actors(events);
         self.sync_hero_variables(player);
+        self.sync_mouse_variables(input);
         self.apply_step_units(player);
         self.world.map_info = self.map_info(player, events, collision);
         self.world.pictures.set_camera(self.world.variables.camera);
@@ -1527,6 +1528,13 @@ impl EventRunner {
             .variables
             .system
             .insert(SYSTEM_HERO_MOVING, i32::from(player.is_moving));
+    }
+
+    /// Shows the pointer to system variables 71 / 72, "Mouse X / Y".
+    fn sync_mouse_variables(&mut self, input: &InputSnapshot) {
+        let system = &mut self.world.variables.system;
+        system.insert(SYSTEM_MOUSE_X, input.mouse.x);
+        system.insert(SYSTEM_MOUSE_Y, input.mouse.y);
     }
 
     /// Applies the writes events made to the hero's character variables:
@@ -2998,6 +3006,31 @@ mod tests {
             runner.tick(&mut player, &held(None, false), &events, &world);
         }
         assert_eq!(runner.event_position(0, &events[0]), (6, 6));
+    }
+
+    #[test]
+    fn the_mouse_position_is_shown_in_system_variables_71_and_72() {
+        // CE 40 turns "Mouse X / Y" into the tile that was clicked.
+        use crate::input::MouseState;
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let mut runner = EventRunner::new();
+        let mut player = Player::new(4, 4);
+        let scope = trigger_scope(runner.map_id);
+        let click = InputSnapshot {
+            mouse: MouseState {
+                x: 123,
+                y: 45,
+                left: true,
+                ..MouseState::default()
+            },
+            ..InputSnapshot::default()
+        };
+        runner.tick(&mut player, &click, &[], &world);
+        assert_eq!(runner.world.variables.get_int(scope, 9_000_071), 123);
+        assert_eq!(runner.world.variables.get_int(scope, 9_000_072), 45);
+        runner.tick(&mut player, &held(None, false), &[], &world);
+        assert_eq!(runner.world.variables.get_int(scope, 9_000_071), 0);
     }
 
     #[test]

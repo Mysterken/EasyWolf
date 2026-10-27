@@ -2584,7 +2584,10 @@ fn answer_choice(
 /// Command 111: `int_args[0]` holds the condition count (low nibble) and the
 /// else flag (`0x10`); then `(left, right, operator)` per condition, both
 /// sides resolved as references. The first condition that holds picks case
-/// `n` (1-based); with none, the else case if flagged.
+/// `n` (1-based); with none, the else case. The flag is not required: the
+/// Woditor 3.733 sample's common event 40 has `420` else markers under
+/// headers without it, and its comments describe them running. A branch with
+/// no `420` marker continues past its `499` either way ([`jump_to_case`]).
 fn evaluate_condition(command: &EventCommand, scope: &Scope<'_>) -> Option<CaseTarget> {
     let args = &command.int_args;
     let header = args.first().copied()?;
@@ -2595,7 +2598,7 @@ fn evaluate_condition(command: &EventCommand, scope: &Scope<'_>) -> Option<CaseT
             return Some(CaseTarget::Case(n));
         }
     }
-    (header & CONDITION_ELSE_FLAG != 0).then_some(CaseTarget::Else)
+    Some(CaseTarget::Else)
 }
 
 /// Command 112, confirmed in Game.exe: `int_args[0]`
@@ -4434,6 +4437,10 @@ mod info_flags {
     pub const HALF_UNIT: i32 = 0x20;
     /// What the map coordinate source reads, bits 16..24: Game.exe's handler reads `(header >> 16) & 0xFF`, valid 0..=30 and 150..=162.
     pub const SUB_MODE_MASK: i32 = 0x00FF_0000;
+    /// Set by the Sample Game's click-move on its reads of the map ID and
+    /// size (`0x3040`); its meaning is not confirmed, so it is ignored there
+    /// and nowhere else.
+    pub const UNTRACED_BIT_40: i32 = 0x40;
     /// Every bit Game.exe reads.
     pub const KNOWN: i32 = 0x00FF_FF31;
 }
@@ -4457,10 +4464,21 @@ fn apply_info_operation(
     let Some((&[dest, header], rest)) = command.int_args.split_first_chunk::<2>() else {
         return false;
     };
-    if header & !info_flags::KNOWN != 0 {
+    let source = (header >> 12) & 0x0F;
+    // Bit 0x40 is only known from CE 40's reads of the map ID and size.
+    let extra = match (source, rest) {
+        (
+            3,
+            &[
+                system_field::MAP_ID | system_field::MAP_WIDTH | system_field::MAP_HEIGHT,
+                ..,
+            ],
+        ) => info_flags::UNTRACED_BIT_40,
+        _ => 0,
+    };
+    if header & !(info_flags::KNOWN | extra) != 0 {
         return false;
     }
-    let source = (header >> 12) & 0x0F;
     // Sources 0 and 5..15 leave the handler without a write.
     if !(1..=4).contains(&source) {
         return true;
@@ -5486,6 +5504,45 @@ mod tests {
     }
 
     #[test]
+    fn the_click_move_splits_the_next_cell_from_a_route_string() {
+        // Woditor 3.733 sample, common event 40 lines 312..317: C[8] and
+        // C[9] copy C[5], then keep what is before and after the ",", and
+        // the numeric copies read "19/" and "19/END" as 19.
+        let cut = |dest, mode| EventCommand {
+            str_args: vec![WolfString::new(",")],
+            ..command(122, &[dest, mode, 0])
+        };
+        let body = vec![
+            command(122, &[1_600_008, 1, 1_600_005]),
+            cut(1_600_008, 2560),
+            command(122, &[1_600_009, 1, 1_600_005]),
+            cut(1_600_009, 2816),
+            command(121, &[1_600_054, 1_600_008, 0, 0]),
+            command(121, &[1_600_055, 1_600_009, 0, 0]),
+        ];
+        for (route, cell) in [("14,19/", (14, 19)), ("14,19/END", (14, 19))] {
+            let mut world = world_with(vec![test_common_event(
+                40,
+                "move",
+                0,
+                0,
+                None,
+                body.clone(),
+            )]);
+            world.common_selves.get_mut(40).set_string(5, route);
+            let world = run_to_end(&[command(210, &[500_040, 0])], world);
+            let cself = world.common_selves.get(40).unwrap();
+            assert_eq!(
+                (cself.int(54), cself.int(55)),
+                cell,
+                "{route:?}: {:?} / {:?}",
+                cself.string(8),
+                cself.string(9)
+            );
+        }
+    }
+
+    #[test]
     fn string_operations_copy_string_variables() {
         // CE 182 line 49 copies `C[5]` into `C[9]`; CE 188 line 11 keeps
         // the playing BGM's file (system string 33).
@@ -5650,6 +5707,27 @@ mod tests {
         let mut vars = EventWorld::default();
         vars.variables.set_int(SCOPE, 1_100_000, -1);
         assert_eq!(messages_with(&door(), vars), ["after"]);
+    }
+
+    #[test]
+    fn an_else_marker_runs_when_the_header_does_not_flag_it() {
+        // The Woditor 3.733 sample's common event 40 holds `111 [1, ..]`
+        // (count 1, no 0x10) followed by a `420` else case, and its comments
+        // describe that case running: the marker, not the flag, makes it.
+        let branch = vec![
+            command(111, &[0x01, 2_000_000, 1, 2]),
+            command(401, &[1]),
+            at(1, message("yes")),
+            command(420, &[0]),
+            at(1, message("no")),
+            command(499, &[]),
+            message("after"),
+        ];
+        for (value, expected) in [(1, ["yes", "after"]), (0, ["no", "after"])] {
+            let mut vars = EventWorld::default();
+            vars.variables.set_int(SCOPE, 2_000_000, value);
+            assert_eq!(messages_with(&branch, vars), expected, "V0 = {value}");
+        }
     }
 
     #[test]
@@ -8289,6 +8367,18 @@ mod tests {
             1,
         );
         assert_eq!((values[0], skipped), (0, vec![0]));
+    }
+
+    #[test]
+    fn info_reads_the_map_size_and_id_with_the_header_bit_common_event_40_sets() {
+        // CE 40's `124 [C40, 0x3040, 0]`, `[C44, 0x3040, 15]` and `[C45,
+        // 0x3040, 16]` (native click-move notes, section 2) read the map ID
+        // and size. The meaning of bit 0x40 itself is not confirmed: it must
+        // not change these reads, and no other field is read with it.
+        let read = |i: i32, field| command(124, &[2_000_000 + i, 0x3040, field]);
+        let (values, skipped) = read_info(&[read(0, 0), read(1, 15), read(2, 16), read(3, 14)], 4);
+        assert_eq!(values, [3, 20, 15, 0]);
+        assert_eq!(skipped, [3]);
     }
 
     #[test]

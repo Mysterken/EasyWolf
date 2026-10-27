@@ -81,6 +81,7 @@ pub fn gamepad_snapshot(buttons: &[bool], axes: &[f64]) -> InputSnapshot {
         pad_buttons: (0..PAD_NUMBERED)
             .filter(|&index| button(index))
             .fold(0, |bits, index| bits | 1 << index),
+        mouse: wolf_core::MouseState::NONE,
     }
 }
 
@@ -97,6 +98,11 @@ pub fn either(a: InputSnapshot, b: InputSnapshot) -> InputSnapshot {
         sub: a.sub || b.sub,
         keys: a.keys.union(&b.keys),
         pad_buttons: a.pad_buttons | b.pad_buttons,
+        mouse: if b.mouse == wolf_core::MouseState::NONE {
+            a.mouse
+        } else {
+            b.mouse
+        },
     }
 }
 
