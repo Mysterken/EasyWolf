@@ -9,7 +9,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalSize};
 use winit::event::{ElementState, Ime, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
-use winit::window::{Window, WindowAttributes, WindowId};
+use winit::window::{Icon, Window, WindowAttributes, WindowId};
 use wolf_core::InputSnapshot;
 use wolf_host::{EngineHost, EntryKey, FixedTimestep, MappedPoint, PointerInput};
 
@@ -214,6 +214,8 @@ pub struct DesktopApp {
     /// position of its own.
     cursor: Option<(f64, f64)>,
     title: String,
+    /// The window icon, when the game ships one.
+    icon: Option<Icon>,
     /// Initial window size as a multiple of the logical resolution.
     scale: u32,
     timestep: FixedTimestep,
@@ -223,7 +225,13 @@ pub struct DesktopApp {
 impl DesktopApp {
     /// The windowed host: keyboard inputs (command 122 source 3) open the
     /// input box and wait for the player.
-    pub fn new(mut host: EngineHost, title: String, fps: u32, scale: u32) -> Self {
+    pub fn new(
+        mut host: EngineHost,
+        title: String,
+        icon: Option<Icon>,
+        fps: u32,
+        scale: u32,
+    ) -> Self {
         host.interactive_text_input = true;
         host.use_high_res_ui();
         Self {
@@ -232,6 +240,7 @@ impl DesktopApp {
             pointer: PointerInput::new(),
             cursor: None,
             title,
+            icon,
             scale: scale.max(1),
             timestep: FixedTimestep::new(fps, Instant::now()),
             presenter: None,
@@ -266,9 +275,13 @@ impl ApplicationHandler for DesktopApp {
             self.host.framebuffer.width.saturating_mul(self.scale),
             self.host.framebuffer.height.saturating_mul(self.scale),
         );
-        let attributes = WindowAttributes::default()
+        let mut attributes = WindowAttributes::default()
             .with_title(&self.title)
-            .with_inner_size(size);
+            .with_inner_size(size)
+            .with_decorations(true);
+        if self.icon.is_some() {
+            attributes = attributes.with_window_icon(self.icon.clone());
+        }
         let window = match event_loop.create_window(attributes) {
             Ok(window) => Arc::new(window),
             Err(e) => {

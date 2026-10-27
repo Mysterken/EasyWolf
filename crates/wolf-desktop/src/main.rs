@@ -13,6 +13,7 @@ mod app;
 mod asset_loader;
 mod audio;
 mod engine;
+mod icon;
 mod input_map;
 mod midi;
 mod pointer_map;
@@ -72,6 +73,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     let title = loaded.title.clone();
+    let icon = icon::discover_window_icon(data_dir.as_deref());
     let fps = loaded.fps;
     let mut host = engine::desktop_host(loaded, data_dir.as_deref());
     engine::load_fonts(&mut host, data_dir.as_deref());
@@ -111,7 +113,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         None => println!("  SoundFont:   none found (MIDI music skipped)"),
     }
     host.set_audio(Box::new(audio));
-    let mut app = DesktopApp::new(host, title, fps, DEFAULT_SCALE);
+    let mut app = DesktopApp::new(host, title, icon, fps, DEFAULT_SCALE);
     EventLoop::new()?.run_app(&mut app)?;
     Ok(())
 }
