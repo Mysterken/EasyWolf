@@ -63,6 +63,7 @@ use crate::save::{
     SavedEvent, Saves,
 };
 use crate::screen::{MapZoom, ScreenScroll, ScreenShake, ScreenTone};
+use crate::screen_position::{ScreenSpace, SubMode};
 use crate::string_command::{
     SpecialSources, StringServices, TextInput, TextInputAnswer, TextInputRequest, decode_file,
     encode_file, may_save_to, run_special_command,
@@ -1582,6 +1583,7 @@ impl EventInterpreter {
                         playing_bgm: *playing_bgm,
                         pictures,
                         metrics: metrics.get(),
+                        screen: ScreenSpace::new(map_info, map_zoom),
                     };
                     apply_info_operation(command, &mut scope, &sources)
                 }
@@ -2088,6 +2090,14 @@ fn report(
     // A common event's command is the same place whichever map event runs it.
     let key = (common_event, common_event.is_none().then_some(scope), index);
     if reported.insert(key) {
+        log::warn!(
+            "unsupported command {} {:?} (common event {:?}, event {}, index {}): skipped",
+            command.command_type,
+            command.int_args,
+            common_event,
+            scope.event_id,
+            index
+        );
         unsupported.push(UnsupportedCommand {
             opcode: command.command_type,
             int_args: command.int_args.clone(),
@@ -4402,6 +4412,8 @@ struct InfoSources<'a> {
     playing_bgm: Option<i32>,
     pictures: &'a Pictures,
     metrics: Option<&'a dyn PictureMetrics>,
+    /// The camera, tile size and zoom the screen conversions read.
+    screen: ScreenSpace,
 }
 
 /// Command 124 header bits other than the source (bits 12..16) and the
@@ -4413,10 +4425,10 @@ mod info_flags {
     pub const DEST_INDIRECT: i32 = 0x10;
     /// Coordinates are in half tiles.
     pub const HALF_UNIT: i32 = 0x20;
-    /// What the map coordinate source reads, bits 16..20.
-    pub const SUB_MODE_MASK: i32 = 0x000F_0000;
+    /// What the map coordinate source reads, bits 16..24: Game.exe's handler reads `(header >> 16) & 0xFF`, valid 0..=30 and 150..=162.
+    pub const SUB_MODE_MASK: i32 = 0x00FF_0000;
     /// Every bit Game.exe reads.
-    pub const KNOWN: i32 = 0x000F_FF31;
+    pub const KNOWN: i32 = 0x00FF_FF31;
 }
 
 /// An indirect 124 destination below the references names `V[n]`.
@@ -4486,10 +4498,13 @@ fn apply_info_operation(
 ///   event); fields above 35 (and below 0) read 0;
 /// - `2` map coordinates `[x, y]`, both read as references, halved when
 ///   the header has [`info_flags::HALF_UNIT`]; the
-///   sub-mode in bits 16..20: `0` the terrain tag, `1`
+///   sub-mode in bits 16..24: `0` the terrain tag, `1`
 ///   the ID of the map event on the tile (-1 for none), `3` the passability
-///   (0 open, 1 blocked), `8..=10` the tile ID of layer 0..2. A tile ID off
-///   the map or its layers, and the other sub-modes, read nothing;
+///   (0 open, 1 blocked), `8..=10` the tile ID of layer 0..2. The screen
+///   conversions of [`SubMode`] (`0x16` / `0x17` tile to screen, `0x98..=0x9b`,
+///   `0xa1`, `0xa2` screen point to tile, half tile and world pixel) read
+///   the camera and zoom ([`ScreenSpace`]). A tile ID off the map or its
+///   layers, and the other sub-modes, read nothing;
 /// - `4` picture `[id, field]`, the ID read as a reference: [`picture_info`].
 ///
 /// `None` for the followers, and the
@@ -4526,10 +4541,28 @@ fn info_value(
         }
         (2, &[raw_x, raw_y, ..]) => {
             let (mut x, mut y) = (scope.get_int(raw_x), scope.get_int(raw_y));
+            let sub_mode = (header & info_flags::SUB_MODE_MASK) >> 16;
+            // The screen conversions (spec section 6): the
+            // half-tile flag only changes the units of the tile-to-screen
+            // pair, and the screen-point reads ignore it.
+            if let Some(mode) = SubMode::from_code(sub_mode) {
+                return match mode {
+                    SubMode::TileToScreenX | SubMode::TileToScreenY => {
+                        let half = header & info_flags::HALF_UNIT != 0;
+                        let (sx, sy) = sources.screen.tile_to_screen(half, x, y);
+                        Some(if mode == SubMode::TileToScreenX {
+                            sx
+                        } else {
+                            sy
+                        })
+                    }
+                    _ => sources.screen.read_screen_point(mode, x, y),
+                };
+            }
             if header & info_flags::HALF_UNIT != 0 {
                 (x, y) = (x.div_euclid(2), y.div_euclid(2));
             }
-            match (header & info_flags::SUB_MODE_MASK) >> 16 {
+            match sub_mode {
                 0 => Some(map.terrain_tag(x, y)),
                 1 => Some(
                     map.event_at(x, y)
@@ -8022,6 +8055,153 @@ mod tests {
         // The second tile is off the grid: no tile ID, the command skipped.
         assert_eq!(values, [105, 0]);
         assert_eq!(skipped, [1]);
+    }
+
+    /// [`info_map`] resized to a 20 x 15 map of 32 px tiles with the camera
+    /// at (64, 32), as CE 40's conversions see it.
+    fn screen_info_map() -> MapInfo {
+        MapInfo {
+            tile_size: 32,
+            camera: (64, 32),
+            ..info_map()
+        }
+    }
+
+    #[test]
+    fn info_converts_a_screen_point_to_a_tile_with_the_wide_sub_mode_field() {
+        // CE 40's headers `0x982000` / `0x992000` (sub-modes 0x98 / 0x99),
+        // read at the mouse position held in system variables 71 / 72.
+        let mut world = EventWorld {
+            map_info: screen_info_map(),
+            ..EventWorld::default()
+        };
+        world.variables.system.insert(71, 100);
+        world.variables.system.insert(72, 70);
+        let commands = [
+            command(124, &[2_000_000, 9_969_664, 9_000_071, 9_000_072]),
+            command(124, &[2_000_001, 10_035_200, 9_000_071, 9_000_072]),
+            // Half tiles and world pixels, 154 / 155 and 161 / 162.
+            command(
+                124,
+                &[2_000_002, 0x2000 | (0x9a << 16), 9_000_071, 9_000_072],
+            ),
+            command(
+                124,
+                &[2_000_003, 0x2000 | (0x9b << 16), 9_000_071, 9_000_072],
+            ),
+            command(
+                124,
+                &[2_000_004, 0x2000 | (0xa1 << 16), 9_000_071, 9_000_072],
+            ),
+            command(
+                124,
+                &[2_000_005, 0x2000 | (0xa2 << 16), 9_000_071, 9_000_072],
+            ),
+        ];
+        let mut interpreter = EventInterpreter::new();
+        interpreter.start(SCOPE, &commands);
+        interpreter.resume(NONE, &mut world);
+        let values: Vec<i32> = (0..6)
+            .map(|i| world.variables.get_int(SCOPE, 2_000_000 + i))
+            .collect();
+        assert_eq!(values, [5, 3, 10, 6, 164, 102]);
+        assert_eq!(interpreter.take_unsupported(), []);
+    }
+
+    #[test]
+    fn info_converts_a_tile_to_its_screen_centre() {
+        // CE 40's headers `0x162000` / `0x172000` (sub-modes 0x16 / 0x17),
+        // tile units; with `0x20` the arguments are half tiles.
+        let mut world = EventWorld {
+            map_info: screen_info_map(),
+            ..EventWorld::default()
+        };
+        let commands = [
+            command(124, &[2_000_000, 1_449_984, 5, 3]),
+            command(124, &[2_000_001, 1_515_520, 5, 3]),
+            command(124, &[2_000_002, 1_449_984 | 0x20, 10, 6]),
+            command(124, &[2_000_003, 1_515_520 | 0x20, 10, 6]),
+        ];
+        let mut interpreter = EventInterpreter::new();
+        interpreter.start(SCOPE, &commands);
+        interpreter.resume(NONE, &mut world);
+        let values: Vec<i32> = (0..4)
+            .map(|i| world.variables.get_int(SCOPE, 2_000_000 + i))
+            .collect();
+        assert_eq!(values, [112, 80, 104, 72]);
+        assert_eq!(interpreter.take_unsupported(), []);
+    }
+
+    #[test]
+    fn info_conversions_follow_the_map_zoom() {
+        let mut world = EventWorld {
+            map_info: screen_info_map(),
+            ..EventWorld::default()
+        };
+        world.map_zoom.change(160, 120, 200, 0);
+        world.variables.system.insert(71, 64);
+        world.variables.system.insert(72, 40);
+        let commands = [
+            command(124, &[2_000_000, 1_449_984, 5, 3]),
+            command(124, &[2_000_001, 1_515_520, 5, 3]),
+            command(124, &[2_000_002, 9_969_664, 9_000_071, 9_000_072]),
+            command(124, &[2_000_003, 10_035_200, 9_000_071, 9_000_072]),
+        ];
+        let mut interpreter = EventInterpreter::new();
+        interpreter.start(SCOPE, &commands);
+        interpreter.resume(NONE, &mut world);
+        let values: Vec<i32> = (0..4)
+            .map(|i| world.variables.get_int(SCOPE, 2_000_000 + i))
+            .collect();
+        // Tile (5, 3) is centred at screen (64, 40), and that point is in it.
+        assert_eq!(values, [64, 40, 5, 3]);
+    }
+
+    /// Collects every warning logged in this process.
+    struct WarningLog(std::sync::Mutex<Vec<String>>);
+
+    impl log::Log for WarningLog {
+        fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+            metadata.level() <= log::Level::Warn
+        }
+
+        fn log(&self, record: &log::Record<'_>) {
+            if let Ok(mut lines) = self.0.lock() {
+                lines.push(record.args().to_string());
+            }
+        }
+
+        fn flush(&self) {}
+    }
+
+    static WARNINGS: WarningLog = WarningLog(std::sync::Mutex::new(Vec::new()));
+
+    #[test]
+    fn a_skipped_command_logs_a_warning() {
+        // The command 124 form CE 40 used to lose without a trace.
+        log::set_logger(&WARNINGS).ok();
+        log::set_max_level(log::LevelFilter::Warn);
+        let unknown = command(124, &[2_000_000, 0x2000 | (0x1f << 16), 77_001, 77_002]);
+        let (_, skipped) = read_info_on(screen_info_map(), &[unknown], 1);
+        assert_eq!(skipped, [0]);
+        let lines = WARNINGS.0.lock().expect("log lock").clone();
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("unsupported command 124") && line.contains("77001")),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn info_still_skips_a_sub_mode_the_engine_cannot_read() {
+        // Sub-mode 0x1f is outside 0..=30 + 150..=162's modelled set.
+        let (values, skipped) = read_info_on(
+            screen_info_map(),
+            &[command(124, &[2_000_000, 0x2000 | (0x1f << 16), 1, 1])],
+            1,
+        );
+        assert_eq!((values[0], skipped), (0, vec![0]));
     }
 
     #[test]
