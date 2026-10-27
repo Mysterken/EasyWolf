@@ -6,7 +6,7 @@
 //! the `.mps`, the tileset and the save's variables, and compared with the
 //! saved ones. Skipped without `.targets/`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use wolf_core::collision::MapCollision;
@@ -59,6 +59,11 @@ fn slot_saves() -> Vec<(String, PathBuf)> {
                 .components()
                 .any(|part| ENGINE_WRITTEN.iter().any(|name| part.as_os_str() == *name))
         })
+        // `mad_father/Save/AutoSave.sav` is an artifact of the engine's own writer, not a Game.exe save.
+        .filter(|file| {
+            !(file.file_name().is_some_and(|name| name == "AutoSave.sav")
+                && file.to_string_lossy().contains("mad_father"))
+        })
         .filter_map(|file| {
             let game = file
                 .strip_prefix(&root)
@@ -98,11 +103,6 @@ fn load(game: &str, file: &Path) -> Option<Loaded> {
         .with_encoding(encoding)
         .native_stream()
         .ok()?;
-    // The option bits of a `0x7D` character and its
-    // are not mapped from the page's, so a rebuilt record differs from the saved one in those runs.
-    if base.layout == StateLayout::MadFather {
-        return None;
-    }
     let mut data = SaveData::from_bytes(&bytes, encoding)?;
     let map = AssetLoader::load_map_by_id(&*files, data.map_id)?;
     let tilesets = WolfTileSetData::from_bytes(
@@ -173,6 +173,50 @@ fn with_patterns_of(mut stream: NativeStream, from: &NativeStream) -> NativeStre
     stream
 }
 
+/// The events of a mid-game save that a static rebuild can give back: `None` for a layout whose
+/// saves are all compared whole, else the ids of the events with a page shown, not erased (as the
+/// save has it) and at rest. The others hold run-time state (a route under way, an erased event, the traces of a page
+/// no longer shown) that no map file and variables give back.
+fn comparable_events(loaded: &Loaded) -> Option<BTreeSet<i32>> {
+    if loaded.base.layout != StateLayout::MadFather {
+        return None;
+    }
+    Some(
+        loaded
+            .data
+            .events
+            .iter()
+            .filter(|e| {
+                e.live.as_ref().is_some_and(|l| l.page.is_some())
+                    && loaded.base.map.events.iter().any(|m| {
+                        // The erased flag is the saved one: the live values here
+                        // are the map file's.
+                        m.character.id == e.id
+                            && m.character.raw_c0_ba.bytes.get(4) == Some(&0)
+                            && m.character.at_rest()
+                    })
+            })
+            .map(|e| e.id)
+            .collect(),
+    )
+}
+
+/// `differences` without the events outside `comparable`, when there is a set of them.
+fn scoped(differences: Vec<String>, comparable: Option<&BTreeSet<i32>>) -> Vec<String> {
+    let Some(ids) = comparable else {
+        return differences;
+    };
+    differences
+        .into_iter()
+        .filter(|name| {
+            name.strip_prefix("event ")
+                .and_then(|rest| rest.split(':').next())
+                .and_then(|id| id.parse::<i32>().ok())
+                .is_none_or(|id| ids.contains(&id))
+        })
+        .collect()
+}
+
 /// The of each map event, by event id.
 fn a4_of(stream: &NativeStream) -> BTreeMap<i32, i16> {
     stream
@@ -221,9 +265,12 @@ fn the_map_record_rebuilt_from_the_map_file_matches_the_saved_one_but_for_the_pa
             .or_default()
             .extend(&notes.without_page);
         assert_eq!(
-            loaded
-                .base
-                .differences(&with_patterns_of(rebuilt, &loaded.base)),
+            scoped(
+                loaded
+                    .base
+                    .differences(&with_patterns_of(rebuilt, &loaded.base)),
+                comparable_events(&loaded).as_ref()
+            ),
             Vec::<String>::new(),
             "{}: fields of the rebuilt map record that differ from the saved one",
             loaded.name
@@ -267,9 +314,8 @@ fn a_base_on_another_map_leaves_only_the_guessed_a4_of_custom_routes() {
             .expect("the save's map can be rebuilt");
         assert_eq!(elsewhere.map.id, loaded.base.map.id);
         let rebuilt = with_patterns_of(elsewhere, &loaded.base);
-        let other: Vec<_> = loaded
-            .base
-            .differences(&rebuilt)
+        let comparable = comparable_events(&loaded);
+        let other: Vec<_> = scoped(loaded.base.differences(&rebuilt), comparable.as_ref())
             .into_iter()
             .filter(|name| !name.ends_with("+0x5c +0x5e +0x62 +0x60 +0xa4 +0xa6 +0xaa +0xab +0xac"))
             .collect();
@@ -305,6 +351,11 @@ fn a_base_on_another_map_leaves_only_the_guessed_a4_of_custom_routes() {
             s.map
                 .events
                 .iter()
+                .filter(|e| {
+                    comparable
+                        .as_ref()
+                        .is_none_or(|ids| ids.contains(&e.character.id))
+                })
                 .map(|e| {
                     let mut bytes = e.character.raw_counters.bytes.clone();
                     bytes[8..10].fill(0);

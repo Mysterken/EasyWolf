@@ -242,7 +242,14 @@ impl CharacterBuild<'_> {
 
         let mut pattern_bytes = Vec::new();
         pattern_bytes.extend(pattern.to_le_bytes());
-        pattern_bytes.extend([0, if page.is_some() { 0 } else { no_page::MARK_57 }]);
+        // a `0x7D` page gives it the pass-through bit; a character with no page
+        // keeps the mark of the later builds.
+        let b51 = match (page.is_some(), mad_father) {
+            (true, true) => (options >> 3) & 1,
+            (true, false) => 0,
+            (false, _) => no_page::MARK_57,
+        };
+        pattern_bytes.extend([0, b51]);
 
         let mut route = Vec::new();
         route.extend(settings);
@@ -280,12 +287,35 @@ impl CharacterBuild<'_> {
         counters.extend(animation.to_le_bytes());
         counters.extend(a4.to_le_bytes());
         counters.extend([0; 2]);
-        // option bits 2 (fixed direction, seen in three
-        // events), 3 and 4 (pass-through, above characters: no event of the
-        // corpus has them).
-        counters.extend((2..=4).map(|bit| (options >> bit) & 1));
+        if mad_father {
+            //fixed direction (bit 2), above characters (bit 4), zero; the
+            // pass-through bit went to its field.
+            let fixed_direction = if page.is_some() {
+                (options >> 2) & 1
+            } else {
+                0
+            };
+            let above_characters = if page.is_some() {
+                (options >> 4) & 1
+            } else {
+                0
+            };
+            counters.extend([fixed_direction, above_characters, 0]);
+        } else {
+            // option bits 2 (fixed direction, seen in three
+            // events), 3 and 4 (pass-through, above characters: no event of the
+            // corpus has them).
+            counters.extend((2..=4).map(|bit| (options >> bit) & 1));
+        }
 
-        let flags = if page.is_some() {
+        let flags = if mad_father {
+            //walk animation (bit 1), idle animation (bit 0).
+            if page.is_some() {
+                [(options >> 1) & 1, options & 1]
+            } else {
+                [1, 0]
+            }
+        } else if page.is_some() {
             [options & 1, (options >> 1) & 1]
         } else {
             no_page::A8_FLAGS
