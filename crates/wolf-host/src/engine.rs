@@ -268,6 +268,8 @@ struct GameStart {
     map_id: Option<u32>,
     at: (i32, i32),
     system_info: SystemInfo,
+    /// The game's title, which a save's header must carry to be loaded.
+    title: String,
 }
 
 impl EngineHost {
@@ -341,6 +343,7 @@ impl EngineHost {
                 map_id: loaded.map_id,
                 at: loaded.player_start,
                 system_info: loaded.system_info,
+                title: loaded.title.clone(),
             },
             game_fonts: FontLibrary::new(),
             system_fonts: None,
@@ -1010,6 +1013,7 @@ impl EngineHost {
         Saves::new(files)
             .with_encoding(self.events.world.text_encoding)
             .with_native_magic(self.start.system_info.native_save_magic)
+            .with_title(&self.start.title)
     }
 
     /// Installs the game folder (the parent of `Data`; event paths read
