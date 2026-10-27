@@ -5,10 +5,11 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
-use wolf_parsers::MovementRoute;
 use wolf_parsers::map::{WolfEventPage, WolfMapEvent, page_options};
 
-use crate::actor::{CharacterSettings, EventActor, RouteContext, RouteHost, RouteTarget};
+use crate::actor::{
+    CharacterSettings, EventActor, MoveRoute, RouteContext, RouteHost, RouteTarget,
+};
 use crate::audio::{SE_LIST_TYPE, SoundEffect, list_entry};
 use crate::character_effect::CharacterChange;
 use crate::collision::{CollisionWorld, MapCollision, Occupant, UnitOccupants, WithOccupants};
@@ -36,7 +37,9 @@ use crate::system_info::{
     NO_CHOICE_CURSOR, SYSTEM_CHOICE_CURSOR, SYSTEM_MESSAGE_SHOWING, SYSTEM_MOUSE_X, SYSTEM_MOUSE_Y,
     SYSTEM_SCREEN_HEIGHT, SYSTEM_SCREEN_WIDTH,
 };
-use crate::variables::{Comparison, EventScope, HeroFields, HeroWrite, VariableStore};
+use crate::variables::{
+    CommonSelves, Comparison, EventScope, HeroFields, HeroWrite, VarRef, VariableStore,
+};
 
 /// `trigger_type` of events started by the confirm button.
 pub const TRIGGER_ACTION_KEY: u8 = 0;
@@ -1361,7 +1364,7 @@ impl EventRunner {
         events: &[WolfMapEvent],
         map: &MapCollision<'_>,
         autonomous: bool,
-        start: Option<MovementRoute>,
+        start: Option<MoveRoute>,
     ) {
         let page = events.get(index).and_then(|event| self.active_page(event));
         // A forced route belongs to the character, not to its page:
@@ -1413,7 +1416,7 @@ impl EventRunner {
         map: &MapCollision<'_>,
         world: &C,
         autonomous: bool,
-        start: Option<MovementRoute>,
+        start: Option<MoveRoute>,
     ) {
         let context = RouteContext {
             map,
@@ -1429,7 +1432,12 @@ impl EventRunner {
         };
         let mut host = RouteWorld::new(&mut self.world, &mut self.route_sounds, scope);
         match (start, page) {
-            (Some(route), _) => self.actors[index].start_forced_route(route, &context, &mut host),
+            (Some(request), _) => self.actors[index].start_forced_route(
+                request.route,
+                request.common_event,
+                &context,
+                &mut host,
+            ),
             (None, Some(page)) => self.actors[index].tick(page, &context, &mut host, autonomous),
             (None, None) => self.actors[index].tick_forced(&context, &mut host),
         }
@@ -1461,12 +1469,12 @@ impl EventRunner {
     ) {
         for request in std::mem::take(&mut self.world.move_routes) {
             match request.target {
-                RouteTarget::Hero => self.step_hero(player, events, map, Some(request.route)),
+                RouteTarget::Hero => self.step_hero(player, events, map, Some(request)),
                 RouteTarget::Event(id) => {
                     if let Some(index) = events.iter().position(|event| event.id == id)
                         && index < self.actors.len()
                     {
-                        self.move_actor(index, player, events, map, false, Some(request.route));
+                        self.move_actor(index, player, events, map, false, Some(request));
                     }
                 }
             }
@@ -1618,7 +1626,7 @@ impl EventRunner {
         player: &mut Player,
         events: &[WolfMapEvent],
         map: &MapCollision<'_>,
-        start: Option<MovementRoute>,
+        start: Option<MoveRoute>,
     ) {
         if self.step_unit == StepUnit::Half {
             let occupants = self.unit_occupants(events, None, None);
@@ -1645,7 +1653,7 @@ impl EventRunner {
         player: &mut Player,
         map: &MapCollision<'_>,
         world: &C,
-        start: Option<MovementRoute>,
+        start: Option<MoveRoute>,
     ) {
         let context = RouteContext {
             map,
@@ -1662,7 +1670,12 @@ impl EventRunner {
         );
         std::mem::swap(&mut self.hero.body, player);
         match start {
-            Some(route) => self.hero.start_forced_route(route, &context, &mut host),
+            Some(request) => self.hero.start_forced_route(
+                request.route,
+                request.common_event,
+                &context,
+                &mut host,
+            ),
             None => self.hero.tick_hero(&context, &mut host),
         }
         std::mem::swap(&mut self.hero.body, player);
@@ -1758,11 +1771,14 @@ impl EventRunner {
 }
 
 /// A character's [`RouteHost`] in the runner's world: variables resolve
-/// for `scope` (a map event's self variables are its own), random values
+/// for `scope` (a map event's self variables are its own) and, for a route a
+/// common event issued, its common self variables ([`MoveRoute::common_event`]),
+/// random values
 /// come from the world's source, sprites from the system database, and
 /// sound effects go to the runner's queue.
 struct RouteWorld<'a> {
     variables: &'a mut VariableStore,
+    common_selves: &'a CommonSelves,
     random: &'a mut SeededRandom,
     databases: &'a Databases,
     sounds: &'a mut Vec<SoundEffect>,
@@ -1773,6 +1789,7 @@ impl<'a> RouteWorld<'a> {
     fn new(world: &'a mut EventWorld, sounds: &'a mut Vec<SoundEffect>, scope: EventScope) -> Self {
         Self {
             variables: &mut world.variables,
+            common_selves: &world.common_selves,
             random: &mut world.random,
             databases: &world.databases,
             sounds,
@@ -1791,6 +1808,15 @@ impl RouteHost for RouteWorld<'_> {
 
     fn value(&self, raw: i32) -> i32 {
         self.variables.get_int(self.scope, raw)
+    }
+
+    /// Common self variables are the issuing common event's own;
+    /// [`VariableStore::get_int`] has none and reads them as 0.
+    fn value_in(&self, raw: i32, common_event: Option<u32>) -> i32 {
+        match (VarRef::decode(raw), common_event) {
+            (VarRef::CommonSelf(n), Some(id)) => self.common_selves.get(id).map_or(0, |c| c.int(n)),
+            _ => self.value(raw),
+        }
     }
 
     fn set_value(&mut self, raw: i32, value: i32) {
@@ -3636,6 +3662,34 @@ mod tests {
         hold_for(&mut runner, &mut player, left, &[], &world, 2);
         assert!(!runner.is_busy() && player.is_moving);
         assert_eq!(v(&runner, 0), 11);
+    }
+
+    #[test]
+    fn a_hero_route_reads_the_common_selves_of_the_common_event_that_issued_it() {
+        // CE 40's shape: a parallel common event steps the hero with
+        // `54 [CSelf54, CSelf55]`. The route runs later, in the hero's own
+        // scope, yet its variables follow the common event: read raw they
+        // pointed far right, read as 0 up and left; here they say (4, 8),
+        // straight down from the hero.
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let step = triggered_common_event(
+            5,
+            0x23,
+            2_000_000,
+            0,
+            vec![move_route(-2, ROUTE_SKIP, &[(54, &[1_600_054, 1_600_055])])],
+        );
+        let mut runner = runner_with(&[step]);
+        runner.world.common_selves.get_mut(5).set_int(54, 4);
+        runner.world.common_selves.get_mut(5).set_int(55, 8);
+        // Another common event's variables are not the ones read.
+        runner.world.common_selves.get_mut(6).set_int(54, 0);
+        runner.world.common_selves.get_mut(6).set_int(55, 0);
+        let mut player = Player::new(4, 4);
+        hold_for(&mut runner, &mut player, held(None, false), &[], &world, 40);
+        assert_eq!(player.tile_x, 4, "never sideways");
+        assert!(player.tile_y > 4, "down, not up: y = {}", player.tile_y);
     }
 
     #[test]

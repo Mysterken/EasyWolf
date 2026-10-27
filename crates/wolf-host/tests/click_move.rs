@@ -50,13 +50,21 @@ fn cself(host: &EngineHost, n: usize) -> i32 {
         .map_or(0, |event| event.int(n))
 }
 
+/// The pirate's event on `SampleMapA`, which makes the call in the sample.
+const PIRATE: u32 = 24;
+
 /// The click-move on, with the hero on tile `(13, 18)` of `SampleMapA` (open ground).
 fn switched_on() -> Option<EngineHost> {
+    switched_on_from(NO_MAP_EVENT)
+}
+
+/// [`switched_on`] with the call made from map event `event_id`'s scope.
+fn switched_on_from(event_id: u32) -> Option<EngineHost> {
     let mut host = sample()?;
     host.transfer(MAP, 13, 18).expect("SampleMapA");
     let scope = EventScope {
         map_id: MAP,
-        event_id: NO_MAP_EVENT,
+        event_id,
     };
     host.events.interpreter.start(scope, &[switch_on()]);
     for _ in 0..10 {
@@ -157,6 +165,101 @@ fn the_hero_walks_to_the_clicked_tile() {
         }
     }
     assert_eq!(hero_tile(&host), (18, 20));
+}
+
+/// Clicks tile `target` and runs up to 900 frames; whether the hero stood still on it by then.
+fn walks_to(host: &mut EngineHost, target: (i32, i32)) -> bool {
+    click_on_tile(host, target);
+    for _ in 0..900 {
+        host.step();
+        if hero_tile(host) == target && !host.player.is_moving {
+            return true;
+        }
+    }
+    false
+}
+
+/// Targets off the diagonal from the hero's tile (13, 18): CE 40 steps the hero with
+/// `201 [-2]` and `54 [CSelf54, CSelf55]`, and a route that reads those two raw walks a diagonal
+/// toward the bottom right, which is the only way (18, 20) was ever reached. The old
+/// `the_hero_walks_to_the_clicked_tile` target lay on that diagonal.
+const REACHABLE: [(i32, i32); 7] = [
+    (5, 8),
+    (3, 18),
+    (25, 12),
+    (3, 25),
+    (13, 25),
+    (13, 10),
+    (30, 20),
+];
+
+#[test]
+fn the_hero_walks_to_each_clicked_tile_not_down_the_diagonal() {
+    for target in REACHABLE {
+        let Some(mut host) = switched_on() else {
+            return;
+        };
+        assert!(
+            walks_to(&mut host, target),
+            "{target:?}: the hero ended on {:?}",
+            hero_tile(&host)
+        );
+    }
+}
+
+#[test]
+fn the_hero_walks_to_the_clicked_tile_whichever_scope_switched_it_on() {
+    for event_id in [PIRATE, NO_MAP_EVENT] {
+        for target in [(5, 8), (13, 25)] {
+            let Some(mut host) = switched_on_from(event_id) else {
+                return;
+            };
+            assert!(
+                walks_to(&mut host, target),
+                "from event {event_id}, {target:?}: the hero ended on {:?}",
+                hero_tile(&host)
+            );
+        }
+    }
+}
+
+/// Map event 11 stands on (20, 18) and is solid: the way there ends beside it, and CE 40 gives up
+/// when the last step is refused.
+#[test]
+fn a_click_on_a_solid_character_ends_beside_it() {
+    let Some(mut host) = switched_on() else {
+        return;
+    };
+    assert!(!walks_to(&mut host, (20, 18)));
+    assert_eq!(hero_tile(&host), (19, 18));
+    assert_eq!(cself(&host, 36), 0, "the move is dropped");
+}
+
+#[test]
+fn the_witch_does_not_attract_the_hero() {
+    let Some(mut host) = switched_on() else {
+        return;
+    };
+    // The 合成音声魔法使い (event 23) stands on (23, 25).
+    click_on_tile(&mut host, (5, 8));
+    for _ in 0..900 {
+        host.step();
+        assert_ne!(hero_tile(&host), (23, 24), "next to the witch");
+    }
+}
+
+#[test]
+fn a_click_with_no_way_there_walks_nowhere() {
+    let Some(mut host) = switched_on() else {
+        return;
+    };
+    // (30, 5) has no path from (13, 18): CSelf36 stays 0.
+    click_on_tile(&mut host, (30, 5));
+    for _ in 0..300 {
+        host.step();
+    }
+    assert_eq!(cself(&host, 36), 0, "no move is pending");
+    assert_eq!(hero_tile(&host), (13, 18), "the hero stays");
 }
 
 #[test]
