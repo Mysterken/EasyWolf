@@ -1,5 +1,10 @@
-//! Auto Move pathfinding for route commands: the first step of a shortest
-//! path over tile edges the world lets a character cross.
+//! The 2.24 Auto Move search: the first step of a shortest path over tile
+//! edges the world lets a character cross.
+//!
+//! The engine no longer walks Auto Move with it: 3.733 plans with the one
+//! shared search ([`crate::find_path`]) and follows the plan
+//! ([`crate::character_path`]). Only the `explore_game` example still
+//! steps with this one.
 
 use std::collections::{HashMap, VecDeque};
 

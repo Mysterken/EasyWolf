@@ -4,6 +4,7 @@ pub mod actor;
 pub mod animation;
 pub mod audio;
 pub mod character_effect;
+mod character_path;
 pub mod collision;
 pub mod common_event;
 pub mod contact;
