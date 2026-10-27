@@ -1764,6 +1764,7 @@ impl EventInterpreter {
                             move_routes.push(MoveRoute {
                                 target,
                                 route: route.clone(),
+                                common_event: frame.common_event,
                             });
                         }
                         // The original returns 1: the event goes on, held at

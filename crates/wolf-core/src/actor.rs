@@ -74,6 +74,13 @@ pub enum RouteTarget {
 pub struct MoveRoute {
     pub target: RouteTarget,
     pub route: MovementRoute,
+    /// The common event whose command 201 gave it, if one did. The route
+    /// keeps running after that command, in the character's own scope, but
+    /// its variable arguments follow the common event's data: Common Event
+    /// 40 hands the hero `54 [CSelf54, CSelf55]` and expects the tile its
+    /// own state machine holds. Game.exe's scope for route variables is not
+    /// confirmed; this follows CE 40's data.
+    pub common_event: Option<u32>,
 }
 
 /// A forced route and the index of its next command.
@@ -81,6 +88,8 @@ pub struct MoveRoute {
 struct ForcedRoute {
     route: MovementRoute,
     index: usize,
+    /// [`MoveRoute::common_event`].
+    common_event: Option<u32>,
 }
 
 /// Route command IDs (the editor's table order).
@@ -240,6 +249,14 @@ pub trait RouteHost {
     /// The value of `raw`: itself below 1,000,000, else the variable it
     /// refers to.
     fn value(&self, raw: i32) -> i32;
+    /// [`Self::value`] for a route that a command of common event
+    /// `common_event` issued ([`MoveRoute::common_event`]): references to
+    /// that event's self variables read its own. Hosts with no common event
+    /// data read as [`Self::value`].
+    fn value_in(&self, raw: i32, common_event: Option<u32>) -> i32 {
+        let _ = common_event;
+        self.value(raw)
+    }
     /// Writes `value` to the variable `raw` refers to.
     fn set_value(&mut self, raw: i32, value: i32);
     /// Plays row `row` of the SE list ((2, row, …)`).
@@ -412,7 +429,17 @@ impl EventActor {
     /// replacing any forced route running. The page's route stays where it
     /// is. The facing saved at the event's start is forgotten.
     pub fn force_route(&mut self, route: MovementRoute) {
-        self.forced = Some(ForcedRoute { route, index: 0 });
+        self.force_route_from(route, None);
+    }
+
+    /// [`Self::force_route`] for a route a command of common event
+    /// `common_event` issued ([`MoveRoute::common_event`]).
+    fn force_route_from(&mut self, route: MovementRoute, common_event: Option<u32>) {
+        self.forced = Some(ForcedRoute {
+            route,
+            index: 0,
+            common_event,
+        });
         self.wait = 0;
         self.saved_facing = None;
     }
@@ -426,10 +453,11 @@ impl EventActor {
     pub fn start_forced_route<C: CollisionWorld>(
         &mut self,
         route: MovementRoute,
+        common_event: Option<u32>,
         context: &RouteContext<'_, C>,
         host: &mut impl RouteHost,
     ) {
-        self.force_route(route);
+        self.force_route_from(route, common_event);
         if self.at_rest() {
             self.run_forced(context, host);
         }
@@ -917,6 +945,7 @@ impl EventActor {
         let end = self.follow(
             &forced.route.commands,
             flags,
+            forced.common_event,
             &mut forced.index,
             context,
             host,
@@ -938,8 +967,14 @@ impl EventActor {
             return;
         }
         let mut index = self.route_index;
-        if self.follow(&page.route, page.route_flags, &mut index, context, host)
-            && page.route_flags & ROUTE_REPEAT == 0
+        if self.follow(
+            &page.route,
+            page.route_flags,
+            None,
+            &mut index,
+            context,
+            host,
+        ) && page.route_flags & ROUTE_REPEAT == 0
         {
             self.finished = true;
         }
@@ -1081,6 +1116,7 @@ impl EventActor {
         &mut self,
         commands: &[RouteCommand],
         flags: u8,
+        common_event: Option<u32>,
         index: &mut usize,
         context: &RouteContext<'_, C>,
         host: &mut impl RouteHost,
@@ -1094,7 +1130,7 @@ impl EventActor {
                 }
                 return true;
             };
-            let outcome = self.run(command, flags, context, host);
+            let outcome = self.run(command, flags, common_event, context, host);
             if outcome != Outcome::Retry {
                 *index += 1;
             }
@@ -1109,10 +1145,15 @@ impl EventActor {
         &mut self,
         command: &RouteCommand,
         flags: u8,
+        common_event: Option<u32>,
         context: &RouteContext<'_, C>,
         host: &mut impl RouteHost,
     ) -> Outcome {
         let arg = |i: usize| command.args.get(i).copied().unwrap_or(0);
+        // An argument that is a value: a variable reference is read for the
+        // common event that issued the route, at each try. The destination
+        // operand of commands 28 / 55 stays `arg(0)`.
+        let value = |host: &dyn RouteHost, i: usize| host.value_in(arg(i), common_event);
         let here = (self.body.tile_x, self.body.tile_y);
         let skip = flags & ROUTE_SKIP != 0;
         // The movement commands' end: done with "Skip", or
@@ -1156,7 +1197,7 @@ impl EventActor {
             }
             route::STEP_FORWARD => done(self.step(self.body.facing, flags, context)),
             route::JUMP => {
-                let (dx, dy) = (host.value(arg(0)), host.value(arg(1)));
+                let (dx, dy) = (value(&*host, 0), value(&*host, 1));
                 let units = (
                     dx.wrapping_mul(self.step_units),
                     dy.wrapping_mul(self.step_units),
@@ -1165,7 +1206,7 @@ impl EventActor {
                 moved(self.jump(units, landing, context))
             }
             route::JUMP_TO_POSITION => {
-                let (x, y) = (host.value(arg(0)), host.value(arg(1)));
+                let (x, y) = (value(&*host, 0), value(&*host, 1));
                 let at = self.position();
                 let units = (
                     x.wrapping_mul(UNITS_PER_TILE).wrapping_sub(at.x),
@@ -1209,24 +1250,24 @@ impl EventActor {
                 Outcome::Done
             }
             route::SET_VARIABLE => {
-                host.set_value(arg(0), host.value(arg(1)));
+                host.set_value(arg(0), value(&*host, 1));
                 Outcome::Next
             }
             route::ADD_VARIABLE => {
-                let sum = host.value(arg(1)).wrapping_add(host.value(arg(0)));
+                let sum = value(&*host, 1).wrapping_add(value(&*host, 0));
                 host.set_value(arg(0), sum);
                 Outcome::Next
             }
             route::SET_MOVE_SPEED => {
-                self.move_speed = level(arg(0));
+                self.move_speed = level(value(&*host, 0));
                 Outcome::Next
             }
             route::SET_MOVE_FREQUENCY => {
-                self.move_frequency = level(arg(0));
+                self.move_frequency = level(value(&*host, 0));
                 Outcome::Next
             }
             route::SET_ANIMATION_FREQUENCY => {
-                self.animation_frequency = level(arg(0));
+                self.animation_frequency = level(value(&*host, 0));
                 self.body.animation_frequency = self.animation_frequency;
                 Outcome::Next
             }
@@ -1250,22 +1291,22 @@ impl EventActor {
                 Outcome::Next
             }
             route::SET_SPRITE => {
-                if let Some(file) = host.character_sprite(host.value(arg(0))) {
+                if let Some(file) = host.character_sprite(value(&*host, 0)) {
                     self.sprite = Some(file);
                 }
                 Outcome::Next
             }
             route::SET_OPACITY => {
-                let value = host.value(arg(0)).clamp(0, i32::from(u8::MAX));
-                self.opacity = u8::try_from(value).unwrap_or(OPAQUE);
+                let opacity = value(&*host, 0).clamp(0, i32::from(u8::MAX));
+                self.opacity = u8::try_from(opacity).unwrap_or(OPAQUE);
                 Outcome::Next
             }
             route::PLAY_SOUND => {
-                host.play_sound(host.value(arg(0)));
+                host.play_sound(value(&*host, 0));
                 Outcome::Next
             }
             route::WAIT => {
-                self.wait = u32::try_from(host.value(arg(0))).unwrap_or(0);
+                self.wait = u32::try_from(value(&*host, 0)).unwrap_or(0);
                 Outcome::Next
             }
             route::HALF_TILE_STEPS => {
@@ -1285,15 +1326,24 @@ impl EventActor {
                 Outcome::Next
             }
             route::SET_HEIGHT => {
-                self.height = host.value(arg(0));
+                self.height = value(&*host, 0);
                 Outcome::Next
             }
-            route::APPROACH_POSITION => match toward(here, (arg(0), arg(1))) {
-                Some(direction) => done(self.step(direction, flags, context)),
-                None => Outcome::Done,
-            },
+            route::APPROACH_POSITION => {
+                // Compared in position units, not tiles: with half-tile
+                // steps the tile changes a unit before its centre, and CE 40
+                // reissues the step until the hero stands on the centre.
+                // Game.exe's own comparison is not confirmed; this follows CE
+                // 40's data. With whole-tile steps it is the tile's.
+                let goal = HalfPoint::of_tile(value(&*host, 0), value(&*host, 1));
+                let at = self.position();
+                match toward((at.x, at.y), (goal.x, goal.y)) {
+                    Some(direction) => done(self.step(direction, flags, context)),
+                    None => Outcome::Done,
+                }
+            }
             route::AUTO_MOVE_POSITION => {
-                let goal = (arg(0), arg(1));
+                let goal = (value(&*host, 0), value(&*host, 1));
                 if here == goal && self.body.half == (0, 0) {
                     return Outcome::Done;
                 }
@@ -2055,7 +2105,12 @@ mod tests {
         let tiles = MapCollision::new(&m, &t);
         let context = context(&tiles, (4, 6));
         let mut hero = resting_hero();
-        hero.start_forced_route(forced(ROUTE_SKIP, next_only()), &context, &mut DetachedHost);
+        hero.start_forced_route(
+            forced(ROUTE_SKIP, next_only()),
+            None,
+            &context,
+            &mut DetachedHost,
+        );
         assert!(!hero.has_forced_route());
         assert_eq!(hero.move_speed, 5, "the commands did run");
     }
@@ -2067,7 +2122,12 @@ mod tests {
         let context = context(&tiles, (4, 6));
         let mut hero = resting_hero();
         let flags = ROUTE_SKIP | ROUTE_REPEAT;
-        hero.start_forced_route(forced(flags, next_only()), &context, &mut DetachedHost);
+        hero.start_forced_route(
+            forced(flags, next_only()),
+            None,
+            &context,
+            &mut DetachedHost,
+        );
         assert!(hero.has_forced_route());
         assert_eq!(hero.move_speed, 5);
     }
@@ -2079,7 +2139,7 @@ mod tests {
         let context = context(&tiles, (4, 6));
         let mut hero = resting_hero();
         let flags = ROUTE_SKIP | ROUTE_REPEAT;
-        hero.start_forced_route(forced(flags, Vec::new()), &context, &mut DetachedHost);
+        hero.start_forced_route(forced(flags, Vec::new()), None, &context, &mut DetachedHost);
         assert!(!hero.has_forced_route());
     }
 
@@ -2109,7 +2169,12 @@ mod tests {
         let mut commands = next_only();
         commands.push(cmd(2, &[]));
         commands.push(cmd(29, &[4]));
-        hero.start_forced_route(forced(ROUTE_SKIP, commands), &context, &mut DetachedHost);
+        hero.start_forced_route(
+            forced(ROUTE_SKIP, commands),
+            None,
+            &context,
+            &mut DetachedHost,
+        );
         assert!(hero.body.is_moving, "the pass issued the first step");
         assert!(hero.has_forced_route());
         assert_eq!(hero.move_speed, 5, "the command after the step has not run");
@@ -2132,12 +2197,13 @@ mod tests {
         let mut hero = resting_hero();
         hero.start_forced_route(
             forced(ROUTE_SKIP, vec![cmd(2, &[])]),
+            None,
             &context,
             &mut DetachedHost,
         );
         assert!(hero.body.is_moving);
         let route = forced(ROUTE_SKIP, next_only());
-        hero.start_forced_route(route, &context, &mut DetachedHost);
+        hero.start_forced_route(route, None, &context, &mut DetachedHost);
         assert!(hero.has_forced_route());
         assert_eq!(hero.move_speed, 3, "nothing consumed while stepping");
         for _ in 0..40 {
@@ -2180,6 +2246,168 @@ mod tests {
             (2, Direction::Up),
             "the page's route goes on where it was"
         );
+    }
+
+    /// A host that reads the variables of the common event a route was issued
+    /// by: common self 54 / 55 of event 40 hold the tile `(6, 2)`, of any
+    /// other event (or none) a tile elsewhere.
+    struct CommonSelfHost;
+
+    impl RouteHost for CommonSelfHost {
+        fn random(&mut self) -> u32 {
+            0
+        }
+
+        fn value(&self, raw: i32) -> i32 {
+            self.value_in(raw, None)
+        }
+
+        fn value_in(&self, raw: i32, common_event: Option<u32>) -> i32 {
+            match (raw, common_event) {
+                (..=999_999, _) => raw,
+                (1_600_054, Some(40)) => 6,
+                (1_600_055, Some(40)) => 2,
+                (1_600_054, _) => 0,
+                (1_600_055, _) => 8,
+                _ => 0,
+            }
+        }
+
+        fn set_value(&mut self, _raw: i32, _value: i32) {}
+
+        fn play_sound(&mut self, _row: i32) {}
+
+        fn character_sprite(&self, _row: i32) -> Option<String> {
+            None
+        }
+    }
+
+    #[test]
+    fn approach_position_steps_toward_the_tile_its_variables_hold() {
+        // CE 40 steps the hero with `54 [CSelf54, CSelf55]`: the arguments
+        // are variable references, not tiles. Read raw, they pointed at a
+        // tile far down and right of the map, and the hero walked a diagonal.
+        let (m, t) = floor();
+        let tiles = MapCollision::new(&m, &t);
+        let context = context(&tiles, (8, 8));
+        let mut host = TestHost::default();
+        host.vars.insert(1_600_054, 1);
+        host.vars.insert(1_600_055, 8);
+        let mut hero = EventActor::hero();
+        hero.body.warp(1, 2);
+        hero.force_route(forced(
+            ROUTE_SKIP,
+            vec![cmd(route::APPROACH_POSITION, &[1_600_054, 1_600_055])],
+        ));
+        hero.tick_hero(&context, &mut host);
+        assert_eq!(
+            (hero.body.target_x, hero.body.target_y),
+            (1, 3),
+            "straight down, toward (1, 8); the raw arguments pointed right"
+        );
+    }
+
+    #[test]
+    fn approach_position_goes_on_until_the_tile_centre_in_half_tile_steps() {
+        // CE 40 reissues the step until the hero's position (in half tiles)
+        // is twice the tile it approaches. A half-tile step to the left or
+        // up changes the hero's tile one unit before the centre: stopping
+        // there leaves it half a tile short.
+        let (m, t) = floor();
+        let tiles = MapCollision::new(&m, &t);
+        let context = context(&tiles, (8, 8));
+        let mut host = TestHost::default();
+        host.vars.insert(1_600_054, 2);
+        host.vars.insert(1_600_055, 3);
+        let mut hero = EventActor::hero();
+        hero.body.warp(3, 4);
+        hero.body.step_units = Some(1);
+        for _ in 0..60 {
+            if !hero.has_forced_route() {
+                hero.start_forced_route(
+                    forced(
+                        ROUTE_SKIP,
+                        vec![cmd(route::APPROACH_POSITION, &[1_600_054, 1_600_055])],
+                    ),
+                    None,
+                    &context,
+                    &mut host,
+                );
+            }
+            hero.tick_hero(&context, &mut host);
+        }
+        assert_eq!(hero.position(), HalfPoint::of_tile(2, 3));
+    }
+
+    #[test]
+    fn speed_and_frequency_commands_read_their_variable_arguments() {
+        let (m, t) = floor();
+        let tiles = MapCollision::new(&m, &t);
+        let context = context(&tiles, (8, 8));
+        let mut host = TestHost::default();
+        host.vars.insert(1_600_054, 5);
+        let mut hero = EventActor::hero();
+        let route = forced(
+            ROUTE_SKIP,
+            vec![
+                cmd(route::SET_MOVE_SPEED, &[1_600_054]),
+                cmd(route::SET_MOVE_FREQUENCY, &[1_600_054]),
+                cmd(route::SET_ANIMATION_FREQUENCY, &[1_600_054]),
+            ],
+        );
+        hero.start_forced_route(route, None, &context, &mut host);
+        assert_eq!(
+            (
+                hero.move_speed,
+                hero.move_frequency,
+                hero.animation_frequency
+            ),
+            (5, 5, 5)
+        );
+    }
+
+    #[test]
+    fn auto_move_to_position_walks_to_the_tile_its_variables_hold() {
+        let (m, t) = floor();
+        let tiles = MapCollision::new(&m, &t);
+        let context = context(&tiles, (8, 8));
+        let mut host = TestHost::default();
+        host.vars.insert(1_600_054, 1);
+        host.vars.insert(1_600_055, 8);
+        let mut hero = EventActor::hero();
+        hero.body.warp(1, 2);
+        hero.force_route(forced(
+            ROUTE_SKIP,
+            vec![cmd(route::AUTO_MOVE_POSITION, &[1_600_054, 1_600_055])],
+        ));
+        for _ in 0..120 {
+            hero.tick_hero(&context, &mut host);
+        }
+        assert_eq!((hero.body.tile_x, hero.body.tile_y), (1, 8));
+    }
+
+    #[test]
+    fn a_forced_route_reads_variables_as_the_common_event_that_issued_it() {
+        let (m, t) = floor();
+        let tiles = MapCollision::new(&m, &t);
+        let context = context(&tiles, (8, 8));
+        let walk = |origin: Option<u32>| {
+            let mut hero = EventActor::hero();
+            hero.body.warp(1, 2);
+            hero.start_forced_route(
+                forced(
+                    ROUTE_SKIP,
+                    vec![cmd(route::APPROACH_POSITION, &[1_600_054, 1_600_055])],
+                ),
+                origin,
+                &context,
+                &mut CommonSelfHost,
+            );
+            (hero.body.target_x, hero.body.target_y)
+        };
+        assert_eq!(walk(Some(40)), (2, 2), "event 40's tile (6, 2): right");
+        assert_eq!(walk(Some(7)), (1, 3), "another event's tile (0, 8): down");
+        assert_eq!(walk(None), (1, 3), "no common event: the same");
     }
 
     #[test]
@@ -2809,6 +3037,7 @@ mod tests {
         actor.forced = Some(ForcedRoute {
             route: forced(0, vec![cmd(21, &[0, 0])]),
             index: 0,
+            common_event: None,
         });
         actor.tick(
             &event.pages[0],
