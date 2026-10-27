@@ -9,6 +9,7 @@
 //! that just fits, keeping the aspect ratio. Everything outside the viewport
 //! is black.
 
+use wolf_host::ViewRect;
 use wolf_render::{Color, FrameBuffer};
 
 /// Black, for the margins around the viewport.
@@ -69,6 +70,18 @@ impl Viewport {
             width,
             height,
         }
+    }
+}
+
+impl Viewport {
+    /// The viewport as the rectangle the pointer is mapped through.
+    pub fn rect(&self) -> ViewRect {
+        ViewRect::from_pixels(
+            i64::from(self.x),
+            i64::from(self.y),
+            self.width,
+            self.height,
+        )
     }
 }
 
@@ -162,6 +175,58 @@ mod tests {
             width,
             height,
         }
+    }
+
+    #[test]
+    fn the_viewport_rect_maps_every_screen_pixel_to_the_pixel_drawn_there() {
+        // Whole scales, fractional fits and a screen smaller than the
+        // surface: where a screen pixel falls in the surface is the pixel the
+        // blit drew there, or it is a margin.
+        let mut frame = FrameBuffer::new(4, 3);
+        for y in 0..3u8 {
+            for x in 0..4u8 {
+                frame.pixels[usize::from(y) * 4 + usize::from(x)] = Color::rgb(x, y, 1);
+            }
+        }
+        for (w, h) in [
+            (4, 3),
+            (8, 6),
+            (13, 7),
+            (10, 20),
+            (9, 9),
+            (3, 2),
+            (60, 20),
+            (2, 5),
+        ] {
+            let drawn = blitted(&frame, w, h);
+            let rect = Viewport::fit(4, 3, w, h).rect();
+            for y in 0..h {
+                for x in 0..w {
+                    // The blit samples a pixel's own origin, so the check does;
+                    // a touch lands anywhere inside it, within one frame pixel.
+                    let at = rect.logical((f64::from(x), f64::from(y)), (4, 3));
+                    let pixel = drawn[(y * w + x) as usize];
+                    match at {
+                        Some((lx, ly)) if (0..4).contains(&lx) && (0..3).contains(&ly) => {
+                            let color =
+                                Color::rgb(lx.try_into().unwrap(), ly.try_into().unwrap(), 1);
+                            assert_eq!(pixel, to_surface_pixel(color), "{w}x{h} at {x},{y}");
+                        }
+                        _ => assert_eq!(pixel, M, "{w}x{h} margin at {x},{y}"),
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_empty_viewport_maps_nowhere() {
+        assert_eq!(
+            Viewport::fit(0, 3, 10, 10)
+                .rect()
+                .logical((1.0, 1.0), (4, 3)),
+            None
+        );
     }
 
     #[test]

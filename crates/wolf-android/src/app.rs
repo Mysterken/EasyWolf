@@ -18,12 +18,12 @@ use winit::event::{ElementState, Ime, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowAttributes, WindowId};
-use wolf_host::{EngineHost, EntryKey, FixedTimestep};
+use wolf_host::{EngineHost, EntryKey, FixedTimestep, MappedPoint, PointerInput};
 
 use crate::audio::AudioControl;
 use crate::hud::draw_hud;
 use crate::input::{TouchControl, TouchTracker};
-use crate::scaler::blit_framebuffer;
+use crate::scaler::{Viewport, blit_framebuffer};
 use crate::text_entry::entry_key;
 
 type Surface = softbuffer::Surface<Arc<Window>, Arc<Window>>;
@@ -119,6 +119,10 @@ pub struct TickReport {
 pub struct MobileApp {
     host: EngineHost,
     tracker: TouchTracker,
+    /// The first finger on the game, as the mouse's left button.
+    pointer: PointerInput,
+    /// The screen's size in pixels, as the surface presents it.
+    screen: (u32, u32),
     /// The Back button is held: a cancel press.
     back_held: bool,
     timestep: FixedTimestep,
@@ -136,6 +140,8 @@ impl MobileApp {
         Self {
             host,
             tracker: TouchTracker::new(0, 0),
+            pointer: PointerInput::new(),
+            screen: (0, 0),
             back_held: false,
             timestep: FixedTimestep::new(fps, Instant::now()),
             presenter: None,
@@ -177,14 +183,39 @@ impl MobileApp {
             return;
         }
         match phase {
-            TouchPhase::Started => self.tracker.press(id, x, y),
-            TouchPhase::Moved => self.tracker.moved(id, x, y),
-            TouchPhase::Ended | TouchPhase::Cancelled => self.tracker.release(id),
+            TouchPhase::Started => {
+                // Only a finger that lands on the game drives the mouse; one
+                // that lands on a control of the gamepad holds that control.
+                if self.tracker.layout().classify(x, y) == TouchControl::GameArea {
+                    let at = self.map_point(x, y);
+                    self.pointer.touch_start(id, at);
+                }
+                self.tracker.press(id, x, y);
+            }
+            TouchPhase::Moved => {
+                let at = self.map_point(x, y);
+                self.pointer.touch_move(id, at);
+                self.tracker.moved(id, x, y);
+            }
+            TouchPhase::Ended | TouchPhase::Cancelled => {
+                self.pointer.touch_end(id);
+                self.tracker.release(id);
+            }
         }
+    }
+
+    /// A screen position on the game's screen, through the viewport the
+    /// surface is presented in (the margins around it are not the game).
+    fn map_point(&self, x: f64, y: f64) -> Option<MappedPoint> {
+        let frame = self.host.presentation();
+        let viewport = Viewport::fit(frame.width, frame.height, self.screen.0, self.screen.1);
+        let screen = (self.host.framebuffer.width, self.host.framebuffer.height);
+        viewport.rect().map((x, y), screen)
     }
 
     /// The screen changed size: the controls are laid out again.
     fn on_resize(&mut self, size: PhysicalSize<u32>) {
+        self.screen = (size.width, size.height);
         self.tracker.resize(size.width, size.height);
         if let Some(presenter) = &mut self.presenter {
             presenter.resize(size);
@@ -234,6 +265,7 @@ impl MobileApp {
     /// The gamepad state for the next tick: the touches, and Back as cancel.
     fn input(&self) -> wolf_core::InputSnapshot {
         let mut snapshot = self.tracker.snapshot();
+        snapshot.mouse = self.pointer.mouse();
         if self.back_held {
             snapshot.cancel = true;
             if let Some(dik) = wolf_core::dik_code("Escape") {
@@ -253,6 +285,8 @@ impl MobileApp {
             for _ in 0..ticks {
                 self.host.step();
             }
+            // A tap made between ticks has now been seen by one.
+            self.pointer.end_frame();
             text_entry = self.follow_text_entry(typing);
         }
         TickReport { ticks, text_entry }
@@ -267,6 +301,7 @@ impl MobileApp {
             return None;
         }
         self.tracker.release_all();
+        self.pointer.release_all();
         self.back_held = false;
         Some(open)
     }
@@ -276,6 +311,7 @@ impl MobileApp {
     pub fn suspend(&mut self) {
         self.presenter = None;
         self.tracker.release_all();
+        self.pointer.release_all();
         self.back_held = false;
         self.host.set_window_active(false);
         self.host.input = wolf_core::InputSnapshot::default();
@@ -284,6 +320,7 @@ impl MobileApp {
 
     fn resume(&mut self, window: Arc<Window>) -> Result<(), softbuffer::SoftBufferError> {
         let presenter = Presenter::new(window)?;
+        self.screen = (presenter.size.width, presenter.size.height);
         self.tracker
             .resize(presenter.size.width, presenter.size.height);
         presenter.window.request_redraw();
@@ -340,6 +377,7 @@ impl ApplicationHandler for MobileApp {
             WindowEvent::Focused(focused) => {
                 if !focused {
                     self.tracker.release_all();
+                    self.pointer.release_all();
                     self.back_held = false;
                 }
                 self.host.set_window_active(focused);
@@ -429,6 +467,164 @@ mod tests {
         app.on_touch(1, TouchPhase::Ended, confirm.x, confirm.y);
         tick(&mut app);
         assert_eq!(app.host().input, InputSnapshot::default());
+    }
+
+    /// An app that has drawn a frame, so the viewport the surface presents
+    /// the game in is known.
+    fn rendered() -> MobileApp {
+        let mut app = app();
+        app.host.render();
+        app
+    }
+
+    /// The screen position of logical game pixel `(x, y)`'s centre, under the
+    /// viewport the surface is presented in.
+    fn screen_of(app: &MobileApp, (x, y): (f64, f64)) -> (f64, f64) {
+        let frame = app.host().presentation();
+        let view = Viewport::fit(frame.width, frame.height, app.screen.0, app.screen.1);
+        let logical = (
+            f64::from(app.host().framebuffer.width),
+            f64::from(app.host().framebuffer.height),
+        );
+        (
+            f64::from(view.x) + (x + 0.5) * f64::from(view.width) / logical.0,
+            f64::from(view.y) + (y + 0.5) * f64::from(view.height) / logical.1,
+        )
+    }
+
+    /// A point on the game that no control of the gamepad covers.
+    const GAME: (f64, f64) = (100.0, 20.0);
+
+    #[test]
+    fn a_tap_on_the_game_is_a_click_at_the_pixel_under_the_finger() {
+        let mut app = rendered();
+        let (x, y) = screen_of(&app, GAME);
+        app.on_touch(1, TouchPhase::Started, x, y);
+        tick(&mut app);
+        let mouse = app.host().input.mouse;
+        assert_eq!(
+            (mouse.left, mouse.right, mouse.middle),
+            (true, false, false)
+        );
+        assert_eq!((f64::from(mouse.x), f64::from(mouse.y)), GAME);
+        // Sliding follows the finger; lifting lets go.
+        let (x, y) = screen_of(&app, (120.0, 30.0));
+        app.on_touch(1, TouchPhase::Moved, x, y);
+        tick(&mut app);
+        assert_eq!(
+            (app.host().input.mouse.x, app.host().input.mouse.y),
+            (120, 30)
+        );
+        app.on_touch(1, TouchPhase::Ended, x, y);
+        tick(&mut app);
+        assert!(!app.host().input.mouse.left);
+    }
+
+    #[test]
+    fn a_tap_shorter_than_a_tick_is_still_one_click() {
+        let mut app = rendered();
+        let (x, y) = screen_of(&app, GAME);
+        app.on_touch(1, TouchPhase::Started, x, y);
+        app.on_touch(1, TouchPhase::Ended, x, y);
+        tick(&mut app);
+        assert!(app.host().input.mouse.left, "seen by the tick that follows");
+        tick(&mut app);
+        assert!(!app.host().input.mouse.left, "and only by that one");
+    }
+
+    #[test]
+    fn a_tap_in_the_margin_beside_the_game_is_no_click() {
+        // 2400 x 1080 holds a 4:3 game with bars at the sides.
+        let mut app = rendered();
+        app.on_touch(1, TouchPhase::Started, 100.0, 540.0);
+        tick(&mut app);
+        assert!(!app.host().input.mouse.left);
+        // Sliding onto the game does not start one.
+        let (x, y) = screen_of(&app, GAME);
+        app.on_touch(1, TouchPhase::Moved, x, y);
+        tick(&mut app);
+        assert!(!app.host().input.mouse.left);
+    }
+
+    #[test]
+    fn a_finger_on_a_control_of_the_gamepad_is_not_the_mouse() {
+        // A 1280 x 720 screen: the game fills 960 x 720 and the D-pad is
+        // drawn over its left edge.
+        let mut app = rendered();
+        app.on_resize(PhysicalSize::new(1280, 720));
+        let dpad = app.tracker().layout().dpad;
+        let (x, y) = (dpad.x, dpad.y - dpad.radius * 0.5);
+        assert!(
+            app.map_point(x, y).is_some_and(|at| at.inside),
+            "over the game"
+        );
+        app.on_touch(1, TouchPhase::Started, x, y);
+        tick(&mut app);
+        assert!(app.host().input.up);
+        assert!(!app.host().input.mouse.left);
+        // Sliding onto the rest of the game does not make it one.
+        let (gx, gy) = screen_of(&app, GAME);
+        app.on_touch(1, TouchPhase::Moved, gx, gy);
+        tick(&mut app);
+        assert!(!app.host().input.mouse.left);
+        // A finger on the game still is, while the thumb steers.
+        app.on_touch(2, TouchPhase::Started, gx, gy);
+        tick(&mut app);
+        assert!(app.host().input.mouse.left);
+        assert!(app.host().input.up);
+    }
+
+    #[test]
+    fn the_first_finger_on_the_game_drives_the_mouse_alone() {
+        let mut app = rendered();
+        let first = screen_of(&app, (50.0, 50.0));
+        let second = screen_of(&app, (200.0, 100.0));
+        app.on_touch(1, TouchPhase::Started, first.0, first.1);
+        app.on_touch(2, TouchPhase::Started, second.0, second.1);
+        app.on_touch(2, TouchPhase::Moved, second.0 + 5.0, second.1);
+        tick(&mut app);
+        let mouse = app.host().input.mouse;
+        assert_eq!((mouse.left, mouse.x, mouse.y), (true, 50, 50));
+        // Lifting the first lets go; the second does not take over.
+        app.on_touch(1, TouchPhase::Ended, first.0, first.1);
+        tick(&mut app);
+        tick(&mut app);
+        assert!(!app.host().input.mouse.left);
+        app.on_touch(2, TouchPhase::Moved, second.0, second.1);
+        tick(&mut app);
+        assert!(!app.host().input.mouse.left);
+    }
+
+    #[test]
+    fn a_cancelled_touch_or_a_suspend_lets_go_of_the_mouse() {
+        let mut app = rendered();
+        let (x, y) = screen_of(&app, GAME);
+        app.on_touch(1, TouchPhase::Started, x, y);
+        tick(&mut app);
+        app.on_touch(1, TouchPhase::Cancelled, x, y);
+        tick(&mut app);
+        assert!(!app.host().input.mouse.left);
+        app.on_touch(2, TouchPhase::Started, x, y);
+        app.suspend();
+        assert_eq!(app.host().input, InputSnapshot::default());
+        tick(&mut app);
+        assert!(!app.host().input.mouse.left);
+    }
+
+    #[test]
+    fn an_input_box_takes_the_touches_and_lets_go_of_the_mouse() {
+        let mut app = rendered();
+        let (x, y) = screen_of(&app, GAME);
+        app.on_touch(1, TouchPhase::Started, x, y);
+        tick(&mut app);
+        assert!(app.host().input.mouse.left);
+        // The box opens during a tick: the finger on the game is let go.
+        open_input_box(&mut app, true);
+        assert_eq!(app.follow_text_entry(false), Some(true));
+        assert!(!app.input().mouse.left);
+        // A tap while the box is open is not a click.
+        app.on_touch(2, TouchPhase::Started, x, y);
+        assert!(!app.input().mouse.left);
     }
 
     #[test]
