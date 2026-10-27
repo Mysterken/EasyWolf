@@ -41,7 +41,7 @@
 //! The input box (command 122 source 3) reads `KeyboardEvent.key`, the
 //! character the layout types.
 
-use wolf_core::InputSnapshot;
+use wolf_core::{InputSnapshot, MouseState};
 use wolf_host::EntryKey;
 
 /// How far the left stick must lean (of 1.0) to hold a direction.
@@ -60,6 +60,31 @@ const PAD_RIGHT: usize = 15;
 /// The standard buttons command 123 reads as pad buttons 1 and up: all but
 /// the D-pad (12..=15) and the home button (16).
 const PAD_NUMBERED: usize = 12;
+
+/// `PointerEvent.buttons` bits.
+pub const POINTER_LEFT: u16 = 1;
+pub const POINTER_RIGHT: u16 = 2;
+pub const POINTER_MIDDLE: u16 = 4;
+
+/// Where a pointer at `client` (CSS pixels of the page) is on the game's
+/// screen, for a canvas whose bounding box is `rect` (`left, top, width,
+/// height`) and a game `screen` of this many pixels. `None` before the page
+/// has laid the canvas out. Points outside the canvas fall outside the
+/// screen.
+#[allow(clippy::cast_possible_truncation)]
+pub fn screen_point(
+    client: (f64, f64),
+    rect: (f64, f64, f64, f64),
+    screen: (u32, u32),
+) -> Option<(i32, i32)> {
+    let (left, top, width, height) = rect;
+    if !(width > 0.0 && height > 0.0 && client.0.is_finite() && client.1.is_finite()) {
+        return None;
+    }
+    let x = (client.0 - left) * f64::from(screen.0) / width;
+    let y = (client.1 - top) * f64::from(screen.1) / height;
+    Some((x.floor() as i32, y.floor() as i32))
+}
 
 /// The game keys a standard-mapping gamepad holds: `buttons` are the
 /// `pressed` flags of `Gamepad.buttons`, `axes` its `axes` (left stick x,
@@ -81,7 +106,7 @@ pub fn gamepad_snapshot(buttons: &[bool], axes: &[f64]) -> InputSnapshot {
         pad_buttons: (0..PAD_NUMBERED)
             .filter(|&index| button(index))
             .fold(0, |bits, index| bits | 1 << index),
-        mouse: wolf_core::MouseState::NONE,
+        mouse: MouseState::NONE,
     }
 }
 
@@ -98,7 +123,7 @@ pub fn either(a: InputSnapshot, b: InputSnapshot) -> InputSnapshot {
         sub: a.sub || b.sub,
         keys: a.keys.union(&b.keys),
         pad_buttons: a.pad_buttons | b.pad_buttons,
-        mouse: if b.mouse == wolf_core::MouseState::NONE {
+        mouse: if b.mouse == MouseState::NONE {
             a.mouse
         } else {
             b.mouse
@@ -113,6 +138,11 @@ pub struct KeyMap {
     keys: InputSnapshot,
     touch: InputSnapshot,
     pad: InputSnapshot,
+    /// The mouse, pen or finger on the canvas, in the game's screen pixels.
+    pointer: MouseState,
+    /// The buttons that went down since the last frame ran, so a click
+    /// shorter than a frame is still one press.
+    pressed: MouseState,
 }
 
 impl KeyMap {
@@ -122,7 +152,40 @@ impl KeyMap {
 
     /// The game keys held by the keyboard, the touch gamepad or a gamepad.
     pub fn snapshot(&self) -> InputSnapshot {
-        either(either(self.keys, self.touch), self.pad)
+        let (held, pressed) = (self.pointer, self.pressed);
+        InputSnapshot {
+            mouse: MouseState {
+                left: held.left || pressed.left,
+                right: held.right || pressed.right,
+                middle: held.middle || pressed.middle,
+                ..held
+            },
+            ..either(either(self.keys, self.touch), self.pad)
+        }
+    }
+
+    /// Records where the pointer is on the game's screen and which buttons
+    /// it holds (DOM `PointerEvent.buttons`: [`POINTER_LEFT`],
+    /// [`POINTER_RIGHT`], [`POINTER_MIDDLE`]). A touch holds the left one.
+    pub fn set_pointer(&mut self, (x, y): (i32, i32), buttons: u16) {
+        let held = |bit| buttons & bit != 0;
+        let before = self.pointer;
+        self.pointer = MouseState {
+            x,
+            y,
+            left: held(POINTER_LEFT),
+            right: held(POINTER_RIGHT),
+            middle: held(POINTER_MIDDLE),
+        };
+        self.pressed.left |= self.pointer.left && !before.left;
+        self.pressed.right |= self.pointer.right && !before.right;
+        self.pressed.middle |= self.pointer.middle && !before.middle;
+    }
+
+    /// Forgets the presses a frame has now seen; call after a frame ran its
+    /// ticks.
+    pub fn end_frame(&mut self) {
+        self.pressed = MouseState::NONE;
     }
 
     /// Records a press or release of the key at DOM `code`; true when the
@@ -319,6 +382,66 @@ mod tests {
         }
         map.release_all();
         assert_eq!(map.snapshot(), InputSnapshot::default());
+    }
+
+    #[test]
+    fn a_pointer_maps_from_the_canvas_to_the_game_screen() {
+        // A 320 x 240 game on a canvas scaled to 640 x 480 at (10, 20).
+        let rect = (10.0, 20.0, 640.0, 480.0);
+        let at = |x, y| screen_point((x, y), rect, (320, 240));
+        assert_eq!(at(10.0, 20.0), Some((0, 0)));
+        assert_eq!(at(330.0, 260.0), Some((160, 120)));
+        assert_eq!(at(649.9, 499.9), Some((319, 239)));
+        // Fractions fall to the pixel below; outside the canvas stays outside.
+        assert_eq!(at(11.9, 21.9), Some((0, 0)));
+        assert_eq!(at(0.0, 0.0), Some((-5, -10)));
+        // A canvas the page has not laid out (no size) has no point.
+        assert_eq!(
+            screen_point((5.0, 5.0), (0.0, 0.0, 0.0, 0.0), (320, 240)),
+            None
+        );
+        assert_eq!(screen_point((f64::NAN, 5.0), rect, (320, 240)), None);
+    }
+
+    #[test]
+    fn the_pointer_reaches_the_snapshot_with_its_buttons() {
+        let mut map = KeyMap::new();
+        assert_eq!(map.snapshot().mouse, MouseState::NONE);
+        map.set_pointer((40, 50), POINTER_LEFT);
+        let mouse = map.snapshot().mouse;
+        assert_eq!((mouse.x, mouse.y), (40, 50));
+        assert_eq!(
+            (mouse.left, mouse.right, mouse.middle),
+            (true, false, false)
+        );
+        map.end_frame();
+        map.set_pointer((41, 51), POINTER_RIGHT | POINTER_MIDDLE);
+        let mouse = map.snapshot().mouse;
+        assert_eq!((mouse.left, mouse.right, mouse.middle), (false, true, true));
+        // Moving it releases nothing else: the keys are left alone.
+        map.handle("KeyZ", true);
+        map.set_pointer((0, 0), 0);
+        map.end_frame();
+        assert!(map.snapshot().action);
+        assert_eq!(map.snapshot().mouse, MouseState::NONE);
+    }
+
+    #[test]
+    fn a_click_shorter_than_a_frame_is_still_seen_once() {
+        let mut map = KeyMap::new();
+        // Down and up before the frame polls.
+        map.set_pointer((8, 9), POINTER_LEFT);
+        map.set_pointer((8, 9), 0);
+        assert!(map.snapshot().mouse.left, "the press is kept for one frame");
+        map.end_frame();
+        assert!(!map.snapshot().mouse.left, "and only that one");
+        // A button still held stays held after the frame.
+        map.set_pointer((8, 9), POINTER_LEFT);
+        map.end_frame();
+        assert!(map.snapshot().mouse.left);
+        // Losing the page's focus lets it go.
+        map.release_all();
+        assert_eq!(map.snapshot().mouse, MouseState::NONE);
     }
 
     #[test]
