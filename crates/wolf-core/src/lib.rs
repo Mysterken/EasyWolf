@@ -33,6 +33,7 @@ pub mod player;
 pub mod random;
 pub mod save;
 pub mod screen;
+pub mod screen_position;
 pub mod string_command;
 pub mod system_info;
 pub mod text_codes;
