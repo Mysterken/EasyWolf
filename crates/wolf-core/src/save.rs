@@ -790,13 +790,7 @@ impl NativeSave {
             title_raw: RawText::from_text(title, encoding).0,
             version_magic: layout.version_magic(),
         };
-        Ok(
-            Self::new(header, stream.write(), [0; 3]).with_container(NativeContainer::V3 {
-                salt: 0,
-                byte11: 0,
-                byte14: 0,
-            }),
-        )
+        Ok(Self::new(header, stream.write(), [0; 3]).with_container(layout.default_container()))
     }
 
     /// The same save, written back as `container`.
@@ -1277,6 +1271,20 @@ impl StateLayout {
             0x9E => Some(Self::Sample),
             0xA0 => Some(Self::V3),
             _ => None,
+        }
+    }
+
+    /// The container a save of this build is written in: a v2.x Wolf game (a WOLF 2
+    /// build) reads only the 10-byte-header container, with no compression;
+    /// every later build reads the LZ4 container.
+    pub fn default_container(self) -> NativeContainer {
+        match self {
+            Self::MadFather => NativeContainer::V2,
+            Self::a Wolf game | Self::Sample | Self::V3 => NativeContainer::V3 {
+                salt: 0,
+                byte11: 0,
+                byte14: 0,
+            },
         }
     }
 
