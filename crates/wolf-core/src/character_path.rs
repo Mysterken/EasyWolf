@@ -2,8 +2,9 @@
 //! (spec `native_click_move_trace.md` section 15).
 //!
 //! A character plans once, when the command starts: the shared grid search
-//! of [`crate::find_path`] from its tile to the goal, against the obstacle
-//! table of the characters on the map. It then follows the plan a step at a
+//! of [`crate::find_path`] from its tile (the tile ahead, between tiles) to
+//! the goal, against the obstacle table of the characters on the map when
+//! the large budget is on. It then follows the plan a step at a
 //! time. With the plan's re-plan option on, every tick at a tile centre
 //! searches again, from the character to a waypoint a few tiles ahead, so a
 //! character that steps onto the path is walked round; without it the plan
@@ -88,26 +89,31 @@ pub(crate) fn budget(options: u8, from: (i32, i32), to: (i32, i32)) -> i64 {
 }
 
 impl Plan {
-    /// Mode 1 of: plans to `goal` from the tile the character
-    /// stands on or, when that finds nothing and it is between tiles, from
-    /// the tile it is entering. `None`: no path. Only [`LARGE_BUDGET`]
-    /// (routes 61 and 161) searches among the characters; the others plan
-    /// over the tiles alone (skips the obstacle table when its
-    /// argument 2 is 0), and meet a character on the way as a
-    /// detour that finds no way round.
+    /// Mode 1 of: plans to `goal` with a single search from the
+    /// start tile of [`seam_start`]: between
+    /// tiles the character plans from the tile ahead toward the goal, never
+    /// from the one behind. `None`: no path. Only [`LARGE_BUDGET`] (routes
+    /// 61 and 161) searches among the characters; the others plan over the
+    /// tiles alone (skips the obstacle table when its argument 2
+    /// is 0), and meet a character on the way as a detour that finds no way
+    /// round.
     pub(crate) fn start(mover: &Mover<'_>, goal: (i32, i32), options: u8) -> Option<Self> {
-        let here = tile_of(mover.position);
-        let entering = mover.entering();
-        let second = (mover.between_tiles() && entering != here).then_some(entering);
+        let (width, height) = mover.tiles.size();
+        let start = if mover.full_hitbox {
+            tile_of(mover.position)
+        } else {
+            (
+                seam_start(mover.position.0, goal.0, width, mover.loops.0),
+                seam_start(mover.position.1, goal.1, height, mover.loops.1),
+            )
+        };
         let entities = if options & LARGE_BUDGET != 0 {
             mover.entities
         } else {
             &[]
         };
-        [Some(here), second]
-            .into_iter()
-            .flatten()
-            .find_map(|start| mover.search_among(entities, start, goal, options))
+        mover
+            .search_among(entities, start, goal, options)
             .map(|waypoints| Self {
                 options,
                 goal,
@@ -183,19 +189,6 @@ impl Plan {
     fn arrive(&mut self, mover: &Mover<'_>) -> Next {
         self.waypoints.clear();
         let (width, height) = mover.tiles.size();
-        let reach = |from: i32, to: i32, size: i32, looped: bool| {
-            let delta = to - from;
-            let span = size.saturating_mul(2);
-            if !looped {
-                delta
-            } else if delta > span / 2 {
-                delta - span
-            } else if delta < -(span / 2) {
-                delta + span
-            } else {
-                delta
-            }
-        };
         let dx = reach(mover.position.0, self.goal.0 * 2, width, mover.loops.0);
         let dy = reach(mover.position.1, self.goal.1 * 2, height, mover.loops.1);
         if dx.abs() <= ARRIVAL_RANGE && dy.abs() <= ARRIVAL_RANGE {
@@ -321,6 +314,37 @@ fn look_ahead(count: usize, free: impl Fn(usize) -> bool) -> usize {
         .unwrap_or(ahead)
 }
 
+/// The half-tile distance from `from` to `to` on an axis of `size` tiles,
+/// the short way round when the map loops on it.
+fn reach(from: i32, to: i32, size: i32, looped: bool) -> i32 {
+    let delta = to - from;
+    let span = size.saturating_mul(2);
+    if !looped {
+        delta
+    } else if delta > span / 2 {
+        delta - span
+    } else if delta < -(span / 2) {
+        delta + span
+    } else {
+        delta
+    }
+}
+
+/// The start tile on one axis: on an odd half
+/// coordinate the tile ahead toward the goal (the goal counts as ahead when
+/// it is level or beyond), else the tile behind. An even one is on its tile.
+fn seam_start(pos: i32, goal: i32, size: i32, looped: bool) -> i32 {
+    let base = pos.div_euclid(2);
+    if pos.rem_euclid(2) == 0 {
+        return base;
+    }
+    if reach(pos, goal.saturating_mul(2), size, looped) >= 0 {
+        base + 1
+    } else {
+        base
+    }
+}
+
 fn tile_of((x, y): (i32, i32)) -> (i32, i32) {
     (x.div_euclid(2), y.div_euclid(2))
 }
@@ -442,20 +466,59 @@ mod tests {
     }
 
     #[test]
-    fn between_tiles_a_failed_plan_is_tried_again_from_the_tile_being_entered() {
+    fn between_tiles_a_plan_starts_on_the_tile_ahead_and_never_steps_back() {
         // Midway from tile 1 to tile 2 on a one-wide row, a character holds
-        // tile 2: from tile 1 there is no way on, but a search may start on
-        // a held tile, so from tile 2 there is.
+        // tile 2. Route 60 plans over the tiles alone from the
+        // tile ahead, and with no way round walks on into the character
+        // rather than back to tile 1.
         let floor = floor(6, 1);
         let held = [character(7, (2, 0))];
         let mut me = mover(&floor, &held, (3, 0));
-        me.heading = (1, 0);
-        let plan = Plan::start(&me, (5, 0), REPLAN | LARGE_BUDGET).expect("a path from tile 2");
-        assert_eq!(plan.waypoints.front(), Some(&(2, 0)));
-        // Heading back to tile 1, the neighbour is the tile it is on: no
-        // second try.
-        me.heading = (-1, 0);
-        assert_eq!(Plan::start(&me, (5, 0), REPLAN | LARGE_BUDGET), None);
+        for heading in [(1, 0), (-1, 0)] {
+            me.heading = heading;
+            let mut plan = Plan::start(&me, (5, 0), REPLAN).expect("a path from tile 2");
+            assert_eq!(plan.waypoints.front(), Some(&(2, 0)), "heading {heading:?}");
+            assert_eq!(
+                plan.follow(&me, true),
+                Next::Step((2, 0)),
+                "heading {heading:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_seam_plan_starts_toward_the_goal_on_each_odd_axis() {
+        let floor = floor(8, 8);
+        let start = |position, goal| {
+            let me = mover(&floor, &[], position);
+            Plan::start(&me, goal, REPLAN).map(|plan| plan.waypoints[0])
+        };
+        // Goal ahead (or level): the tile ahead; goal behind: the tile behind.
+        assert_eq!(start((3, 4), (5, 2)), Some((2, 2)));
+        assert_eq!(start((3, 4), (1, 2)), Some((1, 2)));
+        assert_eq!(start((4, 3), (2, 5)), Some((2, 2)));
+        assert_eq!(start((4, 3), (2, 1)), Some((2, 1)));
+        // Both axes odd: each axis is rounded on its own.
+        assert_eq!(start((3, 3), (5, 1)), Some((2, 1)));
+        assert_eq!(start((3, 3), (1, 5)), Some((1, 2)));
+    }
+
+    #[test]
+    fn a_full_hitbox_plans_from_the_tile_behind_on_a_seam() {
+        // "1x1 Hitbox" skips the rounding.
+        let floor = floor(8, 8);
+        let mut me = mover(&floor, &[], (3, 4));
+        me.full_hitbox = true;
+        let plan = Plan::start(&me, (5, 2), REPLAN).expect("a path");
+        assert_eq!(plan.waypoints.front(), Some(&(1, 2)));
+    }
+
+    #[test]
+    fn a_seam_start_takes_the_short_way_round_a_looping_map() {
+        // Tile 7 of 8 to the goal on tile 0: ahead across the seam.
+        assert_eq!(seam_start(13, 0, 8, true), 7);
+        assert_eq!(seam_start(13, 0, 8, false), 6);
+        assert_eq!(seam_start(2, 7, 8, true), 1);
     }
 
     #[test]
