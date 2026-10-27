@@ -2712,6 +2712,58 @@ mod tests {
         assert_eq!(fb.get_pixel(5, 0), Some(Color::BLACK));
     }
 
+    /// `numbered()` stretched to `corners` and zoomed by effect 4 to
+    /// `percent` about `centre`, on a black 12 x 12 frame.
+    fn zoomed_quad(corners: Corners, centre: (i32, i32), percent: i32) -> FrameBuffer {
+        let images = textures(&[("n.png", numbered())]);
+        let mut pictures = Pictures::new();
+        let change = PictureChange {
+            free_transform: Some(corners),
+            ..PictureChange::default()
+        };
+        show(&mut pictures, 1, file("n.png"), change);
+        effect(
+            &mut pictures,
+            1,
+            PictureEffect::Zoom {
+                x: centre.0,
+                y: centre.1,
+                percent,
+                duration: 0,
+            },
+        );
+        let mut fb = FrameBuffer::new(12, 12);
+        render_pictures(
+            &mut fb,
+            &bitmap(),
+            &pictures,
+            &images,
+            &HashMap::new(),
+            (0, 0),
+        );
+        fb
+    }
+
+    #[test]
+    fn a_zoom_effect_scales_the_corners_of_a_free_transform() {
+        // The 4 x 2 cell stretched to 8 x 4 at (2, 2), then halved about the
+        // origin: each corner is pulled toward it, to (1, 1)..(5, 3), which
+        // is the cell at its natural size.
+        let fb = zoomed_quad([(2, 2), (10, 2), (2, 6), (10, 6)], (0, 0), 50);
+        assert_eq!(drawn_box(&fb), (1, 1, 5, 3));
+        assert_eq!(fb.get_pixel(1, 1), Some(texel(0, 0)));
+        assert_eq!(fb.get_pixel(4, 2), Some(texel(3, 1)));
+        // The 2 x 1 quad at (2, 2) doubled about the origin: (4, 4)..(8, 6).
+        let small = [(2, 2), (4, 2), (2, 3), (4, 3)];
+        let fb = zoomed_quad(small, (0, 0), 200);
+        assert_eq!(drawn_box(&fb), (4, 4, 8, 6));
+        assert_eq!(fb.get_pixel(4, 4), Some(texel(0, 0)));
+        assert_eq!(fb.get_pixel(7, 5), Some(texel(3, 1)));
+        // About (1, 1) at 300 %: (p - 1) * 3 + 1, so (4, 4)..(10, 7).
+        let fb = zoomed_quad(small, (1, 1), 300);
+        assert_eq!(drawn_box(&fb), (4, 4, 10, 7));
+    }
+
     #[test]
     fn free_transform_quads_draw_their_diagonal_once_and_clip() {
         let images = textures(&[("red.png", solid(2, 2, Color::RED))]);

@@ -80,7 +80,7 @@ mod entry {
     }
 }
 
-/// The NativeActivity's entry point, looked up by name by the activity glue.
+/// The `NativeActivity`'s entry point, looked up by name by the activity glue.
 #[cfg(target_os = "android")]
 #[allow(unsafe_code)] // `no_mangle` is the glue's only way to find this function.
 #[unsafe(no_mangle)]

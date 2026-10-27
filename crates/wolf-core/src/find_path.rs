@@ -1,8 +1,7 @@
 //! `<<FIND_PATH_DIR{4|8}…>>`, the path search of Game.exe 3.733 (string-op
 //! block, spec `native_click_move_trace.md` section 7).
 //!
-//! This is a different algorithm from the 2.24 breadth-first search in
-//! [`crate::path`]: a forward best-first search over a static edge-mask grid
+//! This is a forward best-first search over a static edge-mask grid
 //! with **no closed set**, the cost 100 / 101 per step, a hand-copied binary
 //! heap whose tie-breaks decide between equally long paths, and a pop budget
 //! (`/EXE=`). It must not be "improved": the results are reproduced as the
