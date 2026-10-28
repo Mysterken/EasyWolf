@@ -7,6 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
+use rayon::prelude::*;
 use wolf_core::save::{NativeSave, StateLayout};
 use wolf_parsers::WolfEncoding;
 
@@ -32,6 +33,69 @@ fn first_difference(a: &[u8], b: &[u8]) -> usize {
         .unwrap_or(a.len().min(b.len()))
 }
 
+/// What one `.sav` file came to.
+enum FileResult {
+    Success,
+    OtherLayout,
+    NotNative,
+    Failure(String),
+}
+
+/// Parses `file`, writes its stream back and reopens it, in every way the test pins.
+fn check_file(targets: &Path, file: &Path) -> FileResult {
+    let name = file
+        .strip_prefix(targets)
+        .unwrap_or(file)
+        .display()
+        .to_string();
+    let Ok(bytes) = std::fs::read(file) else {
+        return FileResult::Failure(format!("{name}: unreadable"));
+    };
+    let Ok(save) = NativeSave::parse(&bytes) else {
+        return FileResult::NotNative;
+    };
+    let Some(layout) = StateLayout::from_magic(save.header.version_magic) else {
+        return FileResult::OtherLayout;
+    };
+    let save = save.with_encoding(WolfEncoding::Utf8);
+    let stream = match save.native_stream() {
+        Ok(stream) => stream,
+        Err(error) => return FileResult::Failure(format!("{name}: parse failed: {error}")),
+    };
+    if stream.layout != layout {
+        return FileResult::Failure(format!("{name}: layout {:?}", stream.layout));
+    }
+    let written = stream.write();
+    if written != save.state() {
+        return FileResult::Failure(format!(
+            "{name}: rewritten stream differs from offset {} ({} and {} bytes)",
+            first_difference(&written, save.state()),
+            written.len(),
+            save.state().len()
+        ));
+    }
+    let rewritten = NativeSave::new(save.header.clone(), written.clone(), save.keys)
+        .with_container(save.container)
+        .with_encoding(WolfEncoding::Utf8);
+    let reopened = match NativeSave::parse(&rewritten.to_bytes()) {
+        Ok(reopened) => reopened.with_encoding(WolfEncoding::Utf8),
+        Err(error) => {
+            return FileResult::Failure(format!("{name}: rewritten container: {error:?}"));
+        }
+    };
+    if reopened.state() != written {
+        FileResult::Failure(format!("{name}: container changed the stream"))
+    } else if reopened.native_state() != save.native_state() {
+        FileResult::Failure(format!("{name}: NativeState differs after the container"))
+    } else if reopened.native_tail() != save.native_tail() {
+        FileResult::Failure(format!("{name}: NativeTail differs after the container"))
+    } else if reopened.native_stream() != Ok(stream) {
+        FileResult::Failure(format!("{name}: stream differs after the container"))
+    } else {
+        FileResult::Success
+    }
+}
+
 #[test]
 fn every_native_stream_survives_parse_and_write() {
     let targets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets");
@@ -42,67 +106,18 @@ fn every_native_stream_survives_parse_and_write() {
         eprintln!("skipped: no saves under {}", targets.display());
         return;
     }
+    let results: Vec<FileResult> = files
+        .par_iter()
+        .map(|file| check_file(&targets, file))
+        .collect();
     let (mut round_trips, mut other_layout, mut not_native) = (0, 0, 0);
     let mut failures = Vec::new();
-    for file in &files {
-        let name = file
-            .strip_prefix(&targets)
-            .unwrap_or(file)
-            .display()
-            .to_string();
-        let Ok(bytes) = std::fs::read(file) else {
-            failures.push(format!("{name}: unreadable"));
-            continue;
-        };
-        let Ok(save) = NativeSave::parse(&bytes) else {
-            not_native += 1;
-            continue;
-        };
-        let Some(layout) = StateLayout::from_magic(save.header.version_magic) else {
-            other_layout += 1;
-            continue;
-        };
-        let save = save.with_encoding(WolfEncoding::Utf8);
-        let stream = match save.native_stream() {
-            Ok(stream) => stream,
-            Err(error) => {
-                failures.push(format!("{name}: parse failed: {error}"));
-                continue;
-            }
-        };
-        if stream.layout != layout {
-            failures.push(format!("{name}: layout {:?}", stream.layout));
-        }
-        let written = stream.write();
-        if written != save.state() {
-            failures.push(format!(
-                "{name}: rewritten stream differs from offset {} ({} and {} bytes)",
-                first_difference(&written, save.state()),
-                written.len(),
-                save.state().len()
-            ));
-            continue;
-        }
-        let rewritten = NativeSave::new(save.header.clone(), written.clone(), save.keys)
-            .with_container(save.container)
-            .with_encoding(WolfEncoding::Utf8);
-        let reopened = match NativeSave::parse(&rewritten.to_bytes()) {
-            Ok(reopened) => reopened.with_encoding(WolfEncoding::Utf8),
-            Err(error) => {
-                failures.push(format!("{name}: rewritten container: {error:?}"));
-                continue;
-            }
-        };
-        if reopened.state() != written {
-            failures.push(format!("{name}: container changed the stream"));
-        } else if reopened.native_state() != save.native_state() {
-            failures.push(format!("{name}: NativeState differs after the container"));
-        } else if reopened.native_tail() != save.native_tail() {
-            failures.push(format!("{name}: NativeTail differs after the container"));
-        } else if reopened.native_stream() != Ok(stream) {
-            failures.push(format!("{name}: stream differs after the container"));
-        } else {
-            round_trips += 1;
+    for result in results {
+        match result {
+            FileResult::Success => round_trips += 1,
+            FileResult::OtherLayout => other_layout += 1,
+            FileResult::NotNative => not_native += 1,
+            FileResult::Failure(message) => failures.push(message),
         }
     }
     eprintln!(

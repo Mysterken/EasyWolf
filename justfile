@@ -38,6 +38,15 @@ lint:
 test:
     cargo test --workspace
 
+# Run all workspace tests in parallel across all CPU cores with cargo-nextest (fast test runner)
+test-fast:
+    @if command -v cargo-nextest >/dev/null 2>&1; then \
+        cargo nextest run --workspace; \
+    else \
+        echo "cargo-nextest not found, running standard cargo test (install: cargo install cargo-nextest --locked)"; \
+        cargo test --workspace; \
+    fi
+
 # Offline tests of the Python golden-capture tooling (frame hook protocol, burst selection, run checks, promotion) and of the parity atlas data generator
 test-tools:
     python3 -m unittest tools/test_golden_hook.py tools/test_generate_parity_manifest.py
