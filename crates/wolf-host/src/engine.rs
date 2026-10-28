@@ -1269,6 +1269,7 @@ impl EngineHost {
                 bgs: self.mixer.bgs(0),
                 se_voices: self.audio.active_sounds(),
             },
+            textures: Some(&self.picture_textures),
         };
         self.hud.render(shown, &view, scale);
     }

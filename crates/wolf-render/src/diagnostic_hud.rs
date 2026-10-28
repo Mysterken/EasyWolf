@@ -6,6 +6,8 @@
 //! with a [`HudView`] of the state to show. With no tab open the render call
 //! returns at once: nothing is formatted, allocated or drawn.
 
+use std::collections::HashMap;
+
 use wolf_core::audio::BgmTrack;
 use wolf_core::picture::{Anchor, Picture, PictureSource};
 use wolf_core::variables::EventScope;
@@ -14,6 +16,7 @@ use wolf_core::{EventRunner, Player};
 use crate::color::Color;
 use crate::font::{GLYPH_SIZE, draw_char_scaled};
 use crate::framebuffer::FrameBuffer;
+use crate::texture::Texture;
 
 /// The overlay's fill, `0xD0101824` (ARGB).
 pub const BACKGROUND: Color = Color::rgba(0x10, 0x18, 0x24, 0xD0);
@@ -225,6 +228,9 @@ pub struct HudView<'a> {
     pub player: &'a Player,
     pub perf: PerfStats,
     pub audio: AudioStatus<'a>,
+    /// The loaded picture images by file name, for the sizes of file pictures;
+    /// a host without them leaves it `None` and the size shows as `-`.
+    pub textures: Option<&'a HashMap<String, Texture>>,
 }
 
 /// One run of text in one color.
@@ -494,9 +500,12 @@ fn snippet(text: &str) -> String {
 }
 
 /// One row of the picture table.
-fn picture_row(id: i32, picture: &Picture) -> String {
+fn picture_row(id: i32, picture: &Picture, textures: Option<&HashMap<String, Texture>>) -> String {
     let look = picture.look;
     let size = match &picture.source {
+        PictureSource::File(file) => textures
+            .and_then(|textures| textures.get(file))
+            .map_or_else(|| "-".to_owned(), |t| format!("{}x{}", t.width, t.height)),
         PictureSource::Window { width, height, .. } => format!("{width}x{height}"),
         _ => "-".to_owned(),
     };
@@ -537,7 +546,7 @@ fn picture_lines(view: &HudView<'_>) -> Vec<Line> {
     lines.extend(
         shown
             .into_iter()
-            .map(|(id, picture)| plain(VALUE, picture_row(id, picture))),
+            .map(|(id, picture)| plain(VALUE, picture_row(id, picture, view.textures))),
     );
     lines
 }
@@ -657,6 +666,7 @@ mod tests {
                 ticks: 14_820,
             },
             audio: AudioStatus::default(),
+            textures: None,
         }
     }
 
@@ -822,6 +832,32 @@ mod tests {
         assert!(lines[2].ends_with("Picture/Cloud.png"), "{lines:?}");
         assert!(lines[4].contains("Window"), "{lines:?}");
         assert!(lines[4].contains("240x80"), "{lines:?}");
+    }
+
+    #[test]
+    fn a_file_picture_shows_the_size_of_its_loaded_texture() {
+        let mut runner = EventRunner::new();
+        show(
+            &mut runner,
+            1,
+            PictureSource::File("Picture/Sky.png".to_owned()),
+        );
+        show(
+            &mut runner,
+            2,
+            PictureSource::File("Picture/Gone.png".to_owned()),
+        );
+        let sky = Texture::from_rgba(64, 32, vec![Color::rgba(0, 0, 0, 0); 64 * 32]).unwrap();
+        let textures = HashMap::from([("Picture/Sky.png".to_owned(), sky)]);
+        let player = Player::new(0, 0);
+        let mut hud = view(&runner, &player);
+        hud.textures = Some(&textures);
+        let lines = texts(&picture_lines(&hud));
+        assert!(lines[2].contains("64x32"), "{lines:?}");
+        assert!(
+            !lines[3].contains("64x32"),
+            "an unloaded picture has no size: {lines:?}"
+        );
     }
 
     #[test]

@@ -8,6 +8,8 @@
 //! are replaced by synthetic stand-ins. Characters move in the game's own unit (half tiles in
 //! the Sample Game); `EASYWOLF_WHOLE_TILE_STEP=1` moves whole tiles instead
 //! (a debug override).
+//! `EASYWOLF_LOG` (or `RUST_LOG`) prints the engine's log output to stderr; see
+//! the `logger` module for its filters (`vm,var,xfer`, `trace`, `1`, ...).
 //! `EASYWOLF_RENDERER` picks the presentation backend: `wgpu`, `softbuffer`,
 //! or `auto` (the default: wgpu, falling back to softbuffer).
 
@@ -18,6 +20,7 @@ mod engine;
 mod icon;
 mod input_map;
 mod launch;
+mod logger;
 mod midi;
 mod pointer_map;
 mod scaler;
@@ -94,6 +97,7 @@ fn load_game(argument: Option<&std::path::Path>) -> Result<Game, Box<dyn std::er
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    logger::init_from_env();
     let argument = std::env::args_os().nth(1).map(PathBuf::from);
     let Game {
         loaded,
