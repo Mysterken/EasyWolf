@@ -436,6 +436,10 @@ pub struct EventWorld {
     /// Map events move by their move type while a main event runs
     /// (commands 230 / 231, Game.exe; off at boot).
     pub events_move_during_main: bool,
+    /// Developer no-clip (Game.exe's test-play Ctrl): the hero
+    /// walks through tiles and solid events, held by the map's edge only.
+    /// Set by the host, never saved.
+    pub no_clip: bool,
     /// Text files and speech for command 122, installed by the host.
     pub strings: StringServices,
     /// Command 122's keyboard input, which the host answers.
@@ -1025,6 +1029,9 @@ impl Scope<'_> {
     /// a string included).
     fn set_int(&mut self, raw: i32, value: i32) -> bool {
         let reference = VarRef::decode(raw);
+        if log::log_enabled!(target: "wolf_var", log::Level::Debug) {
+            log::debug!(target: "wolf_var", "{reference:?} = {} -> {value}", self.get_int(raw));
+        }
         if let Some((kind, cell)) = reference.database() {
             return self.dbs.set(kind, &cell_address(cell), DbCell::Int(value));
         }
@@ -1385,6 +1392,7 @@ impl EventInterpreter {
             screen_scroll,
             map_chip_overwrites,
             loaded_save,
+            no_clip: _,
         } = world;
         // A message dismissed this call (or closed by `answer_prompt`) stays
         // up if a choice follows it.
@@ -1482,6 +1490,16 @@ impl EventInterpreter {
                 event: event.scope,
                 dbs: databases,
             };
+            log::trace!(
+                target: "wolf_vm",
+                "run={} map={} evt={} ce={:?} line={} op={}",
+                self.executed,
+                event.scope.map_id,
+                event.scope.event_id,
+                frame.common_event,
+                at,
+                command.command_type
+            );
             let supported = match command.command_type {
                 OPCODE_MESSAGE => {
                     let raw = command.str_args.first().map_or("", |s| s.as_str());
@@ -1678,6 +1696,20 @@ impl EventInterpreter {
                         // move (no wait) is left to the host,
                         // which does not carry it out.
                         Some(Transfer::Move(signal)) => {
+                            if let InterpreterSignal::MapTransfer {
+                                target,
+                                map_id,
+                                x,
+                                y,
+                                ..
+                            } = &signal
+                            {
+                                log::info!(
+                                    target: "wolf_xfer",
+                                    "Map transfer: target {target} Map {} -> Map {map_id} at half ({x}, {y})",
+                                    map_info.map_id
+                                );
+                            }
                             if let Some(wait) = transfer_transition(command) {
                                 screen_transition.start_map_transfer(transition, wait);
                             }

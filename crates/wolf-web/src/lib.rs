@@ -40,6 +40,7 @@ pub mod speech;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Duration;
 
 use wasm_bindgen::prelude::*;
 use web_sys::{
@@ -55,11 +56,12 @@ use crate::canvas::CanvasPresenter;
 use crate::clock::TickClock;
 use crate::folder::{LocalStorage, WebFolder};
 use crate::input::{
-    KeyMap, composition_end_edit, either, entry_key, gamepad_snapshot, input_event_edit,
-    screen_point,
+    KeyMap, composition_end_edit, either, entry_key, gamepad_snapshot, hud_key, input_event_edit,
+    is_no_clip_key, screen_point,
 };
 use crate::listeners::Listeners;
 use crate::sideload::{SideloadError, Sideloaded};
+use wolf_render::HudKey;
 
 /// The game before it starts: the `Data` folder as the page fetched or was
 /// given it.
@@ -438,14 +440,24 @@ impl Runner {
         }
         self.keys.set_gamepad(poll_gamepads(&self.navigator));
         self.host.input = self.keys.snapshot();
+        let began = now_ms();
         for _ in 0..ticks {
             self.host.step();
         }
+        self.host.record_ticks(
+            Duration::from_secs_f64(now.max(0.0) / 1000.0),
+            ticks,
+            Duration::from_secs_f64((now_ms() - began).max(0.0) / 1000.0),
+        );
         // A click made between frames has now been seen by a tick.
         self.keys.end_frame();
         self.sync_text_entry();
         self.audio.pump();
+        let began = now_ms();
         self.host.render();
+        self.host.record_draw(Duration::from_secs_f64(
+            (now_ms() - began).max(0.0) / 1000.0,
+        ));
         if let Err(error) = self.presenter.present(self.host.presentation()) {
             web_sys::console::error_1(&error);
         }
@@ -513,13 +525,37 @@ impl Runner {
             }
             used
         } else {
-            self.keys.handle(&event.code(), pressed)
+            let code = event.code();
+            self.hud_input(&code, pressed, event.repeat()) || self.keys.handle(&code, pressed)
         };
         // The hidden `<input>` has the focus while typing; the key must not
         // reach it as well, or `input` would type it a second time.
         if bound && (typing || self.owns_keys()) {
             event.prevent_default();
         }
+    }
+
+    /// Applies the developer keys: Ctrl held is no-clip (the game sees the
+    /// key too, so this is never true for it), and the HUD's keys open,
+    /// close and page the overlay. True when the HUD took the key, so the
+    /// game must not see it.
+    fn hud_input(&mut self, code: &str, pressed: bool, repeat: bool) -> bool {
+        if is_no_clip_key(code) {
+            self.host.events.world.no_clip = pressed;
+            return false;
+        }
+        let Some(key) = hud_key(code) else {
+            return false;
+        };
+        if !pressed {
+            return false;
+        }
+        // Holding an arrow pages on; the other keys act once per press.
+        let paging = matches!(key, HudKey::PageNext | HudKey::PagePrevious);
+        if repeat && !paging {
+            return key != HudKey::Close || self.host.hud.is_open();
+        }
+        self.host.hud.handle(key)
     }
 
     /// Whether the game has the keyboard: the canvas, or nothing else on
@@ -554,10 +590,18 @@ impl Runner {
     /// keys stuck.
     fn focus(&mut self, focused: bool) {
         if !focused {
+            self.host.events.world.no_clip = false;
             self.keys.release_all();
         }
         self.host.set_window_active(focused);
     }
+}
+
+/// Milliseconds on the page's monotonic clock, 0 without one.
+fn now_ms() -> f64 {
+    web_sys::window()
+        .and_then(|window| window.performance())
+        .map_or(0.0, |performance| performance.now())
 }
 
 /// The game keys held on the connected gamepads with the standard mapping;

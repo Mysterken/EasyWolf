@@ -20,6 +20,27 @@
 use winit::event::ElementState;
 use winit::keyboard::{KeyCode, PhysicalKey};
 use wolf_core::InputSnapshot;
+use wolf_render::HudKey;
+
+/// The diagnostic HUD key `code` is, if it is one: `F1` the engine tab, `F3`
+/// the pictures, `F4` / `F9` the variables, `Escape` closes, and the
+/// horizontal arrows page the variables.
+pub fn hud_key(code: KeyCode) -> Option<HudKey> {
+    Some(match code {
+        KeyCode::F1 => HudKey::Engine,
+        KeyCode::F3 => HudKey::Pictures,
+        KeyCode::F4 | KeyCode::F9 => HudKey::Variables,
+        KeyCode::Escape => HudKey::Close,
+        KeyCode::ArrowLeft => HudKey::PagePrevious,
+        KeyCode::ArrowRight => HudKey::PageNext,
+        _ => return None,
+    })
+}
+
+/// Whether `code` is a Ctrl key, which held walks through walls (no-clip).
+pub fn is_no_clip_key(code: KeyCode) -> bool {
+    matches!(code, KeyCode::ControlLeft | KeyCode::ControlRight)
+}
 
 /// Tracks held keys by physical position, so the layout (QWERTY, AZERTY, ...)
 /// does not move the bindings.
@@ -92,6 +113,21 @@ mod tests {
         let mut map = InputMap::new();
         press(&mut map, code);
         buttons(map.snapshot)
+    }
+
+    #[test]
+    fn hud_keys_and_the_no_clip_key() {
+        assert_eq!(hud_key(KeyCode::F1), Some(HudKey::Engine));
+        assert_eq!(hud_key(KeyCode::F3), Some(HudKey::Pictures));
+        assert_eq!(hud_key(KeyCode::F4), Some(HudKey::Variables));
+        assert_eq!(hud_key(KeyCode::F9), Some(HudKey::Variables));
+        assert_eq!(hud_key(KeyCode::Escape), Some(HudKey::Close));
+        assert_eq!(hud_key(KeyCode::ArrowLeft), Some(HudKey::PagePrevious));
+        assert_eq!(hud_key(KeyCode::ArrowRight), Some(HudKey::PageNext));
+        assert_eq!(hud_key(KeyCode::KeyZ), None);
+        assert!(is_no_clip_key(KeyCode::ControlLeft));
+        assert!(is_no_clip_key(KeyCode::ControlRight));
+        assert!(!is_no_clip_key(KeyCode::ShiftLeft));
     }
 
     #[test]

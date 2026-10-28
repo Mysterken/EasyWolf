@@ -833,6 +833,43 @@ impl<C: CollisionWorld> CollisionWorld for PassThrough<'_, C> {
     }
 }
 
+/// `world`, or with `enabled` the developer no-clip mode ([`PassThrough`]
+/// for the hero): Game.exe's test-play Ctrl bypass skips the tile and event
+/// tests. The map's edge still refuses a step, so
+/// the hero cannot leave the grid the renderer and the saves index.
+#[derive(Debug, Clone, Copy)]
+pub struct NoClip<'a, C> {
+    pub world: &'a C,
+    pub enabled: bool,
+}
+
+impl<C: CollisionWorld> CollisionWorld for NoClip<'_, C> {
+    fn is_passable(&self, from_x: i32, from_y: i32, direction: Direction) -> bool {
+        if !self.enabled {
+            return self.world.is_passable(from_x, from_y, direction);
+        }
+        PassThrough { world: self.world }.is_passable(from_x, from_y, direction)
+    }
+
+    fn can_land(&self, x: i32, y: i32) -> bool {
+        if !self.enabled {
+            return self.world.can_land(x, y);
+        }
+        PassThrough { world: self.world }.can_land(x, y)
+    }
+
+    fn on_map(&self, x: i32, y: i32) -> bool {
+        self.world.on_map(x, y)
+    }
+
+    fn is_unit_step_open(&self, from: HalfPoint, direction: Direction, mover: Mover) -> bool {
+        if !self.enabled {
+            return self.world.is_unit_step_open(from, direction, mover);
+        }
+        PassThrough { world: self.world }.is_unit_step_open(from, direction, mover)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -933,6 +970,32 @@ mod tests {
         assert!(!passable(&m, (-1, 0), Direction::Right));
         assert!(!passable(&m, (i32::MAX, 0), Direction::Right));
         assert!(!passable(&m, (i32::MIN, 0), Direction::Left));
+    }
+
+    #[test]
+    fn no_clip_walks_through_walls_but_not_off_the_map() {
+        let m = map(3, 1, &[&[FLOOR, WALL, FLOOR]]);
+        let tileset = test_tileset();
+        let map_world = MapCollision::new(&m, &tileset);
+        let off = NoClip {
+            world: &map_world,
+            enabled: false,
+        };
+        let on = NoClip {
+            world: &map_world,
+            enabled: true,
+        };
+        assert!(!off.is_passable(0, 0, Direction::Right), "wall holds");
+        assert!(on.is_passable(0, 0, Direction::Right), "wall bypassed");
+        assert!(on.can_land(1, 0));
+        assert!(!off.can_land(1, 0));
+        assert!(!on.is_passable(0, 0, Direction::Left), "map edge holds");
+        let mover = Mover {
+            units: 2,
+            full_hitbox: false,
+        };
+        let from = HalfPoint { x: 0, y: 0 };
+        assert!(on.is_unit_step_open(from, Direction::Right, mover));
     }
 
     #[test]

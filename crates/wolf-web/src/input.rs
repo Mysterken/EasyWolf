@@ -43,6 +43,7 @@
 
 use wolf_core::{InputSnapshot, MouseState};
 use wolf_host::{EntryKey, Pointer, ViewRect};
+use wolf_render::HudKey;
 
 /// How far the left stick must lean (of 1.0) to hold a direction.
 pub const STICK_DEAD_ZONE: f64 = 0.3;
@@ -219,6 +220,27 @@ impl KeyMap {
     }
 }
 
+/// The diagnostic HUD key at DOM `code`, if it is one: `F1` the engine tab,
+/// `F3` the pictures, `F4` / `F9` the variables, `Escape` closes, and the
+/// horizontal arrows page the variables.
+pub fn hud_key(code: &str) -> Option<HudKey> {
+    Some(match code {
+        "F1" => HudKey::Engine,
+        "F3" => HudKey::Pictures,
+        "F4" | "F9" => HudKey::Variables,
+        "Escape" => HudKey::Close,
+        "ArrowLeft" => HudKey::PagePrevious,
+        "ArrowRight" => HudKey::PageNext,
+        _ => return None,
+    })
+}
+
+/// Whether the key at DOM `code` is a Ctrl key, which held walks through
+/// walls (no-clip).
+pub fn is_no_clip_key(code: &str) -> bool {
+    matches!(code, "ControlLeft" | "ControlRight")
+}
+
 /// The edit a pressed key (DOM `KeyboardEvent.key`) makes to the input
 /// box: Enter / Escape (not their repeats, so a key held from the message
 /// before does not end the input), the editing keys, else the one character
@@ -294,6 +316,20 @@ mod tests {
         let mut map = KeyMap::new();
         assert!(map.handle(code, true), "{code} is bound");
         buttons(map.snapshot())
+    }
+
+    #[test]
+    fn hud_keys_and_the_no_clip_key() {
+        assert_eq!(hud_key("F1"), Some(HudKey::Engine));
+        assert_eq!(hud_key("F3"), Some(HudKey::Pictures));
+        assert_eq!(hud_key("F4"), Some(HudKey::Variables));
+        assert_eq!(hud_key("F9"), Some(HudKey::Variables));
+        assert_eq!(hud_key("Escape"), Some(HudKey::Close));
+        assert_eq!(hud_key("ArrowLeft"), Some(HudKey::PagePrevious));
+        assert_eq!(hud_key("ArrowRight"), Some(HudKey::PageNext));
+        assert_eq!(hud_key("KeyZ"), None);
+        assert!(is_no_clip_key("ControlLeft") && is_no_clip_key("ControlRight"));
+        assert!(!is_no_clip_key("ShiftLeft"));
     }
 
     #[test]

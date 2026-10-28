@@ -5,6 +5,7 @@
 pub mod bitmap_strike;
 pub mod camera;
 pub mod color;
+pub mod diagnostic_hud;
 pub mod dialog;
 pub mod entity;
 pub mod error;
@@ -29,6 +30,7 @@ mod test_support;
 
 pub use camera::Camera2D;
 pub use color::Color;
+pub use diagnostic_hud::{AudioStatus, DiagnosticHud, HudKey, HudTab, HudView, PerfStats};
 pub use dialog::{
     ChoiceFade, ChoiceLayout, ChoiceLook, ChoicePlacement, ContinueIconPlacement,
     ContinueIconState, ContinueLook, CursorLook, CursorPulse, DialogLayout, MessageOrigin,

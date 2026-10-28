@@ -384,6 +384,18 @@ impl AndroidAudio {
 }
 
 impl AudioEngine for AndroidAudio {
+    fn active_sounds(&self) -> usize {
+        self.output.as_ref().map_or(0, |output| {
+            output
+                .playing
+                .sounds
+                .borrow()
+                .iter()
+                .filter(|(_, sink)| !sink.empty())
+                .count()
+        })
+    }
+
     fn play_sound(&self, sound: &SoundEffect) {
         let Some(output) = &self.output else {
             return;

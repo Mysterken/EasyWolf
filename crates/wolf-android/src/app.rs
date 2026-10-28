@@ -405,6 +405,10 @@ impl MobileApp {
                 self.pointer.touch_end(id);
                 self.tracker.release(id);
                 self.game_fingers.remove(&id);
+                // Three fingers tapped together: the developer HUD's next tab.
+                if self.tracker.take_hud_tap() {
+                    self.host.hud.cycle();
+                }
             }
         }
     }
@@ -511,6 +515,7 @@ impl MobileApp {
             for _ in 0..ticks {
                 self.host.step();
             }
+            self.tracker.advance(ticks);
             // A tap made between ticks has now been seen by one.
             self.pointer.end_frame();
             text_entry = self.follow_text_entry(typing);
@@ -825,6 +830,34 @@ mod tests {
         tick(&mut app);
         assert!(app.host().input.mouse.left);
         assert!(app.host().input.up);
+    }
+
+    #[test]
+    fn a_three_finger_tap_steps_the_hud_through_its_tabs() {
+        use wolf_render::HudTab;
+        let mut app = rendered();
+        let fingers = [(50.0, 50.0), (120.0, 60.0), (200.0, 100.0)].map(|at| screen_of(&app, at));
+        let tabs: Vec<HudTab> = (0..4)
+            .map(|_| {
+                for (id, at) in (1..).zip(fingers) {
+                    app.on_touch(id, TouchPhase::Started, at.0, at.1);
+                }
+                tick(&mut app);
+                for (id, at) in (1..).zip(fingers) {
+                    app.on_touch(id, TouchPhase::Ended, at.0, at.1);
+                }
+                app.host().hud.tab()
+            })
+            .collect();
+        assert_eq!(
+            tabs,
+            [
+                HudTab::EngineOverview,
+                HudTab::PictureStack,
+                HudTab::VariableAudio,
+                HudTab::None
+            ]
+        );
     }
 
     #[test]

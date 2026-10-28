@@ -53,7 +53,9 @@ pub use character_effect::{
     CharacterChange, CharacterChangeRequest, CharacterEffect, CharacterEffectRequest,
     CharacterEffects,
 };
-pub use collision::{CollisionWorld, MapCollision, Mover, Occupant, UnitOccupants, is_empty_tile};
+pub use collision::{
+    CollisionWorld, MapCollision, Mover, NoClip, Occupant, UnitOccupants, is_empty_tile,
+};
 pub use common_event::{CommonEventDef, CommonEvents, StartCondition, Trigger};
 pub use contact::{HalfPoint, StepUnit};
 pub use database::{CdbMismatch, Databases, DbCell, DbKind, map_loop};

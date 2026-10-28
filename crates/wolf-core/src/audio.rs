@@ -169,6 +169,10 @@ pub trait AudioEngine {
     fn stop_bgs(&self, _channel: i32) {}
     /// Stops the sound effects playing on `channel` (`None`: all).
     fn stop_sounds(&self, _channel: Option<i32>) {}
+    /// Sound effect voices still playing, for the diagnostic HUD.
+    fn active_sounds(&self) -> usize {
+        0
+    }
 }
 
 /// An [`AudioEngine`] that plays nothing.

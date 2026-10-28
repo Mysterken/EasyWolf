@@ -97,6 +97,15 @@ impl ParallelCommonEvents {
         self.runs.get(&id).is_some_and(EventInterpreter::is_running)
     }
 
+    /// The IDs of the parallel common events in a run, ascending.
+    pub fn running_ids(&self) -> Vec<u32> {
+        self.runs
+            .iter()
+            .filter(|(_, run)| run.is_running())
+            .map(|(&id, _)| id)
+            .collect()
+    }
+
     /// The interpreter of parallel common event `id`, once it has started.
     pub fn run(&self, id: u32) -> Option<&EventInterpreter> {
         self.runs.get(&id)
@@ -214,6 +223,15 @@ impl ParallelMapEvents {
             ) => signal,
             _ => None,
         }
+    }
+
+    /// The IDs of the map events running a parallel page, ascending.
+    pub fn running_ids(&self) -> Vec<u32> {
+        self.runs
+            .iter()
+            .filter(|(_, (_, run))| run.is_running())
+            .map(|(&id, _)| id)
+            .collect()
     }
 
     /// True while map event `event_id` runs its parallel page.
