@@ -718,27 +718,37 @@ impl GameDescriptor {
     }
 
     fn new(source: &Path, title: Option<String>, icon: Option<Vec<u8>>, is_archive: bool) -> Self {
-        let stem = if is_archive {
-            source.file_stem()
-        } else {
-            source.file_name()
-        }
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
-        let slug = [Some(stem.as_str()), title.as_deref()]
-            .into_iter()
-            .flatten()
-            .map(slugify)
-            .find(|slug| !slug.is_empty())
-            .unwrap_or_else(|| "game".to_owned());
         Self {
-            title: title.unwrap_or(stem),
-            slug,
+            slug: Self::slug_for(source, is_archive, title.as_deref()),
+            title: title.unwrap_or_else(|| source_stem(source, is_archive)),
             icon,
             source_path: source.to_path_buf(),
             is_archive,
         }
     }
+
+    /// The slug of the game at `source` (a `.zip` file when `is_archive`) with
+    /// the given `title`, as [`GameDescriptor::slug`] names it.
+    pub fn slug_for(source: &Path, is_archive: bool, title: Option<&str>) -> String {
+        let stem = source_stem(source, is_archive);
+        [Some(stem.as_str()), title]
+            .into_iter()
+            .flatten()
+            .map(slugify)
+            .find(|slug| !slug.is_empty())
+            .unwrap_or_else(|| "game".to_owned())
+    }
+}
+
+/// The name of `source` without a `.zip` extension.
+fn source_stem(source: &Path, is_archive: bool) -> String {
+    if is_archive {
+        source.file_stem()
+    } else {
+        source.file_name()
+    }
+    .map(|name| name.to_string_lossy().into_owned())
+    .unwrap_or_default()
 }
 
 const GAME_EXE: &str = "Game.exe";

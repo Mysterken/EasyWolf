@@ -7,13 +7,14 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use rodio::source::ChannelVolume;
 use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink, Source};
 use rustysynth::{MidiFile, MidiFileLoopType};
 use wolf_core::{AudioEngine, BgmTrack, SoundEffect};
-use wolf_host::resolve_ignoring_case;
+use wolf_host::{GameFiles, resolve_ignoring_case};
 
 use crate::midi::{MidiSource, SoundFontLoader, find_soundfont};
 
@@ -115,6 +116,9 @@ struct Output {
 /// (headless machines, containers): every call is then a no-op.
 pub struct DesktopAudio {
     data_dir: Option<PathBuf>,
+    /// The game's files when they are not on disk (a sideloaded archive);
+    /// they are then read from here, and `data_dir` only places the SoundFont.
+    files: Option<Rc<dyn GameFiles>>,
     output: Option<Output>,
     /// Sound effects by file, decoded on first play.
     cache: RefCell<HashMap<PathBuf, DecodedSound>>,
@@ -157,11 +161,21 @@ impl DesktopAudio {
     pub fn silent(data_dir: Option<PathBuf>) -> Self {
         Self {
             data_dir,
+            files: None,
             output: None,
             cache: RefCell::new(HashMap::new()),
             music_bytes: RefCell::new(HashMap::new()),
             soundfont: None,
             reported: RefCell::new(HashSet::new()),
+        }
+    }
+
+    /// Reads the sounds from `files` instead of the disk, for a game held in
+    /// memory.
+    pub fn with_files(self, files: Rc<dyn GameFiles>) -> Self {
+        Self {
+            files: Some(files),
+            ..self
         }
     }
 
@@ -187,10 +201,16 @@ impl DesktopAudio {
     /// tried as spelled, then ignoring case: the game's paths come from a
     /// case-insensitive Windows disk.
     pub fn resolve(&self, relative: &str, fallback: &str) -> Option<PathBuf> {
-        let dir = self.data_dir.as_deref()?;
         let normalized = relative.replace('\\', "/");
         let file_name = Path::new(&normalized).file_name()?.to_str()?;
         let in_fallback = format!("{fallback}/{file_name}");
+        if let Some(files) = &self.files {
+            return [normalized, in_fallback]
+                .into_iter()
+                .find_map(|path| listed_ignoring_case(files.as_ref(), &path))
+                .map(PathBuf::from);
+        }
+        let dir = self.data_dir.as_deref()?;
         [normalized.as_str(), in_fallback.as_str()]
             .into_iter()
             .map(|path| dir.join(path))
@@ -214,7 +234,8 @@ impl DesktopAudio {
         if let Some(sound) = self.cache.borrow().get(&path) {
             return Some(sound.clone());
         }
-        let bytes = std::fs::read(&path)
+        let bytes = self
+            .read(&path)
             .map_err(|error| self.report(relative, &error.to_string()))
             .ok()?;
         let decoder = Decoder::new(Cursor::new(bytes))
@@ -318,7 +339,8 @@ impl DesktopAudio {
         if let Some(bytes) = self.music_bytes.borrow().get(&path) {
             return Some(Arc::clone(bytes));
         }
-        let bytes: SoundBytes = std::fs::read(&path)
+        let bytes: SoundBytes = self
+            .read(&path)
             .map_err(|error| self.report(relative, &error.to_string()))
             .ok()?
             .into();
@@ -328,6 +350,16 @@ impl DesktopAudio {
         }
         cache.insert(path, Arc::clone(&bytes));
         Some(bytes)
+    }
+
+    /// The bytes of the file [`Self::resolve`] found at `path`.
+    fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
+        let Some(files) = &self.files else {
+            return std::fs::read(path);
+        };
+        path.to_str()
+            .and_then(|path| files.read(path))
+            .ok_or_else(|| std::io::ErrorKind::NotFound.into())
     }
 
     fn report(&self, file: &str, reason: &str) {
@@ -428,6 +460,16 @@ impl AudioEngine for DesktopAudio {
     }
 }
 
+/// The path `files` lists for `path`, ignoring case: the game's paths come
+/// from a case-insensitive Windows disk, an archive's from whoever packed it.
+fn listed_ignoring_case(files: &dyn GameFiles, path: &str) -> Option<String> {
+    let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
+    files
+        .list(dir)
+        .into_iter()
+        .find(|listed| listed.eq_ignore_ascii_case(path))
+}
+
 fn is_midi(file: &str) -> bool {
     Path::new(file)
         .extension()
@@ -459,6 +501,30 @@ mod tests {
 
     fn sound(file: &str) -> SoundEffect {
         SoundEffect::from_percents(file.to_owned(), 100, 100, 0.0)
+    }
+
+    #[test]
+    fn sounds_of_a_game_in_memory_are_found_ignoring_case_and_decoded() {
+        let mut memory = wolf_host::MemoryFiles::new();
+        memory.insert("SE/Step.WAV", wav(1, 8000, &[0, 1000, -1000, 0]));
+        memory.insert("BGM/theme.wav", wav(1, 8000, &[0; 8]));
+        let audio = DesktopAudio::silent(None).with_files(wolf_host::open_memory_files(memory));
+        for (relative, fallback, found) in [
+            ("SE/step.wav", "SE", "SE/Step.WAV"),
+            (r"SE\STEP.wav", "SE", "SE/Step.WAV"),
+            ("step.wav", "SE", "SE/Step.WAV"),
+            ("BGM/THEME.wav", "BGM", "BGM/theme.wav"),
+        ] {
+            assert_eq!(
+                audio.resolve(relative, fallback),
+                Some(PathBuf::from(found))
+            );
+        }
+        assert_eq!(audio.resolve("SE/Nope.wav", "SE"), None);
+        let decoded = audio.decode("SE/step.wav", "SE").expect("decodes");
+        assert_eq!((decoded.channels, decoded.sample_rate), (1, 8000));
+        assert!(audio.bytes("BGM/theme.wav", "BGM").is_some());
+        assert!(audio.decode("SE/Nope.wav", "SE").is_none());
     }
 
     #[test]
