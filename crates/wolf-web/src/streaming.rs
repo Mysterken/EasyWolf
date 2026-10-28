@@ -5,6 +5,7 @@
 //! into a [`StreamingVfs`] ([`hydrate_tier1_boot`]).
 
 use js_sys::{Array, Promise, Reflect, Uint8Array};
+use std::cell::Cell;
 use std::rc::Rc;
 use wasm_bindgen::{JsCast, JsValue};
 
@@ -15,26 +16,16 @@ use wolf_host::GameFiles;
 use wolf_host::sideload::{
     SideloadError, ZipEntry, locate_zip_directory, parse_zip_directory, read_zip_entry_slice,
 };
-use wolf_host::streaming::{StreamingIndex, StreamingVfs, start_map_path};
+pub use wolf_host::streaming::tier1_core_paths;
+use wolf_host::streaming::{
+    StreamingIndex, StreamingVfs, boot_visual_paths, map_visual_paths, start_map_path,
+    target_map_path,
+};
 use wolf_parsers::WolfMap;
 
 /// How much of the archive's end is fetched first: the end record, and the
 /// central directory when it is short enough.
 pub const TAIL_LEN: u64 = 65_536;
-
-/// The files the game cannot start without, in the order they are fetched.
-/// An archive may lack some (`System.dat` and the second spelling of the
-/// system database are for other builds of the editor).
-const TIER1_CORE: [&str; 8] = [
-    "BasicData/Game.dat",
-    "BasicData/System.dat",
-    "BasicData/SysDataBase.project",
-    "BasicData/SysDataBase.dat",
-    "BasicData/SysDatabase.project",
-    "BasicData/SysDatabase.dat",
-    "BasicData/TileSetData.dat",
-    "BasicData/CommonEvent.dat",
-];
 
 /// The first and last byte of the archive's tail, for an archive of `total`
 /// bytes; `None` for an empty archive.
@@ -86,16 +77,6 @@ pub fn plan_directory(tail: &[u8], total: u64) -> Result<DirectoryPlan, Sideload
         end: directory_end.saturating_sub(1),
         count: location.count,
     })
-}
-
-/// The files of the first tier that `index` holds, as paths of the `Data`
-/// folder.
-pub fn tier1_core_paths(index: &StreamingIndex) -> Vec<String> {
-    TIER1_CORE
-        .iter()
-        .filter(|path| index.get(path).is_some())
-        .map(|&path| path.to_owned())
-        .collect()
 }
 
 fn js_error(error: &SideloadError) -> JsValue {
@@ -300,9 +281,12 @@ pub async fn hydrate(
         .map(|()| stored)
 }
 
-/// Fetches what the game needs to reach its title screen: the core `.dat`
-/// files ([`tier1_core_paths`]), then the map a new game starts on, which the
-/// system database names. Returns how many files were stored.
+/// Fetches what the game needs to start on its title screen without
+/// stand-ins: the core `.dat` files ([`tier1_core_paths`]), the map a new
+/// game starts on (which the system database names), then the images it is
+/// drawn with ([`boot_visual_paths`]): the tileset, the event sheets and
+/// pictures of that map, the hero's sheet, the window images and the shadow
+/// sprites. Returns how many files were stored.
 ///
 /// A game whose system database gives no starting position gets no map here.
 ///
@@ -318,7 +302,38 @@ pub async fn hydrate_tier1_boot(
     if let Some(map) = start_map_path(vfs, index) {
         stored += hydrate(url, index, vfs, &[map]).await?;
     }
+    stored += hydrate(url, index, vfs, &boot_visual_paths(vfs, index)).await?;
     Ok(stored)
+}
+
+/// Fetches map `map_id` and what it is drawn with ([`map_visual_paths`]), at
+/// the priority of what the player waits for, so that a transfer held for it
+/// ([`wolf_host::EngineHost::pending_transfer`]) can go on.
+///
+/// # Errors
+///
+/// The archive holds no such map or it does not parse, or as [`hydrate`].
+pub async fn hydrate_transfer_target(
+    url: &str,
+    index: &StreamingIndex,
+    vfs: &StreamingVfs,
+    map_id: u32,
+) -> Result<(), JsValue> {
+    let missing = |what: &str| JsValue::from_str(&format!("map {map_id}: {what}"));
+    let path = target_map_path(vfs, index, map_id).ok_or_else(|| missing("not in the archive"))?;
+    hydrate(url, index, vfs, std::slice::from_ref(&path)).await?;
+    let map = vfs
+        .read(&path)
+        .and_then(|bytes| WolfMap::from_bytes(&bytes).ok())
+        .ok_or_else(|| missing("does not parse"))?;
+    hydrate(
+        url,
+        index,
+        vfs,
+        &map_visual_paths(vfs, index, &map, Some(map_id)),
+    )
+    .await?;
+    Ok(())
 }
 
 /// The files to fetch for `deps` (a map's): those the archive holds
@@ -397,6 +412,61 @@ async fn fetch_in_background(
     stored
 }
 
+/// How the fetch of a held transfer's map is going.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TransferFetch {
+    #[default]
+    Fetching,
+    Ready,
+    Failed,
+}
+
+/// What a runner does about the transfer its host is holding.
+#[derive(Debug)]
+pub enum GuardAction {
+    Idle,
+    /// Fetch `map_id` and report in `status`.
+    Fetch {
+        map_id: u32,
+        status: Rc<Cell<TransferFetch>>,
+    },
+    /// The map is here: let the host carry the transfer out.
+    Resume,
+    /// The fetch failed: let the host drop the transfer.
+    GiveUp,
+}
+
+/// Follows the transfer a host holds for a map still downloading: one fetch
+/// per held transfer, then its resumption.
+#[derive(Debug, Default)]
+pub struct TransferGuard {
+    map_id: Option<u32>,
+    status: Rc<Cell<TransferFetch>>,
+}
+
+impl TransferGuard {
+    /// The next step, for `pending` the map the host waits for (if any).
+    pub fn next(&mut self, pending: Option<u32>) -> GuardAction {
+        let Some(map_id) = pending else {
+            self.map_id = None;
+            return GuardAction::Idle;
+        };
+        if self.map_id != Some(map_id) {
+            self.map_id = Some(map_id);
+            self.status = Rc::default();
+            return GuardAction::Fetch {
+                map_id,
+                status: self.status.clone(),
+            };
+        }
+        match self.status.get() {
+            TransferFetch::Fetching => GuardAction::Idle,
+            TransferFetch::Ready => GuardAction::Resume,
+            TransferFetch::Failed => GuardAction::GiveUp,
+        }
+    }
+}
+
 /// Tells a host when to prefetch: once on the map it boots on and once on
 /// each map it is transferred to.
 #[derive(Debug, Default)]
@@ -430,6 +500,26 @@ impl StreamingSource {
             let stored =
                 prefetch_scene_dependencies(&source.url, &source.index, &source.vfs, &deps).await;
             log::debug!("prefetched {stored} files");
+        });
+    }
+}
+
+impl StreamingSource {
+    /// Fetches map `map_id` and its images without waiting for them
+    /// ([`hydrate_transfer_target`]); `status` tells how it went.
+    pub fn hydrate_transfer(&self, map_id: u32, status: Rc<Cell<TransferFetch>>) {
+        let source = self.clone();
+        spawn_local(async move {
+            let fetched =
+                hydrate_transfer_target(&source.url, &source.index, &source.vfs, map_id).await;
+            if let Err(error) = &fetched {
+                crate::audio::warn(&format!("map {map_id} could not be fetched: {error:?}"));
+            }
+            status.set(if fetched.is_ok() {
+                TransferFetch::Ready
+            } else {
+                TransferFetch::Failed
+            });
         });
     }
 }
@@ -521,7 +611,11 @@ mod tests {
             (b"Data/BasicData/SysDataBase.dat", b"s", true),
             (b"Data/BasicData/CommonEvent.dat", b"c", true),
             (b"Data/BasicData/TileSetData.dat", b"t", true),
+            (b"Data/BasicData/DataBase.project", b"dp", true),
             (b"Data/BasicData/DataBase.dat", b"d", true),
+            (b"Data/BasicData/CDataBase.project", b"cp", true),
+            (b"Data/BasicData/CDataBase.dat", b"cd", true),
+            (b"Data/BasicData/MapTree.dat", b"t", true),
             (b"Data/MapData/Town.mps", b"m", true),
             (b"Data/CharaChip/hero.png", b"h", true),
         ]);
@@ -532,6 +626,10 @@ mod tests {
                 "BasicData/Game.dat",
                 "BasicData/SysDataBase.project",
                 "BasicData/SysDataBase.dat",
+                "BasicData/DataBase.project",
+                "BasicData/DataBase.dat",
+                "BasicData/CDataBase.project",
+                "BasicData/CDataBase.dat",
                 "BasicData/TileSetData.dat",
                 "BasicData/CommonEvent.dat",
             ]
@@ -629,6 +727,38 @@ mod tests {
         for bad in [0.0, -5.0, 1.5, f64::NAN, f64::INFINITY, 1e300] {
             assert!(archive_size(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_waiting_transfer_is_fetched_once_then_resumed() {
+        let mut guard = TransferGuard::default();
+        assert!(matches!(guard.next(None), GuardAction::Idle));
+        let GuardAction::Fetch { map_id, status } = guard.next(Some(7)) else {
+            panic!("a new pending transfer starts a fetch");
+        };
+        assert_eq!(map_id, 7);
+        // The fetch is under way: nothing to do, and no second fetch.
+        assert!(matches!(guard.next(Some(7)), GuardAction::Idle));
+        status.set(TransferFetch::Ready);
+        assert!(matches!(guard.next(Some(7)), GuardAction::Resume));
+        // The host took it: the guard is ready for the next transfer.
+        assert!(matches!(guard.next(None), GuardAction::Idle));
+        assert!(matches!(guard.next(Some(7)), GuardAction::Fetch { .. }));
+    }
+
+    #[test]
+    fn a_failed_fetch_gives_the_transfer_up_and_a_new_target_starts_over() {
+        let mut guard = TransferGuard::default();
+        let GuardAction::Fetch { status, .. } = guard.next(Some(3)) else {
+            panic!("fetch");
+        };
+        status.set(TransferFetch::Failed);
+        assert!(matches!(guard.next(Some(3)), GuardAction::GiveUp));
+        // Another map while the first is still pending fetches that one.
+        let GuardAction::Fetch { map_id, .. } = guard.next(Some(5)) else {
+            panic!("fetch the new target");
+        };
+        assert_eq!(map_id, 5);
     }
 
     #[test]

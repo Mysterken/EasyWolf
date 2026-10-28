@@ -9,10 +9,45 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::RwLock;
 
 use wolf_core::SceneDependencies;
+use wolf_parsers::WolfMap;
 
-use crate::assets::{AssetLoader, load_start_position};
+use crate::assets::{
+    AssetLoader, game_image_candidates, load_start_position, map_image_candidates,
+};
 use crate::files::{GameFiles, data_path, join};
 use crate::sideload::{ZipEntry, find_data_root, normalize_path};
+
+/// The files the game cannot start without, in the order they are fetched:
+/// its settings, the databases (the system one in either spelling) and the
+/// tilesets and common events. An archive may lack some (`System.dat` and the
+/// second spelling of the system database are for other builds of the
+/// editor).
+const TIER1_CORE: [&str; 14] = [
+    "BasicData/Game.dat",
+    "BasicData/System.dat",
+    "BasicData/SysDataBase.project",
+    "BasicData/SysDataBase.dat",
+    "BasicData/SysDatabase.project",
+    "BasicData/SysDatabase.dat",
+    "BasicData/DataBase.project",
+    "BasicData/DataBase.dat",
+    "BasicData/CDataBase.project",
+    "BasicData/CDataBase.dat",
+    "BasicData/TileSetData.dat",
+    "BasicData/CommonEvent.dat",
+    "TileSetData.dat",
+    "CommonEvent.dat",
+];
+
+/// The files of the first tier that `index` holds, as paths of the `Data`
+/// folder.
+pub fn tier1_core_paths(index: &StreamingIndex) -> Vec<String> {
+    TIER1_CORE
+        .iter()
+        .filter(|path| index.get(path).is_some())
+        .map(|&path| path.to_owned())
+        .collect()
+}
 
 /// Bytes past an entry's data a range reaches: the local header's extra field
 /// (its name and sizes are counted exactly) and a data descriptor.
@@ -270,6 +305,14 @@ impl GameFiles for StreamingVfs {
         self.cached.read().ok()?.get(&data_path(path)).cloned()
     }
 
+    /// In the archive and not fetched yet.
+    fn is_pending(&self, path: &str) -> bool {
+        self.index
+            .as_ref()
+            .is_some_and(|index| index.get(path).is_some())
+            && !self.has(path)
+    }
+
     /// The entries directly inside `dir` among those the archive holds and
     /// those fetched, the first level of folders included.
     fn list(&self, dir: &str) -> Vec<String> {
@@ -297,15 +340,83 @@ impl GameFiles for StreamingVfs {
     }
 }
 
-/// The file of the map a new game starts on, when the system database in
-/// `vfs` (fetched already) names it and the archive holds it: the first of
-/// the files [`AssetLoader::map_file_candidates`] tries that `index` has.
-/// `None` when the database is not fetched or gives no starting position.
-pub fn start_map_path(vfs: &StreamingVfs, index: &StreamingIndex) -> Option<String> {
-    let (map_id, _) = load_start_position(vfs)?;
+/// The file of map `map_id` the archive holds: the first of the files
+/// [`AssetLoader::map_file_candidates`] tries that `index` has. The system
+/// database in `vfs` names the map's file, so it is fetched first.
+pub fn target_map_path(vfs: &StreamingVfs, index: &StreamingIndex, map_id: u32) -> Option<String> {
     AssetLoader::map_file_candidates(vfs, map_id)
         .into_iter()
         .find(|path| index.get(path).is_some())
+}
+
+/// The ID and file of the map a new game starts on, when the system database
+/// in `vfs` (fetched already) names it and the archive holds it. `None` when
+/// the database is not fetched or gives no starting position.
+fn start_map(vfs: &StreamingVfs, index: &StreamingIndex) -> Option<(u32, String)> {
+    let (map_id, _) = load_start_position(vfs)?;
+    Some((map_id, target_map_path(vfs, index, map_id)?))
+}
+
+/// The file of the map a new game starts on ([`start_map`]).
+pub fn start_map_path(vfs: &StreamingVfs, index: &StreamingIndex) -> Option<String> {
+    start_map(vfs, index).map(|(_, path)| path)
+}
+
+/// The first path of each of `images` that `index` holds.
+fn present<'a>(
+    index: &'a StreamingIndex,
+    images: &'a [Vec<String>],
+) -> impl Iterator<Item = String> + 'a {
+    images
+        .iter()
+        .filter_map(|tries| tries.iter().find(|path| index.get(path).is_some()))
+        .map(|path| data_path(path))
+}
+
+/// The images drawn on `map` (map `map_id`, if known) that the archive
+/// holds, as paths of the `Data` folder: its tileset's images, panorama,
+/// event character sheets and the pictures its events show. The engine loads
+/// the first three as it enters the map and a picture once, when it is first
+/// shown, so they must be here by then. The tileset data and system database
+/// are read from `vfs`.
+pub fn map_visual_paths(
+    vfs: &StreamingVfs,
+    index: &StreamingIndex,
+    map: &WolfMap,
+    map_id: Option<u32>,
+) -> Vec<String> {
+    let scene = wolf_core::extract_scene_dependencies(map);
+    let deps = SceneDependencies {
+        character_sheets: scene.character_sheets,
+        pictures: scene.pictures,
+        ..SceneDependencies::default()
+    };
+    let images = map_image_candidates(vfs, map, map_id);
+    let mut seen = HashSet::new();
+    present(index, &images)
+        .chain(index.resolve_dependencies(vfs, &deps))
+        .filter(|path| seen.insert(path.clone()))
+        .collect()
+}
+
+/// The images the game needs to start without stand-ins, once the core files
+/// ([`tier1_core_paths`]) and the start map ([`start_map_path`]) are in
+/// `vfs`: those of the start map ([`map_visual_paths`]), the hero's sheet,
+/// the window images and the shadow sprites. Empty before the core files are
+/// fetched.
+pub fn boot_visual_paths(vfs: &StreamingVfs, index: &StreamingIndex) -> Vec<String> {
+    let mut paths = Vec::new();
+    if let Some((map_id, path)) = start_map(vfs, index)
+        && let Some(map) = vfs
+            .read(&path)
+            .and_then(|bytes| WolfMap::from_bytes(&bytes).ok())
+    {
+        paths.extend(map_visual_paths(vfs, index, &map, Some(map_id)));
+    }
+    let images = game_image_candidates(vfs);
+    let mut seen: HashSet<String> = paths.iter().cloned().collect();
+    paths.extend(present(index, &images).filter(|path| seen.insert(path.clone())));
+    paths
 }
 
 #[cfg(test)]
@@ -315,6 +426,7 @@ mod tests {
     use crate::sideload::test_support::zip;
     use crate::sideload::{ZipEntry, locate_zip_directory, read_zip_directory};
     use pretty_assertions::assert_eq;
+    use std::rc::Rc;
 
     fn archive() -> Vec<u8> {
         zip(&[
@@ -552,6 +664,177 @@ mod tests {
         // A fetched path is no longer in flight.
         vfs.insert("C.dat", vec![2]);
         assert_eq!(vfs.claim_missing(["C.dat"]), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_path_in_the_archive_but_not_fetched_is_pending() {
+        let vfs = StreamingVfs::new(Some(index_with(&["MapData/Map002.mps"])));
+        assert!(vfs.is_pending("MapData/Map002.mps"));
+        assert!(vfs.is_pending("MapData\\Map002.mps"));
+        assert!(!vfs.is_pending("MapData/Map003.mps"), "not in the archive");
+        vfs.insert("MapData/Map002.mps", vec![1]);
+        assert!(!vfs.is_pending("MapData/Map002.mps"), "fetched");
+        assert!(!StreamingVfs::new(None).is_pending("MapData/Map002.mps"));
+    }
+
+    /// The files under `dir`, as `(path relative to dir, bytes)`.
+    fn read_tree(dir: &std::path::Path) -> Vec<(String, Vec<u8>)> {
+        fn walk(root: &std::path::Path, dir: &std::path::Path, out: &mut Vec<(String, Vec<u8>)>) {
+            let mut entries: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().collect();
+            entries.sort_by_key(std::fs::DirEntry::path);
+            for entry in entries {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(root, &path, out);
+                } else {
+                    let relative = path.strip_prefix(root).unwrap().to_string_lossy();
+                    out.push((relative.replace('\\', "/"), std::fs::read(&path).unwrap()));
+                }
+            }
+        }
+        let mut files = Vec::new();
+        walk(dir, dir, &mut files);
+        files
+    }
+
+    /// Fetches `paths` out of `archive` into `vfs`, as the browser does by
+    /// range requests.
+    fn hydrate_from(archive: &[u8], vfs: &StreamingVfs, paths: &[String]) {
+        let index = vfs.index().unwrap();
+        for path in paths {
+            let entry = index.get(path).unwrap();
+            vfs.insert(
+                path,
+                crate::sideload::read_zip_entry(archive, entry).unwrap(),
+            );
+        }
+    }
+
+    /// An archive of every file of the `Data` folder `data`, stored.
+    fn whole_game_archive(data: &std::path::Path) -> Vec<u8> {
+        let files = read_tree(data);
+        let named: Vec<(Vec<u8>, &[u8])> = files
+            .iter()
+            .map(|(path, bytes)| (format!("Data/{path}").into_bytes(), bytes.as_slice()))
+            .collect();
+        let entries: Vec<(&[u8], &[u8], bool)> = named
+            .iter()
+            .map(|(name, bytes)| (name.as_slice(), *bytes, false))
+            .collect();
+        zip(&entries)
+    }
+
+    #[test]
+    fn a_maps_visual_set_loads_its_tileset_sheets_and_pictures() {
+        let Some(data) = sample_data() else {
+            eprintln!("skipped: the Sample Game is not in .targets");
+            return;
+        };
+        let archive = whole_game_archive(&data);
+        let index = index_of(&archive);
+        let vfs = Rc::new(StreamingVfs::new(Some(index.clone())));
+        hydrate_from(&archive, &vfs, &tier1_core_paths(&index));
+        let town = std::fs::read(data.join("MapData/SampleMapA.mps")).unwrap();
+        let map = WolfMap::from_bytes(&town).unwrap();
+        let wanted = wolf_core::extract_scene_dependencies(&map);
+        assert!(!wanted.character_sheets.is_empty() && !wanted.pictures.is_empty());
+
+        let visuals = map_visual_paths(&vfs, &index, &map, Some(1));
+        hydrate_from(&archive, &vfs, &visuals);
+        for sheet in &wanted.character_sheets {
+            assert!(vfs.has(sheet), "{sheet}");
+        }
+        for picture in wanted.pictures.iter().filter(|p| index.get(p).is_some()) {
+            assert!(vfs.has(picture), "{picture}");
+        }
+        let mut synthetic = Vec::new();
+        let assets = crate::AssetLoader::load_map_assets(vfs.as_ref(), &map, 16, &mut synthetic);
+        assert_eq!(synthetic, Vec::<&str>::new());
+        assert_eq!(assets.event_textures.len(), wanted.character_sheets.len());
+        // Paths are listed once, and no sound is among them.
+        let unique: HashSet<&String> = visuals.iter().collect();
+        assert_eq!(unique.len(), visuals.len());
+        assert!(
+            visuals
+                .iter()
+                .all(|p| !p.starts_with("SE/") && !p.ends_with(".ogg"))
+        );
+    }
+
+    #[test]
+    fn the_boot_set_leaves_no_synthetic_graphics() {
+        let Some(data) = sample_data() else {
+            eprintln!("skipped: the Sample Game is not in .targets");
+            return;
+        };
+        let archive = whole_game_archive(&data);
+        let index = index_of(&archive);
+        let vfs = Rc::new(StreamingVfs::new(Some(index.clone())));
+
+        // The three stages the browser fetches before the game starts.
+        hydrate_from(&archive, &vfs, &tier1_core_paths(&index));
+        hydrate_from(&archive, &vfs, &[start_map_path(&vfs, &index).unwrap()]);
+        let visuals = boot_visual_paths(&vfs, &index);
+        hydrate_from(&archive, &vfs, &visuals);
+
+        let game = crate::AssetLoader::load_from(Some(vfs.clone()));
+        assert_eq!(game.synthetic, Vec::<&str>::new());
+        // This Game.dat names no hero sheet, so the engine loads none.
+        assert!(game.player_texture.is_none());
+        // Its graphics are those of the game with every file fetched.
+        let whole = Rc::new(StreamingVfs::new(Some(index.clone())));
+        let everything: Vec<String> = index.paths().map(str::to_owned).collect();
+        hydrate_from(&archive, &whole, &everything);
+        let whole = crate::AssetLoader::load_from(Some(whole));
+        assert_eq!(game.map_id, whole.map_id);
+        assert_eq!(game.base_texture.width, whole.base_texture.width);
+        assert_eq!(game.base_texture.height, whole.base_texture.height);
+        let loaded = |textures: &[Option<wolf_render::Texture>]| {
+            textures.iter().filter(|texture| texture.is_some()).count()
+        };
+        assert!(
+            loaded(&whole.autotile_textures) > 0,
+            "the map uses autotiles"
+        );
+        assert_eq!(
+            loaded(&game.autotile_textures),
+            loaded(&whole.autotile_textures)
+        );
+        assert_eq!(game.event_textures.len(), whole.event_textures.len());
+        // Music and sound effects are not part of it.
+        assert!(
+            visuals
+                .iter()
+                .all(|path| !path.starts_with("BGM/") && !path.starts_with("SE/")),
+            "{visuals:?}"
+        );
+        assert!(visuals.len() < index.paths().count() / 2, "{visuals:?}");
+    }
+
+    #[test]
+    fn the_hero_sheet_is_part_of_the_boot_set_when_the_game_has_one() {
+        // Without a Game.dat the engine tries the Sample Game's heroine.
+        let index = index_with(&[
+            "CharaChip/Special_Wolfarl.png",
+            "CharaChip/Other.png",
+            "SE/Hit.ogg",
+        ]);
+        let vfs = StreamingVfs::new(Some(index.clone()));
+        assert_eq!(
+            boot_visual_paths(&vfs, &index),
+            ["CharaChip/Special_Wolfarl.png"]
+        );
+    }
+
+    #[test]
+    fn a_map_in_the_archive_is_found_by_its_id() {
+        let index = index_with(&["MapData/SampleMapB.mps"]);
+        let vfs = StreamingVfs::new(Some(index.clone()));
+        assert_eq!(
+            target_map_path(&vfs, &index, 2).as_deref(),
+            Some("MapData/SampleMapB.mps")
+        );
+        assert_eq!(target_map_path(&vfs, &index, 40), None);
     }
 
     /// The Sample Game's `Data` folder (`.targets`, not checked in).

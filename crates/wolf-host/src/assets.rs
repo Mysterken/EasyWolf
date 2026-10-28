@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
 
-use wolf_core::{CommonEvents, Databases, InlineImage, SystemInfo};
+use wolf_core::{CommonEvents, Databases, InlineImage, SystemInfo, map_panorama};
 use wolf_parsers::tileset::passability::{ALL_BLOCKED, STAR_ABOVE};
 use wolf_parsers::{
     WolfCommonEventData, WolfDatabase, WolfGameDat, WolfMap, WolfString, WolfTileSet,
@@ -624,6 +624,71 @@ pub fn load_common_events(data: &dyn GameFiles) -> CommonEvents {
         .and_then(|bytes| WolfCommonEventData::from_bytes(&bytes).ok())
         .map(|data| CommonEvents::new(&data.events))
         .unwrap_or_default()
+}
+
+/// The images the engine loads for `map` (map `map_id`, if known) as it
+/// enters it, besides its events' sheets: the tileset's base and autotile
+/// images and the map's panorama. Each entry lists the paths the loaders try
+/// for one image, in order.
+pub fn map_image_candidates(
+    data: &dyn GameFiles,
+    map: &WolfMap,
+    map_id: Option<u32>,
+) -> Vec<Vec<String>> {
+    let mut images = Vec::new();
+    if let Some(tileset) = load_tileset(data, map.tileset_id) {
+        let files = std::iter::once(&tileset.base_tileset_file).chain(&tileset.auto_tile_files);
+        for file in files
+            .map(WolfString::as_str)
+            .filter(|file| !file.is_empty())
+        {
+            images.push(vec![data_path(file), join("MapChip", file)]);
+        }
+    }
+    let panorama = map_id.and_then(|id| {
+        let databases = Databases::new(None, None, load_system_database(data));
+        map_panorama(&databases, id)?
+    });
+    if let Some(spec) = panorama.filter(|spec| !spec.file.is_empty()) {
+        images.push(vec![data_path(&spec.file)]);
+    }
+    images
+}
+
+/// The images the engine loads once as it starts, whatever the map: the
+/// hero's sheet, the window images and the shadow sprites. Each entry lists
+/// the paths the loaders try for one image, in order.
+pub fn game_image_candidates(data: &dyn GameFiles) -> Vec<Vec<String>> {
+    let game = load_game_dat(data);
+    let mut images = Vec::new();
+    // A `Game.dat` with an empty default PC graphic has no hero sheet.
+    let no_hero = game
+        .as_ref()
+        .is_some_and(|game| game.default_pc_graphic.as_str().is_empty());
+    if !no_hero {
+        images.push(player_sprite_paths(
+            game.as_ref().map(|game| game.default_pc_graphic.as_str()),
+        ));
+    }
+    if let Some(database) = load_system_database(data) {
+        for (kind, rows) in [
+            (WINDOW_IMAGES_TYPE, CHOICE_CURSOR_ROW + 1),
+            (SHADOW_SPRITES_TYPE, usize::MAX),
+        ] {
+            let Some(images_type) = database.types.get(kind) else {
+                continue;
+            };
+            for row in 0..images_type.data.len().min(rows) {
+                if let Some(file) = images_type
+                    .get_string(row, 0)
+                    .filter(|file| !file.is_empty())
+                {
+                    images.push(vec![data_path(file)]);
+                }
+            }
+        }
+    }
+    images
 }
 
 /// The non-empty file name of map `map_id` in the system database.
