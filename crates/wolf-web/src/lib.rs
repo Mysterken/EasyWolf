@@ -63,7 +63,9 @@ use crate::input::{
 };
 use crate::listeners::Listeners;
 use crate::sideload::{SideloadError, Sideloaded};
-use crate::streaming::{GuardAction, PrefetchTrigger, StreamingSource, TransferGuard};
+use crate::streaming::{
+    GuardAction, PersistentCache, PrefetchTrigger, Remote, StreamingSource, TransferGuard,
+};
 use wolf_host::streaming::StreamingVfs;
 use wolf_render::HudKey;
 
@@ -100,20 +102,25 @@ pub struct WebGame {
 /// ([`streaming::hydrate_tier1_boot`]). A transfer to a map not fetched yet
 /// holds the game still until the map arrives ([`streaming::TransferGuard`]).
 ///
+/// What is fetched is kept in the browser's cache ([`streaming::PersistentCache`]),
+/// named after `url` and the archive's size: the next visit to the same
+/// archive starts from it, without a request for what it holds. The caller
+/// must know the size without asking the server for it to start offline.
+///
 /// # Errors
 ///
 /// The size is not one, a request fails, or the archive cannot be read.
 #[wasm_bindgen]
 pub async fn stream_game(url: String, total_archive_size: f64) -> Result<WebGame, JsValue> {
-    let index = Rc::new(
-        streaming::fetch_archive_index(
-            &url,
-            streaming::archive_size(total_archive_size).map_err(|e| JsValue::from_str(&e))?,
-        )
-        .await?,
-    );
+    let size = streaming::archive_size(total_archive_size).map_err(|e| JsValue::from_str(&e))?;
+    let remote = Remote {
+        cache: PersistentCache::open(&url, size).await,
+        url,
+    };
+    let index =
+        Rc::new(streaming::fetch_archive_index(&remote.url, size, remote.cache.as_ref()).await?);
     let vfs = Rc::new(StreamingVfs::new(Some((*index).clone())));
-    streaming::hydrate_tier1_boot(&url, &index, &vfs).await?;
+    streaming::hydrate_tier1_boot(&remote, &index, &vfs).await?;
     let fonts = streaming::boot_font_paths(&index)
         .iter()
         .filter_map(|path| vfs.read(path))
@@ -124,7 +131,12 @@ pub async fn stream_game(url: String, total_archive_size: f64) -> Result<WebGame
         dropped_count: index.paths().count(),
         title: wolf_host::game_title(files.as_ref()),
         dropped: Some(files),
-        streaming: Some(StreamingSource { url, index, vfs }),
+        streaming: Some(StreamingSource {
+            remote,
+            index,
+            vfs,
+            backoff: Rc::default(),
+        }),
         ..WebGame::default()
     })
 }
