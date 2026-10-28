@@ -299,9 +299,12 @@ fn decrypt_v3_checks_the_checksum_the_delimiter_and_the_sizes() {
     );
 }
 
+/// The owner's WOLF RPG Editor 3.733 saves (layout 0xA0), made by hand in a
+/// copy of the vendored game (`.targets/owner_saves/README.txt`). Not
+/// `wolf_game/Save`: the vendored Game.exe runs there and rewrites it.
 fn wolf_game_save(name: &str) -> Option<Vec<u8>> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../.targets/wolf_game/Save")
+        .join("../../.targets/owner_saves/v3/saveA")
         .join(name);
     let bytes = std::fs::read(&path).ok();
     if bytes.is_none() {
@@ -315,7 +318,7 @@ fn wolf_game_save(name: &str) -> Option<Vec<u8>> {
 /// same payload.
 #[test]
 fn authentic_v3_saves_decrypt() {
-    for (name, checksum) in [("System.sav", 0x0582u16), ("SaveData01.sav", 0xFE73)] {
+    for (name, checksum) in [("System.sav", 0xFD8Eu16), ("SaveData01.sav", 0x06B6)] {
         let Some(file) = wolf_game_save(name) else {
             continue;
         };

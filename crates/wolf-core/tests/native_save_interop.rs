@@ -239,9 +239,12 @@ fn authentic_gameplay_save_variables_parse() {
     assert_eq!(saves.int(0, SYSTEM_PATH, 2_800_000), 13);
 }
 
+/// The owner's WOLF RPG Editor 3.733 saves (layout 0xA0), made by hand in a
+/// copy of the vendored game (`.targets/owner_saves/README.txt`). Not
+/// `wolf_game/Save`: the vendored Game.exe runs there and rewrites it.
 fn wolf_game_save(name: &str) -> Option<Vec<u8>> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../.targets/wolf_game/Save")
+        .join("../../.targets/owner_saves/v3/saveA")
         .join(name);
     let bytes = std::fs::read(&path).ok();
     if bytes.is_none() {
