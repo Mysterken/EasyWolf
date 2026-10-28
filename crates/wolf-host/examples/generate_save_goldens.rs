@@ -59,6 +59,8 @@ use wolf_core::{
 };
 use wolf_host::{AssetLoader, EngineHost, GameFiles, LoadedGame, open_dir_files};
 use wolf_parsers::EventCommand;
+use wolf_parsers::save_cipher::{NativeSaveCipher, SaveHeaderRecord};
+use wolf_parsers::text::encode_shift_jis;
 
 const TARGETS_DIR: &str = ".targets";
 /// Reference games: the alias and the `.targets/` folder (those of `golden_compare`).
@@ -685,10 +687,35 @@ fn synthesize(loaded: &LoadedGame, map_id: u32, candidate: &Candidate) -> Result
 // The catalog on disk
 // ---------------------------------------------------------------------------
 
+/// The header record of a `System.sav` this build can open (v2 first, then v3: the container the
+/// file declares is the one whose checksum holds), or `None`.
+fn system_save_header(bytes: &[u8]) -> Option<SaveHeaderRecord> {
+    let payload = NativeSaveCipher::decrypt_v2(bytes)
+        .or_else(|_| NativeSaveCipher::decrypt_v3(bytes))
+        .ok()?;
+    SaveHeaderRecord::parse(&payload)
+        .ok()
+        .map(|(header, _)| header)
+}
+
+/// Whether `header` names the game titled `title`. The header keeps the title as the game's text
+/// encoding has it (Shift-JIS up to v2.x, UTF-8 from v3), so the stored bytes are compared with
+/// the title in both: `SaveHeaderRecord::title` always decodes Shift-JIS, which garbles a UTF-8
+/// title of a v3 game.
+fn header_names_title(header: &SaveHeaderRecord, title: &str) -> bool {
+    let stored = header
+        .title_raw
+        .strip_suffix(&[0])
+        .unwrap_or(&header.title_raw);
+    stored == encode_shift_jis(title) || stored == title.as_bytes()
+}
+
 /// The `System.sav` Game.exe wrote for the game, which the engine never writes: the game's own
 /// `Save/`, else a checkpoint already in the catalog, else the `Save/` of a seed folder of the game
-/// (`<game>/<folder>/Save/`), the first of each in name order.
-fn find_system_save(game: &Path, out: &Path) -> Option<PathBuf> {
+/// (`<game>/<folder>/Save/`), the first of each in name order. With an `expected_title` (the title
+/// of the game's `Game.dat`) a candidate is taken only when its decrypted header names that title:
+/// Game.exe refuses another game's `System.sav` with `[Save Error: Different Game]`.
+fn find_system_save(game: &Path, out: &Path, expected_title: Option<&str>) -> Option<PathBuf> {
     let subfolders = |dir: &Path| -> Vec<PathBuf> {
         let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
             .into_iter()
@@ -705,10 +732,18 @@ fn find_system_save(game: &Path, out: &Path) -> Option<PathBuf> {
     let seeds = subfolders(game)
         .into_iter()
         .map(|dir| dir.join("Save").join(SYSTEM_FILE));
+    let names_the_game = |path: &PathBuf| match expected_title {
+        None => true,
+        Some(expected) => std::fs::read(path)
+            .ok()
+            .and_then(|bytes| system_save_header(&bytes))
+            .is_some_and(|header| header_names_title(&header, expected)),
+    };
     std::iter::once(own)
         .chain(checkpoints)
         .chain(seeds)
-        .find(|path| path.is_file())
+        .filter(|path| path.is_file())
+        .find(names_the_game)
 }
 
 /// Whether the checkpoint's native golden was promoted (`<name>/<name>.png`).
@@ -784,7 +819,7 @@ fn run(options: &Options) -> Result<Tally, String> {
             .filter(|&id| id != 0)
             .collect(),
     };
-    let system_path = find_system_save(&paths.game, &paths.out);
+    let system_path = find_system_save(&paths.game, &paths.out, Some(&loaded.title));
     let system = system_path
         .as_ref()
         .and_then(|path| std::fs::read(path).ok());
@@ -1254,20 +1289,79 @@ mod tests {
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join("System.sav"), bytes).unwrap();
         };
-        assert_eq!(find_system_save(&game, &out), None);
+        assert_eq!(find_system_save(&game, &out, None), None);
 
         put("load_seed/Save", b"seed");
-        let found = find_system_save(&game, &out).unwrap();
+        let found = find_system_save(&game, &out, None).unwrap();
         assert_eq!(std::fs::read(found).unwrap(), b"seed");
 
         put("save_goldens/B_static", b"catalog b");
         put("save_goldens/A_static", b"catalog a");
-        let found = find_system_save(&game, &out).unwrap();
+        let found = find_system_save(&game, &out, None).unwrap();
         assert_eq!(std::fs::read(found).unwrap(), b"catalog a");
 
         put("Save", b"own");
-        let found = find_system_save(&game, &out).unwrap();
+        let found = find_system_save(&game, &out, None).unwrap();
         assert_eq!(std::fs::read(found).unwrap(), b"own");
+    }
+
+    /// A v2 `System.sav` whose header record stores `title` as `raw` (null-terminated here).
+    fn system_sav(raw: &[u8]) -> Vec<u8> {
+        let mut raw = raw.to_vec();
+        raw.push(0);
+        let mut payload = vec![0x19];
+        payload.extend_from_slice(&u16::try_from(raw.len()).unwrap().to_le_bytes());
+        payload.extend_from_slice(&raw);
+        payload.extend_from_slice(&0x7Du16.to_le_bytes());
+        payload.extend_from_slice(b"rest of the record");
+        NativeSaveCipher::encrypt_v2(&payload, [0x21, 0x43, 0x65])
+    }
+
+    #[test]
+    fn a_system_save_names_its_game_in_either_text_encoding() {
+        let title = "ウルファールのサンプルゲーム";
+        let sjis = system_save_header(&system_sav(&encode_shift_jis(title))).unwrap();
+        let utf8 = system_save_header(&system_sav(title.as_bytes())).unwrap();
+        for header in [&sjis, &utf8] {
+            assert!(header_names_title(header, title));
+            assert!(!header_names_title(header, "Wolfarl's Sample Game"));
+            assert!(!header_names_title(header, ""));
+        }
+        assert!(system_save_header(b"not a save").is_none());
+    }
+
+    #[test]
+    fn a_system_save_of_another_title_is_passed_over() {
+        let root = scratch("system_title");
+        let (game, out) = (root.join("game"), root.join("game/save_goldens"));
+        let put = |dir: &str, bytes: &[u8]| {
+            let dir = game.join(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("System.sav"), bytes).unwrap();
+        };
+        let stale = system_sav(&encode_shift_jis("ウルファールのサンプルゲーム"));
+        let current = system_sav(b"Wolfarl's Sample Game");
+
+        // The game's own Save/ is the stale one: the catalog's matching copy wins over it.
+        put("Save", &stale);
+        put("save_goldens/A_static", &current);
+        let found = find_system_save(&game, &out, Some("Wolfarl's Sample Game")).unwrap();
+        assert_eq!(std::fs::read(&found).unwrap(), current);
+        assert!(found.starts_with(&out));
+
+        // Without a title to check against, the first candidate stands.
+        let found = find_system_save(&game, &out, None).unwrap();
+        assert_eq!(std::fs::read(found).unwrap(), stale);
+
+        // Nothing names the title, or the bytes are no save at all: no System.sav.
+        put("load_seed/Save", b"not a save");
+        assert_eq!(find_system_save(&game, &out, Some("Another Game")), None);
+        std::fs::remove_dir_all(game.join("Save")).unwrap();
+        std::fs::remove_dir_all(game.join("save_goldens")).unwrap();
+        assert_eq!(
+            find_system_save(&game, &out, Some("Wolfarl's Sample Game")),
+            None
+        );
     }
 
     /// The Sample Game's data folder, when the checkout has the games.
