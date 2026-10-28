@@ -1216,13 +1216,19 @@ enum SaveAction {
     Menu,
 }
 
-/// How long a step tap is held, and the wait after it for the hero to arrive and the scene to rest.
+/// The replay has no frames to wait on, so it sleeps: how long a step tap is held (8 ticks at 45 UPS) and the
+/// wait after it for the hero to arrive and the scene to rest. The native plan counts the update counter and waits
+/// in the frames instead ([`action_plan`]); the hold is only its fallback for a build with no counter to read.
 const SAVE_GOLDEN_STEP_HOLD_MS: u32 = 180;
 const SAVE_GOLDEN_STEP_WAIT_MS: u32 = 1800;
-/// The wait after each action key of a talk checkpoint, for the typewriter text to finish.
+/// The replay's wait after each action key of a talk checkpoint, for the typewriter text to finish.
 const SAVE_GOLDEN_TALK_WAIT_MS: u32 = 1200;
-/// The wait after the menu key, for the menu to slide in.
+/// The replay's wait after the menu key, for the menu to slide in.
 const SAVE_GOLDEN_MENU_WAIT_MS: u32 = 1500;
+/// Logic updates of one tile at the standard speed (4); the native plan holds a step key for this many.
+const SAVE_GOLDEN_STEP_TICKS: u32 = 8;
+/// The timeout that only ends a hang of the native plan's wait after an action key.
+const SAVE_GOLDEN_ACTION_SETTLE_TIMEOUT_MS: u32 = 5000;
 
 impl SaveAction {
     /// The action a checkpoint `name` ends in: `_static`, `_talk[N]`, `_step[N]` or `_menu`, `N >= 1`
@@ -1309,8 +1315,8 @@ fn save_golden_hold(base: &Script) -> u32 {
 }
 
 /// What a checkpoint does once the load has settled, for its `action`: the keys and the waits after each.
-/// Shared by the replay ([`save_golden_script`]) and the native plan ([`save_golden_plan`]), so the two press the
-/// same keys in the same order.
+/// The replay ([`save_golden_script`]) sleeps through the waits; the native plan ([`save_golden_plan`]) presses
+/// the same keys in the same order but waits in the frames ([`action_plan`]).
 fn save_action_ops(save: &SaveGolden, action: SaveAction, hold: u32) -> Step<Vec<Op>> {
     let tap = |key: &str, hold: u32| Op::Tap(key.to_owned(), hold);
     let mut ops = Vec::new();
@@ -1380,16 +1386,16 @@ enum PlanStep {
     /// Waits until the scene is drawn and still: the title, the slot list. With `cycle` a scene that only pulses
     /// through states it has shown (the slot list's selection highlight, which pulses for as long as it is up)
     /// is at rest too; a title that cycled could be an opening cutscene's loop, so it is not asked for there.
-    WaitSettle {
-        timeout_ms: u32,
-        cycle: bool,
-    },
+    WaitSettle { timeout_ms: u32, cycle: bool },
     /// Waits for a map load: the fade out, the dark while it runs, the fade in, the rest.
-    WaitTransition {
-        timeout_ms: u32,
-    },
-    Wait {
-        ms: u32,
+    WaitTransition { timeout_ms: u32 },
+    /// Holds a key down for `ticks` logic updates (the update counter's advance), then releases it: one tile of
+    /// walking is 8 of them at the standard speed, whatever the host's frame rate. `fallback_ms` is the wall-clock
+    /// hold of a build whose counter is not known.
+    HoldTicks {
+        key: String,
+        ticks: u32,
+        fallback_ms: u32,
     },
     Tap {
         key: String,
@@ -1414,7 +1420,14 @@ impl PlanStep {
             Self::WaitTransition { timeout_ms } => format!(
                 "{{\"op\":\"wait_transition\",\"phase\":\"dip_and_rise\",\"timeout_ms\":{timeout_ms}}}"
             ),
-            Self::Wait { ms } => format!("{{\"op\":\"wait\",\"ms\":{ms}}}"),
+            Self::HoldTicks {
+                key,
+                ticks,
+                fallback_ms,
+            } => format!(
+                "{{\"op\":\"hold_ticks\",\"key\":\"{}\",\"ticks\":{ticks},\"hold_ms\":{fallback_ms}}}",
+                json_escape(key)
+            ),
             Self::Tap {
                 key,
                 hold_ms,
@@ -1439,6 +1452,51 @@ impl PlanStep {
             ),
         }
     }
+}
+
+/// What the native capture does after the load, for `action`: the keys of [`save_action_ops`], but each awaited in
+/// the frames, not slept. A message window and a menu are at rest when the prompt arrow and the cursor pulse
+/// through states they have shown (`cycle`), and so is a map with light auras (a Wolf game's): a step is held for the
+/// ticks of its tile and then awaited at rest the same way.
+/// `facing` is asked for only by a step: the key that walks the way the hero of the save faces.
+fn action_plan(
+    action: SaveAction,
+    hold: u32,
+    facing: impl FnOnce() -> Step<&'static str>,
+) -> Step<Vec<PlanStep>> {
+    let tap = |key: &str| PlanStep::Tap {
+        key: key.to_owned(),
+        hold_ms: hold,
+        expect_change: false,
+    };
+    let rest = |cycle| PlanStep::WaitSettle {
+        timeout_ms: SAVE_GOLDEN_ACTION_SETTLE_TIMEOUT_MS,
+        cycle,
+    };
+    let mut steps = Vec::new();
+    match action {
+        SaveAction::Static => {}
+        SaveAction::Talk(n) => {
+            for _ in 0..n {
+                steps.extend([tap("z"), rest(true)]);
+            }
+        }
+        SaveAction::Step(n) => {
+            let key = facing()?;
+            for _ in 0..n {
+                steps.extend([
+                    PlanStep::HoldTicks {
+                        key: key.to_owned(),
+                        ticks: SAVE_GOLDEN_STEP_TICKS,
+                        fallback_ms: SAVE_GOLDEN_STEP_HOLD_MS,
+                    },
+                    rest(true),
+                ]);
+            }
+        }
+        SaveAction::Menu => steps.extend([tap("x"), rest(true)]),
+    }
+    Ok(steps)
 }
 
 /// The plan the native capture plays for a catalog checkpoint. The load is awaited in the frames, not slept:
@@ -1469,13 +1527,7 @@ fn save_golden_plan(save: &SaveGolden, scripts: &Path) -> Step<Vec<PlanStep>> {
             timeout_ms: SAVE_GOLDEN_TRANSITION_TIMEOUT_MS,
         },
     ];
-    for op in save_action_ops(save, action, hold)? {
-        steps.push(match op {
-            Op::Tap(key, hold_ms) => tap(&key, false, hold_ms),
-            Op::Wait(ms) => PlanStep::Wait { ms },
-            other => return Err(format!("an action cannot do {other:?}")),
-        });
-    }
+    steps.extend(action_plan(action, hold, || saved_facing_key(save))?);
     steps.push(PlanStep::Checkpoint {
         name: save.name.clone(),
         class: action.class(),
@@ -4939,25 +4991,21 @@ mod tests {
                 }),
                 "{name}"
             );
-            // After the load, the action's waits are the replay's own: those are the waits the plan keeps.
-            let replay_waits: Vec<u32> = replay[5..]
+            // The replay sleeps after each action key; the native plan waits in the frames instead, once per
+            // sleep of the replay.
+            let replay_waits = replay[5..]
                 .iter()
-                .filter_map(|op| match op {
-                    Op::Wait(ms) => Some(*ms),
-                    _ => None,
-                })
-                .collect();
-            let plan_waits: Vec<u32> = plan[5..]
+                .filter(|op| matches!(op, Op::Wait(_)))
+                .count();
+            let action_settles = plan[5..]
                 .iter()
-                .filter_map(|step| match step {
-                    PlanStep::Wait { ms } => Some(*ms),
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(plan_waits, replay_waits, "{name}");
-            // Only the three load waits are replaced by waits in the frames.
+                .filter(|step| matches!(step, PlanStep::WaitSettle { .. }))
+                .count();
+            assert_eq!(action_settles, replay_waits, "{name}");
+            // The three load waits come first, in the frames.
             assert_eq!(
-                plan.iter()
+                plan[..5]
+                    .iter()
                     .filter(|s| matches!(
                         s,
                         PlanStep::WaitSettle { .. } | PlanStep::WaitTransition { .. }
@@ -4976,14 +5024,67 @@ mod tests {
             .iter()
             .map(|step| match step {
                 PlanStep::Tap { key, .. } if key == "z" => "z",
-                PlanStep::Wait { ms } if *ms == SAVE_GOLDEN_TALK_WAIT_MS => "wait",
+                // The typewriter is done when the prompt arrow pulses: the rest is a cycle of states.
+                PlanStep::WaitSettle {
+                    timeout_ms: SAVE_GOLDEN_ACTION_SETTLE_TIMEOUT_MS,
+                    cycle: true,
+                } => "settle",
                 PlanStep::Checkpoint { class, .. } if *class == SceneClass::Text => "text",
                 _ => "other",
             })
             .collect();
-        assert_eq!(after_load, ["z", "wait", "z", "wait", "text"]);
+        assert_eq!(after_load, ["z", "settle", "z", "settle", "text"]);
         // Without its save the hero's facing is unknown: refused, not guessed.
         assert!(save_golden_plan(&catalog_save("unscripted", "a_step"), &scripts).is_err());
+    }
+
+    #[test]
+    fn a_step_is_held_for_eight_logic_ticks_and_then_awaited_at_rest() {
+        let plan = action_plan(SaveAction::Step(2), 100, || Ok("left")).unwrap();
+        let hold = PlanStep::HoldTicks {
+            key: "left".to_owned(),
+            ticks: 8,
+            fallback_ms: SAVE_GOLDEN_STEP_HOLD_MS,
+        };
+        let rest = PlanStep::WaitSettle {
+            timeout_ms: SAVE_GOLDEN_ACTION_SETTLE_TIMEOUT_MS,
+            cycle: true,
+        };
+        assert_eq!(plan, [hold.clone(), rest.clone(), hold, rest]);
+        assert_eq!(
+            plan[0].json(),
+            r#"{"op":"hold_ticks","key":"left","ticks":8,"hold_ms":180}"#
+        );
+        assert_eq!(
+            plan[1].json(),
+            r#"{"op":"wait_settle","timeout_ms":5000,"cycle":true}"#
+        );
+        // The standing hero is not asked for until a step needs it.
+        assert!(
+            action_plan(SaveAction::Static, 100, || Err("no".to_owned()))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(action_plan(SaveAction::Step(1), 100, || Err("no".to_owned())).is_err());
+    }
+
+    #[test]
+    fn a_menu_is_tapped_once_and_settles_on_its_pulsing_cursor() {
+        let plan = action_plan(SaveAction::Menu, 120, || Err("no".to_owned())).unwrap();
+        assert_eq!(
+            plan,
+            [
+                PlanStep::Tap {
+                    key: "x".to_owned(),
+                    hold_ms: 120,
+                    expect_change: false
+                },
+                PlanStep::WaitSettle {
+                    timeout_ms: SAVE_GOLDEN_ACTION_SETTLE_TIMEOUT_MS,
+                    cycle: true
+                }
+            ]
+        );
     }
 
     #[test]
