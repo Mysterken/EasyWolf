@@ -430,7 +430,7 @@ mod tests {
 
     #[test]
     fn a_picture_over_the_ground_is_under_the_characters() {
-        // a Wolf game's -1825 over tile (13, 11): the event standing there is
+        // The UTF-8 3.x game's -1825 over tile (13, 11): the event standing there is
         // drawn after it, so it shows through an opaque picture.
         let fb = inset_scene(&[&[1; 4]], None, nothing, paint(Color::RED));
         assert_eq!(fb.get_pixel(0, 0), Some(Color::RED), "covers the ground");

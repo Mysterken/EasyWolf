@@ -119,7 +119,7 @@ pub struct Player {
     /// 270 "Following ON / OFF"); off, they stay where they are.
     pub following: bool,
     /// Whether the followers step with the hero in its direction instead of
-    /// trailing it (command 270 "Party Synchro ON / OFF").
+    /// trailing it (command 270 "Party Synchro ON / OFF",
     pub synchro: bool,
     /// Where the hero started its latest steps, newest first: the step
     /// history the followers trail along (Game.exe's).
@@ -479,7 +479,7 @@ impl Player {
         }
     }
 
-    /// Command 290 type 7, pixel movement (Game.exe ):
+    /// Command 290 type 7, pixel movement (Game.exe):
     /// moves `dx` then `dy` pixels, with tiles of `tile_size` pixels.
     ///
     /// The position moves in half tiles (`tile_size / 2` pixels), the rest
@@ -641,7 +641,7 @@ mod tests {
 
     #[test]
     fn steps_advance_by_the_frame_step() {
-        //: the progress grows by `speed ×.
+        // the progress grows by `speed ×.
         const FLOOR: u32 = 1;
         let ground = [FLOOR; 16];
         let m = map(4, 4, &[&ground, &[0; 16], &[u32::MAX; 16]]);

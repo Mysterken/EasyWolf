@@ -13,10 +13,14 @@
 //! uses the choice window's image too (Game.exe's own message box drawing
 //! is not confirmed). Without the images (synthetic games, tests) the windows
 //! are a black and a white 1-pixel frame around a translucent blue, the
-//! colors of the Sample Game's `WindowBase.png`. adds Game.exe's continue icon, Data 0 `Text_Pause` drawn while the message waits for the confirm key
+//! colors of the Sample Game's `WindowBase.png`.
+//!
+//! The dialog also draws Game.exe's continue icon, Data 0 `Text_Pause` drawn while the message waits for the confirm key
 //! ([`continue_icon_position`], [`ContinueIconState`]), and the choice
 //! window's placement, margins, cursor
-//! box and fade ([`ChoiceFade`]). draws the rubies of `\r[base,ruby]` over their base
+//! box and fade ([`ChoiceFade`]).
+//!
+//! The dialog draws the rubies of `\r[base,ruby]` over their base
 //! ([`crate::text_layout`]) once the typewriter has shown the base, in their
 //! `SysDataBase` type 12 "Text Colors" row ([`WindowSkin::text_colors`]).
 
@@ -61,8 +65,7 @@ fn line_height_scaled(fonts: &FontEngine, scale: u32) -> i32 {
 
 /// What a line break of message text adds to the line height in a window
 /// drawn `scale` times larger: settings byte 11 through the draw multiplier,
-/// or the engine's constant where the executable is not confirmed (section 10.1
-/// of).
+/// or the engine's constant where the executable is not confirmed.
 fn message_spacing_px(fonts: &FontEngine, scale: u32) -> i32 {
     fonts.line_spacing_px(
         fonts.message_line_spacing(DEFAULT_LINE_SPACING),
@@ -84,7 +87,7 @@ fn scale_i32(scale: u32) -> i32 {
 /// The box is never shorter than this many lines.
 pub const MIN_LINES: u32 = 3;
 /// The width message text wraps at, before the presentation scale: the
-/// inner 300-pixel message picture less 8 of clearance on the right.
+/// inner 300-pixel message picture less 8 of clearance on the right
 pub const MESSAGE_TEXT_WIDTH: u32 = 292;
 /// Where the text starts in the message picture, from its left and top,
 /// before the presentation scale.
@@ -752,7 +755,8 @@ pub fn render_dialog(
 }
 
 /// [`render_dialog`] with only what the message's typewriter has shown
-/// (`None`: all of it) and the text started at `origin`. The window keeps the size of the whole text.
+/// (`None`: all of it) and the text started at `origin`
+/// The window keeps the size of the whole text.
 pub fn render_message(
     dest: &mut FrameBuffer,
     text: &ExpandedText,
@@ -887,7 +891,7 @@ fn legacy_tenths(tile: i32, n: i32) -> i32 {
     n.saturating_mul(tile) / 10
 }
 
-/// The system variables and game settings that place the choice window.
+/// The system variables and game settings that place the choice window
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChoicePlacement {
     /// System variable 3 "Choice Window X": the text's center x; -1 centers
@@ -1123,7 +1127,7 @@ impl ChoiceLayout {
     }
 
     /// Left of shown row `row`'s text: the block's left, or for a `<C>` /
-    /// `<R>` option the row centered / right aligned within the block.
+    /// `<R>` option the row centered / right aligned within the block
     pub fn row_x(&self, row: usize) -> i32 {
         let left = self.text.0;
         let Some(&(align, used)) = self.row_places.get(row) else {
@@ -1168,7 +1172,7 @@ impl ChoiceLayout {
     /// tile size `tile` on a screen `scale` times the logical one, with `T`
     /// the tile size and `sz` 2 for 40, 1 for 32, else 0:
     /// - left `X + 2 T / 10 + 4 T / 10 - 8`;
-    /// - right `X + W - 9` (the measured a v2.x Wolf game bar; the trace's formula
+    /// - right `X + W - 9` (the measured the v2 game bar; the trace's formula
     ///   `X + W - 4 T / 10 - 9` gives 12 pixels less at tile 32);
     /// - top `Y + rowTop + 4 T / 10`, one more when `sz` is 0;
     /// - bottom `Y + rowTop + rowH + 4 T / 10 + 3`.
@@ -2031,7 +2035,7 @@ mod tests {
         assert_eq!(layout.cursor_box(0), ((108, 36), (104, 14)));
     }
 
-    /// a v2.x Wolf game's placement (data version 2.08): text centered on 310,
+    /// The v2 game's placement (data version 2.08): text centered on 310,
     /// window top 360, rows 29 apart; the 8-pixel test font stands in for
     /// its 20-pixel one.
     const LEGACY_PLACEMENT: ChoicePlacement = ChoicePlacement {
@@ -2531,8 +2535,8 @@ mod tests {
 
     #[test]
     fn message_text_wraps_at_the_screen_width_scale() {
-        //: 292 pixels on a 320 wide screen, 584 on a
-        // 640 wide one drawn at scale 1 (a v2.x Wolf game).
+        // 292 pixels on a 320 wide screen, 584 on a
+        // 640 wide one drawn at scale 1 (the v2 game).
         let fonts = vector_fonts();
         let top = MessageOrigin { x: -1, y: 0 };
         let first_line = |screen: (u32, u32), scale| {
@@ -2690,7 +2694,7 @@ mod tests {
     fn choice_rows_are_the_separation_times_half_the_draw_multiplier_apart() {
         // Section 10.1: byte 12 (system variable 159) in choice mode. Screen
         // branch `trunc(e0 * separation / 2)`; legacy branch the separation
-        // scaled by the tile first: a Wolf game's 9 at tile 16 is 4 logical
+        // scaled by the tile first: the UTF-8 3.x game's 9 at tile 16 is 4 logical
         // pixels, so rows 16 apart where `12 + 9` was 21.
         let names = options(&["Start", "Continue", "Quit"]);
         let pitch = |rule: LineSpacing, separation, scale: u32| {
@@ -2716,8 +2720,8 @@ mod tests {
         // The Sample Game at 2x: 5 -> 10, as before.
         assert_eq!(pitch(screen, 5, 2), 10);
         assert_eq!(pitch(screen, 9, 1), 9);
-        assert_eq!(pitch(legacy, 9, 1), 4, "a Wolf game");
-        // a v2.x Wolf game, v2.24: the constant.
+        assert_eq!(pitch(legacy, 9, 1), 4, "The UTF-8 3.x game");
+        // The v2 game, v2.24: the constant.
         assert_eq!(pitch(LineSpacing::Fixed, 9, 1), 9);
     }
 

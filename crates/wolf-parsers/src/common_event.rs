@@ -29,8 +29,8 @@ pub const COMMON_EVENT_MAGIC_MODE_INDEX: usize = 5;
 pub const COMMON_EVENT_MODE_UTF8_BYTE: u8 = 0x55;
 /// Oldest version read: the v2.0x format, whose commands carry no footer byte.
 pub const MIN_COMMON_EVENT_VERSION: u8 = 0x8F;
-/// First version whose commands end with a `0x00` footer byte. 0x8F (a v2.x Wolf game,
-/// the 2.24Z Sample Game) and 0x91 (a Wolf game) have none; 0x90 sits between them
+/// First version whose commands end with a `0x00` footer byte. 0x8F (the v2 game,
+/// the 2.24Z Sample Game) and 0x91 (the UTF-8 3.x game) have none; 0x90 sits between them
 /// and is assumed footerless (no sample), 0x92 and 0x93 have the footer.
 const FOOTERED_COMMAND_VERSION: u8 = 0x92;
 /// Version 0x90 / 0x91 files end with this byte instead of the 0x92 footer.

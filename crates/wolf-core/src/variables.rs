@@ -108,7 +108,7 @@ pub enum VarRef {
     /// System string `n`.
     SystemString(u32),
     /// Field `field` (`0..10`) of character `character` (`0..10`; 0 the
-    /// hero, 1..=5 the followers): Game.exe's .
+    /// hero, 1..=5 the followers): Game.exe's.
     Character {
         character: usize,
         field: usize,

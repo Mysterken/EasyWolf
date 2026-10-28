@@ -212,7 +212,7 @@ impl FontLibrary {
     /// The fonts installed on the host: the platform's font folders and
     /// fontconfig's, on Android the folders of [`ANDROID_FONT_DIRS`], and on a Unix host the Windows fonts a mounted C:
     /// drive holds ([`HOST_WINDOWS_FONT_FILES`] of [`HOST_WINDOWS_FONT_DIRS`]).
-    /// The library is indexed once per process and cloned on later calls.
+    /// The library is indexed once per process and cloned on later calls
     #[cfg(not(target_arch = "wasm32"))]
     pub fn system() -> Self {
         static SYSTEM: std::sync::OnceLock<FontLibrary> = std::sync::OnceLock::new();
@@ -290,7 +290,7 @@ impl FontLibrary {
     }
 
     /// The heaviest face of `family`: the closest weight to black. A host
-    /// without "Arial Black" stands in its sans families' bold faces for it.
+    /// without "Arial Black" stands in its sans families' bold faces for it
     pub fn find_heavy(&self, family: &str) -> Option<FontFace> {
         self.find_near(family, fontdb::Weight::BLACK)
     }
@@ -392,7 +392,7 @@ pub struct FontAssignment {
 }
 
 /// The weight `slot` asks of the family `name`: the primary font's own, and
-/// the sub-fonts' what their names say, "Arial Black" being the heaviest.
+/// the sub-fonts' what their names say, "Arial Black" being the heaviest
 fn slot_target_weight(slot: usize, name: &str, primary: fontdb::Weight) -> fontdb::Weight {
     if slot == 0 {
         return primary;
@@ -785,7 +785,7 @@ mod tests {
 
     #[test]
     fn arial_black_falls_back_to_a_metric_compatible_arial() {
-        // a sub-font "Arial Black" absent from the host draws in
+        // A sub-font "Arial Black" absent from the host draws in
         // Arial's stand-in rather than the primary font.
         let system = library(&["Noto Sans CJK JP", "Liberation Sans"]);
         let mut engine = FontEngine::new();

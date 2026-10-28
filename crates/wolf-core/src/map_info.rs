@@ -86,7 +86,8 @@ pub struct CharacterInfo {
     pub solid: bool,
 }
 
-/// The map's tiles as command 124's map coordinate form reads them. Built once per map by the [`crate::EventRunner`]; the
+/// The map's tiles as command 124's map coordinate form reads them
+/// Built once per map by the [`crate::EventRunner`]; the
 /// per-cell answers come from the tileset's tags and passability.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MapGrid {
@@ -452,7 +453,7 @@ mod tests {
 
     #[test]
     fn screen_position_follows_the_camera_and_the_lift() {
-        //: the middle of the character's
+        // the middle of the character's
         // tile and its bottom edge, relative to the screen, minus the lift.
         let mut map = map();
         map.tile_size = 16;

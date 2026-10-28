@@ -2,7 +2,7 @@
 //! the mixer that times them, and the platform trait that plays them. No
 //! audio I/O happens here.
 //!
-//! Command 140 (Game.exe ) asks for music (BGM),
+//! Command 140 (Game.exe) asks for music (BGM),
 //! background sounds (BGS, one track per channel) and sound effects (SE).
 //! The [`AudioMixer`] carries them out on an [`AudioEngine`] frame by frame
 //! as Game.exe's sound object does (its frame update): music fades in and out over `fade + 1` frames, sound effects
@@ -321,7 +321,7 @@ enum Cue {
 }
 
 /// Times the requests of command 140 and carries them out on an
-/// [`AudioEngine`] (Game.exe's sound object ).
+/// [`AudioEngine`] (Game.exe's sound object).
 ///
 /// - Music: a track equal to the one playing is not started
 ///   again. Another track starts at level 0 and fades in over `fade + 1`
@@ -866,7 +866,7 @@ mod tests {
 
     #[test]
     fn sound_list_entries_read_non_positive_settings_as_full() {
-        // a v2.0x row left at the editor's default stores 0/0, which
+        // A v2.0x row left at the editor's default stores 0/0, which
         // Game.exe plays at 100 %.
         let dbs = databases();
         assert_eq!(

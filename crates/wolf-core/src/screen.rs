@@ -1,4 +1,4 @@
-//! Screen color tone and flash (command 151), confirmed in Game.exe (stepped ), map zoom (command
+//! Screen color tone and flash (command 151), confirmed in Game.exe (stepped), map zoom (command
 //! 290, target 2;, see [`MapZoom`]) and the screen shake
 //! (command 280;, see [`ScreenShake`]).
 //!
@@ -581,7 +581,7 @@ pub enum CameraWrite {
     Y(i32),
 }
 
-/// What system variables 104 / 105 clamp and wrap their values by (a Wolf game ): the map and the screen
+/// What system variables 104 / 105 clamp and wrap their values by (The UTF-8 3.x game ): the map and the screen
 /// in pixels, and the tile size. Everything 0 until the runner knows the
 /// map, which leaves a position as it is and a write at 0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

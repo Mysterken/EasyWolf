@@ -1,4 +1,4 @@
-//! Command 122's special commands and files.
+//! Command 122's special commands and files (Evidence).
 //!
 //! The operation `0x40200` hands its text to Game.exe's special command
 //! handler: a text starting `<<NAME>>` is replaced by the
@@ -183,7 +183,7 @@ impl TextInput {
     }
 }
 
-/// `<<MS_VOICE_PLAY/SPEED=s/VOL=v/VOICE=name/ABS>>text`: the text after `>>`, and the options given. Game.exe
+/// `<<MS_VOICE_PLAY/SPEED=s/VOL=v/VOICE=name/ABS>>text` (Evidence): the text after `>>`, and the options given. Game.exe
 /// speaks at speed 0 and volume 100 when an option is missing, as SAPI's rate (-10..=10) and volume (clamped to 0..=100,
 /// boosted ×0.01 above 100). It stops the voice still
 /// speaking first and plays the new one without waiting.

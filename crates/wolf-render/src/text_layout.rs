@@ -35,7 +35,7 @@
 //!   default), measured without the letter spacing, is
 //!   centered over the base (`(base - ruby) × 0.5`) and stands
 //!   on the base's top; the pen ends past the wider of the two. The font size and letter spacing are the base's again
-//!   after the `]` (saved, set back ): the ruby's size only goes to its font.
+//!   after the `]` (saved, set back): the ruby's size only goes to its font.
 //!
 //! Characters are measured by a [`FontEngine`]: a vector font gives each character its
 //! own advance at the font size (`GetDrawStringWidthToHandle`)
@@ -54,7 +54,7 @@ use wolf_core::text_codes::{Align, ExpandedText, FormatCode, InlineImage, Layout
 use crate::font_engine::{FONT_SLOTS, FontEngine, MAX_BORDER_WIDTH};
 
 /// Units of spacing added at a line break without `\space` where the game's
-/// executable is not confirmed (`LineSpacing::Fixed`: a v2.x Wolf game, v2.24): the
+/// executable is not confirmed (`LineSpacing::Fixed`: the v2 game, v2.24): the
 /// gap between dialog lines, [`crate::dialog::LINE_HEIGHT`] less a glyph.
 /// Confirmed builds read `Game.dat` instead (`FontEngine::message_line_spacing`).
 pub const DEFAULT_LINE_SPACING: i32 = 2;
@@ -482,7 +482,7 @@ const MIN_SCALED_ADVANCE: i32 = 3;
 
 /// The width of a placed glyph: its font's advance plus its border width
 /// (`GetDrawStringWidthToHandle` adds the edge size),
-/// and the scale again for a bordered ASCII space.
+/// and the scale again for a bordered ASCII space (
 fn glyph_width(fonts: &FontEngine, pen: &Pen, glyph: PlacedGlyph) -> i32 {
     let advance = fonts.advance(glyph.font, glyph.c, glyph.size);
     let border = i32::from(glyph.style.border_width);
@@ -848,7 +848,7 @@ mod tests {
 
     #[test]
     fn system_variable_23_sizes_the_rubies_before_any_fr() {
-        // the rubies start from system variable 23 as the text was
+        // The rubies start from system variable 23 as the text was
         // shown; 0, its value until an event sets it, is half the base's.
         let shown = |raw: &str, ruby_size: i32| {
             layout(
@@ -1113,7 +1113,7 @@ mod tests {
         second_line(fonts, rule, message, raw) - base
     }
 
-    /// a Wolf game's legacy branch at tile 16, or the Sample Game's screen one.
+    /// The UTF-8 3.x game's legacy branch at tile 16, or the Sample Game's screen one.
     fn game_dat(legacy: bool) -> LineSpacing {
         LineSpacing::GameDat { tile: 16, legacy }
     }
@@ -1189,7 +1189,7 @@ mod tests {
     }
 
     #[test]
-    fn mayoroba_lines_are_spaced_by_the_legacy_branch_on_the_logical_frame() {
+    fn v300_utf8_lines_are_spaced_by_the_legacy_branch_on_the_logical_frame() {
         // Variable 158 = 6, tile 16, scale 1 (e0 = 2): `trunc(6 * 16 / 32) =
         // 3`, `trunc(2 * 3 / 2) = 3`, not the 6 of the screen branch.
         let mut fonts = vector_fonts().with_base_size(12);

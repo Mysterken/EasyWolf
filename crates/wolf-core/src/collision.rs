@@ -77,7 +77,7 @@ pub trait CollisionWorld {
     }
 
     /// Whether `mover` at `from` (half tiles) may step `mover.units` units
-    /// toward `direction`: Game.exe's . Worlds that do
+    /// toward `direction`: Game.exe's. Worlds that do
     /// not model half tiles answer for the tile holding `from`.
     fn is_unit_step_open(&self, from: HalfPoint, direction: Direction, mover: Mover) -> bool {
         let _ = mover;
@@ -108,7 +108,7 @@ pub struct MapCollision<'a> {
 }
 
 /// Whether a tileset of `count` auto-tile files is one a save holds: the 31 of the later builds, or
-/// the 15 of a v2.x Wolf game's.
+/// the 15 of the v2 game's.
 fn has_saved_autotile_count(count: usize) -> bool {
     count == AUTOTILE_COUNT_V210 || count == AUTOTILE_COUNT_V209
 }
@@ -248,7 +248,7 @@ impl<'a> MapCollision<'a> {
     }
 
     /// The tileset's chip files and passability flags as a save holds them: the base chip
-    /// file, its auto-tile files (31, or the 15 of a v2.x Wolf game's build) and the passability flags
+    /// file, its auto-tile files (31, or the 15 of the v2 game's build) and the passability flags
     /// per tile slot. `None` for a tileset of any other count.
     fn map_tileset(&self) -> Option<MapTileset> {
         let tileset = self.tileset;
@@ -366,7 +366,7 @@ impl<'a> MapCollision<'a> {
             .tiles_open(x, y, dir, units, full_hitbox, (false, false))
     }
 
-    /// Game.exe's tile part of : the destination is on
+    /// Game.exe's tile part of: the destination is on
     /// the map (`x` in `0..2W − 1`, `y` in `−hitbox..2H − 1`), the tiles
     /// let the character leave ([`Self::unit_tiles_open`] with `dir`) and
     /// enter (at the destination with `10 − dir`). A 1x1 character moving
@@ -804,7 +804,7 @@ impl<C: CollisionWorld> CollisionWorld for WithOccupants<'_, C> {
     }
 }
 
-/// `world` for a pass-through character (option ): the
+/// `world` for a pass-through character (option): the
 /// tiles and the characters in the way are ignored, only the map's edge
 /// refuses a step.
 #[derive(Debug, Clone, Copy)]
@@ -923,7 +923,7 @@ mod tests {
 
     #[test]
     fn tile_tags_come_from_the_top_layer_with_one_at_the_feet() {
-        //: the highest layer with a tag wins; of the two
+        // the highest layer with a tag wins; of the two
         // tiles a half-tile apart under the feet, the larger tag counts.
         let mut tileset = test_tileset();
         tileset.tag_numbers[BASE_TILE_SLOT_OFFSET + 2] = 5;
@@ -1616,7 +1616,7 @@ mod tests {
 
     #[test]
     fn the_save_icon_stops_the_hero_at_feet_row_20_beside_it() {
-        // a Wolf game map 151: event 10 stands at half (26, 22), with a
+        // The UTF-8 3.x game map 151: event 10 stands at half (26, 22), with a
         // graphic and the 1x1 hitbox; the hero has the 1x1 hitbox and steps
         // one unit. Tile (14, 10) is solid.
         let mut ground = vec![FLOOR; 16 * 13];

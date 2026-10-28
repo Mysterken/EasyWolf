@@ -57,7 +57,7 @@ pub const KEY_331: [u8; 53] = [
 ];
 
 /// The v2.0x runtime's default archive password.
-pub const KEY_DXA_V2_DEFAULT: [u8; 11] = [
+pub const KEY_DXA_V2_SEEDED: [u8; 11] = [
     0x4C, 0xD9, 0x2A, 0xB7, 0x28, 0x9B, 0xAC, 0x07, 0x3E, 0x77, 0xEC,
 ];
 
@@ -750,13 +750,13 @@ impl WolfArchive {
     /// Parses the header and the Table of Contents of `data`.
     ///
     /// A v8 archive is recognised by its plain magic. Anything else is tried
-    /// as a v3 archive keyed with [`KEY_DXA_V2_DEFAULT`]; use
+    /// as a v3 archive keyed with [`KEY_DXA_V2_SEEDED`]; use
     /// [`WolfArchive::open_v3`] for another password.
     pub fn open(data: &[u8]) -> Result<Self, WolfArchiveError> {
         if data.get(..MAGIC.len()) == Some(&MAGIC[..]) {
             return Self::open_v8(data);
         }
-        let key = derive_dxa_key(Some(&KEY_DXA_V2_DEFAULT));
+        let key = derive_dxa_key(Some(&KEY_DXA_V2_SEEDED));
         match Self::open_v3(data, &key) {
             // Report the bytes as stored: the decrypted ones are noise.
             Err(WolfArchiveError::InvalidMagic(_)) if data.len() >= MAGIC.len() => {
@@ -1498,11 +1498,8 @@ mod tests {
     ];
 
     #[test]
-    fn dxa_key_derives_the_v2_default_stream_key() {
-        assert_eq!(
-            derive_dxa_key(Some(&KEY_DXA_V2_DEFAULT)),
-            DXA_V2_DERIVED_KEY
-        );
+    fn dxa_key_derives_the_v2_stream_key() {
+        assert_eq!(derive_dxa_key(Some(&KEY_DXA_V2_SEEDED)), DXA_V2_DERIVED_KEY);
     }
 
     #[test]
@@ -1627,7 +1624,7 @@ mod tests {
     }
 
     #[test]
-    fn open_reads_v3_with_the_v2_default_key() {
+    fn open_decrypts_v3_with_the_seeded_v2_key() {
         let bytes = build_v3(&DXA_V2_DERIVED_KEY);
         let archive = WolfArchive::open(&bytes).unwrap();
         assert_eq!(archive.entries().len(), 2);

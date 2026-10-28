@@ -1,6 +1,6 @@
 // crates/wolf-host/tests/native_characters.rs
 //! The map record rebuilt from the map file against the map record Game.exe
-//! saved (item 2): for every slot save
+//! saved: for every slot save
 //! under `.targets` of the three decoded layouts, the characters of the map's
 //! events (and the tiles, chip names and passability table) are rebuilt from
 //! the `.mps`, the tileset and the save's variables, and compared with the
@@ -43,7 +43,7 @@ const ENGINE_WRITTEN: [&str; 3] = ["seeds_xfer", "goldens_load_xfer", "save_gold
 
 /// The slot saves under `.targets`, with the game each is in. The seeds the engine wrote after a map
 /// transfer and their copies ([`ENGINE_WRITTEN`]) are left out: they are this writer's output, and carry
-/// run-time state the events made on arrival (a Wolf game map 151's events 0 and 3 erase themselves) that
+/// run-time state the events made on arrival (the UTF-8 3.x game map 151's events 0 and 3 erase themselves) that
 /// no map file and variables give back. The catalog's saves are left out for the same reason: they hold
 /// gameplay state (an erased event, a moved NPC) that the static map file does not.
 fn slot_saves() -> Vec<(String, PathBuf)> {
@@ -127,7 +127,7 @@ fn load(game: &str, file: &Path) -> Option<Loaded> {
             index.and_then(|i| record.pages.get(i)),
         ));
     }
-    // The Wolf game maps carry no grid in the file: the saved tiles stand.
+    // The UTF-8 3.x game maps carry no grid in the file: the saved tiles stand.
     data.tiles =
         MapTiles::from_rows((map.width, map.height, map.layer_count), &map.tiles).or_else(|| {
             Some(MapTiles {
@@ -178,7 +178,7 @@ fn with_patterns_of(mut stream: NativeStream, from: &NativeStream) -> NativeStre
 /// save has it) and at rest. The others hold run-time state (a route under way, an erased event, the traces of a page
 /// no longer shown) that no map file and variables give back.
 fn comparable_events(loaded: &Loaded) -> Option<BTreeSet<i32>> {
-    if loaded.base.layout != StateLayout::MadFather {
+    if loaded.base.layout != StateLayout::Version200 {
         return None;
     }
     Some(

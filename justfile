@@ -65,7 +65,7 @@ audit:
 
 # Audit a v2.x Wolf game: headless walkthrough, scene invariants, and visual goldens
 audit-mad-father:
-    cargo run -p wolf-host --example audit_mad_father
+    cargo run -p wolf-host --example audit_v200
 
 # Dump or diff the decoded state stream of native saves: FILE [--ints] [--out PATH], or A B --diff
 dump-save *ARGS:

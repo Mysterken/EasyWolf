@@ -242,7 +242,7 @@ pub enum TextSpan {
 }
 
 /// What a message control does when the message's display reaches it
-/// (Game.exe's code dispatcher ).
+/// (Game.exe's code dispatcher).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DialogControl {
     /// `\.`: the display waits this many frames.

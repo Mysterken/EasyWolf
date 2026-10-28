@@ -53,7 +53,7 @@ fn sample_game_smoke() {
 }
 
 #[test]
-fn mad_father_smoke() {
+fn v200_layout_smoke() {
     smoke(TARGETS[1].0, TARGETS[1].1);
 }
 
@@ -63,6 +63,6 @@ fn woditor_v3_smoke() {
 }
 
 #[test]
-fn mayoroba_smoke() {
+fn v300_utf8_smoke() {
     smoke(TARGETS[3].0, TARGETS[3].1);
 }

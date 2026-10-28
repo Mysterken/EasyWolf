@@ -66,7 +66,7 @@ const GRADIENT_DIGITS: [usize; 6] = [7, 8, 9, 11, 12, 13];
 const GRADIENT_DIGIT_STEP: i32 = 29;
 
 /// A window picture Game.exe draws itself rather than loading its name as
-/// an image (drawn ).
+/// an image (drawn; Evidence).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shape {
     /// `<SQUARE>...`: a white rectangle the window's size, or its 1-pixel
@@ -225,7 +225,7 @@ impl PictureOrder {
     pub fn slot_of(self, id: i32) -> PictureSlot {
         match self {
             Self::AfterScene => PictureSlot::AfterScene,
-            // The legacy branch of : the
+            // The legacy branch of: the
             // bucket bounds are Game.exe's `0x1869f` and `-0x1869f`.
             Self::Legacy => match id {
                 ..-99_999 => PictureSlot::BehindGround,
@@ -238,7 +238,7 @@ impl PictureOrder {
 }
 
 /// Draws every picture of `pictures` onto `dest` by ascending
-/// `(z_order, id)`, as Game.exe sorts them (the comparator ): a higher Z-order draws above, and among equal Z-orders the
+/// `(z_order, id)`, as Game.exe sorts them (the comparator): a higher Z-order draws above, and among equal Z-orders the
 /// higher ID. Images come from `textures`, keyed by file name, and the
 /// icons and images of texts from `images`; `scroll` is the camera's
 /// top-left, for pictures linked to the map scroll.
@@ -1097,13 +1097,13 @@ fn trunc_to_i32(value: f64) -> i32 {
     truncated
 }
 
-/// Draws `texture` as a window picture of `size` at `(x, y)` (Game.exe ): cut into 3 x 3 pieces of a cell each, the middle and
+/// Draws `texture` as a window picture of `size` at `(x, y)` (Game.exe): cut into 3 x 3 pieces of a cell each, the middle and
 /// the edges stretched along their side, the corners drawn last at the size
 /// of a cell *even when they overlap*: a window shorter than two cells shows
 /// both of its ornaments over each other, not the image squeezed.
 ///
 /// The piece-to-position map is the row-major one, fitted against the native
-/// 320 x 30 header of a Wolf game's save menu. The edges are stretched, not
+/// 320 x 30 header of the UTF-8 3.x game's save menu. The edges are stretched, not
 /// tiled: the Sample Games' `WindowBase.png` edge pieces carry a gradient
 /// that the native frames spread over the whole side.
 fn draw_window(
@@ -1838,7 +1838,7 @@ mod tests {
     #[test]
     fn a_picture_color_is_the_base_brightness_a_blink_raises() {
         // CE 94's cursor: color 0 %, additive. At rest it adds nothing; a
-        // positive tint (Blink A) lifts it from black up to the texture.
+        // positive tint (Blink A) lifts it from black up to the texture
         let images = textures(&[("gray.png", solid(1, 1, Color::rgb(100, 100, 100)))]);
         let base = Color::rgb(50, 120, 200);
         let drawn = |color: Option<[i32; 3]>, tint: Option<[i32; 3]>| {

@@ -1,9 +1,8 @@
 // crates/wolf-core/tests/native_stream_roundtrip.rs
-//! `NativeStream` against every native save under `.targets`
-//! (E.5 steps 1 and 2): parse then write
+//! `NativeStream` against every native save under `.targets`: parse then write
 //! gives the decoded state back byte for byte, and a `NativeSave` of the
 //! rewritten stream parses back to the same state and tail, in every decoded
-//! layout, a v2.x Wolf game's (`0x7D`) among them. Skipped when `.targets` is absent.
+//! layout, the v2 game's (`0x7D`) among them. Skipped when `.targets` is absent.
 
 use std::path::{Path, PathBuf};
 

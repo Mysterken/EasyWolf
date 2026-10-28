@@ -1,6 +1,5 @@
 // crates/wolf-core/src/native_patch.rs
-//! Writing the engine's state over a Game.exe state stream
-//! (E.2 and E.3).
+//! Writing the engine's state over a Game.exe state stream.
 //!
 //! [`NativeStream::patch`] starts from a base stream (the save the game was
 //! loaded from, or another save of the same game) and overwrites the fields
@@ -359,7 +358,7 @@ impl NativeStream {
         };
         // A `0x7D` picture is held undecoded after its text, so the engine's look cannot be
         // written over it: the base's pictures stand.
-        if self.layout == StateLayout::MadFather {
+        if self.layout == StateLayout::Version200 {
             return;
         }
         let base = std::mem::take(&mut self.pictures);
@@ -369,7 +368,7 @@ impl NativeStream {
         shown.sort_by_key(|picture| picture.id);
         // A picture is written over the base's picture of its id; without
         // one, over the owner's picture of the layout (Sample and v3), or
-        // over the base's first picture (a Wolf game, the one build with
+        // over the base's first picture (the UTF-8 3.x game, the one build with
         // neither).
         self.pictures = shown
             .into_iter()
@@ -635,14 +634,14 @@ fn cdb_row(
 
 /// The picture a command 150 made by hand in the layout's `Game.exe`
 /// (`native_picture_templates`), for a picture the base does not hold; `None`
-/// for a Wolf game, which has no such record, and a v2.x Wolf game, which has no
+/// for the UTF-8 3.x game, which has no such record, and the v2 game, which has no
 /// native stream. The owner's two pictures differ only in the rows the
 /// writer sets, so one record serves any id.
 fn owner_template(layout: StateLayout) -> Option<Picture> {
     let record = match layout {
-        StateLayout::MadFather | StateLayout::a Wolf game => return None,
-        StateLayout::Sample => SAMPLE_PICTURE,
-        StateLayout::V3 => V3_PICTURE,
+        StateLayout::Version200 | StateLayout::Version300Utf8 => return None,
+        StateLayout::Version224 => SAMPLE_PICTURE,
+        StateLayout::Version300 => V3_PICTURE,
     };
     Picture::from_record(record, layout).ok()
 }
@@ -686,13 +685,13 @@ fn write_picture(
     }
     out.pattern = picture.pattern;
     out.position = [look.x, look.y, look.x, look.y];
-    // a Wolf game's picture on file has both opacity slots at the engine's
+    // The UTF-8 3.x game's picture on file has both opacity slots at the engine's
     // value; the owner's pictures of the other two builds, shown by command
     // 150 with 0 frames, have the start slot at 0 with the opacity at 255
     // or 100. Their start stays the template's.
     // TODO(E7c): what the start slot holds after a fade or a move is not
     // confirmed.
-    if layout == StateLayout::a Wolf game {
+    if layout == StateLayout::Version300Utf8 {
         out.opacity_start = look.opacity;
     }
     // The stream's opacity is not limited to a byte, the engine's is.
@@ -721,9 +720,9 @@ fn write_picture(
         None => out.transform = 0,
     }
     out.z_order = picture.z_order;
-    // a Wolf game's picture on file is a game-made one, whose word holds 10;
+    // The UTF-8 3.x game's picture on file is a game-made one, whose word holds 10;
     // its base's stays.
-    if layout != StateLayout::a Wolf game {
+    if layout != StateLayout::Version300Utf8 {
         out.set_show_order(picture.show_order);
     }
     out
@@ -736,7 +735,7 @@ mod tests {
 
     #[test]
     fn the_owner_pictures_are_records_of_their_layout() {
-        for layout in [StateLayout::Sample, StateLayout::V3] {
+        for layout in [StateLayout::Version224, StateLayout::Version300] {
             let picture = owner_template(layout).unwrap();
             let record = picture.record(layout);
             assert_eq!(
@@ -748,13 +747,13 @@ mod tests {
             // The trailing flag is set, with its 13 words.
             assert_eq!(picture.raw_flag_37c.bytes.len(), 1 + 13 * 4, "{layout:?}");
         }
-        assert_eq!(owner_template(StateLayout::a Wolf game), None);
+        assert_eq!(owner_template(StateLayout::Version300Utf8), None);
     }
 
     /// Word 17 is, the caller line slot that holds the rank here.
     #[test]
     fn the_show_order_is_word_17_of_the_effect_run() {
-        let mut picture = owner_template(StateLayout::Sample).unwrap();
+        let mut picture = owner_template(StateLayout::Version224).unwrap();
         picture.set_show_order(0x0102_0304);
         assert_eq!(picture.show_order(), Some(0x0102_0304));
         assert_eq!(picture.raw_effects_50.bytes[68..72], [4, 3, 2, 1]);
@@ -766,8 +765,8 @@ mod tests {
     #[test]
     fn the_duration_is_the_owners_per_layout() {
         let duration = |layout| owner_template(layout).unwrap().duration;
-        assert_eq!(duration(StateLayout::Sample), 1);
-        assert_eq!(duration(StateLayout::V3), 0);
+        assert_eq!(duration(StateLayout::Version224), 1);
+        assert_eq!(duration(StateLayout::Version300), 0);
     }
 
     #[test]

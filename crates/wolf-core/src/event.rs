@@ -74,7 +74,7 @@ pub const FRAME_COMMAND_LIMIT: u64 = 5_000_000;
 pub const SYSTEM_EVENT_ACTIVE: i32 = 9_000_013;
 
 /// System variable 35, "Hero Moving? (1=YES)": 1 while the hero is between
-/// tiles. Sample Game-era footsteps (a v2.x Wolf game CE 25)
+/// tiles. Sample Game-era footsteps (the v2 game CE 25)
 /// test it.
 const SYSTEM_HERO_MOVING: u32 = 35;
 
@@ -315,7 +315,8 @@ impl EventRunner {
     }
 
     /// Index of the page `event` shows: the highest whose conditions hold
-    /// ([`active_page_index`]), except for an event command 173 reached: one being erased keeps the page it showed (adjusted version
+    /// ([`active_page_index`]), except for an event command 173 reached
+    /// One being erased keeps the page it showed (adjusted version
     /// 323 or more,: no page switch while), an
     /// erased one shows none until the map loads.
     pub fn shown_page_index(&self, event: &WolfMapEvent) -> Option<usize> {
@@ -2322,7 +2323,7 @@ mod tests {
 
     #[test]
     fn the_hero_walks_by_the_settled_code() {
-        //: settings byte 2 picks the 8-dir or the 4-dir
+        // settings byte 2 picks the 8-dir or the 4-dir
         // code, settled from the keys, not the keys netted out.
         let (map, tileset) = floor();
         let world = MapCollision::new(&map, &tileset);
@@ -2818,7 +2819,7 @@ mod tests {
 
     #[test]
     fn half_tile_movement_steps_half_tiles_in_half_the_ticks() {
-        // with "0.5 Tile" movement a step moves one unit, and the
+        // With "0.5 Tile" movement a step moves one unit, and the
         // drawn position covers it in half a tile's time.
         let (map, tileset) = floor();
         let world = MapCollision::new(&map, &tileset);
@@ -2854,7 +2855,7 @@ mod tests {
 
     #[test]
     fn half_tile_action_key_reads_six_counter_positions() {
-        // a desk at (4, 3) and a clerk at (5, 2). From tile (5, 4)
+        // A desk at (4, 3) and a clerk at (5, 2). From tile (5, 4)
         // facing up, the faced position (10, 6) is over tile (5, 3), not
         // the desk; Game.exe's six-point test (settings byte
         // 8 = 0) also reads x − 1, on the desk, and reaches past it.
@@ -3324,8 +3325,8 @@ mod tests {
 
     #[test]
     fn a_rearmed_next_only_route_never_blocks_the_hero() {
-        // a Wolf game's CE 384 re-arms such a route every frame; its first
-        // pass runs inside the 201, so the input half never sees the flag.
+        // The UTF-8 3.x game's CE 384 re-arms such a route every frame; its first
+        // pass runs inside the 201, so the input half never sees the flag
         let (x, y) = walk_under_parallel(rearm(ROUTE_SKIP), 40);
         assert_eq!((x >= 5, y), (true, 4), "the hero walked right");
     }
@@ -3387,7 +3388,7 @@ mod tests {
 
     #[test]
     fn forced_routes_step_events_that_show_no_page() {
-        // a v2.x Wolf game's bookshelf routes the gem, whose page waits
+        // The v2 game's bookshelf routes the gem, whose page waits
         // for the self variable the route itself sets. The route is the
         // character's own, so it runs with no page shown.
         let (map, tileset) = floor();
@@ -3684,7 +3685,7 @@ mod tests {
 
     #[test]
     fn held_choice_cursors_repeat_by_the_key_repeat_and_the_frame_step() {
-        // the cursor reads the 4-dir code with key repeat: the press, then system variable 15's wait (16),
+        // The cursor reads the 4-dir code with key repeat: the press, then system variable 15's wait (16),
         // then every 16's (5), both divided by the frame step; each move
         // plays system variable 18's sound.
         let (map, tileset) = floor();
@@ -3742,7 +3743,7 @@ mod tests {
     fn a_message_before_choices_shows_with_them_and_they_wait_for_the_typewriter() {
         // a 101 whose next command is a 102 sets that one up at
         // once, so both windows are open together; the choice window reads
-        // no keys until the message is all shown.
+        // no keys until the message is all shown (
         let (map, tileset) = floor();
         let world = MapCollision::new(&map, &tileset);
         let events = [visible(test_event(
@@ -3783,7 +3784,7 @@ mod tests {
 
     #[test]
     fn system_variable_20_follows_the_choice_cursor() {
-        //: the cursor row while a choice is
+        // the cursor row while a choice is
         // open, -1 before the first one and again after it closes.
         let (map, tileset) = floor();
         let world = MapCollision::new(&map, &tileset);
@@ -3817,7 +3818,7 @@ mod tests {
 
     #[test]
     fn the_frame_step_scales_the_screen_countdowns_the_runner_ticks() {
-        //: at 30 frames a second the screen
+        // at 30 frames a second the screen
         // tone and the transition finish in half the ticks.
         let (map, tileset) = floor();
         let world = MapCollision::new(&map, &tileset);
@@ -3867,7 +3868,7 @@ mod tests {
         // autorun but its page needs V[9] == 1: the first shown by map order
         // wins, and map events go before autorun common events. Each end
         // starts the next in the same tick, pages brought up to date first
-        // (→ → ).
+        // (→ →).
         let (map, tileset) = floor();
         let world = MapCollision::new(&map, &tileset);
         let mut counter = test_event(
@@ -4247,7 +4248,7 @@ mod tests {
 
     #[test]
     fn map_info_gives_command_124_the_screen_shadow_and_tag() {
-        // a 320 x 240 screen over the 9 x 9 floor, whose 144-pixel
+        // A 320 x 240 screen over the 9 x 9 floor, whose 144-pixel
         // map is centered (camera -88, -48); the wall at (6, 2) is tagged 7.
         let (map, mut tileset) = floor();
         tileset.tag_numbers[crate::collision::BASE_TILE_SLOT_OFFSET + 1] = 7;
@@ -4304,7 +4305,7 @@ mod tests {
         assert_eq!(runner.world.map_info.camera, (200, 96));
     }
 
-    /// a Wolf game map 187's event 5 ("かめらくん"): X starts at 240, drifts one
+    /// The UTF-8 3.x game map 187's event 5 ("かめらくん"): X starts at 240, drifts one
     /// pixel left every 3 frames; Y starts at 2.
     fn camera_loop() -> WolfMapEvent {
         let label = || EventCommand {
@@ -4410,7 +4411,7 @@ mod tests {
 
     #[test]
     fn resetting_the_game_drops_events_and_state_but_keeps_the_settings() {
-        //(command 174): the game restarts from its boot state; what
+        // Command 174: the game restarts from its boot state; what
         // the host configured stays.
         let (map, tileset) = floor();
         let world = MapCollision::new(&map, &tileset);
@@ -4440,7 +4441,7 @@ mod tests {
 
     #[test]
     fn a_parallel_event_force_closes_the_main_events_message() {
-        // command 105 closes the one message window, whichever
+        // Command 105 closes the one message window, whichever
         // event opened it; the autorun event then goes on without a press.
         let (map, tileset) = floor();
         let world = MapCollision::new(&map, &tileset);

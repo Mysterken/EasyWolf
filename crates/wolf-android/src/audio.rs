@@ -312,7 +312,7 @@ impl AndroidAudio {
 
     /// The MIDI file at `relative` as a looping source. WOLF plays MIDI
     /// through `GuruGuruSMF4.dll` with its loop flag, and CC #111 marks the loop
-    /// start, as in RPG Maker (A6).
+    /// start, as in RPG Maker.
     fn midi(&self, relative: &str) -> Option<MidiSource> {
         let Some(loader) = &self.soundfont else {
             self.warn_once(

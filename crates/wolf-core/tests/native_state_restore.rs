@@ -1,5 +1,4 @@
-//! The state a Game.exe save holds, against the Sample Game's own map data
-//! (stage C1/C2). Skipped when `.targets` is absent.
+//! The state a Game.exe save holds, against the Sample Game's own map data. Skipped when `.targets` is absent.
 
 use std::path::PathBuf;
 

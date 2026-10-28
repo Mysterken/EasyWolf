@@ -21,8 +21,8 @@ fn target_file(path: &str) -> Option<Vec<u8>> {
     file
 }
 
-/// The save the Wolf game load script starts from: map 190, made after a minute of play.
-fn mayoroba_seed() -> Option<SaveData> {
+/// The save the UTF-8 3.x game load script starts from: map 190, made after a minute of play.
+fn v300_utf8_seed() -> Option<SaveData> {
     SaveData::from_bytes(
         &target_file("mayoroba/load_seed/Save/SaveData01.sav")?,
         WolfEncoding::Utf8,
@@ -30,8 +30,8 @@ fn mayoroba_seed() -> Option<SaveData> {
 }
 
 #[test]
-fn the_mayoroba_seed_restores_the_self_variables_of_map_151() {
-    let Some(save) = mayoroba_seed() else {
+fn the_v300_utf8_seed_restores_the_self_variables_of_map_151() {
+    let Some(save) = v300_utf8_seed() else {
         return;
     };
     let selves = &save.variables.self_vars;
@@ -72,7 +72,7 @@ fn a_table_entry_is_a_map_id_and_a_record_an_event_id() {
     // and event 11 is its "初期イベント" autorun page, which opens on a branch that reads its
     // own self variable 0 (`1100000`): the table's value for that record is 1.
     let (Some(save), Some(map)) = (
-        mayoroba_seed(),
+        v300_utf8_seed(),
         target_file("mayoroba/Data/MapData/Map151.mps"),
     ) else {
         return;
@@ -97,7 +97,7 @@ fn a_table_entry_is_a_map_id_and_a_record_an_event_id() {
 #[test]
 fn the_play_time_of_a_save_is_its_seconds_word() {
     // System variable 29, in seconds: the system block's word, which counts wall-clock
-    // seconds (the spec's E7a trace). It is not / 60: the Wolf game seed holds 3622
+    // seconds (the spec's E7a trace). It is not / 60: the UTF-8 3.x game seed holds 3622
     // frames and 79 seconds, which the slot list shows as 0:01 (the common event splits the
     // seconds into hours and minutes).
     for (file, encoding, seconds) in [

@@ -150,10 +150,10 @@ mod tests {
     #[test]
     fn archive_saves_go_beside_the_zip_else_to_the_data_home() {
         let root = scratch_dir("saves");
-        let zip_path = root.join("a v2.x Wolf game.zip");
-        let beside = archive_save_dir(&zip_path, "mad-father", Some(&root.join("home")));
-        assert_eq!(beside, Some(root.join("a v2.x Wolf game.saves")));
-        assert!(root.join("a v2.x Wolf game.saves").is_dir());
+        let zip_path = root.join("Fixture Game.zip");
+        let beside = archive_save_dir(&zip_path, "fixture-game", Some(&root.join("home")));
+        assert_eq!(beside, Some(root.join("Fixture Game.saves")));
+        assert!(root.join("Fixture Game.saves").is_dir());
 
         // A file where the folder would go: it cannot be made.
         write(&root.join("Blocked.saves"), b"x");

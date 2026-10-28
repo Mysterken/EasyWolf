@@ -1,5 +1,5 @@
 //! What a Game.exe save holds beyond its own map is the game's after a load: the self variables
-//! of the events of other maps (the intro of a Wolf game's map 151 is an autorun event that runs
+//! of the events of other maps (the intro of the UTF-8 3.x game's map 151 is an autorun event that runs
 //! once, and the saved game has run it) and the play time the slot list shows. The game's own title and load screen run.
 //! Skipped without `.targets/`.
 
@@ -15,7 +15,7 @@ use wolf_host::{AssetLoader, EngineHost, open_dir_files};
 const TITLE_TICKS: u32 = 400;
 /// The most ticks a load may take to reach a map.
 const LOAD_LIMIT: u32 = 1200;
-/// The map the intro of the Wolf game save plays on.
+/// The map the intro of the UTF-8 3.x game save plays on.
 const ROOM: u32 = 151;
 
 fn press_confirm(host: &mut EngineHost, wait: u32) {
@@ -32,8 +32,8 @@ fn press_confirm(host: &mut EngineHost, wait: u32) {
     }
 }
 
-/// a Wolf game at its title, `save` (the seed's bytes) in slot 1; `None` without the game.
-fn start_mayoroba(save: impl Fn(Vec<u8>) -> Vec<u8>) -> Option<EngineHost> {
+/// The UTF-8 3.x game at its title, `save` (the seed's bytes) in slot 1; `None` without the game.
+fn start_v300_utf8(save: impl Fn(Vec<u8>) -> Vec<u8>) -> Option<EngineHost> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/mayoroba");
     let data = root.join("Data");
     let seed = std::fs::read(root.join("load_seed/Save/SaveData01.sav")).ok()?;
@@ -58,9 +58,9 @@ fn start_mayoroba(save: impl Fn(Vec<u8>) -> Vec<u8>) -> Option<EngineHost> {
     Some(host)
 }
 
-/// a Wolf game loaded through the title's つづきから and the first slot.
-fn load_mayoroba(save: impl Fn(Vec<u8>) -> Vec<u8>) -> Option<EngineHost> {
-    let mut host = start_mayoroba(save)?;
+/// The UTF-8 3.x game loaded through the title's つづきから and the first slot.
+fn load_v300_utf8(save: impl Fn(Vec<u8>) -> Vec<u8>) -> Option<EngineHost> {
+    let mut host = start_v300_utf8(save)?;
     press_confirm(&mut host, 150);
     press_confirm(&mut host, 0);
     Some(host)
@@ -100,7 +100,7 @@ fn the_saved_game_does_not_replay_the_intro_of_map_151() {
     // Event 11 of map 151, "初期イベント", is an autorun page that opens on a branch reading its
     // own self variable 0; the save holds 1 there (the table of other maps' self variables), so
     // the page's branch is skipped and the room is free from the first tick.
-    let Some(mut host) = load_mayoroba(|seed| seed) else {
+    let Some(mut host) = load_v300_utf8(|seed| seed) else {
         return;
     };
     run_to_map(&mut host, 190);
@@ -121,7 +121,7 @@ fn the_saved_game_does_not_replay_the_intro_of_map_151() {
 fn with_self_variable_0_of_event_11_at_zero_the_room_plays_its_intro() {
     // The same load with that one self variable of event 11 at 0, as a fresh game has it (the
     // engine had it so before the table was read): the autorun page plays the dialogue.
-    let Some(mut host) = load_mayoroba(|seed| seed) else {
+    let Some(mut host) = load_v300_utf8(|seed| seed) else {
         return;
     };
     run_to_map(&mut host, 190);
@@ -143,7 +143,7 @@ fn with_self_variable_0_of_event_11_at_zero_the_room_plays_its_intro() {
 fn the_slot_list_shows_the_play_time_of_the_save() {
     // The seed's play counter reads 3622 frames, 60 seconds: the common event that draws the slot
     // splits system variable 29 into 0 hours and 1 minute.
-    let Some(mut host) = start_mayoroba(|seed| seed) else {
+    let Some(mut host) = start_v300_utf8(|seed| seed) else {
         return;
     };
     press_confirm(&mut host, 200);

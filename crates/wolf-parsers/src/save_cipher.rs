@@ -171,7 +171,7 @@ pub enum SaveCipherError {
     Truncated,
 }
 
-/// The v2 / v3 container operations of.
+/// The v2 / v3 container operations.
 pub struct NativeSaveCipher;
 
 impl NativeSaveCipher {

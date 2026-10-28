@@ -1,5 +1,5 @@
 //! A save written right after a Game.exe save loaded through the game's own
-//! title and load screen is that save again (stage E2): the engine reads its state back into the base stream and every
+//! title and load screen is that save again: the engine reads its state back into the base stream and every
 //! field but the known gaps equals the base. Skipped without `.targets/`.
 
 use std::path::PathBuf;
@@ -177,7 +177,7 @@ fn the_v3_golden_saved_again_after_a_ui_load_differs_only_in_the_known_gaps() {
 }
 
 #[test]
-fn the_mayoroba_golden_saved_again_after_a_ui_load_is_the_loaded_save() {
+fn the_v300_utf8_golden_saved_again_after_a_ui_load_is_the_loaded_save() {
     let keys = [
         (Key::Down, 30),
         (Key::Confirm, 354),

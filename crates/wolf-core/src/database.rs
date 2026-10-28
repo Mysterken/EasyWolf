@@ -299,7 +299,7 @@ impl Databases {
     /// A field of `-1` reads the type's field count, else a
     /// data of `-1` its row count (`SysDataBase` types 1..=3,
     /// the BGM / BGS / SE lists, 10 rows less), as command 250's reads do
-    /// (Game.exe → ). A type of `-1` names no
+    /// (Game.exe →). A type of `-1` names no
     /// type: Game.exe shows an error.
     pub fn get(&self, kind: DbKind, address: &DbAddress<'_>) -> Option<DbCell> {
         let database = self.database(kind)?;

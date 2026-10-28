@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! cargo run -p wolf-host --example render_map -- [OPTIONS] [<MAP>]
-//!     [--target sample|mf|madfather|v3|v3733|v3735|mayoroba|v2|v224|v224z] [--data-dir DIR]
+//!     [--target sample|v200|v3|v3733|v3735|v300_utf8|v2|v224|v224z] [--data-dir DIR]
 //!     [--all] [-o PATH] [--events|--no-events]
 //!     [--layer all|0|1|2|ground|overhead] [--grid] [--collision]
 //!     [--autotile-frame N] [--split] [--jobs N]
@@ -48,15 +48,17 @@ use wolf_render::{Camera2D, Color, FrameBuffer, Rect, Texture, render_panorama};
 
 const TARGETS_DIR: &str = ".targets";
 /// Target aliases and the `.targets/` folder each names.
-const TARGETS: [(&str, &str); 11] = [
+const TARGETS: [(&str, &str); 13] = [
     ("sample", "wolf_game_v3691_en"),
     ("v3691", "wolf_game_v3691_en"),
     ("mf", "mad_father"),
     ("madfather", "mad_father"),
+    ("v200", "mad_father"),
     ("v3", "wolf_game_v3733_ja"),
     ("v3733", "wolf_game_v3733_ja"),
     ("v3735", "wolf_game_v3735_ja"),
     ("mayoroba", "mayoroba"),
+    ("v300_utf8", "mayoroba"),
     ("v2", "wolf_game_v3691_en"),
     ("v224", "wolf_game_v224z_en"),
     ("v224z", "wolf_game_v224z_en"),
@@ -124,7 +126,7 @@ struct Options {
 }
 
 fn usage() -> String {
-    "usage: render_map [--target sample|mf|madfather|v3|v3733|v3735|mayoroba|v2|v224|v224z] [--data-dir DIR] \
+    "usage: render_map [--target sample|v200|v3|v3733|v3735|v300_utf8|v2|v224|v224z] [--data-dir DIR] \
      [--all] [-o PATH] [--events|--no-events] [--layer all|0|1|2|ground|overhead] [--grid] \
      [--collision] [--autotile-frame N] [--split] [--jobs N] <MAP>|--all"
         .to_owned()
@@ -351,11 +353,11 @@ impl TitleInfo {
     }
 }
 
-/// The captured title screen of a v2.x Wolf game or of a `タイトル` map, when the
+/// The captured title screen of the v2 game or of a `タイトル` map, when the
 /// target folder holds one.
 fn title_capture(options: &Options, stem: &str) -> Option<PathBuf> {
-    let is_mad_father = matches!(options.target.as_deref(), Some("mf" | "madfather"));
-    if !is_mad_father && stem != "タイトル" {
+    let is_v200 = matches!(options.target.as_deref(), Some("mf" | "madfather" | "v200"));
+    if !is_v200 && stem != "タイトル" {
         return None;
     }
     let folder = match &options.target {

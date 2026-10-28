@@ -1,5 +1,5 @@
 // crates/wolf-host/tests/erased_after_load.rs
-//! An event the save holds as erased stays erased after a native load, as Game.exe leaves it: the Wolf game seed written after a map transfer holds
+//! An event the save holds as erased stays erased after a native load, as Game.exe leaves it: the UTF-8 3.x game seed written after a map transfer holds
 //! map 151's events 0 and 3 erased, so event 0's 1-in-16 shelf object (picture -1820) never appears,
 //! whatever the roll. The game's own title and load screen run. Skipped without `.targets/`.
 
@@ -16,7 +16,7 @@ const TITLE_TICKS: u32 = 400;
 const LOAD_LIMIT: u32 = 1200;
 /// Ticks played on the loaded map.
 const PLAYED_TICKS: u32 = 600;
-/// Map 151 of a Wolf game, the room the seed is saved in.
+/// Map 151 of the UTF-8 3.x game, the room the seed is saved in.
 const ROOM: u32 = 151;
 /// The shelf object event 0 shows on a roll of 1.
 const SHELF_OBJECT: i32 = -1820;

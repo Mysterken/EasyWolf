@@ -6,7 +6,7 @@
 //! list_save_pictures FILE.sav [FILE.sav ...] [--utf8] [--events]
 //! ```
 //!
-//! `--utf8` reads the strings as UTF-8 (v3 and a Wolf game saves), Shift-JIS otherwise. `--events` also
+//! `--utf8` reads the strings as UTF-8 (v3 and the UTF-8 3.x game saves), Shift-JIS otherwise. `--events` also
 //! lists the map's event characters: id, half tile, the bytes, the opacity bytes, the string table and the kind, and the map's self variables
 //! (the variable block's per-map table).
 

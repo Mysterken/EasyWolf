@@ -194,7 +194,7 @@ impl CharacterBuild<'_> {
         let extended = self.layout.has_extended_characters();
         // The `0x7D` record has none of the string table, the maps or the words the later builds
         // added: those runs stay empty, as in a stream read from a save.
-        let mad_father = self.layout == StateLayout::MadFather;
+        let v200 = self.layout == StateLayout::Version200;
         let text = |s: &str| RawText::from_text(s, self.encoding);
         // The values a page gives, or the ones of a character with none.
         let (move_type, route_flags, options, settings, opacity, pattern, start) = match page {
@@ -244,7 +244,7 @@ impl CharacterBuild<'_> {
         pattern_bytes.extend(pattern.to_le_bytes());
         // a `0x7D` page gives it the pass-through bit; a character with no page
         // keeps the mark of the later builds.
-        let b51 = match (page.is_some(), mad_father) {
+        let b51 = match (page.is_some(), v200) {
             (true, true) => (options >> 3) & 1,
             (true, false) => 0,
             (false, _) => no_page::MARK_57,
@@ -287,7 +287,7 @@ impl CharacterBuild<'_> {
         counters.extend(animation.to_le_bytes());
         counters.extend(a4.to_le_bytes());
         counters.extend([0; 2]);
-        if mad_father {
+        if v200 {
             //fixed direction (bit 2), above characters (bit 4), zero; the
             // pass-through bit went to its field.
             let fixed_direction = if page.is_some() {
@@ -308,7 +308,7 @@ impl CharacterBuild<'_> {
             counters.extend((2..=4).map(|bit| (options >> bit) & 1));
         }
 
-        let flags = if mad_father {
+        let flags = if v200 {
             //walk animation (bit 1), idle animation (bit 0).
             if page.is_some() {
                 [(options >> 1) & 1, options & 1]
@@ -321,7 +321,7 @@ impl CharacterBuild<'_> {
             no_page::A8_FLAGS
         };
         let mut a8 = flags.to_vec();
-        if mad_father {
+        if v200 {
             //… (16 zero bytes), (2)
             a8.extend([0u8; 16]);
             a8.extend(2i32.to_le_bytes());
@@ -379,17 +379,17 @@ impl CharacterBuild<'_> {
             raw_a8_words: raw(names::A8_WORDS, a8),
             strings_08: Raw {
                 name: names::STRINGS_08,
-                bytes: if mad_father { Vec::new() } else { strings },
-                text: !mad_father,
+                bytes: if v200 { Vec::new() } else { strings },
+                text: !v200,
             },
-            raw_144_50: raw(names::W144_50, if mad_father { Vec::new() } else { w144 }),
-            maps_1a4: raw(names::MAPS_1A4, if mad_father { Vec::new() } else { maps }),
-            raw_78: raw(names::W78, if mad_father { Vec::new() } else { vec![0; 4] }),
+            raw_144_50: raw(names::W144_50, if v200 { Vec::new() } else { w144 }),
+            maps_1a4: raw(names::MAPS_1A4, if v200 { Vec::new() } else { maps }),
+            raw_78: raw(names::W78, if v200 { Vec::new() } else { vec![0; 4] }),
             kind: 0,
             raw_interpreter: raw(names::INTERPRETER, Vec::new()),
             raw_11c: raw(
                 names::W11C,
-                if mad_father {
+                if v200 {
                     Vec::new()
                 } else {
                     i32::from(page.map_or(0, |p| p.shadow_graphic))
@@ -497,8 +497,8 @@ mod tests {
     }
 
     #[test]
-    fn a_mad_father_character_keeps_to_the_shorter_record() {
-        let (c, _) = build(StateLayout::MadFather, Some(page()));
+    fn a_v200_character_keeps_to_the_shorter_record() {
+        let (c, _) = build(StateLayout::Version200, Some(page()));
         //… (zeroes), (2).
         let tail = &c.raw_a8_words.bytes;
         assert_eq!(tail.len(), 2 + 16 + 4);
@@ -520,9 +520,9 @@ mod tests {
     }
 
     #[test]
-    fn a_mad_father_character_takes_its_option_bits_in_the_order_of_its_build() {
+    fn a_v200_character_takes_its_option_bits_in_the_order_of_its_build() {
         // Options 0x27: bits 0, 1, 2 and 5; pass-through (3) and above characters (4) clear.
-        let (c, _) = build(StateLayout::MadFather, Some(page()));
+        let (c, _) = build(StateLayout::Version200, Some(page()));
         assert_eq!(c.raw_4e_56_57.bytes[3], 0);
         //walk animation (bit 1), idle animation (bit 0).
         assert_eq!(&c.raw_a8_words.bytes[..2], [1, 1]);
@@ -531,16 +531,16 @@ mod tests {
 
         let mut passing = page();
         passing.flags = 0b1_0010;
-        let (c, _) = build(StateLayout::MadFather, Some(passing));
+        let (c, _) = build(StateLayout::Version200, Some(passing));
         assert_eq!(&c.raw_a8_words.bytes[..2], [1, 0]);
         assert_eq!(&c.raw_counters.bytes[12..], [0, 1, 0]);
         let mut passing = page();
         passing.flags = 0b0_1000;
-        let (c, _) = build(StateLayout::MadFather, Some(passing));
+        let (c, _) = build(StateLayout::Version200, Some(passing));
         assert_eq!(c.raw_4e_56_57.bytes[3], 1);
 
         // With no page: the mark, walk animation on, the rest clear.
-        let (c, _) = build(StateLayout::MadFather, None);
+        let (c, _) = build(StateLayout::Version200, None);
         assert_eq!(c.raw_4e_56_57.bytes[3], no_page::MARK_57);
         assert_eq!(&c.raw_a8_words.bytes[..2], [1, 0]);
         assert_eq!(&c.raw_counters.bytes[12..], [0, 0, 0]);
@@ -548,7 +548,7 @@ mod tests {
 
     #[test]
     fn a_page_gives_its_rows_to_the_character() {
-        let (c, notes) = build(StateLayout::Sample, Some(page()));
+        let (c, notes) = build(StateLayout::Version224, Some(page()));
         assert_eq!((c.id, c.half_tile, c.direction), (4, (11, 13), 6));
         assert_eq!(c.raw_44.bytes, (-1i32).to_le_bytes());
         // Animation frequency, move speed, move frequency, move type, flags,
@@ -578,15 +578,15 @@ mod tests {
     }
 
     #[test]
-    fn the_mayoroba_layout_has_no_getters_and_no_flag_block() {
-        let (c, _) = build(StateLayout::a Wolf game, Some(page()));
+    fn the_v300_utf8_layout_has_no_getters_and_no_flag_block() {
+        let (c, _) = build(StateLayout::Version300Utf8, Some(page()));
         assert!(c.raw_getters.bytes.is_empty());
         assert!(c.raw_flag_d8.bytes.is_empty());
     }
 
     #[test]
     fn a_character_with_no_page_is_the_one_cook_of_the_sample_saves() {
-        let (c, notes) = build(StateLayout::Sample, None);
+        let (c, notes) = build(StateLayout::Version224, None);
         assert_eq!(notes.without_page, [4]);
         assert_eq!(&c.route_7c.bytes[..6], [3, 3, 3, 0, 3, 2]);
         assert_eq!(c.raw_4e_56_57.bytes, [1, 0, 0, 1]);
@@ -598,7 +598,7 @@ mod tests {
         let mut notes = BuildNotes::default();
         let unknown = LiveEvent::of_page(None, None);
         assert_eq!(a4(1, 0, &unknown, None, &mut notes), 0);
-        let (mut base, _) = build(StateLayout::Sample, Some(page()));
+        let (mut base, _) = build(StateLayout::Version224, Some(page()));
         base.raw_counters.bytes[8..10].copy_from_slice(&2i16.to_le_bytes());
         assert_eq!(a4(1, MOVE_CUSTOM, &unknown, Some(&base), &mut notes), 2);
         assert!(notes.guessed_a4.is_empty());

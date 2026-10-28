@@ -455,7 +455,7 @@ mod tests {
         press_action(&mut host);
         assert_eq!(host.events.message(), Some("Yuichi\n  Hi!"));
         host.render();
-        // The message window draws no frame: the Base System's picture does.
+        // The message window draws no frame: the Base System's picture does
         let border = host.framebuffer.get_pixel(4, 194);
         assert_ne!(border, Some(wolf_render::dialog::WINDOW_OUTER));
 
@@ -603,7 +603,7 @@ mod tests {
                 .contains_key("CharaChip/Animal_Dog1_pochi.png")
         );
         // Mode 1 (flags 16): SampleMapA fades out over SampleMapB, in CE
-        // 48's 10 frames with "(Wait)" (line 162), which hold the hero.
+        // 48's 10 frames with "(Wait)" (line 162), which hold the hero
         let screen = &host.events.world.screen_transition;
         assert!(screen.is_running() && !screen.hides_scene());
         assert_eq!(
@@ -655,7 +655,7 @@ mod tests {
         Some(host)
     }
 
-    /// Steps until the open message's typewriter has shown it all.
+    /// Steps until the open message's typewriter has shown it all
     fn type_out(host: &mut EngineHost) {
         for _ in 0..1000 {
             if host
@@ -671,7 +671,7 @@ mod tests {
     }
 
     /// Runs the game's first tick if it has not run: CE 48's set-up, whose
-    /// hero route (line 163, the move speed) takes that tick's input.
+    /// hero route (line 163, the move speed) takes that tick's input
     fn settle_boot(host: &mut EngineHost) {
         if host.tick_count == 0 {
             host.step();
@@ -1432,7 +1432,8 @@ mod tests {
 
     #[test]
     fn sample_game_transitions_wipe_through_the_rule_image() {
-        // SysDataBase type 11 "Transition Types" row 0 "Horizontal Fade". A 160 of kind 0 then 161 / 162 wipes through it.
+        // SysDataBase type 11 "Transition Types" row 0 "Horizontal Fade"
+        // A 160 of kind 0 then 161 / 162 wipes through it.
         let Some(mut host) = sample_host() else {
             return;
         };
@@ -1586,7 +1587,7 @@ mod tests {
     fn sample_game_menu_talk_calls_its_common_event() {
         // The Base System menu's first item, "Talk", is special menu A: CE
         // 127 "X[Map]Start Menu" line 135 adds 500000 to C[24] (the common
-        // event ID the system settings give) and line 136 calls `[C24, 0]`.
+        // event ID the system settings give) and line 136 calls `[C24, 0]`
         let Some(mut host) = sample_host() else {
             return;
         };
@@ -1878,7 +1879,7 @@ mod tests {
 
     #[test]
     fn sample_game_half_tile_movement_is_the_desktop_default() {
-        // the Sample Game's Game.dat settings byte 8 is 0, "0.5
+        // The Sample Game's Game.dat settings byte 8 is 0, "0.5
         // Tile". The host starts in the game's unit, and the desktop's boot
         // path (`configure_step_unit`, as `main` calls it) keeps it.
         let Some(mut host) = sample_host() else {
@@ -1915,9 +1916,9 @@ mod tests {
 
     #[test]
     fn a_settings_byte_8_of_1_game_keeps_the_whole_tile_step() {
-        // a v2.x Wolf game's Game.dat settings byte 8 is 1: the default boot path
+        // The v2 game's Game.dat settings byte 8 is 1: the default boot path
         // must leave its whole-tile steps alone.
-        let Some(mut host) = mad_father_title() else {
+        let Some(mut host) = v200_title() else {
             return;
         };
         assert_eq!(host.events.step_unit, StepUnit::Whole);
@@ -2300,7 +2301,7 @@ mod tests {
 
     #[test]
     fn sample_game_static_dialogues_do_not_wrap_past_author_newlines() {
-        // every fixed message of the game fits the 584-pixel text
+        // Every fixed message of the game fits the 584-pixel text
         // width without wrapping past its own line breaks, in glyphs the
         // host fonts cover, and the Voice Synth Witch's longest line ends
         // just short of the dialogue's right border.
@@ -2472,9 +2473,9 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// a v2.x Wolf game (`.targets/mad_father`, WOLF v2.08, not checked in) booted
+    /// The v2 game (`.targets/mad_father`, WOLF v2.08, not checked in) booted
     /// headless to its title screen; `None` without the game.
-    fn mad_father_title() -> Option<EngineHost> {
+    fn v200_title() -> Option<EngineHost> {
         let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../.targets/mad_father/Data");
         if !dir.is_dir() {
@@ -2490,7 +2491,7 @@ mod tests {
         );
         assert_eq!(loaded.tile_size, 32);
         assert_eq!(loaded.synthetic, Vec::<&str>::new());
-        assert_eq!(loaded.title, "a v2.x Wolf game");
+        assert!(!loaded.title.is_empty());
         let mut host = desktop_host(loaded, Some(&dir));
         for _ in 0..600 {
             host.step();
@@ -2502,8 +2503,8 @@ mod tests {
     }
 
     #[test]
-    fn mad_father_boots_to_its_title_screen() {
-        let Some(host) = mad_father_title() else {
+    fn v200_boots_to_its_title_screen() {
+        let Some(host) = v200_title() else {
             return;
         };
         let pictures: Vec<_> = host
@@ -2520,11 +2521,11 @@ mod tests {
         assert_eq!(host.skipped, []);
     }
 
-    /// a Wolf game (`.targets/mayoroba`, UTF-8 3.x format, not checked in)
+    /// The UTF-8 3.x game (`.targets/mayoroba`, UTF-8 3.x format, not checked in)
     /// booted headless: Map 0 loads, 60 ticks run, and its title screen has
     /// put pictures up. Skipped when absent.
     #[test]
-    fn mayoroba_boots_to_its_title_screen() {
+    fn v300_utf8_boots_to_its_title_screen() {
         let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../.targets/mayoroba/Data");
         if !dir.is_dir() {
@@ -2546,8 +2547,8 @@ mod tests {
     /// Picks the title's NEW GAME, then the prologue choice at `row`, and
     /// presses confirm every 20 ticks (the prologue waits for it) until
     /// the hero stands on another map. Returns the host and the ticks run.
-    fn mad_father_new_game(row: usize) -> Option<(EngineHost, u32)> {
-        let mut host = mad_father_title()?;
+    fn v200_new_game(row: usize) -> Option<(EngineHost, u32)> {
+        let mut host = v200_title()?;
         // CE 37 sets system variable 7, so the title cursor opens on
         // CONTINUE; one Up reaches NEW GAME.
         assert_eq!(host.events.interpreter.choices().map(|c| c.cursor), Some(1));
@@ -2594,8 +2595,8 @@ mod tests {
     }
 
     #[test]
-    fn mad_father_new_game_plays_the_prologue_into_the_game() {
-        let Some((mut host, _)) = mad_father_new_game(0) else {
+    fn v200_new_game_plays_the_prologue_into_the_game() {
+        let Some((mut host, _)) = v200_new_game(0) else {
             return;
         };
         // The cutscene on map 1 walks the hero through blocked
@@ -2619,8 +2620,8 @@ mod tests {
     }
 
     #[test]
-    fn mad_father_skipping_the_prologue_enters_the_house() {
-        let Some((mut host, _)) = mad_father_new_game(1) else {
+    fn v200_skipping_the_prologue_enters_the_house() {
+        let Some((mut host, _)) = v200_new_game(1) else {
             return;
         };
         for _ in 0..300 {

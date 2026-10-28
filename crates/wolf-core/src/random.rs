@@ -22,7 +22,7 @@ pub trait RandomSource {
     }
 }
 
-/// Game.exe's event random number generator (a Wolf game ): Park-Miller "MINSTD", `state * 16807 mod
+/// Game.exe's event random number generator (the UTF-8 3.x game): Park-Miller "MINSTD", `state * 16807 mod
 /// (2^31 - 1)`, stepped again while the state is above 2,000,000,000. A game
 /// seeded the same way rolls the same numbers; Game.exe seeds itself with
 /// `GetTickCount()` on its first roll, and the host's clock stands for it.

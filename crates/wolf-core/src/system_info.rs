@@ -102,7 +102,7 @@ const SETTING_MOVE_DIRECTIONS: usize = 2;
 /// 1, a sound's volume of 0 plays at 100 %.
 const SETTING_ZERO_VOLUME_IS_FULL: usize = 39;
 /// Game.dat settings byte 5, read through by the character
-/// graphics: when 1, characters cast shadows.
+/// graphics: when 1, characters cast shadows
 const SETTING_SHADOWS: usize = 5;
 /// `Game.dat` settings byte holding "Choice Separation" (sys 159): the gap
 /// between the choice window's rows. The Sample Game's
@@ -113,12 +113,12 @@ const SETTING_CHOICE_SEPARATION: usize = 12;
 /// text.
 const SETTING_LINE_SPACING: usize = 11;
 /// The length of the settings vector from which the line spacing is read
-/// from `Game.dat`: the vector of the confirmed a Wolf game, Sample and v3
-/// executables. a v2.x Wolf game's is 0x15 bytes and v2.24's 0x16.
+/// from `Game.dat`: the vector of the confirmed the UTF-8 3.x game, Sample and v3
+/// executables. The v2 game's is 0x15 bytes and v2.24's 0x16.
 const LINE_SPACING_SETTINGS_LEN: usize = 0x26;
 /// The length of the settings vector that has byte 35, the one the window
 /// defaults and the choice window's placement
-/// read through . a v2.x Wolf game's vector (0x15 bytes) and
+/// read through. The v2 game's vector (0x15 bytes) and
 /// v2.24's (0x16) lack it.
 const WINDOW_BRANCH_SETTINGS_LEN: usize = 36;
 /// `Game.dat` settings byte 14: the font mode (read by the font
@@ -156,12 +156,12 @@ pub const DEFAULT_LINE_SPACING_UNITS: i32 = 6;
 /// not seen in any target and reads as smooth.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum FontMode {
-    /// Smooth text at the presentation resolution (Sample, v3, a v2.x Wolf game).
+    /// Smooth text at the presentation resolution (Sample, v3, the v2 game).
     #[default]
     Smooth,
     /// 1-bit text at the presentation resolution.
     OneBit,
-    /// Retro: 1-bit text laid out at half scale and doubled (a Wolf game).
+    /// Retro: 1-bit text laid out at half scale and doubled (the UTF-8 3.x game).
     Retro,
 }
 
@@ -183,7 +183,7 @@ impl FontMode {
 
 /// The draw multiplier `e0` of a window drawn `scale`
 /// times larger than the frame the text is laid out on: `2 * scale`. In retro
-/// font mode (section 3.1 of) the text
+/// font mode the text
 /// is laid out on the logical frame, whose `scale` is 1.
 pub fn draw_multiplier(scale: i32) -> i32 {
     scale.saturating_mul(2)
@@ -225,14 +225,13 @@ pub enum LineSpacing {
     /// Father and v2.24) are not confirmed.
     #[default]
     Fixed,
-    /// Read from the variables as the confirmed `Game.exe` does (section 10.1
-    /// of ): in one of two
+    /// Read from the variables as the confirmed `Game.exe` does: in one of two
     /// branches, which the target's `legacy_windows` flag picks.
     GameDat {
         /// Settings byte 0, the tile size, which the legacy branch scales
         /// the spacing by (capped at 32).
         tile: i32,
-        /// The legacy branch (a Wolf game): the spacing scaled by the tile
+        /// The legacy branch (the UTF-8 3.x game): the spacing scaled by the tile
         /// size. Else the screen branch (Sample, v3): the spacing as is.
         legacy: bool,
     },
@@ -318,7 +317,7 @@ pub const SYSTEM_CONTINUE_ICON_Y: u32 = 6;
 /// System variable 14 "Show Choice Window? (1: ON)".
 pub const SYSTEM_SHOW_CHOICE_WINDOW: u32 = 14;
 /// System variable 8 "Base Font Size": the size message and choice windows
-/// start their text at (pushes ).
+/// start their text at (pushes).
 pub const SYSTEM_BASE_FONT_SIZE: u32 = 8;
 /// System variables 15 / 16 "Direction Key Repeat First / Next Wait
 /// (frames)" (setters
@@ -329,7 +328,7 @@ pub const SYSTEM_KEY_REPEAT_NEXT: u32 = 16;
 pub const DEFAULT_KEY_REPEAT_FIRST: i32 = 16;
 pub const DEFAULT_KEY_REPEAT_NEXT: i32 = 5;
 /// System variable 7 "Initial Choice": the row the next choice window's
-/// cursor opens on, taken and reset to 0 each time one opens.
+/// cursor opens on, taken and reset to 0 each time one opens (
 pub const SYSTEM_INITIAL_CHOICE: u32 = 7;
 /// System variables 17 / 18 / 19 "Choice Confirm / Cursor / Cancel SE
 /// (`SysDB` 3)" (setters, stored as given): the rows of the
@@ -349,7 +348,7 @@ pub const DEFAULT_CHOICE_SE: i32 = -1;
 /// key moves and answers the window.
 pub const CHOICE_KEY_INPUT_VERSION: i32 = 363;
 /// System variables 59 / 60 "Repeat Confirm / Cancel Key? (1:ON)"
-/// (setters, 0 at boot), read by command 123's waits.
+/// (setters, 0 at boot), read by command 123's waits (
 pub const SYSTEM_REPEAT_CONFIRM: u32 = 59;
 pub const SYSTEM_REPEAT_CANCEL: u32 = 60;
 /// 9 "Message Speed (X chars/s)": what the message window's typewriter
@@ -419,14 +418,14 @@ pub struct SystemInfo {
     pub legacy_choice_window: bool,
     /// The target runs the confirmed executable's legacy window branch (what
     /// its runtime settings cell 35 selects, read through by the
-    /// window defaults and the choice window's placement ): the defaults from the tile size, not the screen
+    /// window defaults and the choice window's placement): the defaults from the tile size, not the screen
     /// size, and the line spacing scaled by the tile. No `Game.dat` byte
-    /// gives it (a Wolf game's byte 35 is 1 and the cell 0, section 12 of); the executable's own initial
+    /// gives it (the UTF-8 3.x game's byte 35 is 1 and the cell 0); the executable's own initial
     /// value is the screen branch. Set by the host from the
     /// target ([`Self::with_legacy_windows`]); not a system variable.
     pub legacy_windows: bool,
     /// `Game.dat`'s settings vector is shorter than
-    /// [`WINDOW_BRANCH_SETTINGS_LEN`]: a v2.x Wolf game's and v2.24's, whose
+    /// [`WINDOW_BRANCH_SETTINGS_LEN`]: the v2 game's and v2.24's, whose
     /// executables are unconfirmed (see [`Self::windows_use_tile_branch`]). False
     /// without a `Game.dat`. Not a system variable.
     pub short_settings: bool,
@@ -515,7 +514,7 @@ impl SystemInfo {
     /// or `Game.dat`'s settings vector has no byte 35 ([`Self::short_settings`]).
     ///
     /// The second case is the behaviour kept from before the branch followed
-    /// the target: those games' executables (a v2.x Wolf game, v2.24) are unconfirmed,
+    /// the target: those games' executables (the v2 game, v2.24) are unconfirmed,
     /// and with the file byte absent (not 1) their windows were always laid out
     /// from the tile size. Nothing confirmed says that is right, nothing
     /// contradicts it, and no golden checks it. A game without a `Game.dat`
@@ -881,7 +880,7 @@ mod tests {
     }
 
     #[test]
-    fn mayoroba_choices_are_the_variable_scaled_by_the_tile_then_halved_by_e0() {
+    fn v300_utf8_choices_are_the_variable_scaled_by_the_tile_then_halved_by_e0() {
         // Byte 12 = 9, tile 16, scale 1 (e0 = 2): `units' = trunc(9 * 16 / 32)
         // = 4`, `trunc(2 * 4 / 2) = 4` logical pixels: rows 12 + 4 = 16 apart.
         let rule = rule(0x29, 16, true);
@@ -891,7 +890,7 @@ mod tests {
     }
 
     #[test]
-    fn mayoroba_messages_are_three_logical_pixels() {
+    fn v300_utf8_messages_are_three_logical_pixels() {
         // Byte 11 = 6: `units' = 3`, `trunc(2 * 3 / 2) = 3`.
         let rule = rule(0x29, 16, true);
         assert_eq!(rule.message_units(2, 6), 6);
@@ -929,7 +928,7 @@ mod tests {
         let magic = |len: usize| {
             SystemInfo::from_game_dat(&game_dat(vec![0; len], Vec::new())).native_save_magic
         };
-        // a v2.x Wolf game, a Wolf game, the Sample Game and the v3 build; v2.24
+        // The v2 game, the UTF-8 3.x game, the Sample Game and the v3 build; v2.24
         // (0x16) and anything else write no Game.exe save.
         assert_eq!(
             [0x15, 0x26, 0x29, 0x2b].map(magic),
@@ -940,7 +939,7 @@ mod tests {
 
     #[test]
     fn data_below_0x26_settings_bytes_keeps_the_fixed_constant() {
-        // a v2.x Wolf game (0x15 bytes) and v2.24 (0x16): unconfirmed executables.
+        // The v2 game (0x15 bytes) and v2.24 (0x16): unconfirmed executables.
         for len in [0x15, 0x16, 0x25] {
             for legacy in [false, true] {
                 let rule = rule(len, 16, legacy);
@@ -981,7 +980,7 @@ mod tests {
                 legacy: true
             }
         );
-        // Not settings byte 35 of the file: it is 1 in a Wolf game's.
+        // Not settings byte 35 of the file: it is 1 in the UTF-8 3.x game's.
         game.settings_bytes[35] = 1;
         assert!(!SystemInfo::from_game_dat(&game).legacy_windows);
     }
@@ -1009,7 +1008,7 @@ mod tests {
 
     #[test]
     fn the_font_mode_is_settings_byte_14() {
-        // The Sample Game's byte 14 is 0; a Wolf game's is 2 (retro). A Game.dat
+        // The Sample Game's byte 14 is 0; the UTF-8 3.x game's is 2 (retro). A Game.dat
         // that stops short of it, and a value no target has, read as smooth.
         let mut game = sample_game();
         assert_eq!(SystemInfo::from_game_dat(&game).font_mode, FontMode::Smooth);
@@ -1138,7 +1137,7 @@ mod tests {
 
     #[test]
     fn apply_sets_the_tile_size_mode_and_the_master_volumes() {
-        // a v2.x Wolf game v2.02: system variable 84 reads 0 for 16
+        // The v2 game v2.02: system variable 84 reads 0 for 16
         // pixel tiles, 1 for 32 and 2 otherwise; the original starts the
         // master volumes 100..=102 (BGM, BGS, SE) at 100.
         let applied = |tile_size: i32| {
@@ -1161,7 +1160,7 @@ mod tests {
 
     #[test]
     fn font_thickness_defaults_to_5() {
-        //.
+        // .
         let info = SystemInfo::default();
         assert!(info.window_defaults().contains(&(SYSTEM_FONT_THICKNESS, 5)));
         let mut vars = VariableStore::new();
@@ -1173,7 +1172,7 @@ mod tests {
     fn the_choice_center_is_170_in_the_legacy_branch_whatever_settings_byte_35_says() {
         // loads 0xAA
         // (170) for any other value; only 1 centers at height / 5. The cell
-        // is the target's flag, not the file's byte: a Wolf game's byte is 1 and
+        // is the target's flag, not the file's byte: the UTF-8 3.x game's byte is 1 and
         // its cell 0.
         let mut game = sample_game();
         game.settings_bytes = sample_game_settings();
@@ -1206,24 +1205,24 @@ mod tests {
     }
 
     #[test]
-    fn mayoroba_draws_at_2x_so_its_legacy_margin_is_7_and_its_choice_center_85() {
+    fn v300_utf8_draws_at_2x_so_its_legacy_margin_is_7_and_its_choice_center_85() {
         // Tile 16, the legacy branch, a 320 x 240 world drawn at 2x while
         // variable 119 stays 1.
-        let mayoroba = SystemInfo {
+        let v300_utf8 = SystemInfo {
             screen_width: 320,
             screen_height: 240,
             tile_size: 16,
             legacy_windows: true,
             ..SystemInfo::default()
         };
-        assert_eq!(mayoroba.resolution_multiplier, 1);
-        assert_eq!(mayoroba.draw_multiplier(), 2);
-        assert_eq!(mayoroba.window_defaults()[9..11], [(26, 7), (27, 7)]);
-        assert_eq!(mayoroba.choice_center(), (160, 85));
+        assert_eq!(v300_utf8.resolution_multiplier, 1);
+        assert_eq!(v300_utf8.draw_multiplier(), 2);
+        assert_eq!(v300_utf8.window_defaults()[9..11], [(26, 7), (27, 7)]);
+        assert_eq!(v300_utf8.choice_center(), (160, 85));
         // The screen branch is unchanged.
         let screen = SystemInfo {
             legacy_windows: false,
-            ..mayoroba
+            ..v300_utf8
         };
         assert_eq!(screen.window_defaults()[9..11], [(26, 8), (27, 8)]);
         assert_eq!(screen.choice_center(), (160, 48));
@@ -1231,7 +1230,7 @@ mod tests {
 
     #[test]
     fn a_short_settings_vector_takes_the_tile_branch() {
-        // a v2.x Wolf game's vector is 21 bytes, v2.24's 22: no byte 35, and the
+        // The v2 game's vector is 21 bytes, v2.24's 22: no byte 35, and the
         // unconfirmed executables kept laying their windows out from the tile
         // size. The picture order and the line spacing stay as they were.
         let game_with = |len: usize| {
@@ -1261,10 +1260,10 @@ mod tests {
             assert_eq!(info.window_defaults()[9..11], [(26, 8), (27, 8)], "{len}");
             assert_eq!(info.choice_center(), (160, 48), "{len} bytes");
         }
-        // a Wolf game's flag is still the legacy branch, whatever the length.
-        let mayoroba = SystemInfo::from_game_dat(&game_with(41)).with_legacy_windows(true);
-        assert!(mayoroba.windows_use_tile_branch());
-        assert_eq!(mayoroba.choice_center(), (160, 85));
+        // The UTF-8 3.x game's flag is still the legacy branch, whatever the length.
+        let v300_utf8 = SystemInfo::from_game_dat(&game_with(41)).with_legacy_windows(true);
+        assert!(v300_utf8.windows_use_tile_branch());
+        assert_eq!(v300_utf8.choice_center(), (160, 85));
         let short = SystemInfo::from_game_dat(&game_with(21)).with_legacy_windows(true);
         assert_eq!(short.choice_center(), (160, 85));
         // No Game.dat: the executable's own initial cell, the screen branch.
@@ -1349,13 +1348,13 @@ mod tests {
 
     #[test]
     fn v2_0x_games_take_the_legacy_choice_window() {
-        // The 2.0x `Game.dat` footer (`0xC2`) marks a v2.x Wolf game, whose
+        // The 2.0x `Game.dat` footer (`0xC2`) marks the v2 game, whose
         // adjusted version word is 10000 all the same; the Sample Game and
         // an adjusted version below 2.30 are told apart as well.
-        let mut mad_father = game_dat(vec![32], vec![0; 16]);
-        mad_father.footer_byte = V2_GAME_DAT_FOOTER;
-        mad_father.words[15] = 10_000;
-        assert!(SystemInfo::from_game_dat(&mad_father).legacy_choice_window);
+        let mut v200 = game_dat(vec![32], vec![0; 16]);
+        v200.footer_byte = V2_GAME_DAT_FOOTER;
+        v200.words[15] = 10_000;
+        assert!(SystemInfo::from_game_dat(&v200).legacy_choice_window);
         assert!(!SystemInfo::from_game_dat(&sample_game()).legacy_choice_window);
         let mut words = vec![0; 18];
         words[15] = 229;

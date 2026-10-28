@@ -16,7 +16,7 @@ pub const WALK_ACCUMULATION: f64 = 0.75;
 pub const DEFAULT_STEP_ACCUMULATION: f64 = 1.0;
 
 /// The accumulator value a character must pass to take its next pattern,
-/// by animation frequency `0..=6` (the table at `ds:, compared ).
+/// by animation frequency `0..=6` (the table at `ds:, compared).
 pub const ANIM_THRESHOLDS: [f64; 7] = [0.0, 6.0, 10.0, 16.0, 24.0, 60.0, 84.0];
 
 /// The sheet columns of a moving character's cycle from base pattern 1: neutral, right foot, neutral, left foot.

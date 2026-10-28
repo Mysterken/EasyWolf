@@ -14,7 +14,8 @@
 //! | Dash       | Shift | `sub`          |
 //! | Game area  | -     | `action`       |
 //!
-//! Dash drives `sub` like the desktop's Shift: Game.exe has no sprint. Every control also holds its keyboard key in
+//! Dash drives `sub` like the desktop's Shift: Game.exe has no sprint
+//! Every control also holds its keyboard key in
 //! [`InputSnapshot::keys`] for command 123.
 //!
 //! Three fingers tapped together are the developer HUD gesture

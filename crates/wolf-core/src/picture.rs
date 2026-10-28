@@ -7,8 +7,7 @@
 //! simulation tick, runs delays, moves, fades and erases.
 //!
 //! Command 124 reads pictures back ([`picture_info`]); the sizes it needs
-//! come from the host through [`PictureMetrics`]. for the command layout and what is
-//! provisional.
+//! come from the host through [`PictureMetrics`].
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -703,7 +702,7 @@ impl Pictures {
         change: &PictureChange,
         metrics: Option<&dyn PictureMetrics>,
     ) {
-        // The link conversion of the setter , against
+        // The link conversion of the setter, against
         // the linked state of the picture shown under this ID, if any.
         let was_linked = self.shown.get(&id).is_some_and(|p| p.link_to_scroll);
         let shifted = change.linked_for(was_linked, self.camera);
@@ -1097,7 +1096,7 @@ mod tests {
 
     #[test]
     fn a_linked_show_stores_the_given_position_plus_the_camera() {
-        //(a Wolf game): screen coordinates in, map
+        // The UTF-8 3.x game: screen coordinates in, map
         // coordinates stored.
         let mut pictures = Pictures::new();
         pictures.set_camera((0, 48));
@@ -1122,7 +1121,7 @@ mod tests {
 
     #[test]
     fn an_absolute_linked_move_gives_the_position_plus_the_camera() {
-        // only a relative offset of a picture that is already
+        // Only a relative offset of a picture that is already
         // linked is kept as it is.
         let mut pictures = Pictures::new();
         pictures.set_camera((100, 10));
@@ -1195,7 +1194,7 @@ mod tests {
 
     #[test]
     fn a_relative_move_that_clears_the_link_keeps_the_picture_on_screen() {
-        // a Wolf game map 187 event 2, "自販機明かり": `150` relative, no link,
+        // The UTF-8 3.x game map 187 event 2, "自販機明かり": `150` relative, no link,
         // x and y not given, on picture -1945 shown linked at map (0, 32).
         // The offset is 0, so the picture goes to `0 - cam` from (0, 32):
         // the screen position it had, (-cam_x, 32 - cam_y).

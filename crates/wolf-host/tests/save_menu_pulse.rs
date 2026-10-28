@@ -1,6 +1,6 @@
-//! The selected slot of a Wolf game's save menu pulses, and a held `down` moves the cursor on the
+//! The selected slot of the UTF-8 3.x game's save menu pulses, and a held `down` moves the cursor on the
 //! native schedule. Both are read off the replay of
-//! `tools/golden_capture/scripts/mayoroba_load_z.toml` up to its first `z` press, at the pixel
+//! `tools/golden_capture/scripts/v300_utf8_load_z.toml` up to its first `z` press, at the pixel
 //! the native measurement used: (120, 100 + 96 k), the sum R + G + B, for slot k = 0..3.
 //!
 //! Native (`.targets/mayoroba/goldens_load_z`, the three runs): an unselected band reads 238; the
@@ -37,7 +37,7 @@ struct Replay {
 }
 
 impl Replay {
-    /// The Wolf game replay at its first `z` press's menu: the seed save loaded, the title's
+    /// The UTF-8 3.x game replay at its first `z` press's menu: the seed save loaded, the title's
     /// "つづきから", the load, the transfer to map 151 and the press at the S save point.
     fn at_save_menu() -> Option<Self> {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/mayoroba");
