@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # tools/test_zip_game.py
 # Tests of the game packer (tools/zip_game.py): the layout of the archive,
-# the skip when it is current, and the repack when a file changed.
+# `.wolf` archives packed as the files they are, the skip when it is current,
+# and the repack when a file changed.
 #
 #   python3 -m unittest tools/test_zip_game.py        (or `just test-tools`)
 import os
@@ -75,6 +76,58 @@ class ZipGameTest(unittest.TestCase):
         empty.mkdir()
         with self.assertRaises(SystemExit):
             zip_game.pack(empty, str(self.out))
+
+
+class WolfArchiveTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self.dir.name)
+        self.data = self.root / "Game" / "Data"
+        (self.data / "BasicData").mkdir(parents=True)
+        (self.data / "BasicData" / "Game.dat").write_bytes(b"game")
+        (self.data / "SE.wolf").write_bytes(b"opaque")
+        self.out = self.root / "out" / "game.zip"
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def names(self):
+        with zipfile.ZipFile(self.out) as archive:
+            return archive.namelist()
+
+    def test_an_archive_is_packed_as_the_file_it_is(self):
+        self.assertEqual(zip_game.pack(self.data, str(self.out)), 2)
+        self.assertEqual(self.names(), ["Data/BasicData/Game.dat", "Data/SE.wolf"])
+        with zipfile.ZipFile(self.out) as archive:
+            self.assertEqual(archive.read("Data/SE.wolf"), b"opaque")
+            self.assertEqual(archive.getinfo("Data/SE.wolf").compress_type, zipfile.ZIP_STORED)
+            self.assertEqual(
+                archive.getinfo("Data/BasicData/Game.dat").compress_type, zipfile.ZIP_DEFLATED
+            )
+
+    def test_the_extension_is_matched_ignoring_case(self):
+        (self.data / "SE.wolf").rename(self.data / "BGM.WOLF")
+        zip_game.pack(self.data, str(self.out))
+        self.assertEqual(self.names(), ["Data/BGM.WOLF", "Data/BasicData/Game.dat"])
+        with zipfile.ZipFile(self.out) as archive:
+            self.assertEqual(archive.getinfo("Data/BGM.WOLF").compress_type, zipfile.ZIP_STORED)
+
+    def test_a_folder_of_only_an_archive_is_packed(self):
+        (self.data / "BasicData" / "Game.dat").unlink()
+        self.assertEqual(zip_game.pack(self.data, str(self.out)), 1)
+        self.assertEqual(self.names(), ["Data/SE.wolf"])
+
+    def test_a_newer_archive_repacks(self):
+        zip_game.pack(self.data, str(self.out))
+        self.assertIsNone(zip_game.pack(self.data, str(self.out)))
+        newer = os.path.getmtime(self.out) + 10
+        os.utime(self.data / "SE.wolf", (newer, newer))
+        self.assertEqual(zip_game.pack(self.data, str(self.out)), 2)
+
+    def test_the_packer_opens_no_archive_and_runs_no_program(self):
+        source = pathlib.Path(zip_game.__file__).read_text()
+        self.assertNotIn("subprocess", source)
+        self.assertNotIn("cargo", source)
 
 
 if __name__ == "__main__":

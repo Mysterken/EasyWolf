@@ -697,6 +697,28 @@ pub fn game_image_candidates(data: &dyn GameFiles) -> Vec<Vec<String>> {
     images
 }
 
+/// The sound files of the system database's sound effect list
+/// ([`wolf_core::audio::SE_LIST_TYPE`]), in row order, as paths of the `Data`
+/// folder. The choice window plays rows of this list for its confirm, cursor
+/// and cancel sounds (system variables 17..=19, which the game's events set,
+/// so which rows they name is not known before the game runs).
+pub fn system_sound_candidates(data: &dyn GameFiles) -> Vec<String> {
+    let Some(database) = load_system_database(data) else {
+        return Vec::new();
+    };
+    let Some(list) = usize::try_from(wolf_core::audio::SE_LIST_TYPE)
+        .ok()
+        .and_then(|kind| database.types.get(kind))
+    else {
+        return Vec::new();
+    };
+    (0..list.data.len())
+        .filter_map(|row| list.get_string(row, 0))
+        .filter(|file| !file.is_empty())
+        .map(data_path)
+        .collect()
+}
+
 /// The non-empty file name of map `map_id` in the system database.
 fn map_file_from_system_db(data: &dyn GameFiles, map_id: u32) -> Option<String> {
     let database = load_system_database(data)?;

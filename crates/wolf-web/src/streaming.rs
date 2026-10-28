@@ -1117,16 +1117,24 @@ impl StreamingSource {
     }
 }
 
-/// The fewest files a saturator batch fetches.
-pub const SATURATOR_BATCH_MIN: usize = 4;
-/// The most files a saturator batch fetches.
-pub const SATURATOR_BATCH_MAX: usize = 8;
+/// The compressed bytes a saturator batch starts at.
+pub const BUDGET_START: u64 = 512 * 1024;
+/// The fewest compressed bytes a batch takes: below it requests are all
+/// round trip.
+pub const BUDGET_FLOOR: u64 = 256 * 1024;
+/// The most compressed bytes a batch takes, so that it is over soon and never
+/// holds up the player's own fetches long.
+pub const BUDGET_CEILING: u64 = 2 * 1024 * 1024;
+/// What a fast batch adds to the budget.
+pub const BUDGET_STEP: u64 = 256 * 1024;
+/// A batch that took less than this (milliseconds) shows a link with room.
+pub const FAST_BATCH_MS: f64 = 150.0;
+/// A batch that took more than this (milliseconds) shows a slow or congested
+/// link.
+pub const SLOW_BATCH_MS: f64 = 600.0;
 /// The saturator starts nothing in an idle period with less than this left
 /// (milliseconds): a fetch's bookkeeping would run past it.
 pub const IDLE_MIN_MS: f64 = 5.0;
-/// An idle period with this much left or more takes a batch of
-/// [`SATURATOR_BATCH_MAX`] files, else [`SATURATOR_BATCH_MIN`].
-pub const IDLE_ROOMY_MS: f64 = 25.0;
 /// The longest the browser may put the saturator off (`requestIdleCallback`'s
 /// `timeout`, milliseconds), so a busy page still saturates.
 pub const IDLE_TIMEOUT_MS: u32 = 2000;
@@ -1150,12 +1158,39 @@ pub fn usable_idle_ms(time_remaining_ms: f64, did_timeout: bool) -> f64 {
     }
 }
 
-/// How many files an idle period with `time_remaining_ms` left takes.
-pub fn batch_size(time_remaining_ms: f64) -> usize {
-    if time_remaining_ms >= IDLE_ROOMY_MS {
-        SATURATOR_BATCH_MAX
-    } else {
-        SATURATOR_BATCH_MIN
+/// How many compressed bytes the saturator's next batch takes. It grows by
+/// [`BUDGET_STEP`] after a batch that was over within [`FAST_BATCH_MS`], halves
+/// after one that took more than [`SLOW_BATCH_MS`] (or failed), and stays
+/// between [`BUDGET_FLOOR`] and [`BUDGET_CEILING`]: additive increase,
+/// multiplicative decrease, driven by how long the last batch took.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ByteBudget(u64);
+
+impl ByteBudget {
+    pub fn new() -> Self {
+        Self(BUDGET_START)
+    }
+
+    /// The bytes the next batch takes.
+    pub fn bytes(self) -> u64 {
+        self.0
+    }
+
+    /// The budget after a batch that took `elapsed_ms`.
+    pub fn after_batch(self, elapsed_ms: f64) -> Self {
+        Self(if elapsed_ms < FAST_BATCH_MS {
+            (self.0 + BUDGET_STEP).min(BUDGET_CEILING)
+        } else if elapsed_ms > SLOW_BATCH_MS {
+            (self.0 / 2).max(BUDGET_FLOOR)
+        } else {
+            self.0
+        })
+    }
+}
+
+impl Default for ByteBudget {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -1181,8 +1216,8 @@ pub enum SaturatorStep {
     /// Not now: a fetch of its own or of the player's is under way, or the
     /// idle period is too short.
     Yield,
-    /// Fetch a batch of this many files.
-    Fetch(usize),
+    /// Fetch a batch ([`ByteBudget`] bytes of files).
+    Fetch,
 }
 
 /// The saturator's decision, for a game of which `cached` of `total` files
@@ -1203,7 +1238,7 @@ pub fn saturator_step(
     } else if in_flight || urgent > 0 || time_remaining_ms < IDLE_MIN_MS {
         SaturatorStep::Yield
     } else {
-        SaturatorStep::Fetch(batch_size(time_remaining_ms))
+        SaturatorStep::Fetch
     }
 }
 
@@ -1218,6 +1253,8 @@ struct Saturator {
     order: Vec<String>,
     state: Cell<StreamState>,
     in_flight: Cell<bool>,
+    /// The bytes of the next batch, adjusted by how long each one took.
+    budget: Cell<ByteBudget>,
     stopped: Cell<bool>,
     callback: RefCell<Option<IdleCallback>>,
     /// The `requestIdleCallback` handle, or the `setTimeout` one, waiting.
@@ -1227,8 +1264,9 @@ struct Saturator {
 
 /// Fetches, in the background, every file of the archive the game has not
 /// asked for yet, until all of them are stored: the last tier of fetches
-/// ([`FetchPriority::Low`], in small batches, only in idle periods of the
-/// page and on a connection fit for it). Once it has them all the game needs
+/// ([`FetchPriority::Low`], in batches of a [`ByteBudget`] of bytes that the
+/// link's speed sets, only in idle periods of the page and on a connection fit
+/// for it). Once it has them all the game needs
 /// the network no more. Persisting to the browser's cache is done by the
 /// fetches themselves ([`fetch_entries`]).
 pub struct ArchiveSaturator {
@@ -1249,6 +1287,7 @@ impl ArchiveSaturator {
             order,
             state: Cell::new(StreamState::Downloading),
             in_flight: Cell::new(false),
+            budget: Cell::new(ByteBudget::new()),
             stopped: Cell::new(false),
             callback: RefCell::new(None),
             idle: RefCell::new(None),
@@ -1375,8 +1414,12 @@ impl Saturator {
             // a period: the next one.
             SaturatorStep::Yield if busy => BUSY_RECHECK_MS,
             SaturatorStep::Yield => 0,
-            SaturatorStep::Fetch(count) => {
-                let batch = vfs.claim_missing_up_to(this.order.iter().map(String::as_str), count);
+            SaturatorStep::Fetch => {
+                let batch = vfs.claim_missing_within(
+                    &this.source.index,
+                    this.order.iter().map(String::as_str),
+                    this.budget.get().bytes(),
+                );
                 if batch.is_empty() {
                     // What is left is claimed already: failed files waiting
                     // for their retry, or given up on.
@@ -1399,6 +1442,7 @@ impl Saturator {
         let this = this.clone();
         spawn_local(async move {
             let source = &this.source;
+            let started = js_sys::Date::now();
             let outcomes = fetch_entries(
                 &source.remote,
                 &source.index,
@@ -1407,6 +1451,14 @@ impl Saturator {
                 FetchPriority::Low,
             )
             .await;
+            // A failure is as good as a slow batch: the budget must not grow
+            // on a link that answers fast with errors.
+            let elapsed = if outcomes.iter().any(|(_, outcome)| outcome.is_err()) {
+                f64::INFINITY
+            } else {
+                js_sys::Date::now() - started
+            };
+            this.budget.set(this.budget.get().after_batch(elapsed));
             source.settle(outcomes);
             this.in_flight.set(false);
             if !this.stopped.get() {
@@ -1895,11 +1947,11 @@ mod tests {
         let step = |cached, connection_ok, in_flight, urgent, idle| {
             saturator_step(cached, 10, connection_ok, in_flight, urgent, idle)
         };
-        assert_eq!(step(3, true, false, 0, 12.0), SaturatorStep::Fetch(4));
-        assert_eq!(step(3, true, false, 0, 40.0), SaturatorStep::Fetch(8));
+        assert_eq!(step(3, true, false, 0, 12.0), SaturatorStep::Fetch);
+        assert_eq!(step(3, true, false, 0, 40.0), SaturatorStep::Fetch);
         // Less than 5 ms of idle time left: yield.
         assert_eq!(step(3, true, false, 0, 4.9), SaturatorStep::Yield);
-        assert_eq!(step(3, true, false, 0, 5.0), SaturatorStep::Fetch(4));
+        assert_eq!(step(3, true, false, 0, 5.0), SaturatorStep::Fetch);
         // A batch of its own, or a fetch the player waits for, has the network.
         assert_eq!(step(3, true, true, 0, 40.0), SaturatorStep::Yield);
         assert_eq!(step(3, true, false, 1, 40.0), SaturatorStep::Yield);
@@ -1914,22 +1966,83 @@ mod tests {
     }
 
     #[test]
-    fn a_callback_the_browser_forced_is_owed_a_small_batch() {
+    fn a_callback_the_browser_forced_is_owed_a_batch() {
         assert_eq!(usable_idle_ms(0.0, true), IDLE_MIN_MS);
         assert_eq!(usable_idle_ms(30.0, true), 30.0);
         assert_eq!(usable_idle_ms(0.5, false), 0.5);
         assert_eq!(
             saturator_step(1, 10, true, false, 0, usable_idle_ms(0.0, true)),
-            SaturatorStep::Fetch(SATURATOR_BATCH_MIN)
+            SaturatorStep::Fetch
         );
     }
 
     #[test]
-    fn a_batch_is_four_to_eight_files() {
-        assert_eq!(batch_size(0.0), SATURATOR_BATCH_MIN);
-        assert_eq!(batch_size(IDLE_ROOMY_MS - 0.1), SATURATOR_BATCH_MIN);
-        assert_eq!(batch_size(IDLE_ROOMY_MS), SATURATOR_BATCH_MAX);
-        assert_eq!(batch_size(50.0), SATURATOR_BATCH_MAX);
+    fn the_budget_starts_at_half_a_megabyte() {
+        assert_eq!(ByteBudget::new().bytes(), 512 * 1024);
+        assert_eq!(ByteBudget::default(), ByteBudget::new());
+    }
+
+    #[test]
+    fn a_fast_batch_grows_the_budget_up_to_the_ceiling() {
+        let mut budget = ByteBudget::new();
+        budget = budget.after_batch(40.0);
+        assert_eq!(budget.bytes(), 768 * 1024);
+        budget = budget.after_batch(0.0);
+        assert_eq!(budget.bytes(), 1024 * 1024);
+        for _ in 0..10 {
+            budget = budget.after_batch(149.9);
+        }
+        assert_eq!(budget.bytes(), BUDGET_CEILING);
+    }
+
+    #[test]
+    fn a_slow_batch_halves_the_budget_down_to_the_floor() {
+        let mut budget = ByteBudget(BUDGET_CEILING);
+        budget = budget.after_batch(600.1);
+        assert_eq!(budget.bytes(), 1024 * 1024);
+        budget = budget.after_batch(5000.0);
+        assert_eq!(budget.bytes(), 512 * 1024);
+        budget = budget.after_batch(f64::INFINITY);
+        assert_eq!(budget.bytes(), BUDGET_FLOOR);
+        assert_eq!(budget.after_batch(1000.0).bytes(), BUDGET_FLOOR);
+    }
+
+    #[test]
+    fn a_batch_between_the_limits_keeps_the_budget() {
+        let budget = ByteBudget::new();
+        for elapsed in [150.0, 300.0, 600.0] {
+            assert_eq!(budget.after_batch(elapsed), budget, "{elapsed} ms");
+        }
+    }
+
+    #[test]
+    fn a_budget_batch_of_neighbours_is_one_range_request() {
+        // 100 stored files of 10 KiB in the archive's order.
+        let names: Vec<String> = (0..100).map(|n| format!("Data/SE/s{n:03}.ogg")).collect();
+        let payload = vec![7u8; 10 * 1024];
+        let mut entries: Vec<(&[u8], &[u8], bool)> =
+            vec![(b"Data/BasicData/Game.dat", b"game", false)];
+        entries.extend(
+            names
+                .iter()
+                .map(|n| (n.as_bytes(), payload.as_slice(), false)),
+        );
+        let bytes = zip(&entries);
+        let index = StreamingIndex::new(read_zip_directory(&bytes).unwrap(), bytes.len() as u64);
+        let vfs = StreamingVfs::new(Some(index.clone()));
+        let order = index.paths_by_offset();
+
+        let batch = vfs.claim_missing_within(&index, order.iter().copied(), BUDGET_START);
+        // Game.dat and 52 files of 10 KiB: the 52nd of them reaches 512 KiB.
+        assert_eq!(batch.len(), 53);
+        let ranges: Vec<(u64, u64)> = batch
+            .iter()
+            .map(|path| index.range_for(path).unwrap())
+            .collect();
+        assert_eq!(coalesce_ranges(&ranges).len(), 1);
+        // The next batch carries on where the first stopped.
+        let next = vfs.claim_missing_within(&index, order.iter().copied(), BUDGET_START);
+        assert_eq!(next.first().map(String::as_str), order.get(53).copied());
     }
 
     #[test]

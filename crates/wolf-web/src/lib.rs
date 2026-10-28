@@ -71,7 +71,7 @@ use crate::streaming::{
     TransferGuard,
 };
 use wolf_host::streaming::StreamingVfs;
-use wolf_render::HudKey;
+use wolf_render::{HudKey, StreamProgress, StreamState};
 
 /// The game before it starts: the `Data` folder as the page fetched or was
 /// given it.
@@ -164,6 +164,16 @@ impl WebGame {
     #[wasm_bindgen(constructor)]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Whether the game has MIDI music (`.mid` / `.midi`) and so needs a
+    /// SoundFont. A streamed game says by the files of its archive; the
+    /// files of any other game are not told apart, so it is taken to have
+    /// some. Call it before [`Self::start`], which takes the game.
+    pub fn has_midi_tracks(&self) -> bool {
+        self.streaming
+            .as_ref()
+            .is_none_or(|source| source.index.has_midi_tracks())
     }
 
     /// Adds the file at `path` of the `Data` folder (relative to it, such
@@ -458,6 +468,26 @@ impl WebRunner {
         self.audio.soundfont_missing();
     }
 
+    /// How much of the streamed archive is stored, in percent (`0..=100`),
+    /// or -1 when the game is not streamed.
+    pub fn stream_progress(&self) -> f64 {
+        self.runner
+            .borrow()
+            .stream_progress()
+            .map_or(-1.0, |progress| {
+                f64::from(u32::try_from(progress.percent()).unwrap_or(100))
+            })
+    }
+
+    /// Whether every file of the streamed archive is stored: the game then
+    /// needs no network. `false` for a game that is not streamed.
+    pub fn stream_complete(&self) -> bool {
+        self.runner
+            .borrow()
+            .stream_progress()
+            .is_some_and(|progress| progress.state == StreamState::Complete)
+    }
+
     /// Draws text with the TrueType or OpenType font `bytes` in font `slot`
     /// (`0`: the primary font, `1..=3`: the sub-fonts `\font[n]` selects),
     /// replacing the game's own for that slot. A font that does not parse,
@@ -564,6 +594,12 @@ impl Runner {
         }
     }
 
+    /// How far the streamed archive is stored; `None` for a game that is not
+    /// streamed.
+    fn stream_progress(&self) -> Option<StreamProgress> {
+        self.saturator.as_ref().map(ArchiveSaturator::progress)
+    }
+
     /// Hands the overlay how far the streamed archive is stored, a few times
     /// a second.
     fn sync_stream_progress(&mut self) {
@@ -572,8 +608,7 @@ impl Runner {
         if self.frames % EVERY_FRAMES != 1 {
             return;
         }
-        let progress = self.saturator.as_ref().map(ArchiveSaturator::progress);
-        self.host.set_stream_progress(progress);
+        self.host.set_stream_progress(self.stream_progress());
     }
 
     /// Fetches the files of the map on screen and of the maps it leads to
