@@ -656,7 +656,8 @@ pub fn map_image_candidates(
 }
 
 /// The images the engine loads once as it starts, whatever the map: the
-/// hero's sheets, the window images and the shadow sprites. Each entry lists
+/// hero's sheets, every window image (frames, cursors, pause icons: menus
+/// draw them all) and the shadow sprites. Each entry lists
 /// the paths the loaders try for one image, in order.
 ///
 /// The hero's sheets are those of [`player_sprite_paths`] even when
@@ -671,7 +672,7 @@ pub fn game_image_candidates(data: &dyn GameFiles) -> Vec<Vec<String>> {
     if let Some(database) = load_system_database(data) {
         for (kind, rows) in [
             (CHARACTER_SPRITE_TYPE, usize::MAX),
-            (WINDOW_IMAGES_TYPE, CHOICE_CURSOR_ROW + 1),
+            (WINDOW_IMAGES_TYPE, usize::MAX),
             (SHADOW_SPRITES_TYPE, usize::MAX),
         ] {
             let Some(images_type) = database.types.get(kind) else {
@@ -1032,9 +1033,9 @@ mod tests {
     use pretty_assertions::assert_eq;
     use wolf_core::{CollisionWorld, Direction, MapCollision};
 
-    /// The blank project's `Data` folder, read into memory as the browser
-    /// host holds it.
-    fn fixture_in_memory() -> MemoryFiles {
+    /// The `Data` folder at `root`, read into memory as the browser host holds
+    /// it.
+    fn memory_files(root: &Path) -> MemoryFiles {
         fn walk(root: &Path, dir: &Path, files: &mut MemoryFiles) {
             for entry in std::fs::read_dir(dir).unwrap().flatten() {
                 let path = entry.path();
@@ -1046,11 +1047,46 @@ mod tests {
                 }
             }
         }
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../wolf-parsers/tests/fixtures/blank_project/Data");
         let mut files = MemoryFiles::new();
-        walk(&root, &root, &mut files);
+        walk(root, root, &mut files);
         files
+    }
+
+    /// The blank project's `Data` folder, in memory.
+    fn fixture_in_memory() -> MemoryFiles {
+        memory_files(
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../wolf-parsers/tests/fixtures/blank_project/Data"),
+        )
+    }
+
+    #[test]
+    fn every_window_image_row_is_a_boot_candidate() {
+        // No game at hand names a window image past the cursor's row, so this
+        // guards the rows there are; the bound itself is `usize::MAX`.
+        let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.targets/mayoroba/Data");
+        if !data.join("BasicData").is_dir() {
+            eprintln!("skipped: a Wolf game is not in .targets");
+            return;
+        }
+        let files = memory_files(&data);
+        let database = load_system_database(&files).expect("the game's system database");
+        let windows = database
+            .types
+            .get(WINDOW_IMAGES_TYPE)
+            .expect("window images");
+        let candidates = game_image_candidates(&files);
+        let named: Vec<String> = (0..windows.data.len())
+            .filter_map(|row| windows.get_string(row, 0).filter(|file| !file.is_empty()))
+            .map(data_path)
+            .collect();
+        assert!(!named.is_empty());
+        for file in named {
+            assert!(
+                candidates.contains(&vec![file.clone()]),
+                "{file} is missing"
+            );
+        }
     }
 
     #[test]

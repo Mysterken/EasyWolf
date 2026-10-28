@@ -558,8 +558,9 @@ pub fn map_visual_paths(
 /// The images the game needs to start without stand-ins, once the core files
 /// ([`tier1_core_paths`]) and the start map ([`start_map_path`]) are in
 /// `vfs`: those of the start map ([`map_visual_paths`]), the hero's sheet,
-/// the window images and the shadow sprites, the fonts and the system sounds
-/// ([`boot_system_se_paths`]). Empty before the core files are fetched.
+/// the window images and the shadow sprites, the fonts, the system sounds
+/// ([`boot_system_se_paths`]) and the system UI files
+/// ([`boot_system_file_paths`]). Empty before the core files are fetched.
 pub fn boot_visual_paths(vfs: &StreamingVfs, index: &StreamingIndex) -> Vec<String> {
     let mut paths = Vec::new();
     if let Some((map_id, path)) = start_map(vfs, index)
@@ -574,10 +575,12 @@ pub fn boot_visual_paths(vfs: &StreamingVfs, index: &StreamingIndex) -> Vec<Stri
     let mut seen: HashSet<String> = paths.iter().cloned().collect();
     let fonts = boot_font_paths(index);
     let sounds = boot_system_se_paths(vfs, index);
+    let system_files = boot_system_file_paths(index);
     paths.extend(
         present(index, &images)
             .chain(fonts)
             .chain(sounds)
+            .chain(system_files)
             .filter(|path| seen.insert(path.clone())),
     );
     paths
@@ -645,6 +648,28 @@ pub fn boot_font_paths(index: &StreamingIndex) -> Vec<String> {
                 || [".ttf", ".otf", ".ttc", ".woff2"]
                     .iter()
                     .any(|extension| lower.ends_with(extension))
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The files under the system UI folders (`SystemFile/`, `SystemGraphic/`,
+/// also below `Data/`, in any case): the pause and menu windows, icons and
+/// cursors that common events draw, which are in the boot set
+/// ([`boot_visual_paths`]) so that a menu opened before the player has
+/// walked anywhere has all its frames.
+pub fn boot_system_file_paths(index: &StreamingIndex) -> Vec<String> {
+    const FOLDERS: [&str; 4] = [
+        "systemfile/",
+        "systemgraphic/",
+        "data/systemfile/",
+        "data/systemgraphic/",
+    ];
+    index
+        .paths()
+        .filter(|path| {
+            let lower = path.to_ascii_lowercase();
+            FOLDERS.iter().any(|folder| lower.starts_with(folder))
         })
         .map(str::to_owned)
         .collect()
@@ -1351,6 +1376,37 @@ mod tests {
         let index = index_with(&["Mincho.ttf", "CharaChip/Other.png"]);
         let vfs = StreamingVfs::new(Some(index.clone()));
         assert_eq!(boot_visual_paths(&vfs, &index), ["Mincho.ttf"]);
+    }
+
+    #[test]
+    fn the_system_ui_folders_are_listed_in_any_case() {
+        let index = index_with(&[
+            "SystemFile/Text_Pause.png",
+            "systemgraphic/Cursor.PNG",
+            "Data/SystemFile/Window_NES.png",
+            "Data/SystemGraphic/Frame.bmp",
+            "SystemFileExtra/Nope.png",
+            "CharaChip/SystemFile/Nope.png",
+        ]);
+        assert_eq!(
+            boot_system_file_paths(&index),
+            [
+                "Data/SystemFile/Window_NES.png",
+                "Data/SystemGraphic/Frame.bmp",
+                "SystemFile/Text_Pause.png",
+                "systemgraphic/Cursor.PNG",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_boot_set_holds_the_system_ui_files() {
+        let index = index_with(&["SystemFile/Text_Pause.png", "CharaChip/Other.png"]);
+        let vfs = StreamingVfs::new(Some(index.clone()));
+        assert_eq!(
+            boot_visual_paths(&vfs, &index),
+            ["SystemFile/Text_Pause.png"]
+        );
     }
 
     #[test]

@@ -92,6 +92,8 @@ pub struct WebGame {
     /// The archive the game is streamed from ([`stream_game`]); its
     /// scenes are fetched ahead as the game runs.
     streaming: Option<StreamingSource>,
+    /// [`Self::download_all`] was asked for before the game started.
+    download_all: bool,
 }
 
 /// Opens the ZIP archive at `url`, `total_archive_size` bytes long, as a game
@@ -270,6 +272,13 @@ impl WebGame {
         logger::set_log_filter(filter);
     }
 
+    /// Has the streamed archive downloaded in full, as fast as the link
+    /// allows, as soon as the game starts ([`WebRunner::download_all`]); no
+    /// effect on a game that is not streamed.
+    pub fn download_all(&mut self) {
+        self.download_all = true;
+    }
+
     /// Boots the game on `<canvas id="{canvas_id}">` and runs it until the
     /// page closes. Sets the document title to the game's. The runner it
     /// returns takes the touch gamepad's buttons and the SoundFont.
@@ -356,6 +365,9 @@ impl WebGame {
             frames: 0,
         }));
         runner.borrow().wake_lock.request();
+        if self.download_all {
+            runner.borrow().download_all();
+        }
         let mut listeners = Listeners::default();
         listen(&window, &runner, &mut listeners)?;
         let frames = run_frames(&window, runner.clone())?;
@@ -479,6 +491,14 @@ impl WebRunner {
             })
     }
 
+    /// Downloads the whole streamed archive into the browser's cache as fast
+    /// as the link allows (turbo mode), so that the game can then be played
+    /// offline; watch [`Self::stream_progress`]. No effect on a game that is
+    /// not streamed.
+    pub fn download_all(&self) {
+        self.runner.borrow().download_all();
+    }
+
     /// Whether every file of the streamed archive is stored: the game then
     /// needs no network. `false` for a game that is not streamed.
     pub fn stream_complete(&self) -> bool {
@@ -591,6 +611,13 @@ impl Runner {
                 audio::warn("map transfer skipped: the map could not be fetched");
                 self.host.cancel_pending_transfer();
             }
+        }
+    }
+
+    /// Puts the saturator of a streamed game in turbo mode.
+    fn download_all(&self) {
+        if let Some(saturator) = &self.saturator {
+            saturator.set_turbo(true);
         }
     }
 
