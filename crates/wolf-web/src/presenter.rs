@@ -34,14 +34,63 @@ pub struct Letterbox {
     pub height: u32,
 }
 
-/// Where a `frame` of this many pixels goes in a `buffer` of this many: the
-/// largest whole multiple of its size that fits, centered. A buffer smaller
-/// than the frame cannot hold a whole multiple, so the frame is shrunk to fit
-/// with its proportions kept. `None` when either has no area.
+/// How a frame is scaled to the buffer it is shown in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ScaleMode {
+    /// As large as the buffer allows with the frame's proportions kept: the
+    /// whole viewport, however it is resized.
+    #[default]
+    Fit,
+    /// Whole multiples of the frame's size only (1x, 2x, 3x), for pixel art
+    /// that must stay crisp.
+    Integer,
+}
+
+impl ScaleMode {
+    /// The mode a page's query string (`?scale=integer`) asks for; anything
+    /// else is [`Self::Fit`].
+    pub fn from_query(query: &str) -> Self {
+        let asked = query
+            .trim_start_matches('?')
+            .split('&')
+            .filter_map(|pair| pair.split_once('='))
+            .any(|(key, value)| key == "scale" && value.eq_ignore_ascii_case("integer"));
+        if asked { Self::Integer } else { Self::Fit }
+    }
+}
+
+/// Where a `frame` of this many pixels goes in a `buffer` of this many, as
+/// [`ScaleMode::Integer`] has it ([`letterbox_with_mode`]).
 pub fn letterbox(buffer: (u32, u32), frame: (u32, u32)) -> Option<Letterbox> {
+    letterbox_with_mode(buffer, frame, ScaleMode::Integer)
+}
+
+/// Where a `frame` of this many pixels goes in a `buffer` of this many,
+/// centered. [`ScaleMode::Fit`] scales it by the most the buffer holds;
+/// [`ScaleMode::Integer`] by the largest whole multiple of its size that
+/// fits, and, in a buffer smaller than the frame, which cannot hold a whole
+/// multiple, shrinks it to fit with its proportions kept. `None` when either
+/// has no area.
+pub fn letterbox_with_mode(
+    buffer: (u32, u32),
+    frame: (u32, u32),
+    mode: ScaleMode,
+) -> Option<Letterbox> {
     let ((bw, bh), (fw, fh)) = (buffer, frame);
     if bw == 0 || bh == 0 || fw == 0 || fh == 0 {
         return None;
+    }
+    if mode == ScaleMode::Fit {
+        let scale = (f64::from(bw) / f64::from(fw)).min(f64::from(bh) / f64::from(fh));
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let scaled = |side: u32| ((f64::from(side) * scale).round() as u32).max(1);
+        let (width, height) = (scaled(fw).min(bw), scaled(fh).min(bh));
+        return Some(Letterbox {
+            left: (bw - width) / 2,
+            top: (bh - height) / 2,
+            width,
+            height,
+        });
     }
     let whole = (bw / fw).min(bh / fh);
     let (width, height) = if whole >= 1 {
@@ -223,6 +272,14 @@ impl Drop for Resources {
     }
 }
 
+/// The scale mode the page's address asks for (`?scale=integer`), else
+/// [`ScaleMode::Fit`].
+fn current_scale_mode() -> ScaleMode {
+    web_sys::window()
+        .and_then(|window| window.location().search().ok())
+        .map_or(ScaleMode::Fit, |query| ScaleMode::from_query(&query))
+}
+
 /// The frame as a texture on a quad of a WebGL2 context, which gets the
 /// context's own pixels, at the display's resolution.
 pub struct WebGl2Presenter {
@@ -235,6 +292,7 @@ pub struct WebGl2Presenter {
     /// Where the frame went at the last [`Self::present`], and the buffer
     /// that was.
     last: Option<(Letterbox, (u32, u32))>,
+    scale: ScaleMode,
     lost: Rc<Cell<bool>>,
     on_lost: Closure<dyn FnMut(Event)>,
 }
@@ -282,6 +340,7 @@ impl WebGl2Presenter {
             resources: Some(resources),
             rgba: Vec::new(),
             last: None,
+            scale: current_scale_mode(),
             lost,
             on_lost,
         })
@@ -315,8 +374,8 @@ impl WebGl2Presenter {
         have
     }
 
-    /// Draws `frame` in the middle of the canvas, as large as a whole
-    /// multiple of its size allows.
+    /// Draws `frame` in the middle of the canvas, as large as the scale mode
+    /// ([`ScaleMode`]) allows.
     ///
     /// # Errors
     ///
@@ -371,7 +430,7 @@ impl WebGl2Presenter {
         );
         gl.clear_color(0.0, 0.0, 0.0, 1.0);
         gl.clear(Gl::COLOR_BUFFER_BIT);
-        let Some(layout) = letterbox(buffer, (width, height)) else {
+        let Some(layout) = letterbox_with_mode(buffer, (width, height), self.scale) else {
             self.last = None;
             return Ok(());
         };
@@ -529,6 +588,67 @@ mod tests {
     fn nothing_is_drawn_where_there_is_no_area() {
         assert_eq!(letterbox((0, 100), (320, 240)), None);
         assert_eq!(letterbox((100, 100), (0, 240)), None);
+    }
+
+    #[test]
+    fn fit_fills_the_buffer_where_whole_multiples_would_drop_a_size() {
+        // A 640x480 game in 1920x950 (DevTools docked below): the integer mode
+        // falls back to 1x, the fit mode scales continuously by 950 / 480.
+        assert_eq!(
+            letterbox_with_mode((1920, 950), (640, 480), ScaleMode::Integer),
+            placed(640, 235, 640, 480)
+        );
+        assert_eq!(
+            letterbox_with_mode((1920, 950), (640, 480), ScaleMode::Fit),
+            placed(326, 0, 1267, 950)
+        );
+    }
+
+    #[test]
+    fn fit_keeps_the_proportions_and_centers_the_frame() {
+        assert_eq!(
+            letterbox_with_mode((1000, 700), (320, 240), ScaleMode::Fit),
+            placed(33, 0, 933, 700)
+        );
+        assert_eq!(
+            letterbox_with_mode((320, 240), (320, 240), ScaleMode::Fit),
+            placed(0, 0, 320, 240)
+        );
+        let tiny = letterbox_with_mode((1, 1), (320, 240), ScaleMode::Fit).expect("a pixel");
+        assert!(tiny.width >= 1 && tiny.height >= 1);
+    }
+
+    #[test]
+    fn fit_draws_nothing_where_there_is_no_area() {
+        assert_eq!(
+            letterbox_with_mode((0, 100), (320, 240), ScaleMode::Fit),
+            None
+        );
+        assert_eq!(
+            letterbox_with_mode((100, 100), (320, 0), ScaleMode::Fit),
+            None
+        );
+    }
+
+    #[test]
+    fn integer_mode_is_the_whole_multiple_letterbox() {
+        assert_eq!(
+            letterbox_with_mode((1000, 700), (320, 240), ScaleMode::Integer),
+            letterbox((1000, 700), (320, 240))
+        );
+    }
+
+    #[test]
+    fn the_scale_mode_defaults_to_fit_and_integer_is_asked_for_in_the_query() {
+        assert_eq!(ScaleMode::default(), ScaleMode::Fit);
+        assert_eq!(ScaleMode::from_query(""), ScaleMode::Fit);
+        assert_eq!(ScaleMode::from_query("?scale=integer"), ScaleMode::Integer);
+        assert_eq!(
+            ScaleMode::from_query("?game=a.zip&scale=INTEGER&x=1"),
+            ScaleMode::Integer
+        );
+        assert_eq!(ScaleMode::from_query("?scale=fit"), ScaleMode::Fit);
+        assert_eq!(ScaleMode::from_query("?scale=bogus"), ScaleMode::Fit);
     }
 
     #[test]

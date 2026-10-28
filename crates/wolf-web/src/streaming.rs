@@ -1124,14 +1124,14 @@ pub const BUDGET_START: u64 = 512 * 1024;
 pub const BUDGET_FLOOR: u64 = 256 * 1024;
 /// The most compressed bytes a batch takes, so that it is over soon and never
 /// holds up the player's own fetches long.
-pub const BUDGET_CEILING: u64 = 2 * 1024 * 1024;
+pub const BUDGET_CEILING: u64 = 4 * 1024 * 1024;
 /// What a fast batch adds to the budget.
-pub const BUDGET_STEP: u64 = 256 * 1024;
+pub const BUDGET_STEP: u64 = 512 * 1024;
 /// A batch that took less than this (milliseconds) shows a link with room.
-pub const FAST_BATCH_MS: f64 = 150.0;
+pub const FAST_BATCH_MS: f64 = 200.0;
 /// A batch that took more than this (milliseconds) shows a slow or congested
 /// link.
-pub const SLOW_BATCH_MS: f64 = 600.0;
+pub const SLOW_BATCH_MS: f64 = 750.0;
 /// The saturator starts nothing in an idle period with less than this left
 /// (milliseconds): a fetch's bookkeeping would run past it.
 pub const IDLE_MIN_MS: f64 = 5.0;
@@ -1143,6 +1143,44 @@ pub const IDLE_TIMEOUT_MS: u32 = 2000;
 const BUSY_RECHECK_MS: i32 = 250;
 /// How long it waits when it is paused or stalled.
 const PAUSED_RECHECK_MS: i32 = 2000;
+/// How long it waits after a batch before the next one when nobody else needs
+/// the network: about a frame.
+const PIPELINE_DELAY_MS: i32 = 16;
+/// Without a batch for this long (milliseconds) the saturator is starved: a
+/// page that draws every frame leaves idle periods shorter than
+/// [`IDLE_MIN_MS`], which `didTimeout` never rescues in time.
+pub const STARVATION_MS: f64 = 300.0;
+
+/// Whether the saturator is starved at `now_ms`, its last batch having been
+/// over at `last_batch_ms` (wall-clock milliseconds).
+pub fn is_starved(now_ms: f64, last_batch_ms: f64) -> bool {
+    now_ms - last_batch_ms > STARVATION_MS
+}
+
+/// The idle time the saturator counts on ([`usable_idle_ms`]), but at least
+/// [`IDLE_MIN_MS`] when it is `starved` ([`is_starved`]) or in `turbo` mode,
+/// which does not wait for idle periods.
+pub fn idle_for_step(time_remaining_ms: f64, did_timeout: bool, starved: bool, turbo: bool) -> f64 {
+    let usable = usable_idle_ms(time_remaining_ms, did_timeout);
+    if starved || turbo {
+        usable.max(IDLE_MIN_MS)
+    } else {
+        usable
+    }
+}
+
+/// How long the saturator waits after a batch, with `urgent` fetches of the
+/// player under way: it yields the network to them, else it carries on at
+/// once ([`PIPELINE_DELAY_MS`], or none in `turbo` mode).
+pub fn continuation_delay_ms(urgent: u32, turbo: bool) -> i32 {
+    if urgent > 0 {
+        BUSY_RECHECK_MS
+    } else if turbo {
+        0
+    } else {
+        PIPELINE_DELAY_MS
+    }
+}
 
 /// The idle time the saturator counts on: what the browser reports, but at
 /// least [`IDLE_MIN_MS`] once the browser ran the callback because its
@@ -1169,6 +1207,12 @@ pub struct ByteBudget(u64);
 impl ByteBudget {
     pub fn new() -> Self {
         Self(BUDGET_START)
+    }
+
+    /// The budget of a turbo download ([`ArchiveSaturator::set_turbo`]): the
+    /// ceiling, whatever the batches took.
+    pub fn turbo() -> Self {
+        Self(BUDGET_CEILING)
     }
 
     /// The bytes the next batch takes.
@@ -1256,6 +1300,14 @@ struct Saturator {
     /// The bytes of the next batch, adjusted by how long each one took.
     budget: Cell<ByteBudget>,
     stopped: Cell<bool>,
+    /// When the last batch was over (`Date.now()`), or the saturator started.
+    last_batch_time: Cell<f64>,
+    /// A download of the whole game as fast as the link allows: full-size
+    /// batches back to back, in no idle period, on any connection but none.
+    turbo: Cell<bool>,
+    /// The next timer's call carries on a batch pipeline and needs no idle
+    /// period to be waited for.
+    pipelined: Cell<bool>,
     callback: RefCell<Option<IdleCallback>>,
     /// The `requestIdleCallback` handle, or the `setTimeout` one, waiting.
     idle: RefCell<Option<JsValue>>,
@@ -1289,6 +1341,9 @@ impl ArchiveSaturator {
             in_flight: Cell::new(false),
             budget: Cell::new(ByteBudget::new()),
             stopped: Cell::new(false),
+            last_batch_time: Cell::new(js_sys::Date::now()),
+            turbo: Cell::new(false),
+            pipelined: Cell::new(false),
             callback: RefCell::new(None),
             idle: RefCell::new(None),
             timer: Cell::new(None),
@@ -1319,6 +1374,17 @@ impl ArchiveSaturator {
             cached_bytes,
             total_bytes,
             state: self.state(),
+        }
+    }
+
+    /// Turns the download of the whole game as fast as possible on or off
+    /// (turbo): batches of [`BUDGET_CEILING`] bytes one after the other, with
+    /// no wait for idle periods and no regard for data saver or slow link
+    /// hints, the player having asked for it.
+    pub fn set_turbo(&self, enabled: bool) {
+        self.shared.turbo.set(enabled);
+        if enabled && !self.shared.stopped.get() {
+            Saturator::wait(&self.shared, 0);
         }
     }
 
@@ -1369,7 +1435,9 @@ impl Saturator {
             return;
         };
         let has_idle_callback = method(&window, "requestIdleCallback").is_some();
-        if deadline.is_undefined() && has_idle_callback {
+        let turbo = this.turbo.get();
+        let pipelined = this.pipelined.replace(false);
+        if deadline.is_undefined() && has_idle_callback && !turbo && !pipelined {
             // A timer's call: the idle period is still to be waited for.
             Self::wait(this, 0);
             return;
@@ -1383,13 +1451,15 @@ impl Saturator {
             .ok()
             .and_then(|timed_out| timed_out.as_bool())
             .unwrap_or(false);
-        let time_remaining = usable_idle_ms(time_remaining, did_timeout);
-        let (save_data, effective_type) = connection_of(&window);
-        let connection_ok = connection_allows_saturation(
-            window.navigator().on_line(),
-            save_data,
-            effective_type.as_deref(),
-        );
+        let starved = is_starved(js_sys::Date::now(), this.last_batch_time.get());
+        let time_remaining = idle_for_step(time_remaining, did_timeout, starved, turbo);
+        let online = window.navigator().on_line();
+        let connection_ok = if turbo {
+            online
+        } else {
+            let (save_data, effective_type) = connection_of(&window);
+            connection_allows_saturation(online, save_data, effective_type.as_deref())
+        };
         let vfs = &this.source.vfs;
         let busy = this.in_flight.get() || this.source.urgent.count() > 0;
         let step = saturator_step(
@@ -1415,10 +1485,15 @@ impl Saturator {
             SaturatorStep::Yield if busy => BUSY_RECHECK_MS,
             SaturatorStep::Yield => 0,
             SaturatorStep::Fetch => {
+                let budget = if turbo {
+                    ByteBudget::turbo()
+                } else {
+                    this.budget.get()
+                };
                 let batch = vfs.claim_missing_within(
                     &this.source.index,
                     this.order.iter().map(String::as_str),
-                    this.budget.get().bytes(),
+                    budget.bytes(),
                 );
                 if batch.is_empty() {
                     // What is left is claimed already: failed files waiting
@@ -1461,8 +1536,13 @@ impl Saturator {
             this.budget.set(this.budget.get().after_batch(elapsed));
             source.settle(outcomes);
             this.in_flight.set(false);
+            this.last_batch_time.set(js_sys::Date::now());
             if !this.stopped.get() {
-                Self::wait(&this, 0);
+                let urgent = source.urgent.count();
+                // The player's own fetches get the network; else the next
+                // batch follows at once, in no idle period.
+                this.pipelined.set(urgent == 0);
+                Self::wait(&this, continuation_delay_ms(urgent, this.turbo.get()));
             }
         });
     }
@@ -1476,8 +1556,9 @@ impl Saturator {
             return;
         };
         let function = callback.as_ref().unchecked_ref::<js_sys::Function>();
-        if delay_ms > 0 || method(&window, "requestIdleCallback").is_none() {
-            let delay = if delay_ms > 0 { delay_ms } else { 250 };
+        let turbo = this.turbo.get();
+        if delay_ms > 0 || turbo || method(&window, "requestIdleCallback").is_none() {
+            let delay = if delay_ms > 0 || turbo { delay_ms } else { 250 };
             if let Ok(handle) =
                 window.set_timeout_with_callback_and_timeout_and_arguments_0(function, delay)
             {
@@ -1986,21 +2067,24 @@ mod tests {
     fn a_fast_batch_grows_the_budget_up_to_the_ceiling() {
         let mut budget = ByteBudget::new();
         budget = budget.after_batch(40.0);
-        assert_eq!(budget.bytes(), 768 * 1024);
-        budget = budget.after_batch(0.0);
         assert_eq!(budget.bytes(), 1024 * 1024);
+        budget = budget.after_batch(0.0);
+        assert_eq!(budget.bytes(), 1536 * 1024);
         for _ in 0..10 {
-            budget = budget.after_batch(149.9);
+            budget = budget.after_batch(199.9);
         }
         assert_eq!(budget.bytes(), BUDGET_CEILING);
+        assert_eq!(BUDGET_CEILING, 4 * 1024 * 1024);
     }
 
     #[test]
     fn a_slow_batch_halves_the_budget_down_to_the_floor() {
         let mut budget = ByteBudget(BUDGET_CEILING);
-        budget = budget.after_batch(600.1);
-        assert_eq!(budget.bytes(), 1024 * 1024);
+        budget = budget.after_batch(750.1);
+        assert_eq!(budget.bytes(), 2048 * 1024);
         budget = budget.after_batch(5000.0);
+        assert_eq!(budget.bytes(), 1024 * 1024);
+        budget = budget.after_batch(f64::INFINITY);
         assert_eq!(budget.bytes(), 512 * 1024);
         budget = budget.after_batch(f64::INFINITY);
         assert_eq!(budget.bytes(), BUDGET_FLOOR);
@@ -2010,9 +2094,52 @@ mod tests {
     #[test]
     fn a_batch_between_the_limits_keeps_the_budget() {
         let budget = ByteBudget::new();
-        for elapsed in [150.0, 300.0, 600.0] {
+        for elapsed in [200.0, 400.0, 750.0] {
             assert_eq!(budget.after_batch(elapsed), budget, "{elapsed} ms");
         }
+    }
+
+    #[test]
+    fn a_turbo_budget_is_the_ceiling_whatever_the_batches_took() {
+        assert_eq!(ByteBudget::turbo().bytes(), BUDGET_CEILING);
+        assert_eq!(ByteBudget::turbo().after_batch(0.0), ByteBudget::turbo());
+    }
+
+    #[test]
+    fn a_saturator_that_has_not_fetched_for_300_ms_is_starved() {
+        assert!(!is_starved(1_000.0, 1_000.0));
+        assert!(!is_starved(1_300.0, 1_000.0));
+        assert!(is_starved(1_300.1, 1_000.0));
+    }
+
+    #[test]
+    fn a_starved_or_turbo_saturator_counts_on_the_minimum_idle_time() {
+        // Frames that leave 3 ms between them never reach `IDLE_MIN_MS`.
+        assert_eq!(idle_for_step(3.0, false, false, false), 3.0);
+        assert_eq!(idle_for_step(3.0, false, true, false), IDLE_MIN_MS);
+        assert_eq!(idle_for_step(3.0, false, false, true), IDLE_MIN_MS);
+        // More idle time than the minimum is kept.
+        assert_eq!(idle_for_step(30.0, false, true, true), 30.0);
+        assert_eq!(idle_for_step(0.0, true, false, false), IDLE_MIN_MS);
+        assert_eq!(
+            saturator_step(
+                1,
+                10,
+                true,
+                false,
+                0,
+                idle_for_step(3.0, false, true, false)
+            ),
+            SaturatorStep::Fetch
+        );
+    }
+
+    #[test]
+    fn the_next_batch_follows_at_once_unless_the_player_waits_for_the_network() {
+        assert_eq!(continuation_delay_ms(0, false), 16);
+        assert_eq!(continuation_delay_ms(0, true), 0);
+        assert_eq!(continuation_delay_ms(1, false), BUSY_RECHECK_MS);
+        assert_eq!(continuation_delay_ms(2, true), BUSY_RECHECK_MS);
     }
 
     #[test]

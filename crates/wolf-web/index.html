@@ -372,19 +372,40 @@
     }
 
     /* How far a streamed game is stored locally: a hairline at the bottom
-       edge that fills as the archive downloads and fades out when done. */
-    .stream-bar {
+       edge that fills as the archive downloads, with a button above its
+       right end that has the rest downloaded at once; both fade out when
+       the archive is stored. */
+    .stream-container {
       position: fixed;
       bottom: 0;
       left: 0;
       width: 100%;
-      height: 3px;
-      background: rgba(255, 255, 255, 0.12);
       z-index: 100;
       pointer-events: none;
       transition: opacity 0.8s ease-out;
     }
-    .stream-bar[data-fading] { opacity: 0; }
+    .stream-container[data-fading] { opacity: 0; }
+    .stream-btn {
+      position: absolute;
+      right: 12px;
+      bottom: 12px;
+      padding: 6px 12px;
+      font: 600 12px/1.2 system-ui, sans-serif;
+      color: #fff;
+      background: rgba(0, 0, 0, 0.55);
+      border: 1px solid rgba(255, 255, 255, 0.25);
+      border-radius: 14px;
+      cursor: pointer;
+      pointer-events: auto;
+      touch-action: manipulation;
+    }
+    .stream-btn:hover:not(:disabled) { background: rgba(0, 0, 0, 0.75); }
+    .stream-btn:disabled { cursor: default; }
+    .stream-container[data-complete] .stream-btn { color: #00e676; border-color: #00e676; }
+    .stream-bar {
+      height: 3px;
+      background: rgba(255, 255, 255, 0.12);
+    }
     .stream-fill {
       height: 100%;
       width: 0%;
@@ -392,7 +413,7 @@
       box-shadow: 0 0 6px rgba(0, 230, 118, 0.5);
       transition: width 0.3s ease-out;
     }
-    .stream-bar[data-complete] .stream-fill { background: #00e676; }
+    .stream-container[data-complete] .stream-fill { background: #00e676; }
   </style>
 </head>
 <body>
@@ -400,8 +421,11 @@
           aria-label="EasyWolf game screen"></canvas>
   <p id="status" role="status">Loading…</p>
   <p id="toast" role="status" hidden></p>
-  <div id="stream-progress" class="stream-bar" hidden>
-    <div id="stream-fill" class="stream-fill"></div>
+  <div id="stream-container" class="stream-container" hidden>
+    <button id="stream-download-btn" class="stream-btn" type="button" title="Preload full game for offline play">⚡ Download Full Game</button>
+    <div id="stream-progress" class="stream-bar">
+      <div id="stream-fill" class="stream-fill"></div>
+    </div>
   </div>
 
   <!-- Shown when the page has no game to fetch. -->
@@ -550,27 +574,39 @@
     const PROGRESS_EVERY_FRAMES = 30;
     /** How long the bar stays solid green once the archive is stored, and
         how long it then takes to fade out (the CSS transition's length). */
-    const PROGRESS_DONE_MS = 1500;
+    const PROGRESS_DONE_MS = 2000;
     const PROGRESS_FADE_MS = 800;
 
-    const streamBar = document.getElementById("stream-progress");
+    const streamBox = document.getElementById("stream-container");
     const streamFill = document.getElementById("stream-fill");
+    const streamButton = document.getElementById("stream-download-btn");
+    const DOWNLOAD_LABEL = streamButton.textContent;
 
     const hideStreamBar = () => {
-      streamBar.hidden = true;
-      streamBar.removeAttribute("data-fading");
-      streamBar.removeAttribute("data-complete");
+      streamBox.hidden = true;
+      streamBox.removeAttribute("data-fading");
+      streamBox.removeAttribute("data-complete");
       streamFill.style.width = "0%";
+      streamButton.disabled = false;
+      streamButton.textContent = DOWNLOAD_LABEL;
     };
 
     /** Draws how far `runner`'s streamed archive is stored on the bottom
-        bar, every `PROGRESS_EVERY_FRAMES` frames, until it is all stored (the
-        bar then goes green, fades out and the loop ends: nothing is updated
-        after that) or another game takes over. */
+        bar and the download button, every `PROGRESS_EVERY_FRAMES` frames,
+        until it is all stored (the bar then goes green, the button says so,
+        both fade out and the loop ends: nothing is updated after that) or
+        another game takes over. The button has the rest of the archive
+        downloaded as fast as the link allows. */
     function trackStreamProgress(runner) {
       if (runner.stream_progress() < 0) return;
       hideStreamBar();
-      streamBar.hidden = false;
+      streamBox.hidden = false;
+      streamButton.onclick = () => {
+        if (runner !== current) return;
+        runner.download_all();
+        streamButton.disabled = true;
+        streamButton.textContent = `Downloading ${Math.max(0, runner.stream_progress())}%...`;
+      };
       let frame = 0;
       const step = () => {
         if (runner !== current) {
@@ -580,12 +616,17 @@
         if (frame++ % PROGRESS_EVERY_FRAMES === 0) {
           const percent = runner.stream_progress();
           streamFill.style.width = `${Math.max(0, percent)}%`;
+          if (streamButton.disabled) {
+            streamButton.textContent = `Downloading ${Math.max(0, percent)}%...`;
+          }
           if (runner.stream_complete()) {
             streamFill.style.width = "100%";
-            streamBar.setAttribute("data-complete", "");
+            streamBox.setAttribute("data-complete", "");
+            streamButton.disabled = true;
+            streamButton.textContent = "\u2713 Cached (Offline Ready)";
             setTimeout(() => {
               if (runner !== current) return;
-              streamBar.setAttribute("data-fading", "");
+              streamBox.setAttribute("data-fading", "");
               setTimeout(() => { if (runner === current) hideStreamBar(); }, PROGRESS_FADE_MS);
             }, PROGRESS_DONE_MS);
             return;
