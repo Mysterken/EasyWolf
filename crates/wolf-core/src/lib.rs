@@ -33,6 +33,7 @@ pub mod picture_effect;
 pub mod player;
 pub mod random;
 pub mod save;
+pub mod scene_manifest;
 pub mod screen;
 pub mod screen_position;
 pub mod string_command;
@@ -82,6 +83,7 @@ pub use save::{
     NativeSkip, NativeTail, SaveData, SaveEntropy, SaveFileInfo, SaveFiles, SaveWrite, SavedEvent,
     Saves,
 };
+pub use scene_manifest::{SceneDependencies, extract_scene_dependencies};
 pub use string_command::{
     SpeechRequest, StringHost, StringServices, TextInput, TextInputAnswer, TextInputRequest,
 };

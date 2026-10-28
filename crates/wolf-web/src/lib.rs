@@ -63,6 +63,8 @@ use crate::input::{
 };
 use crate::listeners::Listeners;
 use crate::sideload::{SideloadError, Sideloaded};
+use crate::streaming::{PrefetchTrigger, StreamingSource};
+use wolf_host::streaming::StreamingVfs;
 use wolf_render::HudKey;
 
 /// The game before it starts: the `Data` folder as the page fetched or was
@@ -81,6 +83,43 @@ pub struct WebGame {
     icon: Option<Vec<u8>>,
     title: Option<String>,
     whole_tile_step: bool,
+    /// The archive the game is streamed from ([`stream_game`]); its
+    /// scenes are fetched ahead as the game runs.
+    streaming: Option<StreamingSource>,
+}
+
+/// Opens the ZIP archive at `url`, `total_archive_size` bytes long, as a game
+/// to stream: reads the archive's index, fetches what the game boots from
+/// ([`streaming::hydrate_tier1_boot`]) and returns it for
+/// [`WebGame::start`], which then fetches each scene's files ahead of the
+/// player ([`streaming::prefetch_scene_dependencies`]). The server must
+/// answer `Range` requests.
+///
+/// Only the boot files are fetched here: the images a map is drawn with
+/// (tilesets, the hero) are not, so a streamed game is not playable yet.
+///
+/// # Errors
+///
+/// The size is not one, a request fails, or the archive cannot be read.
+#[wasm_bindgen]
+pub async fn stream_game(url: String, total_archive_size: f64) -> Result<WebGame, JsValue> {
+    let index = Rc::new(
+        streaming::fetch_archive_index(
+            &url,
+            streaming::archive_size(total_archive_size).map_err(|e| JsValue::from_str(&e))?,
+        )
+        .await?,
+    );
+    let vfs = Rc::new(StreamingVfs::new(Some((*index).clone())));
+    streaming::hydrate_tier1_boot(&url, &index, &vfs).await?;
+    let files: Rc<dyn GameFiles> = vfs.clone();
+    Ok(WebGame {
+        dropped_count: index.paths().count(),
+        title: wolf_host::game_title(files.as_ref()),
+        dropped: Some(files),
+        streaming: Some(StreamingSource { url, index, vfs }),
+        ..WebGame::default()
+    })
 }
 
 #[wasm_bindgen]
@@ -197,6 +236,7 @@ impl WebGame {
             .dyn_into()?;
 
         let files = self.game_files();
+        let streaming = self.streaming.take();
         let fonts = std::mem::take(&mut self.fonts);
         let loaded = AssetLoader::load_from(files.clone());
         log(&format!(
@@ -261,6 +301,8 @@ impl WebGame {
             entry_open: false,
             navigator: window.navigator(),
             audio: web_audio.clone(),
+            streaming,
+            prefetch: PrefetchTrigger::default(),
         }));
         let mut listeners = Listeners::default();
         listen(&window, &runner, &mut listeners)?;
@@ -433,13 +475,30 @@ struct Runner {
     entry_open: bool,
     navigator: Navigator,
     audio: WebAudio,
+    /// The archive the game streams from, when it does.
+    streaming: Option<StreamingSource>,
+    /// When the map on screen is a new one to prefetch for.
+    prefetch: PrefetchTrigger,
 }
 
 impl Runner {
+    /// Fetches the files of the map on screen and of the maps it leads to
+    /// ahead of need, the first frame on it: the game's boot map, and each
+    /// map a transfer brings it to.
+    fn prefetch_scene(&mut self) {
+        let Some(source) = &self.streaming else {
+            return;
+        };
+        if self.prefetch.entered(self.host.events.map_id) {
+            source.prefetch(self.host.current_scene_dependencies());
+        }
+    }
+
     /// Runs the ticks due at `now` (a `requestAnimationFrame` timestamp)
     /// and presents the frame if any ran; MIDI music is rendered ahead
     /// every frame.
     fn frame(&mut self, now: f64) {
+        self.prefetch_scene();
         // Safari's trailing `input` arrives within the `compositionend` task.
         self.just_composed = false;
         // A key or touch button may have closed the box since the last frame.

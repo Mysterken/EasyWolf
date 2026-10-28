@@ -270,7 +270,7 @@ pub const OPCODE_BRANCH_END: u32 = 499;
 pub const TRANSFER_TARGET_HERO: i32 = -1;
 /// Transfer target reading the place from `SysDataBase` type 7
 /// (`0xffffd8ef`).
-const TRANSFER_TARGET_POSITION_LIST: i32 = -10001;
+pub(crate) const TRANSFER_TARGET_POSITION_LIST: i32 = -10001;
 /// Transfer target `-2`: the running map event.
 const TRANSFER_TARGET_THIS_EVENT: i32 = -2;
 /// A resolved target of `-2` moves the hero on the current map.
@@ -3530,7 +3530,7 @@ enum Sound {
 
 /// Command 140 header bits 0..4: the action ("Playback; Preload to Memory;
 /// Manually Free Memory (SE Only); Unload All Unused Sounds").
-const SOUND_PLAY: i32 = 0;
+pub(crate) const SOUND_PLAY: i32 = 0;
 /// Command 140 header bits 4..8: the kind.
 const SOUND_BGM: i32 = 0;
 const SOUND_BGS: i32 = 1;
