@@ -103,6 +103,22 @@ pub fn read_audio_file(files: &dyn GameFiles, relative: &str, fallback: &str) ->
         .or_else(|| files.read(&format!("{fallback}/{name}")))
 }
 
+/// Starts the music `pending` waits for, when none plays: `start` is given
+/// the track and answers the music, or `None` while it still cannot play, in
+/// which case the track keeps waiting.
+fn resume_pending<M>(
+    playing: bool,
+    pending: &mut Option<BgmTrack>,
+    start: impl FnOnce(&BgmTrack) -> Option<M>,
+) -> Option<M> {
+    if playing {
+        return None;
+    }
+    let music = start(pending.as_ref()?)?;
+    *pending = None;
+    Some(music)
+}
+
 /// Whether `file` is MIDI music (`.mid` / `.midi`).
 pub fn is_midi(file: &str) -> bool {
     file.rsplit_once('.')
@@ -254,6 +270,9 @@ struct Inner {
     midis: RefCell<HashMap<String, Option<Arc<MidiFile>>>>,
     sounds: RefCell<Vec<Sound>>,
     bgm: RefCell<Option<Music>>,
+    /// The BGM asked for while its file was still downloading; started by
+    /// [`WebAudio::pump`] once it can be read.
+    pending_bgm: RefCell<Option<BgmTrack>>,
     bgs: RefCell<BTreeMap<i32, Music>>,
     soundfont: RefCell<SoundFontState>,
     /// Warnings already given, so each is given once.
@@ -284,6 +303,7 @@ impl WebAudio {
                 midis: RefCell::default(),
                 sounds: RefCell::default(),
                 bgm: RefCell::default(),
+                pending_bgm: RefCell::default(),
                 bgs: RefCell::default(),
                 soundfont: RefCell::new(SoundFontState::Pending),
                 reported: RefCell::default(),
@@ -374,6 +394,7 @@ impl WebAudio {
         let Some(context) = &self.inner.context else {
             return;
         };
+        self.resume_pending_bgm();
         let soundfont = match &*self.inner.soundfont.borrow() {
             SoundFontState::Loaded(soundfont) => Some(Arc::clone(soundfont)),
             SoundFontState::Pending | SoundFontState::Missing => None,
@@ -385,6 +406,29 @@ impl WebAudio {
                 self.report(&music.track.file, &format!("{error:?}"));
             }
         }
+    }
+
+    /// Starts the BGM that waited for its file, once nothing else plays.
+    fn resume_pending_bgm(&self) {
+        let playing = self.inner.bgm.borrow().is_some();
+        let mut pending = self.inner.pending_bgm.take();
+        let music = resume_pending(playing, &mut pending, |track| self.start_music(track));
+        *self.inner.pending_bgm.borrow_mut() = pending;
+        if music.is_some() {
+            *self.inner.bgm.borrow_mut() = music;
+        }
+    }
+
+    /// Whether the file `relative` (or its namesake in `fallback`) is in the
+    /// game's archive and not fetched yet: asking again later may find it.
+    fn is_pending(&self, relative: &str, fallback: &str) -> bool {
+        let path = data_path(relative);
+        let Some(name) = path.rsplit('/').next().filter(|name| !name.is_empty()) else {
+            return false;
+        };
+        self.inner.files.as_deref().is_some_and(|files| {
+            files.is_pending(&path) || files.is_pending(&format!("{fallback}/{name}"))
+        })
     }
 
     /// The decoded file `relative` as a buffer, or `None` (reported once)
@@ -410,6 +454,10 @@ impl WebAudio {
                     .map_err(|error| self.report(relative, &format!("{error:?}")))
                     .ok()
             });
+        // A file still downloading is not given up on.
+        if buffer.is_none() && self.is_pending(relative, fallback) {
+            return None;
+        }
         let mut buffers = self.inner.buffers.borrow_mut();
         if buffers.len() >= SOUND_CACHE_LIMIT {
             buffers.clear();
@@ -429,6 +477,9 @@ impl WebAudio {
                 .map_err(|error| self.report(relative, &error))
                 .ok()
         });
+        if midi.is_none() && self.is_pending(relative, "BGM") {
+            return None;
+        }
         let mut midis = self.inner.midis.borrow_mut();
         if midis.len() >= SOUND_CACHE_LIMIT {
             midis.clear();
@@ -443,7 +494,7 @@ impl WebAudio {
             .files
             .as_deref()
             .and_then(|files| read_audio_file(files, relative, fallback));
-        if bytes.is_none() {
+        if bytes.is_none() && !self.is_pending(relative, fallback) {
             self.report(relative, "file not found");
         }
         bytes
@@ -660,11 +711,16 @@ impl AudioEngine for WebAudio {
     fn play_bgm(&self, bgm: &BgmTrack) {
         self.stop_bgm();
         let music = self.start_music(bgm);
+        // A track whose file is still downloading starts when it is here.
+        if music.is_none() && self.is_pending(&bgm.file, "BGM") {
+            *self.inner.pending_bgm.borrow_mut() = Some(bgm.clone());
+        }
         *self.inner.bgm.borrow_mut() = music;
         self.pump();
     }
 
     fn stop_bgm(&self) {
+        self.inner.pending_bgm.borrow_mut().take();
         let music = self.inner.bgm.borrow_mut().take();
         if let Some(music) = music {
             music.stop();
@@ -838,5 +894,43 @@ mod tests {
                 .fold(peak, |peak, s| peak.max(s.abs()));
         }
         assert!(peak > 0.01, "peak {peak}");
+    }
+
+    fn track(file: &str) -> BgmTrack {
+        BgmTrack::from_percents(file.to_owned(), 100, 100)
+    }
+
+    #[test]
+    fn a_track_waiting_for_its_file_starts_when_the_file_can_be_read() {
+        let mut pending = Some(track("BGM/Late.mid"));
+        // The file is not here yet: nothing starts, the track keeps waiting.
+        assert_eq!(resume_pending(false, &mut pending, |_| None::<u8>), None);
+        assert_eq!(pending, Some(track("BGM/Late.mid")));
+        // It arrived: the track starts and stops waiting.
+        let started = resume_pending(false, &mut pending, |track| {
+            assert_eq!(track.file, "BGM/Late.mid");
+            Some(7)
+        });
+        assert_eq!(started, Some(7));
+        assert_eq!(pending, None);
+    }
+
+    #[test]
+    fn a_track_waiting_does_not_start_over_one_playing() {
+        let mut pending = Some(track("BGM/Late.mid"));
+        let started = resume_pending(true, &mut pending, |_| -> Option<u8> {
+            panic!("a track is playing")
+        });
+        assert_eq!(started, None);
+        assert_eq!(pending, Some(track("BGM/Late.mid")));
+    }
+
+    #[test]
+    fn nothing_starts_when_no_track_waits() {
+        let mut pending = None;
+        let started = resume_pending(false, &mut pending, |_| -> Option<u8> {
+            panic!("nothing waits")
+        });
+        assert_eq!(started, None);
     }
 }

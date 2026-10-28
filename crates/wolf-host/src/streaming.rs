@@ -230,6 +230,9 @@ pub struct StreamingVfs {
     cached: RwLock<HashMap<String, Vec<u8>>>,
     /// Paths a fetch was started for and has not stored yet.
     requested: RwLock<HashSet<String>>,
+    /// Paths the engine read before they were fetched, to be fetched next
+    /// ([`Self::take_demanded`]).
+    demanded: RwLock<HashSet<String>>,
 }
 
 impl StreamingVfs {
@@ -238,6 +241,7 @@ impl StreamingVfs {
             index,
             cached: RwLock::default(),
             requested: RwLock::default(),
+            demanded: RwLock::default(),
         }
     }
 
@@ -279,6 +283,23 @@ impl StreamingVfs {
             .collect()
     }
 
+    /// The entries the engine read since the last call that the archive
+    /// holds and had not been fetched, in the `/` form: files the static
+    /// scan of a scene missed, such as a sheet a variable names. Reading
+    /// them again leaves them here until they are taken.
+    pub fn take_demanded(&self) -> Vec<String> {
+        self.demanded
+            .write()
+            .map(|mut demanded| demanded.drain().collect())
+            .unwrap_or_default()
+    }
+
+    /// The files as the planning of fetches reads them: [`GameFiles::read`]
+    /// of a file not fetched yet is not a demand for it.
+    pub fn planning(&self) -> Planning<'_> {
+        Planning(self)
+    }
+
     /// Gives up the claim on `path` (its fetch failed), so that it can be
     /// claimed again.
     pub fn release(&self, path: &str) {
@@ -301,8 +322,22 @@ impl StreamingVfs {
 }
 
 impl GameFiles for StreamingVfs {
+    /// The file when fetched; else, when the archive holds it, it is
+    /// recorded as demanded.
     fn read(&self, path: &str) -> Option<Vec<u8>> {
-        self.cached.read().ok()?.get(&data_path(path)).cloned()
+        let key = data_path(path);
+        if let Some(bytes) = self.cached.read().ok()?.get(&key) {
+            return Some(bytes.clone());
+        }
+        if self
+            .index
+            .as_ref()
+            .is_some_and(|index| index.get(&key).is_some())
+            && let Ok(mut demanded) = self.demanded.write()
+        {
+            demanded.insert(key);
+        }
+        None
     }
 
     /// In the archive and not fetched yet.
@@ -340,11 +375,32 @@ impl GameFiles for StreamingVfs {
     }
 }
 
+/// A [`StreamingVfs`] read to plan fetches ([`StreamingVfs::planning`]): it
+/// answers as the vfs does but records no demands, so that looking at a file
+/// that is not here yet (the next map's, say) does not fetch it at the
+/// engine's priority.
+#[derive(Debug)]
+pub struct Planning<'a>(&'a StreamingVfs);
+
+impl GameFiles for Planning<'_> {
+    fn read(&self, path: &str) -> Option<Vec<u8>> {
+        self.0.cached.read().ok()?.get(&data_path(path)).cloned()
+    }
+
+    fn is_pending(&self, path: &str) -> bool {
+        self.0.is_pending(path)
+    }
+
+    fn list(&self, dir: &str) -> Vec<String> {
+        self.0.list(dir)
+    }
+}
+
 /// The file of map `map_id` the archive holds: the first of the files
 /// [`AssetLoader::map_file_candidates`] tries that `index` has. The system
 /// database in `vfs` names the map's file, so it is fetched first.
 pub fn target_map_path(vfs: &StreamingVfs, index: &StreamingIndex, map_id: u32) -> Option<String> {
-    AssetLoader::map_file_candidates(vfs, map_id)
+    AssetLoader::map_file_candidates(&vfs.planning(), map_id)
         .into_iter()
         .find(|path| index.get(path).is_some())
 }
@@ -353,7 +409,7 @@ pub fn target_map_path(vfs: &StreamingVfs, index: &StreamingIndex, map_id: u32) 
 /// in `vfs` (fetched already) names it and the archive holds it. `None` when
 /// the database is not fetched or gives no starting position.
 fn start_map(vfs: &StreamingVfs, index: &StreamingIndex) -> Option<(u32, String)> {
-    let (map_id, _) = load_start_position(vfs)?;
+    let (map_id, _) = load_start_position(&vfs.planning())?;
     Some((map_id, target_map_path(vfs, index, map_id)?))
 }
 
@@ -391,10 +447,11 @@ pub fn map_visual_paths(
         pictures: scene.pictures,
         ..SceneDependencies::default()
     };
-    let images = map_image_candidates(vfs, map, map_id);
+    let vfs = vfs.planning();
+    let images = map_image_candidates(&vfs, map, map_id);
     let mut seen = HashSet::new();
     present(index, &images)
-        .chain(index.resolve_dependencies(vfs, &deps))
+        .chain(index.resolve_dependencies(&vfs, &deps))
         .filter(|path| seen.insert(path.clone()))
         .collect()
 }
@@ -408,15 +465,39 @@ pub fn boot_visual_paths(vfs: &StreamingVfs, index: &StreamingIndex) -> Vec<Stri
     let mut paths = Vec::new();
     if let Some((map_id, path)) = start_map(vfs, index)
         && let Some(map) = vfs
+            .planning()
             .read(&path)
             .and_then(|bytes| WolfMap::from_bytes(&bytes).ok())
     {
         paths.extend(map_visual_paths(vfs, index, &map, Some(map_id)));
     }
-    let images = game_image_candidates(vfs);
+    let images = game_image_candidates(&vfs.planning());
     let mut seen: HashSet<String> = paths.iter().cloned().collect();
-    paths.extend(present(index, &images).filter(|path| seen.insert(path.clone())));
+    let fonts = boot_font_paths(index);
+    paths.extend(
+        present(index, &images)
+            .chain(fonts)
+            .filter(|path| seen.insert(path.clone())),
+    );
     paths
+}
+
+/// The font files the archive holds: those with a font extension (`.ttf`,
+/// `.otf`, `.ttc`, `.woff2`, in any case) and everything under a `Font`
+/// folder. Text is drawn with them from the first frame, so they are in the
+/// boot set ([`boot_visual_paths`]).
+pub fn boot_font_paths(index: &StreamingIndex) -> Vec<String> {
+    index
+        .paths()
+        .filter(|path| {
+            let lower = path.to_ascii_lowercase();
+            lower.starts_with("font/")
+                || [".ttf", ".otf", ".ttc", ".woff2"]
+                    .iter()
+                    .any(|extension| lower.ends_with(extension))
+        })
+        .map(str::to_owned)
+        .collect()
 }
 
 #[cfg(test)]
@@ -879,6 +960,99 @@ mod tests {
         assert_eq!(
             start_map_path(&vfs, &index).as_deref(),
             Some("MapData/TitleMap.mps")
+        );
+    }
+
+    #[test]
+    fn a_read_of_an_entry_still_downloading_is_demanded() {
+        let bytes = archive();
+        let vfs = StreamingVfs::new(Some(index_of(&bytes)));
+        assert_eq!(vfs.read("MapData/Town.mps"), None);
+        assert_eq!(vfs.read("MapData/Town.mps"), None);
+        // An entry the archive lacks is missing, not on its way.
+        assert_eq!(vfs.read("MapData/Nowhere.mps"), None);
+        assert_eq!(vfs.take_demanded(), ["MapData/Town.mps"]);
+        assert_eq!(vfs.take_demanded(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_fetched_entry_is_not_demanded() {
+        let bytes = archive();
+        let vfs = StreamingVfs::new(Some(index_of(&bytes)));
+        vfs.insert("MapData/Town.mps", b"town-bytes".to_vec());
+        assert_eq!(vfs.read("MapData/Town.mps"), Some(b"town-bytes".to_vec()));
+        assert_eq!(vfs.take_demanded(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_backslash_path_is_demanded_in_the_slash_form() {
+        let bytes = archive();
+        let vfs = StreamingVfs::new(Some(index_of(&bytes)));
+        assert_eq!(vfs.read("MapData\\Town.mps"), None);
+        assert_eq!(vfs.take_demanded(), ["MapData/Town.mps"]);
+    }
+
+    #[test]
+    fn planning_what_to_fetch_demands_nothing() {
+        let bytes = archive();
+        let index = index_of(&bytes);
+        let vfs = StreamingVfs::new(Some(index.clone()));
+        // These read the databases and maps, none of them fetched yet.
+        let _ = boot_visual_paths(&vfs, &index);
+        let _ = start_map_path(&vfs, &index);
+        let _ = target_map_path(&vfs, &index, 1);
+        assert_eq!(vfs.take_demanded(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_archives_fonts_are_listed_by_extension_or_folder() {
+        let index = index_with(&[
+            "Mincho.TTF",
+            "Fonts/Gothic.otf",
+            "Collection.ttc",
+            "Web.woff2",
+            "Font/Odd.dat",
+            "font/lower.bin",
+            "CharaChip/Font.png",
+        ]);
+        assert_eq!(
+            boot_font_paths(&index),
+            [
+                "Collection.ttc",
+                "Font/Odd.dat",
+                "Fonts/Gothic.otf",
+                "Mincho.TTF",
+                "Web.woff2",
+                "font/lower.bin",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_boot_set_holds_the_fonts() {
+        let index = index_with(&["Mincho.ttf", "CharaChip/Other.png"]);
+        let vfs = StreamingVfs::new(Some(index.clone()));
+        assert_eq!(boot_visual_paths(&vfs, &index), ["Mincho.ttf"]);
+    }
+
+    #[test]
+    fn the_fallback_hero_is_fetched_though_game_dat_names_none() {
+        let Some(data) = sample_data() else {
+            eprintln!("skipped: the Sample Game is not in .targets");
+            return;
+        };
+        let game = std::fs::read(data.join("BasicData/Game.dat")).unwrap();
+        let bytes = zip(&[
+            (b"Data/BasicData/Game.dat", &game, true),
+            (b"Data/CharaChip/Special_Wolfarl.png", b"png", true),
+            (b"Data/CharaChip/Other.png", b"png", true),
+        ]);
+        let index = index_of(&bytes);
+        let vfs = StreamingVfs::new(Some(index.clone()));
+        vfs.insert("BasicData/Game.dat", game);
+        assert_eq!(
+            boot_visual_paths(&vfs, &index),
+            ["CharaChip/Special_Wolfarl.png"]
         );
     }
 }

@@ -35,8 +35,8 @@ use wolf_render::{
 };
 
 use crate::assets::{
-    AssetLoader, LoadedGame, MapAssets, load_inline_image, load_picture_texture,
-    load_shadow_textures, load_textures, load_window_skin,
+    AssetLoader, LoadedGame, MapAssets, event_sheet_paths, load_event_texture, load_inline_image,
+    load_picture_texture, load_shadow_textures, load_textures, load_window_skin,
 };
 use crate::files::{GameFiles, data_path};
 use crate::fonts::{FontFace, FontLibrary, assign_fonts, game_font_library, primary_face};
@@ -171,14 +171,22 @@ pub struct EngineHost {
     /// The party leader's sprite file the player texture was loaded from
     /// (command 270); empty until events set one.
     leader_sprite: String,
+    /// The leader's sheet is in the game's archive and not fetched yet: it is
+    /// asked for again every frame until it is here.
+    leader_waiting: bool,
     /// The sprite files of party slots 1..=5 the follower textures were
     /// loaded from (command 270); empty for an unused slot.
     follower_sprites: [String; FOLLOWER_COUNT],
+    /// As [`Self::leader_waiting`], by party slot - 1.
+    follower_waiting: [bool; FOLLOWER_COUNT],
     /// The followers' sheets by party slot - 1; `None` for an unused slot
     /// or a sprite that could not be loaded.
     follower_textures: [Option<Texture>; FOLLOWER_COUNT],
     /// Character sheets of the map's events, by page `graphic_name`.
     pub event_textures: HashMap<String, Texture>,
+    /// Page `graphic_name`s of the map's events whose sheets are in the
+    /// game's archive and not fetched yet.
+    waiting_sheets: Vec<String>,
     /// Shadow images by shadow number (`SysDataBase` type 9), empty when
     /// the game casts no shadows (Game.dat settings byte 5).
     pub shadow_textures: Vec<Option<Texture>>,
@@ -322,9 +330,12 @@ impl EngineHost {
             tick_count: 0,
             player_texture: loaded.player_texture,
             leader_sprite: String::new(),
+            leader_waiting: false,
             follower_sprites: Default::default(),
+            follower_waiting: Default::default(),
             follower_textures: Default::default(),
             event_textures: loaded.event_textures,
+            waiting_sheets: Vec::new(),
             shadow_textures: Vec::new(),
             camera: Camera2D::new(loaded.resolution_width, loaded.resolution_height),
             panorama_spec: None,
@@ -406,6 +417,7 @@ impl EngineHost {
             .with_native_magic(loaded.system_info.native_save_magic);
         host.events.world.databases = loaded.databases;
         host.events.refresh_map_loop();
+        host.watch_event_sheets();
         host.events.world.common_events = loaded.common_events;
         host.events.world.metrics = Metrics::new(Rc::new(FileMetrics {
             files: host.files.clone(),
@@ -532,6 +544,7 @@ impl EngineHost {
         self.load_transition_image();
         self.load_leader_sprite();
         self.load_follower_sprites();
+        self.load_event_sheets();
         for command in self.events.take_unsupported() {
             (self.warn)(&format!("skipped {}", self.describe(&command)));
             self.skipped.push(command);
@@ -759,24 +772,44 @@ impl EngineHost {
     fn load_leader_sprite(&mut self) {
         let leader = self.events.world.party.leader();
         if leader == self.leader_sprite {
+            if self.leader_waiting {
+                self.load_leader_sheet();
+            }
             return;
         }
         self.leader_sprite = leader.to_owned();
-        if leader.is_empty() {
+        self.leader_waiting = false;
+        if self.leader_sprite.is_empty() {
             self.player_texture = None;
             return;
         }
+        self.load_leader_sheet();
+    }
+
+    /// Loads the leader's sheet. One in the game's archive that is not
+    /// fetched yet is asked for again next frame instead of reported
+    /// missing.
+    fn load_leader_sheet(&mut self) {
         let Some(files) = self.files.as_deref() else {
+            self.leader_waiting = false;
             return;
         };
+        let leader = &self.leader_sprite;
         match load_picture_texture(files, leader) {
-            Some(texture) => self.player_texture = Some(texture),
-            None => (self.warn)(&format!("leader sprite {leader:?} not found")),
+            Some(texture) => {
+                self.player_texture = Some(texture);
+                self.leader_waiting = false;
+            }
+            None if files.is_pending(&data_path(leader)) => self.leader_waiting = true,
+            None => {
+                self.leader_waiting = false;
+                (self.warn)(&format!("leader sprite {leader:?} not found"));
+            }
         }
     }
 
     /// Loads the sheet of each party follower (slots 1..=5 of command 270)
-    /// whose sprite changed; an empty slot has none.
+    /// whose sprite changed, or is still downloading; an empty slot has none.
     fn load_follower_sprites(&mut self) {
         for slot in 0..FOLLOWER_COUNT {
             // A sheet set by route command 44 on the follower wins over the
@@ -787,21 +820,88 @@ impl EngineHost {
                 .and_then(|actor| actor.sprite.as_deref())
                 .unwrap_or_else(|| self.events.world.party.sprite(slot + 1));
             if sprite == self.follower_sprites[slot] {
+                if self.follower_waiting[slot] {
+                    self.load_follower_sheet(slot);
+                }
                 continue;
             }
             self.follower_sprites[slot] = sprite.to_owned();
             self.follower_textures[slot] = None;
-            if sprite.is_empty() {
+            self.follower_waiting[slot] = false;
+            if self.follower_sprites[slot].is_empty() {
                 continue;
             }
-            let Some(files) = self.files.as_deref() else {
-                continue;
-            };
-            match load_picture_texture(files, sprite) {
-                Some(texture) => self.follower_textures[slot] = Some(texture),
-                None => (self.warn)(&format!("follower sprite {sprite:?} not found")),
+            self.load_follower_sheet(slot);
+        }
+    }
+
+    /// Loads the sheet of follower `slot`, as [`Self::load_leader_sheet`]
+    /// does the leader's.
+    fn load_follower_sheet(&mut self, slot: usize) {
+        let Some(files) = self.files.as_deref() else {
+            self.follower_waiting[slot] = false;
+            return;
+        };
+        let sprite = &self.follower_sprites[slot];
+        match load_picture_texture(files, sprite) {
+            Some(texture) => {
+                self.follower_textures[slot] = Some(texture);
+                self.follower_waiting[slot] = false;
+            }
+            None if files.is_pending(&data_path(sprite)) => self.follower_waiting[slot] = true,
+            None => {
+                self.follower_waiting[slot] = false;
+                (self.warn)(&format!("follower sprite {sprite:?} not found"));
             }
         }
+    }
+
+    /// Notes which character sheets of the map's events are in the game's
+    /// archive and not fetched yet ([`Self::load_event_sheets`] loads them
+    /// when they arrive).
+    fn watch_event_sheets(&mut self) {
+        self.waiting_sheets.clear();
+        let Some(files) = self.files.as_deref() else {
+            return;
+        };
+        let mut seen = HashSet::new();
+        self.waiting_sheets = self
+            .map
+            .events
+            .iter()
+            .flat_map(|event| &event.pages)
+            .map(|page| page.graphic_name.as_str())
+            .filter(|name| !name.is_empty() && seen.insert(*name))
+            .filter(|name| !self.event_textures.contains_key(*name))
+            .filter(|name| {
+                event_sheet_paths(name)
+                    .iter()
+                    .any(|path| files.is_pending(path))
+            })
+            .map(str::to_owned)
+            .collect();
+    }
+
+    /// Loads the sheets [`Self::watch_event_sheets`] found waiting that have
+    /// arrived; one the archive does not have after all is dropped.
+    fn load_event_sheets(&mut self) {
+        if self.waiting_sheets.is_empty() {
+            return;
+        }
+        let Some(files) = self.files.as_deref() else {
+            self.waiting_sheets.clear();
+            return;
+        };
+        let event_textures = &mut self.event_textures;
+        self.waiting_sheets.retain(|name| {
+            if let Some(texture) = load_event_texture(files, name) {
+                event_textures.insert(name.clone(), texture);
+                return false;
+            }
+            event_sheet_paths(name)
+                .iter()
+                .any(|path| files.is_pending(path))
+        });
     }
 
     /// Loads the image of every shown picture not loaded yet, decoding new
@@ -837,6 +937,8 @@ impl EngineHost {
                 Some(texture) => {
                     self.picture_textures.insert(file, texture);
                 }
+                // One still downloading is asked for again next frame.
+                None if files.is_pending(&data_path(&file)) => {}
                 None => {
                     (self.warn)(&format!("picture {file:?} not found"));
                     self.missing_pictures.insert(file);
@@ -885,6 +987,7 @@ impl EngineHost {
                 Some(texture) => {
                     self.inline_images.insert(image, texture);
                 }
+                None if files.is_pending(&data_path(&image.file())) => {}
                 None => {
                     let warning = match &image {
                         InlineImage::Icon(id) => format!("icon {id} not found"),
@@ -1066,6 +1169,7 @@ impl EngineHost {
         self.base_texture = base_texture;
         self.autotile_textures = autotile_textures;
         self.event_textures = event_textures;
+        self.watch_event_sheets();
         self.events.map_id = map_id;
         self.events.refresh_map_loop();
         self.events.reset_actors(&self.map.events);
@@ -2651,5 +2755,165 @@ mod tests {
         assert_eq!(host.perf.tick_us, 2000);
         host.record_draw(ms(3));
         assert_eq!(host.perf.draw_us, 3000);
+    }
+
+    fn sheet_png(width: u32, height: u32) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        image::RgbaImage::new(width, height)
+            .write_to(
+                &mut std::io::Cursor::new(&mut bytes),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        bytes
+    }
+
+    /// A host on a streamed game whose archive holds `paths` (of the `Data`
+    /// folder), none fetched yet, with the warnings it gives.
+    fn host_waiting_for(
+        paths: &[&str],
+    ) -> (
+        EngineHost,
+        Rc<crate::streaming::StreamingVfs>,
+        Rc<RefCell<Vec<String>>>,
+    ) {
+        use crate::sideload::{read_zip_directory, test_support::zip};
+        let mut names = vec!["Data/BasicData/Game.dat".to_owned()];
+        names.extend(paths.iter().map(|path| format!("Data/{path}")));
+        let entries: Vec<(&[u8], &[u8], bool)> = names
+            .iter()
+            .map(|name| (name.as_bytes(), b"x".as_slice(), false))
+            .collect();
+        let archive = zip(&entries);
+        let index = crate::streaming::StreamingIndex::new(
+            read_zip_directory(&archive).unwrap(),
+            archive.len() as u64,
+        );
+        let vfs = Rc::new(crate::streaming::StreamingVfs::new(Some(index)));
+        let mut game = AssetLoader::load_from(None);
+        game.files = Some(vfs.clone());
+        let mut host = EngineHost::new(game);
+        let warnings = Rc::new(RefCell::new(Vec::new()));
+        let sink = warnings.clone();
+        host.set_warning_sink(Box::new(move |message| {
+            sink.borrow_mut().push(message.to_owned());
+        }));
+        (host, vfs, warnings)
+    }
+
+    fn size(texture: &Option<Texture>) -> Option<(u32, u32)> {
+        texture
+            .as_ref()
+            .map(|texture| (texture.width, texture.height))
+    }
+
+    #[test]
+    fn a_leader_sheet_still_downloading_is_waited_for() {
+        let (mut host, vfs, warnings) = host_waiting_for(&["CharaChip/Late.png"]);
+        host.events.world.party.insert(1, "CharaChip/Late.png");
+        host.step();
+        host.step();
+        assert_eq!(*warnings.borrow(), Vec::<String>::new());
+        // Asking for it is what gets it fetched.
+        assert_eq!(vfs.take_demanded(), ["CharaChip/Late.png"]);
+        vfs.insert("CharaChip/Late.png", sheet_png(96, 128));
+        host.step();
+        assert_eq!(size(&host.player_texture), Some((96, 128)));
+        assert_eq!(*warnings.borrow(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_leader_sheet_the_archive_lacks_is_reported_once() {
+        let (mut host, _vfs, warnings) = host_waiting_for(&[]);
+        host.events.world.party.insert(1, "CharaChip/Nope.png");
+        host.step();
+        host.step();
+        assert_eq!(
+            *warnings.borrow(),
+            ["leader sprite \"CharaChip/Nope.png\" not found"]
+        );
+    }
+
+    #[test]
+    fn a_follower_sheet_still_downloading_is_waited_for() {
+        let (mut host, vfs, warnings) = host_waiting_for(&["CharaChip/Friend.png"]);
+        host.events.world.party.insert(2, "CharaChip/Friend.png");
+        host.step();
+        host.step();
+        assert_eq!(*warnings.borrow(), Vec::<String>::new());
+        assert!(host.follower_textures[0].is_none());
+        vfs.insert("CharaChip/Friend.png", sheet_png(48, 64));
+        host.step();
+        assert_eq!(size(&host.follower_textures[0]), Some((48, 64)));
+    }
+
+    #[test]
+    fn a_picture_still_downloading_is_not_given_up_on() {
+        use wolf_core::picture::{PictureAction, PictureChange, PictureCommand};
+        let (mut host, vfs, warnings) = host_waiting_for(&["Picture/Late.png"]);
+        host.events.world.pictures.apply(PictureCommand {
+            ids: (1, 1),
+            delay: 0,
+            action: PictureAction::Show {
+                source: PictureSource::File("Picture/Late.png".to_owned()),
+                change: PictureChange::default(),
+            },
+        });
+        host.step();
+        host.step();
+        assert_eq!(*warnings.borrow(), Vec::<String>::new());
+        assert!(host.missing_pictures().is_empty());
+        vfs.insert("Picture/Late.png", sheet_png(32, 32));
+        host.step();
+        assert!(host.picture_textures.contains_key("Picture/Late.png"));
+    }
+
+    #[test]
+    fn a_picture_the_archive_lacks_is_given_up_on_with_a_warning() {
+        use wolf_core::picture::{PictureAction, PictureChange, PictureCommand};
+        let (mut host, _vfs, warnings) = host_waiting_for(&[]);
+        host.events.world.pictures.apply(PictureCommand {
+            ids: (1, 1),
+            delay: 0,
+            action: PictureAction::Show {
+                source: PictureSource::File("Picture/Nope.png".to_owned()),
+                change: PictureChange::default(),
+            },
+        });
+        host.step();
+        assert_eq!(
+            *warnings.borrow(),
+            ["picture \"Picture/Nope.png\" not found"]
+        );
+        assert!(host.missing_pictures().contains("Picture/Nope.png"));
+    }
+
+    #[test]
+    fn an_icon_still_downloading_is_not_given_up_on() {
+        let (mut host, vfs, warnings) = host_waiting_for(&["SystemFile/Late.png"]);
+        let image = InlineImage::File("SystemFile/Late.png".to_owned());
+        host.load_inline_images(vec![image.clone()]);
+        host.load_inline_images(vec![image.clone()]);
+        assert_eq!(*warnings.borrow(), Vec::<String>::new());
+        vfs.insert("SystemFile/Late.png", sheet_png(16, 16));
+        host.load_inline_images(vec![image.clone()]);
+        assert!(host.inline_images.contains_key(&image));
+    }
+
+    #[test]
+    fn an_event_sheet_still_downloading_is_loaded_when_it_arrives() {
+        use wolf_parsers::WolfString;
+        let (_, vfs, _) = host_waiting_for(&["CharaChip/Late.png"]);
+        let mut host = host_with_a_parallel_event();
+        host.files = Some(vfs.clone());
+        host.map.events[0].pages[0].graphic_name = WolfString::new("CharaChip/Late.png");
+        host.watch_event_sheets();
+        host.step();
+        assert!(!host.event_textures.contains_key("CharaChip/Late.png"));
+        vfs.insert("CharaChip/Late.png", sheet_png(96, 128));
+        host.step();
+        assert!(host.event_textures.contains_key("CharaChip/Late.png"));
+        // Once it is here nothing waits for it.
+        assert!(host.waiting_sheets.is_empty());
     }
 }
