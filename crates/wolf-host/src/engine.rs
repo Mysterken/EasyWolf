@@ -80,6 +80,19 @@ pub enum TransferError {
     MapNotFound { map_id: u32 },
     /// `(x, y)` lies outside the destination map.
     OutOfBounds { map_id: u32, x: i32, y: i32 },
+    /// Map `map_id` is in a streamed game's archive and has not been fetched
+    /// yet ([`GameFiles::is_pending`]).
+    PendingHydration { map_id: u32 },
+}
+
+/// A hero transfer waiting for its map to be fetched. The game holds still
+/// ([`EngineHost::step`] does nothing) until [`EngineHost::resume_pending_transfer`]
+/// carries it out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PendingTransfer {
+    pub target_map_id: u32,
+    /// Where the hero lands, in half tiles.
+    pub at: HalfPoint,
 }
 
 /// Picture sizes for command 124: images read from the game's `Data`
@@ -187,6 +200,8 @@ pub struct EngineHost {
     /// The `Data` folder maps and images are loaded from as the game runs;
     /// `None` for a synthetic game.
     pub files: Option<Rc<dyn GameFiles>>,
+    /// A hero transfer waiting for its map to be fetched.
+    pending_transfer: Option<PendingTransfer>,
     /// Plays sound effects and music; silent ([`NullAudio`]) until a host
     /// installs a backend with [`EngineHost::set_audio`].
     pub audio: Box<dyn AudioEngine>,
@@ -325,6 +340,7 @@ impl EngineHost {
                 runner
             },
             files: loaded.files,
+            pending_transfer: None,
             audio: Box::new(NullAudio),
             mixer: AudioMixer::new(),
             picture_textures: HashMap::new(),
@@ -427,6 +443,11 @@ impl EngineHost {
     /// events or player movement (see [`EventRunner::tick`]), hero transfers,
     /// then camera.
     pub fn step(&mut self) {
+        // A transfer waits for its map: nothing runs, the screen stays as the
+        // transition left it.
+        if self.pending_transfer.is_some() {
+            return;
+        }
         self.sync_text_variables();
         self.tick_count = self.tick_count.wrapping_add(1);
         // Keeping the low 32 bits is harmless: the renderer wraps the frame
@@ -953,12 +974,65 @@ impl EngineHost {
     /// Moves the player to tile `(x, y)` on map `map_id`, loading the map
     /// with its tileset and images from [`Self::files`]. On error nothing
     /// changes.
+    ///
+    /// A map still being fetched is an error ([`TransferError::PendingHydration`]),
+    /// as a missing one is: only [`Self::transfer_to`] waits for it.
     pub fn transfer(&mut self, map_id: u32, x: i32, y: i32) -> Result<(), TransferError> {
-        self.transfer_to(map_id, HalfPoint::of_tile(x, y))
+        self.load_transfer(map_id, HalfPoint::of_tile(x, y))
     }
 
-    /// [`Self::transfer`] to `at`, in half tiles (command 130).
+    /// [`Self::transfer`] to `at`, in half tiles (command 130). When
+    /// the map is in the archive of a streamed game and not fetched yet, the
+    /// transfer is kept ([`Self::pending_transfer`]) and the game holds still
+    /// until [`Self::resume_pending_transfer`] finds the map.
     pub fn transfer_to(&mut self, map_id: u32, at: HalfPoint) -> Result<(), TransferError> {
+        let result = self.load_transfer(map_id, at);
+        if let Err(TransferError::PendingHydration { map_id }) = result {
+            self.pending_transfer = Some(PendingTransfer {
+                target_map_id: map_id,
+                at,
+            });
+        }
+        result
+    }
+
+    /// The transfer waiting for its map, if any.
+    pub fn pending_transfer(&self) -> Option<PendingTransfer> {
+        self.pending_transfer
+    }
+
+    /// Carries out the pending transfer if its map can be read now. `Ok(true)`
+    /// when it moved, `Ok(false)` when there is none or the map is still on
+    /// its way.
+    ///
+    /// # Errors
+    ///
+    /// The map arrived and cannot be used (it does not parse, or the hero's
+    /// position is outside it); the transfer is dropped, as a skipped one is.
+    pub fn resume_pending_transfer(&mut self) -> Result<bool, TransferError> {
+        let Some(pending) = self.pending_transfer else {
+            return Ok(false);
+        };
+        match self.load_transfer(pending.target_map_id, pending.at) {
+            Ok(()) => {
+                self.pending_transfer = None;
+                Ok(true)
+            }
+            Err(TransferError::PendingHydration { .. }) => Ok(false),
+            Err(error) => {
+                self.pending_transfer = None;
+                Err(error)
+            }
+        }
+    }
+
+    /// Drops the pending transfer, as if the map were missing: the game goes
+    /// on where it is.
+    pub fn cancel_pending_transfer(&mut self) {
+        self.pending_transfer = None;
+    }
+
+    fn load_transfer(&mut self, map_id: u32, at: HalfPoint) -> Result<(), TransferError> {
         let (x, y) = (at.x.div_euclid(2), at.y.div_euclid(2));
         if map_id == self.events.map_id {
             return self.transfer_within_map(at);
@@ -967,8 +1041,16 @@ impl EngineHost {
             .files
             .as_deref()
             .ok_or(TransferError::NoDataDirectory)?;
-        let map = AssetLoader::load_map_by_id(files, map_id)
-            .ok_or(TransferError::MapNotFound { map_id })?;
+        let Some(map) = AssetLoader::load_map_by_id(files, map_id) else {
+            let pending = AssetLoader::map_file_candidates(files, map_id)
+                .iter()
+                .any(|path| files.is_pending(path));
+            return Err(if pending {
+                TransferError::PendingHydration { map_id }
+            } else {
+                TransferError::MapNotFound { map_id }
+            });
+        };
         let inside = |pos: i32, len: u32| u32::try_from(pos).is_ok_and(|pos| pos < len);
         if !inside(x, map.width) || !inside(y, map.height) {
             return Err(TransferError::OutOfBounds { map_id, x, y });
@@ -1993,6 +2075,100 @@ mod tests {
             host.current_scene_dependencies(),
             wolf_core::SceneDependencies::default()
         );
+    }
+
+    /// A host on a streamed game whose archive holds map 7 (`Map007.mps`,
+    /// a blank map), not fetched yet; the `Rc` is the way to fetch it.
+    fn streamed_host() -> (EngineHost, Rc<crate::streaming::StreamingVfs>, Vec<u8>) {
+        use crate::sideload::{read_zip_directory, test_support::zip};
+        let blank = std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../wolf-parsers/tests/fixtures/blank_project/Data/MapData/SampleMap.mps"),
+        )
+        .unwrap();
+        let archive = zip(&[
+            (b"Data/BasicData/Game.dat", b"game", true),
+            (b"Data/MapData/Map007.mps", &blank, true),
+        ]);
+        let index = crate::streaming::StreamingIndex::new(
+            read_zip_directory(&archive).unwrap(),
+            archive.len() as u64,
+        );
+        let vfs = Rc::new(crate::streaming::StreamingVfs::new(Some(index)));
+        let mut game = AssetLoader::load_from(None);
+        game.files = Some(vfs.clone());
+        (EngineHost::new(game), vfs, blank)
+    }
+
+    #[test]
+    fn a_transfer_to_a_map_still_downloading_waits_for_it() {
+        let (mut host, vfs, blank) = streamed_host();
+        let at = HalfPoint { x: 6, y: 8 };
+        assert_eq!(
+            host.transfer_to(7, at),
+            Err(TransferError::PendingHydration { map_id: 7 })
+        );
+        assert_eq!(
+            host.pending_transfer(),
+            Some(PendingTransfer {
+                target_map_id: 7,
+                at
+            })
+        );
+        // Nothing moved, and the game holds still while it waits.
+        let before = host.tick_count;
+        host.step();
+        host.step();
+        assert_eq!(host.tick_count, before);
+        assert_ne!(host.events.map_id, 7);
+        assert_eq!(host.resume_pending_transfer(), Ok(false), "not here yet");
+        assert!(host.pending_transfer().is_some());
+
+        vfs.insert("MapData/Map007.mps", blank);
+        assert_eq!(host.resume_pending_transfer(), Ok(true));
+        assert_eq!(host.events.map_id, 7);
+        assert_eq!((host.player.tile_x, host.player.tile_y), (3, 4));
+        assert_eq!(host.pending_transfer(), None);
+        assert_eq!(host.resume_pending_transfer(), Ok(false), "nothing pending");
+        host.step();
+        assert_eq!(host.tick_count, before + 1, "the game runs again");
+    }
+
+    #[test]
+    fn a_map_the_archive_lacks_is_not_waited_for() {
+        let (mut host, _, _) = streamed_host();
+        assert_eq!(
+            host.transfer_to(8, HalfPoint { x: 0, y: 0 }),
+            Err(TransferError::MapNotFound { map_id: 8 })
+        );
+        assert_eq!(host.pending_transfer(), None);
+    }
+
+    #[test]
+    fn only_a_hero_transfer_waits_and_it_can_be_given_up() {
+        let (mut host, _, _) = streamed_host();
+        // A loaded save or a return to the title carries on at once.
+        assert_eq!(
+            host.transfer(7, 1, 1),
+            Err(TransferError::PendingHydration { map_id: 7 })
+        );
+        assert_eq!(host.pending_transfer(), None);
+        let _ = host.transfer_to(7, HalfPoint { x: 2, y: 2 });
+        assert!(host.pending_transfer().is_some());
+        host.cancel_pending_transfer();
+        assert_eq!(host.pending_transfer(), None);
+    }
+
+    #[test]
+    fn a_pending_map_that_cannot_be_read_is_given_up() {
+        let (mut host, vfs, _) = streamed_host();
+        let _ = host.transfer_to(7, HalfPoint { x: 2, y: 2 });
+        vfs.insert("MapData/Map007.mps", b"not a map".to_vec());
+        assert_eq!(
+            host.resume_pending_transfer(),
+            Err(TransferError::MapNotFound { map_id: 7 })
+        );
+        assert_eq!(host.pending_transfer(), None);
     }
 
     #[test]

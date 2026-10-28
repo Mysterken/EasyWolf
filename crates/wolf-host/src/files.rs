@@ -19,6 +19,13 @@ pub trait GameFiles: fmt::Debug {
     /// `dir`, sorted; empty when `dir` does not exist. The empty `dir` is the
     /// folder itself, its entries named without a prefix.
     fn list(&self, dir: &str) -> Vec<String>;
+
+    /// Whether the file at `path` exists but is not readable yet: a game
+    /// streamed from a remote archive knows the file and has not fetched it.
+    /// A transfer to a map in that state waits for it instead of failing.
+    fn is_pending(&self, _path: &str) -> bool {
+        false
+    }
 }
 
 /// A WOLF path relative to the `Data` folder, which may use `\` separators,

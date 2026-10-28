@@ -63,7 +63,7 @@ use crate::input::{
 };
 use crate::listeners::Listeners;
 use crate::sideload::{SideloadError, Sideloaded};
-use crate::streaming::{PrefetchTrigger, StreamingSource};
+use crate::streaming::{GuardAction, PrefetchTrigger, StreamingSource, TransferGuard};
 use wolf_host::streaming::StreamingVfs;
 use wolf_render::HudKey;
 
@@ -95,8 +95,10 @@ pub struct WebGame {
 /// player ([`streaming::prefetch_scene_dependencies`]). The server must
 /// answer `Range` requests.
 ///
-/// Only the boot files are fetched here: the images a map is drawn with
-/// (tilesets, the hero) are not, so a streamed game is not playable yet.
+/// What is fetched here is what the game starts on without stand-ins: the
+/// core data files, the start map and the images it is drawn with
+/// ([`streaming::hydrate_tier1_boot`]). A transfer to a map not fetched yet
+/// holds the game still until the map arrives ([`streaming::TransferGuard`]).
 ///
 /// # Errors
 ///
@@ -303,6 +305,7 @@ impl WebGame {
             audio: web_audio.clone(),
             streaming,
             prefetch: PrefetchTrigger::default(),
+            transfer_guard: TransferGuard::default(),
         }));
         let mut listeners = Listeners::default();
         listen(&window, &runner, &mut listeners)?;
@@ -479,9 +482,37 @@ struct Runner {
     streaming: Option<StreamingSource>,
     /// When the map on screen is a new one to prefetch for.
     prefetch: PrefetchTrigger,
+    /// The transfer the host holds for a map still downloading.
+    transfer_guard: TransferGuard,
 }
 
 impl Runner {
+    /// Gets the map a held transfer waits for and lets it go on once the map
+    /// and its images are here; a map that cannot be fetched drops the
+    /// transfer, as a missing one always has.
+    fn guard_transfer(&mut self) {
+        let Some(source) = &self.streaming else {
+            return;
+        };
+        let pending = self.host.pending_transfer().map(|p| p.target_map_id);
+        match self.transfer_guard.next(pending) {
+            GuardAction::Idle => {}
+            GuardAction::Fetch { map_id, status } => source.hydrate_transfer(map_id, status),
+            GuardAction::Resume => match self.host.resume_pending_transfer() {
+                Ok(true) => {}
+                Ok(false) => {
+                    audio::warn("map transfer skipped: the map is not readable");
+                    self.host.cancel_pending_transfer();
+                }
+                Err(error) => audio::warn(&format!("map transfer skipped: {error:?}")),
+            },
+            GuardAction::GiveUp => {
+                audio::warn("map transfer skipped: the map could not be fetched");
+                self.host.cancel_pending_transfer();
+            }
+        }
+    }
+
     /// Fetches the files of the map on screen and of the maps it leads to
     /// ahead of need, the first frame on it: the game's boot map, and each
     /// map a transfer brings it to.
@@ -498,6 +529,7 @@ impl Runner {
     /// and presents the frame if any ran; MIDI music is rendered ahead
     /// every frame.
     fn frame(&mut self, now: f64) {
+        self.guard_transfer();
         self.prefetch_scene();
         // Safari's trailing `input` arrives within the `compositionend` task.
         self.just_composed = false;
@@ -514,6 +546,8 @@ impl Runner {
         for _ in 0..ticks {
             self.host.step();
         }
+        // A transfer a tick held for its map starts fetching it right away.
+        self.guard_transfer();
         self.host.record_ticks(
             Duration::from_secs_f64(now.max(0.0) / 1000.0),
             ticks,
