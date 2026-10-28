@@ -1,10 +1,15 @@
 # EasyWolf Development Recipes
 # Run `just` to see available recipes, or `just check` to run all quality gates.
 
-# Canonical reference game targets (.targets/)
-target-sample := ".targets/wolf_game/Data"
+# Canonical reference game targets (.targets/); the old folder names (wolf_game, wolf_game_v224, wolf_game_v3) are symlinks to them
+#   sample -> wolf_game_v3691_en   English v3.691 Sample Game
+#   v224   -> wolf_game_v224z_en   English v2.24Z Classic Sample Game
+#   v3     -> wolf_game_v3733_ja   Japanese v3.733 Sample Game (the save-state goldens' build)
+#   v3735  -> wolf_game_v3735_ja   Japanese v3.735 Sample Game, kept beside v3.733 to diff the two builds
+target-sample := ".targets/wolf_game_v3691_en/Data"
 target-mf     := ".targets/mad_father/Data"
-target-v3     := ".targets/wolf_game_v3/Data"
+target-v3     := ".targets/wolf_game_v3733_ja/Data"
+target-v3735  := ".targets/wolf_game_v3735_ja/Data"
 target-mayo   := ".targets/mayoroba/Data"
 
 # Default game for desktop and web: EASYWOLF_DATA_DIR, else the 2.24Z Sample Game when present
@@ -86,15 +91,20 @@ render-all-maps TARGET="mf" *EXTRA="":
 parity-report:
     python3 tools/generate_parity_manifest.py
 
-# Run autonomous explorer bot (TARGET: sample, mf, v3, mayoroba; MAPS: max maps; TICKS: max ticks; EXTRA: more flags, e.g. --exits-first)
+# Run autonomous explorer bot (TARGET: sample, mf, v3, v3735, mayoroba; MAPS: max maps; TICKS: max ticks; EXTRA: more flags, e.g. --exits-first)
 explore TARGET="mf" MAPS="5" TICKS="3000" *EXTRA="":
     cargo run -p wolf-host --example explore_game -- --target {{TARGET}} --max-maps {{MAPS}} --max-ticks {{TICKS}} {{EXTRA}}
+
+# Explore the Japanese v3.735 Sample Game headlessly (3 maps, 1000 ticks)
+explore-v3735:
+    cargo run -p wolf-host --example explore_game -- --target v3735 --max-maps 3 --max-ticks 1000
 
 # Explore every reference game headlessly (3 maps, 1000 ticks each; fails on any skipped opcode, missing asset or hang)
 explore-all:
     cargo run -p wolf-host --example explore_game -- --target sample --max-maps 3 --max-ticks 1000
     cargo run -p wolf-host --example explore_game -- --target mf --max-maps 3 --max-ticks 1000 --prologue skip
     cargo run -p wolf-host --example explore_game -- --target v3 --max-maps 3 --max-ticks 1000
+    cargo run -p wolf-host --example explore_game -- --target v3735 --max-maps 3 --max-ticks 1000
     cargo run -p wolf-host --example explore_game -- --target mayoroba --max-maps 3 --max-ticks 1000
 
 # Run full multi-target audit suite across all reference titles
@@ -110,7 +120,7 @@ wasm-check:
 
 # Build the browser client into crates/wolf-web/pkg, linking TARGET (default: Sample Game) as its game
 web TARGET="":
-    crates/wolf-web/build.sh {{ if TARGET == "" { game } else if TARGET == "mf" { target-mf } else if TARGET == "madfather" { target-mf } else if TARGET == "v3" { target-v3 } else if TARGET == "sample3" { target-v3 } else if TARGET == "sample" { target-sample } else if TARGET == "mayoroba" { target-mayo } else if TARGET == "v2" { target-sample } else { TARGET } }}
+    crates/wolf-web/build.sh {{ if TARGET == "" { game } else if TARGET == "mf" { target-mf } else if TARGET == "madfather" { target-mf } else if TARGET == "v3" { target-v3 } else if TARGET == "v3735" { target-v3735 } else if TARGET == "sample3" { target-v3 } else if TARGET == "sample" { target-sample } else if TARGET == "mayoroba" { target-mayo } else if TARGET == "v2" { target-sample } else { TARGET } }}
 
 # Build the browser client and serve it on http://127.0.0.1:PORT/ (TARGET: sample, mf, v3, mayoroba, or path)
 web-serve PORT="8080" TARGET="": (web TARGET)
@@ -128,11 +138,11 @@ web-drop PORT="8080":
 
 # Launch the desktop window (release build) on TARGET (sample, mf, v3, mayoroba, or path; default: Sample Game)
 desktop TARGET="":
-    cargo run -p wolf-desktop --release -- {{ if TARGET == "" { game } else if TARGET == "mf" { target-mf } else if TARGET == "madfather" { target-mf } else if TARGET == "v3" { target-v3 } else if TARGET == "sample3" { target-v3 } else if TARGET == "sample" { target-sample } else if TARGET == "mayoroba" { target-mayo } else if TARGET == "v2" { target-sample } else { TARGET } }}
+    cargo run -p wolf-desktop --release -- {{ if TARGET == "" { game } else if TARGET == "mf" { target-mf } else if TARGET == "madfather" { target-mf } else if TARGET == "v3" { target-v3 } else if TARGET == "v3735" { target-v3735 } else if TARGET == "sample3" { target-v3 } else if TARGET == "sample" { target-sample } else if TARGET == "mayoroba" { target-mayo } else if TARGET == "v2" { target-sample } else { TARGET } }}
 
 # Launch the desktop window in dev mode (debug build: faster compile) on TARGET (sample, mf, v3, mayoroba, or path)
 desktop-dev TARGET="":
-    cargo run -p wolf-desktop -- {{ if TARGET == "" { game } else if TARGET == "mf" { target-mf } else if TARGET == "madfather" { target-mf } else if TARGET == "v3" { target-v3 } else if TARGET == "sample3" { target-v3 } else if TARGET == "sample" { target-sample } else if TARGET == "mayoroba" { target-mayo } else if TARGET == "v2" { target-sample } else { TARGET } }}
+    cargo run -p wolf-desktop -- {{ if TARGET == "" { game } else if TARGET == "mf" { target-mf } else if TARGET == "madfather" { target-mf } else if TARGET == "v3" { target-v3 } else if TARGET == "v3735" { target-v3735 } else if TARGET == "sample3" { target-v3 } else if TARGET == "sample" { target-sample } else if TARGET == "mayoroba" { target-mayo } else if TARGET == "v2" { target-sample } else { TARGET } }}
 
 # --- Quick Target Launchers (Desktop Release) ---
 # Launch a v2.x Wolf game (early 2.x reference)

@@ -145,6 +145,9 @@ const TARGETS: [(&str, &str); 4] = [
     ("v3", "wolf_game_v3"),
     ("mayoroba", "mayoroba"),
 ];
+/// Reference games named on request and left out of the default run: they have no goldens yet
+/// (v3.735 is kept beside v3.733 to diff the two builds).
+const OPT_IN_TARGETS: [(&str, &str); 1] = [("v3735", "wolf_game_v3735_ja")];
 /// Scripts that start from a loaded save: the alias, the `.targets/` folder and the capture driver's target.
 /// `--target` accepts them; the default run (no `--target`) does not include them.
 const SCRIPT_TARGETS: [(&str, &str, &str); 10] = [
@@ -1030,6 +1033,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
 fn target_folder(alias: &str) -> Option<&'static str> {
     TARGETS
         .iter()
+        .chain(&OPT_IN_TARGETS)
         .find(|(name, _)| *name == alias)
         .map(|(_, folder)| *folder)
         .or_else(|| {
@@ -1104,6 +1108,7 @@ fn game_folder(targets: &Path, name: &str) -> Option<String> {
 fn game_alias(folder: &str) -> Option<&'static str> {
     TARGETS
         .iter()
+        .chain(&OPT_IN_TARGETS)
         .find(|(_, name)| *name == folder)
         .map(|(alias, _)| *alias)
 }

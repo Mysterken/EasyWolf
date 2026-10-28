@@ -64,11 +64,12 @@ use wolf_parsers::text::encode_shift_jis;
 
 const TARGETS_DIR: &str = ".targets";
 /// Reference games: the alias and the `.targets/` folder (those of `golden_compare`).
-const TARGETS: [(&str, &str); 4] = [
+const TARGETS: [(&str, &str); 5] = [
     ("sample", "wolf_game"),
     ("mf", "mad_father"),
     ("v3", "wolf_game_v3"),
     ("mayoroba", "mayoroba"),
+    ("v3735", "wolf_game_v3735_ja"),
 ];
 const SAVE_GOLDENS_DIR: &str = "save_goldens";
 /// The slot every checkpoint is saved to, and the one the capture loads.

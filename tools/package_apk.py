@@ -38,13 +38,17 @@ DEFAULT_SOUNDFONTS = [
 ]
 
 TARGETS = {
-    "sample": "wolf_game",
+    "sample": "wolf_game_v3691_en",
+    "v3691": "wolf_game_v3691_en",
     "mf": "mad_father",
     "madfather": "mad_father",
-    "v3": "wolf_game_v3",
+    "v3": "wolf_game_v3733_ja",
+    "v3733": "wolf_game_v3733_ja",
+    "v3735": "wolf_game_v3735_ja",
     "mayoroba": "mayoroba",
-    "v2": "wolf_game",
-    "v224": "wolf_game_v224",
+    "v2": "wolf_game_v3691_en",
+    "v224": "wolf_game_v224z_en",
+    "v224z": "wolf_game_v224z_en",
 }
 
 

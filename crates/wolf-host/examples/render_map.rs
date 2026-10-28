@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! cargo run -p wolf-host --example render_map -- [OPTIONS] [<MAP>]
-//!     [--target sample|mf|madfather|v3|mayoroba|v2|v224] [--data-dir DIR]
+//!     [--target sample|mf|madfather|v3|v3733|v3735|mayoroba|v2|v224|v224z] [--data-dir DIR]
 //!     [--all] [-o PATH] [--events|--no-events]
 //!     [--layer all|0|1|2|ground|overhead] [--grid] [--collision]
 //!     [--autotile-frame N] [--split] [--jobs N]
@@ -48,14 +48,18 @@ use wolf_render::{Camera2D, Color, FrameBuffer, Rect, Texture, render_panorama};
 
 const TARGETS_DIR: &str = ".targets";
 /// Target aliases and the `.targets/` folder each names.
-const TARGETS: [(&str, &str); 7] = [
-    ("sample", "wolf_game"),
+const TARGETS: [(&str, &str); 11] = [
+    ("sample", "wolf_game_v3691_en"),
+    ("v3691", "wolf_game_v3691_en"),
     ("mf", "mad_father"),
     ("madfather", "mad_father"),
-    ("v3", "wolf_game_v3"),
+    ("v3", "wolf_game_v3733_ja"),
+    ("v3733", "wolf_game_v3733_ja"),
+    ("v3735", "wolf_game_v3735_ja"),
     ("mayoroba", "mayoroba"),
-    ("v2", "wolf_game"),
-    ("v224", "wolf_game_v224"),
+    ("v2", "wolf_game_v3691_en"),
+    ("v224", "wolf_game_v224z_en"),
+    ("v224z", "wolf_game_v224z_en"),
 ];
 
 /// Where a game keeps its title artwork, in the order they are tried.
@@ -120,7 +124,7 @@ struct Options {
 }
 
 fn usage() -> String {
-    "usage: render_map [--target sample|mf|madfather|v3|mayoroba|v2|v224] [--data-dir DIR] \
+    "usage: render_map [--target sample|mf|madfather|v3|v3733|v3735|mayoroba|v2|v224|v224z] [--data-dir DIR] \
      [--all] [-o PATH] [--events|--no-events] [--layer all|0|1|2|ground|overhead] [--grid] \
      [--collision] [--autotile-frame N] [--split] [--jobs N] <MAP>|--all"
         .to_owned()

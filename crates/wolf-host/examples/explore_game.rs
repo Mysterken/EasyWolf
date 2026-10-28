@@ -4,7 +4,7 @@
 //! dialogue and logs the room-to-room transitions it finds.
 //!
 //! ```text
-//! cargo run -p wolf-host --example explore_game -- [--target sample|mf|madfather|v3|mayoroba|v2|v224]
+//! cargo run -p wolf-host --example explore_game -- [--target sample|mf|madfather|v3|v3733|v3735|mayoroba|v2|v224|v224z]
 //!     [--data-dir DIR] [--max-ticks N] [--max-maps N] [--prologue skip|view]
 //!     [--save-renders [DIR]] [--exits-first]
 //! ```
@@ -34,14 +34,18 @@ use wolf_render::FrameBuffer;
 
 const TARGETS_DIR: &str = ".targets";
 /// Target aliases and the `.targets/` folder each names.
-const TARGETS: [(&str, &str); 7] = [
-    ("sample", "wolf_game"),
+const TARGETS: [(&str, &str); 11] = [
+    ("sample", "wolf_game_v3691_en"),
+    ("v3691", "wolf_game_v3691_en"),
     ("mf", "mad_father"),
     ("madfather", "mad_father"),
-    ("v3", "wolf_game_v3"),
+    ("v3", "wolf_game_v3733_ja"),
+    ("v3733", "wolf_game_v3733_ja"),
+    ("v3735", "wolf_game_v3735_ja"),
     ("mayoroba", "mayoroba"),
-    ("v2", "wolf_game"),
-    ("v224", "wolf_game_v224"),
+    ("v2", "wolf_game_v3691_en"),
+    ("v224", "wolf_game_v224z_en"),
+    ("v224z", "wolf_game_v224z_en"),
 ];
 
 const DEFAULT_MAX_TICKS: u64 = 3000;
@@ -113,7 +117,7 @@ struct Options {
 }
 
 fn usage() -> String {
-    "usage: explore_game [--target sample|mf|madfather|v3|mayoroba|v2|v224] [--data-dir DIR] \
+    "usage: explore_game [--target sample|mf|madfather|v3|v3733|v3735|mayoroba|v2|v224|v224z] [--data-dir DIR] \
      [--max-ticks N] [--max-maps N] [--prologue skip|view] [--save-renders [DIR]] [--exits-first]"
         .to_owned()
 }
