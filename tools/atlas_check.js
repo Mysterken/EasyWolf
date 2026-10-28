@@ -352,6 +352,37 @@ const checks = {
     assert(left === `${(c.worst_tile.x / c.width) * 100}%`, 'worst tile box at ' + left);
   },
 
+  async 'save-catalog'({ page, open }) {
+    await open('');
+    await settle(page);
+    const labels = await page.locator('#catalogs button').allTextContents();
+    assert(/^Scripted Goldens \(\d+\)$/.test(labels[0]) && /^Save Catalog \(\d+\)$/.test(labels[1]) && /^Full Maps \(\d+\)$/.test(labels[2]), 'catalog toggle: ' + labels.join(' | '));
+    await page.click('#listSaves');
+    await page.waitForSelector('#saveBadges .badge');
+    const total = Number(labels[1].match(/\d+/)[0]);
+    assert(await page.locator('#rows button').count() === total, 'the catalog lists ' + total + ' checkpoints');
+    assert(/^#[^/]+\/s\//.test(await page.evaluate(() => location.hash)), 'catalog hash');
+    // the verdict filter narrows the list to the scored checkpoints that fail
+    await page.click('#saveVerdict [data-v="fail"]');
+    await page.waitForTimeout(100);
+    const failed = await page.locator('#rows button .verdict').allTextContents();
+    assert(failed.length > 0 && failed.every((v) => v === 'Below threshold'), 'verdict filter: ' + failed.join(','));
+    await page.click('#saveAction [data-v="talk"]');
+    await page.waitForTimeout(100);
+    const sub = await page.locator('#rows button .row-sub').allTextContents();
+    assert(sub.every((s) => s.includes('Talk')), 'action filter: ' + sub.join(','));
+    // the viewer opens side by side with the class mask and the clusters over the native frame
+    assert(await page.locator('#stageWrap .stage.mode-side.over').count() === 1, 'side-by-side stage');
+    // a pending checkpoint says why it has no frames
+    await page.click('#saveVerdict [data-v="pending"]');
+    await page.waitForTimeout(100);
+    await page.locator('#rows button').first().click();
+    await page.waitForSelector('#stageWrap .save-status');
+    // back to the walkthrough list
+    await page.click('#listCheckpoints');
+    await page.waitForSelector('#stageWrap img');
+  },
+
   async 'legacy-manifest'({ page, open }) {
     await routeManifest(page, (d) => {
       for (const t of Object.values(d.targets)) {
