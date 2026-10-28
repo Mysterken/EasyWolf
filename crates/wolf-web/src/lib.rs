@@ -22,6 +22,11 @@
 //! speak through the Web Speech API ([`speech`]). The engine's warnings go
 //! to the console.
 //!
+//! A game need not be on a server: [`WebGame::load_zip`] and
+//! [`WebGame::load_entries`] take a dropped `.zip` archive or folder in any
+//! layout ([`sideload`]), and [`WebRunner::stop`] ends a running game so
+//! another can start on the same page.
+//!
 //! Without files the game is the synthetic room.
 
 pub mod audio;
@@ -29,14 +34,16 @@ pub mod canvas;
 pub mod clock;
 pub mod folder;
 pub mod input;
+pub mod listeners;
+pub mod sideload;
 pub mod speech;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use wasm_bindgen::prelude::*;
 use web_sys::{
-    CompositionEvent, Document, Event, Gamepad, GamepadButton, GamepadMappingType,
+    CompositionEvent, Document, Event, EventTarget, Gamepad, GamepadButton, GamepadMappingType,
     HtmlCanvasElement, HtmlInputElement, InputEvent, KeyboardEvent, Navigator, PointerEvent,
     Window,
 };
@@ -51,12 +58,24 @@ use crate::input::{
     KeyMap, composition_end_edit, either, entry_key, gamepad_snapshot, input_event_edit,
     screen_point,
 };
+use crate::listeners::Listeners;
+use crate::sideload::{SideloadError, Sideloaded};
 
-/// The game before it starts: the `Data` folder as the page fetched it.
+/// The game before it starts: the `Data` folder as the page fetched or was
+/// given it.
 #[wasm_bindgen]
 #[derive(Debug, Default)]
 pub struct WebGame {
     files: MemoryFiles,
+    /// The game of [`Self::load_zip`] or [`Self::load_entries`], its `.wolf`
+    /// archives mounted; it replaces `files`.
+    dropped: Option<Rc<dyn GameFiles>>,
+    /// The files in `dropped`.
+    dropped_count: usize,
+    /// Fonts beside the dropped game's `Data` folder.
+    fonts: Vec<Vec<u8>>,
+    icon: Option<Vec<u8>>,
+    title: Option<String>,
     whole_tile_step: bool,
 }
 
@@ -68,15 +87,82 @@ impl WebGame {
     }
 
     /// Adds the file at `path` of the `Data` folder (relative to it, such
-    /// as `MapData/SampleMapA.mps`).
+    /// as `MapData/SampleMapA.mps`). Ignored once a game was dropped
+    /// ([`Self::load_zip`]).
     pub fn add_file(&mut self, path: &str, bytes: Vec<u8>) {
-        self.files.insert(path, bytes);
+        if self.dropped.is_none() {
+            self.files.insert(path, bytes);
+        }
     }
 
-    /// The files added so far.
+    /// The files added so far, or those of the dropped game.
     #[wasm_bindgen(getter)]
     pub fn file_count(&self) -> usize {
-        self.files.len()
+        if self.dropped.is_some() {
+            self.dropped_count
+        } else {
+            self.files.len()
+        }
+    }
+
+    /// Takes the game from the ZIP archive `zip_bytes`, replacing any files
+    /// added before: it may hold the `Data` folder anywhere in its tree, or a
+    /// `Data.wolf` (see [`sideload::find_data_root`]). Fonts beside the
+    /// `Data` folder and the game's icon are taken too. Returns the number
+    /// of files of the `Data` folder.
+    ///
+    /// # Errors
+    ///
+    /// The archive cannot be read: it is not a ZIP, is damaged, encrypted or
+    /// ZIP64.
+    pub fn load_zip(&mut self, zip_bytes: &[u8]) -> Result<u32, JsValue> {
+        self.take_zip(zip_bytes)
+            .map_err(|error| JsValue::from_str(&error.to_string()))
+    }
+
+    /// Takes the game from the files of a dropped folder: `paths[i]` (`/` or
+    /// `\` separated, from the folder dropped or above it) names the file
+    /// `payloads[i]` holds. The payloads are `Uint8Array`s, as wasm-bindgen
+    /// takes no nested `Vec<Vec<u8>>`. The `Data` folder is found as in
+    /// [`Self::load_zip`], and the files replace those added before.
+    /// Returns the number of files of the `Data` folder.
+    ///
+    /// # Errors
+    ///
+    /// `paths` and `payloads` differ in length, or hold no files.
+    pub fn load_entries(
+        &mut self,
+        paths: Vec<String>,
+        payloads: Vec<js_sys::Uint8Array>,
+    ) -> Result<u32, JsValue> {
+        let payloads = payloads.iter().map(js_sys::Uint8Array::to_vec).collect();
+        self.take_entries(paths, payloads)
+            .map_err(|error| JsValue::from_str(&error.to_string()))
+    }
+
+    /// Which of the files of a dropped folder to read: the indices into
+    /// `paths` of those a game uses ([`sideload::needed_entries`]), so that
+    /// the rest of a large folder is never read. Empty when the folder holds
+    /// no WOLF game.
+    pub fn needed_entries(paths: Vec<String>) -> Vec<u32> {
+        sideload::needed_entries(&paths)
+            .into_iter()
+            .filter_map(|index| u32::try_from(index).ok())
+            .collect()
+    }
+
+    /// The title `Game.dat` of the dropped game gives; `None` before a
+    /// game was dropped, or when what was dropped holds no readable
+    /// `Game.dat` (it is not a WOLF game).
+    pub fn title(&self) -> Option<String> {
+        self.title.clone()
+    }
+
+    /// The dropped game's icon: the bytes of an `icon.png` (a PNG) or of the
+    /// icon inside `Game.exe` (an `.ico`), for the page's favicon; `None`
+    /// when it has none.
+    pub fn icon(&self) -> Option<Vec<u8>> {
+        self.icon.clone()
     }
 
     /// Debug override: moves the characters whole tiles instead of in the
@@ -98,6 +184,7 @@ impl WebGame {
             .dyn_into()?;
 
         let files = self.game_files();
+        let fonts = std::mem::take(&mut self.fonts);
         let loaded = AssetLoader::load_from(files.clone());
         log(&format!(
             "EasyWolf: {} ({}x{}, {} fps), map {}x{}, {} events{}",
@@ -120,6 +207,7 @@ impl WebGame {
         let loaded_title = loaded.title.clone();
         let mut host = EngineHost::new(loaded);
         host.set_warning_sink(Box::new(audio::warn));
+        host.add_game_fonts(fonts);
         let folder = WebFolder::new(files.clone(), &loaded_title);
         let folder = match LocalStorage::open() {
             Some(storage) => folder.with_store(Box::new(storage)),
@@ -161,11 +249,15 @@ impl WebGame {
             navigator: window.navigator(),
             audio: web_audio.clone(),
         }));
-        listen(&window, &runner)?;
-        run_frames(&window, runner.clone())?;
+        let mut listeners = Listeners::default();
+        listen(&window, &runner, &mut listeners)?;
+        let frames = run_frames(&window, runner.clone())?;
         Ok(WebRunner {
             runner,
             audio: web_audio,
+            listeners,
+            frames,
+            stopped: false,
         })
     }
 }
@@ -176,14 +268,55 @@ impl WebGame {
 pub struct WebRunner {
     runner: Rc<RefCell<Runner>>,
     audio: WebAudio,
+    listeners: Listeners,
+    frames: FrameLoop,
+    stopped: bool,
 }
 
 impl WebGame {
-    /// The files the page added, with each `.wolf` archive among them
-    /// mounted ([`wolf_host::open_memory_files`]); `None` without files.
+    /// The dropped game, else the files the page added, with each `.wolf`
+    /// archive among them mounted ([`wolf_host::open_memory_files`]); `None`
+    /// without files.
     fn game_files(&mut self) -> Option<Rc<dyn GameFiles>> {
+        if let Some(dropped) = self.dropped.take() {
+            return Some(dropped);
+        }
         let files = std::mem::take(&mut self.files);
         (!files.is_empty()).then(|| wolf_host::open_memory_files(files))
+    }
+
+    fn take_zip(&mut self, zip_bytes: &[u8]) -> Result<u32, SideloadError> {
+        let loaded = sideload::load_zip(zip_bytes)?;
+        Ok(self.take_dropped(loaded))
+    }
+
+    fn take_entries(
+        &mut self,
+        paths: Vec<String>,
+        payloads: Vec<Vec<u8>>,
+    ) -> Result<u32, SideloadError> {
+        if paths.len() != payloads.len() {
+            return Err(SideloadError::new(format!(
+                "{} paths for {} files",
+                paths.len(),
+                payloads.len()
+            )));
+        }
+        let loaded = sideload::ingest(paths.into_iter().zip(payloads), Ok)?;
+        Ok(self.take_dropped(loaded))
+    }
+
+    /// Makes `loaded` the game; returns its file count.
+    fn take_dropped(&mut self, loaded: Sideloaded) -> u32 {
+        let Sideloaded { files, fonts, icon } = loaded;
+        self.dropped_count = files.len();
+        let mounted = wolf_host::open_memory_files(files);
+        self.title = wolf_host::game_title(mounted.as_ref());
+        self.dropped = Some(mounted);
+        self.files = MemoryFiles::new();
+        self.fonts = fonts;
+        self.icon = icon;
+        u32::try_from(self.dropped_count).unwrap_or(u32::MAX)
     }
 }
 
@@ -235,6 +368,30 @@ impl WebRunner {
     /// `Game.dat` names, or [`Self::set_font`] gave one.
     pub fn has_font(&self, slot: usize) -> bool {
         self.runner.borrow().host.fonts.borrow().has_font(slot)
+    }
+
+    /// Ends the game so the page can start another on the same canvas: the
+    /// frames stop, the key, pointer, gesture and focus listeners come off,
+    /// the sound and speech go quiet and the audio context closes. The
+    /// game's saves stay in `localStorage`. Does nothing the second time.
+    pub fn stop(&mut self) {
+        if std::mem::replace(&mut self.stopped, true) {
+            return;
+        }
+        self.frames.cancel();
+        self.listeners.remove_all();
+        self.audio.shutdown();
+        self.runner.borrow_mut().shut_down();
+    }
+}
+
+impl Drop for WebRunner {
+    /// A game never stopped keeps running without its handle, as it always
+    /// has: the page owns its listeners.
+    fn drop(&mut self) {
+        if !self.stopped {
+            self.listeners.leak();
+        }
     }
 }
 
@@ -381,6 +538,18 @@ impl Runner {
         }
     }
 
+    /// Leaves the page as the game found it: no key held, no input box.
+    fn shut_down(&mut self) {
+        self.keys.release_all();
+        self.composing = false;
+        self.entry_open = false;
+        if let Some(root) = self.document.document_element() {
+            let _ = root.remove_attribute("data-text-entry");
+        }
+        let _ = self.ime_input.blur();
+        speech::cancel();
+    }
+
     /// Releases are not delivered while the page is unfocused; never leave
     /// keys stuck.
     fn focus(&mut self, focused: bool) {
@@ -421,44 +590,42 @@ fn poll_gamepads(navigator: &Navigator) -> InputSnapshot {
         .fold(InputSnapshot::default(), either)
 }
 
-/// Attaches the keyboard, gesture and focus listeners to `window`. They live as
-/// long as the page.
-fn listen(window: &Window, runner: &Rc<RefCell<Runner>>) -> Result<(), JsValue> {
+/// Attaches the keyboard, gesture and focus listeners to `window`, and the
+/// pointer ones to the canvas, recording them in `listeners`.
+fn listen(
+    window: &Window,
+    runner: &Rc<RefCell<Runner>>,
+    listeners: &mut Listeners,
+) -> Result<(), JsValue> {
     for (name, pressed) in [("keydown", true), ("keyup", false)] {
         let runner = runner.clone();
-        let listener = Closure::<dyn FnMut(KeyboardEvent)>::new(move |event: KeyboardEvent| {
+        listeners.add(window, name, move |event: KeyboardEvent| {
             runner.borrow_mut().key(&event, pressed);
-        });
-        window.add_event_listener_with_callback(name, listener.as_ref().unchecked_ref())?;
-        listener.forget();
+        })?;
     }
     // Browsers let audio start on these gestures only (`keydown` above too).
     for name in ["pointerdown", "pointerup", "touchend", "click"] {
         let audio = runner.borrow().audio.clone();
-        let listener = Closure::<dyn FnMut(Event)>::new(move |_: Event| audio.resume());
-        window.add_event_listener_with_callback(name, listener.as_ref().unchecked_ref())?;
-        listener.forget();
+        listeners.add(window, name, move |_: Event| audio.resume())?;
     }
     // The pointer is the canvas's; a right click is the game's, not the
     // page's menu.
-    let canvas = runner.borrow().presenter.canvas().clone();
+    let canvas: EventTarget = runner.borrow().presenter.canvas().clone().into();
     for name in ["pointerdown", "pointermove", "pointerup", "pointercancel"] {
         let runner = runner.clone();
-        let listener = Closure::<dyn FnMut(PointerEvent)>::new(move |event: PointerEvent| {
+        listeners.add(&canvas, name, move |event: PointerEvent| {
             runner.borrow_mut().pointer(&event);
-        });
-        canvas.add_event_listener_with_callback(name, listener.as_ref().unchecked_ref())?;
-        listener.forget();
+        })?;
     }
-    let menu = Closure::<dyn FnMut(Event)>::new(|event: Event| event.prevent_default());
-    canvas.add_event_listener_with_callback("contextmenu", menu.as_ref().unchecked_ref())?;
-    menu.forget();
-    listen_ime(&runner.borrow().ime_input, runner)?;
+    listeners.add(&canvas, "contextmenu", |event: Event| {
+        event.prevent_default()
+    })?;
+    listen_ime(&runner.borrow().ime_input, runner, listeners)?;
     for (name, focused) in [("focus", true), ("blur", false)] {
         let runner = runner.clone();
-        let listener = Closure::<dyn FnMut()>::new(move || runner.borrow_mut().focus(focused));
-        window.add_event_listener_with_callback(name, listener.as_ref().unchecked_ref())?;
-        listener.forget();
+        listeners.add(window, name, move |_: Event| {
+            runner.borrow_mut().focus(focused);
+        })?;
     }
     Ok(())
 }
@@ -497,18 +664,21 @@ fn ime_input(document: &Document) -> Result<HtmlInputElement, JsValue> {
 /// what an IME or a touch screen's keyboard types reaches the input box
 /// there. A listener that finds the runner busy (the focus moved inside a
 /// frame) skips its event.
-fn listen_ime(input: &HtmlInputElement, runner: &Rc<RefCell<Runner>>) -> Result<(), JsValue> {
+fn listen_ime(
+    input: &HtmlInputElement,
+    runner: &Rc<RefCell<Runner>>,
+    listeners: &mut Listeners,
+) -> Result<(), JsValue> {
+    let target: EventTarget = input.clone().into();
     let state = runner.clone();
-    let start = Closure::<dyn FnMut(CompositionEvent)>::new(move |_: CompositionEvent| {
+    listeners.add(&target, "compositionstart", move |_: CompositionEvent| {
         if let Ok(mut runner) = state.try_borrow_mut() {
             runner.composing = true;
         }
-    });
-    input.add_event_listener_with_callback("compositionstart", start.as_ref().unchecked_ref())?;
-    start.forget();
+    })?;
 
     let state = runner.clone();
-    let end = Closure::<dyn FnMut(CompositionEvent)>::new(move |event: CompositionEvent| {
+    listeners.add(&target, "compositionend", move |event: CompositionEvent| {
         if let Ok(mut runner) = state.try_borrow_mut() {
             runner.composing = false;
             if let Some(edit) = composition_end_edit(event.data().as_deref()) {
@@ -517,12 +687,10 @@ fn listen_ime(input: &HtmlInputElement, runner: &Rc<RefCell<Runner>>) -> Result<
             runner.just_composed = true;
             runner.ime_input.set_value(IME_SENTINEL);
         }
-    });
-    input.add_event_listener_with_callback("compositionend", end.as_ref().unchecked_ref())?;
-    end.forget();
+    })?;
 
     let state = runner.clone();
-    let typed = Closure::<dyn FnMut(InputEvent)>::new(move |event: InputEvent| {
+    listeners.add(&target, "input", move |event: InputEvent| {
         if let Ok(mut runner) = state.try_borrow_mut() {
             if runner.just_composed {
                 runner.just_composed = false;
@@ -548,28 +716,42 @@ fn listen_ime(input: &HtmlInputElement, runner: &Rc<RefCell<Runner>>) -> Result<
                 runner.ime_input.set_value(IME_SENTINEL);
             }
         }
-    });
-    input.add_event_listener_with_callback("input", typed.as_ref().unchecked_ref())?;
-    typed.forget();
+    })?;
 
     let state = runner.clone();
-    let blurred = Closure::<dyn FnMut()>::new(move || {
+    listeners.add(&target, "blur", move |_: Event| {
         if let Ok(mut runner) = state.try_borrow_mut() {
             runner.composing = false;
             runner.ime_input.set_value(IME_SENTINEL);
         }
-    });
-    input.add_event_listener_with_callback("blur", blurred.as_ref().unchecked_ref())?;
-    blurred.forget();
-    Ok(())
+    })
+}
+
+type FrameCallback = Closure<dyn FnMut(f64)>;
+
+/// The animation-frame loop of a game.
+struct FrameLoop {
+    window: Window,
+    /// The callback, which requests the next frame with itself.
+    callback: Rc<RefCell<Option<FrameCallback>>>,
+    /// The frame requested last.
+    pending: Rc<Cell<i32>>,
+}
+
+impl FrameLoop {
+    /// Withdraws the requested frame and frees the callback.
+    fn cancel(&self) {
+        self.window.cancel_animation_frame(self.pending.get()).ok();
+        self.callback.borrow_mut().take();
+    }
 }
 
 /// Runs [`Runner::frame`] on every animation frame, from the next one on.
-fn run_frames(window: &Window, runner: Rc<RefCell<Runner>>) -> Result<(), JsValue> {
-    type FrameCallback = Closure<dyn FnMut(f64)>;
-    // The callback requests the next frame with itself.
+fn run_frames(window: &Window, runner: Rc<RefCell<Runner>>) -> Result<FrameLoop, JsValue> {
     let callback: Rc<RefCell<Option<FrameCallback>>> = Rc::new(RefCell::new(None));
+    let pending = Rc::new(Cell::new(0));
     let next = callback.clone();
+    let requested = pending.clone();
     let frame_window = window.clone();
     *callback.borrow_mut() = Some(Closure::new(move |now: f64| {
         runner.borrow_mut().frame(now);
@@ -577,16 +759,21 @@ fn run_frames(window: &Window, runner: Rc<RefCell<Runner>>) -> Result<(), JsValu
         if runner.borrow().host.should_exit {
             return;
         }
-        if let Some(next) = next.borrow().as_ref()
-            && let Err(error) = frame_window.request_animation_frame(next.as_ref().unchecked_ref())
-        {
-            web_sys::console::error_1(&error);
+        if let Some(next) = next.borrow().as_ref() {
+            match frame_window.request_animation_frame(next.as_ref().unchecked_ref()) {
+                Ok(handle) => requested.set(handle),
+                Err(error) => web_sys::console::error_1(&error),
+            }
         }
     }));
     let first = callback.borrow();
     let first = first.as_ref().ok_or("no frame callback")?;
-    window.request_animation_frame(first.as_ref().unchecked_ref())?;
-    Ok(())
+    pending.set(window.request_animation_frame(first.as_ref().unchecked_ref())?);
+    Ok(FrameLoop {
+        window: window.clone(),
+        callback: callback.clone(),
+        pending,
+    })
 }
 
 fn log(message: &str) {

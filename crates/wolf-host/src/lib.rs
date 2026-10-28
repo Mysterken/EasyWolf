@@ -15,7 +15,7 @@ pub mod target;
 pub mod text_entry;
 pub mod timestep;
 
-pub use assets::{AssetLoader, LoadedGame, MapAssets};
+pub use assets::{AssetLoader, LoadedGame, MapAssets, game_title};
 pub use engine::{EngineHost, TransferError, WarningSink};
 #[cfg(not(target_arch = "wasm32"))]
 pub use files::{DirFiles, DiskGameFolder, list_save_folder, open_archive_files, open_dir_files};
