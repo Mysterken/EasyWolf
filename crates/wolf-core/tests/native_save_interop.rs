@@ -1,4 +1,4 @@
-//! Game.exe's `System.sav` and the engine's encrypted saves (§7).
+//! Game.exe's `System.sav` and the engine's encrypted saves.
 //!
 //! The authentic fixture is `.targets/mad_father/Save/System.sav` (not
 //! checked in); those tests are skipped when it is absent.

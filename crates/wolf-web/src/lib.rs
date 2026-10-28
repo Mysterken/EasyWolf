@@ -1082,7 +1082,7 @@ mod tests {
         assert_eq!(files.read("BasicData/Game.dat"), Some(vec![1, 2]));
     }
 
-    /// a Wolf game ships `Data/SE.wolf` (`.targets/mayoroba`, not checked in).
+    /// The UTF-8 3.x game ships `Data/SE.wolf` (`.targets/mayoroba`, not checked in).
     /// Skipped when absent.
     #[test]
     fn a_dropped_wolf_archive_is_mounted_below_the_loose_files() {

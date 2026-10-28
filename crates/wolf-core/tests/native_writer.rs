@@ -1,6 +1,5 @@
 // crates/wolf-core/tests/native_writer.rs
-//! The native save writer against every slot save under `.targets`
-//! (E.5 steps 1 to 3): a save loaded
+//! The native save writer against every slot save under `.targets`: a save loaded
 //! and saved again with no change gives the base's stream back, and a change
 //! to one engine-owned value changes only that field. Skipped when
 //! `.targets` is absent.
@@ -298,13 +297,13 @@ fn an_engine_value_changed_changes_only_its_field() {
     let slots = slots();
     let Some(slot) = slots
         .iter()
-        .find(|slot| slot.layout == StateLayout::a Wolf game)
+        .find(|slot| slot.layout == StateLayout::Version300Utf8)
     else {
         return;
     };
     let base = stream_of(&slot.bytes, slot.encoding);
     let event = base.map.events[0].character.id;
-    assert_eq!(event, 0, "the Wolf game map's one event");
+    assert_eq!(event, 0, "The UTF-8 3.x game map's one event");
     let changes = [
         Change {
             what: "camera",
@@ -506,7 +505,7 @@ fn the_play_time_is_written_in_seconds_and_frames_and_loads_back() {
     // The `0x7D` system record is not decoded, so it holds no play time to write.
     let test_slots: Vec<Slot> = slots()
         .into_iter()
-        .filter(|slot| slot.layout != StateLayout::MadFather)
+        .filter(|slot| slot.layout != StateLayout::Version200)
         .collect();
     test_slots.par_iter().for_each(|slot| {
         let (memory, saves) = saves_with(slot);
@@ -662,7 +661,10 @@ fn a_number_beyond_a_bank_is_not_written_and_is_reported() {
 #[test]
 fn v_200_on_the_sample_game_leaves_bank_0_at_18_entries() {
     let slots = slots();
-    let Some(slot) = slots.iter().find(|slot| slot.layout == StateLayout::Sample) else {
+    let Some(slot) = slots
+        .iter()
+        .find(|slot| slot.layout == StateLayout::Version224)
+    else {
         return;
     };
     let (memory, saves) = saves_with(slot);
@@ -707,9 +709,9 @@ fn fresh_game() -> SaveData {
 fn a_fresh_game_without_prior_saves_produces_native_rebuilt() {
     let encoding = WolfEncoding::Utf8;
     for (layout, magic, bank_0_len) in [
-        (StateLayout::a Wolf game, 0x9B, 999),
-        (StateLayout::Sample, 0x9E, 18),
-        (StateLayout::V3, 0xA0, 18),
+        (StateLayout::Version300Utf8, 0x9B, 999),
+        (StateLayout::Version224, 0x9E, 18),
+        (StateLayout::Version300, 0xA0, 18),
     ] {
         let memory = MemorySaves::new();
         let saves = Saves::new(Rc::new(memory.clone()))

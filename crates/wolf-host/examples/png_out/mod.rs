@@ -2,7 +2,7 @@
 //! PNG writing for the tools' frames, diffs and map exports: lossless, at the encoder's best
 //! compression. Rows are left unfiltered: the maps are tiles repeated across the image, which
 //! deflate matches better on the raw rows than on filtered ones (about a quarter smaller
-//! than adaptive filtering on the Wolf game maps, and faster).
+//! than adaptive filtering on the UTF-8 3.x game maps, and faster).
 
 use std::fs::File;
 use std::io::BufWriter;

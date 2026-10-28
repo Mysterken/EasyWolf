@@ -423,9 +423,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// a v2.x Wolf game (`.targets/mad_father`, not checked in) ships `Data.wolf`
+    /// The v2 game (`.targets/mad_father`, not checked in) ships `Data.wolf`
     /// beside a loose `Data` folder. Skipped when absent.
-    fn mad_father_dir() -> Option<PathBuf> {
+    fn v200_dir() -> Option<PathBuf> {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/mad_father");
         if !dir.join("Data.wolf").is_file() {
             eprintln!("skipped: {} not found", dir.display());
@@ -435,8 +435,8 @@ mod tests {
     }
 
     #[test]
-    fn boots_mad_father_from_the_archive_path() {
-        let Some(dir) = mad_father_dir() else { return };
+    fn boots_v200_from_the_archive_path() {
+        let Some(dir) = v200_dir() else { return };
         let archive = dir.join("Data.wolf");
         assert!(is_data_dir(&archive));
         let game = load_from(Some(&archive));
@@ -463,8 +463,8 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn boots_mad_father_from_an_archive_only_folder() {
-        let Some(dir) = mad_father_dir() else { return };
+    fn boots_v200_from_an_archive_only_folder() {
+        let Some(dir) = v200_dir() else { return };
         let only = scratch_dir("archive-only");
         std::os::unix::fs::symlink(dir.join("Data.wolf"), only.join("Data.wolf")).unwrap();
         assert!(
@@ -484,7 +484,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&only);
     }
 
-    /// a v2.x Wolf game's `Data.wolf` and a Wolf game's `SE.wolf` (`.targets`, not
+    /// The v2 game's `Data.wolf` and the UTF-8 3.x game's `SE.wolf` (`.targets`, not
     /// checked in), if both are present.
     #[cfg(unix)]
     fn archive_pair() -> Option<(PathBuf, PathBuf)> {
@@ -560,10 +560,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// a Wolf game keeps its sound effects in `Data/SE.wolf` (`.targets/mayoroba`,
+    /// The UTF-8 3.x game keeps its sound effects in `Data/SE.wolf` (`.targets/mayoroba`,
     /// not checked in). Skipped when absent.
     #[test]
-    fn mayoroba_vfs_reads_archive_audio() {
+    fn v300_utf8_vfs_reads_archive_audio() {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/mayoroba/Data");
         if !dir.is_dir() {
             eprintln!("skipped: {} not found", dir.display());

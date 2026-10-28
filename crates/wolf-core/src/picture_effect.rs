@@ -8,6 +8,8 @@
 //! `-200..=200`), and drawn as a signed offset of `(c - 100) * 2.55 * 2` on
 //! the `0..=255` channel scale. How the draw applies that offset to the
 //! image is not confirmed; the renderer adds it.
+//!
+//! The command layout is described in [`crate::picture`].
 
 /// Effect type (header bits 4..12 of a 290 command) and its parameters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,7 +68,7 @@ pub enum PictureEffect {
     },
     /// Type 28 ("Change Z-Order"): the picture's drawing order, kept on the
     /// picture ([`crate::picture::Picture::z_order`]) rather than among its
-    /// effects. Game.exe stores `p1` at the picture's .
+    /// effects. Game.exe stores `p1` at the picture's
     ZOrder(i32),
 }
 
@@ -406,7 +408,7 @@ impl Zoom {
 /// The return leg of a round trip.
 const RETURN_LEG: i32 = -2;
 
-/// An auto pattern switch as Game.exe keeps it (setter cases 8..10, step ).
+/// An auto pattern switch as Game.exe keeps it (setter cases 8..10, step).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct AutoPattern {
     first: i32,
@@ -869,7 +871,7 @@ mod tests {
 
     #[test]
     fn auto_pattern_once_stops_at_the_last_pattern() {
-        // a Wolf game's TV: `290 [128, 2, -1510, -1510, 1, 4, 0]`.
+        // The UTF-8 3.x game's TV: `290 [128, 2, -1510, -1510, 1, 4, 0]`.
         let mut effects = PictureEffects::default();
         effects.apply(auto_pattern(1, 4, 2, PatternMode::Once));
         assert_eq!(
@@ -880,7 +882,7 @@ mod tests {
 
     #[test]
     fn auto_pattern_loop_wraps_from_the_last_to_the_first() {
-        // a Wolf game's TV: `290 [144, 5, -1520, -1520, 1, 4, 0]`.
+        // The UTF-8 3.x game's TV: `290 [144, 5, -1520, -1520, 1, 4, 0]`.
         let mut effects = PictureEffects::default();
         effects.apply(auto_pattern(1, 4, 1, PatternMode::Loop));
         assert_eq!(

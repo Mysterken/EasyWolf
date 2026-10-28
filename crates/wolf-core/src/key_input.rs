@@ -13,7 +13,7 @@
 //! - bits 4, 5, 6: confirm (code 10), cancel (11), sub (12);
 //! - bit 7: wait for input ("A wait function that can be skipped by pressing
 //!   a key" polls `16`; "Pausing Message" waits with `176`);
-//! - bits 8..12: the device (Game.exe ): `0` the basic
+//! - bits 8..12: the device (Game.exe): `0` the basic
 //!   keys above, `1` the keyboard, `2` a pad, `3` the mouse; the basic keys
 //!   are not read for another device, whose reader gives the
 //!   code;
@@ -69,7 +69,7 @@ const SINGLE_KEY_FLAG: i32 = 0x1000;
 const KNOWN_FLAGS: i32 = 0xF_1FFF;
 /// Read 4 (bits 16..20): the frames a key has been held.
 const READ_FRAMES_HELD: i32 = 4;
-/// The result every read stores as 0 (`cmp esi, 0x77359400; cmovne` ).
+/// The result every read stores as 0 (`cmp esi, 0x77359400; cmovne`).
 const NO_KEY_RESULT: i32 = 2_000_000_000;
 
 /// Keyboard keys are `100 +` their `DirectInput` code.
@@ -127,7 +127,7 @@ pub enum KeyDevice {
 }
 
 /// What a mouse read gives, from the low nibble of the flags (the jump
-/// table ).
+/// table).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MouseReadMode {
     /// Mode 0: the buttons named by bits 4, 5 and 6 (codes 20, 21, 22).
@@ -936,7 +936,7 @@ mod tests {
 
     #[test]
     fn direction_waits_read_the_wait_codes() {
-        // the held read of a wait.
+        // The held read of a wait.
         let up = keys(|k| k.up = true);
         let down = keys(|k| k.down = true);
         let up_down = keys(|k| (k.up, k.down) = (true, true));
@@ -1028,7 +1028,7 @@ mod tests {
 
     #[test]
     fn opposite_keys_read_the_last_one_pressed() {
-        // the multi-key modes read the frame's settled codes.
+        // The multi-key modes read the frame's settled codes.
         let up = keys(|k| k.up = true);
         let down = keys(|k| k.down = true);
         let both = keys(|k| (k.up, k.down) = (true, true));

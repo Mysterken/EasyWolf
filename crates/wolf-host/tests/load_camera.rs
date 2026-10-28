@@ -1,5 +1,5 @@
 //! The camera after loading a Game.exe save, against the camera the save holds
-//! (stage C1/C2: quarter pixels of the logical
+//! (quarter pixels of the logical
 //! screen). The game's own title and load screen run: no engine shortcut loads
 //! the save. Skipped without `.targets/`.
 
@@ -159,7 +159,7 @@ fn the_golden_save_loads_with_the_camera_clamped_at_the_bottom_of_the_map() {
 }
 
 #[test]
-fn the_mayoroba_save_loads_on_a_map_that_fits_the_screen() {
+fn the_v300_utf8_save_loads_on_a_map_that_fits_the_screen() {
     // Map 190 is 20 x 15 tiles of a 320 x 240 screen: camera (0, 0). The game's own events
     // move the hero off this map a few ticks after the load, so the camera is read on arrival.
     let keys = [

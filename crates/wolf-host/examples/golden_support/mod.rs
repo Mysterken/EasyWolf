@@ -1,7 +1,6 @@
 // crates/wolf-host/examples/golden_support/mod.rs
-//! Pixel diffing against native `Game.exe` goldens, shared by `audit_mad_father`
-//! and `golden_compare`: the similarity score of a checkpoint
-//! (section 6), the plain diff and the image helpers.
+//! Pixel diffing against native `Game.exe` goldens, shared by `audit_v200`
+//! and `golden_compare`: the similarity score of a checkpoint, the plain diff and the image helpers.
 
 use std::path::Path;
 
@@ -85,7 +84,7 @@ impl Verdict {
     }
 }
 
-/// The similarity of an engine frame to a golden (section 6).
+/// The similarity of an engine frame to a golden.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Score {
     /// Pixels in the frame.

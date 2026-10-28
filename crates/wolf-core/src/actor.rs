@@ -692,7 +692,7 @@ impl EventActor {
     }
 
     /// Pixels the character is drawn above its position, for tiles of
-    /// `tile_size` pixels (Game.exe's sprite Y ): the
+    /// `tile_size` pixels (Game.exe's sprite Y): the
     /// jump's arc, `3 * (half^2 - (left - half)^2) / (160 / tile_size)`
     /// with `half` the jump's half and `left` its frames left, 10 pixels at the top of a 12-frame jump with 16-pixel
     /// tiles; plus the height off the ground (route command 58).
@@ -837,7 +837,7 @@ impl EventActor {
         }
     }
 
-    /// One frame of the event in the map update (Game.exe ). First the body: a step or a jump under way
+    /// One frame of the event in the map update (Game.exe). First the body: a step or a jump under way
     /// moves on, the move frequency timer counts, a route wait counts down,
     /// and at rest on a tile a forced route runs (not on the frame its wait
     /// ran out). Then, when `autonomous` (no main event runs, or command
@@ -2137,7 +2137,7 @@ mod tests {
 
     #[test]
     fn steps_and_route_waits_count_by_the_frame_step() {
-        //: at 30 frames a second a step
+        // at 30 frames a second a step
         // gets twice the progress a frame and a wait drops two frames.
         // Speed 3: 8 ticks a step at the full rate, 4 at a step of 2.
         let (event, mut actor) = walker(1, 1, vec![cmd(2, &[])], 0);
@@ -2889,7 +2889,7 @@ mod tests {
 
     #[test]
     fn a_jump_in_place_keeps_a_half_tile_position() {
-        // a Wolf game map 151 event 11 ends the hero's look-around with `Jump 0,
+        // The UTF-8 3.x game map 151 event 11 ends the hero's look-around with `Jump 0,
         // 0` while it stands at half tile (25, 13): native keeps the hero
         // there (its sprite is drawn at 12.5, 6.5), so a jump in place lands
         // where it started rather than on the tile grid.
@@ -3649,7 +3649,7 @@ mod tests {
 
     #[test]
     fn a_pass_through_character_steps_over_walls_but_not_off_the_map() {
-        // a v2.x Wolf game's prologue walks the hero through a blocked tile with
+        // The v2 game's prologue walks the hero through a blocked tile with
         // route command 38 (pass-through on): only the map's edge refuses
         // the step.
         let (m, t) = floor();
@@ -3822,7 +3822,7 @@ mod tests {
 
     #[test]
     fn route_toggled_idle_animation_breathes_from_its_own_start() {
-        // Event 12 of a v2.x Wolf game's nursery (rabbit): idle off, move
+        // Event 12 of the v2 game's nursery (rabbit): idle off, move
         // frequency 3 (the route starts once the rest timer passes 180),
         // WAIT 50, Option On, WAIT 50, Option Off.
         let route = vec![cmd(47, &[50]), cmd(32, &[]), cmd(47, &[50]), cmd(33, &[])];

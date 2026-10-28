@@ -1,7 +1,7 @@
 //! Common event 40 "■左クリック自動移動切り替え" of the Woditor 3.733 sample (the click-move
 //! the 自動移動海賊 of `SampleMapA` switches on): turned on with the call the pirate makes, it
 //! turns a click into a destination tile, asks `<<FIND_PATH_DIR…>>` for the way, and walks the
-//! hero there.. Skipped without `.targets/`.
+//! hero there. Skipped without `.targets/`.
 
 use std::path::PathBuf;
 

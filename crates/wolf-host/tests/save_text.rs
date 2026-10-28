@@ -50,7 +50,7 @@ fn hero(name: &str, class: &str) -> (String, String, String, i32) {
 }
 
 #[test]
-fn the_slot_list_of_v3_and_mayoroba_shows_japanese_text() {
+fn the_slot_list_of_v3_and_v300_utf8_shows_japanese_text() {
     for target in ["wolf_game_v3", "mayoroba"] {
         let Some(host) = host_with_save(target, "goldens/Save/SaveData01.sav") else {
             continue;

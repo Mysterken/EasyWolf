@@ -223,8 +223,8 @@ mod tests {
     /// A library of an unpacked game, a zipped one, a packed one and clutter.
     fn library() -> TempDir {
         let temp = TempDir::new();
-        temp.write("Games/Mad Father/Data/BasicData/Game.dat", &game_dat());
-        temp.write("Games/Mad Father/Game.exe", b"MZ");
+        temp.write("Games/Fixture Game/Data/BasicData/Game.dat", &game_dat());
+        temp.write("Games/Fixture Game/Game.exe", b"MZ");
         temp.write(
             "Games/Sample.zip",
             &zip(&[
@@ -251,12 +251,12 @@ mod tests {
         assert_eq!(
             summary,
             vec![
-                ("New Game", "mad-father", false),
+                ("New Game", "fixture-game", false),
                 ("New Game", "sample", true),
                 ("Packed Game", "packed-game", false),
             ]
         );
-        assert_eq!(games[0].source_path, temp.0.join("Games/Mad Father"));
+        assert_eq!(games[0].source_path, temp.0.join("Games/Fixture Game"));
         assert_eq!(games[1].source_path, temp.0.join("Games/Sample.zip"));
     }
 
@@ -275,7 +275,7 @@ mod tests {
         let games_dir = temp.0.join("Games");
         let again = scan_dirs(
             &[games_dir.clone(), games_dir.join("../Games")],
-            &[games_dir.join("a v2.x Wolf game")],
+            &[games_dir.join("Fixture Game")],
         );
         assert_eq!(again.len(), 3);
     }
@@ -303,7 +303,7 @@ mod tests {
         let games = library.scan();
         assert_eq!(
             library.save_folder(&games[0]),
-            Some(temp.0.join("internal/Saves/mad-father"))
+            Some(temp.0.join("internal/Saves/fixture-game"))
         );
         assert_eq!(
             library.save_folder(&games[1]),

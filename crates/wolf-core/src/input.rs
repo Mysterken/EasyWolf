@@ -401,7 +401,8 @@ impl DirectionCodes {
     }
 }
 
-/// Game.exe's key repeat settings, from system variables 15, 16, 59 and 60, and its frame step.
+/// Game.exe's key repeat settings, from system variables 15, 16, 59 and 60
+/// And its frame step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RepeatSettings {
     /// 15 "Direction Key Repeat First Wait (frames)".
@@ -611,10 +612,11 @@ const COUNTED_PAD_BUTTONS: usize = 16;
 /// How many frames each key has been held, as Game.exe counts them every
 /// frame in `Input::update` for
 /// command 123's read 4: 1 on the first frame a key is held, one more on
-/// each frame after (a 32-bit `inc` with no cap,: it wraps past `i32::MAX`), 0 on the first frame it is not.
+/// each frame after (a 32-bit `inc` with no cap,
+/// It wraps past `i32::MAX`), 0 on the first frame it is not.
 ///
 /// The eight direction counters are one per direction mode of command 123
-/// (read through the mode's table ), each going on its own: "4-Dir", "8-Dir", "Up/Down" and
+/// (read through the mode's table), each going on its own: "4-Dir", "8-Dir", "Up/Down" and
 /// "Left/Right" count while that mode reads a direction ([`DirectionKeys::is_held`]), the
 /// single keys while their key is held, whatever
 /// else is held.
@@ -934,7 +936,7 @@ mod tests {
 
     #[test]
     fn the_last_key_pressed_wins_an_axis() {
-        //: down pressed while up is held
+        // down pressed while up is held
         // takes over, up takes back when down is let go; and the other
         // way round.
         let up_down = |c: &DirectionCodes| c.up_down;

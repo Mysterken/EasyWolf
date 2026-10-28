@@ -717,8 +717,8 @@ pub struct GameDescriptor {
     /// (a game packed in `Data.wolf` keeps its title inside the archive,
     /// which a listing does not open).
     pub title: String,
-    /// A file-system-safe name for the game's saves: `mad-father` for a source
-    /// named `a v2.x Wolf game`. From the source's name, which stays put when a
+    /// A file-system-safe name for the game's saves: `fixture-game` for a source
+    /// named `Fixture Game`. From the source's name, which stays put when a
     /// new version changes the title; from the title when that has no
     /// letters or digits of the Latin script, else `game`.
     pub slug: String,
@@ -1379,7 +1379,7 @@ mod tests {
 
     #[test]
     fn slugs_are_lower_case_ascii_runs() {
-        assert_eq!(slugify("a v2.x Wolf game"), "mad-father");
+        assert_eq!(slugify("Fixture Game"), "fixture-game");
         assert_eq!(slugify("  Sample_Game (v1.2)! "), "sample-game-v1-2");
         assert_eq!(slugify("魔女の家"), "");
         assert_eq!(slugify("---"), "");
@@ -1388,15 +1388,15 @@ mod tests {
     #[test]
     fn a_folder_is_described_by_its_game_dat() {
         let temp = TempDir::new();
-        temp.write("Mad Father/Data/BasicData/Game.dat", &fixture_game_dat());
-        temp.write("Mad Father/Data/MapData/a.mps", b"map");
-        temp.write("Mad Father/icon.png", b"png");
-        let path = temp.0.join("a v2.x Wolf game");
+        temp.write("Fixture Game/Data/BasicData/Game.dat", &fixture_game_dat());
+        temp.write("Fixture Game/Data/MapData/a.mps", b"map");
+        temp.write("Fixture Game/icon.png", b"png");
+        let path = temp.0.join("Fixture Game");
         assert_eq!(
             GameDescriptor::from_dir(&path),
             Some(GameDescriptor {
                 title: "New Game".to_owned(),
-                slug: "mad-father".to_owned(),
+                slug: "fixture-game".to_owned(),
                 icon: Some(b"png".to_vec()),
                 source_path: path,
                 is_archive: false,

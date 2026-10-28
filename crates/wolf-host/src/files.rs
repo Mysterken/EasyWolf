@@ -593,7 +593,7 @@ mod tests {
 
     #[test]
     fn paths_resolve_ignoring_case_on_a_case_sensitive_disk() {
-        // a v2.x Wolf game asks for `SystemFile/タイトル1.png` where the
+        // The v2 game asks for `SystemFile/タイトル1.png` where the
         // disk has `Systemfile/タイトル1.PNG` (Windows never minded).
         let root = std::env::temp_dir().join(format!("easywolf-case-{}", std::process::id()));
         std::fs::create_dir_all(root.join("Systemfile")).unwrap();
@@ -703,7 +703,7 @@ mod tests {
         assert_eq!(list(None, "sub/"), ["sub/Deep", "sub/c.ogg"]);
     }
 
-    /// a Wolf game ships `Data/SE.wolf` (`.targets/mayoroba`, not checked in).
+    /// The UTF-8 3.x game ships `Data/SE.wolf` (`.targets/mayoroba`, not checked in).
     /// Skipped when absent.
     #[test]
     fn wolf_archive_files_read_a_real_archive() {
@@ -771,8 +771,8 @@ mod tests {
         assert_eq!(files.read("Broken/anything.ogg"), None);
     }
 
-    /// a Wolf game ships `Data/SE.wolf` (`.targets/mayoroba`, not checked in).
-    fn mayoroba_se() -> Option<Vec<u8>> {
+    /// The UTF-8 3.x game ships `Data/SE.wolf` (`.targets/mayoroba`, not checked in).
+    fn v300_utf8_se() -> Option<Vec<u8>> {
         let path =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.targets/mayoroba/Data/SE.wolf");
         let bytes = std::fs::read(&path).ok();
@@ -784,7 +784,9 @@ mod tests {
 
     #[test]
     fn memory_archives_mount_by_file_stem_below_loose_files() {
-        let Some(archive) = mayoroba_se() else { return };
+        let Some(archive) = v300_utf8_se() else {
+            return;
+        };
         let sound = "SE/BGS_Amusementpark_Outside.ogg";
         for path in ["SE.wolf", "Data/se.WOLF"] {
             let mut files = memory(&["BasicData/Game.dat"]);
@@ -935,7 +937,9 @@ mod tests {
         let plain: Rc<dyn GameFiles> = Rc::new(memory(&["BasicData/Game.dat"]));
         let same = mount_archives(plain);
         assert_eq!(same.list(""), ["BasicData"]);
-        let Some(archive) = mayoroba_se() else { return };
+        let Some(archive) = v300_utf8_se() else {
+            return;
+        };
         let sound = "SE/BGS_Amusementpark_Outside.ogg";
         let mut loose = memory(&["Sub/Nested.wolf"]);
         loose.insert("SE.wolf", archive);

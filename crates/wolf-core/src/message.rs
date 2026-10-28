@@ -95,7 +95,7 @@ const SHORT_MARKER_BYTES: u32 = 5;
 /// closing `]`.
 const TEXT_MARKER_BYTES: u32 = 4;
 
-/// The bytes of the marker a layout code compiles to (§2.5 of ).
+/// The bytes of the marker a layout code compiles to.
 fn layout_marker_bytes(code: LayoutCode) -> u32 {
     match code {
         LayoutCode::LetterSpacing(_) => SPACING_MARKER_BYTES,
@@ -267,7 +267,7 @@ fn pieces(lines: &ExpandedText, encoding: WolfEncoding) -> (Vec<Piece>, Vec<Opti
     (pieces, sounds)
 }
 
-/// A message as the window shows it (Game.exe's message window: update, draw, codes ).
+/// A message as the window shows it (Game.exe's message window: update, draw, codes).
 ///
 /// Each frame the update moves the typewriter's position on by `speed ×
 /// step / 30` (at most 50,000,000), unless a `\!` or a `\.`
@@ -279,7 +279,8 @@ fn pieces(lines: &ExpandedText, encoding: WolfEncoding) -> (Vec<Piece>, Vec<Opti
 /// confirm or cancel key, and `\^` closes the window without
 /// a key once all is shown.
 ///
-/// A `\se[file]` plays its sound once, on the first draw that reaches it: the window keeps the markers it played (by
+/// A `\se[file]` plays its sound once, on the first draw that reaches it
+/// The window keeps the markers it played (by
 /// position), and the measuring pass ('s flag off)
 /// only preloads the file.
 ///
@@ -759,7 +760,7 @@ mod tests {
 
     #[test]
     fn the_frame_step_speeds_the_typewriter_and_shortens_the_pauses() {
-        //: at 30 frames a second a frame
+        // at 30 frames a second a frame
         // advances twice as far and a `\.` counts down twice as fast.
         let halved = Typewriter {
             frame_step: 2,

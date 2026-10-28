@@ -1,5 +1,5 @@
 //! Command 300 calls the LAST common event that carries a name, and an unnamed event is never
-//! callable by name (stage D5). Skipped without `.targets/`.
+//! callable by name. Skipped without `.targets/`.
 
 use std::path::PathBuf;
 
@@ -19,7 +19,7 @@ fn host_of(data: &str) -> Option<EngineHost> {
 }
 
 #[test]
-fn mayoroba_draws_the_slot_list_with_its_own_event_not_the_template() {
+fn v300_utf8_draws_the_slot_list_with_its_own_event_not_the_template() {
     let Some(host) = host_of("mayoroba/Data") else {
         return;
     };

@@ -199,7 +199,7 @@ pub struct FontEngine {
 }
 
 /// How picture text, drawn on the logical layer one bit per pixel, picks its
-/// glyphs (experiments).
+/// glyphs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PictureText {
     /// The font's outlines at the font size, a pixel inked when its coverage
@@ -391,8 +391,7 @@ impl FontEngine {
 
     /// The pixels a line break adds for a spacing of `units` (the message
     /// default or the choice separation) in a window drawn `scale` times
-    /// larger than the frame the text is laid out on ([`LineSpacing::pixels`],
-    /// section 10.1 of).
+    /// larger than the frame the text is laid out on ([`LineSpacing::pixels`]).
     pub fn line_spacing_px(&self, units: i32, scale: i32) -> i32 {
         self.line_spacing.pixels(units, scale)
     }
@@ -435,7 +434,7 @@ impl FontEngine {
     /// `scale` times the logical layer: every glyph pixel a `scale` square,
     /// all the shadows first and then the faces. A shadow is the face's
     /// pixels moved [`Self::shadow_distance`] pixels of `dest` down and right,
-    /// not logical ones (the native a Wolf game message text, `03`).
+    /// not logical ones (the native the UTF-8 3.x game message text, `03`).
     pub fn draw_enlarged(&self, dest: &mut FrameBuffer, glyphs: &[DeferredGlyph], scale: u32) {
         let block = i32::try_from(scale.max(1)).unwrap_or(1);
         let distance = self.shadow_distance();

@@ -197,7 +197,7 @@ impl AssetLoader {
         }
         .with_legacy_windows(target_for(&title).legacy_windows);
         // The tile size is Game.dat's settings byte 0: 16 in the
-        // Sample Game, 32 in a v2.x Wolf game.
+        // Sample Game, 32 in the v2 game.
         // A game without Game.dat keeps the synthetic game's 16.
         let tile_size = game
             .as_ref()
@@ -999,7 +999,8 @@ pub fn load_text_colors(databases: &Databases) -> Vec<Color> {
         .collect()
 }
 
-/// The image of an icon, `BasicData/icon<id>.png` (at least 3 digits), or of an inline image, its path under `Data`; `None` when it does not load, and Game.exe then draws
+/// The image of an icon, `BasicData/icon<id>.png` (at least 3 digits), or of an inline image, its path under `Data`
+/// `None` when it does not load, and Game.exe then draws
 /// nothing.
 pub fn load_inline_image(data: &dyn GameFiles, image: &InlineImage) -> Option<Texture> {
     load_picture_texture(data, &image.file())
@@ -1008,7 +1009,7 @@ pub fn load_inline_image(data: &dyn GameFiles, image: &InlineImage) -> Option<Te
 /// Where a new game starts: the map ID and tile of the system database's
 /// "Starting Position" (type 7 "Position List", row 0), as Game.exe's
 /// new-game setup reads them (map ID to, X and Y
-/// doubled into half tiles, then the map load ). The
+/// doubled into half tiles, then the map load). The
 /// Sample Game starts on map 0 `TitleMap.mps` at (6, 6), where the title
 /// event runs by itself.
 pub fn load_start_position(data: &dyn GameFiles) -> Option<(u32, (i32, i32))> {
@@ -1066,7 +1067,7 @@ mod tests {
         // guards the rows there are; the bound itself is `usize::MAX`.
         let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.targets/mayoroba/Data");
         if !data.join("BasicData").is_dir() {
-            eprintln!("skipped: a Wolf game is not in .targets");
+            eprintln!("skipped: the UTF-8 3.x game is not in .targets");
             return;
         }
         let files = memory_files(&data);
@@ -1125,7 +1126,7 @@ mod tests {
     #[test]
     fn version_209_tilesets_are_aligned_to_32_autotile_slots() {
         // A v2.0x tileset has 15 autotiles, so its base tiles start at slot
-        // 16 (a v2.x Wolf game's last tileset: 24 flags = 16 + 8 tiles); the engine
+        // 16 (the v2 game's last tileset: 24 flags = 16 + 8 tiles); the engine
         // indexes them from 32.
         let tileset = |autotiles: usize, slots: usize| WolfTileSet {
             name: WolfString::default(),

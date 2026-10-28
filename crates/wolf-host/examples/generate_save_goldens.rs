@@ -11,7 +11,7 @@
 //!     [--max-per-map N] [--map ID] [--dry-run] [--force]
 //! ```
 //!
-//! `TARGET` is a reference game (`sample`, `mf`, `v3`, `mayoroba`), a folder of `.targets/`, or the
+//! `TARGET` is a reference game (`sample`, `mf`, `v3`, `v300_utf8`), a folder of `.targets/`, or the
 //! folder of a game (its `Data` folder, `Save/System.sav` and `save_goldens/` are then looked for
 //! inside it). The checkpoints are `<MapStem>_static` (the free tile nearest the map's centre,
 //! facing down), `<MapStem>_<Event>_talk1` (the tile in front of the first event, in the order of
@@ -39,7 +39,7 @@
 //!
 //! A build whose saves the engine does not write natively (a `Game.dat` whose settings are not a
 //! decoded layout) is refused, and a map the engine can only save as its own snapshot (a tileset
-//! short of the auto-tile files its build saves, 31, or 15 for a v2.x Wolf game's layout `0x7D`) is
+//! short of the auto-tile files its build saves, 31, or 15 for the v2 game's layout `0x7D`) is
 //! skipped with its reason. Exits 1 when a checkpoint could not be written or does not read back as
 //! asked.
 

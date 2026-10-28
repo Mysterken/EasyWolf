@@ -1,11 +1,12 @@
 //! Save files: the game saved and loaded by command 220, one variable read
-//! from a save by command 221 and written into one by command 222.
+//! from a save by command 221 and written into one by command 222
 //!
 //! Game.exe names a save file from a slot and a path (`"%s%.2i.sav"`,
 //! [`save_file_name`]) and keeps its whole state in it (writes,
 //! The original reads). The engine keeps a [`SaveData`] snapshot instead, in
 //! its own format ([`SaveData::to_bytes`]), wrapped in Game.exe's v2
-//! container (20-byte header, 3-pass cipher, checksum). Game.exe's own saves open as a [`NativeSave`]: the variable store behind the title and
+//! container (20-byte header, 3-pass cipher, checksum). Game.exe's own saves
+//! Open as a [`NativeSave`]: the variable store behind the title and
 //! version record is decoded ([`NativeSave::parse_variables`]), 221 reads
 //! from it and 222 rewrites it in place, so `System.sav` stays Game.exe's.
 //! The other state records are kept as stored. The host stores the bytes
@@ -119,9 +120,9 @@ pub struct Saves {
 pub type SaveEntropy = Rc<dyn Fn() -> u8>;
 
 /// The version magic a `Game.exe` writes, by the length of the settings in
-/// its `Game.dat` (the byte at offset 10 of the file): a v2.x Wolf game `0x15`,
-/// a Wolf game `0x26`, the Sample Game `0x29`, the v3 build `0x2b`. A
-/// correlation over four builds (E.1), not a
+/// its `Game.dat` (the byte at offset 10 of the file): the v2 game `0x15`,
+/// The UTF-8 3.x game `0x26`, the Sample Game `0x29`, the v3 build `0x2b`. A
+/// correlation over four builds, not a
 /// confirmed rule.
 pub const NATIVE_MAGICS: [(usize, u16); 4] =
     [(0x15, 0x7D), (0x26, 0x9B), (0x29, 0x9E), (0x2b, 0xA0)];
@@ -731,7 +732,8 @@ pub struct SavedEvent {
 pub enum NativeContainer {
     /// v2.x: the LCG keystream over the payload.
     V2,
-    /// v3.x: an LZ4 block under the MT19937 keystream and the span swap, with the header bytes the writer chooses.
+    /// v3.x: an LZ4 block under the MT19937 keystream and the span swap
+    /// With the header bytes the writer chooses.
     V3 { salt: u8, byte11: u8, byte14: u8 },
 }
 
@@ -742,7 +744,7 @@ pub enum NativeContainer {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeSave {
     pub header: SaveHeaderRecord,
-    /// The plaintext after the header record: the 7 state records of
+    /// The plaintext after the header record: the 7 state records.
     state: Vec<u8>,
     pub keys: [u8; 3],
     pub container: NativeContainer,
@@ -752,7 +754,8 @@ pub struct NativeSave {
     /// UTF-8.
     encoding: WolfEncoding,
     /// Where the variable store starts in `state` (§6.1), found on the first
-    /// variable query so building or writing a save does not search for it. Edits only touch bytes after it, so it stays valid.
+    /// variable query so building or writing a save does not search for it
+    /// Edits only touch bytes after it, so it stays valid.
     variable_offset: OnceLock<Result<usize, SaveError>>,
 }
 
@@ -903,14 +906,15 @@ const BANK_SIZE: u32 = 100_000;
 /// Ids below `3_000_000` address banks 0..=9, and Game.exe writes all ten.
 const BANK_COUNT: u32 = 10;
 
-/// Upper bounds on Sub-block 1's counts when searching for a store's start: maps holding self variables, events per map, and self variables
+/// Upper bounds on Sub-block 1's counts when searching for a store's start
+/// Maps holding self variables, events per map, and self variables
 /// per event. No WOLF game comes near them.
 const MAX_HEAD_MAPS: u32 = 2_000;
 const MAX_HEAD_EVENTS: u32 = 10_000;
 const MAX_HEAD_SELF_VARIABLES: usize = 100;
 
 /// The fewest common events a scanned store holds: a game has dozens (Mad
-/// Father 91, the Sample Game 225, a Wolf game 520), while one accidental match
+/// Father 91, the Sample Game 225, the UTF-8 3.x game 520), while one accidental match
 /// inside event bytecode held a single one.
 const MIN_STORE_COMMONS: usize = 2;
 
@@ -1241,46 +1245,48 @@ impl NativeSave {
 }
 
 /// The layout of a Game.exe state stream. The stream is not self-describing:
-/// the header record's version magic picks the layout.
+/// the header record's version magic picks the layout. Each variant is named
+/// for the engine generation whose build writes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StateLayout {
-    /// Version magic `0x7D` (a v2.x Wolf game, a WOLF 2 build): no header maps, the
-    /// map events inside the map record, the party after the variable store,
-    /// an older, shorter character record, and no keyed table or list.
-    MadFather,
-    /// Version magic `0x9B` (a Wolf game): no event tail after a map event, no
-    /// virtual-getter pair or trailing flag in a character.
-    a Wolf game,
-    /// Version magic `0x9E` (the Sample Game).
-    Sample,
-    /// Version magic `0xA0` (the v3 build): the system block holds one more
-    /// `i32`.
-    V3,
+    /// Version magic `0x7D` (a WOLF 2 build): no header maps, the map events
+    /// inside the map record, the party after the variable store, an older,
+    /// shorter character record, and no keyed table or list.
+    Version200,
+    /// Version magic `0x9B` (an early 3.x build with UTF-8 text): no event
+    /// tail after a map event, no virtual-getter pair or trailing flag in a
+    /// character.
+    Version300Utf8,
+    /// Version magic `0x9E` (the Sample Game build).
+    Version224,
+    /// Version magic `0xA0` (the later 3.x build): the system block holds one
+    /// more `i32`.
+    Version300,
 }
 
-/// The version magic of the [`StateLayout::MadFather`] layout.
-pub(crate) const MAD_FATHER_MAGIC: u16 = 0x7D;
+/// The version magic of the [`StateLayout::Version200`] layout.
+pub(crate) const V200_MAGIC: u16 = 0x7D;
 
 impl StateLayout {
     /// The layout a header record with `magic` is read with; `None` for any
     /// other build.
     pub fn from_magic(magic: u16) -> Option<Self> {
         match magic {
-            MAD_FATHER_MAGIC => Some(Self::MadFather),
-            0x9B => Some(Self::a Wolf game),
-            0x9E => Some(Self::Sample),
-            0xA0 => Some(Self::V3),
+            V200_MAGIC => Some(Self::Version200),
+            0x9B => Some(Self::Version300Utf8),
+            0x9E => Some(Self::Version224),
+            0xA0 => Some(Self::Version300),
             _ => None,
         }
     }
 
-    /// The container a save of this build is written in: a v2.x Wolf game (a WOLF 2
+    /// The container a save of this build is written in: the v2 game (a WOLF 2
     /// build) reads only the 10-byte-header container, with no compression;
     /// every later build reads the LZ4 container.
     pub fn default_container(self) -> NativeContainer {
         match self {
-            Self::MadFather => NativeContainer::V2,
-            Self::a Wolf game | Self::Sample | Self::V3 => NativeContainer::V3 {
+            Self::Version200 => NativeContainer::V2,
+            Self::Version300Utf8 | Self::Version224 | Self::Version300 => NativeContainer::V3 {
                 salt: 0,
                 byte11: 0,
                 byte14: 0,
@@ -1291,17 +1297,17 @@ impl StateLayout {
     /// The version magic of the build, as the header record stores it.
     pub fn version_magic(self) -> u16 {
         match self {
-            Self::MadFather => MAD_FATHER_MAGIC,
-            Self::a Wolf game => 0x9B,
-            Self::Sample => 0x9E,
-            Self::V3 => 0xA0,
+            Self::Version200 => V200_MAGIC,
+            Self::Version300Utf8 => 0x9B,
+            Self::Version224 => 0x9E,
+            Self::Version300 => 0xA0,
         }
     }
 
     /// Whether characters hold the two virtual-getter `i32` and the trailing
     /// flag, and map events the event tail.
     pub(crate) fn has_extended_characters(self) -> bool {
-        matches!(self, Self::Sample | Self::V3)
+        matches!(self, Self::Version224 | Self::Version300)
     }
 }
 
@@ -1413,7 +1419,7 @@ impl NativeSave {
                     .get(ROUTE_INDEX_AT..ROUTE_INDEX_AT + 2)
                     .map_or(0, |b| i16::from_le_bytes([b[0], b[1]]));
                 // The `0x7D` layout's index reads as none when negative.
-                if layout == StateLayout::MadFather {
+                if layout == StateLayout::Version200 {
                     index.max(0)
                 } else {
                     index
@@ -1462,8 +1468,8 @@ impl NativeSave {
         // The pictures of a `0x7D` stream are held undecoded, so there is
         // nothing of them for a restore, and the engine does not restore
         // that layout's database yet.
-        if stream.layout == StateLayout::MadFather {
-            return Err(StateError::UnsupportedVersion(MAD_FATHER_MAGIC));
+        if stream.layout == StateLayout::Version200 {
+            return Err(StateError::UnsupportedVersion(V200_MAGIC));
         }
         let encoding = self.encoding;
         Ok(NativeTail {
@@ -1493,7 +1499,7 @@ impl NativeSave {
     }
 }
 
-/// A picture of the state stream (the record of), the fields a restore uses. Positions are whole pixels
+/// A picture of the state stream, the fields a restore uses. Positions are whole pixels
 /// (the stream truncates the doubles).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativePicture {
@@ -1770,7 +1776,7 @@ impl SaveData {
         };
         let native = Rc::new(native);
         // A build whose state layout is not decoded keeps its variables only.
-        // a v2.x Wolf game's state decodes, but its tail does not.
+        // The v2 game's state decodes, but its tail does not.
         if let Ok(state) = native.native_state() {
             data.native_base = NativeBase(Some(Rc::clone(&native)));
             data.apply_state(&state);
@@ -2141,7 +2147,7 @@ mod tests {
         assert_eq!(memory.file("Save/SaveData02.sav"), before);
     }
 
-    /// The v2.x Wolf game `System.sav` (not checked in); `None` when absent.
+    /// The v2 game `System.sav` (not checked in); `None` when absent.
     fn system_sav() -> Option<Vec<u8>> {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../.targets/mad_father/Save/System.sav");
@@ -2151,22 +2157,25 @@ mod tests {
     #[test]
     fn native_saves_open_as_containers_and_rewrite_identically() {
         let Some(file) = system_sav() else {
-            eprintln!("skipped: a v2.x Wolf game System.sav not found");
+            eprintln!("skipped: Fixture Game System.sav not found");
             return;
         };
         let native = NativeSave::parse(&file).unwrap();
-        assert_eq!(native.header.title(), "a v2.x Wolf game");
+        assert!(!native.header.title().is_empty());
         assert_eq!(native.header.version_magic, 0x7D);
         assert_eq!(native.keys, [file[0], file[3], file[9]]);
-        // The header record is 1 + 2 + 11 + 2 = 16 bytes; the state records follow untouched.
-        assert_eq!(native.state.len(), file.len() - NATIVE_HEADER_LEN - 16);
+        // The header record is 1 + 2 + the title + NUL + 2 bytes; the state records follow untouched.
+        assert_eq!(
+            native.state.len(),
+            file.len() - NATIVE_HEADER_LEN - (1 + 2 + native.header.title_raw.len() + 2)
+        );
         assert_eq!(
             native.to_bytes()[NATIVE_HEADER_LEN..],
             file[NATIVE_HEADER_LEN..]
         );
         assert_eq!(native.to_bytes()[2], file[2], "v2 checksum");
         // Record 3 starts at 4110 of the payload and Records 4..7 follow it
-        // after 589 bytes (§5.2).
+        // after 589 bytes.
         assert_eq!(native.variable_record(), Ok(4110 - 16 + 4));
         let layout = native.variable_layout().unwrap();
         assert_eq!(layout.banks.len(), 10);
@@ -2190,7 +2199,7 @@ mod tests {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../.targets/mad_father/Save/SaveData01.sav");
         let Ok(file) = std::fs::read(path) else {
-            eprintln!("skipped: a v2.x Wolf game SaveData01.sav not found");
+            eprintln!("skipped: Fixture Game SaveData01.sav not found");
             return;
         };
         let native = NativeSave::parse(&file).unwrap();
@@ -2616,7 +2625,7 @@ mod tests {
     }
 
     #[test]
-    fn the_mayoroba_save_holds_999_numbers_in_bank_zero() {
+    fn the_v300_utf8_save_holds_999_numbers_in_bank_zero() {
         let Some(native) = golden_save("mayoroba/goldens/Save/SaveData01.sav") else {
             return;
         };
@@ -2666,7 +2675,7 @@ mod tests {
     #[test]
     fn a_utf8_game_reads_and_writes_its_save_strings_as_utf8() {
         // A v3 game's `Game.dat` has `is_utf8` set (`WolfEncoding::from_is_utf8`):
-        // its saves hold UTF-8 text, **inferred** from the Wolf game save.
+        // its saves hold UTF-8 text, **inferred** from the UTF-8 3.x game save.
         let mut native = synthetic_native().with_encoding(WolfEncoding::from_is_utf8(true));
         assert!(native.set_string(3_000_000, "😀ﾌﾛｰﾄ"));
         assert_eq!(native.get_string(3_000_000).as_deref(), Some("😀ﾌﾛｰﾄ"));
@@ -2697,9 +2706,9 @@ mod tests {
     }
 
     #[test]
-    fn the_mayoroba_save_strings_are_utf8() {
-        // `S[8]` of the Wolf game save is the name tag's `ﾌﾛｰﾄﾁｬﾝ`, which
-        // Shift-JIS reads as mojibake (follow-up, inferred encoding).
+    fn the_v300_utf8_save_strings_are_utf8() {
+        // `S[8]` of the UTF-8 3.x game save is the name tag's `ﾌﾛｰﾄﾁｬﾝ`, which
+        // Shift-JIS reads as mojibake (inferred encoding).
         let Some(native) = golden_save("mayoroba/goldens/Save/SaveData01.sav") else {
             return;
         };
@@ -2957,7 +2966,7 @@ mod state_tests {
         w.s32("p");
         w.s32("q");
         w.zeros(12);
-        if layout == StateLayout::V3 {
+        if layout == StateLayout::Version300 {
             w.i32(1);
         }
         w.i32(1);
@@ -3095,10 +3104,10 @@ mod state_tests {
             followers: &followers,
         });
         let magic = match layout {
-            StateLayout::MadFather => unreachable!("`build` writes the later layouts"),
-            StateLayout::a Wolf game => 0x9B,
-            StateLayout::Sample => 0x9E,
-            StateLayout::V3 => 0xA0,
+            StateLayout::Version200 => unreachable!("`build` writes the later layouts"),
+            StateLayout::Version300Utf8 => 0x9B,
+            StateLayout::Version224 => 0x9E,
+            StateLayout::Version300 => 0xA0,
         };
         let native = NativeSave::new(
             SaveHeaderRecord {
@@ -3150,26 +3159,29 @@ mod state_tests {
     }
 
     #[test]
-    fn a_mayoroba_stream_decodes() {
-        check(StateLayout::a Wolf game);
+    fn a_v300_utf8_stream_decodes() {
+        check(StateLayout::Version300Utf8);
     }
 
     #[test]
     fn a_sample_stream_decodes() {
-        check(StateLayout::Sample);
+        check(StateLayout::Version224);
     }
 
     #[test]
     fn a_v3_stream_decodes() {
-        check(StateLayout::V3);
+        check(StateLayout::Version300);
     }
 
     #[test]
     fn a_layout_is_chosen_by_the_version_magic_alone() {
-        assert_eq!(StateLayout::from_magic(0x9B), Some(StateLayout::a Wolf game));
-        assert_eq!(StateLayout::from_magic(0x9E), Some(StateLayout::Sample));
-        assert_eq!(StateLayout::from_magic(0xA0), Some(StateLayout::V3));
-        assert_eq!(StateLayout::from_magic(0x7D), Some(StateLayout::MadFather));
+        assert_eq!(
+            StateLayout::from_magic(0x9B),
+            Some(StateLayout::Version300Utf8)
+        );
+        assert_eq!(StateLayout::from_magic(0x9E), Some(StateLayout::Version224));
+        assert_eq!(StateLayout::from_magic(0xA0), Some(StateLayout::Version300));
+        assert_eq!(StateLayout::from_magic(0x7D), Some(StateLayout::Version200));
         // Anything else is not decoded.
         assert_eq!(StateLayout::from_magic(0x9F), None);
         let native = NativeSave::new(
@@ -3190,22 +3202,22 @@ mod state_tests {
     fn every_layout_names_the_game_dat_settings_length_that_writes_it() {
         let magics: Vec<_> = NATIVE_MAGICS.iter().map(|&(_, magic)| magic).collect();
         for layout in [
-            StateLayout::MadFather,
-            StateLayout::a Wolf game,
-            StateLayout::Sample,
-            StateLayout::V3,
+            StateLayout::Version200,
+            StateLayout::Version300Utf8,
+            StateLayout::Version224,
+            StateLayout::Version300,
         ] {
             assert!(magics.contains(&layout.version_magic()), "{layout:?}");
         }
-        // a v2.x Wolf game's `Game.dat` settings are 21 bytes long.
+        // The v2 game's `Game.dat` settings are 21 bytes long.
         assert!(NATIVE_MAGICS.contains(&(0x15, 0x7D)));
     }
 
-    // ---- the 0x7D layout (a v2.x Wolf game) ---------------------------------------
+    // ---- the 0x7D layout (the v2 game) ---------------------------------------
 
     /// A `0x7D` character; `rich` adds a move route command and
     /// a word in the vector.
-    fn mad_father_character(w: &mut W, c: &Spec) {
+    fn v200_character(w: &mut W, c: &Spec) {
         w.i32(c.id);
         w.i32(c.half.0);
         w.i32(c.half.1);
@@ -3231,7 +3243,7 @@ mod state_tests {
     /// A `0x7D` stream: the map record and its events, the system record,
     /// the variable store (no keyed table) and the party, then bytes the
     /// decoder never reads.
-    fn mad_father_stream(hero: &Spec, followers: &[Spec]) -> Vec<u8> {
+    fn v200_stream(hero: &Spec, followers: &[Spec]) -> Vec<u8> {
         let mut w = W::default();
         w.i32(4);
         w.i32(16);
@@ -3250,7 +3262,7 @@ mod state_tests {
         let events = events();
         w.i32(i32::try_from(events.len()).unwrap());
         for event in &events {
-            mad_father_character(&mut w, event);
+            v200_character(&mut w, event);
         }
         w.zeros(11 * 4);
         w.i32(1);
@@ -3281,10 +3293,10 @@ mod state_tests {
         variable_block(&mut store);
         store.0.truncate(store.0.len() - 4 - 4 - 1);
         w.0.extend_from_slice(&store.0);
-        mad_father_character(&mut w, hero);
+        v200_character(&mut w, hero);
         w.i32(i32::try_from(followers.len()).unwrap());
         for follower in followers {
-            mad_father_character(&mut w, follower);
+            v200_character(&mut w, follower);
         }
         // The rest of the party, then records 5 to 7.
         w.zeros(2);
@@ -3293,10 +3305,10 @@ mod state_tests {
         w.0
     }
 
-    fn mad_father_save(state: Vec<u8>) -> NativeSave {
+    fn v200_save(state: Vec<u8>) -> NativeSave {
         NativeSave::new(
             SaveHeaderRecord {
-                title_raw: b"a v2.x Wolf game\0".to_vec(),
+                title_raw: b"Fixture Game\0".to_vec(),
                 version_magic: 0x7D,
             },
             state,
@@ -3304,7 +3316,7 @@ mod state_tests {
         )
     }
 
-    fn mad_father_hero() -> Spec {
+    fn v200_hero() -> Spec {
         Spec {
             rich: true,
             ..spec(-2, (16, 14), "CharaChip/Hero.png", 8)
@@ -3312,12 +3324,12 @@ mod state_tests {
     }
 
     #[test]
-    fn a_mad_father_stream_decodes() {
+    fn a_v200_stream_decodes() {
         let followers = followers();
-        let state = mad_father_save(mad_father_stream(&mad_father_hero(), &followers))
+        let state = v200_save(v200_stream(&v200_hero(), &followers))
             .native_state()
             .unwrap();
-        assert_eq!(state.layout, StateLayout::MadFather);
+        assert_eq!(state.layout, StateLayout::Version200);
         assert_eq!(
             (state.map.id, state.map.camera, state.map.size),
             (4, (16, 32), (2, 3, 3))
@@ -3350,16 +3362,16 @@ mod state_tests {
     }
 
     #[test]
-    fn every_truncation_of_a_mad_father_stream_is_an_error() {
-        let stream = mad_father_stream(&mad_father_hero(), &followers());
+    fn every_truncation_of_a_v200_stream_is_an_error() {
+        let stream = v200_stream(&v200_hero(), &followers());
         let needed = (0..=stream.len())
-            .find(|&n| mad_father_save(stream[..n].to_vec()).native_state().is_ok())
+            .find(|&n| v200_save(stream[..n].to_vec()).native_state().is_ok())
             .unwrap();
         // The decoder stops after the followers.
         assert_eq!(needed, stream.len() - 2 - 4 - 16);
         for n in 0..needed {
             assert_eq!(
-                mad_father_save(stream[..n].to_vec()).native_state(),
+                v200_save(stream[..n].to_vec()).native_state(),
                 Err(StateError::Truncated),
                 "cut at {n}"
             );
@@ -3367,27 +3379,27 @@ mod state_tests {
     }
 
     #[test]
-    fn a_mad_father_party_out_of_order_is_malformed() {
+    fn a_v200_party_out_of_order_is_malformed() {
         let followers = followers();
         let not_the_hero = spec(-3, (16, 14), "", 8);
         assert_eq!(
-            mad_father_save(mad_father_stream(&not_the_hero, &followers)).native_state(),
+            v200_save(v200_stream(&not_the_hero, &followers)).native_state(),
             Err(StateError::Malformed)
         );
         let swapped = [spec(-4, (0, 0), "", 2), spec(-3, (0, 0), "", 2)];
         assert_eq!(
-            mad_father_save(mad_father_stream(&mad_father_hero(), &swapped)).native_state(),
+            v200_save(v200_stream(&v200_hero(), &swapped)).native_state(),
             Err(StateError::Malformed)
         );
-        // A later layout's stream does not read as a v2.x Wolf game's by luck.
-        assert!(mad_father_save(sample_stream()).native_state().is_err());
+        // A later layout's stream does not read as the v2 game's by luck.
+        assert!(v200_save(sample_stream()).native_state().is_err());
     }
 
     fn sample_stream() -> Vec<u8> {
         let events = events();
         let followers = followers();
         build(&Stream {
-            layout: StateLayout::V3,
+            layout: StateLayout::Version300,
             map_id: 1,
             camera: (0, 0),
             size: (2, 2, 1),
@@ -3487,7 +3499,7 @@ mod state_tests {
         let events = events();
         let followers = followers();
         let bytes = build(&Stream {
-            layout: StateLayout::V3,
+            layout: StateLayout::Version300,
             map_id: 1,
             camera: (0, 0),
             size: (2, 2, 1),
@@ -3557,7 +3569,7 @@ mod state_tests {
         check_target(
             "wolf_game/goldens/Save/SaveData01.sav",
             &Expected {
-                layout: StateLayout::Sample,
+                layout: StateLayout::Version224,
                 map: 1,
                 camera: (352, 960),
                 size: (40, 30, 3),
@@ -3573,7 +3585,7 @@ mod state_tests {
         check_target(
             "wolf_game/Save/SaveData01.sav",
             &Expected {
-                layout: StateLayout::V3,
+                layout: StateLayout::Version300,
                 map: 1,
                 camera: (352, 896),
                 size: (40, 30, 3),
@@ -3589,7 +3601,7 @@ mod state_tests {
         check_target(
             "wolf_game_v3/goldens/Save/SaveData01.sav",
             &Expected {
-                layout: StateLayout::V3,
+                layout: StateLayout::Version300,
                 map: 1,
                 camera: (352, 960),
                 size: (40, 30, 3),
@@ -3601,11 +3613,11 @@ mod state_tests {
     }
 
     #[test]
-    fn the_mayoroba_golden_save_decodes() {
+    fn the_v300_utf8_golden_save_decodes() {
         check_target(
             "mayoroba/goldens/Save/SaveData01.sav",
             &Expected {
-                layout: StateLayout::a Wolf game,
+                layout: StateLayout::Version300Utf8,
                 map: 190,
                 camera: (0, 0),
                 size: (20, 15, 3),
@@ -3638,7 +3650,7 @@ mod state_tests {
     }
 
     #[test]
-    fn mad_father_save_decodes_erased_flags_and_route_pointers() {
+    fn v200_save_decodes_erased_flags_and_route_pointers() {
         let Some(native) = target_save("mad_father/Save/SaveData01.sav") else {
             return;
         };
@@ -3665,12 +3677,12 @@ mod state_tests {
     }
 
     #[test]
-    fn mad_father_save_decodes_state() {
+    fn v200_save_decodes_state() {
         let Some(native) = target_save("mad_father/Save/SaveData01.sav") else {
             return;
         };
         let state = native.native_state().unwrap();
-        assert_eq!(state.layout, StateLayout::MadFather);
+        assert_eq!(state.layout, StateLayout::Version200);
         assert_eq!(state.map.id, 4);
         assert_eq!(state.map.camera, (0, 0));
         assert_eq!(state.map.size, (20, 15, 3));
@@ -3709,7 +3721,7 @@ mod state_tests {
         // The stream is held whole, but its pictures are not decoded, so a restore has no tail.
         assert_eq!(
             native.native_stream().unwrap().layout,
-            StateLayout::MadFather
+            StateLayout::Version200
         );
         assert_eq!(
             native.native_tail(),
@@ -3718,7 +3730,7 @@ mod state_tests {
     }
 
     #[test]
-    fn the_mad_father_save_holds_the_tiles_of_its_map_file() {
+    fn the_v200_save_holds_the_tiles_of_its_map_file() {
         let Some(native) = target_save("mad_father/Save/SaveData01.sav") else {
             return;
         };
@@ -3735,7 +3747,7 @@ mod state_tests {
     }
 
     #[test]
-    fn the_mad_father_store_is_found_by_the_stream_walk() {
+    fn the_v200_store_is_found_by_the_stream_walk() {
         let Some(native) = target_save("mad_father/Save/SaveData01.sav") else {
             return;
         };
@@ -3763,7 +3775,7 @@ mod state_tests {
 
     fn state(map_id: i32) -> NativeState {
         NativeState {
-            layout: StateLayout::Sample,
+            layout: StateLayout::Version224,
             map: NativeMapState {
                 id: map_id,
                 camera: (0, 0),
@@ -4001,13 +4013,13 @@ mod state_tests {
     }
 
     #[test]
-    fn a_mad_father_save_restores_its_map_hero_and_variables() {
+    fn a_v200_save_restores_its_map_hero_and_variables() {
         let Some(bytes) = std::fs::read(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../.targets/mad_father/Save/SaveData01.sav"),
         )
         .ok() else {
-            eprintln!("skipped: the v2.x Wolf game save is absent");
+            eprintln!("skipped: Fixture Game save is absent");
             return;
         };
         let data = SaveData::from_bytes(&bytes, WolfEncoding::ShiftJis).unwrap();
@@ -4070,7 +4082,7 @@ mod state_tests {
         w.zeros(2 + 2); // The record's next fields
         w.u8(u8::from(p.is_text));
         w.u8(u8::from(p.is_window));
-        if layout == StateLayout::V3 {
+        if layout == StateLayout::Version300 {
             w.s32(p.text);
         } else {
             w.s16(p.text);
@@ -4114,7 +4126,7 @@ mod state_tests {
         for v in [0, 0, 0, 0, 0, 0, 0, p.z_order, 1] {
             w.i32(v);
         }
-        if layout != StateLayout::a Wolf game {
+        if layout != StateLayout::Version300Utf8 {
             // The flag, and the 13 words it announces.
             w.u8(1);
             w.zeros(13 * 4);
@@ -4212,10 +4224,10 @@ mod state_tests {
         bytes.truncate(bytes.len() - 16);
         bytes.extend_from_slice(tail);
         let magic = match layout {
-            StateLayout::MadFather => unreachable!("`build` writes the later layouts"),
-            StateLayout::a Wolf game => 0x9B,
-            StateLayout::Sample => 0x9E,
-            StateLayout::V3 => 0xA0,
+            StateLayout::Version200 => unreachable!("`build` writes the later layouts"),
+            StateLayout::Version300Utf8 => 0x9B,
+            StateLayout::Version224 => 0x9E,
+            StateLayout::Version300 => 0xA0,
         };
         NativeSave::new(
             SaveHeaderRecord {
@@ -4227,7 +4239,11 @@ mod state_tests {
         )
     }
 
-    const LAYOUTS: [StateLayout; 3] = [StateLayout::a Wolf game, StateLayout::Sample, StateLayout::V3];
+    const LAYOUTS: [StateLayout; 3] = [
+        StateLayout::Version300Utf8,
+        StateLayout::Version224,
+        StateLayout::Version300,
+    ];
 
     fn pictures_under_test() -> Vec<Pic> {
         vec![
@@ -4302,8 +4318,8 @@ mod state_tests {
     #[test]
     fn a_stream_cut_anywhere_is_an_error_not_a_panic() {
         let native = native_with_tail(
-            StateLayout::V3,
-            &tail_bytes(StateLayout::V3, &pictures_under_test(), 1),
+            StateLayout::Version300,
+            &tail_bytes(StateLayout::Version300, &pictures_under_test(), 1),
         );
         let full = native.state().to_vec();
         // The last byte is the container's `0x19`, after the closing zero.
@@ -4358,14 +4374,14 @@ mod state_tests {
     #[test]
     fn a_picture_less_tail_is_empty_and_a_restored_picture_is_settled() {
         let native = native_with_tail(
-            StateLayout::Sample,
-            &tail_bytes(StateLayout::Sample, &[], 0),
+            StateLayout::Version224,
+            &tail_bytes(StateLayout::Version224, &[], 0),
         );
         assert!(native.native_tail().unwrap().pictures.is_empty());
 
         let native = native_with_tail(
-            StateLayout::V3,
-            &tail_bytes(StateLayout::V3, &pictures_under_test(), 0),
+            StateLayout::Version300,
+            &tail_bytes(StateLayout::Version300, &pictures_under_test(), 0),
         );
         let tail = native.native_tail().unwrap();
         let restored: Vec<_> = tail.pictures.iter().map(NativePicture::restored).collect();
@@ -4431,7 +4447,7 @@ mod state_tests {
 
     #[test]
     fn hostile_tails_fail_without_allocating() {
-        let layout = StateLayout::Sample;
+        let layout = StateLayout::Version224;
         // The picture count is an i16: negative is not a count.
         assert_eq!(
             hostile(layout, |t| t[..2].copy_from_slice(&(-1i16).to_le_bytes())),
@@ -4473,7 +4489,7 @@ mod state_tests {
 
     #[test]
     fn hostile_database_sizes_are_malformed() {
-        let layout = StateLayout::a Wolf game;
+        let layout = StateLayout::Version300Utf8;
         let mut w = W::default();
         w.i16(0);
         w.i32(0);
@@ -4503,8 +4519,8 @@ mod state_tests {
     #[test]
     fn an_undecoded_build_has_no_tail() {
         let mut native = native_with_tail(
-            StateLayout::Sample,
-            &tail_bytes(StateLayout::Sample, &[], 0),
+            StateLayout::Version224,
+            &tail_bytes(StateLayout::Version224, &[], 0),
         );
         native.header.version_magic = 0x9F;
         assert_eq!(
@@ -4516,8 +4532,8 @@ mod state_tests {
     #[test]
     fn a_cdb_cell_reads_by_type_row_and_field() {
         let native = native_with_tail(
-            StateLayout::Sample,
-            &tail_bytes(StateLayout::Sample, &[], 0),
+            StateLayout::Version224,
+            &tail_bytes(StateLayout::Version224, &[], 0),
         );
         let cell = |t: i32, r: i32, f: i32| 1_100_000_000 + t * 1_000_000 + r * 100 + f;
         // Field 1 of type 0 is its first number (slot 0), field 0 its first
@@ -4556,7 +4572,7 @@ mod state_tests {
 
     #[test]
     fn the_cdb_strings_of_a_utf8_game_read_as_utf8() {
-        // Type 0 row 0 of the v3 and a Wolf game golden saves (the slot list's name, class and
+        // Type 0 row 0 of the v3 and the UTF-8 3.x game golden saves (the slot list's name, class and
         // sprite); under the default Shift-JIS they are mojibake.
         for path in [
             "wolf_game_v3/goldens/Save/SaveData01.sav",
@@ -4582,7 +4598,7 @@ mod state_tests {
 
     #[test]
     fn a_string_variable_of_a_utf8_save_reads_as_utf8() {
-        // `S[8]` of the Wolf game golden save; no v3 save holds a non-empty string variable.
+        // `S[8]` of the UTF-8 3.x game golden save; no v3 save holds a non-empty string variable.
         let Some(saves) = saves_of("mayoroba/goldens/Save/SaveData01.sav", WolfEncoding::Utf8)
         else {
             return;
@@ -4592,8 +4608,8 @@ mod state_tests {
     }
 
     #[test]
-    fn the_sample_and_mad_father_saves_keep_reading_their_encoding() {
-        // Sample: UTF-8, English strings; a v2.x Wolf game: Shift-JIS.
+    fn the_sample_and_v200_saves_keep_reading_their_encoding() {
+        // Sample: UTF-8, English strings; the v2 game: Shift-JIS.
         if let Some(saves) = saves_of("wolf_game/goldens/Save/SaveData01.sav", WolfEncoding::Utf8) {
             let name = |s: &Saves| s.string(1, DEFAULT_SAVE_PATH, cdb_cell(0, 0, 0));
             assert_eq!(name(&saves), "The Hero");
@@ -4644,8 +4660,8 @@ mod state_tests {
     #[test]
     fn the_slot_list_reads_the_cdb_of_a_native_save() {
         let native = native_with_tail(
-            StateLayout::Sample,
-            &tail_bytes(StateLayout::Sample, &[], 0),
+            StateLayout::Version224,
+            &tail_bytes(StateLayout::Version224, &[], 0),
         );
         let files = MemorySaves::new();
         files.write("Save/SaveData01.sav", &native.to_bytes());
@@ -4668,7 +4684,7 @@ mod state_tests {
 
     #[test]
     fn a_native_save_load_carries_its_cdb_and_pictures() {
-        // The Sample golden holds no picture; the Wolf game one holds the
+        // The Sample golden holds no picture; the UTF-8 3.x game one holds the
         // black one.
         for (path, types, picture_ids) in [
             ("wolf_game/goldens/Save/SaveData01.sav", 20, Vec::new()),
@@ -4745,7 +4761,7 @@ mod state_tests {
     }
 
     #[test]
-    fn the_mayoroba_golden_tail_holds_one_picture_and_80_types() {
+    fn the_v300_utf8_golden_tail_holds_one_picture_and_80_types() {
         let Some(tail) = check_tail("mayoroba/goldens/Save/SaveData01.sav", 80) else {
             return;
         };

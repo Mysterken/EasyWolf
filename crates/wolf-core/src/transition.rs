@@ -1,4 +1,5 @@
-//! Screen transitions: the settings of command 160 "Set Transition" and the transition commands 161 "Prepare Transition (Stop
+//! Screen transitions: the settings of command 160 "Set Transition"
+//! And the transition commands 161 "Prepare Transition (Stop
 //! Screen)" and 162 "Execute Transition".
 //!
 //! Command 160 does not change the screen: it sets how later transitions
@@ -64,7 +65,7 @@ impl Transition {
 /// Lowest value Game.exe's transition countdowns reach.
 const COUNTDOWN_FLOOR: i32 = -10;
 
-/// The screen transition under way (Game.exe's transition object ).
+/// The screen transition under way (Game.exe's transition object).
 ///
 /// - 161: unless a transition is drawing, the
 ///   screen freezes (= 1`) and the host keeps the frame it
@@ -320,7 +321,7 @@ mod tests {
     #[test]
     fn the_countdown_drops_by_the_frame_step() {
         // both the frames left and the frame drawn
-        // fall . 8 frames at a step of 2 are 4 ticks.
+        // fall. 8 frames at a step of 2 are 4 ticks.
         let settings = Transition {
             image: None,
             frames: 8,

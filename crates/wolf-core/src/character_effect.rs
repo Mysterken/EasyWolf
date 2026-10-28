@@ -71,7 +71,7 @@ pub enum CharacterEffect {
 }
 
 /// A setting command 290 changes on a character (types 7..=16 through the
-/// jump table ). Types 8 and 10..=14 read `int_args[4]`
+/// jump table). Types 8 and 10..=14 read `int_args[4]`
 /// as it is (not as a reference), clamped to `0..=1`; the others resolve
 /// their arguments.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -407,7 +407,7 @@ mod tests {
 
     #[test]
     fn a_rearmed_blink_a_draws_at_phase_one() {
-        // a Wolf game map 151 event 4 "hero shade": `290 [33, 5, -2, 0, -40, -40,
+        // The UTF-8 3.x game map 151 event 4 "hero shade": `290 [33, 5, -2, 0, -40, -40,
         // -35]` runs in a parallel event every frame, the setter resets the
         // phase to 0, the hero's step makes it 1 and the draw follows.
         let mut effects = CharacterEffects::default();

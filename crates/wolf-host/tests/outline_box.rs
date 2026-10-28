@@ -2,7 +2,7 @@
 //! at draw multiplier 2: box (182, 38), 96 x 96, in window pixels. Game.exe draws it one pixel
 //! thick, not two; the engine draws the same (`wolf_render` test
 //! `a_square_outline_is_one_pixel_thick_at_every_scale`). No other golden shows an outline box
-//! (a v2.x Wolf game and a Wolf game hold `FRAME` squares in common events that no checkpoint shows).
+//! (the v2 game and the UTF-8 3.x game hold `FRAME` squares in common events that no checkpoint shows).
 //! Skipped without `.targets/`.
 
 use std::path::PathBuf;

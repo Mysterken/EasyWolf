@@ -774,7 +774,7 @@ impl EngineHost {
     }
 
     /// Commands 130 and 162: the frozen frame fades out over
-    /// the framebuffer, evenly or through command 160's rule image.
+    /// the framebuffer, evenly or through command 160's rule image
     fn draw_transition(&mut self) {
         let (Some(overlay), Some(frozen)) = (
             self.events.world.screen_transition.overlay(),
@@ -2141,7 +2141,7 @@ mod tests {
 
     #[test]
     fn map_chip_overwrites_reach_the_map_and_reconnect_autotiles() {
-        // command 242 queues rectangles; the host writes them into
+        // Command 242 queues rectangles; the host writes them into
         // its map, where collision and drawing read them.
         use wolf_core::map_edit::ChipOverwrite;
         let mut host = EngineHost::new(AssetLoader::load_from(None));
@@ -2403,7 +2403,7 @@ mod tests {
 
     #[test]
     fn a_transfer_to_the_same_map_recentres_the_camera_on_the_hero() {
-        // a Wolf game map 187's `130 [-1, 37, 19, -1, 1]`: hero half
+        // The UTF-8 3.x game map 187's `130 [-1, 37, 19, -1, 1]`: hero half
         // tile (37, 19) on the 320 x 240 screen puts the camera at (144, 40).
         let mut host = host_with_a_parallel_event();
         host.transfer_to(7, HalfPoint { x: 37, y: 19 }).unwrap();
@@ -2432,7 +2432,7 @@ mod tests {
 
     #[test]
     fn returning_to_the_title_restarts_the_game_state() {
-        //(command 174): variables, pictures, the party and the
+        // Command 174: variables, pictures, the party and the
         // screen are reset, the hero goes back to the start; the system
         // variables stay.
         let mut host = EngineHost::new(AssetLoader::load_from(None));

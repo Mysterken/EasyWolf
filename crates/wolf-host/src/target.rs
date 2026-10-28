@@ -2,7 +2,8 @@
 //! Behaviour that differs by game and that the game's files do not say.
 //!
 //! Game.exe reads some choices from runtime cells that no `Game.dat` byte
-//! gives: a Wolf game's settings byte 35 is 1 in the file and 0 at runtime, and what writes the cell is not confirmed, so the games measured
+//! gives: the UTF-8 3.x game's settings byte 35 is 1 in the file and 0 at runtime
+//! And what writes the cell is not confirmed, so the games measured
 //! are listed here, one flag each.
 
 /// What a game's executable does that its `Game.dat` does not say.
@@ -17,7 +18,7 @@ pub struct Target {
     pub legacy_windows: bool,
 }
 
-/// The screen branch: the Sample Game, its v3 build, a v2.x Wolf game and v2.24
+/// The screen branch: the Sample Game, its v3 build, the v2 game and v2.24
 /// (measured or not, nothing shows them in the legacy one).
 const SCREEN: Target = Target {
     legacy_windows: false,
@@ -44,7 +45,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mayoroba_runs_the_legacy_branch() {
+    fn v300_utf8_runs_the_legacy_branch() {
         assert!(target_for("迷宮郷まよろば").legacy_windows);
     }
 
@@ -53,7 +54,7 @@ mod tests {
         for title in [
             "Wolfarl's Sample Game",
             "ウルファールのサンプルゲーム",
-            "a v2.x Wolf game",
+            "Fixture Game",
             "New Game",
             "",
         ] {

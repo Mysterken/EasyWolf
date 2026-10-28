@@ -367,7 +367,7 @@ pub fn draw_entity(
     }
 }
 
-/// Draws `entity`'s shadow, if it casts one (Game.exe ): the shadow sheet's cell at the character's frame, cut into the
+/// Draws `entity`'s shadow, if it casts one (Game.exe): the shadow sheet's cell at the character's frame, cut into the
 /// character sheet's columns; half its width `hw` and its height `ch`,
 /// centered under the feet (the tile's bottom middle,: no jump arc, no height). A height `h` off the ground shrinks
 /// it: `min(4 hw / 5, h / 4)` off each side, `min(ch, h / 8)` off the top

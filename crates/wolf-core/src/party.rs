@@ -12,7 +12,7 @@ pub const PARTY_SLOTS: usize = 6;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Party {
     sprites: [String; PARTY_SLOTS],
-    /// The buffer "Save Party Graphics" fills (a v2.x Wolf game ), which "Load Party Graphics" copies back.
+    /// The buffer "Save Party Graphics" fills (the v2 game), which "Load Party Graphics" copies back.
     saved: [String; PARTY_SLOTS],
 }
 
@@ -48,7 +48,7 @@ impl Party {
         true
     }
 
-    /// Sets the sprite at `position` without moving the others (a v2.x Wolf game's
+    /// Sets the sprite at `position` without moving the others (the v2 game's
     /// operation 2). False outside `1..=6`.
     pub fn set(&mut self, position: i32, file: &str) -> bool {
         let Some(slot) = slot_of(position) else {
@@ -72,7 +72,7 @@ impl Party {
     }
 
     /// Moves the members toward the leader's slot in their order, leaving
-    /// the empty slots at the end ("Push Members to Front").
+    /// the empty slots at the end ("Push Members to Front",
     pub fn push_to_front(&mut self) {
         // A stable sort on "is empty" keeps the members' order.
         self.sprites.sort_by_key(String::is_empty);
@@ -136,7 +136,7 @@ mod tests {
 
     #[test]
     fn save_and_load_restore_the_slots_and_survive_erase_all() {
-        // a v2.x Wolf game : the six slots go
+        // The v2 game: the six slots go
         // to a buffer of their own and come back from it.
         let mut party = Party::from_sprites(["A", "B", "", "", "", "F"].map(str::to_owned));
         party.save();

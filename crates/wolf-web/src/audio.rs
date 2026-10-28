@@ -100,7 +100,7 @@ pub fn decode_audio(bytes: &[u8]) -> Result<Pcm, String> {
 
 /// The RIFF WAVE file `bytes` decoded whole, samples scaled to `-1.0..1.0`:
 /// PCM of 8 bits (unsigned), 16, 24 or 32 bits (signed), or 32-bit IEEE float
-/// (a Wolf game's sound effects are all of them but 8-bit). A `data` chunk that claims
+/// (the UTF-8 3.x game's sound effects are all of them but 8-bit). A `data` chunk that claims
 /// more than the file holds is read up to its end, and a partial last frame
 /// is dropped.
 #[allow(clippy::cast_possible_truncation)]

@@ -21,7 +21,7 @@ pub const SPRITE_SHEET_COLS_8DIR: u32 = 6;
 /// Whether sheets hold the diagonal half is the game's setting, not a
 /// property of the image: Game.dat's settings byte 1 is 8
 /// (`diagonal_sprites`, [`wolf_core::CharacterSettings`]). Without it every
-/// sheet has 3 columns, whatever its proportions (a v2.x Wolf game's 288 x 256
+/// sheet has 3 columns, whatever its proportions (the v2 game's 288 x 256
 /// chandelier is three 96 px frames). With it, a width that divides
 /// into 6 columns is an 8-direction sheet.
 pub fn sheet_columns(sheet_width: u32, diagonal_sprites: bool) -> u32 {
@@ -268,7 +268,7 @@ mod tests {
 
     #[test]
     fn a_wide_object_sheet_is_three_columns_without_diagonal_sprites() {
-        // a v2.x Wolf game's `[オブジェクト]シャンデリア.png`, 288 x 256: three 96 x 64
+        // The v2 game's `[オブジェクト]シャンデリア.png`, 288 x 256: three 96 x 64
         // frames (it was cut into six 48 px ones, halving the chandelier).
         assert_eq!(sheet_columns(288, false), 3);
         assert_eq!(

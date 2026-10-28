@@ -1,7 +1,7 @@
 // crates/wolf-host/tests/native_tiles.rs
 //! The tiles of a native save: a load replaces the
 //! map's size, layer count and tiles with the stream's, after the map file supplied the events and
-//! chips; a stream whose first tile word is `-1` takes the file's tiles. The seed is the Wolf game
+//! chips; a stream whose first tile word is `-1` takes the file's tiles. The seed is the UTF-8 3.x game
 //! save of map 151, edited with `NativeStream`. Skipped without `.targets/`.
 
 use std::path::PathBuf;

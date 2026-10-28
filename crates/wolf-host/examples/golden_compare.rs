@@ -4,14 +4,13 @@
 //! for the same script (`tools/golden_capture.py`).
 //!
 //! ```text
-//! cargo run -p wolf-host --example golden_compare -- [--target sample|mf|v3|mayoroba]...
+//! cargo run -p wolf-host --example golden_compare -- [--target sample|mf|v3|v300_utf8]...
 //!     [--script FILE] [--goldens DIR] [--print-plan] [--tick-sweep NAME:FIRST:LAST]
 //!     [--shift-clusters NAME[,NAME]] [--strict] [--json PATH] [--against PATH]
 //!     [--trace-message FIRST:LAST:EVERY] [--trace-font] [--engine-only] [--save-goldens TARGET]...
 //! ```
 //!
-//! Every checkpoint is scored by similarity (section 6;
-//! `golden_support::score`): the share of judged pixels that match the golden, where pixels the
+//! Every checkpoint is scored by similarity (`golden_support::score`): the share of judged pixels that match the golden, where pixels the
 //! repeat native captures (`goldens/runs/run*`) disagree on are not judged and a differing pixel
 //! in a 4x4 block that holds the same amount of colour is forgiven as glyph rasterisation. One
 //! rule for every game and scene: `pass` at 98.0 % or more, `fail` below, `inconclusive` when
@@ -28,7 +27,7 @@
 //! A checkpoint whose golden has a burst (`NAME/burst.json`) is scored against one fixed native
 //! frame, the golden `NAME.png` (the burst's last frame), and the engine side absorbs the timing: the
 //! verdict is the best engine tick of `[T_c - S, T_c + S]` (`S` = `--tick-slack`, default 45) around
-//! the plan tick `T_c` (section 9). `score_ms` is still read from
+//! the plan tick `T_c`. `score_ms` is still read from
 //! scripts and ignored. The rest of the burst only feeds diagnostics: `settled_ms` (how long the scene
 //! had been unchanged at the request, and `settled_kind`: `still` when unchanged for `settle_ms`, `cycle`
 //! when the final frame recurs in a frame at least `settle_ms` older, else `no`, which flags a static or text
@@ -74,7 +73,7 @@
 //! whose `Save/` holds the `SaveData*.sav` and `System.sav` Game.exe starts with; the replay writes the same files
 //! into its in-memory saves before the first tick, and its `oracle` steps compare the engine's live variables with
 //! them. `goldens_dir = "goldens_load"` keeps the script's goldens (and, as `renders_load/`, its renders) apart
-//! from `goldens/`. Such a script is a `--target` of its own (`sample_load`, `v3_load`, `mayoroba_load`, `mayoroba_load_z`) that the default run
+//! from `goldens/`. Such a script is a `--target` of its own (`sample_load`, `v3_load`, `v300_utf8_load`, `v300_utf8_load_z`) that the default run
 //! leaves out, so `just golden-all` scores the same checkpoints as before; `just golden-load` runs them. The `*_load_eng`
 //! scripts start from engine-written seeds (`seed_save = "seeds_engine"`) and have no goldens until the owner captures them
 //! natively; `--engine-only` replays a script without looking at any goldens (the capture method is taken as `hook`, the
@@ -179,8 +178,8 @@ const SYNC_LIMIT: u32 = 600;
 /// picture, a few frames after it is drawn; the animation counters (water autotiles)
 /// had run that much longer. A sweep (`--pre-ticks`) found 10..=20 ticks make the Sample
 /// Game's and the v3 sample's first map match the native frame exactly (0 px), and 0..=6
-/// and 30..=90 not; 15 is the middle. It moves no checkpoint of a v2.x Wolf game (map-bound
-/// animations start on arrival) and a Wolf game's static scenes.
+/// and 30..=90 not; 15 is the middle. It moves no checkpoint of the v2 game (map-bound
+/// animations start on arrival) and the UTF-8 3.x game's static scenes.
 const NATIVE_SYNC_LAG_TICKS: u32 = 15;
 
 type Step<T = ()> = Result<T, String>;
@@ -627,7 +626,7 @@ fn set_key(input: &mut InputSnapshot, key: &str, held: bool) -> Step {
 ///
 /// A `key_up` reaches the game `release_latency` ticks late. That is a property of a script's
 /// native evidence, not a game rule (the menu repeat and walking share one input function). No
-/// script sets it now: a Wolf game's load scripts did, to reach a repeat after 16 ticks from a 354 ms
+/// script sets it now: the UTF-8 3.x game's load scripts did, to reach a repeat after 16 ticks from a 354 ms
 /// hold, but the save they load holds a key repeat of 14 and 8 (system variables 15 and 16), which
 /// the hold reaches, and the goldens score the same with 0 and 1. A `tap` keeps its plain hold
 /// (see [`Keys::tap_up`]).
@@ -1072,7 +1071,7 @@ const SAVE_GOLDEN_SLOTS_MS: u32 = 800;
 const SAVE_GOLDEN_SETTLE_MS: u32 = 1800;
 
 /// The native capture does not sleep through the load (`--emit-plan`): it waits in the frames. These are the
-/// timeouts that only end a hang: the title (a Wolf game's opening takes about 9 s), the slot list opening
+/// timeouts that only end a hang: the title (the UTF-8 3.x game's opening takes about 9 s), the slot list opening
 /// (about 2.5 s) and the map load's fade out and in.
 const SAVE_GOLDEN_TITLE_SETTLE_TIMEOUT_MS: u32 = 30_000;
 const SAVE_GOLDEN_SLOTS_SETTLE_TIMEOUT_MS: u32 = 10_000;
@@ -1461,7 +1460,7 @@ impl PlanStep {
 
 /// What the native capture does after the load, for `action`: the keys of [`save_action_ops`], but each awaited in
 /// the frames, not slept. A message window and a menu are at rest when the prompt arrow and the cursor pulse
-/// through states they have shown (`cycle`), and so is a map with light auras (a Wolf game's): a step is held for the
+/// through states they have shown (`cycle`), and so is a map with light auras (the UTF-8 3.x game's): a step is held for the
 /// ticks of its tile and then awaited at rest the same way.
 /// `facing` is asked for only by a step: the key that walks the way the hero of the save faces.
 fn action_plan(
@@ -1542,7 +1541,7 @@ fn save_golden_plan(save: &SaveGolden, scripts: &Path) -> Step<Vec<PlanStep>> {
 }
 
 /// The plan of `save` as one line of JSON: `{"target", "checkpoint", "steps"}`, the file `golden_capture.py
-/// capture-saves --rust-plan` reads. `target` is the game's alias (`sample`, `mayoroba`), else its folder.
+/// capture-saves --rust-plan` reads. `target` is the game's alias (`sample`, `v300_utf8`), else its folder.
 fn save_golden_plan_json(save: &SaveGolden, scripts: &Path) -> Step<String> {
     let steps: Vec<String> = save_golden_plan(save, scripts)?
         .iter()
@@ -1958,7 +1957,7 @@ struct OracleResult {
 
 /// The variables the engine is compared by, and whether they are its own save.
 ///
-/// Game.exe writes a `.sav` where the game's own command 220 runs (a v2.x Wolf game's
+/// Game.exe writes a `.sav` where the game's own command 220 runs (the v2 game's
 /// `AutoSave.sav` at the end of the nursery intro event), so the file is the
 /// state at that command, not at the oracle step several events later. When
 /// the engine's 220 wrote `Save/<file>` into `saves`, that snapshot is what
@@ -4617,7 +4616,7 @@ mod tests {
 
     #[test]
     fn the_engine_is_compared_by_its_own_save_when_a_220_wrote_one() {
-        // a v2.x Wolf game writes `Save/AutoSave.sav` with `220 [0, S3]` at the
+        // The v2 game writes `Save/AutoSave.sav` with `220 [0, S3]` at the
         // end of the nursery intro event; the events after it change the live
         // variables the oracle step would otherwise read (V[7] here).
         let saves = MemorySaves::new();
@@ -4882,15 +4881,15 @@ mod tests {
             .collect();
         assert_eq!(kinds, ["wait", "z", "wait", "z", "wait", "checkpoint"]);
         assert_eq!((sample.seed_save, sample.goldens_dir), (None, None));
-        // The timing keys are the game's: sample_load's 45 updates per second, a Wolf game's key release latency
+        // The timing keys are the game's: sample_load's 45 updates per second, the UTF-8 3.x game's key release latency
         // and its longer wait for the title.
         let sample_load =
             parse_script(&std::fs::read_to_string(scripts.join("sample_load.toml")).unwrap())
                 .unwrap();
         assert_eq!(sample.ups_milli, sample_load.ups_milli);
-        let mayoroba = save_golden_script(&save("mayoroba"), &scripts).unwrap();
-        assert_eq!(mayoroba.release_latency_ticks, 0);
-        assert_eq!(mayoroba.steps[0], Op::Wait(9000));
+        let v300_utf8 = save_golden_script(&save("mayoroba"), &scripts).unwrap();
+        assert_eq!(v300_utf8.release_latency_ticks, 0);
+        assert_eq!(v300_utf8.steps[0], Op::Wait(9000));
         // A folder no script knows runs on the defaults.
         let other = save_golden_script(&save("unscripted"), &scripts).unwrap();
         assert_eq!(other.steps[0], Op::Wait(SAVE_GOLDEN_BOOT_MS));
@@ -5220,7 +5219,7 @@ mod tests {
                 .join(format!("{alias}.toml"));
             let script = script_of(&std::fs::read_to_string(&path).unwrap());
             assert_eq!(script.seed_save.as_deref(), Some("load_seed"), "{alias}");
-            // The `z` script keeps its goldens apart from mayoroba_load's.
+            // The `z` script keeps its goldens apart from v300_utf8_load's.
             let goldens = if alias == "mayoroba_load_z" {
                 "goldens_load_z"
             } else {
@@ -5286,7 +5285,7 @@ mod tests {
                 "{alias}"
             );
             // The Sample and v3 plans are the load scripts' (the saved map is another one, the steps
-            // are the same); a Wolf game's load no longer runs an autorun transfer and a dialogue, so it
+            // are the same); the UTF-8 3.x game's load no longer runs an autorun transfer and a dialogue, so it
             // has its own: the title, the slot list, the load, a few ticks on, the walk and the menu.
             if alias == "mayoroba_load" {
                 let count = |script: &Script, f: fn(&Op) -> bool| {

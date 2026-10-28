@@ -303,7 +303,7 @@ impl DesktopAudio {
 
     /// The MIDI file at `relative` as a looping source. WOLF plays MIDI
     /// through `GuruGuruSMF4.dll` with its loop flag, and CC #111 marks the loop
-    /// start, as in RPG Maker (A6).
+    /// start, as in RPG Maker.
     fn midi(&self, relative: &str) -> Option<MidiSource> {
         let Some(loader) = &self.soundfont else {
             self.warn_once(
@@ -721,7 +721,8 @@ mod tests {
 
     #[test]
     fn resolves_files_ignoring_case() {
-        // The game's paths come from a case-insensitive Windows disk: `SE/足音.OGG` finds `se/足音.ogg`, in `Data/` or in the
+        // The game's paths come from a case-insensitive Windows disk
+        // `SE/足音.OGG` finds `se/足音.ogg`, in `Data/` or in the
         // fallback folder.
         let dir = std::env::temp_dir().join(format!("easywolf-case-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
