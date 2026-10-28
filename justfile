@@ -49,7 +49,7 @@ test-fast:
 
 # Offline tests of the Python golden-capture tooling (frame hook protocol, burst selection, run checks, promotion) and of the parity atlas data generator
 test-tools:
-    python3 -m unittest tools/test_golden_hook.py tools/test_generate_parity_manifest.py tools/test_range_server.py
+    python3 -m unittest tools/test_golden_hook.py tools/test_generate_parity_manifest.py tools/test_range_server.py tools/test_zip_game.py
 
 # Run wolf-parsers test fixtures specifically (v3 and v2.24 synthetic fixtures, no .targets/ needed)
 test-fixtures:
@@ -144,6 +144,16 @@ web-drop PORT="8080":
     ln -sfn "{{justfile_directory()}}/crates/wolf-web/pkg" target/web-drop/pkg
     @echo "Serving the drop page on http://127.0.0.1:{{PORT}}/ (Ctrl+C stops)"
     python3 -m http.server --directory target/web-drop --bind 127.0.0.1 {{PORT}}
+
+# Build the browser client and serve TARGET (sample, mf, v3, mayoroba, or path) zipped, to be streamed by byte ranges, on http://127.0.0.1:PORT/ (F1 shows the download progress)
+web-stream PORT="8080" TARGET="":
+    crates/wolf-web/build.sh
+    mkdir -p target/web-stream
+    ln -sfn "{{justfile_directory()}}/crates/wolf-web/index.html" target/web-stream/index.html
+    ln -sfn "{{justfile_directory()}}/crates/wolf-web/pkg" target/web-stream/pkg
+    python3 tools/zip_game.py "{{ if TARGET == "" { game } else if TARGET == "mf" { target-mf } else if TARGET == "madfather" { target-mf } else if TARGET == "v3" { target-v3 } else if TARGET == "v3735" { target-v3735 } else if TARGET == "sample3" { target-v3 } else if TARGET == "sample" { target-sample } else if TARGET == "mayoroba" { target-mayo } else if TARGET == "v2" { target-sample } else { TARGET } }}" target/web-stream/game.zip
+    @echo "Streaming the game on http://127.0.0.1:{{PORT}}/index.html?stream=game.zip&soundfont= (Ctrl+C stops)"
+    python3 tools/range_server.py --bind 127.0.0.1 --port {{PORT}} --directory target/web-stream
 
 # Launch the desktop window (release build) on TARGET (sample, mf, v3, mayoroba, or path; default: Sample Game)
 desktop TARGET="":
