@@ -3318,6 +3318,7 @@ dependencies = [
  "pretty_assertions",
  "rustysynth",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "web-sys",
  "wolf-core",
  "wolf-host",

@@ -384,6 +384,23 @@ pub struct ZipEntry {
     header_offset: u32,
 }
 
+impl ZipEntry {
+    /// Where the entry's local header starts in the archive.
+    pub fn offset(&self) -> u64 {
+        u64::from(self.header_offset)
+    }
+
+    /// The length of the entry's data as the archive holds it.
+    pub fn compressed_size(&self) -> u64 {
+        u64::from(self.compressed_size)
+    }
+
+    /// The length of the entry's content, unpacked.
+    pub fn size(&self) -> u64 {
+        u64::from(self.size)
+    }
+}
+
 const EOCD_SIGNATURE: u32 = 0x0605_4b50;
 const CENTRAL_SIGNATURE: u32 = 0x0201_4b50;
 const LOCAL_SIGNATURE: u32 = 0x0403_4b50;
@@ -496,6 +513,44 @@ pub fn read_zip_directory(bytes: &[u8]) -> Result<Vec<ZipEntry>, SideloadError> 
     parse_central_directory(directory, end.count)
 }
 
+/// Where the central directory of a ZIP archive is, as its end record says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DirectoryLocation {
+    /// The directory's offset in the archive.
+    pub offset: u64,
+    /// The directory's length.
+    pub size: u64,
+    /// The number of entries.
+    pub count: u16,
+}
+
+/// Where the central directory is, from `tail`, the last bytes of an archive
+/// (at most 64 KiB + 22 are searched), for a reader that fetches the
+/// directory itself.
+///
+/// # Errors
+///
+/// `tail` holds no end record, or the archive is a ZIP64 one.
+pub fn locate_zip_directory(tail: &[u8]) -> Result<DirectoryLocation, SideloadError> {
+    let earliest = tail.len().saturating_sub(EOCD_LEN + MAX_COMMENT);
+    let end = read_end_record(&tail[earliest..])?;
+    Ok(DirectoryLocation {
+        offset: u64::from(end.directory),
+        size: u64::from(end.size),
+        count: end.count,
+    })
+}
+
+/// The `count` entries of `directory`, the bytes of a central directory
+/// ([`locate_zip_directory`] says where they are and how many).
+///
+/// # Errors
+///
+/// `directory` is cut short or is not a central directory.
+pub fn parse_zip_directory(directory: &[u8], count: u16) -> Result<Vec<ZipEntry>, SideloadError> {
+    parse_central_directory(directory, count)
+}
+
 /// The entries of the ZIP archive in `source`, reading only its end: the
 /// end-of-directory record and the central directory, so that a large
 /// archive is listed without being read.
@@ -551,11 +606,28 @@ fn unpack_entry(entry: &ZipEntry, data: &[u8]) -> Result<Vec<u8>, SideloadError>
 /// The entry is encrypted, uses a method other than stored or deflate, is
 /// cut short, or does not inflate to its declared size.
 pub fn read_zip_entry(bytes: &[u8], entry: &ZipEntry) -> Result<Vec<u8>, SideloadError> {
+    let local = usize::try_from(entry.header_offset)
+        .map_err(|_| SideloadError::new(format!("{}: bad offset", entry.name)))?;
+    unpack_at(bytes, local, entry)
+}
+
+/// The content of `entry` from `slice`, a part of its archive that starts at
+/// the entry's local header (what an HTTP range request at
+/// [`ZipEntry::offset`] returns) and reaches the end of its data.
+///
+/// # Errors
+///
+/// As [`read_zip_entry`].
+pub fn read_zip_entry_slice(slice: &[u8], entry: &ZipEntry) -> Result<Vec<u8>, SideloadError> {
+    unpack_at(slice, 0, entry)
+}
+
+/// The content of `entry`, whose local header is at `local` in `bytes`.
+fn unpack_at(bytes: &[u8], local: usize, entry: &ZipEntry) -> Result<Vec<u8>, SideloadError> {
     let failed = |reason: &str| SideloadError::new(format!("{}: {reason}", entry.name));
     if entry.flags & FLAG_ENCRYPTED != 0 {
         return Err(failed("encrypted entries are not supported"));
     }
-    let local = usize::try_from(entry.header_offset).map_err(|_| failed("bad offset"))?;
     if le32(bytes, local) != Some(LOCAL_SIGNATURE) {
         return Err(failed("bad local header"));
     }

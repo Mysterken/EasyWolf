@@ -18,6 +18,7 @@ lewton = "0.10"
 rustysynth = "1.3"
 log = { version = "0.4", features = ["std"] }
 wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
 web-sys = { version = "0.3", features = [
     "AudioBuffer",
@@ -44,6 +45,7 @@ web-sys = { version = "0.3", features = [
     "HtmlInputElement",
     "InputEvent",
     "GainNode",
+    "Headers",
     "ImageData",
     "KeyboardEvent",
     "Location",
@@ -51,6 +53,8 @@ web-sys = { version = "0.3", features = [
     "Navigator",
     "Performance",
     "PointerEvent",
+    "Request",
+    "RequestInit",
     "Window",
     "Response",
     "SpeechSynthesis",
