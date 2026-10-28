@@ -159,9 +159,13 @@ web-mayoroba PORT="8080": (web-serve PORT "mayoroba")
 golden-capture TARGET SCRIPT="" *EXTRA="":
     python3 tools/golden_capture.py capture {{TARGET}} {{ if SCRIPT == "" { TARGET } else { SCRIPT } }} {{EXTRA}}
 
-# Capture save-state goldens from Windows Game.exe for a target or single checkpoint: TARGET [CHECKPOINT]
-golden-capture-saves TARGET CHECKPOINT="":
-    python3 tools/golden_capture.py capture-saves {{TARGET}} {{CHECKPOINT}}
+# Capture save-state goldens from Windows Game.exe for a target or single checkpoint: TARGET [CHECKPOINT]. A game's checkpoints share one Game.exe session: the first boots cold, the next ones load their save through an F12 soft reset (a failed reset falls back to a fresh boot). EXTRA: --batch-size N (checkpoints per session, 0 = all, 1 = a cold boot each, the slower reference), --skip-existing, --mute
+golden-capture-saves TARGET CHECKPOINT="" *EXTRA="":
+    python3 tools/golden_capture.py capture-saves {{TARGET}} {{CHECKPOINT}} {{EXTRA}}
+
+# Score the engine's frames against the native save-state captures of a game and refresh the atlas's Save Catalog: one similarity per captured checkpoint (renders in renders_save/)
+golden-saves TARGET *EXTRA="":
+    cargo run -p wolf-host --example golden_compare -- --save-goldens {{TARGET}} --json .targets/golden_latest.json {{EXTRA}}; status=$?; python3 tools/generate_parity_manifest.py; exit $status
 
 # Score the engine's headless replay against the captured gold masters of every reference game: one similarity per checkpoint (pass at 98.0 %, volatile native pixels and glyph rasterisation excepted); exits 0 unless a checkpoint cannot be compared or the oracle fails. EXTRA: --strict (exit 1 on any fail), --against PATH (fail on a drop over 0.5 point), --target, --masks (lists each diff's pixel clusters), --tick-slack N and --native-dir DIR (score a scratch burst folder, renders go to renders/scratch). A checkpoint whose golden has a burst (NAME/burst.json) is scored as the best engine tick (within --tick-slack of the plan tick) against its one fixed native frame, the golden (section 9); it also reports settled_ms and settled_kind (still, cycle or no; a static or text checkpoint is flagged unsettled when no, unless settle_ms = 0), the motion agreement of the last second and the worst 32x32 tile (measurement only); the diff of the scored pair is written for every checkpoint. Skips targets without .targets/ games or goldens. Also refreshes the parity atlas data from the same results
 golden-all *EXTRA:

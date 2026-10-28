@@ -1642,6 +1642,9 @@ struct Outcome {
     mask: Option<PathBuf>,
     /// The engine's map and hero tile at the checkpoint, for diagnosing diffs.
     engine_at: String,
+    /// The `.targets/` folder of the game whose save-state catalog the checkpoint belongs to (`None` for a script's
+    /// checkpoint): checkpoint names repeat across games, so the results file says which one.
+    save_folder: Option<String>,
     /// The fewest pixels the engine's frame differs by from any native run: how
     /// close it came to the native phase it might have been captured in.
     best_run: Option<usize>,
@@ -1693,6 +1696,10 @@ fn results_json(outcomes: &[Outcome], tick_slack: u32) -> String {
         .iter()
         .map(|o| {
             let (target, name) = (json_escape(&o.target), json_escape(&o.name));
+            let name = match &o.save_folder {
+                Some(folder) => format!("{name}\",\"save_folder\":\"{}", json_escape(folder)),
+                None => name,
+            };
             match &o.result {
                 Ok(score) => format!(
                     "{{\"target\":\"{target}\",\"name\":\"{name}\",\"similarity\":{:.2},\"exact_similarity\":{:.2},\"judged_percent\":{:.1},\"verdict\":\"{}\"{}}}",
@@ -1772,6 +1779,9 @@ fn burst_json(o: &Outcome, tick_slack: u32) -> String {
             fields.push(format!("\"worst_tile_y\":{}", tile.y));
         }
         None => fields.push("\"worst_tile_share\":null".to_owned()),
+    }
+    if !o.engine_at.is_empty() {
+        fields.push(format!("\"engine_at\":\"{}\"", json_escape(&o.engine_at)));
     }
     fields.push(format!("\"engine_frame\":{}", path(&o.engine_frame)));
     fields.push(format!("\"native_frame\":{}", path(&o.native_frame)));
@@ -3532,6 +3542,7 @@ fn run_target(alias: &str, options: &Options) -> Step<TargetRun> {
             masked: None,
             mask: None,
             engine_at: at.clone(),
+            save_folder: save.as_ref().map(|save| save.folder.clone()),
             best_run: None,
             probe: None,
             cluster_lines: Vec::new(),
@@ -5439,6 +5450,7 @@ mod tests {
             masked: None,
             mask: None,
             engine_at: String::new(),
+            save_folder: None,
             best_run: None,
             probe: None,
             cluster_lines: Vec::new(),
@@ -6111,6 +6123,7 @@ mod tests {
             y: 96,
         });
         found.mask = Some(PathBuf::from("renders/diff/01_title_gold_diff.png"));
+        found.engine_at = "tick  396, map 2 (16, 14) Down, step 8 ticks; busy false".to_owned();
         let text = results_json(&[found, scored("sample", "02", 97.0)], DEFAULT_TICK_SLACK);
         let first = text.lines().nth(1).unwrap();
         assert!(first.starts_with("{\"target\":\"sample\",\"name\":\"01_title\",\"similarity\":98.50,\"exact_similarity\":98.50,\"judged_percent\":100.0,\"verdict\":\"pass\""), "{first}");
@@ -6140,11 +6153,14 @@ mod tests {
             "\"worst_tile_share\":12.50",
             "\"worst_tile_x\":64",
             "\"worst_tile_y\":96",
+            "\"engine_at\":\"tick  396, map 2 (16, 14) Down, step 8 ticks; busy false\"",
             "\"diff\":\"renders/diff/01_title_gold_diff.png\"",
         ] {
             assert!(first.contains(field), "{field} missing from {first}");
         }
         assert!(text.lines().nth(2).unwrap().contains("\"burst\":false"));
+        assert!(!text.lines().nth(2).unwrap().contains("engine_at"));
+        assert!(!text.lines().nth(2).unwrap().contains("save_folder"));
         // The old reader still finds the old numbers, not the new similarity-named field.
         assert_eq!(
             baseline(&text),
@@ -6153,6 +6169,23 @@ mod tests {
                 ("sample".to_owned(), "02".to_owned(), 97.0)
             ]
         );
+    }
+
+    #[test]
+    fn a_save_checkpoint_says_which_game_it_is_of() {
+        let mut found = scored("SampleMapA_static", "SampleMapA_static", 99.0);
+        found.save_folder = Some("wolf_game".to_owned());
+        let mut broken = scored("SampleMapA_menu", "SampleMapA_menu", 0.0);
+        broken.result = Err("no golden frame".to_owned());
+        broken.save_folder = Some("wolf_game".to_owned());
+        let text = results_json(&[found, broken], DEFAULT_TICK_SLACK);
+        for row in text.lines().skip(1).take(2) {
+            assert!(
+                row.contains("\"save_folder\":\"wolf_game\""),
+                "no folder in {row}"
+            );
+            assert!(row.starts_with("{\"target\":\"SampleMapA_"), "{row}");
+        }
     }
 
     #[test]
