@@ -330,6 +330,12 @@ impl TouchTracker {
         std::mem::take(&mut self.hud_tap)
     }
 
+    /// Whether three fingers or more have been down since the first landed:
+    /// the touches belong to the developer HUD gesture until all are lifted.
+    pub fn is_hud_gesture(&self) -> bool {
+        self.gesture.is_hud()
+    }
+
     /// Lets go of every finger, e.g. when the window goes away and no
     /// further lift events will arrive.
     pub fn release_all(&mut self) {

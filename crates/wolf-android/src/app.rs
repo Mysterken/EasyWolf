@@ -395,6 +395,11 @@ impl MobileApp {
                     self.game_fingers.insert(id);
                 }
                 self.tracker.press(id, x, y);
+                // Three fingers are the HUD gesture, not a click: the one that
+                // already drove the mouse lets go.
+                if self.tracker.is_hud_gesture() {
+                    self.pointer.release_all();
+                }
             }
             TouchPhase::Moved => {
                 let at = self.map_point(x, y);
@@ -408,6 +413,7 @@ impl MobileApp {
                 // Three fingers tapped together: the developer HUD's next tab.
                 if self.tracker.take_hud_tap() {
                     self.host.hud.cycle();
+                    self.pointer.release_all();
                 }
             }
         }
@@ -487,7 +493,11 @@ impl MobileApp {
     /// The gamepad state for the next tick: the touches, and Back as cancel.
     fn input(&self) -> wolf_core::InputSnapshot {
         let mut snapshot = self.tracker.snapshot();
-        snapshot.mouse = self.pointer.mouse();
+        snapshot.mouse = if self.tracker.is_hud_gesture() {
+            wolf_core::MouseState::default()
+        } else {
+            self.pointer.mouse()
+        };
         if self.back_held {
             snapshot.cancel = true;
             if let Some(dik) = wolf_core::dik_code("Escape") {
@@ -858,6 +868,27 @@ mod tests {
                 HudTab::None
             ]
         );
+    }
+
+    #[test]
+    fn a_three_finger_hud_tap_never_clicks_the_game() {
+        let mut app = rendered();
+        let fingers = [(50.0, 50.0), (120.0, 60.0), (200.0, 100.0)].map(|at| screen_of(&app, at));
+        for (id, at) in (1..).zip(fingers) {
+            app.on_touch(id, TouchPhase::Started, at.0, at.1);
+        }
+        tick(&mut app);
+        assert!(!app.host().input.mouse.left, "three fingers down");
+        for (id, at) in (1..).zip(fingers) {
+            app.on_touch(id, TouchPhase::Ended, at.0, at.1);
+            tick(&mut app);
+            assert!(!app.host().input.mouse.left, "finger {id} up");
+        }
+        assert_eq!(app.host().hud.tab(), wolf_render::HudTab::EngineOverview);
+        // The next single finger is a click again.
+        app.on_touch(4, TouchPhase::Started, fingers[0].0, fingers[0].1);
+        tick(&mut app);
+        assert!(app.host().input.mouse.left);
     }
 
     #[test]
