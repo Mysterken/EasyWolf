@@ -141,6 +141,7 @@ web-drop PORT="8080":
     crates/wolf-web/build.sh
     mkdir -p target/web-drop
     ln -sfn "{{justfile_directory()}}/crates/wolf-web/index.html" target/web-drop/index.html
+    for f in sw.js manifest.webmanifest icon-192.png icon-512.png; do ln -sfn "{{justfile_directory()}}/crates/wolf-web/$f" target/web-drop/$f; done
     ln -sfn "{{justfile_directory()}}/crates/wolf-web/pkg" target/web-drop/pkg
     @echo "Serving the drop page on http://127.0.0.1:{{PORT}}/ (Ctrl+C stops)"
     python3 -m http.server --directory target/web-drop --bind 127.0.0.1 {{PORT}}
@@ -153,6 +154,7 @@ web-stream PORT="8080" TARGET="":
     crates/wolf-web/build.sh
     mkdir -p target/web-stream/game
     ln -sfn "{{justfile_directory()}}/crates/wolf-web/index.html" target/web-stream/index.html
+    for f in sw.js manifest.webmanifest icon-192.png icon-512.png; do ln -sfn "{{justfile_directory()}}/crates/wolf-web/$f" target/web-stream/$f; done
     ln -sfn "{{justfile_directory()}}/crates/wolf-web/pkg" target/web-stream/pkg
     python3 tools/zip_game.py "$data" target/web-stream/game.zip
     soundfont=$(crates/wolf-web/find_soundfont.sh "$data")

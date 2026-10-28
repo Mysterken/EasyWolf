@@ -48,7 +48,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark">
-  <link rel="icon" href="data:,">
+  <meta name="theme-color" content="#121212">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon-192.png" type="image/png">
+  <link rel="apple-touch-icon" href="icon-192.png">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="EASYWolf">
   <title>EasyWolf</title>
   <style>
     :root {
@@ -478,6 +484,20 @@
     <button type="button" tabindex="-1" data-ime-action="cancel">Cancel</button>
     <button type="button" tabindex="-1" data-ime-action="submit">OK</button>
   </div>
+
+  <!-- The offline shell (sw.js): the page, engine and icons open with no
+       network once visited. Game data is never touched by it. -->
+  <script>
+    if ('serviceWorker' in navigator && window.location.protocol.startsWith('http')) {
+      window.addEventListener('load', () => {
+        navigator.serviceWorker.register('./sw.js').then((reg) => {
+          console.info('[EASYWolf PWA] Service worker registered:', reg.scope);
+        }).catch((err) => {
+          console.warn('[EASYWolf PWA] Service worker registration failed:', err);
+        });
+      });
+    }
+  </script>
 
   <script type="module">
     import init, { WebGame, stream_game, stored_archive_size } from "./pkg/wolf_web.js";
