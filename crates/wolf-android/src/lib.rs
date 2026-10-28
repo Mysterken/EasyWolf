@@ -14,6 +14,7 @@ pub mod hud;
 pub mod input;
 pub mod launcher_scene;
 pub mod library;
+pub mod logger;
 pub mod midi;
 pub mod scaler;
 pub mod text_entry;
@@ -97,11 +98,19 @@ mod entry {
 #[allow(unsafe_code)] // `no_mangle` is the glue's only way to find this function.
 #[unsafe(no_mangle)]
 fn android_main(app: winit::platform::android::activity::AndroidApp) {
-    android_logger::init_once(
-        android_logger::Config::default()
-            .with_max_level(log::LevelFilter::Info)
-            .with_tag("EasyWolf"),
-    );
+    let config = logger::LogConfig::discover();
+    let mut logcat = android_logger::Config::default()
+        .with_max_level(config.max_level)
+        .with_tag(logger::TAG)
+        .format(|f, record| write!(f, "[{}] {}", record.target(), record.args()));
+    if let Some(directives) = &config.directives {
+        logcat = logcat.with_filter(
+            android_logger::FilterBuilder::new()
+                .parse(directives)
+                .build(),
+        );
+    }
+    android_logger::init_once(logcat);
     if let Err(e) = entry::run(app) {
         log::error!("EasyWolf stopped: {e}");
     }
