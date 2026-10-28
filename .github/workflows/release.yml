@@ -3,11 +3,16 @@
 # Builds the release artifacts of a `v*` tag (v0.1.0-alpha, ...) on every
 # platform and attaches them to a draft GitHub release:
 #
-#   easywolf-<tag>-linux-x86_64.tar.xz     wolf-desktop
-#   easywolf-<tag>-windows-x86_64.zip      wolf-desktop.exe
-#   easywolf-<tag>-macos-universal.zip     wolf-desktop (x86_64 + arm64)
-#   easywolf-<tag>-web.zip                 the browser client and its PWA shell
+#   easywolf-<tag>-windows-x86_64.exe      wolf-desktop (64-bit Intel/AMD)
+#   easywolf-<tag>-windows-x86.exe         wolf-desktop (32-bit legacy)
+#   easywolf-<tag>-windows-arm64.exe       wolf-desktop (64-bit ARM)
+#   easywolf-<tag>-linux-x86_64.AppImage   desktop AppImage (Steam Deck & distros)
+#   easywolf-<tag>-linux-x86_64            standalone ELF binary
+#   easywolf-<tag>-linux-arm64             standalone ARM64 ELF binary
+#   easywolf-<tag>-macos.dmg               macOS disk image (Universal)
+#   easywolf-<tag>-macos-universal         standalone macOS binary (Universal)
 #   easywolf-<tag>-android.apk             the game launcher, no game inside
+#   easywolf-<tag>-web.zip                 the browser client and its PWA shell
 #   SHA256SUMS                             checksums of the files above
 #
 # The release stays a draft: review it, then publish it from GitHub. Its notes
@@ -60,13 +65,36 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config
       - run: cargo build --release -p wolf-desktop
-      - name: Package
+      - name: Package AppImage and standalone binary
         run: |
-          name="easywolf-${TAG}-linux-x86_64"
-          mkdir -p "stage/$name" out
-          cp target/release/wolf-desktop README.md "stage/$name/"
-          if [ -f LICENSE ]; then cp LICENSE "stage/$name/"; fi
-          XZ_OPT="-9e -T0" tar -C stage -cJf "out/$name.tar.xz" "$name"
+          mkdir -p out AppDir/usr/bin AppDir/usr/share/icons/hicolor/512x512/apps
+          cp target/release/wolf-desktop AppDir/usr/bin/easywolf
+          cp crates/wolf-web/icon-512.png AppDir/usr/share/icons/hicolor/512x512/apps/easywolf.png
+          cp crates/wolf-web/icon-512.png AppDir/easywolf.png
+
+          cat << 'EOF' > AppDir/easywolf.desktop
+          [Desktop Entry]
+          Name=EasyWolf
+          Comment=WOLF RPG Editor Runtime Engine
+          Exec=easywolf %F
+          Icon=easywolf
+          Terminal=false
+          Type=Application
+          Categories=Game;Emulator;
+          EOF
+
+          cat << 'EOF' > AppDir/AppRun
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "${0}")")"
+          exec "${HERE}/usr/bin/easywolf" "$@"
+          EOF
+          chmod +x AppDir/AppRun
+
+          curl -fsSL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool
+          ./appimagetool --appimage-extract-and-run -n AppDir "out/easywolf-${TAG}-linux-x86_64.AppImage"
+          cp target/release/wolf-desktop "out/easywolf-${TAG}-linux-x86_64"
+          chmod +x "out/easywolf-${TAG}-linux-x86_64"
           ls -l out
       - uses: actions/upload-artifact@v7
         with:
@@ -76,8 +104,44 @@ jobs:
           compression-level: 0
           retention-days: 7
 
+  linux-arm64:
+    name: Linux ARM64
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - name: Install cross compilation libraries
+        run: |
+          sudo dpkg --add-architecture arm64
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libasound2-dev:arm64 pkg-config
+      - name: Build
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+          PKG_CONFIG_ALLOW_CROSS: "1"
+          PKG_CONFIG_PATH: /usr/lib/aarch64-linux-gnu/pkgconfig
+        run: cargo build --release -p wolf-desktop --target aarch64-unknown-linux-gnu
+      - name: Package
+        run: |
+          mkdir -p out
+          cp target/aarch64-unknown-linux-gnu/release/wolf-desktop "out/easywolf-${TAG}-linux-arm64"
+          chmod +x "out/easywolf-${TAG}-linux-arm64"
+          ls -l out
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-arm64
+          path: out/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
   windows:
-    name: Windows x86_64
+    name: Windows
     runs-on: windows-latest
     defaults:
       run:
@@ -86,18 +150,17 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-pc-windows-msvc
+          targets: x86_64-pc-windows-msvc,i686-pc-windows-msvc,aarch64-pc-windows-msvc
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-      - run: cargo build --release -p wolf-desktop --target x86_64-pc-windows-msvc
+      - run: cargo build --release -p wolf-desktop --target x86_64-pc-windows-msvc --target i686-pc-windows-msvc --target aarch64-pc-windows-msvc
       - name: Package
         run: |
-          name="easywolf-${TAG}-windows-x86_64"
-          mkdir -p "stage/$name" out
-          cp target/x86_64-pc-windows-msvc/release/wolf-desktop.exe README.md "stage/$name/"
-          if [ -f LICENSE ]; then cp LICENSE "stage/$name/"; fi
-          (cd stage && 7z a -tzip -mx=9 -mfb=258 -mpass=15 "../out/$name.zip" "$name")
+          mkdir -p out
+          cp target/x86_64-pc-windows-msvc/release/wolf-desktop.exe "out/easywolf-${TAG}-windows-x86_64.exe"
+          cp target/i686-pc-windows-msvc/release/wolf-desktop.exe "out/easywolf-${TAG}-windows-x86.exe"
+          cp target/aarch64-pc-windows-msvc/release/wolf-desktop.exe "out/easywolf-${TAG}-windows-arm64.exe"
           ls -l out
       - uses: actions/upload-artifact@v7
         with:
@@ -122,15 +185,14 @@ jobs:
       - run: cargo build --release -p wolf-desktop --target x86_64-apple-darwin --target aarch64-apple-darwin
       - name: Package
         run: |
-          name="easywolf-${TAG}-macos-universal"
-          mkdir -p "stage/$name" out
-          lipo -create -output "stage/$name/wolf-desktop" \
+          mkdir -p stage/EasyWolf out
+          lipo -create -output stage/EasyWolf/wolf-desktop \
             target/x86_64-apple-darwin/release/wolf-desktop \
             target/aarch64-apple-darwin/release/wolf-desktop
-          lipo -info "stage/$name/wolf-desktop"
-          cp README.md "stage/$name/"
-          if [ -f LICENSE ]; then cp LICENSE "stage/$name/"; fi
-          (cd stage && zip -qr9 "../out/$name.zip" "$name")
+          lipo -info stage/EasyWolf/wolf-desktop
+          hdiutil create -volname "EasyWolf" -srcfolder stage/EasyWolf -ov -format UDZO "out/easywolf-${TAG}-macos.dmg"
+          cp stage/EasyWolf/wolf-desktop "out/easywolf-${TAG}-macos-universal"
+          chmod +x "out/easywolf-${TAG}-macos-universal"
           ls -l out
       - uses: actions/upload-artifact@v7
         with:
@@ -291,7 +353,7 @@ jobs:
   release:
     name: Draft release
     if: github.ref_type == 'tag'
-    needs: [linux, windows, macos, web, android]
+    needs: [linux, linux-arm64, windows, macos, web, android]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -325,10 +387,15 @@ jobs:
               echo
               echo "| Platform | Download |"
               echo "| :--- | :--- |"
-              echo "| Windows x86_64 | \`easywolf-${TAG}-windows-x86_64.zip\` |"
-              echo "| Linux x86_64 | \`easywolf-${TAG}-linux-x86_64.tar.xz\` (needs ALSA) |"
-              echo "| macOS (Intel and Apple silicon) | \`easywolf-${TAG}-macos-universal.zip\` |"
-              echo "| Android arm64 | \`easywolf-${TAG}-android.apk\` |"
+              echo "| Windows x86_64 | \`easywolf-${TAG}-windows-x86_64.exe\` |"
+              echo "| Windows x86 (32-bit) | \`easywolf-${TAG}-windows-x86.exe\` |"
+              echo "| Windows arm64 | \`easywolf-${TAG}-windows-arm64.exe\` |"
+              echo "| Linux x86_64 AppImage | \`easywolf-${TAG}-linux-x86_64.AppImage\` |"
+              echo "| Linux x86_64 binary | \`easywolf-${TAG}-linux-x86_64\` |"
+              echo "| Linux arm64 binary | \`easywolf-${TAG}-linux-arm64\` |"
+              echo "| macOS universal (.dmg) | \`easywolf-${TAG}-macos.dmg\` |"
+              echo "| macOS universal (binary) | \`easywolf-${TAG}-macos-universal\` |"
+              echo "| Android | \`easywolf-${TAG}-android.apk\` |"
               echo "| Web, installable PWA | \`easywolf-${TAG}-web.zip\` |"
             fi
             echo
