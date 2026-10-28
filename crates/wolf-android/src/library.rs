@@ -1,0 +1,373 @@
+// crates/wolf-android/src/library.rs
+//! The library of games on the device: the folders and `.zip` archives in the
+//! `Games` folders, described without loading them ([`scan_dirs`]), and the
+//! engine started for the one the player picks ([`DiskLibrary::start`]).
+
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use wolf_host::sideload::{GameDescriptor, Sideloaded, locate_game_dir, open_zip_file};
+use wolf_host::{AssetLoader, DiskGameFolder, EngineHost, GameFiles};
+
+use crate::audio::{AndroidAudio, AudioControl};
+use crate::files::font_files_in;
+
+/// A running game: its engine, its tick rate and the handle that pauses its
+/// audio with the activity.
+pub struct Session {
+    pub host: EngineHost,
+    pub fps: u32,
+    pub audio: AudioControl,
+}
+
+/// What the launcher lists and starts.
+pub trait GameLibrary {
+    /// The games now in the library, by title.
+    fn scan(&mut self) -> Vec<GameDescriptor>;
+
+    /// The engine for `game`, saves isolated from the other games'.
+    ///
+    /// # Errors
+    ///
+    /// The game cannot be read; the message is for the player.
+    fn start(&mut self, game: &GameDescriptor) -> Result<Session, String>;
+}
+
+/// True if `path` names a `.zip` file.
+fn is_zip_name(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"))
+}
+
+/// The games in `dirs`, one per folder or `.zip` file directly inside them
+/// that holds a WOLF game, then each of `singles` (a game folder given as
+/// it is), sorted by title and then path. A game reached twice (`dirs` or
+/// links naming one place) is listed once. Hidden entries are skipped.
+pub fn scan_dirs(dirs: &[PathBuf], singles: &[PathBuf]) -> Vec<GameDescriptor> {
+    let mut sources: Vec<PathBuf> = Vec::new();
+    for dir in dirs {
+        let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
+            .map(|entry| entry.path())
+            .collect();
+        entries.sort();
+        sources.extend(entries);
+    }
+    sources.extend(singles.iter().cloned());
+
+    let mut seen: Vec<PathBuf> = Vec::new();
+    let mut games = Vec::new();
+    for source in sources {
+        let canonical = std::fs::canonicalize(&source).unwrap_or_else(|_| source.clone());
+        if seen.contains(&canonical) {
+            continue;
+        }
+        let game = if source.is_dir() {
+            GameDescriptor::from_dir(&source)
+        } else if source.is_file() && is_zip_name(&source) {
+            GameDescriptor::from_zip(&source)
+        } else {
+            None
+        };
+        if let Some(game) = game {
+            seen.push(canonical);
+            games.push(game);
+        }
+    }
+    games.sort_by_cached_key(|game| (game.title.to_lowercase(), game.source_path.clone()));
+    games
+}
+
+/// The engine for a game whose `files` are read as given: `data_dir` is the
+/// sideloaded `Data` folder, if that is where they are, and `fonts` are the
+/// font files shipped beside it.
+pub fn start_session(
+    files: Option<Rc<dyn GameFiles>>,
+    data_dir: Option<&Path>,
+    fonts: Vec<Vec<u8>>,
+    save_folder: Option<&Path>,
+    with_audio: bool,
+) -> Session {
+    let audio = if with_audio {
+        AndroidAudio::new(files.clone(), data_dir)
+    } else {
+        AndroidAudio::silent(files.clone())
+    };
+    let control = audio.control();
+    let loaded = AssetLoader::load_from(files);
+    let fps = loaded.fps;
+    let mut host = EngineHost::new(loaded);
+    host.set_audio(Box::new(audio));
+    if let Some(dir) = save_folder {
+        host.set_game_folder(Rc::new(DiskGameFolder::new(dir)));
+    }
+    host.add_game_fonts(fonts);
+    host.use_system_fonts();
+    // A new run rolls new numbers; tests keep the default seed.
+    let seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos());
+    #[allow(clippy::cast_possible_truncation)]
+    let seed = seed as u64;
+    host.events.world.random = wolf_core::SeededRandom::new(seed);
+    Session {
+        host,
+        fps,
+        audio: control,
+    }
+}
+
+/// The library on the device's storage.
+pub struct DiskLibrary {
+    /// The folders holding the games ([`crate::files::library_dirs`]).
+    pub dirs: Vec<PathBuf>,
+    /// The legacy single `Data` folder, listed too when games are installed.
+    pub legacy: Option<PathBuf>,
+    /// The app's private folder; each game's saves go to `Saves/<slug>` in it.
+    pub saves_root: Option<PathBuf>,
+    /// Whether the games play sound (off in tests: no output device).
+    pub with_audio: bool,
+}
+
+impl DiskLibrary {
+    /// Where the saves of `game` live: `Saves/<slug>` below the app's folder.
+    pub fn save_folder(&self, game: &GameDescriptor) -> Option<PathBuf> {
+        Some(self.saves_root.as_ref()?.join("Saves").join(&game.slug))
+    }
+}
+
+impl GameLibrary for DiskLibrary {
+    fn scan(&mut self) -> Vec<GameDescriptor> {
+        scan_dirs(&self.dirs, self.legacy.as_slice())
+    }
+
+    fn start(&mut self, game: &GameDescriptor) -> Result<Session, String> {
+        let save_folder = self.save_folder(game);
+        if game.is_archive {
+            let Sideloaded { files, fonts, .. } =
+                open_zip_file(&game.source_path).map_err(|error| error.to_string())?;
+            let files = wolf_host::open_memory_files(files);
+            return Ok(start_session(
+                Some(files),
+                None,
+                fonts,
+                save_folder.as_deref(),
+                self.with_audio,
+            ));
+        }
+        let found = locate_game_dir(&game.source_path)
+            .ok_or_else(|| format!("{} holds no game", game.source_path.display()))?;
+        let fonts = found
+            .game_dirs
+            .first()
+            .map(|dir| font_files_in(dir))
+            .unwrap_or_default();
+        Ok(start_session(
+            Some(wolf_host::open_dir_files(&found.data_dir)),
+            Some(&found.data_dir),
+            fonts,
+            save_folder.as_deref(),
+            self.with_audio,
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use wolf_host::sideload::test_support::zip;
+
+    /// A fresh empty directory under the system temp folder, removed on drop.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new() -> Self {
+            static NEXT: AtomicU32 = AtomicU32::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "wolf-android-library-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn write(&self, relative: &str, bytes: &[u8]) -> PathBuf {
+            let path = self.0.join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, bytes).unwrap();
+            path
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The blank project's `Game.dat`, titled "New Game" (checked in).
+    fn game_dat() -> Vec<u8> {
+        std::fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../wolf-parsers/tests/fixtures/blank_project/Data/BasicData/Game.dat"),
+        )
+        .unwrap()
+    }
+
+    /// A library of an unpacked game, a zipped one, a packed one and clutter.
+    fn library() -> TempDir {
+        let temp = TempDir::new();
+        temp.write("Games/Mad Father/Data/BasicData/Game.dat", &game_dat());
+        temp.write("Games/Mad Father/Game.exe", b"MZ");
+        temp.write(
+            "Games/Sample.zip",
+            &zip(&[
+                (b"Sample/Data/BasicData/Game.dat", &game_dat(), true),
+                (b"Sample/Data/MapData/a.mps", b"map", true),
+            ]),
+        );
+        temp.write("Games/Packed Game/Data.wolf", b"x");
+        temp.write("Games/notes.txt", b"not a game");
+        temp.write("Games/Empty/readme.txt", b"no game");
+        temp.write("Games/.hidden/BasicData/Game.dat", &game_dat());
+        temp.write("Games/broken.zip", b"not a zip");
+        temp
+    }
+
+    #[test]
+    fn folders_and_zips_with_a_game_are_listed_by_title() {
+        let temp = library();
+        let games = scan_dirs(&[temp.0.join("Games")], &[]);
+        let summary: Vec<(&str, &str, bool)> = games
+            .iter()
+            .map(|game| (game.title.as_str(), game.slug.as_str(), game.is_archive))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("New Game", "mad-father", false),
+                ("New Game", "sample", true),
+                ("Packed Game", "packed-game", false),
+            ]
+        );
+        assert_eq!(games[0].source_path, temp.0.join("Games/Mad Father"));
+        assert_eq!(games[1].source_path, temp.0.join("Games/Sample.zip"));
+    }
+
+    #[test]
+    fn a_missing_or_empty_library_lists_nothing() {
+        let temp = TempDir::new();
+        assert_eq!(scan_dirs(&[temp.0.join("Games")], &[]), vec![]);
+        std::fs::create_dir(temp.0.join("Games")).unwrap();
+        assert_eq!(scan_dirs(&[temp.0.join("Games")], &[]), vec![]);
+        assert_eq!(scan_dirs(&[], &[]), vec![]);
+    }
+
+    #[test]
+    fn a_game_reached_twice_is_listed_once() {
+        let temp = library();
+        let games_dir = temp.0.join("Games");
+        let again = scan_dirs(
+            &[games_dir.clone(), games_dir.join("../Games")],
+            &[games_dir.join("a v2.x Wolf game")],
+        );
+        assert_eq!(again.len(), 3);
+    }
+
+    #[test]
+    fn the_legacy_data_folder_is_listed_beside_the_library() {
+        let temp = library();
+        temp.write("Legacy/Data/BasicData/Game.dat", &game_dat());
+        let legacy = temp.0.join("Legacy/Data");
+        let games = scan_dirs(&[temp.0.join("Games")], std::slice::from_ref(&legacy));
+        assert_eq!(games.len(), 4);
+        assert!(games.iter().any(|game| game.source_path == legacy));
+    }
+
+    #[test]
+    fn saves_are_isolated_per_game() {
+        let temp = library();
+        let library = DiskLibrary {
+            dirs: vec![temp.0.join("Games")],
+            legacy: None,
+            saves_root: Some(temp.0.join("internal")),
+            with_audio: false,
+        };
+        let mut library = library;
+        let games = library.scan();
+        assert_eq!(
+            library.save_folder(&games[0]),
+            Some(temp.0.join("internal/Saves/mad-father"))
+        );
+        assert_eq!(
+            library.save_folder(&games[1]),
+            Some(temp.0.join("internal/Saves/sample"))
+        );
+        library.saves_root = None;
+        assert_eq!(library.save_folder(&games[0]), None);
+    }
+
+    #[test]
+    fn a_picked_game_starts_with_its_own_title_and_save_folder() {
+        let temp = library();
+        let mut library = DiskLibrary {
+            dirs: vec![temp.0.join("Games")],
+            legacy: None,
+            saves_root: Some(temp.0.join("internal")),
+            with_audio: false,
+        };
+        for game in library.scan().iter().take(2) {
+            let session = library.start(game).unwrap();
+            assert_eq!(session.fps, 60);
+            // The game saves into its folder, not the other game's.
+            let saved = session
+                .host
+                .events
+                .world
+                .strings
+                .write_file("Save/SaveData01.sav", b"x");
+            assert!(saved);
+            assert!(
+                temp.0
+                    .join("internal/Saves")
+                    .join(&game.slug)
+                    .join("Save/SaveData01.sav")
+                    .is_file()
+            );
+        }
+        let other = temp.0.join("internal/Saves/sample");
+        assert!(other.is_dir());
+        assert!(!other.join("Save/SaveData02.sav").exists());
+    }
+
+    #[test]
+    fn a_game_that_vanished_is_an_error_for_the_player() {
+        let temp = library();
+        let mut library = DiskLibrary {
+            dirs: Vec::new(),
+            legacy: None,
+            saves_root: None,
+            with_audio: false,
+        };
+        let gone = GameDescriptor {
+            title: "Gone".to_owned(),
+            slug: "gone".to_owned(),
+            icon: None,
+            source_path: temp.0.join("Games/Missing"),
+            is_archive: false,
+        };
+        assert!(library.start(&gone).err().unwrap().contains("Missing"));
+        let zipped = GameDescriptor {
+            is_archive: true,
+            source_path: temp.0.join("Games/broken.zip"),
+            ..gone
+        };
+        assert!(library.start(&zipped).is_err());
+    }
+}

@@ -8,6 +8,7 @@
 //! surface and the window are dropped there and rebuilt on `Resumed`. The
 //! engine itself lives on across the gap.
 
+use std::collections::HashSet;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Instant;
@@ -18,11 +19,13 @@ use winit::event::{ElementState, Ime, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowAttributes, WindowId};
-use wolf_host::{EngineHost, EntryKey, FixedTimestep, MappedPoint, PointerInput};
+use wolf_host::{AssetLoader, EngineHost, EntryKey, FixedTimestep, MappedPoint, PointerInput};
 
 use crate::audio::AudioControl;
 use crate::hud::draw_hud;
 use crate::input::{TouchControl, TouchTracker};
+use crate::launcher_scene::LauncherScene;
+use crate::library::{GameLibrary, Session};
 use crate::scaler::{Viewport, blit_framebuffer};
 use crate::text_entry::entry_key;
 
@@ -82,8 +85,9 @@ impl Presenter {
         }
     }
 
-    /// Scales `host`'s frame into the screen and draws the gamepad over it.
-    fn present(&mut self, host: &EngineHost, tracker: &TouchTracker) {
+    /// Presents a frame that `paint` draws into the `width` x `height` pixels
+    /// of the surface's buffer.
+    fn present_with(&mut self, paint: impl FnOnce(&mut [u32], u32, u32)) {
         let PhysicalSize { width, height } = self.size;
         if width == 0 || height == 0 {
             return;
@@ -95,12 +99,24 @@ impl Presenter {
                 return;
             }
         };
-        blit_framebuffer(host.presentation(), &mut buffer, width, height);
-        draw_hud(&mut buffer, width, height, tracker);
+        paint(&mut buffer, width, height);
         self.window.pre_present_notify();
         if let Err(e) = buffer.present() {
             log::warn!("Failed to present frame: {e}");
         }
+    }
+
+    /// Scales `host`'s frame into the screen and draws the gamepad over it.
+    fn present(&mut self, host: &EngineHost, tracker: &TouchTracker) {
+        self.present_with(|buffer, width, height| {
+            blit_framebuffer(host.presentation(), buffer, width, height);
+            draw_hud(buffer, width, height, tracker);
+        });
+    }
+
+    /// Draws the game library over the whole screen.
+    fn present_launcher(&mut self, scene: &LauncherScene) {
+        self.present_with(|buffer, width, height| scene.draw(buffer, width, height));
     }
 }
 
@@ -114,8 +130,62 @@ pub struct TickReport {
     pub text_entry: Option<bool>,
 }
 
+/// How long two fingers rest on the game before it returns to the library.
+const LONG_PRESS_SECONDS: u32 = 2;
+
+/// What the app shows: a running game, or the library to pick one from.
+enum Mode {
+    Game,
+    Launcher(Box<LauncherScene>),
+}
+
+/// What tells a game still at its title screen from one being played, for
+/// the Back button: nothing is lost by leaving a game whose first choice
+/// window (the title menu) is still up, on the map and at the tile it began
+/// on, with no choice answered since it began (or went back to its title).
+#[derive(Debug, Clone, Copy)]
+struct TitleWatch {
+    map_id: u32,
+    tile: (i32, i32),
+    title_returns: u32,
+    /// A choice window has been up since the game began.
+    choosing: bool,
+    /// One was answered or closed since.
+    answered: bool,
+}
+
+impl TitleWatch {
+    fn of(host: &EngineHost) -> Self {
+        Self {
+            map_id: host.events.map_id,
+            tile: (host.player.tile_x, host.player.tile_y),
+            title_returns: host.title_returns,
+            choosing: false,
+            answered: false,
+        }
+    }
+
+    /// Follows the game one batch of ticks on.
+    fn observe(&mut self, host: &EngineHost) {
+        if host.title_returns != self.title_returns {
+            *self = Self::of(host);
+        }
+        let choosing = host.events.interpreter.choices().is_some();
+        self.answered |= self.choosing && !choosing;
+        self.answered |= host.events.map_id != self.map_id
+            || (host.player.tile_x, host.player.tile_y) != self.tile;
+        self.choosing = choosing;
+    }
+
+    /// True while the game shows its title menu and nothing has been played.
+    fn at_title(&self) -> bool {
+        self.choosing && !self.answered
+    }
+}
+
 /// The mobile host: touches and keys to the engine, ticked at a fixed rate,
-/// each new frame presented scaled to the screen.
+/// each new frame presented scaled to the screen. With a [`GameLibrary`] it
+/// starts as the library screen and returns to it from a game's title.
 pub struct MobileApp {
     host: EngineHost,
     tracker: TouchTracker,
@@ -125,27 +195,154 @@ pub struct MobileApp {
     screen: (u32, u32),
     /// The Back button is held: a cancel press.
     back_held: bool,
+    fps: u32,
     timestep: FixedTimestep,
     presenter: Option<Presenter>,
     /// Pauses the host's audio while the activity is in the background.
     audio: AudioControl,
+    mode: Mode,
+    /// The games to pick from, when the app has a library.
+    library: Option<Box<dyn GameLibrary>>,
+    title: TitleWatch,
+    /// The fingers down on the game itself, not on a control.
+    game_fingers: HashSet<u64>,
+    /// Ticks that two fingers have rested on the game.
+    long_press_ticks: u32,
+    /// Back was pressed on the library: the app ends.
+    exit_requested: bool,
+}
+
+/// A small synthetic game, standing in for the engine while the library shows.
+fn idle_host() -> EngineHost {
+    EngineHost::new(AssetLoader::load_from(None))
+}
+
+/// `host` as the touch screen drives it: keyboard inputs open the input box,
+/// and the windows and their text are drawn at the screen's resolution.
+fn prepared(mut host: EngineHost) -> EngineHost {
+    host.interactive_text_input = true;
+    host.use_high_res_ui();
+    host
 }
 
 impl MobileApp {
     /// The mobile host for `host`, ticking at `fps`: keyboard inputs
     /// (command 122 source 3) open the input box and wait for the player.
-    pub fn new(mut host: EngineHost, fps: u32) -> Self {
-        host.interactive_text_input = true;
-        host.use_high_res_ui();
+    pub fn new(host: EngineHost, fps: u32) -> Self {
+        let host = prepared(host);
         Self {
+            title: TitleWatch::of(&host),
             host,
             tracker: TouchTracker::new(0, 0),
             pointer: PointerInput::new(),
             screen: (0, 0),
             back_held: false,
+            fps,
             timestep: FixedTimestep::new(fps, Instant::now()),
             presenter: None,
             audio: AudioControl::default(),
+            mode: Mode::Game,
+            library: None,
+            game_fingers: HashSet::new(),
+            long_press_ticks: 0,
+            exit_requested: false,
+        }
+    }
+
+    /// The app that opens on the games of `library`; picking one starts it,
+    /// and it returns to the list from the game's title.
+    pub fn launcher(mut library: Box<dyn GameLibrary>) -> Self {
+        let games = library.scan();
+        let mut app = Self::new(idle_host(), 60);
+        app.mode = Mode::Launcher(Box::new(LauncherScene::new(games, 0, 0)));
+        app.library = Some(library);
+        app
+    }
+
+    /// True while the library is showing instead of a game.
+    pub fn is_launcher(&self) -> bool {
+        matches!(self.mode, Mode::Launcher(_))
+    }
+
+    /// The library screen, while it shows.
+    pub fn scene(&self) -> Option<&LauncherScene> {
+        match &self.mode {
+            Mode::Launcher(scene) => Some(scene),
+            Mode::Game => None,
+        }
+    }
+
+    /// True once Back was pressed on the library: the app should end.
+    pub fn exit_requested(&self) -> bool {
+        self.exit_requested
+    }
+
+    /// Starts the game at `index` of the library screen. One that cannot be
+    /// read keeps the library up with the reason at the bottom.
+    pub fn start_game(&mut self, index: usize) {
+        let Mode::Launcher(scene) = &mut self.mode else {
+            return;
+        };
+        let (Some(game), Some(library)) = (scene.games().get(index).cloned(), &mut self.library)
+        else {
+            return;
+        };
+        match library.start(&game) {
+            Ok(session) => self.begin(session),
+            Err(message) => scene.set_message(Some(format!("{}: {message}", game.title))),
+        }
+    }
+
+    /// Runs `session` in place of whatever showed.
+    fn begin(&mut self, session: Session) {
+        self.release_touches();
+        self.host = prepared(session.host);
+        self.title = TitleWatch::of(&self.host);
+        self.audio = session.audio;
+        self.fps = session.fps;
+        self.timestep = FixedTimestep::new(session.fps, Instant::now());
+        self.mode = Mode::Game;
+        self.host.set_window_active(self.presenter.is_some());
+        if self.presenter.is_some() {
+            self.audio.resume();
+        }
+        self.request_redraw();
+    }
+
+    /// Ends the running game and shows the library again, rescanned. The
+    /// engine is dropped: its audio stops and its textures are freed.
+    pub fn show_library(&mut self) {
+        let Some(library) = &mut self.library else {
+            return;
+        };
+        let games = library.scan();
+        self.release_touches();
+        self.host = idle_host();
+        self.audio = AudioControl::default();
+        self.mode = Mode::Launcher(Box::new(LauncherScene::new(
+            games,
+            self.screen.0,
+            self.screen.1,
+        )));
+        self.request_redraw();
+    }
+
+    fn request_redraw(&self) {
+        if let Some(presenter) = &self.presenter {
+            presenter.window.request_redraw();
+        }
+    }
+
+    /// Lets go of every finger and key held: their lifts will not come, or
+    /// belong to what was on screen before.
+    fn release_touches(&mut self) {
+        self.tracker.release_all();
+        self.pointer.release_all();
+        self.back_held = false;
+        self.game_fingers.clear();
+        self.long_press_ticks = 0;
+        if let Mode::Launcher(scene) = &mut self.mode {
+            scene.release();
         }
     }
 
@@ -172,6 +369,12 @@ impl MobileApp {
     /// Confirm and Cancel buttons submit and cancel it, so hiding the soft
     /// keyboard never leaves the player stuck; other touches do nothing.
     pub fn on_touch(&mut self, id: u64, phase: TouchPhase, x: f64, y: f64) {
+        if let Mode::Launcher(scene) = &mut self.mode {
+            if let Some(index) = scene.on_touch(id, phase, x, y) {
+                self.start_game(index);
+            }
+            return;
+        }
         if self.host.text_entry.is_some() {
             if phase == TouchPhase::Started {
                 match self.tracker.layout().classify(x, y) {
@@ -189,6 +392,7 @@ impl MobileApp {
                 if self.tracker.layout().classify(x, y) == TouchControl::GameArea {
                     let at = self.map_point(x, y);
                     self.pointer.touch_start(id, at);
+                    self.game_fingers.insert(id);
                 }
                 self.tracker.press(id, x, y);
             }
@@ -200,6 +404,7 @@ impl MobileApp {
             TouchPhase::Ended | TouchPhase::Cancelled => {
                 self.pointer.touch_end(id);
                 self.tracker.release(id);
+                self.game_fingers.remove(&id);
             }
         }
     }
@@ -217,6 +422,9 @@ impl MobileApp {
     fn on_resize(&mut self, size: PhysicalSize<u32>) {
         self.screen = (size.width, size.height);
         self.tracker.resize(size.width, size.height);
+        if let Mode::Launcher(scene) = &mut self.mode {
+            scene.resize(size.width, size.height);
+        }
         if let Some(presenter) = &mut self.presenter {
             presenter.resize(size);
         }
@@ -227,6 +435,11 @@ impl MobileApp {
     /// that cannot be cancelled is submitted instead, as Back is how the soft
     /// keyboard is dismissed and the player must not be stuck behind it.
     pub fn on_key(&mut self, logical: &Key, text: Option<&str>, state: ElementState, repeat: bool) {
+        let back = matches!(logical, Key::Named(NamedKey::BrowserBack));
+        if matches!(self.mode, Mode::Launcher(_)) {
+            self.exit_requested |= back && state.is_pressed() && !repeat;
+            return;
+        }
         if let Some(entry) = &self.host.text_entry {
             if !state.is_pressed() {
                 return;
@@ -243,7 +456,12 @@ impl MobileApp {
             } else if let Some(key) = entry_key(logical, text, repeat) {
                 self.host.text_entry_key(key);
             }
-        } else if matches!(logical, Key::Named(NamedKey::BrowserBack)) {
+        } else if back {
+            // Back on the game's title menu leaves the game for the library.
+            if state.is_pressed() && !repeat && self.library.is_some() && self.title.at_title() {
+                self.show_library();
+                return;
+            }
             self.back_held = state.is_pressed();
         }
     }
@@ -275,9 +493,17 @@ impl MobileApp {
         snapshot
     }
 
-    /// Runs the ticks that are due at `now` with the current input.
+    /// Runs the ticks that are due at `now` with the current input. While the
+    /// library shows nothing runs. Two fingers resting on the game for
+    /// [`LONG_PRESS_SECONDS`] return to the library.
     pub fn tick(&mut self, now: Instant) -> TickReport {
         let ticks = self.timestep.advance(now);
+        if matches!(self.mode, Mode::Launcher(_)) {
+            return TickReport {
+                ticks: 0,
+                text_entry: None,
+            };
+        }
         let mut text_entry = None;
         if ticks > 0 {
             let typing = self.host.text_entry.is_some();
@@ -288,6 +514,19 @@ impl MobileApp {
             // A tap made between ticks has now been seen by one.
             self.pointer.end_frame();
             text_entry = self.follow_text_entry(typing);
+            self.title.observe(&self.host);
+            if self.library.is_some() && self.game_fingers.len() >= 2 {
+                self.long_press_ticks += ticks;
+                if self.long_press_ticks >= LONG_PRESS_SECONDS * self.fps {
+                    self.show_library();
+                    return TickReport {
+                        ticks,
+                        text_entry: None,
+                    };
+                }
+            } else {
+                self.long_press_ticks = 0;
+            }
         }
         TickReport { ticks, text_entry }
     }
@@ -300,9 +539,7 @@ impl MobileApp {
         if open == was_open {
             return None;
         }
-        self.tracker.release_all();
-        self.pointer.release_all();
-        self.back_held = false;
+        self.release_touches();
         Some(open)
     }
 
@@ -310,9 +547,7 @@ impl MobileApp {
     /// `Resumed`, and no lift events will arrive for the fingers down.
     pub fn suspend(&mut self) {
         self.presenter = None;
-        self.tracker.release_all();
-        self.pointer.release_all();
-        self.back_held = false;
+        self.release_touches();
         self.host.set_window_active(false);
         self.host.input = wolf_core::InputSnapshot::default();
         self.audio.pause();
@@ -323,6 +558,9 @@ impl MobileApp {
         self.screen = (presenter.size.width, presenter.size.height);
         self.tracker
             .resize(presenter.size.width, presenter.size.height);
+        if let Mode::Launcher(scene) = &mut self.mode {
+            scene.resize(presenter.size.width, presenter.size.height);
+        }
         presenter.window.request_redraw();
         presenter
             .window
@@ -376,9 +614,7 @@ impl ApplicationHandler for MobileApp {
             // Lifts are not delivered once the window loses focus.
             WindowEvent::Focused(focused) => {
                 if !focused {
-                    self.tracker.release_all();
-                    self.pointer.release_all();
-                    self.back_held = false;
+                    self.release_touches();
                 }
                 self.host.set_window_active(focused);
             }
@@ -388,12 +624,19 @@ impl ApplicationHandler for MobileApp {
                     presenter.window.request_redraw();
                 }
             }
-            WindowEvent::RedrawRequested => {
-                self.host.render();
-                if let Some(presenter) = &mut self.presenter {
-                    presenter.present(&self.host, &self.tracker);
+            WindowEvent::RedrawRequested => match &self.mode {
+                Mode::Game => {
+                    self.host.render();
+                    if let Some(presenter) = &mut self.presenter {
+                        presenter.present(&self.host, &self.tracker);
+                    }
                 }
-            }
+                Mode::Launcher(scene) => {
+                    if let Some(presenter) = &mut self.presenter {
+                        presenter.present_launcher(scene);
+                    }
+                }
+            },
             _ => {}
         }
     }
@@ -406,6 +649,16 @@ impl ApplicationHandler for MobileApp {
             return;
         }
         let report = self.tick(Instant::now());
+        if self.exit_requested {
+            event_loop.exit();
+            return;
+        }
+        if let Mode::Launcher(scene) = &mut self.mode
+            && scene.take_dirty()
+            && let Some(presenter) = &self.presenter
+        {
+            presenter.window.request_redraw();
+        }
         if let Some(presenter) = &self.presenter {
             if let Some(opened) = report.text_entry {
                 presenter.window.set_ime_allowed(opened);
@@ -820,5 +1073,257 @@ mod tests {
         app.host.render();
         let frame = app.host().presentation();
         assert_eq!((frame.width, frame.height), (640, 480));
+    }
+
+    /// A library of `count` games, each starting a synthetic game at 30 fps,
+    /// except those named `broken`.
+    struct FakeLibrary {
+        count: usize,
+        started: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+        scans: std::rc::Rc<std::cell::Cell<u32>>,
+    }
+
+    impl GameLibrary for FakeLibrary {
+        fn scan(&mut self) -> Vec<wolf_host::sideload::GameDescriptor> {
+            self.scans.set(self.scans.get() + 1);
+            (0..self.count)
+                .map(|index| wolf_host::sideload::GameDescriptor {
+                    title: if index == 1 {
+                        "broken".to_owned()
+                    } else {
+                        format!("Game {index}")
+                    },
+                    slug: format!("game-{index}"),
+                    icon: None,
+                    source_path: std::path::PathBuf::from(format!("/games/{index}")),
+                    is_archive: false,
+                })
+                .collect()
+        }
+
+        fn start(&mut self, game: &wolf_host::sideload::GameDescriptor) -> Result<Session, String> {
+            self.started.borrow_mut().push(game.slug.clone());
+            if game.title == "broken" {
+                return Err("cannot read it".to_owned());
+            }
+            Ok(Session {
+                host: EngineHost::new(AssetLoader::load_from(None)),
+                fps: 30,
+                audio: AudioControl::default(),
+            })
+        }
+    }
+
+    type Started = std::rc::Rc<std::cell::RefCell<Vec<String>>>;
+
+    fn launcher(count: usize) -> (MobileApp, Started, std::rc::Rc<std::cell::Cell<u32>>) {
+        let started = Started::default();
+        let scans = std::rc::Rc::default();
+        let mut app = MobileApp::launcher(Box::new(FakeLibrary {
+            count,
+            started: started.clone(),
+            scans: std::rc::Rc::clone(&scans),
+        }));
+        app.on_resize(PhysicalSize::new(W, H));
+        (app, started, scans)
+    }
+
+    fn card_center(app: &MobileApp, index: usize) -> (f64, f64) {
+        let bounds = app.scene().unwrap().layout().card_bounds(index, 0.0);
+        ((bounds.0 + bounds.2) / 2.0, (bounds.1 + bounds.3) / 2.0)
+    }
+
+    fn tap_card(app: &mut MobileApp, index: usize) {
+        let (x, y) = card_center(app, index);
+        app.on_touch(1, TouchPhase::Started, x, y);
+        app.on_touch(1, TouchPhase::Ended, x, y);
+    }
+
+    /// Runs the next `count` due ticks.
+    fn run_ticks(app: &mut MobileApp, count: u32) {
+        for _ in 0..count {
+            tick(app);
+        }
+    }
+
+    #[test]
+    fn the_library_opens_listing_the_games_and_runs_nothing() {
+        let (mut app, started, _) = launcher(3);
+        assert!(app.is_launcher());
+        assert_eq!(app.scene().unwrap().games().len(), 3);
+        assert_eq!(app.scene().unwrap().layout().width, f64::from(W));
+        let before = app.host().tick_count;
+        let report = tick(&mut app);
+        assert_eq!(report.ticks, 0);
+        assert_eq!(app.host().tick_count, before);
+        assert!(started.borrow().is_empty());
+    }
+
+    #[test]
+    fn tapping_a_card_starts_that_game() {
+        let (mut app, started, _) = launcher(3);
+        tap_card(&mut app, 2);
+        assert!(!app.is_launcher());
+        assert_eq!(*started.borrow(), ["game-2"]);
+        // The game ticks at its own rate and has the touch controls.
+        assert_eq!(app.fps, 30);
+        assert!(app.host().interactive_text_input);
+        let before = app.host().tick_count;
+        assert_eq!(tick(&mut app).ticks, 1);
+        assert!(app.host().tick_count > before);
+    }
+
+    #[test]
+    fn a_game_that_will_not_start_leaves_the_library_up_with_the_reason() {
+        let (mut app, started, _) = launcher(3);
+        tap_card(&mut app, 1);
+        assert!(app.is_launcher());
+        assert_eq!(*started.borrow(), ["game-1"]);
+        assert_eq!(
+            app.scene().unwrap().message(),
+            Some("broken: cannot read it")
+        );
+        // Another game still starts.
+        tap_card(&mut app, 0);
+        assert!(!app.is_launcher());
+    }
+
+    #[test]
+    fn sliding_scrolls_the_library_without_starting_a_game() {
+        let (mut app, started, _) = launcher(12);
+        let (x, y) = card_center(&app, 1);
+        app.on_touch(1, TouchPhase::Started, x, y);
+        app.on_touch(1, TouchPhase::Moved, x, y - 400.0);
+        app.on_touch(1, TouchPhase::Ended, x, y - 400.0);
+        assert!(app.is_launcher());
+        assert!(started.borrow().is_empty());
+        assert_eq!(app.scene().unwrap().scroll(), 400.0);
+    }
+
+    #[test]
+    fn back_on_the_library_ends_the_app() {
+        let (mut app, _, _) = launcher(2);
+        assert!(!app.exit_requested());
+        app.on_key(&back(), None, ElementState::Released, false);
+        assert!(!app.exit_requested());
+        app.on_key(&back(), None, ElementState::Pressed, false);
+        assert!(app.exit_requested());
+    }
+
+    #[test]
+    fn back_on_a_games_title_menu_returns_to_a_rescanned_library() {
+        let (mut app, _, scans) = launcher(3);
+        tap_card(&mut app, 0);
+        assert_eq!(scans.get(), 1);
+        // Mid-game Back is the cancel key.
+        app.on_key(&back(), None, ElementState::Pressed, false);
+        assert!(!app.is_launcher());
+        assert!(app.back_held);
+        app.on_key(&back(), None, ElementState::Released, false);
+        // With the title menu up and nothing played it leaves the game.
+        app.title.choosing = true;
+        app.title.answered = false;
+        app.on_key(&back(), None, ElementState::Pressed, false);
+        assert!(app.is_launcher());
+        assert!(!app.back_held);
+        assert_eq!(scans.get(), 2);
+        assert_eq!(app.scene().unwrap().games().len(), 3);
+        // The running engine is gone: a placeholder stands in.
+        assert_eq!(app.host().tick_count, 0);
+    }
+
+    #[test]
+    fn back_is_only_a_cancel_once_the_game_is_being_played() {
+        let (mut played, _, scans) = launcher(2);
+        tap_card(&mut played, 0);
+        for (choosing, answered) in [(false, false), (true, true), (false, true)] {
+            played.title.choosing = choosing;
+            played.title.answered = answered;
+            played.on_key(&back(), None, ElementState::Pressed, false);
+            assert!(
+                !played.is_launcher(),
+                "choosing {choosing}, answered {answered}"
+            );
+            played.on_key(&back(), None, ElementState::Released, false);
+        }
+        assert_eq!(scans.get(), 1);
+        // A game that did not come from a library has nowhere to return to.
+        let mut single = app();
+        single.title.choosing = true;
+        single.on_key(&back(), None, ElementState::Pressed, false);
+        assert!(!single.is_launcher());
+        assert!(single.back_held);
+    }
+
+    #[test]
+    fn the_title_watch_follows_the_game_being_played() {
+        let mut host = EngineHost::new(AssetLoader::load_from(None));
+        let mut watch = TitleWatch::of(&host);
+        assert!(!watch.at_title());
+        watch.choosing = true;
+        assert!(watch.at_title());
+        // The menu closing with a choice answered ends the title.
+        watch.observe(&host);
+        assert!(watch.answered && !watch.at_title());
+
+        // Walking away from where the game began does too...
+        let mut watch = TitleWatch::of(&host);
+        host.player.tile_x += 1;
+        watch.observe(&host);
+        assert!(watch.answered);
+
+        // ...until the game goes back to its title (command 174).
+        host.return_to_title();
+        watch.observe(&host);
+        assert!(!watch.answered);
+        assert_eq!(watch.title_returns, 1);
+    }
+
+    #[test]
+    fn two_fingers_resting_on_the_game_return_to_the_library() {
+        let (mut app, _, scans) = launcher(2);
+        tap_card(&mut app, 0);
+        let (x, y) = (f64::from(W) / 2.0, f64::from(H) / 3.0);
+        app.on_touch(1, TouchPhase::Started, x, y);
+        // One finger is just a finger.
+        run_ticks(&mut app, 90);
+        assert!(!app.is_launcher());
+        app.on_touch(2, TouchPhase::Started, x + 100.0, y);
+        // Two seconds of a 30 tick-a-second game are 60 ticks.
+        run_ticks(&mut app, 59);
+        assert!(!app.is_launcher());
+        run_ticks(&mut app, 1);
+        assert!(app.is_launcher());
+        assert_eq!(scans.get(), 2);
+        // The fingers that were down do not touch the library's cards.
+        assert!(app.scene().is_some_and(|scene| scene.games().len() == 2));
+    }
+
+    #[test]
+    fn lifting_a_finger_restarts_the_long_press() {
+        let (mut app, _, _) = launcher(2);
+        tap_card(&mut app, 0);
+        let (x, y) = (f64::from(W) / 2.0, f64::from(H) / 3.0);
+        app.on_touch(1, TouchPhase::Started, x, y);
+        app.on_touch(2, TouchPhase::Started, x + 100.0, y);
+        run_ticks(&mut app, 50);
+        app.on_touch(2, TouchPhase::Ended, x + 100.0, y);
+        run_ticks(&mut app, 10);
+        app.on_touch(2, TouchPhase::Started, x + 100.0, y);
+        run_ticks(&mut app, 50);
+        assert!(!app.is_launcher(), "the count started over");
+        run_ticks(&mut app, 10);
+        assert!(app.is_launcher());
+    }
+
+    #[test]
+    fn a_thumb_on_the_dpad_and_another_on_a_button_is_just_playing() {
+        let (mut app, _, _) = launcher(2);
+        tap_card(&mut app, 0);
+        let layout = *app.tracker().layout();
+        app.on_touch(1, TouchPhase::Started, layout.dpad.x, layout.dpad.y);
+        app.on_touch(2, TouchPhase::Started, layout.confirm.x, layout.confirm.y);
+        run_ticks(&mut app, 300);
+        assert!(!app.is_launcher());
     }
 }

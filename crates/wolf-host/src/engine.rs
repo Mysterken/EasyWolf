@@ -239,6 +239,9 @@ pub struct EngineHost {
     pub text_entry: Option<TextEntry>,
     /// Command 175 ended the game: the platform shell quits.
     pub should_exit: bool,
+    /// How many times the game has gone back to its title (command 174), so
+    /// that a shell can tell a restart from a game still running.
+    pub title_returns: u32,
     /// The game's "Default Character Movement Unit" (Game.dat settings
     /// byte 8), which [`Self::use_game_step_unit`] restores.
     game_step_unit: StepUnit,
@@ -327,6 +330,7 @@ impl EngineHost {
             interactive_text_input: false,
             text_entry: None,
             should_exit: false,
+            title_returns: 0,
             game_step_unit: loaded.system_info.step_unit(),
             frozen_frame: None,
             transition_images: HashMap::new(),
@@ -507,6 +511,7 @@ impl EngineHost {
     /// back where a new game starts, facing down. The system variables are
     /// those `Game.dat` gave.
     pub fn return_to_title(&mut self) {
+        self.title_returns = self.title_returns.wrapping_add(1);
         self.events.reset_game();
         let info = self.start.system_info;
         let variables = &mut self.events.world.variables;
