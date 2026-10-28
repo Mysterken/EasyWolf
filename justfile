@@ -145,15 +145,26 @@ web-drop PORT="8080":
     @echo "Serving the drop page on http://127.0.0.1:{{PORT}}/ (Ctrl+C stops)"
     python3 -m http.server --directory target/web-drop --bind 127.0.0.1 {{PORT}}
 
-# Build the browser client and serve TARGET (sample, mf, v3, mayoroba, or path) zipped, to be streamed by byte ranges, on http://127.0.0.1:PORT/ (F1 shows the download progress)
+# Build the browser client and serve TARGET (sample, mf, v3, mayoroba, or path) zipped, to be streamed by byte ranges, on http://127.0.0.1:PORT/ (F1 shows the download progress; MIDI music uses the SoundFont build.sh would link)
 web-stream PORT="8080" TARGET="":
+    #!/usr/bin/env sh
+    set -eu
+    data="{{ if TARGET == "" { game } else if TARGET == "mf" { target-mf } else if TARGET == "madfather" { target-mf } else if TARGET == "v3" { target-v3 } else if TARGET == "v3735" { target-v3735 } else if TARGET == "sample3" { target-v3 } else if TARGET == "sample" { target-sample } else if TARGET == "mayoroba" { target-mayo } else if TARGET == "v2" { target-sample } else { TARGET } }}"
     crates/wolf-web/build.sh
-    mkdir -p target/web-stream
+    mkdir -p target/web-stream/game
     ln -sfn "{{justfile_directory()}}/crates/wolf-web/index.html" target/web-stream/index.html
     ln -sfn "{{justfile_directory()}}/crates/wolf-web/pkg" target/web-stream/pkg
-    python3 tools/zip_game.py "{{ if TARGET == "" { game } else if TARGET == "mf" { target-mf } else if TARGET == "madfather" { target-mf } else if TARGET == "v3" { target-v3 } else if TARGET == "v3735" { target-v3735 } else if TARGET == "sample3" { target-v3 } else if TARGET == "sample" { target-sample } else if TARGET == "mayoroba" { target-mayo } else if TARGET == "v2" { target-sample } else { TARGET } }}" target/web-stream/game.zip
-    @echo "Streaming the game on http://127.0.0.1:{{PORT}}/index.html?stream=game.zip&soundfont= (Ctrl+C stops)"
-    python3 tools/range_server.py --bind 127.0.0.1 --port {{PORT}} --directory target/web-stream
+    python3 tools/zip_game.py "$data" target/web-stream/game.zip
+    soundfont=$(crates/wolf-web/find_soundfont.sh "$data")
+    if [ -n "$soundfont" ]; then
+        ln -sfn "$(cd "$(dirname "$soundfont")" && pwd)/$(basename "$soundfont")" target/web-stream/game/soundfont.sf2
+        echo "linked $soundfont (MIDI music)"
+    else
+        rm -f target/web-stream/game/soundfont.sf2
+        echo "no SoundFont found; MIDI music is skipped (set EASYWOLF_SOUNDFONT)"
+    fi
+    echo "Streaming the game on http://127.0.0.1:{{PORT}}/index.html?stream=game.zip (Ctrl+C stops)"
+    exec python3 tools/range_server.py --bind 127.0.0.1 --port {{PORT}} --directory target/web-stream
 
 # Launch the desktop window (release build) on TARGET (sample, mf, v3, mayoroba, or path; default: Sample Game)
 desktop TARGET="":
