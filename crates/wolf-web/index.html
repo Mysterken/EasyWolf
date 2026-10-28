@@ -425,7 +425,7 @@
   </div>
 
   <script type="module">
-    import init, { WebGame } from "./pkg/wolf_web.js";
+    import init, { WebGame, stream_game, stored_archive_size } from "./pkg/wolf_web.js";
 
     const status = document.getElementById("status");
     const params = new URLSearchParams(location.search);
@@ -463,6 +463,10 @@
       toast.hidden = text === "";
     };
 
+    /** An archive to stream by byte ranges (`?stream=game.zip`) rather than
+        a folder of files; the server must answer `Range` requests. */
+    const streamUrl = params.has("stream") ? new URL(params.get("stream"), location.href).href : null;
+
     /** A Data-relative path as a URL under `game/Data/`. */
     const dataUrl = (path) =>
       new URL("Data/" + path.split("/").map(encodeURIComponent).join("/"), gameUrl);
@@ -490,6 +494,25 @@
         }
       };
       await Promise.all(Array.from({ length: PARALLEL_FETCHES }, worker));
+    }
+
+    /** The size in bytes of the archive at `url`, from a `HEAD` request.
+        With no answer (offline, or the server fails) the size an earlier
+        visit stored is used, so that a game played before starts from the
+        browser's cache with no request at all; `stream_game` stores it. */
+    async function archiveSize(url) {
+      try {
+        const response = await fetch(url, { method: "HEAD", cache: "no-store" });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const size = Number(response.headers.get("content-length"));
+        if (!Number.isSafeInteger(size) || size <= 0) throw new Error("no Content-Length");
+        return size;
+      } catch (error) {
+        const stored = stored_archive_size(url);
+        if (stored == null) throw error;
+        console.info(`EasyWolf: ${url} not asked for its size (${error.message ?? error}); using the stored ${stored} bytes`);
+        return stored;
+      }
     }
 
     /** Fetches the SoundFont for MIDI music in the background; music
@@ -825,8 +848,16 @@
       await init();
       attachDrop();
       const explicit = params.has("game");
-      const files = await listFiles();
-      if (files.length === 0 && !explicit) {
+      const files = streamUrl === null ? await listFiles() : [];
+      if (streamUrl !== null) {
+        busy = true;
+        show("Opening the game…");
+        const game = await stream_game(streamUrl, await archiveSize(streamUrl));
+        showIdentity(game.title(), game.icon());
+        const runner = boot(game);
+        busy = false;
+        loadSoundFont(runner);
+      } else if (files.length === 0 && !explicit) {
         // No game was named and none is deployed: ask for one.
         status.hidden = true;
         dropzone.hidden = false;

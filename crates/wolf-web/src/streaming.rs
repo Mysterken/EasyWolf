@@ -8,10 +8,11 @@ use js_sys::{Array, Promise, Reflect, Uint8Array};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 
 use wasm_bindgen_futures::{JsFuture, future_to_promise, spawn_local};
-use web_sys::{Cache, CacheStorage, Headers, Request, RequestInit, Response};
+use web_sys::{Cache, CacheStorage, Headers, Request, RequestInit, Response, Storage};
 use wolf_core::{SceneDependencies, extract_scene_dependencies};
 use wolf_host::GameFiles;
 use wolf_host::sideload::{
@@ -23,6 +24,9 @@ use wolf_host::streaming::{
 };
 pub use wolf_host::streaming::{boot_font_paths, tier1_core_paths};
 use wolf_parsers::WolfMap;
+use wolf_render::{StreamProgress, StreamState};
+
+use crate::platform::method;
 
 /// How much of the archive's end is fetched first: the end record, and the
 /// central directory when it is short enough.
@@ -399,16 +403,102 @@ pub async fn fetch_archive_index(
     Ok(StreamingIndex::new(entries, total_archive_size).with_directory_start(directory_start))
 }
 
-/// Fetches `ranges` in parallel at `priority`: each result is its bytes, or
-/// why it failed (one failure does not stop the others).
+/// Two ranges of the archive this close or closer (bytes between the end of
+/// one and the start of the next) are fetched as one request: a few KB read
+/// for nothing cost less than a round trip.
+pub const COALESCE_GAP: u64 = 32 * 1024;
+/// A merged request never grows past this, unless a single range is longer:
+/// a long run of small neighbours is fetched in several requests, in
+/// parallel, rather than as one the game waits for.
+pub const MAX_MERGED_LEN: u64 = 4 * 1024 * 1024;
+
+/// One of the ranges asked for, inside a [`MergedRange`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Part {
+    /// Its place among the ranges asked for.
+    pub index: usize,
+    pub start: u64,
+    /// Included.
+    pub end: u64,
+}
+
+/// Bytes `start` to `end` (included) of the archive, which hold every range
+/// of `parts`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergedRange {
+    pub start: u64,
+    pub end: u64,
+    /// By start.
+    pub parts: Vec<Part>,
+}
+
+/// Merges `ranges` (first and last byte, both included) that lie
+/// [`COALESCE_GAP`] bytes or less apart, or overlap, into as few requests as
+/// the archive order allows, none longer than [`MAX_MERGED_LEN`] unless one
+/// range is. The result is in archive order; the input's order is kept in each
+/// [`Part::index`].
+pub fn coalesce_ranges(ranges: &[(u64, u64)]) -> Vec<MergedRange> {
+    let mut order: Vec<usize> = (0..ranges.len()).collect();
+    order.sort_by_key(|&index| ranges[index]);
+    let mut merged: Vec<MergedRange> = Vec::new();
+    for index in order {
+        let (start, end) = ranges[index];
+        let part = Part { index, start, end };
+        if let Some(last) = merged.last_mut() {
+            let gap = start.saturating_sub(last.end.saturating_add(1));
+            let grown = end.max(last.end).saturating_sub(last.start);
+            if gap <= COALESCE_GAP && grown < MAX_MERGED_LEN {
+                last.end = last.end.max(end);
+                last.parts.push(part);
+                continue;
+            }
+        }
+        merged.push(MergedRange {
+            start,
+            end,
+            parts: vec![part],
+        });
+    }
+    merged
+}
+
+impl MergedRange {
+    /// The bytes of each part, out of `fetched`, the bytes of the merged
+    /// range: `(index, bytes)` for each part. A server clamps a range that
+    /// reaches past the end of the archive, so a part may come back cut
+    /// short; one that lies wholly past what came back has no bytes (`None`).
+    pub fn parts_of(&self, fetched: Vec<u8>) -> Vec<(usize, Option<Vec<u8>>)> {
+        if let [only] = self.parts.as_slice() {
+            return vec![(only.index, Some(fetched))];
+        }
+        self.parts
+            .iter()
+            .map(|part| {
+                let from = usize::try_from(part.start - self.start).ok();
+                let len = usize::try_from(part.end - part.start + 1).ok();
+                let bytes = from.zip(len).and_then(|(from, len)| {
+                    let to = from.saturating_add(len).min(fetched.len());
+                    fetched.get(from..to).filter(|bytes| !bytes.is_empty())
+                });
+                (part.index, bytes.map(<[u8]>::to_vec))
+            })
+            .collect()
+    }
+}
+
+/// Fetches `ranges` at `priority`: each result is its bytes, or why it
+/// failed (one failure does not stop the others). Ranges close together in
+/// the archive are fetched with one request ([`coalesce_ranges`]) and cut
+/// apart; the requests run in parallel.
 async fn fetch_ranges(
     url: &str,
     ranges: &[(u64, u64)],
     priority: FetchPriority,
 ) -> Vec<Result<Vec<u8>, JsValue>> {
+    let merged = coalesce_ranges(ranges);
     let fetches = Array::new();
-    for &(start, end) in ranges {
-        let url = url.to_owned();
+    for range in &merged {
+        let (url, start, end) = (url.to_owned(), range.start, range.end);
         fetches.push(&future_to_promise(async move {
             // Settles with [bytes] or [error] so `Promise.all` waits for all.
             let outcome = match fetch_range_with_priority(&url, start, end, priority).await {
@@ -422,17 +512,30 @@ async fn fetch_ranges(
         Ok(settled) => Array::from(&settled),
         Err(error) => return ranges.iter().map(|_| Err(error.clone())).collect(),
     };
-    settled
+    let mut results: Vec<Result<Vec<u8>, JsValue>> = ranges
         .iter()
-        .map(|outcome| {
-            let outcome = Array::from(&outcome);
-            if outcome.length() == 1 {
-                Ok(Uint8Array::new(&outcome.get(0)).to_vec())
-            } else {
-                Err(outcome.get(0))
+        .map(|_| Err(JsValue::from_str("the range was not fetched")))
+        .collect();
+    for (range, outcome) in merged.iter().zip(settled.iter()) {
+        let outcome = Array::from(&outcome);
+        if outcome.length() != 1 {
+            let error = outcome.get(0);
+            for part in &range.parts {
+                results[part.index] = Err(error.clone());
             }
-        })
-        .collect()
+            continue;
+        }
+        let fetched = Uint8Array::new(&outcome.get(0)).to_vec();
+        for (index, bytes) in range.parts_of(fetched) {
+            results[index] = bytes.ok_or_else(|| {
+                JsValue::from_str(&format!(
+                    "{}: the range came back short",
+                    range_header(range.start, range.end)
+                ))
+            });
+        }
+    }
+    results
 }
 
 /// Stores in `vfs` those of `paths` that the persistent cache holds whole,
@@ -720,32 +823,72 @@ pub enum GuardAction {
 }
 
 /// Follows the transfer a host holds for a map still downloading: one fetch
-/// per held transfer, then its resumption.
+/// per held transfer, then its resumption. A fetch that fails is not the end
+/// of the transfer: as for any file ([`FetchBackoff`]), the guard waits
+/// [`RETRY_AFTER_FRAMES`] frames and fetches again, [`MAX_RETRIES`] times at
+/// most, before it gives the transfer up, so that a hiccup of the network
+/// does not cost the player the transfer.
 #[derive(Debug, Default)]
 pub struct TransferGuard {
     map_id: Option<u32>,
     status: Rc<Cell<TransferFetch>>,
+    backoff: FetchBackoff,
+    /// A fetch failed and the wait before the next one runs.
+    waiting: bool,
+    /// The wait is over: the next step fetches again.
+    due: bool,
 }
 
 impl TransferGuard {
+    /// What the backoff counts the held transfer's failures under.
+    const KEY: &'static str = "transfer";
+
+    /// Counts a frame of the wait before a new fetch. Call once a frame,
+    /// however many times [`Self::next`] is called in it.
+    pub fn tick(&mut self) {
+        if !self.backoff.tick().is_empty() {
+            self.due = true;
+        }
+    }
+
     /// The next step, for `pending` the map the host waits for (if any).
     pub fn next(&mut self, pending: Option<u32>) -> GuardAction {
         let Some(map_id) = pending else {
-            self.map_id = None;
+            *self = Self::default();
             return GuardAction::Idle;
         };
         if self.map_id != Some(map_id) {
-            self.map_id = Some(map_id);
-            self.status = Rc::default();
-            return GuardAction::Fetch {
-                map_id,
-                status: self.status.clone(),
+            *self = Self {
+                map_id: Some(map_id),
+                ..Self::default()
             };
+            return self.fetch(map_id);
         }
         match self.status.get() {
             TransferFetch::Fetching => GuardAction::Idle,
             TransferFetch::Ready => GuardAction::Resume,
-            TransferFetch::Failed => GuardAction::GiveUp,
+            TransferFetch::Failed if self.due => {
+                self.waiting = false;
+                self.due = false;
+                self.status = Rc::default();
+                self.fetch(map_id)
+            }
+            TransferFetch::Failed if self.waiting => GuardAction::Idle,
+            TransferFetch::Failed => match self.backoff.failed(Self::KEY) {
+                Verdict::RetryIn(_) => {
+                    self.waiting = true;
+                    GuardAction::Idle
+                }
+                Verdict::GiveUp => GuardAction::GiveUp,
+            },
+        }
+    }
+
+    fn fetch(&mut self, map_id: u32) -> GuardAction {
+        self.status = Rc::default();
+        GuardAction::Fetch {
+            map_id,
+            status: self.status.clone(),
         }
     }
 }
@@ -836,6 +979,33 @@ impl FetchBackoff {
     }
 }
 
+/// How many fetches the game waits for are running (what the engine asked
+/// for, the map of a held transfer, the scene about to be entered): the
+/// background saturator leaves the network to them.
+#[derive(Debug, Clone, Default)]
+pub struct UrgentFetches(Rc<Cell<u32>>);
+
+/// One urgent fetch under way; it ends when this is dropped.
+#[derive(Debug)]
+pub struct UrgentFetch(Rc<Cell<u32>>);
+
+impl UrgentFetches {
+    pub fn begin(&self) -> UrgentFetch {
+        self.0.set(self.0.get().saturating_add(1));
+        UrgentFetch(self.0.clone())
+    }
+
+    pub fn count(&self) -> u32 {
+        self.0.get()
+    }
+}
+
+impl Drop for UrgentFetch {
+    fn drop(&mut self) {
+        self.0.set(self.0.get().saturating_sub(1));
+    }
+}
+
 /// A game streamed from `url`, shared by the page's runner and its
 /// background fetches.
 #[derive(Debug, Clone)]
@@ -845,6 +1015,8 @@ pub struct StreamingSource {
     pub vfs: Rc<StreamingVfs>,
     /// The files that failed to be fetched when the engine asked for them.
     pub backoff: Rc<RefCell<FetchBackoff>>,
+    /// The fetches the player waits for, which the saturator yields to.
+    pub urgent: UrgentFetches,
 }
 
 impl StreamingSource {
@@ -852,31 +1024,59 @@ impl StreamingSource {
     /// ([`prefetch_scene_dependencies`]).
     pub fn prefetch(&self, deps: SceneDependencies) {
         let source = self.clone();
+        let urgent = self.urgent.begin();
         spawn_local(async move {
             let stored =
                 prefetch_scene_dependencies(&source.remote, &source.index, &source.vfs, &deps)
                     .await;
             log::debug!("prefetched {stored} files");
+            drop(urgent);
         });
     }
-}
 
-impl StreamingSource {
-    /// Starts fetching, without waiting, the files the engine asked for that
-    /// were not here ([`demanded_queue`]): what the scan of a scene did not
-    /// foresee. Call once a frame. A file that fails is reported and kept
-    /// claimed, so that the engine asking for it every frame does not fetch
-    /// it every frame; [`FetchBackoff`] gives it up for a few seconds and
-    /// then lets the next ask fetch it again, a few times at most.
-    pub fn fetch_demanded(&self) {
+    /// Notes how the fetch of each of `outcomes` went. A file that failed is
+    /// reported and kept claimed ([`StreamingVfs::claim_missing`]), so that
+    /// asking for it again does not fetch it again at once; [`FetchBackoff`]
+    /// gives the claim up in a few seconds ([`Self::release_due`]), a few
+    /// times at most.
+    fn settle(&self, outcomes: Vec<(String, Result<(), JsValue>)>) {
+        for (path, outcome) in outcomes {
+            let Err(error) = outcome else {
+                self.backoff.borrow_mut().succeeded(&path);
+                continue;
+            };
+            self.vfs.claim_missing([path.as_str()]);
+            let verdict = self.backoff.borrow_mut().failed(&path);
+            let error = describe_error(&error);
+            crate::audio::warn(&match verdict {
+                Verdict::RetryIn(frames) => format!(
+                    "{path} could not be fetched ({error}); trying again in {frames} frames"
+                ),
+                Verdict::GiveUp => format!("{path} could not be fetched ({error}); giving up"),
+            });
+        }
+    }
+
+    /// Counts a frame for the files that failed and lets those whose wait is
+    /// over be asked for again.
+    pub fn release_due(&self) {
         for path in self.backoff.borrow_mut().tick() {
             self.vfs.release(&path);
         }
+    }
+
+    /// Starts fetching, without waiting, the files the engine asked for that
+    /// were not here ([`demanded_queue`]): what the scan of a scene did not
+    /// foresee. Call once a frame. A file that fails is handled by
+    /// [`Self::settle`].
+    pub fn fetch_demanded(&self) {
+        self.release_due();
         let queue = demanded_queue(&self.vfs);
         if queue.is_empty() {
             return;
         }
         let source = self.clone();
+        let urgent = self.urgent.begin();
         spawn_local(async move {
             let outcomes = fetch_entries(
                 &source.remote,
@@ -886,23 +1086,8 @@ impl StreamingSource {
                 FetchPriority::Auto,
             )
             .await;
-            for (path, outcome) in outcomes {
-                let Err(error) = outcome else {
-                    source.backoff.borrow_mut().succeeded(&path);
-                    continue;
-                };
-                source.vfs.claim_missing([path.as_str()]);
-                let verdict = source.backoff.borrow_mut().failed(&path);
-                let error = describe_error(&error);
-                crate::audio::warn(&match verdict {
-                    Verdict::RetryIn(frames) => format!(
-                        "{path} could not be fetched ({error}); trying again in {frames} frames"
-                    ),
-                    Verdict::GiveUp => {
-                        format!("{path} could not be fetched ({error}); giving up")
-                    }
-                });
-            }
+            source.settle(outcomes);
+            drop(urgent);
         });
     }
 }
@@ -912,6 +1097,7 @@ impl StreamingSource {
     /// ([`hydrate_transfer_target`]); `status` tells how it went.
     pub fn hydrate_transfer(&self, map_id: u32, status: Rc<Cell<TransferFetch>>) {
         let source = self.clone();
+        let urgent = self.urgent.begin();
         spawn_local(async move {
             let fetched =
                 hydrate_transfer_target(&source.remote, &source.index, &source.vfs, map_id).await;
@@ -926,8 +1112,381 @@ impl StreamingSource {
             } else {
                 TransferFetch::Failed
             });
+            drop(urgent);
         });
     }
+}
+
+/// The fewest files a saturator batch fetches.
+pub const SATURATOR_BATCH_MIN: usize = 4;
+/// The most files a saturator batch fetches.
+pub const SATURATOR_BATCH_MAX: usize = 8;
+/// The saturator starts nothing in an idle period with less than this left
+/// (milliseconds): a fetch's bookkeeping would run past it.
+pub const IDLE_MIN_MS: f64 = 5.0;
+/// An idle period with this much left or more takes a batch of
+/// [`SATURATOR_BATCH_MAX`] files, else [`SATURATOR_BATCH_MIN`].
+pub const IDLE_ROOMY_MS: f64 = 25.0;
+/// The longest the browser may put the saturator off (`requestIdleCallback`'s
+/// `timeout`, milliseconds), so a busy page still saturates.
+pub const IDLE_TIMEOUT_MS: u32 = 2000;
+/// How long the saturator waits before it looks again when a fetch is under
+/// way or the player's fetches have the network (milliseconds).
+const BUSY_RECHECK_MS: i32 = 250;
+/// How long it waits when it is paused or stalled.
+const PAUSED_RECHECK_MS: i32 = 2000;
+
+/// The idle time the saturator counts on: what the browser reports, but at
+/// least [`IDLE_MIN_MS`] once the browser ran the callback because its
+/// timeout ran out (`IdleDeadline.didTimeout`). A page busy drawing every frame
+/// has no idle time to report, and without this the saturator would never
+/// start a batch; one small batch every [`IDLE_TIMEOUT_MS`] is what it is
+/// owed.
+pub fn usable_idle_ms(time_remaining_ms: f64, did_timeout: bool) -> f64 {
+    if did_timeout {
+        time_remaining_ms.max(IDLE_MIN_MS)
+    } else {
+        time_remaining_ms
+    }
+}
+
+/// How many files an idle period with `time_remaining_ms` left takes.
+pub fn batch_size(time_remaining_ms: f64) -> usize {
+    if time_remaining_ms >= IDLE_ROOMY_MS {
+        SATURATOR_BATCH_MAX
+    } else {
+        SATURATOR_BATCH_MIN
+    }
+}
+
+/// Whether the network may be spent on files the player has not asked for:
+/// not when the browser is offline, the player asked it to save data, or the
+/// connection is a slow one (`navigator.connection.effectiveType` of `2g` or
+/// `3g`). A browser that does not say is taken to be on a good connection.
+pub fn connection_allows_saturation(
+    online: bool,
+    save_data: bool,
+    effective_type: Option<&str>,
+) -> bool {
+    online && !save_data && !matches!(effective_type, Some("slow-2g" | "2g" | "3g"))
+}
+
+/// What the saturator does when the browser offers it an idle period.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SaturatorStep {
+    /// Every file is here.
+    Done,
+    /// The connection is not one to spend on files nobody waits for.
+    Pause,
+    /// Not now: a fetch of its own or of the player's is under way, or the
+    /// idle period is too short.
+    Yield,
+    /// Fetch a batch of this many files.
+    Fetch(usize),
+}
+
+/// The saturator's decision, for a game of which `cached` of `total` files
+/// are here, `in_flight` its own batch under way, `urgent` fetches the player
+/// waits for, and an idle period with `time_remaining_ms` left.
+pub fn saturator_step(
+    cached: usize,
+    total: usize,
+    connection_ok: bool,
+    in_flight: bool,
+    urgent: u32,
+    time_remaining_ms: f64,
+) -> SaturatorStep {
+    if cached >= total {
+        SaturatorStep::Done
+    } else if !connection_ok {
+        SaturatorStep::Pause
+    } else if in_flight || urgent > 0 || time_remaining_ms < IDLE_MIN_MS {
+        SaturatorStep::Yield
+    } else {
+        SaturatorStep::Fetch(batch_size(time_remaining_ms))
+    }
+}
+
+type IdleCallback = Closure<dyn FnMut(JsValue)>;
+
+/// The saturator's browser-facing state: its place in the schedule, and
+/// what it last did.
+struct Saturator {
+    source: StreamingSource,
+    /// The archive's files in archive order, so that a batch is a run of
+    /// neighbours ([`coalesce_ranges`]).
+    order: Vec<String>,
+    state: Cell<StreamState>,
+    in_flight: Cell<bool>,
+    stopped: Cell<bool>,
+    callback: RefCell<Option<IdleCallback>>,
+    /// The `requestIdleCallback` handle, or the `setTimeout` one, waiting.
+    idle: RefCell<Option<JsValue>>,
+    timer: Cell<Option<i32>>,
+}
+
+/// Fetches, in the background, every file of the archive the game has not
+/// asked for yet, until all of them are stored: the last tier of fetches
+/// ([`FetchPriority::Low`], in small batches, only in idle periods of the
+/// page and on a connection fit for it). Once it has them all the game needs
+/// the network no more. Persisting to the browser's cache is done by the
+/// fetches themselves ([`fetch_entries`]).
+pub struct ArchiveSaturator {
+    shared: Rc<Saturator>,
+}
+
+impl ArchiveSaturator {
+    /// Starts saturating the archive of `source`.
+    pub fn start(source: StreamingSource) -> Self {
+        let order = source
+            .index
+            .paths_by_offset()
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let shared = Rc::new(Saturator {
+            source,
+            order,
+            state: Cell::new(StreamState::Downloading),
+            in_flight: Cell::new(false),
+            stopped: Cell::new(false),
+            callback: RefCell::new(None),
+            idle: RefCell::new(None),
+            timer: Cell::new(None),
+        });
+        let weak = Rc::downgrade(&shared);
+        *shared.callback.borrow_mut() = Some(Closure::new(move |deadline: JsValue| {
+            if let Some(shared) = weak.upgrade() {
+                Saturator::run(&shared, &deadline);
+            }
+        }));
+        Saturator::wait(&shared, 0);
+        Self { shared }
+    }
+
+    /// What the saturator is doing.
+    pub fn state(&self) -> StreamState {
+        self.shared.state.get()
+    }
+
+    /// How far the archive is stored, for the overlay.
+    pub fn progress(&self) -> StreamProgress {
+        let (_, _, cached_bytes, total_bytes) = self
+            .shared
+            .source
+            .vfs
+            .saturation_metrics(&self.shared.source.index);
+        StreamProgress {
+            cached_bytes,
+            total_bytes,
+            state: self.state(),
+        }
+    }
+
+    /// Ends the saturation; a batch under way finishes and is stored.
+    pub fn stop(&self) {
+        self.shared.stopped.set(true);
+        self.shared.cancel_wait();
+        self.shared.callback.borrow_mut().take();
+    }
+}
+
+impl Drop for ArchiveSaturator {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// `navigator.connection`'s `saveData` and `effectiveType`.
+fn connection_of(window: &web_sys::Window) -> (bool, Option<String>) {
+    let navigator = window.navigator();
+    let Some(connection) = Reflect::get(&navigator, &"connection".into())
+        .ok()
+        .filter(|connection| connection.is_object())
+    else {
+        return (false, None);
+    };
+    let save_data = Reflect::get(&connection, &"saveData".into())
+        .ok()
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false);
+    let effective_type = Reflect::get(&connection, &"effectiveType".into())
+        .ok()
+        .and_then(|value| value.as_string());
+    (save_data, effective_type)
+}
+
+impl Saturator {
+    /// An idle period: decides what to do with it and waits for the next.
+    /// `deadline` is the browser's `IdleDeadline`; there is none when the
+    /// browser lacks `requestIdleCallback` (a timer then stands in for it).
+    fn run(this: &Rc<Self>, deadline: &JsValue) {
+        this.idle.borrow_mut().take();
+        this.timer.set(None);
+        if this.stopped.get() {
+            return;
+        }
+        let Some(window) = web_sys::window() else {
+            return;
+        };
+        let has_idle_callback = method(&window, "requestIdleCallback").is_some();
+        if deadline.is_undefined() && has_idle_callback {
+            // A timer's call: the idle period is still to be waited for.
+            Self::wait(this, 0);
+            return;
+        }
+        let time_remaining = method(deadline, "timeRemaining")
+            .and_then(|f| f.call0(deadline).ok())
+            .and_then(|ms| ms.as_f64())
+            // Without a deadline a short slice of a frame is assumed free.
+            .unwrap_or(IDLE_MIN_MS * 2.0);
+        let did_timeout = Reflect::get(deadline, &"didTimeout".into())
+            .ok()
+            .and_then(|timed_out| timed_out.as_bool())
+            .unwrap_or(false);
+        let time_remaining = usable_idle_ms(time_remaining, did_timeout);
+        let (save_data, effective_type) = connection_of(&window);
+        let connection_ok = connection_allows_saturation(
+            window.navigator().on_line(),
+            save_data,
+            effective_type.as_deref(),
+        );
+        let vfs = &this.source.vfs;
+        let busy = this.in_flight.get() || this.source.urgent.count() > 0;
+        let step = saturator_step(
+            vfs.cached_count(),
+            this.source.index.total_count(),
+            connection_ok,
+            this.in_flight.get(),
+            this.source.urgent.count(),
+            time_remaining,
+        );
+        let wait = match step {
+            SaturatorStep::Done => {
+                this.state.set(StreamState::Complete);
+                log::debug!("the archive is stored: the game needs no network");
+                return;
+            }
+            SaturatorStep::Pause => {
+                this.state.set(StreamState::Paused);
+                PAUSED_RECHECK_MS
+            }
+            // Waiting on a fetch: look again when it may be over. Too short
+            // a period: the next one.
+            SaturatorStep::Yield if busy => BUSY_RECHECK_MS,
+            SaturatorStep::Yield => 0,
+            SaturatorStep::Fetch(count) => {
+                let batch = vfs.claim_missing_up_to(this.order.iter().map(String::as_str), count);
+                if batch.is_empty() {
+                    // What is left is claimed already: failed files waiting
+                    // for their retry, or given up on.
+                    this.state.set(StreamState::Stalled);
+                    PAUSED_RECHECK_MS
+                } else {
+                    this.state.set(StreamState::Downloading);
+                    Self::fetch_batch(this, batch);
+                    BUSY_RECHECK_MS
+                }
+            }
+        };
+        Self::wait(this, wait);
+    }
+
+    /// Fetches `batch`, already claimed, and looks at the schedule again as
+    /// soon as it is stored.
+    fn fetch_batch(this: &Rc<Self>, batch: Vec<String>) {
+        this.in_flight.set(true);
+        let this = this.clone();
+        spawn_local(async move {
+            let source = &this.source;
+            let outcomes = fetch_entries(
+                &source.remote,
+                &source.index,
+                &source.vfs,
+                &batch,
+                FetchPriority::Low,
+            )
+            .await;
+            source.settle(outcomes);
+            this.in_flight.set(false);
+            if !this.stopped.get() {
+                Self::wait(&this, 0);
+            }
+        });
+    }
+
+    /// Looks at the schedule again after `delay_ms` (`0`: in the next idle
+    /// period), in place of any look already waited for.
+    fn wait(this: &Rc<Self>, delay_ms: i32) {
+        this.cancel_wait();
+        let callback = this.callback.borrow();
+        let (Some(callback), Some(window)) = (callback.as_ref(), web_sys::window()) else {
+            return;
+        };
+        let function = callback.as_ref().unchecked_ref::<js_sys::Function>();
+        if delay_ms > 0 || method(&window, "requestIdleCallback").is_none() {
+            let delay = if delay_ms > 0 { delay_ms } else { 250 };
+            if let Ok(handle) =
+                window.set_timeout_with_callback_and_timeout_and_arguments_0(function, delay)
+            {
+                this.timer.set(Some(handle));
+            }
+            return;
+        }
+        let options = js_sys::Object::new();
+        let _ = Reflect::set(&options, &"timeout".into(), &IDLE_TIMEOUT_MS.into());
+        if let Some(request) = method(&window, "requestIdleCallback")
+            && let Ok(handle) = request.call2(&window, function, &options)
+        {
+            *this.idle.borrow_mut() = Some(handle);
+        }
+    }
+
+    fn cancel_wait(&self) {
+        let Some(window) = web_sys::window() else {
+            return;
+        };
+        if let Some(handle) = self.timer.take() {
+            window.clear_timeout_with_handle(handle);
+        }
+        let idle = self.idle.borrow_mut().take();
+        if let Some(handle) = idle
+            && let Some(cancel) = method(&window, "cancelIdleCallback")
+        {
+            let _ = cancel.call1(&window, &handle);
+        }
+    }
+}
+
+/// The `localStorage` key of the size of the archive at `url`.
+pub fn size_key(url: &str) -> String {
+    format!("{CACHE_PREFIX}size:{url}")
+}
+
+/// The size a page stored for an archive: a positive whole number of bytes.
+pub fn parse_stored_size(stored: &str) -> Option<u64> {
+    stored.trim().parse::<u64>().ok().filter(|&size| size > 0)
+}
+
+fn local_storage() -> Option<Storage> {
+    web_sys::window()?.local_storage().ok().flatten()
+}
+
+/// Remembers that the archive at `url` is `size` bytes long, so that a visit
+/// without the network can open the cache of that size
+/// ([`stored_archive_size`]). A store that fails (a private window) is of no
+/// interest.
+pub fn store_archive_size(url: &str, size: u64) {
+    if let Some(storage) = local_storage() {
+        let _ = storage.set_item(&size_key(url), &size.to_string());
+    }
+}
+
+/// The size [`store_archive_size`] stored for the archive at `url`, if a
+/// visit did.
+pub fn stored_archive_size(url: &str) -> Option<u64> {
+    let stored = local_storage()?.get_item(&size_key(url)).ok().flatten()?;
+    parse_stored_size(&stored)
 }
 
 /// `size` as the number of bytes of an archive.
@@ -1153,18 +1712,264 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_fetch_gives_the_transfer_up_and_a_new_target_starts_over() {
+    fn a_failed_fetch_waits_and_is_tried_again_before_the_transfer_is_given_up() {
+        let mut guard = TransferGuard::default();
+        let GuardAction::Fetch { mut status, .. } = guard.next(Some(3)) else {
+            panic!("fetch");
+        };
+        for retry in 1..=MAX_RETRIES {
+            status.set(TransferFetch::Failed);
+            for frame in 0..RETRY_AFTER_FRAMES {
+                // The guard is asked twice in a frame that ran ticks; only
+                // the frames count.
+                assert!(
+                    matches!(guard.next(Some(3)), GuardAction::Idle),
+                    "retry {retry}, frame {frame}"
+                );
+                assert!(matches!(guard.next(Some(3)), GuardAction::Idle));
+                guard.tick();
+            }
+            let GuardAction::Fetch {
+                map_id,
+                status: again,
+            } = guard.next(Some(3))
+            else {
+                panic!("retry {retry} fetches again");
+            };
+            assert_eq!(map_id, 3);
+            assert!(matches!(guard.next(Some(3)), GuardAction::Idle));
+            status = again;
+        }
+        // The fourth fetch failed too: no more tries.
+        status.set(TransferFetch::Failed);
+        assert!(matches!(guard.next(Some(3)), GuardAction::GiveUp));
+        // Until the host drops the transfer, and a new one starts over.
+        assert!(matches!(guard.next(Some(3)), GuardAction::GiveUp));
+        assert!(matches!(guard.next(None), GuardAction::Idle));
+        assert!(matches!(guard.next(Some(3)), GuardAction::Fetch { .. }));
+    }
+
+    #[test]
+    fn a_retry_that_works_resumes_the_transfer() {
         let mut guard = TransferGuard::default();
         let GuardAction::Fetch { status, .. } = guard.next(Some(3)) else {
             panic!("fetch");
         };
         status.set(TransferFetch::Failed);
-        assert!(matches!(guard.next(Some(3)), GuardAction::GiveUp));
-        // Another map while the first is still pending fetches that one.
+        assert!(matches!(guard.next(Some(3)), GuardAction::Idle));
+        for _ in 0..RETRY_AFTER_FRAMES {
+            guard.tick();
+        }
+        let GuardAction::Fetch { status, .. } = guard.next(Some(3)) else {
+            panic!("retry");
+        };
+        status.set(TransferFetch::Ready);
+        assert!(matches!(guard.next(Some(3)), GuardAction::Resume));
+    }
+
+    #[test]
+    fn another_target_while_a_fetch_waits_starts_over() {
+        let mut guard = TransferGuard::default();
+        let GuardAction::Fetch { status, .. } = guard.next(Some(3)) else {
+            panic!("fetch");
+        };
+        status.set(TransferFetch::Failed);
+        assert!(matches!(guard.next(Some(3)), GuardAction::Idle));
         let GuardAction::Fetch { map_id, .. } = guard.next(Some(5)) else {
             panic!("fetch the new target");
         };
         assert_eq!(map_id, 5);
+        // The old wait does not come due for the new target.
+        for _ in 0..RETRY_AFTER_FRAMES * 2 {
+            guard.tick();
+        }
+        assert!(matches!(guard.next(Some(5)), GuardAction::Idle));
+    }
+
+    #[test]
+    fn neighbouring_ranges_are_one_request() {
+        // Three entries a few bytes apart, a fourth 40 KB on, a fifth far on.
+        let ranges = [
+            (0, 99),
+            (110, 199),
+            (200, 299),
+            (40_000, 40_099),
+            (900_000, 900_050),
+        ];
+        let merged = coalesce_ranges(&ranges);
+        let spans: Vec<(u64, u64, usize)> = merged
+            .iter()
+            .map(|range| (range.start, range.end, range.parts.len()))
+            .collect();
+        assert_eq!(
+            spans,
+            [(0, 299, 3), (40_000, 40_099, 1), (900_000, 900_050, 1)]
+        );
+    }
+
+    #[test]
+    fn a_gap_of_exactly_the_limit_still_merges() {
+        let end_of_first = 99;
+        let at_limit = end_of_first + 1 + COALESCE_GAP;
+        let merged = coalesce_ranges(&[(0, end_of_first), (at_limit, at_limit + 9)]);
+        assert_eq!(merged.len(), 1);
+        let merged = coalesce_ranges(&[(0, end_of_first), (at_limit + 1, at_limit + 10)]);
+        assert_eq!(merged.len(), 2);
+    }
+
+    #[test]
+    fn ranges_are_merged_in_archive_order_and_keep_their_place() {
+        let merged = coalesce_ranges(&[(500, 599), (0, 99), (250, 349)]);
+        assert_eq!(merged.len(), 1);
+        let indices: Vec<usize> = merged[0].parts.iter().map(|part| part.index).collect();
+        assert_eq!(indices, [1, 2, 0]);
+        assert_eq!((merged[0].start, merged[0].end), (0, 599));
+        assert!(coalesce_ranges(&[]).is_empty());
+    }
+
+    #[test]
+    fn overlapping_and_repeated_ranges_merge_too() {
+        let merged = coalesce_ranges(&[(100, 300), (100, 300), (200, 250)]);
+        assert_eq!(merged.len(), 1);
+        assert_eq!((merged[0].start, merged[0].end), (100, 300));
+        assert_eq!(merged[0].parts.len(), 3);
+    }
+
+    #[test]
+    fn a_run_of_neighbours_is_cut_at_the_size_limit() {
+        // Adjacent 1 MiB entries: five of them are more than a merged request may hold.
+        let mib = 1024 * 1024;
+        let ranges: Vec<(u64, u64)> = (0..5).map(|n| (n * mib, (n + 1) * mib - 1)).collect();
+        let merged = coalesce_ranges(&ranges);
+        assert!(merged.len() >= 2, "{merged:?}");
+        for range in &merged {
+            assert!(range.end - range.start < MAX_MERGED_LEN + mib, "{range:?}");
+        }
+        assert_eq!(merged.iter().map(|m| m.parts.len()).sum::<usize>(), 5);
+        // One entry longer than the limit is a request of its own.
+        let merged = coalesce_ranges(&[(0, 10 * mib), (10 * mib + 1, 10 * mib + 9)]);
+        assert_eq!(merged.len(), 2);
+    }
+
+    #[test]
+    fn a_merged_fetch_is_cut_apart_into_its_entries() {
+        // The archive's bytes 100..=399; entries at 100..=199, 210..=299, 300..=399.
+        let archive: Vec<u8> = (0..=255).cycle().take(500).collect();
+        let ranges = [(300, 399), (100, 199), (210, 299)];
+        let merged = coalesce_ranges(&ranges);
+        assert_eq!(merged.len(), 1);
+        let fetched = archive[100..=399].to_vec();
+        let mut parts = merged[0].parts_of(fetched);
+        parts.sort_by_key(|&(index, _)| index);
+        for ((index, bytes), (start, end)) in parts.into_iter().zip(ranges) {
+            let expected =
+                &archive[usize::try_from(start).unwrap()..=usize::try_from(end).unwrap()];
+            assert_eq!(bytes.as_deref(), Some(expected), "range {index}");
+        }
+    }
+
+    #[test]
+    fn a_single_range_is_returned_as_fetched() {
+        let merged = coalesce_ranges(&[(10, 12)]);
+        assert_eq!(
+            merged[0].parts_of(vec![1, 2, 3]),
+            [(0, Some(vec![1, 2, 3]))]
+        );
+    }
+
+    #[test]
+    fn a_part_cut_short_by_the_server_keeps_what_came_and_a_missing_one_has_none() {
+        // The server clamped the range at the archive's end: 150 of 200 bytes came.
+        let merged = coalesce_ranges(&[(0, 99), (100, 199)]);
+        let bytes: Vec<u8> = (0..150u8).collect();
+        let parts = merged[0].parts_of(bytes.clone());
+        assert_eq!(parts[0].1.as_deref(), Some(&bytes[..100]));
+        assert_eq!(parts[1].1.as_deref(), Some(&bytes[100..]));
+        // Nothing of the second came.
+        let parts = merged[0].parts_of(bytes[..100].to_vec());
+        assert_eq!(parts[1], (1, None));
+    }
+
+    #[test]
+    fn the_saturator_waits_for_idle_time_a_good_connection_and_the_player() {
+        let step = |cached, connection_ok, in_flight, urgent, idle| {
+            saturator_step(cached, 10, connection_ok, in_flight, urgent, idle)
+        };
+        assert_eq!(step(3, true, false, 0, 12.0), SaturatorStep::Fetch(4));
+        assert_eq!(step(3, true, false, 0, 40.0), SaturatorStep::Fetch(8));
+        // Less than 5 ms of idle time left: yield.
+        assert_eq!(step(3, true, false, 0, 4.9), SaturatorStep::Yield);
+        assert_eq!(step(3, true, false, 0, 5.0), SaturatorStep::Fetch(4));
+        // A batch of its own, or a fetch the player waits for, has the network.
+        assert_eq!(step(3, true, true, 0, 40.0), SaturatorStep::Yield);
+        assert_eq!(step(3, true, false, 1, 40.0), SaturatorStep::Yield);
+        // A connection to spare nothing on.
+        assert_eq!(step(3, false, false, 0, 40.0), SaturatorStep::Pause);
+        // Everything stored: nothing more, whatever else.
+        assert_eq!(step(10, false, true, 2, 0.0), SaturatorStep::Done);
+        assert_eq!(
+            saturator_step(0, 0, true, false, 0, 0.0),
+            SaturatorStep::Done
+        );
+    }
+
+    #[test]
+    fn a_callback_the_browser_forced_is_owed_a_small_batch() {
+        assert_eq!(usable_idle_ms(0.0, true), IDLE_MIN_MS);
+        assert_eq!(usable_idle_ms(30.0, true), 30.0);
+        assert_eq!(usable_idle_ms(0.5, false), 0.5);
+        assert_eq!(
+            saturator_step(1, 10, true, false, 0, usable_idle_ms(0.0, true)),
+            SaturatorStep::Fetch(SATURATOR_BATCH_MIN)
+        );
+    }
+
+    #[test]
+    fn a_batch_is_four_to_eight_files() {
+        assert_eq!(batch_size(0.0), SATURATOR_BATCH_MIN);
+        assert_eq!(batch_size(IDLE_ROOMY_MS - 0.1), SATURATOR_BATCH_MIN);
+        assert_eq!(batch_size(IDLE_ROOMY_MS), SATURATOR_BATCH_MAX);
+        assert_eq!(batch_size(50.0), SATURATOR_BATCH_MAX);
+    }
+
+    #[test]
+    fn data_saver_offline_and_slow_connections_pause_the_saturator() {
+        assert!(connection_allows_saturation(true, false, Some("4g")));
+        assert!(connection_allows_saturation(true, false, None));
+        assert!(!connection_allows_saturation(true, true, Some("4g")));
+        assert!(!connection_allows_saturation(false, false, Some("4g")));
+        for slow in ["slow-2g", "2g", "3g"] {
+            assert!(
+                !connection_allows_saturation(true, false, Some(slow)),
+                "{slow}"
+            );
+        }
+    }
+
+    #[test]
+    fn urgent_fetches_are_counted_until_they_end() {
+        let urgent = UrgentFetches::default();
+        assert_eq!(urgent.count(), 0);
+        let first = urgent.begin();
+        let second = urgent.begin();
+        assert_eq!(urgent.count(), 2);
+        drop(first);
+        assert_eq!(urgent.count(), 1);
+        drop(second);
+        assert_eq!(urgent.count(), 0);
+    }
+
+    #[test]
+    fn the_stored_size_is_keyed_by_the_archives_url() {
+        assert_eq!(
+            size_key("https://cdn.example.com/game.zip"),
+            "easywolf:size:https://cdn.example.com/game.zip"
+        );
+        assert_eq!(parse_stored_size("7142197"), Some(7_142_197));
+        assert_eq!(parse_stored_size(" 12\n"), Some(12));
+        for bad in ["", "0", "-5", "1.5", "lots", "1e3"] {
+            assert_eq!(parse_stored_size(bad), None, "{bad:?}");
+        }
     }
 
     #[test]

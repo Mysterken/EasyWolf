@@ -28,10 +28,10 @@ use wolf_render::{
     AudioStatus, Camera2D, ChoiceFade, ChoiceLook, ChoicePlacement, Color, ContinueIconPlacement,
     ContinueIconState, ContinueLook, CursorLook, CursorPulse, DiagnosticHud, FONT_SLOTS,
     FontEngine, FrameBuffer, HudView, InlineImages, MessageOrigin, Panorama, PerfStats,
-    PictureLayer, PictureOrder, PictureSlot, RenderEntity, Scene, SceneInsets, Shadow, Texture,
-    TileMapView, WindowSkin, WindowStyle, apply_map_zoom, apply_rule_transition,
-    apply_screen_flash, apply_screen_tone, apply_transition, event_entities, render_choices,
-    render_message, render_scene, render_scene_with, render_text_entry,
+    PictureLayer, PictureOrder, PictureSlot, RenderEntity, Scene, SceneInsets, Shadow,
+    StreamProgress, Texture, TileMapView, WindowSkin, WindowStyle, apply_map_zoom,
+    apply_rule_transition, apply_screen_flash, apply_screen_tone, apply_transition, event_entities,
+    render_choices, render_message, render_scene, render_scene_with, render_text_entry,
 };
 
 use crate::assets::{
@@ -311,6 +311,9 @@ pub struct EngineHost {
     /// What the overlay shows of the timing, set by [`Self::record_ticks`]
     /// and [`Self::record_draw`].
     perf: PerfStats,
+    /// How far a streamed game's background download has got, for the
+    /// overlay ([`Self::set_stream_progress`]).
+    stream: Option<StreamProgress>,
     /// Where the current frame-rate window began and the ticks run since.
     perf_window: Option<(Duration, u32)>,
 }
@@ -416,6 +419,7 @@ impl EngineHost {
             system_fonts: None,
             hud: DiagnosticHud::new(),
             perf: PerfStats::default(),
+            stream: None,
             perf_window: None,
         };
         host.events.map_id = loaded.map_id.unwrap_or(UNKNOWN_MAP_ID);
@@ -1508,6 +1512,12 @@ impl EngineHost {
         }
     }
 
+    /// Sets what the overlay shows of a streamed game's download; `None`
+    /// for a game that is not streamed.
+    pub fn set_stream_progress(&mut self, progress: Option<StreamProgress>) {
+        self.stream = progress;
+    }
+
     /// Notes that drawing the last frame took `spent`.
     pub fn record_draw(&mut self, spent: Duration) {
         self.perf.draw_us = duration_us(spent);
@@ -1538,6 +1548,7 @@ impl EngineHost {
                 se_voices: self.audio.active_sounds(),
             },
             textures: Some(&self.picture_textures),
+            stream: self.stream,
         };
         self.hud.render(shown, &view, scale);
     }
