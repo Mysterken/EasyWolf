@@ -12,6 +12,8 @@ pub mod audio;
 pub mod files;
 pub mod hud;
 pub mod input;
+pub mod launcher_scene;
+pub mod library;
 pub mod midi;
 pub mod scaler;
 pub mod text_entry;
@@ -20,60 +22,70 @@ pub mod text_entry;
 mod entry {
     use std::error::Error;
     use std::path::Path;
-    use std::rc::Rc;
 
     use winit::event_loop::EventLoop;
     use winit::platform::android::EventLoopBuilderExtAndroid;
     use winit::platform::android::activity::AndroidApp;
-    use wolf_host::{AssetLoader, DiskGameFolder, EngineHost, GameFiles};
 
     use crate::app::MobileApp;
-    use crate::audio::AndroidAudio;
-    use crate::files::{ApkFiles, find_sideloaded_data, font_files_in};
+    use crate::files::{
+        ApkFiles, Boot, decide_boot, find_sideloaded_data, font_files_in, library_dirs,
+    };
+    use crate::library::{DiskLibrary, scan_dirs, start_session};
 
-    /// The game's files: a sideloaded `Data` folder, else the APK's assets;
-    /// `None` runs the synthetic game. The sideloaded folder is also returned
-    /// so the fonts around it can be loaded.
-    fn find_game(app: &AndroidApp) -> (Option<Rc<dyn GameFiles>>, Option<std::path::PathBuf>) {
-        let external = app.external_data_path();
-        if let Some(dir) = find_sideloaded_data(external.as_deref()) {
-            log::info!("Game data: {}", dir.display());
-            return (Some(wolf_host::open_dir_files(&dir)), Some(dir));
-        }
-        if let Some(files) = ApkFiles::open(app.asset_manager()) {
-            log::info!("Game data: APK assets");
-            return (Some(files.mounted()), None);
-        }
-        log::warn!("No game data found; running the synthetic game");
-        (None, None)
+    /// The app's one game, read from `files` (`data_dir` its sideloaded
+    /// `Data` folder, if that is where they are) and saving in the app's
+    /// private storage.
+    fn single_game(
+        app: &AndroidApp,
+        files: std::rc::Rc<dyn wolf_host::GameFiles>,
+        data_dir: Option<&Path>,
+    ) -> MobileApp {
+        let fonts = data_dir
+            .and_then(Path::parent)
+            .map(font_files_in)
+            .unwrap_or_default();
+        let saves = app.internal_data_path();
+        let session = start_session(Some(files), data_dir, fonts, saves.as_deref(), true);
+        let mut mobile = MobileApp::new(session.host, session.fps);
+        mobile.set_audio_control(session.audio);
+        mobile
     }
 
     pub fn run(app: AndroidApp) -> Result<(), Box<dyn Error>> {
-        let (files, data_dir) = find_game(&app);
-        let audio = AndroidAudio::new(files.clone(), data_dir.as_deref());
-        let audio_control = audio.control();
-        let loaded = AssetLoader::load_from(files);
-        let fps = loaded.fps;
-        let mut host = EngineHost::new(loaded);
-        host.set_audio(Box::new(audio));
-        // Saves live in the app's private storage, whatever the game's source.
-        if let Some(dir) = app.internal_data_path() {
-            host.set_game_folder(Rc::new(DiskGameFolder::new(dir)));
-        }
-        if let Some(game_dir) = data_dir.as_deref().and_then(Path::parent) {
-            host.add_game_fonts(font_files_in(game_dir));
-        }
-        host.use_system_fonts();
-        // A new run rolls new numbers; tests keep the default seed.
-        let seed = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_nanos());
-        #[allow(clippy::cast_possible_truncation)]
-        let seed = seed as u64;
-        host.events.world.random = wolf_core::SeededRandom::new(seed);
-
-        let mut mobile = MobileApp::new(host, fps);
-        mobile.set_audio_control(audio_control);
+        let external = app.external_data_path();
+        let dirs = library_dirs(external.as_deref());
+        let legacy = find_sideloaded_data(external.as_deref());
+        let bundled = ApkFiles::open(app.asset_manager());
+        // The legacy folder only boots directly when no game is installed.
+        let installed = if bundled.is_none() && legacy.is_some() {
+            scan_dirs(&dirs, &[]).len()
+        } else {
+            0
+        };
+        let mut mobile = match decide_boot(bundled.is_some(), legacy.clone(), installed) {
+            Boot::Bundled => {
+                log::info!("Game data: APK assets");
+                let files = bundled.map(ApkFiles::mounted);
+                match files {
+                    Some(files) => single_game(&app, files, None),
+                    None => return Ok(()),
+                }
+            }
+            Boot::Legacy(dir) => {
+                log::info!("Game data: {}", dir.display());
+                single_game(&app, wolf_host::open_dir_files(&dir), Some(&dir))
+            }
+            Boot::Launcher => {
+                log::info!("Game library: {dirs:?}");
+                MobileApp::launcher(Box::new(DiskLibrary {
+                    dirs,
+                    legacy,
+                    saves_root: app.internal_data_path(),
+                    with_audio: true,
+                }))
+            }
+        };
         let event_loop = EventLoop::builder().with_android_app(app).build()?;
         event_loop.run_app(&mut mobile)?;
         Ok(())

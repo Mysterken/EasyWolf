@@ -45,6 +45,9 @@ winit = { version = "0.30", default-features = false, features = [
 
 [dev-dependencies]
 pretty_assertions = "1.4"
+wolf-host = { path = "../wolf-host", features = ["test-support"] }
+# Encodes the test icons.
+image = { version = "0.25", default-features = false, features = ["png"] }
 
 [package.metadata.android]
 package = "com.easywolf.engine"

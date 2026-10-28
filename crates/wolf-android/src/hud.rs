@@ -39,15 +39,29 @@ fn px(v: f64) -> i32 {
 }
 
 /// A pixel buffer `width` x `height`, `0x00RRGGBB`.
-struct Canvas<'a> {
+pub(crate) struct Canvas<'a> {
     pixels: &'a mut [u32],
     width: i32,
     height: i32,
 }
 
+impl<'a> Canvas<'a> {
+    /// A canvas over the first `width` x `height` pixels of `pixels`; `None`
+    /// when they do not fit an `i32` or `pixels` is too short.
+    pub(crate) fn new(pixels: &'a mut [u32], width: u32, height: u32) -> Option<Self> {
+        let (w, h) = (i32::try_from(width).ok()?, i32::try_from(height).ok()?);
+        let pixels = pixels.get_mut(..(width as usize).checked_mul(height as usize)?)?;
+        Some(Self {
+            pixels,
+            width: w,
+            height: h,
+        })
+    }
+}
+
 impl Canvas<'_> {
     /// Blends `rgba` over the pixel at `(x, y)`; outside the canvas it does nothing.
-    fn blend(&mut self, x: i32, y: i32, rgba: [u8; 4]) {
+    pub(crate) fn blend(&mut self, x: i32, y: i32, rgba: [u8; 4]) {
         if x < 0 || y < 0 || x >= self.width || y >= self.height {
             return;
         }
@@ -59,7 +73,7 @@ impl Canvas<'_> {
     }
 
     /// Fills the rectangle `[x0, x1) x [y0, y1)`.
-    fn fill_rect(&mut self, (x0, y0, x1, y1): (i32, i32, i32, i32), rgba: [u8; 4]) {
+    pub(crate) fn fill_rect(&mut self, (x0, y0, x1, y1): (i32, i32, i32, i32), rgba: [u8; 4]) {
         for y in y0.max(0)..y1.min(self.height) {
             for x in x0.max(0)..x1.min(self.width) {
                 self.blend(x, y, rgba);
@@ -68,7 +82,7 @@ impl Canvas<'_> {
     }
 
     /// Outlines the rectangle `[x0, x1) x [y0, y1)` one pixel wide.
-    fn stroke_rect(&mut self, (x0, y0, x1, y1): (i32, i32, i32, i32), rgba: [u8; 4]) {
+    pub(crate) fn stroke_rect(&mut self, (x0, y0, x1, y1): (i32, i32, i32, i32), rgba: [u8; 4]) {
         self.fill_rect((x0, y0, x1, y0 + 1), rgba);
         self.fill_rect((x0, y1 - 1, x1, y1), rgba);
         self.fill_rect((x0, y0 + 1, x0 + 1, y1 - 1), rgba);
@@ -96,8 +110,37 @@ impl Canvas<'_> {
         }
     }
 
+    /// Draws `text` in the 8x8 font (Latin and Japanese), each font pixel
+    /// `scale` pixels wide, its top-left at `(x, y)`; characters that would
+    /// pass `right` are cut off, ending in `...` when `text` is cut.
+    pub(crate) fn text(
+        &mut self,
+        (x, y): (i32, i32),
+        text: &str,
+        scale: i32,
+        right: i32,
+        rgba: [u8; 4],
+    ) {
+        let cell = 8 * scale;
+        let fits = usize::try_from((right - x).max(0) / cell).unwrap_or(0);
+        let chars: Vec<char> = text.chars().collect();
+        let shown: Vec<char> = if chars.len() <= fits {
+            chars
+        } else {
+            let keep = fits.saturating_sub(3);
+            chars
+                .into_iter()
+                .take(keep)
+                .chain("...".chars().take(fits))
+                .collect()
+        };
+        for (index, c) in (0i32..).zip(shown) {
+            self.glyph(x + index * cell + cell / 2, y + cell / 2, c, scale, rgba);
+        }
+    }
+
     /// Draws `c` in the 8x8 font, each font pixel `scale` pixels wide, centered on `(cx, cy)`.
-    fn glyph(&mut self, cx: i32, cy: i32, c: char, scale: i32, rgba: [u8; 4]) {
+    pub(crate) fn glyph(&mut self, cx: i32, cy: i32, c: char, scale: i32, rgba: [u8; 4]) {
         let (left, top) = (cx - 4 * scale, cy - 4 * scale);
         for (row, bits) in (0i32..).zip(glyph(c)) {
             for col in 0i32..8 {
@@ -142,22 +185,11 @@ fn arm(dpad: &Circle, direction: Direction) -> (i32, i32, i32, i32) {
 /// `width` x `height` pixels in `pixels`. Draws nothing while the gamepad is
 /// off, or if `pixels` is too short for the size.
 pub fn draw_hud(pixels: &mut [u32], width: u32, height: u32, tracker: &TouchTracker) {
-    let Ok((w, h)) = i32::try_from(width).and_then(|w| Ok((w, i32::try_from(height)?))) else {
-        return;
-    };
-    let Some(pixels) = (width as usize)
-        .checked_mul(height as usize)
-        .and_then(|len| pixels.get_mut(..len))
-    else {
-        return;
-    };
     if !tracker.is_enabled() {
         return;
     }
-    let mut canvas = Canvas {
-        pixels,
-        width: w,
-        height: h,
+    let Some(mut canvas) = Canvas::new(pixels, width, height) else {
+        return;
     };
     draw_dpad(&mut canvas, tracker.layout(), tracker.dpad_direction());
     for control in TouchControl::BUTTONS {

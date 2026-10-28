@@ -14,6 +14,53 @@ use wolf_host::GameFiles;
 /// external files folder. Both need the user to have granted storage access.
 pub const SIDELOAD_DIRS: [&str; 2] = ["/sdcard/EasyWolf/Data", "/storage/emulated/0/EasyWolf/Data"];
 
+/// Folders probed for the library of sideloaded games, after the app's own
+/// `Games` folder. The two spell one place (`/sdcard` is a link to
+/// `/storage/emulated/0`), so only the first that exists is read. Both need
+/// the user to have granted storage access.
+pub const LIBRARY_DIRS: [&str; 2] = [
+    "/sdcard/EasyWolf/Games",
+    "/storage/emulated/0/EasyWolf/Games",
+];
+
+/// The folders whose games make up the library: `Games` inside the app's
+/// external files folder, then the first of [`LIBRARY_DIRS`] that exists.
+pub fn library_dirs(external_files: Option<&Path>) -> Vec<PathBuf> {
+    library_dirs_from(external_files, &LIBRARY_DIRS)
+}
+
+/// [`library_dirs`] with the shared-storage candidates given.
+fn library_dirs_from(external_files: Option<&Path>, shared: &[&str]) -> Vec<PathBuf> {
+    external_files
+        .map(|dir| dir.join("Games"))
+        .filter(|dir| dir.is_dir())
+        .into_iter()
+        .chain(shared.iter().map(PathBuf::from).find(|dir| dir.is_dir()))
+        .collect()
+}
+
+/// What the app starts with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Boot {
+    /// The game packed into the APK.
+    Bundled,
+    /// The single game sideloaded as a `Data` folder ([`find_sideloaded_data`]).
+    Legacy(PathBuf),
+    /// The library of games, to pick one from.
+    Launcher,
+}
+
+/// The boot decision: a game bundled in the APK is the app's one game; else
+/// the legacy `Data` folder is when the library holds no game; else (several
+/// games, one, or none) the launcher lists the library.
+pub fn decide_boot(bundled: bool, legacy: Option<PathBuf>, library_games: usize) -> Boot {
+    match legacy {
+        _ if bundled => Boot::Bundled,
+        Some(dir) if library_games == 0 => Boot::Legacy(dir),
+        _ => Boot::Launcher,
+    }
+}
+
 /// True if `dir` looks like a WOLF `Data` folder: it holds `BasicData` or
 /// `MapData`, or the whole folder packed in a `Data.wolf` archive.
 pub fn is_data_dir(dir: &Path) -> bool {
@@ -270,6 +317,45 @@ mod tests {
             vec![b"a".to_vec(), b"b".to_vec(), b"c".to_vec()]
         );
         assert!(font_files_in(&temp.0.join("missing")).is_empty());
+    }
+
+    #[test]
+    fn the_library_is_the_app_folder_then_the_first_shared_one() {
+        let temp = TempDir::new();
+        let (first, second) = (temp.0.join("first"), temp.0.join("second"));
+        let shared = [first.to_str().unwrap(), second.to_str().unwrap()];
+        assert!(library_dirs_from(Some(&temp.0), &shared).is_empty());
+        std::fs::create_dir(temp.0.join("Games")).unwrap();
+        assert_eq!(
+            library_dirs_from(Some(&temp.0), &shared),
+            vec![temp.0.join("Games")]
+        );
+        // `/sdcard` and `/storage/emulated/0` are one place: read once.
+        std::fs::create_dir(&second).unwrap();
+        std::fs::create_dir(&first).unwrap();
+        assert_eq!(
+            library_dirs_from(Some(&temp.0), &shared),
+            vec![temp.0.join("Games"), first.clone()]
+        );
+        assert_eq!(library_dirs_from(None, &shared).len(), 1);
+    }
+
+    #[test]
+    fn the_boot_decision_follows_the_games_present() {
+        let legacy = || Some(PathBuf::from("/sdcard/EasyWolf/Data"));
+        // A bundled game is the app, whatever else is on the device.
+        assert_eq!(decide_boot(true, legacy(), 3), Boot::Bundled);
+        assert_eq!(decide_boot(true, None, 0), Boot::Bundled);
+        // The legacy folder boots directly only when the library is empty.
+        assert_eq!(
+            decide_boot(false, legacy(), 0),
+            Boot::Legacy(PathBuf::from("/sdcard/EasyWolf/Data"))
+        );
+        assert_eq!(decide_boot(false, legacy(), 1), Boot::Launcher);
+        // One, several or no games in the library: the launcher.
+        assert_eq!(decide_boot(false, None, 0), Boot::Launcher);
+        assert_eq!(decide_boot(false, None, 1), Boot::Launcher);
+        assert_eq!(decide_boot(false, None, 7), Boot::Launcher);
     }
 
     #[test]
