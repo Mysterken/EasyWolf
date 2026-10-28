@@ -221,6 +221,63 @@ pub struct AudioStatus<'a> {
     pub se_voices: usize,
 }
 
+/// What a streamed game's background download is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamState {
+    /// Files are still being fetched.
+    Downloading,
+    /// Waiting: the connection is metered or slow, or the page is offline.
+    Paused,
+    /// The rest of the files could not be fetched; they are left to be
+    /// asked for when the game needs them.
+    Stalled,
+    /// Every file is here: the game plays without the network.
+    Complete,
+}
+
+impl StreamState {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Downloading => "Downloading...",
+            Self::Paused => "Paused",
+            Self::Stalled => "Stalled",
+            Self::Complete => "Complete - Offline Ready",
+        }
+    }
+}
+
+/// How much of a streamed game's files are stored locally.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamProgress {
+    pub cached_bytes: u64,
+    pub total_bytes: u64,
+    pub state: StreamState,
+}
+
+impl StreamProgress {
+    /// The share of the bytes stored, in whole percent: 100 for a game with
+    /// nothing to download, never past it.
+    pub fn percent(&self) -> u64 {
+        if self.total_bytes == 0 {
+            return 100;
+        }
+        let share = u128::from(self.cached_bytes) * 100 / u128::from(self.total_bytes);
+        u64::try_from(share).unwrap_or(100).min(100)
+    }
+
+    /// The line of the engine tab: `Stream: 42/180 MB (23%) [Downloading...]`.
+    pub fn summary(&self) -> String {
+        const MB: u64 = 1024 * 1024;
+        format!(
+            "{}/{} MB ({}%) [{}]",
+            self.cached_bytes / MB,
+            self.total_bytes / MB,
+            self.percent(),
+            self.state.label()
+        )
+    }
+}
+
 /// A read-only view of the state the HUD shows, built by the host each frame.
 #[derive(Clone, Copy)]
 pub struct HudView<'a> {
@@ -231,6 +288,8 @@ pub struct HudView<'a> {
     /// The loaded picture images by file name, for the sizes of file pictures;
     /// a host without them leaves it `None` and the size shows as `-`.
     pub textures: Option<&'a HashMap<String, Texture>>,
+    /// The background download of a streamed game; `None` for any other.
+    pub stream: Option<StreamProgress>,
 }
 
 /// One run of text in one color.
@@ -410,7 +469,7 @@ fn engine_lines(view: &HudView<'_>) -> Vec<Line> {
             format!("{} active ({})", ids.len(), list.join(", "))
         }
     };
-    vec![
+    let mut lines = vec![
         pairs(&[
             ("FPS:", format!("{:.1}", perf.fps)),
             ("tick:", format!("{}us", perf.tick_us)),
@@ -464,7 +523,26 @@ fn engine_lines(view: &HudView<'_>) -> Vec<Line> {
                 runner.frame_command_limit
             ),
         )]),
-    ]
+    ];
+    // After the hero's lines; a game that is not streamed has no such line.
+    if let Some(stream) = stream_line(view.stream) {
+        lines.insert(4, stream);
+    }
+    lines
+}
+
+/// The streamed game's download progress, when the game is streamed.
+fn stream_line(stream: Option<StreamProgress>) -> Option<Line> {
+    let stream = stream?;
+    let color = if stream.state == StreamState::Stalled {
+        WARN
+    } else {
+        VALUE
+    };
+    Some(vec![
+        Span::new(LABEL, "Stream: "),
+        Span::new(color, stream.summary()),
+    ])
 }
 
 fn picture_type(source: &PictureSource) -> &'static str {
@@ -667,6 +745,7 @@ mod tests {
             },
             audio: AudioStatus::default(),
             textures: None,
+            stream: None,
         }
     }
 
@@ -791,6 +870,48 @@ mod tests {
         let lines = texts(&engine_lines(&view(&runner, &player)));
         assert!(lines[3].trim_end().ends_with("No-Clip: ON"), "{lines:?}");
         assert!(lines.iter().any(|l| l.contains("Main: Idle")), "{lines:?}");
+    }
+
+    #[test]
+    fn a_streamed_game_shows_how_much_of_it_is_stored() {
+        const MB: u64 = 1024 * 1024;
+        let runner = EventRunner::new();
+        let player = Player::new(0, 0);
+        let mut shown = view(&runner, &player);
+        let without = texts(&engine_lines(&shown));
+        assert!(!without.iter().any(|l| l.contains("Stream")), "{without:?}");
+        shown.stream = Some(StreamProgress {
+            cached_bytes: 42 * MB,
+            total_bytes: 180 * MB,
+            state: StreamState::Downloading,
+        });
+        let lines = texts(&engine_lines(&shown));
+        assert_eq!(lines[4], "Stream: 42/180 MB (23%) [Downloading...]");
+        assert_eq!(lines.len(), without.len() + 1);
+        shown.stream = Some(StreamProgress {
+            cached_bytes: 180 * MB,
+            total_bytes: 180 * MB,
+            state: StreamState::Complete,
+        });
+        let lines = texts(&engine_lines(&shown));
+        assert_eq!(
+            lines[4],
+            "Stream: 180/180 MB (100%) [Complete - Offline Ready]"
+        );
+    }
+
+    #[test]
+    fn the_stream_percentage_is_whole_and_never_past_a_hundred() {
+        let progress = |cached_bytes, total_bytes| StreamProgress {
+            cached_bytes,
+            total_bytes,
+            state: StreamState::Paused,
+        };
+        assert_eq!(progress(0, 0).percent(), 100, "nothing to download");
+        assert_eq!(progress(1, 3).percent(), 33);
+        assert_eq!(progress(5, 3).percent(), 100);
+        assert_eq!(progress(u64::MAX, u64::MAX).percent(), 100);
+        assert_eq!(progress(0, 10).summary(), "0/0 MB (0%) [Paused]");
     }
 
     #[test]

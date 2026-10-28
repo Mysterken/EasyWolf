@@ -5,7 +5,7 @@
 //! [`WebGame::add_file`] (a browser cannot list a server's folders), then
 //! calls [`WebGame::start`]. From then on `requestAnimationFrame` ticks the
 //! game at its own rate ([`clock::TickClock`]), each frame is copied to the
-//! canvas ([`canvas::CanvasPresenter`]), and `keydown` / `keyup` on the
+//! canvas ([`presenter::Presenter`]: WebGL2, else [`canvas::CanvasPresenter`]), and `keydown` / `keyup` on the
 //! window drive the game keys ([`input::KeyMap`]) and the input box. While
 //! the input box is open a hidden `<input>` takes the focus, so IME
 //! composition works and touch screens raise their on-screen keyboard
@@ -36,6 +36,8 @@ pub mod folder;
 pub mod input;
 pub mod listeners;
 pub mod logger;
+pub mod platform;
+pub mod presenter;
 pub mod sideload;
 pub mod speech;
 pub mod streaming;
@@ -54,7 +56,6 @@ use wolf_core::{InputSnapshot, SeededRandom, StepUnit};
 use wolf_host::{AssetLoader, EngineHost, EntryKey, GameFiles, MemoryFiles};
 
 use crate::audio::WebAudio;
-use crate::canvas::CanvasPresenter;
 use crate::clock::TickClock;
 use crate::folder::{LocalStorage, WebFolder};
 use crate::input::{
@@ -62,9 +63,12 @@ use crate::input::{
     is_no_clip_key, screen_point,
 };
 use crate::listeners::Listeners;
+use crate::platform::{TAP_VIBRATION_MS, WakeLock, vibrate};
+use crate::presenter::Presenter;
 use crate::sideload::{SideloadError, Sideloaded};
 use crate::streaming::{
-    GuardAction, PersistentCache, PrefetchTrigger, Remote, StreamingSource, TransferGuard,
+    ArchiveSaturator, GuardAction, PersistentCache, PrefetchTrigger, Remote, StreamingSource,
+    TransferGuard,
 };
 use wolf_host::streaming::StreamingVfs;
 use wolf_render::HudKey;
@@ -119,6 +123,9 @@ pub async fn stream_game(url: String, total_archive_size: f64) -> Result<WebGame
     };
     let index =
         Rc::new(streaming::fetch_archive_index(&remote.url, size, remote.cache.as_ref()).await?);
+    // So that the next visit can open the cache of this size without asking
+    // the server for it.
+    streaming::store_archive_size(&remote.url, size);
     let vfs = Rc::new(StreamingVfs::new(Some((*index).clone())));
     streaming::hydrate_tier1_boot(&remote, &index, &vfs).await?;
     let fonts = streaming::boot_font_paths(&index)
@@ -136,9 +143,20 @@ pub async fn stream_game(url: String, total_archive_size: f64) -> Result<WebGame
             index,
             vfs,
             backoff: Rc::default(),
+            urgent: streaming::UrgentFetches::default(),
         }),
         ..WebGame::default()
     })
+}
+
+/// The size of the archive at `url` that an earlier [`stream_game`] stored in
+/// `localStorage`, for a page that cannot ask the server for it (it is
+/// offline, or the server does not answer): the game then starts from the
+/// browser's cache. `None` when no visit stored one.
+#[wasm_bindgen]
+pub fn stored_archive_size(url: &str) -> Option<f64> {
+    #[allow(clippy::cast_precision_loss)]
+    streaming::stored_archive_size(url).map(|size| size as f64)
 }
 
 #[wasm_bindgen]
@@ -304,7 +322,7 @@ impl WebGame {
         host.render();
 
         let shown = host.presentation();
-        let mut presenter = CanvasPresenter::new(canvas, shown.width, shown.height)?;
+        let mut presenter = Presenter::new(canvas, shown.width, shown.height)?;
         presenter.present(shown)?;
         presenter.canvas().focus()?;
         let ime_input = ime_input(&document)?;
@@ -320,10 +338,14 @@ impl WebGame {
             entry_open: false,
             navigator: window.navigator(),
             audio: web_audio.clone(),
+            saturator: streaming.clone().map(ArchiveSaturator::start),
             streaming,
             prefetch: PrefetchTrigger::default(),
             transfer_guard: TransferGuard::default(),
+            wake_lock: WakeLock::default(),
+            frames: 0,
         }));
+        runner.borrow().wake_lock.request();
         let mut listeners = Listeners::default();
         listen(&window, &runner, &mut listeners)?;
         let frames = run_frames(&window, runner.clone())?;
@@ -402,7 +424,12 @@ impl WebRunner {
     /// name it does not have.
     pub fn touch(&self, button: &str, pressed: bool) -> bool {
         self.audio.resume();
-        self.runner.borrow_mut().keys.touch(button, pressed)
+        let mut runner = self.runner.borrow_mut();
+        let known = runner.keys.touch(button, pressed);
+        if known && pressed {
+            vibrate(&runner.navigator, TAP_VIBRATION_MS);
+        }
+        known
     }
 
     /// Applies a touch button of the input box (`submit`, `cancel`,
@@ -481,7 +508,7 @@ struct Runner {
     host: EngineHost,
     keys: KeyMap,
     clock: TickClock,
-    presenter: CanvasPresenter,
+    presenter: Presenter,
     document: Document,
     /// The hidden `<input>` that has the focus while the input box is open.
     ime_input: HtmlInputElement,
@@ -501,6 +528,13 @@ struct Runner {
     prefetch: PrefetchTrigger,
     /// The transfer the host holds for a map still downloading.
     transfer_guard: TransferGuard,
+    /// Fetches in the background the rest of the archive the game streams
+    /// from, when it does.
+    saturator: Option<ArchiveSaturator>,
+    /// Keeps the screen on while the game runs.
+    wake_lock: WakeLock,
+    /// Frames run; the overlay's download progress is read every few.
+    frames: u32,
 }
 
 impl Runner {
@@ -530,6 +564,18 @@ impl Runner {
         }
     }
 
+    /// Hands the overlay how far the streamed archive is stored, a few times
+    /// a second.
+    fn sync_stream_progress(&mut self) {
+        const EVERY_FRAMES: u32 = 30;
+        self.frames = self.frames.wrapping_add(1);
+        if self.frames % EVERY_FRAMES != 1 {
+            return;
+        }
+        let progress = self.saturator.as_ref().map(ArchiveSaturator::progress);
+        self.host.set_stream_progress(progress);
+    }
+
     /// Fetches the files of the map on screen and of the maps it leads to
     /// ahead of need, the first frame on it: the game's boot map, and each
     /// map a transfer brings it to.
@@ -546,7 +592,9 @@ impl Runner {
     /// and presents the frame if any ran; MIDI music is rendered ahead
     /// every frame.
     fn frame(&mut self, now: f64) {
+        self.transfer_guard.tick();
         self.guard_transfer();
+        self.sync_stream_progress();
         self.prefetch_scene();
         if let Some(source) = &self.streaming {
             source.fetch_demanded();
@@ -620,11 +668,9 @@ impl Runner {
     /// screen and which buttons it holds. The box and the touch gamepad are
     /// not the canvas, so they never reach here.
     fn pointer(&mut self, event: &PointerEvent) {
-        let canvas = self.presenter.canvas();
-        let rect = canvas.get_bounding_client_rect();
+        let rect = self.presenter.view_rect();
         let screen = (self.host.framebuffer.width, self.host.framebuffer.height);
         let client = (f64::from(event.client_x()), f64::from(event.client_y()));
-        let rect = (rect.left(), rect.top(), rect.width(), rect.height());
         if let Some(point) = screen_point(client, rect, screen) {
             self.keys.set_pointer(point, event.buttons());
         }
@@ -708,6 +754,10 @@ impl Runner {
         }
         let _ = self.ime_input.blur();
         speech::cancel();
+        if let Some(saturator) = self.saturator.take() {
+            saturator.stop();
+        }
+        self.wake_lock.release();
     }
 
     /// Releases are not delivered while the page is unfocused; never leave
@@ -718,6 +768,10 @@ impl Runner {
             self.keys.release_all();
         }
         self.host.set_window_active(focused);
+        if focused {
+            // A browser lets the lock go when the page is hidden.
+            self.wake_lock.request();
+        }
     }
 }
 

@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::RwLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use wolf_core::SceneDependencies;
 use wolf_parsers::WolfMap;
@@ -137,6 +138,20 @@ impl StreamingIndex {
         self.total_archive_size
     }
 
+    /// How many files of the `Data` folder the archive holds.
+    pub fn total_count(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// The bytes of the `Data` folder's files, unpacked: what the vfs holds
+    /// ([`StreamingVfs::cached_bytes`]) once it holds them all. The archive's
+    /// own size ([`Self::total_archive_size`]) counts the packing, the headers
+    /// and the files outside the folder, so it is not what a saturated vfs
+    /// reaches.
+    pub fn total_data_bytes(&self) -> u64 {
+        self.entries.values().map(ZipEntry::size).sum()
+    }
+
     /// The entry at `path` of the `Data` folder.
     pub fn get(&self, path: &str) -> Option<&ZipEntry> {
         self.entries.get(&data_path(path))
@@ -220,6 +235,19 @@ impl StreamingIndex {
     pub fn paths(&self) -> impl Iterator<Item = &str> {
         self.entries.keys().map(String::as_str)
     }
+
+    /// The paths of the `Data` folder's files in the order the archive
+    /// stores them: files fetched in this order are neighbours in the
+    /// archive, so their ranges can be merged into one request.
+    pub fn paths_by_offset(&self) -> Vec<&str> {
+        let mut paths: Vec<(&str, u64)> = self
+            .entries
+            .iter()
+            .map(|(path, entry)| (path.as_str(), entry.offset()))
+            .collect();
+        paths.sort_by_key(|&(_, offset)| offset);
+        paths.into_iter().map(|(path, _)| path).collect()
+    }
 }
 
 /// The `Data` folder of a game being streamed: the entries fetched so far.
@@ -233,6 +261,9 @@ pub struct StreamingVfs {
     /// Paths the engine read before they were fetched, to be fetched next
     /// ([`Self::take_demanded`]).
     demanded: RwLock<HashSet<String>>,
+    /// The bytes in `cached`, kept as entries come so that progress is read
+    /// without walking them.
+    cached_bytes: AtomicU64,
 }
 
 impl StreamingVfs {
@@ -242,6 +273,7 @@ impl StreamingVfs {
             cached: RwLock::default(),
             requested: RwLock::default(),
             demanded: RwLock::default(),
+            cached_bytes: AtomicU64::new(0),
         }
     }
 
@@ -257,8 +289,34 @@ impl StreamingVfs {
             requested.remove(&path);
         }
         if let Ok(mut cached) = self.cached.write() {
-            cached.insert(path, bytes);
+            let added = bytes.len() as u64;
+            let replaced = cached.insert(path, bytes).map_or(0, |old| old.len() as u64);
+            // Under the write lock, so that the sum never trails an entry.
+            self.cached_bytes.fetch_add(added, Ordering::Relaxed);
+            self.cached_bytes.fetch_sub(replaced, Ordering::Relaxed);
         }
+    }
+
+    /// How many entries have been fetched.
+    pub fn cached_count(&self) -> usize {
+        self.cached.read().map_or(0, |cached| cached.len())
+    }
+
+    /// The bytes of the entries fetched, unpacked.
+    pub fn cached_bytes(&self) -> u64 {
+        self.cached_bytes.load(Ordering::Relaxed)
+    }
+
+    /// How far fetching the archive has got, against `index`: the entries
+    /// and bytes fetched, then the entries and bytes there are
+    /// ([`StreamingIndex::total_data_bytes`]).
+    pub fn saturation_metrics(&self, index: &StreamingIndex) -> (usize, usize, u64, u64) {
+        (
+            self.cached_count(),
+            index.total_count(),
+            self.cached_bytes(),
+            index.total_data_bytes(),
+        )
     }
 
     /// Whether the entry at `path` has been fetched.
@@ -280,6 +338,26 @@ impl StreamingVfs {
             .into_iter()
             .map(data_path)
             .filter(|path| !cached.contains_key(path) && requested.insert(path.clone()))
+            .collect()
+    }
+
+    /// Like [`Self::claim_missing`], but claims at most `limit` of `paths`:
+    /// the first ones neither fetched nor claimed, so a batch is as large as
+    /// the files still to fetch allow however many `paths` are already
+    /// claimed by others.
+    pub fn claim_missing_up_to<'a>(
+        &self,
+        paths: impl IntoIterator<Item = &'a str>,
+        limit: usize,
+    ) -> Vec<String> {
+        let (Ok(cached), Ok(mut requested)) = (self.cached.read(), self.requested.write()) else {
+            return Vec::new();
+        };
+        paths
+            .into_iter()
+            .map(data_path)
+            .filter(|path| !cached.contains_key(path) && requested.insert(path.clone()))
+            .take(limit)
             .collect()
     }
 
@@ -745,6 +823,57 @@ mod tests {
         // A fetched path is no longer in flight.
         vfs.insert("C.dat", vec![2]);
         assert_eq!(vfs.claim_missing(["C.dat"]), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_batch_claims_only_what_it_takes() {
+        let vfs = StreamingVfs::default();
+        vfs.insert("A.dat", vec![1]);
+        // A is fetched and B is in flight: the batch of two is C and D.
+        vfs.claim_missing(["B.dat"]);
+        assert_eq!(
+            vfs.claim_missing_up_to(["A.dat", "B.dat", "C.dat", "D.dat", "E.dat"], 2),
+            ["C.dat", "D.dat"]
+        );
+        // E was not claimed by that batch.
+        assert_eq!(vfs.claim_missing(["E.dat"]), ["E.dat"]);
+        assert_eq!(
+            vfs.claim_missing_up_to(["A.dat", "B.dat"], 4),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn saturation_counts_what_is_fetched_against_what_the_archive_holds() {
+        let bytes = archive();
+        let index = index_of(&bytes);
+        let vfs = StreamingVfs::new(Some(index.clone()));
+        // `Game.exe` is outside the Data folder: three files, 10 + 10 + 10 bytes.
+        assert_eq!(index.total_count(), 3);
+        assert_eq!(index.total_data_bytes(), 30);
+        assert_eq!(vfs.saturation_metrics(&index), (0, 3, 0, 30));
+        vfs.insert("BasicData/Game.dat", b"game-bytes".to_vec());
+        vfs.insert("MapData/Town.mps", b"town".to_vec());
+        assert_eq!(vfs.saturation_metrics(&index), (2, 3, 14, 30));
+        // Storing a file again replaces it: its bytes are not counted twice.
+        vfs.insert("MapData/Town.mps", b"town-bytes".to_vec());
+        assert_eq!(vfs.saturation_metrics(&index), (2, 3, 20, 30));
+        vfs.insert("MapData/Cave.mps", b"cave-bytes".to_vec());
+        assert_eq!(vfs.saturation_metrics(&index), (3, 3, 30, 30));
+        assert_eq!(index.total_archive_size(), bytes.len() as u64);
+    }
+
+    #[test]
+    fn paths_by_offset_follow_the_archive_not_the_names() {
+        let index = index_of(&archive());
+        assert_eq!(
+            index.paths_by_offset(),
+            ["BasicData/Game.dat", "MapData/Town.mps", "MapData/Cave.mps"]
+        );
+        assert_eq!(
+            index.paths().collect::<Vec<_>>(),
+            ["BasicData/Game.dat", "MapData/Cave.mps", "MapData/Town.mps"]
+        );
     }
 
     #[test]
