@@ -942,6 +942,14 @@ impl EngineHost {
         }
     }
 
+    /// The files the map on screen refers to: where it transfers to and
+    /// which character sheets, pictures and sounds its events use (see
+    /// [`wolf_core::extract_scene_dependencies`]). A streaming host fetches
+    /// them ahead of the player.
+    pub fn current_scene_dependencies(&self) -> wolf_core::SceneDependencies {
+        wolf_core::extract_scene_dependencies(&self.map)
+    }
+
     /// Moves the player to tile `(x, y)` on map `map_id`, loading the map
     /// with its tileset and images from [`Self::files`]. On error nothing
     /// changes.
@@ -1962,6 +1970,29 @@ mod tests {
         host.events.map_id = 7;
         host.events.reset_actors(&host.map.events);
         host
+    }
+
+    #[test]
+    fn the_scene_dependencies_are_those_of_the_map_on_screen() {
+        use wolf_parsers::{EventCommand, WolfString};
+        let mut host = host_with_a_parallel_event();
+        host.map.events[0].pages[0].graphic_name = WolfString::new("CharaChip/Hero.png");
+        host.map.events[0].pages[0].commands.push(EventCommand {
+            command_type: 130,
+            int_args: vec![-1, 1, 2, 4, 0],
+            branch_depth: 0,
+            str_args: Vec::new(),
+            route: None,
+        });
+        let deps = host.current_scene_dependencies();
+        assert_eq!(deps.transfer_map_ids, [4]);
+        assert_eq!(deps.character_sheets, ["CharaChip/Hero.png"]);
+        // Another map brings its own.
+        host.map.events.clear();
+        assert_eq!(
+            host.current_scene_dependencies(),
+            wolf_core::SceneDependencies::default()
+        );
     }
 
     #[test]
