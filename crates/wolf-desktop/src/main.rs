@@ -1,9 +1,11 @@
 //! `EasyWolf` desktop runner.
 //!
-//! Usage: `wolf-desktop [DATA_DIR]`. Without an argument the data directory
-//! comes from `EASYWOLF_DATA_DIR`, a `Data` folder (or `Data.wolf`) beside the
-//! executable, or the probed defaults; missing assets are replaced by
-//! synthetic stand-ins. Characters move in the game's own unit (half tiles in
+//! Usage: `wolf-desktop [GAME]`, where `GAME` is a `.zip` archive (read into
+//! memory; its saves go to `<name>.saves` beside it) or a game folder of any
+//! shape (the `Data` folder is searched for below it). Without an argument
+//! the data directory comes from `EASYWOLF_DATA_DIR`, a `Data` folder (or
+//! `Data.wolf`) beside the executable, or the probed defaults; missing assets
+//! are replaced by synthetic stand-ins. Characters move in the game's own unit (half tiles in
 //! the Sample Game); `EASYWOLF_WHOLE_TILE_STEP=1` moves whole tiles instead
 //! (a debug override).
 //! `EASYWOLF_RENDERER` picks the presentation backend: `wgpu`, `softbuffer`,
@@ -15,6 +17,7 @@ mod audio;
 mod engine;
 mod icon;
 mod input_map;
+mod launch;
 mod midi;
 mod pointer_map;
 mod scaler;
@@ -31,23 +34,84 @@ use audio::DesktopAudio;
 /// Initial window size as a multiple of the logical resolution.
 const DEFAULT_SCALE: u32 = 2;
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let explicit_dir = std::env::args_os().nth(1).map(PathBuf::from);
-    if let Some(dir) = &explicit_dir
-        && !asset_loader::is_data_dir(dir)
-    {
-        eprintln!(
-            "warning: {} has no BasicData/, MapData/ or Data.wolf; searching elsewhere",
-            dir.display()
-        );
+/// The game as the command line names it, ready to boot.
+struct Game {
+    loaded: wolf_host::LoadedGame,
+    /// The data directory on disk; `None` for an archive or the synthetic game.
+    data_dir: Option<PathBuf>,
+    window_icon: Option<winit::window::Icon>,
+    /// An archive's files, saves folder and fonts.
+    archive: Option<Archive>,
+}
+
+struct Archive {
+    files: std::rc::Rc<dyn wolf_host::GameFiles>,
+    save_dir: Option<PathBuf>,
+    fonts: Vec<Vec<u8>>,
+}
+
+fn load_game(argument: Option<&std::path::Path>) -> Result<Game, Box<dyn std::error::Error>> {
+    match launch::resolve(argument) {
+        launch::Source::Archive(path) => {
+            let wolf_host::sideload::Sideloaded { files, fonts, icon } =
+                wolf_host::sideload::open_zip_file(&path)?;
+            let files = wolf_host::open_memory_files(files);
+            let loaded = wolf_host::AssetLoader::load_from(Some(files.clone()));
+            let slug =
+                wolf_host::sideload::GameDescriptor::slug_for(&path, true, Some(&loaded.title));
+            let save_dir = launch::archive_save_dir(&path, &slug, launch::data_home().as_deref());
+            Ok(Game {
+                loaded,
+                data_dir: None,
+                window_icon: icon.as_deref().and_then(icon::icon_from_bytes),
+                archive: Some(Archive {
+                    files,
+                    save_dir,
+                    fonts,
+                }),
+            })
+        }
+        launch::Source::Disk(explicit_dir) => {
+            if let Some(dir) = &explicit_dir
+                && !asset_loader::is_data_dir(dir)
+            {
+                eprintln!(
+                    "warning: {} has no BasicData/, MapData/ or Data.wolf; searching elsewhere",
+                    dir.display()
+                );
+            }
+            let data_dir = asset_loader::discover_data_dir(explicit_dir.as_deref());
+            let loaded = asset_loader::load_from(data_dir.as_deref());
+            let window_icon = icon::discover_window_icon(data_dir.as_deref());
+            Ok(Game {
+                loaded,
+                data_dir,
+                window_icon,
+                archive: None,
+            })
+        }
     }
-    let data_dir = asset_loader::discover_data_dir(explicit_dir.as_deref());
-    let loaded = asset_loader::load_from(data_dir.as_deref());
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let argument = std::env::args_os().nth(1).map(PathBuf::from);
+    let Game {
+        loaded,
+        data_dir,
+        window_icon: icon,
+        archive,
+    } = load_game(argument.as_deref())?;
 
     println!("Booting EasyWolf Desktop...");
-    match &data_dir {
-        Some(dir) => println!("  Data:        {}", dir.display()),
-        None => println!("  Data:        none found"),
+    match (&archive, &data_dir) {
+        (Some(_), _) => println!(
+            "  Archive:     {}",
+            argument
+                .as_deref()
+                .map_or_else(String::new, |path| path.display().to_string())
+        ),
+        (None, Some(dir)) => println!("  Data:        {}", dir.display()),
+        (None, None) => println!("  Data:        none found"),
     }
     if !loaded.synthetic.is_empty() {
         println!("  Synthetic:   {}", loaded.synthetic.join(", "));
@@ -73,10 +137,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     let title = loaded.title.clone();
-    let icon = icon::discover_window_icon(data_dir.as_deref());
     let fps = loaded.fps;
     let mut host = engine::desktop_host(loaded, data_dir.as_deref());
-    engine::load_fonts(&mut host, data_dir.as_deref());
+    match &archive {
+        Some(archive) => {
+            if let Some(dir) = &archive.save_dir {
+                println!("  Saves:       {}", dir.display());
+                host.set_game_folder(std::rc::Rc::new(wolf_host::DiskGameFolder::new(dir)));
+            } else {
+                println!("  Saves:       none (no writable folder; the game runs unsaved)");
+            }
+            host.add_game_fonts(archive.fonts.iter().cloned());
+            host.use_system_fonts();
+        }
+        None => engine::load_fonts(&mut host, data_dir.as_deref()),
+    }
     println!("  Fonts:       {}", fonts_summary(&host));
     // A new run rolls new numbers; tests keep the default seed.
     let seed = std::time::SystemTime::now()
@@ -100,6 +175,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("  Movement:    the game's unit (whole tiles)");
     }
     let audio = DesktopAudio::new(data_dir);
+    let audio = match archive {
+        Some(archive) => audio.with_files(archive.files),
+        None => audio,
+    };
     println!(
         "  Audio:       {}",
         if audio.has_output() {
@@ -137,5 +216,67 @@ fn fonts_summary(host: &wolf_host::EngineHost) -> String {
         )
     } else {
         loaded.join(", ")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+    use wolf_host::sideload::test_support::zip;
+
+    fn fixture_game_dat() -> Vec<u8> {
+        std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../wolf-parsers/tests/fixtures/blank_project/Data/BasicData/Game.dat"),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_zip_argument_boots_from_memory_with_its_title_and_fonts() {
+        let root = std::env::temp_dir().join(format!("easywolf-main-zip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("Sample Game.zip");
+        std::fs::write(
+            &path,
+            zip(&[
+                (b"Sample/Data/BasicData/Game.dat", &fixture_game_dat(), true),
+                (b"Sample/Data/MapData/a.mps", b"map", true),
+                (b"Sample/Font.ttf", b"font", true),
+            ]),
+        )
+        .unwrap();
+
+        let game = load_game(Some(&path)).unwrap();
+        assert_eq!(game.loaded.title, "New Game");
+        assert_eq!(game.data_dir, None);
+        let archive = game.archive.expect("an archive");
+        assert_eq!(archive.fonts, vec![b"font".to_vec()]);
+        assert_eq!(archive.save_dir, Some(root.join("Sample Game.saves")));
+        assert!(archive.files.read("MapData/a.mps").is_some());
+        assert!(archive.files.read("Sample/Font.ttf").is_none());
+
+        // A zip that cannot be read is an error, not a synthetic game.
+        let junk = root.join("junk.zip");
+        std::fs::write(&junk, b"nope").unwrap();
+        assert!(load_game(Some(&junk)).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_folder_argument_finds_the_nested_data_directory() {
+        let root = std::env::temp_dir().join(format!("easywolf-main-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let basic = root.join("Release/Game/Data/BasicData");
+        std::fs::create_dir_all(&basic).unwrap();
+        std::fs::write(basic.join("Game.dat"), fixture_game_dat()).unwrap();
+
+        let game = load_game(Some(&root)).unwrap();
+        assert_eq!(game.data_dir, Some(root.join("Release/Game/Data")));
+        assert_eq!(game.loaded.title, "New Game");
+        assert!(game.archive.is_none());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

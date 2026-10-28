@@ -7,7 +7,7 @@ use std::path::Path;
 use wolf_parsers::extract_pe_icon;
 
 /// A winit icon from an encoded image (PNG or ICO).
-fn icon_from_bytes(bytes: &[u8]) -> Option<winit::window::Icon> {
+pub fn icon_from_bytes(bytes: &[u8]) -> Option<winit::window::Icon> {
     let image = image::load_from_memory(bytes).ok()?.to_rgba8();
     let (width, height) = image.dimensions();
     winit::window::Icon::from_rgba(image.into_raw(), width, height).ok()

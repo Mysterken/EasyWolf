@@ -1,0 +1,171 @@
+// crates/wolf-desktop/src/launch.rs
+//! What the command line names: a `.zip` archive, a game folder of any shape,
+//! or nothing (the probed defaults of [`crate::asset_loader`]).
+
+use std::path::{Path, PathBuf};
+
+use wolf_host::sideload::locate_game_dir;
+
+/// Where the game to run comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    /// A `.zip` file, read into memory.
+    Archive(PathBuf),
+    /// A folder on disk, to be checked by [`crate::asset_loader::discover_data_dir`]:
+    /// the data directory found below the folder given, else the folder
+    /// itself; `None` when no argument was given.
+    Disk(Option<PathBuf>),
+}
+
+/// True if `path` names a `.zip` file.
+pub fn is_zip(path: &Path) -> bool {
+    path.is_file()
+        && path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"))
+}
+
+/// The source the first command-line argument names. A game folder needs no
+/// `/Data` appended: the data directory is searched for below it (a
+/// release folder, a nested `Release/Game/Data`, a folder holding
+/// `Data.wolf`), as for a dropped folder.
+pub fn resolve(argument: Option<&Path>) -> Source {
+    let Some(path) = argument else {
+        return Source::Disk(None);
+    };
+    if is_zip(path) {
+        return Source::Archive(path.to_path_buf());
+    }
+    let found = path
+        .is_dir()
+        .then(|| locate_game_dir(path))
+        .flatten()
+        .map(|game| game.data_dir);
+    Source::Disk(Some(found.unwrap_or_else(|| path.to_path_buf())))
+}
+
+/// The folder user data lives in: `$XDG_DATA_HOME`, else `~/.local/share`,
+/// else (on Windows) `%LOCALAPPDATA%`.
+pub fn data_home() -> Option<PathBuf> {
+    let var = |name| std::env::var_os(name).filter(|value| !value.is_empty());
+    var("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| var("HOME").map(|home| PathBuf::from(home).join(".local/share")))
+        .or_else(|| var("LOCALAPPDATA").map(PathBuf::from))
+}
+
+/// The folder the saves of the game in the archive `zip` go to: `Game.saves`
+/// beside `Game.zip` when that can be made, else `easywolf/saves/<slug>`
+/// below `data_home` (the games of a read-only folder, a download folder
+/// owned by another user). `None` when neither is possible.
+pub fn archive_save_dir(zip: &Path, slug: &str, data_home: Option<&Path>) -> Option<PathBuf> {
+    let beside = zip.with_extension("saves");
+    if std::fs::create_dir_all(&beside).is_ok() {
+        return Some(beside);
+    }
+    let fallback = data_home?.join("easywolf/saves").join(slug);
+    std::fs::create_dir_all(&fallback).ok()?;
+    Some(fallback)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+    use wolf_host::sideload::test_support::zip;
+
+    fn scratch_dir(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("easywolf-launch-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write(path: &Path, bytes: &[u8]) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    #[test]
+    fn no_argument_keeps_the_probed_defaults() {
+        assert_eq!(resolve(None), Source::Disk(None));
+    }
+
+    #[test]
+    fn a_zip_file_is_an_archive_whatever_the_case() {
+        let root = scratch_dir("zip");
+        let lower = root.join("game.zip");
+        let upper = root.join("GAME.ZIP");
+        write(&lower, &zip(&[(b"BasicData/Game.dat", b"x", true)]));
+        write(&upper, b"x");
+        assert_eq!(resolve(Some(&lower)), Source::Archive(lower.clone()));
+        assert_eq!(resolve(Some(&upper)), Source::Archive(upper));
+        // A missing zip, or a folder named like one, is not an archive.
+        let missing = root.join("missing.zip");
+        assert_eq!(resolve(Some(&missing)), Source::Disk(Some(missing)));
+        let folder = root.join("folder.zip");
+        std::fs::create_dir_all(&folder).unwrap();
+        assert_eq!(resolve(Some(&folder)), Source::Disk(Some(folder)));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_nested_game_folder_resolves_to_its_data_directory() {
+        let root = scratch_dir("nested");
+        write(&root.join("Release/Game/Game.exe"), b"MZ");
+        write(&root.join("Release/Game/Data/BasicData/Game.dat"), b"x");
+        write(&root.join("Plain/MapData/a.mps"), b"x");
+        write(&root.join("Packed/Game/Data.wolf"), b"x");
+        let data = |name: &str| match resolve(Some(&root.join(name))) {
+            Source::Disk(dir) => dir.unwrap(),
+            Source::Archive(path) => panic!("{}", path.display()),
+        };
+        assert_eq!(data("Release"), root.join("Release/Game/Data"));
+        assert_eq!(data("Release/Game"), root.join("Release/Game/Data"));
+        // Already a data directory: itself.
+        assert_eq!(data("Release/Game/Data"), root.join("Release/Game/Data"));
+        // A folder holding `Data.wolf` is the data directory.
+        assert_eq!(data("Packed"), root.join("Packed/Game"));
+        // No `BasicData/Game.dat` below: the folder as given.
+        assert_eq!(data("Plain"), root.join("Plain"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn nested_games_pass_the_data_directory_check() {
+        let root = scratch_dir("checked");
+        write(&root.join("Game/Data/BasicData/Game.dat"), b"x");
+        let Source::Disk(Some(dir)) = resolve(Some(&root)) else {
+            panic!("a folder");
+        };
+        assert!(crate::asset_loader::is_data_dir(&dir));
+        assert_eq!(
+            crate::asset_loader::discover_data_dir(Some(&dir)),
+            Some(dir)
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn archive_saves_go_beside_the_zip_else_to_the_data_home() {
+        let root = scratch_dir("saves");
+        let zip_path = root.join("a v2.x Wolf game.zip");
+        let beside = archive_save_dir(&zip_path, "mad-father", Some(&root.join("home")));
+        assert_eq!(beside, Some(root.join("a v2.x Wolf game.saves")));
+        assert!(root.join("a v2.x Wolf game.saves").is_dir());
+
+        // A file where the folder would go: it cannot be made.
+        write(&root.join("Blocked.saves"), b"x");
+        let home = root.join("home");
+        assert_eq!(
+            archive_save_dir(&root.join("Blocked.zip"), "blocked", Some(&home)),
+            Some(home.join("easywolf/saves/blocked"))
+        );
+        assert_eq!(
+            archive_save_dir(&root.join("Blocked.zip"), "blocked", None),
+            None
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

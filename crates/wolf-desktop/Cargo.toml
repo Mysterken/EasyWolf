@@ -35,6 +35,7 @@ image = { version = "0.25", default-features = false, features = ["png", "ico"] 
 
 [dev-dependencies]
 pretty_assertions = "1.4"
+wolf-host = { path = "../wolf-host", features = ["test-support"] }
 
 [lints]
 workspace = true
