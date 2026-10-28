@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use rayon::prelude::*;
 use wolf_core::MemorySaves;
 use wolf_core::native_stream::NativeStream;
 use wolf_core::party::Party;
@@ -154,13 +155,22 @@ fn a_loaded_save_saved_again_gives_the_base_back_per_layout() {
     // Per layout, the fields that differ and in how many saves.
     let mut report: BTreeMap<String, BTreeMap<String, usize>> = BTreeMap::new();
     let mut counted: BTreeMap<String, usize> = BTreeMap::new();
-    for slot in &slots {
-        let layout = format!("{:?}", slot.layout);
+    // Each save is loaded and written in its own memory, so the saves are
+    // checked on all cores (1,481 of them take minutes on one).
+    let results: Vec<(String, SaveWrite, String, Vec<String>)> = slots
+        .par_iter()
+        .map(|slot| {
+            let layout = format!("{:?}", slot.layout);
+            let (outcome, written, _) = save_again(slot);
+            let base = stream_of(&slot.bytes, slot.encoding);
+            let diffs = base.differences(&written);
+            (layout, outcome, slot.name.clone(), diffs)
+        })
+        .collect();
+    for (layout, outcome, slot_name, diffs) in results {
+        assert_eq!(outcome, SaveWrite::Native, "{slot_name}");
         *counted.entry(layout.clone()).or_default() += 1;
-        let (outcome, written, _) = save_again(slot);
-        assert_eq!(outcome, SaveWrite::Native, "{}", slot.name);
-        let base = stream_of(&slot.bytes, slot.encoding);
-        for name in base.differences(&written) {
+        for name in diffs {
             *report
                 .entry(layout.clone())
                 .or_default()
@@ -494,11 +504,12 @@ fn an_engine_value_changed_changes_only_its_field() {
 #[test]
 fn the_play_time_is_written_in_seconds_and_frames_and_loads_back() {
     // The `0x7D` system record is not decoded, so it holds no play time to write.
-    for slot in slots()
+    let test_slots: Vec<Slot> = slots()
         .into_iter()
         .filter(|slot| slot.layout != StateLayout::MadFather)
-    {
-        let (memory, saves) = saves_with(&slot);
+        .collect();
+    test_slots.par_iter().for_each(|slot| {
+        let (memory, saves) = saves_with(slot);
         let mut data = saves.load(1, DEFAULT_SAVE_PATH).expect("the slot loads");
         let base_seconds = data.variables.system[&SYSTEM_PLAY_TIME];
         assert_eq!(
@@ -536,7 +547,7 @@ fn the_play_time_is_written_in_seconds_and_frames_and_loads_back() {
             "{}",
             slot.name
         );
-    }
+    });
 }
 
 /// A hero moved to another tile takes all five followers to its half-tile, as
@@ -544,9 +555,10 @@ fn the_play_time_is_written_in_seconds_and_frames_and_loads_back() {
 /// followers keep the base's graphics.
 #[test]
 fn a_moved_hero_takes_every_follower_to_its_tile_and_they_keep_their_graphics() {
-    for slot in slots() {
+    let all_slots = slots();
+    all_slots.par_iter().for_each(|slot| {
         let base = stream_of(&slot.bytes, slot.encoding);
-        let (memory, saves) = saves_with(&slot);
+        let (memory, saves) = saves_with(slot);
         let mut data = saves.load(1, DEFAULT_SAVE_PATH).expect("the slot loads");
         data.position.0 += 1;
         // A follower's sprite in the party does not reach the stream.
@@ -571,7 +583,7 @@ fn a_moved_hero_takes_every_follower_to_its_tile_and_they_keep_their_graphics() 
             assert_eq!(follower.half_tile, hero, "{}", slot.name);
             assert_eq!(follower.graphic, before.graphic, "{}", slot.name);
         }
-    }
+    });
 }
 
 /// E2c: a bank's length is a constant of the game. A number beyond a bank,

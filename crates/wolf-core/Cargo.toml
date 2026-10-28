@@ -11,6 +11,7 @@ log = "0.4"
 
 [dev-dependencies]
 pretty_assertions = "1.4"
+rayon = "1.10"
 
 # The save dump tool's own tests run with the workspace's.
 [[example]]

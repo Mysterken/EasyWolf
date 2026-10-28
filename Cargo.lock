@@ -3243,6 +3243,7 @@ version = "0.1.0"
 dependencies = [
  "log",
  "pretty_assertions",
+ "rayon",
  "regex",
  "wolf-parsers",
 ]
