@@ -1,0 +1,102 @@
+name: deploy-pages
+
+# Publishes the browser client (PWA) to GitHub Pages: on every release tag, so
+# the live demo follows the official releases, and on demand from the Actions UI.
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+# One deployment at a time; a running one is never cancelled half-way.
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+jobs:
+  build:
+    name: Build web client
+    runs-on: ubuntu-24.04
+    env:
+      BINARYEN_VERSION: version_133
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      # The CLI must match the wasm-bindgen crate of Cargo.lock. Both tools are
+      # prebuilt releases (checksummed), not compiled on every run.
+      - name: Install wasm-bindgen and wasm-opt
+        run: |
+          version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')
+          echo "wasm-bindgen $version, binaryen $BINARYEN_VERSION"
+          mkdir -p "$HOME/tools"
+          cd "$RUNNER_TEMP"
+
+          wb="wasm-bindgen-${version}-x86_64-unknown-linux-musl"
+          base="https://github.com/wasm-bindgen/wasm-bindgen/releases/download/${version}"
+          curl -fsSL --retry 5 -O "$base/$wb.tar.gz" -O "$base/$wb.tar.gz.sha256sum"
+          # The checksum file names the file as gh-release/<name>: compare the hash.
+          echo "$(cut -d' ' -f1 "$wb.tar.gz.sha256sum")  $wb.tar.gz" | sha256sum -c -
+          tar -xzf "$wb.tar.gz"
+          cp "$wb/wasm-bindgen" "$HOME/tools/"
+
+          bin="binaryen-${BINARYEN_VERSION}-x86_64-linux"
+          base="https://github.com/WebAssembly/binaryen/releases/download/${BINARYEN_VERSION}"
+          curl -fsSL --retry 5 -O "$base/$bin.tar.gz" -O "$base/$bin.tar.gz.sha256"
+          sha256sum -c "$bin.tar.gz.sha256"
+          tar -xzf "$bin.tar.gz"
+          cp "binaryen-${BINARYEN_VERSION}/bin/wasm-opt" "$HOME/tools/"
+
+          echo "$HOME/tools" >> "$GITHUB_PATH"
+      - run: cargo build --release -p wolf-web --target wasm32-unknown-unknown
+      - name: Assemble dist/
+        run: |
+          mkdir -p dist
+          wasm-bindgen --target web --no-typescript \
+            --remove-name-section --remove-producers-section \
+            --out-dir dist/pkg target/wasm32-unknown-unknown/release/wolf_web.wasm
+          size_before=$(stat -c %s dist/pkg/wolf_web_bg.wasm)
+          # The features rustc emits for wasm32 by default. Not --all-features:
+          # that turns on experimental encodings browsers reject.
+          wasm-opt -O3 \
+            --enable-bulk-memory --enable-bulk-memory-opt --enable-nontrapping-float-to-int \
+            --enable-sign-ext --enable-mutable-globals --enable-multivalue --enable-reference-types \
+            dist/pkg/wolf_web_bg.wasm -o dist/pkg/wolf_web_bg.opt.wasm
+          mv dist/pkg/wolf_web_bg.opt.wasm dist/pkg/wolf_web_bg.wasm
+          size_after=$(stat -c %s dist/pkg/wolf_web_bg.wasm)
+          echo "wasm: $size_before -> $size_after bytes"
+          cp crates/wolf-web/{index.html,sw.js,manifest.webmanifest,icon-192.png,icon-512.png} dist/
+      # Everything the service worker pre-caches must be in the site.
+      - name: Check the PWA shell
+        run: |
+          for f in index.html sw.js manifest.webmanifest icon-192.png icon-512.png \
+                   pkg/wolf_web.js pkg/wolf_web_bg.wasm; do
+            test -s "dist/$f" || { echo "missing dist/$f" >&2; exit 1; }
+          done
+          # The module starts with the magic bytes \0asm.
+          magic=$(head -c 4 dist/pkg/wolf_web_bg.wasm | od -An -tx1 | tr -d ' \n')
+          test "$magic" = 0061736d \
+            || { echo "dist/pkg/wolf_web_bg.wasm is not a WebAssembly module" >&2; exit 1; }
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: dist
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5
