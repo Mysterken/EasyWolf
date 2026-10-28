@@ -35,6 +35,7 @@ pub mod clock;
 pub mod folder;
 pub mod input;
 pub mod listeners;
+pub mod logger;
 pub mod sideload;
 pub mod speech;
 
@@ -174,10 +175,19 @@ impl WebGame {
         self.whole_tile_step = true;
     }
 
+    /// Sets the developer-tools console log filter from script, as
+    /// [`logger::set_log_filter`] does: `"vm,var,xfer"`, `"trace"`,
+    /// `"wolf_vm=debug"`. The page's `?log=` and `EASYWOLF_LOG` otherwise
+    /// give it at [`Self::start`].
+    pub fn set_log_filter(&mut self, filter: &str) {
+        logger::set_log_filter(filter);
+    }
+
     /// Boots the game on `<canvas id="{canvas_id}">` and runs it until the
     /// page closes. Sets the document title to the game's. The runner it
     /// returns takes the touch gamepad's buttons and the SoundFont.
     pub fn start(mut self, canvas_id: &str) -> Result<WebRunner, JsValue> {
+        logger::init_from_page();
         let window = web_sys::window().ok_or("no window")?;
         let document = window.document().ok_or("no document")?;
         let canvas: HtmlCanvasElement = document
