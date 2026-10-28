@@ -1,0 +1,212 @@
+# .github/workflows/release.yml
+#
+# Builds the release artifacts of a `v*` tag (v0.1.0-alpha, ...) on every
+# platform and attaches them to a draft GitHub release:
+#
+#   easywolf-<tag>-linux-x86_64.tar.gz     wolf-desktop
+#   easywolf-<tag>-windows-x86_64.zip      wolf-desktop.exe
+#   easywolf-<tag>-macos-universal.zip     wolf-desktop (x86_64 + arm64)
+#   easywolf-<tag>-web.zip                 the browser client and its PWA shell
+#   easywolf-<tag>-android.apk             the game launcher, no game inside
+#
+# The release stays a draft: review it, then publish it from GitHub.
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  TAG: ${{ github.ref_name }}
+
+jobs:
+  linux:
+    name: Linux x86_64
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # rodio links ALSA; the windowing libraries are loaded at run time.
+      - name: Install system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config
+      - run: cargo build --release -p wolf-desktop
+      - name: Package
+        run: |
+          name="easywolf-${TAG}-linux-x86_64"
+          mkdir -p "stage/$name"
+          cp target/release/wolf-desktop README.md "stage/$name/"
+          [ -f LICENSE ] && cp LICENSE "stage/$name/"
+          mkdir -p out
+          tar -C stage -czf "out/$name.tar.gz" "$name"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: out/*
+          if-no-files-found: error
+
+  windows:
+    name: Windows x86_64
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p wolf-desktop --target x86_64-pc-windows-msvc
+      - name: Package
+        run: |
+          name="easywolf-${TAG}-windows-x86_64"
+          mkdir -p "stage/$name" out
+          cp target/x86_64-pc-windows-msvc/release/wolf-desktop.exe README.md "stage/$name/"
+          [ -f LICENSE ] && cp LICENSE "stage/$name/"
+          (cd stage && 7z a -tzip "../out/$name.zip" "$name")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: out/*
+          if-no-files-found: error
+
+  macos:
+    name: macOS universal
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin,aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p wolf-desktop --target x86_64-apple-darwin
+      - run: cargo build --release -p wolf-desktop --target aarch64-apple-darwin
+      - name: Package
+        run: |
+          name="easywolf-${TAG}-macos-universal"
+          mkdir -p "stage/$name" out
+          lipo -create -output "stage/$name/wolf-desktop" \
+            target/x86_64-apple-darwin/release/wolf-desktop \
+            target/aarch64-apple-darwin/release/wolf-desktop
+          lipo -info "stage/$name/wolf-desktop"
+          cp README.md "stage/$name/"
+          [ -f LICENSE ] && cp LICENSE "stage/$name/"
+          (cd stage && zip -qr "../out/$name.zip" "$name")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: out/*
+          if-no-files-found: error
+
+  web:
+    name: Web distribution
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      # The CLI must match the wasm-bindgen crate of Cargo.lock.
+      - name: Install wasm-bindgen-cli
+        run: |
+          version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')
+          cargo install wasm-bindgen-cli --version "$version" --locked
+      - run: cargo build --release -p wolf-web --target wasm32-unknown-unknown
+      - name: Assemble dist/
+        run: |
+          mkdir -p dist
+          wasm-bindgen --target web --no-typescript --out-dir dist/pkg \
+            target/wasm32-unknown-unknown/release/wolf_web.wasm
+          cd crates/wolf-web
+          cp index.html sw.js manifest.webmanifest icon-192.png icon-512.png ../../dist/
+      # Everything the service worker pre-caches must be in the zip.
+      - name: Check the PWA shell
+        run: |
+          for f in index.html sw.js manifest.webmanifest icon-192.png icon-512.png \
+                   pkg/wolf_web.js pkg/wolf_web_bg.wasm; do
+            test -s "dist/$f" || { echo "missing dist/$f" >&2; exit 1; }
+          done
+      - name: Package
+        run: |
+          mkdir -p out
+          (cd dist && zip -qr "../out/easywolf-${TAG}-web.zip" .)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web
+          path: out/*
+          if-no-files-found: error
+
+  android:
+    name: Android APK
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo install cargo-apk --locked
+      # The runner image carries the SDK and NDK; cargo-apk finds them here.
+      - name: Build the APK
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34"
+          export ANDROID_NDK_ROOT="$ANDROID_NDK_LATEST_HOME"
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          # No game is bundled: the APK opens the launcher, which lists the
+          # games in the app's folder. cargo-apk wants the assets folder to exist.
+          mkdir -p crates/wolf-android/assets
+          cargo apk build --release -p wolf-android
+      - name: Package
+        run: |
+          mkdir -p out
+          cp target/release/apk/main.apk "out/easywolf-${TAG}-android.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android
+          path: out/*
+          if-no-files-found: error
+
+  release:
+    name: Draft release
+    needs: [linux, windows, macos, web, android]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: List the artifacts
+        run: ls -l artifacts
+      # RELEASE_NOTES_<tag>.md when the repository has one for this tag,
+      # GitHub's generated notes otherwise.
+      - name: Pick the release notes
+        id: notes
+        run: |
+          if [ -f "RELEASE_NOTES_${TAG}.md" ]; then
+            echo "path=RELEASE_NOTES_${TAG}.md" >> "$GITHUB_OUTPUT"
+            echo "generate=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "path=" >> "$GITHUB_OUTPUT"
+            echo "generate=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          name: EASYWolf ${{ github.ref_name }}
+          body_path: ${{ steps.notes.outputs.path }}
+          generate_release_notes: ${{ steps.notes.outputs.generate == 'true' }}
+          files: artifacts/*
+          fail_on_unmatched_files: true
