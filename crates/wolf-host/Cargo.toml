@@ -4,10 +4,19 @@ version = "0.1.0"
 edition = "2024"
 rust-version.workspace = true
 
+[features]
+# ZIP archive builders for the front ends' tests.
+test-support = []
+
 [dependencies]
 wolf-core = { path = "../wolf-core" }
 wolf-parsers = { path = "../wolf-parsers" }
 wolf-render = { path = "../wolf-render" }
+# Dropped and sideloaded ZIP archives are inflated in memory (the container is
+# read in `sideload`); pure Rust. Entry names written without the UTF-8 flag by
+# Japanese archivers are Shift-JIS.
+miniz_oxide = "0.9"
+encoding_rs = "0.8"
 # Font family lookup in game-folder and host fonts; pure Rust.
 fontdb = { version = "0.16", default-features = false, features = ["std"] }
 

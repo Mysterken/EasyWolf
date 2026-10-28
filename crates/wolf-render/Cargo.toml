@@ -16,7 +16,7 @@ fontdue = "0.9"
 # fontdue builds ttf-parser without variable fonts; enabling the feature here
 # (unified by Cargo) lets it outline the CFF2 glyphs of Android's NotoSansCJK.
 ttf-parser = { version = "0.25", features = ["variable-fonts"] }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "ico"] }
 thiserror = "2.0"
 
 [dev-dependencies]

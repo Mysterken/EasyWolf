@@ -11,6 +11,7 @@ pub mod engine;
 pub mod files;
 pub mod fonts;
 pub mod pointer;
+pub mod sideload;
 pub mod target;
 pub mod text_entry;
 pub mod timestep;
