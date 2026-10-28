@@ -1,120 +1,134 @@
 # EASYWolf
 
-A clean-room, cross-platform Rust implementation of the WOLF RPG Editor runtime
-(`Game.exe`). It reads the editor's binary formats (`.dat`, `.mps`, `.project`,
-`.wolf` archives) and runs a game's events with the behaviour of the original
-player, on desktop, Android and in the browser.
+[![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE)
+[![Rust](https://img.shields.io/badge/rust-1.99%2B-orange.svg)](https://www.rust-lang.org)
+[![Platform](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS%20%7C%20Android%20%7C%20Web-success.svg)](#supported-platforms)
 
-EASYWolf plays your own copy of a game. It ships no game data.
+A modern, clean-room, memory-safe Rust implementation of the **WOLF RPG Editor** runtime (`Game.exe`).
 
-## Workspace
+EASYWolf allows you to play your favorite WOLF RPG Editor games natively on **Windows (x64, x86, ARM64), macOS (Apple Silicon & Intel), Linux (Desktop & Steam Deck), Android, and directly in modern Web Browsers (PWA)** — without Wine, without slow emulators, and with 100% native save compatibility.
 
-| Crate | Role |
-| :--- | :--- |
-| `crates/wolf-parsers` | Stateless `binrw` parsers: raw WOLF files into typed Rust structs |
-| `crates/wolf-core` | Platform-agnostic event VM, game state, collision and saves |
-| `crates/wolf-render` | Software 2D renderer |
-| `crates/wolf-host` | The game loop and the traits a platform fills in (files, audio, input) |
-| `crates/wolf-desktop` | Windows, Linux and macOS runner (`wgpu`, or `softbuffer` as a fallback) |
-| `crates/wolf-web` | Browser client: WebAssembly, WebGL2, HTTP Range streaming, PWA shell |
-| `crates/wolf-android` | Android `NativeActivity` runner and game launcher |
+> [!NOTE]
+> EASYWolf is a game engine runtime (similar to ScummVM or RetroArch). It plays your own legally acquired copy of a game and **ships no game data or copyrighted assets**.
 
-## Requirements
+---
 
-- Rust 1.99 or newer (`rust-version` in `Cargo.toml`)
-- [`just`](https://github.com/casey/just) for the recipes below
-- Linux only: `libasound2-dev` and `pkg-config` (audio)
-- Browser client: the `wasm32-unknown-unknown` target and `wasm-bindgen-cli` at
-  the version of the `wasm-bindgen` crate in `Cargo.lock`
-  (`rustup target add wasm32-unknown-unknown`,
-  `cargo install wasm-bindgen-cli --version <that version> --locked`)
-- Android: `cargo install cargo-apk --locked`, the Android SDK and NDK
-  (`ANDROID_HOME`, `ANDROID_NDK_ROOT`) and the `aarch64-linux-android` target
+## Highlights
 
-## Desktop
+* ⚡ **Pure Native Speed & Safety:** Built from scratch in safe, idiomatic Rust. Features hardware GPU rendering via `wgpu` on desktop and WebGL2 in the browser, with a software rasterizer fallback.
+* 🎮 **Portable Single-File Releases:** No installers, no runtime dependencies. Windows ships as standalone `.exe` files, Linux as a double-clickable `.AppImage` (perfect for Steam Deck), and macOS as a universal disk image (`.dmg`).
+* 📱 **Dedicated Android Launcher:** Includes a mobile front end with automatic game library scanning, box art/icon extraction, virtual on-screen gamepad, vibration haptics, and high-DPI aspect scaling.
+* 🌐 **Instant Web Streaming & Offline PWA:** Play games directly in the browser. HTTP Range requests stream game files on demand so large games start playing in seconds. Installable as a Progressive Web App (PWA) with offline caching.
+* 🎵 **Built-In SoundFont MIDI & Audio:** Pure Rust real-time MIDI synthesis with SoundFont support, plus native Ogg Vorbis, WAV, and MP3 decoding without external audio servers.
+* 💾 **100% Save Interoperability:** Native round-trip compatibility with official `.sav` files. Existing saves from the original Windows `Game.exe` load seamlessly, and saves written by EASYWolf can be loaded back into the original engine.
 
-```sh
-cargo build --release -p wolf-desktop
-./target/release/wolf-desktop [GAME]
+---
+
+## Supported Platforms
+
+Pre-built binaries are generated for each release on GitHub:
+
+| Platform | Format | Architecture | Notes |
+| :--- | :--- | :--- | :--- |
+| **Windows 64-bit** | Standalone `.exe` | `x86_64` | Windows 10 / 11 (Intel & AMD) |
+| **Windows 32-bit** | Standalone `.exe` | `i686` | Legacy Windows 7 / 8 / 10 |
+| **Windows ARM64** | Standalone `.exe` | `aarch64` | Windows on ARM (Snapdragon X Elite, Surface Pro) |
+| **Linux x86_64** | Standalone `.AppImage` | `x86_64` | Double-clickable for all Linux distros & Steam Deck |
+| **Linux x86_64** | Standalone ELF binary | `x86_64` | Standard Linux binary (requires ALSA) |
+| **Linux ARM64** | Standalone ELF binary | `aarch64` | Raspberry Pi 4/5, Linux ARM handhelds |
+| **macOS Universal** | Standalone `.dmg` | `universal` | Apple Silicon (M1–M4) & Intel Macs |
+| **Android** | Standalone `.apk` | `arm64-v8a` | Android 8.0+ phones, tablets, and handhelds |
+| **Web** | Web / PWA `.zip` | `wasm32` | Self-hostable web bundle with offline service worker |
+
+---
+
+## How to Play
+
+### Desktop (Windows, macOS, Linux, Steam Deck)
+
+1. Download the standalone executable for your operating system from the latest Release.
+2. Run EASYWolf with your game:
+   ```sh
+   # Provide a path to a zipped game, or a game folder:
+   ./wolf-desktop path/to/game.zip
+   ./wolf-desktop path/to/game_folder/
+   ```
+   *Alternatively, simply place the game's `Data` folder (or `Data.wolf`) in the same directory as `wolf-desktop` and launch it directly.*
+
+#### Default Controls
+* **Movement:** Arrow keys or `W` `A` `S` `D`
+* **Confirm / Action:** `Z`, `Enter`, or `Space`
+* **Cancel / Menu:** `X` or `Escape`
+* **Click-to-Move:** Click or tap any walkable tile on screen
+* **Diagnostics:** Press `F1` to toggle the performance and telemetry overlay
+
+### Android
+
+1. Download and install `easywolf-<tag>-android.apk` on your device.
+2. Place your extracted WOLF RPG game folders in:
+   ```text
+   /storage/emulated/0/EasyWolf/Games/<Game Title>/
+   ```
+   *(or in the app's private files folder under `Android/data/com.easywolf.engine/files/Games/`)*.
+3. Open EasyWolf: the launcher automatically detects your games, displays their icons, and provides touch controls with customizable buttons.
+
+### Web Browser
+
+* **Drag-and-Drop:** Open any hosted EASYWolf web instance, drop a `.zip` archive or folder onto the window, and play immediately.
+* **Stream from URL:** Append `?stream=https://example.com/game.zip` to play an online game with byte-range streaming.
+* **Install PWA:** On Chrome, Edge, or Safari (iOS "Add to Home Screen"), click the install prompt to save EasyWolf as an offline desktop/mobile app.
+
+---
+
+## Developer Quickstart
+
+### Prerequisites
+
+* [Rust](https://rustup.rs/) **1.99** or newer
+* [`just`](https://github.com/casey/just) command runner
+* **Linux:** `libasound2-dev` and `pkg-config`
+* **Web:** `rustup target add wasm32-unknown-unknown`
+* **Android:** Android SDK/NDK and `cargo install cargo-apk --locked`
+
+### Workspace Architecture
+
+```text
+crates/
+├── wolf-parsers   # Stateless binary format parsers (.dat, .mps, .wolf, .sav)
+├── wolf-core      # Platform-agnostic Event VM, game loop, math, collision
+├── wolf-render    # Software rasterizer, font typography, shape drawing
+├── wolf-host      # Platform abstraction traits (VFS, audio, input, windowing)
+├── wolf-desktop   # Native desktop runner (WGPU / softbuffer / winit)
+├── wolf-web       # WebAssembly runner, WebGL2 presenter, Range streaming, PWA
+└── wolf-android   # Android NativeActivity runner, game library launcher
 ```
 
-`GAME` is a `.zip` archive (read into memory; its saves go to `<name>.saves`
-beside it) or a game folder of any shape: the `Data` folder is searched for
-below it. Without an argument the data comes from `EASYWOLF_DATA_DIR`, or a
-`Data` folder (or `Data.wolf`) beside the executable.
-
-| Variable | Effect |
-| :--- | :--- |
-| `EASYWOLF_DATA_DIR` | The game to run when no argument is given |
-| `EASYWOLF_RENDERER` | `wgpu`, `softbuffer` or `auto` (default: `wgpu`, falling back to `softbuffer`) |
-| `EASYWOLF_LOG` / `RUST_LOG` | Prints the engine's log to stderr |
-| `EASYWOLF_SOUNDFONT` | The SoundFont MIDI music plays through |
-
-Keys: arrows or WASD move, `Z` / Enter / Space confirm, `X` / Escape cancel.
-`F1` opens the engine's diagnostic overlay.
-
-## Browser
+### Building & Running from Source
 
 ```sh
-just web-drop          # serve the page with no game: drop a .zip or a game folder on it
-just web-serve 8080    # serve the Sample Game from a linked folder
+# Run desktop build with a local game
+cargo run --release -p wolf-desktop -- path/to/game.zip
+
+# Run local web server with drag-and-drop
+just web-drop
+
+# Run all quality checks (formatting, strict clippy lints, unit & tool tests)
+just check
 ```
 
-The page opens at <http://127.0.0.1:8080/>. Nothing is uploaded: the game is
-unpacked in the browser, and saves are kept per game title.
+---
 
-### Streaming test
+## Trademark & Legal Disclaimer
 
-A game zipped on a server can be played as it downloads: the client reads the
-archive by HTTP Range requests and fills in the rest in the background. Try it locally with:
+* **WOLF RPG Editor** (WOLF RPG エディター) is software created and owned by **SmokingWOLF / SilverSecond**.
+* **EASYWolf is an independent clean-room re-implementation** developed strictly for interoperability, portability, and preservation purposes.
+* EASYWolf is **NOT** affiliated with, endorsed by, or sponsored by SmokingWOLF or SilverSecond.
+* EASYWolf **ships no copyrighted game data, artwork, audio, or game binaries**. Users must supply their own legally acquired game files.
 
-```sh
-just web-stream                  # the Sample Game on http://127.0.0.1:8080/index.html?stream=game.zip
-just web-stream 9000 mf          # another port and game (sample, mf, v3, mayoroba, or a path)
-```
+---
 
-`just web-stream` builds the client, zips the game (`tools/zip_game.py`) and
-serves it with `tools/range_server.py`, since Python's own `http.server` does
-not answer Range requests. Press `F1` for the download progress. A streamed
-game is kept in the browser's cache, so the second visit starts offline.
+## License
 
-To host your own copy, serve the files of the web release zip from any static
-host that answers `Range` requests (with CORS headers when the game is on
-another origin), and open
-`index.html?stream=URL-of-game.zip`.
+EASYWolf is distributed under the terms of both the **MIT License** and the **Apache License (Version 2.0)**.
 
-### Install as an app (PWA)
-
-Served over HTTPS (or `localhost`), the page installs as a standalone app: a
-service worker (`sw.js`) keeps `index.html`, the WebAssembly module, the
-manifest and the icons, so the player opens with no network. Game data is
-never held by the service worker; streamed archives and SoundFonts have their
-own cache (`easywolf:*`). On iOS use Safari's Share, then Add to Home Screen.
-
-## Android
-
-```sh
-just apk sample        # a standalone APK with the Sample Game inside: dist/android/sample.apk
-cargo apk build --release -p wolf-android   # the launcher alone: target/release/apk/main.apk
-```
-
-The launcher APK lists the games in its app folder. `tools/package_apk.py`
-bundles one game into the APK.
-
-## Development
-
-```sh
-just check             # fmt, clippy, tests, tool tests, wasm32 check; every gate must pass
-just setup-hooks       # commit-msg hook: Conventional Commits, no AI signatures
-just --list            # every recipe
-```
-
-Reference games live in `.targets/` (git-ignored) and are only needed for the
-audit, golden and `just desktop` recipes; `just check` runs without them.
-
-## Releases
-
-Pushing a tag `v*` runs `.github/workflows/release.yml`, which builds the
-Linux, Windows and macOS (universal) runners, the web distribution and the
-Android APK, and attaches them to a draft GitHub release.
-See [RELEASE_NOTES_v0.1.0-alpha.md](RELEASE_NOTES_v0.1.0-alpha.md).
+See [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE) for details.

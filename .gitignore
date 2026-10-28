@@ -10,6 +10,8 @@
 *.project
 *.map
 original_assets/
+*.keystore*
+*:Zone.Identifier
 
 # Browser client build output and linked game data
 crates/wolf-web/pkg/
