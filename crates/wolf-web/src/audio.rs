@@ -86,6 +86,84 @@ pub fn decode_ogg(bytes: &[u8]) -> Result<Pcm, String> {
     Ok(pcm)
 }
 
+/// The sound file `bytes` decoded whole, told by its magic: Ogg Vorbis
+/// (`OggS`) or RIFF WAVE PCM (`RIFF`....`WAVE`).
+pub fn decode_audio(bytes: &[u8]) -> Result<Pcm, String> {
+    if bytes.starts_with(b"OggS") {
+        decode_ogg(bytes)
+    } else if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WAVE" {
+        decode_wav(bytes)
+    } else {
+        Err("not Ogg Vorbis or WAVE".to_owned())
+    }
+}
+
+/// The RIFF WAVE file `bytes` decoded whole, samples scaled to `-1.0..1.0`:
+/// PCM of 8 bits (unsigned), 16, 24 or 32 bits (signed), or 32-bit IEEE float
+/// (a Wolf game's sound effects are all of them but 8-bit). A `data` chunk that claims
+/// more than the file holds is read up to its end, and a partial last frame
+/// is dropped.
+#[allow(clippy::cast_possible_truncation)]
+pub fn decode_wav(bytes: &[u8]) -> Result<Pcm, String> {
+    let mut format = None;
+    let mut data = None;
+    let mut rest = bytes.get(12..).ok_or("truncated header")?;
+    while rest.len() >= 8 {
+        let id = &rest[..4];
+        let size = u32::from_le_bytes([rest[4], rest[5], rest[6], rest[7]]) as usize;
+        let body = &rest[8..];
+        let chunk = &body[..size.min(body.len())];
+        match id {
+            b"fmt " => format = Some(chunk),
+            b"data" => {
+                data = Some(chunk);
+                break;
+            }
+            _ => {}
+        }
+        // Chunks are padded to an even size.
+        rest = body.get(size + (size & 1)..).unwrap_or_default();
+    }
+    let format = format.filter(|f| f.len() >= 16).ok_or("no fmt chunk")?;
+    let data = data.ok_or("no data chunk")?;
+    let tag = u16::from_le_bytes([format[0], format[1]]);
+    let channel_count = usize::from(u16::from_le_bytes([format[2], format[3]]));
+    let sample_rate = u32::from_le_bytes([format[4], format[5], format[6], format[7]]);
+    let bits = u16::from_le_bytes([format[14], format[15]]);
+    if channel_count == 0 || sample_rate == 0 {
+        return Err("no channels or sample rate".to_owned());
+    }
+    let (width, sample): (usize, fn(&[u8]) -> f32) = match (tag, bits) {
+        (1, 8) => (1, |b| (f32::from(b[0]) - 128.0) / 128.0),
+        (1, 16) => (2, |b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32768.0),
+        (1, 24) => (3, |b| {
+            let value = i32::from_le_bytes([0, b[0], b[1], b[2]]) >> 8;
+            (f64::from(value) / 8_388_608.0) as f32
+        }),
+        (1, 32) => (4, |b| {
+            let value = i32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+            (f64::from(value) / 2_147_483_648.0) as f32
+        }),
+        (3, 32) => (4, |b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])),
+        _ => return Err(format!("WAVE format {tag} of {bits} bits")),
+    };
+    let mut channels =
+        vec![Vec::with_capacity(data.len() / (width * channel_count)); channel_count];
+    for frame in data.chunks_exact(width * channel_count) {
+        for (channel, raw) in channels.iter_mut().zip(frame.chunks_exact(width)) {
+            channel.push(sample(raw));
+        }
+    }
+    let pcm = Pcm {
+        sample_rate,
+        channels,
+    };
+    if pcm.frames() == 0 {
+        return Err("no samples".to_owned());
+    }
+    Ok(pcm)
+}
+
 /// The MIDI file `bytes`, with CC #111 as its loop start (A6).
 pub fn parse_midi(bytes: &[u8]) -> Result<MidiFile, String> {
     MidiFile::new_with_loop_type(&mut Cursor::new(bytes), MidiFileLoopType::RpgMaker)
@@ -432,7 +510,7 @@ impl WebAudio {
     }
 
     /// The decoded file `relative` as a buffer, or `None` (reported once)
-    /// when it is missing or not Ogg Vorbis.
+    /// when it is missing or not Ogg Vorbis or WAVE PCM.
     fn buffer(
         &self,
         context: &AudioContext,
@@ -445,7 +523,7 @@ impl WebAudio {
         let buffer = self
             .bytes(relative, fallback)
             .and_then(|bytes| {
-                decode_ogg(&bytes)
+                decode_audio(&bytes)
                     .map_err(|error| self.report(relative, &error))
                     .ok()
             })
@@ -819,6 +897,120 @@ mod tests {
         // Behind it (or exactly on it): a short lead after now.
         assert_eq!(block_start(0.0, 0.0), MIDI_START_LEAD);
         assert_eq!(block_start(0.5, 3.0), 3.0 + MIDI_START_LEAD);
+    }
+
+    /// A RIFF WAVE file of `data` (a `fmt ` chunk, an odd-sized `LIST` chunk
+    /// in between to test the padding, then the `data` chunk).
+    fn wav(tag: u16, channels: u16, rate: u32, bits: u16, data: &[u8]) -> Vec<u8> {
+        let mut out = b"RIFF\0\0\0\0WAVEfmt ".to_vec();
+        out.extend(16u32.to_le_bytes());
+        out.extend(tag.to_le_bytes());
+        out.extend(channels.to_le_bytes());
+        out.extend(rate.to_le_bytes());
+        let block = channels * bits / 8;
+        out.extend((rate * u32::from(block)).to_le_bytes());
+        out.extend(block.to_le_bytes());
+        out.extend(bits.to_le_bytes());
+        out.extend(b"LIST\x03\0\0\0abc\0");
+        out.extend(b"data");
+        out.extend(u32::try_from(data.len()).unwrap().to_le_bytes());
+        out.extend(data);
+        out
+    }
+
+    fn pcm16(samples: &[i16]) -> Vec<u8> {
+        samples.iter().flat_map(|s| s.to_le_bytes()).collect()
+    }
+
+    #[test]
+    fn mono_16_bit_wav_decodes_to_one_channel() {
+        let bytes = wav(1, 1, 22_050, 16, &pcm16(&[0, 16384, -16384, -32768, 32767]));
+        let pcm = decode_audio(&bytes).unwrap();
+        assert_eq!(pcm.sample_rate, 22_050);
+        assert_eq!(
+            pcm.channels,
+            vec![vec![0.0, 0.5, -0.5, -1.0, 32767.0 / 32768.0]]
+        );
+    }
+
+    #[test]
+    fn stereo_16_bit_wav_deinterleaves_its_channels() {
+        let bytes = wav(1, 2, 44_100, 16, &pcm16(&[16384, -16384, 8192, -8192]));
+        let pcm = decode_audio(&bytes).unwrap();
+        assert_eq!(pcm.sample_rate, 44_100);
+        assert_eq!(pcm.channels, vec![vec![0.5, 0.25], vec![-0.5, -0.25]]);
+        assert_eq!(pcm.frames(), 2);
+    }
+
+    #[test]
+    fn eight_bit_wav_is_unsigned_around_128() {
+        let pcm = decode_wav(&wav(1, 1, 8_000, 8, &[128, 192, 64, 0])).unwrap();
+        assert_eq!(pcm.channels, vec![vec![0.0, 0.5, -0.5, -1.0]]);
+    }
+
+    #[test]
+    fn deeper_wav_samples_scale_to_the_same_range() {
+        // 24-bit: 0x400000 is half scale, 0x800000 (-8388608) full negative.
+        let pcm24 = [0x00, 0x00, 0x40, 0x00, 0x00, 0x80, 0xFF, 0xFF, 0x7F];
+        let pcm = decode_wav(&wav(1, 1, 48_000, 24, &pcm24)).unwrap();
+        assert_eq!(
+            pcm.channels,
+            vec![vec![0.5, -1.0, 8_388_607.0 / 8_388_608.0]]
+        );
+        // 32-bit PCM.
+        let pcm32: Vec<u8> = [0x4000_0000i32, i32::MIN]
+            .iter()
+            .flat_map(|s| s.to_le_bytes())
+            .collect();
+        let pcm = decode_wav(&wav(1, 1, 48_000, 32, &pcm32)).unwrap();
+        assert_eq!(pcm.channels, vec![vec![0.5, -1.0]]);
+        // 32-bit float is taken as it is.
+        let float: Vec<u8> = [0.25f32, -0.75]
+            .iter()
+            .flat_map(|s| s.to_le_bytes())
+            .collect();
+        let pcm = decode_wav(&wav(3, 2, 48_000, 32, &float)).unwrap();
+        assert_eq!(pcm.channels, vec![vec![0.25], vec![-0.75]]);
+    }
+
+    #[test]
+    fn a_wav_cut_short_keeps_its_whole_frames() {
+        let mut bytes = wav(1, 2, 44_100, 16, &pcm16(&[1, 2, 3, 4]));
+        bytes.truncate(bytes.len() - 3);
+        let pcm = decode_wav(&bytes).unwrap();
+        assert_eq!(pcm.frames(), 1);
+    }
+
+    #[test]
+    fn unsupported_wav_files_are_refused() {
+        let data = pcm16(&[1, 2]);
+        assert!(
+            decode_wav(&wav(3, 1, 44_100, 16, &data)).is_err(),
+            "16-bit float"
+        );
+        assert!(decode_wav(&wav(1, 1, 44_100, 12, &data)).is_err(), "12-bit");
+        assert!(
+            decode_wav(&wav(1, 0, 44_100, 16, &data)).is_err(),
+            "no channel"
+        );
+        assert!(
+            decode_wav(&wav(1, 1, 44_100, 16, &[])).is_err(),
+            "no samples"
+        );
+        assert!(decode_wav(b"RIFF\0\0\0\0WAVE").is_err(), "no chunks");
+        assert!(
+            decode_wav(b"RIFF\0\0\0\0WAVEdata\0\0\0\0").is_err(),
+            "no fmt"
+        );
+    }
+
+    #[test]
+    fn audio_is_dispatched_by_its_magic() {
+        let ogg_error = decode_audio(b"OggS not really").unwrap_err();
+        assert!(!ogg_error.contains("WAVE"), "{ogg_error}");
+        assert!(decode_audio(b"RIFF\0\0\0\0AVI LIST").is_err());
+        assert!(decode_audio(b"RIFF").is_err());
+        assert!(decode_audio(b"").is_err());
     }
 
     #[test]

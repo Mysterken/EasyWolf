@@ -14,6 +14,7 @@ use wolf_parsers::WolfMap;
 
 use crate::assets::{
     AssetLoader, game_image_candidates, load_start_position, map_image_candidates,
+    system_sound_candidates,
 };
 use crate::files::{GameFiles, data_path, join};
 use crate::sideload::{ZipEntry, find_data_root, normalize_path};
@@ -236,6 +237,16 @@ impl StreamingIndex {
         self.entries.keys().map(String::as_str)
     }
 
+    /// Whether the archive holds MIDI music (`.mid` / `.midi`, in any case):
+    /// a game with none plays everything from Ogg Vorbis or WAVE files and
+    /// needs no SoundFont.
+    pub fn has_midi_tracks(&self) -> bool {
+        self.paths().any(|path| {
+            let lower = path.to_ascii_lowercase();
+            lower.ends_with(".mid") || lower.ends_with(".midi")
+        })
+    }
+
     /// The paths of the `Data` folder's files in the order the archive
     /// stores them: files fetched in this order are neighbours in the
     /// archive, so their ranges can be merged into one request.
@@ -341,24 +352,34 @@ impl StreamingVfs {
             .collect()
     }
 
-    /// Like [`Self::claim_missing`], but claims at most `limit` of `paths`:
-    /// the first ones neither fetched nor claimed, so a batch is as large as
-    /// the files still to fetch allow however many `paths` are already
-    /// claimed by others.
-    pub fn claim_missing_up_to<'a>(
+    /// Like [`Self::claim_missing`], but claims the first of `paths` neither
+    /// fetched nor claimed whose compressed sizes in `index` add up to
+    /// `budget` bytes: the file that reaches it is the last, so a batch is as
+    /// large as the files still to fetch allow however many `paths` are
+    /// already claimed by others, and is never empty while a file is left
+    /// (a path `index` does not hold counts as nothing).
+    pub fn claim_missing_within<'a>(
         &self,
+        index: &StreamingIndex,
         paths: impl IntoIterator<Item = &'a str>,
-        limit: usize,
+        budget: u64,
     ) -> Vec<String> {
         let (Ok(cached), Ok(mut requested)) = (self.cached.read(), self.requested.write()) else {
             return Vec::new();
         };
-        paths
-            .into_iter()
-            .map(data_path)
-            .filter(|path| !cached.contains_key(path) && requested.insert(path.clone()))
-            .take(limit)
-            .collect()
+        let mut claimed = Vec::new();
+        let mut bytes = 0u64;
+        for path in paths.into_iter().map(data_path) {
+            if cached.contains_key(&path) || !requested.insert(path.clone()) {
+                continue;
+            }
+            bytes += index.get(&path).map_or(0, ZipEntry::compressed_size);
+            claimed.push(path);
+            if bytes >= budget {
+                break;
+            }
+        }
+        claimed
     }
 
     /// The entries the engine read since the last call that the archive
@@ -537,8 +558,8 @@ pub fn map_visual_paths(
 /// The images the game needs to start without stand-ins, once the core files
 /// ([`tier1_core_paths`]) and the start map ([`start_map_path`]) are in
 /// `vfs`: those of the start map ([`map_visual_paths`]), the hero's sheet,
-/// the window images and the shadow sprites. Empty before the core files are
-/// fetched.
+/// the window images and the shadow sprites, the fonts and the system sounds
+/// ([`boot_system_se_paths`]). Empty before the core files are fetched.
 pub fn boot_visual_paths(vfs: &StreamingVfs, index: &StreamingIndex) -> Vec<String> {
     let mut paths = Vec::new();
     if let Some((map_id, path)) = start_map(vfs, index)
@@ -552,11 +573,62 @@ pub fn boot_visual_paths(vfs: &StreamingVfs, index: &StreamingIndex) -> Vec<Stri
     let images = game_image_candidates(&vfs.planning());
     let mut seen: HashSet<String> = paths.iter().cloned().collect();
     let fonts = boot_font_paths(index);
+    let sounds = boot_system_se_paths(vfs, index);
     paths.extend(
         present(index, &images)
             .chain(fonts)
+            .chain(sounds)
             .filter(|path| seen.insert(path.clone())),
     );
+    paths
+}
+
+/// The most compressed bytes of system sounds the boot set holds. The SE
+/// list of a real game runs on to dozens of rows, door and footstep sounds
+/// among them, and holds the menu sounds first.
+const BOOT_SE_BUDGET: u64 = 2 * 1024 * 1024;
+
+/// The sound effects of the system database's SE list that the archive
+/// holds, in row order, as paths of the `Data` folder: the choice window
+/// plays rows of it for confirm, cursor and cancel (system variables
+/// 17..=19, set by the game's events), and a sound effect not fetched when it
+/// is played is lost, so they are in the boot set ([`boot_visual_paths`])
+/// before the first menu key. A file is found where the engine looks: at its
+/// path, else by name in `SE/`. The list stops before the row that would take
+/// the files past [`BOOT_SE_BUDGET`]. Empty before the system database is
+/// fetched.
+pub fn boot_system_se_paths(vfs: &StreamingVfs, index: &StreamingIndex) -> Vec<String> {
+    se_within_budget(
+        index,
+        system_sound_candidates(&vfs.planning()),
+        BOOT_SE_BUDGET,
+    )
+}
+
+/// The files of `candidates` that `index` holds ([`boot_system_se_paths`]),
+/// each once, up to the row that would take their compressed sizes past
+/// `budget`.
+fn se_within_budget(index: &StreamingIndex, candidates: Vec<String>, budget: u64) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut bytes = 0u64;
+    let mut paths = Vec::new();
+    for path in candidates {
+        let name = path.rsplit('/').next().unwrap_or(&path);
+        let Some(found) = [path.clone(), join("SE", name)]
+            .into_iter()
+            .find(|candidate| index.get(candidate).is_some())
+        else {
+            continue;
+        };
+        if !seen.insert(found.clone()) {
+            continue;
+        }
+        bytes += index.get(&found).map_or(0, ZipEntry::compressed_size);
+        if bytes > budget {
+            break;
+        }
+        paths.push(found);
+    }
     paths
 }
 
@@ -827,18 +899,55 @@ mod tests {
 
     #[test]
     fn a_batch_claims_only_what_it_takes() {
+        // Four stored files of 100 bytes.
+        let bytes = zip(&[
+            (b"Data/BasicData/Game.dat", b"game", false),
+            (b"Data/A.dat", &[1; 100], false),
+            (b"Data/B.dat", &[2; 100], false),
+            (b"Data/C.dat", &[3; 100], false),
+            (b"Data/D.dat", &[4; 100], false),
+            (b"Data/E.dat", &[5; 100], false),
+        ]);
+        let index = index_of(&bytes);
         let vfs = StreamingVfs::default();
         vfs.insert("A.dat", vec![1]);
-        // A is fetched and B is in flight: the batch of two is C and D.
+        // A is fetched and B is in flight: a budget of 150 bytes takes C and D.
         vfs.claim_missing(["B.dat"]);
         assert_eq!(
-            vfs.claim_missing_up_to(["A.dat", "B.dat", "C.dat", "D.dat", "E.dat"], 2),
+            vfs.claim_missing_within(&index, ["A.dat", "B.dat", "C.dat", "D.dat", "E.dat"], 150),
             ["C.dat", "D.dat"]
         );
         // E was not claimed by that batch.
         assert_eq!(vfs.claim_missing(["E.dat"]), ["E.dat"]);
         assert_eq!(
-            vfs.claim_missing_up_to(["A.dat", "B.dat"], 4),
+            vfs.claim_missing_within(&index, ["A.dat", "B.dat"], 400),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn a_batch_ends_with_the_file_that_reaches_the_budget() {
+        let bytes = zip(&[
+            (b"Data/BasicData/Game.dat", b"game", false),
+            (b"Data/A.dat", &[1; 100], false),
+            (b"Data/B.dat", &[2; 100], false),
+            (b"Data/C.dat", &[3; 100], false),
+        ]);
+        let index = index_of(&bytes);
+        let vfs = StreamingVfs::default();
+        let all = ["A.dat", "B.dat", "C.dat"];
+        // Exactly on the budget: that file is the last.
+        assert_eq!(
+            vfs.claim_missing_within(&index, all, 200),
+            ["A.dat", "B.dat"]
+        );
+        // A budget below one file still takes one; a path out of the archive is free.
+        assert_eq!(
+            vfs.claim_missing_within(&index, ["Gone.dat", "C.dat"], 1),
+            ["Gone.dat", "C.dat"]
+        );
+        assert_eq!(
+            vfs.claim_missing_within(&index, all, 0),
             Vec::<String>::new()
         );
     }
@@ -1011,14 +1120,94 @@ mod tests {
             loaded(&whole.autotile_textures)
         );
         assert_eq!(game.event_textures.len(), whole.event_textures.len());
-        // Music and sound effects are not part of it.
+        // Music and the map's own sound effects are not part of it.
         assert!(
             visuals
                 .iter()
                 .all(|path| !path.starts_with("BGM/") && !path.starts_with("SE/")),
             "{visuals:?}"
         );
+
         assert!(visuals.len() < index.paths().count() / 2, "{visuals:?}");
+    }
+
+    #[test]
+    fn midi_tracks_are_told_by_extension() {
+        assert!(index_with(&["BGM/Town.mid"]).has_midi_tracks());
+        assert!(index_with(&["BGM/Town.MIDI"]).has_midi_tracks());
+        assert!(!index_with(&["BGM/Town.ogg", "SE/Get.wav", "Mid/x.mid.ogg"]).has_midi_tracks());
+        assert!(!index_with(&[]).has_midi_tracks());
+    }
+
+    #[test]
+    fn system_sounds_are_the_se_list_rows_the_archive_holds() {
+        let Some(data) = sample_data() else {
+            eprintln!("skipped: the Sample Game is not in .targets");
+            return;
+        };
+        let archive = whole_game_archive(&data);
+        let index = index_of(&archive);
+        let vfs = StreamingVfs::new(Some(index.clone()));
+        // The system database names them, so nothing is known before it is fetched.
+        assert_eq!(boot_system_se_paths(&vfs, &index), Vec::<String>::new());
+        hydrate_from(&archive, &vfs, &tier1_core_paths(&index));
+        let sounds = boot_system_se_paths(&vfs, &index);
+        assert_eq!(
+            sounds,
+            [
+                "SystemFile/SE_Enter.ogg",
+                "SystemFile/SE_Cursor.ogg",
+                "SystemFile/SE_Cancel.ogg"
+            ]
+        );
+        // They are part of the boot set, once.
+        let boot = boot_visual_paths(&vfs, &index);
+        for sound in &sounds {
+            assert_eq!(
+                boot.iter().filter(|path| *path == sound).count(),
+                1,
+                "{sound}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_sound_is_found_by_its_name_in_the_se_folder() {
+        let index = index_with(&["SE/Enter.wav", "SE/Cancel.wav"]);
+        let rows = |names: &[&str]| names.iter().map(|&n| n.to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            se_within_budget(
+                &index,
+                rows(&[
+                    "SE/Enter.wav",
+                    "Other/Cancel.wav",
+                    "SE/Enter.wav",
+                    "SE/Gone.wav"
+                ]),
+                u64::MAX
+            ),
+            ["SE/Enter.wav", "SE/Cancel.wav"]
+        );
+    }
+
+    #[test]
+    fn the_system_sounds_stop_before_the_row_past_the_budget() {
+        let bytes = zip(&[
+            (b"Data/BasicData/Game.dat", b"game", false),
+            (b"Data/SE/A.wav", &[1; 100], false),
+            (b"Data/SE/B.wav", &[2; 100], false),
+            (b"Data/SE/C.wav", &[3; 100], false),
+        ]);
+        let index = index_of(&bytes);
+        let rows: Vec<String> = ["SE/A.wav", "SE/B.wav", "SE/C.wav"]
+            .map(str::to_owned)
+            .into();
+        assert_eq!(
+            se_within_budget(&index, rows.clone(), 250),
+            ["SE/A.wav", "SE/B.wav"]
+        );
+        assert_eq!(se_within_budget(&index, rows.clone(), 300).len(), 3);
+        assert_eq!(se_within_budget(&index, rows, 50), Vec::<String>::new());
     }
 
     #[test]

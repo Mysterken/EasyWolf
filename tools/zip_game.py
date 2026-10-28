@@ -7,6 +7,11 @@ for trying the web client's streaming (`?stream=game.zip`, served by
 `tools/range_server.py`). The archive is left alone when it was packed from the
 same folder and is newer than every file it would hold.
 
+A `*.wolf` archive in the folder is packed as the file it is, stored as it
+comes (it is packed already). The web client fetches it whole and reads the
+games' files from it in memory, as it does for a dropped game. Nothing is
+opened or written out of it here.
+
 Usage:
     python3 tools/zip_game.py DATA_DIR OUT.zip
 """
@@ -17,7 +22,7 @@ import zipfile
 
 
 def data_files(data_dir):
-    """The files under `data_dir`, sorted, as (path on disk, name in the archive)."""
+    """Every file under `data_dir`, sorted, as (path on disk, name in the archive)."""
     found = []
     for folder, _, names in os.walk(data_dir, followlinks=True):
         for name in names:
@@ -25,6 +30,10 @@ def data_files(data_dir):
             relative = os.path.relpath(path, data_dir).replace(os.sep, "/")
             found.append((path, "Data/" + relative))
     return sorted(found, key=lambda item: item[1])
+
+
+def is_wolf_archive(path):
+    return path.lower().endswith(".wolf")
 
 
 def source_of(data_dir):
@@ -59,7 +68,8 @@ def pack(data_dir, out):
     with zipfile.ZipFile(partial, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.comment = source_of(data_dir)
         for path, name in files:
-            archive.write(path, name)
+            kind = zipfile.ZIP_STORED if is_wolf_archive(path) else zipfile.ZIP_DEFLATED
+            archive.write(path, name, compress_type=kind)
     os.replace(partial, out)
     return len(files)
 

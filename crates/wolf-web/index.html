@@ -18,8 +18,13 @@
 
   MIDI music plays through the SoundFont at `game/soundfont.sf2` (build.sh
   links one), or the one `?soundfont=URL` names (`?soundfont=` for none);
-  it is fetched once the game runs. Audio starts on the first key, click
-  or touch, as browsers require.
+  it is fetched once the game runs, and not at all for a streamed game whose
+  archive holds no MIDI music. Audio starts on the first key, click or
+  touch, as browsers require.
+
+  A streamed game (`?stream=game.zip`) shows how much of its archive is
+  stored as a thin bar along the bottom edge, which fades out when all of it
+  is.
 
   Text is drawn from TrueType / OpenType fonts. The font files in the
   game's Data folder are used for the families Game.dat names; when the
@@ -365,6 +370,29 @@
       touch-action: manipulation;
       -webkit-tap-highlight-color: transparent;
     }
+
+    /* How far a streamed game is stored locally: a hairline at the bottom
+       edge that fills as the archive downloads and fades out when done. */
+    .stream-bar {
+      position: fixed;
+      bottom: 0;
+      left: 0;
+      width: 100%;
+      height: 3px;
+      background: rgba(255, 255, 255, 0.12);
+      z-index: 100;
+      pointer-events: none;
+      transition: opacity 0.8s ease-out;
+    }
+    .stream-bar[data-fading] { opacity: 0; }
+    .stream-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #4fc3f7, #00e676);
+      box-shadow: 0 0 6px rgba(0, 230, 118, 0.5);
+      transition: width 0.3s ease-out;
+    }
+    .stream-bar[data-complete] .stream-fill { background: #00e676; }
   </style>
 </head>
 <body>
@@ -372,6 +400,9 @@
           aria-label="EasyWolf game screen"></canvas>
   <p id="status" role="status">Loading…</p>
   <p id="toast" role="status" hidden></p>
+  <div id="stream-progress" class="stream-bar" hidden>
+    <div id="stream-fill" class="stream-fill"></div>
+  </div>
 
   <!-- Shown when the page has no game to fetch. -->
   <div id="dropzone" role="region" aria-label="Load a game" hidden>
@@ -513,6 +544,56 @@
         console.info(`EasyWolf: ${url} not asked for its size (${error.message ?? error}); using the stored ${stored} bytes`);
         return stored;
       }
+    }
+
+    /** Frames between looks at how far the streamed archive is stored. */
+    const PROGRESS_EVERY_FRAMES = 30;
+    /** How long the bar stays solid green once the archive is stored, and
+        how long it then takes to fade out (the CSS transition's length). */
+    const PROGRESS_DONE_MS = 1500;
+    const PROGRESS_FADE_MS = 800;
+
+    const streamBar = document.getElementById("stream-progress");
+    const streamFill = document.getElementById("stream-fill");
+
+    const hideStreamBar = () => {
+      streamBar.hidden = true;
+      streamBar.removeAttribute("data-fading");
+      streamBar.removeAttribute("data-complete");
+      streamFill.style.width = "0%";
+    };
+
+    /** Draws how far `runner`'s streamed archive is stored on the bottom
+        bar, every `PROGRESS_EVERY_FRAMES` frames, until it is all stored (the
+        bar then goes green, fades out and the loop ends: nothing is updated
+        after that) or another game takes over. */
+    function trackStreamProgress(runner) {
+      if (runner.stream_progress() < 0) return;
+      hideStreamBar();
+      streamBar.hidden = false;
+      let frame = 0;
+      const step = () => {
+        if (runner !== current) {
+          hideStreamBar();
+          return;
+        }
+        if (frame++ % PROGRESS_EVERY_FRAMES === 0) {
+          const percent = runner.stream_progress();
+          streamFill.style.width = `${Math.max(0, percent)}%`;
+          if (runner.stream_complete()) {
+            streamFill.style.width = "100%";
+            streamBar.setAttribute("data-complete", "");
+            setTimeout(() => {
+              if (runner !== current) return;
+              streamBar.setAttribute("data-fading", "");
+              setTimeout(() => { if (runner === current) hideStreamBar(); }, PROGRESS_FADE_MS);
+            }, PROGRESS_DONE_MS);
+            return;
+          }
+        }
+        requestAnimationFrame(step);
+      };
+      requestAnimationFrame(step);
     }
 
     /** Fetches the SoundFont for MIDI music in the background; music
@@ -854,9 +935,14 @@
         show("Opening the game…");
         const game = await stream_game(streamUrl, await archiveSize(streamUrl));
         showIdentity(game.title(), game.icon());
+        // Asked before `boot`, which takes the game. A game with no MIDI
+        // music needs no SoundFont: none is fetched.
+        const hasMidi = game.has_midi_tracks();
         const runner = boot(game);
         busy = false;
-        loadSoundFont(runner);
+        trackStreamProgress(runner);
+        if (hasMidi) loadSoundFont(runner);
+        else runner.no_soundfont();
       } else if (files.length === 0 && !explicit) {
         // No game was named and none is deployed: ask for one.
         status.hidden = true;
