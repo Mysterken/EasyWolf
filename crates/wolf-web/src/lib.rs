@@ -38,6 +38,7 @@ pub mod listeners;
 pub mod logger;
 pub mod sideload;
 pub mod speech;
+pub mod streaming;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;

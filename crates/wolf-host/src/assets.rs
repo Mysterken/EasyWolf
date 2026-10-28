@@ -337,6 +337,12 @@ impl AssetLoader {
         })
     }
 
+    /// The files map `map_id` may be in, best first ([`Self::load_map_by_id`]
+    /// tries them in this order), whether or not they exist.
+    pub fn map_file_candidates(data: &dyn GameFiles, map_id: u32) -> Vec<String> {
+        map_file_candidates(data, map_id)
+    }
+
     /// The name of map `map_id`'s file in `MapData/`, without its extension
     /// (`TitleMap`, `003子供部屋`): the first file
     /// [`Self::load_map_by_id`] would try that exists.
