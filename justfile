@@ -117,6 +117,15 @@ web-serve PORT="8080" TARGET="": (web TARGET)
     @echo "Serving the browser client on http://127.0.0.1:{{PORT}}/ (Ctrl+C stops)"
     python3 -m http.server --directory crates/wolf-web --bind 127.0.0.1 {{PORT}}
 
+# Build the browser client and serve it with no game on http://127.0.0.1:PORT/: drop a game (.zip or folder) on the page to play it
+web-drop PORT="8080":
+    crates/wolf-web/build.sh
+    mkdir -p target/web-drop
+    ln -sfn "{{justfile_directory()}}/crates/wolf-web/index.html" target/web-drop/index.html
+    ln -sfn "{{justfile_directory()}}/crates/wolf-web/pkg" target/web-drop/pkg
+    @echo "Serving the drop page on http://127.0.0.1:{{PORT}}/ (Ctrl+C stops)"
+    python3 -m http.server --directory target/web-drop --bind 127.0.0.1 {{PORT}}
+
 # Launch the desktop window (release build) on TARGET (sample, mf, v3, mayoroba, or path; default: Sample Game)
 desktop TARGET="":
     cargo run -p wolf-desktop --release -- {{ if TARGET == "" { game } else if TARGET == "mf" { target-mf } else if TARGET == "madfather" { target-mf } else if TARGET == "v3" { target-v3 } else if TARGET == "sample3" { target-v3 } else if TARGET == "sample" { target-sample } else if TARGET == "mayoroba" { target-mayo } else if TARGET == "v2" { target-sample } else { TARGET } }}
