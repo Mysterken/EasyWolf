@@ -74,6 +74,7 @@ Pre-built binaries are generated for each release on GitHub:
 
 ### Web Browser
 
+* **Live Web Demo:** [Play in Browser](https://mysterken.github.io/EasyWolf/) (Drag & drop any `.zip` or game folder)
 * **Drag-and-Drop:** Open any hosted EASYWolf web instance, drop a `.zip` archive or folder onto the window, and play immediately.
 * **Stream from URL:** Append `?stream=https://example.com/game.zip` to play an online game with byte-range streaming.
 * **Install PWA:** On Chrome, Edge, or Safari (iOS "Add to Home Screen"), click the install prompt to save EasyWolf as an offline desktop/mobile app.
