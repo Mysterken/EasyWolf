@@ -50,21 +50,7 @@ count=$(printf '%s' "$paths" | grep -c . || true)
 echo "linked $data as $here/game/Data; $count files in game/manifest.json"
 
 # The SoundFont for MIDI music, as the desktop client finds it.
-first_sf2() {
-    find "$1" -maxdepth 1 -type f -iname '*.sf2' 2>/dev/null | LC_ALL=C sort | head -n 1
-}
-soundfont=""
-if [ -n "${EASYWOLF_SOUNDFONT:-}" ] && [ -f "$EASYWOLF_SOUNDFONT" ]; then
-    soundfont=$EASYWOLF_SOUNDFONT
-fi
-[ -n "$soundfont" ] || soundfont=$(first_sf2 "$data/..")
-[ -n "$soundfont" ] || soundfont=$(first_sf2 "$data")
-for system in /usr/share/sounds/sf2/FluidR3_GM.sf2 \
-    /usr/share/sounds/sf2/default-GM.sf2 /usr/share/soundfonts/default.sf2; do
-    if [ -z "$soundfont" ] && [ -f "$system" ]; then
-        soundfont=$system
-    fi
-done
+soundfont=$("$here/find_soundfont.sh" "$data")
 if [ -e "$here/game/soundfont.sf2" ] && [ ! -L "$here/game/soundfont.sf2" ]; then
     echo "$here/game/soundfont.sf2 is not a link from an earlier build; leaving it" >&2
 elif [ -n "$soundfont" ]; then
