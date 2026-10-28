@@ -374,6 +374,17 @@ impl DesktopAudio {
 }
 
 impl AudioEngine for DesktopAudio {
+    fn active_sounds(&self) -> usize {
+        self.output.as_ref().map_or(0, |output| {
+            output
+                .sounds
+                .borrow()
+                .iter()
+                .filter(|(_, sink)| !sink.empty())
+                .count()
+        })
+    }
+
     fn play_sound(&self, sound: &SoundEffect) {
         let Some(output) = &self.output else {
             return;

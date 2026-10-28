@@ -12,7 +12,9 @@ use crate::actor::{
 };
 use crate::audio::{SE_LIST_TYPE, SoundEffect, list_entry};
 use crate::character_effect::CharacterChange;
-use crate::collision::{CollisionWorld, MapCollision, Occupant, UnitOccupants, WithOccupants};
+use crate::collision::{
+    CollisionWorld, MapCollision, NoClip, Occupant, UnitOccupants, WithOccupants,
+};
 use crate::common_event::{CommonEventDef, Trigger};
 use crate::contact::{self, EventBody, HalfPoint, StepUnit};
 use crate::database::{Databases, DbAddress, DbCell, DbKind, map_loop};
@@ -1342,12 +1344,20 @@ impl EventRunner {
                 mover_is_hero: true,
                 mover_has_graphic: true,
             };
+            let world = NoClip {
+                world: &world,
+                enabled: self.world.no_clip,
+            };
             player.walk_toward(direction, &world)
         } else {
             let occupied = self.solid_event_tiles(events);
             let world = WithOccupants {
                 world: map,
                 occupied: &occupied,
+            };
+            let world = NoClip {
+                world: &world,
+                enabled: self.world.no_clip,
             };
             player.walk_toward(direction, &world)
         };
@@ -1661,6 +1671,10 @@ impl EventRunner {
                     mover_is_hero: true,
                     mover_has_graphic: true,
                 };
+                let world = NoClip {
+                    world: &world,
+                    enabled: self.world.no_clip,
+                };
                 player.pixel_move(x, y, tile_size, &world);
             }
             Some(index) => {
@@ -1741,9 +1755,13 @@ impl EventRunner {
         let entities = self.path_entities(events, player);
         // The player is swapped into the hero's body while the route runs.
         let followers = player.followers.clone();
+        let world = NoClip {
+            world,
+            enabled: self.world.no_clip,
+        };
         let context = RouteContext {
             map,
-            world,
+            world: &world,
             leader: (player.tile_x, player.tile_y),
             hero: Self::hero_position(player),
             settings: self.character_settings,
@@ -2588,6 +2606,32 @@ mod tests {
             shown("My field!")
         );
         assert_eq!((player.tile_x, player.facing), (5, Direction::Right));
+    }
+
+    #[test]
+    fn no_clip_lets_the_hero_walk_through_walls() {
+        // The wall at (6, 2) stops the hero at (5, 2); with no-clip it
+        // walks through it, as far as the map's last column.
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let right = held(Some(Direction::Right), false);
+        let mut runner = EventRunner::new();
+        let mut player = Player::new(5, 2);
+        assert_eq!(
+            hold_for(&mut runner, &mut player, right, &[], &world, 30),
+            (5, 2)
+        );
+        runner.world.no_clip = true;
+        assert_eq!(
+            hold_for(&mut runner, &mut player, right, &[], &world, 60).0,
+            8
+        );
+        // The map's edge still holds the hero.
+        let mut runner = EventRunner::new();
+        runner.world.no_clip = true;
+        let mut player = Player::new(8, 2);
+        let x = hold_for(&mut runner, &mut player, right, &[], &world, 60).0;
+        assert_eq!(x, 8, "the map is 9 tiles wide");
     }
 
     /// `event` shown as a character sheet.

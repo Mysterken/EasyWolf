@@ -17,6 +17,10 @@
 //! Dash drives `sub` like the desktop's Shift: Game.exe has no sprint. Every control also holds its keyboard key in
 //! [`InputSnapshot::keys`] for command 123.
 //!
+//! Three fingers tapped together are the developer HUD gesture
+//! ([`TouchTracker::take_hud_tap`]) on the game area: the diagnostic overlay
+//! steps to its next tab. The gamepad reads nothing while it is under way.
+//!
 //! A touch keeps the control it started on until the finger lifts, so a
 //! thumb drifting off a button does not let go of it. This module knows
 //! nothing of winit or Android: the host feeds it pointer ids and window
@@ -170,12 +174,50 @@ impl HudLayout {
     }
 }
 
+/// Fingers a developer HUD tap needs, down together.
+const HUD_TAP_FINGERS: usize = 3;
+/// Ticks the fingers of a tap may stay down.
+const HUD_TAP_TICKS: u32 = 30;
+/// How far a finger of a tap may drift, as a fraction of the window's
+/// shorter side.
+const HUD_TAP_SLOP: f64 = 0.04;
+
+/// How far a finger of a tap may drift on a `width` x `height` window.
+fn tap_slop(width: u32, height: u32) -> f64 {
+    f64::from(width.min(height)) * HUD_TAP_SLOP
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Touch {
     id: u64,
     x: f64,
     y: f64,
+    /// Where the finger landed.
+    start: (f64, f64),
     control: TouchControl,
+}
+
+/// The fingers on the screen since the first landed, for the HUD tap.
+#[derive(Debug, Clone, Copy, Default)]
+struct Gesture {
+    /// The most fingers down together on the game area.
+    peak: usize,
+    /// Ticks since the first finger landed.
+    ticks: u32,
+    /// A finger drifted past the slop.
+    drifted: bool,
+}
+
+impl Gesture {
+    /// Three fingers or more were down: the gesture owns the touches.
+    fn is_hud(&self) -> bool {
+        self.peak >= HUD_TAP_FINGERS
+    }
+
+    /// Whether the fingers, all lifted now, made a tap.
+    fn is_tap(&self) -> bool {
+        self.is_hud() && !self.drifted && self.ticks <= HUD_TAP_TICKS
+    }
 }
 
 /// The fingers on the screen, netted into one gamepad state.
@@ -186,6 +228,11 @@ pub struct TouchTracker {
     touches: Vec<Touch>,
     /// While off (an input box is open), new touches are ignored.
     enabled: bool,
+    gesture: Gesture,
+    /// A three-finger tap happened and has not been taken.
+    hud_tap: bool,
+    /// How far a finger of a tap may drift, in pixels.
+    slop: f64,
 }
 
 impl TouchTracker {
@@ -194,6 +241,9 @@ impl TouchTracker {
             layout: HudLayout::new(width, height),
             touches: Vec::new(),
             enabled: true,
+            gesture: Gesture::default(),
+            hud_tap: false,
+            slop: tap_slop(width, height),
         }
     }
 
@@ -205,12 +255,14 @@ impl TouchTracker {
     /// they hold.
     pub fn resize(&mut self, width: u32, height: u32) {
         self.layout = HudLayout::new(width, height);
+        self.slop = tap_slop(width, height);
     }
 
     /// Shows or hides the gamepad. Hiding lets go of everything held.
     pub fn set_enabled(&mut self, enabled: bool) {
         if !enabled {
             self.touches.clear();
+            self.gesture = Gesture::default();
         }
         self.enabled = enabled;
     }
@@ -221,10 +273,25 @@ impl TouchTracker {
 
     /// A finger lands. A repeated id replaces the earlier touch.
     pub fn press(&mut self, id: u64, x: f64, y: f64) {
-        self.release(id);
+        self.touches.retain(|touch| touch.id != id);
         if self.enabled {
+            if self.touches.is_empty() {
+                self.gesture = Gesture::default();
+            }
             let control = self.layout.classify(x, y);
-            self.touches.push(Touch { id, x, y, control });
+            self.touches.push(Touch {
+                id,
+                x,
+                y,
+                start: (x, y),
+                control,
+            });
+            let on_game = self
+                .touches
+                .iter()
+                .filter(|touch| touch.control == TouchControl::GameArea)
+                .count();
+            self.gesture.peak = self.gesture.peak.max(on_game);
         }
     }
 
@@ -233,18 +300,41 @@ impl TouchTracker {
         if let Some(touch) = self.touches.iter_mut().find(|touch| touch.id == id) {
             touch.x = x;
             touch.y = y;
+            if (x - touch.start.0).hypot(y - touch.start.1) > self.slop {
+                self.gesture.drifted = true;
+            }
         }
     }
 
     /// A finger lifts, or the system takes the touch away.
     pub fn release(&mut self, id: u64) {
+        let before = self.touches.len();
         self.touches.retain(|touch| touch.id != id);
+        if before > 0 && self.touches.is_empty() {
+            self.hud_tap |= self.gesture.is_tap();
+            self.gesture = Gesture::default();
+        }
+    }
+
+    /// Counts `ticks` more of simulation toward the time a tap may last.
+    pub fn advance(&mut self, ticks: u32) {
+        if !self.touches.is_empty() {
+            self.gesture.ticks = self.gesture.ticks.saturating_add(ticks);
+        }
+    }
+
+    /// Whether three fingers tapped since the last call (down together,
+    /// still, and up within [`HUD_TAP_TICKS`] ticks): the developer HUD
+    /// steps to its next tab.
+    pub fn take_hud_tap(&mut self) -> bool {
+        std::mem::take(&mut self.hud_tap)
     }
 
     /// Lets go of every finger, e.g. when the window goes away and no
     /// further lift events will arrive.
     pub fn release_all(&mut self) {
         self.touches.clear();
+        self.gesture = Gesture::default();
     }
 
     /// The direction held on the D-pad; with several fingers on it, the one
@@ -267,6 +357,10 @@ impl TouchTracker {
     /// The gamepad state: the D-pad's direction and the held buttons, with
     /// their keyboard keys for command 123.
     pub fn snapshot(&self) -> InputSnapshot {
+        // Three fingers are the HUD gesture, not three presses.
+        if self.gesture.is_hud() {
+            return InputSnapshot::default();
+        }
         let direction = self.dpad_direction();
         // One finger on the game confirms; a two-finger tap cancels.
         let game_fingers = self
@@ -712,5 +806,82 @@ mod tests {
         t.resize(1, 1);
         t.press(2, 0.5, 0.5);
         let _ = t.snapshot();
+    }
+
+    /// Three fingers on the game area, down and up again.
+    fn three_finger_tap(t: &mut TouchTracker, ticks: u32) {
+        for id in 1..=3 {
+            t.press(id, 1000.0 + 40.0 * id as f64, 300.0);
+        }
+        t.advance(ticks);
+        for id in 1..=3 {
+            t.release(id);
+        }
+    }
+
+    #[test]
+    fn three_fingers_tapped_together_are_a_hud_tap_taken_once() {
+        let mut t = tracker();
+        three_finger_tap(&mut t, 5);
+        assert!(t.take_hud_tap());
+        assert!(!t.take_hud_tap(), "taken once");
+    }
+
+    #[test]
+    fn the_gamepad_reads_nothing_during_a_hud_tap() {
+        let mut t = tracker();
+        for id in 1..=3 {
+            t.press(id, 1000.0 + 40.0 * id as f64, 300.0);
+        }
+        assert_eq!(
+            t.snapshot(),
+            InputSnapshot::default(),
+            "no cancel from 3 fingers"
+        );
+        for id in 1..=3 {
+            t.release(id);
+        }
+        t.press(4, 1000.0, 300.0);
+        assert!(t.snapshot().action, "one finger confirms again");
+    }
+
+    #[test]
+    fn two_fingers_a_slow_hold_or_a_drag_are_no_hud_tap() {
+        let mut t = tracker();
+        t.press(1, 1000.0, 300.0);
+        t.press(2, 1100.0, 300.0);
+        t.release(1);
+        t.release(2);
+        assert!(!t.take_hud_tap(), "two fingers");
+
+        three_finger_tap(&mut t, HUD_TAP_TICKS + 1);
+        assert!(!t.take_hud_tap(), "held too long");
+
+        for id in 1..=3 {
+            t.press(id, 1000.0 + 40.0 * id as f64, 300.0);
+        }
+        t.moved(2, 1200.0, 400.0);
+        for id in 1..=3 {
+            t.release(id);
+        }
+        assert!(!t.take_hud_tap(), "dragged");
+    }
+
+    #[test]
+    fn fingers_landing_apart_still_tap_and_a_release_all_cancels() {
+        let mut t = tracker();
+        t.press(1, 1000.0, 300.0);
+        t.advance(10);
+        t.press(2, 1100.0, 300.0);
+        t.press(3, 1200.0, 300.0);
+        t.release_all();
+        assert!(!t.take_hud_tap(), "released all: no lift to complete it");
+        t.press(1, 1000.0, 300.0);
+        t.press(2, 1100.0, 300.0);
+        t.press(3, 1200.0, 300.0);
+        t.release(3);
+        t.release(2);
+        t.release(1);
+        assert!(t.take_hud_tap());
     }
 }

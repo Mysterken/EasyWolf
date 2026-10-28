@@ -7,13 +7,15 @@ use std::time::Instant;
 
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalSize};
-use winit::event::{ElementState, Ime, TouchPhase, WindowEvent};
+use winit::event::{ElementState, Ime, KeyEvent, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
+use winit::keyboard::PhysicalKey;
 use winit::window::{Icon, Window, WindowAttributes, WindowId};
 use wolf_core::InputSnapshot;
 use wolf_host::{EngineHost, EntryKey, FixedTimestep, MappedPoint, PointerInput};
+use wolf_render::HudKey;
 
-use crate::input_map::InputMap;
+use crate::input_map::{InputMap, hud_key, is_no_clip_key};
 use crate::pointer_map::{Geometry, button_bit, view_rect};
 use crate::scaler::scale_framebuffer;
 use crate::text_entry::entry_key;
@@ -219,6 +221,8 @@ pub struct DesktopApp {
     /// Initial window size as a multiple of the logical resolution.
     scale: u32,
     timestep: FixedTimestep,
+    /// When the host was made: the clock the HUD's frame rate counts by.
+    started: Instant,
     presenter: Option<PresenterBackend>,
 }
 
@@ -243,12 +247,38 @@ impl DesktopApp {
             icon,
             scale: scale.max(1),
             timestep: FixedTimestep::new(fps, Instant::now()),
+            started: Instant::now(),
             presenter: None,
         }
     }
 }
 
 impl DesktopApp {
+    /// Applies the developer keys of `event`: Ctrl held is no-clip (the game
+    /// sees the key too), and the HUD's keys open, close and page the
+    /// overlay. True when the HUD took the key, so the game must not see it.
+    fn hud_input(&mut self, event: &KeyEvent) -> bool {
+        let PhysicalKey::Code(code) = event.physical_key else {
+            return false;
+        };
+        if is_no_clip_key(code) {
+            self.host.events.world.no_clip = event.state.is_pressed();
+            return false;
+        }
+        let Some(key) = hud_key(code) else {
+            return false;
+        };
+        if !event.state.is_pressed() {
+            return false;
+        }
+        // Holding an arrow pages on; the other keys act once per press.
+        let paging = matches!(key, HudKey::PageNext | HudKey::PagePrevious);
+        if event.repeat && !paging {
+            return key != HudKey::Close || self.host.hud.is_open();
+        }
+        self.host.hud.handle(key)
+    }
+
     /// A window position on the game's screen, through the way the active
     /// presenter drew the game in the window (the margins around it are not
     /// the game). `None` before there is a window.
@@ -317,7 +347,7 @@ impl ApplicationHandler for DesktopApp {
                     {
                         self.host.text_entry_key(key);
                     }
-                } else {
+                } else if !self.hud_input(&event) {
                     self.input_map.handle_key(event.physical_key, event.state);
                 }
             }
@@ -347,6 +377,7 @@ impl ApplicationHandler for DesktopApp {
             // Releases are not delivered while unfocused; never leave keys stuck.
             WindowEvent::Focused(focused) => {
                 if !focused {
+                    self.host.events.world.no_clip = false;
                     self.input_map.release_all();
                     self.pointer.release_all();
                 }
@@ -359,7 +390,9 @@ impl ApplicationHandler for DesktopApp {
                 }
             }
             WindowEvent::RedrawRequested => {
+                let began = Instant::now();
                 self.host.render();
+                self.host.record_draw(began.elapsed());
                 if let Some(presenter) = &mut self.presenter {
                     presenter.present(&self.host);
                 }
@@ -381,9 +414,16 @@ impl ApplicationHandler for DesktopApp {
                 mouse: self.pointer.mouse(),
                 ..self.input_map.snapshot
             };
+            let began = Instant::now();
             for _ in 0..ticks {
                 self.host.step();
             }
+            let now = Instant::now();
+            self.host.record_ticks(
+                now.saturating_duration_since(self.started),
+                ticks,
+                now - began,
+            );
             // A click made between ticks has now been seen by one.
             self.pointer.end_frame();
             // An input box opened: keys held until now are let go, and the

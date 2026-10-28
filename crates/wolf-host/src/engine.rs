@@ -4,6 +4,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::time::Duration;
 
 use wolf_core::event::UNKNOWN_MAP_ID;
 use wolf_core::follower::FOLLOWER_COUNT;
@@ -24,12 +25,13 @@ use wolf_core::{
 };
 use wolf_parsers::{WolfMap, WolfTileSet};
 use wolf_render::{
-    Camera2D, ChoiceFade, ChoiceLook, ChoicePlacement, Color, ContinueIconPlacement,
-    ContinueIconState, ContinueLook, CursorLook, CursorPulse, FONT_SLOTS, FontEngine, FrameBuffer,
-    InlineImages, MessageOrigin, Panorama, PictureLayer, PictureOrder, PictureSlot, RenderEntity,
-    Scene, SceneInsets, Shadow, Texture, TileMapView, WindowSkin, WindowStyle, apply_map_zoom,
-    apply_rule_transition, apply_screen_flash, apply_screen_tone, apply_transition, event_entities,
-    render_choices, render_message, render_scene, render_scene_with, render_text_entry,
+    AudioStatus, Camera2D, ChoiceFade, ChoiceLook, ChoicePlacement, Color, ContinueIconPlacement,
+    ContinueIconState, ContinueLook, CursorLook, CursorPulse, DiagnosticHud, FONT_SLOTS,
+    FontEngine, FrameBuffer, HudView, InlineImages, MessageOrigin, Panorama, PerfStats,
+    PictureLayer, PictureOrder, PictureSlot, RenderEntity, Scene, SceneInsets, Shadow, Texture,
+    TileMapView, WindowSkin, WindowStyle, apply_map_zoom, apply_rule_transition,
+    apply_screen_flash, apply_screen_tone, apply_transition, event_entities, render_choices,
+    render_message, render_scene, render_scene_with, render_text_entry,
 };
 
 use crate::assets::{
@@ -263,6 +265,22 @@ pub struct EngineHost {
     /// end asks for them ([`Self::use_system_fonts`]).
     game_fonts: FontLibrary,
     system_fonts: Option<FontLibrary>,
+    /// The developer overlay a front end opens with its keys or gestures,
+    /// drawn over every frame while a tab is open.
+    pub hud: DiagnosticHud,
+    /// What the overlay shows of the timing, set by [`Self::record_ticks`]
+    /// and [`Self::record_draw`].
+    perf: PerfStats,
+    /// Where the current frame-rate window began and the ticks run since.
+    perf_window: Option<(Duration, u32)>,
+}
+
+/// How long the ticks of a frame rate reading are counted over.
+const PERF_WINDOW: Duration = Duration::from_millis(500);
+
+/// `duration` in whole microseconds, saturating.
+fn duration_us(duration: Duration) -> u64 {
+    u64::try_from(duration.as_micros()).unwrap_or(u64::MAX)
 }
 
 /// What returning to the title (command 174) restores.
@@ -351,6 +369,9 @@ impl EngineHost {
             },
             game_fonts: FontLibrary::new(),
             system_fonts: None,
+            hud: DiagnosticHud::new(),
+            perf: PerfStats::default(),
+            perf_window: None,
         };
         host.events.map_id = loaded.map_id.unwrap_or(UNKNOWN_MAP_ID);
         loaded.system_info.apply(&mut host.events.world.variables);
@@ -1199,6 +1220,57 @@ impl EngineHost {
             self.render_windows();
             self.render_late_pictures();
         }
+        self.render_hud();
+    }
+
+    /// Notes that `ticks` simulation ticks took `spent` in all, `now` being
+    /// any monotonic clock of the front end, for the overlay's tick time and
+    /// frame rate.
+    pub fn record_ticks(&mut self, now: Duration, ticks: u32, spent: Duration) {
+        if ticks == 0 {
+            return;
+        }
+        self.perf.tick_us = duration_us(spent) / u64::from(ticks);
+        let (start, counted) = self.perf_window.get_or_insert((now, 0));
+        *counted = counted.saturating_add(ticks);
+        let elapsed = now.saturating_sub(*start);
+        if elapsed >= PERF_WINDOW {
+            self.perf.fps = *counted as f32 / elapsed.as_secs_f32();
+            self.perf_window = Some((now, 0));
+        }
+    }
+
+    /// Notes that drawing the last frame took `spent`.
+    pub fn record_draw(&mut self, spent: Duration) {
+        self.perf.draw_us = duration_us(spent);
+    }
+
+    /// The overlay over the frame shown, at the scale the windows are drawn
+    /// at; nothing while no tab is open.
+    fn render_hud(&mut self) {
+        if !self.hud.is_open() {
+            return;
+        }
+        let scale = self.ui_scale;
+        let shown = if scale > 1 {
+            &mut self.presentation
+        } else {
+            &mut self.framebuffer
+        };
+        let view = HudView {
+            runner: &self.events,
+            player: &self.player,
+            perf: PerfStats {
+                ticks: self.tick_count,
+                ..self.perf
+            },
+            audio: AudioStatus {
+                bgm: self.mixer.bgm(),
+                bgs: self.mixer.bgs(0),
+                se_voices: self.audio.active_sounds(),
+            },
+        };
+        self.hud.render(shown, &view, scale);
     }
 
     /// The pictures drawn after the windows ([`PictureSlot::AfterWindows`]).
@@ -2340,5 +2412,36 @@ mod tests {
             .insert(SYSTEM_TEXT_SHADOW, 1);
         host.render();
         assert!(host.fonts.borrow().text_shadow());
+    }
+
+    #[test]
+    fn the_hud_draws_over_the_frame_only_while_a_tab_is_open() {
+        let mut host = EngineHost::new(AssetLoader::load_from(None));
+        host.render();
+        let plain = host.framebuffer.clone();
+        host.hud.toggle(wolf_render::HudTab::EngineOverview);
+        host.render();
+        assert_ne!(host.framebuffer, plain, "the overlay is drawn");
+        assert_eq!(
+            host.framebuffer.get_pixel(0, 0),
+            Some(wolf_render::diagnostic_hud::BORDER)
+        );
+        host.hud.close();
+        host.render();
+        assert_eq!(host.framebuffer, plain, "closing leaves no trace");
+    }
+
+    #[test]
+    fn the_frame_rate_is_read_over_half_a_second_of_ticks() {
+        let mut host = EngineHost::new(AssetLoader::load_from(None));
+        let ms = Duration::from_millis;
+        host.record_ticks(ms(0), 1, ms(2));
+        host.record_ticks(ms(250), 15, ms(30));
+        assert_eq!(host.perf.fps, 0.0, "not yet a whole window");
+        host.record_ticks(ms(500), 15, ms(30));
+        assert_eq!(host.perf.fps, 62.0, "31 ticks in 0.5 s");
+        assert_eq!(host.perf.tick_us, 2000);
+        host.record_draw(ms(3));
+        assert_eq!(host.perf.draw_us, 3000);
     }
 }

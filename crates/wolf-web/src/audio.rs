@@ -610,6 +610,19 @@ pub fn warn(message: &str) {
 }
 
 impl AudioEngine for WebAudio {
+    fn active_sounds(&self) -> usize {
+        let Some(context) = &self.inner.context else {
+            return 0;
+        };
+        let now = context.current_time();
+        self.inner
+            .sounds
+            .borrow()
+            .iter()
+            .filter(|sound| sound.end > now)
+            .count()
+    }
+
     fn play_sound(&self, sound: &SoundEffect) {
         let Some(context) = self.running_context() else {
             return;
