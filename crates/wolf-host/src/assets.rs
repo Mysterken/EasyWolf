@@ -568,6 +568,13 @@ fn map_concurrently<T, R>(items: Vec<T>, f: impl Fn(T) -> R) -> Vec<R> {
     items.into_iter().map(f).collect()
 }
 
+/// The title `Game.dat` of the `Data` folder `data` names; `None` without a
+/// readable `Game.dat` or with an empty title.
+pub fn game_title(data: &dyn GameFiles) -> Option<String> {
+    let game = load_game_dat(data)?;
+    Some(game.title.as_str().to_owned()).filter(|title| !title.is_empty())
+}
+
 fn load_game_dat(data: &dyn GameFiles) -> Option<WolfGameDat> {
     first_parsed(
         data,

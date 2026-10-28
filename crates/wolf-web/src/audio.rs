@@ -295,9 +295,28 @@ impl WebAudio {
     /// which browsers require before audio plays.
     pub fn resume(&self) {
         if let Some(context) = &self.inner.context
-            && context.state() != AudioContextState::Running
+            && !matches!(
+                context.state(),
+                AudioContextState::Running | AudioContextState::Closed
+            )
         {
             let _ = context.resume();
+        }
+    }
+
+    /// Ends the game's audio: every sound and track stops and the context
+    /// closes, so a page that starts another game does not pile up
+    /// contexts (browsers allow only a few). Later calls play nothing.
+    pub fn shutdown(&self) {
+        self.stop_sounds(None);
+        self.stop_bgm();
+        let channels: Vec<i32> = self.inner.bgs.borrow().keys().copied().collect();
+        for channel in channels {
+            self.stop_bgs(channel);
+        }
+        *self.inner.soundfont.borrow_mut() = SoundFontState::Missing;
+        if let Some(context) = &self.inner.context {
+            let _ = context.close();
         }
     }
 

@@ -8,7 +8,13 @@
   The game is read from `game/`: `game/manifest.json` lists the files of
   `game/Data/` to fetch. Another folder can be named with `?game=URL/`;
   `?unit=game` moves characters in the game's own unit (half tiles in the
-  Sample Game). Without a manifest the synthetic room runs.
+  Sample Game). `?game=URL/` without a manifest runs the synthetic room.
+
+  With neither `?game=` nor a manifest the page asks for a game: drop a
+  `.zip` archive or a game folder (the `Data` folder may be anywhere inside,
+  or be a `Data.wolf`) on it, or pick one with its buttons. Nothing is
+  uploaded; the game is unpacked in the browser. Dropping another game
+  while one runs switches to it. Saves are kept per game title.
 
   MIDI music plays through the SoundFont at `game/soundfont.sf2` (build.sh
   links one), or the one `?soundfont=URL` names (`?soundfont=` for none);
@@ -91,6 +97,126 @@
 
     #status[data-error] {
       color: var(--status-error);
+    }
+
+    /* The top bar: progress of an unpacking, the hint while dragging over a
+       running game, and why a dropped game did not load. */
+    #toast {
+      position: fixed;
+      inset: 0 0 auto;
+      z-index: 3;
+      margin: 0;
+      padding: calc(0.5rem + env(safe-area-inset-top)) 1rem 0.5rem;
+      text-align: center;
+      font: 0.875rem/1.4 system-ui, sans-serif;
+      color: var(--status-text);
+      background: rgb(0 0 0 / 0.78);
+      pointer-events: none;
+    }
+
+    #toast[hidden] {
+      display: none;
+    }
+
+    #toast[data-error] {
+      color: var(--status-error);
+    }
+
+    /* Asks for a game when the page was given none. */
+    #dropzone {
+      position: fixed;
+      inset: 0;
+      z-index: 2;
+      display: grid;
+      place-items: center;
+      padding: 1rem;
+      box-sizing: border-box;
+      background: var(--backdrop);
+      color: var(--status-text);
+      font: 1rem/1.5 system-ui, sans-serif;
+      touch-action: auto;
+    }
+
+    #dropzone[hidden] {
+      display: none;
+    }
+
+    .drop-target {
+      display: grid;
+      justify-items: center;
+      gap: 1.25rem;
+      box-sizing: border-box;
+      width: min(100%, 36rem);
+      padding: clamp(1.5rem, 6vmin, 3.5rem) 1.5rem;
+      border: 2px dashed var(--pad-edge);
+      border-radius: 16px;
+      background: var(--pad-fill);
+      text-align: center;
+      transition: border-color 0.12s, background-color 0.12s, box-shadow 0.12s;
+    }
+
+    #dropzone[data-active] .drop-target {
+      border-color: var(--pad-held);
+      background: var(--pad-held);
+      box-shadow: 0 0 0 4px var(--pad-fill), 0 0 32px var(--pad-held);
+    }
+
+    .drop-title {
+      margin: 0;
+      font-size: clamp(1.1rem, 4vmin, 1.5rem);
+      font-weight: 600;
+      color: var(--pad-label);
+    }
+
+    .drop-actions {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 0.75rem;
+    }
+
+    .drop-actions button {
+      min-height: 2.75rem;
+      margin: 0;
+      padding: 0 1.25rem;
+      border: 1px solid var(--pad-edge);
+      border-radius: 8px;
+      background: var(--pad-fill);
+      color: var(--pad-label);
+      font: 600 1rem/1 system-ui, sans-serif;
+      cursor: pointer;
+    }
+
+    .drop-actions button:hover,
+    .drop-actions button:focus-visible {
+      background: var(--pad-held);
+    }
+
+    .drop-badges {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 0.5rem;
+      margin: 0;
+      padding: 0;
+      list-style: none;
+      font-size: 0.75rem;
+    }
+
+    .drop-badges li {
+      padding: 0.15rem 0.6rem;
+      border: 1px solid var(--pad-edge);
+      border-radius: 999px;
+    }
+
+    /* A game runs and a drag is over the page: the canvas lights up. */
+    :root[data-dragging] #wolf-canvas {
+      outline: 4px solid var(--pad-held);
+      outline-offset: -4px;
+    }
+
+    #file-pickers {
+      display: none;
     }
 
     /* The touch gamepad: shown on touch screens (a coarse pointer, or once
@@ -245,6 +371,27 @@
   <canvas id="wolf-canvas" width="320" height="240" tabindex="0"
           aria-label="EasyWolf game screen"></canvas>
   <p id="status" role="status">Loading…</p>
+  <p id="toast" role="status" hidden></p>
+
+  <!-- Shown when the page has no game to fetch. -->
+  <div id="dropzone" role="region" aria-label="Load a game" hidden>
+    <div class="drop-target">
+      <p class="drop-title">Drop a WOLF RPG Editor game (.zip or folder) here to play</p>
+      <div class="drop-actions">
+        <button type="button" data-pick="zip">Choose .zip Archive</button>
+        <button type="button" data-pick="folder">Choose Game Folder</button>
+      </div>
+      <ul class="drop-badges" aria-label="Supported formats">
+        <li>WOLF v2.xx</li>
+        <li>WOLF v3.xx</li>
+        <li>.wolf Archives</li>
+      </ul>
+    </div>
+  </div>
+  <div id="file-pickers" hidden>
+    <input id="pick-zip" type="file" accept=".zip,application/zip" tabindex="-1">
+    <input id="pick-folder" type="file" webkitdirectory multiple tabindex="-1">
+  </div>
 
   <!-- Touch alternatives to the keyboard keys; out of the tab order and
        hidden from assistive technology, which use the keyboard. -->
@@ -298,6 +445,24 @@
 
     const show = (text) => { status.textContent = text; };
 
+    const toast = document.getElementById("toast");
+    const dropzone = document.getElementById("dropzone");
+    const faviconLink = document.querySelector("link[rel='icon']");
+    const defaultFavicon = faviconLink.href;
+
+    /** The game running now; the touch pad and the input box buttons drive
+        whichever it is, so they are wired once however many games come. */
+    let current = null;
+    /** A game is being loaded or started: further drops wait. */
+    let busy = false;
+
+    /** Shows `text` in the top bar; nothing hides it. */
+    const notify = (text, error = false) => {
+      toast.textContent = text;
+      toast.toggleAttribute("data-error", error);
+      toast.hidden = text === "";
+    };
+
     /** A Data-relative path as a URL under `game/Data/`. */
     const dataUrl = (path) =>
       new URL("Data/" + path.split("/").map(encodeURIComponent).join("/"), gameUrl);
@@ -338,7 +503,9 @@
       try {
         const response = await fetch(url, { cache: "no-store" });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        runner.set_soundfont(new Uint8Array(await response.arrayBuffer()));
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        if (runner !== current) return; // another game took over meanwhile
+        runner.set_soundfont(bytes);
         console.info(`EasyWolf: SoundFont ${url} loaded`);
       } catch (error) {
         console.info(`EasyWolf: no SoundFont at ${url} (${error.message ?? error})`);
@@ -354,16 +521,19 @@
       try {
         const response = await fetch(url);
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        runner.set_font(0, new Uint8Array(await response.arrayBuffer()));
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        if (runner !== current) return; // another game took over meanwhile
+        runner.set_font(0, bytes);
         console.info(`EasyWolf: font ${url} loaded`);
       } catch (error) {
         console.info(`EasyWolf: no font at ${url} (${error.message ?? error}); using the bitmap font`);
       }
     }
 
-    /** Drives the game's keys from the touch gamepad. Listeners are not
-        passive, so the touches neither scroll nor zoom the page. */
-    function attachTouchPad(runner) {
+    /** Drives the running game's keys from the touch gamepad. Listeners are
+        not passive, so the touches neither scroll nor zoom the page. Returns
+        the function that lets go of every button, for a new game. */
+    function attachTouchPad() {
       const active = { passive: false };
       addEventListener("touchstart", () => { document.documentElement.dataset.touch = ""; },
                        { once: true, passive: true });
@@ -372,8 +542,8 @@
       let heldDirection = null;
       const hold = (direction) => {
         if (direction === heldDirection) return;
-        if (heldDirection) runner.touch(heldDirection, false);
-        if (direction) runner.touch(direction, true);
+        if (heldDirection) current?.touch(heldDirection, false);
+        if (direction) current?.touch(direction, true);
         heldDirection = direction;
         dpad.dataset.dir = direction ?? "";
       };
@@ -403,49 +573,279 @@
           // Held while any finger that started on it is down.
           const held = event.targetTouches.length > 0;
           button.toggleAttribute("data-held", held);
-          runner.touch(button.dataset.button, held);
+          current?.touch(button.dataset.button, held);
         };
         for (const type of ["touchstart", "touchend", "touchcancel"]) {
           button.addEventListener(type, trackButton, active);
         }
       }
 
-      // The game lets go of every key when the page loses focus.
-      addEventListener("blur", () => {
+      const release = () => {
         heldDirection = null;
         dpad.dataset.dir = "";
         for (const button of buttons) button.removeAttribute("data-held");
-      });
+      };
+      // The game lets go of every key when the page loses focus.
+      addEventListener("blur", release);
+      return release;
     }
 
     /** Wires the input box's Cancel and OK buttons. */
-    function attachImeActions(runner) {
+    function attachImeActions() {
       for (const button of document.querySelectorAll("#ime-actions [data-ime-action]")) {
         // Not on mousedown / pointerdown: the button must not take the focus
         // (and so close the keyboard) before the click lands.
         button.addEventListener("mousedown", (event) => event.preventDefault());
-        button.addEventListener("click", () => runner.text_entry_action(button.dataset.imeAction));
+        button.addEventListener("click", () => current?.text_entry_action(button.dataset.imeAction));
       }
     }
 
-    try {
-      await init();
-      const game = new WebGame();
-      const files = await listFiles();
-      if (files.length === 0) {
-        console.info(`EasyWolf: no ${new URL("manifest.json", gameUrl)}; running the synthetic room`);
+    // ---- Dropped games -------------------------------------------------
+
+    /** Lets the page paint (a progress message) before heavy work. */
+    const paint = () => new Promise((done) => requestAnimationFrame(() => setTimeout(done)));
+
+    const isZip = (file) => /\.zip$/i.test(file.name);
+
+    /** Every file below the directory `entry` as `{ path, entry }`, `path`
+        starting with the directory's own name. The files are opened only
+        when they are read ([`fileOf`]): a folder holds thousands and the
+        game needs few. `readEntries` returns its entries in batches until it
+        gives none. */
+    async function walk(entry, found) {
+      if (entry.isFile) {
+        found.push({ path: entry.fullPath.replace(/^\//, ""), entry });
+        return;
       }
-      await fetchFiles(game, files);
+      const reader = entry.createReader();
+      for (;;) {
+        const batch = await new Promise((done, fail) => reader.readEntries(done, fail));
+        if (batch.length === 0) return;
+        for (const child of batch) await walk(child, found);
+      }
+    }
+
+    /** What a drop holds, taken synchronously (the browser empties the
+        `DataTransfer` once the event is over): the handles to read later. */
+    function dropHandles(transfer) {
+      const handles = [...(transfer.items ?? [])]
+        .filter((item) => item.kind === "file")
+        .map((item) => ({ entry: item.webkitGetAsEntry?.() ?? null, file: item.getAsFile() }));
+      if (handles.length > 0) return handles;
+      return [...(transfer.files ?? [])].map((file) => ({ entry: null, file }));
+    }
+
+    /** The `File` of a listed `{ path, file }` or `{ path, entry }`. */
+    const fileOf = ({ file, entry }) =>
+      file ?? new Promise((done, fail) => entry.file(done, fail));
+
+    /** `{ zip }` for one `.zip` file, else `{ files }` of `{ path, file }`:
+        the folders dropped read recursively, loose files by their names. */
+    async function resolveHandles(handles) {
+      const only = handles.length === 1 ? handles[0] : null;
+      if (only?.file && !only.entry?.isDirectory && isZip(only.file)) return { zip: only.file };
+      const files = [];
+      for (const { entry, file } of handles) {
+        if (entry?.isDirectory) await walk(entry, files);
+        else if (file) files.push({ path: file.name, file });
+      }
+      return { files };
+    }
+
+    /** `{ zip }` or `{ files }` from a picker's `FileList`. */
+    function resolvePicked(list) {
+      const picked = [...list];
+      if (picked.length === 1 && isZip(picked[0]) && !picked[0].webkitRelativePath) {
+        return { zip: picked[0] };
+      }
+      return {
+        files: picked.map((file) => ({ path: file.webkitRelativePath || file.name, file })),
+      };
+    }
+
+    const NO_GAME =
+      "No WOLF RPG game (BasicData/Game.dat or Data.wolf) was found in what was dropped";
+
+    /** Fills `game` from `source` and returns the number of files its Data
+        folder holds. */
+    async function fill(game, source) {
+      if (source.zip) {
+        notify(`Reading ${source.zip.name}…`);
+        const bytes = new Uint8Array(await source.zip.arrayBuffer());
+        notify("Unpacking archive…");
+        await paint();
+        return game.load_zip(bytes);
+      }
+      // Only what the game uses is read: a folder may hold much besides.
+      const wanted = WebGame.needed_entries(source.files.map(({ path }) => path));
+      if (wanted.length === 0) throw new Error(NO_GAME);
+      const files = Array.from(wanted, (index) => source.files[index]);
+      const paths = files.map(({ path }) => path);
+      const payloads = new Array(files.length);
+      let next = 0;
+      let done = 0;
+      const worker = async () => {
+        while (next < files.length) {
+          const at = next++;
+          payloads[at] = new Uint8Array(await (await fileOf(files[at])).arrayBuffer());
+          notify(`Reading folder… ${++done} / ${files.length} files`);
+        }
+      };
+      await Promise.all(Array.from({ length: PARALLEL_FETCHES }, worker));
+      notify("Unpacking folder…");
+      await paint();
+      return game.load_entries(paths, payloads);
+    }
+
+    /** The browser tab shows the game: its title and its icon (a PNG, else
+        an `.ico` stream), the page's own when it has none. */
+    function showIdentity(title, icon) {
+      document.title = title ?? "EasyWolf";
+      if (faviconLink.dataset.blob) URL.revokeObjectURL(faviconLink.dataset.blob);
+      delete faviconLink.dataset.blob;
+      if (!icon) {
+        faviconLink.removeAttribute("type");
+        faviconLink.href = defaultFavicon;
+        return;
+      }
+      const isPng = icon[0] === 0x89 && icon[1] === 0x50 && icon[2] === 0x4e && icon[3] === 0x47;
+      const type = isPng ? "image/png" : "image/x-icon";
+      const url = URL.createObjectURL(new Blob([icon], { type }));
+      faviconLink.dataset.blob = url;
+      faviconLink.type = type;
+      faviconLink.href = url;
+    }
+
+    /** Starts `game` on the canvas as the running game. */
+    function boot(game) {
       if (params.get("unit") === "whole") game.use_whole_tile_step();
       const runner = game.start("wolf-canvas");
+      current = runner;
+      releaseTouchPad();
       status.hidden = true;
-      attachTouchPad(runner);
-      attachImeActions(runner);
+      dropzone.hidden = true;
       loadFont(runner);
-      if (files.length === 0) runner.no_soundfont();
-      else loadSoundFont(runner);
+      return runner;
+    }
+
+    /** Loads the game `source` holds and runs it, ending the game running
+        now only once the new one has loaded: a drop that is no game leaves
+        the running one alone. */
+    async function play(source) {
+      if (busy) return;
+      busy = true;
+      try {
+        const game = new WebGame();
+        const count = await fill(game, source);
+        if (game.title() == null) {
+          throw new Error(NO_GAME);
+        }
+        notify(`Unpacking archive… ${count} files loaded`);
+        await paint();
+        showIdentity(game.title(), game.icon());
+        if (current) {
+          current.stop();
+          current.free();
+          current = null;
+        }
+        const runner = boot(game);
+        loadSoundFont(runner);
+        notify("");
+      } catch (error) {
+        console.error(error);
+        notify(`Could not load the game: ${error.message ?? error}`, true);
+        if (!current) dropzone.hidden = false;
+      } finally {
+        busy = false;
+      }
+    }
+
+    /** Whether a drag carries files (not text or a link). */
+    const dragsFiles = (event) => event.dataTransfer?.types?.includes("Files") ?? false;
+
+    /** Lets the page take drops anywhere: the dropzone when no game runs,
+        the canvas with a hint when one does. */
+    function attachDrop() {
+      // `dragenter` / `dragleave` fire for each child entered or left.
+      let depth = 0;
+      const highlight = (on) => {
+        dropzone.toggleAttribute("data-active", on);
+        document.documentElement.toggleAttribute("data-dragging", on && current !== null);
+        if (current !== null) notify(on ? "Drop new game to switch" : "");
+      };
+      addEventListener("dragenter", (event) => {
+        if (!dragsFiles(event)) return;
+        event.preventDefault();
+        depth++;
+        highlight(true);
+      });
+      addEventListener("dragover", (event) => {
+        if (!dragsFiles(event)) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = busy ? "none" : "copy";
+      });
+      addEventListener("dragleave", () => {
+        depth = Math.max(0, depth - 1);
+        if (depth === 0) highlight(false);
+      });
+      addEventListener("drop", (event) => {
+        if (!dragsFiles(event)) return;
+        event.preventDefault();
+        depth = 0;
+        highlight(false);
+        notify("");
+        const handles = dropHandles(event.dataTransfer);
+        if (handles.length === 0) return;
+        resolveHandles(handles).then(play, (error) => {
+          console.error(error);
+          notify(`Could not read what was dropped: ${error.message ?? error}`, true);
+        });
+      });
+
+      const pickers = {
+        zip: document.getElementById("pick-zip"),
+        folder: document.getElementById("pick-folder"),
+      };
+      for (const button of dropzone.querySelectorAll("[data-pick]")) {
+        button.addEventListener("click", () => pickers[button.dataset.pick].click());
+      }
+      for (const picker of Object.values(pickers)) {
+        picker.addEventListener("change", () => {
+          const source = resolvePicked(picker.files);
+          picker.value = "";
+          if (source.zip || source.files.length > 0) play(source);
+        });
+      }
+    }
+
+    const releaseTouchPad = attachTouchPad();
+    attachImeActions();
+
+    try {
+      await init();
+      attachDrop();
+      const explicit = params.has("game");
+      const files = await listFiles();
+      if (files.length === 0 && !explicit) {
+        // No game was named and none is deployed: ask for one.
+        status.hidden = true;
+        dropzone.hidden = false;
+      } else {
+        const game = new WebGame();
+        if (files.length === 0) {
+          console.info(`EasyWolf: no ${new URL("manifest.json", gameUrl)}; running the synthetic room`);
+        }
+        busy = true;
+        await fetchFiles(game, files);
+        const runner = boot(game);
+        busy = false;
+        if (files.length === 0) runner.no_soundfont();
+        else loadSoundFont(runner);
+      }
     } catch (error) {
       console.error(error);
+      busy = false;
+      status.hidden = false;
       status.dataset.error = "";
       show(`EasyWolf failed to start: ${error.message ?? error}`);
     }

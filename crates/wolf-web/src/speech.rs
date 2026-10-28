@@ -100,6 +100,21 @@ pub fn speak(request: &SpeechRequest<'_>) -> bool {
     true
 }
 
+/// Silences what the window's `speechSynthesis` is saying.
+#[cfg(target_arch = "wasm32")]
+pub fn cancel() {
+    if let Some(window) = web_sys::window()
+        && js_sys::Reflect::has(&window, &"speechSynthesis".into()).unwrap_or(false)
+        && let Ok(synth) = window.speech_synthesis()
+    {
+        synth.cancel();
+    }
+}
+
+/// Outside a browser there is no speech to silence.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn cancel() {}
+
 /// Outside a browser there is no speech: the command leaves its text.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn speak(request: &SpeechRequest<'_>) -> bool {
