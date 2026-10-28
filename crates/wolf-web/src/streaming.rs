@@ -16,11 +16,11 @@ use wolf_host::GameFiles;
 use wolf_host::sideload::{
     SideloadError, ZipEntry, locate_zip_directory, parse_zip_directory, read_zip_entry_slice,
 };
-pub use wolf_host::streaming::tier1_core_paths;
 use wolf_host::streaming::{
     StreamingIndex, StreamingVfs, boot_visual_paths, map_visual_paths, start_map_path,
     target_map_path,
 };
+pub use wolf_host::streaming::{boot_font_paths, tier1_core_paths};
 use wolf_parsers::WolfMap;
 
 /// How much of the archive's end is fetched first: the end record, and the
@@ -345,8 +345,18 @@ pub fn prefetch_queue(
     vfs: &StreamingVfs,
     deps: &SceneDependencies,
 ) -> Vec<String> {
-    let wanted = index.resolve_dependencies(vfs, deps);
+    let wanted = index.resolve_dependencies(&vfs.planning(), deps);
     vfs.claim_missing(wanted.iter().map(String::as_str))
+}
+
+/// The files the engine asked for since the last call that must be fetched
+/// now: those the archive holds and nothing fetches yet
+/// ([`StreamingVfs::take_demanded`]). They are claimed
+/// ([`StreamingVfs::claim_missing`]), so that the engine asking again every
+/// frame while they download does not fetch them again.
+pub fn demanded_queue(vfs: &StreamingVfs) -> Vec<String> {
+    let demanded = vfs.take_demanded();
+    vfs.claim_missing(demanded.iter().map(String::as_str))
 }
 
 /// What the maps `deps` transfers to refer to (their character sheets,
@@ -362,8 +372,9 @@ pub fn adjacent_map_dependencies(
         ..SceneDependencies::default()
     };
     let mut adjacent = SceneDependencies::default();
-    for path in index.resolve_dependencies(vfs, &transfers) {
-        let Some(map) = vfs
+    let planning = vfs.planning();
+    for path in index.resolve_dependencies(&planning, &transfers) {
+        let Some(map) = planning
             .read(&path)
             .and_then(|bytes| WolfMap::from_bytes(&bytes).ok())
         else {
@@ -500,6 +511,37 @@ impl StreamingSource {
             let stored =
                 prefetch_scene_dependencies(&source.url, &source.index, &source.vfs, &deps).await;
             log::debug!("prefetched {stored} files");
+        });
+    }
+}
+
+impl StreamingSource {
+    /// Starts fetching, without waiting, the files the engine asked for that
+    /// were not here ([`demanded_queue`]): what the scan of a scene did not
+    /// foresee. Call once a frame. A file that fails is reported and stays
+    /// claimed: the engine asks for it every frame, and would fetch it every
+    /// frame.
+    pub fn fetch_demanded(&self) {
+        let queue = demanded_queue(&self.vfs);
+        if queue.is_empty() {
+            return;
+        }
+        let source = self.clone();
+        spawn_local(async move {
+            let outcomes = fetch_entries(
+                &source.url,
+                &source.index,
+                &source.vfs,
+                &queue,
+                FetchPriority::Auto,
+            )
+            .await;
+            for (path, outcome) in outcomes {
+                if let Err(error) = outcome {
+                    crate::audio::warn(&format!("{path} could not be fetched: {error:?}"));
+                    source.vfs.claim_missing([path.as_str()]);
+                }
+            }
         });
     }
 }
@@ -769,5 +811,42 @@ mod tests {
         ]);
         let index = StreamingIndex::new(read_zip_directory(&bytes).unwrap(), bytes.len() as u64);
         assert_eq!(tier1_core_paths(&index), ["BasicData/Game.dat"]);
+    }
+
+    #[test]
+    fn what_the_engine_asked_for_is_fetched_once() {
+        let index = index_of_files(&["CharaChip/Late.png", "BGM/Late.mid"]);
+        let vfs = StreamingVfs::new(Some(index));
+        assert_eq!(vfs.read("CharaChip/Late.png"), None);
+        assert_eq!(vfs.read("BGM/Late.mid"), None);
+        assert_eq!(vfs.read("BGM/Absent.mid"), None);
+        let mut queue = demanded_queue(&vfs);
+        queue.sort();
+        assert_eq!(queue, ["BGM/Late.mid", "CharaChip/Late.png"]);
+        // The engine asks again every frame while the files download.
+        assert_eq!(vfs.read("CharaChip/Late.png"), None);
+        assert_eq!(demanded_queue(&vfs), Vec::<String>::new());
+        // A fetch that failed and gave its claim up is tried again.
+        vfs.release("CharaChip/Late.png");
+        assert_eq!(vfs.read("CharaChip/Late.png"), None);
+        assert_eq!(demanded_queue(&vfs), ["CharaChip/Late.png"]);
+    }
+
+    #[test]
+    fn a_file_fetched_meanwhile_is_not_fetched_again() {
+        let index = index_of_files(&["CharaChip/Late.png"]);
+        let vfs = StreamingVfs::new(Some(index));
+        assert_eq!(vfs.read("CharaChip/Late.png"), None);
+        vfs.insert("CharaChip/Late.png", b"png".to_vec());
+        assert_eq!(demanded_queue(&vfs), Vec::<String>::new());
+    }
+
+    #[test]
+    fn looking_ahead_does_not_ask_for_the_next_maps() {
+        let index = index_of_files(&["MapData/Map002.mps"]);
+        let vfs = StreamingVfs::new(Some(index.clone()));
+        let _ = adjacent_map_dependencies(&index, &vfs, &deps_of(&[2], &[]));
+        let _ = prefetch_queue(&index, &vfs, &deps_of(&[2], &["CharaChip/Late.png"]));
+        assert_eq!(vfs.take_demanded(), Vec::<String>::new());
     }
 }

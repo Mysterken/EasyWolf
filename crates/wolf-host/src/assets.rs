@@ -656,22 +656,21 @@ pub fn map_image_candidates(
 }
 
 /// The images the engine loads once as it starts, whatever the map: the
-/// hero's sheet, the window images and the shadow sprites. Each entry lists
+/// hero's sheets, the window images and the shadow sprites. Each entry lists
 /// the paths the loaders try for one image, in order.
+///
+/// The hero's sheets are those of [`player_sprite_paths`] even when
+/// `Game.dat` names none: the party's leader, which a common event sets
+/// when a new game starts, is usually one of them, and the sheets of the
+/// system database's "Character Sprites" are the others a game picks from.
 pub fn game_image_candidates(data: &dyn GameFiles) -> Vec<Vec<String>> {
     let game = load_game_dat(data);
-    let mut images = Vec::new();
-    // A `Game.dat` with an empty default PC graphic has no hero sheet.
-    let no_hero = game
-        .as_ref()
-        .is_some_and(|game| game.default_pc_graphic.as_str().is_empty());
-    if !no_hero {
-        images.push(player_sprite_paths(
-            game.as_ref().map(|game| game.default_pc_graphic.as_str()),
-        ));
-    }
+    let mut images = vec![player_sprite_paths(
+        game.as_ref().map(|game| game.default_pc_graphic.as_str()),
+    )];
     if let Some(database) = load_system_database(data) {
         for (kind, rows) in [
+            (CHARACTER_SPRITE_TYPE, usize::MAX),
             (WINDOW_IMAGES_TYPE, CHOICE_CURSOR_ROW + 1),
             (SHADOW_SPRITES_TYPE, usize::MAX),
         ] {
@@ -679,12 +678,19 @@ pub fn game_image_candidates(data: &dyn GameFiles) -> Vec<Vec<String>> {
                 continue;
             };
             for row in 0..images_type.data.len().min(rows) {
-                if let Some(file) = images_type
+                let Some(file) = images_type
                     .get_string(row, 0)
                     .filter(|file| !file.is_empty())
-                {
-                    images.push(vec![data_path(file)]);
-                }
+                else {
+                    continue;
+                };
+                // A character sheet is also looked for by name in
+                // `CharaChip/`.
+                images.push(if kind == CHARACTER_SPRITE_TYPE {
+                    vec![data_path(file), join("CharaChip", file)]
+                } else {
+                    vec![data_path(file)]
+                });
             }
         }
     }
@@ -842,12 +848,7 @@ pub fn load_event_textures(data: &dyn GameFiles, map: &WolfMap) -> HashMap<Strin
         .flat_map(|event| &event.pages)
         .map(|page| page.graphic_name.as_str())
         .filter(|name| !name.is_empty() && seen.insert(*name))
-        .map(|name| {
-            let normalized = data_path(name);
-            let file_name = normalized.rsplit('/').next().unwrap_or(&normalized);
-            let paths = vec![normalized.clone(), join("CharaChip", file_name)];
-            (name, paths)
-        })
+        .map(|name| (name, event_sheet_paths(name)))
         .collect();
     load_textures(data, requests)
         .into_iter()
@@ -855,11 +856,30 @@ pub fn load_event_textures(data: &dyn GameFiles, map: &WolfMap) -> HashMap<Strin
         .collect()
 }
 
+/// The files the sheet of an event page graphic `name` is looked for in:
+/// the path relative to the `Data` folder, then the file name inside
+/// `CharaChip/`.
+pub fn event_sheet_paths(name: &str) -> Vec<String> {
+    let normalized = data_path(name);
+    let file_name = normalized.rsplit('/').next().unwrap_or(&normalized);
+    let in_chara_chip = join("CharaChip", file_name);
+    vec![normalized, in_chara_chip]
+}
+
+/// The sheet of an event page graphic `name` ([`event_sheet_paths`]), or
+/// `None` when neither file loads.
+pub fn load_event_texture(data: &dyn GameFiles, name: &str) -> Option<Texture> {
+    first_parsed(data, event_sheet_paths(name), decode_image)
+}
+
 /// The image of picture file `file` (a path in the `Data` folder, such as
 /// `Picture/FaceGraphic_Edy.png`), or `None` when it is missing or not a PNG or JPEG.
 pub fn load_picture_texture(data: &dyn GameFiles, file: &str) -> Option<Texture> {
     first_parsed(data, [data_path(file)], decode_image)
 }
+
+/// System database type "Character Sprites": one character sheet per row.
+const CHARACTER_SPRITE_TYPE: usize = 8;
 
 /// System database type "Shadow Sprites": one image file per shadow number.
 const SHADOW_SPRITES_TYPE: usize = 9;

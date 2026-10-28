@@ -114,8 +114,13 @@ pub async fn stream_game(url: String, total_archive_size: f64) -> Result<WebGame
     );
     let vfs = Rc::new(StreamingVfs::new(Some((*index).clone())));
     streaming::hydrate_tier1_boot(&url, &index, &vfs).await?;
+    let fonts = streaming::boot_font_paths(&index)
+        .iter()
+        .filter_map(|path| vfs.read(path))
+        .collect();
     let files: Rc<dyn GameFiles> = vfs.clone();
     Ok(WebGame {
+        fonts,
         dropped_count: index.paths().count(),
         title: wolf_host::game_title(files.as_ref()),
         dropped: Some(files),
@@ -531,6 +536,9 @@ impl Runner {
     fn frame(&mut self, now: f64) {
         self.guard_transfer();
         self.prefetch_scene();
+        if let Some(source) = &self.streaming {
+            source.fetch_demanded();
+        }
         // Safari's trailing `input` arrives within the `compositionend` task.
         self.just_composed = false;
         // A key or touch button may have closed the box since the last frame.
