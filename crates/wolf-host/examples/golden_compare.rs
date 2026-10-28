@@ -92,6 +92,11 @@
 //! game's `<alias>_load.toml` (else `<alias>.toml`) gives the timing keys, the first wait and the tap hold. The frames
 //! are written to `renders_save/<checkpoint>/`. A catalog is never part of the default run.
 //!
+//! `--emit-plan` (with `--target <game>/<checkpoint>`, repeatable) prints, one line of JSON per checkpoint, the plan the
+//! native capture plays (`{"target", "checkpoint", "steps"}`): the same taps, hold and action as the replay's script, but
+//! with the title, the slot list and the map load awaited in the frames (`wait_settle`, `wait_transition`) instead of
+//! slept. `tools/golden_capture.py capture-saves --rust-plan` plays it, so the timing lives here and nowhere else.
+//!
 //! A script may declare `native_ups = 45.0`, the logic updates per wall second
 //! the native game ran at while the goldens were captured. Its `wait_ms` steps
 //! and tap holds then convert at that rate (`ticks = ms * native_ups / 1000`,
@@ -817,6 +822,8 @@ struct Options {
     /// Prints the tick plan of each target's script and exits (`--plan-only`), with the checkpoint
     /// cost of `--captured-with` (default `hook`); `golden_capture.py ticks` must print the same.
     plan_only: bool,
+    /// Prints the native capture plan of each `--target` checkpoint as a line of JSON and exits (`--emit-plan`).
+    emit_plan: bool,
     captured_with: Option<CaptureMethod>,
     /// Writes the results here (`--json`).
     json: Option<PathBuf>,
@@ -902,6 +909,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         native_dir: None,
         tick_slack: DEFAULT_TICK_SLACK,
         plan_only: false,
+        emit_plan: false,
         captured_with: None,
         json: None,
         against: None,
@@ -936,6 +944,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
             "--strict" => options.strict = true,
             "--engine-only" => options.engine_only = true,
             "--plan-only" => options.plan_only = true,
+            "--emit-plan" => options.emit_plan = true,
             "--captured-with" => {
                 options.captured_with = Some(match value("--captured-with")?.as_str() {
                     "hook" => CaptureMethod::Hook,
@@ -1057,6 +1066,15 @@ const SAVE_GOLDEN_SLOTS_MS: u32 = 800;
 /// The wait after choosing Data 1 until the loaded map has settled (the load fade, then the map at rest);
 /// the burst scoring absorbs the rest through `--tick-slack`.
 const SAVE_GOLDEN_SETTLE_MS: u32 = 1800;
+
+/// The native capture does not sleep through the load (`--emit-plan`): it waits in the frames. These are the
+/// timeouts that only end a hang: the title (a Wolf game's opening takes about 9 s), the slot list opening
+/// (about 2.5 s) and the map load's fade out and in.
+const SAVE_GOLDEN_TITLE_SETTLE_TIMEOUT_MS: u32 = 30_000;
+const SAVE_GOLDEN_SLOTS_SETTLE_TIMEOUT_MS: u32 = 10_000;
+const SAVE_GOLDEN_TRANSITION_TIMEOUT_MS: u32 = 15_000;
+/// The length of the native burst a checkpoint cuts out of the frames before its request.
+const SAVE_GOLDEN_BURST_MS: u32 = 350;
 
 /// One checkpoint of a game's save-state catalog.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1265,12 +1283,10 @@ fn saved_facing_key(save: &SaveGolden) -> Step<&'static str> {
     facing_key(stream.hero_block.hero.direction).map_err(|why| format!("{}: {why}", path.display()))
 }
 
-/// The script that loads a catalog checkpoint: title, Continue, Data 1, the settle wait, the keys its
-/// suffix asks for ([`SaveAction`]), one checkpoint.
-/// The timing keys (`native_ups`, grab times, key release latency), the first wait and the tap hold are
-/// the game's own: those of its `<alias>_load.toml`, else of its `<alias>.toml`, else the defaults.
-fn save_golden_script(save: &SaveGolden, scripts: &Path) -> Step<Script> {
-    let base = game_alias(&save.folder)
+/// The script a catalog checkpoint takes its timing from: the game's `<alias>_load.toml`, else its `<alias>.toml`,
+/// else the defaults.
+fn save_golden_base(save: &SaveGolden, scripts: &Path) -> Step<Script> {
+    game_alias(&save.folder)
         .into_iter()
         .flat_map(|alias| [format!("{alias}_load"), alias.to_owned()])
         .map(|name| scripts.join(format!("{name}.toml")))
@@ -1278,47 +1294,71 @@ fn save_golden_script(save: &SaveGolden, scripts: &Path) -> Step<Script> {
             let text = std::fs::read_to_string(&path).ok()?;
             Some(parse_script(&text).map_err(|why| format!("{}: {why}", path.display())))
         })
-        .unwrap_or_else(|| parse_script(""))?;
-    let boot = base.steps.iter().find_map(|op| match op {
-        Op::Wait(ms) => Some(*ms),
-        _ => None,
-    });
-    let hold = base.steps.iter().find_map(|op| match op {
-        Op::Tap(_, hold) => Some(*hold),
-        _ => None,
-    });
-    let hold = hold.unwrap_or(DEFAULT_TAP_HOLD_MS);
+        .unwrap_or_else(|| parse_script(""))
+}
+
+/// The tap hold of a game's own scripts: that of the first tap of `base`.
+fn save_golden_hold(base: &Script) -> u32 {
+    base.steps
+        .iter()
+        .find_map(|op| match op {
+            Op::Tap(_, hold) => Some(*hold),
+            _ => None,
+        })
+        .unwrap_or(DEFAULT_TAP_HOLD_MS)
+}
+
+/// What a checkpoint does once the load has settled, for its `action`: the keys and the waits after each.
+/// Shared by the replay ([`save_golden_script`]) and the native plan ([`save_golden_plan`]), so the two press the
+/// same keys in the same order.
+fn save_action_ops(save: &SaveGolden, action: SaveAction, hold: u32) -> Step<Vec<Op>> {
     let tap = |key: &str, hold: u32| Op::Tap(key.to_owned(), hold);
-    let mut steps = vec![
-        Op::Wait(boot.unwrap_or(SAVE_GOLDEN_BOOT_MS)),
-        // The title's cursor starts on Continue: `System.sav` records a last save.
-        tap("z", hold),
-        Op::Wait(SAVE_GOLDEN_SLOTS_MS),
-        // Data 1 is under the slot list's cursor.
-        tap("z", hold),
-        Op::Wait(SAVE_GOLDEN_SETTLE_MS),
-    ];
-    let action = SaveAction::of(&save.name);
+    let mut ops = Vec::new();
     match action {
         SaveAction::Static => {}
         SaveAction::Talk(n) => {
             for _ in 0..n {
-                steps.extend([tap("z", hold), Op::Wait(SAVE_GOLDEN_TALK_WAIT_MS)]);
+                ops.extend([tap("z", hold), Op::Wait(SAVE_GOLDEN_TALK_WAIT_MS)]);
             }
         }
         SaveAction::Step(n) => {
             let key = saved_facing_key(save)?;
             for _ in 0..n {
-                steps.extend([
+                ops.extend([
                     tap(key, SAVE_GOLDEN_STEP_HOLD_MS),
                     Op::Wait(SAVE_GOLDEN_STEP_WAIT_MS),
                 ]);
             }
         }
         SaveAction::Menu => {
-            steps.extend([tap("x", hold), Op::Wait(SAVE_GOLDEN_MENU_WAIT_MS)]);
+            ops.extend([tap("x", hold), Op::Wait(SAVE_GOLDEN_MENU_WAIT_MS)]);
         }
     }
+    Ok(ops)
+}
+
+/// The script that loads a catalog checkpoint: title, Continue, Data 1, the settle wait, the keys its
+/// suffix asks for ([`SaveAction`]), one checkpoint.
+/// The timing keys (`native_ups`, grab times, key release latency), the first wait and the tap hold are
+/// the game's own: those of its `<alias>_load.toml`, else of its `<alias>.toml`, else the defaults.
+fn save_golden_script(save: &SaveGolden, scripts: &Path) -> Step<Script> {
+    let base = save_golden_base(save, scripts)?;
+    let boot = base.steps.iter().find_map(|op| match op {
+        Op::Wait(ms) => Some(*ms),
+        _ => None,
+    });
+    let hold = save_golden_hold(&base);
+    let action = SaveAction::of(&save.name);
+    let mut steps = vec![
+        Op::Wait(boot.unwrap_or(SAVE_GOLDEN_BOOT_MS)),
+        // The title's cursor starts on Continue: `System.sav` records a last save.
+        Op::Tap("z".to_owned(), hold),
+        Op::Wait(SAVE_GOLDEN_SLOTS_MS),
+        // Data 1 is under the slot list's cursor.
+        Op::Tap("z".to_owned(), hold),
+        Op::Wait(SAVE_GOLDEN_SETTLE_MS),
+    ];
+    steps.extend(save_action_ops(save, action, hold)?);
     steps.push(Op::Checkpoint(CheckpointSpec {
         name: save.name.clone(),
         class: action.class(),
@@ -1332,6 +1372,131 @@ fn save_golden_script(save: &SaveGolden, scripts: &Path) -> Step<Script> {
         captured_with: None,
         ..base
     })
+}
+
+/// One step of the plan `tools/golden_capture.py` plays against the native Game.exe (`--emit-plan`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PlanStep {
+    /// Waits until the scene is drawn and still: the title, the slot list. With `cycle` a scene that only pulses
+    /// through states it has shown (the slot list's selection highlight, which pulses for as long as it is up)
+    /// is at rest too; a title that cycled could be an opening cutscene's loop, so it is not asked for there.
+    WaitSettle {
+        timeout_ms: u32,
+        cycle: bool,
+    },
+    /// Waits for a map load: the fade out, the dark while it runs, the fade in, the rest.
+    WaitTransition {
+        timeout_ms: u32,
+    },
+    Wait {
+        ms: u32,
+    },
+    Tap {
+        key: String,
+        hold_ms: u32,
+        /// The tap is repeated until a frame changes.
+        expect_change: bool,
+    },
+    Checkpoint {
+        name: String,
+        class: SceneClass,
+        burst_ms: u32,
+    },
+}
+
+impl PlanStep {
+    fn json(&self) -> String {
+        match self {
+            Self::WaitSettle { timeout_ms, cycle } => {
+                let cycle = if *cycle { ",\"cycle\":true" } else { "" };
+                format!("{{\"op\":\"wait_settle\",\"timeout_ms\":{timeout_ms}{cycle}}}")
+            }
+            Self::WaitTransition { timeout_ms } => format!(
+                "{{\"op\":\"wait_transition\",\"phase\":\"dip_and_rise\",\"timeout_ms\":{timeout_ms}}}"
+            ),
+            Self::Wait { ms } => format!("{{\"op\":\"wait\",\"ms\":{ms}}}"),
+            Self::Tap {
+                key,
+                hold_ms,
+                expect_change,
+            } => {
+                let key = json_escape(key);
+                let expect = if *expect_change {
+                    ",\"expect_change\":true"
+                } else {
+                    ""
+                };
+                format!("{{\"op\":\"tap\",\"key\":\"{key}\",\"hold_ms\":{hold_ms}{expect}}}")
+            }
+            Self::Checkpoint {
+                name,
+                class,
+                burst_ms,
+            } => format!(
+                "{{\"op\":\"checkpoint\",\"name\":\"{}\",\"class\":\"{}\",\"burst_ms\":{burst_ms}}}",
+                json_escape(name),
+                class.label()
+            ),
+        }
+    }
+}
+
+/// The plan the native capture plays for a catalog checkpoint. The load is awaited in the frames, not slept:
+/// the title, the slot list and the map load each have their own wait; the keys, their hold and the action of the
+/// checkpoint's name are those of [`save_golden_script`], the replay of the same checkpoint.
+fn save_golden_plan(save: &SaveGolden, scripts: &Path) -> Step<Vec<PlanStep>> {
+    let base = save_golden_base(save, scripts)?;
+    let hold = save_golden_hold(&base);
+    let action = SaveAction::of(&save.name);
+    let tap = |key: &str, expect_change: bool, hold_ms: u32| PlanStep::Tap {
+        key: key.to_owned(),
+        hold_ms,
+        expect_change,
+    };
+    let mut steps = vec![
+        PlanStep::WaitSettle {
+            timeout_ms: SAVE_GOLDEN_TITLE_SETTLE_TIMEOUT_MS,
+            cycle: false,
+        },
+        // Neither load tap is a sure thing at the first press: each is repeated until a frame changes.
+        tap("z", true, hold),
+        PlanStep::WaitSettle {
+            timeout_ms: SAVE_GOLDEN_SLOTS_SETTLE_TIMEOUT_MS,
+            cycle: true,
+        },
+        tap("z", true, hold),
+        PlanStep::WaitTransition {
+            timeout_ms: SAVE_GOLDEN_TRANSITION_TIMEOUT_MS,
+        },
+    ];
+    for op in save_action_ops(save, action, hold)? {
+        steps.push(match op {
+            Op::Tap(key, hold_ms) => tap(&key, false, hold_ms),
+            Op::Wait(ms) => PlanStep::Wait { ms },
+            other => return Err(format!("an action cannot do {other:?}")),
+        });
+    }
+    steps.push(PlanStep::Checkpoint {
+        name: save.name.clone(),
+        class: action.class(),
+        burst_ms: SAVE_GOLDEN_BURST_MS,
+    });
+    Ok(steps)
+}
+
+/// The plan of `save` as one line of JSON: `{"target", "checkpoint", "steps"}`, the file `golden_capture.py
+/// capture-saves --rust-plan` reads. `target` is the game's alias (`sample`, `mayoroba`), else its folder.
+fn save_golden_plan_json(save: &SaveGolden, scripts: &Path) -> Step<String> {
+    let steps: Vec<String> = save_golden_plan(save, scripts)?
+        .iter()
+        .map(PlanStep::json)
+        .collect();
+    Ok(format!(
+        "{{\"target\":\"{}\",\"checkpoint\":\"{}\",\"steps\":[{}]}}",
+        json_escape(game_alias(&save.folder).unwrap_or(&save.folder)),
+        json_escape(&save.name),
+        steps.join(",")
+    ))
 }
 
 /// The saved game a script starts from (`seed_save`): the files Game.exe is given in its `Save/`.
@@ -3835,6 +4000,25 @@ fn print_plans(options: &Options) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// `--emit-plan`: the native capture plan of every `--target` that is a catalog checkpoint, one JSON line each
+/// (the single source of the plan `golden_capture.py capture-saves --rust-plan` plays).
+fn emit_plans(options: &Options) -> ExitCode {
+    for alias in &options.targets {
+        let plan = find_save_golden(Path::new(TARGETS_DIR), alias).and_then(|found| {
+            let save = found.ok_or_else(|| "not a checkpoint of any catalog".to_owned())?;
+            save_golden_plan_json(&save, Path::new(SCRIPTS_DIR))
+        });
+        match plan {
+            Ok(json) => println!("{json}"),
+            Err(why) => {
+                eprintln!("{alias}: {why}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    ExitCode::SUCCESS
+}
+
 /// `--pictures`: a text picture's codes in order, and the face, size, border and shadow the layout
 /// gave its first glyph of each line.
 fn print_text_picture(host: &EngineHost, text: &wolf_core::text_codes::ExpandedText) {
@@ -4022,6 +4206,9 @@ fn main() -> ExitCode {
     }
     if options.plan_only {
         return print_plans(&options);
+    }
+    if options.emit_plan {
+        return emit_plans(&options);
     }
     let mut outcomes = Vec::new();
     let mut errors = 0;
@@ -4640,6 +4827,173 @@ mod tests {
         let other = save_golden_script(&save("unscripted"), &scripts).unwrap();
         assert_eq!(other.steps[0], Op::Wait(SAVE_GOLDEN_BOOT_MS));
         assert_eq!(other.ups_milli, 60_000);
+    }
+
+    /// The scripts folder of the checkout, which every game's timing keys come from.
+    fn scripts_dir() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(SCRIPTS_DIR)
+    }
+
+    fn catalog_save(folder: &str, name: &str) -> SaveGolden {
+        SaveGolden {
+            name: name.to_owned(),
+            folder: folder.to_owned(),
+            dir: PathBuf::from("x"),
+        }
+    }
+
+    #[test]
+    fn the_native_plan_awaits_the_load_in_the_frames() {
+        let plan =
+            save_golden_plan(&catalog_save("mayoroba", "Map001_static"), &scripts_dir()).unwrap();
+        let json: Vec<String> = plan.iter().map(PlanStep::json).collect();
+        assert_eq!(
+            json,
+            [
+                r#"{"op":"wait_settle","timeout_ms":30000}"#,
+                r#"{"op":"tap","key":"z","hold_ms":100,"expect_change":true}"#,
+                r#"{"op":"wait_settle","timeout_ms":10000,"cycle":true}"#,
+                r#"{"op":"tap","key":"z","hold_ms":100,"expect_change":true}"#,
+                r#"{"op":"wait_transition","phase":"dip_and_rise","timeout_ms":15000}"#,
+                r#"{"op":"checkpoint","name":"Map001_static","class":"static","burst_ms":350}"#,
+            ]
+        );
+        assert_eq!(
+            save_golden_plan_json(&catalog_save("mayoroba", "Map001_static"), &scripts_dir())
+                .unwrap(),
+            format!(
+                r#"{{"target":"mayoroba","checkpoint":"Map001_static","steps":[{}]}}"#,
+                json.join(",")
+            )
+        );
+    }
+
+    #[test]
+    fn the_native_plan_takes_its_hold_from_the_games_own_script() {
+        let scripts = scripts_dir();
+        let hold_of = |folder: &str| {
+            let base = save_golden_base(&catalog_save(folder, "a_static"), &scripts).unwrap();
+            save_golden_hold(&base)
+        };
+        for folder in ["wolf_game", "wolf_game_v3", "mayoroba", "unscripted"] {
+            let plan = save_golden_plan(&catalog_save(folder, "a_static"), &scripts).unwrap();
+            let holds: Vec<u32> = plan
+                .iter()
+                .filter_map(|step| match step {
+                    PlanStep::Tap { hold_ms, .. } => Some(*hold_ms),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(holds, [hold_of(folder); 2], "{folder}");
+        }
+        // A game no script knows runs on the default; the target is then the folder.
+        assert_eq!(hold_of("unscripted"), DEFAULT_TAP_HOLD_MS);
+        let json =
+            save_golden_plan_json(&catalog_save("unscripted", "a_static"), &scripts).unwrap();
+        assert!(json.starts_with(r#"{"target":"unscripted","checkpoint":"a_static""#));
+        assert!(
+            save_golden_plan_json(&catalog_save("wolf_game", "a_static"), &scripts)
+                .unwrap()
+                .starts_with(r#"{"target":"sample","#)
+        );
+    }
+
+    #[test]
+    fn the_native_plan_and_the_replay_press_the_same_keys() {
+        let scripts = scripts_dir();
+        for (folder, name) in [
+            ("mayoroba", "a_static"),
+            ("unscripted", "a_Lady_talk3"),
+            ("wolf_game", "a_menu"),
+        ] {
+            let save = catalog_save(folder, name);
+            let replay = save_golden_script(&save, &scripts).unwrap().steps;
+            let plan = save_golden_plan(&save, &scripts).unwrap();
+            // The taps, in order, with their holds, and the checkpoint's name and class.
+            let replay_taps: Vec<(String, u32)> = replay
+                .iter()
+                .filter_map(|op| match op {
+                    Op::Tap(key, hold) => Some((key.clone(), *hold)),
+                    _ => None,
+                })
+                .collect();
+            let plan_taps: Vec<(String, u32)> = plan
+                .iter()
+                .filter_map(|step| match step {
+                    PlanStep::Tap { key, hold_ms, .. } => Some((key.clone(), *hold_ms)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(plan_taps, replay_taps, "{name}");
+            let Some(Op::Checkpoint(spec)) = replay.last() else {
+                panic!("a checkpoint ends the replay");
+            };
+            assert_eq!(
+                plan.last(),
+                Some(&PlanStep::Checkpoint {
+                    name: spec.name.clone(),
+                    class: spec.class,
+                    burst_ms: SAVE_GOLDEN_BURST_MS
+                }),
+                "{name}"
+            );
+            // After the load, the action's waits are the replay's own: those are the waits the plan keeps.
+            let replay_waits: Vec<u32> = replay[5..]
+                .iter()
+                .filter_map(|op| match op {
+                    Op::Wait(ms) => Some(*ms),
+                    _ => None,
+                })
+                .collect();
+            let plan_waits: Vec<u32> = plan[5..]
+                .iter()
+                .filter_map(|step| match step {
+                    PlanStep::Wait { ms } => Some(*ms),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(plan_waits, replay_waits, "{name}");
+            // Only the three load waits are replaced by waits in the frames.
+            assert_eq!(
+                plan.iter()
+                    .filter(|s| matches!(
+                        s,
+                        PlanStep::WaitSettle { .. } | PlanStep::WaitTransition { .. }
+                    ))
+                    .count(),
+                3
+            );
+        }
+    }
+
+    #[test]
+    fn a_step_plan_needs_the_saved_facing_and_a_talk_plan_waits_after_each_key() {
+        let scripts = scripts_dir();
+        let talk = save_golden_plan(&catalog_save("unscripted", "a_talk2"), &scripts).unwrap();
+        let after_load: Vec<&str> = talk[5..]
+            .iter()
+            .map(|step| match step {
+                PlanStep::Tap { key, .. } if key == "z" => "z",
+                PlanStep::Wait { ms } if *ms == SAVE_GOLDEN_TALK_WAIT_MS => "wait",
+                PlanStep::Checkpoint { class, .. } if *class == SceneClass::Text => "text",
+                _ => "other",
+            })
+            .collect();
+        assert_eq!(after_load, ["z", "wait", "z", "wait", "text"]);
+        // Without its save the hero's facing is unknown: refused, not guessed.
+        assert!(save_golden_plan(&catalog_save("unscripted", "a_step"), &scripts).is_err());
+    }
+
+    #[test]
+    fn emit_plan_is_an_option() {
+        let args = |list: &[&str]| list.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>();
+        let options =
+            parse_options(&args(&["--emit-plan", "--target", "wolf_game/a_static"])).unwrap();
+        assert!(options.emit_plan);
+        assert_eq!(options.targets, ["wolf_game/a_static"]);
+        assert!(!parse_options(&args(&[])).unwrap().emit_plan);
     }
 
     #[test]
