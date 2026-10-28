@@ -3,35 +3,57 @@
 # Builds the release artifacts of a `v*` tag (v0.1.0-alpha, ...) on every
 # platform and attaches them to a draft GitHub release:
 #
-#   easywolf-<tag>-linux-x86_64.tar.gz     wolf-desktop
+#   easywolf-<tag>-linux-x86_64.tar.xz     wolf-desktop
 #   easywolf-<tag>-windows-x86_64.zip      wolf-desktop.exe
 #   easywolf-<tag>-macos-universal.zip     wolf-desktop (x86_64 + arm64)
 #   easywolf-<tag>-web.zip                 the browser client and its PWA shell
 #   easywolf-<tag>-android.apk             the game launcher, no game inside
+#   SHA256SUMS                             checksums of the files above
 #
-# The release stays a draft: review it, then publish it from GitHub.
+# The release stays a draft: review it, then publish it from GitHub. Its notes
+# are written from the Conventional Commit headers since the previous tag
+# (cliff.toml), under RELEASE_NOTES_<tag>.md when the repository has one.
+#
+# Run it by hand (Actions > release > Run workflow) to try the builds without
+# a tag: nothing is published, and run on master it warms the build caches a
+# tag cannot otherwise read.
 name: release
 
 on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
 
 env:
   CARGO_TERM_COLOR: always
-  TAG: ${{ github.ref_name }}
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+  RUSTUP_MAX_RETRIES: 10
+  # Smaller and faster binaries than the default release profile, for the
+  # release builds only (Cargo.toml keeps the quick profile for development).
+  CARGO_PROFILE_RELEASE_LTO: fat
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 1
+  CARGO_PROFILE_RELEASE_STRIP: symbols
+  TAG: ${{ github.ref_type == 'tag' && github.ref_name || format('dev-{0}', github.run_number) }}
 
 jobs:
   linux:
     name: Linux x86_64
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       # rodio links ALSA; the windowing libraries are loaded at run time.
       - name: Install system libraries
         run: |
@@ -41,16 +63,18 @@ jobs:
       - name: Package
         run: |
           name="easywolf-${TAG}-linux-x86_64"
-          mkdir -p "stage/$name"
+          mkdir -p "stage/$name" out
           cp target/release/wolf-desktop README.md "stage/$name/"
-          [ -f LICENSE ] && cp LICENSE "stage/$name/"
-          mkdir -p out
-          tar -C stage -czf "out/$name.tar.gz" "$name"
-      - uses: actions/upload-artifact@v4
+          if [ -f LICENSE ]; then cp LICENSE "stage/$name/"; fi
+          XZ_OPT="-9e -T0" tar -C stage -cJf "out/$name.tar.xz" "$name"
+          ls -l out
+      - uses: actions/upload-artifact@v7
         with:
           name: linux
           path: out/*
           if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
 
   windows:
     name: Windows x86_64
@@ -59,36 +83,43 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - run: cargo build --release -p wolf-desktop --target x86_64-pc-windows-msvc
       - name: Package
         run: |
           name="easywolf-${TAG}-windows-x86_64"
           mkdir -p "stage/$name" out
           cp target/x86_64-pc-windows-msvc/release/wolf-desktop.exe README.md "stage/$name/"
-          [ -f LICENSE ] && cp LICENSE "stage/$name/"
-          (cd stage && 7z a -tzip "../out/$name.zip" "$name")
-      - uses: actions/upload-artifact@v4
+          if [ -f LICENSE ]; then cp LICENSE "stage/$name/"; fi
+          (cd stage && 7z a -tzip -mx=9 -mfb=258 -mpass=15 "../out/$name.zip" "$name")
+          ls -l out
+      - uses: actions/upload-artifact@v7
         with:
           name: windows
           path: out/*
           if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
 
   macos:
     name: macOS universal
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-apple-darwin,aarch64-apple-darwin
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release -p wolf-desktop --target x86_64-apple-darwin
-      - run: cargo build --release -p wolf-desktop --target aarch64-apple-darwin
+        with:
+          cache-on-failure: true
+      # One invocation builds both architectures side by side.
+      - run: cargo build --release -p wolf-desktop --target x86_64-apple-darwin --target aarch64-apple-darwin
       - name: Package
         run: |
           name="easywolf-${TAG}-macos-universal"
@@ -98,36 +129,73 @@ jobs:
             target/aarch64-apple-darwin/release/wolf-desktop
           lipo -info "stage/$name/wolf-desktop"
           cp README.md "stage/$name/"
-          [ -f LICENSE ] && cp LICENSE "stage/$name/"
-          (cd stage && zip -qr "../out/$name.zip" "$name")
-      - uses: actions/upload-artifact@v4
+          if [ -f LICENSE ]; then cp LICENSE "stage/$name/"; fi
+          (cd stage && zip -qr9 "../out/$name.zip" "$name")
+          ls -l out
+      - uses: actions/upload-artifact@v7
         with:
           name: macos
           path: out/*
           if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
 
   web:
     name: Web distribution
     runs-on: ubuntu-24.04
+    env:
+      BINARYEN_VERSION: version_133
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
-      # The CLI must match the wasm-bindgen crate of Cargo.lock.
-      - name: Install wasm-bindgen-cli
+        with:
+          cache-on-failure: true
+      # The CLI must match the wasm-bindgen crate of Cargo.lock. Both tools are
+      # prebuilt releases (checksummed), not compiled on every run.
+      - name: Install wasm-bindgen and wasm-opt
         run: |
           version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')
-          cargo install wasm-bindgen-cli --version "$version" --locked
+          echo "wasm-bindgen $version, binaryen $BINARYEN_VERSION"
+          mkdir -p "$HOME/tools"
+          cd "$RUNNER_TEMP"
+
+          wb="wasm-bindgen-${version}-x86_64-unknown-linux-musl"
+          base="https://github.com/wasm-bindgen/wasm-bindgen/releases/download/${version}"
+          curl -fsSL --retry 5 -O "$base/$wb.tar.gz" -O "$base/$wb.tar.gz.sha256sum"
+          # The checksum file names the file as gh-release/<name>: compare the hash.
+          echo "$(cut -d' ' -f1 "$wb.tar.gz.sha256sum")  $wb.tar.gz" | sha256sum -c -
+          tar -xzf "$wb.tar.gz"
+          cp "$wb/wasm-bindgen" "$HOME/tools/"
+
+          bin="binaryen-${BINARYEN_VERSION}-x86_64-linux"
+          base="https://github.com/WebAssembly/binaryen/releases/download/${BINARYEN_VERSION}"
+          curl -fsSL --retry 5 -O "$base/$bin.tar.gz" -O "$base/$bin.tar.gz.sha256"
+          sha256sum -c "$bin.tar.gz.sha256"
+          tar -xzf "$bin.tar.gz"
+          cp "binaryen-${BINARYEN_VERSION}/bin/wasm-opt" "$HOME/tools/"
+
+          echo "$HOME/tools" >> "$GITHUB_PATH"
       - run: cargo build --release -p wolf-web --target wasm32-unknown-unknown
       - name: Assemble dist/
         run: |
           mkdir -p dist
-          wasm-bindgen --target web --no-typescript --out-dir dist/pkg \
-            target/wasm32-unknown-unknown/release/wolf_web.wasm
-          cd crates/wolf-web
-          cp index.html sw.js manifest.webmanifest icon-192.png icon-512.png ../../dist/
+          wasm-bindgen --target web --no-typescript \
+            --remove-name-section --remove-producers-section \
+            --out-dir dist/pkg target/wasm32-unknown-unknown/release/wolf_web.wasm
+          size_before=$(stat -c %s dist/pkg/wolf_web_bg.wasm)
+          # The features rustc emits for wasm32 by default. Not --all-features:
+          # that turns on experimental encodings browsers reject.
+          wasm-opt -O3 \
+            --enable-bulk-memory --enable-bulk-memory-opt --enable-nontrapping-float-to-int \
+            --enable-sign-ext --enable-mutable-globals --enable-multivalue --enable-reference-types \
+            dist/pkg/wolf_web_bg.wasm -o dist/pkg/wolf_web_bg.opt.wasm
+          mv dist/pkg/wolf_web_bg.opt.wasm dist/pkg/wolf_web_bg.wasm
+          size_after=$(stat -c %s dist/pkg/wolf_web_bg.wasm)
+          echo "wasm: $size_before -> $size_after bytes"
+          cp crates/wolf-web/{index.html,sw.js,manifest.webmanifest,icon-192.png,icon-512.png} dist/
       # Everything the service worker pre-caches must be in the zip.
       - name: Check the PWA shell
         run: |
@@ -138,27 +206,69 @@ jobs:
       - name: Package
         run: |
           mkdir -p out
-          (cd dist && zip -qr "../out/easywolf-${TAG}-web.zip" .)
-      - uses: actions/upload-artifact@v4
+          (cd dist && zip -qr9 "../out/easywolf-${TAG}-web.zip" .)
+          ls -l out
+      - uses: actions/upload-artifact@v7
         with:
           name: web
           path: out/*
           if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
 
   android:
     name: Android APK
     runs-on: ubuntu-24.04
+    env:
+      CARGO_APK_VERSION: 0.10.0
+      # oboe's C++ runtime is linked statically, so the APK needs no
+      # libc++_shared.so (the same flags as tools/package_apk.py).
+      CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS: -C link-arg=-lc++_static -C link-arg=-lc++abi
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
       - uses: Swatinem/rust-cache@v2
-      - run: cargo install cargo-apk --locked
+        with:
+          cache-on-failure: true
+      # rust-cache restores ~/.cargo/bin, so cargo-apk is built once.
+      - name: Install cargo-apk
+        run: |
+          if ! cargo apk --help >/dev/null 2>&1; then
+            cargo install cargo-apk --version "$CARGO_APK_VERSION" --locked
+          fi
+      # cargo-apk refuses to build a release APK without a signing key.
+      # With the ANDROID_KEYSTORE_BASE64 and ANDROID_KEYSTORE_PASSWORD secrets
+      # the APK is signed with that key, so it installs over the previous
+      # release. Without them a throwaway debug key is generated: the APK
+      # installs, but only as a fresh install.
+      - name: Signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          keystore="$RUNNER_TEMP/release.keystore"
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$keystore"
+            password="$KEYSTORE_PASSWORD"
+            echo "::add-mask::$password"
+          else
+            echo "::warning::No Android signing secrets: the APK is signed with a throwaway debug key."
+            password=android
+            keytool -genkeypair -keystore "$keystore" -storepass "$password" -keypass "$password" \
+              -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          echo "CARGO_APK_RELEASE_KEYSTORE=$keystore" >> "$GITHUB_ENV"
+          echo "CARGO_APK_RELEASE_KEYSTORE_PASSWORD=$password" >> "$GITHUB_ENV"
       # The runner image carries the SDK and NDK; cargo-apk finds them here.
       - name: Build the APK
         run: |
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34"
+          sdk="$ANDROID_HOME/platforms/android-34"
+          if [ ! -d "$sdk" ]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34"
+          fi
           export ANDROID_NDK_ROOT="$ANDROID_NDK_LATEST_HOME"
           export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
           # No game is bundled: the APK opens the launcher, which lists the
@@ -169,44 +279,81 @@ jobs:
         run: |
           mkdir -p out
           cp target/release/apk/main.apk "out/easywolf-${TAG}-android.apk"
-      - uses: actions/upload-artifact@v4
+          ls -l out
+      - uses: actions/upload-artifact@v7
         with:
           name: android
           path: out/*
           if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
 
   release:
     name: Draft release
+    if: github.ref_type == 'tag'
     needs: [linux, windows, macos, web, android]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      # The whole history, for the notes: they list the commits since the
+      # previous tag.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v8
         with:
           path: artifacts
           merge-multiple: true
-      - name: List the artifacts
-        run: ls -l artifacts
-      # RELEASE_NOTES_<tag>.md when the repository has one for this tag,
-      # GitHub's generated notes otherwise.
-      - name: Pick the release notes
-        id: notes
+      - name: Checksums
         run: |
-          if [ -f "RELEASE_NOTES_${TAG}.md" ]; then
-            echo "path=RELEASE_NOTES_${TAG}.md" >> "$GITHUB_OUTPUT"
-            echo "generate=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "path=" >> "$GITHUB_OUTPUT"
-            echo "generate=true" >> "$GITHUB_OUTPUT"
-          fi
-      - uses: softprops/action-gh-release@v2
+          cd artifacts
+          sha256sum -- * | tee SHA256SUMS
+      - uses: taiki-e/install-action@v2
         with:
-          draft: true
-          prerelease: ${{ contains(github.ref_name, '-') }}
-          name: EASYWolf ${{ github.ref_name }}
-          body_path: ${{ steps.notes.outputs.path }}
-          generate_release_notes: ${{ steps.notes.outputs.generate == 'true' }}
-          files: artifacts/*
-          fail_on_unmatched_files: true
+          tool: git-cliff
+      - name: Write the release notes
+        run: |
+          previous=$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || true)
+          {
+            if [ -f "RELEASE_NOTES_${TAG}.md" ]; then
+              cat "RELEASE_NOTES_${TAG}.md"
+            else
+              echo "## EASYWolf ${TAG}"
+              echo
+              echo "Plays your own copy of a WOLF RPG game; no game data is included."
+              echo
+              echo "| Platform | Download |"
+              echo "| :--- | :--- |"
+              echo "| Windows x86_64 | \`easywolf-${TAG}-windows-x86_64.zip\` |"
+              echo "| Linux x86_64 | \`easywolf-${TAG}-linux-x86_64.tar.xz\` (needs ALSA) |"
+              echo "| macOS (Intel and Apple silicon) | \`easywolf-${TAG}-macos-universal.zip\` |"
+              echo "| Android arm64 | \`easywolf-${TAG}-android.apk\` |"
+              echo "| Web, installable PWA | \`easywolf-${TAG}-web.zip\` |"
+            fi
+            echo
+            echo "## What's changed"
+            echo
+            changes=$(git-cliff --latest --strip all)
+            if [ -n "$changes" ]; then printf '%s\n' "$changes"; else echo "No notable changes."; fi
+            echo
+            if [ -n "$previous" ]; then
+              echo "**Full changelog:** https://github.com/${GITHUB_REPOSITORY}/compare/${previous}...${TAG}"
+              echo
+            fi
+            echo "Verify a download with \`sha256sum -c SHA256SUMS\`."
+          } > notes.md
+          cat notes.md
+      - name: Create or update the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          flags=()
+          case "$TAG" in *-*) flags+=(--prerelease) ;; esac
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "EASYWolf $TAG" --notes-file notes.md "${flags[@]}"
+            gh release upload "$TAG" artifacts/* --clobber
+          else
+            gh release create "$TAG" artifacts/* --draft --verify-tag \
+              --title "EASYWolf $TAG" --notes-file notes.md "${flags[@]}"
+          fi
