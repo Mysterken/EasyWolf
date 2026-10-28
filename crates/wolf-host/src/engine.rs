@@ -95,6 +95,21 @@ pub struct PendingTransfer {
     pub at: HalfPoint,
 }
 
+/// What follows a hero transfer that command 220 or 174 made, once the hero is
+/// on the other map (or the transfer was skipped).
+#[derive(Debug)]
+enum FollowUp {
+    /// Command 220 loaded a save: its tiles and actors replace the map's, and
+    /// the hero faces `direction` (a numpad digit).
+    LoadedGame {
+        events: Vec<wolf_core::SavedEvent>,
+        tiles: Option<wolf_core::MapTiles>,
+        direction: u8,
+    },
+    /// Command 174: the start map is on screen as a new game's.
+    ReturnToTitle,
+}
+
 /// Picture sizes for command 124: images read from the game's `Data`
 /// folder (once each), text laid out as the renderer draws it.
 struct FileMetrics {
@@ -210,6 +225,8 @@ pub struct EngineHost {
     pub files: Option<Rc<dyn GameFiles>>,
     /// A hero transfer waiting for its map to be fetched.
     pending_transfer: Option<PendingTransfer>,
+    /// What to do once the pending transfer is carried out or given up on.
+    pending_follow_up: Option<FollowUp>,
     /// Plays sound effects and music; silent ([`NullAudio`]) until a host
     /// installs a backend with [`EngineHost::set_audio`].
     pub audio: Box<dyn AudioEngine>,
@@ -352,6 +369,7 @@ impl EngineHost {
             },
             files: loaded.files,
             pending_transfer: None,
+            pending_follow_up: None,
             audio: Box::new(NullAudio),
             mixer: AudioMixer::new(),
             picture_textures: HashMap::new(),
@@ -500,6 +518,9 @@ impl EngineHost {
                 }
             }
             // Command 220 loaded a save: the hero goes where it was saved.
+            // The map is built from its file: the saved tiles, size included,
+            // replace the file's, then the map's actors are
+            // placed: the saved ones are put back.
             Some(InterpreterSignal::GameLoaded {
                 map_id,
                 x,
@@ -507,23 +528,15 @@ impl EngineHost {
                 direction,
                 events,
                 tiles,
-            }) => {
-                match self.transfer(map_id, x, y) {
-                    // The map is built from its file: the saved tiles, size included, replace
-                    // the file's, then the map's actors are placed: put the saved
-                    // ones back.
-                    Ok(()) => {
-                        if let Some(tiles) = tiles {
-                            tiles.apply_to(&mut self.map);
-                        }
-                        self.events.restore_events(&events, &self.map.events);
-                    }
-                    Err(error) => (self.warn)(&format!("loaded position skipped: {error:?}")),
-                }
-                if let Some(facing) = Direction::from_numpad(direction) {
-                    self.player.facing = facing;
-                }
-            }
+            }) => self.transfer_waiting(
+                map_id,
+                HalfPoint::of_tile(x, y),
+                FollowUp::LoadedGame {
+                    events,
+                    tiles,
+                    direction,
+                },
+            ),
             // Command 174: back to the title.
             Some(InterpreterSignal::ReturnToTitle) => self.return_to_title(),
             // Command 175: Game.exe sets its termination flag.
@@ -581,19 +594,67 @@ impl EngineHost {
         let (x, y) = self.start.at;
         match self.start.map_id {
             Some(map_id) if self.events.map_id != map_id => {
-                if let Err(error) = self.transfer(map_id, x, y) {
-                    (self.warn)(&format!("return to title skipped: {error:?}"));
-                }
+                self.transfer_waiting(map_id, HalfPoint::of_tile(x, y), FollowUp::ReturnToTitle);
             }
             _ => {
                 self.player.warp_to(HalfPoint::of_tile(x, y));
                 self.events.reset_actors(&self.map.events);
+                self.finish_return_to_title();
             }
         }
+    }
+
+    /// What a return to the title does once the hero is on the start map.
+    fn finish_return_to_title(&mut self) {
         self.events.map_id = self.start.map_id.unwrap_or(UNKNOWN_MAP_ID);
         self.events.refresh_map_loop();
         self.player.facing = Direction::Down;
         self.update_camera();
+    }
+
+    /// Transfers the hero to `at` on map `map_id` and then does `follow_up`.
+    /// A map in the archive of a streamed game that is not fetched yet is
+    /// waited for ([`Self::pending_transfer`]): the game holds still and the
+    /// follow-up is done when [`Self::resume_pending_transfer`] moves the
+    /// hero, or when the transfer is given up on. A map that cannot be loaded
+    /// is skipped with a warning, the follow-up done all the same.
+    fn transfer_waiting(&mut self, map_id: u32, at: HalfPoint, follow_up: FollowUp) {
+        match self.transfer_to(map_id, at) {
+            Err(TransferError::PendingHydration { .. }) => {
+                self.pending_follow_up = Some(follow_up);
+            }
+            Ok(()) => self.finish_transfer(follow_up, true),
+            Err(error) => {
+                let skipped = match follow_up {
+                    FollowUp::LoadedGame { .. } => "loaded position",
+                    FollowUp::ReturnToTitle => "return to title",
+                };
+                (self.warn)(&format!("{skipped} skipped: {error:?}"));
+                self.finish_transfer(follow_up, false);
+            }
+        }
+    }
+
+    /// Does what follows a transfer that `moved` the hero or did not.
+    fn finish_transfer(&mut self, follow_up: FollowUp, moved: bool) {
+        match follow_up {
+            FollowUp::LoadedGame {
+                events,
+                tiles,
+                direction,
+            } => {
+                if moved {
+                    if let Some(tiles) = tiles {
+                        tiles.apply_to(&mut self.map);
+                    }
+                    self.events.restore_events(&events, &self.map.events);
+                }
+                if let Some(facing) = Direction::from_numpad(direction) {
+                    self.player.facing = facing;
+                }
+            }
+            FollowUp::ReturnToTitle => self.finish_return_to_title(),
+        }
     }
 
     /// Writes the rectangles command 242 overwrote into the map, and
@@ -1079,7 +1140,9 @@ impl EngineHost {
     /// changes.
     ///
     /// A map still being fetched is an error ([`TransferError::PendingHydration`]),
-    /// as a missing one is: only [`Self::transfer_to`] waits for it.
+    /// as a missing one is: [`Self::transfer_to`] waits for it, and so do the
+    /// transfers of command 220 (loading a save) and 174 (back to the title),
+    /// which are made through it.
     pub fn transfer(&mut self, map_id: u32, x: i32, y: i32) -> Result<(), TransferError> {
         self.load_transfer(map_id, HalfPoint::of_tile(x, y))
     }
@@ -1119,11 +1182,13 @@ impl EngineHost {
         match self.load_transfer(pending.target_map_id, pending.at) {
             Ok(()) => {
                 self.pending_transfer = None;
+                self.finish_pending(true);
                 Ok(true)
             }
             Err(TransferError::PendingHydration { .. }) => Ok(false),
             Err(error) => {
                 self.pending_transfer = None;
+                self.finish_pending(false);
                 Err(error)
             }
         }
@@ -1132,7 +1197,16 @@ impl EngineHost {
     /// Drops the pending transfer, as if the map were missing: the game goes
     /// on where it is.
     pub fn cancel_pending_transfer(&mut self) {
-        self.pending_transfer = None;
+        if self.pending_transfer.take().is_some() {
+            self.finish_pending(false);
+        }
+    }
+
+    /// Does what the pending transfer left for after it, if anything.
+    fn finish_pending(&mut self, moved: bool) {
+        if let Some(follow_up) = self.pending_follow_up.take() {
+            self.finish_transfer(follow_up, moved);
+        }
     }
 
     fn load_transfer(&mut self, map_id: u32, at: HalfPoint) -> Result<(), TransferError> {
@@ -2915,5 +2989,100 @@ mod tests {
         assert!(host.event_textures.contains_key("CharaChip/Late.png"));
         // Once it is here nothing waits for it.
         assert!(host.waiting_sheets.is_empty());
+    }
+
+    #[test]
+    fn a_loaded_game_whose_map_is_still_downloading_waits_for_it() {
+        let (mut host, vfs, blank) = streamed_host();
+        host.transfer_waiting(
+            7,
+            HalfPoint::of_tile(3, 4),
+            FollowUp::LoadedGame {
+                events: Vec::new(),
+                tiles: None,
+                direction: 4,
+            },
+        );
+        assert_eq!(
+            host.pending_transfer(),
+            Some(PendingTransfer {
+                target_map_id: 7,
+                at: HalfPoint::of_tile(3, 4)
+            })
+        );
+        // Nothing moved or turned yet, and the game holds still.
+        let facing = host.player.facing;
+        host.step();
+        assert_ne!(host.events.map_id, 7);
+        assert_eq!(host.player.facing, facing);
+        vfs.insert("MapData/Map007.mps", blank);
+        assert_eq!(host.resume_pending_transfer(), Ok(true));
+        assert_eq!(host.events.map_id, 7);
+        assert_eq!(host.player.facing, Direction::Left);
+        assert_eq!(host.pending_transfer(), None);
+    }
+
+    #[test]
+    fn a_loaded_game_given_up_on_still_faces_where_it_was_saved() {
+        let (mut host, _vfs, _blank) = streamed_host();
+        host.transfer_waiting(
+            7,
+            HalfPoint::of_tile(3, 4),
+            FollowUp::LoadedGame {
+                events: Vec::new(),
+                tiles: None,
+                direction: 6,
+            },
+        );
+        host.cancel_pending_transfer();
+        assert_eq!(host.pending_transfer(), None);
+        assert_eq!(host.player.facing, Direction::Right);
+    }
+
+    #[test]
+    fn a_loaded_game_whose_map_the_archive_lacks_is_skipped_at_once() {
+        let (mut host, _vfs, _blank) = streamed_host();
+        let warnings = Rc::new(RefCell::new(Vec::new()));
+        let sink = warnings.clone();
+        host.set_warning_sink(Box::new(move |message| {
+            sink.borrow_mut().push(message.to_owned());
+        }));
+        host.transfer_waiting(
+            40,
+            HalfPoint::of_tile(3, 4),
+            FollowUp::LoadedGame {
+                events: Vec::new(),
+                tiles: None,
+                direction: 8,
+            },
+        );
+        assert_eq!(host.pending_transfer(), None);
+        assert_eq!(
+            *warnings.borrow(),
+            ["loaded position skipped: MapNotFound { map_id: 40 }"]
+        );
+        assert_eq!(host.player.facing, Direction::Up);
+    }
+
+    #[test]
+    fn a_return_to_the_title_waits_for_the_start_map() {
+        let (mut host, vfs, blank) = streamed_host();
+        host.start.map_id = Some(7);
+        host.start.at = (2, 2);
+        host.player.facing = Direction::Left;
+        host.return_to_title();
+        assert_eq!(
+            host.pending_transfer(),
+            Some(PendingTransfer {
+                target_map_id: 7,
+                at: HalfPoint::of_tile(2, 2)
+            })
+        );
+        // The start map is not on screen until it is here.
+        assert_ne!(host.events.map_id, 7);
+        vfs.insert("MapData/Map007.mps", blank);
+        assert_eq!(host.resume_pending_transfer(), Ok(true));
+        assert_eq!(host.events.map_id, 7);
+        assert_eq!(host.player.facing, Direction::Down);
     }
 }
