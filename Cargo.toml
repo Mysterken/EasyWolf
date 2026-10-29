@@ -47,6 +47,24 @@ opt-level = 3
 [profile.dev.package.wolf-host]
 opt-level = 3
 
+# The event VM, variable resolution, string evaluation and collision physics run every frame of
+# a dev-profile `cargo run -p wolf-desktop`; unoptimized they drop frames and lag input. The
+# parsers feed them, and wgpu's validation and presentation run unoptimized in the same loop.
+[profile.dev.package.wolf-core]
+opt-level = 3
+
+[profile.dev.package.wolf-parsers]
+opt-level = 3
+
+[profile.dev.package.wgpu]
+opt-level = 3
+
+[profile.dev.package.wgpu-core]
+opt-level = 3
+
+[profile.dev.package.wgpu-hal]
+opt-level = 3
+
 # PNG encoding (deflate) dominates the map exports; unoptimized it is ~10x slower.
 [profile.dev.package.miniz_oxide]
 opt-level = 3
