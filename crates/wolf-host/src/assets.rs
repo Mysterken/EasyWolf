@@ -514,7 +514,13 @@ fn files_with_extension(data: &dyn GameFiles, dir: &str, ext: &str) -> Vec<Strin
 }
 
 fn decode_image(bytes: &[u8]) -> Option<Texture> {
-    Texture::from_image_bytes(bytes).ok()
+    match Texture::from_image_bytes(bytes) {
+        Ok(texture) => Some(texture),
+        Err(err) => {
+            log::warn!("Failed to decode image texture: {err}");
+            None
+        }
+    }
 }
 
 /// Loads one texture per `(key, candidate paths)` request, in request

@@ -943,6 +943,11 @@ impl Bot {
         if !pictures.is_empty() {
             faults.push(format!("missing pictures {pictures:?}"));
         }
+        let mut sprites: Vec<&String> = self.host.missing_sprites().iter().collect();
+        sprites.sort();
+        if !sprites.is_empty() {
+            faults.push(format!("missing sprites {sprites:?}"));
+        }
         let mut images: Vec<String> = self
             .host
             .missing_images()
@@ -1049,7 +1054,9 @@ impl Bot {
         println!("  * Skipped opcodes: {}", self.host.skipped.len());
         println!(
             "  * Missing assets: {}",
-            self.host.missing_pictures().len() + self.host.missing_images().len()
+            self.host.missing_pictures().len()
+                + self.host.missing_images().len()
+                + self.host.missing_sprites().len()
         );
         println!(
             "  * Route wait hangs: {}",
