@@ -68,10 +68,11 @@ pub const SYSTEM_MESSAGE_SHOWING: u32 = 12;
 /// System variables events cannot write: the editor's `[RO]` entries that
 /// Game.exe's setter has no case for (variable 20 "Choice Cursor
 /// Position" maps to a case that only returns). Its switch covers
-/// `0..=150` and drops everything above, so 155..=160 are read-only too.
-pub const READ_ONLY_SYSTEM: [u32; 26] = [
-    20, 24, 31, 32, 39, 43, 44, 45, 46, 47, 108, 111, 112, 114, 115, 116, 117, 118, 119, 143, 155,
-    156, 157, 158, 159, 160,
+/// `0..=150` and drops everything above, so 155..=160 are read-only too. Variable 84 ([`SYSTEM_TILE_SIZE_MODE`]) is a getter of the
+/// tile size, so a save load must not bring back another mode.
+pub const READ_ONLY_SYSTEM: [u32; 27] = [
+    20, 24, 31, 32, 39, 43, 44, 45, 46, 47, 84, 108, 111, 112, 114, 115, 116, 117, 118, 119, 143,
+    155, 156, 157, 158, 159, 160,
 ];
 
 /// True if events cannot write system variable `n`.
@@ -767,6 +768,11 @@ mod tests {
         map_id: 1,
         event_id: 0,
     };
+
+    #[test]
+    fn tile_size_mode_is_read_only() {
+        assert!(is_read_only_system(SYSTEM_TILE_SIZE_MODE));
+    }
 
     fn game_dat(settings: Vec<u8>, words: Vec<u16>) -> WolfGameDat {
         WolfGameDat {
