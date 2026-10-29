@@ -73,26 +73,31 @@ const FONT_EXTENSIONS: [&str; 3] = ["ttf", "otf", "ttc"];
 /// separated, no leading `/`; see [`normalize_path`]). A `BasicData/Game.dat`
 /// at any depth names it by the folder around `BasicData`; failing that a
 /// `Data.wolf` names it by its own folder; failing that the root is the
-/// container's. Names are compared ignoring ASCII case. Of several
-/// candidates the shallowest wins (an editor's `AutoBackup` copy is deeper),
-/// then a folder named `Data`, then the first in sorted order.
+/// container's. Names are compared ignoring ASCII case, so wrapper folders
+/// of any depth (`Release/Bundle/MyGame/Data/...`) are stripped. Of several
+/// candidates the one beside a `Game.exe` wins (see [`rank`]), then the
+/// shallowest (an editor's `AutoBackup` copy is deeper), then a folder named
+/// `Data`, then the first in sorted order.
 pub fn find_data_root<'a>(paths: impl IntoIterator<Item = &'a str>) -> DataRoot {
-    let mut loose: Option<&str> = None;
-    let mut archive: Option<&str> = None;
+    let mut loose: Vec<&str> = Vec::new();
+    let mut archive: Vec<&str> = Vec::new();
+    // The folders holding a `Game.exe`.
+    let mut executables: Vec<&str> = Vec::new();
     for path in paths {
-        let slot = if let Some(prefix) = prefix_before(path, GAME_DAT) {
-            (&mut loose, prefix)
+        if let Some(prefix) = prefix_before(path, GAME_DAT) {
+            loose.push(prefix);
         } else if let Some(prefix) = prefix_before(path, DATA_ARCHIVE) {
-            (&mut archive, prefix)
-        } else {
-            continue;
-        };
-        let (best, prefix) = slot;
-        if best.is_none_or(|best| rank(prefix) < rank(best)) {
-            *best = Some(prefix);
+            archive.push(prefix);
+        } else if file_name(path).eq_ignore_ascii_case(GAME_EXE) {
+            executables.push(dir_of(path));
         }
     }
-    match (loose, archive) {
+    let best = |candidates: Vec<&'a str>| {
+        candidates
+            .into_iter()
+            .min_by_key(|prefix| rank(prefix, &executables))
+    };
+    match (best(loose), best(archive)) {
         (Some(prefix), _) => DataRoot {
             prefix: prefix.to_owned(),
             kind: RootKind::Loose,
@@ -117,16 +122,26 @@ fn prefix_before<'a>(path: &'a str, name: &str) -> Option<&'a str> {
         .then_some(prefix)
 }
 
-/// Orders the candidate folders: the shallowest first, then one named
-/// `Data` (where `Game.exe` looks; an editor ships `Data-empty` beside it),
-/// then by path.
-fn rank(prefix: &str) -> (usize, bool, &str) {
+/// Orders the candidate folders `prefix`: the one with a `Game.exe` beside
+/// it first (in its parent, as for `Game/Data/`, or in the folder itself, as
+/// for the folder holding `Data.wolf`; `executables` are the folders holding
+/// one), then the shallowest, then one named `Data` (where `Game.exe` looks;
+/// an editor ships `Data-empty` beside it), then by path.
+fn rank<'a>(prefix: &'a str, executables: &[&str]) -> (bool, usize, bool, &'a str) {
+    let beside_executable = executables.iter().any(|dir| {
+        dir.eq_ignore_ascii_case(prefix) || dir.eq_ignore_ascii_case(parent_dir(prefix))
+    });
     let named_data = prefix
         .trim_end_matches('/')
         .rsplit('/')
         .next()
         .is_some_and(|folder| folder.eq_ignore_ascii_case("Data"));
-    (prefix.matches('/').count(), !named_data, prefix)
+    (
+        !beside_executable,
+        prefix.matches('/').count(),
+        !named_data,
+        prefix,
+    )
 }
 
 /// `path` without the folder `prefix`, ignoring ASCII case.
@@ -849,7 +864,7 @@ fn slugify(name: &str) -> String {
 }
 
 /// The deepest folder below the one searched that [`locate_game_dir`] looks in.
-pub const MAX_SEARCH_DEPTH: usize = 4;
+pub const MAX_SEARCH_DEPTH: usize = 8;
 
 /// Where a game is on a disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1092,6 +1107,119 @@ mod tests {
             ])
             .prefix,
             "Editor/Data/"
+        );
+    }
+
+    #[test]
+    fn wrapper_folders_of_any_depth_are_stripped() {
+        let cases = [
+            ("A/B/Data/BasicData/Game.dat", "A/B/Data/", RootKind::Loose),
+            (
+                "A/B/C/Data/BasicData/Game.dat",
+                "A/B/C/Data/",
+                RootKind::Loose,
+            ),
+            ("A/B/Game/Data.wolf", "A/B/Game/", RootKind::Archive),
+            (
+                "Release/Bundle/MyGame/Data.wolf",
+                "Release/Bundle/MyGame/",
+                RootKind::Archive,
+            ),
+            (
+                "mygame/DATA/basicdata/game.dat",
+                "mygame/DATA/",
+                RootKind::Loose,
+            ),
+            (
+                "1/2/3/4/5/6/7/8/Data/BasicData/Game.dat",
+                "1/2/3/4/5/6/7/8/Data/",
+                RootKind::Loose,
+            ),
+        ];
+        for (marker, prefix, kind) in cases {
+            // Beside other files of the game, as in a real archive.
+            let beside = format!("{}Game.exe", parent_dir(prefix));
+            let paths = [beside.as_str(), marker, "Z/readme.txt"];
+            assert_eq!(
+                root_of(&paths),
+                DataRoot {
+                    prefix: prefix.to_owned(),
+                    kind
+                },
+                "{marker}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_folder_beside_game_exe_wins_over_a_shallower_stray_copy() {
+        // A stray copy one folder down is shallower than the game's own
+        // `Data`, but the game is the one `Game.exe` sits beside.
+        assert_eq!(
+            root_of(&[
+                "Backup/BasicData/Game.dat",
+                "Game/Game.exe",
+                "Game/Data/BasicData/Game.dat",
+            ])
+            .prefix,
+            "Game/Data/"
+        );
+        assert_eq!(
+            root_of(&["Other/Data.wolf", "A/B/Game/game.EXE", "A/B/Game/Data.wolf"]).prefix,
+            "A/B/Game/"
+        );
+        // An executable inside the data folder's own parent or the root.
+        assert_eq!(
+            root_of(&["x/BasicData/Game.dat", "Game.exe", "BasicData/Game.dat"]).prefix,
+            ""
+        );
+        // Without an executable the shallowest still wins, an editor's
+        // `AutoBackup` copy being deeper.
+        assert_eq!(
+            root_of(&[
+                "G/Data/AutoBackup1/BasicData/Game.dat",
+                "G/Data/BasicData/Game.dat",
+            ])
+            .prefix,
+            "G/Data/"
+        );
+        // With one, an `Editor.exe` is not a `Game.exe`.
+        assert_eq!(
+            root_of(&[
+                "b/Editor.exe",
+                "b/BasicData/Game.dat",
+                "a/BasicData/Game.dat"
+            ])
+            .prefix,
+            "a/"
+        );
+    }
+
+    #[test]
+    fn a_game_zipped_under_wrapper_folders_loads() {
+        for (marker, layout) in [
+            ("A/B/Data/BasicData/Game.dat", "A/B/Data/"),
+            ("A/B/C/Game/Data/BasicData/Game.dat", "A/B/C/Game/Data/"),
+        ] {
+            let map = format!("{layout}MapData/Map001.mps");
+            let bytes = deflated(&[("A/readme.txt", b"hi"), (marker, &[1, 2, 3]), (&map, &[4])]);
+            let loaded = load_zip(&bytes).unwrap();
+            assert_eq!(loaded.files.read("BasicData/Game.dat"), Some(vec![1, 2, 3]));
+            assert_eq!(loaded.files.read("MapData/Map001.mps"), Some(vec![4]));
+            assert_eq!(
+                files_of(&loaded),
+                ["BasicData", "MapData"].map(String::from)
+            );
+        }
+        let bytes = deflated(&[
+            ("Release/Bundle/MyGame/Game.exe", b"MZ"),
+            ("Release/Bundle/MyGame/Data.wolf", b"wolf"),
+            ("Release/Bundle/MyGame/SE.wolf", b"se"),
+        ]);
+        let loaded = load_zip(&bytes).unwrap();
+        assert_eq!(
+            files_of(&loaded),
+            ["Data.wolf", "SE.wolf"].map(String::from)
         );
     }
 
@@ -1486,10 +1614,21 @@ mod tests {
             temp.0.join("g/DATA")
         );
         // Too deep: more than MAX_SEARCH_DEPTH folders down.
-        temp.write("deep/1/2/3/4/5/BasicData/Game.dat", b"x");
+        temp.write("deep/1/2/3/4/5/6/7/8/9/BasicData/Game.dat", b"x");
         assert_eq!(locate_game_dir(&temp.0.join("deep")), None);
-        temp.write("ok/1/2/3/4/BasicData/Game.dat", b"x");
+        temp.write("ok/1/2/3/4/5/6/7/8/BasicData/Game.dat", b"x");
         assert!(locate_game_dir(&temp.0.join("ok")).is_some());
+        // A release folder wrapped in a few more folders is found.
+        temp.write("wrapped/Release/Bundle/MyGame/Game.exe", b"x");
+        temp.write("wrapped/Release/Bundle/MyGame/Data.wolf", b"x");
+        let wrapped = locate_game_dir(&temp.0.join("wrapped")).unwrap();
+        assert_eq!(
+            (wrapped.data_dir, wrapped.kind),
+            (
+                temp.0.join("wrapped/Release/Bundle/MyGame"),
+                RootKind::Archive
+            )
+        );
     }
 
     #[test]
