@@ -1887,6 +1887,7 @@ impl EventInterpreter {
                                 .system_string(SYSTEM_STRING_PLAYING_BGM)
                                 .to_owned(),
                             bgm_levels: None,
+                            screen_tone: None,
                             bank_capacities: databases.bank_capacities(),
                         };
                         saves.save(slot, &path, &data);
@@ -1916,7 +1917,15 @@ impl EventInterpreter {
                         let music = load_music(&data, databases);
                         let number = data.bgm_number;
                         loaded_save.clone_from(&data.native_base);
-                        restore_save(data, variables, common_selves, party, databases, pictures);
+                        restore_save(
+                            data,
+                            variables,
+                            common_selves,
+                            party,
+                            databases,
+                            pictures,
+                            screen_tone,
+                        );
                         let (number, file) = match &music {
                             BgmChange::Play { file, .. } => (number, file.clone()),
                             BgmChange::Stop { .. } => (None, String::new()),
@@ -3007,10 +3016,15 @@ fn apply_variable_operation(
     let Some((&[dest, a, b, flags], extra)) = command.int_args.split_first_chunk::<4>() else {
         return false;
     };
-    let count = match (flags & VARIABLE_RANGE_FLAG != 0, extra) {
-        (false, []) => 0,
-        (true, &[n]) if (0..MAX_VARIABLE_RANGE).contains(&n) => n,
-        _ => return false,
+    // The editor pads the arguments with trailing zeroes; Game.exe reads the
+    // count only when the range flag is set, and ignores the rest.
+    let count = if flags & VARIABLE_RANGE_FLAG != 0 {
+        match extra.first().copied() {
+            Some(n) if (0..MAX_VARIABLE_RANGE).contains(&n) => n,
+            _ => return false,
+        }
+    } else {
+        0
     };
     if flags & !(0xFF00 | VARIABLE_RANGE_FLAG | KNOWN) != 0 || dest == OTHER_EVENT_SELF_DEST {
         return false;
@@ -3913,6 +3927,7 @@ fn restore_save(
     party: &mut Party,
     databases: &mut Databases,
     pictures: &mut Pictures,
+    screen_tone: &mut ScreenTone,
 ) {
     if let Some(cdb) = &data.cdb {
         databases.restore_variable(cdb).ok();
@@ -3920,6 +3935,11 @@ fn restore_save(
     // A save without a picture table (a tail that does not decode) still
     // drops the pictures shown before the load, the title's and the menu's.
     pictures.replace(data.pictures.iter().flatten().cloned());
+    // A save without a tone (an engine save, a layout not decoded) keeps the
+    // one showing.
+    if let Some(tone) = data.screen_tone {
+        *screen_tone = tone;
+    }
     let mut loaded = data.variables;
     for (&n, &value) in &vars.system {
         if is_read_only_system(n) {
@@ -5257,6 +5277,17 @@ mod tests {
         assert_eq!(v(13), 77);
         assert_eq!(v(14), 41);
         assert_eq!((v(15), v(16)), (0, 0));
+    }
+
+    #[test]
+    fn trailing_padding_after_the_flags_is_ignored() {
+        // The editor pads the arguments with zeroes up to seven; the count is
+        // read only under the range flag.
+        let world = run_to_end(
+            &[command(121, &[2_000_000, 42, 0, 0, 0, 0, 0])],
+            EventWorld::default(),
+        );
+        assert_eq!(world.variables.get_int(SCOPE, 2_000_000), 42);
     }
 
     #[test]
@@ -9719,8 +9750,37 @@ mod tests {
             &mut Party::default(),
             &mut Databases::new(None, None, None),
             &mut pictures,
+            &mut ScreenTone::default(),
         );
         assert!(pictures.is_empty());
+    }
+
+    #[test]
+    fn a_load_restores_the_saved_screen_tone_and_keeps_the_shown_one_without() {
+        let mut tone = ScreenTone::default();
+        tone.change([50, 50, 80], 0);
+        tone.tick();
+        tone.tick();
+        let mut shown = ScreenTone::default();
+        let restore = |data: SaveData, shown: &mut ScreenTone| {
+            restore_save(
+                data,
+                &mut VariableStore::new(),
+                &mut CommonSelves::default(),
+                &mut Party::default(),
+                &mut Databases::new(None, None, None),
+                &mut Pictures::new(),
+                shown,
+            );
+        };
+        let saved = SaveData {
+            screen_tone: Some(tone),
+            ..SaveData::default()
+        };
+        restore(saved, &mut shown);
+        assert_eq!(shown.offsets(), [-127, -127, -51]);
+        restore(SaveData::default(), &mut shown);
+        assert_eq!(shown, tone);
     }
 
     /// `S[5] = name`, as CE 131 keeps the file name in `C[5]`.

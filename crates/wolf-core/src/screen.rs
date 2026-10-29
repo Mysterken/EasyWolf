@@ -52,6 +52,51 @@ pub struct ScreenTone {
 }
 
 impl ScreenTone {
+    /// The 16 fields as the save stream keeps them: 32 bytes of little-endian
+    /// 16-bit words, in declaration order.
+    pub fn to_raw(&self) -> [u8; 32] {
+        let mut out = [0u8; 32];
+        let words = [
+            self.current[0],
+            self.current[1],
+            self.current[2],
+            self.target[0],
+            self.target[1],
+            self.target[2],
+            self.start[0],
+            self.start[1],
+            self.start[2],
+            self.remaining,
+            self.total,
+            self.flash_color[0],
+            self.flash_color[1],
+            self.flash_color[2],
+            self.flash_remaining,
+            self.flash_total,
+        ];
+        for (i, word) in words.iter().enumerate() {
+            out[i * 2..i * 2 + 2].copy_from_slice(&word.to_le_bytes());
+        }
+        out
+    }
+
+    /// The tone `bytes` hold ([`Self::to_raw`]'s layout); `None` when fewer
+    /// than 32 bytes are given.
+    pub fn from_raw(bytes: &[u8]) -> Option<Self> {
+        let bytes = bytes.get(..32)?;
+        let word = |i: usize| i16::from_le_bytes([bytes[i * 2], bytes[i * 2 + 1]]);
+        Some(Self {
+            current: [word(0), word(1), word(2)],
+            target: [word(3), word(4), word(5)],
+            start: [word(6), word(7), word(8)],
+            remaining: word(9),
+            total: word(10),
+            flash_color: [word(11), word(12), word(13)],
+            flash_remaining: word(14),
+            flash_total: word(15),
+        })
+    }
+
     /// The offsets drawn this frame: red, green, blue.
     pub fn offsets(&self) -> [i32; 3] {
         self.current.map(i32::from)
@@ -694,6 +739,23 @@ mod tests {
                 scroll.offset()
             })
             .collect()
+    }
+
+    #[test]
+    fn a_tone_round_trips_through_its_raw_bytes() {
+        let mut tone = ScreenTone::default();
+        tone.change([50, 50, 80], 9);
+        tone.tick();
+        tone.flash([100, 0, 50], 4);
+        let raw = tone.to_raw();
+        assert_eq!(ScreenTone::from_raw(&raw), Some(tone));
+        assert_eq!(ScreenTone::from_raw(&raw[..31]), None);
+        // Red 50 % is offset -127, little-endian.
+        let mut shown = ScreenTone::default();
+        shown.change([50, 50, 80], 0);
+        shown.tick();
+        shown.tick();
+        assert_eq!(shown.to_raw()[..6], [0x81, 0xFF, 0x81, 0xFF, 0xCD, 0xFF]);
     }
 
     #[test]
