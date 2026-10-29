@@ -4321,7 +4321,7 @@ const EFFECT_TARGET_CHARACTER: i32 = 1;
 const FOLLOWERS: std::ops::RangeInclusive<i32> = -7..=-3;
 
 /// What a command 290 does to a character.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum CharacterCommand {
     Effect(CharacterEffect),
     Change(CharacterChange),
@@ -4349,9 +4349,10 @@ enum CharacterCommand {
 /// - `7..=16` a [`CharacterChange`] from `p1` (and `p2`). Sample Game CE 39
 ///   "■Switch Pixel Movement": `[113, 0, -2, 0, C17, C18, 0]` (pixel
 ///   movement), `[129, 0, -3, 0, 1, 0, 0]` (walking pose on a follower),
-///   `[193, 0, -2, 0, 1, 0, 0]` (fixed direction).
-///
-/// Not decoded: types 4..=6, 17..=19 and 50..=52.
+///   `[193, 0, -2, 0, 1, 0, 0]` (fixed direction);
+/// - `50` the character sheet, `str_args[0]` with its value codes expanded. a Wolf game map 8 event 8: `[801, 0, -2, 0, 0, 0, 0]`;
+/// - every other type is accepted and changes nothing: 4..=6, 17..=49,
+///   51, 52 (not modelled) and past 52 (`cmp $0x34; ja).
 fn character_effect_command(
     command: &EventCommand,
     scope: &Scope<'_>,
@@ -4414,7 +4415,12 @@ fn character_effect_command(
         }
         15 => CharacterCommand::Change(CharacterChange::MoveSpeed(level(4)?)),
         16 => CharacterCommand::Change(CharacterChange::MoveFrequency(level(4)?)),
-        _ => return None,
+        50 => {
+            let raw = command.str_args.first().map_or("", |s| s.as_str());
+            let name = expand_values(raw, |name, arg| scope.value(name, arg));
+            CharacterCommand::Change(CharacterChange::Graphic(name))
+        }
+        _ => CharacterCommand::Change(CharacterChange::NoOp),
     };
     if FOLLOWERS.contains(&character) {
         return Some(None);
@@ -4733,12 +4739,21 @@ fn info_value(
             match field {
                 system_field::MAP_ID => i32::try_from(map.map_id).ok(),
                 system_field::PLAYING_BGM => Some(sources.playing_bgm.unwrap_or(-1)),
+                // No sound is played in the engine's headless runs, nor is a
+                // position or length known (leaves 0 when nothing
+                // plays).
+                system_field::PLAYING_BGS => Some(-1),
+                system_field::BGM_POSITION
+                | system_field::BGS_POSITION
+                | system_field::BGM_LENGTH
+                | system_field::BGS_LENGTH => Some(0),
                 system_field::THIS_EVENT => or_none(sources.this_event),
                 system_field::MAP_WIDTH => Some(map.size.0),
                 system_field::MAP_HEIGHT => Some(map.size.1),
                 system_field::THIS_COMMON_EVENT => or_none(sources.common_event),
-                _ if !(0..=system_field::LAST).contains(&field) => Some(0),
-                _ => None,
+                // The other cases of the table (0..=35) and the
+                // fields past it read 0.
+                _ => Some(0),
             }
         }
         (2, &[raw_x, raw_y, ..]) => {
@@ -4793,12 +4808,15 @@ fn info_value(
 mod system_field {
     pub const MAP_ID: i32 = 0;
     pub const PLAYING_BGM: i32 = 1;
+    pub const PLAYING_BGS: i32 = 2;
+    pub const BGM_POSITION: i32 = 3;
+    pub const BGS_POSITION: i32 = 4;
+    pub const BGM_LENGTH: i32 = 5;
+    pub const BGS_LENGTH: i32 = 6;
     pub const THIS_EVENT: i32 = 14;
     pub const MAP_WIDTH: i32 = 15;
     pub const MAP_HEIGHT: i32 = 16;
     pub const THIS_COMMON_EVENT: i32 = 17;
-    /// The last case of.
-    pub const LAST: i32 = 35;
 }
 
 /// Command 130's arguments: target, x, y, map ID, flags. Checked on the
@@ -7100,7 +7118,7 @@ mod tests {
         let changes: Vec<_> = world
             .character_changes
             .iter()
-            .map(|request| (request.target, request.change))
+            .map(|request| (request.target, request.change.clone()))
             .collect();
         assert_eq!(
             changes,
@@ -7124,7 +7142,7 @@ mod tests {
         let changes: Vec<_> = world
             .character_changes
             .iter()
-            .map(|request| (request.target, request.change))
+            .map(|request| (request.target, request.change.clone()))
             .collect();
         assert_eq!(
             changes,
@@ -7181,7 +7199,7 @@ mod tests {
         let changes: Vec<_> = world
             .character_changes
             .iter()
-            .map(|request| (request.target, request.change))
+            .map(|request| (request.target, request.change.clone()))
             .collect();
         assert_eq!(
             changes,
@@ -8771,15 +8789,27 @@ mod tests {
                 read(3, 16),
                 read(4, 17),
                 read(5, 36),
-                // Playing BGS Number: not kept.
+                // Playing BGS Number: -1 when none plays.
                 read(6, 2),
                 // Sources 0 and 5..15 write nothing.
                 command(124, &[2_000_007, 0x5000, 0]),
             ],
             8,
         );
-        assert_eq!(values, [3, 7, 20, 15, -1, 0, 0, 0]);
-        assert_eq!(skipped, [6]);
+        assert_eq!(values, [3, 7, 20, 15, -1, 0, -1, 0]);
+        assert_eq!(skipped, []);
+    }
+
+    #[test]
+    fn info_reads_audio_positions_and_untraced_fields_as_zero() {
+        // Map 120's CE 392 reads the BGM position (field 3); the BGS
+        // position and the lengths, and the table's other cases, read 0.
+        let read = |i: i32, field| command(124, &[2_000_000 + i, 0x3000, field]);
+        let fields = [3, 4, 5, 6, 8, 35];
+        let commands: Vec<_> = (0..).zip(fields).map(|(i, field)| read(i, field)).collect();
+        let (values, skipped) = read_info(&commands, 6);
+        assert_eq!(values, [0; 6]);
+        assert_eq!(skipped, []);
     }
 
     #[test]
@@ -8952,7 +8982,7 @@ mod tests {
             command(290, &[16, 0, 22, 21, 200, -100, -100]),
             // A checkpoint does nothing.
             command(99, &[0]),
-            // Character effect type 4 is not decoded.
+            // Character effect type 4 changes nothing.
             command(290, &[65, 0, -2, 0, 4, 4, 0]),
             // The map's zoom: 200 % around V[66], 120, at once; a zoom
             // below 1 % is 1 %. Map type 1 does not exist.
@@ -8977,7 +9007,7 @@ mod tests {
             .iter()
             .map(|c| (c.opcode, c.index))
             .collect();
-        assert_eq!(skipped, [(290, 3), (290, 6)]);
+        assert_eq!(skipped, [(290, 6)]);
     }
 
     #[test]
@@ -9242,6 +9272,54 @@ mod tests {
     }
 
     #[test]
+    fn character_graphic_expands_its_name_and_other_types_are_accepted() {
+        // a Wolf game map 8 event 8: `[801, 0, -2, 0, 0, 0, 0]`, type 50 with
+        // the sheet in `str_args`.
+        let mut world = EventWorld::default();
+        world.variables.globals.insert(5, 3);
+        let graphic = |name: &str, target| EventCommand {
+            str_args: vec![WolfString::new(name)],
+            ..command(290, &[801, 0, target, 0, 0, 0, 0])
+        };
+        let commands = [
+            graphic("CharaChip/Mask.png", -2),
+            graphic("CharaChip/Npc\\v[5].png", 4),
+            graphic("", -1),
+            // Types 4, 6, 17, 49, 51, 52 and 53: accepted, nothing changes.
+            command(290, &[0x41, 0, -2, 0, 0, 0, 0]),
+            command(290, &[0x61, 0, -2, 0, 0, 0, 0]),
+            command(290, &[0x111, 0, -2, 0, 0, 0, 0]),
+            command(290, &[0x311, 0, -2, 0, 0, 0, 0]),
+            command(290, &[0x331, 0, -2, 0, 0, 0, 0]),
+            command(290, &[0x341, 0, -2, 0, 0, 0, 0]),
+            command(290, &[0x351, 0, -2, 0, 0, 0, 0]),
+        ];
+        assert_eq!(skipped_running(&mut world, &commands), []);
+        let changes: Vec<_> = world
+            .character_changes
+            .iter()
+            .map(|request| (request.target, request.change.clone()))
+            .collect();
+        let no_op = |_| (RouteTarget::Hero, CharacterChange::NoOp);
+        let mut expected = vec![
+            (
+                RouteTarget::Hero,
+                CharacterChange::Graphic("CharaChip/Mask.png".to_owned()),
+            ),
+            (
+                RouteTarget::Event(4),
+                CharacterChange::Graphic("CharaChip/Npc3.png".to_owned()),
+            ),
+            (
+                RouteTarget::Event(SCOPE.event_id),
+                CharacterChange::Graphic(String::new()),
+            ),
+        ];
+        expected.extend((0..7).map(no_op));
+        assert_eq!(changes, expected);
+    }
+
+    #[test]
     fn character_changes_read_their_arguments_as_game_exe_does() {
         use CharacterChange::{Facing, MoveFrequency, MoveSpeed, Option, PixelMove, WalkingPose};
         let mut world = EventWorld::default();
@@ -9271,7 +9349,7 @@ mod tests {
         let changes: Vec<_> = world
             .character_changes
             .iter()
-            .map(|request| (request.target, request.change))
+            .map(|request| (request.target, request.change.clone()))
             .collect();
         assert_eq!(
             changes,
@@ -9393,10 +9471,10 @@ mod tests {
             // interval 0 = off) on the hero; the colour from V[4] too.
             command(290, &[33, 5, -2, 0, -40, -40, -35]),
             command(290, &[49, 0, -2, 0, -30, -30, 2_000_004]),
-            // Type 4 is not decoded.
+            // Type 4 is accepted and changes nothing.
             command(290, &[65, 5, -2, 0, 4, 4, 0]),
         ];
-        assert_eq!(skipped_running(&mut world, &commands), [(290, 8)]);
+        assert_eq!(skipped_running(&mut world, &commands), []);
         let this = RouteTarget::Event(SCOPE.event_id);
         assert_eq!(
             world.character_effects,
