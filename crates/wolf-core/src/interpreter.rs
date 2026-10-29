@@ -1887,7 +1887,7 @@ impl EventInterpreter {
                                 .system_string(SYSTEM_STRING_PLAYING_BGM)
                                 .to_owned(),
                             bgm_levels: None,
-                            screen_tone: None,
+                            screen_tone: Some(*screen_tone),
                             bank_capacities: databases.bank_capacities(),
                         };
                         saves.save(slot, &path, &data);
@@ -2826,9 +2826,6 @@ const VARIABLE_CLAMP_LIMIT: i32 = 999_999;
 /// Smallest variable reference; an indirect read of anything lower is an
 /// error in Game.exe.
 const FIRST_REFERENCE: i32 = 1_000_000;
-/// `dest` of the "other event's self variable `X[Y][Z]`" form, taken from
-/// extra arguments (not decoded).
-const OTHER_EVENT_SELF_DEST: i32 = 1_100_000_000;
 
 /// `value` saturated to `±VARIABLE_LIMIT`.
 fn saturate(value: i64) -> i32 {
@@ -3026,7 +3023,7 @@ fn apply_variable_operation(
     } else {
         0
     };
-    if flags & !(0xFF00 | VARIABLE_RANGE_FLAG | KNOWN) != 0 || dest == OTHER_EVENT_SELF_DEST {
+    if flags & !(0xFF00 | VARIABLE_RANGE_FLAG | KNOWN) != 0 {
         return false;
     }
     let has = |flag: i32| flags & flag != 0;
@@ -7705,6 +7702,26 @@ mod tests {
         expected.databases.variable.as_mut().unwrap().types[0].data[1].int_values[0] = 9;
         expected.databases.user.as_mut().unwrap().types[1].data[1].int_values[0] = 20;
         assert_eq!(world.databases, expected.databases, "nothing else changed");
+    }
+
+    #[test]
+    fn the_first_variable_database_cell_is_a_destination() {
+        use crate::database::DbCell::Int;
+        let world = run_to_end(&[command(121, &[1_100_000_000, 100, 0, 0])], db_world());
+        let cell = crate::database::DbAddress {
+            type_name: None,
+            type_index: 0,
+            data_name: None,
+            data_index: 0,
+            field_name: None,
+            field_index: 0,
+        };
+        assert_eq!(
+            world
+                .databases
+                .get(crate::database::DbKind::Variable, &cell),
+            Some(Int(100))
+        );
     }
 
     #[test]
