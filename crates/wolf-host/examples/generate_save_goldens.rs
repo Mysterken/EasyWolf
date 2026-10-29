@@ -8,7 +8,7 @@
 //!
 //! ```text
 //! generate_save_goldens TARGET [--data DIR] [--out-dir DIR] [--types static,talk,step]
-//!     [--max-per-map N] [--map ID] [--dry-run] [--force]
+//!     [--max-per-map N] [--map ID] [--transfer-vars MAP,X,Y] [--dry-run] [--force]
 //! ```
 //!
 //! `TARGET` is a reference game (`sample`, `mf`, `v3`, `v300_utf8`), a folder of `.targets/`, or the
@@ -26,6 +26,15 @@
 //! - A tile is free, and an event solid, by what the engine says of the event page that is shown on
 //!   a fresh game (`EventRunner::solid_event_tiles`, `shown_page_index`), not of page 0; a hero
 //!   never stands on the tile of a shown event (a touch event would fire on the load's first step).
+//! - A checkpoint's tile is chosen among the tiles the hero can walk to from the shown events (the
+//!   largest walkable part that holds one, `Scene::reachable`), not among all the free tiles: the
+//!   margins and voids of a picture-drawn map keep a passable collision. A map without events is
+//!   scanned from its centre.
+//! - A game whose load flow ends in an event that transfers the hero to the coordinates held in
+//!   variables (a Wolf game's map 190 autorun, command 130 with V162 as the map and V163, V164 as the
+//!   tile) is given those variables: `--transfer-vars MAP,X,Y` names them (variable numbers), and
+//!   `LOAD_TRANSFER_VARS` has the reference games'. Each checkpoint sets them to its own map and
+//!   tile before it is saved, or Game.exe's load would send the hero to wherever they were left.
 //! - A counter in front of an event is crossed from every side, not only from above: the action key
 //!   looks past a counter in the facing direction (`mark_action_events`).
 //! - The system variables of the system block (message window, key repeat) are not written: they
@@ -71,6 +80,10 @@ const TARGETS: [(&str, &str); 5] = [
     ("mayoroba", "mayoroba"),
     ("v3735", "wolf_game_v3735_ja"),
 ];
+/// The variable numbers `[map, x, y]` of the transfer a game's load flow ends in, by game folder:
+/// a Wolf game's map 190 autorun is `130 [-1, V163, V164, V162, 1]`, the hero to the map V162 at the
+/// tile (V163, V164).
+const LOAD_TRANSFER_VARS: [(&str, TransferVars); 1] = [("mayoroba", [162, 163, 164])];
 const SAVE_GOLDENS_DIR: &str = "save_goldens";
 /// The slot every checkpoint is saved to, and the one the capture loads.
 const SLOT: i32 = 1;
@@ -91,6 +104,12 @@ const SETTLE_LIMIT: u32 = 1200;
 const SAVE_MODE_SAVE: i32 = 0;
 
 type Tile = (i32, i32);
+
+/// The numbers of the variables holding a transfer's map, X and Y.
+type TransferVars = [i32; 3];
+
+/// The raw reference of variable `n` (`V[n]`) in an event command.
+const VARIABLE_BASE: i32 = 2_000_000;
 
 /// The kinds of checkpoint, in the order a map's are generated and truncated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,6 +143,7 @@ struct Options {
     types: Vec<Kind>,
     max_per_map: usize,
     map: Option<u32>,
+    transfer_vars: Option<TransferVars>,
     dry_run: bool,
     force: bool,
 }
@@ -137,6 +157,7 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
         types: Kind::ALL.to_vec(),
         max_per_map: DEFAULT_MAX_PER_MAP,
         map: None,
+        transfer_vars: None,
         dry_run: false,
         force: false,
     };
@@ -168,6 +189,9 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
                         .map_err(|_| format!("--map {text:?}: not a map ID"))?,
                 );
             }
+            "--transfer-vars" => {
+                options.transfer_vars = Some(parse_transfer_vars(&value("--transfer-vars")?)?);
+            }
             "--dry-run" => options.dry_run = true,
             "--force" => options.force = true,
             flag if flag.starts_with("--") => return Err(format!("unknown option {flag}")),
@@ -180,6 +204,27 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
     }
     options.target = target.ok_or("expected a TARGET, see the module documentation")?;
     Ok(options)
+}
+
+/// The variable numbers of `--transfer-vars`: the map, X and Y, as `MAP,X,Y`.
+fn parse_transfer_vars(text: &str) -> Result<TransferVars, String> {
+    let bad = || format!("--transfer-vars {text:?}: expected three variable numbers, MAP,X,Y");
+    let numbers: Vec<i32> = text
+        .split(',')
+        .map(|n| n.trim().parse().ok().filter(|&n| n >= 0).ok_or_else(bad))
+        .collect::<Result<_, _>>()?;
+    numbers.try_into().map_err(|_| bad())
+}
+
+/// The variables to set for the transfer the game's load flow ends in: the option's, else the
+/// reference game's (`LOAD_TRANSFER_VARS`, by the name of its folder).
+fn transfer_vars(options: &Options, game: &Path) -> Option<TransferVars> {
+    options.transfer_vars.or_else(|| {
+        let folder = game.file_name()?.to_str()?;
+        LOAD_TRANSFER_VARS
+            .iter()
+            .find_map(|&(name, vars)| (name == folder).then_some(vars))
+    })
 }
 
 /// The kinds named by `--types`, in generation order, each once.
@@ -305,6 +350,79 @@ impl Scene {
     }
 }
 
+impl Scene {
+    /// Whether the hero may be saved on `tile`: standable, and in `reachable` when that is not empty.
+    fn stand_ok(&self, tile: Tile, reachable: &HashSet<Tile>) -> bool {
+        self.standable(tile) && (reachable.is_empty() || reachable.contains(&tile))
+    }
+
+    /// The tiles the hero can walk to from the shown events, which is where the map is played: the
+    /// largest connected part of the walkable tiles that holds an event (for an event on a tile the
+    /// hero cannot enter, the tiles around it). Out-of-bounds margins and decorative voids keep a
+    /// default passable collision and are not reached from any event, so a checkpoint is never put
+    /// there. Empty for a map without events, which the scan from the centre then serves.
+    fn reachable(&self) -> HashSet<Tile> {
+        let around = |at: Tile| {
+            Direction::CARDINAL.map(|facing| {
+                let (dx, dy) = facing.to_delta();
+                (at.0 + dx, at.1 + dy)
+            })
+        };
+        // A talker behind a counter is faced across it (`talk_candidate`), so the tile past the
+        // counter seeds as well.
+        let across = self.talkers.iter().flat_map(|talker| {
+            Direction::CARDINAL.into_iter().filter_map(|facing| {
+                let (dx, dy) = facing.to_delta();
+                let counter = (talker.at.0 + dx, talker.at.1 + dy);
+                self.counters
+                    .contains(&counter)
+                    .then_some((counter.0 + dx, counter.1 + dy))
+            })
+        });
+        let mut seeds: Vec<Tile> = self
+            .occupied
+            .iter()
+            .copied()
+            .chain(self.talkers.iter().map(|talker| talker.at))
+            .flat_map(|at| std::iter::once(at).chain(around(at)))
+            .chain(across)
+            .filter(|&tile| self.walkable(tile))
+            .collect();
+        // The seeds come from sets: a fixed order keeps the choice between equal parts stable.
+        seeds.sort_unstable();
+        seeds.dedup();
+        let mut reached: HashSet<Tile> = HashSet::new();
+        let mut largest: HashSet<Tile> = HashSet::new();
+        for seed in seeds {
+            if reached.contains(&seed) {
+                continue;
+            }
+            let part = self.flood(seed);
+            reached.extend(&part);
+            if part.len() > largest.len() {
+                largest = part;
+            }
+        }
+        largest
+    }
+
+    /// The walkable tiles connected to `seed` by cardinal steps.
+    fn flood(&self, seed: Tile) -> HashSet<Tile> {
+        let mut part = HashSet::from([seed]);
+        let mut queue = VecDeque::from([seed]);
+        while let Some(tile) = queue.pop_front() {
+            for facing in Direction::CARDINAL {
+                let (dx, dy) = facing.to_delta();
+                let next = (tile.0 + dx, tile.1 + dy);
+                if self.walkable(next) && part.insert(next) {
+                    queue.push_back(next);
+                }
+            }
+        }
+        part
+    }
+}
+
 /// The tiles of a `width` x `height` map, the centre first and then outward, breadth first.
 fn scan_order(width: i32, height: i32) -> Vec<Tile> {
     if width <= 0 || height <= 0 {
@@ -346,9 +464,10 @@ impl Candidate {
 }
 
 fn static_candidate(scene: &Scene) -> Option<Candidate> {
+    let reachable = scene.reachable();
     let hero = scan_order(scene.width, scene.height)
         .into_iter()
-        .find(|&tile| scene.standable(tile))?;
+        .find(|&tile| scene.stand_ok(tile, &reachable))?;
     Some(Candidate {
         kind: Kind::Static,
         suffix: "static".to_owned(),
@@ -368,6 +487,7 @@ const TALK_FACINGS: [Direction; 4] = [
 ];
 
 fn talk_candidate(scene: &Scene) -> Option<Candidate> {
+    let reachable = scene.reachable();
     scene.talkers.iter().find_map(|talker| {
         let before = |facing: Direction, tiles: i32| {
             let (dx, dy) = facing.to_delta();
@@ -383,7 +503,7 @@ fn talk_candidate(scene: &Scene) -> Option<Candidate> {
             .map(|facing| (facing, before(facing, 2)));
         let (facing, hero) = beside
             .chain(across)
-            .find(|&(_, stand)| scene.standable(stand))?;
+            .find(|&(_, stand)| scene.stand_ok(stand, &reachable))?;
         Some(Candidate {
             kind: Kind::Talk,
             suffix: format!("{}_talk1", talker.label()),
@@ -395,9 +515,10 @@ fn talk_candidate(scene: &Scene) -> Option<Candidate> {
 }
 
 fn step_candidate(scene: &Scene) -> Option<Candidate> {
+    let reachable = scene.reachable();
     scan_order(scene.width, scene.height)
         .into_iter()
-        .filter(|&tile| scene.standable(tile))
+        .filter(|&tile| scene.stand_ok(tile, &reachable))
         .find_map(|hero| {
             let facing = Direction::CARDINAL.into_iter().find(|facing| {
                 let (dx, dy) = facing.to_delta();
@@ -604,7 +725,15 @@ enum Fault {
 }
 
 /// The bytes of `SaveData01.sav` of a fresh game whose hero was put on `candidate`'s tile of `map_id`.
-fn synthesize(loaded: &LoadedGame, map_id: u32, candidate: &Candidate) -> Result<Vec<u8>, Fault> {
+///
+/// With `transfer_vars` the variables of the transfer the game's load flow ends in are set to the
+/// map and the tile first.
+fn synthesize(
+    loaded: &LoadedGame,
+    map_id: u32,
+    candidate: &Candidate,
+    transfer_vars: Option<TransferVars>,
+) -> Result<Vec<u8>, Fault> {
     let mut host = boot(loaded);
     let saves = Rc::new(MemorySaves::new());
     host.set_save_files(saves.clone());
@@ -633,6 +762,16 @@ fn synthesize(loaded: &LoadedGame, map_id: u32, candidate: &Candidate) -> Result
             "the hero is on {at:?} after the transfer, not on {:?}",
             candidate.hero
         )));
+    }
+
+    if let Some(vars) = transfer_vars {
+        let values = [target, candidate.hero.0, candidate.hero.1];
+        for (var, value) in vars.into_iter().zip(values) {
+            host.events
+                .world
+                .variables
+                .set_int(scope, VARIABLE_BASE + var, value);
+        }
     }
 
     host.events.interpreter.start(
@@ -680,6 +819,27 @@ fn synthesize(loaded: &LoadedGame, map_id: u32, candidate: &Candidate) -> Result
             "the slot holds map {} tile {saved_tile:?} facing {}, not map {map_id} tile {:?} facing {}",
             state.map.id, state.hero.direction, candidate.hero, candidate.facing as u8,
         )));
+    }
+    if let Some(vars) = transfer_vars {
+        let (variables, _) = NativeSave::parse(&bytes)
+            .map_err(|e| Fault::Failed(format!("the slot is no native save: {e}")))?
+            .parse_variables()
+            .map_err(|e| Fault::Failed(format!("the slot's variables do not read: {e}")))?;
+        let held = |n: i32| {
+            u32::try_from(n)
+                .ok()
+                .and_then(|n| variables.globals.get(&n))
+        };
+        for (var, value) in vars
+            .into_iter()
+            .zip([target, candidate.hero.0, candidate.hero.1])
+        {
+            if held(var) != Some(&value) {
+                return Err(Fault::Failed(format!(
+                    "the slot does not hold V{var} = {value} (is it in a bank the game's save holds?)"
+                )));
+            }
+        }
     }
     Ok(bytes)
 }
@@ -937,7 +1097,7 @@ fn checkpoint(
         println!("  {place}{note}");
         tally.planned += 1;
     } else {
-        match synthesize(loaded, id, candidate)
+        match synthesize(loaded, id, candidate, transfer_vars(options, &paths.game))
             .map_err(|fault| match fault {
                 Fault::Skip(why) => (false, why),
                 Fault::Failed(why) => (true, why),
@@ -1052,9 +1212,71 @@ mod tests {
     }
 
     #[test]
+    fn the_transfer_variables_are_named_by_option_or_by_the_game() {
+        let o = parse_args(&args(&["sample"])).unwrap();
+        assert_eq!(o.transfer_vars, None);
+        assert_eq!(
+            transfer_vars(&o, Path::new("t/mayoroba")),
+            Some([162, 163, 164])
+        );
+        assert_eq!(transfer_vars(&o, Path::new("t/mad_father")), None);
+
+        let o = parse_args(&args(&["mf", "--transfer-vars", "10, 11,12"])).unwrap();
+        assert_eq!(o.transfer_vars, Some([10, 11, 12]));
+        // The option wins over the game's default.
+        assert_eq!(
+            transfer_vars(&o, Path::new("t/mayoroba")),
+            Some([10, 11, 12])
+        );
+    }
+
+    #[test]
+    fn a_checkpoint_sets_the_variables_a_games_load_transfer_reads() {
+        let Some(data) = sample_data() else {
+            return;
+        };
+        let files = open_dir_files(&data);
+        let loaded = AssetLoader::load_from(Some(Rc::clone(&files)));
+        let mut scanner = boot(&loaded);
+        for id in map_ids(&loaded).unwrap().into_iter().filter(|&id| id != 0) {
+            if map_stem(&*files, id).is_err() || scanner.transfer(id, 0, 0).is_err() {
+                continue;
+            }
+            let scene = scene_of(&scanner);
+            let Some(first) = candidates(&scene, &Kind::ALL, 1).into_iter().next() else {
+                continue;
+            };
+            let read = |bytes: &[u8]| {
+                let (variables, _) = NativeSave::parse(bytes).unwrap().parse_variables().unwrap();
+                [10, 11, 12].map(|n| variables.globals.get(&n).copied().unwrap_or(0))
+            };
+            let Ok(with) = synthesize(&loaded, id, &first, Some([10, 11, 12])) else {
+                continue;
+            };
+            let map = i32::try_from(id).unwrap();
+            assert_eq!(read(&with), [map, first.hero.0, first.hero.1], "map {id}");
+            // A variable the slot does not hold (the save has banks of them; -1 is none) is an
+            // error, not a silent miss.
+            let missing = synthesize(&loaded, id, &first, Some([-1, 11, 12]));
+            assert!(
+                matches!(missing, Err(Fault::Failed(_))),
+                "map {id}: {:?}",
+                missing.map(|b| b.len())
+            );
+            let without = synthesize(&loaded, id, &first, None).unwrap();
+            assert_eq!(read(&without), [0, 0, 0], "map {id}");
+            return;
+        }
+        panic!("no map of the Sample game could be saved");
+    }
+
+    #[test]
     fn bad_options_are_refused() {
         for bad in [
-            &[][..],
+            &["a", "--transfer-vars", "1,2"][..],
+            &["a", "--transfer-vars", "1,2,x"],
+            &["a", "--transfer-vars", "1,2,-3"],
+            &["a", "--transfer-vars"],
             &["a", "b"],
             &["a", "--types", "talk,fight"],
             &["a", "--types", ","],
@@ -1224,6 +1446,75 @@ mod tests {
         assert_eq!(step_candidate(&scene(1, 1)), None);
     }
 
+    /// A 9x5 map whose centre (4, 2) is a free pocket walled in on four sides, with a shown event at
+    /// (1, 1) in the open part.
+    fn map_with_a_walled_in_pocket() -> Scene {
+        let mut s = scene(9, 5);
+        s.blocked.extend([(3, 2), (5, 2), (4, 1), (4, 3)]);
+        s.occupied.insert((1, 1));
+        s
+    }
+
+    #[test]
+    fn the_static_tile_is_reachable_from_the_events_not_a_pocket_nearer_the_centre() {
+        let s = map_with_a_walled_in_pocket();
+        assert!(s.standable((4, 2)), "the pocket is free by itself");
+        let c = static_candidate(&s).unwrap();
+        assert_ne!(c.hero, (4, 2));
+        assert!(s.reachable().contains(&c.hero));
+        assert!(!s.reachable().contains(&(4, 2)));
+    }
+
+    #[test]
+    fn the_step_tile_is_reachable_from_the_events() {
+        let mut s = map_with_a_walled_in_pocket();
+        // A second pocket, a corridor of two free tiles, so that a step in it is possible.
+        s.blocked.extend([(3, 3), (3, 4), (4, 4), (5, 3), (5, 4)]);
+        s.blocked.remove(&(4, 3));
+        let c = step_candidate(&s).unwrap();
+        assert!(s.reachable().contains(&c.hero), "{:?}", c.hero);
+    }
+
+    #[test]
+    fn a_talker_is_faced_from_a_reachable_tile() {
+        let mut s = scene(9, 5);
+        // The tile above the solid talker at (4, 2) is a walled-in pocket; the tile below is open.
+        s.blocked.extend([(4, 0), (3, 1), (5, 1)]);
+        s.solid.insert((4, 2));
+        s.talkers = vec![talker(1, "Sign", (4, 2))];
+        s.occupied.insert((4, 2));
+        let c = talk_candidate(&s).unwrap();
+        assert_eq!((c.hero, c.facing), ((4, 3), Direction::Up));
+    }
+
+    #[test]
+    fn the_largest_component_the_events_reach_is_the_reachable_set() {
+        let mut s = scene(9, 3);
+        // A wall at x = 6 splits a wide part (0..6) from a narrow one (7..9); each holds an event.
+        s.blocked.extend((0..3).map(|y| (6, y)));
+        s.occupied.extend([(1, 1), (8, 1)]);
+        let reachable = s.reachable();
+        assert!(reachable.contains(&(0, 0)) && reachable.contains(&(5, 2)));
+        assert!(!reachable.contains(&(7, 1)));
+        assert_eq!(reachable.len(), 18);
+    }
+
+    #[test]
+    fn an_event_on_a_solid_tile_seeds_from_the_tiles_around_it() {
+        let mut s = scene(5, 3);
+        s.solid.insert((2, 1));
+        s.occupied.insert((2, 1));
+        assert!(s.reachable().contains(&(1, 1)));
+        assert!(!s.reachable().contains(&(2, 1)));
+    }
+
+    #[test]
+    fn a_map_without_events_falls_back_to_the_scan_from_the_centre() {
+        let s = scene(5, 5);
+        assert!(s.reachable().is_empty());
+        assert_eq!(static_candidate(&s).unwrap().hero, (2, 2));
+    }
+
     #[test]
     fn a_map_gets_its_kinds_in_order_up_to_the_maximum() {
         let mut s = scene(6, 6);
@@ -1390,7 +1681,7 @@ mod tests {
             let chosen = candidates(&scene, &Kind::ALL, DEFAULT_MAX_PER_MAP);
             let first = chosen.first().expect("a map with a free tile");
             assert!(scene.standable(first.hero), "map {id}");
-            let bytes = match synthesize(&loaded, id, first) {
+            let bytes = match synthesize(&loaded, id, first, None) {
                 Ok(bytes) => bytes,
                 Err(Fault::Skip(_)) => continue,
                 Err(Fault::Failed(why)) => panic!("map {id}: {why}"),
