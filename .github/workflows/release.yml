@@ -129,7 +129,8 @@ jobs:
           SRC
           sudo dpkg --add-architecture arm64
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libasound2-dev:arm64 pkg-config
+          # --no-install-recommends skips the cross libc headers gcc needs for C build scripts.
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross libasound2-dev:arm64 pkg-config
       - name: Build
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
