@@ -13,8 +13,9 @@ use crate::save::MapTileset;
 /// (Precise); Height Off Ground (px); Direction (1-9); Screen X Position;
 /// Screen Y Position; Shadow Sprite Number; Current Tile Tag Number; Event
 /// ID (Even If Erased); On Screen?; Active Page; Run Type; Range Extension
-/// X; Range Extension Y; Animation Pattern (0-9); Moving?"). Game.exe's
-/// switch has 31 cases; 18..30 have no editor name.
+/// X; Range Extension Y; Animation Pattern (0-9); Moving?; Chip Columns; Chip
+/// Rows; Total Patterns"). Game.exe's switch has 31 cases; 21..30
+/// have no editor name.
 pub mod character_field {
     pub const X: i32 = 0;
     pub const Y: i32 = 1;
@@ -34,6 +35,12 @@ pub mod character_field {
     pub const RANGE_Y: i32 = 15;
     pub const ANIMATION_PATTERN: i32 = 16;
     pub const MOVING: i32 = 17;
+    /// Horizontal divisions of the character sheet.
+    pub const CHIP_COLS: i32 = 18;
+    /// Vertical divisions of the character sheet.
+    pub const CHIP_ROWS: i32 = 19;
+    /// Total animation patterns.
+    pub const TOTAL_PATTERNS: i32 = 20;
     /// The last case of; fields above it read 0.
     pub const LAST: i32 = 30;
 }
@@ -259,6 +266,8 @@ impl MapInfo {
     ///   version 230 or more);
     /// - `14` / `15`: a map event's range extension, 0 when no page holds;
     /// - `12..=15` read 0 for the hero;
+    /// - `18` / `19` / `20`: the sheet's columns, rows and total patterns,
+    ///   the standard 3, 4 and 3 for every character; `21..=30` read 0;
     /// - fields above 30 (and below 0) read 0.
     ///
     /// `None` (not answered) for the others, which need state the core does
@@ -266,8 +275,8 @@ impl MapInfo {
     /// hero's event ID.
     pub fn character_field(&self, character: &CharacterInfo, field: i32) -> Option<i32> {
         use character_field::{
-            ACTIVE_PAGE, DIRECTION, EVENT_ID, LAST, PRECISE_X, PRECISE_Y, RANGE_X, RANGE_Y,
-            RUN_TYPE, SCREEN_X, SCREEN_Y, SHADOW, TILE_TAG, X, Y,
+            ACTIVE_PAGE, CHIP_COLS, CHIP_ROWS, DIRECTION, EVENT_ID, LAST, PRECISE_X, PRECISE_Y,
+            RANGE_X, RANGE_Y, RUN_TYPE, SCREEN_X, SCREEN_Y, SHADOW, TILE_TAG, TOTAL_PATTERNS, X, Y,
         };
         let (width, height) = self.size;
         let HalfPoint { x, y } = character.position;
@@ -313,6 +322,11 @@ impl MapInfo {
             RANGE_Y => event
                 .filter(|e| e.page.is_some())
                 .map_or(0, |e| i32::from(e.range.1)),
+            // The standard 3 x 4 sheet; the sheet's own layout is not kept.
+            CHIP_COLS | TOTAL_PATTERNS => 3,
+            CHIP_ROWS => 4,
+            // 21..=LAST have no editor name and read 0.
+            21..=LAST => 0,
             _ if !(0..=LAST).contains(&field) => 0,
             _ => return None,
         })
@@ -426,6 +440,13 @@ mod tests {
             [12, 13, 14, 15, 10].map(|f| read(hero, f)),
             [Some(0), Some(0), Some(0), Some(0), None]
         );
+        // The sheet's layout: the standard 3 x 4 with 3 patterns, for the
+        // hero and map events; 21..=30 read 0.
+        assert_eq!(
+            [18, 19, 20, 21, 30].map(|f| read(hero, f)),
+            [Some(3), Some(4), Some(3), Some(0), Some(0)]
+        );
+        assert_eq!(read(&map.events[1], 20), Some(3));
         // Beyond the switch: 0; unconfirmed state: not answered.
         assert_eq!(
             [31, -1, 4, 17].map(|f| read(hero, f)),

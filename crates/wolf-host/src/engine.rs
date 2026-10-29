@@ -690,6 +690,7 @@ impl EngineHost {
             _ => {}
         }
         self.apply_map_chip_overwrites();
+        self.apply_tileset_request();
         self.answer_text_input();
         for sound in self.events.take_sounds() {
             self.mixer.play_sound(sound);
@@ -887,6 +888,27 @@ impl EngineHost {
         for overwrite in &overwrites {
             grid.overwrite(overwrite);
         }
+    }
+
+    /// Gives the map on screen the tileset command 241 named: its
+    /// passability, base image and autotile images. The map's events keep
+    /// their sheets. Without game files only the map's ID changes.
+    fn apply_tileset_request(&mut self) {
+        let Some(tileset_id) = self.events.world.tileset_request.take() else {
+            return;
+        };
+        if tileset_id == self.map.tileset_id {
+            return;
+        }
+        self.map.tileset_id = tileset_id;
+        let Some(files) = self.files.as_deref() else {
+            return;
+        };
+        let assets =
+            AssetLoader::load_map_assets(files, &self.map, self.tile_size, &mut Vec::new());
+        self.tileset = assets.tileset;
+        self.base_texture = assets.base_texture;
+        self.autotile_textures = assets.autotile_textures;
     }
 
     /// `command` with where it is: the common event's name, or the map
@@ -2489,6 +2511,17 @@ mod tests {
             "an edge faces the gap"
         );
         assert!(host.events.world.map_chip_overwrites.is_empty());
+    }
+
+    #[test]
+    fn a_tileset_request_changes_the_maps_tileset() {
+        // Command 241 asks; without game files only the map's ID changes.
+        let mut host = EngineHost::new(AssetLoader::load_from(None));
+        let before = host.map.tileset_id;
+        host.events.world.tileset_request = Some(before + 1);
+        host.step();
+        assert_eq!(host.map.tileset_id, before + 1);
+        assert_eq!(host.events.world.tileset_request, None);
     }
 
     #[test]
