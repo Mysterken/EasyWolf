@@ -450,7 +450,7 @@ fn map_selves(base: &[Vec<Vec<i32>>], variables: &VariableStore) -> Vec<Vec<Vec<
                         u32::try_from(event).unwrap_or(u32::MAX),
                     );
                     let Some(values) = variables.self_vars.get(&key) else {
-                        return Vec::new();
+                        return stored.to_vec();
                     };
                     let used = values.iter().rposition(|&v| v != 0).map_or(0, |i| i + 1);
                     let len = stored.len().max(used).min(usize::from(u8::MAX));
@@ -767,6 +767,21 @@ mod tests {
         let duration = |layout| owner_template(layout).unwrap().duration;
         assert_eq!(duration(StateLayout::Version224), 1);
         assert_eq!(duration(StateLayout::Version300), 0);
+    }
+
+    #[test]
+    fn a_map_the_session_never_ran_keeps_the_base_self_variables() {
+        // Map 0 event 0 and map 1 event 1 hold values in the base; only map 1
+        // event 1 ran this session.
+        let base = vec![vec![vec![7, 0, 3]], vec![vec![], vec![9]]];
+        let mut variables = VariableStore::new();
+        let mut ran = [0; SELF_VARIABLE_COUNT];
+        ran[0] = 5;
+        variables.self_vars.insert((1, 1), ran);
+        let patched = map_selves(&base, &variables);
+        assert_eq!(patched[0], vec![vec![7, 0, 3]], "the unvisited map is kept");
+        assert_eq!(patched[1][0], Vec::<i32>::new());
+        assert_eq!(patched[1][1], vec![5], "the visited event is the session's");
     }
 
     #[test]

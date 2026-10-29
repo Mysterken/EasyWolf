@@ -44,10 +44,11 @@ use crate::collision::NO_TILE;
 use crate::native_characters::{LiveEvent, MapEventPages};
 use crate::native_patch::{PatchRefusal, PatchReport};
 use crate::native_stream::{
-    Character, NativeStream, Picture, ROUTE_INDEX_AT, RawText, StateReader,
+    Character, NativeStream, Picture, ROUTE_INDEX_AT, RawText, StateReader, SystemPart,
 };
 use crate::party::{PARTY_SLOTS, Party};
 use crate::picture::{Corners, PictureLook, PictureSource, RestoredPicture};
+use crate::screen::ScreenTone;
 use crate::text_codes::expand;
 use crate::variables::{
     COMMON_SELF_COUNT, COMMON_SELF_STRINGS, CommonSelves, DbRef, EventScope, SELF_VARIABLE_COUNT,
@@ -595,6 +596,10 @@ pub struct SaveData {
     /// The screen scroll in quarter pixels, as the stream stores it; `None`
     /// when the engine has no camera to give (a snapshot).
     pub camera: Option<(i32, i32)>,
+    /// The color tone and flash a Game.exe save held, which a load puts back
+    /// on the screen; `None` for an engine save, or a layout whose system
+    /// block does not hold one (the load then keeps the tone showing).
+    pub screen_tone: Option<ScreenTone>,
     /// The map's tiles as the engine shows them (map chip commands change
     /// them). A native write puts them in the stream, `None` leaves the base's; a native load
     /// puts the stream's in the map ([`MapTiles::apply_to`]), `None` when the stream takes them
@@ -1492,6 +1497,25 @@ impl NativeSave {
         NativeStream::parse(&self.state, layout)
     }
 
+    /// The screen tone the system block holds: 32 bytes in the
+    /// v2.24 and v3 layouts, and at offset 62 of the v2.00 system record.
+    pub fn screen_tone(&self) -> Option<ScreenTone> {
+        let stream = self.native_stream().ok()?;
+        let raw = |wanted: fn(&str) -> bool| {
+            stream.system.parts.iter().find_map(|part| match part {
+                SystemPart::Raw(raw) if wanted(raw.name) => Some(raw),
+                _ => None,
+            })
+        };
+        if self.header.version_magic == 0x7D {
+            let record = raw(|name| name.starts_with("0x7D system record"))?;
+            record.bytes.get(62..94).and_then(ScreenTone::from_raw)
+        } else {
+            let tone = raw(|name| name == "+0x914 +0x926 +0x928 +0x92a +0x930 +0x932")?;
+            ScreenTone::from_raw(&tone.bytes)
+        }
+    }
+
     /// A reader at the start of the state stream, and the layout it follows.
     fn state_reader(&self) -> Result<(StateLayout, StateReader<'_>), StateError> {
         let magic = self.header.version_magic;
@@ -1781,6 +1805,7 @@ impl SaveData {
         if let Ok(state) = native.native_state() {
             data.native_base = NativeBase(Some(Rc::clone(&native)));
             data.apply_state(&state);
+            data.screen_tone = native.screen_tone();
             // Only a save of a map (`System.sav`'s is -1) holds a game.
             if state.map.id >= 0
                 && let Ok(tail) = native.native_tail()
@@ -1902,6 +1927,7 @@ impl SaveData {
             cdb: None,
             pictures: None,
             camera: None,
+            screen_tone: None,
             tiles: None,
             tileset: None,
             event_pages: MapEventPages::default(),
@@ -4036,6 +4062,10 @@ mod state_tests {
         // The tail restores the pictures; the changeable database stays unset.
         assert!(data.pictures.is_some());
         assert!(data.cdb.is_none());
+        assert_eq!(
+            data.screen_tone.map(|t| t.offsets()),
+            Some([-127, -127, -51])
+        );
         // The variables come from the store, the play time included.
         let native = NativeSave::parse(&bytes).unwrap();
         let (variables, commons) = native.parse_variables().unwrap();
