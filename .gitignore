@@ -56,3 +56,6 @@ crates/wolf-parsers/tests/fixtures/**/AutoBackup1/
 
 # Python bytecode from tools/
 __pycache__/
+
+# Persistent engine fault ledger (EASYWOLF_ERROR_LOG / --log-errors)
+easywolf_errors.log

@@ -6,7 +6,7 @@
 //! ```text
 //! cargo run -p wolf-host --example explore_game -- [--target sample|v200|v3|v3733|v3735|v300_utf8|v2|v224|v224z]
 //!     [--data-dir DIR] [--max-ticks N] [--max-maps N] [--prologue skip|view]
-//!     [--save-renders [DIR]] [--exits-first]
+//!     [--save-renders [DIR]] [--exits-first] [--log-errors [FILE]] [--fuzz] [--seed N]
 //! ```
 //!
 //! Each map is searched breadth-first over the tiles the hero can stand on
@@ -19,6 +19,14 @@
 //! every tick: no skipped opcode, no missing picture or inline image, no
 //! forced route that never ends, no event that never ends. Exits with 1 when
 //! one fails.
+//!
+//! `--log-errors [FILE]` appends every fault to `FILE` (default
+//! `easywolf_errors.log`) as the engine records it. `--fuzz` replaces the
+//! deterministic walk with a seeded random one: detours, alternating and
+//! simultaneous directions, random choices and answers, and action/cancel
+//! presses interleaved with the messages. A fuzz run goes on past the faults
+//! that are not hangs, and lists the unique ones in an `[ERRORS]` block at
+//! the end; the same `--seed` repeats the same run.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -28,7 +36,10 @@ use std::time::{Duration, Instant};
 
 use wolf_core::find_path::run_find_path;
 use wolf_core::message::ShownMessage;
-use wolf_core::{Direction, InputSnapshot, MapCollision, TRIGGER_ACTION_KEY, TRIGGER_PLAYER_TOUCH};
+use wolf_core::{
+    Direction, InputSnapshot, MapCollision, SeededRandom, TRIGGER_ACTION_KEY, TRIGGER_PLAYER_TOUCH,
+};
+use wolf_host::engine::{EngineFault, FaultCategory};
 use wolf_host::{AssetLoader, EngineHost, GameFiles, open_dir_files};
 use wolf_render::FrameBuffer;
 
@@ -49,6 +60,13 @@ const TARGETS: [(&str, &str); 13] = [
     ("v224", "wolf_game_v224z_en"),
     ("v224z", "wolf_game_v224z_en"),
 ];
+
+/// What `--log-errors` writes to without a file name.
+const DEFAULT_ERROR_LOG: &str = "easywolf_errors.log";
+/// The fuzzer's seed unless `--seed` gives one.
+const DEFAULT_SEED: u64 = 0x5EED_E450_F00D;
+/// Percent of the planning steps a fuzz run spends on a random detour.
+const FUZZ_DETOUR_PERCENT: u32 = 20;
 
 const DEFAULT_MAX_TICKS: u64 = 3000;
 const DEFAULT_MAX_MAPS: usize = 5;
@@ -116,11 +134,17 @@ struct Options {
     /// Head for the exits (touch events) before the events that start on
     /// the confirm key.
     exits_first: bool,
+    /// Where the engine appends its faults; `--log-errors`.
+    log_errors: Option<PathBuf>,
+    /// Random walk, answers and presses instead of the deterministic plan.
+    fuzz: bool,
+    seed: u64,
 }
 
 fn usage() -> String {
     "usage: explore_game [--target sample|v200|v3|v3733|v3735|v300_utf8|v2|v224|v224z] [--data-dir DIR] \
-     [--max-ticks N] [--max-maps N] [--prologue skip|view] [--save-renders [DIR]] [--exits-first]"
+     [--max-ticks N] [--max-maps N] [--prologue skip|view] [--save-renders [DIR]] [--exits-first] \
+     [--log-errors [FILE]] [--fuzz] [--seed N]"
         .to_owned()
 }
 
@@ -142,6 +166,9 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
     let mut prologue = Prologue::Skip;
     let mut save_renders: Option<Option<PathBuf>> = None;
     let mut exits_first = false;
+    let mut log_errors: Option<Option<PathBuf>> = None;
+    let mut fuzz = false;
+    let mut seed = DEFAULT_SEED;
     let mut args = args.iter().peekable();
     while let Some(flag) = args.next() {
         if flag == "--save-renders" {
@@ -155,6 +182,17 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
             exits_first = true;
             continue;
         }
+        if flag == "--log-errors" {
+            log_errors = Some(
+                args.next_if(|next| !next.starts_with("--"))
+                    .map(PathBuf::from),
+            );
+            continue;
+        }
+        if flag == "--fuzz" {
+            fuzz = true;
+            continue;
+        }
         if flag == "-h" || flag == "--help" {
             return Err(usage());
         }
@@ -164,6 +202,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
             "--max-ticks",
             "--max-maps",
             "--prologue",
+            "--seed",
         ];
         if !known.contains(&flag.as_str()) {
             return Err(format!("unknown argument {flag:?}\n{}", usage()));
@@ -181,6 +220,9 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
                 max_maps = value
                     .parse()
                     .map_err(|_| format!("bad map count '{value}'"))?;
+            }
+            "--seed" => {
+                seed = value.parse().map_err(|_| format!("bad seed '{value}'"))?;
             }
             _ => {
                 prologue = match value.as_str() {
@@ -225,6 +267,9 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         prologue,
         save_renders,
         exits_first,
+        log_errors: log_errors.map(|file| file.unwrap_or_else(|| DEFAULT_ERROR_LOG.into())),
+        fuzz,
+        seed,
     })
 }
 
@@ -245,10 +290,10 @@ fn main() -> ExitCode {
     let mut bot = Bot::new(options);
     let stop = bot.explore();
     bot.print(&stop, started.elapsed());
-    if bot.failure.is_none() {
-        ExitCode::SUCCESS
-    } else {
+    if bot.failed() {
         ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
     }
 }
 
@@ -308,7 +353,37 @@ struct Active {
 
 #[derive(Default)]
 struct Seen {
-    skipped: usize,
+    /// Faults of the host already checked.
+    faults: usize,
+}
+
+/// The fuzzer's random numbers (SplitMix64): the same seed makes the same run.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    /// A number in `0..bound` (0 when `bound` is 0).
+    fn below(&mut self, bound: u32) -> u32 {
+        if bound == 0 {
+            return 0;
+        }
+        u32::try_from(self.next() % u64::from(bound)).unwrap_or(0)
+    }
+
+    fn chance(&mut self, percent: u32) -> bool {
+        self.below(100) < percent
+    }
+
+    fn direction(&mut self) -> Direction {
+        Direction::CARDINAL[self.below(4) as usize]
+    }
 }
 
 struct Bot {
@@ -323,6 +398,7 @@ struct Bot {
     map: u32,
     active: Option<Active>,
     seen: Seen,
+    rng: Rng,
     failure: Option<String>,
     /// Ticks in a row nothing ran and the hero stood still.
     idle_streak: u32,
@@ -347,7 +423,12 @@ impl Bot {
         let mut host = EngineHost::new(loaded);
         host.use_system_fonts();
         host.use_high_res_ui();
+        host.error_log_path.clone_from(&options.log_errors);
+        if options.fuzz {
+            host.events.world.random = SeededRandom::new(options.seed);
+        }
         let map = host.events.map_id;
+        let rng = Rng(options.seed);
         let mut bot = Self {
             options,
             host,
@@ -360,6 +441,7 @@ impl Bot {
             map,
             active: None,
             seen: Seen::default(),
+            rng,
             failure: None,
             idle_streak: 0,
             was_busy: false,
@@ -397,6 +479,8 @@ impl Bot {
                 if self.consecutive_key_waits > KEY_WAITS_BEFORE_CANCEL {
                     self.consecutive_key_waits = 0;
                     self.tap(cancel())?;
+                } else if self.options.fuzz && self.rng.chance(30) {
+                    self.tap(cancel())?;
                 } else {
                     self.tap(action())?;
                 }
@@ -424,6 +508,7 @@ impl Bot {
 
     /// One step of the plan: choose a target, walk toward it, or interact.
     fn act(&mut self) -> Run {
+        self.fuzz_detour()?;
         let (reach, obstacles) = self.reach();
         if self
             .active
@@ -453,6 +538,53 @@ impl Bot {
             }
             Kind::Portal => self.step(toward).map(drop),
         }
+    }
+
+    /// A fuzz run's detour from the plan: now and then the bot wanders, flips
+    /// between directions, holds two at once, runs into the map's edge or
+    /// mashes action and cancel together, then plans again from wherever the
+    /// hero stands (and from whatever the presses started).
+    fn fuzz_detour(&mut self) -> Run {
+        if !self.options.fuzz || !self.rng.chance(FUZZ_DETOUR_PERCENT) {
+            return Ok(());
+        }
+        match self.rng.below(5) {
+            0 => {
+                for _ in 0..=self.rng.below(4) {
+                    let direction = self.rng.direction();
+                    self.step(direction)?;
+                }
+            }
+            1 => {
+                let (first, second) = (self.rng.direction(), self.rng.direction());
+                for _ in 0..2 + self.rng.below(6) {
+                    self.press(held(first), 1)?;
+                    self.press(held(second), 1)?;
+                }
+            }
+            2 => {
+                let (first, second) = (self.rng.direction(), self.rng.direction());
+                let ticks = 1 + self.rng.below(4);
+                self.press(both(held(first), held(second)), ticks)?;
+            }
+            3 => {
+                let direction = self.rng.direction();
+                let ticks = 8 + self.rng.below(16);
+                self.press(held(direction), ticks)?;
+            }
+            _ => {
+                for _ in 0..2 + self.rng.below(6) {
+                    let (first, second) = if self.rng.chance(50) {
+                        (action(), cancel())
+                    } else {
+                        (cancel(), action())
+                    };
+                    self.press(first, 1)?;
+                    self.press(second, 1)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn give_up(&mut self, why: &str) {
@@ -721,6 +853,20 @@ impl Bot {
         Ok(reached)
     }
 
+    /// Holds `input` for `ticks` ticks, then lets go.
+    fn press(&mut self, input: InputSnapshot, ticks: u32) -> Run {
+        self.host.input = input;
+        let mut result = Ok(());
+        for _ in 0..ticks {
+            result = self.tick();
+            if result.is_err() {
+                break;
+            }
+        }
+        self.host.input = InputSnapshot::default();
+        result
+    }
+
     /// A key press: one tick down, one tick up.
     fn tap(&mut self, input: InputSnapshot) -> Run {
         self.host.input = input;
@@ -736,6 +882,15 @@ impl Bot {
 
     /// Lets the typewriter finish the open message, then dismisses it.
     fn read_message(&mut self) -> Run {
+        // A fuzz run now and then presses before the typewriter is done.
+        if self.options.fuzz && self.rng.chance(25) {
+            let early = if self.rng.chance(50) {
+                action()
+            } else {
+                cancel()
+            };
+            self.tap(early)?;
+        }
         for _ in 0..TYPE_TICK_LIMIT {
             if self
                 .host
@@ -798,8 +953,9 @@ impl Bot {
     }
 
     /// The option to answer: the prologue prompt by policy, else the first,
-    /// moving on after the same prompt keeps coming back.
-    fn choose(&self, options: &[String]) -> usize {
+    /// moving on after the same prompt keeps coming back (a fuzz run picks
+    /// any).
+    fn choose(&mut self, options: &[String]) -> usize {
         let lower: Vec<String> = options.iter().map(|o| o.to_lowercase()).collect();
         let skip = |text: &str| text.contains("skip") || text.contains("スキップ");
         let view = |text: &str| text.contains("view") || text.contains("見");
@@ -807,6 +963,12 @@ impl Bot {
             Prologue::Skip => skip(text),
             Prologue::View => view(text) && !skip(text),
         });
+        if self.options.fuzz && by_policy.is_none() {
+            return self
+                .rng
+                .below(u32::try_from(options.len()).unwrap_or(u32::MAX))
+                as usize;
+        }
         by_policy.unwrap_or_else(|| {
             let lap = (self.last_prompt.1 / CHOICE_REPEATS_PER_OPTION) as usize;
             lap % options.len().max(1)
@@ -926,65 +1088,81 @@ impl Bot {
         }
     }
 
+    /// Checks for hangs, then for the faults the host recorded since the last
+    /// tick. A hang ends the run; any other fault does too, unless the run is
+    /// fuzzing, which keeps going to find more.
     fn check_invariants(&mut self, busy: bool) {
-        let mut faults = Vec::new();
-
-        let skipped: Vec<String> = self.host.skipped[self.seen.skipped..]
-            .iter()
-            .map(|command| self.host.describe(command))
-            .collect();
-        self.seen.skipped = self.host.skipped.len();
-        if !skipped.is_empty() {
-            faults.push(format!("skipped opcode {skipped:?}"));
-        }
-
-        let mut pictures: Vec<&String> = self.host.missing_pictures().iter().collect();
-        pictures.sort();
-        if !pictures.is_empty() {
-            faults.push(format!("missing pictures {pictures:?}"));
-        }
-        let mut sprites: Vec<&String> = self.host.missing_sprites().iter().collect();
-        sprites.sort();
-        if !sprites.is_empty() {
-            faults.push(format!("missing sprites {sprites:?}"));
-        }
-        let mut images: Vec<String> = self
-            .host
-            .missing_images()
-            .iter()
-            .map(|image| format!("{image:?}"))
-            .collect();
-        images.sort();
-        if !images.is_empty() {
-            faults.push(format!("missing images {images:?}"));
-        }
-
         let routes = self.running_routes();
         self.route_streak = if busy && !routes.is_empty() {
             self.route_streak + 1
         } else {
             0
         };
+        let mut hung = false;
         if self.route_streak >= ROUTE_TICK_LIMIT {
-            faults.push(format!(
-                "route wait hung for {ROUTE_TICK_LIMIT} ticks (routes {routes:?})"
-            ));
+            hung = true;
+            self.host.record_fault(
+                FaultCategory::Hang,
+                format!("route wait hung for {ROUTE_TICK_LIMIT} ticks (routes {routes:?})"),
+            );
         }
         self.busy_streak = if busy { self.busy_streak + 1 } else { 0 };
         if self.busy_streak >= EVENT_TICK_LIMIT {
-            faults.push(format!("event never ended in {EVENT_TICK_LIMIT} ticks"));
+            hung = true;
+            self.host.record_fault(
+                FaultCategory::Hang,
+                format!("event never ended in {EVENT_TICK_LIMIT} ticks"),
+            );
         }
 
-        if !faults.is_empty() {
-            self.failure = Some(format!(
-                "tick {}, Map {} at ({}, {}): {}",
-                self.ticks,
-                self.map,
-                self.host.player.tile_x,
-                self.host.player.tile_y,
-                faults.join("; ")
-            ));
+        let new = &self.host.faults()[self.seen.faults..];
+        if new.is_empty() {
+            return;
         }
+        let described: Vec<String> = new
+            .iter()
+            .map(|fault| format!("{}: {}", fault.category, fault.message))
+            .collect();
+        self.seen.faults = self.host.faults().len();
+        if self.options.fuzz && !hung {
+            for fault in &described {
+                println!(
+                    "[tick {}] Map {} at ({}, {}): fault {fault}",
+                    self.ticks, self.map, self.host.player.tile_x, self.host.player.tile_y
+                );
+            }
+            return;
+        }
+        self.failure = Some(format!(
+            "tick {}, Map {} at ({}, {}): {}",
+            self.ticks,
+            self.map,
+            self.host.player.tile_x,
+            self.host.player.tile_y,
+            described.join("; ")
+        ));
+    }
+
+    /// Whether the run found anything wrong: a failed invariant, or a fault a
+    /// fuzz run went on past.
+    fn failed(&self) -> bool {
+        self.failure.is_some() || !self.host.faults().is_empty()
+    }
+
+    /// The faults recorded, each once (same category and message), in the
+    /// order first met, with how often it came.
+    fn unique_faults(&self) -> Vec<(&EngineFault, usize)> {
+        let mut unique: Vec<(&EngineFault, usize)> = Vec::new();
+        for fault in self.host.faults() {
+            match unique
+                .iter_mut()
+                .find(|(seen, _)| seen.category == fault.category && seen.message == fault.message)
+            {
+                Some((_, count)) => *count += 1,
+                None => unique.push((fault, 1)),
+            }
+        }
+        unique
     }
 
     /// The map events with a forced route running (the hero counts as 0).
@@ -1050,6 +1228,9 @@ impl Bot {
             "[DIALOGUE] {} message(s) read, {} choice(s) answered",
             self.messages, self.choices_answered
         );
+        if self.options.fuzz {
+            println!("[FUZZ] seed {}", self.options.seed);
+        }
         println!("[INVARIANTS]");
         println!("  * Skipped opcodes: {}", self.host.skipped.len());
         println!(
@@ -1062,8 +1243,39 @@ impl Bot {
             "  * Route wait hangs: {}",
             usize::from(self.route_streak >= ROUTE_TICK_LIMIT)
         );
+        let unique = self.unique_faults();
+        if !unique.is_empty() {
+            println!(
+                "[ERRORS] {} fault(s), {} unique:",
+                self.host.faults().len(),
+                unique.len()
+            );
+            for (fault, count) in &unique {
+                println!(
+                    "  * [{}] Map {} at ({}, {}), tick {}{}: {}",
+                    fault.category,
+                    fault.map_id,
+                    fault.tile.0,
+                    fault.tile.1,
+                    fault.tick,
+                    if *count > 1 {
+                        format!(" (x{count})")
+                    } else {
+                        String::new()
+                    },
+                    fault.message
+                );
+            }
+            if let Some(path) = &self.options.log_errors {
+                println!("  * logged to {}", path.display());
+            }
+        }
         match (&self.failure, stop) {
             (Some(why), _) => println!("[STATUS] FAILURE - {why}"),
+            (None, _) if !unique.is_empty() => println!(
+                "[STATUS] FAILURE - {} unique fault(s) found while fuzzing",
+                unique.len()
+            ),
             (None, Stop::Complete) => {
                 println!("[STATUS] SUCCESS - All quality gates passed!");
             }
@@ -1095,6 +1307,17 @@ fn action() -> InputSnapshot {
 fn cancel() -> InputSnapshot {
     InputSnapshot {
         cancel: true,
+        ..InputSnapshot::default()
+    }
+}
+
+/// `a` and `b` pressed together.
+fn both(a: InputSnapshot, b: InputSnapshot) -> InputSnapshot {
+    InputSnapshot {
+        up: a.up || b.up,
+        down: a.down || b.down,
+        left: a.left || b.left,
+        right: a.right || b.right,
         ..InputSnapshot::default()
     }
 }

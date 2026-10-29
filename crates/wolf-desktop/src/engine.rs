@@ -7,10 +7,33 @@ use std::rc::Rc;
 use wolf_core::StepUnit;
 use wolf_host::{DiskGameFolder, EngineHost, LoadedGame};
 
+/// The environment variable that asks for the persistent error ledger: `1`
+/// writes it, `0` does not even in a dev build.
+pub const ERROR_LOG_VAR: &str = "EASYWOLF_ERROR_LOG";
+
+/// The ledger's file, in the working directory.
+pub const ERROR_LOG_FILE: &str = "easywolf_errors.log";
+
+/// Where the engine's faults are logged: [`ERROR_LOG_FILE`] when `setting`
+/// (the value of [`ERROR_LOG_VAR`]) is `1`, or unset in a `dev` (debug)
+/// build; nowhere otherwise.
+pub fn error_log_path(setting: Option<&str>, dev: bool) -> Option<PathBuf> {
+    let on = match setting {
+        Some(value) => value == "1",
+        None => dev,
+    };
+    on.then(|| PathBuf::from(ERROR_LOG_FILE))
+}
+
 /// `loaded`'s runner, keeping saves and text files in the folder around
-/// `data_dir` (the game folder) when there is one.
+/// `data_dir` (the game folder) when there is one, and logging its faults
+/// where [`error_log_path`] says.
 pub fn desktop_host(loaded: LoadedGame, data_dir: Option<&Path>) -> EngineHost {
     let mut host = EngineHost::new(loaded);
+    host.error_log_path = error_log_path(
+        std::env::var(ERROR_LOG_VAR).ok().as_deref(),
+        cfg!(debug_assertions),
+    );
     if let Some(game_dir) = data_dir.and_then(Path::parent) {
         host.set_game_folder(Rc::new(DiskGameFolder::new(game_dir)));
     }
@@ -82,6 +105,15 @@ mod tests {
     use wolf_parsers::map::{WolfEventPage, WolfMapEvent};
     use wolf_parsers::{EventCommand, WolfString};
     use wolf_render::{Color, Texture};
+
+    #[test]
+    fn the_error_log_is_asked_for_by_the_environment_or_a_dev_build() {
+        let log = Some(PathBuf::from(ERROR_LOG_FILE));
+        assert_eq!(error_log_path(Some("1"), false), log);
+        assert_eq!(error_log_path(None, true), log);
+        assert_eq!(error_log_path(None, false), None);
+        assert_eq!(error_log_path(Some("0"), true), None);
+    }
 
     fn synthetic_host() -> EngineHost {
         let mut host = EngineHost::new(AssetLoader::load_from(None));
