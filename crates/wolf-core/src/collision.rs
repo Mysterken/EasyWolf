@@ -372,7 +372,20 @@ impl<'a> MapCollision<'a> {
     /// enter (at the destination with `10 − dir`). A 1x1 character moving
     /// one unit at a time then tests the same from one unit higher: its
     /// upper half too.
+    ///
+    /// Game.exe's movers never hand a diagonal to the tile test: they take
+    /// it when four cardinal tests pass, `V` and `H` from `from` and each
+    /// again from the position the other leads to (`native_click_move_trace.md` 12.4). A
+    /// diagonal step is open here under the same rule.
     fn unit_step_tiles_open(&self, from: HalfPoint, direction: Direction, mover: Mover) -> bool {
+        if let Some((horizontal, vertical)) = direction.components() {
+            let beside_vertical = from.toward_units(vertical, mover.units);
+            let beside_horizontal = from.toward_units(horizontal, mover.units);
+            return self.unit_step_tiles_open(from, vertical, mover)
+                && self.unit_step_tiles_open(beside_vertical, horizontal, mover)
+                && self.unit_step_tiles_open(from, horizontal, mover)
+                && self.unit_step_tiles_open(beside_horizontal, vertical, mover);
+        }
         let dir = i32::from(direction as u8);
         let rows = if mover.units == 1 && mover.full_hitbox {
             2
@@ -538,8 +551,10 @@ impl UnitTiles<'_> {
     ///   position lies on the tile's edge (left / right: by `x`'s parity
     ///   and the column; down: even `y`; up: odd `y`).
     ///
-    /// Diagonal directions test only what Game.exe's bit table gives them
-    /// (`1 << (dir / 2 − 1)`); direction 0 tests only full blocks.
+    /// Direction 0 (and 10) tests only full blocks. A diagonal direction
+    /// (1, 3, 7, 9) is refused: Game.exe's bit table (`1 << (dir / 2 − 1)`)
+    /// gives it no edge to test, and its movers split a diagonal into
+    /// cardinal tests instead ([`MapCollision::is_unit_step_open`]).
     /// `loops` are the axes that wrap ([`Self::in_bounds`]).
     pub fn tiles_open(
         &self,
@@ -550,7 +565,7 @@ impl UnitTiles<'_> {
         full_hitbox: bool,
         loops: (bool, bool),
     ) -> bool {
-        if !self.in_bounds(x, y, full_hitbox, loops) {
+        if matches!(dir, 1 | 3 | 7 | 9) || !self.in_bounds(x, y, full_hitbox, loops) {
             return false;
         }
         let row = y + 1;
@@ -752,6 +767,16 @@ impl<C: CollisionWorld> CollisionWorld for UnitOccupants<'_, C> {
     fn is_unit_step_open(&self, from: HalfPoint, direction: Direction, mover: Mover) -> bool {
         if !self.world.is_unit_step_open(from, direction, mover) {
             return false;
+        }
+        // A diagonal is the four cardinal tests of its detours, characters
+        // included (`CanMove`): no cutting a character's corner.
+        if let Some((horizontal, vertical)) = direction.components() {
+            let beside_vertical = from.toward_units(vertical, mover.units);
+            let beside_horizontal = from.toward_units(horizontal, mover.units);
+            return self.is_unit_step_open(from, vertical, mover)
+                && self.is_unit_step_open(beside_vertical, horizontal, mover)
+                && self.is_unit_step_open(from, horizontal, mover)
+                && self.is_unit_step_open(beside_horizontal, vertical, mover);
         }
         let rows = if mover.units == 1 && mover.full_hitbox {
             2
@@ -1334,6 +1359,69 @@ mod tests {
         assert!(!world.is_unit_step_open(at(6, 0), Direction::Right, half(false)));
         assert!(world.is_unit_step_open(at(0, 1), Direction::Up, half(false)));
         assert!(!world.is_unit_step_open(at(0, 0), Direction::Up, half(false)));
+    }
+
+    #[test]
+    fn half_diagonals_need_both_cardinal_detours_open() {
+        // A cliff face: a wall at tile (0, 1) west of the hero's tile (1, 1)
+        // and a ledge (bottom edge blocked) at tile (2, 0). Game.exe's
+        // diagonal movers take a diagonal only when the four cardinal tests
+        // of its two L-shaped detours pass (native_click_move_trace.md 12.4).
+        const F: u32 = FLOOR;
+        let cliff = map(3, 3, &[&[F, F, LEDGE, WALL, F, F, F, F, F]]);
+        let tileset = test_tileset();
+        let world = MapCollision::new(&cliff, &tileset);
+        for full_hitbox in [false, true] {
+            let mover = Mover {
+                units: 2,
+                full_hitbox,
+            };
+            // Up-left of (1, 1) passes the wall's corner: Left is refused.
+            assert!(world.is_unit_step_open(at(2, 2), Direction::Up, mover));
+            assert!(!world.is_unit_step_open(at(2, 2), Direction::Left, mover));
+            assert!(
+                !world.is_unit_step_open(at(2, 2), Direction::UpLeft, mover),
+                "diagonal past a wall, full_hitbox {full_hitbox}"
+            );
+            // Up-right of (1, 1) enters the ledge's tile from below, over
+            // its blocked bottom edge: the detour Right then Up is refused.
+            assert!(world.is_unit_step_open(at(2, 2), Direction::Right, mover));
+            assert!(!world.is_unit_step_open(at(4, 2), Direction::Up, mover));
+            assert!(
+                !world.is_unit_step_open(at(2, 2), Direction::UpRight, mover),
+                "diagonal into a ledge, full_hitbox {full_hitbox}"
+            );
+        }
+        // Open ground keeps every diagonal, in both step sizes.
+        let open = map(3, 3, &[&[F; 9]]);
+        let world = MapCollision::new(&open, &tileset);
+        for units in [1, 2] {
+            for direction in Direction::DIAGONAL {
+                let mover = Mover {
+                    units,
+                    full_hitbox: false,
+                };
+                assert!(
+                    world.is_unit_step_open(at(2, 2), direction, mover),
+                    "{direction:?} at {units} unit(s)"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_tile_test_refuses_a_diagonal_direction() {
+        let ground = map(3, 3, &[&[FLOOR; 9]]);
+        let tileset = test_tileset();
+        let world = MapCollision::new(&ground, &tileset);
+        // Cardinals, 0 (the floor test) and 10 (none) read the tiles.
+        for dir in [0, 2, 4, 6, 8, 10] {
+            assert!(world.unit_tiles_open(2, 2, dir, 2, false), "dir {dir}");
+        }
+        // A diagonal is never a tile test's direction: the movers split it.
+        for dir in [1, 3, 7, 9] {
+            assert!(!world.unit_tiles_open(2, 2, dir, 2, false), "dir {dir}");
+        }
     }
 
     #[test]

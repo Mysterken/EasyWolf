@@ -1013,6 +1013,44 @@ mod tests {
     }
 
     #[test]
+    fn half_tile_diagonals_slide_only_along_an_open_axis() {
+        // The same wall corner in half-tile units: a diagonal past it is
+        // refused whole, and the player slides along the cardinal part that
+        // is open by itself.
+        const FLOOR: u32 = 1;
+        const WALL: u32 = 2;
+        #[rustfmt::skip]
+        let ground = [
+            FLOOR, WALL, FLOOR,
+            FLOOR, FLOOR, FLOOR,
+        ];
+        // One layer: a padding raw `-1` would read as an open slot-31 tile above
+        // the wall (half-tile reads take the topmost defined layer).
+        let m = map(3, 2, &[&ground]);
+        let t = tileset(&[(WALL, ALL_BLOCKED)]);
+        let world = MapCollision::new(&m, &t);
+        for units in [1, 2] {
+            let mut player = Player::new(0, 0);
+            player.step_units = Some(units);
+            player.tick(&hold(Direction::DownRight), &world);
+            assert_eq!(
+                player.target_position(),
+                HalfPoint { x: 0, y: units },
+                "down-right slides down, {units} unit(s)"
+            );
+            assert_eq!(player.facing, Direction::DownRight);
+        }
+        let mut player = Player::new(1, 1);
+        player.step_units = Some(2);
+        player.tick(&hold(Direction::UpLeft), &world);
+        assert_eq!(
+            player.target_position(),
+            HalfPoint { x: 0, y: 2 },
+            "up-left slides left, never through the wall's tile"
+        );
+    }
+
+    #[test]
     fn corner_squeezes_stop_diagonal_movement() {
         // Walls left of and below (1, 0); its down-left neighbour (0, 1) is
         // floor, but the two wall corners meet between them.
