@@ -41,6 +41,18 @@ struct Presenter {
     size: PhysicalSize<u32>,
 }
 
+/// The window's size when the surface is still unbound to a usable one but
+/// the window now has one. On Android the window often reports `(0, 0)` at
+/// `Resumed` and the system's `Resized` may never follow, which would leave
+/// the screen blank for good.
+fn unreported_size(
+    bound: PhysicalSize<u32>,
+    window: PhysicalSize<u32>,
+) -> Option<PhysicalSize<u32>> {
+    let usable = |size: PhysicalSize<u32>| size.width > 0 && size.height > 0;
+    (!usable(bound) && usable(window)).then_some(window)
+}
+
 impl Presenter {
     fn new(window: Arc<Window>) -> Result<Self, softbuffer::SoftBufferError> {
         let context = softbuffer::Context::new(window.clone())?;
@@ -56,15 +68,22 @@ impl Presenter {
     }
 
     fn resize(&mut self, size: PhysicalSize<u32>) {
-        if let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) {
-            match self.surface.resize(w, h) {
-                Ok(()) => self.size = size,
-                Err(e) => {
-                    // Folding or unfolding makes the system destroy and recreate
-                    // the native window; bind a fresh surface to it.
-                    log::warn!("Failed to resize surface: {e}; re-creating it");
-                    self.recreate_surface(w, h, size);
-                }
+        let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else {
+            // Not laid out yet: keep what is bound and wait for a real size.
+            log::debug!(
+                "Ignoring an empty window size {}x{}",
+                size.width,
+                size.height
+            );
+            return;
+        };
+        match self.surface.resize(w, h) {
+            Ok(()) => self.size = size,
+            Err(e) => {
+                // Folding or unfolding makes the system destroy and recreate
+                // the native window; bind a fresh surface to it.
+                log::warn!("Failed to resize surface: {e}; re-creating it");
+                self.recreate_surface(w, h, size);
             }
         }
     }
@@ -674,6 +693,17 @@ impl ApplicationHandler for MobileApp {
         {
             presenter.window.request_redraw();
         }
+        // The OS may never send `Resized` after `Resumed` reported no size.
+        let unreported = self
+            .presenter
+            .as_ref()
+            .and_then(|p| unreported_size(p.size, p.window.inner_size()));
+        if let Some(size) = unreported {
+            self.on_resize(size);
+            if let Some(presenter) = &self.presenter {
+                presenter.window.request_redraw();
+            }
+        }
         if let Some(presenter) = &self.presenter {
             if let Some(opened) = report.text_entry {
                 presenter.window.set_ime_allowed(opened);
@@ -704,6 +734,19 @@ mod tests {
         let mut app = MobileApp::new(EngineHost::new(AssetLoader::load_from(None)), 60);
         app.on_resize(PhysicalSize::new(W, H));
         app
+    }
+
+    #[test]
+    fn a_window_that_grew_without_a_resize_event_is_found() {
+        let none = PhysicalSize::new(0, 0);
+        let screen = PhysicalSize::new(W, H);
+        assert_eq!(unreported_size(none, screen), Some(screen));
+        assert_eq!(unreported_size(none, none), None, "still no geometry");
+        assert_eq!(unreported_size(screen, screen), None, "already bound");
+        assert_eq!(
+            unreported_size(PhysicalSize::new(W, 0), screen),
+            Some(screen)
+        );
     }
 
     /// Runs the one tick that is next due.

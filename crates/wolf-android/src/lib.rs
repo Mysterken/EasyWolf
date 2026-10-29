@@ -111,6 +111,12 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
         );
     }
     android_logger::init_once(logcat);
+    // The default hook writes to stderr, which an Android app never shows.
+    std::panic::set_hook(Box::new(|info| {
+        log::error!("CRASH: Panic in EasyWolf: {info}");
+        let backtrace = std::backtrace::Backtrace::capture();
+        log::error!("CRASH: Backtrace:\n{backtrace}");
+    }));
     if let Err(e) = entry::run(app) {
         log::error!("EasyWolf stopped: {e}");
     }
