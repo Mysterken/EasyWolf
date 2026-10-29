@@ -515,6 +515,13 @@ impl EventActor {
         }
     }
 
+    /// Drops the forced route, if any, where the character stands: a step
+    /// under way still finishes, and the plan of an Auto Move is forgotten.
+    pub fn cancel_forced_route(&mut self) {
+        self.forced = None;
+        self.plan = None;
+    }
+
     /// Whether a forced route is running.
     pub fn has_forced_route(&self) -> bool {
         self.forced.is_some()

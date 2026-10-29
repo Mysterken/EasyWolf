@@ -436,6 +436,10 @@ pub struct EventWorld {
     /// Map events move by their move type while a main event runs
     /// (commands 230 / 231, Game.exe; off at boot).
     pub events_move_during_main: bool,
+    /// A game has read the mouse with command 123 (device 3): it handles
+    /// clicks itself, which a host's own click handling then leaves alone.
+    /// Set by the interpreter, never cleared.
+    pub mouse_polled: bool,
     /// Developer no-clip (Game.exe's test-play Ctrl): the hero
     /// walks through tiles and solid events, held by the map's edge only.
     /// Set by the host, never saved.
@@ -1378,6 +1382,7 @@ impl EventInterpreter {
             reserved_common_event,
             start_requests,
             events_move_during_main,
+            mouse_polled,
             strings,
             text_input,
             map_event_names,
@@ -1578,7 +1583,9 @@ impl EventInterpreter {
                     apply_string_operation(command, &mut scope, &sources)
                 }
                 OPCODE_KEY_INPUT => {
-                    match KeyInput::decode(&command.int_args, |raw| scope.get_int(raw)) {
+                    let decoded = KeyInput::decode(&command.int_args, |raw| scope.get_int(raw));
+                    *mouse_polled |= decoded.as_ref().is_some_and(KeyInput::reads_mouse);
+                    match decoded {
                         // The original sets the wait and returns 1; the next
                         // check reads the keys at once and
                         // ends the turn, answered or not.
