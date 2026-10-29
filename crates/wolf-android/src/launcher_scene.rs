@@ -386,9 +386,11 @@ impl LauncherScene {
         let layout = &self.layout;
         let scale = layout.title_scale;
         let cell = 8 * scale;
-        let pad = px(layout.card_height * 0.25);
-        let left = px(layout.margin);
-        let right = px(layout.width - layout.margin);
+        // A small screen can leave no room: keep margin and padding positive
+        // and the card wider than its padding.
+        let pad = px(layout.card_height * 0.25).max(1);
+        let left = px(layout.margin).max(0);
+        let right = px(layout.width - layout.margin).max(left + 2 * pad + cell);
         let columns = usize::try_from(((right - left - 2 * pad) / cell).max(1)).unwrap_or(1);
         let lines = wrap(EMPTY_MESSAGE, columns);
         let lines_height = i32::try_from(lines.len()).unwrap_or(0) * (cell + scale * 2);
@@ -569,6 +571,15 @@ mod tests {
     fn tap(scene: &mut LauncherScene, (x, y): (f64, f64)) -> Option<usize> {
         scene.on_touch(1, TouchPhase::Started, x, y);
         scene.on_touch(1, TouchPhase::Ended, x, y)
+    }
+
+    #[test]
+    fn the_empty_library_message_draws_on_a_tiny_screen() {
+        for (w, h) in [(1, 1), (16, 16), (40, 30), (120, 60)] {
+            let scene = LauncherScene::new(Vec::new(), w, h);
+            let mut pixels = vec![0; (w * h) as usize];
+            scene.draw(&mut pixels, w, h);
+        }
     }
 
     #[test]

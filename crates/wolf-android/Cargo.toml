@@ -60,6 +60,17 @@ assets = "assets"
 orientation = "sensorLandscape"
 config_changes = "orientation|keyboardHidden|screenSize|smallestScreenSize|screenLayout|uiMode|density"
 
+# `/sdcard/EasyWolf/Games` is outside the app's own storage: Android 11+ needs
+# all-files access (MANAGE_EXTERNAL_STORAGE) to list it.
+[[package.metadata.android.uses_permission]]
+name = "android.permission.READ_EXTERNAL_STORAGE"
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.WRITE_EXTERNAL_STORAGE"
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.MANAGE_EXTERNAL_STORAGE"
+
 [package.metadata.android.sdk]
 min_sdk_version = 26
 target_sdk_version = 34
