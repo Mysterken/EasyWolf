@@ -356,22 +356,52 @@ fn family_key(name: &str) -> String {
     lower
 }
 
-/// The font files directly inside the game's `Data` folder, sorted.
+/// How many folders below the one it starts in the font search descends.
+const FONT_SEARCH_DEPTH: usize = 4;
+
+/// The folders the font search starts in: the root, which reaches every
+/// folder to [`FONT_SEARCH_DEPTH`], and the usual homes of a game's fonts,
+/// which are searched to that depth on their own.
+const FONT_FOLDERS: [&str; 6] = ["", "fonts", "Font", "System", "Data/Font", "Data/fonts"];
+
+/// The font files of the game's `Data` folder and its subfolders, sorted.
+///
+/// A folder is searched [`FONT_SEARCH_DEPTH`] levels down, from the root and
+/// from each of [`FONT_FOLDERS`]. [`GameFiles::list`] does not tell folders
+/// from files, so an entry whose name has an extension is a file and one
+/// without is listed as a folder; a folder named like `v1.2` is not entered.
 pub fn font_file_paths(files: &dyn GameFiles) -> Vec<String> {
-    files
-        .list("")
-        .into_iter()
-        .filter(|path| {
-            path.rsplit_once('.').is_some_and(|(_, extension)| {
-                FONT_EXTENSIONS
-                    .iter()
-                    .any(|known| extension.eq_ignore_ascii_case(known))
-            })
-        })
-        .collect()
+    let mut found = Vec::new();
+    for folder in FONT_FOLDERS {
+        collect_font_files(files, folder, 0, &mut found);
+    }
+    found.sort();
+    found.dedup();
+    found
 }
 
-/// The fonts of the game's `Data` folder.
+/// Adds the font files of `folder`, `depth` folders below the search's start.
+fn collect_font_files(files: &dyn GameFiles, folder: &str, depth: usize, found: &mut Vec<String>) {
+    for entry in files.list(folder) {
+        let name = entry.rsplit('/').next().unwrap_or(&entry);
+        match name.rsplit_once('.') {
+            Some((_, extension)) => {
+                if FONT_EXTENSIONS
+                    .iter()
+                    .any(|known| extension.eq_ignore_ascii_case(known))
+                {
+                    found.push(entry);
+                }
+            }
+            None if depth < FONT_SEARCH_DEPTH => {
+                collect_font_files(files, &entry, depth + 1, found);
+            }
+            None => {}
+        }
+    }
+}
+
+/// The fonts of the game's `Data` folder and its subfolders.
 pub fn game_font_library(files: &dyn GameFiles) -> FontLibrary {
     let mut library = FontLibrary::new();
     for path in font_file_paths(files) {
@@ -606,13 +636,62 @@ mod tests {
             "b.ttc",
             "c.fnt",
             "d.ttf.wolfx",
-            "BasicData/e.ttf",
             "readme.txt",
         ] {
             files.insert(path, Vec::new());
         }
         assert_eq!(font_file_paths(&files), ["Fonts.TTF", "a.otf", "b.ttc"]);
         assert!(font_file_paths(&MemoryFiles::new()).is_empty());
+    }
+
+    #[test]
+    fn font_files_are_found_in_nested_folders() {
+        let mut files = MemoryFiles::new();
+        for path in [
+            "root.ttf",
+            "fonts/a.ttf",
+            "Font/sub/deep/B.OTF",
+            "System/c.ttc",
+            "Data/Font/d.ttf",
+            "Data/fonts/x/e.TtF",
+            "BasicData/f.ttf",
+            // Four folders below the root; five is one too many.
+            "Other/p/q/r/g.ttf",
+            "Other/p/q/r/s/h.ttf",
+            // The same depth is reached from a font folder, not from the root.
+            "System/a/b/c/d/i.ttf",
+            "System/a/b/c/d/e/j.ttf",
+            "fonts/notes.txt",
+            "fonts/sub/k.ttf.bak",
+        ] {
+            files.insert(path, Vec::new());
+        }
+        assert_eq!(
+            font_file_paths(&files),
+            [
+                "BasicData/f.ttf",
+                "Data/Font/d.ttf",
+                "Data/fonts/x/e.TtF",
+                "Font/sub/deep/B.OTF",
+                "Other/p/q/r/g.ttf",
+                "System/a/b/c/d/i.ttf",
+                "System/c.ttc",
+                "fonts/a.ttf",
+                "root.ttf",
+            ]
+        );
+    }
+
+    #[test]
+    fn nested_game_fonts_are_registered_once() {
+        // `fonts/` is reached from the root walk and as a folder of its own:
+        // its font is registered once.
+        let mut files = MemoryFiles::new();
+        files.insert("fonts/Custom.ttf", synthetic_font("Nested Face"));
+        assert_eq!(font_file_paths(&files), ["fonts/Custom.ttf"]);
+        let library = game_font_library(&files);
+        assert_eq!(library.len(), 1);
+        assert_eq!(library.find("Nested Face").unwrap().family, "Nested Face");
     }
 
     #[test]
