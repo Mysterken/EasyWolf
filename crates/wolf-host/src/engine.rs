@@ -33,7 +33,7 @@ use wolf_render::{
     ContinueIconState, ContinueLook, CursorLook, CursorPulse, DiagnosticHud, FONT_SLOTS,
     FontEngine, FrameBuffer, HudView, InlineImages, MessageOrigin, Panorama, PerfStats,
     PictureLayer, PictureOrder, PictureSlot, RenderEntity, Scene, SceneInsets, Shadow,
-    StreamProgress, Texture, TileMapView, WindowSkin, WindowStyle, apply_map_zoom,
+    StreamProgress, TapRing, Texture, TileMapView, WindowSkin, WindowStyle, apply_map_zoom,
     apply_rule_transition, apply_screen_flash, apply_screen_tone, apply_transition, event_entities,
     render_choices, render_message, render_scene, render_scene_with, render_text_entry,
 };
@@ -446,6 +446,9 @@ pub struct EngineHost {
     pub tap_to_walk: bool,
     /// The hero is on a route [`Self::start_tap_to_walk`] gave it.
     is_tap_walking: bool,
+    /// The pulse on the tile the last tap sent the hero to; it lasts
+    /// [`wolf_render::tap_ring::RING_FRAMES`] ticks, and a new tap replaces it.
+    pub tap_ring: Option<TapRing>,
     /// The left button was down on the previous tick, to find a new press.
     mouse_was_down: bool,
 }
@@ -558,6 +561,7 @@ impl EngineHost {
             perf_window: None,
             tap_to_walk: true,
             is_tap_walking: false,
+            tap_ring: None,
             mouse_was_down: false,
         };
         host.events.map_id = loaded.map_id.unwrap_or(UNKNOWN_MAP_ID);
@@ -748,6 +752,8 @@ impl EngineHost {
         };
         self.events.hero.force_route(route);
         self.is_tap_walking = true;
+        let tile_size = i32::try_from(self.tile_size).unwrap_or(i32::MAX);
+        self.tap_ring = Some(TapRing::at_tile(target_tile, tile_size));
         true
     }
 
@@ -762,8 +768,15 @@ impl EngineHost {
 
     /// One tick of tap-to-walk, before the events run: a direction key or
     /// cancel ends the walk, a finished route clears it, and a new press of
-    /// the left button on an idle map starts one.
+    /// the left button on an idle map starts one. The tap's pulse moves on a
+    /// tick.
     fn update_tap_to_walk(&mut self, input: &InputSnapshot) {
+        if let Some(ring) = &mut self.tap_ring {
+            ring.tick();
+            if ring.is_finished() {
+                self.tap_ring = None;
+            }
+        }
         if self.is_tap_walking {
             if input.up || input.down || input.left || input.right || input.cancel {
                 self.cancel_tap_to_walk();
@@ -793,6 +806,7 @@ impl EngineHost {
     /// those `Game.dat` gave.
     pub fn return_to_title(&mut self) {
         self.title_returns = self.title_returns.wrapping_add(1);
+        self.tap_ring = None;
         self.events.reset_game();
         let info = self.start.system_info;
         let variables = &mut self.events.world.variables;
@@ -1444,6 +1458,8 @@ impl EngineHost {
     /// transfer is kept ([`Self::pending_transfer`]) and the game holds still
     /// until [`Self::resume_pending_transfer`] finds the map.
     pub fn transfer_to(&mut self, map_id: u32, at: HalfPoint) -> Result<(), TransferError> {
+        // The pulse marks a tile of the map left.
+        self.tap_ring = None;
         let result = self.load_transfer(map_id, at);
         if let Err(TransferError::PendingHydration { map_id }) = result {
             self.pending_transfer = Some(PendingTransfer {
@@ -2092,6 +2108,14 @@ impl EngineHost {
             &mut self.framebuffer,
             self.events.world.screen_tone.offsets(),
         );
+        // The tap's pulse is over the map, under the pictures and windows.
+        if let Some(ring) = &self.tap_ring {
+            ring.draw(
+                &mut self.framebuffer,
+                &self.camera.shifted(shake),
+                (zoom.center(), zoom.percent()),
+            );
+        }
         // Game.exe draws the pictures on its presentation surface: their text is rasterized at its size there.
         // Not `upscale_scene`: `layer` borrows the pictures.
         if self.ui_scale > 1 {
