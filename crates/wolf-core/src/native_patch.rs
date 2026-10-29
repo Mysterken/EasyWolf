@@ -335,7 +335,20 @@ impl NativeStream {
                     }
                 }
                 SystemPart::Bgm(bgm) => text.keep(bgm, &data.bgm_file),
-                SystemPart::Raw(_) => {}
+                SystemPart::Raw(raw) => {
+                    let Some(tone) = &data.screen_tone else {
+                        continue;
+                    };
+                    // The tone sits at offset 62 of the v2.00 system record and
+                    // in its own run in the v2.24 and v3 layouts.
+                    if raw.name.starts_with("0x7D system record") && raw.bytes.len() >= 94 {
+                        raw.bytes[62..94].copy_from_slice(&tone.to_raw());
+                    } else if raw.name == "+0x914 +0x926 +0x928 +0x92a +0x930 +0x932"
+                        && raw.bytes.len() >= 32
+                    {
+                        raw.bytes[..32].copy_from_slice(&tone.to_raw());
+                    }
+                }
             }
         }
     }
@@ -801,5 +814,41 @@ mod tests {
         assert_eq!(stored.0, b"ab\0cd\0");
         text.keep(&mut stored, "xy");
         assert_eq!(stored.0, b"xy\0");
+    }
+
+    #[test]
+    fn the_saved_screen_tone_is_written_into_the_system_block() {
+        use crate::screen::ScreenTone;
+        let mut tone = ScreenTone::default();
+        tone.change([100, 50, -100], 30);
+        let data = SaveData {
+            screen_tone: Some(tone),
+            ..SaveData::default()
+        };
+        let text = Text(WolfEncoding::ShiftJis);
+        for layout in [
+            StateLayout::Version200,
+            StateLayout::Version224,
+            StateLayout::Version300,
+        ] {
+            let mut stream = NativeStream::fresh(layout, WolfEncoding::ShiftJis, None).unwrap();
+            stream.patch_system(&data, text);
+            let written = stream.system.parts.iter().find_map(|part| match part {
+                SystemPart::Raw(raw) if raw.name.starts_with("0x7D system record") => {
+                    raw.bytes.get(62..94).and_then(ScreenTone::from_raw)
+                }
+                SystemPart::Raw(raw) if raw.name == "+0x914 +0x926 +0x928 +0x92a +0x930 +0x932" => {
+                    ScreenTone::from_raw(&raw.bytes)
+                }
+                _ => None,
+            });
+            assert_eq!(written, Some(tone), "{layout:?}");
+        }
+        // Without a saved tone, the base's stands.
+        let mut base =
+            NativeStream::fresh(StateLayout::Version224, WolfEncoding::ShiftJis, None).unwrap();
+        let before = base.clone();
+        base.patch_system(&SaveData::default(), text);
+        assert_eq!(base.system, before.system);
     }
 }
