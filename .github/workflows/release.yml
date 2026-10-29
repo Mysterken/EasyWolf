@@ -117,6 +117,16 @@ jobs:
           cache-on-failure: true
       - name: Install cross compilation libraries
         run: |
+          # archive/security.ubuntu.com only serve amd64; arm64 lives on ports.ubuntu.com.
+          sudo sed -i '/^Types: deb$/a Architectures: amd64' /etc/apt/sources.list.d/ubuntu.sources
+          sudo tee /etc/apt/sources.list.d/ubuntu-arm64.sources >/dev/null <<'SRC'
+          Types: deb
+          URIs: http://ports.ubuntu.com/ubuntu-ports
+          Suites: noble noble-updates noble-backports noble-security
+          Components: main universe restricted multiverse
+          Architectures: arm64
+          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+          SRC
           sudo dpkg --add-architecture arm64
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libasound2-dev:arm64 pkg-config
@@ -154,7 +164,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-      - run: cargo build --release -p wolf-desktop --target x86_64-pc-windows-msvc --target i686-pc-windows-msvc --target aarch64-pc-windows-msvc
+      - name: Build
+        env:
+          # MSVC ARM64 defines neither __ARM_NEON nor __aarch64__, so minimp3's
+          # forced SIMD-only mode has no usable backend; use its portable C path.
+          CFLAGS_aarch64_pc_windows_msvc: -DMINIMP3_NO_SIMD
+        run: cargo build --release -p wolf-desktop --target x86_64-pc-windows-msvc --target i686-pc-windows-msvc --target aarch64-pc-windows-msvc
       - name: Package
         run: |
           mkdir -p out
