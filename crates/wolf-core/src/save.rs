@@ -1465,20 +1465,21 @@ impl NativeSave {
     /// the database. The read must reach the closing zero byte.
     pub fn native_tail(&self) -> Result<NativeTail, StateError> {
         let stream = self.native_stream()?;
-        // The pictures of a `0x7D` stream are held undecoded, so there is
-        // nothing of them for a restore, and the engine does not restore
-        // that layout's database yet.
-        if stream.layout == StateLayout::Version200 {
-            return Err(StateError::UnsupportedVersion(V200_MAGIC));
-        }
         let encoding = self.encoding;
+        // The engine does not restore the `0x7D` layout's database yet, so
+        // its tail carries the pictures only.
+        let cdb = if stream.layout == StateLayout::Version200 {
+            Vec::new()
+        } else {
+            stream.cdb.iter().map(|ty| ty.decode(encoding)).collect()
+        };
         Ok(NativeTail {
             pictures: stream
                 .pictures
                 .iter()
                 .map(|picture| NativePicture::from_stream(picture, encoding))
                 .collect(),
-            cdb: stream.cdb.iter().map(|ty| ty.decode(encoding)).collect(),
+            cdb,
             unread: stream.trailer.len(),
         })
     }
@@ -1845,7 +1846,9 @@ impl SaveData {
 
     /// Takes the changeable database and the pictures from a decoded tail.
     fn apply_tail(&mut self, tail: &NativeTail) {
-        self.cdb = Some(tail.cdb.clone());
+        // A tail without database records (the `0x7D` layout's) leaves the
+        // engine's own values.
+        self.cdb = (!tail.cdb.is_empty()).then(|| tail.cdb.clone());
         self.pictures = Some(tail.pictures.iter().map(NativePicture::restored).collect());
     }
 
@@ -3718,15 +3721,17 @@ mod state_tests {
         assert!(state.tiles.is_some());
         // The system record is passed over: no music and no play time.
         assert_eq!((state.bgm.as_str(), state.play_seconds), ("", None));
-        // The stream is held whole, but its pictures are not decoded, so a restore has no tail.
         assert_eq!(
             native.native_stream().unwrap().layout,
             StateLayout::Version200
         );
+        // The pictures decode for a restore; the database is not restored yet.
+        let tail = native.native_tail().expect("a v200 tail");
         assert_eq!(
-            native.native_tail(),
-            Err(StateError::UnsupportedVersion(0x7D))
+            tail.pictures.len(),
+            native.native_stream().unwrap().pictures.len()
         );
+        assert!(tail.cdb.is_empty());
     }
 
     #[test]
@@ -4028,8 +4033,9 @@ mod state_tests {
         assert_eq!(data.party.leader(), "CharaChip/[キャラ]アヤ.png");
         assert_eq!(data.events.len(), 24);
         assert!(data.tiles.is_some());
-        // No tail: the pictures and the changeable database stay unset.
-        assert_eq!((data.pictures.is_none(), data.cdb.is_none()), (true, true));
+        // The tail restores the pictures; the changeable database stays unset.
+        assert!(data.pictures.is_some());
+        assert!(data.cdb.is_none());
         // The variables come from the store, the play time included.
         let native = NativeSave::parse(&bytes).unwrap();
         let (variables, commons) = native.parse_variables().unwrap();

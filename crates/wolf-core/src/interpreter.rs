@@ -3905,7 +3905,7 @@ fn load_music(data: &SaveData, dbs: &Databases) -> BgmChange {
 /// fields are the engine's ([`Databases::restore_variable`]); one that
 /// disagrees leaves the engine's untouched. The user and system databases
 /// are not saved. The save's pictures are the whole table, so the ones
-/// shown before the load go.
+/// shown before the load go, whether or not the save holds any.
 fn restore_save(
     data: SaveData,
     vars: &mut VariableStore,
@@ -3917,9 +3917,9 @@ fn restore_save(
     if let Some(cdb) = &data.cdb {
         databases.restore_variable(cdb).ok();
     }
-    if let Some(saved) = data.pictures.as_ref() {
-        pictures.replace(saved.iter().cloned());
-    }
+    // A save without a picture table (a tail that does not decode) still
+    // drops the pictures shown before the load, the title's and the menu's.
+    pictures.replace(data.pictures.iter().flatten().cloned());
     let mut loaded = data.variables;
     for (&n, &value) in &vars.system {
         if is_read_only_system(n) {
@@ -9692,6 +9692,35 @@ mod tests {
         assert_eq!(load_music(&data, &databases), play(100, 100, 0));
         data.bgm_file.clear();
         assert_eq!(load_music(&data, &databases), BgmChange::Stop { fade: 0 });
+    }
+
+    #[test]
+    fn a_load_without_saved_pictures_clears_the_shown_ones() {
+        let mut pictures = Pictures::new();
+        pictures.replace([crate::picture::RestoredPicture {
+            id: 3,
+            source: PictureSource::File("Picture/title.png".into()),
+            pattern: 0,
+            look: crate::picture::PictureLook::default(),
+            z_order: 0,
+            show_order: 0,
+        }]);
+        assert!(!pictures.is_empty());
+        // A save whose tail does not decode holds no picture table; the
+        // title's pictures must not outlive the load.
+        let data = SaveData {
+            pictures: None,
+            ..SaveData::default()
+        };
+        restore_save(
+            data,
+            &mut VariableStore::new(),
+            &mut CommonSelves::default(),
+            &mut Party::default(),
+            &mut Databases::new(None, None, None),
+            &mut pictures,
+        );
+        assert!(pictures.is_empty());
     }
 
     /// `S[5] = name`, as CE 131 keeps the file name in `C[5]`.
