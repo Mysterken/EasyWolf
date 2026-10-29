@@ -129,6 +129,8 @@ pub struct DesktopAudio {
     /// Warnings already given (unplayable files by name), so each is given
     /// once.
     reported: RefCell<HashSet<String>>,
+    /// Unplayable files not yet taken by [`AudioEngine::take_errors`].
+    errors: RefCell<Vec<String>>,
 }
 
 impl DesktopAudio {
@@ -167,6 +169,7 @@ impl DesktopAudio {
             music_bytes: RefCell::new(HashMap::new()),
             soundfont: None,
             reported: RefCell::new(HashSet::new()),
+            errors: RefCell::new(Vec::new()),
         }
     }
 
@@ -362,8 +365,14 @@ impl DesktopAudio {
             .ok_or_else(|| std::io::ErrorKind::NotFound.into())
     }
 
+    /// Queues the file as unplayable, once; the host warns of it and records
+    /// the fault ([`AudioEngine::take_errors`]).
     fn report(&self, file: &str, reason: &str) {
-        self.warn_once(file, &format!("cannot play {file}: {reason}"));
+        if self.reported.borrow_mut().insert(file.to_owned()) {
+            self.errors
+                .borrow_mut()
+                .push(format!("cannot play {file}: {reason}"));
+        }
     }
 
     fn warn_once(&self, key: &str, message: &str) {
@@ -374,6 +383,10 @@ impl DesktopAudio {
 }
 
 impl AudioEngine for DesktopAudio {
+    fn take_errors(&self) -> Vec<String> {
+        std::mem::take(&mut *self.errors.borrow_mut())
+    }
+
     fn active_sounds(&self) -> usize {
         self.output.as_ref().map_or(0, |output| {
             output

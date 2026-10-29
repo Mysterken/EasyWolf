@@ -3,6 +3,9 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::fmt;
+use std::io::Write as _;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -71,6 +74,119 @@ pub type WarningSink = Box<dyn Fn(&str)>;
 fn warn_to_stderr(message: &str) {
     eprintln!("warning: {message}");
 }
+
+/// What kind of defect an [`EngineFault`] reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FaultCategory {
+    MissingPicture,
+    MissingSprite,
+    MissingImage,
+    MissingAudio,
+    /// An event command the interpreter does not implement.
+    SkippedOpcode,
+    /// A script asked for something the game cannot do (a transfer to a map
+    /// that is not there).
+    ScriptError,
+    /// An event or a forced route that never ends.
+    Hang,
+}
+
+impl FaultCategory {
+    /// The name the error log and the overlay show.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::MissingPicture => "MissingPicture",
+            Self::MissingSprite => "MissingSprite",
+            Self::MissingImage => "MissingImage",
+            Self::MissingAudio => "MissingAudio",
+            Self::SkippedOpcode => "SkippedOpcode",
+            Self::ScriptError => "ScriptError",
+            Self::Hang => "Hang",
+        }
+    }
+}
+
+impl fmt::Display for FaultCategory {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// A defect the engine met while running a game, with where it happened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EngineFault {
+    /// [`EngineHost::tick_count`] when it was recorded.
+    pub tick: u64,
+    pub map_id: u32,
+    /// The hero's tile.
+    pub tile: (i32, i32),
+    pub category: FaultCategory,
+    pub message: String,
+}
+
+impl EngineFault {
+    /// The overlay's line for the fault, without a timestamp.
+    pub fn summary(&self) -> String {
+        format!(
+            "T{} Map {} ({}, {}) {}: {}",
+            self.tick, self.map_id, self.tile.0, self.tile.1, self.category, self.message
+        )
+    }
+
+    /// The error log's line for the fault, stamped `timestamp`:
+    /// `[<timestamp>] [Tick <tick>] [Map <id> at (<x>, <y>)] [<Category>] <message>`.
+    pub fn log_line(&self, timestamp: &str) -> String {
+        format!(
+            "[{timestamp}] [Tick {}] [Map {} at ({}, {})] [{}] {}",
+            self.tick, self.map_id, self.tile.0, self.tile.1, self.category, self.message
+        )
+    }
+}
+
+/// `seconds` since the Unix epoch as `YYYY-MM-DDTHH:MM:SSZ` (UTC).
+fn utc_timestamp(seconds: u64) -> String {
+    let days = i64::try_from(seconds / 86_400).unwrap_or(i64::MAX / 2);
+    let rest = seconds % 86_400;
+    // Days since 1970-01-01 to a civil date (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let day_of_era = z.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let shifted_month = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * shifted_month + 2) / 5 + 1;
+    let month = if shifted_month < 10 {
+        shifted_month + 3
+    } else {
+        shifted_month - 9
+    };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        rest / 3_600,
+        rest % 3_600 / 60,
+        rest % 60
+    )
+}
+
+/// The current time for the error log; the browser has no clock to read
+/// without a script, and writes no log.
+#[cfg(not(target_arch = "wasm32"))]
+fn log_timestamp() -> String {
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs());
+    utc_timestamp(seconds)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn log_timestamp() -> String {
+    utc_timestamp(0)
+}
+
+/// Faults the overlay lists.
+const HUD_RECENT_FAULTS: usize = 8;
 
 /// Why a map transfer was not carried out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -265,6 +381,11 @@ pub struct EngineHost {
     /// Every command events skipped, in the order first met; each is also
     /// warned of once.
     pub skipped: Vec<UnsupportedCommand>,
+    /// Every defect met so far, in the order recorded
+    /// ([`Self::record_fault`]).
+    pub faults: Vec<EngineFault>,
+    /// When set, each fault is also appended to this file as a line of text.
+    pub error_log_path: Option<PathBuf>,
     /// Receives the warnings; stderr until [`Self::set_warning_sink`].
     warn: WarningSink,
     /// The frame shown when command 161 froze the screen: shown
@@ -403,6 +524,8 @@ impl EngineHost {
             inline_images: InlineImages::new(),
             missing_images: HashSet::new(),
             skipped: Vec::new(),
+            faults: Vec::new(),
+            error_log_path: None,
             warn: Box::new(warn_to_stderr),
             text_input_answer: None,
             interactive_text_input: false,
@@ -531,7 +654,10 @@ impl EngineHost {
                 ..
             }) => {
                 if let Err(error) = self.transfer_to(map_id, HalfPoint { x, y }) {
-                    (self.warn)(&format!("map transfer skipped: {error:?}"));
+                    self.record_fault(
+                        FaultCategory::ScriptError,
+                        format!("map transfer skipped: {error:?}"),
+                    );
                 }
                 if let Some(facing) = direction.and_then(Direction::from_numpad) {
                     self.player.facing = facing;
@@ -579,8 +705,12 @@ impl EngineHost {
         self.load_follower_sprites();
         self.load_event_sheets();
         for command in self.events.take_unsupported() {
-            (self.warn)(&format!("skipped {}", self.describe(&command)));
+            let message = format!("skipped {}", self.describe(&command));
+            self.record_fault(FaultCategory::SkippedOpcode, message);
             self.skipped.push(command);
+        }
+        for message in self.audio.take_errors() {
+            self.record_fault(FaultCategory::MissingAudio, message);
         }
         self.load_picture_textures();
         self.load_shown_images();
@@ -711,7 +841,10 @@ impl EngineHost {
                     FollowUp::LoadedGame { .. } => "loaded position",
                     FollowUp::ReturnToTitle => "return to title",
                 };
-                (self.warn)(&format!("{skipped} skipped: {error:?}"));
+                self.record_fault(
+                    FaultCategory::ScriptError,
+                    format!("{skipped} skipped: {error:?}"),
+                );
                 self.finish_transfer(follow_up, false);
             }
         }
@@ -834,6 +967,7 @@ impl EngineHost {
         let Some(files) = self.files.as_deref() else {
             return;
         };
+        let mut missing = Vec::new();
         for file in rows
             .into_iter()
             .flatten()
@@ -844,10 +978,13 @@ impl EngineHost {
             {
                 let texture = load_picture_texture(files, slot.key());
                 if texture.is_none() {
-                    (self.warn)(&format!("transition image {:?} not found", slot.key()));
+                    missing.push(format!("transition image {:?} not found", slot.key()));
                 }
                 slot.insert(texture);
             }
+        }
+        for message in missing {
+            self.record_fault(FaultCategory::MissingImage, message);
         }
     }
 
@@ -933,20 +1070,23 @@ impl EngineHost {
     /// fetched yet is asked for again next frame instead of reported
     /// missing.
     fn load_leader_sheet(&mut self) {
-        let Some(files) = self.files.as_deref() else {
+        let Some(files) = self.files.clone() else {
             self.leader_waiting = false;
             return;
         };
-        let leader = &self.leader_sprite;
-        match load_picture_texture(files, leader) {
+        let leader = self.leader_sprite.clone();
+        match load_picture_texture(&*files, &leader) {
             Some(texture) => {
                 self.player_texture = Some(texture);
                 self.leader_waiting = false;
             }
-            None if files.is_pending(&data_path(leader)) => self.leader_waiting = true,
+            None if files.is_pending(&data_path(&leader)) => self.leader_waiting = true,
             None => {
                 self.leader_waiting = false;
-                (self.warn)(&format!("leader sprite {leader:?} not found"));
+                self.record_fault(
+                    FaultCategory::MissingSprite,
+                    format!("leader sprite {leader:?} not found"),
+                );
             }
         }
     }
@@ -981,20 +1121,23 @@ impl EngineHost {
     /// Loads the sheet of follower `slot`, as [`Self::load_leader_sheet`]
     /// does the leader's.
     fn load_follower_sheet(&mut self, slot: usize) {
-        let Some(files) = self.files.as_deref() else {
+        let Some(files) = self.files.clone() else {
             self.follower_waiting[slot] = false;
             return;
         };
-        let sprite = &self.follower_sprites[slot];
-        match load_picture_texture(files, sprite) {
+        let sprite = self.follower_sprites[slot].clone();
+        match load_picture_texture(&*files, &sprite) {
             Some(texture) => {
                 self.follower_textures[slot] = Some(texture);
                 self.follower_waiting[slot] = false;
             }
-            None if files.is_pending(&data_path(sprite)) => self.follower_waiting[slot] = true,
+            None if files.is_pending(&data_path(&sprite)) => self.follower_waiting[slot] = true,
             None => {
                 self.follower_waiting[slot] = false;
-                (self.warn)(&format!("follower sprite {sprite:?} not found"));
+                self.record_fault(
+                    FaultCategory::MissingSprite,
+                    format!("follower sprite {sprite:?} not found"),
+                );
             }
         }
     }
@@ -1061,6 +1204,7 @@ impl EngineHost {
                 wanted.push(name.to_owned());
             }
         }
+        let mut missing = Vec::new();
         for name in wanted {
             if let Some(texture) = load_event_texture(files, &name) {
                 self.event_textures.insert(name, texture);
@@ -1071,10 +1215,16 @@ impl EngineHost {
                 // Asked for again next frame.
                 self.waiting_sheets.push(name);
             } else {
-                (self.warn)(&format!("character sprite {name:?} not found"));
                 log::warn!("Missing or unresolvable character sprite: {name:?}");
-                self.missing_sprites.insert(name);
+                missing.push(name);
             }
+        }
+        for name in missing {
+            self.record_fault(
+                FaultCategory::MissingSprite,
+                format!("character sprite {name:?} not found"),
+            );
+            self.missing_sprites.insert(name);
         }
     }
 
@@ -1106,6 +1256,7 @@ impl EngineHost {
             })
             .map(|file| (file.to_owned(), vec![data_path(file)]))
             .collect();
+        let mut missing = Vec::new();
         for (file, texture) in load_textures(files, requests) {
             match texture {
                 Some(texture) => {
@@ -1113,11 +1264,15 @@ impl EngineHost {
                 }
                 // One still downloading is asked for again next frame.
                 None if files.is_pending(&data_path(&file)) => {}
-                None => {
-                    (self.warn)(&format!("picture {file:?} not found"));
-                    self.missing_pictures.insert(file);
-                }
+                None => missing.push(file),
             }
+        }
+        for file in missing {
+            self.record_fault(
+                FaultCategory::MissingPicture,
+                format!("picture {file:?} not found"),
+            );
+            self.missing_pictures.insert(file);
         }
     }
 
@@ -1153,6 +1308,7 @@ impl EngineHost {
         let Some(files) = self.files.as_deref() else {
             return;
         };
+        let mut missing = Vec::new();
         for image in images {
             if self.inline_images.contains_key(&image) || self.missing_images.contains(&image) {
                 continue;
@@ -1162,15 +1318,16 @@ impl EngineHost {
                     self.inline_images.insert(image, texture);
                 }
                 None if files.is_pending(&data_path(&image.file())) => {}
-                None => {
-                    let warning = match &image {
-                        InlineImage::Icon(id) => format!("icon {id} not found"),
-                        InlineImage::File(path) => format!("text image {path:?} not found"),
-                    };
-                    (self.warn)(&warning);
-                    self.missing_images.insert(image);
-                }
+                None => missing.push(image),
             }
+        }
+        for image in missing {
+            let warning = match &image {
+                InlineImage::Icon(id) => format!("icon {id} not found"),
+                InlineImage::File(path) => format!("text image {path:?} not found"),
+            };
+            self.record_fault(FaultCategory::MissingImage, warning);
+            self.missing_images.insert(image);
         }
     }
 
@@ -1402,6 +1559,42 @@ impl EngineHost {
         self.update_camera();
     }
 
+    /// Notes a defect at the hero's tile on the current map: warns of it,
+    /// keeps it in [`Self::faults`] and, with an [`Self::error_log_path`],
+    /// appends a line to that file. A log that cannot be written is
+    /// reported on the warning sink once and then left alone.
+    pub fn record_fault(&mut self, category: FaultCategory, message: impl Into<String>) {
+        let fault = EngineFault {
+            tick: self.tick_count,
+            map_id: self.events.map_id,
+            tile: (self.player.tile_x, self.player.tile_y),
+            category,
+            message: message.into(),
+        };
+        (self.warn)(&fault.message);
+        if let Some(path) = self.error_log_path.clone() {
+            let line = fault.log_line(&log_timestamp());
+            let written = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+                .and_then(|mut file| writeln!(file, "{line}"));
+            if let Err(error) = written {
+                self.error_log_path = None;
+                (self.warn)(&format!(
+                    "error log {} not written: {error}",
+                    path.display()
+                ));
+            }
+        }
+        self.faults.push(fault);
+    }
+
+    /// Every defect met so far, oldest first.
+    pub fn faults(&self) -> &[EngineFault] {
+        &self.faults
+    }
+
     /// Sends the warnings to `sink` instead of stderr (the browser's
     /// console, where stderr is discarded).
     pub fn set_warning_sink(&mut self, sink: WarningSink) {
@@ -1543,13 +1736,17 @@ impl EngineHost {
         if self.panorama_spec.as_ref() == Some(&spec) {
             return;
         }
-        self.panorama_texture = self.files.as_deref().and_then(|files| {
-            let texture = load_picture_texture(files, &spec.file);
-            if texture.is_none() {
-                (self.warn)(&format!("panorama {:?} not found", spec.file));
-            }
-            texture
-        });
+        let texture = self
+            .files
+            .as_deref()
+            .and_then(|files| load_picture_texture(files, &spec.file));
+        if texture.is_none() && self.files.is_some() {
+            self.record_fault(
+                FaultCategory::MissingImage,
+                format!("panorama {:?} not found", spec.file),
+            );
+        }
+        self.panorama_texture = texture;
         self.panorama_accum = (0.0, 0.0);
         self.panorama_spec = Some(spec);
     }
@@ -1649,6 +1846,14 @@ impl EngineHost {
         } else {
             &mut self.framebuffer
         };
+        let recent: Vec<String> = self
+            .faults
+            .iter()
+            .rev()
+            .take(HUD_RECENT_FAULTS)
+            .rev()
+            .map(EngineFault::summary)
+            .collect();
         let view = HudView {
             runner: &self.events,
             player: &self.player,
@@ -1663,6 +1868,8 @@ impl EngineHost {
             },
             textures: Some(&self.picture_textures),
             stream: self.stream,
+            fault_count: self.faults.len(),
+            recent_faults: &recent,
         };
         self.hud.render(shown, &view, scale);
     }
@@ -2584,6 +2791,170 @@ mod tests {
             *warnings.borrow(),
             ["leader sprite \"CharaChip/Nope.png\" not found"]
         );
+    }
+
+    /// A synthetic host with its warnings silenced.
+    fn quiet_host() -> EngineHost {
+        let mut host = EngineHost::new(AssetLoader::load_from(None));
+        host.set_warning_sink(Box::new(|_| {}));
+        host
+    }
+
+    /// A path for a log file no other test uses.
+    fn scratch_log(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("easywolf-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("scratch folder");
+        dir.join("easywolf_errors.log")
+    }
+
+    #[test]
+    fn a_fault_keeps_where_and_when_it_happened() {
+        let mut host = quiet_host();
+        host.events.map_id = 7;
+        host.player.tile_x = 3;
+        host.player.tile_y = 4;
+        host.tick_count = 120;
+        host.record_fault(FaultCategory::MissingPicture, "picture \"a.png\" not found");
+        host.tick_count = 121;
+        host.record_fault(FaultCategory::Hang, "event never ended");
+        assert_eq!(
+            host.faults(),
+            [
+                EngineFault {
+                    tick: 120,
+                    map_id: 7,
+                    tile: (3, 4),
+                    category: FaultCategory::MissingPicture,
+                    message: "picture \"a.png\" not found".to_owned(),
+                },
+                EngineFault {
+                    tick: 121,
+                    map_id: 7,
+                    tile: (3, 4),
+                    category: FaultCategory::Hang,
+                    message: "event never ended".to_owned(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_fault_is_also_warned_of() {
+        let mut host = quiet_host();
+        let warnings = Rc::new(RefCell::new(Vec::new()));
+        let sink = warnings.clone();
+        host.set_warning_sink(Box::new(move |message| {
+            sink.borrow_mut().push(message.to_owned());
+        }));
+        host.record_fault(FaultCategory::ScriptError, "map transfer skipped");
+        assert_eq!(*warnings.borrow(), ["map transfer skipped"]);
+    }
+
+    #[test]
+    fn the_engine_records_what_it_cannot_find() {
+        let (mut host, _) = host_with_sheets(&[]);
+        host.events.actors[0].sprite = Some("CharaChip/Nope.png".to_owned());
+        host.step();
+        let faults = host.faults();
+        assert_eq!(faults.len(), 1, "{faults:?}");
+        assert_eq!(faults[0].category, FaultCategory::MissingSprite);
+        assert_eq!(faults[0].tick, 1);
+        assert_eq!(
+            faults[0].message,
+            "character sprite \"CharaChip/Nope.png\" not found"
+        );
+        host.step();
+        assert_eq!(host.faults().len(), 1, "a sheet is only looked for once");
+    }
+
+    #[test]
+    fn audio_errors_become_faults() {
+        struct BrokenAudio(RefCell<Vec<String>>);
+        impl AudioEngine for BrokenAudio {
+            fn play_sound(&self, _sound: &wolf_core::audio::SoundEffect) {}
+            fn play_bgm(&self, _bgm: &wolf_core::audio::BgmTrack) {}
+            fn stop_bgm(&self) {}
+            fn take_errors(&self) -> Vec<String> {
+                std::mem::take(&mut *self.0.borrow_mut())
+            }
+        }
+        let mut host = quiet_host();
+        host.set_audio(Box::new(BrokenAudio(RefCell::new(vec![
+            "cannot play SE/Boom.ogg: not found".to_owned(),
+        ]))));
+        host.step();
+        host.step();
+        let faults = host.faults();
+        assert_eq!(faults.len(), 1, "{faults:?}");
+        assert_eq!(faults[0].category, FaultCategory::MissingAudio);
+        assert_eq!(faults[0].message, "cannot play SE/Boom.ogg: not found");
+    }
+
+    #[test]
+    fn faults_are_appended_to_the_error_log() {
+        let path = scratch_log("append");
+        drop(std::fs::remove_file(&path));
+        let mut host = quiet_host();
+        host.error_log_path = Some(path.clone());
+        assert!(!path.exists(), "nothing is written before a fault");
+        host.events.map_id = 12;
+        host.player.tile_x = 5;
+        host.player.tile_y = 6;
+        host.tick_count = 42;
+        host.record_fault(FaultCategory::SkippedOpcode, "skipped command 999");
+        host.tick_count = 43;
+        host.record_fault(FaultCategory::MissingAudio, "cannot play SE/Boom.ogg");
+        let text = std::fs::read_to_string(&path).expect("the log was created");
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2, "{text:?}");
+        // `[YYYY-MM-DDTHH:MM:SSZ] ` precedes the rest of the line.
+        let (stamp, rest) = lines[0].split_at(23);
+        assert!(
+            stamp.starts_with("[20") && stamp.ends_with("Z] "),
+            "{stamp:?}"
+        );
+        assert_eq!(
+            rest,
+            "[Tick 42] [Map 12 at (5, 6)] [SkippedOpcode] skipped command 999"
+        );
+        assert!(
+            lines[1]
+                .ends_with("[Tick 43] [Map 12 at (5, 6)] [MissingAudio] cannot play SE/Boom.ogg"),
+            "{text:?}"
+        );
+        // A later run appends to the same ledger.
+        let mut again = quiet_host();
+        again.error_log_path = Some(path.clone());
+        again.record_fault(FaultCategory::Hang, "event never ended");
+        let text = std::fs::read_to_string(&path).expect("the log");
+        assert_eq!(text.lines().count(), 3);
+        drop(std::fs::remove_dir_all(path.parent().expect("a folder")));
+    }
+
+    #[test]
+    fn an_unwritable_error_log_is_given_up_on_with_a_warning() {
+        let mut host = quiet_host();
+        let warnings = Rc::new(RefCell::new(Vec::new()));
+        let sink = warnings.clone();
+        host.set_warning_sink(Box::new(move |message| {
+            sink.borrow_mut().push(message.to_owned());
+        }));
+        // A folder that does not exist cannot hold the file.
+        host.error_log_path = Some(scratch_log("gone").with_file_name("nowhere/x.log"));
+        host.record_fault(FaultCategory::Hang, "first");
+        host.record_fault(FaultCategory::Hang, "second");
+        assert_eq!(host.error_log_path, None);
+        let warnings = warnings.borrow();
+        assert_eq!(warnings.len(), 3, "{warnings:?}");
+        assert!(warnings[1].starts_with("error log "), "{warnings:?}");
+        assert_eq!(host.faults().len(), 2);
+    }
+
+    #[test]
+    fn timestamps_are_utc_dates() {
+        assert_eq!(utc_timestamp(0), "1970-01-01T00:00:00Z");
+        assert_eq!(utc_timestamp(951_782_400), "2000-02-29T00:00:00Z");
+        assert_eq!(utc_timestamp(1_761_696_000 + 3_723), "2025-10-29T01:02:03Z");
     }
 
     /// A host with one event and the warnings it gives, on files holding

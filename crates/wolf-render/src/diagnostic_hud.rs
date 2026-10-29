@@ -290,6 +290,10 @@ pub struct HudView<'a> {
     pub textures: Option<&'a HashMap<String, Texture>>,
     /// The background download of a streamed game; `None` for any other.
     pub stream: Option<StreamProgress>,
+    /// The engine's faults (missing assets, skipped commands, hangs) so far.
+    pub fault_count: usize,
+    /// The newest faults, one line each, oldest first.
+    pub recent_faults: &'a [String],
 }
 
 /// One run of text in one color.
@@ -523,12 +527,27 @@ fn engine_lines(view: &HudView<'_>) -> Vec<Line> {
                 runner.frame_command_limit
             ),
         )]),
+        Line::new(),
+        fault_header(view.fault_count),
     ];
+    lines.extend(
+        view.recent_faults
+            .iter()
+            .map(|fault| vec![Span::new(WARN, format!("  {fault}"))]),
+    );
     // After the hero's lines; a game that is not streamed has no such line.
     if let Some(stream) = stream_line(view.stream) {
         lines.insert(4, stream);
     }
     lines
+}
+
+/// The `Faults: <count>` line, red once there is one.
+fn fault_header(count: usize) -> Line {
+    vec![
+        Span::new(LABEL, "Faults: "),
+        Span::new(if count == 0 { VALUE } else { WARN }, count.to_string()),
+    ]
 }
 
 /// The streamed game's download progress, when the game is streamed.
@@ -746,6 +765,8 @@ mod tests {
             audio: AudioStatus::default(),
             textures: None,
             stream: None,
+            fault_count: 0,
+            recent_faults: &[],
         }
     }
 
@@ -870,6 +891,29 @@ mod tests {
         let lines = texts(&engine_lines(&view(&runner, &player)));
         assert!(lines[3].trim_end().ends_with("No-Clip: ON"), "{lines:?}");
         assert!(lines.iter().any(|l| l.contains("Main: Idle")), "{lines:?}");
+    }
+
+    #[test]
+    fn the_engine_tab_counts_the_faults_and_lists_the_recent_ones() {
+        let runner = EventRunner::new();
+        let player = Player::new(0, 0);
+        let mut shown = view(&runner, &player);
+        let lines = texts(&engine_lines(&shown));
+        assert_eq!(lines.last().map(String::as_str), Some("Faults: 0"));
+        let recent = [
+            "T5 Map 3 (1, 2) MissingPicture: picture \"a.png\" not found".to_owned(),
+            "T9 Map 4 (6, 7) Hang: event never ended".to_owned(),
+        ];
+        shown.fault_count = 12;
+        shown.recent_faults = &recent;
+        let lines = texts(&engine_lines(&shown));
+        let at = lines
+            .iter()
+            .position(|l| l == "Faults: 12")
+            .expect("the count");
+        assert_eq!(lines[at + 1], format!("  {}", recent[0]));
+        assert_eq!(lines[at + 2], format!("  {}", recent[1]));
+        assert_eq!(lines.len(), at + 3);
     }
 
     #[test]

@@ -173,6 +173,11 @@ pub trait AudioEngine {
     fn active_sounds(&self) -> usize {
         0
     }
+    /// The files that could not be played (missing or undecodable) since the
+    /// last call, one message each; the host records them as faults.
+    fn take_errors(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// An [`AudioEngine`] that plays nothing.
