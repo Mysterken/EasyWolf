@@ -274,6 +274,7 @@ jobs:
           size_after=$(stat -c %s dist/pkg/wolf_web_bg.wasm)
           echo "wasm: $size_before -> $size_after bytes"
           cp crates/wolf-web/{index.html,sw.js,manifest.webmanifest,icon-192.png,icon-512.png} dist/
+          [ ! -d crates/wolf-web/assets ] || cp -r crates/wolf-web/assets dist/
       # Everything the service worker pre-caches must be in the zip.
       - name: Check the PWA shell
         run: |
