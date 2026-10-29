@@ -16,11 +16,15 @@
   uploaded; the game is unpacked in the browser. Dropping another game
   while one runs switches to it. Saves are kept per game title.
 
-  MIDI music plays through the SoundFont at `game/soundfont.sf2` (build.sh
-  links one), or the one `?soundfont=URL` names (`?soundfont=` for none);
-  it is fetched once the game runs, and not at all for a streamed game whose
-  archive holds no MIDI music. Audio starts on the first key, click or
-  touch, as browsers require.
+  MIDI music plays through a SoundFont, the first of: a `.sf2` in the
+  dropped archive or folder; `game/soundfont.sf2` (build.sh links one), or
+  the one `?soundfont=URL` names (`?soundfont=` for none at all); the default
+  SoundFont this browser kept from an earlier game (CacheStorage
+  `easywolf-soundfont-v1`); the default fetched from `assets/soundfont.sf2`
+  or the mirrors in DEFAULT_SOUNDFONT_URLS, and then kept. It is loaded once
+  the game runs, and not at all for a streamed game whose archive holds no
+  MIDI music. Audio starts on the first key, click or touch, as browsers
+  require.
 
   A streamed game (`?stream=game.zip`) shows how much of its archive is
   stored as a thin bar along the bottom edge, which fades out when all of it
@@ -56,6 +60,28 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="EASYWolf">
   <title>EasyWolf</title>
+  <meta name="description" content="Play WOLF RPG Editor games directly in your browser with EasyWolf, a high-performance WebAssembly clean-room engine.">
+  <meta name="keywords" content="WOLF RPG Editor, EasyWolf, RPG, WebAssembly, HTML5, Retro Gaming">
+  <meta property="og:type" content="video_game">
+  <meta property="og:site_name" content="EasyWolf">
+  <meta property="og:title" content="EasyWolf">
+  <meta property="og:description" content="Play WOLF RPG Editor games in browser with EasyWolf.">
+  <meta property="og:image" content="icon-192.png">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="EasyWolf">
+  <meta name="twitter:description" content="Play WOLF RPG Editor games in browser with EasyWolf.">
+  <meta name="twitter:image" content="icon-192.png">
+  <script id="easywolf-game-schema" type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "VideoGame",
+    "name": "EasyWolf",
+    "description": "Clean-room WOLF RPG Editor WebAssembly runtime",
+    "gamePlatform": "Web Browser",
+    "applicationCategory": "Game",
+    "operatingSystem": "Any"
+  }
+  </script>
   <style>
     :root {
       --backdrop: #000;
@@ -509,6 +535,15 @@
     const PARALLEL_FETCHES = 16;
     /** The SoundFont's URL; empty for none. */
     const soundfontUrl = params.get("soundfont") ?? new URL("soundfont.sf2", gameUrl).href;
+    /** Where the default SoundFont is fetched from, in order, when neither
+        the game nor `soundfontUrl` supplies one: a copy next to this page
+        that the site's owner hosts, then any mirrors (a General MIDI
+        `.sf2` served with CORS, such as one on jsDelivr, pinned to a
+        version). Relative URLs are taken against this page. */
+    const DEFAULT_SOUNDFONT_URLS = ["assets/soundfont.sf2"];
+    /** The cache the fetched default SoundFont is kept in, and its key. */
+    const SOUNDFONT_CACHE = "easywolf-soundfont-v1";
+    const SOUNDFONT_CACHE_KEY = "default_soundfont";
     /** The font fetched for games with no font of their own: Noto Sans JP
         Regular, a Latin and Japanese OpenType font, pinned to a commit of
         the Noto CJK repository; empty for none. */
@@ -657,25 +692,91 @@
       requestAnimationFrame(step);
     }
 
-    /** Fetches the SoundFont for MIDI music in the background; music
-        that waits for it starts once it is loaded. */
-    async function loadSoundFont(runner) {
-      if (soundfontUrl === "") {
-        runner.no_soundfont();
-        return;
-      }
-      const url = new URL(soundfontUrl, location.href);
+    /** Whether `bytes` is a SoundFont (a RIFF file of form `sfbk`): a host
+        that answers a missing file with its home page gives 200 and HTML. */
+    function isSoundFont(bytes) {
+      const tag = (at) => String.fromCharCode(...bytes.subarray(at, at + 4));
+      return bytes.length > 12 && tag(0) === "RIFF" && tag(8) === "sfbk";
+    }
+
+    /** The bytes at `url`, or null (logged) when it is not a SoundFont. */
+    async function fetchSoundFont(url, options) {
       try {
-        const response = await fetch(url, { cache: "no-store" });
+        const response = await fetch(url, options);
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const bytes = new Uint8Array(await response.arrayBuffer());
-        if (runner !== current) return; // another game took over meanwhile
-        runner.set_soundfont(bytes);
-        console.info(`EasyWolf: SoundFont ${url} loaded`);
+        if (!isSoundFont(bytes)) throw new Error("not a SoundFont");
+        return bytes;
       } catch (error) {
         console.info(`EasyWolf: no SoundFont at ${url} (${error.message ?? error})`);
-        runner.no_soundfont();
+        return null;
       }
+    }
+
+    /** The default SoundFont this browser kept, or null. */
+    async function cachedSoundFont() {
+      try {
+        const cache = await caches.open(SOUNDFONT_CACHE);
+        const hit = await cache.match(new URL(SOUNDFONT_CACHE_KEY, location.origin));
+        const bytes = hit ? new Uint8Array(await hit.arrayBuffer()) : null;
+        return bytes && isSoundFont(bytes) ? bytes : null;
+      } catch {
+        return null; // no CacheStorage (an insecure page, a private window)
+      }
+    }
+
+    /** Keeps `bytes` as the default SoundFont for the games to come. */
+    async function cacheSoundFont(bytes) {
+      try {
+        const cache = await caches.open(SOUNDFONT_CACHE);
+        await cache.put(
+          new URL(SOUNDFONT_CACHE_KEY, location.origin),
+          new Response(bytes, { headers: { "content-type": "audio/x-soundfont" } }),
+        );
+      } catch (error) {
+        console.info(`EasyWolf: the SoundFont is not kept (${error.message ?? error})`);
+      }
+    }
+
+    /** The default SoundFont: the one kept, else the first of
+        DEFAULT_SOUNDFONT_URLS that answers (and is then kept). */
+    async function defaultSoundFont() {
+      const kept = await cachedSoundFont();
+      if (kept) {
+        console.info("EasyWolf: default SoundFont from the browser cache");
+        return kept;
+      }
+      for (const mirror of DEFAULT_SOUNDFONT_URLS) {
+        const bytes = await fetchSoundFont(new URL(mirror, location.href));
+        if (!bytes) continue;
+        console.info(`EasyWolf: default SoundFont ${mirror} fetched`);
+        await cacheSoundFont(bytes);
+        return bytes;
+      }
+      return null;
+    }
+
+    /** Hands the SoundFont for MIDI music to `runner` in the background;
+        music that waits for it starts once it is set. `bundled` is the one
+        the dropped game brought, if any: the first choice, else the page's
+        `soundfontUrl` (nothing at all for `?soundfont=`), else the default
+        one. With none to be had the music is skipped. */
+    async function loadSoundFont(runner, bundled = null) {
+      let bytes = bundled;
+      if (bytes) {
+        console.info("EasyWolf: SoundFont from the game's own files");
+      } else if (soundfontUrl === "") {
+        runner.no_soundfont();
+        return;
+      } else {
+        const url = new URL(soundfontUrl, location.href);
+        bytes = await fetchSoundFont(url, { cache: "no-store" });
+        if (bytes) console.info(`EasyWolf: SoundFont ${url} loaded`);
+        else bytes = await defaultSoundFont();
+      }
+      if (runner !== current) return; // another game took over meanwhile
+      if (bytes) runner.set_soundfont(bytes);
+      else runner.no_soundfont();
     }
 
     /** Fetches the primary font in the background unless the game's files
@@ -831,15 +932,78 @@
     const NO_GAME =
       "No WOLF RPG game (BasicData/Game.dat or Data.wolf) was found in what was dropped";
 
-    /** Fills `game` from `source` and returns the number of files its Data
-        folder holds. */
+    const SOUNDFONT_NAME = /\.sf2$/i;
+
+    /** `bytes` inflated, for a ZIP entry deflated without a header. */
+    async function inflateRaw(bytes) {
+      const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+      return new Uint8Array(await new Response(stream).arrayBuffer());
+    }
+
+    /** The first `.sf2` anywhere in the ZIP archive `bytes`, unpacked; null
+        when there is none, or it cannot be read (encrypted, ZIP64, or packed
+        by a method other than store and deflate). Only the archive's
+        directory is read to look. */
+    async function zipSoundFont(bytes) {
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      // The end record sits at the tail, after a comment of up to 64 KiB.
+      const lowest = Math.max(0, bytes.length - 22 - 0xffff);
+      let end = bytes.length - 22;
+      while (end >= lowest && view.getUint32(end, true) !== 0x06054b50) end--;
+      if (end < lowest) return null;
+      const count = view.getUint16(end + 10, true);
+      let at = view.getUint32(end + 16, true);
+      for (let n = 0; n < count && at + 46 <= bytes.length; n++) {
+        if (view.getUint32(at, true) !== 0x02014b50) return null;
+        const [nameLength, extraLength, commentLength] =
+          [28, 30, 32].map((offset) => view.getUint16(at + offset, true));
+        // Names are tested as bytes: `.sf2` is ASCII, and no trail byte of
+        // a Shift-JIS character can be one of its four.
+        const name = String.fromCharCode(...bytes.subarray(at + 46, at + 46 + nameLength));
+        const entry = {
+          flags: view.getUint16(at + 8, true),
+          method: view.getUint16(at + 10, true),
+          size: view.getUint32(at + 20, true),
+          local: view.getUint32(at + 42, true),
+        };
+        at += 46 + nameLength + extraLength + commentLength;
+        if (!SOUNDFONT_NAME.test(name) || (entry.flags & 1) !== 0) continue;
+        if (entry.local + 30 > bytes.length || view.getUint32(entry.local, true) !== 0x04034b50) {
+          continue;
+        }
+        const start = entry.local + 30 + view.getUint16(entry.local + 26, true)
+          + view.getUint16(entry.local + 28, true);
+        const packed = bytes.subarray(start, start + entry.size);
+        try {
+          const unpacked = entry.method === 0 ? packed
+            : entry.method === 8 ? await inflateRaw(packed) : null;
+          if (unpacked && isSoundFont(unpacked)) return unpacked;
+        } catch (error) {
+          console.info(`EasyWolf: cannot unpack ${name} (${error.message ?? error})`);
+        }
+      }
+      return null;
+    }
+
+    /** The first `.sf2` among the files of a dropped folder, read; else null. */
+    async function folderSoundFont(files) {
+      const found = files.find(({ path }) => SOUNDFONT_NAME.test(path));
+      if (!found) return null;
+      const bytes = new Uint8Array(await (await fileOf(found)).arrayBuffer());
+      return isSoundFont(bytes) ? bytes : null;
+    }
+
+    /** Fills `game` from `source`: the number of files its Data folder
+        holds, and the SoundFont the game brought (anywhere in its archive or
+        folder), if any. */
     async function fill(game, source) {
       if (source.zip) {
         notify(`Reading ${source.zip.name}…`);
         const bytes = new Uint8Array(await source.zip.arrayBuffer());
         notify("Unpacking archive…");
         await paint();
-        return game.load_zip(bytes);
+        const count = game.load_zip(bytes);
+        return { count, soundFont: await zipSoundFont(bytes) };
       }
       // Only what the game uses is read: a folder may hold much besides.
       const wanted = WebGame.needed_entries(source.files.map(({ path }) => path));
@@ -859,32 +1023,80 @@
       await Promise.all(Array.from({ length: PARALLEL_FETCHES }, worker));
       notify("Unpacking folder…");
       await paint();
-      return game.load_entries(paths, payloads);
+      const count = game.load_entries(paths, payloads);
+      return { count, soundFont: await folderSoundFont(source.files) };
     }
 
-    /** The browser tab shows the game: its title and its icon (a PNG, else
-        an `.ico` stream), the page's own when it has none. */
+    /** The page's own description, kept for a page that shows no game. */
+    const defaultDescription = document.querySelector("meta[name='description']").content;
+    const defaultSchema = document.getElementById("easywolf-game-schema").textContent;
+    /** The icon of the game shown, to show again when the title changes. */
+    let identityIcon = null;
+
+    /** Sets the `content` of the `<meta>` tag `selector` names. */
+    function setMeta(selector, content) {
+      const tag = document.querySelector(`meta[${selector}]`);
+      if (tag) tag.content = content;
+    }
+
+    /** The browser tab and the page's metadata show the game: its title and
+        its icon (a PNG, else an `.ico` stream), the page's own when it has
+        none. The tags are the ones link previews and search results read
+        from a page that runs scripts; build.sh writes them into the page it
+        deploys for the crawlers that do not. */
     function showIdentity(title, icon) {
-      document.title = title ?? "EasyWolf";
+      const name = title?.trim() || null;
+      identityIcon = icon ?? null;
+      document.title = name ? `${name} \u2014 EasyWolf` : "EasyWolf";
+      const description = name ? `Play ${name} online in your browser via EasyWolf` : null;
+      setMeta("name='description'", description ?? defaultDescription);
+      setMeta("property='og:title'", name ?? "EasyWolf");
+      setMeta("property='og:description'", description ?? "Play WOLF RPG Editor games in browser with EasyWolf.");
+      setMeta("name='twitter:title'", name ?? "EasyWolf");
+      setMeta("name='twitter:description'", description ?? "Play WOLF RPG Editor games in browser with EasyWolf.");
       if (faviconLink.dataset.blob) URL.revokeObjectURL(faviconLink.dataset.blob);
       delete faviconLink.dataset.blob;
+      let image = "icon-192.png";
       if (!icon) {
         faviconLink.removeAttribute("type");
         faviconLink.href = defaultFavicon;
+      } else {
+        const isPng = icon[0] === 0x89 && icon[1] === 0x50 && icon[2] === 0x4e && icon[3] === 0x47;
+        const type = isPng ? "image/png" : "image/x-icon";
+        const url = URL.createObjectURL(new Blob([icon], { type }));
+        faviconLink.dataset.blob = url;
+        faviconLink.type = type;
+        faviconLink.href = url;
+        image = url;
+      }
+      setMeta("property='og:image'", image);
+      setMeta("name='twitter:image'", image);
+      const schema = document.getElementById("easywolf-game-schema");
+      if (!name) {
+        schema.textContent = defaultSchema;
         return;
       }
-      const isPng = icon[0] === 0x89 && icon[1] === 0x50 && icon[2] === 0x4e && icon[3] === 0x47;
-      const type = isPng ? "image/png" : "image/x-icon";
-      const url = URL.createObjectURL(new Blob([icon], { type }));
-      faviconLink.dataset.blob = url;
-      faviconLink.type = type;
-      faviconLink.href = url;
+      const data = {
+        "@context": "https://schema.org",
+        "@type": "VideoGame",
+        name,
+        description,
+        gamePlatform: "Web Browser",
+        applicationCategory: "Game",
+        operatingSystem: "Any",
+        ...(icon ? { image } : {}),
+      };
+      // A title is page data: its `<` is escaped so that it cannot close the tag.
+      schema.textContent = JSON.stringify(data).replaceAll("<", "\\u003c");
     }
 
     /** Starts `game` on the canvas as the running game. */
     function boot(game) {
       if (params.get("unit") === "whole") game.use_whole_tile_step();
       const runner = game.start("wolf-canvas");
+      // `start` put the game's title in the tab, bare; the page's tags show
+      // it, also for a game the page fetched, which `title()` does not know.
+      showIdentity(document.title, identityIcon);
       current = runner;
       releaseTouchPad();
       status.hidden = true;
@@ -901,7 +1113,7 @@
       busy = true;
       try {
         const game = new WebGame();
-        const count = await fill(game, source);
+        const { count, soundFont } = await fill(game, source);
         if (game.title() == null) {
           throw new Error(NO_GAME);
         }
@@ -914,7 +1126,7 @@
           current = null;
         }
         const runner = boot(game);
-        loadSoundFont(runner);
+        loadSoundFont(runner, soundFont);
         notify("");
       } catch (error) {
         console.error(error);
