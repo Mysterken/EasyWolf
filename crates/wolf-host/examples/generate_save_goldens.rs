@@ -667,6 +667,7 @@ fn title_answer(options: &[String]) -> usize {
 
 /// Starts a new game as a player does: the title's prompts answered ([`title_answer`]), which the
 /// game's own events follow (they clear the title's pictures and take the hero to the first map).
+/// It returns once the hero is on another map and no event runs, tapping through the texts met.
 /// A game whose title shows no prompt is left as it is. The options answered, as the title shows them.
 fn start_new_game(host: &mut EngineHost) -> Result<Vec<String>, String> {
     let title_map = host.events.map_id;
@@ -680,11 +681,16 @@ fn start_new_game(host: &mut EngineHost) -> Result<Vec<String>, String> {
         waited += 1;
     }
     for _ in 0..SETTLE_LIMIT {
-        if host.events.map_id != title_map {
+        if host.events.map_id != title_map && !host.events.is_busy() {
             return Ok(answered);
         }
         let Some(prompt) = host.events.interpreter.choices() else {
-            host.step();
+            // A warning or a prologue's text waits for the confirm key.
+            if host.events.message().is_some() {
+                tap(host, |input| input.action = true);
+            } else {
+                host.step();
+            }
             continue;
         };
         let wanted = title_answer(&prompt.options);
@@ -711,7 +717,7 @@ fn start_new_game(host: &mut EngineHost) -> Result<Vec<String>, String> {
         }
     }
     Err(format!(
-        "the title's answers {answered:?} did not leave map {title_map} in {SETTLE_LIMIT} ticks"
+        "the title's answers {answered:?} did not settle off map {title_map} in {SETTLE_LIMIT} ticks"
     ))
 }
 
