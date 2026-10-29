@@ -209,6 +209,11 @@ pub const OPCODE_EFFECT: u32 = 290;
 /// Command 126: enable or disable basic keys (see
 /// [`KeyPermissions::apply`]).
 pub const OPCODE_KEY_PERMISSIONS: u32 = 126;
+/// Command 125: allow or forbid moving the hero by clicking (Game.exe, handler; see [`EventWorld::click_move`]).
+pub const OPCODE_CLICK_MOVE: u32 = 125;
+/// Command 241: change the tileset of the map shown to the one `int_args[0]`
+/// names (Game.exe ).
+pub const OPCODE_CHANGE_TILESET: u32 = 241;
 /// Command 280: shake the screen (see [`screen_shake_command`]).
 pub const OPCODE_SCREEN_SHAKE: u32 = 280;
 /// Command 99: an editor checkpoint ("[Special] Checkpoint"). Game.exe's
@@ -486,6 +491,14 @@ pub struct EventWorld {
     /// Rectangles of map tiles command 242 overwrote, oldest first, which
     /// the host applies to its map ([`crate::map_edit::TileGrid::overwrite`]).
     pub map_chip_overwrites: Vec<ChipOverwrite>,
+    /// The flags command 125 last set for the hero's moves by clicking
+    /// (`int_args[0]` as it is: bit 0 click moves, bit 1 the destination
+    /// marker, bit 2 clicks through events, bit 4 double-click dash), none
+    /// until a game sets them. The host's click handling reads them.
+    pub click_move: Option<i32>,
+    /// The tileset ID command 241 last asked for, which the host loads for
+    /// the map shown and clears.
+    pub tileset_request: Option<u32>,
     /// The Game.exe save the running game was loaded from (command 220),
     /// which a later save is written over; none for a game that was not
     /// loaded.
@@ -1396,6 +1409,8 @@ impl EventInterpreter {
             close_message_request,
             screen_scroll,
             map_chip_overwrites,
+            click_move,
+            tileset_request,
             loaded_save,
             no_clip: _,
         } = world;
@@ -1668,6 +1683,15 @@ impl EventInterpreter {
                     .int_args
                     .first()
                     .is_some_and(|&raw| key_permissions.apply(raw)),
+                OPCODE_CLICK_MOVE => {
+                    *click_move = command.int_args.first().copied();
+                    click_move.is_some()
+                }
+                OPCODE_CHANGE_TILESET => {
+                    let tileset = command.int_args.first().map(|&raw| scope.get_int(raw));
+                    *tileset_request = tileset.and_then(|id| u32::try_from(id).ok());
+                    tileset_request.is_some()
+                }
                 OPCODE_SCREEN_SHAKE => match screen_shake_command(command, &scope) {
                     Some(ShakeCommand::Start {
                         horizontal,
@@ -2780,9 +2804,40 @@ fn jump_to_case(commands: &[EventCommand], opener: usize, target: Option<CaseTar
     commands.len()
 }
 
+/// The π Game.exe's angle functions use (the double, less
+/// precise than [`std::f64::consts::PI`]).
+// The shorter value is the point: it changes truncated results.
+#[allow(clippy::approx_constant)]
+const ANGLE_PI: f64 = 3.141_592_653_5;
+
+/// The angle functions of assignment codes 9..12 (Game.exe, jump
+/// tables), on the destination `current` and the
+/// operand `value`; `None` for other codes. Angles are in tenths of a
+/// degree, and every result is truncated toward 0 (`cvttsd2si`), so
+/// `sin 300` is 499 for the 0.49999999998 the game's π gives:
+///
+/// - `9` the angle of the point `(current, value)`: `(3600 - t) % 3600` for
+///   `t = atan2(value, current) / -π * 1800`, in `0..3600`, 0
+///   for the origin;
+/// - `10` / `11` the sine / cosine of the angle `value`, times 1,000;
+/// - `12` the square root of `value` times 1,000, 0 below 0.
+fn angle_function(op: i32, current: i32, value: i32) -> Option<i32> {
+    let (x, y) = (f64::from(current), f64::from(value));
+    let radians = y * ANGLE_PI / 1800.0;
+    Some(match op {
+        9 => (3600 - truncate(y.atan2(x) / -ANGLE_PI * 1800.0)).rem_euclid(3600),
+        10 => truncate(radians.sin() * 1000.0),
+        11 => truncate(radians.cos() * 1000.0),
+        12 if value < 0 => 0,
+        12 => truncate(y.sqrt() * 1000.0),
+        _ => return None,
+    })
+}
+
 /// `current ?= value` for assignment code `op` of a 250 command (bits 4..8):
 /// `0` =, `1` +=, `2` -=, `3` *=, `4` /=, `5` %=, `6` at least, `7` at
-/// most, `8` absolute value. `None` for other codes and division by 0.
+/// most, `8` absolute value, `9..=12` the angle functions
+/// ([`angle_function`]). `None` for other codes and division by 0.
 fn assign(op: i32, current: i32, value: i32) -> Option<i32> {
     match op {
         0 => Some(value),
@@ -2794,7 +2849,7 @@ fn assign(op: i32, current: i32, value: i32) -> Option<i32> {
         6 => Some(current.max(value)),
         7 => Some(current.min(value)),
         8 => Some(value.wrapping_abs()),
-        _ => None,
+        _ => angle_function(op, current, value),
     }
 }
 
@@ -2893,8 +2948,9 @@ fn combine_real(op: i32, a: i32, b: i32, random: &mut dyn RandomSource) -> Optio
 
 /// `current ?= value` for assignment code `op` (bits 8..12 of a 121
 /// command): `0` =, `1` +=, `2` -=, `3` *=, `4` /=, `5` %=, `6` at least,
-/// `7` at most, `8` absolute value. Saturates; dividing by 0 divides by 1.
-/// `None` for other codes (9..12 are angle functions, not decoded).
+/// `7` at most, `8` absolute value, `9..=12` the angle functions
+/// ([`angle_function`]). Saturates; dividing by 0 divides by 1. `None` for
+/// other codes.
 fn assign_variable(op: i32, current: i32, value: i32) -> Option<i32> {
     let (wide_current, wide_value) = (i64::from(current), i64::from(value));
     Some(match op {
@@ -2907,13 +2963,15 @@ fn assign_variable(op: i32, current: i32, value: i32) -> Option<i32> {
         6 => current.max(value),
         7 => current.min(value),
         8 => value.wrapping_abs(),
-        _ => return None,
+        _ => return angle_function(op, current, value),
     })
 }
 
 /// [`assign_variable`] in real numbers, truncated toward 0: `= += -= *= /=`
 /// (a `*=` by a factor that saturates multiplies by 1, a `/=` by 0 divides
-/// by 1, as Game.exe does). `None` for the other codes (not decoded).
+/// by 1, as Game.exe does); the angle functions 9..=12 take the value
+/// truncated, as their integer reads do (not confirmed for real numbers).
+/// `None` for the other codes (not decoded).
 fn assign_real(op: i32, current: i32, value: f64) -> Option<i32> {
     let current_real = f64::from(current);
     Some(match op {
@@ -2929,6 +2987,7 @@ fn assign_real(op: i32, current: i32, value: f64) -> Option<i32> {
             truncate(current_real * factor)
         }
         4 => truncate(current_real / if value == 0.0 { 1.0 } else { value }),
+        9..=12 => return angle_function(op, current, truncate(value)),
         _ => return None,
     })
 }
@@ -3000,8 +3059,8 @@ fn flagged_operand(scope: &Scope<'_>, raw: i32, literal: bool, indirect: bool) -
 /// wraps instead of saturating; which commands take it is not confirmed.
 ///
 /// Skipped (false): bit 7 and bits above 16, the other-event `dest` form,
-/// operators 10..15, angle assignments 9..12, real-number `%=` and the
-/// rest, and indirect references below 1,000,000.
+/// operators 10..15, real-number `%=` and the rest (the angle
+/// assignments 9..12 included), and indirect references below 1,000,000.
 fn apply_variable_operation(
     command: &EventCommand,
     scope: &mut Scope<'_>,
@@ -4126,10 +4185,14 @@ const COLORS_GIVEN: i32 = 2;
 /// - `8` auto switch pattern (One), `9` (Loop) and `10` (Round Trip): from pattern `p1` to `p2`, one step every
 ///   `duration` frames (`p3` unused). The UTF-8 3.x game map 151 event 0: `[128, 2,
 ///   -1510, -1510, 1, 4, 0]`, `[144, 5, -1520, -1520, 1, 4, 0]`;
+/// - `15` and `16` do nothing, `11..=14` and
+///   `17..=27` are accepted without being modelled
+///   ([`PictureEffect::Extended`]; a Wolf game CE 400 `[224, 0, 1600002,
+///   1600002, 255, 0, 0]` is kind 14);
 /// - `28` change Z-order to `p1` (Sample Game
 ///   `SampleMapA` event 20: `[448, 0, 10, 10, 1, 0, 0]`).
 ///
-/// Zoom (4) and the other later types are not decoded.
+/// Types above 28 are not decoded.
 /// Game.exe's setter divides a duration of 2 or more by its
 /// frame skip divisor (1 at full speed) before any type reads it, so every
 /// effect here gets the divided duration.
@@ -4194,6 +4257,12 @@ fn effect_command(
                 9 => PatternMode::Loop,
                 _ => PatternMode::RoundTrip,
             },
+        },
+        15 | 16 => PictureEffect::NoOp,
+        kind @ (11..=14 | 17..=27) => PictureEffect::Extended {
+            kind,
+            value: p1,
+            duration,
         },
         28 => PictureEffect::ZOrder(p1),
         _ => return None,
@@ -5227,6 +5296,45 @@ mod tests {
     }
 
     #[test]
+    fn variable_assignments_9_to_12_are_the_angle_functions() {
+        // 9: the angle of (dest, operand) in tenths of a degree, 0..3600.
+        assert_eq!(operate(1, 0, 0, 0x900), 0, "east");
+        assert_eq!(operate(0, 1, 0, 0x900), 900, "operand 1 above dest 0");
+        assert_eq!(operate(-1, 0, 0, 0x900), 1800, "west");
+        assert_eq!(operate(-1, -1, 0, 0x900), 2250, "(-1, -1)");
+        assert_eq!(operate(0, 0, 0, 0x900), 0, "the origin");
+        assert_eq!(operate(7, -1, 0, 0x900), 3519, "(7, -1)");
+        // 10 / 11: sine and cosine of the operand, times 1,000, truncated.
+        assert_eq!(operate(5, 0, 0, 0xA00), 0);
+        assert_eq!(operate(5, 900, 0, 0xA00), 1000);
+        assert_eq!(operate(5, 2700, 0, 0xA00), -1000);
+        assert_eq!(operate(5, 300, 0, 0xA00), 499, "sin 30 degrees is 0.49999");
+        assert_eq!(operate(5, -300, 0, 0xA00), -499);
+        assert_eq!(operate(5, 0, 0, 0xB00), 1000);
+        assert_eq!(operate(5, 900, 0, 0xB00), 0);
+        assert_eq!(operate(5, 1800, 0, 0xB00), -1000);
+        // 12: the square root times 1,000, rounded down; 0 below 0.
+        assert_eq!(operate(5, 4, 0, 0xC00), 2000);
+        assert_eq!(operate(5, 2, 0, 0xC00), 1414);
+        assert_eq!(operate(5, -4, 0, 0xC00), 0);
+        // After the operands combine: sqrt(3 + 1).
+        assert_eq!(operate(5, 3, 1, 0xC00), 2000);
+        // Real-number calculation takes the value truncated.
+        assert_eq!(operate(5, 900, 0, 0xA02), 1000);
+        assert_eq!(operate(5, 4, 0, 0xC02), 2000);
+    }
+
+    #[test]
+    fn angle_assignments_work_in_the_database_and_information_commands() {
+        assert_eq!(assign(12, 0, 9), Some(3000));
+        assert_eq!(assign(9, 1, 0), Some(0));
+        assert_eq!(assign(9, -1, 0), Some(1800));
+        assert_eq!(assign(13, 1, 0), None);
+        assert_eq!(assign_variable(11, 0, 1800), Some(-1000));
+        assert_eq!(assign_variable(13, 0, 0), None);
+    }
+
+    #[test]
     fn variable_flags_clamp_compute_real_numbers_and_read_literals() {
         // 0x01: "Limit Result to ±999999" (CE 165 HP recovery).
         assert_eq!(operate(999_990, 20, 0, 0x101), 999_999);
@@ -5289,7 +5397,7 @@ mod tests {
 
     #[test]
     fn undecoded_variable_operations_change_nothing() {
-        for flags in [0x0080, 0xA000, 0x0900, 0x0502, 0x20000] {
+        for flags in [0x0080, 0xA000, 0x0D00, 0x0502, 0x0D02, 0x20000] {
             assert_eq!(operate(10, 3, 1, flags), 10, "{flags:#x}");
         }
         assert_eq!(operate(10, 3, 1, 0x20), 10, "indirect below 1,000,000");
@@ -8950,8 +9058,8 @@ mod tests {
         let delta = |id| world.pictures.get(id).unwrap().effects.zoom_delta();
         assert_eq!(delta(7), (12.0, 12.0));
         assert_eq!(delta(6), (0.0, 0.0));
-        // Type 11 is not decoded.
-        let commands = [command(290, &[176, 10, 7, 7, 12, 12, 2])];
+        // Type 29 is not decoded.
+        let commands = [command(290, &[464, 10, 7, 7, 12, 12, 2])];
         assert_eq!(skipped_running(&mut world, &commands), [(290, 0)]);
     }
 
@@ -9207,6 +9315,63 @@ mod tests {
         assert!(world.key_permissions.key_input.left);
         assert_eq!(skipped_running(&mut world, &[command(126, &[240])]), []);
         assert_eq!(world.key_permissions, KeyPermissions::default());
+    }
+
+    #[test]
+    fn command_125_keeps_the_click_move_flags() {
+        let mut world = EventWorld::default();
+        assert_eq!(world.click_move, None);
+        assert_eq!(skipped_running(&mut world, &[command(125, &[1])]), []);
+        assert_eq!(world.click_move, Some(1));
+        assert_eq!(skipped_running(&mut world, &[command(125, &[0])]), []);
+        assert_eq!(world.click_move, Some(0));
+    }
+
+    #[test]
+    fn command_241_asks_for_the_tileset() {
+        let mut world = EventWorld::default();
+        world.variables.set_int(SCOPE, 2_000_004, 3);
+        assert_eq!(skipped_running(&mut world, &[command(241, &[1])]), []);
+        assert_eq!(world.tileset_request, Some(1));
+        let commands = [command(241, &[2_000_004])];
+        assert_eq!(skipped_running(&mut world, &commands), []);
+        assert_eq!(world.tileset_request, Some(3));
+        // A negative ID names no tileset: skipped, nothing requested.
+        world.tileset_request = None;
+        let commands = [command(241, &[-1])];
+        assert_eq!(skipped_running(&mut world, &commands), [(241, 0)]);
+        assert_eq!(world.tileset_request, None);
+    }
+
+    #[test]
+    fn extended_picture_effect_kinds_are_accepted() {
+        let mut world = EventWorld::default();
+        let show = picture(&[0x20, 1, 0, 0, 0, 1, 255, 40, 30], "x");
+        // a Wolf game: kinds 16 (Map 1 event 36), 14 (CE 400) and 21 (Map 136),
+        // and the others of 11..=27.
+        let mut commands = vec![show];
+        commands.extend((11..=27).map(|kind| command(290, &[kind << 4, 0, 1, 1, 255, 0, 0])));
+        assert_eq!(skipped_running(&mut world, &commands), []);
+        let mut found = |kind: i32| {
+            let command = command(290, &[kind << 4, 3, 1, 1, 255, 0, 0]);
+            let scope = Scope {
+                vars: &mut world.variables,
+                cself: None,
+                event: SCOPE,
+                dbs: &mut world.databases,
+            };
+            effect_command(&command, &scope, 1).map(|picture| picture.action)
+        };
+        assert_eq!(found(16), Some(PictureAction::Effect(PictureEffect::NoOp)));
+        assert_eq!(
+            found(14),
+            Some(PictureAction::Effect(PictureEffect::Extended {
+                kind: 14,
+                value: 255,
+                duration: 3,
+            }))
+        );
+        assert!(found(29).is_none());
     }
 
     #[test]

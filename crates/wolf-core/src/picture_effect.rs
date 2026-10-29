@@ -70,6 +70,18 @@ pub enum PictureEffect {
     /// picture ([`crate::picture::Picture::z_order`]) rather than among its
     /// effects. Game.exe stores `p1` at the picture's
     ZOrder(i32),
+    /// Types 15 and 16: Game.exe's table jumps straight to the
+    /// exit; the editor offers them, and nothing
+    /// happens.
+    NoOp,
+    /// Types 11..=14 and 17..=27, understood but not modelled: the setter
+    /// takes the command and the picture's look stays as it is. `value` is
+    /// the first parameter (`p1`), `duration` the divided duration.
+    Extended {
+        kind: i32,
+        value: i32,
+        duration: u32,
+    },
 }
 
 /// What an auto pattern switch does at the last pattern (`mode = type - 8`).
@@ -578,6 +590,8 @@ impl PictureEffects {
             } => self.zoom.restart((x, y), percent, duration),
             // Set on the picture by [`crate::picture::Pictures`].
             PictureEffect::ZOrder(_) => {}
+            // Understood, not modelled (see the variants).
+            PictureEffect::NoOp | PictureEffect::Extended { .. } => {}
         }
     }
 

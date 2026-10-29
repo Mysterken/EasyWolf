@@ -24,16 +24,16 @@ use std::time::Instant;
 use wolf_core::audio::{BGM_LIST_TYPE, SE_LIST_TYPE, list_entry, map_music, parse_audio_spec};
 use wolf_core::interpreter::{
     OPCODE_ABORT, OPCODE_BLANK, OPCODE_BRANCH_END, OPCODE_CALL, OPCODE_CALL_BY_NAME, OPCODE_CANCEL,
-    OPCODE_CASE, OPCODE_CHECKPOINT, OPCODE_CHOICES, OPCODE_CLEAR_DEBUG_TEXT, OPCODE_COMMENT,
-    OPCODE_CONDITION, OPCODE_DATABASE, OPCODE_DEBUG_TEXT, OPCODE_DEPRECATED_240, OPCODE_EFFECT,
-    OPCODE_ELSE, OPCODE_END_GAME, OPCODE_ERASE_EVENT, OPCODE_EVENTS_MOVE_OFF,
-    OPCODE_EVENTS_MOVE_ON, OPCODE_EXECUTE_TRANSITION, OPCODE_FORCE_CLOSE_MESSAGE,
-    OPCODE_JUMP_TO_LABEL, OPCODE_KEY_INPUT, OPCODE_KEY_PERMISSIONS, OPCODE_LABEL, OPCODE_LOOP,
-    OPCODE_LOOP_BREAK, OPCODE_LOOP_CONTINUE, OPCODE_LOOP_COUNT, OPCODE_LOOP_END, OPCODE_MESSAGE,
-    OPCODE_MOVE_ROUTE, OPCODE_OVERWRITE_MAP_CHIPS, OPCODE_PARTY, OPCODE_PICTURE,
-    OPCODE_PREPARE_TRANSITION, OPCODE_READ_SAVE, OPCODE_RESERVE_EVENT, OPCODE_RESUME_NON_PIC,
-    OPCODE_RETURN_TO_TITLE, OPCODE_SAVE_LOAD, OPCODE_SCREEN_SHAKE, OPCODE_SCREEN_TONE,
-    OPCODE_SCROLL_SCREEN, OPCODE_SOUND, OPCODE_STOP_NON_PIC, OPCODE_STRING,
+    OPCODE_CASE, OPCODE_CHANGE_TILESET, OPCODE_CHECKPOINT, OPCODE_CHOICES, OPCODE_CLEAR_DEBUG_TEXT,
+    OPCODE_CLICK_MOVE, OPCODE_COMMENT, OPCODE_CONDITION, OPCODE_DATABASE, OPCODE_DEBUG_TEXT,
+    OPCODE_DEPRECATED_240, OPCODE_EFFECT, OPCODE_ELSE, OPCODE_END_GAME, OPCODE_ERASE_EVENT,
+    OPCODE_EVENTS_MOVE_OFF, OPCODE_EVENTS_MOVE_ON, OPCODE_EXECUTE_TRANSITION,
+    OPCODE_FORCE_CLOSE_MESSAGE, OPCODE_JUMP_TO_LABEL, OPCODE_KEY_INPUT, OPCODE_KEY_PERMISSIONS,
+    OPCODE_LABEL, OPCODE_LOOP, OPCODE_LOOP_BREAK, OPCODE_LOOP_CONTINUE, OPCODE_LOOP_COUNT,
+    OPCODE_LOOP_END, OPCODE_MESSAGE, OPCODE_MOVE_ROUTE, OPCODE_OVERWRITE_MAP_CHIPS, OPCODE_PARTY,
+    OPCODE_PICTURE, OPCODE_PREPARE_TRANSITION, OPCODE_READ_SAVE, OPCODE_RESERVE_EVENT,
+    OPCODE_RESUME_NON_PIC, OPCODE_RETURN_TO_TITLE, OPCODE_SAVE_LOAD, OPCODE_SCREEN_SHAKE,
+    OPCODE_SCREEN_TONE, OPCODE_SCROLL_SCREEN, OPCODE_SOUND, OPCODE_STOP_NON_PIC, OPCODE_STRING,
     OPCODE_STRING_CONDITION, OPCODE_TRANSFER, OPCODE_TRANSITION, OPCODE_VARIABLE,
     OPCODE_VARIABLE_PLUS, OPCODE_WAIT, OPCODE_WAIT_ROUTES, OPCODE_WRITE_SAVE,
 };
@@ -75,6 +75,9 @@ const RELATIVE_COMMON_EVENT_BASE: i32 = 600_000;
 const DB_COUNT: i32 = -1;
 /// Command 250's data or field index meaning "reset" in a write.
 const DB_RESET: i32 = -2;
+/// Command 250's field index meaning "the data row's name" in a read, and its
+/// data index "the type's name".
+const DB_NAME: i32 = -3;
 /// The smallest variable reference; below it a number is a number.
 const FIRST_REFERENCE: i32 = 1_000_000;
 
@@ -101,6 +104,8 @@ fn is_known_opcode(opcode: u32) -> bool {
             | OPCODE_KEY_INPUT
             | OPCODE_VARIABLE_PLUS
             | OPCODE_KEY_PERMISSIONS
+            | OPCODE_CLICK_MOVE
+            | OPCODE_CHANGE_TILESET
             | OPCODE_TRANSFER
             | OPCODE_SOUND
             | OPCODE_PICTURE
@@ -522,11 +527,11 @@ impl<'a> Checker<'a> {
             );
         }
         let (combine, assign) = ((flags >> 12) & 0x0F, (flags >> 8) & 0x0F);
-        if assign > 8 {
+        if assign > 12 {
             skipped(
                 self,
                 format!(
-                    "assignment operator {assign} is past the nine (= += -= *= /= %= max min abs)"
+                    "assignment operator {assign} is past the thirteen (= += -= *= /= %= max min abs angle sin cos sqrt)"
                 ),
             );
         }
@@ -942,9 +947,10 @@ impl<'a> Checker<'a> {
         } else {
             db_type.data.len()
         };
-        // A data or field of -1 reads a count and of -2 resets the type or row
-        // (`Databases::get`, `reset_database`): the other index is not read.
-        let special = |slot| matches!(literal(slot), Some(DB_COUNT | DB_RESET));
+        // A data or field of -1 reads a count, of -2 resets the type or row
+        // and of -3 reads a name (`Databases::get`, `reset_database`): the
+        // other index is not read.
+        let special = |slot| matches!(literal(slot), Some(DB_COUNT | DB_RESET | DB_NAME));
         if special(1) || special(2) {
             return;
         }
@@ -962,7 +968,7 @@ impl<'a> Checker<'a> {
                     command,
                     at(),
                     format!(
-                        "{db_name} type {type_index} {what} {index} is not one the interpreter reads (-1 counts, -2 resets), it finds no cell"
+                        "{db_name} type {type_index} {what} {index} is not one the interpreter reads (-1 counts, -2 resets, -3 names), it finds no cell"
                     ),
                 );
             } else if usize::try_from(index).is_ok_and(|index| index >= limit) {
@@ -1564,7 +1570,7 @@ mod tests {
 
     #[test]
     fn variable_operations_check_operators_and_references() {
-        let bad_assign = run(&[], &[command(121, &[2_000_001, 1, 0, 0x0900])]);
+        let bad_assign = run(&[], &[command(121, &[2_000_001, 1, 0, 0x0D00])]);
         assert_eq!(bad_assign.len(), 1);
         let bad_combine = run(&[], &[command(121, &[2_000_001, 1, 1, 0xA000])]);
         assert_eq!(bad_combine.len(), 1);

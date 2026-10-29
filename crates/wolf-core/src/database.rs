@@ -37,6 +37,8 @@ pub const VARIABLE_DB_MAX_ROWS: usize = 10_000;
 
 /// A data or field index of `-1` in a read: the type's row or field count.
 const DB_COUNT: i32 = -1;
+/// Field `-3` reads the data row's name, data `-3` the type's name.
+const DB_NAME: i32 = -3;
 /// `SysDataBase` types BGM, BGS and SE lists, whose row count reads 10
 /// less.
 const SYSTEM_SOUND_LISTS: std::ops::RangeInclusive<usize> = 1..=3;
@@ -301,6 +303,13 @@ impl Databases {
     /// the BGM / BGS / SE lists, 10 rows less), as command 250's reads do
     /// (Game.exe →). A type of `-1` names no
     /// type: Game.exe shows an error.
+    ///
+    /// The special index `-3` reads a name, as a string: a field of `-3` the
+    /// data row's name and a data of `-3` the type's name (Mad
+    /// Father CE 5 and CE 21 read an item name with `[1, 1600000, -3, ..]`).
+    /// A name given for the part wins over the index, as it does for a cell.
+    /// The field name read of `-2` is not decoded: the spec's form names no
+    /// field to read.
     pub fn get(&self, kind: DbKind, address: &DbAddress<'_>) -> Option<DbCell> {
         let database = self.database(kind)?;
         let index = |raw: i32| usize::try_from(raw).ok();
@@ -319,6 +328,15 @@ impl Databases {
                 _ => 0,
             };
             return count(db_type.data.len().saturating_sub(reserved));
+        }
+        let name = |name: &WolfString| Some(DbCell::Str(name.as_str().to_owned()));
+        if address.data_index == DB_NAME && address.data_name.is_none() {
+            return name(&db_type.name);
+        }
+        if address.field_index == DB_NAME && address.field_name.is_none() {
+            let data_index = find_name(address.data_name, db_type.data.iter().map(|d| &d.name))
+                .or_else(|| index(address.data_index))?;
+            return name(&db_type.data.get(data_index)?.name);
         }
         let (t, d, f) = self.locate(kind, address)?;
         let db_type = self.database(kind)?.types.get(t)?;
@@ -637,6 +655,48 @@ mod tests {
         assert_eq!(
             dbs.get(DbKind::User, &renamed),
             Some(DbCell::Str("Stone".into()))
+        );
+    }
+
+    #[test]
+    fn a_special_index_of_minus_3_reads_a_name() {
+        let mut database = test_database();
+        database.types[1].data[0].name = WolfString::new("Stone");
+        database.types[1].data[1].name = WolfString::new("Herb");
+        let dbs = Databases::new(None, Some(database), None);
+        let items = |data: i32, field: i32| DbAddress {
+            type_name: None,
+            type_index: 1,
+            data_name: None,
+            data_index: data,
+            field_name: None,
+            field_index: field,
+        };
+        // Field -3: the data row's name (a v2.x Wolf game CE 5: `[1, V, -3, ..]`).
+        assert_eq!(
+            dbs.get(DbKind::Variable, &items(1, -3)),
+            Some(DbCell::Str("Herb".to_owned()))
+        );
+        // Data -3: the type's name, whatever the field.
+        assert_eq!(
+            dbs.get(DbKind::Variable, &items(-3, 0)),
+            Some(DbCell::Str("Items".to_owned()))
+        );
+        // A data row or type that is not there reads nothing.
+        assert_eq!(dbs.get(DbKind::Variable, &items(9, -3)), None);
+        let no_type = DbAddress {
+            type_index: 9,
+            ..items(0, -3)
+        };
+        assert_eq!(dbs.get(DbKind::Variable, &no_type), None);
+        // A data row given by name wins over its index.
+        let named = DbAddress {
+            data_name: Some("Stone"),
+            ..items(1, -3)
+        };
+        assert_eq!(
+            dbs.get(DbKind::Variable, &named),
+            Some(DbCell::Str("Stone".to_owned()))
         );
     }
 
