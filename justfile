@@ -206,6 +206,18 @@ explore-all:
 fuzz TARGET="mf" TICKS="5000" *EXTRA="":
     cargo run -p wolf-host --example explore_game -- --target {{TARGET}} --fuzz --max-ticks {{TICKS}} {{EXTRA}}
 
+# Statically lint a game's event bytecode and assets: opcode coverage, variable/flag/database bounds, asset existence, call targets, branch balance (TARGET: sample, mf, v3, v3735, mayoroba)
+audit-static TARGET="mf":
+    cargo run -p wolf-host --example audit_game_static -- --target {{TARGET}}
+
+# Load every map of a game headlessly and run it for a few ticks: no panics, missing assets or runaway event loops (TARGET: sample, mf, v3, v3735, mayoroba)
+sweep-maps TARGET="mf":
+    cargo run -p wolf-host --example sweep_maps -- --target {{TARGET}}
+
+# Fuzz every common event with boundary arguments: no panics, bounded call depth (TARGET: sample, mf, v3, v3735, mayoroba)
+fuzz-ce TARGET="mf":
+    cargo run -p wolf-host --example fuzz_common_events -- --target {{TARGET}}
+
 # ==============================================================================
 ### 6. Parity Atlas & Visual Goldens
 # ==============================================================================

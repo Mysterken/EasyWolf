@@ -35,6 +35,9 @@ rayon = "1.10"
 png = "0.18"
 pretty_assertions = "1.4"
 image = { version = "0.25", default-features = false, features = ["png"] }
+# The verification tools' JSON reports (`--json`).
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 wolf-render = { path = "../wolf-render", features = ["test-support"] }
 
 # The gold-master tool's own tests (script parsing, budget rule) run with the
@@ -53,6 +56,20 @@ test = true
 
 [[example]]
 name = "render_map"
+test = true
+
+# The autonomous verification tools: static bytecode audit, map-tree sweep and
+# common event fuzzing; their pure parts are unit-tested.
+[[example]]
+name = "audit_game_static"
+test = true
+
+[[example]]
+name = "fuzz_common_events"
+test = true
+
+[[example]]
+name = "sweep_maps"
 test = true
 
 [lints]
