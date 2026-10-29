@@ -1,0 +1,1797 @@
+// crates/wolf-host/examples/audit_game_static.rs
+//! Static bytecode and asset linter: walks every command of every map page
+//! and common event without running a tick, and checks what the data alone
+//! can tell: opcodes the interpreter does not implement, variable
+//! references and flags no editor writes, pictures, sounds and character
+//! sheets that are not in the game folder, calls and transfers that name
+//! nothing, database cells out of range and unbalanced branches or loops.
+//!
+//! ```text
+//! cargo run -p wolf-host --example audit_game_static -- [--target sample|mf|v3|v3735|mayoroba|v224|...]
+//!     [--data-dir DIR] [--strict] [--verbose] [--json FILE]
+//! ```
+//!
+//! Exits with 1 when an error is found (or a warning, under `--strict`).
+//! `--verbose` also lists the informational findings. Line numbers are
+//! the 0-based index in the command list, as the engine's own logs give
+//! them.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::Instant;
+
+use wolf_core::audio::{BGM_LIST_TYPE, SE_LIST_TYPE, list_entry, map_music, parse_audio_spec};
+use wolf_core::interpreter::{
+    OPCODE_ABORT, OPCODE_BLANK, OPCODE_BRANCH_END, OPCODE_CALL, OPCODE_CALL_BY_NAME, OPCODE_CANCEL,
+    OPCODE_CASE, OPCODE_CHECKPOINT, OPCODE_CHOICES, OPCODE_CLEAR_DEBUG_TEXT, OPCODE_COMMENT,
+    OPCODE_CONDITION, OPCODE_DATABASE, OPCODE_DEBUG_TEXT, OPCODE_DEPRECATED_240, OPCODE_EFFECT,
+    OPCODE_ELSE, OPCODE_END_GAME, OPCODE_ERASE_EVENT, OPCODE_EVENTS_MOVE_OFF,
+    OPCODE_EVENTS_MOVE_ON, OPCODE_EXECUTE_TRANSITION, OPCODE_FORCE_CLOSE_MESSAGE,
+    OPCODE_JUMP_TO_LABEL, OPCODE_KEY_INPUT, OPCODE_KEY_PERMISSIONS, OPCODE_LABEL, OPCODE_LOOP,
+    OPCODE_LOOP_BREAK, OPCODE_LOOP_CONTINUE, OPCODE_LOOP_COUNT, OPCODE_LOOP_END, OPCODE_MESSAGE,
+    OPCODE_MOVE_ROUTE, OPCODE_OVERWRITE_MAP_CHIPS, OPCODE_PARTY, OPCODE_PICTURE,
+    OPCODE_PREPARE_TRANSITION, OPCODE_READ_SAVE, OPCODE_RESERVE_EVENT, OPCODE_RESUME_NON_PIC,
+    OPCODE_RETURN_TO_TITLE, OPCODE_SAVE_LOAD, OPCODE_SCREEN_SHAKE, OPCODE_SCREEN_TONE,
+    OPCODE_SCROLL_SCREEN, OPCODE_SOUND, OPCODE_STOP_NON_PIC, OPCODE_STRING,
+    OPCODE_STRING_CONDITION, OPCODE_TRANSFER, OPCODE_TRANSITION, OPCODE_VARIABLE,
+    OPCODE_VARIABLE_PLUS, OPCODE_WAIT, OPCODE_WAIT_ROUTES, OPCODE_WRITE_SAVE,
+};
+use wolf_core::picture::{Anchor, BlendMode};
+use wolf_core::{Databases, VarRef, map_panorama};
+use wolf_host::assets::{event_sheet_paths, load_databases};
+use wolf_host::files::{data_path, join};
+use wolf_host::open_dir_files;
+use wolf_parsers::{
+    EventCommand, WolfCommonEventData, WolfDatabase, WolfMap, WolfTileSet, WolfTileSetData,
+};
+
+#[allow(dead_code)]
+#[path = "verify_support/mod.rs"]
+mod verify_support;
+use verify_support::{
+    Args, FileIndex, MapEntry, list_maps, map_chip_paths, resolve_target, write_json,
+};
+
+const USAGE: &str = "usage: audit_game_static [--target sample|mf|v3|v3735|mayoroba|v224|...] \
+                     [--data-dir DIR] [--strict] [--verbose] [--json FILE]";
+
+/// The most groups of equal findings the text report lists.
+const MAX_GROUPS_PRINTED: usize = 60;
+
+/// Command 140's kinds (header bits 4..8) and the system database type that
+/// lists each kind's sounds (the interpreter's `SOUND_*` and `*_LIST_TYPE`).
+const SOUND_BGM: i32 = 0;
+const SOUND_BGS: i32 = 1;
+const SOUND_SE: i32 = 2;
+const BGS_LIST_TYPE: i32 = 2;
+/// Command 140's row number meaning "none".
+const SOUND_ROW_NONE: i32 = 0xFFFF;
+
+/// Common events start at this reference, and the relative ones at the next.
+const COMMON_EVENT_BASE: i32 = 500_000;
+const RELATIVE_COMMON_EVENT_BASE: i32 = 600_000;
+/// Command 250's data or field index meaning "count" in a read.
+const DB_COUNT: i32 = -1;
+/// Command 250's data or field index meaning "reset" in a write.
+const DB_RESET: i32 = -2;
+/// The smallest variable reference; below it a number is a number.
+const FIRST_REFERENCE: i32 = 1_000_000;
+
+/// The variable database's rows are not bounded by the rows it stores
+/// (`wolf_core::database::VARIABLE_DB_MAX_ROWS`).
+const VARIABLE_DB_MAX_ROWS: usize = wolf_core::database::VARIABLE_DB_MAX_ROWS;
+
+/// Whether the interpreter dispatches `opcode`.
+fn is_known_opcode(opcode: u32) -> bool {
+    matches!(
+        opcode,
+        OPCODE_BLANK
+            | OPCODE_CHECKPOINT
+            | OPCODE_MESSAGE
+            | OPCODE_CHOICES
+            | OPCODE_COMMENT
+            | OPCODE_FORCE_CLOSE_MESSAGE
+            | OPCODE_DEBUG_TEXT
+            | OPCODE_CLEAR_DEBUG_TEXT
+            | OPCODE_CONDITION
+            | OPCODE_STRING_CONDITION
+            | OPCODE_VARIABLE
+            | OPCODE_STRING
+            | OPCODE_KEY_INPUT
+            | OPCODE_VARIABLE_PLUS
+            | OPCODE_KEY_PERMISSIONS
+            | OPCODE_TRANSFER
+            | OPCODE_SOUND
+            | OPCODE_PICTURE
+            | OPCODE_SCREEN_TONE
+            | OPCODE_TRANSITION
+            | OPCODE_PREPARE_TRANSITION
+            | OPCODE_EXECUTE_TRANSITION
+            | OPCODE_LOOP
+            | OPCODE_LOOP_BREAK
+            | OPCODE_ABORT
+            | OPCODE_ERASE_EVENT
+            | OPCODE_RETURN_TO_TITLE
+            | OPCODE_END_GAME
+            | OPCODE_LOOP_CONTINUE
+            | OPCODE_STOP_NON_PIC
+            | OPCODE_RESUME_NON_PIC
+            | OPCODE_LOOP_COUNT
+            | OPCODE_WAIT
+            | OPCODE_MOVE_ROUTE
+            | OPCODE_WAIT_ROUTES
+            | OPCODE_CALL
+            | OPCODE_RESERVE_EVENT
+            | OPCODE_LABEL
+            | OPCODE_JUMP_TO_LABEL
+            | OPCODE_SAVE_LOAD
+            | OPCODE_READ_SAVE
+            | OPCODE_WRITE_SAVE
+            | OPCODE_EVENTS_MOVE_ON
+            | OPCODE_EVENTS_MOVE_OFF
+            | OPCODE_DEPRECATED_240
+            | OPCODE_OVERWRITE_MAP_CHIPS
+            | OPCODE_DATABASE
+            | OPCODE_PARTY
+            | OPCODE_SCREEN_SHAKE
+            | OPCODE_SCROLL_SCREEN
+            | OPCODE_EFFECT
+            | OPCODE_CALL_BY_NAME
+            | OPCODE_CASE
+            | OPCODE_ELSE
+            | OPCODE_CANCEL
+            | OPCODE_LOOP_END
+            | OPCODE_BRANCH_END
+    )
+}
+
+// ---------------------------------------------------------------------------
+// The report
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize)]
+pub enum Severity {
+    Info,
+    Warning,
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize)]
+pub enum FindingCategory {
+    UnknownOpcode,
+    InvalidFlag,
+    MissingAsset,
+    DanglingCall,
+    DatabaseOutOfBounds,
+    InvalidVariableRef,
+    UnclosedControlFlow,
+    DeadCode,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub enum SourceLocation {
+    Map {
+        map_id: u32,
+        map_name: String,
+        event_id: u32,
+        event_name: String,
+        page_index: usize,
+        line_number: usize,
+    },
+    CommonEvent {
+        event_id: u32,
+        event_name: String,
+        line_number: usize,
+    },
+    Database {
+        db_type: String,
+        type_id: u32,
+        data_id: u32,
+        field_id: u32,
+    },
+    System {
+        file: String,
+    },
+}
+
+impl SourceLocation {
+    fn describe(&self) -> String {
+        match self {
+            Self::Map {
+                map_id,
+                map_name,
+                event_id,
+                event_name,
+                page_index,
+                line_number,
+            } => {
+                // A map file the tree does not list has no ID.
+                let id = if *map_id == u32::MAX {
+                    String::new()
+                } else {
+                    format!("{map_id} ")
+                };
+                format!(
+                    "Map {id}{map_name:?} event {event_id} {event_name:?} page {page_index} line {line_number}"
+                )
+            }
+            Self::CommonEvent {
+                event_id,
+                event_name,
+                line_number,
+            } => format!("CE {event_id} {event_name:?} line {line_number}"),
+            Self::Database {
+                db_type,
+                type_id,
+                data_id,
+                field_id,
+            } => format!("{db_type} type {type_id} data {data_id} field {field_id}"),
+            Self::System { file } => file.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Finding {
+    pub severity: Severity,
+    pub category: FindingCategory,
+    pub location: SourceLocation,
+    pub message: String,
+    pub context: Option<String>,
+}
+
+#[derive(Debug, Default, serde::Serialize)]
+pub struct StaticAuditReport {
+    pub target_name: String,
+    pub total_maps: usize,
+    /// Map events and common events.
+    pub total_events: usize,
+    pub total_pages: usize,
+    pub total_commands: usize,
+    pub total_assets_checked: usize,
+    pub findings: Vec<Finding>,
+    pub duration_ms: u64,
+}
+
+impl StaticAuditReport {
+    fn count(&self, severity: Severity) -> usize {
+        self.findings
+            .iter()
+            .filter(|finding| finding.severity == severity)
+            .count()
+    }
+
+    /// 1 on an error, or on a warning when `strict`.
+    fn exit_code(&self, strict: bool) -> u8 {
+        let failed =
+            self.count(Severity::Error) > 0 || (strict && self.count(Severity::Warning) > 0);
+        u8::from(failed)
+    }
+
+    fn print(&self, verbose: bool) {
+        println!(
+            "== audit_game_static: {} ==\n{} maps, {} events, {} pages, {} commands, {} assets checked in {} ms",
+            self.target_name,
+            self.total_maps,
+            self.total_events,
+            self.total_pages,
+            self.total_commands,
+            self.total_assets_checked,
+            self.duration_ms
+        );
+        // Equal findings from many places are listed once, with the first
+        // place and how often they came.
+        let mut groups: BTreeMap<_, (usize, &Finding)> = BTreeMap::new();
+        for finding in &self.findings {
+            if finding.severity == Severity::Info && !verbose {
+                continue;
+            }
+            let key = (
+                std::cmp::Reverse(finding.severity),
+                format!("{:?}", finding.category),
+                finding.message.clone(),
+            );
+            groups.entry(key).or_insert((0, finding)).0 += 1;
+        }
+        for ((severity, category, message), (count, first)) in
+            groups.iter().take(MAX_GROUPS_PRINTED)
+        {
+            let times = if *count > 1 {
+                format!(" (x{count})")
+            } else {
+                String::new()
+            };
+            println!(
+                "[{:?}] {category}: {message}{times}\n        at {}",
+                severity.0,
+                first.location.describe()
+            );
+        }
+        if groups.len() > MAX_GROUPS_PRINTED {
+            println!(
+                "... {} more kinds of finding (--json lists all)",
+                groups.len() - MAX_GROUPS_PRINTED
+            );
+        }
+        println!(
+            "{} errors, {} warnings, {} info",
+            self.count(Severity::Error),
+            self.count(Severity::Warning),
+            self.count(Severity::Info)
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The checks
+// ---------------------------------------------------------------------------
+
+/// The game's data the commands refer to.
+struct Resources<'a> {
+    index: &'a FileIndex,
+    databases: &'a Databases,
+    /// The IDs of the common events, and the names command 300 can call.
+    common_ids: HashSet<u32>,
+    common_names: HashSet<String>,
+    /// Every map's size in tiles, by map ID.
+    map_sizes: HashMap<u32, (u32, u32)>,
+}
+
+/// Where a list of commands belongs.
+struct Place<'a> {
+    /// The IDs of the events on the map the list belongs to; `None` in a
+    /// common event, whose 210 target depends on who calls it.
+    map_events: Option<&'a HashSet<u32>>,
+}
+
+type Locate<'l> = &'l dyn Fn() -> SourceLocation;
+
+struct Checker<'a> {
+    resources: &'a Resources<'a>,
+    findings: Vec<Finding>,
+    commands: usize,
+    assets: usize,
+}
+
+/// Whether `text` holds a value code (`\v[0]`, `\cself[3]`): it is a template
+/// the game fills in, not a name to look up.
+fn has_value_code(text: &str) -> bool {
+    let mut rest = text;
+    while let Some(at) = rest.find('\\') {
+        rest = &rest[at + 1..];
+        let letters = rest.chars().take_while(char::is_ascii_alphabetic).count();
+        if letters > 0 && rest[letters..].starts_with('[') {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_branch_opener(opcode: u32) -> bool {
+    matches!(
+        opcode,
+        OPCODE_CHOICES | OPCODE_CONDITION | OPCODE_STRING_CONDITION
+    )
+}
+
+fn is_loop_opener(opcode: u32) -> bool {
+    matches!(opcode, OPCODE_LOOP | OPCODE_LOOP_COUNT)
+}
+
+fn is_branch_marker(opcode: u32) -> bool {
+    matches!(opcode, OPCODE_CASE | OPCODE_ELSE | OPCODE_CANCEL)
+}
+
+impl<'a> Checker<'a> {
+    fn new(resources: &'a Resources<'a>) -> Self {
+        Self {
+            resources,
+            findings: Vec::new(),
+            commands: 0,
+            assets: 0,
+        }
+    }
+
+    fn push(
+        &mut self,
+        severity: Severity,
+        category: FindingCategory,
+        location: SourceLocation,
+        message: impl Into<String>,
+    ) {
+        self.findings.push(Finding {
+            severity,
+            category,
+            location,
+            message: message.into(),
+            context: None,
+        });
+    }
+
+    /// Like [`Self::push`], with the command's arguments as the context.
+    fn push_for(
+        &mut self,
+        severity: Severity,
+        category: FindingCategory,
+        command: &EventCommand,
+        location: SourceLocation,
+        message: impl Into<String>,
+    ) {
+        self.findings.push(Finding {
+            severity,
+            category,
+            location,
+            message: message.into(),
+            context: Some(format!(
+                "{} {:?} {:?}",
+                command.command_type,
+                command.int_args,
+                command
+                    .str_args
+                    .iter()
+                    .map(|text| text.as_str())
+                    .collect::<Vec<_>>()
+            )),
+        });
+    }
+
+    /// Checks every command of `commands`; `locate` names the place of the
+    /// command at an index.
+    fn check_list(
+        &mut self,
+        commands: &[EventCommand],
+        place: &Place<'_>,
+        locate: &dyn Fn(usize) -> SourceLocation,
+    ) {
+        self.commands += commands.len();
+        for (index, command) in commands.iter().enumerate() {
+            self.check_command(command, place, &|| locate(index));
+        }
+        self.check_balance(commands, locate);
+        self.check_dead_code(commands, locate);
+    }
+
+    fn check_command(&mut self, command: &EventCommand, place: &Place<'_>, at: Locate<'_>) {
+        if !is_known_opcode(command.command_type) {
+            self.push_for(
+                Severity::Error,
+                FindingCategory::UnknownOpcode,
+                command,
+                at(),
+                format!("opcode {} is not implemented", command.command_type),
+            );
+            return;
+        }
+        match command.command_type {
+            OPCODE_VARIABLE => self.check_variable(command, at),
+            OPCODE_PICTURE => self.check_picture(command, at),
+            OPCODE_SOUND => self.check_sound(command, at),
+            OPCODE_CALL | OPCODE_CALL_BY_NAME => self.check_call(command, place, at),
+            OPCODE_DATABASE => self.check_database(command, at),
+            OPCODE_TRANSFER => self.check_transfer(command, at),
+            _ => {}
+        }
+    }
+
+    /// Whether one of `candidates` is a file of the game; counts the check.
+    fn exists(&mut self, candidates: &[String]) -> bool {
+        self.assets += 1;
+        self.resources.index.contains_any(candidates)
+    }
+
+    // ---- 121 ---------------------------------------------------------------
+
+    /// Command 121, `[dest, a, b, flags, (count)]` (the interpreter's
+    /// `apply_variable_operation`). The editor pads the list with zeroes, which
+    /// are a count only when the range flag says so.
+    fn check_variable(&mut self, command: &EventCommand, at: Locate<'_>) {
+        const RANGE: i32 = 0x0001_0000;
+        const KNOWN_LOW: i32 = 0x7F;
+        const DEST_INDIRECT: i32 = 0x10;
+        const A_LITERAL: i32 = 0x04;
+        const B_LITERAL: i32 = 0x08;
+        const MAX_RANGE: i32 = 100_000;
+        let Some((&[dest, a, b, flags], extra)) = command.int_args.split_first_chunk::<4>() else {
+            self.push_for(
+                Severity::Error,
+                FindingCategory::InvalidFlag,
+                command,
+                at(),
+                format!(
+                    "variable operation has {} arguments, it needs 4",
+                    command.int_args.len()
+                ),
+            );
+            return;
+        };
+        // What the interpreter cannot decode it skips, with a fault at run time.
+        let skipped = |this: &mut Self, message: String| {
+            this.push_for(
+                Severity::Warning,
+                FindingCategory::InvalidFlag,
+                command,
+                at(),
+                format!("{message}; the interpreter skips the command"),
+            );
+        };
+        if flags & !(0xFF00 | RANGE | KNOWN_LOW) != 0 {
+            skipped(
+                self,
+                format!("flags {flags:#x} carry bits the interpreter does not read"),
+            );
+        }
+        let (combine, assign) = ((flags >> 12) & 0x0F, (flags >> 8) & 0x0F);
+        if assign > 8 {
+            skipped(
+                self,
+                format!(
+                    "assignment operator {assign} is past the nine (= += -= *= /= %= max min abs)"
+                ),
+            );
+        }
+        if combine > 9 {
+            skipped(
+                self,
+                format!(
+                    "calculation operator {combine} is past the ten (+ - * / % & rand | ^ shift)"
+                ),
+            );
+        }
+        if flags & RANGE != 0 && !extra.first().is_some_and(|n| (0..MAX_RANGE).contains(n)) {
+            skipped(
+                self,
+                format!("range count {:?} is outside 0..{MAX_RANGE}", extra.first()),
+            );
+        }
+        self.check_reference(command, dest, flags & DEST_INDIRECT == 0, at);
+        if flags & A_LITERAL == 0 {
+            self.check_reference(command, a, false, at);
+        }
+        if flags & B_LITERAL == 0 {
+            self.check_reference(command, b, false, at);
+        }
+    }
+
+    /// A reference `raw` of command 121 against the ranges the engine reads
+    /// ([`VarRef::decode`]) and the databases it names. A destination must be
+    /// a variable; an operand may be a number.
+    fn check_reference(
+        &mut self,
+        command: &EventCommand,
+        raw: i32,
+        must_be_variable: bool,
+        at: Locate<'_>,
+    ) {
+        let databases = &self.resources.databases;
+        let (db_name, database, cell) = match VarRef::decode(raw) {
+            VarRef::Literal(_) if must_be_variable => {
+                self.push_for(
+                    Severity::Error,
+                    FindingCategory::InvalidVariableRef,
+                    command,
+                    at(),
+                    format!("destination {raw} is a number, not a variable"),
+                );
+                return;
+            }
+            VarRef::Unsupported(_) => {
+                self.push_for(
+                    Severity::Error,
+                    FindingCategory::InvalidVariableRef,
+                    command,
+                    at(),
+                    format!("reference {raw} is in no variable range"),
+                );
+                return;
+            }
+            VarRef::Udb(cell) => ("UserDB", &databases.user, cell),
+            VarRef::Cdb(cell) => ("ChangeableDB", &databases.variable, cell),
+            VarRef::Sdb(cell) => ("SystemDB", &databases.system, cell),
+            _ => return,
+        };
+        if let Some(problem) = cell_problem(
+            database.as_ref(),
+            db_name == "ChangeableDB",
+            cell.type_index as usize,
+            cell.data_index as usize,
+            cell.field_index as usize,
+        ) {
+            self.push_for(
+                Severity::Warning,
+                FindingCategory::DatabaseOutOfBounds,
+                command,
+                at(),
+                format!("reference {raw} names {db_name} {cell:?}: {problem}"),
+            );
+        }
+    }
+
+    // ---- 150 ---------------------------------------------------------------
+
+    /// Command 150, `[header, id, ..]` and `str_args[0]` (the interpreter's
+    /// `picture_command`).
+    fn check_picture(&mut self, command: &EventCommand, at: Locate<'_>) {
+        let Some(&header) = command.int_args.first() else {
+            self.push_for(
+                Severity::Error,
+                FindingCategory::InvalidFlag,
+                command,
+                at(),
+                "picture command has no header",
+            );
+            return;
+        };
+        let operation = header & 0x0F;
+        if operation > 3 {
+            self.push_for(
+                Severity::Error,
+                FindingCategory::InvalidFlag,
+                command,
+                at(),
+                format!("picture operation {operation} is past show, move, erase and reset delay"),
+            );
+            return;
+        }
+        if command.int_args.len() < 2 {
+            self.push_for(
+                Severity::Error,
+                FindingCategory::InvalidFlag,
+                command,
+                at(),
+                "picture command has no picture number",
+            );
+        }
+        if operation > 1 {
+            return;
+        }
+        // 0xF keeps the picture's blend mode.
+        let blend = (header >> 8) & 0x0F;
+        if BlendMode::from_code(blend).is_none() && blend != 0x0F {
+            self.push_for(
+                Severity::Warning,
+                FindingCategory::InvalidFlag,
+                command,
+                at(),
+                format!("blend mode {blend} is none of normal, add, subtract and multiply"),
+            );
+        }
+        if operation == 1 {
+            return;
+        }
+        if Anchor::from_code((header >> 12) & 0x0F).is_none() {
+            self.push_for(
+                Severity::Error,
+                FindingCategory::InvalidFlag,
+                command,
+                at(),
+                format!("anchor {} is none of the seven", (header >> 12) & 0x0F),
+            );
+        }
+        // Type 0 and 3 name a file, 1 and 4 a string variable, 2 is text.
+        match (header >> 4) & 0x0F {
+            0 | 3 => {
+                let file = command.str_args.first().map_or("", |s| s.as_str());
+                // Names in angle brackets are drawn, not loaded.
+                if file.is_empty() || file.starts_with('<') || has_value_code(file) {
+                    return;
+                }
+                if !self.exists(&[data_path(file)]) {
+                    self.push_for(
+                        Severity::Error,
+                        FindingCategory::MissingAsset,
+                        command,
+                        at(),
+                        format!("picture {file:?} not found"),
+                    );
+                }
+            }
+            1 | 2 | 4 => {}
+            other => self.push_for(
+                Severity::Error,
+                FindingCategory::InvalidFlag,
+                command,
+                at(),
+                format!("picture type {other} is none of file, variable, text and window"),
+            ),
+        }
+    }
+
+    // ---- 140 ---------------------------------------------------------------
+
+    /// Command 140, `[header, ..]` and `str_args[0]` (the interpreter's
+    /// `sound_command`): the file is named by the command (source 2) or by a
+    /// row of the system database's sound list (source 0).
+    fn check_sound(&mut self, command: &EventCommand, at: Locate<'_>) {
+        let Some(&header) = command.int_args.first() else {
+            self.push_for(
+                Severity::Error,
+                FindingCategory::InvalidFlag,
+                command,
+                at(),
+                "sound command has no header",
+            );
+            return;
+        };
+        let (action, kind, source) = (header & 0x0F, (header >> 4) & 0x0F, (header >> 24) & 0x0F);
+        // Only playing needs a file.
+        if action != 0 {
+            return;
+        }
+        let (folder, list) = match kind {
+            SOUND_BGM => ("BGM", BGM_LIST_TYPE),
+            SOUND_BGS => ("BGS", BGS_LIST_TYPE),
+            SOUND_SE => ("SE", SE_LIST_TYPE),
+            other => {
+                self.push_for(
+                    Severity::Warning,
+                    FindingCategory::InvalidFlag,
+                    command,
+                    at(),
+                    format!("sound kind {other} is none of BGM, BGS and SE"),
+                );
+                return;
+            }
+        };
+        let file = match source {
+            2 => {
+                let raw = command.str_args.first().map_or("", |s| s.as_str());
+                if has_value_code(raw) {
+                    return;
+                }
+                match parse_audio_spec(raw) {
+                    Some(spec) => spec.file,
+                    None => return,
+                }
+            }
+            0 => {
+                let row = (header >> 8) & 0xFFFF;
+                if row == SOUND_ROW_NONE {
+                    return;
+                }
+                match list_entry(self.resources.databases, list, row) {
+                    Some((file, ..)) => file,
+                    None => {
+                        self.push_for(
+                            Severity::Warning,
+                            FindingCategory::DatabaseOutOfBounds,
+                            command,
+                            at(),
+                            format!("{folder} list has no row {row}"),
+                        );
+                        return;
+                    }
+                }
+            }
+            _ => return,
+        };
+        if file.is_empty() {
+            return;
+        }
+        if !self.exists(&[data_path(&file), join(folder, &file)]) {
+            self.push_for(
+                Severity::Error,
+                FindingCategory::MissingAsset,
+                command,
+                at(),
+                format!("{folder} file {file:?} not found"),
+            );
+        }
+    }
+
+    // ---- 210, 300 ----------------------------------------------------------
+
+    /// Commands 210 (`[target, header, ..]`) and 300 (`str_args[0]` names the
+    /// event).
+    fn check_call(&mut self, command: &EventCommand, place: &Place<'_>, at: Locate<'_>) {
+        if command.command_type == OPCODE_CALL_BY_NAME {
+            let name = command.str_args.first().map_or("", |s| s.as_str());
+            if has_value_code(name) {
+                return;
+            }
+            if !self.resources.common_names.contains(name) {
+                self.push_for(
+                    Severity::Error,
+                    FindingCategory::DanglingCall,
+                    command,
+                    at(),
+                    format!("no common event is named {name:?}"),
+                );
+            }
+            return;
+        }
+        let Some(&target) = command.int_args.first() else {
+            self.push_for(
+                Severity::Error,
+                FindingCategory::InvalidFlag,
+                command,
+                at(),
+                "call has no target",
+            );
+            return;
+        };
+        if (COMMON_EVENT_BASE..RELATIVE_COMMON_EVENT_BASE).contains(&target) {
+            let id = u32::try_from(target - COMMON_EVENT_BASE).unwrap_or(0);
+            if !self.resources.common_ids.contains(&id) {
+                self.push_for(
+                    Severity::Error,
+                    FindingCategory::DanglingCall,
+                    command,
+                    at(),
+                    format!("common event {id} does not exist"),
+                );
+            }
+        } else if (0..COMMON_EVENT_BASE).contains(&target)
+            && let Some(events) = place.map_events
+            && !u32::try_from(target).is_ok_and(|id| events.contains(&id))
+        {
+            self.push_for(
+                Severity::Warning,
+                FindingCategory::DanglingCall,
+                command,
+                at(),
+                format!("map event {target} does not exist on this map"),
+            );
+        }
+    }
+
+    // ---- 250 ---------------------------------------------------------------
+
+    /// Command 250, `[type, data, field, flags, value]` (the interpreter's
+    /// `apply_database_operation`): the indices that are numbers (not
+    /// variable references, not names the database resolves) must name a
+    /// cell. `-1` counts and `-2` resets.
+    fn check_database(&mut self, command: &EventCommand, at: Locate<'_>) {
+        let args = &command.int_args;
+        let Some(&flags) = args.get(3) else {
+            self.push_for(
+                Severity::Error,
+                FindingCategory::InvalidFlag,
+                command,
+                at(),
+                format!("database command has {} arguments, it needs 5", args.len()),
+            );
+            return;
+        };
+        let kind = (flags >> 8) & 0x0F;
+        let (database, variable, db_name) = match kind {
+            0 => (&self.resources.databases.variable, true, "ChangeableDB"),
+            1 => (&self.resources.databases.system, false, "SystemDB"),
+            2 => (&self.resources.databases.user, false, "UserDB"),
+            other => {
+                self.push_for(
+                    Severity::Error,
+                    FindingCategory::InvalidFlag,
+                    command,
+                    at(),
+                    format!("database {other} is none of the changeable, system and user ones"),
+                );
+                return;
+            }
+        };
+        if flags >> 19 != 0 {
+            self.push_for(
+                Severity::Error,
+                FindingCategory::InvalidFlag,
+                command,
+                at(),
+                format!("database flags {flags:#x} carry bits no editor sets"),
+            );
+            return;
+        }
+        let Some(database) = database else {
+            self.push_for(
+                Severity::Error,
+                FindingCategory::DatabaseOutOfBounds,
+                command,
+                at(),
+                format!("{db_name} is not in the game"),
+            );
+            return;
+        };
+        // A component given by a name the database knows ignores its index.
+        let by_name = |bit: i32, slot: usize, mut names: Vec<&str>| {
+            let wanted = command.str_args.get(slot)?.as_str();
+            (flags & (1 << (16 + bit)) != 0)
+                .then(|| names.iter_mut().position(|name| *name == wanted))
+                .flatten()
+        };
+        let literal = |slot: usize| args.get(slot).copied().filter(|&raw| raw < FIRST_REFERENCE);
+        let type_names = database.types.iter().map(|t| t.name.as_str()).collect();
+        let type_index = match by_name(0, 1, type_names) {
+            Some(index) => Ok(index),
+            // A variable reference is decided at run time.
+            None => match literal(0) {
+                Some(raw) => usize::try_from(raw).map_err(|_| raw),
+                None => return,
+            },
+        };
+        let Ok(type_index) = type_index else {
+            self.push_for(
+                Severity::Error,
+                FindingCategory::DatabaseOutOfBounds,
+                command,
+                at(),
+                format!("{db_name} type {} is negative", args[0]),
+            );
+            return;
+        };
+        let Some(db_type) = database.types.get(type_index) else {
+            self.push_for(
+                Severity::Error,
+                FindingCategory::DatabaseOutOfBounds,
+                command,
+                at(),
+                format!(
+                    "{db_name} has no type {type_index} (it has {})",
+                    database.types.len()
+                ),
+            );
+            return;
+        };
+        let data_named =
+            by_name(1, 2, db_type.data.iter().map(|d| d.name.as_str()).collect()).is_some();
+        let field_named = by_name(
+            2,
+            3,
+            db_type.fields.iter().map(|f| f.name.as_str()).collect(),
+        )
+        .is_some();
+        let row_limit = if variable {
+            VARIABLE_DB_MAX_ROWS.max(db_type.data.len())
+        } else {
+            db_type.data.len()
+        };
+        // A data or field of -1 reads a count and of -2 resets the type or row
+        // (`Databases::get`, `reset_database`): the other index is not read.
+        let special = |slot| matches!(literal(slot), Some(DB_COUNT | DB_RESET));
+        if special(1) || special(2) {
+            return;
+        }
+        for (what, slot, named, limit) in [
+            ("data", 1, data_named, row_limit),
+            ("field", 2, field_named, db_type.fields.len()),
+        ] {
+            let Some(index) = literal(slot).filter(|_| !named) else {
+                continue;
+            };
+            if index < 0 {
+                self.push_for(
+                    Severity::Warning,
+                    FindingCategory::DatabaseOutOfBounds,
+                    command,
+                    at(),
+                    format!(
+                        "{db_name} type {type_index} {what} {index} is not one the interpreter reads (-1 counts, -2 resets), it finds no cell"
+                    ),
+                );
+            } else if usize::try_from(index).is_ok_and(|index| index >= limit) {
+                self.push_for(
+                    Severity::Error,
+                    FindingCategory::DatabaseOutOfBounds,
+                    command,
+                    at(),
+                    format!(
+                        "{db_name} type {type_index} {what} {index} is out of range (limit {limit})"
+                    ),
+                );
+            }
+        }
+    }
+
+    // ---- 130 ---------------------------------------------------------------
+
+    /// Command 130, `[target, x, y, map, flags, ..]`: a transfer to a map
+    /// that is not in the game, or to a tile outside it.
+    fn check_transfer(&mut self, command: &EventCommand, at: Locate<'_>) {
+        const HALF_TILES: i32 = 0x01;
+        let [target, x, y, map, ..] = command.int_args[..] else {
+            self.push_for(
+                Severity::Error,
+                FindingCategory::InvalidFlag,
+                command,
+                at(),
+                format!(
+                    "transfer has {} arguments, it needs 4",
+                    command.int_args.len()
+                ),
+            );
+            return;
+        };
+        let flags = command.int_args.get(4).copied().unwrap_or(0);
+        // The hero (-1) or the running event (-2), to a map given as a number.
+        if !(-2..=-1).contains(&target) || map >= FIRST_REFERENCE || map == -1 {
+            return;
+        }
+        let Some(&(width, height)) = u32::try_from(map)
+            .ok()
+            .and_then(|id| self.resources.map_sizes.get(&id))
+        else {
+            self.push_for(
+                Severity::Error,
+                FindingCategory::DanglingCall,
+                command,
+                at(),
+                format!("transfer to map {map}, which is not in the game"),
+            );
+            return;
+        };
+        let unit = if flags & HALF_TILES != 0 { 2 } else { 1 };
+        let inside = |raw: i32, len: u32| {
+            raw >= FIRST_REFERENCE || u32::try_from(raw / unit).is_ok_and(|tile| tile < len)
+        };
+        if !inside(x, width) || !inside(y, height) {
+            self.push_for(
+                Severity::Warning,
+                FindingCategory::DanglingCall,
+                command,
+                at(),
+                format!("transfer to ({x}, {y}) is outside map {map} ({width} x {height})"),
+            );
+        }
+    }
+
+    // ---- control flow ------------------------------------------------------
+
+    /// Branches (101..: choices, conditions) end with 499 and loops with 498,
+    /// each at the depth of the command that opened it; `jump_to_case` and
+    /// `loop_end` read the lists this way.
+    fn check_balance(
+        &mut self,
+        commands: &[EventCommand],
+        locate: &dyn Fn(usize) -> SourceLocation,
+    ) {
+        let mut open: Vec<(u32, u8, usize)> = Vec::new();
+        for (index, command) in commands.iter().enumerate() {
+            let (opcode, depth) = (command.command_type, command.branch_depth);
+            if opcode == OPCODE_BLANK {
+                continue;
+            }
+            // Blocks the list left without their end: this command is not
+            // inside them and does not close them.
+            while let Some(&(top, top_depth, opened)) = open.last() {
+                let closes = depth == top_depth
+                    && ((is_branch_opener(top)
+                        && (is_branch_marker(opcode) || opcode == OPCODE_BRANCH_END))
+                        || (is_loop_opener(top) && opcode == OPCODE_LOOP_END));
+                if depth > top_depth || closes {
+                    break;
+                }
+                open.pop();
+                self.unclosed(commands, opened, locate);
+            }
+            if is_branch_opener(opcode) || is_loop_opener(opcode) {
+                open.push((opcode, depth, index));
+            } else if opcode == OPCODE_BRANCH_END || opcode == OPCODE_LOOP_END {
+                if open.pop().is_none() {
+                    self.push_for(
+                        Severity::Error,
+                        FindingCategory::UnclosedControlFlow,
+                        command,
+                        locate(index),
+                        format!("{opcode} ends nothing that is open at its depth"),
+                    );
+                }
+            } else if is_branch_marker(opcode) && open.last().is_none_or(|top| top.1 != depth) {
+                self.push_for(
+                    Severity::Error,
+                    FindingCategory::UnclosedControlFlow,
+                    command,
+                    locate(index),
+                    format!("case marker {opcode} is outside a branch"),
+                );
+            }
+        }
+        while let Some((_, _, opened)) = open.pop() {
+            self.unclosed(commands, opened, locate);
+        }
+    }
+
+    fn unclosed(
+        &mut self,
+        commands: &[EventCommand],
+        opened: usize,
+        locate: &dyn Fn(usize) -> SourceLocation,
+    ) {
+        let command = &commands[opened];
+        let end = if is_loop_opener(command.command_type) {
+            OPCODE_LOOP_END
+        } else {
+            OPCODE_BRANCH_END
+        };
+        self.push_for(
+            Severity::Error,
+            FindingCategory::UnclosedControlFlow,
+            command,
+            locate(opened),
+            format!("{} is never closed by a {end}", command.command_type),
+        );
+    }
+
+    /// Commands that follow an abort (172), a return to the title (174) or
+    /// the end of the game (175) in the same block, up to a label (212),
+    /// which a jump can reach.
+    fn check_dead_code(
+        &mut self,
+        commands: &[EventCommand],
+        locate: &dyn Fn(usize) -> SourceLocation,
+    ) {
+        for (index, command) in commands.iter().enumerate() {
+            if !matches!(
+                command.command_type,
+                OPCODE_ABORT | OPCODE_RETURN_TO_TITLE | OPCODE_END_GAME
+            ) {
+                continue;
+            }
+            let dead = commands[index + 1..]
+                .iter()
+                .enumerate()
+                .take_while(|(_, next)| {
+                    next.branch_depth >= command.branch_depth && next.command_type != OPCODE_LABEL
+                })
+                .find(|(_, next)| !matches!(next.command_type, OPCODE_BLANK | OPCODE_COMMENT));
+            if let Some((offset, next)) = dead {
+                self.push_for(
+                    Severity::Info,
+                    FindingCategory::DeadCode,
+                    next,
+                    locate(index + 1 + offset),
+                    format!(
+                        "command {} can never run after the {} at line {index}",
+                        next.command_type, command.command_type
+                    ),
+                );
+            }
+        }
+    }
+}
+
+/// Why cell `(type_index, data_index, field_index)` of `database` is not
+/// there, if it is not.
+fn cell_problem(
+    database: Option<&WolfDatabase>,
+    variable: bool,
+    type_index: usize,
+    data_index: usize,
+    field_index: usize,
+) -> Option<String> {
+    let Some(database) = database else {
+        return Some("the database is not in the game".to_owned());
+    };
+    let Some(db_type) = database.types.get(type_index) else {
+        return Some(format!("it has {} types", database.types.len()));
+    };
+    let row_limit = if variable {
+        VARIABLE_DB_MAX_ROWS.max(db_type.data.len())
+    } else {
+        db_type.data.len()
+    };
+    if data_index >= row_limit {
+        return Some(format!("the type has {row_limit} rows"));
+    }
+    (field_index >= db_type.fields.len())
+        .then(|| format!("the type has {} fields", db_type.fields.len()))
+}
+
+// ---------------------------------------------------------------------------
+// The game
+// ---------------------------------------------------------------------------
+
+/// A map file read, or why it was not.
+struct LoadedMap {
+    entry: MapEntry,
+    map: WolfMap,
+}
+
+/// The images of tileset `index` (base and autotiles), as the engine
+/// resolves them: relative to the `Data` folder, then inside `MapChip/`.
+fn check_tileset(checker: &mut Checker<'_>, index: usize, tileset: &WolfTileSet) {
+    let file = "BasicData/TileSetData.dat";
+    let named = std::iter::once(&tileset.base_tileset_file)
+        .chain(&tileset.auto_tile_files)
+        .map(|name| name.as_str())
+        .filter(|name| !name.is_empty());
+    for name in named {
+        if !checker.exists(&map_chip_paths(name)) {
+            checker.push(
+                Severity::Error,
+                FindingCategory::MissingAsset,
+                SourceLocation::System {
+                    file: file.to_owned(),
+                },
+                format!("tileset {index} image {name:?} not found"),
+            );
+        }
+    }
+}
+
+/// The sound lists of the system database name files too.
+fn check_sound_lists(checker: &mut Checker<'_>) {
+    let Some(system) = checker.resources.databases.system.as_ref() else {
+        return;
+    };
+    for (list, folder, db_type) in [
+        (BGM_LIST_TYPE, "BGM", "SystemDB"),
+        (BGS_LIST_TYPE, "BGS", "SystemDB"),
+        (SE_LIST_TYPE, "SE", "SystemDB"),
+    ] {
+        let Some(sounds) = usize::try_from(list).ok().and_then(|t| system.types.get(t)) else {
+            continue;
+        };
+        for row in 0..sounds.data.len() {
+            let Some(file) = sounds.get_string(row, 0).filter(|file| !file.is_empty()) else {
+                continue;
+            };
+            let spec = parse_audio_spec(file).map_or_else(|| file.to_owned(), |spec| spec.file);
+            if !checker.exists(&[data_path(&spec), join(folder, &spec)]) {
+                checker.push(
+                    Severity::Warning,
+                    FindingCategory::MissingAsset,
+                    SourceLocation::Database {
+                        db_type: db_type.to_owned(),
+                        type_id: u32::try_from(list).unwrap_or(0),
+                        data_id: u32::try_from(row).unwrap_or(0),
+                        field_id: 0,
+                    },
+                    format!("{folder} list file {spec:?} not found"),
+                );
+            }
+        }
+    }
+}
+
+fn audit(label: &str, data_dir: &std::path::Path) -> Result<StaticAuditReport, String> {
+    let started = Instant::now();
+    let files = open_dir_files(data_dir);
+    let index = FileIndex::build(files.as_ref());
+    let databases = load_databases(files.as_ref());
+    let mut report = StaticAuditReport {
+        target_name: label.to_owned(),
+        ..StaticAuditReport::default()
+    };
+    let system_file = |file: &str| SourceLocation::System {
+        file: file.to_owned(),
+    };
+
+    // The common events.
+    let common = ["BasicData/CommonEvent.dat", "CommonEvent.dat"]
+        .iter()
+        .find_map(|path| files.read(path))
+        .ok_or("CommonEvent.dat not found")?;
+    let common = WolfCommonEventData::from_bytes(&common)
+        .map_err(|error| format!("CommonEvent.dat: {error}"))?;
+
+    // Every map is read first: transfers are checked against all of them.
+    let entries = list_maps(&files, &index, databases.system.as_ref());
+    let mut maps = Vec::new();
+    let mut unreadable = Vec::new();
+    for entry in entries {
+        match files
+            .read(&entry.path)
+            .ok_or_else(|| "file missing".to_owned())
+            .and_then(|bytes| WolfMap::from_bytes(&bytes).map_err(|error| error.to_string()))
+        {
+            Ok(map) => maps.push(LoadedMap { entry, map }),
+            Err(error) => unreadable.push((entry.path, error)),
+        }
+    }
+    let map_sizes = maps
+        .iter()
+        .filter_map(|loaded| Some((loaded.entry.id?, (loaded.map.width, loaded.map.height))))
+        .collect();
+    let resources = Resources {
+        index: &index,
+        databases: &databases,
+        common_ids: common.events.iter().map(|event| event.id).collect(),
+        common_names: common
+            .events
+            .iter()
+            .map(|event| event.name.as_str())
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .collect(),
+        map_sizes,
+    };
+    let mut checker = Checker::new(&resources);
+    for (path, error) in unreadable {
+        checker.push(
+            Severity::Error,
+            FindingCategory::MissingAsset,
+            system_file(&path),
+            format!("map cannot be read: {error}"),
+        );
+    }
+    check_sound_lists(&mut checker);
+
+    for event in &common.events {
+        report.total_events += 1;
+        let (id, name) = (event.id, event.name.as_str().to_owned());
+        checker.check_list(&event.commands, &Place { map_events: None }, &|line| {
+            SourceLocation::CommonEvent {
+                event_id: id,
+                event_name: name.clone(),
+                line_number: line,
+            }
+        });
+    }
+
+    let tilesets = ["BasicData/TileSetData.dat", "TileSetData.dat"]
+        .iter()
+        .find_map(|path| files.read(path))
+        .and_then(|bytes| WolfTileSetData::from_bytes(&bytes).ok());
+    let mut tilesets_checked = HashSet::new();
+    for loaded in &maps {
+        let LoadedMap { entry, map } = loaded;
+        report.total_maps += 1;
+        let map_id = entry.id.unwrap_or(u32::MAX);
+        let map_name = if map.name.as_str().is_empty() {
+            entry.path.clone()
+        } else {
+            map.name.as_str().to_owned()
+        };
+        let map_location = || SourceLocation::Map {
+            map_id,
+            map_name: map_name.clone(),
+            event_id: 0,
+            event_name: String::new(),
+            page_index: 0,
+            line_number: 0,
+        };
+
+        // The map's tileset, background music and panorama.
+        let tileset_id = map.tileset_id as usize;
+        match tilesets.as_ref().map(|data| data.tilesets.get(tileset_id)) {
+            Some(Some(tileset)) => {
+                if tilesets_checked.insert(tileset_id) {
+                    check_tileset(&mut checker, tileset_id, tileset);
+                }
+            }
+            Some(None) => checker.push(
+                Severity::Error,
+                FindingCategory::MissingAsset,
+                map_location(),
+                format!("tileset {tileset_id} is not in TileSetData.dat"),
+            ),
+            None => {}
+        }
+        if let Some(id) = entry.id {
+            if let Some(music) = map_music(&databases, id)
+                && !checker.exists(&[data_path(&music.file), join("BGM", &music.file)])
+            {
+                checker.push(
+                    Severity::Error,
+                    FindingCategory::MissingAsset,
+                    map_location(),
+                    format!("map music {:?} not found", music.file),
+                );
+            }
+            if let Some(Some(panorama)) = map_panorama(&databases, id)
+                && !panorama.file.is_empty()
+                && !checker.exists(&[data_path(&panorama.file)])
+            {
+                checker.push(
+                    Severity::Error,
+                    FindingCategory::MissingAsset,
+                    map_location(),
+                    format!("panorama {:?} not found", panorama.file),
+                );
+            }
+        }
+
+        let event_ids: HashSet<u32> = map.events.iter().map(|event| event.id).collect();
+        let place = Place {
+            map_events: Some(&event_ids),
+        };
+        for event in &map.events {
+            report.total_events += 1;
+            for (page_index, page) in event.pages.iter().enumerate() {
+                report.total_pages += 1;
+                let location = |line: usize| SourceLocation::Map {
+                    map_id,
+                    map_name: map_name.clone(),
+                    event_id: event.id,
+                    event_name: event.name.as_str().to_owned(),
+                    page_index,
+                    line_number: line,
+                };
+                let sheet = page.graphic_name.as_str();
+                if !sheet.is_empty() && !checker.exists(&event_sheet_paths(sheet)) {
+                    checker.push(
+                        Severity::Error,
+                        FindingCategory::MissingAsset,
+                        location(0),
+                        format!("character sheet {sheet:?} not found"),
+                    );
+                }
+                checker.check_list(&page.commands, &place, &location);
+            }
+        }
+    }
+
+    report.total_commands = checker.commands;
+    report.total_assets_checked = checker.assets;
+    report.findings = checker.findings;
+    report.duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    Ok(report)
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let parsed = Args::parse(
+        &args,
+        &["--target", "--data-dir", "--json"],
+        &["--strict", "--verbose"],
+        USAGE,
+    );
+    let target = parsed.and_then(|parsed| resolve_target(&parsed, USAGE).map(|t| (parsed, t)));
+    let (args, target) = match target {
+        Ok(pair) => pair,
+        Err(why) => {
+            eprintln!("{why}");
+            return ExitCode::from(2);
+        }
+    };
+    let report = match audit(&target.label, &target.data_dir) {
+        Ok(report) => report,
+        Err(why) => {
+            eprintln!("{why}");
+            return ExitCode::from(2);
+        }
+    };
+    report.print(args.has("--verbose"));
+    if let Some(file) = args.value("--json")
+        && let Err(why) = write_json(&PathBuf::from(file), &report)
+    {
+        eprintln!("--json: {why}");
+        return ExitCode::from(2);
+    }
+    ExitCode::from(report.exit_code(args.has("--strict")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wolf_parsers::database::DbValueIndex;
+    use wolf_parsers::{DbDataEntry, DbFieldSchema, DbType, WolfString};
+
+    fn command(opcode: u32, int_args: &[i32]) -> EventCommand {
+        EventCommand {
+            command_type: opcode,
+            int_args: int_args.to_vec(),
+            branch_depth: 0,
+            str_args: Vec::new(),
+            route: None,
+        }
+    }
+
+    fn with_text(mut command: EventCommand, text: &str) -> EventCommand {
+        command.str_args.push(WolfString::new(text));
+        command
+    }
+
+    fn at(depth: u8, mut command: EventCommand) -> EventCommand {
+        command.branch_depth = depth;
+        command
+    }
+
+    /// A database of one type with two rows and two fields.
+    fn database() -> WolfDatabase {
+        let field = |name: &str, slot| DbFieldSchema {
+            name: WolfString::new(name),
+            field_type: 0,
+            unknown1: WolfString::default(),
+            string_args: Vec::new(),
+            int_args: Vec::new(),
+            default_value: 0,
+            value_index: DbValueIndex::Int(slot),
+        };
+        let row = |name: &str| DbDataEntry {
+            name: WolfString::new(name),
+            int_values: vec![0, 0],
+            string_values: Vec::new(),
+        };
+        WolfDatabase {
+            is_utf8: false,
+            types: vec![DbType {
+                name: WolfString::new("Items"),
+                description: WolfString::default(),
+                fields: vec![field("Price", 0), field("Stock", 1)],
+                data: vec![row("Stone"), row("Herb")],
+                unknown1: 0,
+                index_infos: Vec::new(),
+            }],
+        }
+    }
+
+    /// Findings for `commands` in a game with `files`, the common events 3
+    /// and "Heal", the map events 1 and 2, map 5 (10 x 8) and the test
+    /// database as the user and variable databases.
+    fn run(files: &[&str], commands: &[EventCommand]) -> Vec<Finding> {
+        let index = FileIndex::from_paths(files.iter().map(|path| path.to_string()));
+        let databases = Databases::new(Some(database()), Some(database()), None);
+        let resources = Resources {
+            index: &index,
+            databases: &databases,
+            common_ids: HashSet::from([3]),
+            common_names: HashSet::from(["Heal".to_owned()]),
+            map_sizes: HashMap::from([(5, (10, 8))]),
+        };
+        let events = HashSet::from([1, 2]);
+        let mut checker = Checker::new(&resources);
+        checker.check_list(
+            commands,
+            &Place {
+                map_events: Some(&events),
+            },
+            &|line| SourceLocation::System {
+                file: format!("line {line}"),
+            },
+        );
+        checker.findings
+    }
+
+    fn categories(findings: &[Finding]) -> Vec<(Severity, FindingCategory)> {
+        findings
+            .iter()
+            .map(|finding| (finding.severity, finding.category.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn an_opcode_the_interpreter_lacks_is_an_error() {
+        let findings = run(&[], &[command(9999, &[1])]);
+        assert_eq!(
+            categories(&findings),
+            [(Severity::Error, FindingCategory::UnknownOpcode)]
+        );
+        assert!(run(&[], &[command(OPCODE_WAIT, &[1])]).is_empty());
+    }
+
+    #[test]
+    fn variable_operations_tolerate_the_editors_trailing_zeroes() {
+        // V1 = 5 (b literal), padded as the editor writes it.
+        let padded = command(121, &[2_000_001, 5, 0, 0x08, 0, 0, 0]);
+        assert!(run(&[], &[padded]).is_empty());
+        // The same padding past the range flag is a count of 0: fine; a
+        // negative count is not.
+        assert!(run(&[], &[command(121, &[2_000_001, 5, 0, 0x1_0008, 0])]).is_empty());
+        let found = run(&[], &[command(121, &[2_000_001, 5, 0, 0x1_0008, -1])]);
+        assert_eq!(
+            categories(&found),
+            [(Severity::Warning, FindingCategory::InvalidFlag)]
+        );
+    }
+
+    #[test]
+    fn variable_operations_check_operators_and_references() {
+        let bad_assign = run(&[], &[command(121, &[2_000_001, 1, 0, 0x0900])]);
+        assert_eq!(bad_assign.len(), 1);
+        let bad_combine = run(&[], &[command(121, &[2_000_001, 1, 1, 0xA000])]);
+        assert_eq!(bad_combine.len(), 1);
+        // A number as the destination, a reference in no range.
+        let literal = run(&[], &[command(121, &[7, 1, 1, 0x0C])]);
+        assert_eq!(
+            categories(&literal),
+            [(Severity::Error, FindingCategory::InvalidVariableRef)]
+        );
+        let stray = run(&[], &[command(121, &[2_000_001, 1_999_999, 0, 0x08])]);
+        assert_eq!(
+            categories(&stray),
+            [(Severity::Error, FindingCategory::InvalidVariableRef)]
+        );
+        // Self, common self, normal, system and database references are fine;
+        // a user database cell past the last row is not.
+        let fine = command(121, &[1_600_003, 1_100_002, 2_000_005, 0x00]);
+        assert!(run(&[], &[fine]).is_empty());
+        let in_range = command(121, &[2_000_001, 1_000_000_000 + 100, 0, 0x08]);
+        assert!(run(&[], &[in_range]).is_empty());
+        let past_rows = command(121, &[2_000_001, 1_000_000_000 + 2 * 100, 0, 0x08]);
+        assert_eq!(
+            categories(&run(&[], &[past_rows])),
+            [(Severity::Warning, FindingCategory::DatabaseOutOfBounds)]
+        );
+    }
+
+    #[test]
+    fn pictures_must_exist_unless_they_are_drawn() {
+        let show = |file: &str| with_text(command(150, &[0x1000, 1, 0]), file);
+        assert!(run(&["picture/a.png"], &[show("Picture\\A.png")]).is_empty());
+        let missing = run(&["picture/a.png"], &[show("Picture/B.png")]);
+        assert_eq!(
+            categories(&missing),
+            [(Severity::Error, FindingCategory::MissingAsset)]
+        );
+        assert!(run(&[], &[show("<SQUARE>")]).is_empty());
+        assert!(run(&[], &[show("Picture/\\cself[3].png")]).is_empty());
+        // Text pictures (type 2) hold no file.
+        let text = with_text(command(150, &[0x1020, 1, 0]), "Hello");
+        assert!(run(&[], &[text]).is_empty());
+        // The editor's picture numbers run past 99,999 and below 0: no check.
+        let mut high = show("Picture/A.png");
+        high.int_args[1] = 900_000;
+        assert!(run(&["picture/a.png"], &[high]).is_empty());
+        // An unknown anchor skips the command.
+        let anchor = with_text(command(150, &[0x9000, 1, 0]), "<SQUARE>");
+        assert_eq!(
+            categories(&run(&[], &[anchor])),
+            [(Severity::Error, FindingCategory::InvalidFlag)]
+        );
+    }
+
+    #[test]
+    fn sounds_are_looked_up_in_their_folder() {
+        // Source 2, kind SE (0x20), playing.
+        let se = |file: &str| with_text(command(140, &[0x0200_0020]), file);
+        assert!(run(&["se/hit.ogg"], &[se("SE/hit.ogg")]).is_empty());
+        assert!(run(&["se/hit.ogg"], &[se("hit.ogg")]).is_empty());
+        assert_eq!(
+            categories(&run(&["se/hit.ogg"], &[se("SE/miss.ogg")])),
+            [(Severity::Error, FindingCategory::MissingAsset)]
+        );
+        // A stop (action 1) and an empty name need no file.
+        assert!(run(&[], &[with_text(command(140, &[0x0200_0021]), "SE/x.ogg")]).is_empty());
+        assert!(run(&[], &[se("")]).is_empty());
+        // A row of a list the game does not have.
+        let row = command(140, &[0x0000_0400]);
+        assert_eq!(
+            categories(&run(&[], &[row])),
+            [(Severity::Warning, FindingCategory::DatabaseOutOfBounds)]
+        );
+    }
+
+    #[test]
+    fn calls_name_events_that_exist() {
+        assert!(run(&[], &[command(210, &[500_003, 0])]).is_empty());
+        assert_eq!(
+            categories(&run(&[], &[command(210, &[500_004, 0])])),
+            [(Severity::Error, FindingCategory::DanglingCall)]
+        );
+        // Relative targets and variables are decided at run time.
+        assert!(run(&[], &[command(210, &[600_100, 0])]).is_empty());
+        assert!(run(&[], &[command(210, &[2_000_001, 0])]).is_empty());
+        // A map event of the map, and one it lacks.
+        assert!(run(&[], &[command(210, &[2, 0])]).is_empty());
+        assert_eq!(run(&[], &[command(210, &[9, 0])]).len(), 1);
+        assert!(run(&[], &[with_text(command(300, &[0]), "Heal")]).is_empty());
+        assert_eq!(
+            categories(&run(&[], &[with_text(command(300, &[0]), "Harm")])),
+            [(Severity::Error, FindingCategory::DanglingCall)]
+        );
+        assert!(run(&[], &[with_text(command(300, &[0]), "\\cself[1]")]).is_empty());
+    }
+
+    #[test]
+    fn database_cells_stay_inside_the_database() {
+        // [type, data, field, flags (user database, read), value].
+        let user = |t, d, f| command(250, &[t, d, f, 0x1200, 2_000_001]);
+        assert!(run(&[], &[user(0, 1, 1)]).is_empty());
+        for bad in [user(1, 0, 0), user(0, 2, 0), user(0, 0, 2)] {
+            assert_eq!(
+                categories(&run(&[], &[bad])),
+                [(Severity::Error, FindingCategory::DatabaseOutOfBounds)]
+            );
+        }
+        // -1 counts, -2 resets, a variable reference is decided at run time.
+        assert!(run(&[], &[user(0, -1, -1)]).is_empty());
+        assert!(run(&[], &[user(0, -2, -2)]).is_empty());
+        assert!(run(&[], &[user(2_000_001, 5, 5)]).is_empty());
+        // The variable database holds rows past the stored ones.
+        assert!(run(&[], &[command(250, &[0, 5000, 0, 0x1000, 2_000_001])]).is_empty());
+        // The system database is not loaded in this game.
+        assert_eq!(
+            run(&[], &[command(250, &[0, 0, 0, 0x1100, 2_000_001])]).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn transfers_land_on_maps_of_the_game() {
+        assert!(run(&[], &[command(130, &[-1, 3, 3, 5, 0])]).is_empty());
+        assert_eq!(
+            categories(&run(&[], &[command(130, &[-1, 3, 3, 6, 0])])),
+            [(Severity::Error, FindingCategory::DanglingCall)]
+        );
+        assert_eq!(
+            categories(&run(&[], &[command(130, &[-1, 10, 3, 5, 0])])),
+            [(Severity::Warning, FindingCategory::DanglingCall)]
+        );
+        // Half tiles: 10 is tile 5. The current map and variables pass.
+        assert!(run(&[], &[command(130, &[-1, 10, 6, 5, 1])]).is_empty());
+        assert!(run(&[], &[command(130, &[-1, 99, 99, -1, 0])]).is_empty());
+        assert!(run(&[], &[command(130, &[-1, 3, 3, 2_000_001, 0])]).is_empty());
+    }
+
+    #[test]
+    fn branches_and_loops_must_close() {
+        let balanced = [
+            command(111, &[0]),
+            at(0, command(401, &[0])),
+            at(1, command(179, &[3])),
+            at(1, command(498, &[])),
+            at(0, command(420, &[])),
+            at(0, command(499, &[])),
+            command(0, &[]),
+        ];
+        // The 179 and 498 sit at the same depth in a real list.
+        let mut list = balanced.to_vec();
+        list[2].branch_depth = 1;
+        list[3].branch_depth = 1;
+        assert!(run(&[], &list).is_empty(), "{:?}", run(&[], &list));
+
+        let no_end = [
+            command(111, &[0]),
+            at(1, command(121, &[2_000_001, 1, 0, 0x04])),
+        ];
+        assert_eq!(
+            categories(&run(&[], &no_end)),
+            [(Severity::Error, FindingCategory::UnclosedControlFlow)]
+        );
+        let no_loop_end = [command(170, &[]), command(499, &[])];
+        assert_eq!(run(&[], &no_loop_end).len(), 2);
+        let stray = [command(498, &[])];
+        assert_eq!(run(&[], &stray).len(), 1);
+    }
+
+    #[test]
+    fn commands_after_an_abort_are_dead_until_a_label() {
+        let dead = [
+            at(1, command(172, &[])),
+            at(1, command(0, &[])),
+            at(1, command(121, &[2_000_001, 1, 0, 0x04])),
+        ];
+        let findings = run(
+            &[],
+            &[
+                command(111, &[0]),
+                dead[0].clone(),
+                dead[1].clone(),
+                dead[2].clone(),
+                at(0, command(499, &[])),
+            ],
+        );
+        assert_eq!(
+            categories(&findings),
+            [(Severity::Info, FindingCategory::DeadCode)]
+        );
+        let reachable = run(
+            &[],
+            &[
+                command(111, &[0]),
+                at(1, command(172, &[])),
+                at(1, with_text(command(212, &[]), "again")),
+                at(1, command(121, &[2_000_001, 1, 0, 0x04])),
+                at(0, command(499, &[])),
+            ],
+        );
+        assert!(reachable.is_empty());
+    }
+
+    #[test]
+    fn value_codes_are_found_by_their_brackets() {
+        assert!(has_value_code("Picture/\\cself[3].png"));
+        assert!(has_value_code("\\v[10]"));
+        assert!(!has_value_code("Picture\\Face.png"));
+        assert!(!has_value_code("plain"));
+    }
+
+    #[test]
+    fn the_exit_code_follows_errors_and_strict_warnings() {
+        let mut report = StaticAuditReport::default();
+        assert_eq!(report.exit_code(true), 0);
+        let finding = |severity| Finding {
+            severity,
+            category: FindingCategory::DeadCode,
+            location: SourceLocation::System {
+                file: String::new(),
+            },
+            message: String::new(),
+            context: None,
+        };
+        report.findings.push(finding(Severity::Info));
+        assert_eq!(report.exit_code(true), 0);
+        report.findings.push(finding(Severity::Warning));
+        assert_eq!((report.exit_code(false), report.exit_code(true)), (0, 1));
+        report.findings.push(finding(Severity::Error));
+        assert_eq!(report.exit_code(false), 1);
+    }
+}
