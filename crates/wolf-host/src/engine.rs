@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
+use wolf_core::actor::{ROUTE_SKIP, route};
 use wolf_core::event::UNKNOWN_MAP_ID;
 use wolf_core::follower::FOLLOWER_COUNT;
 use wolf_core::interpreter::TRANSFER_TARGET_HERO;
@@ -23,7 +24,7 @@ use wolf_core::{
     NullAudio, Player, SYSTEM_WINDOW_ACTIVE, SaveFiles, Saves, ScreenCapture, StepUnit, StringHost,
     StringServices, SystemInfo, TextInputAnswer, TextSpan, UnsupportedCommand, map_panorama,
 };
-use wolf_parsers::{WolfMap, WolfTileSet};
+use wolf_parsers::{MovementRoute, RouteCommand, WolfMap, WolfTileSet};
 use wolf_render::{
     AudioStatus, Camera2D, ChoiceFade, ChoiceLook, ChoicePlacement, Color, ContinueIconPlacement,
     ContinueIconState, ContinueLook, CursorLook, CursorPulse, DiagnosticHud, FONT_SLOTS,
@@ -318,6 +319,14 @@ pub struct EngineHost {
     stream: Option<StreamProgress>,
     /// Where the current frame-rate window began and the ticks run since.
     perf_window: Option<(Duration, u32)>,
+    /// Whether a click or tap on the map walks the hero to that tile (an
+    /// engine feature: Game.exe has no such input). On by default, and
+    /// idle for a game that reads the mouse itself.
+    pub tap_to_walk: bool,
+    /// The hero is on a route [`Self::start_tap_to_walk`] gave it.
+    is_tap_walking: bool,
+    /// The left button was down on the previous tick, to find a new press.
+    mouse_was_down: bool,
 }
 
 /// How long the ticks of a frame rate reading are counted over.
@@ -424,6 +433,9 @@ impl EngineHost {
             perf: PerfStats::default(),
             stream: None,
             perf_window: None,
+            tap_to_walk: true,
+            is_tap_walking: false,
+            mouse_was_down: false,
         };
         host.events.map_id = loaded.map_id.unwrap_or(UNKNOWN_MAP_ID);
         loaded.system_info.apply(&mut host.events.world.variables);
@@ -496,13 +508,14 @@ impl EngineHost {
             self.panorama_accum.0 += spec.speed_x as f32 / PANORAMA_SPEED_UNITS;
             self.panorama_accum.1 += spec.speed_y as f32 / PANORAMA_SPEED_UNITS;
         }
-        let world = MapCollision::new(&self.map, &self.tileset);
         // The input box takes the keys while it is open.
         let input = if self.text_entry.is_some() {
             InputSnapshot::default()
         } else {
             self.input
         };
+        self.update_tap_to_walk(&input);
+        let world = MapCollision::new(&self.map, &self.tileset);
         let signal = self
             .events
             .tick(&mut self.player, &input, &self.map.events, &world);
@@ -579,6 +592,68 @@ impl EngineHost {
         self.choice_fade.step(choosing, show_window);
         self.continue_icon.step(self.window_skin.pause_frames);
         self.update_camera();
+    }
+
+    /// Whether the hero is walking to a tapped tile.
+    pub fn is_tap_walking(&self) -> bool {
+        self.is_tap_walking
+    }
+
+    /// Walks the hero to `target_tile` by auto-move (route command 61, the
+    /// large search budget, "Skip" when blocked). Returns `false`, doing
+    /// nothing, while an event runs or the input box is open: dialogue and
+    /// choices are never interrupted.
+    pub fn start_tap_to_walk(&mut self, target_tile: (i32, i32)) -> bool {
+        if self.events.is_busy() || self.text_entry.is_some() {
+            return false;
+        }
+        let route = MovementRoute {
+            unknown: [0; 5],
+            flags: ROUTE_SKIP,
+            commands: vec![RouteCommand {
+                id: route::AUTO_MOVE_LARGE,
+                args: vec![target_tile.0, target_tile.1],
+            }],
+        };
+        self.events.hero.force_route(route);
+        self.is_tap_walking = true;
+        true
+    }
+
+    /// Stops a walk begun by [`Self::start_tap_to_walk`]; a route an event
+    /// gave the hero is left alone.
+    pub fn cancel_tap_to_walk(&mut self) {
+        if self.is_tap_walking {
+            self.events.hero.cancel_forced_route();
+            self.is_tap_walking = false;
+        }
+    }
+
+    /// One tick of tap-to-walk, before the events run: a direction key or
+    /// cancel ends the walk, a finished route clears it, and a new press of
+    /// the left button on an idle map starts one.
+    fn update_tap_to_walk(&mut self, input: &InputSnapshot) {
+        if self.is_tap_walking {
+            if input.up || input.down || input.left || input.right || input.cancel {
+                self.cancel_tap_to_walk();
+            } else if !self.events.hero.has_forced_route() {
+                self.is_tap_walking = false;
+            }
+        }
+        let pressed = input.mouse.left && !self.mouse_was_down;
+        self.mouse_was_down = input.mouse.left;
+        // A game that reads the mouse has its own click handling.
+        if !(self.tap_to_walk && pressed) || self.events.world.mouse_polled {
+            return;
+        }
+        // Pixels of the logical screen to a tile of the map; a camera is a
+        // few thousand pixels at most, so the whole-pixel cast is exact.
+        #[allow(clippy::cast_possible_truncation)]
+        let camera = (self.camera.x as i32, self.camera.y as i32);
+        let tile_size = i32::try_from(self.tile_size).unwrap_or(i32::MAX).max(1);
+        let world_x = input.mouse.x.saturating_add(camera.0);
+        let world_y = input.mouse.y.saturating_add(camera.1);
+        self.start_tap_to_walk((world_x.div_euclid(tile_size), world_y.div_euclid(tile_size)));
     }
 
     /// Restarts the game as it began (command 174): events, variables,

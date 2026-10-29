@@ -321,6 +321,11 @@ impl KeyInput {
         })
     }
 
+    /// Whether the command reads the mouse (device 3).
+    pub fn reads_mouse(&self) -> bool {
+        matches!(self.device, KeyDevice::Mouse { .. })
+    }
+
     /// The code a poll (no wait) stores for `input`, or 0 when no key
     /// answers.
     pub fn poll(&self, input: &ControlInput) -> i32 {
