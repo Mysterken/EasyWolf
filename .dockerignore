@@ -1,0 +1,8 @@
+# Build output, history and local data stay out of the image.
+target/
+.git/
+.targets/
+release.keystore*
+*.apk
+*.log
+dist/
