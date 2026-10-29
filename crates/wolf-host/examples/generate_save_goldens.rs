@@ -8,7 +8,8 @@
 //!
 //! ```text
 //! generate_save_goldens TARGET [--data DIR] [--out-dir DIR] [--types static,talk,step]
-//!     [--max-per-map N] [--map ID] [--transfer-vars MAP,X,Y] [--dry-run] [--force]
+//!     [--max-per-map N] [--map ID] [--transfer-vars MAP,X,Y] [--seed-save FILE] [--dry-run]
+//!     [--force]
 //! ```
 //!
 //! `TARGET` is a reference game (`sample`, `mf`, `v3`, `v300_utf8`), a folder of `.targets/`, or the
@@ -40,6 +41,14 @@
 //! - The system variables of the system block (message window, key repeat) are not written: they
 //!   are the engine's own after the game's common events ran, as in a game played to the map, and a
 //!   fixed set would be one game's.
+//! - A game whose new game plays a long cutscene with no prompt to skip (a Wolf game's 40-second train
+//!   intro) is booted from a seed save instead: `--seed-save FILE` names a slot saved after the
+//!   intro, else `<game>/load_seed/Save/SaveData01.sav`, else `<game>/Save/SaveData01.sav` is used
+//!   when present. Each checkpoint loads it with command 220, waits for the game's own load flow
+//!   to end (a Wolf game's flow takes the hero on to the map held in V162), and transfers the hero
+//!   from there. A map whose autorun plays the opening again on a transfer into it (a Wolf game's map
+//!   190, whose events' self variables the seed holds only while it is the loaded map) is skipped
+//!   by the run, as any map whose events do not end.
 //! - A map whose events do not end after the transfer (an autorun loop), or leave the hero
 //!   elsewhere, is skipped by the run, not by reading its pages.
 //! - `System.sav` is Game.exe's: the engine never writes one, so each checkpoint gets a copy of the
@@ -64,7 +73,7 @@ use wolf_core::interpreter::{
 use wolf_core::save::NativeSave;
 use wolf_core::variables::EventScope;
 use wolf_core::{
-    Direction, InputSnapshot, MapCollision, MemorySaves, SaveWrite, TRIGGER_ACTION_KEY,
+    Direction, InputSnapshot, MapCollision, MemorySaves, SaveFiles, SaveWrite, TRIGGER_ACTION_KEY,
 };
 use wolf_host::{AssetLoader, EngineHost, GameFiles, LoadedGame, open_dir_files};
 use wolf_parsers::EventCommand;
@@ -102,6 +111,9 @@ const TAP_TICKS: u32 = 3;
 /// The most ticks a transfer may take to settle (the same as `write_seed`'s load).
 const SETTLE_LIMIT: u32 = 1200;
 const SAVE_MODE_SAVE: i32 = 0;
+const SAVE_MODE_LOAD: i32 = 1;
+/// Ticks run before a seed save's load (the title boots), and after it reaches the saved map.
+const LOAD_TICKS: u32 = 5;
 
 type Tile = (i32, i32);
 
@@ -144,6 +156,7 @@ struct Options {
     max_per_map: usize,
     map: Option<u32>,
     transfer_vars: Option<TransferVars>,
+    seed_save: Option<PathBuf>,
     dry_run: bool,
     force: bool,
 }
@@ -158,6 +171,7 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
         max_per_map: DEFAULT_MAX_PER_MAP,
         map: None,
         transfer_vars: None,
+        seed_save: None,
         dry_run: false,
         force: false,
     };
@@ -192,6 +206,7 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
             "--transfer-vars" => {
                 options.transfer_vars = Some(parse_transfer_vars(&value("--transfer-vars")?)?);
             }
+            "--seed-save" => options.seed_save = Some(PathBuf::from(value("--seed-save")?)),
             "--dry-run" => options.dry_run = true,
             "--force" => options.force = true,
             flag if flag.starts_with("--") => return Err(format!("unknown option {flag}")),
@@ -225,6 +240,14 @@ fn transfer_vars(options: &Options, game: &Path) -> Option<TransferVars> {
             .iter()
             .find_map(|&(name, vars)| (name == folder).then_some(vars))
     })
+}
+
+/// The seed save a game offers: the slot of its `load_seed/Save/`, else of its own `Save/`.
+fn find_seed_save(game: &Path) -> Option<PathBuf> {
+    [game.join("load_seed/Save"), game.join("Save")]
+        .into_iter()
+        .map(|dir| dir.join(SLOT_FILE))
+        .find(|path| path.is_file())
 }
 
 /// The kinds named by `--types`, in generation order, each once.
@@ -733,23 +756,89 @@ enum Fault {
 /// The bytes of `SaveData01.sav` of a fresh game whose hero was put on `candidate`'s tile of `map_id`.
 ///
 /// With `transfer_vars` the variables of the transfer the game's load flow ends in are set to the
-/// map and the tile first.
+/// map and the tile first. With a `seed` (a slot saved after the game's opening) the game starts by
+/// loading it, not by playing the title's new game.
 fn synthesize(
     loaded: &LoadedGame,
     map_id: u32,
     candidate: &Candidate,
     transfer_vars: Option<TransferVars>,
+    seed: Option<&[u8]>,
 ) -> Result<Vec<u8>, Fault> {
     let mut host = boot(loaded);
     let saves = Rc::new(MemorySaves::new());
     host.set_save_files(saves.clone());
-    start_new_game(&mut host).map_err(Fault::Failed)?;
+    if let Some(seed) = seed {
+        saves.write(&format!("Save/{SLOT_FILE}"), seed);
+        // The title boots first, then command 220 loads the slot as the title's load entry does.
+        for _ in 0..LOAD_TICKS {
+            host.step();
+        }
+        let scope = EventScope {
+            map_id: host.events.map_id,
+            event_id: 0,
+        };
+        host.events.interpreter.start(
+            scope,
+            &[command(OPCODE_SAVE_LOAD, vec![SAVE_MODE_LOAD, SLOT])],
+        );
+        let saved_map = NativeSave::parse(seed)
+            .map_err(|e| Fault::Failed(format!("the seed save is no native save: {e}")))?
+            .native_state()
+            .map_err(|e| Fault::Failed(format!("the seed save has no state stream: {e:?}")))?
+            .map
+            .id;
+        // The load takes the engine more than a tick to reach the saved map.
+        for _ in 0..SETTLE_LIMIT {
+            if u32::try_from(saved_map) == Ok(host.events.map_id) {
+                break;
+            }
+            host.step();
+        }
+        for _ in 0..LOAD_TICKS {
+            host.step();
+        }
+        // The game's own load flow (a Wolf game's map 190 autorun) ends before the checkpoint's
+        // transfer starts.
+        let mut ticks = 0;
+        while host.events.interpreter.is_running()
+            || host
+                .events
+                .world
+                .screen_transition
+                .holds_events(&host.events.world.transition)
+        {
+            if ticks >= SETTLE_LIMIT {
+                return Err(Fault::Failed(format!(
+                    "the seed save's load did not end in {SETTLE_LIMIT} ticks"
+                )));
+            }
+            host.step();
+            ticks += 1;
+        }
+    } else {
+        start_new_game(&mut host).map_err(Fault::Failed)?;
+    }
     let scope = EventScope {
         map_id: host.events.map_id,
         event_id: 0,
     };
     host.input = InputSnapshot::default();
     let target = i32::try_from(map_id).map_err(|_| Fault::Failed(format!("map ID {map_id}")))?;
+    // The load flow's own transfer (a Wolf game's autorun) reads these variables, so they name the
+    // checkpoint before the transfer runs, and again before the save.
+    let set_transfer_vars = |host: &mut EngineHost| {
+        if let Some(vars) = transfer_vars {
+            let values = [target, candidate.hero.0, candidate.hero.1];
+            for (var, value) in vars.into_iter().zip(values) {
+                host.events
+                    .world
+                    .variables
+                    .set_int(scope, VARIABLE_BASE + var, value);
+            }
+        }
+    };
+    set_transfer_vars(&mut host);
     // Command 130 as an event runs it (the hero, the tile in tiles, no transition, the facing in
     // `int_args[5]`), so the map, its events and the camera are those of a real transfer.
     let (x, y) = candidate.hero;
@@ -770,15 +859,7 @@ fn synthesize(
         )));
     }
 
-    if let Some(vars) = transfer_vars {
-        let values = [target, candidate.hero.0, candidate.hero.1];
-        for (var, value) in vars.into_iter().zip(values) {
-            host.events
-                .world
-                .variables
-                .set_int(scope, VARIABLE_BASE + var, value);
-        }
-    }
+    set_transfer_vars(&mut host);
 
     host.events.interpreter.start(
         scope,
@@ -986,6 +1067,11 @@ fn run(options: &Options) -> Result<Tally, String> {
             .filter(|&id| id != 0)
             .collect(),
     };
+    let seed_path = options
+        .seed_save
+        .clone()
+        .or_else(|| find_seed_save(&paths.game));
+    let seed = seed_path.as_ref().and_then(|p| std::fs::read(p).ok());
     let system_path = find_system_save(&paths.game, &paths.out, Some(&loaded.title));
     let system = system_path
         .as_ref()
@@ -1019,8 +1105,13 @@ fn run(options: &Options) -> Result<Tally, String> {
         println!("note: {note}");
     }
     if !options.dry_run {
-        let answered = start_new_game(&mut probe)?;
-        println!("new game: the title's answers {answered:?}");
+        match (&seed_path, &seed) {
+            (Some(path), Some(_)) => println!("seed save: using {}", path.display()),
+            _ => {
+                let answered = start_new_game(&mut probe)?;
+                println!("new game: the title's answers {answered:?}");
+            }
+        }
     }
 
     // One host walks the maps; the checkpoints are made by hosts of their own.
@@ -1062,7 +1153,7 @@ fn run(options: &Options) -> Result<Tally, String> {
                 options,
                 &paths,
                 &loaded,
-                system.as_deref(),
+                (system.as_deref(), seed.as_deref()),
                 made,
                 &candidate,
                 &mut tally,
@@ -1076,7 +1167,7 @@ fn checkpoint(
     options: &Options,
     paths: &Paths,
     loaded: &LoadedGame,
-    system: Option<&[u8]>,
+    (system, seed): (Option<&[u8]>, Option<&[u8]>),
     (id, stem): (u32, &str),
     candidate: &Candidate,
     tally: &mut Tally,
@@ -1103,14 +1194,20 @@ fn checkpoint(
         println!("  {place}{note}");
         tally.planned += 1;
     } else {
-        match synthesize(loaded, id, candidate, transfer_vars(options, &paths.game))
-            .map_err(|fault| match fault {
-                Fault::Skip(why) => (false, why),
-                Fault::Failed(why) => (true, why),
-            })
-            .and_then(|save| {
-                write_checkpoint(&paths.out, &name, &save, system).map_err(|why| (true, why))
-            }) {
+        match synthesize(
+            loaded,
+            id,
+            candidate,
+            transfer_vars(options, &paths.game),
+            seed,
+        )
+        .map_err(|fault| match fault {
+            Fault::Skip(why) => (false, why),
+            Fault::Failed(why) => (true, why),
+        })
+        .and_then(|save| {
+            write_checkpoint(&paths.out, &name, &save, system).map_err(|why| (true, why))
+        }) {
             Ok(()) => {
                 println!("  {place} - written");
                 tally.written += 1;
@@ -1256,24 +1353,95 @@ mod tests {
                 let (variables, _) = NativeSave::parse(bytes).unwrap().parse_variables().unwrap();
                 [10, 11, 12].map(|n| variables.globals.get(&n).copied().unwrap_or(0))
             };
-            let Ok(with) = synthesize(&loaded, id, &first, Some([10, 11, 12])) else {
+            let Ok(with) = synthesize(&loaded, id, &first, Some([10, 11, 12]), None) else {
                 continue;
             };
             let map = i32::try_from(id).unwrap();
             assert_eq!(read(&with), [map, first.hero.0, first.hero.1], "map {id}");
             // A variable the slot does not hold (the save has banks of them; -1 is none) is an
             // error, not a silent miss.
-            let missing = synthesize(&loaded, id, &first, Some([-1, 11, 12]));
+            let missing = synthesize(&loaded, id, &first, Some([-1, 11, 12]), None);
             assert!(
                 matches!(missing, Err(Fault::Failed(_))),
                 "map {id}: {:?}",
                 missing.map(|b| b.len())
             );
-            let without = synthesize(&loaded, id, &first, None).unwrap();
+            let without = synthesize(&loaded, id, &first, None, None).unwrap();
             assert_eq!(read(&without), [0, 0, 0], "map {id}");
             return;
         }
         panic!("no map of the Sample game could be saved");
+    }
+
+    #[test]
+    fn the_seed_save_is_named_by_option_or_found_in_the_game_folder() {
+        let o = parse_args(&args(&["sample"])).unwrap();
+        assert_eq!(o.seed_save, None);
+        let o = parse_args(&args(&["sample", "--seed-save", "s/SaveData01.sav"])).unwrap();
+        assert_eq!(o.seed_save, Some(PathBuf::from("s/SaveData01.sav")));
+        assert!(parse_args(&args(&["sample", "--seed-save"])).is_err());
+
+        let game = scratch("seed_save");
+        assert_eq!(find_seed_save(&game), None);
+        std::fs::create_dir_all(game.join("Save")).unwrap();
+        std::fs::write(game.join("Save").join(SYSTEM_FILE), b"system").unwrap();
+        assert_eq!(find_seed_save(&game), None, "System.sav is no slot");
+        std::fs::write(game.join("Save").join(SLOT_FILE), b"own").unwrap();
+        assert_eq!(
+            find_seed_save(&game),
+            Some(game.join("Save").join(SLOT_FILE))
+        );
+        // The seed folder wins over the game's own Save folder, which Game.exe rewrites.
+        std::fs::create_dir_all(game.join("load_seed/Save")).unwrap();
+        std::fs::write(game.join("load_seed/Save").join(SLOT_FILE), b"seed").unwrap();
+        assert_eq!(
+            find_seed_save(&game),
+            Some(game.join("load_seed/Save").join(SLOT_FILE))
+        );
+    }
+
+    #[test]
+    fn a_checkpoint_can_be_synthesized_from_a_seed_save() {
+        let Some(data) = sample_data() else {
+            return;
+        };
+        let files = open_dir_files(&data);
+        let loaded = AssetLoader::load_from(Some(Rc::clone(&files)));
+        let mut scanner = boot(&loaded);
+        let mut made = Vec::new();
+        for id in map_ids(&loaded).unwrap().into_iter().filter(|&id| id != 0) {
+            if map_stem(&*files, id).is_err() || scanner.transfer(id, 0, 0).is_err() {
+                continue;
+            }
+            let scene = scene_of(&scanner);
+            let Some(first) = candidates(&scene, &Kind::ALL, 1).into_iter().next() else {
+                continue;
+            };
+            let Ok(bytes) = synthesize(&loaded, id, &first, None, None) else {
+                continue;
+            };
+            made.push((id, first, bytes));
+            if made.len() == 2 {
+                break;
+            }
+        }
+        let [(_, _, seed), (id, first, plain)] = &made[..] else {
+            panic!("two maps of the Sample game could be saved");
+        };
+        // A new game's checkpoint and the seeded one hold the same map and tile.
+        let seeded = synthesize(&loaded, *id, first, None, Some(seed)).unwrap();
+        let read = |bytes: &[u8]| {
+            let state = NativeSave::parse(bytes).unwrap().native_state().unwrap();
+            (state.map.id, state.hero.half_tile, state.hero.direction)
+        };
+        assert_eq!(read(&seeded), read(plain));
+        // A seed that is no native save is an error, not a new game.
+        let bad = synthesize(&loaded, *id, first, None, Some(b"not a save"));
+        assert!(
+            matches!(bad, Err(Fault::Failed(_))),
+            "{:?}",
+            bad.map(|b| b.len())
+        );
     }
 
     #[test]
@@ -1687,7 +1855,7 @@ mod tests {
             let chosen = candidates(&scene, &Kind::ALL, DEFAULT_MAX_PER_MAP);
             let first = chosen.first().expect("a map with a free tile");
             assert!(scene.standable(first.hero), "map {id}");
-            let bytes = match synthesize(&loaded, id, first, None) {
+            let bytes = match synthesize(&loaded, id, first, None, None) {
                 Ok(bytes) => bytes,
                 Err(Fault::Skip(_)) => continue,
                 Err(Fault::Failed(why)) => panic!("map {id}: {why}"),
