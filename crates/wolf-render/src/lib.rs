@@ -16,6 +16,7 @@ pub mod panorama;
 pub mod picture;
 pub mod scene;
 pub mod sprite;
+pub mod tap_ring;
 pub mod text_layout;
 pub mod texture;
 pub mod tilemap;
@@ -59,6 +60,7 @@ pub use sprite::{
     SPRITE_SHEET_COLS, SPRITE_SHEET_COLS_8DIR, SPRITE_SHEET_ROWS, SheetFacing, draw_player,
     sheet_columns,
 };
+pub use tap_ring::TapRing;
 pub use text_layout::{PlacedGlyph, PlacedImage, PlacedRuby, TextLayout};
 pub use texture::{Rect, Texture};
 pub use tilemap::{
