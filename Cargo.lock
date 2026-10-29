@@ -3274,6 +3274,7 @@ name = "wolf-desktop"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "cpal",
  "image",
  "log",
  "pretty_assertions",

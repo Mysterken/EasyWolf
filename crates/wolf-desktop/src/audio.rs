@@ -9,9 +9,12 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use rodio::dynamic_mixer::{DynamicMixer, DynamicMixerController, mixer};
 use rodio::source::ChannelVolume;
-use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink, Source};
+use rodio::{Decoder, OutputStream, OutputStreamHandle, PlayError, Sink, Source};
 use rustysynth::{MidiFile, MidiFileLoopType};
 use wolf_core::{AudioEngine, BgmTrack, SoundEffect};
 use wolf_host::{GameFiles, resolve_ignoring_case};
@@ -99,17 +102,288 @@ pub type BgmSource = Box<dyn Source<Item = f32> + Send>;
 /// Key of the warning given when MIDI music has no SoundFont.
 const NO_SOUNDFONT: &str = "<no SoundFont>";
 
+/// The buffer sizes, in frames, tried for the output stream, smallest first:
+/// about 5 and 10 ms at 48 kHz. The devices' defaults (2048 to 8192 frames)
+/// delay a menu sound by 50 to 200 ms.
+const LOW_LATENCY_FRAMES: [u32; 2] = [256, 512];
+
+/// The sample rate and channel count the low-latency stream asks for when
+/// the device names no default.
+const STEREO: u16 = 2;
+
+/// How sinks reach the output device.
+enum Backend {
+    /// A stream opened here with a small fixed buffer ([`open_low_latency`]).
+    LowLatency {
+        /// Dropping the stream stops all audio, so it lives as long as the host.
+        _stream: cpal::Stream,
+        mixer: Arc<DynamicMixerController<f32>>,
+    },
+    /// rodio's default stream, with the device's own buffer size.
+    Default {
+        _stream: OutputStream,
+        handle: OutputStreamHandle,
+    },
+}
+
+impl Backend {
+    /// Opens the low-latency stream on the default device, else rodio's
+    /// default one.
+    fn open() -> Result<Self, rodio::StreamError> {
+        if let Some(backend) = open_low_latency() {
+            return Ok(backend);
+        }
+        let (stream, handle) = OutputStream::try_default()?;
+        Ok(Self::Default {
+            _stream: stream,
+            handle,
+        })
+    }
+
+    /// `source` playing on the device without a sink: sound effects, which
+    /// need only be stopped.
+    ///
+    /// # Errors
+    ///
+    /// The device is gone ([`PlayError::NoDevice`]).
+    fn play_direct<S>(&self, source: S) -> Result<SoundHandle, PlayError>
+    where
+        S: Source<Item = f32> + Send + 'static,
+    {
+        match self {
+            Self::LowLatency { mixer, .. } => Ok(play_direct_on_mixer(mixer, source)),
+            Self::Default { handle, .. } => {
+                let state = Arc::new(SoundState::default());
+                handle.play_raw(Tracked {
+                    inner: source,
+                    state: Arc::clone(&state),
+                })?;
+                Ok(SoundHandle(state))
+            }
+        }
+    }
+
+    /// A new sink playing `source` on the device.
+    ///
+    /// The source is queued before the sink joins the mixer: a sink that
+    /// joins empty first plays rodio's keep-alive silence (512 samples, about
+    /// 10 ms) before the sound, in the silence's own format, as
+    /// [`Sink::try_new`] then `append` does.
+    ///
+    /// # Errors
+    ///
+    /// The device is gone ([`PlayError::NoDevice`]).
+    fn play<S>(&self, source: S) -> Result<Sink, PlayError>
+    where
+        S: Source<Item = f32> + Send + 'static,
+    {
+        match self {
+            Self::LowLatency { mixer, .. } => Ok(play_on_mixer(mixer, source)),
+            Self::Default { handle, .. } => {
+                let (sink, queue) = Sink::new_idle();
+                sink.append(source);
+                handle.play_raw(queue)?;
+                Ok(sink)
+            }
+        }
+    }
+}
+
+/// Whether a sound effect playing straight on the mixer is still going, and
+/// the request to cut it short.
+#[derive(Default)]
+struct SoundState {
+    stopped: AtomicBool,
+    finished: AtomicBool,
+}
+
+/// A handle on a sound effect played by [`Backend::play_direct`]: all a
+/// sink offered the effects, at the price of one shared allocation.
+#[derive(Clone)]
+struct SoundHandle(Arc<SoundState>);
+
+impl SoundHandle {
+    fn is_playing(&self) -> bool {
+        !self.0.finished.load(Ordering::Relaxed)
+    }
+
+    /// Ends the sound at its next sample.
+    fn stop(&self) {
+        self.0.stopped.store(true, Ordering::Relaxed);
+    }
+}
+
+/// A source that ends when its [`SoundHandle`] stops it, and reports when
+/// it is over (by its end, a stop, or the mixer dropping it).
+struct Tracked<S> {
+    inner: S,
+    state: Arc<SoundState>,
+}
+
+impl<S: Source<Item = f32>> Iterator for Tracked<S> {
+    type Item = f32;
+
+    #[inline]
+    fn next(&mut self) -> Option<f32> {
+        if self.state.stopped.load(Ordering::Relaxed) {
+            return None;
+        }
+        self.inner.next()
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.inner.size_hint()
+    }
+}
+
+impl<S: Source<Item = f32>> Source for Tracked<S> {
+    fn current_frame_len(&self) -> Option<usize> {
+        self.inner.current_frame_len()
+    }
+
+    fn channels(&self) -> u16 {
+        self.inner.channels()
+    }
+
+    fn sample_rate(&self) -> u32 {
+        self.inner.sample_rate()
+    }
+
+    fn total_duration(&self) -> Option<std::time::Duration> {
+        self.inner.total_duration()
+    }
+}
+
+impl<S> Drop for Tracked<S> {
+    fn drop(&mut self) {
+        self.state.finished.store(true, Ordering::Relaxed);
+    }
+}
+
+/// `source` playing on `mixer`, joined with the format it has from its first
+/// sample: no sink, so no queue to start up, no silence ahead of the sound
+/// and nothing to build but one shared flag pair.
+fn play_direct_on_mixer<S>(mixer: &DynamicMixerController<f32>, source: S) -> SoundHandle
+where
+    S: Source<Item = f32> + Send + 'static,
+{
+    let state = Arc::new(SoundState::default());
+    mixer.add(Tracked {
+        inner: source,
+        state: Arc::clone(&state),
+    });
+    SoundHandle(state)
+}
+
+/// A new sink playing `source` on `mixer`, queued before it joins.
+fn play_on_mixer<S>(mixer: &DynamicMixerController<f32>, source: S) -> Sink
+where
+    S: Source<Item = f32> + Send + 'static,
+{
+    let (sink, queue) = Sink::new_idle();
+    sink.append(source);
+    mixer.add(queue);
+    sink
+}
+
+/// The buffer sizes of [`LOW_LATENCY_FRAMES`] a device accepts, smallest
+/// first: those within the range it names, all of them when it names none.
+fn low_latency_buffers(supported: &cpal::SupportedBufferSize) -> Vec<u32> {
+    LOW_LATENCY_FRAMES
+        .into_iter()
+        .filter(|frames| match supported {
+            cpal::SupportedBufferSize::Range { min, max } => (*min..=*max).contains(frames),
+            cpal::SupportedBufferSize::Unknown => true,
+        })
+        .collect()
+}
+
+/// Opens the default output device with a small fixed buffer: stereo at the
+/// device's sample rate, the first of [`low_latency_buffers`] it takes.
+/// `None` when there is no device, it names no usable format, or it refuses
+/// every size; the caller then falls back to a default stream.
+fn open_low_latency() -> Option<Backend> {
+    let device = cpal::default_host().default_output_device()?;
+    let default = device.default_output_config().ok()?;
+    let sample_rate = default.sample_rate();
+    let supported = device
+        .supported_output_configs()
+        .ok()?
+        .find(|range| {
+            range.channels() == STEREO
+                && range.sample_format() == default.sample_format()
+                && (range.min_sample_rate()..=range.max_sample_rate()).contains(&sample_rate)
+        })?
+        .with_sample_rate(sample_rate);
+    for frames in low_latency_buffers(supported.buffer_size()) {
+        let config = cpal::StreamConfig {
+            channels: STEREO,
+            sample_rate,
+            buffer_size: cpal::BufferSize::Fixed(frames),
+        };
+        let (controller, source) = mixer::<f32>(STEREO, sample_rate.0);
+        match build_stream(&device, &config, supported.sample_format(), source) {
+            Ok(stream) if stream.play().is_ok() => {
+                log::info!("audio: {frames}-frame buffer at {} Hz", sample_rate.0);
+                return Some(Backend::LowLatency {
+                    _stream: stream,
+                    mixer: controller,
+                });
+            }
+            Ok(_) => {}
+            Err(error) => log::debug!("audio: a {frames}-frame buffer is refused: {error}"),
+        }
+    }
+    log::info!("audio: no small buffer accepted; using the default stream");
+    None
+}
+
+/// An output stream on `device` that plays `source`, converted to the
+/// device's sample format (the common ones; another is refused).
+fn build_stream(
+    device: &cpal::Device,
+    config: &cpal::StreamConfig,
+    format: cpal::SampleFormat,
+    source: DynamicMixer<f32>,
+) -> Result<cpal::Stream, cpal::BuildStreamError> {
+    match format {
+        cpal::SampleFormat::F32 => stream_of::<f32>(device, config, source),
+        cpal::SampleFormat::I16 => stream_of::<i16>(device, config, source),
+        cpal::SampleFormat::U16 => stream_of::<u16>(device, config, source),
+        _ => Err(cpal::BuildStreamError::StreamConfigNotSupported),
+    }
+}
+
+fn stream_of<T>(
+    device: &cpal::Device,
+    config: &cpal::StreamConfig,
+    mut source: DynamicMixer<f32>,
+) -> Result<cpal::Stream, cpal::BuildStreamError>
+where
+    T: cpal::SizedSample + cpal::FromSample<f32>,
+{
+    device.build_output_stream(
+        config,
+        move |data: &mut [T], _| {
+            for out in data {
+                // Silence when no sound is playing.
+                *out = T::from_sample(source.next().unwrap_or(0.0));
+            }
+        },
+        |error| eprintln!("an error occurred on the audio output stream: {error}"),
+        None,
+    )
+}
+
 /// An open output device.
 struct Output {
-    /// Dropping the stream stops all audio, so it lives as long as the host.
-    _stream: OutputStream,
-    handle: OutputStreamHandle,
+    backend: Backend,
     bgm: RefCell<Option<Sink>>,
     /// One looping sink per BGS channel.
     bgs: RefCell<HashMap<i32, Sink>>,
     /// Sound effects still playing, with their channel, so a stop can
     /// reach them.
-    sounds: RefCell<Vec<(i32, Sink)>>,
+    sounds: RefCell<Vec<(i32, SoundHandle)>>,
 }
 
 /// Plays audio on the default output device, or nothing when there is none
@@ -139,10 +413,9 @@ impl DesktopAudio {
     /// loaded when the first MIDI track plays.
     pub fn new(data_dir: Option<PathBuf>) -> Self {
         let soundfont = find_soundfont(data_dir.as_deref());
-        let output = match OutputStream::try_default() {
-            Ok((stream, handle)) => Some(Output {
-                _stream: stream,
-                handle,
+        let output = match Backend::open() {
+            Ok(backend) => Some(Output {
+                backend,
                 bgm: RefCell::new(None),
                 bgs: RefCell::new(HashMap::new()),
                 sounds: RefCell::new(Vec::new()),
@@ -292,16 +565,11 @@ impl DesktopAudio {
     /// A sink playing `bgm` looped on `output`, or `None` (reported).
     fn music_sink(&self, output: &Output, bgm: &BgmTrack) -> Option<Sink> {
         let source = self.bgm_source(bgm)?;
-        match Sink::try_new(&output.handle) {
-            Ok(sink) => {
-                sink.append(source);
-                Some(sink)
-            }
-            Err(error) => {
-                self.report(&bgm.file, &error.to_string());
-                None
-            }
-        }
+        output
+            .backend
+            .play(source)
+            .map_err(|error| self.report(&bgm.file, &error.to_string()))
+            .ok()
     }
 
     /// The MIDI file at `relative` as a looping source. WOLF plays MIDI
@@ -393,7 +661,7 @@ impl AudioEngine for DesktopAudio {
                 .sounds
                 .borrow()
                 .iter()
-                .filter(|(_, sink)| !sink.empty())
+                .filter(|(_, sound)| sound.is_playing())
                 .count()
         })
     }
@@ -410,12 +678,11 @@ impl AudioEngine for DesktopAudio {
             .amplify(sound.volume)
             .speed(sound.pitch);
         let panned = ChannelVolume::new(source, vec![left, right]);
-        match Sink::try_new(&output.handle) {
-            Ok(sink) => {
-                sink.append(panned);
+        match output.backend.play_direct(panned) {
+            Ok(handle) => {
                 let mut sounds = output.sounds.borrow_mut();
-                sounds.retain(|(_, sink)| !sink.empty());
-                sounds.push((sound.channel, sink));
+                sounds.retain(|(_, sound)| sound.is_playing());
+                sounds.push((sound.channel, handle));
             }
             Err(error) => self.report(&sound.file, &error.to_string()),
         }
@@ -465,12 +732,12 @@ impl AudioEngine for DesktopAudio {
 
     fn stop_sounds(&self, channel: Option<i32>) {
         if let Some(output) = &self.output {
-            output.sounds.borrow_mut().retain(|(sound_channel, sink)| {
+            output.sounds.borrow_mut().retain(|(sound_channel, sound)| {
                 let stop = channel.is_none_or(|channel| channel == *sound_channel);
                 if stop {
-                    sink.stop();
+                    sound.stop();
                 }
-                !stop && !sink.empty()
+                !stop && sound.is_playing()
             });
         }
     }
@@ -609,6 +876,77 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("SE")).unwrap();
         dir
+    }
+
+    #[test]
+    fn small_buffers_are_those_the_device_takes() {
+        use cpal::SupportedBufferSize::{Range, Unknown};
+        let range = |min, max| Range { min, max };
+        assert_eq!(low_latency_buffers(&range(64, 8192)), [256, 512]);
+        assert_eq!(low_latency_buffers(&range(256, 512)), [256, 512]);
+        assert_eq!(low_latency_buffers(&range(300, 4096)), [512]);
+        assert_eq!(low_latency_buffers(&range(1024, 8192)), Vec::<u32>::new());
+        assert_eq!(low_latency_buffers(&range(16, 128)), Vec::<u32>::new());
+        assert_eq!(low_latency_buffers(&Unknown), [256, 512]);
+    }
+
+    fn stereo(samples: &[f32]) -> DecodedSound {
+        DecodedSound {
+            channels: 2,
+            sample_rate: 44_100,
+            samples: Arc::from(samples),
+        }
+    }
+
+    #[test]
+    fn a_direct_sound_plays_from_its_first_sample_and_reports_its_end() {
+        let (controller, mut stream) = mixer::<f32>(2, 44_100);
+        let sound = stereo(&[0.5, -0.5, 0.25, -0.25]);
+        let handle = play_direct_on_mixer(&controller, PcmSource::new(&sound));
+        assert!(handle.is_playing());
+        // No leading silence, and the stereo kept.
+        let played: Vec<f32> = stream.by_ref().take(4).collect();
+        assert_eq!(played, [0.5, -0.5, 0.25, -0.25]);
+        // The mixer drops the sound once it has run out.
+        assert_eq!(stream.next(), None);
+        assert!(!handle.is_playing());
+    }
+
+    #[test]
+    fn direct_sounds_mix_and_stop_on_request() {
+        let (controller, mut stream) = mixer::<f32>(2, 44_100);
+        let long = stereo(&[0.25; 400]);
+        let first = play_direct_on_mixer(&controller, PcmSource::new(&long));
+        let second = play_direct_on_mixer(&controller, PcmSource::new(&long));
+        let mixed: Vec<f32> = stream.by_ref().take(4).collect();
+        assert_eq!(mixed, [0.5; 4]);
+        first.stop();
+        // The stopped sound leaves at its next sample; the other goes on.
+        let rest: Vec<f32> = stream.by_ref().take(4).collect();
+        assert_eq!(rest, [0.25; 4]);
+        assert!(!first.is_playing());
+        assert!(second.is_playing());
+        second.stop();
+        assert_eq!(stream.next(), None);
+        assert!(!second.is_playing());
+    }
+
+    #[test]
+    fn a_dropped_mixer_ends_its_sounds() {
+        let (controller, stream) = mixer::<f32>(2, 44_100);
+        let handle = play_direct_on_mixer(&controller, PcmSource::new(&stereo(&[0.5; 8])));
+        drop(stream);
+        drop(controller);
+        assert!(!handle.is_playing());
+    }
+
+    #[test]
+    fn a_sink_queued_before_it_joins_has_no_leading_silence() {
+        let (controller, mut stream) = mixer::<f32>(2, 44_100);
+        let sink = play_on_mixer(&controller, PcmSource::new(&stereo(&[0.5; 4000])));
+        let played: Vec<f32> = stream.by_ref().take(8).collect();
+        assert!(played.iter().all(|sample| *sample != 0.0), "{played:?}");
+        sink.stop();
     }
 
     #[test]
