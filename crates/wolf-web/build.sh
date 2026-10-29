@@ -11,6 +11,14 @@
 # DATA_DIR, then the system SoundFonts the desktop client looks for. Without
 # one MIDI is skipped.
 #
+# With a game it also writes crates/wolf-web/dist/, a folder to serve or
+# deploy: index.html with the game's title (from BasicData/Game.dat) in its
+# <title>, description, OpenGraph, Twitter Card and Schema.org tags, so that
+# link previews (Discord, Telegram, X, Facebook) and search crawlers, which
+# do not run the page's script, show the game; the rest linked from here.
+# EASYWOLF_SITE_URL (https://example.com/play) makes the preview image an
+# absolute URL, which most scrapers need.
+#
 # Usage: crates/wolf-web/build.sh [DATA_DIR]
 # Needs the wasm32-unknown-unknown target and wasm-bindgen-cli at the
 # version of the wasm-bindgen crate in Cargo.lock.
@@ -61,3 +69,54 @@ else
     rm -f "$here/game/soundfont.sf2"
     echo "no SoundFont found; MIDI music is skipped (set EASYWOLF_SOUNDFONT)"
 fi
+
+# The page for crawlers that do not run scripts: dist/index.html, the page
+# with the game's title in its metadata tags (the script rewrites them to the
+# same values once it runs).
+dist="$here/dist"
+mkdir -p "$dist"
+for name in sw.js manifest.webmanifest icon-192.png icon-512.png pkg game assets; do
+    [ -e "$here/$name" ] || continue
+    if [ -e "$dist/$name" ] && [ ! -L "$dist/$name" ]; then
+        echo "$dist/$name is not a link from an earlier build; leaving it" >&2
+    else
+        ln -sfn "$here/$name" "$dist/$name"
+    fi
+done
+title=$(cargo run -q --manifest-path "$root/Cargo.toml" -p wolf-host \
+    --example game_title -- "$data" 2>/dev/null || true)
+if [ -z "$title" ]; then
+    cp "$here/index.html" "$dist/index.html"
+    echo "no title in $data; wrote $dist/index.html without the game's metadata"
+    exit 0
+fi
+# The title as HTML text, as the text of a JSON string in a <script>, and
+# as the replacement of a sed command.
+html=$(printf '%s' "$title" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' \
+    -e 's/"/\&quot;/g' -e "s/'/\&#39;/g")
+json=$(printf '%s' "$title" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/</\\u003c/g' \
+    -e 's/>/\\u003e/g' -e 's/&/\\u0026/g')
+sed_text() { printf '%s' "$1" | sed -e 's/[\\&|]/\\&/g'; }
+html=$(sed_text "$html")
+json=$(sed_text "$json")
+dash=$(printf '\342\200\224')
+description="Play $html online in your browser via EasyWolf"
+json_description="Play $json online in your browser via EasyWolf"
+image=icon-192.png
+site=${EASYWOLF_SITE_URL:-}
+if [ -n "$site" ]; then
+    image=$(sed_text "${site%/}/icon-192.png")
+fi
+sed \
+    -e "s|<title>EasyWolf</title>|<title>$html $dash EasyWolf</title>|" \
+    -e "s|\(<meta name=\"description\" content=\)\"[^\"]*\"|\1\"$description\"|" \
+    -e "s|\(<meta property=\"og:title\" content=\)\"[^\"]*\"|\1\"$html\"|" \
+    -e "s|\(<meta property=\"og:description\" content=\)\"[^\"]*\"|\1\"$description\"|" \
+    -e "s|\(<meta property=\"og:image\" content=\)\"[^\"]*\"|\1\"$image\"|" \
+    -e "s|\(<meta name=\"twitter:title\" content=\)\"[^\"]*\"|\1\"$html\"|" \
+    -e "s|\(<meta name=\"twitter:description\" content=\)\"[^\"]*\"|\1\"$description\"|" \
+    -e "s|\(<meta name=\"twitter:image\" content=\)\"[^\"]*\"|\1\"$image\"|" \
+    -e "s|^\( *\"name\": \)\"EasyWolf\",|\1\"$json\",|" \
+    -e "s|^\( *\"description\": \)\"Clean-room[^\"]*\",|\1\"$json_description\",|" \
+    "$here/index.html" > "$dist/index.html"
+printf 'wrote %s for "%s"\n' "$dist/index.html" "$title"
