@@ -1,0 +1,114 @@
+# Hermetic build and test environment for EasyWolf: the desktop, wasm32 and
+# Android toolchains, `just` and `cargo-apk`, so the quality gates run the same
+# on any host without installing anything on it.
+#
+#   docker build -t easywolf .
+#   docker run --rm easywolf                      # just check (the image holds a copy of the tree)
+#   docker run --rm -v "$PWD":/workspace easywolf just test
+#   docker run --rm -v "$PWD":/workspace easywolf just apk sample
+#
+# The reference games (.targets/) are not in the image (.dockerignore); mount
+# them with the tree to run the explorer, the audits and the goldens. Tests
+# that need them skip when they are absent.
+
+# ---------------------------------------------------------------------------
+# base: system packages and the Rust toolchain with every target
+# ---------------------------------------------------------------------------
+FROM ubuntu:24.04 AS base
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        build-essential \
+        ca-certificates \
+        curl \
+        git \
+        libasound2-dev \
+        openjdk-21-jdk \
+        pkg-config \
+        python3 \
+        unzip \
+        zip \
+    && rm -rf /var/lib/apt/lists/*
+
+# The workspace's rust-version; bump with Cargo.toml.
+ARG RUST_VERSION=1.99.0
+
+ENV RUSTUP_HOME=/usr/local/rustup \
+    CARGO_HOME=/usr/local/cargo \
+    PATH=/usr/local/cargo/bin:$PATH
+
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+    | sh -s -- -y --no-modify-path --profile minimal \
+        --default-toolchain "${RUST_VERSION}" \
+        --component rustfmt --component clippy \
+        --target x86_64-unknown-linux-gnu \
+        --target wasm32-unknown-unknown \
+        --target aarch64-linux-android
+
+# ---------------------------------------------------------------------------
+# tools: `just` and `cargo-apk`, built once and copied into the final image
+# ---------------------------------------------------------------------------
+FROM base AS tools
+
+# The versions the project is developed and released with
+# (.github/workflows/release.yml pins cargo-apk the same way).
+ARG JUST_VERSION=1.59.0
+ARG CARGO_APK_VERSION=0.10.0
+
+RUN cargo install --locked --root /opt/tools just --version "${JUST_VERSION}" \
+    && cargo install --locked --root /opt/tools cargo-apk --version "${CARGO_APK_VERSION}"
+
+# ---------------------------------------------------------------------------
+# android: the SDK platform, build tools and NDK cargo-apk builds against
+# ---------------------------------------------------------------------------
+FROM base AS android
+
+ARG CMDLINE_TOOLS_BUILD=11076708
+ARG ANDROID_PLATFORM=android-34
+ARG ANDROID_BUILD_TOOLS=34.0.0
+ARG ANDROID_NDK_VERSION=26.3.11579264
+
+ENV ANDROID_HOME=/opt/android
+
+RUN mkdir -p "${ANDROID_HOME}/cmdline-tools" \
+    && curl -fsSL -o /tmp/cmdline-tools.zip \
+        "https://dl.google.com/android/repository/commandlinetools-linux-${CMDLINE_TOOLS_BUILD}_latest.zip" \
+    && unzip -q /tmp/cmdline-tools.zip -d /tmp/cmdline-tools \
+    && mv /tmp/cmdline-tools/cmdline-tools "${ANDROID_HOME}/cmdline-tools/latest" \
+    && rm -rf /tmp/cmdline-tools /tmp/cmdline-tools.zip
+
+RUN yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null \
+    && "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" \
+        "platform-tools" \
+        "platforms;${ANDROID_PLATFORM}" \
+        "build-tools;${ANDROID_BUILD_TOOLS}" \
+        "ndk;${ANDROID_NDK_VERSION}"
+
+# ---------------------------------------------------------------------------
+# final: the toolchain, the tools, the SDK and the source tree
+# ---------------------------------------------------------------------------
+FROM base
+
+ARG ANDROID_NDK_VERSION=26.3.11579264
+
+ENV ANDROID_HOME=/opt/android \
+    ANDROID_SDK_ROOT=/opt/android \
+    ANDROID_NDK_ROOT=/opt/android/ndk/${ANDROID_NDK_VERSION} \
+    ANDROID_NDK_HOME=/opt/android/ndk/${ANDROID_NDK_VERSION} \
+    NDK_HOME=/opt/android/ndk/${ANDROID_NDK_VERSION} \
+    # oboe's C++ runtime is linked statically, so the APK needs no
+    # libc++_shared.so (the same flags as tools/package_apk.py and CI).
+    CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-lc++_static -C link-arg=-lc++abi"
+
+COPY --from=tools /opt/tools/bin/just /opt/tools/bin/cargo-apk /usr/local/cargo/bin/
+COPY --from=android /opt/android /opt/android
+
+# A tree mounted from the host belongs to another user.
+RUN git config --system --add safe.directory '*'
+
+WORKDIR /workspace
+COPY . .
+
+CMD ["just", "check"]
