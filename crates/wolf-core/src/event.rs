@@ -1578,12 +1578,12 @@ impl EventRunner {
                 // Route settings and the facing; the rest of command 290 is
                 // not modelled on followers.
                 if let Some(actor) = self.follower_actors.get_mut(k) {
-                    change_settings(actor, request.change);
+                    change_settings(actor, &request.change);
                 }
                 if let (CharacterChange::Facing(facing), Some(follower)) =
-                    (request.change, player.followers.get_mut(k))
+                    (&request.change, player.followers.get_mut(k))
                 {
-                    follower.facing = facing;
+                    follower.facing = *facing;
                 }
                 continue;
             }
@@ -1601,13 +1601,19 @@ impl EventRunner {
             }
             match index {
                 None => {
-                    change_settings(&mut self.hero, request.change);
-                    change_body(player, request.change);
+                    // The hero is party slot 0, so its sheet is the leader's
+                    // (as with route command 44).
+                    if let CharacterChange::Graphic(name) = &request.change {
+                        self.world.party.set(1, name);
+                        continue;
+                    }
+                    change_settings(&mut self.hero, &request.change);
+                    change_body(player, &request.change);
                 }
                 Some(index) => {
                     let actor = &mut self.actors[index];
-                    change_settings(actor, request.change);
-                    change_body(&mut actor.body, request.change);
+                    change_settings(actor, &request.change);
+                    change_body(&mut actor.body, &request.change);
                 }
             }
         }
@@ -2073,32 +2079,33 @@ const DEFAULT_TILE_SIZE: i32 = 16;
 /// The screen of a game whose system variables 116 / 117 were never set.
 const DEFAULT_SCREEN: (i32, i32) = (320, 240);
 
-/// The route settings of a command 290 change (types 10..=16).
-fn change_settings(actor: &mut EventActor, change: CharacterChange) {
+/// The route settings of a command 290 change (types 10..=16 and 50).
+fn change_settings(actor: &mut EventActor, change: &CharacterChange) {
     match change {
+        CharacterChange::Graphic(name) => actor.sprite = Some(name.clone()),
         CharacterChange::Option { option, on } => {
-            if on {
-                actor.options |= option;
+            if *on {
+                actor.options |= *option;
             } else {
-                actor.options &= !option;
+                actor.options &= !*option;
             }
         }
-        CharacterChange::MoveSpeed(speed) => actor.move_speed = speed,
-        CharacterChange::MoveFrequency(frequency) => actor.move_frequency = frequency,
-        CharacterChange::Opacity(opacity) => actor.opacity = opacity,
+        CharacterChange::MoveSpeed(speed) => actor.move_speed = *speed,
+        CharacterChange::MoveFrequency(frequency) => actor.move_frequency = *frequency,
+        CharacterChange::Opacity(opacity) => actor.opacity = *opacity,
         _ => {}
     }
 }
 
 /// The body's part of a command 290 change (types 8 and 9) and of the
 /// party operation "Warp All Followers to Leader".
-fn change_body(body: &mut Player, change: CharacterChange) {
+fn change_body(body: &mut Player, change: &CharacterChange) {
     match change {
-        CharacterChange::WalkingPose(on) => body.walking_pose = on,
-        CharacterChange::Facing(facing) => body.facing = facing,
+        CharacterChange::WalkingPose(on) => body.walking_pose = *on,
+        CharacterChange::Facing(facing) => body.facing = *facing,
         CharacterChange::WarpFollowers => body.warp_followers_to_leader(),
-        CharacterChange::PartySynchro(on) => body.synchro = on,
-        CharacterChange::PartyFollowing(on) => body.following = on,
+        CharacterChange::PartySynchro(on) => body.synchro = *on,
+        CharacterChange::PartyFollowing(on) => body.following = *on,
         _ => {}
     }
 }
@@ -3070,6 +3077,38 @@ mod tests {
             runner.tick(&mut player, &held(None, false), &[], &world);
             assert_eq!(runner.hero.opacity, opacity);
         }
+    }
+
+    #[test]
+    fn a_character_graphic_change_sets_the_party_leader_or_the_events_sheet() {
+        // Command 290 type 50: the hero's sheet is the party leader's, a
+        // map event's is its route sprite; the no-op type changes nothing.
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let events = [test_event(3, 4, 5, TRIGGER_AUTORUN, Vec::new())];
+        let mut runner = EventRunner::new();
+        runner.world.party.insert(1, "CharaChip/Old.png");
+        runner.world.party.insert(2, "CharaChip/Second.png");
+        runner.reset_actors(&events);
+        let mut player = Player::new(4, 4);
+        let request =
+            |target, change| crate::character_effect::CharacterChangeRequest { target, change };
+        runner.world.character_changes.extend([
+            request(
+                RouteTarget::Hero,
+                CharacterChange::Graphic("Mask".to_owned()),
+            ),
+            request(
+                RouteTarget::Event(3),
+                CharacterChange::Graphic("Npc".to_owned()),
+            ),
+            request(RouteTarget::Hero, CharacterChange::NoOp),
+            request(RouteTarget::Event(3), CharacterChange::NoOp),
+        ]);
+        runner.tick(&mut player, &held(None, false), &events, &world);
+        assert_eq!(runner.world.party.leader(), "Mask");
+        assert_eq!(runner.world.party.sprite(1), "CharaChip/Second.png");
+        assert_eq!(runner.actors[0].sprite.as_deref(), Some("Npc"));
     }
 
     #[test]

@@ -21,7 +21,7 @@
 //! Blink B): the setter keeps the colour, the interval and a phase,
 //! the step advances the phase, and the draw adds the blink's
 //! offset to the flash's. Types 7..=16 change the character's settings
-//! instead ([`CharacterChange`]); types 4..=6, 17..=19 and 50..=52
+//! instead ([`CharacterChange`]); types 4..=6, 17..=49 and 51..=52
 //! are not emulated. The followers (`-7..=-3`) take every type in Game.exe (their
 //! slots); the engine has no followers, so nothing happens.
 
@@ -74,7 +74,7 @@ pub enum CharacterEffect {
 /// jump table). Types 8 and 10..=14 read `int_args[4]`
 /// as it is (not as a reference), clamped to `0..=1`; the others resolve
 /// their arguments.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CharacterChange {
     /// Type 7: pixel movement (int_args[4],
     /// int_args[5])`, see [`crate::Player::pixel_move`]. The Sample Game's
@@ -112,11 +112,19 @@ pub enum CharacterChange {
     /// of command 270: while off, the followers stay
     /// where they are when the hero walks.
     PartyFollowing(bool),
+    /// Type 50: the character sheet, `str_args[0]` with its
+    /// value codes expanded; an empty name clears the sheet.
+    /// On the hero it is the party leader's sprite.
+    Graphic(String),
+    /// The types Game.exe takes and leaves out (4..=6, 17..=49, 51, 52 and
+    /// anything past 52 return, or reach a handler the engine
+    /// does not model): the command is valid and changes nothing.
+    NoOp,
 }
 
 /// A setting command 290 changed on a character, applied by the
 /// [`crate::EventRunner`] with the map at hand.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CharacterChangeRequest {
     pub target: RouteTarget,
     pub change: CharacterChange,
