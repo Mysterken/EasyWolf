@@ -869,7 +869,7 @@ fn synthesize(
         .interpreter
         .resume(ControlInput::NONE, &mut host.events.world);
     match host.events.world.saves.last_write() {
-        Some((SaveWrite::NativeRebuilt, _)) => {}
+        Some((SaveWrite::NativeRebuilt, _)) | Some((SaveWrite::Native, _)) => {}
         Some((SaveWrite::Snapshot(why), _)) => {
             return Err(Fault::Skip(format!(
                 "the engine can only save this map as its own snapshot ({why:?}), not as a native save"
