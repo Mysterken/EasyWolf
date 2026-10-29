@@ -238,6 +238,11 @@ impl DesktopApp {
     ) -> Self {
         host.interactive_text_input = true;
         host.use_high_res_ui();
+        // Stderr as by default, and the log stream when the environment asks for one.
+        host.set_warning_sink(Box::new(|msg| {
+            eprintln!("warning: {msg}");
+            log::warn!("{msg}");
+        }));
         Self {
             host,
             input_map: InputMap::new(),

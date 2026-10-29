@@ -17,6 +17,8 @@ wolf-render = { path = "../wolf-render" }
 # Japanese archivers are Shift-JIS.
 miniz_oxide = "0.9"
 encoding_rs = "0.8"
+# Diagnostics for the front ends' log streams; the host never installs a logger.
+log = "0.4"
 # Font family lookup in game-folder and host fonts; pure Rust.
 fontdb = { version = "0.16", default-features = false, features = ["std"] }
 

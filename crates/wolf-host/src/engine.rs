@@ -199,9 +199,11 @@ pub struct EngineHost {
     follower_textures: [Option<Texture>; FOLLOWER_COUNT],
     /// Character sheets of the map's events, by page `graphic_name`.
     pub event_textures: HashMap<String, Texture>,
-    /// Page `graphic_name`s of the map's events whose sheets are in the
-    /// game's archive and not fetched yet.
+    /// Character sheet names (page graphics, route command 44's sheets)
+    /// whose files are in the game's archive and not fetched yet.
     waiting_sheets: Vec<String>,
+    /// Character sheets no file could be found for, so they are tried once.
+    missing_sprites: HashSet<String>,
     /// Shadow images by shadow number (`SysDataBase` type 9), empty when
     /// the game casts no shadows (Game.dat settings byte 5).
     pub shadow_textures: Vec<Option<Texture>>,
@@ -356,6 +358,7 @@ impl EngineHost {
             follower_textures: Default::default(),
             event_textures: loaded.event_textures,
             waiting_sheets: Vec::new(),
+            missing_sprites: HashSet::new(),
             shadow_textures: Vec::new(),
             camera: Camera2D::new(loaded.resolution_width, loaded.resolution_height),
             panorama_spec: None,
@@ -947,26 +950,57 @@ impl EngineHost {
             .collect();
     }
 
-    /// Loads the sheets [`Self::watch_event_sheets`] found waiting that have
-    /// arrived; one the archive does not have after all is dropped.
+    /// Loads the character sheets the events draw that are not loaded yet:
+    /// those [`Self::watch_event_sheets`] found waiting that have arrived,
+    /// and any a page or route command 44 (an event's or the hero's
+    /// `sprite`) names that the map's load did not cover. A sheet the
+    /// archive does not have is reported once and kept in
+    /// [`Self::missing_sprites`]; the renderer skips a character whose sheet
+    /// is not loaded.
     fn load_event_sheets(&mut self) {
-        if self.waiting_sheets.is_empty() {
-            return;
-        }
         let Some(files) = self.files.as_deref() else {
             self.waiting_sheets.clear();
             return;
         };
-        let event_textures = &mut self.event_textures;
-        self.waiting_sheets.retain(|name| {
-            if let Some(texture) = load_event_texture(files, name) {
-                event_textures.insert(name.clone(), texture);
-                return false;
+        let mut wanted = std::mem::take(&mut self.waiting_sheets);
+        let pages = self
+            .map
+            .events
+            .iter()
+            .flat_map(|event| &event.pages)
+            .map(|page| page.graphic_name.as_str());
+        let actors = self
+            .events
+            .actors
+            .iter()
+            .filter_map(|actor| actor.sprite.as_deref());
+        for name in pages
+            .chain(actors)
+            .chain(self.events.hero.sprite.as_deref())
+        {
+            if !name.is_empty()
+                && !self.event_textures.contains_key(name)
+                && !self.missing_sprites.contains(name)
+                && !wanted.iter().any(|waiting| waiting == name)
+            {
+                wanted.push(name.to_owned());
             }
-            event_sheet_paths(name)
+        }
+        for name in wanted {
+            if let Some(texture) = load_event_texture(files, &name) {
+                self.event_textures.insert(name, texture);
+            } else if event_sheet_paths(&name)
                 .iter()
                 .any(|path| files.is_pending(path))
-        });
+            {
+                // Asked for again next frame.
+                self.waiting_sheets.push(name);
+            } else {
+                (self.warn)(&format!("character sprite {name:?} not found"));
+                log::warn!("Missing or unresolvable character sprite: {name:?}");
+                self.missing_sprites.insert(name);
+            }
+        }
     }
 
     /// Loads the image of every shown picture not loaded yet, decoding new
@@ -1392,6 +1426,11 @@ impl EngineHost {
     /// The picture files that failed to load.
     pub fn missing_pictures(&self) -> &HashSet<String> {
         &self.missing_pictures
+    }
+
+    /// The character sheets that failed to load.
+    pub fn missing_sprites(&self) -> &HashSet<String> {
+        &self.missing_sprites
     }
 
     /// The icons and text images that failed to load.
@@ -2470,6 +2509,70 @@ mod tests {
             *warnings.borrow(),
             ["leader sprite \"CharaChip/Nope.png\" not found"]
         );
+    }
+
+    /// A host with one event and the warnings it gives, on files holding
+    /// `sheets` as `CharaChip` PNGs.
+    fn host_with_sheets(sheets: &[&str]) -> (EngineHost, Rc<RefCell<Vec<String>>>) {
+        let mut files = MemoryFiles::new();
+        for sheet in sheets {
+            files.insert(sheet, sheet_png(96, 128));
+        }
+        let mut host = host_with_a_parallel_event();
+        host.files = Some(Rc::new(files));
+        let warnings = Rc::new(RefCell::new(Vec::new()));
+        let sink = warnings.clone();
+        host.set_warning_sink(Box::new(move |message| {
+            sink.borrow_mut().push(message.to_owned());
+        }));
+        (host, warnings)
+    }
+
+    #[test]
+    fn a_sheet_set_by_route_44_on_an_event_is_loaded() {
+        let (mut host, warnings) = host_with_sheets(&["CharaChip/Swapped.png"]);
+        host.events.actors[0].sprite = Some("CharaChip/Swapped.png".to_owned());
+        assert!(!host.event_textures.contains_key("CharaChip/Swapped.png"));
+        host.step();
+        assert!(host.event_textures.contains_key("CharaChip/Swapped.png"));
+        assert!(host.missing_sprites().is_empty());
+        assert_eq!(*warnings.borrow(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_sheet_set_by_route_44_on_the_hero_is_loaded() {
+        let (mut host, warnings) = host_with_sheets(&["CharaChip/Disguise.png"]);
+        host.events.hero.sprite = Some("CharaChip/Disguise.png".to_owned());
+        host.load_event_sheets();
+        assert!(host.event_textures.contains_key("CharaChip/Disguise.png"));
+        assert_eq!(*warnings.borrow(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_missing_character_sheet_is_recorded_and_reported_once() {
+        let (mut host, warnings) = host_with_sheets(&[]);
+        host.events.actors[0].sprite = Some("CharaChip/Nope.png".to_owned());
+        host.step();
+        host.step();
+        assert_eq!(
+            *warnings.borrow(),
+            ["character sprite \"CharaChip/Nope.png\" not found"]
+        );
+        assert!(host.missing_sprites().contains("CharaChip/Nope.png"));
+        assert!(!host.event_textures.contains_key("CharaChip/Nope.png"));
+    }
+
+    #[test]
+    fn a_page_graphic_the_map_load_missed_is_reported() {
+        use wolf_parsers::WolfString;
+        let (mut host, warnings) = host_with_sheets(&[]);
+        host.map.events[0].pages[0].graphic_name = WolfString::new("CharaChip/Gone.png");
+        host.step();
+        assert_eq!(
+            *warnings.borrow(),
+            ["character sprite \"CharaChip/Gone.png\" not found"]
+        );
+        assert!(host.missing_sprites().contains("CharaChip/Gone.png"));
     }
 
     #[test]
