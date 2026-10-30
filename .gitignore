@@ -61,3 +61,5 @@ __pycache__/
 easywolf_errors.log
 crates/wolf-web/dist/
 /local.just
+/override.just
+/.envrc
