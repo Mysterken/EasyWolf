@@ -302,6 +302,13 @@ impl DesktopApp {
 }
 
 impl ApplicationHandler for DesktopApp {
+    /// The window and its GPU surface go while the event loop still holds
+    /// the display connection: dropped after it (with the app, once
+    /// `run_app` returns), the surface talks to a closed connection.
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        self.presenter = None;
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.presenter.is_some() {
             return;
