@@ -2259,6 +2259,8 @@ impl EngineHost {
     /// screen are dropped: a press on the map would walk the hero.
     fn release_drag_backlog(&mut self) {
         if self.drag_backlog.is_empty() {
+            // Whatever emptied it, the next steps wait from zero.
+            self.backlog_stall = 0;
             return;
         }
         // Between two reads of the keys the steps wait, also after the finger has lifted, for as
@@ -4855,6 +4857,51 @@ mod tests {
         assert!(
             host.events.shown_message().is_some(),
             "a drag is no tap: the message stays"
+        );
+    }
+
+    #[test]
+    fn the_wait_of_a_new_backlog_does_not_start_from_the_last_ones_count() {
+        // A script screen that is busy and reads no key: the steps of a drag wait for it.
+        let mut host = EngineHost::new(AssetLoader::load_from(None));
+        let wait = EventCommand {
+            command_type: 180,
+            int_args: vec![10_000],
+            branch_depth: 0,
+            str_args: Vec::new(),
+            route: None,
+        };
+        let scope = wolf_core::EventScope {
+            map_id: 1,
+            event_id: wolf_core::NO_MAP_EVENT,
+        };
+        host.events.interpreter.start(scope, &[wait]);
+        host.touch_navigation = true;
+        host.step();
+        assert!(host.script_screen_alive() && !host.script_ui_active());
+        host.drag_backlog.push_back(Swipe::Down);
+        for _ in 0..SWIPE_PATIENCE - 10 {
+            host.step();
+        }
+        assert!(!host.drag_backlog.is_empty(), "still waiting");
+        // The steps are dropped some other way (the finger entered an item); a tick passes.
+        host.drag_backlog.clear();
+        host.step();
+        // A new drag's steps get the whole patience.
+        host.drag_backlog.push_back(Swipe::Down);
+        for _ in 0..SWIPE_PATIENCE - 1 {
+            host.step();
+        }
+        assert!(
+            !host.drag_backlog.is_empty(),
+            "the count of the steps before is not theirs"
+        );
+        for _ in 0..3 {
+            host.step();
+        }
+        assert!(
+            host.drag_backlog.is_empty(),
+            "they do expire after the patience"
         );
     }
 
