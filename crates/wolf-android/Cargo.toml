@@ -3,6 +3,7 @@ name = "wolf-android"
 version = "0.1.0"
 edition = "2024"
 rust-version.workspace = true
+publish = false
 
 # The NativeActivity loads `libmain.so` and calls its `android_main`. The
 # `rlib` lets `cargo test` and the other front ends link the same code on a
