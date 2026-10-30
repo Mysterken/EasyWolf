@@ -446,7 +446,9 @@ pub struct EventWorld {
     pub events_move_during_main: bool,
     /// A game has read the mouse with command 123 (device 3): it handles
     /// clicks itself, which a host's own click handling then leaves alone.
-    /// Set by the interpreter, never cleared.
+    /// Set by the interpreters, cleared by the [`crate::EventRunner`] at the
+    /// start of each tick: it tells what the tick just run did, not what the
+    /// game once did.
     pub mouse_polled: bool,
     /// The reads of the basic keys (command 123, device 0) the interpreters
     /// made this tick, by source. Set by the interpreters, cleared by the
