@@ -271,9 +271,9 @@ crop-golden SRC DEST="":
 ### 7. Utilities & Maintenance
 # ==============================================================================
 
-# Dump or diff the decoded state stream of native saves: FILE [--ints] [--out PATH], or A B --diff
-dump-save *ARGS:
-    cargo run -q -p wolf-core --example dump_save -- {{ARGS}}
+# Show or diff the state stream of native saves: FILE [--ints] [--out PATH], or A B --diff
+show-save *ARGS:
+    cargo run -q -p wolf-core --example show_save -- {{ARGS}}
 
 # Write an engine-written seed slot: load the native save SRC as the slot game does, apply the edits (--map ID,X,Y, --hero X,Y, --var N=V, --cdb TYPE,ROW,FIELD=V, --erase-picture ID; --data DIR when SRC is not below .targets/<game>/), save it with the native writer to OUT (a SaveDataNN.sav named as SRC, or a folder) and print the stream fields that differ from SRC; refuses when the writer falls back to the snapshot
 write-seed *ARGS:

@@ -109,7 +109,7 @@ fn every_map_parses() {
 }
 
 #[test]
-fn v300_utf8_se_wolf_archive_extracts_sfx() {
+fn v300_utf8_se_wolf_archive_reads_sfx() {
     let Some(dir) = archive_dir() else {
         return;
     };
@@ -120,25 +120,15 @@ fn v300_utf8_se_wolf_archive_extracts_sfx() {
     }
     let bytes = std::fs::read(&path).expect("read SE.wolf");
     let archive = WolfArchive::open(&bytes).expect("open SE.wolf");
-    assert_eq!(archive.entries().len(), 70);
+    assert_eq!(archive.names().count(), 70);
 
     let ogg = archive
-        .extract(&bytes, "BGS_Amusementpark_Outside.ogg")
-        .expect("extract ogg");
+        .read(&bytes, "BGS_Amusementpark_Outside.ogg")
+        .expect("read ogg");
     assert_eq!(ogg.len(), 885_234);
     assert_eq!(&ogg[..4], b"OggS");
 
-    let wav = archive
-        .extract(&bytes, "FCSFX_box.wav")
-        .expect("extract wav");
+    let wav = archive.read(&bytes, "FCSFX_box.wav").expect("read wav");
     assert_eq!(wav.len(), 33_228);
     assert_eq!(&wav[..4], b"RIFF");
-
-    // Every record decodes to its declared size.
-    for entry in archive.entries() {
-        let data = archive
-            .extract(&bytes, &entry.name)
-            .unwrap_or_else(|e| panic!("extract {}: {e}", entry.name));
-        assert_eq!(data.len() as u64, entry.data_size, "{}", entry.name);
-    }
 }

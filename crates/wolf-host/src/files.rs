@@ -285,19 +285,12 @@ impl GameFiles for WolfArchiveFiles {
     fn read(&self, path: &str) -> Option<Vec<u8>> {
         archive_paths(self.mount_prefix.as_deref(), path)
             .iter()
-            .find_map(|name| self.archive.extract(&self.data, name).ok())
+            .find_map(|name| self.archive.read(&self.data, name).ok())
     }
 
     /// One level below `dir`, the archive's entries seen under the mount.
     fn list(&self, dir: &str) -> Vec<String> {
-        list_archive(
-            self.archive
-                .entries()
-                .iter()
-                .map(|entry| entry.name.as_str()),
-            self.mount_prefix.as_deref(),
-            dir,
-        )
+        list_archive(self.archive.names(), self.mount_prefix.as_deref(), dir)
     }
 }
 
@@ -375,6 +368,11 @@ impl FallbackFiles {
 impl GameFiles for FallbackFiles {
     fn read(&self, path: &str) -> Option<Vec<u8>> {
         self.layers.iter().find_map(|layer| layer.read(path))
+    }
+
+    /// Whether a layer knows the file and has not got it yet.
+    fn is_pending(&self, path: &str) -> bool {
+        self.layers.iter().any(|layer| layer.is_pending(path))
     }
 
     /// The layers' listings merged.

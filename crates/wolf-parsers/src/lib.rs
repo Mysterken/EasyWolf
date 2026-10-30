@@ -1,5 +1,7 @@
 //! Tier 1 binary deserializers for WOLF RPG Editor data formats.
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod archive_fixture;
 mod bounded;
 pub mod command;
 pub mod common_event;
@@ -13,7 +15,7 @@ pub mod pe_icon;
 pub mod save_cipher;
 pub mod text;
 pub mod tileset;
-pub mod wolf_archive;
+mod wolf_archive;
 
 pub use command::{EventCommand, MovementRoute, RouteCommand};
 pub use common_event::{
@@ -30,4 +32,4 @@ pub use map_tree::{MapTree, MapTreeNode};
 pub use pe_icon::extract_pe_icon;
 pub use text::{WolfEncoding, WolfString, decode_utf8, encoded_len, read_wolf_bytes};
 pub use tileset::{WolfTileSet, WolfTileSetData};
-pub use wolf_archive::{WolfArchive, WolfArchiveEntry, WolfArchiveError};
+pub use wolf_archive::{WolfArchive, WolfArchiveError};

@@ -104,6 +104,7 @@ pub struct WebGame {
 /// answer `Range` requests.
 ///
 /// What is fetched here is what the game starts on without stand-ins: the
+/// game's `.wolf` archives, whole, which are then read in memory; the
 /// core data files, the start map and the images it is drawn with
 /// ([`streaming::hydrate_tier1_boot`]). A transfer to a map not fetched yet
 /// holds the game still until the map arrives ([`streaming::TransferGuard`]).
@@ -134,7 +135,9 @@ pub async fn stream_game(url: String, total_archive_size: f64) -> Result<WebGame
         .iter()
         .filter_map(|path| vfs.read(path))
         .collect();
-    let files: Rc<dyn GameFiles> = vfs.clone();
+    // A game packaged in `.wolf` archives has them fetched whole above; they
+    // are read in memory, below the loose entries still to come.
+    let files: Rc<dyn GameFiles> = wolf_host::mount_archives(vfs.clone());
     Ok(WebGame {
         fonts,
         dropped_count: index.paths().count(),

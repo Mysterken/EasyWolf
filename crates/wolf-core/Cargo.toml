@@ -13,9 +13,9 @@ log = "0.4"
 pretty_assertions = "1.4"
 rayon = "1.10"
 
-# The save dump tool's own tests run with the workspace's.
+# The save viewer's own tests run with the workspace's.
 [[example]]
-name = "dump_save"
+name = "show_save"
 test = true
 
 [lints]

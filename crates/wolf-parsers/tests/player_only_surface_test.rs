@@ -1,0 +1,179 @@
+//! Policy guard (R2): no example, binary target or command-line flag of the
+//! workspace is named for pulling files out of a game's data. The archive
+//! reader is for playing games, so a tool that lists and writes the files of
+//! an archive has no place in the tree, under any name.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// The words a tool name or flag must not contain: they name tools that
+/// write game files out. Built from pieces so that
+/// this file does not trip the scan of itself.
+fn forbidden() -> [String; 3] {
+    [["un", "pack"], ["ex", "tract"], ["du", "mp"]].map(|parts| parts.concat())
+}
+
+fn workspace_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// Flags of third-party build tools that CI runs; they act on the tool's own
+/// `AppImage`, not on game data.
+const EXTERNAL_FLAGS: [&str; 1] = ["appimage-extract-and-run"];
+
+fn is_forbidden(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    forbidden().iter().any(|word| name.contains(word.as_str()))
+}
+
+/// Every `--flag` spelled in `text`.
+fn flags(text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("--") {
+        let tail = &rest[at + 2..];
+        let end = tail
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+            .unwrap_or(tail.len());
+        if end > 0 {
+            found.push(tail[..end].to_owned());
+        }
+        rest = &tail[end..];
+    }
+    found
+}
+
+/// The `name = "..."` of every `[[bin]]` and `[[example]]` table of a manifest,
+/// plus the package name when the package has a `src/main.rs` binary.
+fn manifest_targets(manifest: &str, has_main: bool) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut in_target = false;
+    let mut in_package = false;
+    for line in manifest.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_target = line == "[[bin]]" || line == "[[example]]";
+            in_package = line == "[package]";
+        } else if let Some(value) = line.strip_prefix("name") {
+            let value = value.trim_start().trim_start_matches('=').trim();
+            let value = value.trim_matches('"').to_owned();
+            if in_target || (in_package && has_main) {
+                names.push(value);
+            }
+        }
+    }
+    names
+}
+
+fn files_below(dir: &Path, found: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let skip = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| {
+                matches!(
+                    name,
+                    "target" | "pkg" | "dist" | "node_modules" | "__pycache__" | ".git"
+                ) || name.starts_with(".targets")
+            });
+        if skip {
+            continue;
+        }
+        if path.is_dir() {
+            files_below(&path, found);
+        } else {
+            found.push(path);
+        }
+    }
+}
+
+#[test]
+fn the_detector_flags_what_it_should() {
+    for bad in ["unpack_wolf", "Extract-All", "hex_dump", "dump"] {
+        assert!(is_forbidden(bad), "{bad}");
+    }
+    for fine in ["show_save", "golden_compare", "render_map", "wolf-desktop"] {
+        assert!(!is_forbidden(fine), "{fine}");
+    }
+    assert_eq!(flags("run --ints --out PATH -- x"), ["ints", "out"]);
+    let manifest =
+        "[package]\nname = \"tool\"\n[[example]]\nname = \"unp\"\n[dependencies]\nname = \"x\"\n";
+    assert_eq!(manifest_targets(manifest, true), ["tool", "unp"]);
+    assert_eq!(manifest_targets(manifest, false), ["unp"]);
+}
+
+#[test]
+fn no_example_or_binary_is_named_for_pulling_files_out() {
+    let crates = workspace_root().join("crates");
+    let mut offenders = Vec::new();
+    for krate in fs::read_dir(&crates).expect("crates dir").flatten() {
+        let dir = krate.path();
+        let has_main = dir.join("src/main.rs").is_file();
+        if let Ok(manifest) = fs::read_to_string(dir.join("Cargo.toml")) {
+            offenders.extend(
+                manifest_targets(&manifest, has_main)
+                    .into_iter()
+                    .filter(|name| is_forbidden(name)),
+            );
+        }
+        // Targets found by the file layout: examples/NAME.rs, examples/NAME/,
+        // src/bin/NAME.rs.
+        for layout in ["examples", "src/bin"] {
+            let Ok(entries) = fs::read_dir(dir.join(layout)) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let stem = entry.path();
+                let stem = stem
+                    .file_stem()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or_default()
+                    .to_owned();
+                if is_forbidden(&stem) {
+                    offenders.push(format!("{layout}/{stem}"));
+                }
+            }
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "targets named for pulling files out: {offenders:?}"
+    );
+}
+
+#[test]
+fn no_command_line_flag_is_named_for_pulling_files_out() {
+    let root = workspace_root();
+    let mut files = Vec::new();
+    for dir in ["crates", "tools", ".github"] {
+        files_below(&root.join(dir), &mut files);
+    }
+    files.push(root.join("justfile"));
+    let this = Path::new(file!()).file_name().map(ToOwned::to_owned);
+    let mut offenders = Vec::new();
+    for path in files {
+        let scanned = matches!(
+            path.extension().and_then(|ext| ext.to_str()),
+            Some("rs" | "py" | "yml" | "yaml" | "toml" | "sh" | "js")
+        ) || path.file_name().is_some_and(|name| name == "justfile");
+        if !scanned || path.file_name().map(ToOwned::to_owned) == this {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let named = flags(&text)
+            .into_iter()
+            .filter(|flag| is_forbidden(flag) && !EXTERNAL_FLAGS.contains(&flag.as_str()));
+        for flag in named {
+            offenders.push(format!("{}: --{flag}", path.display()));
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "flags named for pulling files out: {offenders:?}"
+    );
+}

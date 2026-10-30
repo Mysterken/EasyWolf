@@ -10,6 +10,10 @@ encoding_rs = "0.8"
 lz4_flex = "0.14"
 thiserror = "2.0"
 
+[features]
+# Synthetic `.wolf` archives for the tests of the crates above this one.
+test-support = []
+
 [dev-dependencies]
 pretty_assertions = "1.4"
 

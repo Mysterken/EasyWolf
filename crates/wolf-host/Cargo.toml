@@ -31,6 +31,8 @@ fontdb = { version = "0.16", features = ["fs", "memmap", "fontconfig"] }
 rayon = "1.10"
 
 [dev-dependencies]
+# Synthetic `.wolf` archives for the container tests.
+wolf-parsers = { path = "../wolf-parsers", features = ["test-support"] }
 # Indexed (palette) PNG output for the golden tools' class masks; image writes none.
 png = "0.18"
 pretty_assertions = "1.4"
