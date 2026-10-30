@@ -673,6 +673,12 @@ impl PictureEffects {
         self.zoom.look()
     }
 
+    /// True while a blink effect (type 5 or 6) runs: a host that looks for the
+    /// picture a script screen highlights can tell it by this.
+    pub fn is_blinking(&self) -> bool {
+        self.blink.interval != 0
+    }
+
     /// True when nothing changes how the picture is drawn.
     pub fn is_idle(&self) -> bool {
         self.offset() == (0, 0)
@@ -826,6 +832,21 @@ mod tests {
             auto_flash: false,
         });
         assert!(effects.is_idle());
+    }
+
+    #[test]
+    fn a_picture_is_blinking_from_a_blink_until_its_interval_is_0() {
+        let mut effects = PictureEffects::default();
+        assert!(!effects.is_blinking());
+        let blink = |interval| PictureEffect::Blink {
+            color: color(150, 150, 150),
+            interval,
+            auto_flash: false,
+        };
+        effects.apply(blink(15));
+        assert!(effects.is_blinking());
+        effects.apply(blink(0));
+        assert!(!effects.is_blinking());
     }
 
     #[test]

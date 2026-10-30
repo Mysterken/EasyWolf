@@ -237,6 +237,11 @@ pub struct MobileApp {
     system_ui: Option<Box<dyn Fn()>>,
 }
 
+/// Whether a tap on a script screen is probed: the host tries key presses on a copy of the game to
+/// put the screen's cursor under the finger ([`EngineHost::probe_taps`]), an `EASYWolf` experiment.
+/// Off. Set it to `true` for a test build; the player settings will make it a saved choice.
+const PROBE_TAPS: bool = false;
+
 /// A small synthetic game, standing in for the engine while the library shows.
 fn idle_host() -> EngineHost {
     EngineHost::new(AssetLoader::load_from(None))
@@ -251,6 +256,7 @@ fn prepared(mut host: EngineHost) -> EngineHost {
     host.interactive_text_input = true;
     host.tap_assist = true;
     host.touch_navigation = true;
+    host.probe_taps = PROBE_TAPS;
     host.use_high_res_ui();
     host
 }

@@ -47,6 +47,9 @@ use crate::assets::{
 use crate::files::{GameFiles, data_path};
 use crate::fonts::{FontFace, FontLibrary, assign_fonts, game_font_library, primary_face};
 use crate::pointer::{Swipe, Tap};
+use crate::probe::{
+    ProbeBudget, ProbeLog, ProbeReplay, ProbeResult, probe_tap_path, waits_for_basic_keys,
+};
 use crate::text_entry::{EntryKey, TextEntry};
 
 /// Simulation ticks each autotile animation frame is shown for.
@@ -480,6 +483,17 @@ pub struct EngineHost {
     swipe_queue: VecDeque<Swipe>,
     /// A swipe press was made on the previous tick: this tick is the gap.
     swipe_gap: bool,
+    /// Probe taps, an `EASYWolf` host experiment and not Game.exe's
+    /// behaviour: on a script screen ([`Self::script_ui_active`]) a tap
+    /// finds, by trying key presses on a copy of the game
+    /// ([`crate::probe`]), the presses that bring the screen's cursor to the
+    /// tapped point, presses them and then Confirm. Off by default on every
+    /// front end and not persisted; with it off a tap is a plain Confirm.
+    pub probe_taps: bool,
+    /// What the probes did, for the tests and the measurement example.
+    probe_log: ProbeLog,
+    /// The key presses of a probe found, while they are being pressed.
+    probe_replay: Option<ProbeReplay>,
 }
 
 /// How long the ticks of a frame rate reading are counted over.
@@ -488,6 +502,26 @@ const PERF_WINDOW: Duration = Duration::from_millis(500);
 /// `duration` in whole microseconds, saturating.
 fn duration_us(duration: Duration) -> u64 {
     u64::try_from(duration.as_micros()).unwrap_or(u64::MAX)
+}
+
+/// A wall-clock reading for the probe's cost in the overlay: the host build
+/// has one; the browser's `Instant` panics, so there it reads nothing.
+struct Stopwatch(#[cfg(not(target_arch = "wasm32"))] std::time::Instant);
+
+impl Stopwatch {
+    fn start() -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        return Self(std::time::Instant::now());
+        #[cfg(target_arch = "wasm32")]
+        return Self();
+    }
+
+    fn elapsed_us(&self) -> Option<u64> {
+        #[cfg(not(target_arch = "wasm32"))]
+        return Some(duration_us(self.0.elapsed()));
+        #[cfg(target_arch = "wasm32")]
+        return None;
+    }
 }
 
 /// What returning to the title (command 174) restores.
@@ -596,6 +630,9 @@ impl EngineHost {
             touch_navigation: false,
             swipe_queue: VecDeque::new(),
             swipe_gap: false,
+            probe_taps: false,
+            probe_log: ProbeLog::default(),
+            probe_replay: None,
             mouse_was_down: false,
             event_was_running: false,
         };
@@ -680,7 +717,8 @@ impl EngineHost {
         let (confirm, cancel) = std::mem::take(&mut self.assist_pulse);
         input.action |= confirm;
         input.cancel |= cancel;
-        match self.next_swipe_press() {
+        let swipe = self.next_swipe_press();
+        match swipe {
             Some(Swipe::Up) => input.up = true,
             Some(Swipe::Down) => input.down = true,
             Some(Swipe::Left) => input.left = true,
@@ -740,6 +778,7 @@ impl EngineHost {
             Some(InterpreterSignal::ExitGame) => self.should_exit = true,
             _ => {}
         }
+        self.advance_probe_replay(swipe.is_some());
         self.apply_map_chip_overwrites();
         self.apply_tileset_request();
         self.answer_text_input();
@@ -1553,12 +1592,21 @@ impl EngineHost {
         if self.text_entry.is_some() {
             return false;
         }
+        // The presses of a probe found are being made: a tap adds nothing, a
+        // two-finger tap cancels them and goes back.
+        if self.probe_replay.is_some() {
+            if tap == Tap::Two {
+                self.probe_replay = None;
+                self.assist_pulse.1 = true;
+            }
+            return true;
+        }
         // A script screen waiting for the basic keys: the touch navigation
         // mode owns the tap (no window is open then, and variable 73 only
         // concerns windows).
         if self.script_ui_active() {
             match tap {
-                Tap::One(_) => self.assist_pulse.0 = true,
+                Tap::One(at) => self.tap_script_screen(at),
                 Tap::Two => self.assist_pulse.1 = true,
             }
             return true;
@@ -1602,11 +1650,92 @@ impl EngineHost {
     ///
     /// An `EASYWolf` host rule, not Game.exe's behaviour.
     pub fn script_ui_active(&self) -> bool {
-        self.touch_navigation
-            && self.text_entry.is_none()
-            && self.events.is_busy()
-            && !self.events.interpreter.has_prompt()
-            && self.events.world.basic_key_reads.main.is_some()
+        self.touch_navigation && self.text_entry.is_none() && waits_for_basic_keys(&self.events)
+    }
+
+    /// A tap at `at` on a script screen: Confirm, after the presses a probe
+    /// found when [`Self::probe_taps`] is on. The probe runs here, in the
+    /// tick that sees the tap; whatever it cannot do (no path, a budget, a
+    /// screen it cannot read) leaves the plain Confirm.
+    fn tap_script_screen(&mut self, at: (i32, i32)) {
+        let queued = !self.swipe_queue.is_empty() || self.swipe_gap;
+        if !self.probe_taps || queued || self.assist_pulse != (false, false) {
+            self.assist_pulse.0 = true;
+            return;
+        }
+        let watch = Stopwatch::start();
+        let world = MapCollision::new(&self.map, &self.tileset);
+        let result = probe_tap_path(
+            &self.events,
+            &self.player,
+            &self.map.events,
+            &world,
+            at,
+            ProbeBudget::default(),
+        );
+        let spent_us = watch.elapsed_us();
+        self.perf.probe_us = spent_us;
+        match &result {
+            ProbeResult::Found { keys, cursor, .. } => {
+                self.probe_replay = ProbeReplay::start(keys, *cursor);
+                self.swipe_queue.extend(keys.first());
+            }
+            ProbeResult::AlreadyThere { .. } => self.assist_pulse.0 = true,
+            ProbeResult::NotFound { reason, .. } => {
+                log::debug!("probe tap at {at:?}: {reason}; a plain Confirm");
+                self.assist_pulse.0 = true;
+            }
+        }
+        self.probe_log.record(result, spent_us);
+    }
+
+    /// What the probes did so far.
+    pub fn probe_log(&self) -> &ProbeLog {
+        &self.probe_log
+    }
+
+    /// Whether the presses of a probe found are still being pressed.
+    pub fn is_probe_replaying(&self) -> bool {
+        self.probe_replay.is_some()
+    }
+
+    /// After a tick: presses the next key of a probe found once the screen has
+    /// settled from the last, and Confirm after the last. `pressed` is whether
+    /// a swipe press went into this tick. The pace is the probe's own (a press,
+    /// then the screen held still), so the real run follows the clone's.
+    fn advance_probe_replay(&mut self, pressed: bool) {
+        let Some(mut replay) = self.probe_replay.take() else {
+            return;
+        };
+        if !self.events.is_busy() || self.events.interpreter.has_prompt() {
+            log::debug!("probe tap: the screen went away; no Confirm");
+            return;
+        }
+        match replay.after_tick(&self.events, pressed) {
+            crate::probe::ReplayStep::Wait => {}
+            crate::probe::ReplayStep::Press(key) => self.swipe_queue.push_back(key),
+            crate::probe::ReplayStep::Confirm => {
+                let at = self
+                    .events
+                    .world
+                    .pictures
+                    .get(replay.cursor().picture)
+                    .map(|picture| {
+                        let look = picture.target();
+                        (look.x, look.y)
+                    });
+                if at != Some(replay.cursor().at) {
+                    log::debug!(
+                        "probe tap: the cursor is at {at:?}, not {:?}; a plain Confirm",
+                        replay.cursor().at
+                    );
+                }
+                self.probe_log.note_replay(at == Some(replay.cursor().at));
+                self.assist_pulse.0 = true;
+                return;
+            }
+        }
+        self.probe_replay = Some(replay);
     }
 
     /// Reads a drag of the touch screen ([`crate::PointerInput::take_swipes`])

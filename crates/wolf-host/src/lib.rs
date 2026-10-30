@@ -13,6 +13,7 @@ pub mod files;
 pub mod fonts;
 pub mod opt_out;
 pub mod pointer;
+pub mod probe;
 pub mod refusal;
 pub mod sideload;
 pub mod streaming;
@@ -39,6 +40,10 @@ pub use fonts::{
 pub use pointer::{
     LONG_PRESS, MappedPoint, POINTER_LEFT, POINTER_MIDDLE, POINTER_RIGHT, Pointer, PointerInput,
     SWIPE_STEP, Swipe, TAP_SLOP, Tap, ViewRect,
+};
+pub use probe::{
+    ProbeBudget, ProbeCursor, ProbeFailure, ProbeLog, ProbeRecord, ProbeResult, probe_tap_path,
+    waits_for_basic_keys,
 };
 pub use refusal::{
     Refusal, parse_game_passphrase, refusal_of, refusal_of_with, renamed_data_beside_gamepro,
