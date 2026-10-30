@@ -3,6 +3,7 @@ name = "wolf-host"
 version = "0.1.0"
 edition = "2024"
 rust-version.workspace = true
+publish = false
 
 [features]
 # ZIP archive builders for the front ends' tests.

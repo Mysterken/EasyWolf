@@ -3,6 +3,7 @@ name = "wolf-render"
 version = "0.1.0"
 edition = "2024"
 rust-version.workspace = true
+publish = false
 
 [features]
 # Test helpers other crates' tests use (a font built in code).

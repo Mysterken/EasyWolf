@@ -226,3 +226,23 @@ fn the_public_texts_describe_a_player() {
     assert!(offenders.is_empty(), "player wording broken: {offenders:?}");
     assert!(root.join("LEGAL.md").is_file(), "LEGAL.md is missing");
 }
+
+#[test]
+fn no_crate_of_the_workspace_is_published() {
+    let crates = workspace_root().join("crates");
+    let mut manifests = 0;
+    for entry in fs::read_dir(&crates).unwrap().flatten() {
+        let Ok(manifest) = fs::read_to_string(entry.path().join("Cargo.toml")) else {
+            continue;
+        };
+        manifests += 1;
+        assert!(
+            manifest
+                .lines()
+                .any(|line| line.trim() == "publish = false"),
+            "{} can be published to a registry",
+            entry.path().display()
+        );
+    }
+    assert!(manifests >= 7, "the workspace crates were not found");
+}
