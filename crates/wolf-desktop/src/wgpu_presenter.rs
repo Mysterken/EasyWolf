@@ -348,7 +348,8 @@ impl DisplayPass {
     }
 }
 
-/// Presents the engine's frame through `wgpu`: Vulkan, Metal or DirectX 12.
+/// Presents the engine's frame through `wgpu`: Vulkan, Metal or DirectX 12,
+/// else OpenGL.
 pub struct WgpuPresenter {
     // Field order is drop order: the surface goes before the window it draws to.
     surface: wgpu::Surface<'static>,
@@ -361,10 +362,25 @@ pub struct WgpuPresenter {
 }
 
 impl WgpuPresenter {
-    /// Sets up the GPU for `window`, with a frame texture of `frame_size`.
+    /// Sets up the GPU for `window`, with a frame texture of `frame_size`:
+    /// Vulkan, Metal or DirectX 12 first, OpenGL only when none of them
+    /// gives an adapter. Asking for every backend at once makes the system's
+    /// OpenGL drivers probe, and print, even where Vulkan then draws.
     pub fn new(window: Arc<Window>, frame_size: (u32, u32)) -> Result<Self, WgpuInitError> {
+        Self::with_backends(window.clone(), frame_size, wgpu::Backends::PRIMARY).or_else(
+            |primary| {
+                Self::with_backends(window, frame_size, wgpu::Backends::GL).map_err(|_| primary)
+            },
+        )
+    }
+
+    fn with_backends(
+        window: Arc<Window>,
+        frame_size: (u32, u32),
+        backends: wgpu::Backends,
+    ) -> Result<Self, WgpuInitError> {
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::all(),
+            backends,
             ..Default::default()
         });
         let surface = instance
