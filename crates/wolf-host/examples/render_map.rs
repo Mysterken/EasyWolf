@@ -48,17 +48,14 @@ use wolf_render::{Camera2D, Color, FrameBuffer, Rect, Texture, render_panorama};
 
 const TARGETS_DIR: &str = ".targets";
 /// Target aliases and the `.targets/` folder each names.
-const TARGETS: [(&str, &str); 13] = [
+const TARGETS: [(&str, &str); 10] = [
     ("sample", "wolf_game_v3691_en"),
     ("v3691", "wolf_game_v3691_en"),
-    ("mf", "mad_father"),
-    ("madfather", "mad_father"),
-    ("v200", "mad_father"),
+    ("v200", "v200"),
     ("v3", "wolf_game_v3733_ja"),
     ("v3733", "wolf_game_v3733_ja"),
     ("v3735", "wolf_game_v3735_ja"),
-    ("mayoroba", "mayoroba"),
-    ("v300_utf8", "mayoroba"),
+    ("v300_utf8", "v300_utf8"),
     ("v2", "wolf_game_v3691_en"),
     ("v224", "wolf_game_v224z_en"),
     ("v224z", "wolf_game_v224z_en"),
@@ -203,8 +200,8 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Options, String> {
         (Some(_), _) => None,
         (None, Some(alias)) => Some(alias),
         (None, None) => Some(
-            if target_dir("mf")?.join("Data").is_dir() {
-                "mf"
+            if target_dir("v200")?.join("Data").is_dir() {
+                "v200"
             } else {
                 "sample"
             }
@@ -356,7 +353,7 @@ impl TitleInfo {
 /// The captured title screen of the v2 game or of a `タイトル` map, when the
 /// target folder holds one.
 fn title_capture(options: &Options, stem: &str) -> Option<PathBuf> {
-    let is_v200 = matches!(options.target.as_deref(), Some("mf" | "madfather" | "v200"));
+    let is_v200 = matches!(options.target.as_deref(), Some("v200"));
     if !is_v200 && stem != "タイトル" {
         return None;
     }

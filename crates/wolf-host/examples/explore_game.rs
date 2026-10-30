@@ -45,17 +45,14 @@ use wolf_render::FrameBuffer;
 
 const TARGETS_DIR: &str = ".targets";
 /// Target aliases and the `.targets/` folder each names.
-const TARGETS: [(&str, &str); 13] = [
+const TARGETS: [(&str, &str); 10] = [
     ("sample", "wolf_game_v3691_en"),
     ("v3691", "wolf_game_v3691_en"),
-    ("mf", "mad_father"),
-    ("madfather", "mad_father"),
-    ("v200", "mad_father"),
+    ("v200", "v200"),
     ("v3", "wolf_game_v3733_ja"),
     ("v3733", "wolf_game_v3733_ja"),
     ("v3735", "wolf_game_v3735_ja"),
-    ("mayoroba", "mayoroba"),
-    ("v300_utf8", "mayoroba"),
+    ("v300_utf8", "v300_utf8"),
     ("v2", "wolf_game_v3691_en"),
     ("v224", "wolf_game_v224z_en"),
     ("v224z", "wolf_game_v224z_en"),
@@ -237,8 +234,8 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         (Some(_), _) => None,
         (None, Some(alias)) => Some(alias),
         (None, None) => Some(
-            if target_dir("mf")?.join("Data").is_dir() {
-                "mf"
+            if target_dir("v200")?.join("Data").is_dir() {
+                "v200"
             } else {
                 "sample"
             }

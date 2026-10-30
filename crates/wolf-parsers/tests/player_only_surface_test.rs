@@ -314,6 +314,85 @@ fn the_sources_cite_no_executable_addresses() {
     );
 }
 
+/// A name with its letters and digits only, in lower case: `"Some Game"`,
+/// `some_game` and a title broken over two comment lines compare equal.
+fn letters_and_digits(text: &str) -> String {
+    text.chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+/// The titles of the games kept in `.targets/` (its folders, those of
+/// `woditor_games/` and `owner_saves/`), taken from the folder names so that
+/// no title is written in the repository. Folders named by format or role
+/// are not titles; neither are names too short to tell from other words, or
+/// plain English words.
+fn local_game_titles(root: &Path) -> Vec<String> {
+    let targets = root.join(".targets");
+    let mut titles = Vec::new();
+    for dir in [
+        targets.clone(),
+        targets.join("woditor_games"),
+        targets.join("owner_saves"),
+    ] {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if !entry.path().is_dir() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let role = name.starts_with("wolf_game")
+                || name.starts_with('v') && name[1..].starts_with(|c: char| c.is_ascii_digit())
+                || matches!(
+                    name.as_str(),
+                    "sample"
+                        | "atlas_check"
+                        | "owner_saves"
+                        | "woditor_games"
+                        | "pre_rename_backup"
+                );
+            let title = letters_and_digits(&name);
+            let word = matches!(title.as_str(), "siblings" | "pedestal");
+            if !role && !word && title.len() >= 6 && !titles.contains(&title) {
+                titles.push(title);
+            }
+        }
+    }
+    titles
+}
+
+/// Reference games are named by format (`v200`, `v300_utf8`), never by title:
+/// the repository says what the player reads, not which games it was tried on.
+/// Runs only where the games are kept (`.targets/`), as the titles come from
+/// there.
+#[test]
+fn the_sources_name_no_game_title() {
+    let root = workspace_root();
+    let titles = local_game_titles(&root);
+    let Some(files) = tracked_files(&root, &[]) else {
+        return;
+    };
+    let mut offenders = Vec::new();
+    for path in files {
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let text = letters_and_digits(&text);
+        for title in &titles {
+            if text.contains(title.as_str()) {
+                offenders.push(format!("{}: {title}", path.display()));
+            }
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "game titles in the sources: {offenders:?}"
+    );
+}
+
 #[test]
 fn the_address_scan_tells_addresses_from_values() {
     assert_eq!(

@@ -14,13 +14,13 @@
 #   v224      wolf_game_v224z_en   English v2.24Z Classic Sample Game
 #   v3        wolf_game_v3733_ja   Japanese v3.733 Sample Game (the save-state goldens' build)
 #   v3735     wolf_game_v3735_ja   Japanese v3.735 Sample Game, kept to diff against v3.733
-#   mf        mad_father           a v2.x Wolf game (v2.0x)
-#   mayoroba  mayoroba             a Wolf game (3.x, UTF-8)
+#   v200      v200                 a v2.0x game packed in .wolf archives
+#   v300_utf8 v300_utf8            a 3.x game in UTF-8
 target-sample := ".targets/wolf_game_v3691_en/Data"
-target-mf     := ".targets/mad_father/Data"
+target-v200   := ".targets/v200/Data"
 target-v3     := ".targets/wolf_game_v3733_ja/Data"
 target-v3735  := ".targets/wolf_game_v3735_ja/Data"
-target-mayo   := ".targets/mayoroba/Data"
+target-utf8   := ".targets/v300_utf8/Data"
 
 # Default game for desktop and web: EASYWOLF_DATA_DIR, else the Sample Game when present.
 game := env_var_or_default("EASYWOLF_DATA_DIR", if path_exists(target-sample) == "true" { target-sample } else { "" })
@@ -35,11 +35,11 @@ default:
     @printf 'EASYWolf recipes. Details: just help <recipe>\n\n'
     @{{self}} --list --unsorted --list-heading ''
 
-# Resolves a reference game alias (sample, sample3, v2, v3, v3735, mf, madfather, mayoroba) to its
+# Resolves a reference game alias (sample, sample3, v2, v3, v3735, v200, v300_utf8) to its
 # Data folder; anything else is taken as a path, and nothing as the default game.
 [private]
 _data TARGET="":
-    @echo {{ if TARGET == "" { game } else if TARGET == "mf" { target-mf } else if TARGET == "madfather" { target-mf } else if TARGET == "v3" { target-v3 } else if TARGET == "v3735" { target-v3735 } else if TARGET == "sample3" { target-v3 } else if TARGET == "sample" { target-sample } else if TARGET == "mayoroba" { target-mayo } else if TARGET == "v2" { target-sample } else { TARGET } }}
+    @echo {{ if TARGET == "" { game } else if TARGET == "v200" { target-v200 } else if TARGET == "v3" { target-v3 } else if TARGET == "v3735" { target-v3735 } else if TARGET == "sample3" { target-v3 } else if TARGET == "sample" { target-sample } else if TARGET == "v300_utf8" { target-utf8 } else if TARGET == "v2" { target-sample } else { TARGET } }}
 
 # --- checks -------------------------------------------------------------------------------------
 
@@ -98,7 +98,7 @@ wasm-check:
 
 # --- desktop ------------------------------------------------------------------------------------
 
-# TARGET: a reference game (sample, mf, v3, v3735, mayoroba) or a Data folder; default: the Sample Game.
+# TARGET: a reference game (sample, v200, v3, v3735, v300_utf8) or a Data folder; default: the Sample Game.
 [group('desktop')]
 [doc('Play a game in the desktop window (release build)')]
 desktop TARGET="":
@@ -115,32 +115,32 @@ desktop-dev TARGET="":
 sample: (desktop "sample")
 
 [group('desktop')]
-[doc('Play a v2.x Wolf game')]
-mf: (desktop "mf")
+[doc('Play the v2.0x game')]
+v200: (desktop "v200")
 
 [group('desktop')]
 [doc('Play the v3.733 Sample Game')]
 v3: (desktop "v3")
 
 [group('desktop')]
-[doc('Play a Wolf game')]
-mayoroba: (desktop "mayoroba")
+[doc('Play the UTF-8 3.x game')]
+v300_utf8: (desktop "v300_utf8")
 
 [group('desktop')]
 [doc('Play the Sample Game (debug build)')]
 dev-sample: (desktop-dev "sample")
 
 [group('desktop')]
-[doc('Play a v2.x Wolf game (debug build)')]
-dev-mf: (desktop-dev "mf")
+[doc('Play the v2.0x game (debug build)')]
+dev-v200: (desktop-dev "v200")
 
 [group('desktop')]
 [doc('Play the v3.733 Sample Game (debug build)')]
 dev-v3: (desktop-dev "v3")
 
 [group('desktop')]
-[doc('Play a Wolf game (debug build)')]
-dev-mayoroba: (desktop-dev "mayoroba")
+[doc('Play the UTF-8 3.x game (debug build)')]
+dev-v300_utf8: (desktop-dev "v300_utf8")
 
 [group('desktop')]
 [doc('Build the workspace (debug)')]
@@ -205,26 +205,26 @@ web-stream PORT="8080" TARGET="":
 web-sample PORT="8080": (web-serve PORT "sample")
 
 [group('web')]
-[doc('Serve a v2.x Wolf game in the browser')]
-web-mf PORT="8080": (web-serve PORT "mf")
+[doc('Serve the v2.0x game in the browser')]
+web-v200 PORT="8080": (web-serve PORT "v200")
 
 [group('web')]
 [doc('Serve the v3.733 Sample Game in the browser')]
 web-v3 PORT="8080": (web-serve PORT "v3")
 
 [group('web')]
-[doc('Serve a Wolf game in the browser')]
-web-mayoroba PORT="8080": (web-serve PORT "mayoroba")
+[doc('Serve the UTF-8 3.x game in the browser')]
+web-v300_utf8 PORT="8080": (web-serve PORT "v300_utf8")
 
 # --- packaging ----------------------------------------------------------------------------------
 
-# TARGET: sample, mf, v3, mayoroba. EXTRA goes to tools/package_apk.py.
+# TARGET: sample, v200, v3, v300_utf8. EXTRA goes to tools/package_apk.py.
 [group('package')]
 [doc('Package a game as a standalone Android APK')]
 apk TARGET="sample" OUT="dist/android" *EXTRA:
     python3 tools/package_apk.py --target {{TARGET}} --out-dir {{OUT}} {{EXTRA}}
 
-# TARGET: sample, mf, v3, mayoroba.
+# TARGET: sample, v200, v3, v300_utf8.
 [group('package')]
 [doc('Package a game as a standalone desktop release')]
 package TARGET="sample" OUT="dist":
@@ -243,33 +243,33 @@ alias audit-text := audit
 
 # Headless walkthrough, scene invariants and visual goldens.
 [group('audit')]
-[doc('Audit a v2.x Wolf game')]
-audit-mad-father:
+[doc('Audit the v2.0x game')]
+audit-v200:
     cargo run -p wolf-host --example audit_v200
 
 [group('audit')]
 [doc('Run every audit and explore every reference game')]
-audit-all: audit audit-mad-father explore-all
+audit-all: audit audit-v200 explore-all
 
 # Opcode coverage, variable / flag / database bounds, asset existence, call targets, branch balance.
-# TARGET: sample, mf, v3, v3735, mayoroba.
+# TARGET: sample, v200, v3, v3735, v300_utf8.
 [group('audit')]
 [doc("Lint a game's event code and assets statically")]
-audit-static TARGET="mf":
+audit-static TARGET="v200":
     cargo run -p wolf-host --example audit_game_static -- --target {{TARGET}}
 
 # Loads each map and runs it a few ticks: no panics, missing assets or runaway event loops.
-# TARGET: sample, mf, v3, v3735, mayoroba.
+# TARGET: sample, v200, v3, v3735, v300_utf8.
 [group('audit')]
 [doc('Run every map of a game headlessly')]
-sweep-maps TARGET="mf":
+sweep-maps TARGET="v200":
     cargo run -p wolf-host --example sweep_maps -- --target {{TARGET}}
 
-# TARGET: sample, mf, v3, v3735, mayoroba. MAPS: most maps to visit. TICKS: most ticks.
+# TARGET: sample, v200, v3, v3735, v300_utf8. MAPS: most maps to visit. TICKS: most ticks.
 # EXTRA: more flags, for example --exits-first.
 [group('audit')]
 [doc('Explore a game headlessly with the bot')]
-explore TARGET="mf" MAPS="5" TICKS="3000" *EXTRA:
+explore TARGET="v200" MAPS="5" TICKS="3000" *EXTRA:
     cargo run -p wolf-host --example explore_game -- --target {{TARGET}} --max-maps {{MAPS}} --max-ticks {{TICKS}} {{EXTRA}}
 
 [group('audit')]
@@ -282,37 +282,37 @@ explore-v3735:
 [doc('Explore every reference game')]
 explore-all:
     cargo run -p wolf-host --example explore_game -- --target sample --max-maps 3 --max-ticks 1000
-    cargo run -p wolf-host --example explore_game -- --target mf --max-maps 3 --max-ticks 1000 --prologue skip
+    cargo run -p wolf-host --example explore_game -- --target v200 --max-maps 3 --max-ticks 1000 --prologue skip
     cargo run -p wolf-host --example explore_game -- --target v3 --max-maps 3 --max-ticks 1000
     cargo run -p wolf-host --example explore_game -- --target v3735 --max-maps 3 --max-ticks 1000
-    cargo run -p wolf-host --example explore_game -- --target mayoroba --max-maps 3 --max-ticks 1000
+    cargo run -p wolf-host --example explore_game -- --target v300_utf8 --max-maps 3 --max-ticks 1000
 
-# Random walks, random answers and mashed keys. TARGET: sample, mf, v3, v3735, mayoroba.
+# Random walks, random answers and mashed keys. TARGET: sample, v200, v3, v3735, v300_utf8.
 # TICKS: most ticks. EXTRA: more flags, for example --seed 7 --log-errors.
 [group('audit')]
 [doc('Fuzz a game headlessly with the bot')]
-fuzz TARGET="mf" TICKS="5000" *EXTRA:
+fuzz TARGET="v200" TICKS="5000" *EXTRA:
     cargo run -p wolf-host --example explore_game -- --target {{TARGET}} --fuzz --max-ticks {{TICKS}} {{EXTRA}}
 
-# No panics and bounded call depth. TARGET: sample, mf, v3, v3735, mayoroba.
+# No panics and bounded call depth. TARGET: sample, v200, v3, v3735, v300_utf8.
 [group('audit')]
 [doc('Fuzz every common event with boundary arguments')]
-fuzz-ce TARGET="mf":
+fuzz-ce TARGET="v200":
     cargo run -p wolf-host --example fuzz_common_events -- --target {{TARGET}}
 
 # --- parity -------------------------------------------------------------------------------------
 
-# For comparison with the editor. TARGET: sample, mf, v3, mayoroba. MAP: an id or a name.
+# For comparison with the editor. TARGET: sample, v200, v3, v300_utf8. MAP: an id or a name.
 [group('parity')]
 [doc('Render one map to a stitched PNG')]
-render-map TARGET="mf" MAP="3" *EXTRA:
+render-map TARGET="v200" MAP="3" *EXTRA:
     cargo run -p wolf-host --example render_map -- --target {{TARGET}} {{MAP}} {{EXTRA}}
 
 # Also writes each map's passes as transparent layers for the atlas's layer viewer
-# (renders/maps/layers/<map>/), then refreshes the atlas. TARGET: sample, mf, v3, mayoroba.
+# (renders/maps/layers/<map>/), then refreshes the atlas. TARGET: sample, v200, v3, v300_utf8.
 [group('parity')]
 [doc('Render every map of a game, with layers')]
-render-all-maps TARGET="mf" *EXTRA:
+render-all-maps TARGET="v200" *EXTRA:
     cargo run -p wolf-host --example render_map -- --target {{TARGET}} --all --split {{EXTRA}}
     python3 tools/generate_parity_manifest.py
 
@@ -343,32 +343,32 @@ golden-all *EXTRA:
 golden-saves TARGET *EXTRA:
     cargo run -p wolf-host --example golden_compare -- --save-goldens {{TARGET}} --json .targets/golden_latest.json {{EXTRA}}; status=$?; python3 tools/generate_parity_manifest.py; exit $status
 
-# The scripts sample_load, v3_load, mayoroba_load and mayoroba_load_z: Game.exe and the engine load
-# <game>/load_seed/Save; goldens in <game>/goldens_load, renders in renders_load (mayoroba_load_z has
+# The scripts sample_load, v3_load, v300_utf8_load and v300_utf8_load_z: Game.exe and the engine load
+# <game>/load_seed/Save; goldens in <game>/goldens_load, renders in renders_load (v300_utf8_load_z has
 # its own goldens_load_z/ and renders_load_z/). A script without goldens is skipped. Not part of
 # golden-all or the parity atlas. EXTRA: the golden-all options, for example --masks, --tick-slack N.
 [group('parity')]
 [doc('Score the replays that start from a loaded save')]
 golden-load *EXTRA:
-    cargo run -p wolf-host --example golden_compare -- --target sample_load --target v3_load --target mayoroba_load --target mayoroba_load_z --json .targets/golden_load_latest.json {{EXTRA}}
+    cargo run -p wolf-host --example golden_compare -- --target sample_load --target v3_load --target v300_utf8_load --target v300_utf8_load_z --json .targets/golden_load_latest.json {{EXTRA}}
 
-# The scripts sample_load_eng, v3_load_eng and mayoroba_load_eng, from the seeds `just write-seed`
+# The scripts sample_load_eng, v3_load_eng and v300_utf8_load_eng, from the seeds `just write-seed`
 # made in seeds_engine/; no goldens needed. Per checkpoint: the engine frame's tick, mean level and
 # hash, the frames in renders_load_eng/, and the oracle against the seed. EXTRA: for example
 # --goldens DIR to score the frames against another folder's goldens.
 [group('parity')]
 [doc('Replay the engine-written seeds (engine only)')]
 golden-load-eng *EXTRA:
-    cargo run -q -p wolf-host --example golden_compare -- --engine-only --target sample_load_eng --target v3_load_eng --target mayoroba_load_eng {{EXTRA}}
+    cargo run -q -p wolf-host --example golden_compare -- --engine-only --target sample_load_eng --target v3_load_eng --target v300_utf8_load_eng {{EXTRA}}
 
-# The scripts sample_load_xfer, v3_load_xfer and mayoroba_load_xfer, from the seeds
+# The scripts sample_load_xfer, v3_load_xfer and v300_utf8_load_xfer, from the seeds
 # `just write-seed ... --map ID,X,Y` made in seeds_xfer/ (the load lands on another map than the
 # source save's). Reports as golden-load-eng does, frames in renders_load_xfer/. EXTRA as
 # golden-load-eng.
 [group('parity')]
 [doc('Replay the seeds saved after a map transfer (engine only)')]
 golden-load-xfer *EXTRA:
-    cargo run -q -p wolf-host --example golden_compare -- --engine-only --target sample_load_xfer --target v3_load_xfer --target mayoroba_load_xfer {{EXTRA}}
+    cargo run -q -p wolf-host --example golden_compare -- --engine-only --target sample_load_xfer --target v3_load_xfer --target v300_utf8_load_xfer {{EXTRA}}
 
 [group('parity')]
 [doc('Crop a window screenshot to the game resolution')]

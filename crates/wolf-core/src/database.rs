@@ -306,8 +306,8 @@ impl Databases {
     /// type: Game.exe shows an error.
     ///
     /// The special index `-3` reads a name, as a string: a field of `-3` the
-    /// data row's name and a data of `-3` the type's name (Mad
-    /// Father CE 5 and CE 21 read an item name with `[1, 1600000, -3, ..]`).
+    /// data row's name and a data of `-3` the type's name (the v2 game's
+    /// CE 5 and CE 21 read an item name with `[1, 1600000, -3, ..]`).
     /// A name given for the part wins over the index, as it does for a cell.
     /// The field name read of `-2` is not decoded: the spec's form names no
     /// field to read.
@@ -674,7 +674,7 @@ mod tests {
             field_name: None,
             field_index: field,
         };
-        // Field -3: the data row's name (a v2.x Wolf game CE 5: `[1, V, -3, ..]`).
+        // Field -3: the data row's name (the v2 game's CE 5: `[1, V, -3, ..]`).
         assert_eq!(
             dbs.get(DbKind::Variable, &items(1, -3)),
             Some(DbCell::Str("Herb".to_owned()))

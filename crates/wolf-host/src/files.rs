@@ -724,10 +724,10 @@ mod tests {
         assert_eq!(files.read("Broken/anything.ogg"), None);
     }
 
-    /// The UTF-8 3.x game ships `Data/SE.wolf` (`.targets/mayoroba`, not checked in).
+    /// The UTF-8 3.x game ships `Data/SE.wolf` (`.targets/v300_utf8`, not checked in).
     fn v300_utf8_se() -> Option<Vec<u8>> {
         let path =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.targets/mayoroba/Data/SE.wolf");
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.targets/v300_utf8/Data/SE.wolf");
         let bytes = std::fs::read(&path).ok();
         if bytes.is_none() {
             eprintln!("skipped: {} not found", path.display());

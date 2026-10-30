@@ -17,7 +17,7 @@ fn data_dir() -> Option<PathBuf> {
 
 /// A local game that ships `Data/SE.wolf` (`.targets`, not checked in).
 fn archive_dir() -> Option<PathBuf> {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/mayoroba/Data");
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/v300_utf8/Data");
     if dir.is_dir() {
         Some(dir)
     } else {

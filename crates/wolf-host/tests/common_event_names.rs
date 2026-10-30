@@ -20,7 +20,7 @@ fn host_of(data: &str) -> Option<EngineHost> {
 
 #[test]
 fn v300_utf8_draws_the_slot_list_with_its_own_event_not_the_template() {
-    let Some(host) = host_of("mayoroba/Data") else {
+    let Some(host) = host_of("v300_utf8/Data") else {
         return;
     };
     let events = &host.events.world.common_events;

@@ -2511,11 +2511,11 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// The v2 game (`.targets/mad_father`, WOLF v2.08, not checked in) booted
+    /// The v2 game (`.targets/v200`, WOLF v2.08, not checked in) booted
     /// headless to its title screen; `None` without the game.
     fn v200_title() -> Option<EngineHost> {
-        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.targets/mad_father/Data");
+        let dir =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/v200/Data");
         if !dir.is_dir() {
             eprintln!("skipped: {} not found", dir.display());
             return None;
@@ -2559,13 +2559,13 @@ mod tests {
         assert_eq!(host.skipped, []);
     }
 
-    /// The UTF-8 3.x game (`.targets/mayoroba`, UTF-8 3.x format, not checked in)
+    /// The UTF-8 3.x game (`.targets/v300_utf8`, UTF-8 3.x format, not checked in)
     /// booted headless: Map 0 loads, 60 ticks run, and its title screen has
     /// put pictures up. Skipped when absent.
     #[test]
     fn v300_utf8_boots_to_its_title_screen() {
         let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.targets/mayoroba/Data");
+            .join("../../.targets/v300_utf8/Data");
         if !dir.is_dir() {
             eprintln!("skipped: {} not found", dir.display());
             return;

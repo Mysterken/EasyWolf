@@ -12,7 +12,7 @@
 //!     [--force]
 //! ```
 //!
-//! `TARGET` is a reference game (`sample`, `mf`, `v3`, `v300_utf8`), a folder of `.targets/`, or the
+//! `TARGET` is a reference game (`sample`, `v200`, `v3`, `v300_utf8`), a folder of `.targets/`, or the
 //! folder of a game (its `Data` folder, `Save/System.sav` and `save_goldens/` are then looked for
 //! inside it). The checkpoints are `<MapStem>_static` (the free tile nearest the map's centre,
 //! facing down), `<MapStem>_<Event>_talk1` (the tile in front of the first event, in the order of
@@ -32,7 +32,7 @@
 //!   margins and voids of a picture-drawn map keep a passable collision. A map without events is
 //!   scanned from its centre.
 //! - A game whose load flow ends in an event that transfers the hero to the coordinates held in
-//!   variables (a Wolf game's map 190 autorun, command 130 with V162 as the map and V163, V164 as the
+//!   variables (the UTF-8 3.x game's map 190 autorun, command 130 with V162 as the map and V163, V164 as the
 //!   tile) is given those variables: `--transfer-vars MAP,X,Y` names them (variable numbers), and
 //!   `LOAD_TRANSFER_VARS` has the reference games'. Each checkpoint sets them to its own map and
 //!   tile before it is saved, or Game.exe's load would send the hero to wherever they were left.
@@ -41,12 +41,12 @@
 //! - The system variables of the system block (message window, key repeat) are not written: they
 //!   are the engine's own after the game's common events ran, as in a game played to the map, and a
 //!   fixed set would be one game's.
-//! - A game whose new game plays a long cutscene with no prompt to skip (a Wolf game's 40-second train
+//! - A game whose new game plays a long cutscene with no prompt to skip (the UTF-8 3.x game's 40-second train
 //!   intro) is booted from a seed save instead: `--seed-save FILE` names a slot saved after the
 //!   intro, else `<game>/load_seed/Save/SaveData01.sav`, else `<game>/Save/SaveData01.sav` is used
 //!   when present. Each checkpoint loads it with command 220, waits for the game's own load flow
-//!   to end (a Wolf game's flow takes the hero on to the map held in V162), and transfers the hero
-//!   from there. A map whose autorun plays the opening again on a transfer into it (a Wolf game's map
+//!   to end (the UTF-8 3.x game's flow takes the hero on to the map held in V162), and transfers the hero
+//!   from there. A map whose autorun plays the opening again on a transfer into it (the UTF-8 3.x game's map
 //!   190, whose events' self variables the seed holds only while it is the loaded map) is skipped
 //!   by the run, as any map whose events do not end.
 //! - A map whose events do not end after the transfer (an autorun loop), or leave the hero
@@ -84,15 +84,15 @@ const TARGETS_DIR: &str = ".targets";
 /// Reference games: the alias and the `.targets/` folder (those of `golden_compare`).
 const TARGETS: [(&str, &str); 5] = [
     ("sample", "wolf_game"),
-    ("mf", "mad_father"),
+    ("v200", "v200"),
     ("v3", "wolf_game_v3"),
-    ("mayoroba", "mayoroba"),
+    ("v300_utf8", "v300_utf8"),
     ("v3735", "wolf_game_v3735_ja"),
 ];
 /// The variable numbers `[map, x, y]` of the transfer a game's load flow ends in, by game folder:
-/// a Wolf game's map 190 autorun is `130 [-1, V163, V164, V162, 1]`, the hero to the map V162 at the
+/// The UTF-8 3.x game's map 190 autorun is `130 [-1, V163, V164, V162, 1]`, the hero to the map V162 at the
 /// tile (V163, V164).
-const LOAD_TRANSFER_VARS: [(&str, TransferVars); 1] = [("mayoroba", [162, 163, 164])];
+const LOAD_TRANSFER_VARS: [(&str, TransferVars); 1] = [("v300_utf8", [162, 163, 164])];
 const SAVE_GOLDENS_DIR: &str = "save_goldens";
 /// The slot every checkpoint is saved to, and the one the capture loads.
 const SLOT: i32 = 1;
@@ -798,7 +798,7 @@ fn synthesize(
         for _ in 0..LOAD_TICKS {
             host.step();
         }
-        // The game's own load flow (a Wolf game's map 190 autorun) ends before the checkpoint's
+        // The game's own load flow (the UTF-8 3.x game's map 190 autorun) ends before the checkpoint's
         // transfer starts.
         let mut ticks = 0;
         while host.events.interpreter.is_running()
@@ -825,7 +825,7 @@ fn synthesize(
     };
     host.input = InputSnapshot::default();
     let target = i32::try_from(map_id).map_err(|_| Fault::Failed(format!("map ID {map_id}")))?;
-    // The load flow's own transfer (a Wolf game's autorun) reads these variables, so they name the
+    // The load flow's own transfer (the UTF-8 3.x game's autorun) reads these variables, so they name the
     // checkpoint before the transfer runs, and again before the save.
     let set_transfer_vars = |host: &mut EngineHost| {
         if let Some(vars) = transfer_vars {
@@ -1292,7 +1292,7 @@ mod tests {
 
         let o = parse_args(&args(&[
             "--dry-run",
-            "mf",
+            "v200",
             "--data",
             "d",
             "--out-dir",
@@ -1306,7 +1306,7 @@ mod tests {
             "--force",
         ]))
         .unwrap();
-        assert_eq!(o.target, "mf");
+        assert_eq!(o.target, "v200");
         assert_eq!(o.data, Some(PathBuf::from("d")));
         assert_eq!(o.out_dir, Some(PathBuf::from("o")));
         assert_eq!(o.types, [Kind::Static, Kind::Step]);
@@ -1319,16 +1319,16 @@ mod tests {
         let o = parse_args(&args(&["sample"])).unwrap();
         assert_eq!(o.transfer_vars, None);
         assert_eq!(
-            transfer_vars(&o, Path::new("t/mayoroba")),
+            transfer_vars(&o, Path::new("t/v300_utf8")),
             Some([162, 163, 164])
         );
-        assert_eq!(transfer_vars(&o, Path::new("t/mad_father")), None);
+        assert_eq!(transfer_vars(&o, Path::new("t/v200")), None);
 
-        let o = parse_args(&args(&["mf", "--transfer-vars", "10, 11,12"])).unwrap();
+        let o = parse_args(&args(&["v200", "--transfer-vars", "10, 11,12"])).unwrap();
         assert_eq!(o.transfer_vars, Some([10, 11, 12]));
         // The option wins over the game's default.
         assert_eq!(
-            transfer_vars(&o, Path::new("t/mayoroba")),
+            transfer_vars(&o, Path::new("t/v300_utf8")),
             Some([10, 11, 12])
         );
     }

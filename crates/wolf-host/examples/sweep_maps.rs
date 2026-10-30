@@ -6,7 +6,7 @@
 //! autotiles and panorama all run, whatever the game's progress.
 //!
 //! ```text
-//! cargo run -p wolf-host --example sweep_maps -- [--target sample|mf|v3|v3735|mayoroba|v224|...]
+//! cargo run -p wolf-host --example sweep_maps -- [--target sample|v200|v3|v3735|v300_utf8|v224|...]
 //!     [--data-dir DIR] [--max-maps N] [--ticks N] [--continue-on-error] [--json FILE]
 //! ```
 //!
@@ -39,7 +39,7 @@ use verify_support::{
     write_json,
 };
 
-const USAGE: &str = "usage: sweep_maps [--target sample|mf|v3|v3735|mayoroba|v224|...] \
+const USAGE: &str = "usage: sweep_maps [--target sample|v200|v3|v3735|v300_utf8|v224|...] \
                      [--data-dir DIR] [--max-maps N] [--ticks N] [--continue-on-error] [--json FILE]";
 
 /// Ticks a map runs unless `--ticks` says otherwise: one second of game time.
@@ -344,7 +344,7 @@ fn main() -> ExitCode {
             let mut loaded = AssetLoader::load_from(Some(files.clone()));
             // A sweep checks maps, not typography: without the game's font
             // families no font file is parsed (a new engine takes 1.4 s for
-            // a v2.x Wolf game's 14 MB face, 6 ms without it) and text draws in the
+            // the v2 game's 14 MB face, 6 ms without it) and text draws in the
             // built-in bitmap font.
             loaded.fonts.names = Default::default();
             loaded

@@ -65,7 +65,7 @@ fn erased_events(host: &EngineHost) -> [bool; 2] {
 /// [`PLAYED_TICKS`] and returns whether the shelf object was ever shown and which of events 0 and 3
 /// ended erased (they must already be on arrival). `None` without the game.
 fn play(seed: Option<u32>) -> Option<(bool, [bool; 2])> {
-    let root = targets().join("mayoroba");
+    let root = targets().join("v300_utf8");
     let (data, save_dir) = (root.join("Data"), root.join("seeds_xfer/Save"));
     if !data.is_dir() || !save_dir.is_dir() {
         eprintln!(

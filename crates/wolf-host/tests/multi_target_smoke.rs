@@ -15,9 +15,9 @@ const SMOKE_TICKS: u32 = 30;
 /// Alias and `Data` folder (relative to `.targets/`) of each reference game.
 const TARGETS: [(&str, &str); 4] = [
     ("sample", "wolf_game/Data"),
-    ("mf", "mad_father/Data"),
+    ("v200", "v200/Data"),
     ("v3", "wolf_game_v3/Data"),
-    ("mayoroba", "mayoroba/Data"),
+    ("v300_utf8", "v300_utf8/Data"),
 ];
 
 fn smoke(alias: &str, data: &str) {

@@ -24,7 +24,7 @@ fn target_file(path: &str) -> Option<Vec<u8>> {
 /// The save the UTF-8 3.x game load script starts from: map 190, made after a minute of play.
 fn v300_utf8_seed() -> Option<SaveData> {
     SaveData::from_bytes(
-        &target_file("mayoroba/load_seed/Save/SaveData01.sav")?,
+        &target_file("v300_utf8/load_seed/Save/SaveData01.sav")?,
         WolfEncoding::Utf8,
     )
 }
@@ -73,7 +73,7 @@ fn a_table_entry_is_a_map_id_and_a_record_an_event_id() {
     // own self variable 0 (`1100000`): the table's value for that record is 1.
     let (Some(save), Some(map)) = (
         v300_utf8_seed(),
-        target_file("mayoroba/Data/MapData/Map151.mps"),
+        target_file("v300_utf8/Data/MapData/Map151.mps"),
     ) else {
         return;
     };
@@ -102,7 +102,7 @@ fn the_play_time_of_a_save_is_its_seconds_word() {
     // seconds into hours and minutes).
     for (file, encoding, seconds) in [
         (
-            "mayoroba/load_seed/Save/SaveData01.sav",
+            "v300_utf8/load_seed/Save/SaveData01.sav",
             WolfEncoding::Utf8,
             79,
         ),
@@ -131,7 +131,7 @@ fn the_play_time_of_a_save_is_its_seconds_word() {
 
 #[test]
 fn a_slot_reads_the_play_time_of_its_save() {
-    let Some(bytes) = target_file("mayoroba/load_seed/Save/SaveData01.sav") else {
+    let Some(bytes) = target_file("v300_utf8/load_seed/Save/SaveData01.sav") else {
         return;
     };
     let files = MemorySaves::new();

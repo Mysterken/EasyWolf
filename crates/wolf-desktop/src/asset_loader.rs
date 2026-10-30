@@ -451,10 +451,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The v2 game (`.targets/mad_father`, not checked in) ships `Data.wolf`
+    /// The v2 game (`.targets/v200`, not checked in) ships `Data.wolf`
     /// beside a loose `Data` folder. Skipped when absent.
     fn v200_dir() -> Option<PathBuf> {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/mad_father");
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/v200");
         if !dir.join("Data.wolf").is_file() {
             eprintln!("skipped: {} not found", dir.display());
             return None;
@@ -517,8 +517,8 @@ mod tests {
     #[cfg(unix)]
     fn archive_pair() -> Option<(PathBuf, PathBuf)> {
         let targets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets");
-        let data = targets.join("mad_father/Data.wolf");
-        let sound = targets.join("mayoroba/Data/SE.wolf");
+        let data = targets.join("v200/Data.wolf");
+        let sound = targets.join("v300_utf8/Data/SE.wolf");
         if data.is_file() && sound.is_file() {
             return Some((data, sound));
         }
@@ -588,11 +588,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The UTF-8 3.x game keeps its sound effects in `Data/SE.wolf` (`.targets/mayoroba`,
+    /// The UTF-8 3.x game keeps its sound effects in `Data/SE.wolf` (`.targets/v300_utf8`,
     /// not checked in). Skipped when absent.
     #[test]
     fn v300_utf8_vfs_reads_archive_audio() {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/mayoroba/Data");
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/v300_utf8/Data");
         if !dir.is_dir() {
             eprintln!("skipped: {} not found", dir.display());
             return;

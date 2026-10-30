@@ -4,7 +4,7 @@
 //! for the same script.
 //!
 //! ```text
-//! cargo run -p wolf-host --example golden_compare -- [--target sample|mf|v3|v300_utf8]...
+//! cargo run -p wolf-host --example golden_compare -- [--target sample|v200|v3|v300_utf8]...
 //!     [--script FILE] [--goldens DIR] [--print-plan] [--tick-sweep NAME:FIRST:LAST]
 //!     [--shift-clusters NAME[,NAME]] [--strict] [--json PATH] [--against PATH]
 //!     [--trace-message FIRST:LAST:EVERY] [--trace-font] [--engine-only] [--save-goldens TARGET]...
@@ -140,9 +140,9 @@ const SCRIPTS_DIR: &str = "tools/golden_capture/scripts";
 /// Reference games: the alias and the `.targets/` folder.
 const TARGETS: [(&str, &str); 4] = [
     ("sample", "wolf_game"),
-    ("mf", "mad_father"),
+    ("v200", "v200"),
     ("v3", "wolf_game_v3"),
-    ("mayoroba", "mayoroba"),
+    ("v300_utf8", "v300_utf8"),
 ];
 /// Reference games named on request and left out of the default run: they have no goldens yet
 /// (v3.735 is kept beside v3.733 to diff the two builds).
@@ -152,16 +152,16 @@ const OPT_IN_TARGETS: [(&str, &str); 1] = [("v3735", "wolf_game_v3735_ja")];
 const SCRIPT_TARGETS: [(&str, &str, &str); 10] = [
     ("sample_load", "wolf_game", "sample"),
     ("v3_load", "wolf_game_v3", "v3"),
-    ("mayoroba_load", "mayoroba", "mayoroba"),
-    ("mayoroba_load_z", "mayoroba", "mayoroba"),
+    ("v300_utf8_load", "v300_utf8", "v300_utf8"),
+    ("v300_utf8_load_z", "v300_utf8", "v300_utf8"),
     // The same scripts started from the engine-written seeds (`just write-seed`, `seeds_engine/`).
     ("sample_load_eng", "wolf_game", "sample"),
     ("v3_load_eng", "wolf_game_v3", "v3"),
-    ("mayoroba_load_eng", "mayoroba", "mayoroba"),
+    ("v300_utf8_load_eng", "v300_utf8", "v300_utf8"),
     // The seeds written after a map transfer (`just write-seed --map`, `seeds_xfer/`): the load lands on another map.
     ("sample_load_xfer", "wolf_game", "sample"),
     ("v3_load_xfer", "wolf_game_v3", "v3"),
-    ("mayoroba_load_xfer", "mayoroba", "mayoroba"),
+    ("v300_utf8_load_xfer", "v300_utf8", "v300_utf8"),
 ];
 const TICK_HZ: u64 = 60;
 const DEFAULT_TAP_HOLD_MS: u32 = 100;
@@ -4719,21 +4719,21 @@ mod tests {
         assert_eq!(capture_command("v3"), "just golden-capture v3 v3");
         let args = |list: &[&str]| list.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>();
         let set = parse_options(&args(&[])).unwrap();
-        assert_eq!(set.targets, ["sample", "mf", "v3", "mayoroba"]);
+        assert_eq!(set.targets, ["sample", "v200", "v3", "v300_utf8"]);
         let named = parse_options(&args(&["--target", "sample_load"])).unwrap();
         assert_eq!(named.targets, ["sample_load"]);
         // The other two load scripts are registered the same way, in their own game's folder.
         assert_eq!(target_folder("v3_load"), Some("wolf_game_v3"));
-        assert_eq!(target_folder("mayoroba_load"), Some("mayoroba"));
-        assert_eq!(target_folder("mayoroba_load_z"), Some("mayoroba"));
+        assert_eq!(target_folder("v300_utf8_load"), Some("v300_utf8"));
+        assert_eq!(target_folder("v300_utf8_load_z"), Some("v300_utf8"));
         assert_eq!(
-            capture_command("mayoroba_load_z"),
-            "just golden-capture mayoroba mayoroba_load_z"
+            capture_command("v300_utf8_load_z"),
+            "just golden-capture v300_utf8 v300_utf8_load_z"
         );
         assert_eq!(capture_command("v3_load"), "just golden-capture v3 v3_load");
         assert_eq!(
-            capture_command("mayoroba_load"),
-            "just golden-capture mayoroba mayoroba_load"
+            capture_command("v300_utf8_load"),
+            "just golden-capture v300_utf8 v300_utf8_load"
         );
     }
 
@@ -4759,7 +4759,7 @@ mod tests {
             "catalog_resolve",
             &[
                 ("wolf_game", &["mapB_static", "mapA_static", "shared"]),
-                ("mayoroba", &["shared"]),
+                ("v300_utf8", &["shared"]),
             ],
         );
         let found = find_save_golden(&root.0, "mapA_static").unwrap().unwrap();
@@ -4799,7 +4799,7 @@ mod tests {
     fn save_goldens_expands_to_the_sorted_checkpoints_and_leaves_the_default_run_alone() {
         let root = catalog_root(
             "catalog_expand",
-            &[("wolf_game", &["b_static", "a_static"]), ("mayoroba", &[])],
+            &[("wolf_game", &["b_static", "a_static"]), ("v300_utf8", &[])],
         );
         let args = |list: &[&str]| list.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>();
         let mut options = parse_options(&args(&["--save-goldens", "wolf_game"])).unwrap();
@@ -4821,7 +4821,7 @@ mod tests {
             "--save-goldens",
             "sample",
             "--save-goldens",
-            "mayoroba",
+            "v300_utf8",
         ]))
         .unwrap();
         let skipped = expand_save_goldens(&root.0, &mut options).unwrap();
@@ -4834,7 +4834,7 @@ mod tests {
         assert!(expand_save_goldens(&root.0, &mut options).is_err());
         assert_eq!(
             parse_options(&args(&[])).unwrap().targets,
-            ["sample", "mf", "v3", "mayoroba"]
+            ["sample", "v200", "v3", "v300_utf8"]
         );
     }
 
@@ -4887,7 +4887,7 @@ mod tests {
             parse_script(&std::fs::read_to_string(scripts.join("sample_load.toml")).unwrap())
                 .unwrap();
         assert_eq!(sample.ups_milli, sample_load.ups_milli);
-        let v300_utf8 = save_golden_script(&save("mayoroba"), &scripts).unwrap();
+        let v300_utf8 = save_golden_script(&save("v300_utf8"), &scripts).unwrap();
         assert_eq!(v300_utf8.release_latency_ticks, 0);
         assert_eq!(v300_utf8.steps[0], Op::Wait(9000));
         // A folder no script knows runs on the defaults.
@@ -4914,7 +4914,7 @@ mod tests {
     #[test]
     fn the_native_plan_awaits_the_load_in_the_frames() {
         let plan =
-            save_golden_plan(&catalog_save("mayoroba", "Map001_static"), &scripts_dir()).unwrap();
+            save_golden_plan(&catalog_save("v300_utf8", "Map001_static"), &scripts_dir()).unwrap();
         let json: Vec<String> = plan.iter().map(PlanStep::json).collect();
         assert_eq!(
             json,
@@ -4928,10 +4928,10 @@ mod tests {
             ]
         );
         assert_eq!(
-            save_golden_plan_json(&catalog_save("mayoroba", "Map001_static"), &scripts_dir())
+            save_golden_plan_json(&catalog_save("v300_utf8", "Map001_static"), &scripts_dir())
                 .unwrap(),
             format!(
-                r#"{{"target":"mayoroba","checkpoint":"Map001_static","steps":[{}]}}"#,
+                r#"{{"target":"v300_utf8","checkpoint":"Map001_static","steps":[{}]}}"#,
                 json.join(",")
             )
         );
@@ -4944,7 +4944,7 @@ mod tests {
             let base = save_golden_base(&catalog_save(folder, "a_static"), &scripts).unwrap();
             save_golden_hold(&base)
         };
-        for folder in ["wolf_game", "wolf_game_v3", "mayoroba", "unscripted"] {
+        for folder in ["wolf_game", "wolf_game_v3", "v300_utf8", "unscripted"] {
             let plan = save_golden_plan(&catalog_save(folder, "a_static"), &scripts).unwrap();
             let holds: Vec<u32> = plan
                 .iter()
@@ -4971,7 +4971,7 @@ mod tests {
     fn the_native_plan_and_the_replay_press_the_same_keys() {
         let scripts = scripts_dir();
         for (folder, name) in [
-            ("mayoroba", "a_static"),
+            ("v300_utf8", "a_static"),
             ("unscripted", "a_Lady_talk3"),
             ("wolf_game", "a_menu"),
         ] {
@@ -5209,9 +5209,9 @@ mod tests {
             ("v3_load", 5),
             // The title, the slot list, the arrival on map 190, the state after its autorun
             // transfer, the free map, the hero moved and the menu.
-            ("mayoroba_load", 7),
+            ("v300_utf8_load", 7),
             // The same four checkpoints up to the transfer, then one after each of five `z` presses and a `down`.
-            ("mayoroba_load_z", 10),
+            ("v300_utf8_load_z", 10),
         ] {
             let path = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../..")
@@ -5220,7 +5220,7 @@ mod tests {
             let script = script_of(&std::fs::read_to_string(&path).unwrap());
             assert_eq!(script.seed_save.as_deref(), Some("load_seed"), "{alias}");
             // The `z` script keeps its goldens apart from v300_utf8_load's.
-            let goldens = if alias == "mayoroba_load_z" {
+            let goldens = if alias == "v300_utf8_load_z" {
                 "goldens_load_z"
             } else {
                 "goldens_load"
@@ -5237,7 +5237,7 @@ mod tests {
 
     #[test]
     fn the_engine_seed_scripts_are_the_load_scripts_from_another_seed() {
-        for alias in ["sample_load", "v3_load", "mayoroba_load"] {
+        for alias in ["sample_load", "v3_load", "v300_utf8_load"] {
             let read = |name: &str| {
                 let path = Path::new(env!("CARGO_MANIFEST_DIR"))
                     .join("../..")
@@ -5271,7 +5271,7 @@ mod tests {
                 .join(format!("{name}.toml"));
             script_of(&std::fs::read_to_string(&path).unwrap())
         };
-        for alias in ["sample_load", "v3_load", "mayoroba_load"] {
+        for alias in ["sample_load", "v3_load", "v300_utf8_load"] {
             let (base, xfer) = (read(alias), read(&format!("{alias}_xfer")));
             assert_eq!(xfer.seed_save.as_deref(), Some("seeds_xfer"), "{alias}");
             assert_eq!(
@@ -5287,7 +5287,7 @@ mod tests {
             // The Sample and v3 plans are the load scripts' (the saved map is another one, the steps
             // are the same); the UTF-8 3.x game's load no longer runs an autorun transfer and a dialogue, so it
             // has its own: the title, the slot list, the load, a few ticks on, the walk and the menu.
-            if alias == "mayoroba_load" {
+            if alias == "v300_utf8_load" {
                 let count = |script: &Script, f: fn(&Op) -> bool| {
                     script.steps.iter().filter(|op| f(op)).count()
                 };
@@ -6207,7 +6207,10 @@ mod tests {
 
     #[test]
     fn the_results_file_reads_back_as_a_baseline() {
-        let mut outcomes = vec![scored("mf", "01_title", 99.583), scored("v3", "q\"x", 96.2)];
+        let mut outcomes = vec![
+            scored("v200", "01_title", 99.583),
+            scored("v3", "q\"x", 96.2),
+        ];
         outcomes.push(Outcome {
             result: Err("size mismatch: engine 4x4, native 5x5".to_owned()),
             ..scored("sample", "gone", 0.0)
@@ -6217,7 +6220,7 @@ mod tests {
         assert_eq!(
             baseline(&text),
             [
-                ("mf".to_owned(), "01_title".to_owned(), 99.58),
+                ("v200".to_owned(), "01_title".to_owned(), 99.58),
                 ("v3".to_owned(), "q\"x".to_owned(), 96.2),
             ],
             "an uncomparable checkpoint has no similarity to compare against"
@@ -6227,20 +6230,20 @@ mod tests {
     #[test]
     fn a_drop_of_more_than_half_a_point_is_a_regression() {
         let before = [
-            ("mf".to_owned(), "a".to_owned(), 99.0),
-            ("mf".to_owned(), "b".to_owned(), 99.0),
-            ("mf".to_owned(), "c".to_owned(), 90.0),
-            ("mf".to_owned(), "absent".to_owned(), 99.0),
+            ("v200".to_owned(), "a".to_owned(), 99.0),
+            ("v200".to_owned(), "b".to_owned(), 99.0),
+            ("v200".to_owned(), "c".to_owned(), 90.0),
+            ("v200".to_owned(), "absent".to_owned(), 99.0),
         ];
         let outcomes = [
-            scored("mf", "a", 98.5),  // exactly half a point: allowed
-            scored("mf", "b", 98.49), // more than half a point
-            scored("mf", "c", 95.0),  // improved
+            scored("v200", "a", 98.5),  // exactly half a point: allowed
+            scored("v200", "b", 98.49), // more than half a point
+            scored("v200", "c", 95.0),  // improved
         ];
         let found = regressions(&before, &outcomes);
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(
-            found[0].contains("mf") && found[0].contains(" b:"),
+            found[0].contains("v200") && found[0].contains(" b:"),
             "{found:?}"
         );
     }
