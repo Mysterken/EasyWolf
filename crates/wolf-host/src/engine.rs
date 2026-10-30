@@ -447,13 +447,18 @@ pub struct EngineHost {
     /// engine feature: Game.exe has no such input). On by default, and
     /// idle for a game that reads the mouse itself.
     pub tap_to_walk: bool,
-    /// The hero is on a route [`Self::start_tap_to_walk`] gave it.
-    is_tap_walking: bool,
+    /// The route [`Self::start_tap_to_walk`] gave the hero, while the hero
+    /// is on it. The hero has one forced-route slot, so a route an event
+    /// gives it meanwhile takes the slot; this copy tells the two apart.
+    tap_route: Option<MovementRoute>,
     /// The pulse on the tile the last tap sent the hero to; it lasts
     /// [`wolf_render::tap_ring::RING_FRAMES`] ticks, and a new tap replaces it.
     pub tap_ring: Option<TapRing>,
     /// The left button was down on the previous tick, to find a new press.
     mouse_was_down: bool,
+    /// The main event was running on the previous tick, to find one that
+    /// starts ([`Self::update_tap_to_walk`]). Parallel events do not count.
+    event_was_running: bool,
     /// Tap assist, an `EASYWolf` host option and not Game.exe's behaviour: a
     /// tap ([`Self::assist_tap`]) anywhere while a message is shown, or on a
     /// choice row, is a Confirm press, a two-finger tap a Cancel press, for a game whose windows
@@ -572,11 +577,12 @@ impl EngineHost {
             stream: None,
             perf_window: None,
             tap_to_walk: true,
-            is_tap_walking: false,
+            tap_route: None,
             tap_ring: None,
             tap_assist: false,
             assist_pulse: (false, false),
             mouse_was_down: false,
+            event_was_running: false,
         };
         host.events.map_id = loaded.map_id.unwrap_or(UNKNOWN_MAP_ID);
         loaded.system_info.apply(&mut host.events.world.variables);
@@ -750,7 +756,7 @@ impl EngineHost {
 
     /// Whether the hero is walking to a tapped tile.
     pub fn is_tap_walking(&self) -> bool {
-        self.is_tap_walking
+        self.tap_route.is_some()
     }
 
     /// Walks the hero to `target_tile` by auto-move (route command 61, the
@@ -769,8 +775,8 @@ impl EngineHost {
                 args: vec![target_tile.0, target_tile.1],
             }],
         };
-        self.events.hero.force_route(route);
-        self.is_tap_walking = true;
+        self.events.hero.force_route(route.clone());
+        self.tap_route = Some(route);
         let tile_size = i32::try_from(self.tile_size).unwrap_or(i32::MAX);
         self.tap_ring = Some(TapRing::at_tile(target_tile, tile_size));
         true
@@ -779,28 +785,41 @@ impl EngineHost {
     /// Stops a walk begun by [`Self::start_tap_to_walk`]; a route an event
     /// gave the hero is left alone.
     pub fn cancel_tap_to_walk(&mut self) {
-        if self.is_tap_walking {
+        if let Some(route) = self.tap_route.take()
+            && self.events.hero.forced_route() == Some(&route)
+        {
             self.events.hero.cancel_forced_route();
-            self.is_tap_walking = false;
         }
     }
 
-    /// One tick of tap-to-walk, before the events run: a direction key or
-    /// cancel ends the walk, a finished route clears it, and a new press of
-    /// the left button on an idle map starts one. The tap's pulse moves on a
-    /// tick.
+    /// One tick of tap-to-walk, before the events run: an event that
+    /// started since the last tick, a direction key or cancel ends the walk,
+    /// a finished route clears it, and a new press of the left button on an
+    /// idle map starts one. The tap's pulse moves on a tick.
+    ///
+    /// An `EASYWolf` host rule, not Game.exe behaviour. "An event starts" is
+    /// the main event's busy flag rising ([`EventRunner::is_busy`], the flag
+    /// that also refuses a new walk): a parallel map or common event runs on
+    /// its own interpreters and never raises it. The walk also ends in
+    /// [`Self::load_transfer`] and [`Self::return_to_title`].
     fn update_tap_to_walk(&mut self, input: &InputSnapshot) {
+        let running = self.events.is_busy();
+        if running && !self.event_was_running {
+            self.cancel_tap_to_walk();
+        }
+        self.event_was_running = running;
         if let Some(ring) = &mut self.tap_ring {
             ring.tick();
             if ring.is_finished() {
                 self.tap_ring = None;
             }
         }
-        if self.is_tap_walking {
+        if let Some(route) = &self.tap_route {
             if input.up || input.down || input.left || input.right || input.cancel {
                 self.cancel_tap_to_walk();
-            } else if !self.events.hero.has_forced_route() {
-                self.is_tap_walking = false;
+            } else if self.events.hero.forced_route() != Some(route) {
+                // The route ended, or an event gave the hero its own.
+                self.tap_route = None;
             }
         }
         let pressed = input.mouse.left && !self.mouse_was_down;
@@ -825,7 +844,9 @@ impl EngineHost {
     /// those `Game.dat` gave.
     pub fn return_to_title(&mut self) {
         self.title_returns = self.title_returns.wrapping_add(1);
+        self.cancel_tap_to_walk();
         self.tap_ring = None;
+        self.event_was_running = false;
         self.events.reset_game();
         let info = self.start.system_info;
         let variables = &mut self.events.world.variables;
@@ -1649,6 +1670,8 @@ impl EngineHost {
     }
 
     fn load_transfer(&mut self, map_id: u32, at: HalfPoint) -> Result<(), TransferError> {
+        // A tap walk aims at a tile of the map left (an EASYWolf host rule).
+        self.cancel_tap_to_walk();
         let (x, y) = (at.x.div_euclid(2), at.y.div_euclid(2));
         if map_id == self.events.map_id {
             return self.transfer_within_map(at);
