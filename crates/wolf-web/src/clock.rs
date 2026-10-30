@@ -2,6 +2,8 @@
 //! Fixed-rate tick scheduler on `requestAnimationFrame` timestamps, so the
 //! game runs at its own rate (60 Hz) whatever the display refreshes at.
 
+use std::time::Duration;
+
 /// Ticks simulated at most per frame; a longer stall (a hidden tab, a
 /// debugger pause) drops the backlog instead of fast-forwarding the game.
 /// The desktop host uses the same bound.
@@ -32,6 +34,17 @@ impl TickClock {
             start: None,
             ticks: 0,
         }
+    }
+
+    /// The time `ticks` ticks take, rounded up to a nanosecond.
+    pub fn elapsed(&self, ticks: u32) -> Duration {
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::cast_precision_loss
+        )]
+        let nanos = (f64::from(ticks) * 1e9 / self.fps).ceil() as u64;
+        Duration::from_nanos(nanos)
     }
 
     /// How many ticks are due at `now` (milliseconds); they are counted as

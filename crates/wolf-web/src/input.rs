@@ -41,8 +41,10 @@
 //! The input box (command 122 source 3) reads `KeyboardEvent.key`, the
 //! character the layout types.
 
+use std::time::Duration;
+
 use wolf_core::{InputSnapshot, MouseState};
-use wolf_host::{EntryKey, Pointer, ViewRect};
+use wolf_host::{EntryKey, MappedPoint, Pointer, PointerInput, ViewRect};
 use wolf_render::HudKey;
 
 /// How far the left stick must lean (of 1.0) to hold a direction.
@@ -75,14 +77,26 @@ pub fn screen_point(
     rect: (f64, f64, f64, f64),
     screen: (u32, u32),
 ) -> Option<(i32, i32)> {
-    let (left, top, width, height) = rect;
+    view_rect(rect).logical(client, screen)
+}
+
+/// [`screen_point`] held to the screen, with whether it was on it: only a
+/// finger that lands on the game is a click.
+pub fn mapped_point(
+    client: (f64, f64),
+    rect: (f64, f64, f64, f64),
+    screen: (u32, u32),
+) -> Option<MappedPoint> {
+    view_rect(rect).map(client, screen)
+}
+
+fn view_rect((left, top, width, height): (f64, f64, f64, f64)) -> ViewRect {
     ViewRect {
         left,
         top,
         width,
         height,
     }
-    .logical(client, screen)
 }
 
 /// The game keys a standard-mapping gamepad holds: `buttons` are the
@@ -137,8 +151,13 @@ pub struct KeyMap {
     keys: InputSnapshot,
     touch: InputSnapshot,
     pad: InputSnapshot,
-    /// The mouse, pen or finger on the canvas, in the game's screen pixels.
+    /// The mouse or pen on the canvas, in the game's screen pixels.
     pointer: Pointer,
+    /// The first finger on the canvas: a tap is the left button, a long
+    /// press the right one ([`PointerInput`]).
+    finger: PointerInput,
+    /// The last pointer event came from a finger.
+    touched: bool,
 }
 
 impl KeyMap {
@@ -149,7 +168,11 @@ impl KeyMap {
     /// The game keys held by the keyboard, the touch gamepad or a gamepad.
     pub fn snapshot(&self) -> InputSnapshot {
         InputSnapshot {
-            mouse: self.pointer.mouse(),
+            mouse: if self.touched {
+                self.finger.mouse()
+            } else {
+                self.pointer.mouse()
+            },
             ..either(either(self.keys, self.touch), self.pad)
         }
     }
@@ -158,13 +181,39 @@ impl KeyMap {
     /// it holds (DOM `PointerEvent.buttons`: [`POINTER_LEFT`],
     /// [`POINTER_RIGHT`], [`POINTER_MIDDLE`]). A touch holds the left one.
     pub fn set_pointer(&mut self, position: (i32, i32), buttons: u16) {
+        self.touched = false;
         self.pointer.set(position, buttons);
+    }
+
+    /// A finger landed on the canvas at `at`.
+    pub fn touch_start(&mut self, id: u64, at: Option<MappedPoint>) {
+        if self.finger.touch_start(id, at) {
+            self.touched = true;
+        }
+    }
+
+    /// A finger slid to `at`.
+    pub fn touch_move(&mut self, id: u64, at: Option<MappedPoint>) {
+        self.finger.touch_move(id, at);
+    }
+
+    /// A finger lifted, or the browser took the touch away.
+    pub fn touch_end(&mut self, id: u64) {
+        self.finger.touch_end(id);
+    }
+
+    /// `elapsed` time has passed since the last call: a finger resting on
+    /// the canvas turns into the right button after
+    /// [`wolf_host::LONG_PRESS`].
+    pub fn advance_pointer(&mut self, elapsed: Duration) {
+        self.finger.advance(elapsed);
     }
 
     /// Forgets the presses a frame has now seen; call after a frame ran its
     /// ticks.
     pub fn end_frame(&mut self) {
         self.pointer.end_frame();
+        self.finger.end_frame();
     }
 
     /// Records a press or release of the key at DOM `code`; true when the
@@ -456,6 +505,80 @@ mod tests {
         // Losing the page's focus lets it go.
         map.release_all();
         assert_eq!(map.snapshot().mouse, MouseState::NONE);
+    }
+
+    fn on_canvas(x: i32, y: i32) -> Option<MappedPoint> {
+        Some(MappedPoint {
+            position: (x, y),
+            inside: true,
+        })
+    }
+
+    /// What the game sees in a frame of `map`, which then ends it.
+    fn frame(map: &mut KeyMap) -> MouseState {
+        let seen = map.snapshot().mouse;
+        map.end_frame();
+        seen
+    }
+
+    #[test]
+    fn a_tap_on_the_canvas_is_a_left_click_at_the_touched_pixel() {
+        let mut map = KeyMap::new();
+        map.touch_start(5, on_canvas(40, 60));
+        let down = frame(&mut map);
+        assert_eq!(
+            (down.x, down.y, down.left, down.right),
+            (40, 60, true, false)
+        );
+        map.advance_pointer(Duration::from_millis(100));
+        map.touch_end(5);
+        assert!(!frame(&mut map).left, "lifted");
+    }
+
+    #[test]
+    fn a_touch_held_for_half_a_second_is_one_right_click() {
+        let mut map = KeyMap::new();
+        map.touch_start(5, on_canvas(40, 60));
+        frame(&mut map);
+        map.advance_pointer(wolf_host::LONG_PRESS);
+        map.touch_move(5, on_canvas(70, 80));
+        let held = frame(&mut map);
+        assert_eq!(
+            (held.x, held.y, held.left, held.right),
+            (70, 80, false, true)
+        );
+        map.touch_move(5, on_canvas(90, 90));
+        map.advance_pointer(Duration::from_millis(200));
+        let dragged = frame(&mut map);
+        assert_eq!((dragged.x, dragged.right, dragged.left), (90, true, false));
+        map.touch_end(5);
+        assert_eq!(frame(&mut map).right, false);
+    }
+
+    #[test]
+    fn a_touch_that_lands_off_the_game_is_no_click() {
+        let mut map = KeyMap::new();
+        map.touch_start(
+            5,
+            Some(MappedPoint {
+                position: (0, 10),
+                inside: false,
+            }),
+        );
+        map.advance_pointer(wolf_host::LONG_PRESS * 2);
+        let seen = frame(&mut map);
+        assert_eq!((seen.left, seen.right), (false, false));
+    }
+
+    #[test]
+    fn the_mouse_takes_the_pointer_back_from_a_finger() {
+        let mut map = KeyMap::new();
+        map.touch_start(5, on_canvas(40, 60));
+        map.touch_end(5);
+        frame(&mut map);
+        map.set_pointer((100, 110), 0);
+        let mouse = map.snapshot().mouse;
+        assert_eq!((mouse.x, mouse.y, mouse.left), (100, 110, false));
     }
 
     #[test]

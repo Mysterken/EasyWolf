@@ -12,11 +12,13 @@
 //! | Cancel     | X     | `cancel`       |
 //! | Sub        | C     | `sub`          |
 //! | Dash       | Shift | `sub`          |
-//! | Game area  | -     | `action`       |
+//! | Game area  | -     | - (the mouse) |
 //!
 //! Dash drives `sub` like the desktop's Shift: Game.exe has no sprint
 //! Every control also holds its keyboard key in
-//! [`InputSnapshot::keys`] for command 123.
+//! [`InputSnapshot::keys`] for command 123. A finger on the game area is
+//! not a button: it drives the game's mouse (tap = left click, long press =
+//! right click, see `wolf_host::PointerInput`).
 //!
 //! Three fingers tapped together are the developer HUD gesture
 //! ([`TouchTracker::take_hud_tap`]) on the game area: the diagnostic overlay
@@ -59,7 +61,7 @@ pub enum TouchControl {
     Sub,
     /// Dash (Shift).
     Dash,
-    /// A tap on the game itself (advances dialogue).
+    /// A finger on the game itself: the mouse, not a button.
     GameArea,
 }
 
@@ -369,14 +371,10 @@ impl TouchTracker {
             return InputSnapshot::default();
         }
         let direction = self.dpad_direction();
-        // One finger on the game confirms; a two-finger tap cancels.
-        let game_fingers = self
-            .touches
-            .iter()
-            .filter(|touch| touch.control == TouchControl::GameArea)
-            .count();
-        let confirm = self.is_held(TouchControl::Confirm) || game_fingers == 1;
-        let cancel = self.is_held(TouchControl::Cancel) || game_fingers >= 2;
+        // A finger on the game is the mouse ([`wolf_host::PointerInput`]),
+        // not a button.
+        let confirm = self.is_held(TouchControl::Confirm);
+        let cancel = self.is_held(TouchControl::Cancel);
         let sub = self.is_held(TouchControl::Sub);
         let dash = self.is_held(TouchControl::Dash);
 
@@ -620,42 +618,28 @@ mod tests {
     }
 
     #[test]
-    fn a_tap_on_the_game_confirms() {
+    fn a_touch_on_the_game_is_the_mouse_only() {
         let mut t = tracker();
-        t.press(1, f64::from(W) / 2.0, f64::from(H) / 3.0);
+        let (x, y) = (f64::from(W) / 2.0, f64::from(H) / 3.0);
+        t.press(1, x, y);
         assert!(t.is_held(TouchControl::GameArea));
-        let s = t.snapshot();
-        assert!(s.action && !s.cancel && !s.sub);
-        assert!(key_held(&s, "KeyZ"));
+        assert_eq!(t.snapshot(), InputSnapshot::default());
+        t.press(2, x + 100.0, y);
+        assert_eq!(t.snapshot(), InputSnapshot::default(), "two fingers too");
+        t.release(2);
         t.release(1);
         assert_eq!(t.snapshot(), InputSnapshot::default());
     }
 
     #[test]
-    fn two_fingers_on_the_game_cancel() {
-        let mut t = tracker();
-        let (x, y) = (f64::from(W) / 2.0, f64::from(H) / 3.0);
-        t.press(1, x, y);
-        let s = t.snapshot();
-        assert!(s.action && !s.cancel);
-        t.press(2, x + 100.0, y);
-        let s = t.snapshot();
-        assert!(s.cancel && !s.action);
-        assert!(key_held(&s, "KeyX") && !key_held(&s, "KeyZ"));
-        t.release(2);
-        let s = t.snapshot();
-        assert!(s.action && !s.cancel);
-    }
-
-    #[test]
-    fn two_fingers_on_the_game_keep_a_held_confirm_button() {
+    fn the_game_area_leaves_a_held_button_alone() {
         let mut t = tracker();
         let (x, y) = center(t.layout().confirm);
         t.press(1, x, y);
         t.press(2, 1000.0, 300.0);
         t.press(3, 1100.0, 300.0);
         let s = t.snapshot();
-        assert!(s.action && s.cancel);
+        assert!(s.action && !s.cancel, "only the button's own press");
     }
 
     #[test]
@@ -849,7 +833,11 @@ mod tests {
             t.release(id);
         }
         t.press(4, 1000.0, 300.0);
-        assert!(t.snapshot().action, "one finger confirms again");
+        assert_eq!(
+            t.snapshot(),
+            InputSnapshot::default(),
+            "one finger is the mouse"
+        );
     }
 
     #[test]

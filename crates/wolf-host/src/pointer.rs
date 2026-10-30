@@ -7,6 +7,8 @@
 //! positions of its window (or canvas) and the rectangle its presenter drew
 //! the game into.
 
+use std::time::Duration;
+
 use wolf_core::MouseState;
 
 /// `PointerEvent.buttons` bits, which the frontends use for their buttons
@@ -124,6 +126,11 @@ impl Pointer {
     }
 }
 
+/// How long a finger rests on the game before the touch turns into a right
+/// click. A host default, not Game.exe's (the vendor's touch
+/// to mouse conversion does the same; its threshold is not confirmed).
+pub const LONG_PRESS: Duration = Duration::from_millis(500);
+
 /// A mouse and fingers driving one [`Pointer`].
 ///
 /// A button or finger counts only if it went down on the drawn game
@@ -133,9 +140,13 @@ impl Pointer {
 /// cut off; the position stays at the nearest edge pixel.
 ///
 /// The first finger that goes down on the game drives the pointer, as the
-/// left button. The other fingers are ignored: they neither move it nor
-/// click, and a finger that lands while another one drives it is not picked
-/// up when that one lifts.
+/// left button: a tap is a left click, pressed when the finger lands and
+/// released when it lifts. A finger that stays down for [`LONG_PRESS`]
+/// ([`Self::advance`]) turns into the right button instead, once: the left
+/// button lets go, the right one goes down where the finger is, and
+/// whatever the finger does after that fires nothing more. The other
+/// fingers are ignored: they neither move it nor click, and a finger that
+/// lands while another one drives it is not picked up when that one lifts.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct PointerInput {
     pointer: Pointer,
@@ -144,6 +155,11 @@ pub struct PointerInput {
     buttons: u16,
     /// The finger driving the pointer.
     finger: Option<u64>,
+    /// How long that finger has been down.
+    finger_down: Duration,
+    /// The finger has been down for [`LONG_PRESS`]: its button is the right
+    /// one.
+    long_pressed: bool,
 }
 
 impl PointerInput {
@@ -181,10 +197,27 @@ impl PointerInput {
         let Some(at) = at.filter(|at| at.inside) else {
             return false;
         };
+        if self.finger != Some(id) {
+            self.finger_down = Duration::ZERO;
+            self.long_pressed = false;
+        }
         self.finger = Some(id);
         self.position = at.position;
         self.apply();
         true
+    }
+
+    /// `elapsed` time has passed (a frame's, or a tick's): a finger down for
+    /// [`LONG_PRESS`] turns into the right button.
+    pub fn advance(&mut self, elapsed: Duration) {
+        if self.finger.is_none() || self.long_pressed {
+            return;
+        }
+        self.finger_down = self.finger_down.saturating_add(elapsed);
+        if self.finger_down >= LONG_PRESS {
+            self.long_pressed = true;
+            self.apply();
+        }
     }
 
     /// A finger slid to `at`; only the one driving the pointer counts.
@@ -201,7 +234,7 @@ impl PointerInput {
     /// A finger lifted, or the system took the touch away.
     pub fn touch_end(&mut self, id: u64) {
         if self.finger == Some(id) {
-            self.finger = None;
+            self.release_finger();
             self.apply();
         }
     }
@@ -215,9 +248,15 @@ impl PointerInput {
     /// and no release events will arrive. The position stays.
     pub fn release_all(&mut self) {
         self.buttons = 0;
-        self.finger = None;
+        self.release_finger();
         self.apply();
         self.pointer.end_frame();
+    }
+
+    fn release_finger(&mut self) {
+        self.finger = None;
+        self.finger_down = Duration::ZERO;
+        self.long_pressed = false;
     }
 
     /// The mouse the next tick sees ([`Pointer::mouse`]).
@@ -231,10 +270,10 @@ impl PointerInput {
     }
 
     fn apply(&mut self) {
-        let touch = if self.finger.is_some() {
-            POINTER_LEFT
-        } else {
-            0
+        let touch = match (self.finger, self.long_pressed) {
+            (None, _) => 0,
+            (Some(_), false) => POINTER_LEFT,
+            (Some(_), true) => POINTER_RIGHT,
         };
         self.pointer.set(self.position, self.buttons | touch);
     }
@@ -523,6 +562,128 @@ mod tests {
         input.touch_move(1, in_margin(319, 100));
         let mouse = input.mouse();
         assert_eq!((mouse.left, mouse.x), (true, 319));
+    }
+
+    /// What the game sees in one frame of `input`, which then ends it, as
+    /// a frontend's tick does.
+    fn frame(input: &mut PointerInput) -> MouseState {
+        let seen = input.mouse();
+        input.end_frame();
+        seen
+    }
+
+    /// How often each button went down across `frames`: `(left, right)`.
+    fn press_edges(frames: &[MouseState]) -> (usize, usize) {
+        let edges = |button: fn(&MouseState) -> bool| {
+            let mut was = false;
+            frames
+                .iter()
+                .filter(|mouse| {
+                    let edge = button(mouse) && !was;
+                    was = button(mouse);
+                    edge
+                })
+                .count()
+        };
+        (edges(|m| m.left), edges(|m| m.right))
+    }
+
+    const MS: fn(u64) -> Duration = Duration::from_millis;
+
+    #[test]
+    fn a_tap_is_one_left_press_at_the_touched_pixel() {
+        let mut input = PointerInput::new();
+        let mut frames = vec![frame(&mut input)];
+        input.touch_start(1, on_game(40, 60));
+        frames.push(frame(&mut input));
+        input.advance(MS(80));
+        input.touch_end(1);
+        frames.push(frame(&mut input));
+        frames.push(frame(&mut input));
+        assert_eq!(press_edges(&frames), (1, 0));
+        assert_eq!((frames[1].x, frames[1].y), (40, 60));
+        assert!(!frames[3].left, "lifted");
+    }
+
+    #[test]
+    fn a_touch_held_for_the_long_press_is_one_right_press() {
+        let mut input = PointerInput::new();
+        input.touch_start(1, on_game(40, 60));
+        let mut frames = vec![frame(&mut input)];
+        input.advance(LONG_PRESS - MS(1));
+        frames.push(frame(&mut input));
+        assert_eq!(press_edges(&frames), (1, 0), "not yet");
+        input.advance(MS(1));
+        frames.push(frame(&mut input));
+        frames.push(frame(&mut input));
+        assert_eq!(press_edges(&frames), (1, 1));
+        assert!(frames[2].right && !frames[2].left, "the touch turned right");
+        input.touch_end(1);
+        frames.push(frame(&mut input));
+        assert!(!frames[4].right && !frames[4].left);
+        assert_eq!(press_edges(&frames), (1, 1));
+    }
+
+    #[test]
+    fn a_touch_lifted_before_the_long_press_never_turns_right() {
+        let mut input = PointerInput::new();
+        input.touch_start(1, on_game(5, 5));
+        input.advance(MS(300));
+        input.touch_end(1);
+        input.advance(MS(300));
+        input.touch_start(1, on_game(5, 5));
+        input.advance(MS(300));
+        let frames = [frame(&mut input), frame(&mut input)];
+        assert_eq!(press_edges(&frames), (1, 0), "the clock restarted");
+        assert!(!frames[0].right);
+    }
+
+    #[test]
+    fn a_drag_after_the_long_press_fires_nothing_more() {
+        let mut input = PointerInput::new();
+        input.touch_start(1, on_game(10, 10));
+        let mut frames = vec![frame(&mut input)];
+        input.touch_move(1, on_game(20, 25));
+        input.advance(LONG_PRESS);
+        frames.push(frame(&mut input));
+        // The right click is made where the finger is.
+        assert_eq!((frames[1].x, frames[1].y, frames[1].right), (20, 25, true));
+        for (x, y) in [(30, 40), (60, 90), (100, 20)] {
+            input.touch_move(1, on_game(x, y));
+            input.advance(MS(100));
+            frames.push(frame(&mut input));
+        }
+        assert_eq!(press_edges(&frames), (1, 1));
+        assert!(frames[1..].iter().all(|mouse| mouse.right && !mouse.left));
+        assert_eq!(
+            (frames[4].x, frames[4].y),
+            (100, 20),
+            "the position follows"
+        );
+    }
+
+    #[test]
+    fn a_tap_in_the_letterbox_is_no_click() {
+        let mut input = PointerInput::new();
+        assert!(!input.touch_start(1, in_margin(0, 100)));
+        input.advance(LONG_PRESS * 2);
+        let frames = [frame(&mut input), frame(&mut input)];
+        assert_eq!(press_edges(&frames), (0, 0));
+        assert_eq!(input.mouse(), MouseState::NONE);
+    }
+
+    #[test]
+    fn time_without_a_finger_or_with_a_second_finger_does_not_press() {
+        let mut input = PointerInput::new();
+        input.advance(LONG_PRESS * 2);
+        input.touch_start(1, on_game(1, 1));
+        input.touch_end(1);
+        input.end_frame();
+        input.touch_start(2, on_game(2, 2));
+        input.advance(MS(400));
+        input.touch_start(3, on_game(3, 3));
+        input.advance(MS(99));
+        assert!(!input.mouse().right, "the clock is the first finger's");
     }
 
     #[test]
