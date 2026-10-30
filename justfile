@@ -66,7 +66,7 @@ test-fast:
 [group('check')]
 [doc('Run the Python tool tests')]
 test-tools:
-    python3 -m unittest tools/test_generate_parity_manifest.py tools/test_range_server.py tools/test_zip_game.py tools/test_android_icon.py
+    python3 -m unittest tools/test_generate_parity_manifest.py tools/test_range_server.py tools/test_zip_game.py tools/test_pe_icon.py tools/test_android_icon.py tools/test_package_apk.py
 
 # The v3 and v2.24 synthetic fixtures; no game needed.
 [group('check')]
@@ -160,7 +160,9 @@ web-stream PORT="8080" GAME=game:
 # --- packaging ----------------------------------------------------------------------------------
 
 # GAME: the game's Data folder (default: EASYWOLF_DATA_DIR); the APK is named after the folder
-# above it. EXTRA goes to tools/package_apk.py (--dev, --soundfont FILE, --no-smoke).
+# above it, and takes the game's title, icon and a package id of its own. EXTRA goes to
+# tools/package_apk.py (--dev, --soundfont FILE, --no-smoke). The blank app, with no game, is
+# `python3 tools/package_apk.py --blank`.
 [group('package')]
 [doc('Package a game as a standalone Android APK')]
 apk GAME=game OUT="dist/android" *EXTRA:

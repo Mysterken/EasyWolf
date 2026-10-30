@@ -1,6 +1,7 @@
 // crates/wolf-host/examples/game_title.rs
 //! Prints the title of the game in a `Data` folder, for the web build's page metadata
-//! (`crates/wolf-web/build.sh`).
+//! (`crates/wolf-web/build.sh`) and the name of an Android app packaged with the game
+//! (`tools/package_apk.py`).
 //!
 //! ```text
 //! game_title DATA_DIR

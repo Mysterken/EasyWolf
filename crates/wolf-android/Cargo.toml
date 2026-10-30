@@ -61,9 +61,12 @@ wolf-host = { path = "../wolf-host", features = ["test-support"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 
 [package.metadata.android]
+# The blank app's id. `tools/package_apk.py` gives an APK packaged with a game an id of its own
+# for the build (`com.easywolf.game.<name>_<hash>`) and puts this line back afterwards.
 package = "com.easywolf.engine"
 assets = "assets"
-# The app's name (`values/strings.xml`) and launcher icon (`mipmap-*`).
+# The app's name (`values/strings.xml`) and launcher icon (`mipmap-*`): the blank app's. A game's
+# APK is built with its own title and icon in the same files (`tools/package_apk.py`).
 resources = "res"
 
 # Folding or unfolding changes the screen size and layout; handling them here
