@@ -62,12 +62,16 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 
 [package.metadata.android]
 package = "com.easywolf.engine"
-apk_label = "EasyWolf"
 assets = "assets"
+# The app's name (`values/strings.xml`) and launcher icon (`mipmap-*`).
+resources = "res"
 
 # Folding or unfolding changes the screen size and layout; handling them here
 # keeps Android from relaunching the NativeActivity.
 [package.metadata.android.application]
+label = "@string/app_name"
+# cargo-apk has no key for the round variant (`ic_launcher_round.xml` in `res` is not named).
+icon = "@mipmap/ic_launcher"
 # Hides the status bar from the first frame; `system_ui` hides the navigation bar and lays the
 # window out in the display cutout once the window exists.
 theme = "@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen"
