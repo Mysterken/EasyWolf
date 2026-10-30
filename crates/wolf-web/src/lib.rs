@@ -60,7 +60,7 @@ use crate::clock::TickClock;
 use crate::folder::{LocalStorage, WebFolder};
 use crate::input::{
     KeyMap, composition_end_edit, either, entry_key, gamepad_snapshot, hud_key, input_event_edit,
-    is_no_clip_key, screen_point,
+    is_no_clip_key, mapped_point, screen_point,
 };
 use crate::listeners::Listeners;
 use crate::platform::{TAP_VIBRATION_MS, WakeLock, vibrate};
@@ -751,6 +751,8 @@ impl Runner {
             return;
         }
         self.keys.set_gamepad(poll_gamepads(&self.navigator));
+        // A finger resting on the canvas turns into a right click.
+        self.keys.advance_pointer(self.clock.elapsed(ticks));
         self.host.input = self.keys.snapshot();
         let began = now_ms();
         for _ in 0..ticks {
@@ -813,7 +815,17 @@ impl Runner {
         let rect = self.presenter.view_rect();
         let screen = (self.host.framebuffer.width, self.host.framebuffer.height);
         let client = (f64::from(event.client_x()), f64::from(event.client_y()));
-        if let Some(point) = screen_point(client, rect, screen) {
+        if event.pointer_type() == "touch" {
+            // A finger is the mouse by the engine's own rules: a tap is a
+            // left click, a long press a right click.
+            let id = u64::try_from(event.pointer_id()).unwrap_or_default();
+            let at = mapped_point(client, rect, screen);
+            match event.type_().as_str() {
+                "pointerdown" => self.keys.touch_start(id, at),
+                "pointermove" => self.keys.touch_move(id, at),
+                _ => self.keys.touch_end(id),
+            }
+        } else if let Some(point) = screen_point(client, rect, screen) {
             self.keys.set_pointer(point, event.buttons());
         }
     }

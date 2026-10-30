@@ -208,7 +208,8 @@ impl TitleWatch {
 pub struct MobileApp {
     host: EngineHost,
     tracker: TouchTracker,
-    /// The first finger on the game, as the mouse's left button.
+    /// The first finger on the game: a tap is the mouse's left button, a
+    /// long press its right one.
     pointer: PointerInput,
     /// The screen's size in pixels, as the surface presents it.
     screen: (u32, u32),
@@ -540,6 +541,8 @@ impl MobileApp {
         let mut text_entry = None;
         if ticks > 0 {
             let typing = self.host.text_entry.is_some();
+            // A finger resting on the game turns into a right click.
+            self.pointer.advance(self.timestep.elapsed(ticks));
             self.host.input = self.input();
             for _ in 0..ticks {
                 self.host.step();
@@ -829,6 +832,40 @@ mod tests {
         app.on_touch(1, TouchPhase::Ended, x, y);
         tick(&mut app);
         assert!(!app.host().input.mouse.left);
+    }
+
+    /// Runs `ticks` ticks, returning the mouse each one saw.
+    fn mouse_over(app: &mut MobileApp, ticks: usize) -> Vec<wolf_core::MouseState> {
+        (0..ticks)
+            .map(|_| {
+                tick(app);
+                app.host().input.mouse
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_finger_resting_on_the_game_for_half_a_second_is_one_right_click() {
+        let mut app = rendered();
+        let (x, y) = screen_of(&app, GAME);
+        app.on_touch(1, TouchPhase::Started, x, y);
+        let first = mouse_over(&mut app, 29);
+        assert!(first.iter().all(|mouse| mouse.left && !mouse.right));
+        let rest = mouse_over(&mut app, 10);
+        assert!(
+            rest.iter().all(|mouse| mouse.right && !mouse.left),
+            "{rest:?}"
+        );
+        assert_eq!((f64::from(rest[0].x), f64::from(rest[0].y)), GAME);
+        // Moving afterwards fires nothing more; lifting lets go.
+        let (x, y) = screen_of(&app, (150.0, 90.0));
+        app.on_touch(1, TouchPhase::Moved, x, y);
+        let moved = mouse_over(&mut app, 3);
+        assert!(moved.iter().all(|mouse| mouse.right && !mouse.left));
+        assert_eq!((moved[0].x, moved[0].y), (150, 90));
+        app.on_touch(1, TouchPhase::Ended, x, y);
+        let lifted = mouse_over(&mut app, 2);
+        assert!(lifted.iter().all(|mouse| !mouse.right && !mouse.left));
     }
 
     #[test]

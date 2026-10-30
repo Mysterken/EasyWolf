@@ -37,7 +37,8 @@ pub use fonts::{
     FontAssignment, FontFace, FontLibrary, assign_fonts, game_font_library, primary_face,
 };
 pub use pointer::{
-    MappedPoint, POINTER_LEFT, POINTER_MIDDLE, POINTER_RIGHT, Pointer, PointerInput, ViewRect,
+    LONG_PRESS, MappedPoint, POINTER_LEFT, POINTER_MIDDLE, POINTER_RIGHT, Pointer, PointerInput,
+    ViewRect,
 };
 pub use refusal::{
     Refusal, parse_game_passphrase, refusal_of, refusal_of_with, renamed_data_beside_gamepro,

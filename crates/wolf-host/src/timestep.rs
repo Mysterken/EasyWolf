@@ -9,6 +9,7 @@ pub const MAX_CATCH_UP_TICKS: u32 = 5;
 /// Schedules simulation ticks at a fixed `fps`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FixedTimestep {
+    fps: u32,
     interval: Duration,
     next_tick: Instant,
 }
@@ -18,9 +19,18 @@ impl FixedTimestep {
     pub fn new(fps: u32, now: Instant) -> Self {
         let interval = Duration::from_secs(1) / fps.max(1);
         Self {
+            fps: fps.max(1),
             interval,
             next_tick: now + interval,
         }
+    }
+
+    /// The time `ticks` ticks take, rounded up to a nanosecond: 30 ticks at
+    /// 60 fps are half a second, and so are 30 calls with one tick (the sum
+    /// of rounded-down intervals would fall short of it).
+    pub fn elapsed(&self, ticks: u32) -> Duration {
+        let nanos = (u64::from(ticks) * 1_000_000_000).div_ceil(u64::from(self.fps));
+        Duration::from_nanos(nanos)
     }
 
     #[cfg(test)]
@@ -59,6 +69,20 @@ impl FixedTimestep {
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn elapsed_ticks_add_up_exactly() {
+        let start = Instant::now();
+        let steps = FixedTimestep::new(60, start);
+        assert_eq!(steps.elapsed(30), Duration::from_millis(500));
+        assert_eq!(steps.elapsed(0), Duration::ZERO);
+        let thirty: Duration = (0..30).map(|_| steps.elapsed(1)).sum();
+        assert!(thirty >= Duration::from_millis(500), "{thirty:?}");
+        assert_eq!(
+            FixedTimestep::new(0, start).elapsed(2),
+            Duration::from_secs(2)
+        );
+    }
 
     #[test]
     fn interval_matches_fps() {

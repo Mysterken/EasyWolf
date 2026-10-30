@@ -375,7 +375,8 @@ impl ApplicationHandler for DesktopApp {
                     self.pointer.button(bit, state == ElementState::Pressed, at);
                 }
             }
-            // A touch screen: the first finger on the game is the left button.
+            // A touch screen: the first finger on the game is the left button,
+            // or the right one after a long press.
             WindowEvent::Touch(touch) => {
                 let at = self.map_point((touch.location.x, touch.location.y));
                 match touch.phase {
@@ -422,6 +423,8 @@ impl ApplicationHandler for DesktopApp {
         let ticks = self.timestep.advance(Instant::now());
         if ticks > 0 {
             let typing = self.host.text_entry.is_some();
+            // A finger resting on the game turns into a right click.
+            self.pointer.advance(self.timestep.elapsed(ticks));
             self.host.input = InputSnapshot {
                 mouse: self.pointer.mouse(),
                 ..self.input_map.snapshot
