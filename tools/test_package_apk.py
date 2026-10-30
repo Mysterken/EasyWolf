@@ -2,14 +2,17 @@
 # tools/test_package_apk.py
 # Tests of the identity the APK packager gives an app (tools/package_apk.py): the title as an
 # Android string, the title fallback chain, the package id, the icon choice, the files the build
-# changes and puts back, and the reading of aapt's answer. Made-up games only; no Android SDK.
+# changes and puts back, the files aapt refuses, and the reading of aapt's answer. Made-up games only; no Android SDK.
 #
 #   python3 -m unittest tools/test_package_apk.py        (or `just test-tools`)
+import contextlib
+import io
 import pathlib
 import re
 import sys
 import tempfile
 import unittest
+import zipfile
 from unittest import mock
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -312,6 +315,171 @@ class BadgingTest(unittest.TestCase):
         badging = {"package": "a.b", "label": "Spaced Title", "icon": "res/ic_launcher.xml",
                    "icons": [], "launchable": "launchable-activity: x"}
         self.assertEqual(pkg.check_identity(badging, identity), [])
+
+
+class NonAsciiAssetsTest(unittest.TestCase):
+    """A made-up game with a file aapt would refuse (a Japanese name) beside one it takes."""
+
+    JAPANESE = "\u3042\u3044\u3046.png"
+    NESTED = pathlib.PurePosixPath("BGM") / "\u66f2.ogg"
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self.dir.name)
+        self.data = self.root / "Data"
+        for relative, content in {
+            "BasicData/Game.dat": b"dat",
+            "MapData/[Map 1] a+b.mps": b"mps",
+            self.JAPANESE: b"png",
+            self.NESTED.as_posix(): b"ogg",
+            "Notes/readme.txt": b"ignored by extension",
+            "_hidden.dat": b"ignored by name",
+            "Misc/\u8aac\u660e.dat": b"data",
+        }.items():
+            path = self.data / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+        self.staging = self.root / "assets"
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def stage(self, soundfonts=()):
+        with mock.patch.object(pkg, "STAGING_ASSETS_DIR", self.staging):
+            return pkg.stage_assets(self.data, list(soundfonts))
+
+    def staged(self):
+        return sorted(p.relative_to(self.staging / "Data").as_posix()
+                      for p in (self.staging / "Data").rglob("*") if p.is_file())
+
+    def test_the_source_files_are_those_the_filter_lets_through(self):
+        self.assertEqual(
+            [p.as_posix() for p in pkg.walk_assets(self.data)],
+            sorted(["BasicData/Game.dat", "MapData/[Map 1] a+b.mps", self.JAPANESE,
+                    self.NESTED.as_posix(), "Misc/\u8aac\u660e.dat"]),
+        )
+
+    def test_only_non_ascii_names_are_refused(self):
+        accepted = ["a b.dat", "[x] (y) #!&'%+,;=@$~^|{}<>.png", "Dir/\u0041.ogg"]
+        refused = ["\u3042.png", "Dir\u3042/a.png", "caf\u00e9.dat"]
+        self.assertTrue(all(pkg.aapt_accepts(pathlib.PurePosixPath(n)) for n in accepted))
+        self.assertFalse(any(pkg.aapt_accepts(pathlib.PurePosixPath(n)) for n in refused))
+
+    def test_the_staged_assets_hold_only_the_names_aapt_takes(self):
+        left_out = self.stage()
+        self.assertEqual(self.staged(), ["BasicData/Game.dat", "MapData/[Map 1] a+b.mps"])
+        self.assertEqual(
+            sorted(p.as_posix() for p in left_out),
+            sorted([self.JAPANESE, self.NESTED.as_posix(), "Misc/\u8aac\u660e.dat"]),
+        )
+
+    def test_a_game_with_plain_names_leaves_nothing_out(self):
+        for left in (self.data / self.JAPANESE, self.data / self.NESTED, self.data / "Misc" / "\u8aac\u660e.dat"):
+            left.unlink()
+        self.assertEqual(self.stage(), [])
+        self.assertEqual(self.staged(), ["BasicData/Game.dat", "MapData/[Map 1] a+b.mps"])
+
+    def build(self):
+        """The APK the build made from the staged assets, as a zip in memory."""
+        apk = io.BytesIO()
+        with zipfile.ZipFile(apk, "w") as zf:
+            zf.writestr("AndroidManifest.xml", b"manifest")
+            zf.writestr("lib/arm64-v8a/libmain.so", b"so")
+            for name in self.staged():
+                zf.writestr("assets/Data/" + name, b"x")
+        return apk
+
+    def test_the_injection_adds_the_left_out_files_under_the_same_paths(self):
+        left_out = self.stage()
+        apk = self.build()
+        before = zipfile.ZipFile(apk).namelist()
+        self.assertEqual(pkg.inject_assets(apk, self.data, left_out), 3)
+        with zipfile.ZipFile(apk) as zf:
+            self.assertEqual(zf.namelist()[:len(before)], before)
+            added = {info.filename: info for info in zf.infolist()[len(before):]}
+            self.assertEqual(
+                sorted(added),
+                sorted(["assets/Data/" + self.JAPANESE, "assets/Data/BGM/\u66f2.ogg",
+                        "assets/Data/Misc/\u8aac\u660e.dat"]),
+            )
+            self.assertEqual(zf.read("assets/Data/" + self.JAPANESE), b"png")
+            self.assertEqual(zf.read("assets/Data/Misc/\u8aac\u660e.dat"), b"data")
+            for info in added.values():
+                self.assertTrue(info.flag_bits & 0x800, f"{info.filename}: no UTF-8 flag")
+            # The compressed formats are stored, the rest deflated.
+            self.assertEqual(added["assets/Data/" + self.JAPANESE].compress_type, zipfile.ZIP_STORED)
+            self.assertEqual(added["assets/Data/BGM/\u66f2.ogg"].compress_type, zipfile.ZIP_STORED)
+            self.assertEqual(added["assets/Data/Misc/\u8aac\u660e.dat"].compress_type, zipfile.ZIP_DEFLATED)
+
+    def test_the_count_matches_once_the_files_are_added(self):
+        left_out = self.stage()
+        apk = self.build()
+        expected = pkg.walk_assets(self.data)
+        self.assertNotEqual(pkg.check_data_entries(zipfile.ZipFile(apk).namelist(), expected), [])
+        pkg.inject_assets(apk, self.data, left_out)
+        self.assertEqual(pkg.check_data_entries(zipfile.ZipFile(apk).namelist(), expected), [])
+
+    def test_the_count_check_fails_when_an_entry_is_missing(self):
+        left_out = self.stage()
+        apk = self.build()
+        pkg.inject_assets(apk, self.data, left_out[:-1])
+        wrong = pkg.check_data_entries(zipfile.ZipFile(apk).namelist(), pkg.walk_assets(self.data))
+        self.assertEqual(len(wrong), 2, wrong)
+        self.assertIn("asset count mismatch in APK: 4 vs expected 5", wrong[0])
+        self.assertIn("missing in APK: " + left_out[-1].as_posix(), wrong[1])
+        # The smoke check stops on it.
+        with contextlib.redirect_stderr(io.StringIO()) as stderr, self.assertRaises(SystemExit):
+            pkg.smoke_check(apk, pkg.walk_assets(self.data), [])
+        self.assertIn("asset count mismatch", stderr.getvalue())
+
+    def test_the_smoke_check_passes_with_every_entry_and_counts_the_soundfont(self):
+        font = self.root / "font.sf2"
+        font.write_bytes(b"sf2")
+        left_out = self.stage([font])
+        apk = self.build()
+        with zipfile.ZipFile(apk, "a") as zf:
+            zf.writestr("assets/soundfont.sf2", b"sf2")
+        pkg.inject_assets(apk, self.data, left_out)
+        expected = {p.as_posix() for p in pkg.walk_assets(self.data)} | {"soundfont.sf2"}
+        with contextlib.redirect_stdout(io.StringIO()):
+            pkg.smoke_check(apk, expected, [font])
+
+
+class AlignAndSignTest(unittest.TestCase):
+    def test_the_apk_is_aligned_then_signed_with_the_keystore_of_the_build(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            apk = root / "game.apk"
+            apk.write_bytes(b"unsigned")
+            keystore = root / "release.keystore"
+            keystore.write_bytes(b"ks")
+            env = {"CARGO_APK_RELEASE_KEYSTORE": str(keystore),
+                   "CARGO_APK_RELEASE_KEYSTORE_PASSWORD": "secret", "PATH": ""}
+            calls = []
+
+            def run(command, **_):
+                calls.append(command)
+                if Path_name(command[0]) == "zipalign":
+                    pathlib.Path(command[-1]).write_bytes(b"aligned")
+                return mock.Mock(returncode=0, stdout="", stderr="")
+
+            def Path_name(path):
+                return pathlib.Path(path).name
+
+            tools = {"zipalign": "/sdk/zipalign", "apksigner": "/sdk/apksigner"}
+            with mock.patch.object(pkg.subprocess, "run", run), \
+                    mock.patch.object(pkg, "find_build_tool", lambda _env, name: pathlib.Path(tools[name])), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                pkg.align_and_sign(apk, env, release=True)
+            self.assertEqual([Path_name(c[0]) for c in calls], ["zipalign", "apksigner", "apksigner"])
+            self.assertEqual(calls[1][1:6], ["sign", "--ks", str(keystore), "--ks-pass", "pass:secret"])
+            self.assertEqual(calls[2][1], "verify")
+            self.assertEqual(apk.read_bytes(), b"aligned", "the signed copy replaces the APK")
+            self.assertEqual(sorted(p.name for p in root.iterdir()), ["game.apk", "release.keystore"])
+
+    def test_a_missing_keystore_stops_the_run(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            pkg.signing_key({"CARGO_APK_RELEASE_KEYSTORE": "/nonexistent/x.keystore"}, release=True)
 
 
 if __name__ == "__main__":
