@@ -204,8 +204,12 @@ impl FontLibrary {
     }
 
     /// Adds every face of the font file `bytes` (a font that does not
-    /// parse adds none).
+    /// parse adds none, and neither does a `.wolfx` file, which the player
+    /// refuses by its magic).
     pub fn add_font_data(&mut self, bytes: Vec<u8>) {
+        if wolf_parsers::protection::is_wolfx("", &bytes) {
+            return;
+        }
         self.db.load_font_data(bytes);
     }
 
@@ -702,6 +706,18 @@ mod tests {
         let library = game_font_library(&files);
         assert_eq!(library.len(), 1);
         assert_eq!(library.find("Custom Face").unwrap().index, 0);
+    }
+
+    #[test]
+    fn a_wolfx_file_is_refused_even_under_a_font_name() {
+        let mut files = MemoryFiles::new();
+        files.insert("Custom.ttf", synthetic_font("Custom Face"));
+        let mut disguised = b"WOLFX".to_vec();
+        disguised.extend(synthetic_font("Locked Face"));
+        files.insert("Locked.ttf", disguised);
+        let library = game_font_library(&files);
+        assert_eq!(library.len(), 1);
+        assert!(library.find("Locked Face").is_none());
     }
 
     #[test]

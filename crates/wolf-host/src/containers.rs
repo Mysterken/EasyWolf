@@ -8,12 +8,14 @@
 //! holds ZIP and the editor's own `.wolf` archives, and a front end built on
 //! this crate may [`ContainerRegistry::with`] more.
 
+use std::cell::RefCell;
 use std::fmt;
 use std::rc::Rc;
 
 use wolf_parsers::{WolfArchive, WolfArchiveError};
 
 use crate::files::{GameFiles, MemoryFiles, data_path, is_archive_name};
+use crate::refusal::Refusal;
 
 /// A container that cannot be mounted.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,6 +24,8 @@ pub enum ContainerError {
     Unclaimed(String),
     /// The provider claimed it and could not read it.
     Unreadable(String),
+    /// The container is one the player does not play ([`Refusal`]).
+    Refused(Refusal),
 }
 
 impl fmt::Display for ContainerError {
@@ -29,6 +33,7 @@ impl fmt::Display for ContainerError {
         match self {
             Self::Unclaimed(name) => write!(f, "{name}: no container format reads it"),
             Self::Unreadable(why) => f.write_str(why),
+            Self::Refused(refusal) => refusal.fmt(f),
         }
     }
 }
@@ -37,7 +42,15 @@ impl std::error::Error for ContainerError {}
 
 impl From<WolfArchiveError> for ContainerError {
     fn from(error: WolfArchiveError) -> Self {
-        Self::Unreadable(error.to_string())
+        match error {
+            WolfArchiveError::Protected => Self::Refused(Refusal::Protected),
+            WolfArchiveError::UnsupportedCryptVersion(_) => {
+                Self::Refused(Refusal::UnsupportedVersion)
+            }
+            WolfArchiveError::NeedsKey => Self::Refused(Refusal::NeedsKey),
+            WolfArchiveError::WrongKey => Self::Refused(Refusal::WrongKey),
+            other => Self::Unreadable(other.to_string()),
+        }
     }
 }
 
@@ -61,6 +74,21 @@ pub trait ContainerProvider {
     /// The container cannot be read.
     fn mount(&self, name: &str, bytes: Vec<u8>) -> Result<Rc<dyn GameFiles>, ContainerError>;
 
+    /// [`Self::mount`] with the archive key the player gave, if any. A format
+    /// without keys ignores it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::mount`].
+    fn mount_keyed(
+        &self,
+        name: &str,
+        bytes: Vec<u8>,
+        _key: Option<&[u8]>,
+    ) -> Result<Rc<dyn GameFiles>, ContainerError> {
+        self.mount(name, bytes)
+    }
+
     /// Whether containers of this format found among a game's files are
     /// mounted below them. A format that stands for a whole game (a ZIP of
     /// the game folder) says no.
@@ -72,6 +100,8 @@ pub trait ContainerProvider {
 /// The container formats a front end reads.
 pub struct ContainerRegistry {
     providers: Vec<Box<dyn ContainerProvider>>,
+    /// The archive key the player gave ([`Self::with_game_passphrase`]).
+    game_passphrase: RefCell<Option<Vec<u8>>>,
 }
 
 impl ContainerRegistry {
@@ -79,7 +109,29 @@ impl ContainerRegistry {
     pub fn builtin() -> Self {
         Self {
             providers: vec![Box::new(ZipProvider), Box::new(WolfArchiveProvider)],
+            game_passphrase: RefCell::new(None),
         }
+    }
+
+    /// The registry with `key` as the archive key: the password the creator
+    /// of a game chose for its archives, for formats that have one. The
+    /// player gives it (`--game-passphrase`, `EASYWOLF_GAME_PASSPHRASE`, a prompt);
+    /// no key ships with the player.
+    #[must_use]
+    pub fn with_game_passphrase(self, key: Vec<u8>) -> Self {
+        self.set_game_passphrase(Some(key));
+        self
+    }
+
+    /// Replaces the archive key (`None` removes it), for the containers
+    /// mounted from now on.
+    pub fn set_game_passphrase(&self, key: Option<Vec<u8>>) {
+        *self.game_passphrase.borrow_mut() = key;
+    }
+
+    /// Whether an archive key was given.
+    pub fn has_game_passphrase(&self) -> bool {
+        self.game_passphrase.borrow().is_some()
     }
 
     /// The registry with `provider` added after the ones it holds: of two
@@ -124,7 +176,7 @@ impl ContainerRegistry {
         let provider = self
             .provider_for(name, head)
             .ok_or_else(|| ContainerError::Unclaimed(name.to_owned()))?;
-        provider.mount(name, bytes)
+        provider.mount_keyed(name, bytes, self.game_passphrase.borrow().as_deref())
     }
 }
 
@@ -164,7 +216,16 @@ impl ContainerProvider for WolfArchiveProvider {
     }
 
     fn mount(&self, name: &str, bytes: Vec<u8>) -> Result<Rc<dyn GameFiles>, ContainerError> {
-        let archive = WolfArchive::open(&bytes)?;
+        self.mount_keyed(name, bytes, None)
+    }
+
+    fn mount_keyed(
+        &self,
+        name: &str,
+        bytes: Vec<u8>,
+        key: Option<&[u8]>,
+    ) -> Result<Rc<dyn GameFiles>, ContainerError> {
+        let archive = WolfArchive::open_with(&bytes, key)?;
         Ok(Rc::new(WolfArchiveFiles::new(
             archive,
             Rc::new(bytes),
@@ -403,6 +464,72 @@ mod tests {
         assert_eq!(
             registry.mount("Pack.xyz", vec![1, 2, 3]).unwrap_err(),
             ContainerError::Unclaimed("Pack.xyz".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_creator_keyed_archive_needs_the_key_the_player_gives() {
+        use wolf_parsers::archive_fixture::stored_v3_archive_with_password;
+        let bytes = stored_v3_archive_with_password(&[("Step.ogg", b"OggS")], b"synthetic");
+
+        let registry = ContainerRegistry::builtin();
+        assert_eq!(
+            registry.mount("Data.wolf", bytes.clone()).unwrap_err(),
+            ContainerError::Refused(Refusal::NeedsKey)
+        );
+        assert!(!registry.has_game_passphrase());
+
+        let wrong = ContainerRegistry::builtin().with_game_passphrase(b"other".to_vec());
+        assert_eq!(
+            wrong.mount("Data.wolf", bytes.clone()).unwrap_err(),
+            ContainerError::Refused(Refusal::WrongKey)
+        );
+
+        registry.set_game_passphrase(Some(b"synthetic".to_vec()));
+        assert!(registry.has_game_passphrase());
+        let files = registry.mount("Data.wolf", bytes.clone()).unwrap();
+        assert_eq!(files.read("Step.ogg"), Some(b"OggS".to_vec()));
+
+        // The key is only for archives that need one.
+        let plain = stored_v3_archive(&[("Step.ogg", b"OggS")]);
+        assert!(registry.mount("Data.wolf", plain).is_ok());
+
+        registry.set_game_passphrase(None);
+        assert!(!registry.has_game_passphrase());
+    }
+
+    /// A version 8 head with `crypt_version`, followed by `noise`.
+    #[allow(clippy::cast_possible_truncation)]
+    fn v8_archive(crypt_version: u32, noise: u32) -> Vec<u8> {
+        let mut data = vec![0u8; 64];
+        data[..4].copy_from_slice(b"DX\x08\x00");
+        data[44..48].copy_from_slice(&(crypt_version << 16).to_le_bytes());
+        data.extend((0..noise).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8));
+        data
+    }
+
+    #[test]
+    fn an_archive_the_default_decode_fails_is_protected_and_an_unknown_version_is_not() {
+        let registry = ContainerRegistry::builtin();
+        assert_eq!(
+            registry
+                .mount("Data.assets.wolf", v8_archive(0x14B, 4096))
+                .unwrap_err(),
+            ContainerError::Refused(Refusal::Protected)
+        );
+        assert_eq!(
+            registry
+                .mount("Data.wolf", v8_archive(0x777, 4096))
+                .unwrap_err(),
+            ContainerError::Refused(Refusal::UnsupportedVersion)
+        );
+        // A key never opens a version 8 archive.
+        let keyed = ContainerRegistry::builtin().with_game_passphrase(b"secret".to_vec());
+        assert_eq!(
+            keyed
+                .mount("Data.wolf", v8_archive(0x14B, 4096))
+                .unwrap_err(),
+            ContainerError::Refused(Refusal::Protected)
         );
     }
 

@@ -23,6 +23,29 @@ pub const LIBRARY_DIRS: [&str; 2] = [
     "/storage/emulated/0/EasyWolf/Games",
 ];
 
+/// Where a player can leave the key of a game whose creator keyed its
+/// archives: the key in hexadecimal, as one line of text. The first that
+/// exists is read.
+pub const ARCHIVE_KEY_FILES: [&str; 2] = [
+    "/sdcard/EasyWolf/game-passphrase.txt",
+    "/storage/emulated/0/EasyWolf/game-passphrase.txt",
+];
+
+/// The archive key a player left in the first of `candidates` that holds one;
+/// a file that is no hexadecimal key is logged and skipped.
+pub fn read_archive_key(candidates: &[&str]) -> Option<Vec<u8>> {
+    candidates.iter().find_map(|path| {
+        let text = std::fs::read_to_string(path).ok()?;
+        match wolf_host::parse_game_passphrase(&text) {
+            Ok(key) => Some(key),
+            Err(why) => {
+                log::warn!("ignoring {path}: {why}");
+                None
+            }
+        }
+    })
+}
+
 /// The folders whose games make up the library: `Games` inside the app's
 /// external files folder, then the first of [`LIBRARY_DIRS`] that exists.
 pub fn library_dirs(external_files: Option<&Path>) -> Vec<PathBuf> {
@@ -243,6 +266,25 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn the_archive_key_is_read_from_the_first_file_that_holds_one() {
+        let dir = std::env::temp_dir().join(format!("easywolf-key-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bad = dir.join("bad.txt");
+        let good = dir.join("good.txt");
+        std::fs::write(&bad, "not hexadecimal").unwrap();
+        std::fs::write(&good, "4A 6f\n").unwrap();
+        let (bad, good) = (bad.to_str().unwrap(), good.to_str().unwrap());
+        let missing = "/nonexistent/game-passphrase.txt";
+        assert_eq!(
+            read_archive_key(&[missing, bad, good]),
+            Some(vec![0x4A, 0x6F])
+        );
+        assert_eq!(read_archive_key(&[missing, bad]), None);
+        assert_eq!(read_archive_key(&[]), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

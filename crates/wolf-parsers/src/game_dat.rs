@@ -17,6 +17,7 @@ use binrw::{BinRead, Endian};
 use crate::bounded::read_count;
 use crate::error::{ParserError, ParserResult};
 use crate::legacy_cipher::deobfuscate;
+use crate::protection::strip_notice;
 use crate::text::{WolfEncoding, WolfString, read_wolf_bytes};
 
 pub const GAME_DAT_MAGIC_PREFIX: [u8; 8] = [0x57, 0x00, 0x00, 0x4F, 0x4C, 0x00, 0x46, 0x4D];
@@ -69,6 +70,7 @@ pub struct WolfGameDat {
 
 impl WolfGameDat {
     pub fn from_bytes(bytes: &[u8]) -> ParserResult<Self> {
+        let bytes = strip_notice(bytes);
         let mut header = [0u8; 10];
         header[1..9].copy_from_slice(&GAME_DAT_MAGIC_PREFIX);
         if let Some(plain) = deobfuscate(bytes, [0, 8, 6], header) {
@@ -81,12 +83,7 @@ impl WolfGameDat {
     pub fn from_reader<R: Read + Seek>(reader: &mut R) -> ParserResult<Self> {
         let indicator = u8::read_le(reader)?;
         if indicator != 0 {
-            return Err(ParserError::Unsupported {
-                file: FILE,
-                details: format!(
-                    "Encrypted Game.dat files (indicator {indicator:#04X}) are not supported"
-                ),
-            });
+            return Err(ParserError::Protected { file: FILE });
         }
 
         let mut magic = [0u8; 8];
@@ -306,7 +303,7 @@ mod tests {
         bytes[0] = 0x01;
         assert!(matches!(
             WolfGameDat::from_bytes(&bytes),
-            Err(ParserError::Unsupported { .. })
+            Err(ParserError::Protected { .. })
         ));
     }
 

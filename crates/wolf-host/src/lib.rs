@@ -12,6 +12,7 @@ pub mod engine;
 pub mod files;
 pub mod fonts;
 pub mod pointer;
+pub mod refusal;
 pub mod sideload;
 pub mod streaming;
 pub mod target;
@@ -28,7 +29,8 @@ pub use files::{
 };
 pub use files::{
     FallbackFiles, GameFiles, MemoryFiles, is_archive_name, mount_archives, mount_archives_with,
-    open_memory_files, open_memory_files_with, resolve_ignoring_case,
+    open_memory_files, open_memory_files_with, open_shared_memory_files_with,
+    resolve_ignoring_case,
 };
 pub use fonts::{
     FontAssignment, FontFace, FontLibrary, assign_fonts, game_font_library, primary_face,
@@ -36,5 +38,6 @@ pub use fonts::{
 pub use pointer::{
     MappedPoint, POINTER_LEFT, POINTER_MIDDLE, POINTER_RIGHT, Pointer, PointerInput, ViewRect,
 };
+pub use refusal::{Refusal, parse_game_passphrase, refusal_of, renamed_data_beside_gamepro};
 pub use text_entry::{EntryKey, TextEntry};
 pub use timestep::{FixedTimestep, MAX_CATCH_UP_TICKS};

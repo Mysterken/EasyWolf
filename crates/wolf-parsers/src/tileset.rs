@@ -13,6 +13,7 @@ use binrw::{BinRead, Endian};
 use crate::bounded::read_count;
 use crate::error::{ParserError, ParserResult};
 use crate::legacy_cipher::{deobfuscate, plain_header};
+use crate::protection::strip_notice;
 use crate::text::{WolfEncoding, WolfString};
 
 pub const TILESET_MODE_UTF8_BYTE: u8 = 0x55;
@@ -141,6 +142,7 @@ pub struct WolfTileSetData {
 
 impl WolfTileSetData {
     pub fn from_bytes(bytes: &[u8]) -> ParserResult<Self> {
+        let bytes = strip_notice(bytes);
         if let Some(plain) = deobfuscate(bytes, [0, 3, 9], plain_header(TILESET_MAGIC)) {
             return Self::from_reader(&mut Cursor::new(plain));
         }
@@ -151,12 +153,7 @@ impl WolfTileSetData {
     pub fn from_reader<R: Read + Seek>(reader: &mut R) -> ParserResult<Self> {
         let indicator = u8::read_le(reader)?;
         if indicator != 0 {
-            return Err(ParserError::Unsupported {
-                file: TILESET_FILE,
-                details: format!(
-                    "Encrypted TileSetData files (indicator {indicator:#04X}) are not supported"
-                ),
-            });
+            return Err(ParserError::Protected { file: TILESET_FILE });
         }
 
         let mut magic = [0u8; 9];
@@ -369,7 +366,7 @@ mod tests {
         bytes[0] = 0x01;
         assert!(matches!(
             WolfTileSetData::from_bytes(&bytes),
-            Err(ParserError::Unsupported { .. })
+            Err(ParserError::Protected { .. })
         ));
     }
 

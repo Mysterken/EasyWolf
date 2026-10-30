@@ -90,7 +90,7 @@ pub fn start_session(
     fonts: Vec<Vec<u8>>,
     save_folder: Option<&Path>,
     with_audio: bool,
-) -> Session {
+) -> Result<Session, String> {
     let audio = if with_audio {
         AndroidAudio::new(files.clone(), data_dir)
     } else {
@@ -98,6 +98,9 @@ pub fn start_session(
     };
     let control = audio.control();
     let loaded = AssetLoader::load_from(files);
+    if let Some(refusal) = loaded.refusal {
+        return Err(refusal_message(refusal));
+    }
     let fps = loaded.fps;
     let mut host = EngineHost::new(loaded);
     host.set_audio(Box::new(audio));
@@ -113,10 +116,23 @@ pub fn start_session(
     #[allow(clippy::cast_possible_truncation)]
     let seed = seed as u64;
     host.events.world.random = wolf_core::SeededRandom::new(seed);
-    Session {
+    Ok(Session {
         host,
         fps,
         audio: control,
+    })
+}
+
+/// What a player is told when `refusal` stops a game. A key can lift some
+/// refusals: it is left in [`crate::files::ARCHIVE_KEY_FILES`].
+pub fn refusal_message(refusal: wolf_host::Refusal) -> String {
+    if refusal.wants_key() {
+        format!(
+            "{refusal} Put its key in hexadecimal in {}.",
+            crate::files::ARCHIVE_KEY_FILES[0]
+        )
+    } else {
+        refusal.to_string()
     }
 }
 
@@ -152,22 +168,26 @@ impl GameLibrary for DiskLibrary {
             let Sideloaded { files, fonts, .. } =
                 open_zip_file(&game.source_path).map_err(|error| error.to_string())?;
             let files = wolf_host::open_memory_files_with(files, &self.registry);
-            return Ok(start_session(
+            return start_session(
                 Some(files),
                 None,
                 fonts,
                 save_folder.as_deref(),
                 self.with_audio,
-            ));
+            );
         }
-        let found = locate_game_dir(&game.source_path)
-            .ok_or_else(|| format!("{} holds no game", game.source_path.display()))?;
+        let found = locate_game_dir(&game.source_path).ok_or_else(|| {
+            wolf_host::sideload::disk_refusal(&game.source_path).map_or_else(
+                || format!("{} holds no game", game.source_path.display()),
+                |refusal| refusal.to_string(),
+            )
+        })?;
         let fonts = found
             .game_dirs
             .first()
             .map(|dir| font_files_in(dir))
             .unwrap_or_default();
-        Ok(start_session(
+        start_session(
             Some(wolf_host::open_dir_files_with(
                 &found.data_dir,
                 &self.registry,
@@ -176,7 +196,7 @@ impl GameLibrary for DiskLibrary {
             fonts,
             save_folder.as_deref(),
             self.with_audio,
-        ))
+        )
     }
 }
 

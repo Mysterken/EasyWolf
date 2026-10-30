@@ -84,6 +84,9 @@ pub struct WebGame {
     dropped: Option<Rc<dyn GameFiles>>,
     /// The files in `dropped`.
     dropped_count: usize,
+    /// The files of a dropped game, kept to open its archives again when the
+    /// player gives the key of one ([`Self::set_game_passphrase`]).
+    dropped_base: Option<Rc<MemoryFiles>>,
     /// Fonts beside the dropped game's `Data` folder.
     fonts: Vec<Vec<u8>>,
     icon: Option<Vec<u8>>,
@@ -262,6 +265,50 @@ impl WebGame {
             .collect()
     }
 
+    /// Why the game is not played, when it is not: the text to show the
+    /// player. `None` when nothing stands in the way (or before a game was
+    /// dropped).
+    pub fn refusal(&self) -> Option<String> {
+        wolf_host::refusal_of(self.dropped.as_deref()?).map(|refusal| refusal.to_string())
+    }
+
+    /// Whether the player could play the game by giving the key its creator
+    /// chose for its archives ([`Self::set_game_passphrase`]).
+    pub fn needs_key(&self) -> bool {
+        self.dropped
+            .as_deref()
+            .and_then(wolf_host::refusal_of)
+            .is_some_and(wolf_host::Refusal::wants_key)
+    }
+
+    /// Gives the key of the game's archives, in hexadecimal, and opens the
+    /// game again with it. The key is kept for this page only.
+    ///
+    /// # Errors
+    ///
+    /// `key` is no hexadecimal.
+    pub fn set_game_passphrase(&mut self, key: &str) -> Result<(), JsValue> {
+        let key = wolf_host::parse_game_passphrase(key).map_err(|why| JsValue::from_str(&why))?;
+        self.registry.set_game_passphrase(Some(key));
+        if let Some(base) = &self.dropped_base {
+            let mounted = wolf_host::open_shared_memory_files_with(base.clone(), &self.registry);
+            self.title = wolf_host::game_title(mounted.as_ref());
+            self.dropped = Some(mounted);
+        } else if let Some(source) = &self.streaming {
+            self.dropped = Some(wolf_host::mount_archives_with(
+                source.vfs.clone(),
+                &self.registry,
+            ));
+        }
+        Ok(())
+    }
+
+    /// Why a dropped folder's files cannot be played, from their names alone
+    /// ([`sideload::refusal_for_paths`]); `None` when they can be tried.
+    pub fn drop_refusal(paths: Vec<String>) -> Option<String> {
+        sideload::refusal_for_paths(&paths).map(|refusal| refusal.to_string())
+    }
+
     /// The title `Game.dat` of the dropped game gives; `None` before a
     /// game was dropped, or when what was dropped holds no readable
     /// `Game.dat` (it is not a WOLF game).
@@ -314,6 +361,9 @@ impl WebGame {
         let streaming = self.streaming.take();
         let fonts = std::mem::take(&mut self.fonts);
         let loaded = AssetLoader::load_from(files.clone());
+        if let Some(refusal) = loaded.refusal {
+            return Err(JsValue::from_str(&refusal.to_string()));
+        }
         log(&format!(
             "EasyWolf: {} ({}x{}, {} fps), map {}x{}, {} events{}",
             loaded.title,
@@ -457,9 +507,11 @@ impl WebGame {
     fn take_dropped(&mut self, loaded: Sideloaded) -> u32 {
         let Sideloaded { files, fonts, icon } = loaded;
         self.dropped_count = files.len();
-        let mounted = wolf_host::open_memory_files_with(files, &self.registry);
+        let base = Rc::new(files);
+        let mounted = wolf_host::open_shared_memory_files_with(base.clone(), &self.registry);
         self.title = wolf_host::game_title(mounted.as_ref());
         self.dropped = Some(mounted);
+        self.dropped_base = Some(base);
         self.files = MemoryFiles::new();
         self.fonts = fonts;
         self.icon = icon;
@@ -1100,6 +1152,40 @@ mod tests {
     #[test]
     fn no_files_leave_the_game_synthetic() {
         assert!(WebGame::new().game_files().is_none());
+    }
+
+    #[test]
+    fn a_dropped_game_with_a_keyed_archive_plays_once_the_key_is_given() {
+        use wolf_parsers::archive_fixture::stored_v3_archive_with_password;
+        let archive = stored_v3_archive_with_password(&[("BGM/Song.ogg", b"OggS")], b"synthetic");
+        let mut game = WebGame::new();
+        game.take_entries(
+            vec![
+                "Game/Data/BasicData/Game.dat".into(),
+                "Game/Data/SE.wolf".into(),
+            ],
+            vec![vec![0], archive],
+        )
+        .unwrap();
+        assert_eq!(game.needs_key(), true);
+        assert!(game.refusal().is_some());
+
+        // "synthetic" in hexadecimal.
+        game.set_game_passphrase("73 79 6e 74 68 65 74 69 63").unwrap();
+        assert_eq!(game.refusal(), None);
+        assert_eq!(game.needs_key(), false);
+        let files = game.game_files().expect("files");
+        assert_eq!(files.read("SE/BGM/Song.ogg"), Some(b"OggS".to_vec()));
+    }
+
+    #[test]
+    fn a_dropped_folder_of_a_renamed_protected_archive_is_refused() {
+        let paths = vec!["G/GamePro.exe".to_owned(), "G/Data.assets".to_owned()];
+        assert_eq!(
+            WebGame::drop_refusal(paths).as_deref(),
+            Some("This game uses WOLF RPG Editor Pro protection, which EASYWolf does not support.")
+        );
+        assert_eq!(WebGame::drop_refusal(vec!["G/Game.exe".to_owned()]), None);
     }
 
     #[test]

@@ -8,7 +8,8 @@ use std::io::{Read, Seek};
 
 use binrw::{BinRead, binread};
 
-use crate::error::ParserResult;
+use crate::error::{ParserError, ParserResult};
+use crate::protection::strip_notice;
 
 pub const MAP_TREE_HEADER_MAGIC: [u8; 10] = [0u8; 10];
 pub const MAP_TREE_HEADER_BYTE: u8 = 0x90;
@@ -49,6 +50,14 @@ impl MapTree {
     }
 
     pub fn from_bytes(bytes: &[u8]) -> ParserResult<Self> {
+        let bytes = strip_notice(bytes);
+        // The free editor starts the file with zeros; anything else is the
+        // protection's.
+        if bytes.first().is_some_and(|&first| first != 0) {
+            return Err(ParserError::Protected {
+                file: "MapTree.dat",
+            });
+        }
         let mut cursor = std::io::Cursor::new(bytes);
         Self::from_reader(&mut cursor)
     }

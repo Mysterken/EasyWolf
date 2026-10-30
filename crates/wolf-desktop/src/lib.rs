@@ -83,6 +83,11 @@ fn load_game(
         }
         launch::Source::Disk(explicit_dir) => {
             if let Some(dir) = &explicit_dir
+                && let Some(refusal) = wolf_host::sideload::disk_refusal(dir)
+            {
+                return Err(refusal.to_string().into());
+            }
+            if let Some(dir) = &explicit_dir
                 && !asset_loader::is_data_dir(dir, registry)
             {
                 eprintln!(
@@ -103,8 +108,61 @@ fn load_game(
     }
 }
 
+/// The environment variable that names the archive key, as `--game-passphrase`.
+const ARCHIVE_KEY_ENV: &str = "EASYWOLF_GAME_PASSPHRASE";
+
+/// What the command line asks for.
+#[derive(Debug, PartialEq, Eq)]
+struct CommandLine {
+    /// The game: a folder, or a `.zip` or `.wolf` file.
+    game: Option<PathBuf>,
+    /// The archive key in hexadecimal, from `--game-passphrase` or the environment.
+    game_passphrase: Option<String>,
+}
+
+/// Reads `args` (the program name first): the game, and `--game-passphrase <hex>`
+/// (or `--game-passphrase=<hex>`) for a game whose creator keyed its archives.
+/// `env_key` is the key from the environment, used when the flag is absent.
+fn parse_command_line(
+    args: impl IntoIterator<Item = OsString>,
+    env_key: Option<String>,
+) -> Result<CommandLine, String> {
+    let mut game = None;
+    let mut game_passphrase = None;
+    let mut args = args.into_iter().skip(1);
+    while let Some(arg) = args.next() {
+        let text = arg.to_string_lossy();
+        if text == "--game-passphrase" {
+            let value = args
+                .next()
+                .ok_or("--game-passphrase needs the key in hexadecimal")?;
+            game_passphrase = Some(value.to_string_lossy().into_owned());
+        } else if let Some(value) = text.strip_prefix("--game-passphrase=") {
+            game_passphrase = Some(value.to_owned());
+        } else if game.is_none() {
+            game = Some(PathBuf::from(&arg));
+        } else {
+            return Err(format!("unexpected argument {text}"));
+        }
+    }
+    Ok(CommandLine {
+        game,
+        game_passphrase: game_passphrase.or(env_key.filter(|key| !key.trim().is_empty())),
+    })
+}
+
+/// What a player is told when `refusal` stops the game.
+fn refusal_message(refusal: wolf_host::Refusal) -> String {
+    if refusal.wants_key() {
+        format!("{refusal} Pass it with --game-passphrase <hex> or {ARCHIVE_KEY_ENV}.")
+    } else {
+        refusal.to_string()
+    }
+}
+
 /// Runs the desktop player with the command line `args` (the program name
-/// first, then the game) reading the container formats of `registry`.
+/// first, then the game and its options) reading the container formats of
+/// `registry`.
 ///
 /// # Errors
 ///
@@ -114,13 +172,21 @@ pub fn run(
     registry: ContainerRegistry,
 ) -> Result<(), Box<dyn std::error::Error>> {
     logger::init_from_env();
-    let argument = args.into_iter().nth(1).map(PathBuf::from);
+    let command = parse_command_line(args, std::env::var(ARCHIVE_KEY_ENV).ok())?;
+    let registry = match command.game_passphrase {
+        Some(key) => registry.with_game_passphrase(wolf_host::parse_game_passphrase(&key)?),
+        None => registry,
+    };
+    let argument = command.game;
     let Game {
         loaded,
         data_dir,
         window_icon: icon,
         archive,
     } = load_game(argument.as_deref(), &registry)?;
+    if let Some(refusal) = loaded.refusal {
+        return Err(refusal_message(refusal).into());
+    }
 
     println!("Booting EasyWolf Desktop...");
     match (&archive, &data_dir) {
@@ -283,6 +349,50 @@ mod tests {
         std::fs::write(&junk, b"nope").unwrap();
         assert!(load_game(Some(&junk), &ContainerRegistry::builtin()).is_err());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_command_line_names_the_game_and_the_archive_key() {
+        let parse = |args: &[&str], env: Option<&str>| {
+            parse_command_line(args.iter().map(OsString::from), env.map(str::to_owned))
+        };
+        let command = |game: Option<&str>, key: Option<&str>| CommandLine {
+            game: game.map(PathBuf::from),
+            game_passphrase: key.map(str::to_owned),
+        };
+        assert_eq!(parse(&["easywolf"], None), Ok(command(None, None)));
+        assert_eq!(
+            parse(&["easywolf", "Game"], None),
+            Ok(command(Some("Game"), None))
+        );
+        assert_eq!(
+            parse(&["easywolf", "--game-passphrase", "4a6f", "Game"], None),
+            Ok(command(Some("Game"), Some("4a6f")))
+        );
+        assert_eq!(
+            parse(&["easywolf", "Game", "--game-passphrase=4a6f"], Some("ff")),
+            Ok(command(Some("Game"), Some("4a6f"))),
+            "the flag wins over the environment"
+        );
+        assert_eq!(
+            parse(&["easywolf", "Game"], Some("ff")),
+            Ok(command(Some("Game"), Some("ff")))
+        );
+        assert_eq!(
+            parse(&["easywolf", "Game"], Some("  ")),
+            Ok(command(Some("Game"), None))
+        );
+        assert!(parse(&["easywolf", "--game-passphrase"], None).is_err());
+        assert!(parse(&["easywolf", "A", "B"], None).is_err());
+    }
+
+    #[test]
+    fn a_refusal_that_a_key_could_lift_says_how_to_give_it() {
+        let protected = refusal_message(wolf_host::Refusal::Protected);
+        assert!(protected.starts_with("This game uses WOLF RPG Editor Pro protection"));
+        assert!(!protected.contains("--game-passphrase"));
+        let needs = refusal_message(wolf_host::Refusal::NeedsKey);
+        assert!(needs.contains("--game-passphrase") && needs.contains("EASYWOLF_GAME_PASSPHRASE"));
     }
 
     #[test]

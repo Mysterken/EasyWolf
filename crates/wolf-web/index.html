@@ -932,6 +932,40 @@
     const NO_GAME =
       "No WOLF RPG game (BasicData/Game.dat or Data.wolf) was found in what was dropped";
 
+    /** A game the player does not play, with the reason to show as it is. */
+    class Refusal extends Error {}
+
+    /** Asks for the key of a game whose creator keyed its archives; null when
+        none is given. The key stays on this page. */
+    function askArchiveKey(reason) {
+      return prompt(`${reason}\n\nKey (hexadecimal):`)?.trim() || null;
+    }
+
+    /** Lets the player give the key `game` needs, as often as it takes, and
+        throws a Refusal when it still cannot be played. */
+    function settleRefusal(game) {
+      let reason = game.refusal();
+      while (reason && game.needs_key()) {
+        const key = askArchiveKey(reason);
+        if (key === null) break;
+        try {
+          game.set_game_passphrase(key);
+        } catch (error) {
+          reason = String(error.message ?? error);
+          continue;
+        }
+        reason = game.refusal();
+      }
+      if (reason) throw new Refusal(reason);
+    }
+
+    /** The text for a game that could not be started. */
+    function failureText(error) {
+      const text = String(error.message ?? error);
+      const refused = error instanceof Refusal || text.startsWith("This game uses WOLF RPG Editor Pro protection");
+      return refused ? text : `Could not load the game: ${text}`;
+    }
+
     const SOUNDFONT_NAME = /\.sf2$/i;
 
     /** `bytes` inflated, for a ZIP entry deflated without a header. */
@@ -1006,6 +1040,8 @@
         return { count, soundFont: await zipSoundFont(bytes) };
       }
       // Only what the game uses is read: a folder may hold much besides.
+      const refused = WebGame.drop_refusal(source.files.map(({ path }) => path));
+      if (refused) throw new Refusal(refused);
       const wanted = WebGame.needed_entries(source.files.map(({ path }) => path));
       if (wanted.length === 0) throw new Error(NO_GAME);
       const files = Array.from(wanted, (index) => source.files[index]);
@@ -1114,6 +1150,7 @@
       try {
         const game = new WebGame();
         const { count, soundFont } = await fill(game, source);
+        settleRefusal(game);
         if (game.title() == null) {
           throw new Error(NO_GAME);
         }
@@ -1130,7 +1167,7 @@
         notify("");
       } catch (error) {
         console.error(error);
-        notify(`Could not load the game: ${error.message ?? error}`, true);
+        notify(failureText(error), true);
         if (!current) dropzone.hidden = false;
       } finally {
         busy = false;
@@ -1207,6 +1244,7 @@
         busy = true;
         show("Opening the game…");
         const game = await stream_game(streamUrl, await archiveSize(streamUrl));
+        settleRefusal(game);
         showIdentity(game.title(), game.icon());
         // Asked before `boot`, which takes the game. A game with no MIDI
         // music needs no SoundFont: none is fetched.

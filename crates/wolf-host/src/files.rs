@@ -6,7 +6,8 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use crate::containers::ContainerRegistry;
+use crate::containers::{ContainerError, ContainerRegistry};
+use crate::refusal::Refusal;
 
 /// Read-only access to a WOLF `Data` folder. Paths are relative to it and
 /// `/`-separated (`MapData/SampleMapA.mps`); callers normalize the `\` of
@@ -25,6 +26,12 @@ pub trait GameFiles: fmt::Debug {
     /// A transfer to a map in that state waits for it instead of failing.
     fn is_pending(&self, _path: &str) -> bool {
         false
+    }
+
+    /// Why the game is not played, when a container of it was refused
+    /// ([`Refusal`]); the files that could be read still read.
+    fn refusal(&self) -> Option<Refusal> {
+        None
     }
 }
 
@@ -253,6 +260,7 @@ impl GameFiles for MemoryFiles {
 #[derive(Debug, Default, Clone)]
 pub struct FallbackFiles {
     layers: Vec<Rc<dyn GameFiles>>,
+    refusal: Option<Refusal>,
 }
 
 impl FallbackFiles {
@@ -264,6 +272,24 @@ impl FallbackFiles {
     pub fn push(&mut self, layer: Rc<dyn GameFiles>) {
         self.layers.push(layer);
     }
+
+    /// Notes that a container of the game was refused; the first refusal
+    /// stands.
+    pub fn refuse(&mut self, refusal: Refusal) {
+        self.refusal.get_or_insert(refusal);
+    }
+
+    /// Notes what mounting a container did, warning of what could not be read.
+    fn mounted(&mut self, name: &str, mounted: Result<Rc<dyn GameFiles>, ContainerError>) {
+        match mounted {
+            Ok(layer) => self.push(layer),
+            Err(ContainerError::Refused(refusal)) => {
+                eprintln!("refused archive {name}: {refusal}");
+                self.refuse(refusal);
+            }
+            Err(error) => eprintln!("skipped archive {name}: {error}"),
+        }
+    }
 }
 
 impl GameFiles for FallbackFiles {
@@ -274,6 +300,11 @@ impl GameFiles for FallbackFiles {
     /// Whether a layer knows the file and has not got it yet.
     fn is_pending(&self, path: &str) -> bool {
         self.layers.iter().any(|layer| layer.is_pending(path))
+    }
+
+    fn refusal(&self) -> Option<Refusal> {
+        self.refusal
+            .or_else(|| self.layers.iter().find_map(|layer| layer.refusal()))
     }
 
     /// The layers' listings merged.
@@ -305,6 +336,15 @@ pub fn open_memory_files_with(
     memory: MemoryFiles,
     registry: &ContainerRegistry,
 ) -> Rc<dyn GameFiles> {
+    open_shared_memory_files_with(Rc::new(memory), registry)
+}
+
+/// [`open_memory_files_with`] for files that stay shared, so that the same
+/// files can be opened again when the registry's archive key changes.
+pub fn open_shared_memory_files_with(
+    memory: Rc<MemoryFiles>,
+    registry: &ContainerRegistry,
+) -> Rc<dyn GameFiles> {
     let archives: Vec<String> = memory
         .files
         .keys()
@@ -312,9 +352,9 @@ pub fn open_memory_files_with(
         .cloned()
         .collect();
     if archives.is_empty() {
-        return Rc::new(memory);
+        return memory;
     }
-    layer_archives(Rc::new(memory), &archives, registry)
+    layer_archives(memory, &archives, registry)
 }
 
 /// [`open_memory_files_with`] for the built-in containers.
@@ -358,10 +398,7 @@ fn layer_archives(
         let Some(bytes) = base.read(path) else {
             continue;
         };
-        match registry.mount(path, bytes) {
-            Ok(archive) => files.push(archive),
-            Err(error) => eprintln!("skipped archive {path}: {error}"),
-        }
+        files.mounted(path, registry.mount(path, bytes));
     }
     Rc::new(files)
 }
@@ -460,15 +497,8 @@ fn push_dir_archives(
     archives.sort();
     for path in archives {
         let name = path.to_string_lossy();
-        let mounted = std::fs::read(&path)
-            .map_err(|error| error.to_string())
-            .and_then(|bytes| {
-                registry
-                    .mount(&name, bytes)
-                    .map_err(|error| error.to_string())
-            });
-        match mounted {
-            Ok(archive) => files.push(archive),
+        match std::fs::read(&path) {
+            Ok(bytes) => files.mounted(&name, registry.mount(&name, bytes)),
             Err(error) => eprintln!("skipped archive {}: {error}", path.display()),
         }
     }
@@ -491,14 +521,17 @@ pub fn open_archive_files_with(
         |ext| format!("Data.{}", ext.to_string_lossy()),
     );
     let mounted = std::fs::read(archive)
-        .map_err(|error| error.to_string())
-        .and_then(|bytes| {
-            registry
-                .mount(&root_name, bytes)
-                .map_err(|error| error.to_string())
-        });
+        .map_err(|error| ContainerError::Unreadable(error.to_string()))
+        .and_then(|bytes| registry.mount(&root_name, bytes));
     let root = match mounted {
         Ok(files) => files,
+        Err(ContainerError::Refused(refusal)) => {
+            // Nothing to play, and the reason to tell the player.
+            eprintln!("refused archive {}: {refusal}", archive.display());
+            let mut refused = FallbackFiles::new();
+            refused.refuse(refusal);
+            return Some(Rc::new(refused));
+        }
         Err(error) => {
             eprintln!("cannot read archive {}: {error}", archive.display());
             return None;
@@ -538,6 +571,27 @@ mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
     use std::path::Path;
+
+    #[test]
+    fn a_refused_archive_is_noted_and_the_rest_of_the_game_still_reads() {
+        use wolf_parsers::archive_fixture::{stored_v3_archive, stored_v3_archive_with_password};
+        let mut memory = MemoryFiles::new();
+        memory.insert("BasicData/Game.dat", b"loose".to_vec());
+        memory.insert("SE.wolf", stored_v3_archive(&[("Step.ogg", b"OggS")]));
+        memory.insert(
+            "BGM.wolf",
+            stored_v3_archive_with_password(&[("Song.ogg", b"OggS")], b"synthetic"),
+        );
+        let files = open_memory_files(memory.clone());
+        assert_eq!(files.refusal(), Some(Refusal::NeedsKey));
+        assert_eq!(files.read("SE/Step.ogg"), Some(b"OggS".to_vec()));
+        assert_eq!(files.read("BGM/Song.ogg"), None);
+
+        let registry = ContainerRegistry::builtin().with_game_passphrase(b"synthetic".to_vec());
+        let files = open_memory_files_with(memory, &registry);
+        assert_eq!(files.refusal(), None);
+        assert_eq!(files.read("BGM/Song.ogg"), Some(b"OggS".to_vec()));
+    }
 
     #[test]
     fn paths_resolve_ignoring_case_on_a_case_sensitive_disk() {
