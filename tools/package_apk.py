@@ -7,6 +7,8 @@ Packages a WOLF RPG Editor game into a standalone Android APK:
 
 Inside the APK:
     lib/arm64-v8a/libmain.so    native rust engine build of crates/wolf-android
+    classes.dex                 the app's Java activity (crates/wolf-android/java/), which opens the
+                                system's file picker; compiled here, cargo-apk does not do it
     assets/Data/                the game's Data folder (read via AAssetManager)
     assets/soundfont.sf2        SoundFont for MIDI music, when present
 
@@ -20,7 +22,8 @@ The APK takes the game's own identity, all from the game's files:
                 per game (two games installed side by side)
 
 `--blank` builds the app with no game: "EasyWolf", the generic icon and the id
-com.easywolf.engine. It lists the games in /sdcard/EasyWolf/Games and plays the chosen one.
+com.easywolf.engine. It lists the games added through the system's file picker and plays the
+chosen one. Its only permission is VIBRATE.
 The generic icon is a placeholder drawn by tools/make_android_icon.py; a designed icon is to
 replace it (PNGs of the same names in crates/wolf-android/res/).
 
@@ -30,11 +33,14 @@ one back afterwards, also after an error or Ctrl-C: the working tree is clean af
 
 aapt refuses every file whose name has a non-ASCII character ("Invalid filename"). Those files
 are left out of the staged assets and added to the built APK afterwards, under the same
-assets/Data/... paths with UTF-8 names; the APK is then zip-aligned and signed again with the
-keystore the build used. A game with no such names is packaged exactly as before.
+assets/Data/... paths with UTF-8 names. The same step adds classes.dex (the JDK's javac with
+--release 8, then the SDK's d8); the APK is then zip-aligned and signed again, once, with the
+keystore the build used. The Java classes are top-level only: d8 crashes on an inner class
+compiled by a recent JDK, so a class name with a `$` stops the build.
 
-Then smoke-checks the APK: verifies native library, manifest, asset file tree count against
-the source Data/ directory and, with the SDK's aapt, the package id, name and icon.
+Then smoke-checks the APK: verifies native library, classes.dex, manifest, asset file tree count
+against the source Data/ directory and, with the SDK's aapt, the package id, name and icon, that
+our activity is the launchable one and that VIBRATE is the only permission.
 
 Usage:
     python3 tools/package_apk.py --data path/to/Game/Data [--out-dir dist/android]
@@ -50,6 +56,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -66,6 +73,14 @@ STAGING_ASSETS_DIR = ANDROID_CRATE_DIR / "assets"
 RES_DIR = make_android_icon.RES_DIR
 STRINGS_XML = RES_DIR / "values" / "strings.xml"
 CARGO_TOML = ANDROID_CRATE_DIR / "Cargo.toml"
+JAVA_DIR = ANDROID_CRATE_DIR / "java"
+
+# The activity the manifest names (`[package.metadata.android.application.activity]`), and the
+# one permission the app asks for.
+ACTIVITY_CLASS = "com.easywolf.player.EasyWolfActivity"
+PERMISSIONS = ["android.permission.VIBRATE"]
+# The platform the Java is compiled against when it is installed (`target_sdk_version`).
+TARGET_SDK = 34
 
 # The blank app's identity (the committed res/ and Cargo.toml).
 BLANK_LABEL = "EasyWolf"
@@ -260,6 +275,100 @@ def inject_assets(apk_path, data_dir, left_out):
     return len(left_out)
 
 
+def find_java_tool(env, name):
+    """`name` from the JDK in JAVA_HOME, else one on PATH; None when there is none."""
+    home = env.get("JAVA_HOME")
+    if home and (Path(home) / "bin" / name).is_file():
+        return Path(home) / "bin" / name
+    found = shutil.which(name, path=env.get("PATH"))
+    return Path(found) if found else None
+
+
+def find_android_jar(env, target=TARGET_SDK):
+    """The `android.jar` the Java is compiled against: the target platform's, else the newest
+    platform installed; None when the SDK has none."""
+    jars = {}
+    for key in ("ANDROID_HOME", "ANDROID_SDK_ROOT"):
+        root = env.get(key)
+        if not root:
+            continue
+        for jar in (Path(root) / "platforms").glob("android-*/android.jar"):
+            level = jar.parent.name.removeprefix("android-")
+            if level.isdigit():
+                jars.setdefault(int(level), jar)
+    if target in jars:
+        return jars[target]
+    return jars[max(jars)] if jars else None
+
+
+def javac_command(javac, android_jar, out_dir, sources):
+    """javac for Java 8 class files without debug info, against the Android platform."""
+    return [str(javac), "--release", "8", "-g:none", "-Xlint:-options",
+            "-cp", str(android_jar), "-d", str(out_dir), *map(str, sources)]
+
+
+def d8_command(d8, android_jar, out_dir, classes):
+    """d8 turning the class files into `classes.dex` in `out_dir`, with the platform as library."""
+    return [str(d8), "--release", "--lib", str(android_jar), "--output", str(out_dir),
+            *map(str, classes)]
+
+
+def check_class_names(names):
+    """Stops the build when a compiled class has a `$` in its name, which is an inner or an
+    anonymous class: the SDK's d8 (8.2.2) crashes with a NullPointerException on those when the
+    JDK is a recent one."""
+    inner = [name for name in names if "$" in name]
+    if inner:
+        fail(f"inner or anonymous classes ({', '.join(inner)}): d8 crashes on them; "
+             "make them top-level classes in crates/wolf-android/java/")
+
+
+def compile_java(env, work_dir):
+    """Compiles crates/wolf-android/java/ with javac, then d8, in `work_dir`; returns the path of
+    the `classes.dex`."""
+    javac = find_java_tool(env, "javac")
+    d8 = find_build_tool(env, "d8")
+    android_jar = find_android_jar(env)
+    if javac is None:
+        fail("javac not found: install a JDK (8 or newer) or set JAVA_HOME; the app's Java activity is compiled with it")
+    if d8 is None:
+        fail("d8 not found: install the Android SDK build-tools (and set ANDROID_HOME); d8 turns the Java classes into classes.dex")
+    if android_jar is None:
+        fail("android.jar not found: install an Android SDK platform (and set ANDROID_HOME)")
+    work_dir = Path(work_dir)
+    sources = sorted(JAVA_DIR.rglob("*.java"))
+    if not sources:
+        fail(f"no Java sources in {JAVA_DIR}")
+    classes_dir = work_dir / "classes"
+    classes_dir.mkdir(parents=True, exist_ok=True)
+    run(javac_command(javac, android_jar, classes_dir, sources), env)
+    classes = sorted(classes_dir.rglob("*.class"))
+    check_class_names([path.relative_to(classes_dir).as_posix() for path in classes])
+    dex_dir = work_dir / "dex"
+    dex_dir.mkdir(parents=True, exist_ok=True)
+    run(d8_command(d8, android_jar, dex_dir, classes), env)
+    dex = dex_dir / "classes.dex"
+    if not dex.is_file():
+        fail("d8 made no classes.dex")
+    return dex
+
+
+def run(command, env):
+    """Runs a build tool, echoing it; stops the build with its output when it fails."""
+    print("+ " + " ".join(command[:2]) + " ...", flush=True)
+    result = subprocess.run(command, env=env, capture_output=True, text=True, encoding="utf-8")
+    if result.returncode != 0:
+        fail(f"{Path(command[0]).name} failed: {(result.stderr or result.stdout).strip()}")
+
+
+def inject_dex(apk_path, dex_path):
+    """Adds `classes.dex` to the APK."""
+    with zipfile.ZipFile(apk_path, "a") as zf:
+        if "classes.dex" in zf.namelist():
+            fail(f"{apk_path}: classes.dex is in the APK already")
+        zf.write(dex_path, "classes.dex", compress_type=zipfile.ZIP_DEFLATED)
+
+
 def find_build_tool(env, name):
     """`name` from the SDK's newest build-tools, else one on PATH; None when there is none."""
     for key in ("ANDROID_HOME", "ANDROID_SDK_ROOT"):
@@ -288,11 +397,12 @@ def signing_key(env, release=True):
 
 def align_and_sign(apk_path, env, release=True):
     """Zip-aligns the APK and signs it with the keystore the build used, in place. Adding files
-    breaks both, and the alignment comes first because the signature covers it."""
+    (the dex, the files aapt refuses) breaks both, and the alignment comes first because the
+    signature covers it."""
     zipalign = find_build_tool(env, "zipalign")
     apksigner = find_build_tool(env, "apksigner")
     if zipalign is None or apksigner is None:
-        fail("zipalign and apksigner (Android SDK build-tools) are needed to add the files aapt refuses")
+        fail("zipalign and apksigner (Android SDK build-tools) are needed to add classes.dex to the APK")
     keystore, password = signing_key(env, release)
     apk_path = Path(apk_path)
     aligned = apk_path.with_name(apk_path.stem + ".aligned.apk")
@@ -361,8 +471,10 @@ def smoke_check(apk_path, expected_assets, soundfonts, midi_count=0, blank=False
             fail(f"{apk_path}: missing native library lib/arm64-v8a/libmain.so")
         if "AndroidManifest.xml" not in namelist:
             fail(f"{apk_path}: missing AndroidManifest.xml")
+        if "classes.dex" not in namelist:
+            fail(f"{apk_path}: missing classes.dex (the manifest's activity is in it)")
         if blank:
-            print("Smoke check passed: valid APK container, native library and manifest present")
+            print("Smoke check passed: valid APK container, native library, classes.dex and manifest present")
             return
 
         wrong = check_data_entries(namelist, expected_assets)
@@ -587,6 +699,8 @@ def parse_badging(text):
         "icon": first(r"^application: .*\bicon='([^']*)'"),
         "icons": re.findall(r"^application-icon-\d+:'([^']*)'", text, re.MULTILINE),
         "launchable": first(r"^(launchable-activity: .*)$"),
+        "launchable_activity": first(r"^launchable-activity: name='([^']*)'"),
+        "permissions": re.findall(r"^uses-permission(?:-sdk-23)?: name='([^']*)'", text, re.MULTILINE),
     }
 
 
@@ -601,6 +715,10 @@ def check_identity(badging, identity):
         wrong.append(f"application icon {badging['icon']!r}, expected the ic_launcher resource")
     if not badging["launchable"]:
         wrong.append("no launchable activity")
+    elif badging["launchable_activity"] != ACTIVITY_CLASS:
+        wrong.append(f"launchable activity {badging['launchable_activity']!r}, expected {ACTIVITY_CLASS!r}")
+    if sorted(set(badging["permissions"])) != sorted(PERMISSIONS):
+        wrong.append(f"permissions {badging['permissions']!r}, expected only {PERMISSIONS!r}")
     return wrong
 
 
@@ -623,7 +741,8 @@ def smoke_check_identity(apk_path, identity, env):
         fail(f"{apk_path}: " + "; ".join(wrong))
     print(
         f"Smoke check passed: package {badging['package']}, label {badging['label']!r}, "
-        f"icon {badging['icon']}"
+        f"icon {badging['icon']}, launchable {badging['launchable_activity']}, "
+        f"permissions {', '.join(badging['permissions'])}"
     )
 
 
@@ -681,6 +800,10 @@ def package_apk(args):
     midi_count = 0
     left_out = []
     expected_assets = set()
+    # Compiled before the slow build, so that a missing javac or d8, or an inner class, stops the
+    # run early.
+    java_dir = tempfile.TemporaryDirectory(prefix="easywolf-java-")
+    dex = compile_java(env, java_dir.name)
     # Every file the build changes is put back when the block ends, also on an error or Ctrl-C.
     with BuildFiles() as build:
         build.clear_staging()  # nothing of an earlier run is packaged
@@ -699,10 +822,14 @@ def package_apk(args):
         built_apk = build_apk(release=not args.dev, env=env)
         shutil.copy2(built_apk, dest_apk)
 
+    # One step adds what cargo-apk does not: the dex, and the files aapt refuses. Adding breaks the
+    # alignment and the signature, so the APK is aligned and signed once afterwards.
+    inject_dex(dest_apk, dex)
+    java_dir.cleanup()
     if left_out:
         print(f"  Adding {len(left_out)} files aapt refuses (non-ASCII names) to the APK...")
         inject_assets(dest_apk, data_dir, left_out)
-        align_and_sign(dest_apk, env, release=not args.dev)
+    align_and_sign(dest_apk, env, release=not args.dev)
 
     apk_size_mb = dest_apk.stat().st_size / (1024 * 1024)
     print(f"Packaged {name}: {dest_apk} ({apk_size_mb:.1f} MB)")

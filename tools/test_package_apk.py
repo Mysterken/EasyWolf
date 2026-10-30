@@ -285,7 +285,8 @@ application-label:'Bob's Game'
 application-icon-160:'res/mipmap-anydpi-v26/ic_launcher.xml'
 application-icon-480:'res/mipmap-anydpi-v26/ic_launcher.xml'
 application: label='Bob's Game' icon='res/mipmap-anydpi-v26/ic_launcher.xml'
-launchable-activity: name='android.app.NativeActivity'  label='' icon=''
+uses-permission: name='android.permission.VIBRATE'
+launchable-activity: name='com.easywolf.player.EasyWolfActivity'  label='' icon=''
 """
 
 
@@ -297,6 +298,8 @@ class BadgingTest(unittest.TestCase):
         self.assertEqual(badging["icon"], "res/mipmap-anydpi-v26/ic_launcher.xml")
         self.assertEqual(len(badging["icons"]), 2)
         self.assertTrue(badging["launchable"])
+        self.assertEqual(badging["launchable_activity"], "com.easywolf.player.EasyWolfActivity")
+        self.assertEqual(badging["permissions"], ["android.permission.VIBRATE"])
 
     def test_it_is_checked_against_the_identity(self):
         identity = pkg.Identity("Bob's Game", "Game.dat", "com.easywolf.game.made_up_abc123", "x", "x")
@@ -306,6 +309,12 @@ class BadgingTest(unittest.TestCase):
             (BADGING.replace("application-label:'Bob's Game'", "application-label:'main'"), "label"),
             (re.sub(r"icon='res[^']*'", "icon=''", BADGING), "icon"),
             (BADGING.replace("launchable-activity", "activity"), "launchable"),
+            (BADGING.replace("com.easywolf.player.EasyWolfActivity", "android.app.NativeActivity"),
+             "launchable activity"),
+            (BADGING + "uses-permission: name='android.permission.MANAGE_EXTERNAL_STORAGE'\n",
+             "permissions"),
+            (BADGING.replace("uses-permission: name='android.permission.VIBRATE'\n", ""),
+             "permissions"),
         ]:
             problems = pkg.check_identity(pkg.parse_badging(broken), identity)
             self.assertTrue(any(fragment in problem for problem in problems), (fragment, problems))
@@ -313,7 +322,8 @@ class BadgingTest(unittest.TestCase):
     def test_the_label_is_compared_as_the_title_was_written(self):
         identity = pkg.Identity("  Spaced\nTitle ", "Game.dat", "a.b", "x", "x")
         badging = {"package": "a.b", "label": "Spaced Title", "icon": "res/ic_launcher.xml",
-                   "icons": [], "launchable": "launchable-activity: x"}
+                   "icons": [], "launchable": "launchable-activity: x",
+                   "launchable_activity": pkg.ACTIVITY_CLASS, "permissions": ["android.permission.VIBRATE"]}
         self.assertEqual(pkg.check_identity(badging, identity), [])
 
 
@@ -385,6 +395,7 @@ class NonAsciiAssetsTest(unittest.TestCase):
         with zipfile.ZipFile(apk, "w") as zf:
             zf.writestr("AndroidManifest.xml", b"manifest")
             zf.writestr("lib/arm64-v8a/libmain.so", b"so")
+            zf.writestr("classes.dex", b"dex")
             for name in self.staged():
                 zf.writestr("assets/Data/" + name, b"x")
         return apk
@@ -480,6 +491,107 @@ class AlignAndSignTest(unittest.TestCase):
     def test_a_missing_keystore_stops_the_run(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             pkg.signing_key({"CARGO_APK_RELEASE_KEYSTORE": "/nonexistent/x.keystore"}, release=True)
+
+
+class JavaDexTest(unittest.TestCase):
+    """The Java activity: how it is compiled into classes.dex, and what is checked of the result."""
+
+    JAR = pathlib.Path("/sdk/platforms/android-34/android.jar")
+
+    def test_javac_targets_java_8_without_debug_info_against_the_android_jar(self):
+        command = pkg.javac_command("/jdk/javac", self.JAR, pathlib.Path("/out"), [pathlib.Path("A.java")])
+        self.assertEqual(command, ["/jdk/javac", "--release", "8", "-g:none", "-Xlint:-options",
+                                   "-cp", str(self.JAR), "-d", "/out", "A.java"])
+
+    def test_d8_makes_a_release_dex_with_the_android_jar_as_library(self):
+        command = pkg.d8_command("/sdk/d8", self.JAR, pathlib.Path("/out"),
+                                 [pathlib.Path("/out/a/B.class"), pathlib.Path("/out/a/C.class")])
+        self.assertEqual(command, ["/sdk/d8", "--release", "--lib", str(self.JAR), "--output", "/out",
+                                   "/out/a/B.class", "/out/a/C.class"])
+
+    def test_a_class_with_a_dollar_in_its_name_is_refused(self):
+        pkg.check_class_names(["a/B.class", "a/C.class"])
+        for name in ("a/B$1.class", "a/B$Inner.class"):
+            with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
+                pkg.check_class_names(["a/B.class", name])
+            self.assertIn(name, err.getvalue())
+            self.assertIn("d8", err.getvalue())
+
+    def test_the_android_jar_is_the_target_sdks_else_the_newest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sdk = pathlib.Path(tmp)
+            for level in ("android-30", "android-35", "android-9"):
+                (sdk / "platforms" / level).mkdir(parents=True)
+                (sdk / "platforms" / level / "android.jar").write_bytes(b"jar")
+            (sdk / "platforms" / "android-34").mkdir()  # no jar inside
+            env = {"ANDROID_HOME": tmp}
+            self.assertEqual(pkg.find_android_jar(env, 30), sdk / "platforms/android-30/android.jar")
+            self.assertEqual(pkg.find_android_jar(env, 34), sdk / "platforms/android-35/android.jar")
+            self.assertIsNone(pkg.find_android_jar({}, 34))
+
+    def test_a_missing_compiler_stops_the_run_with_a_message(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for tools in ({"javac": None, "d8": "/sdk/d8"}, {"javac": "/jdk/javac", "d8": None}):
+                with mock.patch.object(pkg, "find_java_tool", lambda _env, name, t=tools: t[name]), \
+                        mock.patch.object(pkg, "find_build_tool", lambda _env, name, t=tools: t.get(name)), \
+                        mock.patch.object(pkg, "find_android_jar", lambda *_: self.JAR), \
+                        contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
+                    pkg.compile_java({}, pathlib.Path(tmp))
+                missing = "javac" if tools["javac"] is None else "d8"
+                self.assertIn(missing, err.getvalue())
+                self.assertIn("not found", err.getvalue())
+
+    def test_the_dex_is_added_to_the_apk_and_nothing_else_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            apk = root / "a.apk"
+            with zipfile.ZipFile(apk, "w") as zf:
+                zf.writestr("AndroidManifest.xml", b"manifest")
+            dex = root / "classes.dex"
+            dex.write_bytes(b"dex\n035")
+            pkg.inject_dex(apk, dex)
+            with zipfile.ZipFile(apk) as zf:
+                self.assertEqual(sorted(zf.namelist()), ["AndroidManifest.xml", "classes.dex"])
+                self.assertEqual(zf.read("classes.dex"), b"dex\n035")
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                pkg.inject_dex(apk, dex)  # there is one already
+
+    def test_the_smoke_check_wants_the_dex(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            apk = pathlib.Path(tmp) / "blank.apk"
+            entries = ["lib/arm64-v8a/libmain.so", "AndroidManifest.xml"]
+
+            def build(names):
+                with zipfile.ZipFile(apk, "w") as zf:
+                    for name in names:
+                        zf.writestr(name, b"x")
+
+            build(entries + ["classes.dex"])
+            with contextlib.redirect_stdout(io.StringIO()):
+                pkg.smoke_check(apk, set(), [], blank=True)
+            build(entries)
+            with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
+                pkg.smoke_check(apk, set(), [], blank=True)
+            self.assertIn("classes.dex", err.getvalue())
+
+    def test_the_committed_manifest_names_the_activity_and_asks_only_for_vibrate(self):
+        text = pkg.CARGO_TOML.read_text(encoding="utf-8")
+        self.assertIn(f'name = "{pkg.ACTIVITY_CLASS}"', text)
+        self.assertIn("has_code = true", text)
+        self.assertEqual(re.findall(r'name = "(android\.permission\.[A-Z_]+)"', text),
+                         ["android.permission.VIBRATE"])
+
+    @unittest.skipUnless(pkg.find_java_tool(pkg.setup_android_env(), "javac")
+                         and pkg.find_build_tool(pkg.setup_android_env(), "d8")
+                         and pkg.find_android_jar(pkg.setup_android_env()),
+                         "needs a JDK and the Android SDK")
+    def test_the_real_sources_compile_to_a_dex_with_top_level_classes_only(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
+            dex = pkg.compile_java(pkg.setup_android_env(), pathlib.Path(tmp))
+            self.assertEqual(dex.name, "classes.dex")
+            self.assertEqual(dex.read_bytes()[:4], b"dex\n")
+            classes = sorted(p.name for p in pathlib.Path(tmp).rglob("*.class"))
+            self.assertEqual(classes, ["EasyWolfActivity.class", "PickLauncher.class"])
 
 
 if __name__ == "__main__":
