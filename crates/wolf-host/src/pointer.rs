@@ -184,7 +184,7 @@ pub enum Swipe {
 ///
 /// The first finger that goes down on the game drives the pointer, as the
 /// left button: a tap is a left click, pressed when the finger lands and
-/// released when it lifts. A finger that stays down for [`LONG_PRESS`]
+/// released when it lifts. A finger that stays down and still for [`LONG_PRESS`]
 /// ([`Self::advance`]) turns into the right button instead, once: the left
 /// button lets go, the right one goes down where the finger is, and
 /// whatever the finger does after that fires nothing more. The other
@@ -276,7 +276,8 @@ impl PointerInput {
     }
 
     /// `elapsed` time has passed (a frame's, or a tick's): a finger down for
-    /// [`LONG_PRESS`] turns into the right button.
+    /// [`LONG_PRESS`] turns into the right button, unless it has moved past [`TAP_SLOP`] at any
+    /// time since it landed: a long press needs a still finger, and a drag stays a drag.
     pub fn advance(&mut self, elapsed: Duration) {
         if self.fingers.iter().any(Option::is_some) {
             self.gesture_time = self.gesture_time.saturating_add(elapsed);
@@ -285,7 +286,7 @@ impl PointerInput {
             return;
         }
         self.finger_down = self.finger_down.saturating_add(elapsed);
-        if self.finger_down >= LONG_PRESS {
+        if self.finger_down >= LONG_PRESS && !self.drifted {
             self.long_pressed = true;
             self.apply();
         }
@@ -1253,5 +1254,56 @@ mod tests {
         input.button(POINTER_LEFT, true, on_game(100, 100));
         input.cursor(on_game(200, 100));
         assert_eq!(input.dragging(), None);
+    }
+    /// A finger moved one `px` per frame for `frames` 60 Hz frames, the way a front end feeds it:
+    /// a move, then the frame's time.
+    fn drag_right(input: &mut PointerInput, from: i32, px: i32, frames: i32) {
+        for frame in 1..=frames {
+            input.touch_move(1, on_game(from + px * frame, 100));
+            input.advance(Duration::from_micros(16_700));
+        }
+    }
+
+    #[test]
+    fn a_drag_that_lasts_past_the_long_press_time_keeps_dragging_and_swiping() {
+        let mut input = PointerInput::new();
+        input.touch_start(1, on_game(0, 100));
+        drag_right(&mut input, 0, 2, 120);
+        assert!(input.dragging().is_some(), "2 s of drag is still a drag");
+        assert!(!input.mouse().right, "a moving finger is no right click");
+        let swipes = input.take_swipes(24);
+        assert_eq!(
+            swipes,
+            vec![Swipe::Right; 10],
+            "240 px of travel, 24 px a press"
+        );
+    }
+
+    #[test]
+    fn a_slow_drag_whose_first_step_takes_over_half_a_second_still_presses() {
+        let mut input = PointerInput::new();
+        input.touch_start(1, on_game(0, 100));
+        // 1 px a frame: the 48 px step takes 0.8 s.
+        drag_right(&mut input, 0, 1, 60);
+        assert_eq!(input.take_swipes(48), vec![Swipe::Right]);
+    }
+
+    #[test]
+    fn a_drift_cancels_the_long_press_for_the_whole_gesture() {
+        let mut input = PointerInput::new();
+        input.touch_start(1, on_game(0, 100));
+        input.touch_move(1, on_game(TAP_SLOP + 1, 100));
+        input.advance(LONG_PRESS * 3);
+        input.touch_move(1, on_game(0, 100));
+        input.advance(LONG_PRESS * 3);
+        assert!(
+            !input.mouse().right,
+            "back on the landing point, still no long press"
+        );
+        input.touch_end(1);
+        // The next gesture starts clean: a still finger long-presses again.
+        input.touch_start(1, on_game(0, 100));
+        input.advance(LONG_PRESS);
+        assert!(input.mouse().right);
     }
 }
