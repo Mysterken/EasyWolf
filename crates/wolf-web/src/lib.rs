@@ -828,8 +828,8 @@ impl Runner {
                 "pointercancel" => self.keys.touch_cancel(id),
                 _ => {
                     self.keys.touch_end(id);
-                    // A tap on a message or a choice, or two fingers, for a
-                    // game whose windows ignore the mouse.
+                    // A tap while a message is shown or on a choice row, or two
+                    // fingers, for a game whose windows ignore the mouse.
                     if let Some(tap) = self.keys.take_tap() {
                         self.host.assist_tap(tap);
                     }

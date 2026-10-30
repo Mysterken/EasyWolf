@@ -441,8 +441,8 @@ impl MobileApp {
                     self.host.hud.cycle();
                     self.pointer.release_all();
                 }
-                // A tap on a message or a choice, or two fingers, for a game
-                // whose windows ignore the mouse.
+                // A tap while a message is shown or on a choice row, or two
+                // fingers, for a game whose windows ignore the mouse.
                 if let Some(tap) = self.pointer.take_tap() {
                     self.host.assist_tap(tap);
                 }
@@ -922,12 +922,14 @@ mod tests {
     }
 
     #[test]
-    fn a_tap_on_a_message_confirms_it_for_a_game_that_ignores_the_mouse() {
+    fn a_tap_anywhere_confirms_a_message_for_a_game_that_ignores_the_mouse() {
+        // Anywhere on the game, not only on the window.
         let mut app = rendered();
         open_message(&mut app);
-        // Outside the window: the mouse only.
         tap(&mut app, (100.0, 20.0), 1);
-        assert!(app.host().events.shown_message().is_some());
+        assert_eq!(app.host().events.shown_message(), None);
+        let mut app = rendered();
+        open_message(&mut app);
         let inside = middle_of_the_message(&app);
         tap(&mut app, inside, 1);
         assert_eq!(app.host().events.shown_message(), None);
