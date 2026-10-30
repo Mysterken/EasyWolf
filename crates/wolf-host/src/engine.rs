@@ -2,7 +2,7 @@
 //! over a [`GameFiles`] `Data` folder.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -46,7 +46,7 @@ use crate::assets::{
 };
 use crate::files::{GameFiles, data_path};
 use crate::fonts::{FontFace, FontLibrary, assign_fonts, game_font_library, primary_face};
-use crate::pointer::Tap;
+use crate::pointer::{Swipe, Tap};
 use crate::text_entry::{EntryKey, TextEntry};
 
 /// Simulation ticks each autotile animation frame is shown for.
@@ -468,6 +468,18 @@ pub struct EngineHost {
     /// Presses the assist made, which the next tick reads as Confirm and
     /// Cancel: `(confirm, cancel)`.
     assist_pulse: (bool, bool),
+    /// Touch navigation, an `EASYWolf` host option and not Game.exe's
+    /// behaviour: while a script screen waits for the basic keys
+    /// ([`Self::script_ui_active`]), a drag ([`Self::assist_swipes`]) is
+    /// direction presses and a tap ([`Self::assist_tap`]) is a Confirm press.
+    /// Off here; the touch front ends turn it on. Not persisted yet: the
+    /// player settings (P4) will make it a saved setting.
+    pub touch_navigation: bool,
+    /// Direction presses a drag made, not yet pressed; one goes in a tick,
+    /// with a tick between two so a repeated direction is a new press.
+    swipe_queue: VecDeque<Swipe>,
+    /// A swipe press was made on the previous tick: this tick is the gap.
+    swipe_gap: bool,
 }
 
 /// How long the ticks of a frame rate reading are counted over.
@@ -581,6 +593,9 @@ impl EngineHost {
             tap_ring: None,
             tap_assist: false,
             assist_pulse: (false, false),
+            touch_navigation: false,
+            swipe_queue: VecDeque::new(),
+            swipe_gap: false,
             mouse_was_down: false,
             event_was_running: false,
         };
@@ -665,6 +680,13 @@ impl EngineHost {
         let (confirm, cancel) = std::mem::take(&mut self.assist_pulse);
         input.action |= confirm;
         input.cancel |= cancel;
+        match self.next_swipe_press() {
+            Some(Swipe::Up) => input.up = true,
+            Some(Swipe::Down) => input.down = true,
+            Some(Swipe::Left) => input.left = true,
+            Some(Swipe::Right) => input.right = true,
+            None => {}
+        }
         self.update_tap_to_walk(&input);
         self.events.world.choice_hit = self.choice_hit_layout();
         let world = MapCollision::new(&self.map, &self.tileset);
@@ -1528,10 +1550,20 @@ impl EngineHost {
     /// tap starts no walk: the message keeps the events busy, and the walk
     /// is refused while they are.
     pub fn assist_tap(&mut self, tap: Tap) -> bool {
-        if !self.tap_assist
-            || self.text_entry.is_some()
-            || self.system_var(SYSTEM_ALLOW_MOUSE_ON_WINDOWS) == 1
-        {
+        if self.text_entry.is_some() {
+            return false;
+        }
+        // A script screen waiting for the basic keys: the touch navigation
+        // mode owns the tap (no window is open then, and variable 73 only
+        // concerns windows).
+        if self.script_ui_active() {
+            match tap {
+                Tap::One(_) => self.assist_pulse.0 = true,
+                Tap::Two => self.assist_pulse.1 = true,
+            }
+            return true;
+        }
+        if !self.tap_assist || self.system_var(SYSTEM_ALLOW_MOUSE_ON_WINDOWS) == 1 {
             return false;
         }
         match tap {
@@ -1559,6 +1591,54 @@ impl EngineHost {
             }
         }
         true
+    }
+
+    /// Whether a script screen (a menu, a shop, a battle select) is waiting
+    /// for the basic keys: the touch navigation mode is on
+    /// ([`Self::touch_navigation`]) and the main event is running a read of
+    /// the basic keys (command 123, a poll or a wait), with no message or
+    /// choice window open. A read in a parallel event never counts, so the
+    /// map where the hero walks is not a script screen.
+    ///
+    /// An `EASYWolf` host rule, not Game.exe's behaviour.
+    pub fn script_ui_active(&self) -> bool {
+        self.touch_navigation
+            && self.text_entry.is_none()
+            && self.events.is_busy()
+            && !self.events.interpreter.has_prompt()
+            && self.events.world.basic_key_reads.main.is_some()
+    }
+
+    /// Reads a drag of the touch screen ([`crate::PointerInput::take_swipes`])
+    /// as direction presses, for a script screen waiting for the basic keys.
+    /// True when they were queued; outside such a screen they are dropped, so
+    /// a drag on the map does nothing new. Each press is one tick of the
+    /// direction, which goes through the same input as the pad buttons, so
+    /// the game's own key rules apply.
+    ///
+    /// An `EASYWolf` host option, not Game.exe's behaviour.
+    pub fn assist_swipes(&mut self, swipes: &[Swipe]) -> bool {
+        if swipes.is_empty() || !self.script_ui_active() {
+            return false;
+        }
+        self.swipe_queue.extend(swipes);
+        true
+    }
+
+    /// The swipe press for this tick, if any: one per two ticks, and none
+    /// once the script screen has gone (a press on the map would walk).
+    fn next_swipe_press(&mut self) -> Option<Swipe> {
+        if !self.script_ui_active() {
+            self.swipe_queue.clear();
+            self.swipe_gap = false;
+            return None;
+        }
+        if std::mem::take(&mut self.swipe_gap) {
+            return None;
+        }
+        let swipe = self.swipe_queue.pop_front()?;
+        self.swipe_gap = true;
+        Some(swipe)
     }
 
     /// The open choice window's rows as the mouse hits them, laid out as
@@ -3685,6 +3765,154 @@ mod tests {
         host.step();
         assert!(!holding(&host), "released");
         assert!(host.events.interpreter.choices().is_some(), "not answered");
+    }
+
+    // ---- touch navigation of script screens --------------------------------
+
+    /// Command 123 on the basic keys, waiting for a direction, confirm or
+    /// cancel, into variable `n` of the map's scope.
+    fn key_wait(n: i32) -> EventCommand {
+        EventCommand {
+            command_type: 123,
+            int_args: vec![2_000_000 + n, 0xB1],
+            branch_depth: 0,
+            str_args: Vec::new(),
+            route: None,
+        }
+    }
+
+    fn pressed(host: &EngineHost, n: i32) -> i32 {
+        host.events.world.variables.get_int(
+            wolf_core::EventScope {
+                map_id: 1,
+                event_id: wolf_core::NO_MAP_EVENT,
+            },
+            2_000_000 + n,
+        )
+    }
+
+    /// A script screen: eight key waits, each into its own variable, with
+    /// touch navigation on and one tick run so the first wait is up.
+    fn script_screen() -> EngineHost {
+        let mut host = EngineHost::new(AssetLoader::load_from(None));
+        let scope = wolf_core::EventScope {
+            map_id: 1,
+            event_id: wolf_core::NO_MAP_EVENT,
+        };
+        let waits: Vec<_> = (0..8).map(key_wait).collect();
+        host.events.interpreter.start(scope, &waits);
+        host.touch_navigation = true;
+        host.step();
+        assert!(host.script_ui_active());
+        host
+    }
+
+    fn run(host: &mut EngineHost, ticks: usize) {
+        for _ in 0..ticks {
+            host.step();
+        }
+    }
+
+    #[test]
+    fn swipes_on_a_script_screen_press_their_directions_in_order() {
+        let mut host = script_screen();
+        assert!(host.assist_swipes(&[Swipe::Down, Swipe::Down, Swipe::Right, Swipe::Up]));
+        run(&mut host, 12);
+        // Numpad codes: 2 down, 6 right, 8 up. The same direction twice is
+        // two presses.
+        assert_eq!(
+            (0..5).map(|n| pressed(&host, n)).collect::<Vec<_>>(),
+            [2, 2, 6, 8, 0]
+        );
+    }
+
+    #[test]
+    fn a_tap_on_a_script_screen_is_one_confirm_and_two_fingers_are_cancel() {
+        let mut host = script_screen();
+        assert!(host.assist_tap(Tap::One((100, 100))));
+        run(&mut host, 3);
+        assert!(host.assist_tap(Tap::Two));
+        run(&mut host, 3);
+        assert_eq!(
+            (pressed(&host, 0), pressed(&host, 1), pressed(&host, 2)),
+            (10, 11, 0)
+        );
+    }
+
+    #[test]
+    fn a_tap_on_a_script_screen_starts_no_tap_walk() {
+        let mut host = script_screen();
+        host.tap_assist = true;
+        host.input.mouse = wolf_core::MouseState {
+            x: 120,
+            y: 90,
+            left: true,
+            ..wolf_core::MouseState::default()
+        };
+        assert!(host.assist_tap(Tap::One((120, 90))));
+        run(&mut host, 3);
+        assert!(!host.is_tap_walking());
+        assert_eq!(pressed(&host, 0), 10);
+    }
+
+    #[test]
+    fn navigation_does_nothing_with_the_option_off() {
+        let mut host = script_screen();
+        host.touch_navigation = false;
+        host.tap_assist = true;
+        assert!(!host.script_ui_active());
+        assert!(!host.assist_swipes(&[Swipe::Down]));
+        assert!(!host.assist_tap(Tap::One((100, 100))));
+        // The two-finger Cancel belongs to the tap assist (P3), not to this
+        // option.
+        host.tap_assist = false;
+        assert!(!host.assist_tap(Tap::Two));
+        run(&mut host, 6);
+        assert_eq!(pressed(&host, 0), 0, "nothing answered the wait");
+    }
+
+    #[test]
+    fn navigation_does_nothing_outside_a_script_screen() {
+        // The map: no main event, only a parallel event polling the keys.
+        let mut host = EngineHost::new(AssetLoader::load_from(None));
+        host.touch_navigation = true;
+        host.tap_assist = true;
+        host.events.world.basic_key_reads.parallel = Some(wolf_core::BasicKeyRead::Polled);
+        assert!(!host.script_ui_active());
+        assert!(!host.assist_swipes(&[Swipe::Down]));
+        assert!(!host.assist_tap(Tap::One((100, 100))));
+        host.tap_assist = false;
+        assert!(!host.assist_tap(Tap::Two));
+        assert_eq!(host.assist_pulse, (false, false));
+        assert!(host.swipe_queue.is_empty());
+    }
+
+    #[test]
+    fn a_message_or_choice_window_is_not_a_script_screen() {
+        // The rules of the windows own the tap, whatever was read last.
+        let mut host = assisted_message();
+        host.touch_navigation = true;
+        host.events.world.basic_key_reads.main = Some(wolf_core::BasicKeyRead::Waiting);
+        assert!(!host.script_ui_active());
+        assert!(!host.assist_swipes(&[Swipe::Down]));
+        let mut host = assisted_choices(0x32);
+        host.touch_navigation = true;
+        host.events.world.basic_key_reads.main = Some(wolf_core::BasicKeyRead::Waiting);
+        assert!(!host.script_ui_active());
+        assert!(!host.assist_swipes(&[Swipe::Down]));
+    }
+
+    #[test]
+    fn swipes_not_pressed_when_the_screen_ends_are_dropped() {
+        // A press that arrived on the map would walk the hero.
+        let mut host = script_screen();
+        assert!(host.assist_swipes(&[Swipe::Left, Swipe::Left, Swipe::Left]));
+        // The event ends at once: the first wait is answered, the rest are
+        // taken away.
+        host.events.interpreter = wolf_core::EventInterpreter::new();
+        run(&mut host, 2);
+        assert!(host.swipe_queue.is_empty());
+        assert!(!host.swipe_gap);
     }
 
     #[test]

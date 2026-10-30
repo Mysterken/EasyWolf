@@ -135,6 +135,12 @@ pub const LONG_PRESS: Duration = Duration::from_millis(500);
 /// default.
 pub const TAP_SLOP: i32 = 16;
 
+/// How far, in game pixels, a finger drags for one swipe press
+/// ([`PointerInput::take_swipes`]). An `EASYWolf` host default: a little
+/// over [`TAP_SLOP`], so a tap's jitter never presses, and under the height
+/// of a menu row, so one row of drag is about one press.
+pub const SWIPE_STEP: i32 = 24;
+
 /// Fingers a gesture tracks; more than that is no tap.
 const GESTURE_FINGERS: usize = 3;
 
@@ -146,6 +152,15 @@ pub enum Tap {
     One((i32, i32)),
     /// Two fingers on the game together.
     Two,
+}
+
+/// One press of a direction key a drag made ([`PointerInput::take_swipes`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Swipe {
+    Up,
+    Down,
+    Left,
+    Right,
 }
 
 /// A mouse and fingers driving one [`Pointer`].
@@ -189,6 +204,9 @@ pub struct PointerInput {
     cancelled: bool,
     /// The last gesture was a tap and nobody has taken it.
     tap: Option<Tap>,
+    /// Where the driving finger's drag has been counted up to
+    /// ([`Self::take_swipes`]).
+    swipe_from: (i32, i32),
 }
 
 impl PointerInput {
@@ -230,6 +248,9 @@ impl PointerInput {
         if self.finger != Some(id) {
             self.finger_down = Duration::ZERO;
             self.long_pressed = false;
+        }
+        if self.finger != Some(id) {
+            self.swipe_from = at.position;
         }
         self.finger = Some(id);
         self.position = at.position;
@@ -289,6 +310,40 @@ impl PointerInput {
     /// the developer HUD's.
     pub fn take_tap(&mut self) -> Option<Tap> {
         self.tap.take()
+    }
+
+    /// The direction presses the driving finger's drag has made since the
+    /// last call, oldest first: one for every `step` pixels of movement
+    /// along the axis it moved most. The remainder carries over, so a long
+    /// drag repeats, and one that turns a corner presses the new direction
+    /// once it has gone `step` that way.
+    ///
+    /// Only a single finger that has not long-pressed swipes: a second
+    /// finger (the two-finger tap), a long press (a right click) and a
+    /// mouse make none. A host calls this after every move and ignores the
+    /// result when swipes mean nothing, which also drops the drag.
+    pub fn take_swipes(&mut self, step: i32) -> Vec<Swipe> {
+        let mut swipes = Vec::new();
+        if self.finger.is_none() || self.long_pressed || self.peak > 1 || step <= 0 {
+            self.swipe_from = self.position;
+            return swipes;
+        }
+        loop {
+            let dx = self.position.0 - self.swipe_from.0;
+            let dy = self.position.1 - self.swipe_from.1;
+            if dx.abs().max(dy.abs()) < step {
+                return swipes;
+            }
+            if dx.abs() >= dy.abs() {
+                let sign = dx.signum();
+                self.swipe_from.0 += sign * step;
+                swipes.push(if sign > 0 { Swipe::Right } else { Swipe::Left });
+            } else {
+                let sign = dy.signum();
+                self.swipe_from.1 += sign * step;
+                swipes.push(if sign > 0 { Swipe::Down } else { Swipe::Up });
+            }
+        }
     }
 
     /// The finger driving the pointer, if any.
@@ -746,6 +801,105 @@ mod tests {
         let frames = [frame(&mut input), frame(&mut input)];
         assert_eq!(press_edges(&frames), (1, 0), "the clock restarted");
         assert!(!frames[0].right);
+    }
+
+    fn drag_to(input: &mut PointerInput, points: &[(i32, i32)]) -> Vec<Swipe> {
+        let mut swipes = Vec::new();
+        for &(x, y) in points {
+            input.touch_move(1, on_game(x, y));
+            swipes.extend(input.take_swipes(SWIPE_STEP));
+        }
+        swipes
+    }
+
+    #[test]
+    fn a_drag_presses_once_per_step_along_its_dominant_axis() {
+        let mut input = PointerInput::new();
+        input.touch_start(1, on_game(100, 100));
+        // Under a step: nothing. Then a step down, a little right.
+        assert_eq!(drag_to(&mut input, &[(105, 120)]), []);
+        assert_eq!(drag_to(&mut input, &[(110, 124)]), [Swipe::Down]);
+        // Back up two and a half steps: two presses, half a step kept.
+        assert_eq!(
+            drag_to(&mut input, &[(110, 76), (110, 64)]),
+            [Swipe::Up, Swipe::Up]
+        );
+    }
+
+    #[test]
+    fn the_remainder_of_a_drag_carries_over() {
+        let mut input = PointerInput::new();
+        input.touch_start(1, on_game(100, 100));
+        // 20 + 20 pixels right: no press at 20, one at 40 (step 24), and
+        // 16 pixels are left over.
+        assert_eq!(drag_to(&mut input, &[(120, 100)]), []);
+        assert_eq!(drag_to(&mut input, &[(140, 100)]), [Swipe::Right]);
+        assert_eq!(drag_to(&mut input, &[(147, 100)]), []);
+        assert_eq!(drag_to(&mut input, &[(148, 100)]), [Swipe::Right]);
+        // One long move is the same presses as many small ones.
+        assert_eq!(
+            drag_to(&mut input, &[(100, 100)]),
+            [Swipe::Left, Swipe::Left]
+        );
+    }
+
+    #[test]
+    fn a_drag_that_turns_a_corner_presses_the_new_direction_after_a_step() {
+        let mut input = PointerInput::new();
+        input.touch_start(1, on_game(100, 100));
+        assert_eq!(drag_to(&mut input, &[(124, 100)]), [Swipe::Right]);
+        assert_eq!(drag_to(&mut input, &[(124, 110)]), []);
+        assert_eq!(drag_to(&mut input, &[(124, 124)]), [Swipe::Down]);
+    }
+
+    #[test]
+    fn a_tap_makes_no_swipe() {
+        let mut input = PointerInput::new();
+        input.touch_start(1, on_game(100, 100));
+        // The slop of a tap is under a step: a tap never presses a direction.
+        let edge = (100 + TAP_SLOP, 100 - TAP_SLOP);
+        assert_eq!(drag_to(&mut input, &[edge]), []);
+        input.touch_end(1);
+        assert_eq!(input.take_tap(), Some(Tap::One(edge)));
+        // A drag past the slop is no tap, and a step of it is a press.
+        let mut input = PointerInput::new();
+        input.touch_start(1, on_game(100, 100));
+        assert_eq!(
+            drag_to(&mut input, &[(100 + SWIPE_STEP, 100)]),
+            [Swipe::Right]
+        );
+        input.touch_end(1);
+        assert_eq!(input.take_tap(), None);
+    }
+
+    #[test]
+    fn a_long_press_a_second_finger_and_a_mouse_make_no_swipe() {
+        let mut input = PointerInput::new();
+        input.touch_start(1, on_game(100, 100));
+        input.advance(LONG_PRESS);
+        assert_eq!(drag_to(&mut input, &[(200, 100)]), []);
+        // Two fingers together are the two-finger tap, not a drag.
+        let mut input = PointerInput::new();
+        input.touch_start(1, on_game(100, 100));
+        input.touch_start(2, on_game(140, 100));
+        assert_eq!(drag_to(&mut input, &[(200, 100)]), []);
+        // A mouse drag has no finger.
+        let mut input = PointerInput::new();
+        input.button(POINTER_LEFT, true, on_game(100, 100));
+        input.cursor(on_game(200, 100));
+        assert_eq!(input.take_swipes(SWIPE_STEP), []);
+    }
+
+    #[test]
+    fn a_drag_nobody_asked_about_is_dropped() {
+        let mut input = PointerInput::new();
+        input.touch_start(1, on_game(100, 100));
+        input.touch_move(1, on_game(190, 100));
+        // A host that has no use for swipes still calls it: a script screen
+        // that opens later does not get the old drag.
+        assert_eq!(input.take_swipes(0), []);
+        assert_eq!(input.take_swipes(SWIPE_STEP), []);
+        assert_eq!(drag_to(&mut input, &[(214, 100)]), [Swipe::Right]);
     }
 
     #[test]

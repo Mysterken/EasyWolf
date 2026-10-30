@@ -12,7 +12,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::PhysicalKey;
 use winit::window::{Icon, Window, WindowAttributes, WindowId};
 use wolf_core::InputSnapshot;
-use wolf_host::{EngineHost, EntryKey, FixedTimestep, MappedPoint, PointerInput};
+use wolf_host::{EngineHost, EntryKey, FixedTimestep, MappedPoint, PointerInput, SWIPE_STEP};
 use wolf_render::HudKey;
 
 use crate::input_map::{InputMap, hud_key, is_no_clip_key};
@@ -383,7 +383,13 @@ impl ApplicationHandler for DesktopApp {
                     TouchPhase::Started => {
                         self.pointer.touch_start(touch.id, at);
                     }
-                    TouchPhase::Moved => self.pointer.touch_move(touch.id, at),
+                    TouchPhase::Moved => {
+                        self.pointer.touch_move(touch.id, at);
+                        // Touch navigation is off on the desktop unless a
+                        // touch screen's player turns it on.
+                        let swipes = self.pointer.take_swipes(SWIPE_STEP);
+                        self.host.assist_swipes(&swipes);
+                    }
                     TouchPhase::Ended => {
                         self.pointer.touch_end(touch.id);
                         // The tap assist is off on the desktop unless a

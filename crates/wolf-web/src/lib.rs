@@ -400,6 +400,8 @@ impl WebGame {
         host.interactive_text_input = true;
         // Only a finger makes a tap, so a mouse never reaches the assist.
         host.tap_assist = true;
+        // Swipes and taps on a script screen waiting for the basic keys.
+        host.touch_navigation = true;
         host.use_high_res_ui();
         // A new run rolls new numbers; Date.now() is whole milliseconds.
         #[allow(clippy::cast_possible_truncation)]
@@ -824,7 +826,13 @@ impl Runner {
             let at = mapped_point(client, rect, screen);
             match event.type_().as_str() {
                 "pointerdown" => self.keys.touch_start(id, at),
-                "pointermove" => self.keys.touch_move(id, at),
+                "pointermove" => {
+                    self.keys.touch_move(id, at);
+                    // A drag on a script screen waiting for the keys is
+                    // direction presses; anywhere else it is dropped.
+                    let swipes = self.keys.take_swipes();
+                    self.host.assist_swipes(&swipes);
+                }
                 "pointercancel" => self.keys.touch_cancel(id),
                 _ => {
                     self.keys.touch_end(id);

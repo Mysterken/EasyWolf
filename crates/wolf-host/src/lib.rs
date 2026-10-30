@@ -38,7 +38,7 @@ pub use fonts::{
 };
 pub use pointer::{
     LONG_PRESS, MappedPoint, POINTER_LEFT, POINTER_MIDDLE, POINTER_RIGHT, Pointer, PointerInput,
-    TAP_SLOP, Tap, ViewRect,
+    SWIPE_STEP, Swipe, TAP_SLOP, Tap, ViewRect,
 };
 pub use refusal::{
     Refusal, parse_game_passphrase, refusal_of, refusal_of_with, renamed_data_beside_gamepro,
