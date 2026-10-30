@@ -1,124 +1,170 @@
-# EasyWolf Development Recipes
-# Run `just` to see available recipes, or `just check` to run all quality gates.
+# EASYWolf development recipes.
+#
+#   just                  list the recipes by group
+#   just help <recipe>    show a recipe's arguments and full description
+#   just check            run every quality gate
+#
+# Local recipes: a git-ignored `local.just` beside this file is imported when present. An import cannot
+# replace a recipe of this file; to override one, write a git-ignored `override.just` that starts with
+# `set allow-duplicate-recipes` and `import 'justfile'`, redefine the recipe below that, and run
+# `JUST_JUSTFILE=override.just just <recipe>` (or export JUST_JUSTFILE in a git-ignored `.envrc`).
 
-# Canonical reference game targets (.targets/); the old folder names (wolf_game, wolf_game_v224, wolf_game_v3) are symlinks to them
-#   sample -> wolf_game_v3691_en   English v3.691 Sample Game
-#   v224   -> wolf_game_v224z_en   English v2.24Z Classic Sample Game
-#   v3     -> wolf_game_v3733_ja   Japanese v3.733 Sample Game (the save-state goldens' build)
-#   v3735  -> wolf_game_v3735_ja   Japanese v3.735 Sample Game, kept beside v3.733 to diff the two builds
+# Reference games in .targets/ (the old names wolf_game, wolf_game_v224 and wolf_game_v3 are symlinks):
+#   sample    wolf_game_v3691_en   English v3.691 Sample Game
+#   v224      wolf_game_v224z_en   English v2.24Z Classic Sample Game
+#   v3        wolf_game_v3733_ja   Japanese v3.733 Sample Game (the save-state goldens' build)
+#   v3735     wolf_game_v3735_ja   Japanese v3.735 Sample Game, kept to diff against v3.733
+#   mf        mad_father           a v2.x Wolf game (v2.0x)
+#   mayoroba  mayoroba             a Wolf game (3.x, UTF-8)
 target-sample := ".targets/wolf_game_v3691_en/Data"
 target-mf     := ".targets/mad_father/Data"
 target-v3     := ".targets/wolf_game_v3733_ja/Data"
 target-v3735  := ".targets/wolf_game_v3735_ja/Data"
 target-mayo   := ".targets/mayoroba/Data"
 
-# Default game for desktop and web: EASYWOLF_DATA_DIR, else the 2.24Z Sample Game when present
+# Default game for desktop and web: EASYWOLF_DATA_DIR, else the Sample Game when present.
 game := env_var_or_default("EASYWOLF_DATA_DIR", if path_exists(target-sample) == "true" { target-sample } else { "" })
 
-# Local recipes kept outside the repository, when present (git-ignored)
+# This justfile, for recipes that call another one.
+self := quote(just_executable()) + " --justfile " + quote(justfile())
+
 import? 'local.just'
 
-# Default recipe lists all available commands
+[private]
 default:
-    @just --list
+    @printf 'EASYWolf recipes. Details: just help <recipe>\n\n'
+    @{{self}} --list --unsorted --list-heading ''
 
-# ==============================================================================
-### 1. Quality Gates & Checks
-# ==============================================================================
+# Resolves a reference game alias (sample, sample3, v2, v3, v3735, mf, madfather, mayoroba) to its
+# Data folder; anything else is taken as a path, and nothing as the default game.
+[private]
+_data TARGET="":
+    @echo {{ if TARGET == "" { game } else if TARGET == "mf" { target-mf } else if TARGET == "madfather" { target-mf } else if TARGET == "v3" { target-v3 } else if TARGET == "v3735" { target-v3735 } else if TARGET == "sample3" { target-v3 } else if TARGET == "sample" { target-sample } else if TARGET == "mayoroba" { target-mayo } else if TARGET == "v2" { target-sample } else { TARGET } }}
 
-# Run all quality checks: formatting, linting, and tests
+# --- checks -------------------------------------------------------------------------------------
+
+[group('check')]
+[doc('Run every quality gate (fmt, clippy, tests, wasm)')]
 check: fmt-check lint test test-tools wasm-check
 
-# Format all workspace code in place
+[group('check')]
+[doc('Format the workspace in place')]
 fmt:
     cargo fmt
 
-# Verify code formatting without making changes
+[group('check')]
+[doc('Check formatting without changing files')]
 fmt-check:
     cargo fmt -- --check
 
-# Run clippy with strict workspace lints (warnings treated as errors)
+[group('check')]
+[doc('Clippy on every target, warnings as errors')]
 lint:
     cargo clippy --workspace --all-targets -- -D warnings
 
-# Run all workspace unit, integration, and doc tests
+[group('check')]
+[doc('Run the workspace tests')]
 test:
     cargo test --workspace
 
-# Run all workspace tests in parallel across all CPU cores with cargo-nextest (fast test runner)
+# Uses cargo-nextest when installed (cargo install cargo-nextest --locked), else plain cargo test.
+[group('check')]
+[doc('Run the workspace tests in parallel (nextest)')]
 test-fast:
     @if command -v cargo-nextest >/dev/null 2>&1; then \
         cargo nextest run --workspace; \
     else \
-        echo "cargo-nextest not found, running standard cargo test (install: cargo install cargo-nextest --locked)"; \
+        echo "cargo-nextest not found, running cargo test (install: cargo install cargo-nextest --locked)"; \
         cargo test --workspace; \
     fi
 
-# Offline tests of the Python tooling: the parity atlas data generator, the range server and the game zipper
+# The parity atlas data generator, the range server and the game zipper.
+[group('check')]
+[doc('Run the Python tool tests')]
 test-tools:
     python3 -m unittest tools/test_generate_parity_manifest.py tools/test_range_server.py tools/test_zip_game.py
 
-# Run wolf-parsers test fixtures specifically (v3 and v2.24 synthetic fixtures, no .targets/ needed)
+# The v3 and v2.24 synthetic fixtures; no .targets/ needed.
+[group('check')]
+[doc('Run the parser fixture tests')]
 test-fixtures:
     cargo test -p wolf-parsers --test fixtures_test
 
-# Check the platform-agnostic crates and the browser client for wasm32
+[group('check')]
+[doc('Check the core, host and web crates for wasm32')]
 wasm-check:
     cargo check -p wolf-core -p wolf-host -p wolf-web --target wasm32-unknown-unknown
     cargo clippy -p wolf-host -p wolf-web --target wasm32-unknown-unknown -- -D warnings
 
-# ==============================================================================
-### 2. Desktop Runners
-# ==============================================================================
+# --- desktop ------------------------------------------------------------------------------------
 
-# Launch the desktop window (release build) on TARGET (sample, mf, v3, mayoroba, or path; default: Sample Game)
+# TARGET: a reference game (sample, mf, v3, v3735, mayoroba) or a Data folder; default: the Sample Game.
+[group('desktop')]
+[doc('Play a game in the desktop window (release build)')]
 desktop TARGET="":
-    cargo run -p wolf-desktop --release -- {{ if TARGET == "" { game } else if TARGET == "mf" { target-mf } else if TARGET == "madfather" { target-mf } else if TARGET == "v3" { target-v3 } else if TARGET == "v3735" { target-v3735 } else if TARGET == "sample3" { target-v3 } else if TARGET == "sample" { target-sample } else if TARGET == "mayoroba" { target-mayo } else if TARGET == "v2" { target-sample } else { TARGET } }}
+    cargo run -p wolf-desktop --release -- $({{self}} _data {{TARGET}})
 
-# Launch the desktop window in dev mode (debug build: faster compile) on TARGET (sample, mf, v3, mayoroba, or path)
+# TARGET as for `desktop`. Compiles faster, runs slower.
+[group('desktop')]
+[doc('Play a game in the desktop window (debug build)')]
 desktop-dev TARGET="":
-    cargo run -p wolf-desktop -- {{ if TARGET == "" { game } else if TARGET == "mf" { target-mf } else if TARGET == "madfather" { target-mf } else if TARGET == "v3" { target-v3 } else if TARGET == "v3735" { target-v3735 } else if TARGET == "sample3" { target-v3 } else if TARGET == "sample" { target-sample } else if TARGET == "mayoroba" { target-mayo } else if TARGET == "v2" { target-sample } else { TARGET } }}
+    cargo run -p wolf-desktop -- $({{self}} _data {{TARGET}})
 
-# --- Release shortcuts (desktop, release build) ---
-# Launch Woditor 2.24Z Sample Game (mature 2.x reference)
+[group('desktop')]
+[doc('Play the Sample Game')]
 sample: (desktop "sample")
 
-# Launch a v2.x Wolf game (early 2.x reference)
+[group('desktop')]
+[doc('Play a v2.x Wolf game')]
 mf: (desktop "mf")
 
-# Launch Woditor 3.x Sample Game (modern 3.x reference)
+[group('desktop')]
+[doc('Play the v3.733 Sample Game')]
 v3: (desktop "v3")
 
-# Launch a Wolf game (3.x, UTF-8, SE.wolf archive)
+[group('desktop')]
+[doc('Play a Wolf game')]
 mayoroba: (desktop "mayoroba")
 
-# --- Dev shortcuts (desktop, debug build) ---
-# Launch 2.24Z Sample Game in dev mode
+[group('desktop')]
+[doc('Play the Sample Game (debug build)')]
 dev-sample: (desktop-dev "sample")
 
-# Launch a v2.x Wolf game in dev mode
+[group('desktop')]
+[doc('Play a v2.x Wolf game (debug build)')]
 dev-mf: (desktop-dev "mf")
 
-# Launch Woditor 3.x in dev mode
+[group('desktop')]
+[doc('Play the v3.733 Sample Game (debug build)')]
 dev-v3: (desktop-dev "v3")
 
-# Launch a Wolf game in dev mode
+[group('desktop')]
+[doc('Play a Wolf game (debug build)')]
 dev-mayoroba: (desktop-dev "mayoroba")
 
-# ==============================================================================
-### 3. Web & PWA Client
-# ==============================================================================
+[group('desktop')]
+[doc('Build the workspace (debug)')]
+build:
+    cargo build --workspace
 
-# Build the browser client into crates/wolf-web/pkg, linking TARGET (default: Sample Game) as its game
+# --- web ----------------------------------------------------------------------------------------
+
+# Builds into crates/wolf-web/pkg and links TARGET (as for `desktop`) as the page's game.
+[group('web')]
+[doc('Build the browser client with a game')]
 web TARGET="":
-    crates/wolf-web/build.sh {{ if TARGET == "" { game } else if TARGET == "mf" { target-mf } else if TARGET == "madfather" { target-mf } else if TARGET == "v3" { target-v3 } else if TARGET == "v3735" { target-v3735 } else if TARGET == "sample3" { target-v3 } else if TARGET == "sample" { target-sample } else if TARGET == "mayoroba" { target-mayo } else if TARGET == "v2" { target-sample } else { TARGET } }}
+    crates/wolf-web/build.sh $({{self}} _data {{TARGET}})
 
-# Build the browser client and serve it on http://127.0.0.1:PORT/ (TARGET: sample, mf, v3, mayoroba, or path)
+# Builds as `web` does, then serves crates/wolf-web on http://127.0.0.1:PORT/ until Ctrl+C.
+[group('web')]
+[doc('Build and serve the browser client with a game')]
 web-serve PORT="8080" TARGET="": (web TARGET)
     @echo "Serving the browser client on http://127.0.0.1:{{PORT}}/ (Ctrl+C stops)"
     python3 -m http.server --directory crates/wolf-web --bind 127.0.0.1 {{PORT}}
 
-# Build the browser client and serve it with no game on http://127.0.0.1:PORT/: drop a game (.zip or folder) on the page to play it
+# Serves the page with no game on http://127.0.0.1:PORT/: drop a game (.zip or folder) on it to play.
+[group('web')]
+[doc('Serve the browser client without a game (drop one in)')]
 web-drop PORT="8080":
     crates/wolf-web/build.sh
     mkdir -p target/web-drop
@@ -128,11 +174,15 @@ web-drop PORT="8080":
     @echo "Serving the drop page on http://127.0.0.1:{{PORT}}/ (Ctrl+C stops)"
     python3 -m http.server --directory target/web-drop --bind 127.0.0.1 {{PORT}}
 
-# Build the browser client and serve TARGET (sample, mf, v3, mayoroba, or path) zipped, to be streamed by byte ranges, on http://127.0.0.1:PORT/ (F1 shows the download progress; MIDI music uses the SoundFont build.sh would link)
+# Zips TARGET (as for `desktop`) and serves it on http://127.0.0.1:PORT/ to be streamed by byte ranges.
+# F1 in the page shows the download progress. MIDI music uses the SoundFont build.sh would link
+# (set EASYWOLF_SOUNDFONT to choose one).
+[group('web')]
+[doc('Serve a game zipped, streamed by byte ranges')]
 web-stream PORT="8080" TARGET="":
     #!/usr/bin/env sh
     set -eu
-    data="{{ if TARGET == "" { game } else if TARGET == "mf" { target-mf } else if TARGET == "madfather" { target-mf } else if TARGET == "v3" { target-v3 } else if TARGET == "v3735" { target-v3735 } else if TARGET == "sample3" { target-v3 } else if TARGET == "sample" { target-sample } else if TARGET == "mayoroba" { target-mayo } else if TARGET == "v2" { target-sample } else { TARGET } }}"
+    data="$({{self}} _data {{TARGET}})"
     crates/wolf-web/build.sh
     mkdir -p target/web-stream/game
     ln -sfn "{{justfile_directory()}}/crates/wolf-web/index.html" target/web-stream/index.html
@@ -150,54 +200,86 @@ web-stream PORT="8080" TARGET="":
     echo "Streaming the game on http://127.0.0.1:{{PORT}}/index.html?stream=game.zip (Ctrl+C stops)"
     exec python3 tools/range_server.py --bind 127.0.0.1 --port {{PORT}} --directory target/web-stream
 
-# --- Web shortcuts ---
-# Serve 2.24Z Sample Game in browser (default: port 8080)
+[group('web')]
+[doc('Serve the Sample Game in the browser')]
 web-sample PORT="8080": (web-serve PORT "sample")
 
-# Serve a v2.x Wolf game in browser (default: port 8080)
+[group('web')]
+[doc('Serve a v2.x Wolf game in the browser')]
 web-mf PORT="8080": (web-serve PORT "mf")
 
-# Serve Woditor 3.x in browser (default: port 8080)
+[group('web')]
+[doc('Serve the v3.733 Sample Game in the browser')]
 web-v3 PORT="8080": (web-serve PORT "v3")
 
-# Serve a Wolf game in browser (default: port 8080)
+[group('web')]
+[doc('Serve a Wolf game in the browser')]
 web-mayoroba PORT="8080": (web-serve PORT "mayoroba")
 
-# ==============================================================================
-### 4. Mobile (Android APK)
-# ==============================================================================
+# --- packaging ----------------------------------------------------------------------------------
 
-# Package a game into a self-contained standalone Android APK (TARGET: sample, mf, v3, mayoroba)
-apk TARGET="sample" OUT="dist/android" *EXTRA="":
+# TARGET: sample, mf, v3, mayoroba. EXTRA goes to tools/package_apk.py.
+[group('package')]
+[doc('Package a game as a standalone Android APK')]
+apk TARGET="sample" OUT="dist/android" *EXTRA:
     python3 tools/package_apk.py --target {{TARGET}} --out-dir {{OUT}} {{EXTRA}}
 
-# ==============================================================================
-### 5. Autonomous Auditing & Fuzzing
-# ==============================================================================
+# TARGET: sample, mf, v3, mayoroba.
+[group('package')]
+[doc('Package a game as a standalone desktop release')]
+package TARGET="sample" OUT="dist":
+    python3 tools/package_game.py --target {{TARGET}} --out-dir {{OUT}}
 
-# Audit the Sample Game: dialogue typography, a headless walkthrough, scene invariants, audio and speech assets (fails on any finding)
+# --- audits -------------------------------------------------------------------------------------
+
+# Dialogue typography, a headless walkthrough, scene invariants, audio and speech assets.
+# Fails on any finding.
+[group('audit')]
+[doc('Audit the Sample Game')]
 audit:
     cargo run -p wolf-host --example inspect_typography -- --audit-game
 
-# Audit a v2.x Wolf game: headless walkthrough, scene invariants, and visual goldens
+alias audit-text := audit
+
+# Headless walkthrough, scene invariants and visual goldens.
+[group('audit')]
+[doc('Audit a v2.x Wolf game')]
 audit-mad-father:
     cargo run -p wolf-host --example audit_v200
 
-# Run full multi-target audit suite across all reference titles
+[group('audit')]
+[doc('Run every audit and explore every reference game')]
 audit-all: audit audit-mad-father explore-all
 
-# Same as audit (the text report)
-audit-text: audit
+# Opcode coverage, variable / flag / database bounds, asset existence, call targets, branch balance.
+# TARGET: sample, mf, v3, v3735, mayoroba.
+[group('audit')]
+[doc("Lint a game's event code and assets statically")]
+audit-static TARGET="mf":
+    cargo run -p wolf-host --example audit_game_static -- --target {{TARGET}}
 
-# Run autonomous explorer bot (TARGET: sample, mf, v3, v3735, mayoroba; MAPS: max maps; TICKS: max ticks; EXTRA: more flags, e.g. --exits-first)
-explore TARGET="mf" MAPS="5" TICKS="3000" *EXTRA="":
+# Loads each map and runs it a few ticks: no panics, missing assets or runaway event loops.
+# TARGET: sample, mf, v3, v3735, mayoroba.
+[group('audit')]
+[doc('Run every map of a game headlessly')]
+sweep-maps TARGET="mf":
+    cargo run -p wolf-host --example sweep_maps -- --target {{TARGET}}
+
+# TARGET: sample, mf, v3, v3735, mayoroba. MAPS: most maps to visit. TICKS: most ticks.
+# EXTRA: more flags, for example --exits-first.
+[group('audit')]
+[doc('Explore a game headlessly with the bot')]
+explore TARGET="mf" MAPS="5" TICKS="3000" *EXTRA:
     cargo run -p wolf-host --example explore_game -- --target {{TARGET}} --max-maps {{MAPS}} --max-ticks {{TICKS}} {{EXTRA}}
 
-# Explore the Japanese v3.735 Sample Game headlessly (3 maps, 1000 ticks)
+[group('audit')]
+[doc('Explore the v3.735 Sample Game (3 maps, 1000 ticks)')]
 explore-v3735:
     cargo run -p wolf-host --example explore_game -- --target v3735 --max-maps 3 --max-ticks 1000
 
-# Explore every reference game headlessly (3 maps, 1000 ticks each; fails on any skipped opcode, missing asset or hang)
+# 3 maps and 1000 ticks each; fails on any skipped opcode, missing asset or hang.
+[group('audit')]
+[doc('Explore every reference game')]
 explore-all:
     cargo run -p wolf-host --example explore_game -- --target sample --max-maps 3 --max-ticks 1000
     cargo run -p wolf-host --example explore_game -- --target mf --max-maps 3 --max-ticks 1000 --prologue skip
@@ -205,99 +287,178 @@ explore-all:
     cargo run -p wolf-host --example explore_game -- --target v3735 --max-maps 3 --max-ticks 1000
     cargo run -p wolf-host --example explore_game -- --target mayoroba --max-maps 3 --max-ticks 1000
 
-# Fuzz a game headlessly with the explorer bot: random walks, random answers and mashed keys (TARGET: sample, mf, v3, v3735, mayoroba; TICKS: max ticks; EXTRA: more flags, e.g. --seed 7 --log-errors)
-fuzz TARGET="mf" TICKS="5000" *EXTRA="":
+# Random walks, random answers and mashed keys. TARGET: sample, mf, v3, v3735, mayoroba.
+# TICKS: most ticks. EXTRA: more flags, for example --seed 7 --log-errors.
+[group('audit')]
+[doc('Fuzz a game headlessly with the bot')]
+fuzz TARGET="mf" TICKS="5000" *EXTRA:
     cargo run -p wolf-host --example explore_game -- --target {{TARGET}} --fuzz --max-ticks {{TICKS}} {{EXTRA}}
 
-# Statically lint a game's event bytecode and assets: opcode coverage, variable/flag/database bounds, asset existence, call targets, branch balance (TARGET: sample, mf, v3, v3735, mayoroba)
-audit-static TARGET="mf":
-    cargo run -p wolf-host --example audit_game_static -- --target {{TARGET}}
-
-# Load every map of a game headlessly and run it for a few ticks: no panics, missing assets or runaway event loops (TARGET: sample, mf, v3, v3735, mayoroba)
-sweep-maps TARGET="mf":
-    cargo run -p wolf-host --example sweep_maps -- --target {{TARGET}}
-
-# Fuzz every common event with boundary arguments: no panics, bounded call depth (TARGET: sample, mf, v3, v3735, mayoroba)
+# No panics and bounded call depth. TARGET: sample, mf, v3, v3735, mayoroba.
+[group('audit')]
+[doc('Fuzz every common event with boundary arguments')]
 fuzz-ce TARGET="mf":
     cargo run -p wolf-host --example fuzz_common_events -- --target {{TARGET}}
 
-# ==============================================================================
-### 6. Parity Atlas & Visual Goldens
-# ==============================================================================
+# --- parity -------------------------------------------------------------------------------------
 
-# Render a full stitched PNG map for visual comparison with Editor.exe (TARGET: sample, mf, v3, mayoroba; MAP: id or name)
-render-map TARGET="mf" MAP="3" *EXTRA="":
+# For comparison with the editor. TARGET: sample, mf, v3, mayoroba. MAP: an id or a name.
+[group('parity')]
+[doc('Render one map to a stitched PNG')]
+render-map TARGET="mf" MAP="3" *EXTRA:
     cargo run -p wolf-host --example render_map -- --target {{TARGET}} {{MAP}} {{EXTRA}}
 
-# Render every map of a target game to stitched PNGs, and each map's passes as transparent layers for the parity atlas's layer viewer (renders/maps/layers/<map>/; TARGET: sample, mf, v3, mayoroba)
-render-all-maps TARGET="mf" *EXTRA="":
+# Also writes each map's passes as transparent layers for the atlas's layer viewer
+# (renders/maps/layers/<map>/), then refreshes the atlas. TARGET: sample, mf, v3, mayoroba.
+[group('parity')]
+[doc('Render every map of a game, with layers')]
+render-all-maps TARGET="mf" *EXTRA:
     cargo run -p wolf-host --example render_map -- --target {{TARGET}} --all --split {{EXTRA}}
     python3 tools/generate_parity_manifest.py
 
-# Generate the visual parity manifest and update the parity atlas
+[group('parity')]
+[doc('Regenerate the parity atlas data')]
 parity-report:
     python3 tools/generate_parity_manifest.py
 
-# Score the engine's headless replay against the captured gold masters of every reference game: one similarity per checkpoint (pass at 98.0 %, volatile native pixels and glyph rasterisation excepted); exits 0 unless a checkpoint cannot be compared or the oracle fails. EXTRA: --strict (exit 1 on any fail), --against PATH (fail on a drop over 0.5 point), --target, --masks (lists each diff's pixel clusters), --tick-slack N and --native-dir DIR (score a scratch burst folder, renders go to renders/scratch). A checkpoint whose golden has a burst (NAME/burst.json) is scored as the best engine tick (within --tick-slack of the plan tick) against its one fixed native frame, the golden (section 9); it also reports settled_ms and settled_kind (still, cycle or no; a static or text checkpoint is flagged unsettled when no, unless settle_ms = 0), the motion agreement of the last second and the worst 32x32 tile (measurement only); the diff of the scored pair is written for every checkpoint. Skips targets without .targets/ games or goldens. Also refreshes the parity atlas data from the same results
+# One similarity per checkpoint, passing at 98.0 % (volatile native pixels and glyph rasterisation
+# excepted). Exits 0 unless a checkpoint cannot be compared or the oracle fails. A checkpoint whose
+# golden has a burst (NAME/burst.json) is scored as the best engine tick within --tick-slack of the
+# plan tick against its one fixed native frame; it also reports settled_ms and settled_kind (still,
+# cycle or no; a static or text checkpoint is flagged unsettled when no, unless settle_ms = 0), the
+# motion agreement of the last second and the worst 32x32 tile. The diff of the scored pair is written
+# for every checkpoint. Skips targets without .targets/ games or goldens, then refreshes the atlas.
+# EXTRA: --strict (exit 1 on any fail), --against PATH (fail on a drop over 0.5 point), --target,
+# --masks (lists each diff's pixel clusters), --tick-slack N, --native-dir DIR (score a scratch burst
+# folder; renders go to renders/scratch).
+[group('parity')]
+[doc('Score the replay against every gold master')]
 golden-all *EXTRA:
     cargo run -p wolf-host --example golden_compare -- --json .targets/golden_latest.json {{EXTRA}}; status=$?; python3 tools/generate_parity_manifest.py; exit $status
 
-# Score the engine's frames against the native save-state captures of a game and refresh the atlas's Save Catalog: one similarity per captured checkpoint (renders in renders_save/)
-golden-saves TARGET *EXTRA="":
+# One similarity per captured checkpoint (renders in renders_save/), then refreshes the atlas's Save
+# Catalog.
+[group('parity')]
+[doc("Score a game's save-state goldens")]
+golden-saves TARGET *EXTRA:
     cargo run -p wolf-host --example golden_compare -- --save-goldens {{TARGET}} --json .targets/golden_latest.json {{EXTRA}}; status=$?; python3 tools/generate_parity_manifest.py; exit $status
 
-# Score the engine's replay of the scripts that start from a loaded save (sample_load, v3_load, mayoroba_load, mayoroba_load_z: Game.exe and the engine load <game>/load_seed/Save, goldens in <game>/goldens_load, renders in renders_load): capture each first with `just golden-capture sample sample_load --mute` (or v3 v3_load, mayoroba mayoroba_load, mayoroba mayoroba_load_z, whose goldens_load_z/ and renders_load_z/ are its own); a script without goldens is skipped. Not part of golden-all or the parity atlas. EXTRA: the golden-all options, e.g. --masks, --tick-slack N
+# The scripts sample_load, v3_load, mayoroba_load and mayoroba_load_z: Game.exe and the engine load
+# <game>/load_seed/Save; goldens in <game>/goldens_load, renders in renders_load (mayoroba_load_z has
+# its own goldens_load_z/ and renders_load_z/). A script without goldens is skipped. Not part of
+# golden-all or the parity atlas. EXTRA: the golden-all options, for example --masks, --tick-slack N.
+[group('parity')]
+[doc('Score the replays that start from a loaded save')]
 golden-load *EXTRA:
     cargo run -p wolf-host --example golden_compare -- --target sample_load --target v3_load --target mayoroba_load --target mayoroba_load_z --json .targets/golden_load_latest.json {{EXTRA}}
 
-# Replay the scripts that start from the engine-written seeds (sample_load_eng, v3_load_eng, mayoroba_load_eng: `just write-seed` made `seeds_engine/`) on the engine side only, no goldens needed: per checkpoint the engine frame's tick, mean level and hash, the frames in renders_load_eng/, and the oracle against the seed. They are scored once the owner has captured them natively. EXTRA: e.g. --goldens DIR to score the frames against another folder's goldens (the unedited native run's goldens_load: the checkpoints that drop are the ones the edits show in)
+# The scripts sample_load_eng, v3_load_eng and mayoroba_load_eng, from the seeds `just write-seed`
+# made in seeds_engine/; no goldens needed. Per checkpoint: the engine frame's tick, mean level and
+# hash, the frames in renders_load_eng/, and the oracle against the seed. EXTRA: for example
+# --goldens DIR to score the frames against another folder's goldens.
+[group('parity')]
+[doc('Replay the engine-written seeds (engine only)')]
 golden-load-eng *EXTRA:
     cargo run -q -p wolf-host --example golden_compare -- --engine-only --target sample_load_eng --target v3_load_eng --target mayoroba_load_eng {{EXTRA}}
 
-# Replay the scripts that start from the engine-written seeds saved after a map transfer (sample_load_xfer, v3_load_xfer, mayoroba_load_xfer: `just write-seed ... --map ID,X,Y` made `seeds_xfer/`, so the load lands on another map than the source save's) on the engine side only, as golden-load-eng does: per checkpoint the engine frame's tick, mean level and hash, the frames in renders_load_xfer/, and the oracle against the seed. They are scored once the owner has captured them natively. EXTRA as golden-load-eng
+# The scripts sample_load_xfer, v3_load_xfer and mayoroba_load_xfer, from the seeds
+# `just write-seed ... --map ID,X,Y` made in seeds_xfer/ (the load lands on another map than the
+# source save's). Reports as golden-load-eng does, frames in renders_load_xfer/. EXTRA as
+# golden-load-eng.
+[group('parity')]
+[doc('Replay the seeds saved after a map transfer (engine only)')]
 golden-load-xfer *EXTRA:
     cargo run -q -p wolf-host --example golden_compare -- --engine-only --target sample_load_xfer --target v3_load_xfer --target mayoroba_load_xfer {{EXTRA}}
 
-# Crop a Windows Snipping Tool window-mode screenshot to native game resolution
+[group('parity')]
+[doc('Crop a window screenshot to the game resolution')]
 crop-golden SRC DEST="":
     python3 tools/crop_golden.py {{SRC}} {{DEST}}
 
-# ==============================================================================
-### 7. Utilities & Maintenance
-# ==============================================================================
+# --- saves --------------------------------------------------------------------------------------
 
-# Show or diff the state stream of native saves: FILE [--ints] [--out PATH], or A B --diff
+# ARGS: FILE [--ints] [--out PATH], or A B --diff.
+[group('saves')]
+[doc('Show or diff the state stream of native saves')]
 show-save *ARGS:
     cargo run -q -p wolf-core --example show_save -- {{ARGS}}
 
-# Write an engine-written seed slot: load the native save SRC as the slot game does, apply the edits (--map ID,X,Y, --hero X,Y, --var N=V, --cdb TYPE,ROW,FIELD=V, --erase-picture ID; --data DIR when SRC is not below .targets/<game>/), save it with the native writer to OUT (a SaveDataNN.sav named as SRC, or a folder) and print the stream fields that differ from SRC; refuses when the writer falls back to the snapshot
+# Loads the native save SRC as the slot game does, applies the edits (--map ID,X,Y, --hero X,Y,
+# --var N=V, --cdb TYPE,ROW,FIELD=V, --erase-picture ID; --data DIR when SRC is not below
+# .targets/<game>/), saves it with the native writer to OUT (a SaveDataNN.sav named as SRC, or a
+# folder) and prints the stream fields that differ from SRC. Refuses when the writer falls back.
+[group('saves')]
+[doc('Write an edited seed save with the native writer')]
 write-seed *ARGS:
     cargo run -q -p wolf-host --example write_seed -- {{ARGS}}
 
-# Generate the save-state catalog of a game from its maps, one native save per checkpoint (<Map>_static, <Map>_<Event>_talk1, <Map>_step1) under .targets/<game>/save_goldens/; promoted checkpoints are kept. EXTRA: --data DIR, --out-dir DIR, --types static,talk,step, --max-per-map N, --map ID, --dry-run, --force
-generate-save-goldens TARGET="sample" *EXTRA="":
+# One native save per checkpoint (<Map>_static, <Map>_<Event>_talk1, <Map>_step1) under
+# .targets/<game>/save_goldens/; promoted checkpoints are kept. EXTRA: --data DIR, --out-dir DIR,
+# --types static,talk,step, --max-per-map N, --map ID, --dry-run, --force.
+[group('saves')]
+[doc("Generate a game's save-state catalog")]
+generate-save-goldens TARGET="sample" *EXTRA:
     cargo run -p wolf-host --example generate_save_goldens -- {{TARGET}} {{EXTRA}}
 
-# Per layout, the character and system-block bytes equal in every native stream under .targets, and those that differ (spec E.4): [DIR] [--slots]
+# Per layout, the character and system-block bytes that are equal in every native stream under
+# .targets, and those that differ. ARGS: [DIR] [--slots].
+[group('saves')]
+[doc('List the bytes shared by every native save')]
 save-invariants *ARGS:
     cargo run -q -p wolf-core --example save_invariants -- {{ARGS}}
 
-# Rebuild the synthetic test fixtures from the editor templates in .targets/
+# --- maintenance --------------------------------------------------------------------------------
+
+# From the editor templates in .targets/.
+[group('maintenance')]
+[doc('Rebuild the synthetic test fixtures')]
 update-fixtures:
     python3 tools/build_fixtures.py
 
-# Configure git to use project hooks (.githooks)
+[group('maintenance')]
+[doc('Use the project git hooks (.githooks)')]
 setup-hooks:
     git config core.hooksPath .githooks
 
-# Package a game into a self-contained standalone desktop release (TARGET: sample, mf, v3, mayoroba)
-package TARGET="sample" OUT="dist":
-    python3 tools/package_game.py --target {{TARGET}} --out-dir {{OUT}}
-
-# Build the desktop executable in debug mode
-build:
-    cargo build --workspace
-
-# Clean build artifacts
+[group('maintenance')]
+[doc('Remove build artifacts')]
 clean:
     cargo clean
+
+# --- help ---------------------------------------------------------------------------------------
+
+# Prints the usage, the one-line description and the comment block written above the recipe (in this
+# justfile or in local.just). Without a recipe, lists every recipe.
+[group('help')]
+[doc('Show the full description of a recipe')]
+help RECIPE="":
+    #!/usr/bin/env sh
+    set -eu
+    if [ -z "{{RECIPE}}" ]; then exec {{self}}; fi
+    {{self}} --usage "{{RECIPE}}" || exit 1
+    for file in {{quote(justfile())}} "{{justfile_directory()}}/local.just"; do
+        [ -f "$file" ] || continue
+        awk -v name="{{RECIPE}}" '
+            { sub(/\r$/, ""); line[NR] = $0 }
+            END {
+                for (i = 1; i <= NR; i++) {
+                    if (line[i] !~ ("^" name "([ :*]|$)")) continue
+                    first = i
+                    while (first > 1 && line[first - 1] ~ /^(#|\[)/) first--
+                    print ""
+                    for (j = first; j < i; j++) {
+                        if (line[j] ~ /^\[doc\(/) {
+                            text = line[j]; sub(/^\[doc\(./, "", text); sub(/.\)\]$/, "", text); print "  " text
+                        }
+                    }
+                    shown = 0
+                    for (j = first; j < i; j++) {
+                        if (line[j] ~ /^#/) {
+                            if (!shown) { print ""; shown = 1 }
+                            text = line[j]; sub(/^# ?/, "", text); print "  " text
+                        }
+                    }
+                    exit
+                }
+            }' "$file"
+    done
