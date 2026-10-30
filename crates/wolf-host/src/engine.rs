@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
+use wolf_core::ChoiceHitLayout;
 use wolf_core::actor::{ROUTE_SKIP, route};
 use wolf_core::event::UNKNOWN_MAP_ID;
 use wolf_core::follower::FOLLOWER_COUNT;
@@ -29,9 +30,9 @@ use wolf_core::{
 };
 use wolf_parsers::{MovementRoute, RouteCommand, WolfMap, WolfTileSet};
 use wolf_render::{
-    AudioStatus, Camera2D, ChoiceFade, ChoiceLook, ChoicePlacement, Color, ContinueIconPlacement,
-    ContinueIconState, ContinueLook, CursorLook, CursorPulse, DiagnosticHud, FONT_SLOTS,
-    FontEngine, FrameBuffer, HudView, InlineImages, MessageOrigin, Panorama, PerfStats,
+    AudioStatus, Camera2D, ChoiceFade, ChoiceLayout, ChoiceLook, ChoicePlacement, Color,
+    ContinueIconPlacement, ContinueIconState, ContinueLook, CursorLook, CursorPulse, DiagnosticHud,
+    FONT_SLOTS, FontEngine, FrameBuffer, HudView, InlineImages, MessageOrigin, Panorama, PerfStats,
     PictureLayer, PictureOrder, PictureSlot, RenderEntity, Scene, SceneInsets, Shadow,
     StreamProgress, TapRing, Texture, TileMapView, WindowSkin, WindowStyle, apply_map_zoom,
     apply_rule_transition, apply_screen_flash, apply_screen_tone, apply_transition, event_entities,
@@ -642,6 +643,7 @@ impl EngineHost {
             self.input
         };
         self.update_tap_to_walk(&input);
+        self.events.world.choice_hit = self.choice_hit_layout();
         let world = MapCollision::new(&self.map, &self.tileset);
         let signal = self
             .events
@@ -1411,6 +1413,35 @@ impl EngineHost {
             separation: self.system_var(SYSTEM_CHOICE_SEPARATION),
             legacy_tile: legacy.then(|| self.system_var(SYSTEM_TILE_SIZE)),
         }
+    }
+
+    /// The open choice window's rows as the mouse hits them, laid out as
+    /// [`Self::render_windows`] draws them; `None` without a prompt.
+    fn choice_hit_layout(&self) -> Option<ChoiceHitLayout> {
+        let prompt = self.events.interpreter.choices()?;
+        // Retro text is laid out on the logical frame, the rest at the
+        // enlargement.
+        let scale = if self.ui_scale > 1 && self.fonts.borrow().font_mode() == FontMode::Retro {
+            1
+        } else {
+            self.ui_scale
+        };
+        let base_size = u32::try_from(self.system_var(SYSTEM_BASE_FONT_SIZE)).unwrap_or(0);
+        let mut fonts = self.fonts.borrow_mut();
+        fonts.set_base_size(base_size);
+        let screen = (
+            self.framebuffer.width.saturating_mul(scale),
+            self.framebuffer.height.saturating_mul(scale),
+        );
+        ChoiceLayout::scaled(
+            &fonts,
+            screen,
+            &prompt.options,
+            prompt.cursor,
+            self.choice_placement().scaled(scale),
+            scale,
+        )
+        .map(|layout| layout.hit_layout(scale))
     }
 
     /// Where the message text starts: system variables 1 and 2.
@@ -2271,6 +2302,7 @@ mod tests {
     use crate::files::MemoryFiles;
     use pretty_assertions::assert_eq;
     use wolf_core::TextInputRequest;
+    use wolf_parsers::{EventCommand, WolfString};
 
     /// A 1 x 1 opaque red PNG.
     const RED_PNG: [u8; 70] = [
@@ -3159,6 +3191,97 @@ mod tests {
             .insert(SYSTEM_LINE_SPACING, 5);
         host.render();
         assert_eq!(break_px(&host), 10, "trunc(4 * 5 / 2)");
+    }
+
+    /// A host with the mouse allowed on windows, two choices open.
+    fn mouse_choices() -> EngineHost {
+        let mut host = EngineHost::new(AssetLoader::load_from(None));
+        let choices = EventCommand {
+            command_type: 102,
+            int_args: vec![0x12],
+            branch_depth: 0,
+            str_args: vec![
+                WolfString::new("Full recovery"),
+                WolfString::new("Do nothing"),
+            ],
+            route: None,
+        };
+        let end = EventCommand {
+            command_type: 499,
+            int_args: Vec::new(),
+            branch_depth: 0,
+            str_args: Vec::new(),
+            route: None,
+        };
+        let scope = wolf_core::EventScope {
+            map_id: 1,
+            event_id: wolf_core::NO_MAP_EVENT,
+        };
+        host.events.interpreter.start(scope, &[choices, end]);
+        host.events
+            .world
+            .variables
+            .system
+            .insert(wolf_core::system_info::SYSTEM_ALLOW_MOUSE_ON_WINDOWS, 1);
+        host.step();
+        assert!(host.events.interpreter.choices().is_some());
+        host
+    }
+
+    /// The point in the middle of shown row `row` of the choice window.
+    fn row_center(host: &EngineHost, row: usize) -> (i32, i32) {
+        let hit = host.choice_hit_layout().expect("a choice window is open");
+        let row = hit.rows[row];
+        let margin_y = host.system_var(SYSTEM_CHOICE_MARGIN_Y);
+        (
+            hit.x + hit.width / 2,
+            hit.y + margin_y + row.offset + row.height / 2,
+        )
+    }
+
+    fn mouse_at((x, y): (i32, i32), left: bool) -> InputSnapshot {
+        InputSnapshot {
+            mouse: wolf_core::input::MouseState {
+                x,
+                y,
+                left,
+                ..wolf_core::input::MouseState::NONE
+            },
+            ..InputSnapshot::default()
+        }
+    }
+
+    #[test]
+    fn the_mouse_hovers_the_choice_row_it_is_over() {
+        let mut host = mouse_choices();
+        let second = row_center(&host, 1);
+        host.input = mouse_at(second, false);
+        host.step();
+        assert_eq!(host.events.interpreter.choices().map(|p| p.cursor), Some(1));
+        host.input = mouse_at(row_center(&host, 0), false);
+        host.step();
+        assert_eq!(host.events.interpreter.choices().map(|p| p.cursor), Some(0));
+    }
+
+    #[test]
+    fn a_click_answers_the_row_under_the_mouse() {
+        let mut host = mouse_choices();
+        host.input = mouse_at(row_center(&host, 1), true);
+        host.step();
+        assert_eq!(host.events.interpreter.choices(), None);
+    }
+
+    #[test]
+    fn the_mouse_is_ignored_while_system_variable_73_is_0() {
+        let mut host = mouse_choices();
+        host.events
+            .world
+            .variables
+            .system
+            .insert(wolf_core::system_info::SYSTEM_ALLOW_MOUSE_ON_WINDOWS, 0);
+        host.input = mouse_at(row_center(&host, 1), true);
+        host.step();
+        assert_eq!(host.events.interpreter.choices().map(|p| p.cursor), Some(0));
     }
 
     #[test]

@@ -26,6 +26,7 @@
 //! ([`crate::text_layout`]) once the typewriter has shown the base, in their
 //! `SysDataBase` type 12 "Text Colors" row ([`WindowSkin::text_colors`]).
 
+use wolf_core::choice_hit::{ChoiceHitForm, ChoiceHitLayout, ChoiceHitRow};
 use wolf_core::message::Reveal;
 use wolf_core::picture::BlendMode;
 use wolf_core::text_codes::{
@@ -1175,6 +1176,42 @@ impl ChoiceLayout {
 }
 
 impl ChoiceLayout {
+    /// The shown rows as the mouse hits them ([`wolf_core::ChoiceHitLayout`]),
+    /// in pixels of the game's screen: this layout's pixels divided by
+    /// `scale`, the factor the screen was drawn larger by.
+    ///
+    /// The text's left and width serve a window with margins, the window's
+    /// own a window sized below 2.30; the top is the window's either way
+    /// (the text's margin is added by the hit test).
+    pub fn hit_layout(&self, scale: u32) -> ChoiceHitLayout {
+        let scale = to_i32(scale.max(1));
+        let (form, x, width) = match self.legacy {
+            Some((tile, _)) => (
+                ChoiceHitForm::Legacy { tile },
+                self.window.0,
+                to_i32(self.window.2),
+            ),
+            None => (ChoiceHitForm::Modern, self.text.0, to_i32(self.text_width)),
+        };
+        let rows = (0..self.rows.len())
+            .map(|row| ChoiceHitRow {
+                option: self.first + row,
+                offset: self
+                    .row_pitch
+                    .saturating_mul(i32::try_from(row).unwrap_or(i32::MAX))
+                    / scale,
+                height: to_i32(self.text_height) / scale,
+            })
+            .collect();
+        ChoiceHitLayout {
+            form,
+            x: x / scale,
+            y: self.window.1 / scale,
+            width: width / scale,
+            rows,
+        }
+    }
+
     /// The cursor bar of a window sized below 2.30, for
     /// tile size `tile` on a screen `scale` times the logical one, with `T`
     /// the tile size and `sz` 2 for 40, 1 for 32, else 0:
@@ -2120,6 +2157,96 @@ mod tests {
             height,
             u32::try_from(8 + 64 / 10 + 3 - (64 / 10 + 1)).unwrap()
         );
+    }
+
+    /// Asserts that `hit` holds exactly the inside of `layout`'s cursor box
+    /// over shown row `row`, edges excluded (a neighbouring row's box may
+    /// still hold an edge).
+    fn assert_hit_matches_cursor_box(
+        layout: &ChoiceLayout,
+        hit: &wolf_core::ChoiceHitLayout,
+        settings: wolf_core::ChoiceHitSettings,
+        row: usize,
+    ) {
+        let ((left, top), (width, height)) = layout.cursor_box(row);
+        let (right, bottom) = (left + to_i32(width), top + to_i32(height));
+        let at = |x, y| hit.option_at((x, y), settings);
+        let option = layout.first + row;
+        // The bottom corners: the row above's box reaches into the top.
+        assert_eq!(at(left + 1, bottom - 1), Some(option), "row {row}, inside");
+        assert_eq!(at(right - 1, bottom - 1), Some(option), "row {row}, inside");
+        assert_ne!(at(left, top + 1), Some(option), "row {row}, left edge");
+        assert_ne!(at(right, top + 1), Some(option), "row {row}, right edge");
+        assert_ne!(at(left + 1, top), Some(option), "row {row}, top edge");
+        assert_ne!(at(left + 1, bottom), Some(option), "row {row}, bottom edge");
+    }
+
+    #[test]
+    fn the_hit_rows_of_a_modern_window_are_the_cursor_boxes() {
+        let innkeeper = options(&["Full recovery", "Do nothing"]);
+        let layout =
+            ChoiceLayout::new(&bitmap(), (320, 240), &innkeeper, 0, SAMPLE_PLACEMENT).unwrap();
+        let hit = layout.hit_layout(1);
+        assert_eq!(hit.form, wolf_core::ChoiceHitForm::Modern);
+        assert_eq!((hit.x, hit.y, hit.width), (108, 39, 104));
+        let settings = wolf_core::ChoiceHitSettings {
+            margin: SAMPLE_PLACEMENT.margin,
+            multiplier: 1,
+        };
+        for row in 0..2 {
+            assert_hit_matches_cursor_box(&layout, &hit, settings, row);
+        }
+    }
+
+    #[test]
+    fn the_hit_rows_name_the_options_of_a_scrolled_list() {
+        let many: Vec<String> = (0..40).map(|n| format!("Option {n}")).collect();
+        let layout = ChoiceLayout::new(&bitmap(), (320, 240), &many, 39, SAMPLE_PLACEMENT).unwrap();
+        assert!(layout.first > 0);
+        let hit = layout.hit_layout(1);
+        assert_eq!(hit.rows.len(), layout.rows.len());
+        assert_eq!(hit.rows[0].option, layout.first);
+        assert_eq!(hit.rows.last().map(|row| row.option), Some(39));
+    }
+
+    #[test]
+    fn the_hit_rows_are_in_pixels_of_the_game_screen() {
+        // Drawn twice as large, the rows divide back by the scale.
+        let innkeeper = options(&["Full recovery", "Do nothing"]);
+        let drawn = ChoiceLayout::scaled(
+            &bitmap(),
+            (640, 480),
+            &innkeeper,
+            0,
+            SAMPLE_PLACEMENT.scaled(2),
+            2,
+        )
+        .unwrap();
+        let hit = drawn.hit_layout(2);
+        assert_eq!((hit.x, hit.y), (drawn.text.0 / 2, drawn.window.1 / 2));
+        assert_eq!(hit.width, to_i32(drawn.text_width) / 2);
+        assert_eq!(hit.rows[0].height, to_i32(drawn.text_height) / 2);
+        assert_eq!(hit.rows[1].offset, drawn.row_pitch / 2);
+    }
+
+    #[test]
+    fn the_hit_rows_of_a_legacy_window_follow_its_tile_size() {
+        let rows = options(&["View the prolog", "Skip the prolog"]);
+        // Tile 32 is the size whose cursor bar the hit box agrees with.
+        let layout = ChoiceLayout::new(&bitmap(), (640, 480), &rows, 0, LEGACY_PLACEMENT).unwrap();
+        let hit = layout.hit_layout(1);
+        assert_eq!(hit.form, wolf_core::ChoiceHitForm::Legacy { tile: 32 });
+        assert_eq!(
+            (hit.x, hit.y, hit.width),
+            (layout.window.0, layout.window.1, to_i32(layout.window.2))
+        );
+        let settings = wolf_core::ChoiceHitSettings {
+            margin: (-999, -999),
+            multiplier: 1,
+        };
+        for row in 0..2 {
+            assert_hit_matches_cursor_box(&layout, &hit, settings, row);
+        }
     }
 
     #[test]

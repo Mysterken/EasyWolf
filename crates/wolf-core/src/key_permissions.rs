@@ -40,6 +40,11 @@ pub struct KeyMask {
     pub left: bool,
     pub right: bool,
     pub up: bool,
+    /// The mouse's buttons, which the choice window reads from version 3.63
+    /// with its mouse enabled. Command 126 has no bit for it here yet (its
+    /// mouse mode is not emulated), so it stays as the host or a test set
+    /// it.
+    pub mouse: bool,
 }
 
 impl Default for KeyMask {
@@ -58,6 +63,7 @@ impl KeyMask {
         left: true,
         right: true,
         up: true,
+        mouse: true,
     };
 
     /// The part of `direction` the hero may walk: a cardinal when enabled; a diagonal less its disabled

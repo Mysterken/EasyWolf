@@ -135,8 +135,13 @@ const SYSTEM_MOVE_DIRECTIONS: u32 = 155;
 /// game's screen; the runner refreshes them every tick.
 pub const SYSTEM_MOUSE_X: u32 = 71;
 pub const SYSTEM_MOUSE_Y: u32 = 72;
+/// System variable 73 "Allow Mouse on Message/Choice? (1:ON)" (0 at boot,
+/// writable): with 1 the message and choice windows read the mouse.
+pub const SYSTEM_ALLOW_MOUSE_ON_WINDOWS: u32 = 73;
 /// System variable 158 "Line Spacing".
 pub const SYSTEM_LINE_SPACING: u32 = 158;
+/// System variable 119 "Screen Resolution Multiplier" (1 or 2).
+pub const SYSTEM_RESOLUTION_MULTIPLIER: u32 = 119;
 /// System variable 159 "Choice Separation".
 pub const SYSTEM_CHOICE_SEPARATION: u32 = 159;
 /// Choice separation before `Game.dat` is read: the initialiser's
