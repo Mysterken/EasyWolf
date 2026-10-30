@@ -67,7 +67,9 @@ pub struct DataRoot {
 
 const GAME_DAT: &str = "BasicData/Game.dat";
 const DATA_ARCHIVE: &str = "Data.wolf";
-const ICON_PNG: &str = "icon.png";
+/// The image a game ships as its icon, beside its `Data` folder; an import
+/// stores the icon it finds under this name too.
+pub const ICON_PNG: &str = "icon.png";
 const FONT_EXTENSIONS: [&str; 3] = ["ttf", "otf", "ttc"];
 
 /// The data root of the container holding `paths` (normalized: `/`
@@ -280,6 +282,137 @@ pub fn needed_entries(paths: &[String]) -> Vec<usize> {
         })
         .map(|(index, _)| index)
         .collect()
+}
+
+/// Where the files of a game picked from a device go when they are copied
+/// to a folder of their own, and where its icon comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportPlan {
+    /// The files to copy: the index into the listing and the destination,
+    /// relative to the new game folder, in a layout [`locate_game_dir`]
+    /// reads: the `Data` folder's files below `Data/` (a `Data.wolf` and its
+    /// siblings at the top), the fonts beside it at the top. No executable.
+    pub copies: Vec<(usize, String)>,
+    /// Where to look for the icon, best first: an `icon.png` is stored as it
+    /// is, an executable only gives the icon inside it.
+    pub icons: Vec<IconSource>,
+}
+
+/// A file that may hold the game's icon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IconSource {
+    /// The index into the listing.
+    pub index: usize,
+    /// Whether the file is an executable holding the icon, not an image.
+    pub executable: bool,
+}
+
+/// What of the game among `paths` to copy and where to ([`ImportPlan`]);
+/// `None` when no WOLF game (`BasicData/Game.dat` or `Data.wolf`) is among
+/// them. The files are those [`needed_entries`] names, but the executables,
+/// which are read only for the icon.
+pub fn import_plan(paths: &[String]) -> Option<ImportPlan> {
+    let normalized: Vec<Option<String>> = paths.iter().map(|path| normalize_path(path)).collect();
+    let root = find_data_root(normalized.iter().flatten().map(String::as_str));
+    let kind = root.kind;
+    if kind == RootKind::Unknown {
+        return None;
+    }
+    let layout = Layout::new(root);
+    let data_folder = if kind == RootKind::Loose { "Data/" } else { "" };
+    let mut copies = Vec::new();
+    // Per game folder: the `icon.png` and the executables there.
+    let mut pngs: Vec<Vec<usize>> = vec![Vec::new(); layout.game_dirs.len()];
+    let mut executables: Vec<Vec<usize>> = vec![Vec::new(); layout.game_dirs.len()];
+    for (index, path) in normalized.iter().enumerate() {
+        let Some(path) = path.as_deref() else {
+            continue;
+        };
+        match layout.role(path) {
+            Some(Role::Data(relative)) => {
+                if let Some(dir) = layout.game_dir(dir_of(path))
+                    && file_name(path).eq_ignore_ascii_case(ICON_PNG)
+                {
+                    pngs[dir].push(index);
+                }
+                // Beside a `Data.wolf` the files at the top (readmes, an ini) are not the
+                // game's: its archives and the folders of loose files are.
+                let stray = kind == RootKind::Archive
+                    && !relative.contains('/')
+                    && !has_extension(relative, &["wolf"]);
+                if !stray {
+                    copies.push((index, format!("{data_folder}{relative}")));
+                }
+            }
+            Some(Role::Font) => copies.push((index, file_name(path).to_owned())),
+            Some(Role::IconPng(dir)) => pngs[dir].push(index),
+            Some(Role::Executable(dir)) => executables[dir].push(index),
+            None => {}
+        }
+    }
+    let mut icons = Vec::new();
+    for (pngs, mut executables) in pngs.into_iter().zip(executables) {
+        icons.extend(pngs.into_iter().take(1).map(|index| IconSource {
+            index,
+            executable: false,
+        }));
+        // `Game.exe` first, then the other executables in path order.
+        let path_of = |index: usize| normalized[index].clone().unwrap_or_default();
+        executables.sort_by_key(|&index| {
+            let path = path_of(index);
+            (!file_name(&path).eq_ignore_ascii_case(GAME_EXE), path)
+        });
+        icons.extend(executables.into_iter().map(|index| IconSource {
+            index,
+            executable: true,
+        }));
+    }
+    Some(ImportPlan { copies, icons })
+}
+
+/// How many games `paths` hold: the folders with a `Game.exe` beside a data
+/// root (a `Data` and a `Data-empty` of one game folder are one game), else
+/// the data roots at the shallowest depth. A listing of a whole storage
+/// holds many; the player is to pick the game's own folder.
+pub fn game_count(paths: &[String]) -> usize {
+    let normalized: Vec<String> = paths
+        .iter()
+        .filter_map(|path| normalize_path(path))
+        .collect();
+    let mut candidates: Vec<&str> = Vec::new();
+    let mut executables: Vec<&str> = Vec::new();
+    for path in &normalized {
+        if let Some(prefix) =
+            prefix_before(path, GAME_DAT).or_else(|| prefix_before(path, DATA_ARCHIVE))
+        {
+            candidates.push(prefix);
+        } else if file_name(path).eq_ignore_ascii_case(GAME_EXE) {
+            executables.push(dir_of(path));
+        }
+    }
+    candidates.sort_unstable();
+    candidates.dedup();
+    let mut owners: Vec<&str> = candidates
+        .iter()
+        .filter_map(|prefix| {
+            executables.iter().copied().find(|dir| {
+                dir.eq_ignore_ascii_case(prefix) || dir.eq_ignore_ascii_case(parent_dir(prefix))
+            })
+        })
+        .collect();
+    if owners.is_empty() {
+        let shallowest = candidates
+            .iter()
+            .map(|prefix| prefix.matches('/').count())
+            .min();
+        return candidates
+            .iter()
+            .filter(|prefix| Some(prefix.matches('/').count()) == shallowest)
+            .count();
+    }
+    owners.sort_unstable_by_key(|dir| dir.to_ascii_lowercase());
+    owners.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    owners.len()
 }
 
 /// Why the game among `paths` is not played, when its files say so without
@@ -991,10 +1124,15 @@ fn read_ignoring_case(dir: &Path, relative: &str) -> Option<Vec<u8>> {
     std::fs::read(crate::resolve_ignoring_case(dir, relative)?).ok()
 }
 
-/// The icon of the game folder `dir`: its `icon.png`, else the one inside
-/// its `Game.exe`.
+/// The sidecar an import stores an icon taken from an executable in: the
+/// `.ico` stream [`extract_pe_icon`] gives.
+pub const ICON_ICO: &str = "icon.ico";
+
+/// The icon of the game folder `dir`: its `icon.png`, else the `icon.ico` an
+/// import left there, else the one inside its `Game.exe`.
 pub fn dir_icon(dir: &Path) -> Option<Vec<u8>> {
     read_ignoring_case(dir, ICON_PNG)
+        .or_else(|| read_ignoring_case(dir, ICON_ICO))
         .or_else(|| extract_pe_icon(&read_ignoring_case(dir, GAME_EXE)?))
 }
 
