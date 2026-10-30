@@ -680,6 +680,16 @@ fn the_system_settings_are_left_alone_a_tap_does_nothing_and_a_swipe_still_moves
     );
     assert_eq!(values(&host), before.1, "Left and Right were never pressed");
     assert_ne!(signature(&host), before.0, "the cursor moved");
+    // The player's own horizontal swipe is the stepped swipe: one step (36 pixels, 24 to a step)
+    // presses Right once, and the value under the cursor changes. Only the probe is kept from
+    // Left and Right.
+    let unchanged = values(&host);
+    hand.drag(&mut host, (100, 100), &[(136, 100)]);
+    assert_ne!(
+        values(&host),
+        unchanged,
+        "a swipe to the right changes a value"
+    );
 }
 
 #[test]
