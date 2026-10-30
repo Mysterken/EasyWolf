@@ -209,6 +209,9 @@ pub struct PerfStats {
     pub draw_us: u64,
     /// Ticks run since the game started.
     pub ticks: u64,
+    /// The last probe tap's duration in microseconds (an `EASYWolf`
+    /// experiment); `None` before one, and where the host has no clock.
+    pub probe_us: Option<u64>,
 }
 
 /// The audio the host is playing.
@@ -761,6 +764,7 @@ mod tests {
                 tick_us: 120,
                 draw_us: 340,
                 ticks: 14_820,
+                probe_us: None,
             },
             audio: AudioStatus::default(),
             textures: None,
