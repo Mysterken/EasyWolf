@@ -57,7 +57,7 @@ pub const KEY_331: [u8; 53] = [
 ];
 
 /// The v2.0x runtime's default archive password.
-pub const KEY_DXA_V2_SEEDED: [u8; 11] = [
+pub const KEY_DXA_V2_DEFAULT: [u8; 11] = [
     0x4C, 0xD9, 0x2A, 0xB7, 0x28, 0x9B, 0xAC, 0x07, 0x3E, 0x77, 0xEC,
 ];
 
@@ -679,12 +679,12 @@ fn to_usize(value: u64, what: &'static str) -> Result<usize, WolfArchiveError> {
 
 /// One file of the archive.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WolfArchiveEntry {
+pub(crate) struct WolfArchiveEntry {
     pub name: String,
     pub attributes: u64,
     /// Offset of the payload from the start of the payload pool.
     pub data_address: u64,
-    /// Size of the extracted file.
+    /// Size of the file once read.
     pub data_size: u64,
     /// Size of the LZSS stream, when the file is LZSS compressed.
     pub press_data_size: Option<u64>,
@@ -692,7 +692,7 @@ pub struct WolfArchiveEntry {
     pub huff_press_data_size: Option<u64>,
 }
 
-/// An opened archive: the decoded file table plus the key material to extract
+/// An opened archive: the decoded file table plus the key material to read
 /// payloads from the archive bytes.
 #[derive(Clone)]
 pub struct WolfArchive {
@@ -750,13 +750,13 @@ impl WolfArchive {
     /// Parses the header and the Table of Contents of `data`.
     ///
     /// A v8 archive is recognised by its plain magic. Anything else is tried
-    /// as a v3 archive keyed with [`KEY_DXA_V2_SEEDED`]; use
+    /// as a v3 archive keyed with [`KEY_DXA_V2_DEFAULT`]; use
     /// [`WolfArchive::open_v3`] for another password.
     pub fn open(data: &[u8]) -> Result<Self, WolfArchiveError> {
         if data.get(..MAGIC.len()) == Some(&MAGIC[..]) {
             return Self::open_v8(data);
         }
-        let key = derive_dxa_key(Some(&KEY_DXA_V2_SEEDED));
+        let key = derive_dxa_key(Some(&KEY_DXA_V2_DEFAULT));
         match Self::open_v3(data, &key) {
             // Report the bytes as stored: the decrypted ones are noise.
             Err(WolfArchiveError::InvalidMagic(_)) if data.len() >= MAGIC.len() => {
@@ -768,9 +768,15 @@ impl WolfArchive {
         }
     }
 
+    /// Parses a `DXArchive` v3 whose password is `password`. A wrong password
+    /// shows as [`WolfArchiveError::InvalidMagic`].
+    pub fn open_with_password(data: &[u8], password: &[u8]) -> Result<Self, WolfArchiveError> {
+        Self::open_v3(data, &derive_dxa_key(Some(password)))
+    }
+
     /// Parses a `DXArchive` v3 whose stream key (from [`derive_dxa_key`]) is
-    /// `key`. A wrong key shows as [`WolfArchiveError::InvalidMagic`].
-    pub fn open_v3(data: &[u8], key: &[u8; DXA_KEY_LEN]) -> Result<Self, WolfArchiveError> {
+    /// `key`.
+    fn open_v3(data: &[u8], key: &[u8; DXA_KEY_LEN]) -> Result<Self, WolfArchiveError> {
         read_dxa_v3(data, key)
     }
 
@@ -832,13 +838,15 @@ impl WolfArchive {
         })
     }
 
-    /// The files of every directory, in archive order.
-    pub fn entries(&self) -> &[WolfArchiveEntry] {
-        &self.entries
+    /// The `/`-separated paths of the files of every directory, in archive
+    /// order. Names only: the files are read one at a time by path
+    /// ([`WolfArchive::read`]).
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.entries.iter().map(|entry| entry.name.as_str())
     }
 
     /// Finds an entry by its `/`-separated path, ignoring ASCII case.
-    pub fn entry(&self, name: &str) -> Option<&WolfArchiveEntry> {
+    fn entry(&self, name: &str) -> Option<&WolfArchiveEntry> {
         self.entries
             .iter()
             .find(|e| e.name.eq_ignore_ascii_case(name))
@@ -876,8 +884,9 @@ impl WolfArchive {
         Ok(buf)
     }
 
-    /// Extracts the file at path `name` (`/`-separated, ASCII case-insensitive).
-    pub fn extract(&self, archive_data: &[u8], name: &str) -> Result<Vec<u8>, WolfArchiveError> {
+    /// Reads the file at path `name` (`/`-separated, ASCII case-insensitive)
+    /// into memory.
+    pub fn read(&self, archive_data: &[u8], name: &str) -> Result<Vec<u8>, WolfArchiveError> {
         let entry = self
             .entry(name)
             .ok_or_else(|| WolfArchiveError::FileNotFound(name.to_owned()))?;
@@ -1499,7 +1508,10 @@ mod tests {
 
     #[test]
     fn dxa_key_derives_the_v2_stream_key() {
-        assert_eq!(derive_dxa_key(Some(&KEY_DXA_V2_SEEDED)), DXA_V2_DERIVED_KEY);
+        assert_eq!(
+            derive_dxa_key(Some(&KEY_DXA_V2_DEFAULT)),
+            DXA_V2_DERIVED_KEY
+        );
     }
 
     #[test]
@@ -1617,17 +1629,17 @@ mod tests {
     fn v3_archive_round_trips_stored_and_lz_entries() {
         let bytes = build_v3(&DXA_V2_DERIVED_KEY);
         let archive = WolfArchive::open_v3(&bytes, &DXA_V2_DERIVED_KEY).unwrap();
-        let names: Vec<&str> = archive.entries().iter().map(|e| e.name.as_str()).collect();
+        let names: Vec<&str> = archive.names().collect();
         assert_eq!(names, ["Name.txt", "Dir/Name.bin"]);
-        assert_eq!(archive.extract(&bytes, "name.txt").unwrap(), b"hello dxa");
-        assert_eq!(archive.extract(&bytes, "Dir/Name.bin").unwrap(), b"abcdef");
+        assert_eq!(archive.read(&bytes, "name.txt").unwrap(), b"hello dxa");
+        assert_eq!(archive.read(&bytes, "Dir/Name.bin").unwrap(), b"abcdef");
     }
 
     #[test]
     fn open_decrypts_v3_with_the_seeded_v2_key() {
         let bytes = build_v3(&DXA_V2_DERIVED_KEY);
         let archive = WolfArchive::open(&bytes).unwrap();
-        assert_eq!(archive.entries().len(), 2);
+        assert_eq!(archive.names().count(), 2);
     }
 
     #[test]
@@ -1648,11 +1660,11 @@ mod tests {
     }
 
     #[test]
-    fn v3_extract_reports_a_missing_file() {
+    fn v3_read_reports_a_missing_file() {
         let bytes = build_v3(&DXA_V2_DERIVED_KEY);
         let archive = WolfArchive::open(&bytes).unwrap();
         assert!(matches!(
-            archive.extract(&bytes, "nope"),
+            archive.read(&bytes, "nope"),
             Err(WolfArchiveError::FileNotFound(_))
         ));
     }

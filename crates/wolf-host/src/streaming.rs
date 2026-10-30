@@ -16,7 +16,7 @@ use crate::assets::{
     AssetLoader, game_image_candidates, load_start_position, map_image_candidates,
     system_sound_candidates,
 };
-use crate::files::{GameFiles, data_path, join};
+use crate::files::{GameFiles, data_path, is_archive_name, join};
 use crate::sideload::{ZipEntry, find_data_root, normalize_path};
 
 /// The files the game cannot start without, in the order they are fetched:
@@ -42,12 +42,19 @@ const TIER1_CORE: [&str; 14] = [
 ];
 
 /// The files of the first tier that `index` holds, as paths of the `Data`
-/// folder.
+/// folder: the `.wolf` archives first (a game packaged in one holds its core
+/// files there, and they are fetched whole and read in memory), then the core
+/// files themselves.
 pub fn tier1_core_paths(index: &StreamingIndex) -> Vec<String> {
-    TIER1_CORE
+    let core = TIER1_CORE
         .iter()
-        .filter(|path| index.get(path).is_some())
-        .map(|&path| path.to_owned())
+        .copied()
+        .filter(|path| index.get(path).is_some());
+    index
+        .archive_paths()
+        .into_iter()
+        .map(str::to_owned)
+        .chain(core.map(str::to_owned))
         .collect()
 }
 
@@ -230,6 +237,11 @@ impl StreamingIndex {
             }
         }
         resolved
+    }
+
+    /// The `.wolf` archives among the `Data` folder's files, sorted.
+    pub fn archive_paths(&self) -> Vec<&str> {
+        self.paths().filter(|path| is_archive_name(path)).collect()
     }
 
     /// The paths of the `Data` folder's files, sorted.
@@ -1008,6 +1020,50 @@ mod tests {
             index.paths().collect::<Vec<_>>(),
             ["BasicData/Game.dat", "MapData/Cave.mps", "MapData/Town.mps"]
         );
+    }
+
+    /// A streamed game that ships `Data.wolf` and `SE.wolf` beside a loose font.
+    fn packaged_game() -> Vec<u8> {
+        let data = wolf_parsers::archive_fixture::stored_v3_archive(&[
+            ("BasicData/Game.dat", b"packed-game"),
+            ("MapData/Town.mps", b"packed-town"),
+        ]);
+        let se = wolf_parsers::archive_fixture::stored_v3_archive(&[("Step.ogg", b"OggS-step")]);
+        zip(&[
+            (b"Game/Data/Data.wolf", &data, false),
+            (b"Game/Data/SE.wolf", &se, false),
+            (b"Game/Data/Font.ttf", b"font", true),
+            (b"Game/Game.exe", b"exe", true),
+        ])
+    }
+
+    #[test]
+    fn packaged_archives_are_fetched_first_and_read_in_memory() {
+        let bytes = packaged_game();
+        let index = index_of(&bytes);
+        assert_eq!(index.archive_paths(), ["Data.wolf", "SE.wolf"]);
+        assert_eq!(tier1_core_paths(&index), ["Data.wolf", "SE.wolf"]);
+
+        let vfs = Rc::new(StreamingVfs::new(Some(index.clone())));
+        // Before the archives are fetched nothing of them reads.
+        assert_eq!(vfs.read("BasicData/Game.dat"), None);
+        hydrate_from(&bytes, &vfs, &tier1_core_paths(&index));
+        let files = crate::mount_archives(vfs.clone());
+        assert_eq!(
+            files.read("BasicData/Game.dat"),
+            Some(b"packed-game".to_vec())
+        );
+        assert_eq!(files.read("SE/Step.ogg"), Some(b"OggS-step".to_vec()));
+        assert!(
+            files
+                .list("MapData")
+                .contains(&"MapData/Town.mps".to_owned())
+        );
+        // A loose entry that is still to come is pending, not missing.
+        assert!(files.is_pending("Font.ttf"));
+        assert!(!files.is_pending("MapData/Town.mps"));
+        vfs.insert("Font.ttf", b"font".to_vec());
+        assert!(!files.is_pending("Font.ttf"));
     }
 
     #[test]
