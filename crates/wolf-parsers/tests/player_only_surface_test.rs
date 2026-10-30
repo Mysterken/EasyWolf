@@ -255,14 +255,40 @@ fn executable_addresses(line: &str) -> Vec<String> {
     found
 }
 
+/// The files git tracks under `dirs`, or `None` outside a git checkout.
+/// Files kept beside the checkout but outside the repository are not part
+/// of the published tree.
+fn tracked_files(root: &Path, dirs: &[&str]) -> Option<Vec<PathBuf>> {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["ls-files", "-z", "--"])
+        .args(dirs)
+        .output()
+        .ok()
+        .filter(|output| output.status.success())?;
+    let listed = String::from_utf8(output.stdout).ok()?;
+    Some(
+        listed
+            .split('\0')
+            .filter(|name| !name.is_empty())
+            .map(|name| root.join(name))
+            .collect(),
+    )
+}
+
 #[test]
 fn the_sources_cite_no_executable_addresses() {
     let root = workspace_root();
-    let mut files = Vec::new();
-    for dir in ["crates", "tools", ".github"] {
-        files_below(&root.join(dir), &mut files);
-    }
-    files.push(root.join("justfile"));
+    let dirs = ["crates", "tools", ".github", "justfile"];
+    let files = tracked_files(&root, &dirs).unwrap_or_else(|| {
+        let mut files = Vec::new();
+        for dir in &dirs[..3] {
+            files_below(&root.join(dir), &mut files);
+        }
+        files.push(root.join("justfile"));
+        files
+    });
     let this = Path::new(file!()).file_name().map(ToOwned::to_owned);
     let mut offenders = Vec::new();
     for path in files {
