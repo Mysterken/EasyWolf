@@ -89,6 +89,11 @@ pub(crate) fn budget(options: u8, from: (i32, i32), to: (i32, i32)) -> i64 {
 }
 
 impl Plan {
+    /// The tiles the plan has left to walk.
+    pub(crate) fn len(&self) -> usize {
+        self.waypoints.len()
+    }
+
     /// Mode 1 of the character path search: plans to `goal` with a single search from the
     /// start tile of [`seam_start`]: between
     /// tiles the character plans from the tile ahead toward the goal, never
