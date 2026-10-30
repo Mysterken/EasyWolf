@@ -22,11 +22,11 @@ use wolf_core::system_info::{
     SYSTEM_MESSAGE_WINDOW_X, SYSTEM_MESSAGE_WINDOW_Y, SYSTEM_SHOW_CHOICE_WINDOW, SYSTEM_TILE_SIZE,
 };
 use wolf_core::{
-    AudioEngine, AudioMixer, AudioRequest, BgmChange, Direction, EventRunner, ExpandedText,
-    HalfPoint, InlineImage, InputSnapshot, InterpreterSignal, MapCollision, MapPanoramaSpec,
-    MouseState, NullAudio, Player, SYSTEM_WINDOW_ACTIVE, SaveFiles, Saves, ScreenCapture, StepUnit,
-    StringHost, StringServices, SystemInfo, TextInputAnswer, TextSpan, UnsupportedCommand,
-    map_panorama,
+    AudioEngine, AudioMixer, AudioRequest, BgmChange, CollisionWorld, Direction, EventRunner,
+    ExpandedText, HalfPoint, InlineImage, InputSnapshot, InterpreterSignal, MapCollision,
+    MapPanoramaSpec, MouseState, NullAudio, Player, SYSTEM_WINDOW_ACTIVE, SaveFiles, Saves,
+    ScreenCapture, StepUnit, StringHost, StringServices, SystemInfo, TRIGGER_ACTION_KEY,
+    TextInputAnswer, TextSpan, UnsupportedCommand, map_panorama,
 };
 use wolf_core::{ChoiceHitLayout, ChoiceHitSettings};
 use wolf_parsers::{MovementRoute, RouteCommand, WolfMap, WolfTileSet};
@@ -292,6 +292,33 @@ fn inline_images(text: &ExpandedText) -> impl Iterator<Item = &InlineImage> + '_
         })
 }
 
+/// How far from a tapped event, in tiles by Manhattan distance, the hero may stand to talk to
+/// it ([`EngineHost::start_tap_to_walk`]).
+const TAP_INTERACT_RADIUS: i32 = 3;
+/// How many stand tiles one tap searches a path to; the nearest to the hero go first.
+const TAP_INTERACT_SEARCHES: usize = 12;
+/// The facings a stand tile is tried with, which is also their order of preference.
+const TAP_INTERACT_FACINGS: [Direction; 4] = [
+    Direction::Up,
+    Direction::Down,
+    Direction::Left,
+    Direction::Right,
+];
+
+/// What a tap on a map event makes of the hero's walk: where it ends, which way the hero faces
+/// there, and the event it presses Confirm for ([`EngineHost::start_tap_to_walk`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TapInteraction {
+    /// The index of the event in the map's list.
+    pub event: usize,
+    /// The tile the hero stands on to talk to it.
+    pub stand: (i32, i32),
+    /// The way the hero faces there.
+    pub facing: Direction,
+    /// The tapped tile, which the event holds.
+    pub tile: (i32, i32),
+}
+
 /// All game state of the vertical slice. Hosts set [`EngineHost::input`],
 /// call [`EngineHost::step`] at the fixed tick rate, and present
 /// [`EngineHost::framebuffer`] after [`EngineHost::render`].
@@ -453,6 +480,13 @@ pub struct EngineHost {
     /// engine feature: Game.exe has no such input). On by default, and
     /// idle for a game that reads the mouse itself.
     pub tap_to_walk: bool,
+    /// Whether a tap that starts a walk ([`Self::tap_to_walk`]) on a map event the action key can
+    /// start walks to it and talks to it; see [`Self::start_tap_to_walk`]. An `EASYWolf` host
+    /// option, not Game.exe behaviour. On by default. Not persisted yet: the player settings
+    /// (P4) will make it a saved setting.
+    pub tap_interact: bool,
+    /// The event the tap walk in progress is going to talk to.
+    tap_interaction: Option<TapInteraction>,
     /// The route [`Self::start_tap_to_walk`] gave the hero, while the hero
     /// is on it. The hero has one forced-route slot, so a route an event
     /// gives it meanwhile takes the slot; this copy tells the two apart.
@@ -678,6 +712,8 @@ impl EngineHost {
             stream: None,
             perf_window: None,
             tap_to_walk: true,
+            tap_interact: true,
+            tap_interaction: None,
             tap_route: None,
             tap_ring: None,
             tap_assist: false,
@@ -930,6 +966,12 @@ impl EngineHost {
         self.update_camera();
     }
 
+    /// The interaction a tap walk is going to make, until the hero has pressed Confirm, or the
+    /// walk was ended.
+    pub fn tap_interaction(&self) -> Option<TapInteraction> {
+        self.tap_interaction
+    }
+
     /// Whether the hero is walking to a tapped tile.
     pub fn is_tap_walking(&self) -> bool {
         self.tap_route.is_some()
@@ -939,30 +981,58 @@ impl EngineHost {
     /// large search budget, "Skip" when blocked). Returns `false`, doing
     /// nothing, while an event runs or the input box is open: dialogue and
     /// choices are never interrupted.
+    ///
+    /// With [`Self::tap_interact`] on, a tap on a tile that holds a map event with an active
+    /// action-key page (trigger 0, the page shown now) instead walks to the tile, nearest by path
+    /// length, from which pressing the action key would reach that event
+    /// ([`Self::plan_tap_interaction`]), turns the hero toward it and presses Confirm once, as
+    /// if the player had walked there, faced it and pressed the key. The ring stays on the
+    /// tapped tile. A tap on such an event with no reachable stand tile walks as a tap always
+    /// did, and does not interact. A hero already standing where the key would reach the event
+    /// turns and presses at once, without a walk.
+    ///
+    /// An `EASYWolf` host rule, not Game.exe behaviour. The press is made by
+    /// [`Self::update_tap_to_walk`] when the walk ends.
     pub fn start_tap_to_walk(&mut self, target_tile: (i32, i32)) -> bool {
         if self.events.is_busy() || self.text_entry.is_some() {
             return false;
+        }
+        self.tap_interaction = None;
+        let tile_size = i32::try_from(self.tile_size).unwrap_or(i32::MAX);
+        let plan = self
+            .tap_interact
+            .then(|| self.plan_tap_interaction(target_tile))
+            .flatten();
+        let goal = plan.map_or(target_tile, |plan| plan.stand);
+        if let Some(plan) = plan {
+            self.tap_ring = Some(TapRing::at_tile(target_tile, tile_size));
+            if self.hero_rests_on(plan.stand) {
+                self.cancel_tap_to_walk();
+                self.press_for(plan);
+                return true;
+            }
+            self.tap_interaction = Some(plan);
         }
         let route = MovementRoute {
             unknown: [0; 5],
             flags: ROUTE_SKIP,
             commands: vec![RouteCommand {
                 id: route::AUTO_MOVE_LARGE,
-                args: vec![target_tile.0, target_tile.1],
+                args: vec![goal.0, goal.1],
             }],
         };
         // A step an earlier route of the hero's tried is not this walk's.
         self.events.hero.take_step_attempt();
         self.events.hero.force_route(route.clone());
         self.tap_route = Some(route);
-        let tile_size = i32::try_from(self.tile_size).unwrap_or(i32::MAX);
         self.tap_ring = Some(TapRing::at_tile(target_tile, tile_size));
         true
     }
 
-    /// Stops a walk begun by [`Self::start_tap_to_walk`]; a route an event
-    /// gave the hero is left alone.
+    /// Stops a walk begun by [`Self::start_tap_to_walk`], and the interaction it was going to
+    /// make; a route an event gave the hero is left alone.
     pub fn cancel_tap_to_walk(&mut self) {
+        self.tap_interaction = None;
         if let Some(route) = self.tap_route.take()
             && self.events.hero.forced_route() == Some(&route)
         {
@@ -970,10 +1040,145 @@ impl EngineHost {
         }
     }
 
+    /// Whether the hero stands at rest exactly on the middle of `tile`.
+    fn hero_rests_on(&self, tile: (i32, i32)) -> bool {
+        let player = &self.player;
+        !player.is_moving && player.half == (0, 0) && (player.tile_x, player.tile_y) == tile
+    }
+
+    /// Where the hero would stand to reach the event on `tile` with the action key, if a tap on
+    /// `tile` is one on a map event with an active action-key page and some tile can be reached
+    /// from which the key reaches it.
+    ///
+    /// "The event holds the tile" is [`EventRunner::event_tiles`], the cells the path search
+    /// holds for it; "the key reaches it" is [`EventRunner::action_targets`], asked of a copy of
+    /// the hero placed on each tile within [`TAP_INTERACT_RADIUS`] of `tile` that it can stand on
+    /// (the map lets it land and no solid event holds it), facing each way. The nearest by path
+    /// length wins ([`EventRunner::hero_walk_length`], the search the walk's own route starts
+    /// with), then the nearest to `tile` by Manhattan distance, then the facing in the order up,
+    /// down, left, right, then the tile in row order. At most [`TAP_INTERACT_SEARCHES`] stand
+    /// tiles are searched, the nearest to the hero by Manhattan distance first.
+    fn plan_tap_interaction(&self, tile: (i32, i32)) -> Option<TapInteraction> {
+        let events = &self.map.events;
+        let holders: Vec<usize> = (0..events.len())
+            .filter(|&index| {
+                let action = self
+                    .events
+                    .active_page(&events[index])
+                    .is_some_and(|page| page.trigger_type == TRIGGER_ACTION_KEY);
+                action
+                    && self
+                        .events
+                        .actors
+                        .get(index)
+                        .is_some_and(|actor| !actor.is_erased())
+                    && self.events.event_tiles(events, index).contains(&tile)
+            })
+            .collect();
+        if holders.is_empty() {
+            return None;
+        }
+        let world = MapCollision::new(&self.map, &self.tileset);
+        let solid = self.events.solid_event_tiles(events);
+        let mut stands: Vec<((i32, i32), Direction)> = Vec::new();
+        for dy in -TAP_INTERACT_RADIUS..=TAP_INTERACT_RADIUS {
+            for dx in -(TAP_INTERACT_RADIUS - dy.abs())..=(TAP_INTERACT_RADIUS - dy.abs()) {
+                let stand = (tile.0 + dx, tile.1 + dy);
+                if !world.can_land(stand.0, stand.1) || solid.contains(&stand) {
+                    continue;
+                }
+                for facing in TAP_INTERACT_FACINGS {
+                    let mut hero = self.player.clone();
+                    hero.warp_to(HalfPoint::of_tile(stand.0, stand.1));
+                    hero.facing = facing;
+                    let reached = self.events.action_targets(events, &world, &hero);
+                    if holders.iter().any(|index| reached.contains(index)) {
+                        stands.push((stand, facing));
+                    }
+                }
+            }
+        }
+        let hero = (self.player.tile_x, self.player.tile_y);
+        let apart = |a: (i32, i32), b: (i32, i32)| a.0.abs_diff(b.0) + a.1.abs_diff(b.1);
+        let mut tiles: Vec<(i32, i32)> = stands.iter().map(|&(stand, _)| stand).collect();
+        tiles.sort_by_key(|&stand| (apart(stand, hero), stand.1, stand.0));
+        tiles.dedup();
+        if tiles.len() > TAP_INTERACT_SEARCHES {
+            log::debug!(
+                "tap on {tile:?}: {} stand tiles, only the nearest {TAP_INTERACT_SEARCHES} searched",
+                tiles.len()
+            );
+            tiles.truncate(TAP_INTERACT_SEARCHES);
+        }
+        let lengths: HashMap<(i32, i32), usize> = tiles
+            .into_iter()
+            .filter_map(|stand| {
+                let length = if self.hero_rests_on(stand) {
+                    Some(0)
+                } else {
+                    self.events
+                        .hero_walk_length(events, &world, &self.player, stand)
+                };
+                length.map(|length| (stand, length))
+            })
+            .collect();
+        let (stand, facing) = stands
+            .into_iter()
+            .filter(|(stand, _)| lengths.contains_key(stand))
+            .min_by_key(|&(stand, facing)| {
+                let order = TAP_INTERACT_FACINGS
+                    .iter()
+                    .position(|&candidate| candidate == facing);
+                (lengths[&stand], apart(stand, tile), order, stand.1, stand.0)
+            })?;
+        let event = *holders.iter().find(|&&index| {
+            let mut hero = self.player.clone();
+            hero.warp_to(HalfPoint::of_tile(stand.0, stand.1));
+            hero.facing = facing;
+            self.events
+                .action_targets(events, &world, &hero)
+                .contains(&index)
+        })?;
+        Some(TapInteraction {
+            event,
+            stand,
+            facing,
+            tile,
+        })
+    }
+
+    /// Turns the hero as `plan` says and, if the action key would still reach the event from
+    /// here, presses Confirm once (the pulse the next tick reads). If it would not (an event that
+    /// moves has left, the hero is elsewhere) nothing is done at all: no turn, no press.
+    fn press_for(&mut self, plan: TapInteraction) {
+        if !self.hero_rests_on(plan.stand) || self.events.is_busy() {
+            return;
+        }
+        let mut hero = self.player.clone();
+        hero.facing = plan.facing;
+        let world = MapCollision::new(&self.map, &self.tileset);
+        if self
+            .events
+            .action_targets(&self.map.events, &world, &hero)
+            .contains(&plan.event)
+        {
+            self.player.facing = plan.facing;
+            self.assist_pulse.0 = true;
+        }
+    }
+
     /// One tick of tap-to-walk, before the events run: an event that
     /// started since the last tick, a direction key or cancel ends the walk,
     /// a finished route clears it, and a new press of the left button on an
     /// idle map starts one. The tap's pulse moves on a tick.
+    ///
+    /// A walk to an event ([`Self::tap_interact`], see [`Self::start_tap_to_walk`]) that ends
+    /// with the hero at rest on the planned stand tile turns the hero and presses Confirm once
+    /// if the action key still reaches the event from there, so a moving event that has left
+    /// is not talked to. A walk that was cancelled (a direction key, Cancel, an event, a new tap,
+    /// a map change, the title), one an event's route took over, and one that ended anywhere
+    /// else make no press and no turn. A click on a desktop goes through the same mouse state,
+    /// so it interacts too.
     ///
     /// A walk whose last step was refused (a blocked tile, a solid event) bumps what a held key
     /// would ([`EventRunner::bump_refused_hero_step`]): an event whose player-touch area covers
@@ -1014,7 +1219,23 @@ impl EngineHost {
                 if !kept {
                     // The route ended, or an event gave the hero its own.
                     self.tap_route = None;
+                    if !ours {
+                        self.tap_interaction = None;
+                    }
                 }
+            }
+        }
+        // The walk to an event is over: once the hero has come to rest, it talks (or, if the
+        // event has gone, does nothing). A key or an event ends the wait.
+        if self.tap_route.is_none()
+            && let Some(plan) = self.tap_interaction
+        {
+            let keyed = input.up || input.down || input.left || input.right || input.cancel;
+            if keyed || self.events.is_busy() {
+                self.tap_interaction = None;
+            } else if !self.player.is_moving {
+                self.tap_interaction = None;
+                self.press_for(plan);
             }
         }
         let pressed = input.mouse.left && !self.mouse_was_down;
