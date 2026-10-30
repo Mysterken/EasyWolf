@@ -3,9 +3,11 @@
 //! `NativeActivity`, drawn into the activity's window through softbuffer and
 //! played with an on-screen gamepad.
 //!
-//! The `NativeActivity` loads `libmain.so` and calls [`android_main`]. Off
-//! Android the crate builds as a plain library so its input, scaling and
-//! lifecycle logic run under `cargo test`.
+//! The `NativeActivity` loads `libmain.so` and calls `android_main`, which is
+//! [`run`] with the built-in container formats (the default `entry` feature);
+//! an app that adds formats calls [`run`] with its own
+//! [`wolf_host::ContainerRegistry`]. Off Android the crate builds as a plain
+//! library so its input, scaling and lifecycle logic run under `cargo test`.
 
 pub mod app;
 pub mod audio;
@@ -23,6 +25,7 @@ pub mod text_entry;
 mod entry {
     use std::error::Error;
     use std::path::Path;
+    use std::rc::Rc;
 
     use winit::event_loop::EventLoop;
     use winit::platform::android::EventLoopBuilderExtAndroid;
@@ -33,6 +36,7 @@ mod entry {
         ApkFiles, Boot, decide_boot, find_sideloaded_data, font_files_in, library_dirs,
     };
     use crate::library::{DiskLibrary, scan_dirs, start_session};
+    use wolf_host::ContainerRegistry;
 
     /// The app's one game, read from `files` (`data_dir` its sideloaded
     /// `Data` folder, if that is where they are) and saving in the app's
@@ -53,7 +57,8 @@ mod entry {
         mobile
     }
 
-    pub fn run(app: AndroidApp) -> Result<(), Box<dyn Error>> {
+    pub fn run(app: AndroidApp, registry: ContainerRegistry) -> Result<(), Box<dyn Error>> {
+        let registry = Rc::new(registry);
         let external = app.external_data_path();
         let dirs = library_dirs(external.as_deref());
         let legacy = find_sideloaded_data(external.as_deref());
@@ -67,7 +72,7 @@ mod entry {
         let mut mobile = match decide_boot(bundled.is_some(), legacy.clone(), installed) {
             Boot::Bundled => {
                 log::info!("Game data: APK assets");
-                let files = bundled.map(ApkFiles::mounted);
+                let files = bundled.map(|apk| apk.mounted(&registry));
                 match files {
                     Some(files) => single_game(&app, files, None),
                     None => return Ok(()),
@@ -75,7 +80,11 @@ mod entry {
             }
             Boot::Legacy(dir) => {
                 log::info!("Game data: {}", dir.display());
-                single_game(&app, wolf_host::open_dir_files(&dir), Some(&dir))
+                single_game(
+                    &app,
+                    wolf_host::open_dir_files_with(&dir, &registry),
+                    Some(&dir),
+                )
             }
             Boot::Launcher => {
                 log::info!("Game library: {dirs:?}");
@@ -84,6 +93,7 @@ mod entry {
                     legacy,
                     saves_root: app.internal_data_path(),
                     with_audio: true,
+                    registry: registry.clone(),
                 }))
             }
         };
@@ -93,8 +103,22 @@ mod entry {
     }
 }
 
-/// The `NativeActivity`'s entry point, looked up by name by the activity glue.
+/// Runs the Android player in `app`, reading the container formats of
+/// `registry`: the launcher, or the app's one game.
+///
+/// # Errors
+///
+/// The event loop cannot be built or fails.
 #[cfg(target_os = "android")]
+pub fn run(
+    app: winit::platform::android::activity::AndroidApp,
+    registry: wolf_host::ContainerRegistry,
+) -> Result<(), Box<dyn std::error::Error>> {
+    entry::run(app, registry)
+}
+
+/// The `NativeActivity`'s entry point, looked up by name by the activity glue.
+#[cfg(all(target_os = "android", feature = "entry"))]
 #[allow(unsafe_code)] // `no_mangle` is the glue's only way to find this function.
 #[unsafe(no_mangle)]
 fn android_main(app: winit::platform::android::activity::AndroidApp) {
@@ -117,7 +141,7 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
         let backtrace = std::backtrace::Backtrace::capture();
         log::error!("CRASH: Backtrace:\n{backtrace}");
     }));
-    if let Err(e) = entry::run(app) {
+    if let Err(e) = run(app, wolf_host::ContainerRegistry::builtin()) {
         log::error!("EasyWolf stopped: {e}");
     }
 }

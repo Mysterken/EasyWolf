@@ -148,9 +148,9 @@ impl ApkFiles {
     }
 
     /// The assets with each `.wolf` archive among them mounted below the
-    /// loose files ([`wolf_host::mount_archives`]).
-    pub fn mounted(self) -> Rc<dyn GameFiles> {
-        wolf_host::mount_archives(Rc::new(self))
+    /// loose files ([`wolf_host::mount_archives_with`]).
+    pub fn mounted(self, registry: &wolf_host::ContainerRegistry) -> Rc<dyn GameFiles> {
+        wolf_host::mount_archives_with(Rc::new(self), registry)
     }
 
     /// The files in the asset folder `asset_dir`, named as inside `dir`.

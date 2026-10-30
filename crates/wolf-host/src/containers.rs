@@ -1,0 +1,463 @@
+// crates/wolf-host/src/containers.rs
+//! Container formats: the files a game is packaged in, read as a folder of
+//! its `Data` tree.
+//!
+//! A [`ContainerProvider`] recognises one format and mounts a container's
+//! bytes as [`GameFiles`], in memory. The [`ContainerRegistry`] a front end is
+//! started with decides which formats it reads: [`ContainerRegistry::builtin`]
+//! holds ZIP and the editor's own `.wolf` archives, and a front end built on
+//! this crate may [`ContainerRegistry::with`] more.
+
+use std::fmt;
+use std::rc::Rc;
+
+use wolf_parsers::{WolfArchive, WolfArchiveError};
+
+use crate::files::{GameFiles, MemoryFiles, data_path, is_archive_name};
+
+/// A container that cannot be mounted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ContainerError {
+    /// No provider of the registry claims the container.
+    Unclaimed(String),
+    /// The provider claimed it and could not read it.
+    Unreadable(String),
+}
+
+impl fmt::Display for ContainerError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unclaimed(name) => write!(f, "{name}: no container format reads it"),
+            Self::Unreadable(why) => f.write_str(why),
+        }
+    }
+}
+
+impl std::error::Error for ContainerError {}
+
+impl From<WolfArchiveError> for ContainerError {
+    fn from(error: WolfArchiveError) -> Self {
+        Self::Unreadable(error.to_string())
+    }
+}
+
+/// One container format.
+pub trait ContainerProvider {
+    /// A short stable name of the format (`"wolf"`, `"zip"`).
+    fn id(&self) -> &'static str;
+
+    /// Whether this format reads the container called `name` whose first
+    /// bytes are `head`. `head` is empty when only the names of the files are
+    /// known (the assets of an APK), so a format recognised by its magic
+    /// alone does not claim there.
+    fn claims(&self, name: &str, head: &[u8]) -> bool;
+
+    /// The files in `bytes`, read in memory. A container named `Data.<ext>`
+    /// holds the `Data` folder itself; any other mounts as the folder of its
+    /// name (`SE.wolf` is `SE/…`).
+    ///
+    /// # Errors
+    ///
+    /// The container cannot be read.
+    fn mount(&self, name: &str, bytes: Vec<u8>) -> Result<Rc<dyn GameFiles>, ContainerError>;
+
+    /// Whether containers of this format found among a game's files are
+    /// mounted below them. A format that stands for a whole game (a ZIP of
+    /// the game folder) says no.
+    fn mounts_inside_games(&self) -> bool {
+        true
+    }
+}
+
+/// The container formats a front end reads.
+pub struct ContainerRegistry {
+    providers: Vec<Box<dyn ContainerProvider>>,
+}
+
+impl ContainerRegistry {
+    /// ZIP and the editor's `.wolf` archives.
+    pub fn builtin() -> Self {
+        Self {
+            providers: vec![Box::new(ZipProvider), Box::new(WolfArchiveProvider)],
+        }
+    }
+
+    /// The registry with `provider` added after the ones it holds: of two
+    /// that claim a container, the first added reads it.
+    #[must_use]
+    pub fn with(mut self, provider: Box<dyn ContainerProvider>) -> Self {
+        self.providers.push(provider);
+        self
+    }
+
+    /// The names of the formats, in the order they are asked.
+    pub fn ids(&self) -> Vec<&'static str> {
+        self.providers
+            .iter()
+            .map(|provider| provider.id())
+            .collect()
+    }
+
+    /// The first provider that claims the container `name` starting with `head`.
+    pub fn provider_for(&self, name: &str, head: &[u8]) -> Option<&dyn ContainerProvider> {
+        self.providers
+            .iter()
+            .map(AsRef::as_ref)
+            .find(|provider| provider.claims(name, head))
+    }
+
+    /// Whether a file called `name` among a game's files is a container to
+    /// mount below them (judged by its name alone).
+    pub fn is_container_name(&self, name: &str) -> bool {
+        self.providers
+            .iter()
+            .any(|provider| provider.mounts_inside_games() && provider.claims(name, &[]))
+    }
+
+    /// The files in the container `name` holding `bytes`.
+    ///
+    /// # Errors
+    ///
+    /// No provider claims it, or the provider cannot read it.
+    pub fn mount(&self, name: &str, bytes: Vec<u8>) -> Result<Rc<dyn GameFiles>, ContainerError> {
+        let head = &bytes[..bytes.len().min(HEAD_LEN)];
+        let provider = self
+            .provider_for(name, head)
+            .ok_or_else(|| ContainerError::Unclaimed(name.to_owned()))?;
+        provider.mount(name, bytes)
+    }
+}
+
+impl Default for ContainerRegistry {
+    fn default() -> Self {
+        Self::builtin()
+    }
+}
+
+impl fmt::Debug for ContainerRegistry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(self.ids()).finish()
+    }
+}
+
+/// How many leading bytes of a container a provider sees in `claims`.
+const HEAD_LEN: usize = 16;
+
+/// The folder of `name` (`Data.wolf`, `Sub/SE.wolf`) in the `Data` tree:
+/// none for a file called `Data.<ext>`, else its stem.
+fn prefix_of_container(name: &str) -> Option<String> {
+    let file = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+    (!stem.eq_ignore_ascii_case("Data")).then(|| stem.to_owned())
+}
+
+/// The editor's `.wolf` archives.
+struct WolfArchiveProvider;
+
+impl ContainerProvider for WolfArchiveProvider {
+    fn id(&self) -> &'static str {
+        "wolf"
+    }
+
+    fn claims(&self, name: &str, _head: &[u8]) -> bool {
+        is_archive_name(name)
+    }
+
+    fn mount(&self, name: &str, bytes: Vec<u8>) -> Result<Rc<dyn GameFiles>, ContainerError> {
+        let archive = WolfArchive::open(&bytes)?;
+        Ok(Rc::new(WolfArchiveFiles::new(
+            archive,
+            Rc::new(bytes),
+            prefix_of_container(name),
+        )))
+    }
+}
+
+/// A ZIP of a game folder: its files, below the folder that holds the `Data`
+/// tree ([`crate::sideload::find_data_root`]).
+struct ZipProvider;
+
+impl ContainerProvider for ZipProvider {
+    fn id(&self) -> &'static str {
+        "zip"
+    }
+
+    fn claims(&self, name: &str, head: &[u8]) -> bool {
+        head.starts_with(b"PK\x03\x04")
+            || name
+                .rsplit_once('.')
+                .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("zip"))
+    }
+
+    fn mount(&self, _name: &str, bytes: Vec<u8>) -> Result<Rc<dyn GameFiles>, ContainerError> {
+        let loaded = crate::sideload::load_zip(&bytes)
+            .map_err(|error| ContainerError::Unreadable(error.to_string()))?;
+        let files: MemoryFiles = loaded.files;
+        Ok(Rc::new(files))
+    }
+
+    fn mounts_inside_games(&self) -> bool {
+        false
+    }
+}
+
+/// A `.wolf` archive read as a folder of the `Data` tree. `Data.wolf` mounts
+/// at the root (no prefix); another archive such as `SE.wolf` mounts as the
+/// folder of its name (`SE/…`).
+#[derive(Clone)]
+pub struct WolfArchiveFiles {
+    archive: WolfArchive,
+    data: Rc<Vec<u8>>,
+    mount_prefix: Option<String>,
+}
+
+impl WolfArchiveFiles {
+    /// `data` is the archive file `archive` was opened from.
+    pub fn new(archive: WolfArchive, data: Rc<Vec<u8>>, mount_prefix: Option<String>) -> Self {
+        Self {
+            archive,
+            data,
+            mount_prefix: mount_prefix.map(|prefix| prefix.trim_matches('/').to_owned()),
+        }
+    }
+}
+
+/// The archive and its size only: the bytes run to megabytes.
+impl fmt::Debug for WolfArchiveFiles {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WolfArchiveFiles")
+            .field("archive", &self.archive)
+            .field("bytes", &self.data.len())
+            .field("mount_prefix", &self.mount_prefix)
+            .finish()
+    }
+}
+
+impl GameFiles for WolfArchiveFiles {
+    /// The file under the mount prefix, else the file at `path` itself.
+    fn read(&self, path: &str) -> Option<Vec<u8>> {
+        archive_paths(self.mount_prefix.as_deref(), path)
+            .iter()
+            .find_map(|name| self.archive.read(&self.data, name).ok())
+    }
+
+    /// One level below `dir`, the archive's entries seen under the mount.
+    fn list(&self, dir: &str) -> Vec<String> {
+        list_archive(self.archive.names(), self.mount_prefix.as_deref(), dir)
+    }
+}
+
+/// `path` without `folder/` at its start, ignoring ASCII case.
+fn strip_folder<'a>(path: &'a str, folder: &str) -> Option<&'a str> {
+    let head = path.get(..folder.len())?;
+    let rest = path[folder.len()..].strip_prefix('/')?;
+    head.eq_ignore_ascii_case(folder).then_some(rest)
+}
+
+/// The archive paths that may hold `path`, best first: with the mount prefix
+/// stripped, then `path` as it is.
+fn archive_paths(mount_prefix: Option<&str>, path: &str) -> Vec<String> {
+    let path = data_path(path);
+    let stripped = mount_prefix
+        .filter(|prefix| !prefix.is_empty())
+        .and_then(|prefix| strip_folder(&path, prefix));
+    stripped
+        .map(str::to_owned)
+        .into_iter()
+        .chain(Some(path.clone()))
+        .collect()
+}
+
+/// [`GameFiles::list`] over archive entry `names`, mounted at `mount_prefix`.
+fn list_archive<'a>(
+    names: impl Iterator<Item = &'a str>,
+    mount_prefix: Option<&str>,
+    dir: &str,
+) -> Vec<String> {
+    let dir = data_path(dir);
+    let dir = dir.trim_matches('/');
+    let mut entries: Vec<String> = names
+        .filter_map(|name| {
+            let below = match mount_prefix.filter(|prefix| !prefix.is_empty()) {
+                Some(prefix) => format!("{prefix}/{name}"),
+                None => name.to_owned(),
+            };
+            let rest = if dir.is_empty() {
+                &below
+            } else {
+                strip_folder(&below, dir)?
+            };
+            let first = rest.split('/').next()?;
+            Some(if dir.is_empty() {
+                first.to_owned()
+            } else {
+                format!("{dir}/{first}")
+            })
+        })
+        .collect();
+    entries.sort();
+    entries.dedup();
+    entries
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+    use std::path::Path;
+    use wolf_parsers::archive_fixture::stored_v3_archive;
+
+    #[test]
+    fn archive_paths_try_the_mount_prefix_first() {
+        let mounted = |path| archive_paths(Some("SE"), path);
+        assert_eq!(mounted("SE/a.ogg"), ["a.ogg", "SE/a.ogg"]);
+        assert_eq!(mounted(r"SE\Sub\a.ogg"), ["Sub/a.ogg", "SE/Sub/a.ogg"]);
+        assert_eq!(mounted("se/a.ogg"), ["a.ogg", "se/a.ogg"], "ignoring case");
+        assert_eq!(mounted("a.ogg"), ["a.ogg"]);
+        assert_eq!(mounted("SEX/a.ogg"), ["SEX/a.ogg"], "whole folder names");
+        assert_eq!(archive_paths(None, r"MapData\A.mps"), ["MapData/A.mps"]);
+    }
+
+    #[test]
+    fn archive_listing_is_one_level_below_the_mount() {
+        let names = ["b.ogg", "a.ogg", "Sub/c.ogg", "Sub/Deep/d.ogg"];
+        let list = |prefix, dir| list_archive(names.iter().copied(), prefix, dir);
+        assert_eq!(
+            list(Some("SE"), "SE"),
+            ["SE/Sub", "SE/a.ogg", "SE/b.ogg"],
+            "the mount folder"
+        );
+        assert_eq!(list(Some("SE"), "SE/Sub"), ["SE/Sub/Deep", "SE/Sub/c.ogg"]);
+        assert_eq!(list(Some("SE"), r"SE\Sub\Deep"), ["SE/Sub/Deep/d.ogg"]);
+        assert_eq!(list(Some("SE"), ""), ["SE"], "the root holds the mount");
+        assert!(list(Some("SE"), "BGM").is_empty());
+        assert_eq!(list(None, ""), ["Sub", "a.ogg", "b.ogg"]);
+        assert_eq!(list(None, "sub/"), ["sub/Deep", "sub/c.ogg"]);
+    }
+
+    /// The UTF-8 3.x game ships `Data/SE.wolf` (`.targets/mayoroba`, not checked in).
+    /// Skipped when absent.
+    #[test]
+    fn wolf_archive_files_read_a_real_archive() {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.targets/mayoroba/Data/SE.wolf");
+        let Ok(bytes) = std::fs::read(&path) else {
+            eprintln!("skipped: {} not found", path.display());
+            return;
+        };
+        let archive = wolf_parsers::WolfArchive::open(&bytes).unwrap();
+        let files = WolfArchiveFiles::new(archive, Rc::new(bytes), Some("/SE/".to_owned()));
+        let name = "SE/BGS_Amusementpark_Outside.ogg";
+        assert!(files.read(name).unwrap().starts_with(b"OggS"));
+        assert_eq!(
+            files.read(name),
+            files.read("BGS_Amusementpark_Outside.ogg")
+        );
+        assert_eq!(files.read("SE/NoSuchSound.ogg"), None);
+        assert!(files.list("SE").contains(&name.to_owned()));
+    }
+
+    #[test]
+    fn the_builtin_registry_holds_zip_and_the_editors_archives() {
+        let registry = ContainerRegistry::builtin();
+        assert_eq!(registry.ids(), ["zip", "wolf"]);
+        for name in ["Data.wolf", "SE.WOLF", "Sub/Voice.wolf"] {
+            assert!(registry.is_container_name(name), "{name}");
+        }
+        // A ZIP stands for a whole game, not for a folder inside one.
+        for name in ["Backup.zip", "Game.exe", "wolf", ".wolf"] {
+            assert!(!registry.is_container_name(name), "{name}");
+        }
+        assert_eq!(
+            registry.provider_for("x.ZIP", &[]).map(|p| p.id()),
+            Some("zip")
+        );
+        assert_eq!(
+            registry
+                .provider_for("noname", b"PK\x03\x04rest")
+                .map(|p| p.id()),
+            Some("zip")
+        );
+        assert!(registry.provider_for("noname", b"junk").is_none());
+    }
+
+    #[test]
+    fn a_container_mounts_as_data_or_as_the_folder_of_its_name() {
+        let registry = ContainerRegistry::builtin();
+        let bytes = stored_v3_archive(&[("Step.ogg", b"OggS"), ("Sub/Deep.ogg", b"deep")]);
+        let data = registry.mount("Sub/Data.WOLF", bytes.clone()).unwrap();
+        assert_eq!(data.read("Step.ogg"), Some(b"OggS".to_vec()));
+        let se = registry.mount("SE.wolf", bytes).unwrap();
+        assert_eq!(se.read("SE/Step.ogg"), Some(b"OggS".to_vec()));
+        assert_eq!(se.read("Step.ogg"), Some(b"OggS".to_vec()));
+        assert_eq!(se.list("SE"), ["SE/Step.ogg", "SE/Sub"]);
+    }
+
+    #[test]
+    fn a_container_that_cannot_be_read_or_claimed_says_so() {
+        let registry = ContainerRegistry::builtin();
+        assert!(matches!(
+            registry.mount("Broken.wolf", b"not an archive".to_vec()),
+            Err(ContainerError::Unreadable(_))
+        ));
+        assert_eq!(
+            registry.mount("Pack.xyz", vec![1, 2, 3]).unwrap_err(),
+            ContainerError::Unclaimed("Pack.xyz".to_owned())
+        );
+    }
+
+    /// A format of a third party: `.pak` files holding one file, `pak.txt`.
+    struct PakProvider;
+
+    impl ContainerProvider for PakProvider {
+        fn id(&self) -> &'static str {
+            "pak"
+        }
+
+        fn claims(&self, name: &str, _head: &[u8]) -> bool {
+            name.ends_with(".pak")
+        }
+
+        fn mount(&self, name: &str, bytes: Vec<u8>) -> Result<Rc<dyn GameFiles>, ContainerError> {
+            let mut files = MemoryFiles::new();
+            let folder = prefix_of_container(name).map_or_else(String::new, |p| format!("{p}/"));
+            files.insert(&format!("{folder}pak.txt"), bytes);
+            Ok(Rc::new(files))
+        }
+    }
+
+    #[test]
+    fn a_provider_added_to_the_registry_layers_below_the_loose_files() {
+        let registry = ContainerRegistry::builtin().with(Box::new(PakProvider));
+        assert_eq!(registry.ids(), ["zip", "wolf", "pak"]);
+
+        let mut memory = MemoryFiles::new();
+        memory.insert("BasicData/Game.dat", b"loose".to_vec());
+        memory.insert("Extra.pak", b"packed".to_vec());
+        memory.insert("SE.wolf", stored_v3_archive(&[("Step.ogg", b"OggS")]));
+        let files = crate::files::open_memory_files_with(memory.clone(), &registry);
+        assert_eq!(files.read("Extra/pak.txt"), Some(b"packed".to_vec()));
+        assert_eq!(files.read("SE/Step.ogg"), Some(b"OggS".to_vec()));
+        assert_eq!(files.read("BasicData/Game.dat"), Some(b"loose".to_vec()));
+
+        // The built-in registry knows nothing of `.pak`: the file stays a file.
+        let files = crate::files::open_memory_files(memory);
+        assert_eq!(files.read("Extra/pak.txt"), None);
+        assert_eq!(files.read("Extra.pak"), Some(b"packed".to_vec()));
+    }
+
+    #[test]
+    fn layering_keeps_the_loose_files_first_and_skips_what_cannot_be_read() {
+        let mut memory = MemoryFiles::new();
+        memory.insert("SE/Step.ogg", b"loose".to_vec());
+        memory.insert(
+            "SE.wolf",
+            stored_v3_archive(&[("Step.ogg", b"packed"), ("Jump.ogg", b"jump")]),
+        );
+        memory.insert("Broken.wolf", b"not an archive".to_vec());
+        let files = crate::files::open_memory_files(memory);
+        assert_eq!(files.read("SE/Step.ogg"), Some(b"loose".to_vec()));
+        assert_eq!(files.read("SE/Jump.ogg"), Some(b"jump".to_vec()));
+        assert_eq!(files.read("Broken/anything.ogg"), None);
+    }
+}

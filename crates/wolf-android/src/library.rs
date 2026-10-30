@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use wolf_host::sideload::{GameDescriptor, Sideloaded, locate_game_dir, open_zip_file};
-use wolf_host::{AssetLoader, DiskGameFolder, EngineHost, GameFiles};
+use wolf_host::{AssetLoader, ContainerRegistry, DiskGameFolder, EngineHost, GameFiles};
 
 use crate::audio::{AndroidAudio, AudioControl};
 use crate::files::font_files_in;
@@ -130,6 +130,8 @@ pub struct DiskLibrary {
     pub saves_root: Option<PathBuf>,
     /// Whether the games play sound (off in tests: no output device).
     pub with_audio: bool,
+    /// The container formats the games' files are read from.
+    pub registry: Rc<ContainerRegistry>,
 }
 
 impl DiskLibrary {
@@ -149,7 +151,7 @@ impl GameLibrary for DiskLibrary {
         if game.is_archive {
             let Sideloaded { files, fonts, .. } =
                 open_zip_file(&game.source_path).map_err(|error| error.to_string())?;
-            let files = wolf_host::open_memory_files(files);
+            let files = wolf_host::open_memory_files_with(files, &self.registry);
             return Ok(start_session(
                 Some(files),
                 None,
@@ -166,7 +168,10 @@ impl GameLibrary for DiskLibrary {
             .map(|dir| font_files_in(dir))
             .unwrap_or_default();
         Ok(start_session(
-            Some(wolf_host::open_dir_files(&found.data_dir)),
+            Some(wolf_host::open_dir_files_with(
+                &found.data_dir,
+                &self.registry,
+            )),
             Some(&found.data_dir),
             fonts,
             save_folder.as_deref(),
@@ -298,6 +303,7 @@ mod tests {
             legacy: None,
             saves_root: Some(temp.0.join("internal")),
             with_audio: false,
+            registry: Rc::default(),
         };
         let mut library = library;
         let games = library.scan();
@@ -321,6 +327,7 @@ mod tests {
             legacy: None,
             saves_root: Some(temp.0.join("internal")),
             with_audio: false,
+            registry: Rc::default(),
         };
         for game in library.scan().iter().take(2) {
             let session = library.start(game).unwrap();
@@ -354,6 +361,7 @@ mod tests {
             legacy: None,
             saves_root: None,
             with_audio: false,
+            registry: Rc::default(),
         };
         let gone = GameDescriptor {
             title: "Gone".to_owned(),

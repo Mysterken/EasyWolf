@@ -16,7 +16,8 @@ use crate::assets::{
     AssetLoader, game_image_candidates, load_start_position, map_image_candidates,
     system_sound_candidates,
 };
-use crate::files::{GameFiles, data_path, is_archive_name, join};
+use crate::containers::ContainerRegistry;
+use crate::files::{GameFiles, data_path, join};
 use crate::sideload::{ZipEntry, find_data_root, normalize_path};
 
 /// The files the game cannot start without, in the order they are fetched:
@@ -42,16 +43,16 @@ const TIER1_CORE: [&str; 14] = [
 ];
 
 /// The files of the first tier that `index` holds, as paths of the `Data`
-/// folder: the `.wolf` archives first (a game packaged in one holds its core
-/// files there, and they are fetched whole and read in memory), then the core
-/// files themselves.
-pub fn tier1_core_paths(index: &StreamingIndex) -> Vec<String> {
+/// folder: the containers `registry` claims first (the `.wolf` archives; a
+/// game packaged in one holds its core files there, and they are fetched
+/// whole and read in memory), then the core files themselves.
+pub fn tier1_core_paths(index: &StreamingIndex, registry: &ContainerRegistry) -> Vec<String> {
     let core = TIER1_CORE
         .iter()
         .copied()
         .filter(|path| index.get(path).is_some());
     index
-        .archive_paths()
+        .container_paths(registry)
         .into_iter()
         .map(str::to_owned)
         .chain(core.map(str::to_owned))
@@ -239,9 +240,12 @@ impl StreamingIndex {
         resolved
     }
 
-    /// The `.wolf` archives among the `Data` folder's files, sorted.
-    pub fn archive_paths(&self) -> Vec<&str> {
-        self.paths().filter(|path| is_archive_name(path)).collect()
+    /// The containers `registry` claims (the `.wolf` archives, for the
+    /// built-in ones) among the `Data` folder's files, sorted.
+    pub fn container_paths(&self, registry: &ContainerRegistry) -> Vec<&str> {
+        self.paths()
+            .filter(|path| registry.is_container_name(path))
+            .collect()
     }
 
     /// The paths of the `Data` folder's files, sorted.
@@ -1041,14 +1045,24 @@ mod tests {
     fn packaged_archives_are_fetched_first_and_read_in_memory() {
         let bytes = packaged_game();
         let index = index_of(&bytes);
-        assert_eq!(index.archive_paths(), ["Data.wolf", "SE.wolf"]);
-        assert_eq!(tier1_core_paths(&index), ["Data.wolf", "SE.wolf"]);
+        assert_eq!(
+            index.container_paths(&ContainerRegistry::builtin()),
+            ["Data.wolf", "SE.wolf"]
+        );
+        assert_eq!(
+            tier1_core_paths(&index, &ContainerRegistry::builtin()),
+            ["Data.wolf", "SE.wolf"]
+        );
 
         let vfs = Rc::new(StreamingVfs::new(Some(index.clone())));
         // Before the archives are fetched nothing of them reads.
         assert_eq!(vfs.read("BasicData/Game.dat"), None);
-        hydrate_from(&bytes, &vfs, &tier1_core_paths(&index));
-        let files = crate::mount_archives(vfs.clone());
+        hydrate_from(
+            &bytes,
+            &vfs,
+            &tier1_core_paths(&index, &ContainerRegistry::builtin()),
+        );
+        let files = crate::mount_archives_with(vfs.clone(), &ContainerRegistry::builtin());
         assert_eq!(
             files.read("BasicData/Game.dat"),
             Some(b"packed-game".to_vec())
@@ -1133,7 +1147,11 @@ mod tests {
         let archive = whole_game_archive(&data);
         let index = index_of(&archive);
         let vfs = Rc::new(StreamingVfs::new(Some(index.clone())));
-        hydrate_from(&archive, &vfs, &tier1_core_paths(&index));
+        hydrate_from(
+            &archive,
+            &vfs,
+            &tier1_core_paths(&index, &ContainerRegistry::builtin()),
+        );
         let town = std::fs::read(data.join("MapData/SampleMapA.mps")).unwrap();
         let map = WolfMap::from_bytes(&town).unwrap();
         let wanted = wolf_core::extract_scene_dependencies(&map);
@@ -1172,7 +1190,11 @@ mod tests {
         let vfs = Rc::new(StreamingVfs::new(Some(index.clone())));
 
         // The three stages the browser fetches before the game starts.
-        hydrate_from(&archive, &vfs, &tier1_core_paths(&index));
+        hydrate_from(
+            &archive,
+            &vfs,
+            &tier1_core_paths(&index, &ContainerRegistry::builtin()),
+        );
         hydrate_from(&archive, &vfs, &[start_map_path(&vfs, &index).unwrap()]);
         let visuals = boot_visual_paths(&vfs, &index);
         hydrate_from(&archive, &vfs, &visuals);
@@ -1231,7 +1253,11 @@ mod tests {
         let vfs = StreamingVfs::new(Some(index.clone()));
         // The system database names them, so nothing is known before it is fetched.
         assert_eq!(boot_system_se_paths(&vfs, &index), Vec::<String>::new());
-        hydrate_from(&archive, &vfs, &tier1_core_paths(&index));
+        hydrate_from(
+            &archive,
+            &vfs,
+            &tier1_core_paths(&index, &ContainerRegistry::builtin()),
+        );
         let sounds = boot_system_se_paths(&vfs, &index);
         assert_eq!(
             sounds,

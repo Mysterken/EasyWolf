@@ -14,6 +14,7 @@ use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::{JsFuture, future_to_promise, spawn_local};
 use web_sys::{Cache, CacheStorage, Headers, Request, RequestInit, Response, Storage};
 use wolf_core::{SceneDependencies, extract_scene_dependencies};
+use wolf_host::ContainerRegistry;
 use wolf_host::GameFiles;
 use wolf_host::sideload::{
     SideloadError, ZipEntry, locate_zip_directory, parse_zip_directory, read_zip_entry_slice,
@@ -668,8 +669,9 @@ pub async fn hydrate_tier1_boot(
     remote: &Remote,
     index: &StreamingIndex,
     vfs: &StreamingVfs,
+    registry: &ContainerRegistry,
 ) -> Result<usize, JsValue> {
-    let mut stored = hydrate(remote, index, vfs, &tier1_core_paths(index)).await?;
+    let mut stored = hydrate(remote, index, vfs, &tier1_core_paths(index, registry)).await?;
     if let Some(map) = start_map_path(vfs, index) {
         stored += hydrate(remote, index, vfs, &[map]).await?;
     }
@@ -1719,7 +1721,7 @@ mod tests {
         ]);
         let index = StreamingIndex::new(read_zip_directory(&bytes).unwrap(), bytes.len() as u64);
         assert_eq!(
-            tier1_core_paths(&index),
+            tier1_core_paths(&index, &ContainerRegistry::builtin()),
             [
                 "BasicData/Game.dat",
                 "BasicData/SysDataBase.project",
@@ -2219,7 +2221,10 @@ mod tests {
             (b"Data/MapData/Town.mps", b"m", true),
         ]);
         let index = StreamingIndex::new(read_zip_directory(&bytes).unwrap(), bytes.len() as u64);
-        assert_eq!(tier1_core_paths(&index), ["BasicData/Game.dat"]);
+        assert_eq!(
+            tier1_core_paths(&index, &ContainerRegistry::builtin()),
+            ["BasicData/Game.dat"]
+        );
     }
 
     #[test]

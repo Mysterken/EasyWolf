@@ -6,7 +6,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use wolf_parsers::{WolfArchive, WolfArchiveError};
+use crate::containers::ContainerRegistry;
 
 /// Read-only access to a WOLF `Data` folder. Paths are relative to it and
 /// `/`-separated (`MapData/SampleMapA.mps`); callers normalize the `\` of
@@ -248,105 +248,6 @@ impl GameFiles for MemoryFiles {
     }
 }
 
-/// A `.wolf` archive read as a folder of the `Data` tree. `Data.wolf` mounts
-/// at the root (no prefix); another archive such as `SE.wolf` mounts as the
-/// folder of its name (`SE/…`).
-#[derive(Clone)]
-pub struct WolfArchiveFiles {
-    archive: WolfArchive,
-    data: Rc<Vec<u8>>,
-    mount_prefix: Option<String>,
-}
-
-impl WolfArchiveFiles {
-    /// `data` is the archive file `archive` was opened from.
-    pub fn new(archive: WolfArchive, data: Rc<Vec<u8>>, mount_prefix: Option<String>) -> Self {
-        Self {
-            archive,
-            data,
-            mount_prefix: mount_prefix.map(|prefix| prefix.trim_matches('/').to_owned()),
-        }
-    }
-}
-
-/// The archive and its size only: the bytes run to megabytes.
-impl fmt::Debug for WolfArchiveFiles {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("WolfArchiveFiles")
-            .field("archive", &self.archive)
-            .field("bytes", &self.data.len())
-            .field("mount_prefix", &self.mount_prefix)
-            .finish()
-    }
-}
-
-impl GameFiles for WolfArchiveFiles {
-    /// The file under the mount prefix, else the file at `path` itself.
-    fn read(&self, path: &str) -> Option<Vec<u8>> {
-        archive_paths(self.mount_prefix.as_deref(), path)
-            .iter()
-            .find_map(|name| self.archive.read(&self.data, name).ok())
-    }
-
-    /// One level below `dir`, the archive's entries seen under the mount.
-    fn list(&self, dir: &str) -> Vec<String> {
-        list_archive(self.archive.names(), self.mount_prefix.as_deref(), dir)
-    }
-}
-
-/// `path` without `folder/` at its start, ignoring ASCII case.
-fn strip_folder<'a>(path: &'a str, folder: &str) -> Option<&'a str> {
-    let head = path.get(..folder.len())?;
-    let rest = path[folder.len()..].strip_prefix('/')?;
-    head.eq_ignore_ascii_case(folder).then_some(rest)
-}
-
-/// The archive paths that may hold `path`, best first: with the mount prefix
-/// stripped, then `path` as it is.
-fn archive_paths(mount_prefix: Option<&str>, path: &str) -> Vec<String> {
-    let path = data_path(path);
-    let stripped = mount_prefix
-        .filter(|prefix| !prefix.is_empty())
-        .and_then(|prefix| strip_folder(&path, prefix));
-    stripped
-        .map(str::to_owned)
-        .into_iter()
-        .chain(Some(path.clone()))
-        .collect()
-}
-
-/// [`GameFiles::list`] over archive entry `names`, mounted at `mount_prefix`.
-fn list_archive<'a>(
-    names: impl Iterator<Item = &'a str>,
-    mount_prefix: Option<&str>,
-    dir: &str,
-) -> Vec<String> {
-    let dir = data_path(dir);
-    let dir = dir.trim_matches('/');
-    let mut entries: Vec<String> = names
-        .filter_map(|name| {
-            let below = match mount_prefix.filter(|prefix| !prefix.is_empty()) {
-                Some(prefix) => format!("{prefix}/{name}"),
-                None => name.to_owned(),
-            };
-            let rest = if dir.is_empty() {
-                &below
-            } else {
-                strip_folder(&below, dir)?
-            };
-            let first = rest.split('/').next()?;
-            Some(if dir.is_empty() {
-                first.to_owned()
-            } else {
-                format!("{dir}/{first}")
-            })
-        })
-        .collect();
-    entries.sort();
-    entries.dedup();
-    entries
-}
-
 /// Several [`GameFiles`] layered: the first that has a file serves it, so a
 /// loose file shadows the same file packed in an archive.
 #[derive(Debug, Default, Clone)]
@@ -384,20 +285,8 @@ impl GameFiles for FallbackFiles {
     }
 }
 
-/// `bytes`, the archive file `name` (`Data.wolf`, `SE.wolf`), mounted as
-/// `Data.wolf` holds the `Data` folder itself and any other archive the
-/// folder of its stem, so `SE.wolf` is `SE/…`.
-fn mount_archive(name: &str, bytes: Vec<u8>) -> Result<WolfArchiveFiles, WolfArchiveError> {
-    let archive = WolfArchive::open(&bytes)?;
-    let file = name.rsplit('/').next().unwrap_or(name);
-    let stem = file
-        .get(..file.len() - ARCHIVE_EXTENSION.len())
-        .unwrap_or(file);
-    let prefix = (!stem.eq_ignore_ascii_case("Data")).then(|| stem.to_owned());
-    Ok(WolfArchiveFiles::new(archive, Rc::new(bytes), prefix))
-}
-
-/// Whether `name` ends with `.wolf`, ignoring case.
+/// Whether `name` ends with `.wolf`, ignoring case: the editor's own
+/// archives, which the built-in provider ([`crate::containers`]) claims.
 pub fn is_archive_name(name: &str) -> bool {
     name.len() > ARCHIVE_EXTENSION.len()
         && name
@@ -405,51 +294,72 @@ pub fn is_archive_name(name: &str) -> bool {
             .is_some_and(|tail| tail.eq_ignore_ascii_case(ARCHIVE_EXTENSION))
 }
 
-const ARCHIVE_EXTENSION: &str = ".wolf";
+pub(crate) const ARCHIVE_EXTENSION: &str = ".wolf";
 
-/// The files of `memory` with each `*.wolf` archive in it (sorted by path)
-/// read as a folder below the loose files: a loose file shadows the same
-/// file inside an archive. An archive that cannot be read is skipped with a
-/// warning. Without archives `memory` is served as it is.
-pub fn open_memory_files(memory: MemoryFiles) -> Rc<dyn GameFiles> {
+/// The files of `memory` with each container among them that `registry`
+/// claims (the `*.wolf` archives, for [`ContainerRegistry::builtin`]; sorted
+/// by path) read as a folder below the loose files: a loose file shadows the
+/// same file inside an archive. A container that cannot be read is skipped
+/// with a warning. Without containers `memory` is served as it is.
+pub fn open_memory_files_with(
+    memory: MemoryFiles,
+    registry: &ContainerRegistry,
+) -> Rc<dyn GameFiles> {
     let archives: Vec<String> = memory
         .files
         .keys()
-        .filter(|path| is_archive_name(path))
+        .filter(|path| registry.is_container_name(path))
         .cloned()
         .collect();
     if archives.is_empty() {
         return Rc::new(memory);
     }
-    layer_archives(Rc::new(memory), &archives)
+    layer_archives(Rc::new(memory), &archives, registry)
 }
 
-/// `files` with each `*.wolf` archive directly in its root (sorted) read as
-/// a folder below it, as [`open_memory_files`] does: for files that are
-/// listed but not held in a map, such as the APK's assets. `files` itself
-/// when it has no archives.
-pub fn mount_archives(files: Rc<dyn GameFiles>) -> Rc<dyn GameFiles> {
+/// [`open_memory_files_with`] for the built-in containers.
+pub fn open_memory_files(memory: MemoryFiles) -> Rc<dyn GameFiles> {
+    open_memory_files_with(memory, &ContainerRegistry::builtin())
+}
+
+/// `files` with each container directly in its root (sorted) that `registry`
+/// claims read as a folder below it, as [`open_memory_files_with`] does: for
+/// files that are listed but not held in a map, such as the APK's assets.
+/// `files` itself when it has none.
+pub fn mount_archives_with(
+    files: Rc<dyn GameFiles>,
+    registry: &ContainerRegistry,
+) -> Rc<dyn GameFiles> {
     let archives: Vec<String> = files
         .list("")
         .into_iter()
-        .filter(|name| is_archive_name(name))
+        .filter(|name| registry.is_container_name(name))
         .collect();
     if archives.is_empty() {
         return files;
     }
-    layer_archives(files, &archives)
+    layer_archives(files, &archives, registry)
 }
 
-/// `base` with the archives at `paths` of it mounted below.
-fn layer_archives(base: Rc<dyn GameFiles>, paths: &[String]) -> Rc<dyn GameFiles> {
+/// [`mount_archives_with`] for the built-in containers.
+pub fn mount_archives(files: Rc<dyn GameFiles>) -> Rc<dyn GameFiles> {
+    mount_archives_with(files, &ContainerRegistry::builtin())
+}
+
+/// `base` with the containers at `paths` of it mounted below.
+fn layer_archives(
+    base: Rc<dyn GameFiles>,
+    paths: &[String],
+    registry: &ContainerRegistry,
+) -> Rc<dyn GameFiles> {
     let mut files = FallbackFiles::new();
     files.push(base.clone());
     for path in paths {
         let Some(bytes) = base.read(path) else {
             continue;
         };
-        match mount_archive(path, bytes) {
-            Ok(archive) => files.push(Rc::new(archive)),
+        match registry.mount(path, bytes) {
+            Ok(archive) => files.push(archive),
             Err(error) => eprintln!("skipped archive {path}: {error}"),
         }
     }
@@ -507,54 +417,85 @@ impl GameFiles for DirFiles {
     }
 }
 
-/// The files of `data_dir`: the loose files first, then each `*.wolf` archive
-/// in it (sorted by name). `Data.wolf` holds the `Data` folder itself; any
-/// other archive holds the folder of its name, so `SE.wolf` is `SE/…`. An
-/// archive that cannot be read is skipped with a warning.
+/// The files of `data_dir`: the loose files first, then each container in it
+/// that `registry` claims (the `*.wolf` archives, sorted by name). `Data.wolf`
+/// holds the `Data` folder itself; any other archive holds the folder of its
+/// name, so `SE.wolf` is `SE/…`. A container that cannot be read is skipped
+/// with a warning.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn open_dir_files(data_dir: &Path) -> Rc<dyn GameFiles> {
+pub fn open_dir_files_with(data_dir: &Path, registry: &ContainerRegistry) -> Rc<dyn GameFiles> {
     let mut files = FallbackFiles::new();
     files.push(Rc::new(DirFiles::new(data_dir)));
-    push_dir_archives(&mut files, data_dir, |_| true);
+    push_dir_archives(&mut files, data_dir, |_| true, registry);
     Rc::new(files)
 }
 
-/// Mounts onto `files` each `*.wolf` archive directly in `dir` (sorted by
-/// path) that `keep` accepts, skipping unreadable ones with a warning.
+/// [`open_dir_files_with`] for the built-in containers.
 #[cfg(not(target_arch = "wasm32"))]
-fn push_dir_archives(files: &mut FallbackFiles, dir: &Path, keep: impl Fn(&Path) -> bool) {
+pub fn open_dir_files(data_dir: &Path) -> Rc<dyn GameFiles> {
+    open_dir_files_with(data_dir, &ContainerRegistry::builtin())
+}
+
+/// Mounts onto `files` each container directly in `dir` (sorted by path) that
+/// `registry` claims and `keep` accepts, skipping unreadable ones with a
+/// warning.
+#[cfg(not(target_arch = "wasm32"))]
+fn push_dir_archives(
+    files: &mut FallbackFiles,
+    dir: &Path,
+    keep: impl Fn(&Path) -> bool,
+    registry: &ContainerRegistry,
+) {
     let mut archives: Vec<PathBuf> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
         .map(|entry| entry.path())
-        .filter(|path| path.to_str().is_some_and(is_archive_name) && keep(path))
+        .filter(|path| {
+            path.to_str()
+                .is_some_and(|name| registry.is_container_name(name))
+                && keep(path)
+        })
         .collect();
     archives.sort();
     for path in archives {
         let name = path.to_string_lossy();
         let mounted = std::fs::read(&path)
             .map_err(|error| error.to_string())
-            .and_then(|bytes| mount_archive(&name, bytes).map_err(|error| error.to_string()));
+            .and_then(|bytes| {
+                registry
+                    .mount(&name, bytes)
+                    .map_err(|error| error.to_string())
+            });
         match mounted {
-            Ok(archive) => files.push(Rc::new(archive)),
+            Ok(archive) => files.push(archive),
             Err(error) => eprintln!("skipped archive {}: {error}", path.display()),
         }
     }
 }
 
-/// The `.wolf` archive file `archive` as the `Data` tree. A file named
-/// `Data.wolf` (ignoring case) is the root, with the `*.wolf` archives beside
-/// it mounted below as [`open_dir_files`] does (`SE.wolf` is `SE/…`), but no
-/// loose files. Any other archive is mounted alone as the root, whatever its
-/// name. `None` if the archive cannot be read.
+/// The container file `archive` as the `Data` tree. A file named `Data.<ext>`
+/// (`Data.wolf`, ignoring case) is the root, with the containers beside it
+/// mounted below as [`open_dir_files_with`] does (`SE.wolf` is `SE/…`), but no
+/// loose files. Any other container is mounted alone as the root, whatever
+/// its name. `None` if the container cannot be read.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn open_archive_files(archive: &Path) -> Option<Rc<dyn GameFiles>> {
+pub fn open_archive_files_with(
+    archive: &Path,
+    registry: &ContainerRegistry,
+) -> Option<Rc<dyn GameFiles>> {
+    // A container named `Data.<ext>` mounts as the root, so the file is
+    // handed over under that name whatever it is called.
+    let root_name = archive.extension().map_or_else(
+        || "Data".to_owned(),
+        |ext| format!("Data.{}", ext.to_string_lossy()),
+    );
     let mounted = std::fs::read(archive)
         .map_err(|error| error.to_string())
         .and_then(|bytes| {
-            let parsed = WolfArchive::open(&bytes).map_err(|error| error.to_string())?;
-            Ok(WolfArchiveFiles::new(parsed, Rc::new(bytes), None))
+            registry
+                .mount(&root_name, bytes)
+                .map_err(|error| error.to_string())
         });
     let root = match mounted {
         Ok(files) => files,
@@ -568,7 +509,7 @@ pub fn open_archive_files(archive: &Path) -> Option<Rc<dyn GameFiles>> {
         .and_then(|name| name.to_str())
         .is_some_and(|name| name.eq_ignore_ascii_case("Data.wolf"));
     let Some(dir) = archive.parent().filter(|_| is_data) else {
-        return Some(Rc::new(root));
+        return Some(root);
     };
     let dir = if dir.as_os_str().is_empty() {
         Path::new(".")
@@ -576,11 +517,20 @@ pub fn open_archive_files(archive: &Path) -> Option<Rc<dyn GameFiles>> {
         dir
     };
     let mut files = FallbackFiles::new();
-    files.push(Rc::new(root));
-    push_dir_archives(&mut files, dir, |path| {
-        path.file_name() != archive.file_name()
-    });
+    files.push(root);
+    push_dir_archives(
+        &mut files,
+        dir,
+        |path| path.file_name() != archive.file_name(),
+        registry,
+    );
     Some(Rc::new(files))
+}
+
+/// [`open_archive_files_with`] for the built-in containers.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn open_archive_files(archive: &Path) -> Option<Rc<dyn GameFiles>> {
+    open_archive_files_with(archive, &ContainerRegistry::builtin())
 }
 
 #[cfg(test)]
@@ -671,56 +621,6 @@ mod tests {
             files.insert(path, path.as_bytes().to_vec());
         }
         files
-    }
-
-    #[test]
-    fn archive_paths_try_the_mount_prefix_first() {
-        let mounted = |path| archive_paths(Some("SE"), path);
-        assert_eq!(mounted("SE/a.ogg"), ["a.ogg", "SE/a.ogg"]);
-        assert_eq!(mounted(r"SE\Sub\a.ogg"), ["Sub/a.ogg", "SE/Sub/a.ogg"]);
-        assert_eq!(mounted("se/a.ogg"), ["a.ogg", "se/a.ogg"], "ignoring case");
-        assert_eq!(mounted("a.ogg"), ["a.ogg"]);
-        assert_eq!(mounted("SEX/a.ogg"), ["SEX/a.ogg"], "whole folder names");
-        assert_eq!(archive_paths(None, r"MapData\A.mps"), ["MapData/A.mps"]);
-    }
-
-    #[test]
-    fn archive_listing_is_one_level_below_the_mount() {
-        let names = ["b.ogg", "a.ogg", "Sub/c.ogg", "Sub/Deep/d.ogg"];
-        let list = |prefix, dir| list_archive(names.iter().copied(), prefix, dir);
-        assert_eq!(
-            list(Some("SE"), "SE"),
-            ["SE/Sub", "SE/a.ogg", "SE/b.ogg"],
-            "the mount folder"
-        );
-        assert_eq!(list(Some("SE"), "SE/Sub"), ["SE/Sub/Deep", "SE/Sub/c.ogg"]);
-        assert_eq!(list(Some("SE"), r"SE\Sub\Deep"), ["SE/Sub/Deep/d.ogg"]);
-        assert_eq!(list(Some("SE"), ""), ["SE"], "the root holds the mount");
-        assert!(list(Some("SE"), "BGM").is_empty());
-        assert_eq!(list(None, ""), ["Sub", "a.ogg", "b.ogg"]);
-        assert_eq!(list(None, "sub/"), ["sub/Deep", "sub/c.ogg"]);
-    }
-
-    /// The UTF-8 3.x game ships `Data/SE.wolf` (`.targets/mayoroba`, not checked in).
-    /// Skipped when absent.
-    #[test]
-    fn wolf_archive_files_read_a_real_archive() {
-        let path =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.targets/mayoroba/Data/SE.wolf");
-        let Ok(bytes) = std::fs::read(&path) else {
-            eprintln!("skipped: {} not found", path.display());
-            return;
-        };
-        let archive = wolf_parsers::WolfArchive::open(&bytes).unwrap();
-        let files = WolfArchiveFiles::new(archive, Rc::new(bytes), Some("/SE/".to_owned()));
-        let name = "SE/BGS_Amusementpark_Outside.ogg";
-        assert!(files.read(name).unwrap().starts_with(b"OggS"));
-        assert_eq!(
-            files.read(name),
-            files.read("BGS_Amusementpark_Outside.ogg")
-        );
-        assert_eq!(files.read("SE/NoSuchSound.ogg"), None);
-        assert!(files.list("SE").contains(&name.to_owned()));
     }
 
     #[test]

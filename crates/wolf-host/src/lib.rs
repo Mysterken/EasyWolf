@@ -7,6 +7,7 @@
 //! memory; windows, audio devices and key events stay with each front end.
 
 pub mod assets;
+pub mod containers;
 pub mod engine;
 pub mod files;
 pub mod fonts;
@@ -18,12 +19,16 @@ pub mod text_entry;
 pub mod timestep;
 
 pub use assets::{AssetLoader, LoadedGame, MapAssets, game_title};
+pub use containers::{ContainerError, ContainerProvider, ContainerRegistry, WolfArchiveFiles};
 pub use engine::{EngineHost, PendingTransfer, TransferError, WarningSink};
 #[cfg(not(target_arch = "wasm32"))]
-pub use files::{DirFiles, DiskGameFolder, list_save_folder, open_archive_files, open_dir_files};
 pub use files::{
-    FallbackFiles, GameFiles, MemoryFiles, WolfArchiveFiles, is_archive_name, mount_archives,
-    open_memory_files, resolve_ignoring_case,
+    DirFiles, DiskGameFolder, list_save_folder, open_archive_files, open_archive_files_with,
+    open_dir_files, open_dir_files_with,
+};
+pub use files::{
+    FallbackFiles, GameFiles, MemoryFiles, is_archive_name, mount_archives, mount_archives_with,
+    open_memory_files, open_memory_files_with, resolve_ignoring_case,
 };
 pub use fonts::{
     FontAssignment, FontFace, FontLibrary, assign_fonts, game_font_library, primary_face,
