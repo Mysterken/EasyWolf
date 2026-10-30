@@ -79,6 +79,9 @@ config_changes = "orientation|keyboardHidden|screenSize|smallestScreenSize|scree
 # `/sdcard/EasyWolf/Games` is outside the app's own storage: Android 11+ needs
 # all-files access (MANAGE_EXTERNAL_STORAGE) to list it.
 [[package.metadata.android.uses_permission]]
+name = "android.permission.VIBRATE"
+
+[[package.metadata.android.uses_permission]]
 name = "android.permission.READ_EXTERNAL_STORAGE"
 
 [[package.metadata.android.uses_permission]]

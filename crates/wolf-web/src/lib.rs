@@ -63,7 +63,7 @@ use crate::input::{
     is_no_clip_key, mapped_point, screen_point,
 };
 use crate::listeners::Listeners;
-use crate::platform::{TAP_VIBRATION_MS, WakeLock, vibrate};
+use crate::platform::{HAPTIC_TICKS, TAP_VIBRATION_MS, WakeLock, vibrate};
 use crate::presenter::Presenter;
 use crate::sideload::{SideloadError, Sideloaded};
 use crate::streaming::{
@@ -402,6 +402,9 @@ impl WebGame {
         host.tap_assist = true;
         // Swipes and taps on a script screen waiting for the basic keys.
         host.touch_navigation = true;
+        // A tap selects the item under the finger and a second tap confirms; a drag moves the
+        // selection with the finger. On in the browser; not persisted yet (P4 will).
+        host.probe_taps = true;
         host.use_high_res_ui();
         // A new run rolls new numbers; Date.now() is whole milliseconds.
         #[allow(clippy::cast_possible_truncation)]
@@ -764,6 +767,10 @@ impl Runner {
         }
         // A transfer a tick held for its map starts fetching it right away.
         self.guard_transfer();
+        // One short buzz for the haptic ticks of the frame, where the browser can.
+        if self.host.take_haptics() > 0 && HAPTIC_TICKS {
+            vibrate(&self.navigator, TAP_VIBRATION_MS);
+        }
         self.host.record_ticks(
             Duration::from_secs_f64(now.max(0.0) / 1000.0),
             ticks,
@@ -824,18 +831,23 @@ impl Runner {
             // left click, a long press a right click.
             let id = u64::try_from(event.pointer_id()).unwrap_or_default();
             let at = mapped_point(client, rect, screen);
+            self.keys.set_pointer_scale(rect, screen);
             match event.type_().as_str() {
                 "pointerdown" => self.keys.touch_start(id, at),
                 "pointermove" => {
                     self.keys.touch_move(id, at);
-                    // A drag on a script screen waiting for the keys is
-                    // direction presses; anywhere else it is dropped.
-                    let swipes = self.keys.take_swipes();
-                    self.host.assist_swipes(&swipes);
+                    // A drag on a script screen waiting for the keys moves the selection
+                    // with the finger, or presses directions; elsewhere it is dropped.
+                    self.keys.assist_drag(&mut self.host);
                 }
-                "pointercancel" => self.keys.touch_cancel(id),
+                "pointercancel" => {
+                    self.keys.touch_cancel(id);
+                    self.keys.assist_drag(&mut self.host);
+                }
                 _ => {
                     self.keys.touch_end(id);
+                    // The drag is over: the selection stays where the finger left it.
+                    self.keys.assist_drag(&mut self.host);
                     // A tap while a message is shown or on a choice row, or two
                     // fingers, for a game whose windows ignore the mouse.
                     if let Some(tap) = self.keys.take_tap() {

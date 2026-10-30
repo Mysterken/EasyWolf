@@ -19,9 +19,7 @@ use winit::event::{ElementState, Ime, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowAttributes, WindowId};
-use wolf_host::{
-    AssetLoader, EngineHost, EntryKey, FixedTimestep, MappedPoint, PointerInput, SWIPE_STEP,
-};
+use wolf_host::{AssetLoader, EngineHost, EntryKey, FixedTimestep, MappedPoint, PointerInput};
 
 use crate::audio::AudioControl;
 use crate::hud::draw_hud;
@@ -235,12 +233,20 @@ pub struct MobileApp {
     /// Hides the system bars again ([`crate::system_ui`]); run at start, on
     /// focus gain, on resume and when the screen changes size.
     system_ui: Option<Box<dyn Fn()>>,
+    /// Buzzes the vibrator once ([`crate::haptics`]); run when ticks of the touch selection
+    /// were made.
+    haptics: Option<Box<dyn Fn()>>,
 }
 
-/// Whether a tap on a script screen is probed: the host tries key presses on a copy of the game to
-/// put the screen's cursor under the finger ([`EngineHost::probe_taps`]), an `EASYWolf` experiment.
-/// Off. Set it to `true` for a test build; the player settings will make it a saved choice.
-const PROBE_TAPS: bool = false;
+/// Whether a tap or a drag on a script screen is read by probing a copy of the game: a tap
+/// selects the item under the finger and a second tap confirms, a drag moves the selection with the
+/// finger ([`EngineHost::probe_taps`]), an `EASYWolf` host option. On here; not persisted, the
+/// player settings (P4) will make it a saved choice.
+const PROBE_TAPS: bool = true;
+
+/// Android's density-independent pixel is 1/160 inch; an inch is 25.4 mm.
+const DP_PER_INCH: f64 = 160.0;
+const MM_PER_INCH: f64 = 25.4;
 
 /// A small synthetic game, standing in for the engine while the library shows.
 fn idle_host() -> EngineHost {
@@ -283,6 +289,7 @@ impl MobileApp {
             long_press_ticks: 0,
             exit_requested: false,
             system_ui: None,
+            haptics: None,
         }
     }
 
@@ -291,6 +298,22 @@ impl MobileApp {
     /// size).
     pub fn set_system_ui(&mut self, apply: impl Fn() + 'static) {
         self.system_ui = Some(Box::new(apply));
+    }
+
+    /// Sets what buzzes the vibrator, run once for the haptic ticks of a frame
+    /// ([`EngineHost::take_haptics`]) while [`crate::haptics::HAPTIC_TICKS`] is on.
+    pub fn set_haptics(&mut self, buzz: impl Fn() + 'static) {
+        self.haptics = Some(Box::new(buzz));
+    }
+
+    fn buzz_for_haptics(&mut self) {
+        let ticks = self.host.take_haptics();
+        if ticks > 0
+            && crate::haptics::HAPTIC_TICKS
+            && let Some(buzz) = &self.haptics
+        {
+            buzz();
+        }
     }
 
     fn reapply_system_ui(&self) {
@@ -437,6 +460,7 @@ impl MobileApp {
         }
         match phase {
             TouchPhase::Started => {
+                self.feed_pointer_scale();
                 // Only a finger that lands on the game drives the mouse; one
                 // that lands on a control of the gamepad holds that control.
                 if self.tracker.layout().classify(x, y) == TouchControl::GameArea {
@@ -452,12 +476,12 @@ impl MobileApp {
                 }
             }
             TouchPhase::Moved => {
+                self.feed_pointer_scale();
                 let at = self.map_point(x, y);
                 self.pointer.touch_move(id, at);
-                // A drag on a script screen waiting for the keys is
-                // direction presses; anywhere else it is dropped.
-                let swipes = self.pointer.take_swipes(SWIPE_STEP);
-                self.host.assist_swipes(&swipes);
+                // A drag on a script screen waiting for the keys moves the selection with the
+                // finger, or presses directions; anywhere else it is dropped.
+                self.host.assist_drag(&mut self.pointer);
                 self.tracker.moved(id, x, y);
             }
             TouchPhase::Ended | TouchPhase::Cancelled => {
@@ -466,6 +490,8 @@ impl MobileApp {
                 } else {
                     self.pointer.touch_end(id);
                 }
+                // The drag is over: the selection stays where the finger left it.
+                self.host.assist_drag(&mut self.pointer);
                 self.tracker.release(id);
                 self.game_fingers.remove(&id);
                 // Three fingers tapped together: the developer HUD's next tab.
@@ -479,6 +505,23 @@ impl MobileApp {
                     self.host.assist_tap(tap);
                 }
             }
+        }
+    }
+
+    /// Tells the pointer how big a millimetre is in window pixels and where the game is drawn, so
+    /// a swipe step is the same distance on every phone and at every game resolution. winit's
+    /// scale factor on Android is the display's density over 160 (a dp is 1/160 inch), which is
+    /// where the pixels per millimetre come from; before a window exists the pointer keeps its
+    /// default (a 96 dpi screen).
+    fn feed_pointer_scale(&mut self) {
+        let frame = self.host.presentation();
+        let viewport = Viewport::fit(frame.width, frame.height, self.screen.0, self.screen.1);
+        let screen = (self.host.framebuffer.width, self.host.framebuffer.height);
+        self.pointer.set_view(&viewport.rect(), screen);
+        if let Some(presenter) = &self.presenter {
+            #[allow(clippy::cast_possible_truncation)]
+            let per_mm = (presenter.window.scale_factor() * DP_PER_INCH / MM_PER_INCH) as f32;
+            self.pointer.set_pixels_per_mm(per_mm);
         }
     }
 
@@ -603,6 +646,7 @@ impl MobileApp {
                 self.host.step();
             }
             self.tracker.advance(ticks);
+            self.buzz_for_haptics();
             // A tap made between ticks has now been seen by one.
             self.pointer.end_frame();
             text_entry = self.follow_text_entry(typing);

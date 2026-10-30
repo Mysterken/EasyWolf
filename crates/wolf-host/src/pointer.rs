@@ -76,6 +76,13 @@ impl ViewRect {
     }
 }
 
+/// `value` in thousandths, saturating.
+fn milli(value: f64) -> u32 {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let thousandths = (value * 1000.0).round().clamp(1.0, f64::from(u32::MAX)) as u32;
+    thousandths
+}
+
 fn to_i32(value: u32) -> i32 {
     i32::try_from(value).unwrap_or(i32::MAX)
 }
@@ -135,11 +142,15 @@ pub const LONG_PRESS: Duration = Duration::from_millis(500);
 /// default.
 pub const TAP_SLOP: i32 = 16;
 
-/// How far, in game pixels, a finger drags for one swipe press
-/// ([`PointerInput::take_swipes`]). An `EASYWolf` host default: a little
-/// over [`TAP_SLOP`], so a tap's jitter never presses, and under the height
-/// of a menu row, so one row of drag is about one press.
-pub const SWIPE_STEP: i32 = 24;
+/// How far, in millimetres on the device, a finger drags for one swipe press
+/// ([`PointerInput::swipe_step`]). An `EASYWolf` host default, the same on every
+/// phone and for every game resolution: about the height of a menu row held on
+/// a phone. The player settings (P4) will make it a setting.
+pub const SWIPE_STEP_MM: f32 = 8.0;
+
+/// Window pixels per millimetre assumed until a front end says
+/// ([`PointerInput::set_pixels_per_mm`]): a 96 dpi screen.
+pub const DEFAULT_PIXELS_PER_MM: f32 = 96.0 / 25.4;
 
 /// Fingers a gesture tracks; more than that is no tap.
 const GESTURE_FINGERS: usize = 3;
@@ -207,6 +218,12 @@ pub struct PointerInput {
     /// Where the driving finger's drag has been counted up to
     /// ([`Self::take_swipes`]).
     swipe_from: (i32, i32),
+    /// Window pixels per millimetre of the device, in thousandths; 0 until a front end
+    /// says ([`Self::set_pixels_per_mm`]).
+    pixels_per_mm_milli: u32,
+    /// Window pixels per game pixel, in thousandths; 0 until a front end says
+    /// ([`Self::set_view`]).
+    window_per_game_milli: u32,
 }
 
 impl PointerInput {
@@ -310,6 +327,48 @@ impl PointerInput {
     /// the developer HUD's.
     pub fn take_tap(&mut self) -> Option<Tap> {
         self.tap.take()
+    }
+
+    /// How many window pixels the device has to the millimetre (from the display's density, or
+    /// the CSS pixel's size). A front end that cannot tell leaves the default
+    /// ([`DEFAULT_PIXELS_PER_MM`]). Not a number or not above 0 is ignored.
+    pub fn set_pixels_per_mm(&mut self, pixels_per_mm: f32) {
+        if pixels_per_mm.is_finite() && pixels_per_mm > 0.0 {
+            self.pixels_per_mm_milli = milli(f64::from(pixels_per_mm));
+        }
+    }
+
+    /// Where the game's screen is drawn in the window: `screen` game pixels across `view`. A
+    /// front end calls this whenever the view changes (a resize, a new presentation).
+    pub fn set_view(&mut self, view: &ViewRect, screen: (u32, u32)) {
+        if view.width > 0.0 && screen.0 > 0 {
+            self.window_per_game_milli = milli(view.width / f64::from(screen.0));
+        }
+    }
+
+    /// The drag, in game pixels, that is one swipe press: [`SWIPE_STEP_MM`] on the device, taken
+    /// through the window-to-game mapping, so a swipe feels the same on every phone and at every
+    /// game resolution. Never under a tap's wander ([`TAP_SLOP`]), so a tap's jitter never presses.
+    pub fn swipe_step(&self) -> i32 {
+        let per_mm = match self.pixels_per_mm_milli {
+            0 => f64::from(DEFAULT_PIXELS_PER_MM),
+            milli => f64::from(milli) / 1000.0,
+        };
+        let window_per_game = match self.window_per_game_milli {
+            0 => 1.0,
+            milli => f64::from(milli) / 1000.0,
+        };
+        #[allow(clippy::cast_possible_truncation)]
+        let step = (f64::from(SWIPE_STEP_MM) * per_mm / window_per_game).round() as i32;
+        step.max(TAP_SLOP + 1)
+    }
+
+    /// Where the driving finger is while it drags: a single finger that has wandered past
+    /// [`TAP_SLOP`] and has not long-pressed. `None` for a tap in the making, a long press,
+    /// two fingers or a mouse.
+    pub fn dragging(&self) -> Option<(i32, i32)> {
+        (self.finger.is_some() && self.drifted && !self.long_pressed && self.peak == 1)
+            .then_some(self.position)
     }
 
     /// The direction presses the driving finger's drag has made since the
@@ -455,6 +514,8 @@ mod tests {
     }
 
     const SCREEN: (u32, u32) = (320, 240);
+    /// A step in game pixels for the drags below.
+    const SWIPE_STEP: i32 = 24;
 
     fn on_game(x: i32, y: i32) -> Option<MappedPoint> {
         Some(MappedPoint {
@@ -1065,5 +1126,124 @@ mod tests {
         input.button(POINTER_LEFT, false, on_game(9, 9));
         input.end_frame();
         assert!(input.mouse().left, "the finger still holds it");
+    }
+
+    /// A phone: `pixels_per_mm` window pixels to the millimetre, a game of `screen` pixels drawn
+    /// `view_width` window pixels wide (the height keeps the shape).
+    fn phone(pixels_per_mm: f32, screen: (u32, u32), view_width: u32) -> PointerInput {
+        let mut input = PointerInput::new();
+        input.set_pixels_per_mm(pixels_per_mm);
+        let view_height = view_width * screen.1 / screen.0;
+        input.set_view(
+            &ViewRect::from_pixels(0, 0, view_width, view_height),
+            screen,
+        );
+        input
+    }
+
+    /// The presses a straight drag to the right of `mm` millimetres makes, in moves of 5 game
+    /// pixels, as a host reads them.
+    fn presses_for(
+        input: &mut PointerInput,
+        screen: (u32, u32),
+        view_width: u32,
+        mm: f64,
+    ) -> usize {
+        let per_game = f64::from(view_width) / f64::from(screen.0);
+        let per_mm = f64::from(input.pixels_per_mm_milli) / 1000.0;
+        #[allow(clippy::cast_possible_truncation)]
+        let total = (mm * per_mm / per_game).round() as i32;
+        input.touch_start(1, on_game(20, 20));
+        let mut presses = 0;
+        let mut moved = 0;
+        while moved < total {
+            moved = (moved + 5).min(total);
+            input.touch_move(1, on_game(20 + moved, 20));
+            presses += input.take_swipes(input.swipe_step()).len();
+        }
+        presses
+    }
+
+    #[test]
+    fn a_swipe_step_is_eight_millimetres_whatever_the_density_and_the_game_size() {
+        // 420 dpi (16.5 px/mm), a 320 x 240 game drawn 1080 wide: 3.375 window pixels a game pixel.
+        assert_eq!(phone(16.5, (320, 240), 1080).swipe_step(), 39);
+        // 305 dpi (12 px/mm), a 640 x 480 game drawn 1440 wide: 2.25 window pixels a game pixel.
+        assert_eq!(phone(12.0, (640, 480), 1440).swipe_step(), 43);
+        // Nothing told: the CSS pixel's size, 96 dpi, and the window the size of the game.
+        assert_eq!(PointerInput::new().swipe_step(), 30);
+    }
+
+    #[test]
+    fn the_same_physical_drag_presses_the_same_count_on_two_densities_and_two_resolutions() {
+        // 44 mm is five steps and a half.
+        let mut small = phone(16.5, (320, 240), 1080);
+        assert_eq!(presses_for(&mut small, (320, 240), 1080, 44.0), 5);
+        let mut large = phone(12.0, (640, 480), 1440);
+        assert_eq!(presses_for(&mut large, (640, 480), 1440, 44.0), 5);
+        // And 28 mm is three and a half.
+        let mut small = phone(16.5, (320, 240), 1080);
+        assert_eq!(presses_for(&mut small, (320, 240), 1080, 28.0), 3);
+        let mut large = phone(12.0, (640, 480), 1440);
+        assert_eq!(presses_for(&mut large, (640, 480), 1440, 28.0), 3);
+    }
+
+    #[test]
+    fn the_part_of_a_step_a_move_left_over_carries_to_the_next_move() {
+        let mut input = phone(16.5, (320, 240), 1080);
+        assert_eq!(input.swipe_step(), 39);
+        input.touch_start(1, on_game(20, 20));
+        let mut press = |x: i32| {
+            input.touch_move(1, on_game(x, 20));
+            input.take_swipes(39)
+        };
+        // 100 pixels are two steps and 22 over; 17 more complete the third.
+        assert_eq!(press(60), [Swipe::Right]);
+        assert_eq!(press(120), [Swipe::Right]);
+        assert_eq!(press(136), []);
+        assert_eq!(press(137), [Swipe::Right]);
+    }
+
+    #[test]
+    fn a_swipe_step_is_never_under_a_taps_wander() {
+        // A low density and a big game on a small view: 8 mm would be 8 game pixels.
+        assert_eq!(phone(1.0, (320, 240), 320).swipe_step(), TAP_SLOP + 1);
+    }
+
+    #[test]
+    fn a_density_that_is_not_a_number_above_zero_is_ignored() {
+        let mut input = PointerInput::new();
+        for bad in [0.0, -3.0, f32::NAN, f32::INFINITY] {
+            input.set_pixels_per_mm(bad);
+            assert_eq!(input.swipe_step(), 30, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_finger_is_dragging_once_it_has_wandered_past_a_taps_slop() {
+        let mut input = PointerInput::new();
+        input.touch_start(1, on_game(100, 100));
+        assert_eq!(input.dragging(), None);
+        input.touch_move(1, on_game(100 + TAP_SLOP, 100));
+        assert_eq!(input.dragging(), None, "still a tap in the making");
+        input.touch_move(1, on_game(100 + TAP_SLOP + 4, 100));
+        assert_eq!(input.dragging(), Some((120, 100)));
+        input.touch_end(1);
+        assert_eq!(input.dragging(), None);
+        // Two fingers, a long press and a mouse are no drag.
+        let mut input = PointerInput::new();
+        input.touch_start(1, on_game(100, 100));
+        input.touch_start(2, on_game(140, 100));
+        input.touch_move(1, on_game(200, 100));
+        assert_eq!(input.dragging(), None);
+        let mut input = PointerInput::new();
+        input.touch_start(1, on_game(100, 100));
+        input.advance(LONG_PRESS);
+        input.touch_move(1, on_game(200, 100));
+        assert_eq!(input.dragging(), None);
+        let mut input = PointerInput::new();
+        input.button(POINTER_LEFT, true, on_game(100, 100));
+        input.cursor(on_game(200, 100));
+        assert_eq!(input.dragging(), None);
     }
 }

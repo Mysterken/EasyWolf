@@ -19,10 +19,22 @@ pub(crate) fn method(object: &JsValue, name: &str) -> Option<js_sys::Function> {
     Reflect::get(object, &name.into()).ok()?.dyn_into().ok()
 }
 
-/// Buzzes the device for `ms` milliseconds (`navigator.vibrate`). Browsers
-/// that cannot, desktops among them, ignore it.
+/// Whether the touch selection buzzes at each step (a swipe press, a selection a drag moved, a
+/// tap that moved the cursor). A constant for now; the player settings (P4) will
+/// make it a saved setting.
+pub const HAPTIC_TICKS: bool = true;
+
+/// Buzzes the device for `ms` milliseconds (`navigator.vibrate`). A browser
+/// without it (Safari on iOS, desktops among them) is detected, not called:
+/// nothing happens and nothing fails.
 pub fn vibrate(navigator: &Navigator, ms: u32) -> bool {
-    navigator.vibrate_with_duration(ms)
+    let Some(buzz) = method(navigator.as_ref(), "vibrate") else {
+        return false;
+    };
+    buzz.call1(navigator.as_ref(), &JsValue::from(ms))
+        .ok()
+        .and_then(|done| done.as_bool())
+        .unwrap_or(false)
 }
 
 /// The screen wake lock (`navigator.wakeLock.request('screen')`): while held,

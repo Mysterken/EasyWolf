@@ -14,16 +14,18 @@
 //!
 //! The probe counts probes and ticks, never time, so it builds for every target.
 
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
 
-use wolf_core::{
-    Anchor, EventRunner, InputSnapshot, InterpreterSignal, MapCollision, PictureLook,
-    PictureSource, Player,
-};
+use wolf_core::picture::PictureLook;
+use wolf_core::{EventRunner, InputSnapshot, InterpreterSignal, MapCollision, Player};
 use wolf_parsers::map::WolfMapEvent;
 
 use crate::pointer::Swipe;
+pub use crate::probe_cursor::{
+    Changed, CursorKind, CursorReader, Fields, NoCursor, ProbeCursor, Rect, Seat,
+};
+use crate::probe_cursor::{Outcome, discover};
 
 /// Ticks a key is held in a probe; the host's own press (one tick of the key,
 /// [`crate::EngineHost::assist_swipes`]) is the same, so a replay is the probe.
@@ -45,6 +47,17 @@ pub struct ProbeBudget {
     pub max_ticks_per_press: u32,
 }
 
+impl ProbeBudget {
+    /// For the map of a whole screen: every position and four keys at each.
+    pub fn for_map() -> Self {
+        Self {
+            max_probes: 240,
+            max_depth: 40,
+            max_ticks_per_press: 24,
+        }
+    }
+}
+
 impl Default for ProbeBudget {
     fn default() -> Self {
         Self {
@@ -55,27 +68,24 @@ impl Default for ProbeBudget {
     }
 }
 
-/// The picture a probe took for the cursor, and where it stands once the keys
-/// of a [`ProbeResult::Found`] are pressed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ProbeCursor {
-    pub picture: i32,
-    /// The picture's position (where its motion ends) after the keys.
-    pub at: (i32, i32),
-}
-
 /// Why a probe found no key sequence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProbeFailure {
     /// The runner is not reading the basic keys outside a window.
     NotAScriptScreen,
-    /// No picture moved in any direction (a list that scrolls under a fixed
-    /// cursor, or keys that change a value).
+    /// Nothing but the screen's own animation changed with any key (a list that
+    /// scrolls under a fixed cursor, a screen that redraws every picture as it was,
+    /// or keys that only change a value).
     NoCursor,
-    /// No picture moved, but one faded, changed colour or started or stopped
-    /// blinking: another kind of cursor, not supported by the prototype.
-    FadingCursor,
-    /// More than one picture moved the way a cursor does.
+    /// Pictures changed their effects, opacity, colour or pattern with a key, but no
+    /// row stands out among its siblings (more than two looks, or two siblings and
+    /// no blink to tell them apart).
+    NoRowSetApart,
+    /// Left or Right changes a text in place and no cursor can be followed (a
+    /// settings screen): left alone, the probe presses nothing on it.
+    ValueScreen,
+    /// More than one picture moved the way a cursor does, or both a picture that
+    /// moves and a row set apart changed.
     AmbiguousCursor { candidates: usize },
     /// The cursor's size cannot be measured (no metrics or an image that does
     /// not load), so it has no rectangle.
@@ -87,13 +97,28 @@ pub enum ProbeFailure {
     BudgetExhausted,
 }
 
+impl From<NoCursor> for ProbeFailure {
+    fn from(reason: NoCursor) -> Self {
+        match reason {
+            NoCursor::Nothing => Self::NoCursor,
+            NoCursor::NoneSetApart => Self::NoRowSetApart,
+            NoCursor::ValueScreen => Self::ValueScreen,
+            NoCursor::Ambiguous { candidates } => Self::AmbiguousCursor { candidates },
+            NoCursor::Unmeasured => Self::UnmeasuredCursor,
+        }
+    }
+}
+
 impl fmt::Display for ProbeFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotAScriptScreen => f.write_str("not a script screen"),
             Self::NoCursor => f.write_str("no picture moved"),
-            Self::FadingCursor => f.write_str(
-                "the cursor fades, changes colour or blinks instead of moving (unsupported)",
+            Self::ValueScreen => {
+                f.write_str("Left / Right change a value in place on this screen (unsupported)")
+            }
+            Self::NoRowSetApart => f.write_str(
+                "pictures change their look with a key but no row stands out among its siblings",
             ),
             Self::AmbiguousCursor { candidates } => {
                 write!(f, "{candidates} pictures move like a cursor")
@@ -117,7 +142,10 @@ pub enum ProbeResult {
     /// Pressing `keys` in turn puts the cursor on the tap.
     Found {
         keys: Vec<Swipe>,
+        /// The cursor position the keys lead to.
         cursor: ProbeCursor,
+        /// Reads the cursor of this screen on the real game.
+        reader: CursorReader,
         probes: u32,
         ticks: u32,
     },
@@ -278,146 +306,29 @@ fn press(from: &Sim, key: Swipe, context: &Context<'_>, meter: &mut Meter) -> Op
     waits_for_basic_keys(&sim.runner).then_some(sim)
 }
 
-/// One picture at a moment: where its motion ends and how it is anchored.
-type Seen = (PictureLook, Anchor);
-
-fn screen_of(runner: &EventRunner) -> BTreeMap<i32, Seen> {
-    runner
-        .world
-        .pictures
-        .iter()
-        .map(|(id, picture)| (id, (picture.target(), picture.anchor)))
-        .collect()
-}
-
-/// A picture's size in game pixels at the end of its motion: a window's own,
-/// an image's cell or a text's extent as the host measures it, times the zoom.
-fn size_of(runner: &EventRunner, id: i32) -> Option<(i32, i32)> {
-    let picture = runner.world.pictures.get(id)?;
-    let look = picture.target();
-    let (width, height) = match &picture.source {
-        PictureSource::Window { width, height, .. } => (*width, *height),
-        _ => picture.base_size(runner.world.metrics.get()?)?,
+/// A clone of `from` left alone for as long as a press may take, to see what the screen does by
+/// itself.
+fn idle(from: &Sim, context: &Context<'_>, meter: &mut Meter) -> Sim {
+    meter.probes += 1;
+    let mut sim = Sim {
+        runner: from.runner.clone(),
+        player: from.player.clone(),
     };
-    let scale = |size: i32, percent: i32| {
-        i32::try_from(i64::from(size) * i64::from(percent) / 100).unwrap_or(i32::MAX)
-    };
-    Some((
-        scale(width, look.zoom_width),
-        scale(height, look.zoom_height),
-    ))
+    for _ in 0..context.budget.max_ticks_per_press {
+        meter.ticks += 1;
+        sim.runner.tick(
+            &mut sim.player,
+            &InputSnapshot::NONE,
+            context.events,
+            context.world,
+        );
+    }
+    sim
 }
 
-/// A picture's rectangle in game pixels.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Rect {
-    left: i32,
-    top: i32,
-    right: i32,
-    bottom: i32,
-}
-
-impl Rect {
-    fn of(look: &PictureLook, anchor: Anchor, (width, height): (i32, i32)) -> Self {
-        let (dx, dy) = anchor.top_left_offset(width, height);
-        let left = look.x.saturating_add(dx);
-        let top = look.y.saturating_add(dy);
-        Self {
-            left,
-            top,
-            right: left.saturating_add(width),
-            bottom: top.saturating_add(height),
-        }
-    }
-
-    /// Strictly inside.
-    fn contains(&self, (x, y): (i32, i32)) -> bool {
-        self.left < x && x < self.right && self.top < y && y < self.bottom
-    }
-}
-
-/// How a picture changed between two screens.
-enum Change {
-    Same,
-    Moved((i32, i32)),
-    /// Resized: not a cursor.
-    Resized,
-    /// Same place and size, other opacity, colour or blink.
-    Faded,
-}
-
-fn change_of(before: &EventRunner, after: &EventRunner, id: i32) -> Option<Change> {
-    let old = before.world.pictures.get(id)?;
-    let new = after.world.pictures.get(id)?;
-    let (old_look, new_look) = (old.target(), new.target());
-    if old.anchor != new.anchor {
-        return Some(Change::Resized);
-    }
-    let moved = (new_look.x - old_look.x, new_look.y - old_look.y);
-    let faded = old_look.opacity != new_look.opacity
-        || old_look.color != new_look.color
-        || old.effects.is_blinking() != new.effects.is_blinking();
-    if moved == (0, 0) && !faded {
-        return Some(Change::Same);
-    }
-    if size_of(before, id) != size_of(after, id) {
-        return Some(Change::Resized);
-    }
-    Some(if moved == (0, 0) {
-        Change::Faded
-    } else {
-        Change::Moved(moved)
-    })
-}
-
-/// Whether a picture's moves are a cursor's: each key moves it along its own
-/// axis, and only along it. The side is not tested: a list that wraps round
-/// sends the cursor the long way. (A grid that wraps from one column to the
-/// other breaks the rule too, so it only tells apart several movers.)
-fn moves_like_a_cursor(moves: &[(Swipe, (i32, i32))]) -> bool {
-    moves.iter().all(|&(key, (dx, dy))| match key {
-        Swipe::Up | Swipe::Down => dx == 0 && dy != 0,
-        Swipe::Left | Swipe::Right => dy == 0 && dx != 0,
-    })
-}
-
-/// How the keys moved a picture: each key and the change of its position.
-type Moves = Vec<(Swipe, (i32, i32))>;
-
-/// The picture that is the cursor, from what each direction did to the screen.
-fn find_cursor(start: &Sim, outcomes: &[(Swipe, Sim)]) -> Result<i32, ProbeFailure> {
-    let mut moved: BTreeMap<i32, Moves> = BTreeMap::new();
-    let mut faded = false;
-    for (key, after) in outcomes {
-        for (id, _) in start.runner.world.pictures.iter() {
-            match change_of(&start.runner, &after.runner, id) {
-                Some(Change::Moved(by)) => moved.entry(id).or_default().push((*key, by)),
-                Some(Change::Faded) => faded = true,
-                _ => {}
-            }
-        }
-    }
-    // One picture that moved is the cursor, however it wraps round. Of several,
-    // those that move along the key's own axis are the cursor's kind.
-    let movers: Vec<i32> = moved.keys().copied().collect();
-    let candidates = match movers.as_slice() {
-        [_] => movers,
-        _ => movers
-            .into_iter()
-            .filter(|id| moves_like_a_cursor(&moved[id]))
-            .collect(),
-    };
-    match candidates.as_slice() {
-        [id] => Ok(*id),
-        [] if !moved.is_empty() => Err(ProbeFailure::AmbiguousCursor {
-            candidates: moved.len(),
-        }),
-        [] if faded => Err(ProbeFailure::FadingCursor),
-        [] => Err(ProbeFailure::NoCursor),
-        many => Err(ProbeFailure::AmbiguousCursor {
-            candidates: many.len(),
-        }),
-    }
+/// The key's slot in [`KEYS`].
+fn slot(key: Swipe) -> usize {
+    KEYS.iter().position(|&known| known == key).unwrap_or(0)
 }
 
 /// The key that undoes `key`.
@@ -430,26 +341,435 @@ fn opposite(key: Swipe) -> Swipe {
     }
 }
 
-/// The middle of a picture's rectangle.
-fn middle(look: &PictureLook, anchor: Anchor, size: (i32, i32)) -> (i32, i32) {
-    let rect = Rect::of(look, anchor, size);
-    (
-        rect.left.saturating_add(size.0 / 2),
-        rect.top.saturating_add(size.1 / 2),
-    )
+/// What pressing a key at a cursor position did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Edge {
+    /// Not tried yet.
+    Unprobed,
+    /// Not tried, and not wanted: the way back in a search for one position.
+    Skipped,
+    /// The cursor stayed.
+    Stay,
+    /// The screen ended or the cursor went.
+    Gone,
+    /// The cursor went to this node.
+    To(usize),
 }
 
-/// A cursor position reached, and how.
+/// A cursor position reached.
 struct Node {
-    sim: Sim,
-    keys: Vec<Swipe>,
-    /// How far the cursor's middle is from the tap, in pixels along both axes.
-    distance: i64,
+    seat: Seat,
+    /// The game at this position, until all its keys are tried.
+    sim: Option<Sim>,
+    depth: u32,
+    came_by: Option<Swipe>,
+    edges: [Edge; 4],
 }
 
-/// Finds the key presses that bring the cursor of the script screen `runner`
-/// shows onto `tap` (game pixels), trying them on clones; `runner` and `player`
-/// are not changed. See the module documentation.
+/// How an exploration ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Explored {
+    /// A node holds the point searched for.
+    Found(usize),
+    /// Every position the keys reach was seen.
+    Complete,
+    /// The probes ran out, or the depth cut the search short.
+    OutOfBudget,
+    /// The probes asked for in this call are spent; call again.
+    More,
+}
+
+/// The shortest key presses from node `from` to node `to` over the edges tried.
+fn shortest_path(edges: &[[Edge; 4]], from: usize, to: usize) -> Option<Vec<Swipe>> {
+    let mut came: Vec<Option<(usize, Swipe)>> = vec![None; edges.len()];
+    let mut seen = vec![false; edges.len()];
+    seen[from] = true;
+    let mut queue = VecDeque::from([from]);
+    while let Some(at) = queue.pop_front() {
+        if at == to {
+            let mut keys = Vec::new();
+            let mut here = to;
+            while let Some((back, key)) = came[here] {
+                keys.push(key);
+                here = back;
+            }
+            keys.reverse();
+            return Some(keys);
+        }
+        for key in KEYS {
+            if let Edge::To(next) = edges[at][slot(key)]
+                && !seen[next]
+            {
+                seen[next] = true;
+                came[next] = Some((at, key));
+                queue.push_back(next);
+            }
+        }
+    }
+    None
+}
+
+/// A resumable search over the positions the cursor of a script screen can be put on, by trying key
+/// presses on clones of the game. The real game is never touched.
+pub struct Explorer {
+    reader: CursorReader,
+    /// The keys explored: all four but the ones that change a value in place.
+    keys: Vec<Swipe>,
+    nodes: Vec<Node>,
+    seen: HashMap<ProbeCursor, usize>,
+    /// Looking for the position holding this point: nearest first, no way back.
+    aim: Option<(i32, i32)>,
+    budget: ProbeBudget,
+    meter: Meter,
+    left_screen: u32,
+    /// A node was not expanded because of the depth.
+    cut: bool,
+    /// The node whose keys are being tried.
+    current: Option<usize>,
+    /// What the discovery saw of the screen.
+    pub changed: Changed,
+}
+
+/// Why a probe stopped before an exploration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StartFailure {
+    pub reason: ProbeFailure,
+    pub probes: u32,
+    pub ticks: u32,
+}
+
+impl Explorer {
+    /// Learns which picture is the cursor of the script screen `runner` shows (a baseline with no
+    /// key and the four directions, five probes) and stands on the first position. `aim` is the
+    /// point to find, if any.
+    pub fn start(
+        runner: &EventRunner,
+        player: &Player,
+        events: &[WolfMapEvent],
+        world: &MapCollision<'_>,
+        aim: Option<(i32, i32)>,
+        budget: ProbeBudget,
+    ) -> Result<Self, StartFailure> {
+        let mut meter = Meter::default();
+        let failed = |reason: ProbeFailure, meter: Meter| StartFailure {
+            reason,
+            probes: meter.probes,
+            ticks: meter.ticks,
+        };
+        if !waits_for_basic_keys(runner) {
+            return Err(failed(ProbeFailure::NotAScriptScreen, meter));
+        }
+        let context = Context {
+            events,
+            world,
+            budget,
+        };
+        let start = Sim {
+            runner: runner.clone(),
+            player: player.clone(),
+        };
+        // The screen left alone for as long as a press may take.
+        let alone = idle(&start, &context, &mut meter);
+        let mut outcomes = Vec::new();
+        let mut left_screen = 0;
+        for key in KEYS {
+            if meter.probes >= budget.max_probes {
+                return Err(failed(ProbeFailure::BudgetExhausted, meter));
+            }
+            match press(&start, key, &context, &mut meter) {
+                Some(after) => outcomes.push((key, after)),
+                None => left_screen += 1,
+            }
+        }
+        let views: Vec<Outcome<'_>> = outcomes
+            .iter()
+            .map(|(key, sim)| Outcome {
+                key: *key,
+                runner: &sim.runner,
+            })
+            .collect();
+        let (found, changed) = discover(&start.runner, &alone.runner, &views);
+        let discovery = found.map_err(|reason| failed(ProbeFailure::from(reason), meter))?;
+        let keys: Vec<Swipe> = KEYS
+            .into_iter()
+            .filter(|key| !discovery.value_keys.contains(key))
+            .collect();
+        let reader = discovery.reader;
+        let Some(seat) = reader.read(&start.runner) else {
+            return Err(failed(ProbeFailure::UnmeasuredCursor, meter));
+        };
+        let mut explorer = Self {
+            reader,
+            keys,
+            nodes: vec![Node {
+                seat,
+                sim: Some(start),
+                depth: 0,
+                came_by: None,
+                edges: [Edge::Unprobed; 4],
+            }],
+            seen: HashMap::from([(seat.cursor, 0)]),
+            aim,
+            budget,
+            meter,
+            left_screen,
+            cut: false,
+            current: None,
+            changed,
+        };
+        // The discovery's presses are the first node's edges.
+        for (key, sim) in outcomes {
+            if explorer.keys.contains(&key) {
+                explorer.land(0, key, Some(sim));
+            }
+        }
+        for key in KEYS {
+            if !explorer.keys.contains(&key) {
+                explorer.nodes[0].edges[slot(key)] = Edge::Skipped;
+            }
+        }
+        Ok(explorer)
+    }
+
+    /// The probes and ticks spent so far.
+    pub fn spent(&self) -> (u32, u32) {
+        (self.meter.probes, self.meter.ticks)
+    }
+
+    /// The keys the screen is explored with.
+    pub fn keys(&self) -> &[Swipe] {
+        &self.keys
+    }
+
+    pub fn reader(&self) -> &CursorReader {
+        &self.reader
+    }
+
+    /// The first position's seat.
+    pub fn first_seat(&self) -> Seat {
+        self.nodes[0].seat
+    }
+
+    /// The seat of node `index`.
+    pub fn seat(&self, index: usize) -> Seat {
+        self.nodes[index].seat
+    }
+
+    /// Positions reached so far.
+    pub fn positions(&self) -> usize {
+        self.nodes.len()
+    }
+
+    /// Presses that ended the screen or removed the cursor.
+    pub fn left_screen(&self) -> u32 {
+        self.left_screen
+    }
+
+    /// Where pressing `key` at node `from` led, if it was tried and moved the cursor.
+    fn lands(&mut self, from: usize, key: Swipe, after: Option<Sim>) -> Edge {
+        let Some(after) = after else {
+            self.left_screen += 1;
+            return Edge::Gone;
+        };
+        let Some(seat) = self.reader.read(&after.runner) else {
+            self.left_screen += 1;
+            return Edge::Gone;
+        };
+        if seat.cursor == self.nodes[from].seat.cursor {
+            return Edge::Stay;
+        }
+        if let Some(&known) = self.seen.get(&seat.cursor) {
+            return Edge::To(known);
+        }
+        let index = self.nodes.len();
+        let depth = self.nodes[from].depth + 1;
+        self.seen.insert(seat.cursor, index);
+        self.nodes.push(Node {
+            seat,
+            sim: Some(after),
+            depth,
+            came_by: Some(key),
+            edges: [Edge::Unprobed; 4],
+        });
+        Edge::To(index)
+    }
+
+    fn land(&mut self, from: usize, key: Swipe, after: Option<Sim>) {
+        let edge = self.lands(from, key, after);
+        self.nodes[from].edges[slot(key)] = edge;
+    }
+
+    /// The node to try the keys of next: nearest the aim, else the oldest.
+    fn frontier(&mut self) -> Option<usize> {
+        let mut best: Option<(usize, (i64, u32))> = None;
+        for (index, node) in self.nodes.iter().enumerate() {
+            if node.sim.is_none() {
+                continue;
+            }
+            if node.depth >= self.budget.max_depth {
+                self.cut = true;
+                continue;
+            }
+            let rank = (
+                self.aim.map_or(0, |aim| node.seat.rect.distance_to(aim)),
+                node.depth,
+            );
+            if best.is_none_or(|(_, known)| rank < known) {
+                best = Some((index, rank));
+            }
+        }
+        best.map(|(index, _)| index)
+    }
+
+    /// Tries up to `probes` more key presses.
+    pub fn step(
+        &mut self,
+        events: &[WolfMapEvent],
+        world: &MapCollision<'_>,
+        probes: u32,
+    ) -> Explored {
+        let context = Context {
+            events,
+            world,
+            budget: self.budget,
+        };
+        let mut left = probes;
+        loop {
+            if let Some(aim) = self.aim
+                && let Some(index) = self.nodes.iter().position(|n| n.seat.rect.contains(aim))
+            {
+                return Explored::Found(index);
+            }
+            let Some(node) = self.current.or_else(|| self.frontier()) else {
+                return if self.cut {
+                    Explored::OutOfBudget
+                } else {
+                    Explored::Complete
+                };
+            };
+            self.current = Some(node);
+            let next_key = self
+                .keys
+                .iter()
+                .copied()
+                .find(|&key| self.nodes[node].edges[slot(key)] == Edge::Unprobed);
+            let Some(key) = next_key else {
+                self.nodes[node].sim = None;
+                self.current = None;
+                continue;
+            };
+            // Looking for one position, the way back is a position already seen.
+            if self.aim.is_some() && self.nodes[node].came_by.is_some_and(|c| opposite(c) == key) {
+                self.nodes[node].edges[slot(key)] = Edge::Skipped;
+                continue;
+            }
+            if self.meter.probes >= self.budget.max_probes {
+                return Explored::OutOfBudget;
+            }
+            if left == 0 {
+                return Explored::More;
+            }
+            left -= 1;
+            let after = self.nodes[node]
+                .sim
+                .as_ref()
+                .and_then(|sim| press(sim, key, &context, &mut self.meter));
+            self.land(node, key, after);
+        }
+    }
+
+    /// The shortest key presses from node `from` to node `to` over the edges tried.
+    pub fn path(&self, from: usize, to: usize) -> Option<Vec<Swipe>> {
+        let edges: Vec<[Edge; 4]> = self.nodes.iter().map(|node| node.edges).collect();
+        shortest_path(&edges, from, to)
+    }
+
+    /// Whether every edge of every position was tried (no budget or depth cut the exploration).
+    pub fn is_complete(&self) -> bool {
+        !self.cut
+            && self.nodes.iter().all(|node| {
+                node.edges
+                    .iter()
+                    .all(|edge| !matches!(edge, Edge::Unprobed))
+            })
+    }
+
+    /// The finished exploration as a map of the screen's cursor positions.
+    pub fn into_map(self) -> NodeMap {
+        let complete = self.is_complete();
+        NodeMap {
+            reader: self.reader,
+            keys: self.keys,
+            seats: self.nodes.iter().map(|node| node.seat).collect(),
+            edges: self.nodes.iter().map(|node| node.edges).collect(),
+            complete,
+            probes: self.meter.probes,
+            ticks: self.meter.ticks,
+        }
+    }
+}
+
+/// The cursor positions of a script screen, their hit rectangles and the key presses between
+/// them, as an [`Explorer`] found them.
+#[derive(Debug, Clone)]
+pub struct NodeMap {
+    reader: CursorReader,
+    keys: Vec<Swipe>,
+    seats: Vec<Seat>,
+    edges: Vec<[Edge; 4]>,
+    complete: bool,
+    pub probes: u32,
+    pub ticks: u32,
+}
+
+impl NodeMap {
+    /// Every position was reached and every key tried at it, so the paths are the shortest.
+    pub fn is_complete(&self) -> bool {
+        self.complete
+    }
+
+    pub fn len(&self) -> usize {
+        self.seats.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.seats.is_empty()
+    }
+
+    pub fn reader(&self) -> &CursorReader {
+        &self.reader
+    }
+
+    /// The keys the map was explored with.
+    pub fn keys(&self) -> &[Swipe] {
+        &self.keys
+    }
+
+    pub fn seat(&self, index: usize) -> Seat {
+        self.seats[index]
+    }
+
+    /// The node of a cursor position.
+    pub fn index_of(&self, cursor: ProbeCursor) -> Option<usize> {
+        self.seats.iter().position(|seat| seat.cursor == cursor)
+    }
+
+    /// The node whose rectangle holds `point`; of several, the one whose middle is nearest.
+    pub fn node_at(&self, point: (i32, i32)) -> Option<usize> {
+        (0..self.seats.len())
+            .filter(|&index| self.seats[index].rect.contains(point))
+            .min_by_key(|&index| self.seats[index].rect.distance_to(point))
+    }
+
+    /// The shortest key presses from node `from` to node `to` over the edges tried.
+    pub fn path(&self, from: usize, to: usize) -> Option<Vec<Swipe>> {
+        shortest_path(&self.edges, from, to)
+    }
+}
+
+/// Finds the key presses that bring the cursor of the script screen `runner` shows onto `tap`
+/// (game pixels), trying them on clones; `runner` and `player` are not changed. See the module
+/// documentation.
 pub fn probe_tap_path(
     runner: &EventRunner,
     player: &Player,
@@ -458,161 +778,50 @@ pub fn probe_tap_path(
     tap: (i32, i32),
     budget: ProbeBudget,
 ) -> ProbeResult {
-    let mut meter = Meter::default();
-    let failed = |reason: ProbeFailure, meter: Meter| ProbeResult::NotFound {
-        reason,
-        probes: meter.probes,
-        ticks: meter.ticks,
-    };
-    if !waits_for_basic_keys(runner) {
-        return failed(ProbeFailure::NotAScriptScreen, meter);
-    }
-    let context = Context {
-        events,
-        world,
-        budget,
-    };
-    let start = Sim {
-        runner: runner.clone(),
-        player: player.clone(),
-    };
-
-    // Which picture is the cursor: press each direction once.
-    let mut outcomes = Vec::new();
-    let mut left_screen = 0;
-    for key in KEYS {
-        if meter.probes >= budget.max_probes {
-            return failed(ProbeFailure::BudgetExhausted, meter);
-        }
-        match press(&start, key, &context, &mut meter) {
-            Some(after) => outcomes.push((key, after)),
-            None => left_screen += 1,
-        }
-    }
-    let cursor = match find_cursor(&start, &outcomes) {
-        Ok(id) => id,
-        Err(reason) => return failed(reason, meter),
-    };
-    let screen = screen_of(&start.runner);
-    let (look, anchor) = screen[&cursor];
-    let Some(size) = size_of(&start.runner, cursor) else {
-        return failed(ProbeFailure::UnmeasuredCursor, meter);
-    };
-    if Rect::of(&look, anchor, size).contains(tap) {
-        return ProbeResult::AlreadyThere {
-            probes: meter.probes,
-            ticks: meter.ticks,
-        };
-    }
-
-    // Which key presses put the cursor on the tap: a search over the positions
-    // the cursor can be put on, nearest the tap first.
-    let mut search = Search {
-        cursor,
-        tap,
-        seen: HashSet::from([(look.x, look.y)]),
-        queue: VecDeque::new(),
-        left_screen,
-    };
-    let done = |keys: Vec<Swipe>, at: (i32, i32), meter: Meter| ProbeResult::Found {
-        keys,
-        cursor: ProbeCursor {
-            picture: cursor,
-            at,
-        },
-        probes: meter.probes,
-        ticks: meter.ticks,
-    };
-    for (key, after) in outcomes {
-        if let Some(at) = search.admit(after, vec![key]) {
-            return done(vec![key], at, meter);
-        }
-    }
-    let mut cut = false;
-    while let Some(node) = search.next() {
-        if u32::try_from(node.keys.len()).unwrap_or(u32::MAX) >= budget.max_depth {
-            cut = true;
-            continue;
-        }
-        for key in KEYS {
-            // The way back is a position already seen.
-            if node.keys.last().is_some_and(|&last| opposite(last) == key) {
-                continue;
-            }
-            if meter.probes >= budget.max_probes {
-                return failed(ProbeFailure::BudgetExhausted, meter);
-            }
-            let Some(after) = press(&node.sim, key, &context, &mut meter) else {
-                search.left_screen += 1;
-                continue;
+    let mut explorer = match Explorer::start(runner, player, events, world, Some(tap), budget) {
+        Ok(explorer) => explorer,
+        Err(failure) => {
+            return ProbeResult::NotFound {
+                reason: failure.reason,
+                probes: failure.probes,
+                ticks: failure.ticks,
             };
-            let mut keys = node.keys.clone();
-            keys.push(key);
-            if let Some(at) = search.admit(after, keys.clone()) {
-                return done(keys, at, meter);
-            }
         }
+    };
+    if explorer.first_seat().rect.contains(tap) {
+        let (probes, ticks) = explorer.spent();
+        return ProbeResult::AlreadyThere { probes, ticks };
     }
-    if cut {
-        return failed(ProbeFailure::BudgetExhausted, meter);
-    }
-    failed(
-        ProbeFailure::Unreachable {
-            positions: u32::try_from(search.seen.len()).unwrap_or(u32::MAX),
-            left_screen: search.left_screen,
+    let outcome = explorer.step(events, world, u32::MAX);
+    let (probes, ticks) = explorer.spent();
+    match outcome {
+        Explored::Found(index) => match explorer.path(0, index) {
+            Some(keys) => ProbeResult::Found {
+                keys,
+                cursor: explorer.seat(index).cursor,
+                reader: explorer.reader().clone(),
+                probes,
+                ticks,
+            },
+            None => ProbeResult::NotFound {
+                reason: ProbeFailure::BudgetExhausted,
+                probes,
+                ticks,
+            },
         },
-        meter,
-    )
-}
-
-/// The search's state.
-struct Search {
-    cursor: i32,
-    tap: (i32, i32),
-    /// The cursor positions reached; one seen is not expanded again.
-    seen: HashSet<(i32, i32)>,
-    queue: VecDeque<Node>,
-    /// Presses that ended the screen or removed the cursor.
-    left_screen: u32,
-}
-
-impl Search {
-    /// Takes the position `sim` reached by `keys`: the cursor's place when it
-    /// holds the tap, otherwise queued to be expanded if it is new.
-    fn admit(&mut self, sim: Sim, keys: Vec<Swipe>) -> Option<(i32, i32)> {
-        let Some(picture) = sim.runner.world.pictures.get(self.cursor) else {
-            self.left_screen += 1;
-            return None;
-        };
-        let (look, anchor) = (picture.target(), picture.anchor);
-        if !self.seen.insert((look.x, look.y)) {
-            return None;
-        }
-        let Some(size) = size_of(&sim.runner, self.cursor) else {
-            self.left_screen += 1;
-            return None;
-        };
-        if Rect::of(&look, anchor, size).contains(self.tap) {
-            return Some((look.x, look.y));
-        }
-        let (middle_x, middle_y) = middle(&look, anchor, size);
-        let distance = (i64::from(middle_x) - i64::from(self.tap.0)).abs()
-            + (i64::from(middle_y) - i64::from(self.tap.1)).abs();
-        self.queue.push_back(Node {
-            sim,
-            keys,
-            distance,
-        });
-        None
-    }
-
-    /// The position to expand next: the one whose cursor is nearest the tap,
-    /// the one reached with fewer presses among equals. Searching the nearest
-    /// first, not the shallowest, keeps a grid from being swept row by row.
-    fn next(&mut self) -> Option<Node> {
-        let best = (0..self.queue.len())
-            .min_by_key(|&at| (self.queue[at].distance, self.queue[at].keys.len()))?;
-        self.queue.remove(best)
+        Explored::OutOfBudget | Explored::More => ProbeResult::NotFound {
+            reason: ProbeFailure::BudgetExhausted,
+            probes,
+            ticks,
+        },
+        Explored::Complete => ProbeResult::NotFound {
+            reason: ProbeFailure::Unreachable {
+                positions: u32::try_from(explorer.positions()).unwrap_or(u32::MAX),
+                left_screen: explorer.left_screen(),
+            },
+            probes,
+            ticks,
+        },
     }
 }
 
@@ -651,8 +860,7 @@ impl ProbeLog {
     }
 }
 
-/// Ticks a replay waits for a press to take or to settle before it gives up
-/// and confirms where the cursor stands.
+/// Ticks a replay waits for a press to take or to settle before it gives up.
 const REPLAY_PATIENCE: u32 = 48;
 
 /// What a replay asks of the host after a tick.
@@ -661,8 +869,9 @@ pub(crate) enum ReplayStep {
     Wait,
     /// Press this key (queue it as a swipe press).
     Press(Swipe),
-    /// The path is done: check the cursor and press Confirm.
-    Confirm,
+    /// The path is done: check where the cursor stands. A tap that moved the cursor, or a
+    /// drag, never presses Confirm after it.
+    Done,
 }
 
 /// A probe's key presses being made on the real game, one at a time and at
@@ -673,6 +882,7 @@ pub(crate) struct ProbeReplay {
     /// The keys after the first, which the host queued with the tap.
     rest: VecDeque<Swipe>,
     cursor: ProbeCursor,
+    reader: CursorReader,
     /// Counting the quiet ticks since the last press; `None` until it is made.
     settling: Option<Settling>,
     waited: u32,
@@ -680,18 +890,27 @@ pub(crate) struct ProbeReplay {
 
 impl ProbeReplay {
     /// A replay of `keys`, the first of which the caller queues itself.
-    pub(crate) fn start(keys: &[Swipe], cursor: ProbeCursor) -> Option<Self> {
+    pub(crate) fn start(keys: &[Swipe], cursor: ProbeCursor, reader: CursorReader) -> Option<Self> {
         let (_, rest) = keys.split_first()?;
         Some(Self {
             rest: rest.iter().copied().collect(),
             cursor,
+            reader,
             settling: None,
             waited: 0,
         })
     }
 
+    /// Where the keys were meant to leave the cursor.
     pub(crate) fn cursor(&self) -> ProbeCursor {
         self.cursor
+    }
+
+    /// Whether the real game's cursor stands where the probe said.
+    pub(crate) fn landed(&self, runner: &EventRunner) -> bool {
+        self.reader
+            .read(runner)
+            .is_some_and(|seat| seat.cursor == self.cursor)
     }
 
     /// Called after every tick of the real game; `pressed` when a swipe press
@@ -709,13 +928,13 @@ impl ProbeReplay {
             .is_some_and(|settling| settling.observe(runner));
         if settled {
             self.settling = None;
-            return self.rest.pop_front().map_or(ReplayStep::Confirm, |key| {
+            return self.rest.pop_front().map_or(ReplayStep::Done, |key| {
                 self.waited = 0;
                 ReplayStep::Press(key)
             });
         }
         if self.waited > REPLAY_PATIENCE {
-            return ReplayStep::Confirm;
+            return ReplayStep::Done;
         }
         ReplayStep::Wait
     }
@@ -736,6 +955,11 @@ mod tests {
     const BAR: i32 = 10;
     const DECOY: i32 = 11;
     const BAR_SIZE: (i32, i32) = (70, 12);
+    /// The row windows of a screen that marks its selection on them (picture ids `ROWS_AT + row`),
+    /// a window that shakes by itself and a value text.
+    const ROWS_AT: i32 = 20;
+    const ANIM: i32 = 12;
+    const VALUE: i32 = 13;
 
     fn command(opcode: u32, int_args: &[i32]) -> EventCommand {
         EventCommand {
@@ -762,6 +986,16 @@ mod tests {
         decoy: bool,
         /// The bar fades from row to row instead of moving.
         fade: bool,
+        /// The bar moves from row to row.
+        bar: bool,
+        /// A window per row; the selected one is tinted by a colour effect.
+        tint: bool,
+        /// A window per row; the others are dimmed.
+        dim: bool,
+        /// A window of the rows' size that shakes by itself with no key.
+        anim: bool,
+        /// Left and Right change a text in place.
+        values: bool,
     }
 
     fn stop_at_ends(row: usize, key: Swipe, rows: usize) -> usize {
@@ -791,6 +1025,20 @@ mod tests {
                 next: stop_at_ends,
                 decoy: false,
                 fade: false,
+                bar: true,
+                tint: false,
+                dim: false,
+                anim: false,
+                values: false,
+            }
+        }
+
+        /// Row windows, the selected one tinted; nothing moves.
+        fn tinted(count: i32) -> Self {
+            Self {
+                bar: false,
+                tint: true,
+                ..Self::new(count)
             }
         }
 
@@ -808,12 +1056,56 @@ mod tests {
                 ..command(150, &[0x1030, id, 0, w, h, 1, 255, x, y, 100, 0])
             };
             let (x0, y0) = self.rows[0];
-            let mut commands = vec![window(BAR, BAR_SIZE, (x0, y0))];
+            let mut commands = Vec::new();
+            if self.bar {
+                commands.push(window(BAR, BAR_SIZE, (x0, y0)));
+            }
+            if self.tint || self.dim {
+                for (row, &at) in self.rows.iter().enumerate() {
+                    commands.push(window(ROWS_AT + row as i32, BAR_SIZE, at));
+                }
+            }
+            // The first row starts selected.
+            if self.tint {
+                commands.push(command(290, &[16, 0, ROWS_AT, ROWS_AT, 100, 0, 0]));
+            }
+            if self.dim {
+                for other in 1..self.rows.len() {
+                    let dim = [
+                        1,
+                        ROWS_AT + other as i32,
+                        0,
+                        SAME,
+                        SAME,
+                        SAME,
+                        100,
+                        SAME,
+                        SAME,
+                    ];
+                    commands.push(command(150, &dim));
+                }
+            }
+            if self.anim {
+                // A shake that never ends, on a cycle that 24 ticks do not divide.
+                commands.push(window(ANIM, BAR_SIZE, (200, 5)));
+                commands.push(command(290, &[48, 5, ANIM, ANIM, 6, 6, 100_000]));
+            }
+            if self.values {
+                commands.push(self.text(VALUE, "-"));
+            }
             if self.decoy {
                 commands.push(window(DECOY, (30, 30), (5, 5)));
             }
             commands.push(command(170, &[]));
             commands.push(at(1, command(123, &[KEY, 0x81])));
+            if self.values {
+                for (code, text) in [(4, "L"), (6, "R")] {
+                    commands.push(at(1, command(111, &[1, KEY, code, 2])));
+                    commands.push(at(1, command(401, &[1])));
+                    commands.push(at(2, self.text(VALUE, text)));
+                    commands.push(at(1, command(499, &[])));
+                }
+            }
             // The next row goes to NEXT so one key moves the cursor once.
             commands.push(at(1, command(121, &[NEXT, ROW, 0, 0])));
             for row in 0..self.rows.len() {
@@ -836,6 +1128,32 @@ mod tests {
                 commands.push(at(1, command(111, &[1, ROW, row as i32, 2])));
                 commands.push(at(1, command(401, &[1])));
                 let mut place = vec![1, BAR, 0, SAME, SAME, SAME, SAME, x, y];
+                if self.tint {
+                    let last = ROWS_AT + self.rows.len() as i32 - 1;
+                    commands.push(at(2, command(290, &[16, 0, ROWS_AT, last, 0, 0, 0])));
+                    let this = ROWS_AT + row as i32;
+                    commands.push(at(2, command(290, &[16, 0, this, this, 100, 0, 0])));
+                }
+                if self.dim {
+                    for other in 0..self.rows.len() {
+                        let opacity = if other == row { 255 } else { 100 };
+                        let dim = [
+                            1,
+                            ROWS_AT + other as i32,
+                            0,
+                            SAME,
+                            SAME,
+                            SAME,
+                            opacity,
+                            SAME,
+                            SAME,
+                        ];
+                        commands.push(at(2, command(150, &dim)));
+                    }
+                }
+                if !self.bar {
+                    place.clear();
+                }
                 if self.fade {
                     place = vec![
                         1,
@@ -849,7 +1167,9 @@ mod tests {
                         SAME,
                     ];
                 }
-                commands.push(at(2, command(150, &place)));
+                if !place.is_empty() {
+                    commands.push(at(2, command(150, &place)));
+                }
                 if self.decoy {
                     let step = 5 * row as i32;
                     let place = vec![1, DECOY, 0, SAME, SAME, SAME, SAME, 5, 5 + step];
@@ -860,11 +1180,21 @@ mod tests {
             // Confirm closes the screen.
             commands.push(at(1, command(111, &[1, KEY, 10, 2])));
             commands.push(at(1, command(401, &[1])));
-            commands.push(at(2, command(150, &[2, BAR, 0, 0])));
+            if self.bar {
+                commands.push(at(2, command(150, &[2, BAR, 0, 0])));
+            }
             commands.push(at(2, command(171, &[])));
             commands.push(at(1, command(499, &[])));
             commands.push(command(498, &[]));
             commands
+        }
+
+        /// Shows `text` as the value picture.
+        fn text(&self, id: i32, text: &str) -> EventCommand {
+            EventCommand {
+                str_args: vec![WolfString::new(text)],
+                ..command(150, &[0x1020, id, 0, 0, 0, 1, 255, 100, 100, 100, 0])
+            }
         }
 
         /// A runner showing this screen, a few ticks in.
@@ -937,8 +1267,8 @@ mod tests {
             matches!(result, ProbeResult::AlreadyThere { .. }),
             "{result:?}"
         );
-        // Only the discovery's four presses were spent.
-        assert_eq!(result.probes(), 4);
+        // Only the discovery's were spent: the screen left alone and the four directions.
+        assert_eq!(result.probes(), 5);
     }
 
     #[test]
@@ -1026,7 +1356,7 @@ mod tests {
         let ProbeResult::NotFound { reason, .. } = result else {
             panic!("{result:?}")
         };
-        assert_eq!(reason, ProbeFailure::FadingCursor);
+        assert_eq!(reason, ProbeFailure::NoRowSetApart);
     }
 
     #[test]
@@ -1086,6 +1416,195 @@ mod tests {
                 probes: 0,
                 ticks: 0
             }
+        );
+    }
+
+    /// The row window a selection marks.
+    fn row_window(row: i32) -> i32 {
+        ROWS_AT + row
+    }
+
+    fn found_cursor(result: &ProbeResult) -> ProbeCursor {
+        match result {
+            ProbeResult::Found { cursor, .. } => *cursor,
+            other => panic!("expected a path, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_row_tinted_by_a_colour_effect_is_the_cursor_though_nothing_moves() {
+        let screen = Screen::tinted(5);
+        let result = probe(&screen, (40, 11 + 36), ProbeBudget::default());
+        assert_eq!(found_keys(&result), [Swipe::Down; 3]);
+        let cursor = found_cursor(&result);
+        assert_eq!(cursor.picture, row_window(3));
+        assert_eq!(cursor.at, (40, 11 + 36));
+        // The first row is the one the screen starts on.
+        let result = probe(&screen, (40, 11), ProbeBudget::default());
+        assert!(
+            matches!(result, ProbeResult::AlreadyThere { .. }),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    fn a_row_set_apart_by_its_opacity_is_the_cursor_too() {
+        let screen = Screen {
+            bar: false,
+            dim: true,
+            ..Screen::new(4)
+        };
+        let result = probe(&screen, (40, 11 + 24), ProbeBudget::default());
+        assert_eq!(found_keys(&result), [Swipe::Down; 2]);
+        assert_eq!(found_cursor(&result).picture, row_window(2));
+    }
+
+    #[test]
+    fn a_picture_that_changes_with_no_key_is_left_out() {
+        // An animated window of the rows' size would be the odd one out if it were compared.
+        let screen = Screen {
+            anim: true,
+            ..Screen::tinted(5)
+        };
+        let result = probe(&screen, (40, 11 + 24), ProbeBudget::default());
+        assert_eq!(found_keys(&result), [Swipe::Down; 2]);
+        assert_eq!(found_cursor(&result).picture, row_window(2));
+        // And beside a moving bar.
+        let screen = Screen {
+            anim: true,
+            ..Screen::new(5)
+        };
+        let result = probe(&screen, (40, 11 + 12), ProbeBudget::default());
+        assert_eq!(found_keys(&result), [Swipe::Down]);
+    }
+
+    #[test]
+    fn a_key_that_changes_a_value_in_place_is_never_pressed() {
+        let screen = Screen {
+            values: true,
+            ..Screen::tinted(5)
+        };
+        let (runner, player, map, tileset) = screen.runner();
+        let world = MapCollision::new(&map, &tileset);
+        let mut explorer =
+            Explorer::start(&runner, &player, &[], &world, None, ProbeBudget::for_map())
+                .expect("the rows are a cursor");
+        assert_eq!(explorer.keys(), [Swipe::Up, Swipe::Down]);
+        assert_eq!(explorer.step(&[], &world, u32::MAX), Explored::Complete);
+        assert_eq!(explorer.positions(), 5);
+        // The path to a row uses only the vertical keys.
+        let result = probe(&screen, (40, 11 + 48), ProbeBudget::default());
+        assert_eq!(found_keys(&result), [Swipe::Down; 4]);
+    }
+
+    #[test]
+    fn a_screen_whose_vertical_keys_select_nothing_is_unsupported() {
+        // Left and Right change the value; Up and Down do nothing at all: a value screen, which
+        // the probe presses nothing on.
+        let screen = Screen {
+            next: |row, _, _| row,
+            values: true,
+            ..Screen::tinted(3)
+        };
+        let result = probe(&screen, (40, 35), ProbeBudget::default());
+        let ProbeResult::NotFound { reason, .. } = result else {
+            panic!("{result:?}")
+        };
+        assert_eq!(reason, ProbeFailure::ValueScreen);
+    }
+
+    #[test]
+    fn a_moving_bar_and_a_tinted_row_are_two_kinds_of_cursor_and_ambiguous() {
+        let screen = Screen {
+            tint: true,
+            ..Screen::new(4)
+        };
+        let result = probe(&screen, (40, 35), ProbeBudget::default());
+        let ProbeResult::NotFound { reason, .. } = result else {
+            panic!("{result:?}")
+        };
+        assert_eq!(reason, ProbeFailure::AmbiguousCursor { candidates: 2 });
+    }
+
+    #[test]
+    fn the_map_reaches_every_row_and_the_paths_between_them_are_the_shortest() {
+        let screen = Screen {
+            next: wrap_around,
+            ..Screen::tinted(5)
+        };
+        let (runner, player, map, tileset) = screen.runner();
+        let world = MapCollision::new(&map, &tileset);
+        let mut explorer =
+            Explorer::start(&runner, &player, &[], &world, None, ProbeBudget::for_map())
+                .expect("a cursor");
+        assert_eq!(explorer.step(&[], &world, u32::MAX), Explored::Complete);
+        let map = explorer.into_map();
+        assert!(map.is_complete());
+        assert_eq!(map.len(), 5);
+        let row = |at: i32| map.node_at((40, 11 + 12 * at)).expect("a row");
+        // Every row's node holds its own window and its place.
+        for at in 0..5 {
+            assert_eq!(map.seat(row(at)).cursor.picture, row_window(at));
+        }
+        // Both ways, round the wrap: the other way is one press, not four.
+        assert_eq!(map.path(row(0), row(4)), Some(vec![Swipe::Up]));
+        assert_eq!(map.path(row(4), row(0)), Some(vec![Swipe::Down]));
+        assert_eq!(map.path(row(0), row(2)), Some(vec![Swipe::Down; 2]));
+        assert_eq!(map.path(row(3), row(1)), Some(vec![Swipe::Up; 2]));
+        assert_eq!(map.path(row(2), row(2)), Some(vec![]));
+        // A point on no row.
+        assert_eq!(map.node_at((300, 200)), None);
+    }
+
+    #[test]
+    fn a_map_that_runs_out_of_probes_says_it_is_not_complete() {
+        let screen = Screen::tinted(8);
+        let (runner, player, map, tileset) = screen.runner();
+        let world = MapCollision::new(&map, &tileset);
+        let budget = ProbeBudget {
+            max_probes: 14,
+            ..ProbeBudget::for_map()
+        };
+        let mut explorer =
+            Explorer::start(&runner, &player, &[], &world, None, budget).expect("a cursor");
+        assert_eq!(explorer.step(&[], &world, u32::MAX), Explored::OutOfBudget);
+        assert!(!explorer.is_complete());
+        let map = explorer.into_map();
+        assert!(!map.is_complete());
+        assert!(map.len() < 8);
+    }
+
+    #[test]
+    fn the_map_is_built_a_few_probes_at_a_time() {
+        let screen = Screen::tinted(6);
+        let (runner, player, map, tileset) = screen.runner();
+        let world = MapCollision::new(&map, &tileset);
+        let mut explorer =
+            Explorer::start(&runner, &player, &[], &world, None, ProbeBudget::for_map())
+                .expect("a cursor");
+        let before = explorer.spent().0;
+        assert_eq!(explorer.step(&[], &world, 3), Explored::More);
+        assert_eq!(explorer.spent().0, before + 3);
+        let mut calls = 0;
+        while explorer.step(&[], &world, 3) == Explored::More {
+            calls += 1;
+            assert!(calls < 100);
+        }
+        assert!(explorer.is_complete());
+    }
+
+    #[test]
+    fn the_probe_never_changes_the_game_on_a_row_marked_screen() {
+        // `probe` asserts the runner and the hero are unchanged afterwards.
+        let _ = probe(&Screen::tinted(4), (40, 35), ProbeBudget::default());
+        let _ = probe(
+            &Screen {
+                values: true,
+                anim: true,
+                ..Screen::tinted(4)
+            },
+            (40, 11 + 36),
+            ProbeBudget::default(),
         );
     }
 

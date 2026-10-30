@@ -8,9 +8,7 @@ use std::path::PathBuf;
 
 use pretty_assertions::assert_eq;
 use wolf_core::InputSnapshot;
-use wolf_host::{
-    AssetLoader, EngineHost, MappedPoint, PointerInput, SWIPE_STEP, Tap, open_dir_files,
-};
+use wolf_host::{AssetLoader, EngineHost, MappedPoint, PointerInput, Tap, open_dir_files};
 
 const MAP_A: u32 = 1;
 /// The common event of the start menu and the common-self variable of its cursor row.
@@ -75,9 +73,11 @@ struct Hand {
 
 impl Hand {
     fn new() -> Self {
-        Self {
-            pointer: PointerInput::new(),
-        }
+        let mut pointer = PointerInput::new();
+        // 3 window pixels to the millimetre and a view that is the game's own size: a swipe step
+        // of 8 mm is 24 game pixels.
+        pointer.set_pixels_per_mm(3.0);
+        Self { pointer }
     }
 
     fn at(x: i32, y: i32) -> Option<MappedPoint> {
@@ -103,8 +103,7 @@ impl Hand {
 
     fn touch_move(&mut self, host: &mut EngineHost, id: u64, (x, y): (i32, i32)) {
         self.pointer.touch_move(id, Self::at(x, y));
-        let swipes = self.pointer.take_swipes(SWIPE_STEP);
-        host.assist_swipes(&swipes);
+        host.assist_drag(&mut self.pointer);
         self.tick(host, 1);
     }
 

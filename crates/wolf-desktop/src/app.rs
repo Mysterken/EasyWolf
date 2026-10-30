@@ -12,7 +12,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::PhysicalKey;
 use winit::window::{Icon, Window, WindowAttributes, WindowId};
 use wolf_core::InputSnapshot;
-use wolf_host::{EngineHost, EntryKey, FixedTimestep, MappedPoint, PointerInput, SWIPE_STEP};
+use wolf_host::{EngineHost, EntryKey, FixedTimestep, MappedPoint, PointerInput};
 use wolf_render::HudKey;
 
 use crate::input_map::{InputMap, hud_key, is_no_clip_key};
@@ -288,6 +288,12 @@ impl DesktopApp {
     /// presenter drew the game in the window (the margins around it are not
     /// the game). `None` before there is a window.
     fn map_point(&self, position: (f64, f64)) -> Option<MappedPoint> {
+        let (view, screen) = self.view()?;
+        view.map(position, screen)
+    }
+
+    /// Where the game is drawn in the window, and the game's size in its own pixels.
+    fn view(&self) -> Option<(wolf_host::ViewRect, (u32, u32))> {
         let presenter = self.presenter.as_ref()?;
         let size = presenter.window().inner_size();
         let frame = self.host.presentation();
@@ -296,8 +302,26 @@ impl DesktopApp {
             (size.width, size.height),
             (frame.width, frame.height),
         );
-        let screen = (self.host.framebuffer.width, self.host.framebuffer.height);
-        view.map(position, screen)
+        Some((
+            view,
+            (self.host.framebuffer.width, self.host.framebuffer.height),
+        ))
+    }
+
+    /// Tells the pointer how big a millimetre is in window pixels and where the game is drawn,
+    /// so a swipe step is the same distance at every window size and game resolution. The window
+    /// scale factor is 1.0 at 96 dpi, which is what the pixels per millimetre are taken from; a
+    /// desktop cannot tell its screen's real size, so this is a stand-in for a touch screen.
+    fn feed_pointer_scale(&mut self) {
+        let Some((view, screen)) = self.view() else {
+            return;
+        };
+        self.pointer.set_view(&view, screen);
+        if let Some(presenter) = &self.presenter {
+            #[allow(clippy::cast_possible_truncation)]
+            let per_mm = (presenter.window().scale_factor() * 96.0 / 25.4) as f32;
+            self.pointer.set_pixels_per_mm(per_mm);
+        }
     }
 }
 
@@ -378,6 +402,7 @@ impl ApplicationHandler for DesktopApp {
             // A touch screen: the first finger on the game is the left button,
             // or the right one after a long press.
             WindowEvent::Touch(touch) => {
+                self.feed_pointer_scale();
                 let at = self.map_point((touch.location.x, touch.location.y));
                 match touch.phase {
                     TouchPhase::Started => {
@@ -387,18 +412,21 @@ impl ApplicationHandler for DesktopApp {
                         self.pointer.touch_move(touch.id, at);
                         // Touch navigation is off on the desktop unless a
                         // touch screen's player turns it on.
-                        let swipes = self.pointer.take_swipes(SWIPE_STEP);
-                        self.host.assist_swipes(&swipes);
+                        self.host.assist_drag(&mut self.pointer);
                     }
                     TouchPhase::Ended => {
                         self.pointer.touch_end(touch.id);
+                        self.host.assist_drag(&mut self.pointer);
                         // The tap assist is off on the desktop unless a
                         // touch screen's player turns it on.
                         if let Some(tap) = self.pointer.take_tap() {
                             self.host.assist_tap(tap);
                         }
                     }
-                    TouchPhase::Cancelled => self.pointer.touch_cancel(touch.id),
+                    TouchPhase::Cancelled => {
+                        self.pointer.touch_cancel(touch.id);
+                        self.host.assist_drag(&mut self.pointer);
+                    }
                 }
             }
             // Releases are not delivered while unfocused; never leave keys stuck.
