@@ -132,6 +132,27 @@ impl Hand {
         self.tick(host, 8);
     }
 
+    /// A finger dragged down `px` game pixels a frame for `frames` frames, as a front end feeds
+    /// it: a move, one `assist_drag`, the frame's time on the pointer, one tick; no dwell. The
+    /// presses (haptic ticks) it made are returned, with the right clicks the game saw.
+    fn drag_down_timed(&mut self, host: &mut EngineHost, px: i32, frames: i32) -> (u32, u32) {
+        let (x, y) = (200, 60);
+        self.pointer.touch_start(1, Self::at(x, y));
+        let (mut presses, mut right_clicks) = (0, 0);
+        for frame in 1..=frames {
+            self.pointer.touch_move(1, Self::at(x, y + px * frame));
+            host.assist_drag(&mut self.pointer);
+            self.pointer
+                .advance(std::time::Duration::from_micros(16_700));
+            host.input.mouse = self.pointer.mouse();
+            right_clicks += u32::from(host.input.mouse.right);
+            host.step();
+            self.pointer.end_frame();
+            presses += host.take_haptics();
+        }
+        (presses, right_clicks)
+    }
+
     /// A finger dragged `dy` pixels down in steps of 6.
     fn drag_down(&mut self, host: &mut EngineHost, dy: i32) {
         let (x, y) = (200, 100);
@@ -287,4 +308,32 @@ fn on_the_map_a_tap_still_walks_and_a_drag_presses_nothing() {
     hand.touch_end(&mut host, 1);
     hand.tick(&mut host, 60);
     assert_eq!(host.player.tile_x, 13);
+}
+
+#[test]
+fn a_calm_drag_goes_on_pressing_past_half_a_second() {
+    // 2 px a frame at 3 px/mm (a step is 24 px): 960 px in 8 s is 40 presses.
+    let Some(mut host) = in_the_start_menu() else {
+        return;
+    };
+    let mut hand = Hand::new();
+    let (presses, right_clicks) = hand.drag_down_timed(&mut host, 2, 480);
+    assert_eq!(right_clicks, 0, "a moving finger is no right click");
+    assert!(
+        presses >= 36,
+        "the presses go on for the whole drag, got {presses}"
+    );
+}
+
+#[test]
+fn a_slow_drag_on_a_dense_screen_still_presses() {
+    // 1 px a frame at 6 px/mm (a step is 48 px): the first press is 0.8 s into the drag.
+    let Some(mut host) = in_the_start_menu() else {
+        return;
+    };
+    let mut hand = Hand::new();
+    hand.pointer.set_pixels_per_mm(6.0);
+    let (presses, right_clicks) = hand.drag_down_timed(&mut host, 1, 240);
+    assert_eq!(right_clicks, 0);
+    assert!(presses >= 4, "got {presses} presses");
 }
