@@ -955,7 +955,7 @@ impl ProbeReplay {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
     use wolf_core::{EventScope, NO_MAP_EVENT};
@@ -993,7 +993,7 @@ mod tests {
     /// A small script screen: a bar (window picture, centre anchor, 70 x 12)
     /// stands on one of `rows`, and a direction key moves it as `next` says;
     /// Confirm closes the screen.
-    struct Screen {
+    pub(crate) struct Screen {
         rows: Vec<(i32, i32)>,
         next: fn(usize, Swipe, usize) -> usize,
         /// A second window that moves along the bar by 5 pixels a row.
@@ -1035,7 +1035,7 @@ mod tests {
     }
 
     impl Screen {
-        fn new(count: i32) -> Self {
+        pub(crate) fn new(count: i32) -> Self {
             Self {
                 rows: column_list(count),
                 next: stop_at_ends,
@@ -1061,7 +1061,7 @@ mod tests {
 
         // The screens here have a handful of rows.
         #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
-        fn commands(&self) -> Vec<EventCommand> {
+        pub(crate) fn commands(&self) -> Vec<EventCommand> {
             let code = |key: Swipe| match key {
                 Swipe::Up => 8,
                 Swipe::Down => 2,
