@@ -454,9 +454,9 @@ pub struct EngineHost {
     pub tap_ring: Option<TapRing>,
     /// The left button was down on the previous tick, to find a new press.
     mouse_was_down: bool,
-    /// Tap assist, a host option and not Game.exe's behaviour: a tap
-    /// ([`Self::assist_tap`]) on a message or a choice row is a Confirm
-    /// press, a two-finger tap a Cancel press, for a game whose windows
+    /// Tap assist, an `EASYWolf` host option and not Game.exe's behaviour: a
+    /// tap ([`Self::assist_tap`]) anywhere while a message is shown, or on a
+    /// choice row, is a Confirm press, a two-finger tap a Cancel press, for a game whose windows
     /// ignore the mouse (variable 73 at 0). Off here; the touch front ends
     /// turn it on.
     pub tap_assist: bool,
@@ -1471,16 +1471,22 @@ impl EngineHost {
     /// Reads a tap of the touch screen as a press, for a game whose windows
     /// ignore the mouse. True when it pressed something (at the next tick).
     ///
-    /// With [`Self::tap_assist`] on, and only while variable 73 is 0 (the
-    /// windows read the mouse themselves otherwise):
-    /// - a tap inside the shown message is a Confirm press;
-    /// - a tap on a shown choice row puts the cursor on it and presses
-    ///   Confirm; a tap elsewhere on a choice window does nothing, except on
-    ///   the message above it while a `\!` holds the text, which presses
-    ///   Confirm;
+    /// An `EASYWolf` host option, not Game.exe's behaviour. With
+    /// [`Self::tap_assist`] on, and only while variable 73 is 0 (the windows
+    /// read the mouse themselves otherwise):
+    /// - a tap anywhere on the game while a message is shown is a Confirm
+    ///   press; the message window belongs to the game, so the tap is not
+    ///   tested against its box;
+    /// - with a choice window open, a tap on a row puts the cursor on it and
+    ///   presses Confirm, and a tap elsewhere does nothing, except while a
+    ///   `\!` holds the message above the choices: the window reads no
+    ///   press then, so any tap releases the hold;
     /// - a two-finger tap is a Cancel press.
     ///
-    /// Any other tap is the mouse's alone.
+    /// With no message and no choice window shown, the tap is the mouse's
+    /// alone (it may walk the hero, see [`Self::tap_to_walk`]). A Confirm
+    /// tap starts no walk: the message keeps the events busy, and the walk
+    /// is refused while they are.
     pub fn assist_tap(&mut self, tap: Tap) -> bool {
         if !self.tap_assist
             || self.text_entry.is_some()
@@ -1492,37 +1498,27 @@ impl EngineHost {
             Tap::Two => self.assist_pulse.1 = true,
             Tap::One(at) => {
                 if self.events.interpreter.choices().is_some() {
-                    let settings = ChoiceHitSettings::of(&self.events.world.variables);
-                    let row = self
-                        .choice_hit_layout()
-                        .and_then(|layout| layout.option_at(at, settings));
                     let holding = self
                         .events
                         .shown_message()
                         .is_some_and(wolf_core::message::ShownMessage::awaits_confirm);
-                    if let Some(option) = row {
-                        // The window reads no press while the message holds.
-                        if holding || !self.events.interpreter.set_choice_cursor(option) {
-                            return false;
+                    if !holding {
+                        let settings = ChoiceHitSettings::of(&self.events.world.variables);
+                        let row = self
+                            .choice_hit_layout()
+                            .and_then(|layout| layout.option_at(at, settings));
+                        match row {
+                            Some(option) if self.events.interpreter.set_choice_cursor(option) => {}
+                            _ => return false,
                         }
-                    } else if !(holding && self.on_message(at)) {
-                        return false;
                     }
-                } else if !self.on_message(at) {
+                } else if self.events.shown_message().is_none() {
                     return false;
                 }
                 self.assist_pulse.0 = true;
             }
         }
         true
-    }
-
-    /// `at` is inside the message window shown.
-    fn on_message(&self, at: (i32, i32)) -> bool {
-        self.message_window_box()
-            .is_some_and(|(left, top, width, height)| {
-                (left..left + width).contains(&at.0) && (top..top + height).contains(&at.1)
-            })
     }
 
     /// The open choice window's rows as the mouse hits them, laid out as
@@ -3473,15 +3469,89 @@ mod tests {
         assert_eq!(cursor(&host), Some(0));
     }
 
+    /// A corner of the screen well outside the message window.
+    fn far_from_the_message(host: &EngineHost) -> (i32, i32) {
+        let (left, top, width, height) = host.message_window_box().expect("a message is shown");
+        let far = (0, 0);
+        assert!(
+            !((left..left + width).contains(&far.0) && (top..top + height).contains(&far.1)),
+            "the corner is off the message"
+        );
+        far
+    }
+
     #[test]
-    fn a_tap_inside_the_message_confirms_and_outside_does_not() {
+    fn a_tap_anywhere_closes_a_shown_message() {
         let mut host = assisted_message();
-        assert!(!host.assist_tap(Tap::One((0, 0))));
-        host.step();
-        assert!(host.events.shown_message().is_some(), "still open");
-        assert!(host.assist_tap(Tap::One(middle_of_the_message(&host))));
+        assert!(host.assist_tap(Tap::One(far_from_the_message(&host))));
         host.step();
         assert_eq!(host.events.shown_message(), None, "closed by the press");
+        let mut host = assisted_message();
+        assert!(host.assist_tap(Tap::One(middle_of_the_message(&host))));
+        host.step();
+        assert_eq!(host.events.shown_message(), None, "the box still works");
+    }
+
+    #[test]
+    fn a_tap_with_no_message_shown_is_the_mouses_alone() {
+        let mut host = EngineHost::new(AssetLoader::load_from(None));
+        host.tap_assist = true;
+        assert!(!host.assist_tap(Tap::One((0, 0))));
+        assert_eq!(host.assist_pulse, (false, false));
+    }
+
+    #[test]
+    fn a_tap_anywhere_releases_a_hold() {
+        let mut host = EngineHost::new(AssetLoader::load_from(None));
+        let message = EventCommand {
+            command_type: 101,
+            int_args: Vec::new(),
+            branch_depth: 0,
+            str_args: vec![WolfString::new("Wait\\!for it")],
+            route: None,
+        };
+        let scope = wolf_core::EventScope {
+            map_id: 1,
+            event_id: wolf_core::NO_MAP_EVENT,
+        };
+        host.events.interpreter.start(scope, &[message]);
+        host.tap_assist = true;
+        for _ in 0..60 {
+            host.step();
+        }
+        let held = |host: &EngineHost| {
+            host.events
+                .shown_message()
+                .is_some_and(wolf_core::message::ShownMessage::awaits_confirm)
+        };
+        assert!(held(&host));
+        assert!(host.assist_tap(Tap::One(far_from_the_message(&host))));
+        host.step();
+        assert!(!held(&host), "released");
+    }
+
+    #[test]
+    fn a_tap_on_a_message_starts_no_walk_and_the_hero_stays() {
+        let mut host = assisted_message();
+        let start = (host.player.tile_x, host.player.tile_y);
+        // What the front end does with a tap: the mouse press and the assist.
+        host.input.mouse = wolf_core::input::MouseState {
+            x: 0,
+            y: 0,
+            left: true,
+            ..wolf_core::input::MouseState::default()
+        };
+        assert!(host.assist_tap(Tap::One((0, 0))));
+        host.step();
+        host.input.mouse.left = false;
+        assert_eq!(host.events.shown_message(), None, "the tap closed it");
+        assert!(!host.is_tap_walking(), "no walk from a Confirm tap");
+        assert!(!host.events.hero.has_forced_route());
+        assert_eq!(host.tap_ring, None);
+        for _ in 0..30 {
+            host.step();
+        }
+        assert_eq!((host.player.tile_x, host.player.tile_y), start);
     }
 
     #[test]

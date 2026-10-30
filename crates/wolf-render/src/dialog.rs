@@ -745,8 +745,7 @@ pub fn wrap_text(text: &str, columns: usize) -> Vec<String> {
 
 /// The box of the message window [`render_message`] draws `text` in on a
 /// `screen` of this size, as `(left, top, width, height)` in that screen's
-/// pixels: the area a tap on the message belongs to. `None` when the screen
-/// cannot fit the text.
+/// pixels. `None` when the screen cannot fit the text.
 pub fn message_window_rect(
     screen: (u32, u32),
     text: &ExpandedText,
