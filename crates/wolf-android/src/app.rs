@@ -19,7 +19,9 @@ use winit::event::{ElementState, Ime, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowAttributes, WindowId};
-use wolf_host::{AssetLoader, EngineHost, EntryKey, FixedTimestep, MappedPoint, PointerInput};
+use wolf_host::{
+    AssetLoader, EngineHost, EntryKey, FixedTimestep, MappedPoint, PointerInput, SWIPE_STEP,
+};
 
 use crate::audio::AudioControl;
 use crate::hud::draw_hud;
@@ -241,11 +243,14 @@ fn idle_host() -> EngineHost {
 }
 
 /// `host` as the touch screen drives it: keyboard inputs open the input box,
-/// the windows and their text are drawn at the screen's resolution, and a tap
-/// on a message or a choice presses for a game that ignores the mouse.
+/// the windows and their text are drawn at the screen's resolution, a tap
+/// on a message or a choice presses for a game that ignores the mouse, and on
+/// a script screen waiting for the basic keys a swipe presses a direction and
+/// a tap presses Confirm (touch navigation).
 fn prepared(mut host: EngineHost) -> EngineHost {
     host.interactive_text_input = true;
     host.tap_assist = true;
+    host.touch_navigation = true;
     host.use_high_res_ui();
     host
 }
@@ -443,6 +448,10 @@ impl MobileApp {
             TouchPhase::Moved => {
                 let at = self.map_point(x, y);
                 self.pointer.touch_move(id, at);
+                // A drag on a script screen waiting for the keys is
+                // direction presses; anywhere else it is dropped.
+                let swipes = self.pointer.take_swipes(SWIPE_STEP);
+                self.host.assist_swipes(&swipes);
                 self.tracker.moved(id, x, y);
             }
             TouchPhase::Ended | TouchPhase::Cancelled => {
