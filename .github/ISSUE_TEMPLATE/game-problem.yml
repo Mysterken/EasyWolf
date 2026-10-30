@@ -1,0 +1,38 @@
+name: A game does not play correctly
+description: A game starts but behaves differently from the original player, or does not start.
+labels: [game-compatibility]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please do **not** attach game files, artwork, audio or keys. Name the
+        game and its version instead. Reports that ask for support of the
+        editor's Pro protection, or for a way to write out a game's contents,
+        are closed (see CONTRIBUTING.md).
+  - type: input
+    id: game
+    attributes:
+      label: Game and version
+      description: The title as shown on its title screen, and the editor version if you know it.
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options: [Windows, macOS, Linux, Android, Web]
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: Where in the game, what you did, what you expected, and what you saw.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: EASYWolf version
+    validations:
+      required: false

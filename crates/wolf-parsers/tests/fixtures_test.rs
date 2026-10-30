@@ -14,7 +14,7 @@ fn fixture(relative: &str) -> PathBuf {
 }
 
 /// The v2.24 synthetic fixture (classic uncompressed Shift-JIS format),
-/// extracted by `tools/extract_fixtures.py`.
+/// built by `tools/build_fixtures.py`.
 fn v224_fixture(relative: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/v224_blank_project/Data")

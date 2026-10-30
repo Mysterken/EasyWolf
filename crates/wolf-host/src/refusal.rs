@@ -12,6 +12,7 @@ use std::fmt;
 use wolf_parsers::protection::{PROTECTED_MESSAGE, dat_is_protected};
 
 use crate::files::GameFiles;
+use crate::opt_out::{OPT_OUT, OPT_OUT_MESSAGE, OptOut, files_opted_out};
 
 /// Why a game is not played.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,6 +25,9 @@ pub enum Refusal {
     NeedsKey,
     /// The key the player gave does not open the archive.
     WrongKey,
+    /// The developer of the game asked that it not be played with `EASYWolf`
+    /// ([`crate::opt_out`]).
+    OptedOut,
 }
 
 impl Refusal {
@@ -40,6 +44,7 @@ impl fmt::Display for Refusal {
             Self::UnsupportedVersion => "unsupported archive version",
             Self::NeedsKey => "This game's archive is locked with a key chosen by its creator. Give the key to play it.",
             Self::WrongKey => "The key given does not open this game's archive.",
+            Self::OptedOut => OPT_OUT_MESSAGE,
         })
     }
 }
@@ -107,11 +112,18 @@ fn has_protected_data(files: &dyn GameFiles) -> bool {
 }
 
 /// Why the game in `files` is not played, if it is not: a container that was
-/// refused when it was mounted, else protected data files.
+/// refused when it was mounted, else protected data files, else a game its
+/// developer asked not to be played ([`OPT_OUT`]).
 pub fn refusal_of(files: &dyn GameFiles) -> Option<Refusal> {
+    refusal_of_with(files, OPT_OUT)
+}
+
+/// [`refusal_of`] with the games the developers asked not to be played given.
+pub fn refusal_of_with(files: &dyn GameFiles, opt_out: &[OptOut]) -> Option<Refusal> {
     files
         .refusal()
         .or_else(|| has_protected_data(files).then_some(Refusal::Protected))
+        .or_else(|| files_opted_out(opt_out, files).then_some(Refusal::OptedOut))
 }
 
 /// Whether a game folder holds nothing but a renamed archive of the Pro
@@ -165,6 +177,32 @@ mod tests {
         );
         assert!(Refusal::NeedsKey.wants_key() && Refusal::WrongKey.wants_key());
         assert!(!Refusal::Protected.wants_key() && !Refusal::UnsupportedVersion.wants_key());
+    }
+
+    #[test]
+    fn a_listed_game_is_refused_with_the_developers_message() {
+        let bytes = std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../wolf-parsers/tests/fixtures/blank_project/Data/BasicData/Game.dat"),
+        )
+        .unwrap();
+        let mut files = MemoryFiles::new();
+        files.insert("BasicData/Game.dat", bytes.clone());
+        let print: &'static str = Box::leak(crate::opt_out::fingerprint(&bytes).into_boxed_str());
+        let listed = [OptOut {
+            title: "",
+            fingerprint: print,
+        }];
+
+        assert_eq!(refusal_of_with(&files, &[]), None);
+        assert_eq!(refusal_of(&files), None, "the shipped list is empty");
+        let refusal = refusal_of_with(&files, &listed);
+        assert_eq!(refusal, Some(Refusal::OptedOut));
+        assert_eq!(
+            refusal.unwrap().to_string(),
+            "The developer of this game has asked that it not be played with EASYWolf."
+        );
+        assert!(!Refusal::OptedOut.wants_key());
     }
 
     #[test]

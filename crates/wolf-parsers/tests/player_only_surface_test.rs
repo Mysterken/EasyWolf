@@ -177,3 +177,52 @@ fn no_command_line_flag_is_named_for_pulling_files_out() {
         "flags named for pulling files out: {offenders:?}"
     );
 }
+
+/// The words the public texts do not use to describe the player (R5): it
+/// plays games, it does not take them apart. `LEGAL.md` is left out: it says
+/// what the player does not do.
+fn wording() -> [String; 3] {
+    [["de", "crypt"], ["un", "pack"], ["ex", "tract"]].map(|parts| parts.concat())
+}
+
+#[test]
+fn the_public_texts_describe_a_player() {
+    let root = workspace_root();
+    let texts = [
+        "README.md",
+        "RELEASE_NOTES_v0.1.0-alpha.md",
+        "CONTRIBUTING.md",
+        "justfile",
+        "crates/wolf-web/index.html",
+        "tools/generate_release_log_spec.py",
+        "tools/zip_game.py",
+        "tools/build_fixtures.py",
+    ];
+    let mut offenders = Vec::new();
+    for text in texts {
+        let content = fs::read_to_string(root.join(text))
+            .unwrap_or_else(|error| panic!("{text}: {error}"))
+            .to_ascii_lowercase();
+        for word in wording() {
+            if content.contains(word.as_str()) {
+                offenders.push(format!("{text}: {word}"));
+            }
+        }
+    }
+    let issue_templates = root.join(".github/ISSUE_TEMPLATE");
+    let mut templates = Vec::new();
+    files_below(&issue_templates, &mut templates);
+    assert!(!templates.is_empty(), "the issue templates are missing");
+    for template in templates {
+        let content = fs::read_to_string(&template)
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        for word in wording() {
+            if content.contains(word.as_str()) {
+                offenders.push(format!("{}: {word}", template.display()));
+            }
+        }
+    }
+    assert!(offenders.is_empty(), "player wording broken: {offenders:?}");
+    assert!(root.join("LEGAL.md").is_file(), "LEGAL.md is missing");
+}
