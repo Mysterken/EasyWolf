@@ -5,6 +5,7 @@ pub mod animation;
 pub mod audio;
 pub mod character_effect;
 mod character_path;
+pub mod choice_hit;
 pub mod collision;
 pub mod common_event;
 pub mod contact;
@@ -54,6 +55,7 @@ pub use character_effect::{
     CharacterChange, CharacterChangeRequest, CharacterEffect, CharacterEffectRequest,
     CharacterEffects,
 };
+pub use choice_hit::{ChoiceHitForm, ChoiceHitLayout, ChoiceHitRow, ChoiceHitSettings};
 pub use collision::{
     CollisionWorld, MapCollision, Mover, NoClip, Occupant, UnitOccupants, is_empty_tile,
 };

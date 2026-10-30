@@ -41,6 +41,7 @@ use crate::audio::{
 use crate::character_effect::{
     CharacterChange, CharacterChangeRequest, CharacterEffect, CharacterEffectRequest,
 };
+use crate::choice_hit::{ChoiceHitLayout, ChoiceHitSettings};
 use crate::common_event::{CommonEventDef, CommonEvents, MAX_NUMBER_ARGS, MAX_STRING_ARGS};
 use crate::database::{Databases, DbAddress, DbCell, DbKind};
 use crate::direction::Direction;
@@ -69,9 +70,10 @@ use crate::string_command::{
     encode_file, may_save_to, run_special_command,
 };
 use crate::system_info::{
-    SYSTEM_CHOICE_CANCEL_SE, SYSTEM_CHOICE_CONFIRM_SE, SYSTEM_CHOICE_CURSOR_SE,
+    SYSTEM_ALLOW_MOUSE_ON_WINDOWS, SYSTEM_CHOICE_CANCEL_SE, SYSTEM_CHOICE_CONFIRM_SE,
+    SYSTEM_CHOICE_CURSOR_SE, SYSTEM_CHOICE_MARGIN_X, SYSTEM_CHOICE_MARGIN_Y,
     SYSTEM_FACE_GRAPHIC_INDEX, SYSTEM_INITIAL_CHOICE, SYSTEM_MESSAGE_SHOWING, SYSTEM_MESSAGE_SPEED,
-    SYSTEM_RUBY_FONT_SIZE, SYSTEM_TILE_SIZE, is_read_only_system,
+    SYSTEM_RESOLUTION_MULTIPLIER, SYSTEM_RUBY_FONT_SIZE, SYSTEM_TILE_SIZE, is_read_only_system,
 };
 use crate::text_codes::{Align, ExpandedText, expand, expand_regex_values, expand_values};
 use crate::transition::{ScreenTransition, TRANSITION_IMAGE_TYPE, Transition};
@@ -478,6 +480,10 @@ pub struct EventWorld {
     /// ([`crate::system_info::CHOICE_KEY_INPUT_VERSION`]); set by the host
     /// from [`crate::SystemInfo::choice_reads_key_input`].
     pub choice_ignores_key_input: bool,
+    /// The rows of the choice window as the host drew them, for the mouse
+    /// ([`ChoiceHitLayout`]); the host sets it before each tick while a
+    /// prompt is open. Without it the mouse cannot hover a row.
+    pub choice_hit: Option<ChoiceHitLayout>,
     /// Game.exe's frame step, by which command 180's
     /// wait counts down; set by the host from [`crate::SystemInfo`]. 0
     /// counts as 1.
@@ -860,8 +866,12 @@ impl RunningEvent {
             return false;
         };
         let input = window.keys.map_or(input, |keys| keys.filter_control(input));
+        let mouse = window
+            .mouse
+            .as_ref()
+            .map(|rules| rules.frame(prompt.options.len(), &input));
         let mut played = Vec::new();
-        let target = answer_choice(prompt, input, &mut played);
+        let target = answer_choice(prompt, input, mouse, &mut played);
         sounds.extend(played.into_iter().filter_map(|n| window.sound(n)));
         let Some(target) = target else {
             return false;
@@ -882,6 +892,8 @@ struct ChoiceWindow<'a> {
     /// ([`crate::system_info::CHOICE_KEY_INPUT_VERSION`]); `None` lets
     /// every key through.
     keys: Option<&'a KeyMask>,
+    /// The mouse, when system variable 73 lets the window read it.
+    mouse: Option<ChoiceMouse<'a>>,
     /// For system variables 17..=19, the rows of its sounds.
     variables: &'a VariableStore,
     databases: &'a Databases,
@@ -896,6 +908,11 @@ impl<'a> ChoiceWindow<'a> {
     fn of(world: &'a EventWorld) -> Self {
         Self {
             keys: (!world.choice_ignores_key_input).then_some(&world.key_permissions.key_input),
+            mouse: ChoiceMouse::of(
+                &world.variables,
+                (!world.choice_ignores_key_input).then_some(&world.key_permissions.key_input),
+                world.choice_hit.as_ref(),
+            ),
             variables: &world.variables,
             databases: &world.databases,
             typewriter_gate: true,
@@ -916,6 +933,61 @@ impl<'a> ChoiceWindow<'a> {
             ..SoundEffect::from_percents(file, volume, pitch, 0.0)
         })
     }
+}
+
+/// How the choice window reads the mouse while system variable 73 is 1.
+struct ChoiceMouse<'a> {
+    /// The rows as the host drew them; none, no row can be hovered.
+    layout: Option<&'a ChoiceHitLayout>,
+    settings: ChoiceHitSettings,
+    /// The clicks count: from version 3.63 command 126's "Key Input" table
+    /// lets the mouse through; below it, always.
+    clicks: bool,
+}
+
+impl<'a> ChoiceMouse<'a> {
+    /// The mouse rules, or `None` while system variable 73 is not 1. `keys`
+    /// is the "Key Input" table, `None` below version 3.63.
+    fn of(
+        variables: &VariableStore,
+        keys: Option<&KeyMask>,
+        layout: Option<&'a ChoiceHitLayout>,
+    ) -> Option<Self> {
+        (variables.system_var(SYSTEM_ALLOW_MOUSE_ON_WINDOWS) == 1).then(|| Self {
+            layout,
+            settings: ChoiceHitSettings {
+                margin: (
+                    variables.system_var(SYSTEM_CHOICE_MARGIN_X),
+                    variables.system_var(SYSTEM_CHOICE_MARGIN_Y),
+                ),
+                multiplier: variables.system_var(SYSTEM_RESOLUTION_MULTIPLIER),
+            },
+            clicks: keys.is_none_or(|keys| keys.mouse),
+        })
+    }
+
+    /// What the mouse does to a prompt of `options` rows this frame.
+    fn frame(&self, options: usize, input: &ControlInput) -> MouseFrame {
+        let mouse = input.held.mouse;
+        MouseFrame {
+            hover: self
+                .layout
+                .and_then(|layout| layout.option_at((mouse.x, mouse.y), self.settings))
+                .filter(|&option| option < options),
+            left: self.clicks && input.pressed.mouse.left,
+            right: self.clicks && input.pressed.mouse.right,
+        }
+    }
+}
+
+/// The mouse's part of one choice window frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct MouseFrame {
+    /// The option under the pointer.
+    hover: Option<usize>,
+    /// A left / right click pressed this frame that counts.
+    left: bool,
+    right: bool,
 }
 
 /// What [`RunningEvent::is_held`] reads of the world.
@@ -1291,11 +1363,16 @@ impl EventInterpreter {
         let Some(event) = self.running.as_mut() else {
             return false;
         };
+        // The message window takes a left click as a confirm, wherever it
+        // is, when variable 73 allows the mouse; the right click is not read.
+        let click = world.variables.system_var(SYSTEM_ALLOW_MOUSE_ON_WINDOWS) == 1
+            && input.pressed.mouse.left;
+        let pressed = input.pressed.action || input.pressed.cancel || click;
         if event.choice.is_some() {
             // The message above the choices keeps typing; the window waits
             // for it.
             if let Some(message) = &mut event.message {
-                message.update_above_choices(input.pressed.action || input.pressed.cancel);
+                message.update_above_choices(pressed);
                 self.sounds.extend(message.take_sounds());
             }
             return event.answer_choice(input, &ChoiceWindow::of(world), &mut self.sounds);
@@ -1304,7 +1381,7 @@ impl EventInterpreter {
         // the press, `\^` closes it without one; confirm or cancel answer.
         // Its `\se` sounds play as the draw reaches them.
         if let Some(message) = &mut event.message {
-            let closes = message.update(input.pressed.action || input.pressed.cancel);
+            let closes = message.update(pressed);
             self.sounds.extend(message.take_sounds());
             if closes {
                 event.closed = event.message.take();
@@ -1411,6 +1488,7 @@ impl EventInterpreter {
             key_permissions,
             text_encoding,
             choice_ignores_key_input,
+            choice_hit,
             frame_step,
             close_message_request,
             screen_scroll,
@@ -1426,8 +1504,10 @@ impl EventInterpreter {
         if event.choice.is_some() {
             // No typewriter runs in this call (the runner's tick does, in
             // `answer_prompt`), so there is nothing to wait for.
+            let keys = (!*choice_ignores_key_input).then_some(&key_permissions.key_input);
             let window = ChoiceWindow {
-                keys: (!*choice_ignores_key_input).then_some(&key_permissions.key_input),
+                keys,
+                mouse: ChoiceMouse::of(variables, keys, choice_hit.as_ref()),
                 variables,
                 databases,
                 typewriter_gate: false,
@@ -2636,7 +2716,11 @@ fn choice_prompt(command: &EventCommand, at: usize, scope: &mut Scope<'_>) -> Op
 ///    17's;
 /// 3. cancel pressed, when the prompt has a cancel,
 ///    picks the cancel's branch over a confirm of the
-///    same frame and plays 19's.
+///    same frame and plays 19's;
+/// 4. with the mouse on ([`MouseFrame`]): the row under it becomes the
+///    cursor row, silently; a left click picks the cursor's branch and
+///    plays 17's; a right click, when the prompt has a cancel, picks it and
+///    plays 19's.
 ///
 /// `sounds` gets the system variables of the sounds played, in order.
 /// The window's opening fade, which holds the keys until it ends,
@@ -2644,6 +2728,7 @@ fn choice_prompt(command: &EventCommand, at: usize, scope: &mut Scope<'_>) -> Op
 fn answer_choice(
     prompt: &mut ChoicePrompt,
     input: ControlInput,
+    mouse: Option<MouseFrame>,
     sounds: &mut Vec<u32>,
 ) -> Option<CaseTarget> {
     let count = prompt.options.len().max(1);
@@ -2675,6 +2760,23 @@ fn answer_choice(
     {
         target = Some(cancel);
         sounds.push(SYSTEM_CHOICE_CANCEL_SE);
+    }
+    if let Some(mouse) = mouse {
+        if let Some(row) = mouse.hover {
+            prompt.cursor = row;
+        }
+        if mouse.left
+            && let Some(&case) = prompt.cases.get(prompt.cursor)
+        {
+            target = Some(CaseTarget::Case(case));
+            sounds.push(SYSTEM_CHOICE_CONFIRM_SE);
+        }
+        if mouse.right
+            && let Some(cancel) = cancel
+        {
+            target = Some(cancel);
+            sounds.push(SYSTEM_CHOICE_CANCEL_SE);
+        }
     }
     target
 }
@@ -6693,6 +6795,220 @@ mod tests {
         );
         // The cancel picks the second choice, "Do nothing".
         assert_eq!(interpreter.resume(NONE, &mut world), shown("Bye"));
+    }
+
+    /// A pointer at `(x, y)` with the buttons pressed this tick.
+    fn pointer(x: i32, y: i32, left: bool, right: bool) -> ControlInput {
+        ControlInput::press(InputSnapshot {
+            mouse: crate::input::MouseState {
+                x,
+                y,
+                left,
+                right,
+                middle: false,
+            },
+            ..InputSnapshot::NONE
+        })
+    }
+
+    /// Two rows 22 pixels apart, 16 tall: row 0 holds `y` 48..=68 at
+    /// `x = 140`, row 1 holds 70..=90.
+    fn two_rows() -> crate::choice_hit::ChoiceHitLayout {
+        use crate::choice_hit::{ChoiceHitForm, ChoiceHitLayout, ChoiceHitRow};
+        ChoiceHitLayout {
+            form: ChoiceHitForm::Modern,
+            x: 100,
+            y: 50,
+            width: 80,
+            rows: (0..2)
+                .map(|option| ChoiceHitRow {
+                    option,
+                    offset: 22 * i32::try_from(option).unwrap(),
+                    height: 16,
+                })
+                .collect(),
+        }
+    }
+
+    const ROW_0: (i32, i32) = (140, 58);
+    const ROW_1: (i32, i32) = (140, 80);
+    const OFF_ROWS: (i32, i32) = (10, 10);
+
+    /// The innkeeper's prompt with the mouse allowed or not, the rows laid
+    /// out, and the confirm sound `SE_Enter`, the cursor and cancel
+    /// sounds `SE_Cursor`.
+    fn mouse_prompt(allow: i32) -> (EventInterpreter, EventWorld) {
+        let (interpreter, mut world) = innkeeper_prompt([(17, 0), (18, 1), (19, 1)]);
+        world
+            .variables
+            .system
+            .insert(crate::system_info::SYSTEM_ALLOW_MOUSE_ON_WINDOWS, allow);
+        world.choice_hit = Some(two_rows());
+        (interpreter, world)
+    }
+
+    #[test]
+    fn the_windows_ignore_the_mouse_while_system_variable_73_is_0() {
+        let (mut interpreter, world) = mouse_prompt(0);
+        assert_eq!(world.variables.system_var(73), 0, "the boot value");
+        assert!(!interpreter.answer_prompt(pointer(ROW_1.0, ROW_1.1, false, false), &world));
+        assert_eq!(cursor(&interpreter), Some(0), "no hover");
+        assert!(!interpreter.answer_prompt(pointer(ROW_1.0, ROW_1.1, true, false), &world));
+        assert!(!interpreter.answer_prompt(pointer(ROW_1.0, ROW_1.1, false, true), &world));
+        assert_eq!(cursor(&interpreter), Some(0));
+        assert!(interpreter.take_sounds().is_empty());
+    }
+
+    #[test]
+    fn hovering_a_row_moves_the_cursor_without_a_sound() {
+        let (mut interpreter, world) = mouse_prompt(1);
+        assert!(!interpreter.answer_prompt(pointer(ROW_1.0, ROW_1.1, false, false), &world));
+        assert_eq!(cursor(&interpreter), Some(1));
+        assert!(interpreter.take_sounds().is_empty(), "a hover is silent");
+        // Past every row the cursor stays where it was.
+        assert!(!interpreter.answer_prompt(pointer(OFF_ROWS.0, OFF_ROWS.1, false, false), &world));
+        assert_eq!(cursor(&interpreter), Some(1));
+        assert!(!interpreter.answer_prompt(pointer(ROW_0.0, ROW_0.1, false, false), &world));
+        assert_eq!(cursor(&interpreter), Some(0));
+    }
+
+    #[test]
+    fn a_left_click_answers_the_hovered_row_with_the_confirm_sound() {
+        let (mut interpreter, mut world) = mouse_prompt(1);
+        assert!(interpreter.answer_prompt(pointer(ROW_1.0, ROW_1.1, true, false), &world));
+        assert_eq!(sound_files(&mut interpreter), ["SystemFile/SE_Enter.ogg"]);
+        assert_eq!(interpreter.resume(NONE, &mut world), shown("Bye"));
+
+        let (mut interpreter, mut world) = mouse_prompt(1);
+        assert!(interpreter.answer_prompt(pointer(ROW_0.0, ROW_0.1, true, false), &world));
+        assert_eq!(
+            interpreter.resume(NONE, &mut world),
+            shown("A full recovery it is!")
+        );
+    }
+
+    #[test]
+    fn a_click_past_every_row_answers_the_current_row() {
+        let (mut interpreter, mut world) = mouse_prompt(1);
+        assert!(interpreter.answer_prompt(pointer(OFF_ROWS.0, OFF_ROWS.1, true, false), &world));
+        assert_eq!(sound_files(&mut interpreter), ["SystemFile/SE_Enter.ogg"]);
+        assert_eq!(
+            interpreter.resume(NONE, &mut world),
+            shown("A full recovery it is!"),
+            "the cursor was on the first row"
+        );
+    }
+
+    #[test]
+    fn a_right_click_takes_the_cancel_case_with_the_cancel_sound() {
+        let (mut interpreter, mut world) = mouse_prompt(1);
+        assert!(interpreter.answer_prompt(pointer(ROW_0.0, ROW_0.1, false, true), &world));
+        // The hover moved the cursor, silently; the sound is 19's.
+        assert_eq!(sound_files(&mut interpreter), ["SystemFile/SE_Cursor.ogg"]);
+        // The innkeeper's cancel picks "Do nothing".
+        assert_eq!(interpreter.resume(NONE, &mut world), shown("Bye"));
+    }
+
+    #[test]
+    fn a_right_click_does_nothing_without_a_cancel_case() {
+        let prompt = [choices(0x12, &["One", "Two"]), command(499, &[])];
+        let (mut interpreter, mut world) = run(&prompt);
+        world.databases.system = Some(crate::test_support::test_system_database());
+        world.variables.system.insert(19, 1);
+        world.variables.system.insert(73, 1);
+        world.choice_hit = Some(two_rows());
+        interpreter.resume(NONE, &mut world);
+        assert!(!interpreter.answer_prompt(pointer(ROW_1.0, ROW_1.1, false, true), &world));
+        assert!(interpreter.take_sounds().is_empty());
+        assert_eq!(cursor(&interpreter), Some(1), "the hover still moved it");
+    }
+
+    #[test]
+    fn a_row_without_height_is_never_hovered() {
+        let (mut interpreter, mut world) = mouse_prompt(1);
+        if let Some(layout) = &mut world.choice_hit {
+            layout.rows[1].height = 0;
+        }
+        assert!(!interpreter.answer_prompt(pointer(ROW_1.0, ROW_1.1, false, false), &world));
+        assert_eq!(cursor(&interpreter), Some(0));
+    }
+
+    #[test]
+    fn without_a_layout_the_mouse_cannot_hover() {
+        let (mut interpreter, mut world) = mouse_prompt(1);
+        world.choice_hit = None;
+        assert!(!interpreter.answer_prompt(pointer(ROW_1.0, ROW_1.1, false, false), &world));
+        assert_eq!(cursor(&interpreter), Some(0));
+    }
+
+    #[test]
+    fn the_mouse_permission_gates_the_clicks_from_version_363() {
+        let (mut interpreter, mut world) = mouse_prompt(1);
+        world.key_permissions.key_input.mouse = false;
+        // Hovering is not a click.
+        assert!(!interpreter.answer_prompt(pointer(ROW_1.0, ROW_1.1, false, false), &world));
+        assert_eq!(cursor(&interpreter), Some(1));
+        assert!(!interpreter.answer_prompt(pointer(ROW_1.0, ROW_1.1, true, false), &world));
+        assert!(!interpreter.answer_prompt(pointer(ROW_1.0, ROW_1.1, false, true), &world));
+        assert!(interpreter.take_sounds().is_empty());
+        // Below version 363 the table is not read.
+        world.choice_ignores_key_input = true;
+        assert!(interpreter.answer_prompt(pointer(ROW_1.0, ROW_1.1, true, false), &world));
+        assert_eq!(sound_files(&mut interpreter), ["SystemFile/SE_Enter.ogg"]);
+        // And with the permission on, 363 answers.
+        let (mut interpreter, mut world) = mouse_prompt(1);
+        world.choice_ignores_key_input = false;
+        assert!(interpreter.answer_prompt(pointer(ROW_1.0, ROW_1.1, false, true), &world));
+    }
+
+    #[test]
+    fn a_left_click_releases_a_bang_hold_and_closes_a_shown_message() {
+        let (mut interpreter, mut world) = run(&[message("Wait\\!for it")]);
+        interpreter.resume(NONE, &mut world);
+        for _ in 0..40 {
+            interpreter.answer_prompt(NONE, &world);
+        }
+        let held = |interpreter: &EventInterpreter| {
+            interpreter
+                .shown_message()
+                .is_some_and(|m| m.awaits_confirm())
+        };
+        assert!(held(&interpreter), "the `\\!` holds the text");
+        // Variable 73 at 0: the click is not read.
+        assert!(!interpreter.answer_prompt(pointer(3, 4, true, false), &world));
+        assert!(held(&interpreter));
+        world.variables.system.insert(73, 1);
+        // The right click is not read by the message window; the left click
+        // needs no hit test.
+        assert!(!interpreter.answer_prompt(pointer(3, 4, false, true), &world));
+        assert!(held(&interpreter));
+        assert!(!interpreter.answer_prompt(pointer(3, 4, true, false), &world));
+        assert!(!held(&interpreter), "released");
+        finish_typing(&mut interpreter, &world);
+        assert!(!interpreter.answer_prompt(pointer(3, 4, false, true), &world));
+        world.variables.system.insert(73, 0);
+        assert!(!interpreter.answer_prompt(pointer(3, 4, true, false), &world));
+        world.variables.system.insert(73, 1);
+        assert!(interpreter.answer_prompt(pointer(3, 4, true, false), &world));
+        assert_eq!(interpreter.shown_message(), None, "closed");
+    }
+
+    #[test]
+    fn a_click_releases_a_bang_hold_above_the_choices() {
+        let commands = [
+            message("Pick\\!one of the two choices below, please"),
+            choices(0x12, &["One", "Two"]),
+        ];
+        let (mut interpreter, mut world) = run(&commands);
+        world.variables.system.insert(73, 1);
+        interpreter.resume(NONE, &mut world);
+        for _ in 0..40 {
+            interpreter.answer_prompt(NONE, &world);
+        }
+        assert!(interpreter.shown_message().unwrap().awaits_confirm());
+        assert!(!interpreter.answer_prompt(pointer(3, 4, true, false), &world));
+        assert!(!interpreter.shown_message().unwrap().awaits_confirm());
+        assert!(interpreter.choices().is_some(), "the click did not answer");
     }
 
     #[test]
