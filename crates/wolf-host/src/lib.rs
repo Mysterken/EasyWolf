@@ -11,6 +11,7 @@ pub mod containers;
 pub mod engine;
 pub mod files;
 pub mod fonts;
+pub mod opt_out;
 pub mod pointer;
 pub mod refusal;
 pub mod sideload;
@@ -38,6 +39,8 @@ pub use fonts::{
 pub use pointer::{
     MappedPoint, POINTER_LEFT, POINTER_MIDDLE, POINTER_RIGHT, Pointer, PointerInput, ViewRect,
 };
-pub use refusal::{Refusal, parse_game_passphrase, refusal_of, renamed_data_beside_gamepro};
+pub use refusal::{
+    Refusal, parse_game_passphrase, refusal_of, refusal_of_with, renamed_data_beside_gamepro,
+};
 pub use text_entry::{EntryKey, TextEntry};
 pub use timestep::{FixedTimestep, MAX_CATCH_UP_TICKS};

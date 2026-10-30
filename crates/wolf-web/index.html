@@ -13,7 +13,7 @@
   With neither `?game=` nor a manifest the page asks for a game: drop a
   `.zip` archive or a game folder (the `Data` folder may be anywhere inside,
   or be a `Data.wolf`) on it, or pick one with its buttons. Nothing is
-  uploaded; the game is unpacked in the browser. Dropping another game
+  uploaded; the game is read in the browser. Dropping another game
   while one runs switches to it. Saves are kept per game title.
 
   MIDI music plays through a SoundFont, the first of: a `.sf2` in the
@@ -136,7 +136,7 @@
       color: var(--status-error);
     }
 
-    /* The top bar: progress of an unpacking, the hint while dragging over a
+    /* The top bar: progress of a game being opened, the hint while dragging over a
        running game, and why a dropped game did not load. */
     #toast {
       position: fixed;
@@ -238,6 +238,13 @@
       padding: 0;
       list-style: none;
       font-size: 0.75rem;
+    }
+
+    .drop-note {
+      margin: 0;
+      max-width: 28rem;
+      font-size: 0.8rem;
+      opacity: 0.8;
     }
 
     .drop-badges li {
@@ -471,8 +478,12 @@
       <ul class="drop-badges" aria-label="Supported formats">
         <li>WOLF v2.xx</li>
         <li>WOLF v3.xx</li>
-        <li>.wolf Archives</li>
+        <li>.wolf game packages</li>
       </ul>
+      <p class="drop-note">
+        Your game stays on your device: nothing is uploaded. Games that use the
+        editor's Pro protection are not supported.
+      </p>
     </div>
   </div>
   <div id="file-pickers" hidden>
@@ -974,7 +985,7 @@
       return new Uint8Array(await new Response(stream).arrayBuffer());
     }
 
-    /** The first `.sf2` anywhere in the ZIP archive `bytes`, unpacked; null
+    /** The first `.sf2` anywhere in the ZIP archive `bytes`, read; null
         when there is none, or it cannot be read (encrypted, ZIP64, or packed
         by a method other than store and deflate). Only the archive's
         directory is read to look. */
@@ -1009,11 +1020,11 @@
           + view.getUint16(entry.local + 28, true);
         const packed = bytes.subarray(start, start + entry.size);
         try {
-          const unpacked = entry.method === 0 ? packed
+          const inflated = entry.method === 0 ? packed
             : entry.method === 8 ? await inflateRaw(packed) : null;
-          if (unpacked && isSoundFont(unpacked)) return unpacked;
+          if (inflated && isSoundFont(inflated)) return inflated;
         } catch (error) {
-          console.info(`EasyWolf: cannot unpack ${name} (${error.message ?? error})`);
+          console.info(`EasyWolf: cannot read ${name} (${error.message ?? error})`);
         }
       }
       return null;
@@ -1034,7 +1045,7 @@
       if (source.zip) {
         notify(`Reading ${source.zip.name}…`);
         const bytes = new Uint8Array(await source.zip.arrayBuffer());
-        notify("Unpacking archive…");
+        notify("Opening archive…");
         await paint();
         const count = game.load_zip(bytes);
         return { count, soundFont: await zipSoundFont(bytes) };
@@ -1057,7 +1068,7 @@
         }
       };
       await Promise.all(Array.from({ length: PARALLEL_FETCHES }, worker));
-      notify("Unpacking folder…");
+      notify("Opening folder…");
       await paint();
       const count = game.load_entries(paths, payloads);
       return { count, soundFont: await folderSoundFont(source.files) };
@@ -1154,7 +1165,7 @@
         if (game.title() == null) {
           throw new Error(NO_GAME);
         }
-        notify(`Unpacking archive… ${count} files loaded`);
+        notify(`Opening archive… ${count} files loaded`);
         await paint();
         showIdentity(game.title(), game.icon());
         if (current) {

@@ -287,9 +287,9 @@ generate-save-goldens TARGET="sample" *EXTRA="":
 save-invariants *ARGS:
     cargo run -q -p wolf-core --example save_invariants -- {{ARGS}}
 
-# Re-extract the synthetic test fixtures from the editor templates in .targets/
+# Rebuild the synthetic test fixtures from the editor templates in .targets/
 update-fixtures:
-    python3 tools/extract_fixtures.py
+    python3 tools/build_fixtures.py
 
 # Configure git to use project hooks (.githooks)
 setup-hooks:

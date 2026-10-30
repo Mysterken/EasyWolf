@@ -17,9 +17,10 @@ EASYWolf allows you to play your favorite WOLF RPG Editor games natively on **Wi
 
 * ⚡ **Pure Native Speed & Safety:** Built from scratch in safe, idiomatic Rust. Features hardware GPU rendering via `wgpu` on desktop and WebGL2 in the browser, with a software rasterizer fallback.
 * 🎮 **Portable Single-File Releases:** No installers, no runtime dependencies. Windows ships as standalone `.exe` files, Linux as a double-clickable `.AppImage` (perfect for Steam Deck), and macOS as a universal disk image (`.dmg`).
-* 📱 **Dedicated Android Launcher:** Includes a mobile front end with automatic game library scanning, box art/icon extraction, virtual on-screen gamepad, vibration haptics, and high-DPI aspect scaling.
+* 📱 **Dedicated Android Launcher:** Includes a mobile front end with automatic game library scanning, game icons, virtual on-screen gamepad, vibration haptics, and high-DPI aspect scaling.
 * 🌐 **Instant Web Streaming & Offline PWA:** Play games directly in the browser. HTTP Range requests stream game files on demand so large games start playing in seconds. Installable as a Progressive Web App (PWA) with offline caching.
 * 🎵 **Built-In SoundFont MIDI & Audio:** Pure Rust real-time MIDI synthesis with SoundFont support, plus native Ogg Vorbis, WAV, and MP3 decoding without external audio servers.
+* 📦 **Reads Games As The Editor Packages Them:** Plays game folders, ZIP files and the editor's `.wolf` packages straight from memory. It only plays: it never writes a game's contents back out, and it does not support games that use the editor's Pro protection (see [LEGAL.md](LEGAL.md)).
 * 💾 **100% Save Interoperability:** Native round-trip compatibility with official `.sav` files. Existing saves from the original Windows `Game.exe` load seamlessly, and saves written by EASYWolf can be loaded back into the original engine.
 
 ---
@@ -55,6 +56,8 @@ Pre-built binaries are generated for each release on GitHub:
    ```
    *Alternatively, simply place the game's `Data` folder (or `Data.wolf`) in the same directory as `wolf-desktop` and launch it directly.*
 
+   A few games are packaged with a key their creator chose. Such a game plays when you give that key (in hexadecimal) with `--game-passphrase <hex>` or the `EASYWOLF_GAME_PASSPHRASE` environment variable. On Android, put it in `/sdcard/EasyWolf/game-passphrase.txt`; the web page asks for it. EASYWolf ships no keys.
+
 #### Default Controls
 * **Movement:** Arrow keys or `W` `A` `S` `D`
 * **Confirm / Action:** `Z`, `Enter`, or `Space`
@@ -65,7 +68,7 @@ Pre-built binaries are generated for each release on GitHub:
 ### Android
 
 1. Download and install `easywolf-<tag>-android.apk` on your device.
-2. Place your extracted WOLF RPG game folders in:
+2. Place your WOLF RPG game folders in:
    ```text
    /storage/emulated/0/EasyWolf/Games/<Game Title>/
    ```
@@ -95,7 +98,7 @@ Pre-built binaries are generated for each release on GitHub:
 
 ```text
 crates/
-├── wolf-parsers   # Stateless binary format parsers (.dat, .mps, .wolf, .sav)
+├── wolf-parsers   # Stateless binary format parsers (.dat, .mps, .sav, game packages)
 ├── wolf-core      # Platform-agnostic Event VM, game loop, math, collision
 ├── wolf-render    # Software rasterizer, font typography, shape drawing
 ├── wolf-host      # Platform abstraction traits (VFS, audio, input, windowing)
@@ -125,6 +128,9 @@ just check
 * **EASYWolf is an independent clean-room re-implementation** developed strictly for interoperability, portability, and preservation purposes.
 * EASYWolf is **NOT** affiliated with, endorsed by, or sponsored by SmokingWOLF or SilverSecond.
 * EASYWolf **ships no copyrighted game data, artwork, audio, or game binaries**. Users must supply their own legally acquired game files.
+* EASYWolf is a player: it reads a game in memory while it runs and has no tool that writes a game's contents out. Games that use the editor's Pro protection are not supported. Developers who do not want their game played with EASYWolf can say so; see [LEGAL.md](LEGAL.md).
+
+Contributions are welcome within the rules in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ---
 
