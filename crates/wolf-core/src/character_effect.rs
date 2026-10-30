@@ -1,15 +1,15 @@
 //! Character effects (command 290, target 1 "Character"): flash and shake
 //! on the hero or a map event, confirmed in Game.exe.
 //!
-//! The handler sends header bits 0..4 = 1 to: the
-//! character is `int_args[2]` resolved (`-2` the hero, `-1`
+//! The handler sends header bits 0..4 = 1 to the character effect: the
+//! character is `int_args[2]` resolved as command 201 does (`-2` the hero, `-1`
 //! the running map event, `n >= 0` map event `n`; nothing happens when it
 //! names none), and header bits 4..12 pick the effect through the jump
-//! table (index bytes): `0` flash, `1`
+//! table: `0` flash, `1`
 //! shake. Every argument is resolved as a reference.
 //!
 //! The character's step (the map update for map
-//! events, the hero's movement half (0, 1)` for the hero; both
+//! events, the hero's movement half for the hero; both
 //! before the main event) counts the flash down and moves the shake after
 //! the character's movement. The draw tints the character's
 //! sprite like the screen tone: a channel offset `o` draws at
@@ -76,7 +76,7 @@ pub enum CharacterEffect {
 /// their arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CharacterChange {
-    /// Type 7: pixel movement (int_args[4],
+    /// Type 7: pixel movement by `(int_args[4],
     /// int_args[5])`, see [`crate::Player::pixel_move`]. The Sample Game's
     /// CE 39 "■Switch Pixel Movement" moves the hero this way.
     PixelMove { x: i32, y: i32 },
@@ -97,7 +97,8 @@ pub enum CharacterChange {
     /// `0..=6`.
     MoveFrequency(u8),
     /// Not command 290: the party operations "Make Party Transparent" (0)
-    /// and "Make Party Opaque" (255) of command 270 set the hero's opacity.
+    /// and "Make Party Opaque" (255) of command 270
+    /// set the hero's opacity.
     Opacity(u8),
     /// Not command 290: the party operation "Warp All Followers to Leader"
     /// (4, 2) of command 270 puts the followers on the
@@ -117,7 +118,7 @@ pub enum CharacterChange {
     /// On the hero it is the party leader's sprite.
     Graphic(String),
     /// The types Game.exe takes and leaves out (4..=6, 17..=49, 51, 52 and
-    /// anything past 52 return, or reach a handler the engine
+    /// anything past 52 return at once, or reach a handler the engine
     /// does not model): the command is valid and changes nothing.
     NoOp,
 }
@@ -237,7 +238,7 @@ impl CharacterEffects {
         self.tick_blink();
     }
 
-    /// The blink's phase: one more frame into a cycle of `2 ×
+    /// The blink's phase (the character step): one more frame into a cycle of `2 ×
     /// interval` (Blink A) or `interval` (Blink B) frames.
     fn tick_blink(&mut self) {
         if self.blink_interval > 0 {
@@ -289,7 +290,8 @@ impl CharacterEffects {
     }
 
     /// The tint's red, green, blue offsets on the `0..=255` scale this
-    /// frame, or `None` when neither the flash nor the blink shows. The flash weighs `remaining × 1000 / total`
+    /// frame, or `None` when neither the flash nor the blink shows.
+    /// The flash weighs `remaining × 1000 / total`
     /// per mille and the blink `|phase - interval| × 1000 / interval` (A) or
     /// `(interval - phase) × 1000 / interval` (B); each channel is `trunc(
     /// trunc(c × blink / 1000) × 2.55 + trunc(trunc(f × flash / 1000) ×

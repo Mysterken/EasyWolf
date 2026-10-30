@@ -31,7 +31,7 @@ pub enum EntityGraphic<'a> {
 
 /// A character's shadow: the cell of `texture` at the
 /// character's own frame, cut into the character sheet's columns, drawn
-/// under it on the ground (Game.exe's).
+/// under it on the ground.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Shadow<'a> {
     /// The shadow sheet, a `SysDataBase` type 9 "Shadow Sprites" row.
@@ -367,9 +367,10 @@ pub fn draw_entity(
     }
 }
 
-/// Draws `entity`'s shadow, if it casts one (Game.exe): the shadow sheet's cell at the character's frame, cut into the
+/// Draws `entity`'s shadow, if it casts one: the shadow sheet's cell at the character's frame, cut into the
 /// character sheet's columns; half its width `hw` and its height `ch`,
-/// centered under the feet (the tile's bottom middle,: no jump arc, no height). A height `h` off the ground shrinks
+/// centered under the feet (the tile's bottom middle,
+/// no jump arc, no height). A height `h` off the ground shrinks
 /// it: `min(4 hw / 5, h / 4)` off each side, `min(ch, h / 8)` off the top
 /// and `min(hw / 2, h / 8)` off the bottom. Drawn with the character's
 /// opacity.

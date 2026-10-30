@@ -1,6 +1,7 @@
 //! The map's zoom (command 290, target 2, `wolf_core::screen::MapZoom`)
 //! applied to the map layer: Game.exe draws a screen point `p` of the map
-//! and its characters at `p + (p - center) × (zoom - 100) / 100`, so the map grows or shrinks around `center` while the
+//! and its characters at `p + (p - center) × (zoom - 100) / 100`,
+//! so the map grows or shrinks around `center` while the
 //! pictures and windows keep their size. The host applies this after the
 //! scene and before them.
 //!

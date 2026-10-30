@@ -4,7 +4,8 @@
 //! maps its own key events to [`EntryKey`].
 //!
 //! Game.exe hands the input to `DxLib` and only
-//! reads it back: the text each frame into system string 68, the end when the input finishes or, for a cancellable
+//! reads it back: the text each frame into system string 68,
+//! the end when the input finishes or, for a cancellable
 //! input, on the cancel key. The box, its
 //! keys and the cursor here are the host's own.
 

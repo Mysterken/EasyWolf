@@ -1,7 +1,7 @@
 // crates/wolf-host/examples/golden_compare.rs
 //! Gold-master comparison: replays a capture script headlessly and diffs the
 //! engine's frames against the goldens the native Windows `Game.exe` produced
-//! for the same script (`tools/golden_capture.py`).
+//! for the same script.
 //!
 //! ```text
 //! cargo run -p wolf-host --example golden_compare -- [--target sample|mf|v3|v300_utf8]...
@@ -94,7 +94,7 @@
 //! `--emit-plan` (with `--target <game>/<checkpoint>`, repeatable) prints, one line of JSON per checkpoint, the plan the
 //! native capture plays (`{"target", "checkpoint", "steps"}`): the same taps, hold and action as the replay's script, but
 //! with the title, the slot list and the map load awaited in the frames (`wait_settle`, `wait_transition`) instead of
-//! slept. `tools/golden_capture.py capture-saves --rust-plan` plays it, so the timing lives here and nowhere else.
+//! slept. The native capture plays it (`--rust-plan`), so the timing lives here and nowhere else.
 //!
 //! A script may declare `native_ups = 45.0`, the logic updates per wall second
 //! the native game ran at while the goldens were captured. Its `wait_ms` steps
@@ -822,7 +822,7 @@ struct Options {
     /// Ticks added on each side of a burst's window (`--tick-slack`).
     tick_slack: u32,
     /// Prints the tick plan of each target's script and exits (`--plan-only`), with the checkpoint
-    /// cost of `--captured-with` (default `hook`); `golden_capture.py ticks` must print the same.
+    /// cost of `--captured-with` (default `hook`); the native capture's tick plan must be the same.
     plan_only: bool,
     /// Prints the native capture plan of each `--target` checkpoint as a line of JSON and exits (`--emit-plan`).
     emit_plan: bool,
@@ -1384,7 +1384,7 @@ fn save_golden_script(save: &SaveGolden, scripts: &Path) -> Step<Script> {
     })
 }
 
-/// One step of the plan `tools/golden_capture.py` plays against the native Game.exe (`--emit-plan`).
+/// One step of the plan the native capture plays against Game.exe (`--emit-plan`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PlanStep {
     /// Waits until the scene is drawn and still: the title, the slot list. With `cycle` a scene that only pulses
@@ -1540,8 +1540,8 @@ fn save_golden_plan(save: &SaveGolden, scripts: &Path) -> Step<Vec<PlanStep>> {
     Ok(steps)
 }
 
-/// The plan of `save` as one line of JSON: `{"target", "checkpoint", "steps"}`, the file `golden_capture.py
-/// capture-saves --rust-plan` reads. `target` is the game's alias (`sample`, `v300_utf8`), else its folder.
+/// The plan of `save` as one line of JSON: `{"target", "checkpoint", "steps"}`, the file the native capture
+/// reads (`--rust-plan`). `target` is the game's alias (`sample`, `v300_utf8`), else its folder.
 fn save_golden_plan_json(save: &SaveGolden, scripts: &Path) -> Step<String> {
     let steps: Vec<String> = save_golden_plan(save, scripts)?
         .iter()
@@ -4068,7 +4068,7 @@ fn print_plans(options: &Options) -> ExitCode {
 }
 
 /// `--emit-plan`: the native capture plan of every `--target` that is a catalog checkpoint, one JSON line each
-/// (the single source of the plan `golden_capture.py capture-saves --rust-plan` plays).
+/// (the single source of the plan the native capture plays with `--rust-plan`).
 fn emit_plans(options: &Options) -> ExitCode {
     for alias in &options.targets {
         let plan = find_save_golden(Path::new(TARGETS_DIR), alias).and_then(|found| {

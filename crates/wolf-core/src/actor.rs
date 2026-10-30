@@ -10,7 +10,8 @@
 //! route, which runs instead of its page's route until it ends.
 //! Game.exe keeps the page's route and its position, runs the
 //! forced route from its first command, and at the end of a forced route
-//! that does not repeat puts the page's route back where it was. A forced route runs whatever the page's move type, and the
+//! that does not repeat puts the page's route back where it was.
+//! A forced route runs whatever the page's move type, and the
 //! hero takes them too ([`EventActor::hero`]).
 //!
 //! The route runner runs commands from the route's
@@ -24,7 +25,8 @@
 //! Each frame the map update moves the character
 //! (which also runs a forced route), then, unless a main event
 //! runs (command 230 lets them go on), moves it by its page's move type
-//! once its move frequency allows: the custom route, random moves or moves toward the hero. The frequency is a
+//! once its move frequency allows: the custom route, random moves
+//! or moves toward the hero. The frequency is a
 //! frame count: it counts up at rest, is 0 between tiles, and
 //! steps and turns reset it; the page moves once it is above
 //! `20 * frequency^2`.
@@ -71,7 +73,7 @@ pub enum RouteTarget {
     Hero,
     /// The map event with this ID.
     Event(u32),
-    /// A party follower, `0..=4` for the IDs `-3..=-7` (Game.exe).
+    /// A party follower, `0..=4` for the IDs `-3..=-7`.
     Follower(usize),
 }
 
@@ -196,7 +198,8 @@ const TOWARD_HERO_RANGE: i64 = 20;
 /// ([`crate::StepUnit::Half`]) steps move by it too.
 const DEFAULT_STEP_UNITS: i32 = 1;
 /// The divisor of the tile size that gives the pixels past its position from
-/// which route command 53 aims one position unit further on (`*, the project's tile size, divided by 4, signed; spec 17.4).
+/// which route command 53 aims one position unit further on
+/// (the project's tile size, divided by 4, signed; spec 17.4).
 const FRACTION_ROUNDS_UP_DIVISOR: i32 = 4;
 /// Added to a jump's distance in its duration.
 const JUMP_FRAMES_BASE: i32 = 15;
@@ -281,7 +284,7 @@ pub struct RouteContext<'a, C> {
 /// [`crate::EventRunner`] gives each character one bound to it, so this
 /// event's self variables are its own.
 pub trait RouteHost {
-    /// A raw random value (Game.exe's (0, 0)`).
+    /// A raw random value.
     fn random(&mut self) -> u32;
     /// The value of `raw`: itself below 1,000,000, else the variable it
     /// refers to.
@@ -296,10 +299,10 @@ pub trait RouteHost {
     }
     /// Writes `value` to the variable `raw` refers to.
     fn set_value(&mut self, raw: i32, value: i32);
-    /// Plays row `row` of the SE list ((2, row, …)`).
+    /// Plays row `row` of the SE list.
     fn play_sound(&mut self, row: i32);
     /// The file of row `row` of `SysDataBase` type 8, "Character Sprites"
-    /// (on, field 0); `None` without one.
+    /// (field 0); `None` without one.
     fn character_sprite(&self, row: i32) -> Option<String>;
 }
 
@@ -417,7 +420,7 @@ struct Erase {
     done: bool,
 }
 
-/// A step a route command tried (Game.exe's step functions..):
+/// A step a route command tried (Game.exe's step functions):
 /// where it leads and whether the map or a character refused it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StepAttempt {
@@ -527,7 +530,7 @@ impl EventActor {
         self.forced.is_some()
     }
 
-    /// Command 173 on this event (Game.exe): the
+    /// Command 173 on this event: the
     /// opacity drawn now is kept as the start, the countdown and the total
     /// become `frames` (negative frames count as 0), and the opacity
     /// becomes `opacity · frames / frames`: unchanged, or 0 at once for 0
@@ -766,7 +769,7 @@ impl EventActor {
         usize::from(self.pattern)
     }
 
-    /// Turns toward the hero at `hero` as Game.exe's does (route
+    /// Turns toward the hero at `hero` as Game.exe does (route
     /// command 26, and an event starting as the main event). The offset is
     /// the event's position less the hero's, in half tiles. None: no turn.
     /// Both axes off and neither more than three times the other: a
@@ -844,7 +847,7 @@ impl EventActor {
         }
     }
 
-    /// One frame of the event in the map update (Game.exe). First the body: a step or a jump under way
+    /// One frame of the event in the map update. First the body: a step or a jump under way
     /// moves on, the move frequency timer counts, a route wait counts down,
     /// and at rest on a tile a forced route runs (not on the frame its wait
     /// ran out). Then, when `autonomous` (no main event runs, or command
@@ -937,7 +940,7 @@ impl EventActor {
         self.run_forced(context, host);
     }
 
-    /// The movement part of: a jump counts down, a
+    /// The movement part of the character step: a jump counts down, a
     /// step moves on, and the move frequency timer counts up at
     /// rest and on the frame a step arrives and is
     /// 0 between tiles.
@@ -968,7 +971,8 @@ impl EventActor {
     }
 
     /// The walk cycle of a character that tried to step into an obstacle
-    /// last frame: a refused step never touches the accumulator, so the one update of the frame is all it
+    /// last frame: a refused step never touches the accumulator,
+    /// so the one update of the frame is all it
     /// gains, `1.0` per frame step with "Idle Animation" and `0.75`
     /// otherwise, and above the frequency's threshold the cycle takes its
     /// next step and the accumulator starts over.
@@ -985,7 +989,8 @@ impl EventActor {
         }
     }
 
-    /// The idle animation of a character at rest: with "Idle Animation" the accumulator gains
+    /// The idle animation of a character at rest:
+    /// with "Idle Animation" the accumulator gains
     /// `0.75` per frame, and above the animation frequency's threshold the
     /// cycle takes its next step and the accumulator starts over; without
     /// it, the cycle is back at the base pattern.
@@ -1023,7 +1028,7 @@ impl EventActor {
             return;
         };
         let flags = forced.route.flags;
-        //line 114: a route with no command is dropped at once,
+        // A route with no command is dropped at once,
         // "Repeat" or not.
         if forced.route.commands.is_empty() {
             return;
@@ -1068,7 +1073,8 @@ impl EventActor {
     }
 
     /// Move type "Random": `random % 6` below 4 takes a
-    /// random step (route command 16), 4 a step forward, 5 waits again (the timer back to 0). Steps that cannot
+    /// random step (route command 16), 4 a step forward,
+    /// 5 waits again (the timer back to 0). Steps that cannot
     /// be made do not turn the character, and the timer stays, so it tries
     /// again next frame.
     pub fn move_randomly<C: CollisionWorld>(
@@ -1129,7 +1135,8 @@ impl EventActor {
             .is_some_and(|direction| self.try_step(direction, false, context))
     }
 
-    /// A step toward the hero (route command 17 and "Toward Leader"), from the offset `(dx, dy)` of the event's position less
+    /// A step toward the hero (route command 17 and "Toward Leader"),
+    /// from the offset `(dx, dy)` of the event's position less
     /// the hero's, in half tiles; none when they are the same. With eight
     /// directions: straight along the one axis that is off, else the
     /// diagonal toward the hero. With four: along the longer axis (a tie
@@ -1548,8 +1555,9 @@ impl EventActor {
         }
     }
 
-    /// A jump by `units` position units (Game.exe's for route
-    /// command 21, whose steps are multiplied by [`Self::step_units`], and for 62, `2 * target - position`), landing on tile
+    /// A jump by `units` position units (Game.exe's jump for route
+    /// command 21, whose steps are multiplied by [`Self::step_units`], and
+    /// its jump to a position for 62, `2 * target - position`), landing on tile
     /// `landing`. A real jump turns toward its longer axis (vertical on
     /// ties) unless the direction is fixed, then lands only on a tile that
     /// takes it ([`CollisionWorld::can_land`]); otherwise it stays, turned.
@@ -1624,15 +1632,15 @@ impl EventActor {
         self.try_step(direction, true, context) || flags & ROUTE_SKIP != 0
     }
 
-    /// A step toward `direction` (Game.exe's step functions..
-    /// and..): with `turn_first` (their argument 1, the move
+    /// A step toward `direction` (Game.exe's step functions): with
+    /// `turn_first` (their argument 1, the move
     /// commands) the character turns before the test, so it turns even when
     /// the step cannot be made; without (random moves and steps forward) it
     /// turns only with the step. A step that starts resets the move
     /// frequency timer. A refused `turn_first` step still turns the
     /// character toward it and keeps its walk cycle going, so it walks in
     /// place against the obstacle; the cycle runs on in the frame's
-    /// animation update, once (leaves the accumulator alone, and
+    /// animation update, once (Game.exe leaves the accumulator alone, and
     /// the timer keeps counting). A refused step without `turn_first`
     /// changes nothing. True when it started.
     fn try_step<C: CollisionWorld>(
@@ -1784,7 +1792,8 @@ impl EventActor {
         })
     }
 
-    /// A diagonal step of the approach (spec 12.4) toward `direction`, made of `side` and
+    /// A diagonal step of the approach
+    /// (spec 12.4) toward `direction`, made of `side` and
     /// `vertical`: taken when the four cardinal steps around it are open;
     /// otherwise the character slides along one axis, the vertical one
     /// unless that was its last step. True when a step started.
@@ -2094,7 +2103,8 @@ mod tests {
         assert_eq!(actor.body.facing, Direction::Left, "next step began");
         run(&mut actor, &event, (8, 8), 8);
         assert_eq!(at(&actor), (1, 1));
-        // Arrived with the index at the end: that frame starts over, and the step right begins on the next.
+        // Arrived with the index at the end: that frame starts over,
+        // and the step right begins on the next.
         assert!(!actor.body.is_moving);
         run(&mut actor, &event, (8, 8), 1);
         assert_eq!(actor.body.target_x, 2);
@@ -2120,7 +2130,7 @@ mod tests {
 
     #[test]
     fn waits_count_frames() {
-        // "Wait 5" in a page's route: the original counts it down before the
+        // "Wait 5" in a page's route: the character step counts it down before the
         // runner looks, so the next command runs on the fifth frame after.
         let (event, mut actor) = walker(1, 1, vec![cmd(47, &[5]), cmd(3, &[])], 0);
         run(&mut actor, &event, (8, 8), 5);
@@ -2316,7 +2326,8 @@ mod tests {
     fn auto_move_walks_in_place_against_a_character_that_blocks_the_only_path() {
         // Row 4 is the only way to (7, 4). A character steps onto (5, 4)
         // after the plan is made: the re-plan at (4, 4) finds no detour, so
-        // the actor goes on along its own plan into the character: it stays put, turned toward it, its legs still
+        // the actor goes on along its own plan into the character:
+        // it stays put, turned toward it, its legs still
         // cycling; once the way is clear it walks on to the goal.
         let (m, t) = corridor();
         let tiles = MapCollision::new(&m, &t);
@@ -2427,7 +2438,7 @@ mod tests {
     #[test]
     fn auto_move_60_plans_over_the_tiles_when_a_character_holds_the_way_at_the_start() {
         // The first search of routes 59 and 60 ignores the characters
-        // (with argument 2 0), so the trip starts: the actor
+        // (the search with argument 2 0), so the trip starts: the actor
         // walks up to the character, faces it and walks in place, and goes
         // on once the way clears.
         let (m, t) = corridor();
@@ -2540,7 +2551,7 @@ mod tests {
 
     #[test]
     fn approach_event_aims_at_the_event_rounded_up_by_its_pixel_fraction() {
-        //mode 1: the event's half-tile position, plus one per
+        // Mode 1: the event's half-tile position, plus one per
         // axis from a fraction of a quarter tile (32 / 4 = 8 pixels here),
         // read for both axes.
         let goal = |fraction| {
@@ -2671,7 +2682,7 @@ mod tests {
 
     #[test]
     fn approach_event_ends_for_every_id_on_a_map_with_no_events() {
-        // The original tests the empty event table before it looks at the id
+        // Game.exe tests the empty event table before it looks at the id
         // (spec 17.4), so even the hero (-2) is no goal. The hero is in the
         // obstacle table all the same.
         let hero = event_entity(find_path::HERO, (0, 0), 8);
@@ -2999,7 +3010,7 @@ mod tests {
 
     #[test]
     fn a_next_only_route_ends_in_the_pass_that_installs_it() {
-        // The original runs the route runner before returning: a route of
+        // Game.exe runs the route runner before returning: a route of
         // Next commands without Repeat is consumed, and the flag cleared,
         // in the same call.
         let (m, t) = floor();

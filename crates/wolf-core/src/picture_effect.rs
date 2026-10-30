@@ -3,7 +3,8 @@
 //! drawing order.
 //!
 //! Confirmed in Game.exe: the setter (one call per picture in the
-//! ID range), the per-frame countdown, and the draw-time sums. Colors are kept as Game.exe keeps them, `0..=200` per
+//! ID range), the per-frame countdown and the draw-time sums.
+//! Colors are kept as Game.exe keeps them, `0..=200` per
 //! channel with 100 neutral (`clamp(p / 2 + 100)` from the command's
 //! `-200..=200`), and drawn as a signed offset of `(c - 100) * 2.55 * 2` on
 //! the `0..=255` channel scale. How the draw applies that offset to the
@@ -265,7 +266,8 @@ impl Blink {
     }
 }
 
-/// An auto scale as Game.exe keeps it (setter case 7 of, update).
+/// An auto scale as Game.exe keeps it (setter case 7 of
+/// update).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 struct AutoScale {
     /// Amplitudes in percent points.
@@ -322,7 +324,8 @@ pub struct ZoomLook {
     pub percent: i32,
 }
 
-/// A zoom as Game.exe keeps it (setter case 4 of, update, draw).
+/// A zoom as Game.exe keeps it (setter case 4 of
+/// update, draw).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Zoom {
     /// Where the zoom ends: centre and percent.
@@ -420,7 +423,8 @@ impl Zoom {
 /// The return leg of a round trip.
 const RETURN_LEG: i32 = -2;
 
-/// An auto pattern switch as Game.exe keeps it (setter cases 8..10, step).
+/// An auto pattern switch as Game.exe keeps it (setter
+/// cases 8..10).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct AutoPattern {
     first: i32,

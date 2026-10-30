@@ -2,8 +2,8 @@
 //! from a save by command 221 and written into one by command 222
 //!
 //! Game.exe names a save file from a slot and a path (`"%s%.2i.sav"`,
-//! [`save_file_name`]) and keeps its whole state in it (writes,
-//! The original reads). The engine keeps a [`SaveData`] snapshot instead, in
+//! [`save_file_name`]) and keeps its whole state in it. The engine
+//! keeps a [`SaveData`] snapshot instead, in
 //! its own format ([`SaveData::to_bytes`]), wrapped in Game.exe's v2
 //! container (20-byte header, 3-pass cipher, checksum). Game.exe's own saves
 //! Open as a [`NativeSave`]: the variable store behind the title and
@@ -22,7 +22,7 @@
 //!   Loading a file sets that state's variable 24 to 0, then
 //!   to 1 once the file reads; writing one (for
 //!   220 and 222) sets it to 1. So 221 reads 1 from any save
-//!   that loads and 0 from a missing one (as reads 0 for
+//!   that loads and 0 from a missing one (as Game.exe reads 0 for
 //!   anything that does not load), which is how the Sample Game's save
 //!   screen (CE 94 lines 259..263) shows "No Data". Reading a save does
 //!   not change the running game's variable 24; loading one (220) brings
@@ -532,7 +532,8 @@ const SAVE_SCOPE: EventScope = EventScope {
 };
 
 /// The save file Game.exe opens for `slot`: `path` itself for slot 0,
-/// `path` and the slot as two digits plus `.sav` above (`"%s%.2i.sav"`); `None` for a negative slot. Game.exe compares the names
+/// `path` and the slot as two digits plus `.sav` above (`"%s%.2i.sav"`);
+/// `None` for a negative slot. Game.exe compares the names
 /// in lower case.
 pub fn save_file_name(slot: i32, path: &str) -> Option<String> {
     match slot {
@@ -1466,7 +1467,7 @@ impl NativeSave {
 
     /// The pictures and the changeable database the tail of the state stream
     /// holds (stage D2): the read of [`Self::native_state`], the rest of the
-    /// hero block, the picture section, the list, the marker and
+    /// hero block, the picture section, the record list, the marker and
     /// the database. The read must reach the closing zero byte.
     pub fn native_tail(&self) -> Result<NativeTail, StateError> {
         let stream = self.native_stream()?;
@@ -1643,7 +1644,7 @@ impl NativePicture {
 const IDLE_FRAMES: i32 = -1;
 
 /// The tail of the state stream: the pictures and the changeable database
-/// (CDB). The list between them is passed over.
+/// (CDB). The record list between them is passed over.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeTail {
     pub pictures: Vec<NativePicture>,
@@ -3903,7 +3904,8 @@ mod state_tests {
 
     #[test]
     fn a_decoded_state_keeps_the_erased_flag_of_kind_0_events_only() {
-        // The original survives a load for a kind-0 character; a kind-1 event is set up again, which clears it.
+        // The original survives a load for a kind-0 character; a kind-1 event is set up again,
+        // which clears it.
         let mut state = state(12);
         let flagged = |id, kind| NativeCharacter {
             erased: true,

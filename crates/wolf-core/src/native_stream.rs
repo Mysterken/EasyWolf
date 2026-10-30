@@ -39,7 +39,7 @@ const CHARACTER_INT_MAPS: i32 = 4;
 /// How many followers follow the hero.
 const FRESH_FOLLOWERS: i32 = 5;
 
-/// The number a fresh stream's variable block starts with ('s
+/// The number a fresh stream's variable block starts with (the random draw's
 /// result in every save of a game at its first frame).
 const FRESH_TOKEN: i32 = 0x2eea_2b64;
 
@@ -155,7 +155,8 @@ pub enum HeaderKey {
     Name(RawText),
 }
 
-/// One entry of the two maps of vectors that open the stream (§A). Empty in every save we have, so the byte order is verified by
+/// One entry of the two maps of vectors that open the stream (§A).
+/// Empty in every save we have, so the byte order is verified by
 /// the code only.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeaderEntry {
@@ -490,7 +491,7 @@ pub enum SystemPart {
     Bgm(RawText),
 }
 
-/// How the reads a system variable out of the system block.
+/// How the getter reads a system variable out of the system block.
 #[derive(Debug, Clone, Copy)]
 enum SystemField {
     /// A `u8` read as a signed byte (`movsx`).
@@ -501,7 +502,8 @@ enum SystemField {
 }
 
 /// The system variables the system block holds: the variable, the run and
-/// the offset in it, and the width. The cases of the getter's switch give the object offset, the run of §D the place in the stream.
+/// the offset in it, and the width. The cases of the getter's switch table
+/// give the object offset, the run of §D the place in the stream.
 /// Variable 12 is a global, 13 is computed, and the rest are
 /// not in the stream.
 const SYSTEM_FIELDS: [(u32, &str, usize, SystemField); 18] = [
@@ -619,7 +621,7 @@ impl SystemBlock {
 /// The variable block (§E).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VariableBlock {
-    /// The per-save number (the result of).
+    /// The per-save number (a random draw).
     pub token: i32,
     /// Self variables of map events: map id, then event id, then the values of
     /// self variables 0, 1, 2, … (`u8` count each).
@@ -706,7 +708,7 @@ pub struct Picture {
     pub raw_7d_rest: Raw,
 }
 
-/// A record of the list: empty in every save we have.
+/// A record of the record list: empty in every save we have.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListEntry {
     pub name: RawText,
@@ -768,7 +770,7 @@ pub struct NativeStream {
     pub variables: VariableBlock,
     pub hero_block: HeroBlock,
     pub pictures: Vec<Picture>,
-    /// The list.
+    /// The record list.
     pub list: Vec<ListEntry>,
     /// One record per CDB type; the marker `0x6f` before and the zero byte
     /// after it are constants.
@@ -944,7 +946,7 @@ impl NativeStream {
     }
 
     /// The stream of the `0x7D` layout: seven records in a row,
-    /// without the header maps and the list of the later layouts.
+    /// without the header maps and the record list of the later layouts.
     ///
     /// 1. the map, its events inside it;
     /// 2. the system block;
@@ -1755,12 +1757,12 @@ impl<'a> StateReader<'a> {
         Ok(self.rest.len())
     }
 
-    /// The rest of the hero block, the pictures, the list, the
+    /// The rest of the hero block, the pictures, the record list, the
     /// marker, the changeable database and the closing zero.
     pub(crate) fn finish(&mut self, head: StreamHead) -> Result<NativeStream, StateError> {
         let raw_251_bc = self.raw("+0x251 +0xbc", 2)?;
         let raw_128 = self.capture("+0x128 vector", false, Self::skip_vec32)?;
-        // The `0x7D` party has no pair lists, and its stream no list.
+        // The `0x7D` party has no pair lists, and its stream no record list.
         let v200 = self.layout == StateLayout::Version200;
         let raw_188_194 = if v200 {
             self.raw("+0x188 +0x194 pairs", 0)?
@@ -2107,7 +2109,7 @@ impl<'a> StateReader<'a> {
         let direction = self.i16()?;
         //(`i16`),.
         let raw_4e_56_57 = self.raw(names::MF_W4A_50_51, 2 + 1 + 1)?;
-        // Move routes .
+        // Move routes.
         let route_7c = self.capture(names::ROUTE_7C, false, Self::move_route)?;
         let route_90 = self.capture(names::ROUTE_90, false, Self::move_route)?;
         //(`i16` each), then (`i16`, the
@@ -2228,7 +2230,7 @@ impl<'a> StateReader<'a> {
             }
             Ok(())
         });
-        walk!("0xea4cc4 string pairs", true, |r| {
+        walk!("string pairs", true, |r| {
             for _ in 0..r.count()? {
                 r.skip_text32()?;
                 r.skip_text32()?;
@@ -2312,7 +2314,7 @@ impl<'a> StateReader<'a> {
         })
     }
 
-    /// A picture record (Sample, the UTF-8 3.x game, v3 build).
+    /// A picture record, as each build writes it.
     fn picture(&mut self) -> Result<Picture, StateError> {
         let id = self.i32()?;
         let raw_310_311_300 = self.raw("+0x310 +0x311 +0x300", 2 + 2)?;
@@ -2501,7 +2503,7 @@ mod tests {
         };
         let values: std::collections::BTreeMap<u32, i32> =
             block.system_variables().into_iter().collect();
-        // The getter's switch: 10 is and 11 is, 15 and 16 are, 17..=19.
+        // The getter's switch table: 10 is and 11 is, 15 and 16 are, 17..=19.
         let want = [
             (0, 1),
             (1, 20),
@@ -2744,7 +2746,7 @@ mod tests {
         let ids: Vec<_> = stream.hero_block.followers.iter().map(|c| c.id).collect();
         assert_eq!(ids, [-3, -4, -5, -6, -7]);
         assert_eq!(stream.hero_block.raw_128.bytes.len(), 404);
-        // The layout has no list and no pair lists in the party.
+        // The layout has no record list and no pair lists in the party.
         assert!(stream.list.is_empty() && stream.hero_block.raw_188_194.bytes.is_empty());
         assert!(stream.pictures.is_empty() && stream.cdb.is_empty());
         assert_eq!(stream.trailer, [CONTAINER_TRAILER]);

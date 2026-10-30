@@ -1,5 +1,5 @@
 //! Which basic keys the game lets through: command 126 "Enable/Disable
-//! Input" (Game.exe).
+//! Input".
 //!
 //! Game.exe keeps two tables of the basic keys (confirm, cancel, sub and
 //! the four directions), all enabled at boot:

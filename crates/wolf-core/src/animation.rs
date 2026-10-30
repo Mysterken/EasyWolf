@@ -4,7 +4,7 @@
 use wolf_parsers::map::WolfEventPage;
 
 /// What a standing character with "Idle Animation" adds to its accumulator
-/// per frame step (Game.exe, the double at `ds:).
+/// per frame step (a double constant in Game.exe).
 pub(crate) const IDLE_ACCUMULATION: f64 = 0.75;
 
 /// What a moving character with "Walk Animation" adds to its accumulator
@@ -16,10 +16,11 @@ pub const WALK_ACCUMULATION: f64 = 0.75;
 pub const DEFAULT_STEP_ACCUMULATION: f64 = 1.0;
 
 /// The accumulator value a character must pass to take its next pattern,
-/// by animation frequency `0..=6` (the table at `ds:, compared).
+/// by animation frequency `0..=6` (a table in Game.exe).
 pub const ANIM_THRESHOLDS: [f64; 7] = [0.0, 6.0, 10.0, 16.0, 24.0, 60.0, 84.0];
 
-/// The sheet columns of a moving character's cycle from base pattern 1: neutral, right foot, neutral, left foot.
+/// The sheet columns of a moving character's cycle from base pattern 1:
+/// neutral, right foot, neutral, left foot.
 pub const WALK_CYCLE_SEQUENCE: [usize; 4] = [1, 2, 1, 0];
 
 /// Steps of the idle cycle: neutral, then pattern 2, neutral,

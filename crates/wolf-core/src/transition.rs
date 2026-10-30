@@ -3,13 +3,12 @@
 //! Screen)" and 162 "Execute Transition".
 //!
 //! Command 160 does not change the screen: it sets how later transitions
-//! (map transfers, "Prepare / Execute Transition") are drawn. Game.exe
-//! (then on the transition object):
+//! (map transfers, "Prepare / Execute Transition") are drawn. In Game.exe:
 //! - kind `-2` reloads the transition image already chosen and keeps the
 //!   frames and the wait flag;
 //! - other negative kinds draw no image (the editor shows "[Instant]");
 //! - kind `n >= 0` loads the image named by row `n` of `SysDataBase` type
-//!   11 "Transition Types" ((0xb, n, 0)`, field 0 "Filename
+//!   11 "Transition Types" (field 0 "Filename
 //!   (Monochrome)"; [`crate::EventWorld::transition_image_file`]).
 //!
 //! Commands 161 and 162 drive the transition object (see
@@ -20,11 +19,12 @@
 pub const KEEP_TRANSITION: i32 = -2;
 
 /// `SysDataBase` type "Transition Types", whose rows name the rule images
-/// of command 160 (reads it with `0xb`).
+/// of command 160.
 pub const TRANSITION_IMAGE_TYPE: i32 = 11;
 
 /// How later screen transitions are drawn. Before any command 160 they
-/// are the transition object's constructor settings (called): 20 frames, no image, no wait.
+/// are the transition object's constructor settings: 20 frames, no
+/// image, no wait.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Transition {
     /// The `SysDataBase` row of the transition image; `None` draws none.
@@ -68,18 +68,19 @@ const COUNTDOWN_FLOOR: i32 = -10;
 /// The screen transition under way (Game.exe's transition object).
 ///
 /// - 161: unless a transition is drawing, the
-///   screen freezes (= 1`) and the host keeps the frame it
-///   shows (copies the screen into); the scene is
+///   screen freezes and the host keeps the frame it
+///   shows (Game.exe copies the screen into a graph of its own); the scene is
 ///   not drawn while frozen. While a transition draws, the
 ///   command waits and runs again next frame.
 /// - 162: freezes first when not frozen; waits while a
-///   transition draws; else unfreezes and starts drawing: the countdown and the total take the frames of
+///   transition draws; else unfreezes and starts drawing: the countdown
+///   and the total take the frames of
 ///   command 160, with its image.
 /// - Each frame, after the windows, the countdown drops a
 ///   frame (not below -10) and the drawn count is one below
 ///   it. The draw lays the frozen frame over the scene at
 ///   alpha `drawn · 255 / total` while `drawn >= 0` and the total is
-///   positive; otherwise the transition ends (= 0`). So a
+///   positive; otherwise the transition ends. So a
 ///   162 of `n` frames draws `n - 1` blended frames and ends on the
 ///   `n`-th, counting its own.
 /// - While a transition draws and command 160 asked to wait,
@@ -87,9 +88,10 @@ const COUNTDOWN_FLOOR: i32 = -10;
 ///   walks nor checks the action key.
 /// - Command 130 with transition mode 1 or 2 copies
 ///   the screen and starts drawing as 162 does, unless a transition draws.
-///   Mode 2 also sets ("fade"): the run hides the scene
+///   Mode 2 also sets the transition's "fade" flag: the run hides the scene
 ///   (only the transition is drawn, over the cleared screen)
-///   and holds events and the hero like "(Wait)". When it ends, the flag clears, the cleared screen is copied and a
+///   and holds events and the hero like "(Wait)". When it ends,
+///   the flag clears, the cleared screen is copied and a
 ///   second run of the same length fades it out over the new map.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ScreenTransition {
@@ -189,7 +191,8 @@ impl ScreenTransition {
         self.is_running() && (settings.wait || self.map_transfer_wait)
     }
 
-    /// Whether the scene, pictures and windows are left undrawn this frame: command 130 mode 2's flag is set.
+    /// Whether the scene, pictures and windows are left undrawn this frame:
+    /// command 130 mode 2's flag is set.
     pub fn hides_scene(&self) -> bool {
         self.map_transfer_wait
     }
@@ -200,7 +203,8 @@ impl ScreenTransition {
         self.capture.take()
     }
 
-    /// One frame: the countdown, then the draw's end test, where command 130 mode 2 starts its second run.
+    /// One frame: the countdown, then the draw's end test,
+    /// where command 130 mode 2 starts its second run.
     pub fn tick(&mut self) {
         self.tick_by(1);
     }
@@ -321,7 +325,7 @@ mod tests {
     #[test]
     fn the_countdown_drops_by_the_frame_step() {
         // both the frames left and the frame drawn
-        // fall. 8 frames at a step of 2 are 4 ticks.
+        // fall by the frame step. 8 frames at a step of 2 are 4 ticks.
         let settings = Transition {
             image: None,
             frames: 8,

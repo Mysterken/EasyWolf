@@ -2,10 +2,11 @@
 //! the mixer that times them, and the platform trait that plays them. No
 //! audio I/O happens here.
 //!
-//! Command 140 (Game.exe) asks for music (BGM),
+//! Command 140 asks for music (BGM),
 //! background sounds (BGS, one track per channel) and sound effects (SE).
 //! The [`AudioMixer`] carries them out on an [`AudioEngine`] frame by frame
-//! as Game.exe's sound object does (its frame update): music fades in and out over `fade + 1` frames, sound effects
+//! as Game.exe's sound object does in its frame update:
+//! music fades in and out over `fade + 1` frames, sound effects
 //! wait their delay, and stops reach a channel.
 
 use std::cell::RefCell;
@@ -335,7 +336,7 @@ enum Cue {
 ///   is linear (provisional: the volume step's operands are not
 ///   all confirmed). BGS channels (`int_args[8]`) are independent; a stop on
 ///   channel -1 stops them all.
-/// - Sound effects (queue ): each
+/// - Sound effects (queue): each
 ///   frame plays those whose delay is 0, then counts the others down, so a
 ///   delay of `n` plays `n` frames after the frame asked. A stop with a
 ///   delay waits in the same queue; without one it stops at once.
@@ -544,7 +545,7 @@ pub fn map_music(databases: &Databases, map_id: u32) -> Option<MapMusic> {
         DbCell::Str(_) => return None,
     };
     let (file, volume, pitch) = if number == BGM_FROM_FILENAME {
-        // The map load passes 100 % / 100 % to.
+        // The map load passes 100 % / 100 % to the file string's split.
         let DbCell::Str(spec) = system_cell(databases, MAP_SETTINGS_TYPE, row, 5)? else {
             return None;
         };
@@ -569,14 +570,16 @@ pub fn map_music(databases: &Databases, map_id: u32) -> Option<MapMusic> {
 
 /// System variable 95 once new music starts at `volume` %: a volume of 0
 /// reads 100, whatever settings byte 39 says (Game.exe stores
-/// the BGM row's volume field, 0 → 100, for MIDI and for other files; a file by name plays from a row it
+/// the BGM row's volume field, 0 → 100, for every file;
+/// a file by name plays from a row it
 /// registers).
 pub fn bgm_volume_percent(volume: i32) -> i32 {
     if volume == 0 { 100 } else { volume }
 }
 
 /// System variable 96 once new music starts at `pitch` %: 0 or less reads
-/// 100 (for audio files). MIDI takes only 0 to 100, keeping a negative pitch, which is not modelled.
+/// 100 for audio files. MIDI takes only 0 to 100,
+/// keeping a negative pitch, which is not modelled.
 pub fn bgm_pitch_percent(pitch: i32) -> i32 {
     if pitch <= 0 { 100 } else { pitch }
 }
@@ -621,12 +624,14 @@ pub struct AudioSpec {
     pub loop_start: Option<i32>,
 }
 
-/// A sound file string as Game.exe's splits it, for
-/// command 140's files and the map BGM filename field: `"file\r\nvolume\r\npitch\r\nloop start"`.
+/// A sound file string as Game.exe splits it, for
+/// command 140's files and the map BGM filename field:
+/// `"file\r\nvolume\r\npitch\r\nloop start"`.
 ///
 /// Every `\r` is removed, then the string splits at `\n`: line 0 is the
 /// file, unchanged (not trimmed); lines 1, 2 and 3, when present, replace
-/// the volume, the pitch and the loop start with their `atoi` value (CRT: a word that is no number reads 0); the last line runs to
+/// the volume, the pitch and the loop start with their `atoi` value (CRT
+/// a word that is no number reads 0); the last line runs to
 /// the string's end. `None` when Game.exe registers no file and returns
 /// -1 (which command 140 plays as row -1, a stop): an empty string, or a
 /// file name of 0 or 1 characters before the first `\n`. Not modelled:
@@ -652,12 +657,15 @@ pub fn parse_audio_spec(spec: &str) -> Option<AudioSpec> {
     })
 }
 
-/// The sound effect a message's `\se[text]` plays (Game.exe's code `0x2a`), at 100 % volume and pitch unless `text`
+/// The sound effect a message's `\se[text]` plays (Game.exe's code `0x2a`),
+/// at 100 % volume and pitch unless `text`
 /// opens with a `<VOL=v,FREQ=f>` tag; `None` when it plays nothing.
 ///
-/// The tag is read when `text` starts with `<`, holds `VOL=` or `FREQ=`, is at least 5 bytes and holds a `>`: each of
-/// `VOL=` and `FREQ=` found gives the `atoi` of what follows it (CRT), and the file is what follows the first `>`. The file then
-/// goes through like command 140's ([`parse_audio_spec`]): an
+/// The tag is read when `text` starts with `<`, holds `VOL=` or `FREQ=`,
+/// is at least 5 bytes and holds a `>`: each of
+/// `VOL=` and `FREQ=` found gives the `atoi` of what follows it,
+/// and the file is what follows the first `>`. The file then
+/// is split like command 140's ([`parse_audio_spec`]): an
 /// empty file plays nothing. Not modelled: the error box for a missing file.
 pub fn message_sound(text: &str) -> Option<SoundEffect> {
     let mut volume = FULL_PERCENT;

@@ -219,8 +219,10 @@ pub struct Picture {
     /// Command 290 effects: offset and tint drawn over the look.
     pub effects: PictureEffects,
     /// Drawing order (command 290 type 28):
-    /// pictures draw by ascending `(z_order, id)` (the comparator), so a higher value draws above. 0 for a new picture (an
-    /// erase removes the picture; Game.exe's instant erase clears it); a show over a shown picture and a move keep it (neither
+    /// pictures draw by ascending `(z_order, id)` (the comparator),
+    /// so a higher value draws above. 0 for a new picture (an
+    /// erase removes the picture; Game.exe's instant erase clears it);
+    /// a show over a shown picture and a move keep it (neither
     /// writes).
     pub z_order: i32,
     motion: Option<Motion>,
@@ -252,8 +254,9 @@ impl Picture {
     }
 
     /// Only file pictures take a free transform: Game.exe's text and
-    /// window shows never test header bit 26 (the show type switch sends them past), and a free-transform move
-    /// on them is a plain move (calls).
+    /// window shows never test header bit 26 (the show type switch
+    /// sends them past it), and a free-transform move
+    /// on them is a plain move.
     fn takes_free_transform(&self) -> bool {
         matches!(self.source, PictureSource::File(_))
     }
@@ -265,7 +268,7 @@ impl Picture {
     /// top-left is the position less `(w/2, h/2)` (center), `(0, h)`
     /// (bottom-left), `(w, 0)` (top-right, and the centered-top and
     /// centered-bottom anchors, which take this branch too) or `(w, h)`
-    /// (bottom-right); at resolution multiplier 1 () the far
+    /// (bottom-right); at resolution multiplier 1 the far
     /// edges get half a pixel more; each edge is truncated toward zero.
     ///
     /// Provisional: a picture caught mid-move starts from its current
@@ -298,7 +301,7 @@ impl Picture {
         [(left, top), (right, top), (left, bottom), (right, bottom)]
     }
 
-    /// Ends a free transform for a show without one (Game.exe):
+    /// Ends a free transform for a show without one:
     /// the position, current and target, becomes the middle of the current
     /// corners (their sum times 0.25, truncated).
     fn end_free_transform(&mut self) {
@@ -318,7 +321,7 @@ impl Picture {
         }
     }
 
-    /// Command 124 fields 13..=20 (Game.exe): one
+    /// Command 124 fields 13..=20: one
     /// corner coordinate, `dest + (start - dest) * remaining / duration`
     /// in floating point then truncated (the draw truncates first, so the
     /// two can differ by one mid-move), or -1 without a free transform.
@@ -415,7 +418,8 @@ pub struct PictureChange {
 impl PictureChange {
     /// This change with its position converted between screen and map
     /// coordinates, for a picture whose linked state is `was_linked` and a
-    /// camera at `(cx, cy)` (the setter and the move function; `L` is the link bit, `R` the relative flag):
+    /// camera at `(cx, cy)` (the setter and the move function
+    /// `L` is the link bit, `R` the relative flag):
     ///
     /// - `L`: the position gives screen coordinates and is stored plus the
     ///   camera, unless it is an offset (`R`) of a picture that is already
@@ -442,7 +446,8 @@ impl PictureChange {
     }
 
     /// `look` with this change's values; the position stays when
-    /// `positions` is false (a free transform: Game.exe's setters leave alone).
+    /// `positions` is false (a free transform: Game.exe's setters
+    /// leave alone).
     fn apply_to(&self, look: &PictureLook, positions: bool) -> PictureLook {
         let position = |current: i32, value: Keep<i32>| match (value, self.relative) {
             _ if !positions => current,
@@ -761,7 +766,8 @@ impl Pictures {
 
     /// Advances one tick: delayed commands whose time came run (sized by
     /// `metrics`), then every motion steps, and finished erases are removed.
-    /// Delays, moves and effects count down by `frame_step`, Game.exe's .
+    /// Delays, moves and effects count down by `frame_step`, Game.exe's
+    /// frame step.
     pub fn tick_measured_by(&mut self, metrics: Option<&dyn PictureMetrics>, frame_step: u32) {
         let step = frame_step.max(1);
         let mut due = Vec::new();
@@ -785,7 +791,7 @@ impl Pictures {
 /// Applies a move's settings: anchor, blend and pattern at once, the look
 /// over the duration.
 ///
-/// Free transform (Game.exe): the corners start from the current
+/// Free transform: the corners start from the current
 /// ones, or from the picture's box ([`Picture::box_corners`]) when it was
 /// not free-transformed; relative corners are added to the current ones.
 /// A move without corners keeps a free transform, its corners going on to
@@ -921,8 +927,8 @@ pub mod picture_field {
 }
 
 /// What field `field` of command 124 reads from `picture` (`None`: no
-/// picture under the ID), confirmed in Game.exe (looks the picture
-/// up, the original reads the field):
+/// picture under the ID), confirmed in Game.exe (the handler looks the picture
+/// up, the picture object reads the field):
 ///
 /// - no picture: `0` for "Picture in Use?", `-1` for every other field;
 /// - X, Y, opacity, angle, scales: the current (interpolated) values; X
@@ -937,12 +943,12 @@ pub mod picture_field {
 /// - "Picture in Use?": 1;
 /// - 13..=20, the free transform corners ([`Picture::corner_field`]): -1
 ///   when the picture has none (clear);
-/// - "String Display Done?": -1 for file and window pictures (set only by the string picture, is clear);
+/// - "String Display Done?": -1 for file and window pictures (set only by the string picture show, is clear);
 /// - 22, the Z-order ([`Picture::z_order`]).
 ///
 /// `None` (not answered) for mouse hover (a hit test at the mouse
 /// position), a string picture's "String Display Done?" (its
-/// letters shown so far against its length,; gradual display is
+/// letters shown so far against its length; gradual display is
 /// not modelled), field 21 and fields after 22, and for
 /// sizes the host cannot measure (no [`PictureMetrics`], or an image that
 /// does not load).

@@ -51,7 +51,7 @@ pub const TICKS_PER_AUTOTILE_FRAME: u32 = 16;
 /// Ticks the message window's continue marker stays shown, then hidden.
 pub const TICKS_PER_INDICATOR_BLINK: u64 = 30;
 /// System variable 22 "Choice Cursor Blend Mode (0: Normal / 1: Add)"
-/// (stores it clamped to `0..=3`; the choice
+/// (Game.exe stores it clamped to `0..=3`; the choice
 /// window adds the cursor when it is not 0).
 pub const SYSTEM_CURSOR_BLEND: u32 = 22;
 /// System variable 21 "Text Shadow?": text is drawn with a one-pixel drop
@@ -2116,7 +2116,8 @@ impl EngineHost {
                 (zoom.center(), zoom.percent()),
             );
         }
-        // Game.exe draws the pictures on its presentation surface: their text is rasterized at its size there.
+        // Game.exe draws the pictures on its presentation surface:
+        // their text is rasterized at its size there.
         // Not `upscale_scene`: `layer` borrows the pictures.
         if self.ui_scale > 1 {
             self.framebuffer

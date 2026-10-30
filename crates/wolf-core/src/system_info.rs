@@ -8,7 +8,7 @@
 //!
 //! | Variable | Name | Game.exe source |
 //! |---|---|---|
-//! | 111 | Window Active? (1: Yes) | |
+//! | 111 | Window Active? (1: Yes) | window state |
 //! | 112 | Test Play? (1: Yes) | global |
 //! | 114 | Adjusted Version (x100) | `Game.dat` word 15, as `i16` |
 //! | 115 | Game.exe Version (x100) | `VS_FIXEDFILEINFO`: major * 100 + minor / 10 |
@@ -95,14 +95,15 @@ const SETTING_MOVEMENT_UNIT: usize = 8;
 /// `byte == 1`.
 const SETTING_DEFAULT_HITBOX: usize = 9;
 /// `Game.dat` settings byte holding "Character Sprite Direction" (8:
-/// "8-Directional";, read by the character constructor).
+/// "8-Directional", read by the character constructor).
 const SETTING_SPRITE_DIRECTIONS: usize = 1;
-/// `Game.dat` settings byte holding "Character Movement Direction" (4 or 8;, read by random moves and faces).
+/// `Game.dat` settings byte holding "Character Movement Direction" (4 or 8;
+/// read by random moves and faces).
 const SETTING_MOVE_DIRECTIONS: usize = 2;
-/// Game.dat settings byte 39, read through by command 140: when
+/// Game.dat settings byte 39, read by command 140: when
 /// 1, a sound's volume of 0 plays at 100 %.
 const SETTING_ZERO_VOLUME_IS_FULL: usize = 39;
-/// Game.dat settings byte 5, read through by the character
+/// Game.dat settings byte 5, read by the character
 /// graphics: when 1, characters cast shadows
 const SETTING_SHADOWS: usize = 5;
 /// `Game.dat` settings byte holding "Choice Separation" (sys 159): the gap
@@ -118,8 +119,8 @@ const SETTING_LINE_SPACING: usize = 11;
 /// executables. The v2 game's is 0x15 bytes and v2.24's 0x16.
 const LINE_SPACING_SETTINGS_LEN: usize = 0x26;
 /// The length of the settings vector that has byte 35, the one the window
-/// defaults and the choice window's placement
-/// read through. The v2 game's vector (0x15 bytes) and
+/// defaults and the choice window's placement read. The v2 game's
+/// vector (0x15 bytes) and
 /// v2.24's (0x16) lack it.
 const WINDOW_BRANCH_SETTINGS_LEN: usize = 36;
 /// `Game.dat` settings byte 14: the font mode (read by the font
@@ -141,7 +142,8 @@ pub const SYSTEM_CHOICE_SEPARATION: u32 = 159;
 /// Choice separation before `Game.dat` is read: the initialiser's
 /// byte 12.
 const DEFAULT_CHOICE_SEPARATION: i32 = 6;
-/// Line spacing before `Game.dat` is read: the initialiser's byte 11. The file's vector overrides it, a vector shorter than 13
+/// Line spacing before `Game.dat` is read: the initialiser's byte 11.
+/// The file's vector overrides it, a vector shorter than 13
 /// bytes keeps it.
 pub const DEFAULT_LINE_SPACING_UNITS: i32 = 6;
 /// Game.dat settings byte 14: the default font types of text, whether they
@@ -318,7 +320,7 @@ pub const SYSTEM_CONTINUE_ICON_Y: u32 = 6;
 /// System variable 14 "Show Choice Window? (1: ON)".
 pub const SYSTEM_SHOW_CHOICE_WINDOW: u32 = 14;
 /// System variable 8 "Base Font Size": the size message and choice windows
-/// start their text at (pushes).
+/// start their text at.
 pub const SYSTEM_BASE_FONT_SIZE: u32 = 8;
 /// System variables 15 / 16 "Direction Key Repeat First / Next Wait
 /// (frames)" (setters
@@ -329,14 +331,17 @@ pub const SYSTEM_KEY_REPEAT_NEXT: u32 = 16;
 pub const DEFAULT_KEY_REPEAT_FIRST: i32 = 16;
 pub const DEFAULT_KEY_REPEAT_NEXT: i32 = 5;
 /// System variable 7 "Initial Choice": the row the next choice window's
-/// cursor opens on, taken and reset to 0 each time one opens (
+/// cursor opens on, taken and reset to 0 each time one opens.
 pub const SYSTEM_INITIAL_CHOICE: u32 = 7;
 /// System variables 17 / 18 / 19 "Choice Confirm / Cursor / Cancel SE
-/// (`SysDB` 3)" (setters, stored as given): the rows of the
+/// (`SysDB` 3)" (setters
+/// stored as given): the rows of the
 /// sound effect list the choice window plays; a
 /// negative row plays nothing.
 pub const SYSTEM_CHOICE_CONFIRM_SE: u32 = 17;
-/// System variable 20 "Choice Cursor Position (0, 1, 2.. N/A: -1)": the open choice window's cursor row, written every frame and -1 when no window is open (boot default).
+/// System variable 20 "Choice Cursor Position (0, 1, 2.. N/A: -1)":
+/// the open choice window's cursor row, written every frame
+/// and -1 when no window is open (boot default).
 pub const SYSTEM_CHOICE_CURSOR: u32 = 20;
 /// System variable 20 without a choice window.
 pub const NO_CHOICE_CURSOR: i32 = -1;
@@ -345,11 +350,11 @@ pub const SYSTEM_CHOICE_CANCEL_SE: u32 = 19;
 /// System variables 17..=19 before any event sets them.
 pub const DEFAULT_CHOICE_SE: i32 = -1;
 /// The adjusted version from which the choice window reads command 126's
-/// "Key Input" table (`0x16b`,  ). Below it every
+/// "Key Input" table (`0x16b`). Below it every
 /// key moves and answers the window.
 pub const CHOICE_KEY_INPUT_VERSION: i32 = 363;
 /// System variables 59 / 60 "Repeat Confirm / Cancel Key? (1:ON)"
-/// (setters, 0 at boot), read by command 123's waits (
+/// (0 at boot), read by command 123's waits.
 pub const SYSTEM_REPEAT_CONFIRM: u32 = 59;
 pub const SYSTEM_REPEAT_CANCEL: u32 = 60;
 /// 9 "Message Speed (X chars/s)": what the message window's typewriter
@@ -357,11 +362,13 @@ pub const SYSTEM_REPEAT_CANCEL: u32 = 60;
 pub const SYSTEM_MESSAGE_SPEED: u32 = 9;
 /// System variable 9's value before any event sets it.
 pub const DEFAULT_MESSAGE_SPEED: i32 = 120;
-/// System variable 23 "Ruby Font Size" (negatives stored as 0): the rubies' size before any `\fR`, taken as a
+/// System variable 23 "Ruby Font Size" (setter,
+/// negatives stored as 0): the rubies' size before any `\fR`, taken as a
 /// message window or text opens. Game.exe writes it only through the setter, so
 /// it is 0 until an event sets it.
 pub const SYSTEM_RUBY_FONT_SIZE: u32 = 23;
-/// System variables 26 / 27 "Choice Window X / Y Margin" (setters from version 2.30). The
+/// System variables 26 / 27 "Choice Window X / Y Margin" (setters from
+/// version 2.30). The
 /// brief's "Sys 25 / Sys 26" are one off: 25 is "Current Save".
 pub const SYSTEM_CHOICE_MARGIN_X: u32 = 26;
 pub const SYSTEM_CHOICE_MARGIN_Y: u32 = 27;
@@ -415,11 +422,12 @@ pub struct SystemInfo {
     /// The choice window is the one of data below version 2.30: sized from the
     /// tile size, no margins (not a system variable). The gate is the
     /// `Game.dat` footer byte `0xC2` (2.0x data) or an adjusted version below
-    /// 2.30, which is the word Game.exe compares (`*).
+    /// 2.30, which is the word Game.exe compares.
     pub legacy_choice_window: bool,
     /// The target runs the confirmed executable's legacy window branch (what
-    /// its runtime settings cell 35 selects, read through by the
-    /// window defaults and the choice window's placement): the defaults from the tile size, not the screen
+    /// its runtime settings cell 35 selects, read by the
+    /// window defaults and the choice window's placement):
+    /// the defaults from the tile size, not the screen
     /// size, and the line spacing scaled by the tile. No `Game.dat` byte
     /// gives it (the UTF-8 3.x game's byte 35 is 1 and the cell 0); the executable's own initial
     /// value is the screen branch. Set by the host from the
@@ -449,7 +457,8 @@ pub struct SystemInfo {
 }
 
 /// The frame step of a game running `fps` frames a second (Game.dat
-/// settings byte 4, `*), as Game.exe computes it once at boot: `60 / fps`, the byte read as an `i8` and taken as 1
+/// settings byte 4), as Game.exe computes it once at boot:
+/// `60 / fps`, the byte read as an `i8` and taken as 1
 /// below 1. The Sample Game's 60 gives 1, 30 gives 2, 15 gives 4.
 ///
 /// Above 60 Game.exe's step is 0, which stops its waits and divides by
@@ -462,8 +471,10 @@ pub fn frame_step(fps: u8) -> u32 {
 }
 
 impl Default for SystemInfo {
-    /// Game.exe's values before `Game.dat` is read: adjusted version 10000, 640 x 480, tile size 32,
-    /// multiplier 1, settings bytes 8 and 9 zero. A running game's window is active, and it is not a
+    /// Game.exe's values before `Game.dat` is read:
+    /// adjusted version 10000, 640 x 480, tile size 32,
+    /// multiplier 1, settings bytes 8 and 9 zero.
+    /// A running game's window is active, and it is not a
     /// test play.
     fn default() -> Self {
         Self {
@@ -493,7 +504,7 @@ impl Default for SystemInfo {
             native_save_magic: None,
             // The settings initialiser's value.
             font_mode: FontMode::Smooth,
-            //'s value in the image's `.data`.
+            // Game.exe's frame step as its image's `.data` holds it.
             frame_step: 1,
         }
     }
@@ -560,7 +571,8 @@ impl SystemInfo {
 
     /// The values `game` gives, defaults where it is too short.
     ///
-    /// The multiplier stays 1: Game.exe sets 2 behind opaque predicates whose condition is not confirmed.
+    /// The multiplier stays 1: Game.exe sets 2 behind opaque predicates
+    /// whose condition is not confirmed.
     pub fn from_game_dat(game: &WolfGameDat) -> Self {
         let defaults = Self::default();
         let word = |index: usize, default: i32| {
@@ -647,8 +659,10 @@ impl SystemInfo {
     }
 
     /// The values Game.exe starts the window system variables with: its
-    /// system variable object's constructor (1..=4;, 9;, 14), then once `Game.dat` is read, from the screen (physical size, then divided by the
-    /// multiplier) or the tile size (3.733 reads it, see
+    /// system variable object's constructor (1..=4;
+    /// 9; 14), then the window defaults once `Game.dat` is read,
+    /// from the screen (physical size, then divided by the
+    /// multiplier) or the tile size (see
     /// [`Self::tile_size`]):
     ///
     /// | Variable | Screen branch | Tile branch ([`Self::windows_use_tile_branch`]) |
@@ -691,7 +705,7 @@ impl SystemInfo {
             i64::from(NO_CHOICE_MARGIN)
         };
         // by the screen width as drawn, before the
-        // multiplier (`idiv`).
+        // multiplier.
         let base_font_size = match self.screen_width {
             800.. => 28,
             640..=799 => 22,
@@ -1144,7 +1158,7 @@ mod tests {
     #[test]
     fn apply_sets_the_tile_size_mode_and_the_master_volumes() {
         // The v2 game v2.02: system variable 84 reads 0 for 16
-        // pixel tiles, 1 for 32 and 2 otherwise; the original starts the
+        // pixel tiles, 1 for 32 and 2 otherwise; its setup starts the
         // master volumes 100..=102 (BGM, BGS, SE) at 100.
         let applied = |tile_size: i32| {
             let info = SystemInfo {
@@ -1166,7 +1180,7 @@ mod tests {
 
     #[test]
     fn font_thickness_defaults_to_5() {
-        // .
+        //
         let info = SystemInfo::default();
         assert!(info.window_defaults().contains(&(SYSTEM_FONT_THICKNESS, 5)));
         let mut vars = VariableStore::new();
@@ -1176,7 +1190,7 @@ mod tests {
 
     #[test]
     fn the_choice_center_is_170_in_the_legacy_branch_whatever_settings_byte_35_says() {
-        // loads 0xAA
+        // The legacy branch loads 0xAA
         // (170) for any other value; only 1 centers at height / 5. The cell
         // is the target's flag, not the file's byte: the UTF-8 3.x game's byte is 1 and
         // its cell 0.

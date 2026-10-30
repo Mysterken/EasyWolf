@@ -9,7 +9,7 @@
 //! The flash (command 151 with bit 24) is a box over the whole screen in
 //! the flash's color, alpha-blended (`DxLib` blend mode 1) at
 //! the flash's alpha, drawn after the pictures and before the message
-//! windows (Game.exe). Provisional: `DxLib`'s blend rounding,
+//! windows. Provisional: `DxLib`'s blend rounding,
 //! here `(src × a + dst × (255 − a)) / 255`, truncated.
 
 use crate::color::Color;

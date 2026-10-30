@@ -128,7 +128,7 @@ const STRING_LOAD_DECRYPT: i32 = 0xe00;
 const STRING_FOLDER_ERROR: &str = "<<ERROR>>";
 /// What a decrypting load answers for a file it cannot open.
 const STRING_NO_FILE: &str = "<NoFile>";
-/// The special command `<<NAME>>` of the source (→).
+/// The special command `<<NAME>>` of the source.
 const STRING_SPECIAL: i32 = 0x40200;
 /// Command 122 source 3: keyboard input.
 const STRING_SOURCE_KEYBOARD: i32 = 3;
@@ -177,9 +177,9 @@ const WRITE_SAVE_COMMAND_COST: u64 = 10;
 /// as the next main event.
 pub const OPCODE_RESERVE_EVENT: u32 = 211;
 /// Command 230, "Non-Running Events Movement ON": map events go on moving by
-/// their move type while a main event runs (Game.exe sets).
+/// their move type while a main event runs (Game.exe sets a flag).
 pub const OPCODE_EVENTS_MOVE_ON: u32 = 230;
-/// Command 231, "Non-Running Events Movement OFF" (clears it).
+/// Command 231, "Non-Running Events Movement OFF" (Game.exe clears it).
 pub const OPCODE_EVENTS_MOVE_OFF: u32 = 231;
 /// Command 210 / 211 targets below this are map event IDs.
 const COMMON_EVENT_BASE: i32 = 500_000;
@@ -209,10 +209,11 @@ pub const OPCODE_EFFECT: u32 = 290;
 /// Command 126: enable or disable basic keys (see
 /// [`KeyPermissions::apply`]).
 pub const OPCODE_KEY_PERMISSIONS: u32 = 126;
-/// Command 125: allow or forbid moving the hero by clicking (Game.exe, handler; see [`EventWorld::click_move`]).
+/// Command 125: allow or forbid moving the hero by clicking (Game.exe
+/// handler; see [`EventWorld::click_move`]).
 pub const OPCODE_CLICK_MOVE: u32 = 125;
 /// Command 241: change the tileset of the map shown to the one `int_args[0]`
-/// names (Game.exe ).
+/// names (Game.exe, handler).
 pub const OPCODE_CHANGE_TILESET: u32 = 241;
 /// Command 280: shake the screen (see [`screen_shake_command`]).
 pub const OPCODE_SCREEN_SHAKE: u32 = 280;
@@ -224,13 +225,14 @@ pub const OPCODE_LOOP: u32 = 170;
 /// Command 171: break the innermost loop.
 pub const OPCODE_LOOP_BREAK: u32 = 171;
 /// Command 176: go to the loop start ("Go to Loop Start"): ends this pass
-/// of the innermost loop as its `498` would (Game.exe).
+/// of the innermost loop as its `498` would.
 pub const OPCODE_LOOP_CONTINUE: u32 = 176;
 /// Command 172: abort the running event (a common event returns to its caller).
 pub const OPCODE_ABORT: u32 = 172;
 /// Game End: quits the game.
 pub const OPCODE_END_GAME: u32 = 175;
-/// Command 173: erase a map event, at once or fading out (Game.exe; see [`erase_command`]).
+/// Command 173: erase a map event, at once or fading out (Game.exe
+/// see [`erase_command`]).
 pub const OPCODE_ERASE_EVENT: u32 = 173;
 /// Command 179: loop `int_args[0]` times.
 pub const OPCODE_LOOP_COUNT: u32 = 179;
@@ -273,8 +275,7 @@ pub const OPCODE_BLANK: u32 = 0;
 pub const OPCODE_BRANCH_END: u32 = 499;
 /// Transfer target meaning the hero (the player).
 pub const TRANSFER_TARGET_HERO: i32 = -1;
-/// Transfer target reading the place from `SysDataBase` type 7
-/// (`0xffffd8ef`).
+/// Transfer target reading the place from `SysDataBase` type 7.
 pub(crate) const TRANSFER_TARGET_POSITION_LIST: i32 = -10001;
 /// Transfer target `-2`: the running map event.
 const TRANSFER_TARGET_THIS_EVENT: i32 = -2;
@@ -430,7 +431,7 @@ pub struct EventWorld {
     /// The characters running a forced route, updated by the
     /// [`crate::EventRunner`] each tick; events waiting for a route read it.
     pub routes_running: Vec<RouteTarget>,
-    /// The common event command 211 reserved (Game.exe's, -1
+    /// The common event command 211 reserved (Game.exe, -1
     /// for none): the [`crate::EventRunner`] starts it as the next main
     /// event, before any marked map event.
     pub reserved_common_event: Option<u32>,
@@ -541,7 +542,7 @@ pub struct EraseRequest {
 pub const SYSTEM_STRING_PLAYING_BGM: u32 = 33;
 /// System string 68, "Current Keyboard Input Text": the text of the
 /// keyboard input box (command 122 source 3) while the event waits on it,
-/// copied each frame (→; the system string
+/// copied each frame (the system string
 /// switch reads it there, case 68).
 pub const SYSTEM_STRING_KEYBOARD_INPUT: u32 = 68;
 
@@ -558,10 +559,12 @@ impl EventWorld {
     /// Starts map `map_id`'s music as Game.exe's map load does: records it as playing and sets system variables 95 / 96
     /// ([`record_bgm_levels`]), then 95 once more to the volume the map
     /// gives: a file's volume line (100 without one), or the
-    /// list row's volume, 0 reading 100 only under settings byte 39. Returns the track for the host's mixer;
+    /// list row's volume, 0 reading 100 only under settings byte 39.
+    /// Returns the track for the host's mixer;
     /// `None` (and nothing changed) when the map names no music.
     ///
-    /// Not modelled: a map whose number stops the music (-1) leaves 95, the last volume played.
+    /// Not modelled: a map whose number stops the music (-1) leaves 95 at
+    /// the last volume played.
     pub fn start_map_bgm(&mut self, map_id: u32) -> Option<BgmTrack> {
         let music = map_music(&self.databases, map_id)?;
         let levels = (music.volume, music.pitch);
@@ -582,7 +585,7 @@ impl EventWorld {
 
     /// The file of transition image `row`: `SysDataBase` type 11
     /// "Transition Types", field 0 "Filename (Monochrome)", as command 160
-    /// loads it ((0xb, row, 0)` on). `None`
+    /// loads it. `None`
     /// for a missing row or an empty name.
     pub fn transition_image_file(&self, row: i32) -> Option<String> {
         let address = DbAddress {
@@ -605,7 +608,8 @@ impl EventWorld {
 /// name; call it before recording the music as playing. Game.exe
 ///
 /// - the list row already playing changes neither;
-/// - the file already playing is changed in place : 95 and 96 take the levels as given;
+/// - the file already playing is changed in place:
+///   95 and 96 take the levels as given;
 /// - other music: [`bgm_volume_percent`] and [`bgm_pitch_percent`] of the
 ///   levels.
 ///
@@ -737,12 +741,13 @@ pub enum InterpreterSignal {
         /// keeps the facing.
         direction: Option<u8>,
     },
-    /// Command 175 ended the game: the event's list is cleared and the host quits (sets the termination flag).
+    /// Command 175 ended the game: the event's list is cleared
+    /// and the host quits (Game.exe sets its termination flag).
     ExitGame,
     /// Command 174 sent the game back to the title screen: the
     /// event's list is cleared and the host resets the game to its boot
-    /// state (clears the running flag; the main
-    /// loop then restarts).
+    /// state (Game.exe clears its running flag, and the main loop then
+    /// restarts).
     ReturnToTitle,
     /// The event ran to its end.
     Completed,
@@ -899,8 +904,7 @@ impl<'a> ChoiceWindow<'a> {
 
     /// The sound system variable `n` names: a row of the sound effect list
     /// when 0 or more (`test edi, edi; js`) whose file is not
-    /// empty, played centered on channel -1
-    /// ((2, row, 0, 0, -1, 0)`).
+    /// empty, played centered on channel -1.
     fn sound(&self, n: u32) -> Option<SoundEffect> {
         let row = self.variables.system_var(n);
         if row < 0 {
@@ -1102,7 +1106,8 @@ impl Scope<'_> {
 
     /// [`Self::text_lines`] as the message window shows
     /// it.
-    /// The window's typewriter takes system variable 9 as it opens, its rubies system variable 23.
+    /// The window's typewriter takes system variable 9 as it opens,
+    /// its rubies system variable 23.
     fn message(&self, raw: &str, encoding: WolfEncoding, frame_step: u32) -> ShownMessage {
         let typewriter = Typewriter {
             speed: self.vars.system_var(SYSTEM_MESSAGE_SPEED),
@@ -1273,7 +1278,8 @@ impl EventInterpreter {
     }
 
     /// Answers the open message or choice prompt with `input`, as Game.exe's
-    /// windows do in their own update after the hero's (the choice window, the message window), without running
+    /// windows do in their own update after the hero's (the choice window
+    /// and the message window), without running
     /// any command: the event goes on at its next [`Self::resume`]. True if
     /// the prompt was answered.
     ///
@@ -1476,7 +1482,7 @@ impl EventInterpreter {
         }
 
         for run in 0..MAX_COMMANDS_PER_RESUME {
-            // The checks run again before each command (loops
+            // The checks run again before each command (Game.exe loops
             // back to them): a 201 or 202 wait, a 162 with "(Wait)" or a
             // 180 holds the event as soon as it is set.
             let holds = Holds {
@@ -1601,7 +1607,7 @@ impl EventInterpreter {
                     let decoded = KeyInput::decode(&command.int_args, |raw| scope.get_int(raw));
                     *mouse_polled |= decoded.as_ref().is_some_and(KeyInput::reads_mouse);
                     match decoded {
-                        // The original sets the wait and returns 1; the next
+                        // Game.exe sets the wait and returns 1; the next
                         // check reads the keys at once and
                         // ends the turn, answered or not.
                         Some(key) if key.wait => {
@@ -1721,7 +1727,7 @@ impl EventInterpreter {
                             return None;
                         }
                         // The handler returns 1, and a hero transfer sets the
-                        // one-frame wait , which the
+                        // one-frame wait, which the
                         // next check spends: the turn ends here, and the event
                         // goes on next frame on the new map. A map event's
                         // move (no wait) is left to the host,
@@ -1795,13 +1801,13 @@ impl EventInterpreter {
                         } else {
                             screen_tone.change(percent, frames);
                         }
-                        // The original returns 1 on every path: the event
+                        // Game.exe returns 1 on every path: the event
                         // goes on in the same frame.
                         true
                     }
                     None => false,
                 },
-                // The original returns 1: the event goes on.
+                // Game.exe returns 1: the event goes on.
                 OPCODE_PARTY => apply_party_command(command, &scope, party, character_changes),
                 OPCODE_PREPARE_TRANSITION | OPCODE_EXECUTE_TRANSITION => {
                     let started = if command.command_type == OPCODE_PREPARE_TRANSITION {
@@ -1810,7 +1816,7 @@ impl EventInterpreter {
                         screen_transition.execute(transition)
                     };
                     if !started {
-                        // A transition is drawing: the original returns 0,
+                        // A transition is drawing: Game.exe returns 0,
                         // and the command runs again next frame.
                         frame.pc = at;
                         return None;
@@ -1822,7 +1828,7 @@ impl EventInterpreter {
                 }
                 OPCODE_TRANSITION => match transition_command(command, &scope) {
                     Some((kind, frames, wait)) => {
-                        // The original stores the settings and returns 1.
+                        // Game.exe stores the settings and returns 1.
                         transition.set(kind, frames, wait);
                         true
                     }
@@ -1840,14 +1846,14 @@ impl EventInterpreter {
                                 common_event: frame.common_event,
                             });
                         }
-                        // The original returns 1: the event goes on, held at
+                        // Game.exe returns 1: the event goes on, held at
                         // the next command's check by a wait.
                         true
                     }
                     _ => false,
                 },
                 OPCODE_WAIT_ROUTES => {
-                    // The original sets the flag and returns 1; the next
+                    // Game.exe sets the flag and returns 1; the next
                     // command's check holds the event while a
                     // route runs.
                     event.all_routes_wait = true;
@@ -1862,20 +1868,21 @@ impl EventInterpreter {
                             EventTarget::CommonEvent(id) => *reserved_common_event = Some(id),
                             EventTarget::None => {}
                         }
-                        // The original returns 1 on every path.
+                        // Game.exe returns 1 on every path.
                         true
                     }
                     None => false,
                 },
                 OPCODE_EVENTS_MOVE_ON | OPCODE_EVENTS_MOVE_OFF => {
-                    //return 1: the event goes on.
+                    // Game.exe returns 1: the event goes on.
                     *events_move_during_main = command.command_type == OPCODE_EVENTS_MOVE_ON;
                     true
                 }
-                // The original returns 1 through, and the caller steps on in the same frame.
+                // Game.exe returns 1, and the caller
+                // steps on in the same frame.
                 OPCODE_READ_SAVE => read_save_command(command, &mut scope, saves),
                 OPCODE_WRITE_SAVE => {
-                    // The original returns 1: the event goes on.
+                    // Game.exe returns 1: the event goes on.
                     if write_save_command(command, &scope, saves) {
                         self.executed = self.executed.saturating_add(WRITE_SAVE_COMMAND_COST);
                         true
@@ -1915,7 +1922,7 @@ impl EventInterpreter {
                             bank_capacities: databases.bank_capacities(),
                         };
                         saves.save(slot, &path, &data);
-                        // The original returns 1 on every path.
+                        // Game.exe returns 1 on every path.
                         true
                     }
                     [SAVE_MODE_LOAD, _, ..] if self.parallel => {
@@ -1958,7 +1965,7 @@ impl EventInterpreter {
                         audio_requests.push(AudioRequest::Bgm(music));
                         // the screen freezes and a
                         // transition (162) starts; the main event's list is
-                        // cleared (= 0`).
+                        // cleared.
                         screen_transition.prepare();
                         screen_transition.execute(transition);
                         self.running = None;
@@ -1971,7 +1978,7 @@ impl EventInterpreter {
                         .int_args
                         .first()
                         .map_or(0, |&raw| scope.get_int(raw));
-                    // The original sets the count and returns 1; the next
+                    // Game.exe sets the count and returns 1; the next
                     // command's check counts it down.
                     if let Ok(ticks) = u32::try_from(ticks) {
                         event.wait = ticks;
@@ -2011,7 +2018,7 @@ impl EventInterpreter {
                     applied.is_some()
                 }
                 OPCODE_FORCE_CLOSE_MESSAGE => {
-                    // The original closes the one message window, whoever
+                    // Game.exe closes the one message window, whoever
                     // opened it: this event's is dropped here, the main
                     // event's by the runner.
                     event.message = None;
@@ -2029,18 +2036,20 @@ impl EventInterpreter {
                     return Some(InterpreterSignal::ReturnToTitle);
                 }
                 OPCODE_STOP_NON_PIC | OPCODE_RESUME_NON_PIC | OPCODE_DEPRECATED_240 => {
-                    //only flip the flag, which nothing in the core reads.
+                    // Game.exe only flips the flag
+                    // which nothing in the core reads.
                     true
                 }
                 OPCODE_END_GAME => {
-                    // the list is cleared as an end marker does, then the termination flag is set.
+                    // the list is cleared as an end marker does,
+                    // then the termination flag is set.
                     self.running = None;
                     return Some(InterpreterSignal::ExitGame);
                 }
                 OPCODE_ERASE_EVENT => match erase_command(command, &scope) {
                     Some(EraseTarget::Other(request)) => {
                         erase_requests.extend(request);
-                        // The original moves past the command; the turn ends.
+                        // Game.exe moves past the command; the turn ends.
                         return None;
                     }
                     Some(EraseTarget::This(request)) => {
@@ -2133,7 +2142,8 @@ enum EventTarget {
     None,
 }
 
-/// The target of command 211 or 210, already resolved as a reference, in the running interpreter whose top frame runs
+/// The target of command 211 or 210, already resolved as a reference,
+/// in the running interpreter whose top frame runs
 /// `common_event`, with `count` common events:
 /// - below 500,000: a map event ID (negative IDs name none);
 /// - 500,000 up to 600,000: common event `target % 500000`;
@@ -2143,7 +2153,7 @@ enum EventTarget {
 ///
 /// The common event is not checked against the list here: 211 checks none
 /// at all (the runner starts it only if it exists), 210 shows an error and
-/// calls nothing when it is not below `count` (→).
+/// calls nothing when it is not below `count`.
 fn event_target(target: i32, common_event: Option<u32>, count: usize) -> EventTarget {
     if target < COMMON_EVENT_BASE {
         return u32::try_from(target).map_or(EventTarget::None, EventTarget::MapEvent);
@@ -2278,7 +2288,8 @@ impl Call {
 const OVERWRITE_ARGS: usize = 6;
 
 /// Command 242: the rectangle to overwrite, or
-/// `None` when the layer is not 1..=3 or the rectangle is empty, where Game.exe passes the command over.
+/// `None` when the layer is not 1..=3 or the rectangle is empty,
+/// where Game.exe passes the command over.
 ///
 /// A chip given as a number (below 1,000,000) is an editor chip number,
 /// converted to a slot by [`literal_chip_slot`]; one given as
@@ -2389,7 +2400,8 @@ fn call_frame(
     let numbers = usize::try_from(header & 0x0F).unwrap_or(0);
     let strings = usize::try_from((header >> 4) & 0x0F).unwrap_or(0);
     let values = args.get(2..).unwrap_or(&[]);
-    // `Game.exe` reads literal `j` as `str_args.at(j + 1)` in both 210 and 300: slot 0 is the called event's
+    // `Game.exe` reads literal `j` as `str_args.at(j + 1)` in both 210
+    // and 300: slot 0 is the called event's
     // name, empty in 210. Hand-built commands without that slot
     // start at 0.
     let literal_offset = usize::from(command.str_args.len() > strings);
@@ -2404,7 +2416,8 @@ fn call_frame(
     for j in 0..strings.min(MAX_STRING_ARGS) {
         let literal = header & (1 << (12 + j)) != 0;
         let text = if literal {
-            // The original runs a literal through the value-code expander in the caller's scope, so "\\cself[9]?" reaches the
+            // Game.exe runs a literal through the value-code expander
+            // in the caller's scope, so "\\cself[9]?" reaches the
             // callee as "Skills?". Formatting codes stay for the
             // callee to show.
             command
@@ -2449,7 +2462,7 @@ fn find_label(jump: &EventCommand, commands: &[EventCommand], scope: &Scope<'_>)
 }
 
 /// A 213 at `at` jumping to `target` (the command after its label), as
-/// The original does: the loop stack pops one loop for each loop
+/// Game.exe does: the loop stack pops one loop for each loop
 /// around the jump but not the label (innermost first), then pushes each
 /// loop around the label but not the jump (outermost first). Game.exe
 /// matches loops by their place in the list, not by what ran: a loop
@@ -2615,17 +2628,19 @@ fn choice_prompt(command: &EventCommand, at: usize, scope: &mut Scope<'_>) -> Op
 /// in turn:
 ///
 /// 1. up or down, as the 4-dir code with key repeat reads it
-///    ([`WaitCodes::four`], = 8 / 2), moves the cursor,
-///    wrapping (the empty choices are not options: Game.exe skips them), and plays system variable 18's sound, even
+///    ([`WaitCodes::four`] = 8 / 2), moves the cursor,
+///    wrapping (the empty choices are not options: Game.exe skips them),
+///    and plays system variable 18's sound, even
 ///    when the cursor stays on a single choice;
 /// 2. confirm pressed picks the cursor's branch and plays
 ///    17's;
-/// 3. cancel pressed, when the prompt has a cancel
-///    (≠ -1), picks the cancel's branch over a confirm of the
+/// 3. cancel pressed, when the prompt has a cancel,
+///    picks the cancel's branch over a confirm of the
 ///    same frame and plays 19's.
 ///
 /// `sounds` gets the system variables of the sounds played, in order.
-/// The window's opening fade, which holds the keys until it ends, is not modelled.
+/// The window's opening fade, which holds the keys until it ends,
+/// is not modelled.
 fn answer_choice(
     prompt: &mut ChoicePrompt,
     input: ControlInput,
@@ -2758,11 +2773,13 @@ const STRING_REGEX_MATCH: i32 = 6;
 
 /// Command 112's operator 6: whether all of `text` matches
 /// `pattern`. Game.exe widens both strings, builds a
-/// `std::wregex` from the pattern with the default (ECMAScript) syntax and calls `std::regex_match` (→:
-/// `_Matcher::_Match` with `_Full` set), so a pattern found inside the text
+/// `std::wregex` from the pattern with the default (ECMAScript) syntax
+/// and calls `std::regex_match`
+/// (`_Matcher::_Match` with `_Full` set), so a pattern found inside the text
 /// is not enough: `"W.*"` holds for `"Wolf"`, `"ol"` does not.
 ///
-/// An invalid pattern throws `std::regex_error`; the handler's catch block shows the error text and goes on with the next condition,
+/// An invalid pattern throws `std::regex_error`; the handler's catch block
+/// shows the error text and goes on with the next condition,
 /// this one not holding. Patterns are read by the `regex` crate, which
 /// rejects what it lacks (backreferences, lookaround): those conditions do
 /// not hold either. Classes such as `\d` and `\w` follow Unicode here; what
@@ -2804,7 +2821,7 @@ fn jump_to_case(commands: &[EventCommand], opener: usize, target: Option<CaseTar
     commands.len()
 }
 
-/// The π Game.exe's angle functions use (the double, less
+/// The π Game.exe's angle functions use (a stored double, less
 /// precise than [`std::f64::consts::PI`]).
 // The shorter value is the point: it changes truncated results.
 #[allow(clippy::approx_constant)]
@@ -2853,7 +2870,7 @@ fn assign(op: i32, current: i32, value: i32) -> Option<i32> {
     }
 }
 
-/// Command 121 low-byte flags (Game.exe).
+/// Command 121 low-byte flags.
 mod variable_flags {
     /// Limit the result to ±999,999.
     pub const CLAMP: i32 = 0x01;
@@ -3131,14 +3148,15 @@ struct StringSources<'a> {
     this_event: Option<u32>,
 }
 
-/// Command 122, `[dest, flags, ..]` (Game.exe). The low nibble of `flags` picks the source (jump table):
+/// Command 122, `[dest, flags, ..]`. The low nibble of `flags` picks the source:
 ///
 /// - `0`: the literal `str_args[0]` (empty without one), its value codes
 ///   expanded first: Sample Game "Cook" sets a choice text,
 ///   CE 179 adds "\n\cself[8] ..." to the enemy name;
 /// - `1`: the string variable `int_args[2]`, as it is: CE 182
 ///   copies `C[5]` into `C[9]`, CE 70 / 186 cut the first line of `C[7]`;
-/// - `2`: the same, or, when `int_args[2]` is a number variable, the string variable its value names.
+/// - `2`: the same, or, when `int_args[2]` is a number variable,
+///   the string variable its value names.
 ///
 /// `flags & 0x40F00` is the operation ([`string_result`]); `0x10` makes
 /// the destination the variable `dest`'s value names. The result is
@@ -3428,7 +3446,8 @@ fn string_result(
     }
 }
 
-/// `text` with every `part` replaced by `with`, as Game.exe's "Replace" does it: find from the start, replace, find again from just
+/// `text` with every `part` replaced by `with`, as Game.exe's "Replace"
+/// does it: find from the start, replace, find again from just
 /// past the text put in. An empty `part` leaves `text` as it is.
 fn replace_all(mut text: String, part: &str, with: &str) -> String {
     if part.is_empty() {
@@ -3565,10 +3584,12 @@ fn apply_database_operation(command: &EventCommand, scope: &mut Scope<'_>) -> bo
 /// Command 250's data or field index meaning "all" in a write.
 const DB_RESET: i32 = -2;
 
-/// A command 250 write whose data or field is `-2` (Game.exe →): a reset to the field defaults, whatever the value,
+/// A command 250 write whose data or field is `-2`:
+/// a reset to the field defaults, whatever the value,
 /// operator and field. Data `-2` resets the whole type
 /// ([`Databases::reset_variable_type`]), else field `-2` resets the row
-/// ([`Databases::reset_variable_row`]). Both act on the variable database, at the type index resolved in the database the flags
+/// ([`Databases::reset_variable_row`]). Both act on the variable database,
+/// at the type index resolved in the database the flags
 /// name. Sample Game CE 82 line 4 `[16, -2, 47, ..]` "empties the shop's
 /// goods"; CE 144 line 11 `[10, C0, -2, ..]` clears a battle slot before
 /// filling it.
@@ -3800,7 +3821,7 @@ fn screen_tone_command(command: &EventCommand, scope: &Scope<'_>) -> Option<(boo
 ///
 /// Skipped (false): removing (`0`) and the other member operations (`2`,
 /// `3`), the other party operations, positions outside 1..=6.
-/// Command 160 (Game.exe): `[kind, options]` or `[kind,
+/// Command 160: `[kind, options]` or `[kind,
 /// options, frames]`. `kind` is read as written; the frames are the low 16
 /// bits of `options`, or the third argument resolved; bit 16 of `options`
 /// is "(Wait)". Returns `(kind, frames, wait)`.
@@ -3813,7 +3834,8 @@ fn transition_command(command: &EventCommand, scope: &Scope<'_>) -> Option<(i32,
     Some((kind, frames, options & TRANSITION_WAIT != 0))
 }
 
-/// The character command 201's resolved first argument names (Game.exe): `-2` the hero, `-1` the map event running (none when a
+/// The character command 201's resolved first argument names:
+/// `-2` the hero, `-1` the map event running (none when a
 /// triggered common event runs), `n >= 0` map event `n`. `-3..=-7` name
 /// followers 0..=4; lower values name nothing.
 fn route_target(id: i32, running: EventScope) -> Option<RouteTarget> {
@@ -3837,7 +3859,7 @@ enum EraseTarget {
     NoEvent,
 }
 
-/// Command 173 "Erase Event" (Game.exe): `[target,
+/// Command 173 "Erase Event": `[target,
 /// frames]`. A literal target of -1 or below is the running event; any other target is resolved as a
 /// reference and names a map event of the current map. `frames` is
 /// resolved too, a negative count reading as 0.
@@ -3869,14 +3891,14 @@ fn erase_command(command: &EventCommand, scope: &Scope<'_>) -> Option<EraseTarge
     Some(EraseTarget::Other(request))
 }
 
-/// Command 221 (Game.exe): `[dest, file, var, flags]`. `file`
+/// Command 221: `[dest, file, var, flags]`. `file`
 /// naming a string is the save file's name (slot 0); otherwise its value is
 /// the slot of `Save/SaveData<nn>.sav`. `var` is the variable read, or with
 /// flags bit 0 the variable holding it. A string `dest` takes a string
 /// variable, any other a number ([`Saves`]: a missing file reads as 0 or
 /// `""`; system variable 24 reads 1 from a save that loads). The
 /// read leaves the running game's own variable 24 alone: Game.exe reads
-/// into its per-file save cache ((slot, 0, 0)`). Not modelled:
+/// into its per-file save cache. Not modelled:
 /// Game.exe's refusal of files outside the game folder (an
 /// error message and no store).
 fn read_save_command(command: &EventCommand, scope: &mut Scope<'_>, saves: &Saves) -> bool {
@@ -3906,11 +3928,11 @@ fn save_target(scope: &Scope<'_>, file: i32) -> (i32, String) {
     }
 }
 
-/// Command 222 (Game.exe): `[value, file, var, flags]`,
+/// Command 222: `[value, file, var, flags]`,
 /// as 221 with the value written instead of read: a string `value` writes
 /// its text into string variable `var`, any other its number
 /// ([`Saves::set_int`]: only into a save that exists, never a self
-/// variable). Not modelled, as for 221: 's refusal of files
+/// variable). Not modelled, as for 221: Game.exe's refusal of files
 /// outside the game folder.
 fn write_save_command(command: &EventCommand, scope: &Scope<'_>, saves: &Saves) -> bool {
     let [value, file, var, ..] = command.int_args[..] else {
@@ -4084,7 +4106,7 @@ fn apply_party_command(
             };
             sprite().is_some_and(|file| party.insert(scope.get_int(position), &file))
         }
-        // Replace the sprite at a position (..`0x0046632`).
+        // Replace the sprite at a position.
         (2, _) => {
             let Some(&position) = args.get(1) else {
                 return false;
@@ -4164,7 +4186,7 @@ const COLOR_SAME: i32 = 1;
 const COLORS_GIVEN: i32 = 2;
 
 /// Command 290 on pictures, resolved in `scope`: `None` for the forms not
-/// decoded. Confirmed in Game.exe (per-picture setter).
+/// decoded. Confirmed in Game.exe (handler, per-picture setter).
 ///
 /// `[header, duration, first ID, last ID, p1, p2, p3, delay]`, the delay
 /// optional; every value resolves
@@ -4182,7 +4204,8 @@ const COLORS_GIVEN: i32 = 2;
 ///   back over `2 * duration` frames, resting `p3` frames each cycle; counts
 ///   one per frame, not by the frame step. The marker of CE 40: `[112, 10,
 ///   1600090, 1600090, 12, 12, 2]`;
-/// - `8` auto switch pattern (One), `9` (Loop) and `10` (Round Trip): from pattern `p1` to `p2`, one step every
+/// - `8` auto switch pattern (One), `9` (Loop) and `10` (Round Trip):
+///   from pattern `p1` to `p2`, one step every
 ///   `duration` frames (`p3` unused). The UTF-8 3.x game map 151 event 0: `[128, 2,
 ///   -1510, -1510, 1, 4, 0]`, `[144, 5, -1520, -1520, 1, 4, 0]`;
 /// - `15` and `16` do nothing, `11..=14` and
@@ -4277,9 +4300,11 @@ fn effect_command(
 /// Header bits 0..4 of command 290: the screen and all pictures.
 const EFFECT_TARGET_SCREEN_ALL: i32 = 3;
 
-/// Command 290 on the screen and all pictures (target 3): `None` for other targets, else whether the
+/// Command 290 on the screen and all pictures (handler, target 3):
+/// `None` for other targets, else whether the
 /// command resets every picture's effects. Type 0 does, clearing the effect
-/// flags of the whole picture table and the screen shaders; the other types are passed over, understood.
+/// flags of the whole picture table and the screen shaders;
+/// the other types are passed over, understood.
 fn screen_effect_command(command: &EventCommand) -> Option<bool> {
     let header = *command.int_args.first()?;
     (header & 0x0F == EFFECT_TARGET_SCREEN_ALL).then_some((header >> 4) & 0xFF == 0)
@@ -4299,7 +4324,8 @@ const EFFECT_TYPE_MASK: i32 = 0xFF0;
 /// nothing for other types, which are reported here. `[header, frames, _,
 /// _, x, y, percent]`, each resolved as a reference: `(x, y)`
 /// the screen point the zoom is centered on, `percent` the zoom (100 actual
-/// size; below 1 taken as 1), `frames` the duration, passed to (x, y, percent, frames)` on the map object.
+/// size; below 1 taken as 1), `frames` the duration, passed to
+/// the map object's zoom as `(x, y, percent, frames)`.
 /// Sample Game `TitleMap` event 0: `[2, 10, 0, 0, 160, 120, 200]`, then
 /// `[2, 10, 0, 0, 160, 120, 100]`.
 fn map_zoom_command(command: &EventCommand, scope: &Scope<'_>) -> Option<[i32; 4]> {
@@ -4332,7 +4358,8 @@ enum CharacterCommand {
 /// nothing does (an ID naming no character, a follower, which the engine
 /// does not simulate, or a facing out of range); `None` for other targets
 /// and the types not decoded. Confirmed in Game.exe (see
-/// [`crate::character_effect`]):, reached from the handler when header bits 0..4 are `1`.
+/// [`crate::character_effect`]): reached from the handler when header bits
+/// 0..4 are `1`.
 ///
 /// `[header, frames, character, _, p1, p2, p3]`; the character as command
 /// 201's ([`route_target`]). Header bits 4..12:
@@ -4350,9 +4377,10 @@ enum CharacterCommand {
 ///   "■Switch Pixel Movement": `[113, 0, -2, 0, C17, C18, 0]` (pixel
 ///   movement), `[129, 0, -3, 0, 1, 0, 0]` (walking pose on a follower),
 ///   `[193, 0, -2, 0, 1, 0, 0]` (fixed direction);
-/// - `50` the character sheet, `str_args[0]` with its value codes expanded. a Wolf game map 8 event 8: `[801, 0, -2, 0, 0, 0, 0]`;
+/// - `50` the character sheet, `str_args[0]` with its value codes expanded.
+///   a Wolf game map 8 event 8: `[801, 0, -2, 0, 0, 0, 0]`;
 /// - every other type is accepted and changes nothing: 4..=6, 17..=49,
-///   51, 52 (not modelled) and past 52 (`cmp $0x34; ja).
+///   51, 52 (not modelled) and past 52.
 fn character_effect_command(
     command: &EventCommand,
     scope: &Scope<'_>,
@@ -4448,7 +4476,8 @@ const SHAKE_HORIZONTAL: i32 = 1;
 const SHAKE_STOP: i32 = 2;
 
 /// Command 280 "Shake Screen", resolved in `scope`: `None` for modes 3 and
-/// up, which Game.exe does nothing for. Confirmed in Game.exe: `[header, frames]`; header bits 0..4 the strength (editor
+/// up, which Game.exe does nothing for. Confirmed in Game.exe:
+/// `[header, frames]`; header bits 0..4 the strength (editor
 /// "Power 1..7" = 0..6), bits 4..8 the speed ("Speed 1 (Slow)..7 (Fast)" =
 /// 0..6), bits 8..12 the mode ("Vert. Shake; Horz. Shake; Stop Shake").
 /// Only the start reads `frames`, resolved as a reference.
@@ -4487,7 +4516,7 @@ fn screen_shake_command(command: &EventCommand, scope: &Scope<'_>) -> Option<Sha
 /// reference; `-1000000` keeps the current value. Erase: `[header, id,
 /// ticks, delay, _, last ID]`. Reset delay: `[header, id, last ID]`.
 ///
-/// Free transform (Game.exe show, move): the
+/// Free transform (Game.exe show and move): the
 /// corners are top-left `[7, 8]`, top-right `[19, 20]`, bottom-left `[21,
 /// 22]`, bottom-right `[23, 24]`, taken as they are (no "same"); zoom and
 /// angle stay. Only file shows test the bit; a move carries the corners
@@ -4618,7 +4647,8 @@ mod info_flags {
     pub const DEST_INDIRECT: i32 = 0x10;
     /// Coordinates are in half tiles.
     pub const HALF_UNIT: i32 = 0x20;
-    /// What the map coordinate source reads, bits 16..24: Game.exe's handler reads `(header >> 16) & 0xFF`, valid 0..=30 and 150..=162
+    /// What the map coordinate source reads, bits 16..24: Game.exe's handler
+    /// reads `(header >> 16) & 0xFF`, valid 0..=30 and 150..=162
     pub const SUB_MODE_MASK: i32 = 0x00FF_0000;
     /// Set by the Sample Game's click-move on its reads of the map ID and
     /// size (`0x3040`); its meaning is not confirmed, so it is ignored there
@@ -4632,7 +4662,8 @@ mod info_flags {
 const NORMAL_VARIABLE_BASE: i32 = 2_000_000;
 
 /// Command 124, `[dest, header, ..]`, confirmed in Game.exe. Bits 12..16 of the header pick what is read ([`info_value`]);
-/// bits 8..12 apply it to `dest` with [`assign_variable`] (Game.exe's table has the same nine operators as 121's, saturating, dividing by
+/// bits 8..12 apply it to `dest` with [`assign_variable`] (Game.exe's table
+/// has the same nine operators as 121's, saturating, dividing by
 /// 1 for 0); `0x01` limits the result to ±999,999; `0x10` makes `dest` hold
 /// the reference to write (a value below 1,000,000 is `V[n]`). CE 63 halves
 /// a picture's size with `/=` (header `0x4400`).
@@ -4698,7 +4729,7 @@ fn apply_info_operation(
 ///   reference twice (by the handler, then by the lookup), see
 ///   [`MapInfo::character`]; no such character reads -1, else
 ///   [`MapInfo::character_field`];
-/// - `3` system information `[field]`: `0`
+/// - `3` system information `[field]` (table): `0`
 ///   "Current Map ID", `1` "Playing BGM Number (Only BGM
 ///   Selected from `SysDB`)" (the list row playing or -1), `14`
 ///   "This Map Event ID (In Common, Caller's ID)" (the interpreter's, -1 outside a map event's scope), `15` / `16` the map's width
@@ -4706,7 +4737,7 @@ fn apply_info_operation(
 ///   event); fields above 35 (and below 0) read 0;
 /// - `2` map coordinates `[x, y]`, both read as references, halved when
 ///   the header has [`info_flags::HALF_UNIT`]; the
-///   sub-mode in bits 16..24: `0` the terrain tag, `1`
+///   sub-mode in bits 16..24 (table): `0` the terrain tag, `1`
 ///   the ID of the map event on the tile (-1 for none), `3` the passability
 ///   (0 open, 1 blocked), `8..=10` the tile ID of layer 0..2. The screen
 ///   conversions of [`SubMode`] (`0x16` / `0x17` tile to screen, `0x98..=0x9b`,
@@ -4740,7 +4771,7 @@ fn info_value(
                 system_field::MAP_ID => i32::try_from(map.map_id).ok(),
                 system_field::PLAYING_BGM => Some(sources.playing_bgm.unwrap_or(-1)),
                 // No sound is played in the engine's headless runs, nor is a
-                // position or length known (leaves 0 when nothing
+                // position or length known (Game.exe leaves 0 when nothing
                 // plays).
                 system_field::PLAYING_BGS => Some(-1),
                 system_field::BGM_POSITION
@@ -6370,7 +6401,6 @@ mod tests {
 
     #[test]
     fn the_choice_window_reads_no_keys_until_the_message_is_all_shown() {
-        //
         let (mut interpreter, mut world) = run(&innkeeper());
         interpreter.resume(NONE, &mut world);
         // "Welcome!" shows 4 characters a frame.
@@ -6528,7 +6558,7 @@ mod tests {
 
     #[test]
     fn choice_cursors_follow_the_repeating_4_dir_code() {
-        // the cursor reads, which the
+        // The cursor reads the repeating 4-dir code, which the
         // key repeat sets on the frames a held key repeats, not the raw
         // presses.
         let (mut interpreter, mut world) = run(&innkeeper());
@@ -6586,8 +6616,9 @@ mod tests {
 
     #[test]
     fn choices_play_the_sounds_of_system_variables_17_to_19() {
-        // 18 on each move, 17 on confirm, 19 on cancel: SE list rows, centered
-        // on channel -1 ((2, row, 0, 0, -1, 0)`).
+        // 18 on each move, 17 on confirm,
+        // 19 on cancel: SE list rows, centered
+        // on channel -1.
         let (mut interpreter, mut world) = innkeeper_prompt([(17, 0), (18, 1), (19, 1)]);
         assert!(!interpreter.answer_prompt(four(Direction::Down), &world));
         let sounds = interpreter.take_sounds();
@@ -6888,7 +6919,7 @@ mod tests {
 
     #[test]
     fn waits_count_down_by_the_frame_step() {
-        // `sub eax, `; at 30 frames a second (a step
+        // Game.exe subtracts the frame step; at 30 frames a second (a step
         // of 2) a wait of 3 or 4 holds 2 ticks.
         for frames in [3, 4] {
             let (mut interpreter, mut world) = run(&[command(180, &[frames]), message("done")]);
@@ -7030,7 +7061,7 @@ mod tests {
     #[test]
     fn screen_tone_commands_change_the_tone_and_run_on() {
         // Sample Game Dungeon event 3: 30 %, 30 %, 40 % over 15 frames.
-        // The original returns 1 on every path: the event goes on.
+        // Game.exe returns 1 on every path: the event goes on.
         let commands = [command(151, &[0x0028_1E1E, 15]), message("after")];
         let (mut interpreter, mut world) = run(&commands);
         assert_eq!(interpreter.resume(NONE, &mut world), shown("after"));
@@ -7093,7 +7124,7 @@ mod tests {
         ];
         let mut interpreter = EventInterpreter::new();
         interpreter.start(SCOPE, &commands);
-        // The original returns 1: all of them run in one turn.
+        // Game.exe returns 1: all of them run in one turn.
         assert_eq!(
             interpreter.resume(NONE, &mut world),
             Some(InterpreterSignal::Completed)
@@ -7215,7 +7246,7 @@ mod tests {
 
     #[test]
     fn party_remove_replace_and_remove_by_sprite() {
-        // The v2 game: 0 empties the slot at
+        // The v2 game (handler): 0 empties the slot at
         // the position, 2 sets it without moving the others (`[2, 1]` swaps
         // the hero's sheet all over the game), 3 empties every slot holding
         // the sprite; the follower operations 3..=6, 9 and 10 change nothing
@@ -7261,7 +7292,7 @@ mod tests {
     #[test]
     fn transition_commands_keep_the_settings_and_run_on() {
         // Sample Game CE 48 line 162: no image, 10 frames, "(Wait)".
-        // The original stores them and returns 1.
+        // Game.exe stores them and returns 1.
         let commands = [command(160, &[-1, 0x0001_000A]), message("after")];
         let (mut interpreter, mut world) = run(&commands);
         assert_eq!(interpreter.resume(NONE, &mut world), shown("after"));
@@ -7308,7 +7339,7 @@ mod tests {
         let mut interpreter = EventInterpreter::new();
         interpreter.start(SCOPE, &commands);
         let mut world = EventWorld::default();
-        // The original returns 1: all of them run in one turn.
+        // Game.exe returns 1: all of them run in one turn.
         assert_eq!(
             interpreter.resume(NONE, &mut world),
             Some(InterpreterSignal::Completed)
@@ -8345,7 +8376,8 @@ mod tests {
 
     #[test]
     fn editor_debug_commands_are_silent_no_ops() {
-        // CE 112 "Create Equipment List" runs 107 at line 11: only set a flag and report success.
+        // CE 112 "Create Equipment List" runs 107 at line 11:
+        // Game.exe's two handlers only set a flag and report success.
         let mut world = EventWorld::default();
         let commands = [command(106, &[]), command(107, &[])];
         let mut interpreter = EventInterpreter::new();
@@ -9125,7 +9157,7 @@ mod tests {
 
     #[test]
     fn every_effect_type_takes_a_duration_divided_by_the_frame_step() {
-        // The original divides a duration of 2 or more by the frame step
+        // Game.exe divides a duration of 2 or more by the frame step
         // before any type reads it (spec 21.2); 0 and 1 are left alone.
         let zoom_percent = |frame_step: u32, duration: i32, ticks: usize| {
             let mut world = EventWorld::default();
@@ -9636,7 +9668,7 @@ mod tests {
 
     #[test]
     fn jumps_back_into_a_loop_enter_it_again() {
-        // The original pops the loop on the way out and pushes it on
+        // Game.exe pops the loop on the way out and pushes it on
         // the way back: a 170 loops on, and the shop lists every row.
         let (mut interpreter, mut world) = run(&subroutine_loop(command(170, &[])));
         assert_eq!(interpreter.resume(NONE, &mut world), shown("done"));
@@ -9885,7 +9917,7 @@ mod tests {
 
     #[test]
     fn sound_files_with_lines_override_volume_and_pitch() {
-        // The original splits the file string, as the menu common
+        // Game.exe splits the file string, as the menu common
         // events' `\cself[9]` files from the system database are.
         let se = |file: &str| EventCommand {
             str_args: vec![WolfString::new(file)],
@@ -10221,7 +10253,7 @@ mod tests {
     #[test]
     fn bgm_commands_set_the_playing_volume_and_pitch() {
         // 140 records the music it starts in system variables 95
-        // and 96 (Game.exe ).
+        // and 96.
         let bgm = |int_args: &[i32], file: &str| EventCommand {
             str_args: vec![WolfString::new(file)],
             ..command(140, int_args)
@@ -10391,7 +10423,8 @@ mod tests {
     #[test]
     fn calls_by_name_expand_the_name_and_skip_missing_events() {
         // CE 4 "Room2" sets V[5]. `300 "Room\v[1]"` reaches it through V[1] = 2;
-        // `300 "Gone"` names no event: Game.exe goes on without an error, where a missing 210 target is skipped.
+        // `300 "Gone"` names no event: Game.exe goes on without an error,
+        // where a missing 210 target is skipped.
         let events = vec![test_common_event(
             4,
             "Room2",

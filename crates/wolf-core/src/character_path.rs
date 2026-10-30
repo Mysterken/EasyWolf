@@ -89,12 +89,12 @@ pub(crate) fn budget(options: u8, from: (i32, i32), to: (i32, i32)) -> i64 {
 }
 
 impl Plan {
-    /// Mode 1 of: plans to `goal` with a single search from the
+    /// Mode 1 of the character path search: plans to `goal` with a single search from the
     /// start tile of [`seam_start`]: between
     /// tiles the character plans from the tile ahead toward the goal, never
     /// from the one behind. `None`: no path. Only [`LARGE_BUDGET`] (routes
     /// 61 and 161) searches among the characters; the others plan over the
-    /// tiles alone (skips the obstacle table when its argument 2
+    /// tiles alone (the search skips the obstacle table when its argument 2
     /// is 0), and meet a character on the way as a detour that finds no way
     /// round.
     pub(crate) fn start(mover: &Mover<'_>, goal: (i32, i32), options: u8) -> Option<Self> {
@@ -453,7 +453,7 @@ mod tests {
 
     #[test]
     fn only_the_large_budget_plans_among_the_characters() {
-        // The original skips the obstacle table without it: the same
+        // The search skips the obstacle table without it: the same
         // wall of characters is no obstacle to the first search.
         let floor = floor(8, 1);
         let held = [character(7, (3, 0))];

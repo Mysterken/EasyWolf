@@ -13,7 +13,7 @@
 //!   `\my[n]` shifts, `\ax[n]`, `\ay[n]` positions, `\sp[n]` speed,
 //!   `\space[n]` line height, `\isize[n]` icon size, `\E` / `\N` borders,
 //!   `\A+` / `\A-` anti-aliasing, and the display controls `\>`, `\<`;
-//!   also, from the editor's help and Game.exe's marker table (`0xc2e000`), `\cR[n]` ruby color, `\fR[n]` ruby size, `\f+[n]`, `\wE[n]`,
+//!   also, from the editor's help and Game.exe's marker table, `\cR[n]` ruby color, `\fR[n]` ruby size, `\f+[n]`, `\wE[n]`,
 //!   `\cE[n]`, `\cS[n]`, `\bx[n]`, `\sh+` / `\sh-` and `\se[file]`;
 //! - the message controls `\.` (wait 16 frames), `\!` (wait for a key) and
 //!   `\^` (close without one), kept as [`TextSpan::Control`];
@@ -63,7 +63,7 @@ pub const DOT_WAIT_FRAMES: u32 = 16;
 /// Passes resolving nested value codes, innermost first.
 const MAX_VALUE_PASSES: usize = 16;
 /// Game.exe stores pen positions and moves biased by 5000 in `0..=10000`
-/// (encoder), so they reach ±5000.
+/// (in the code encoder), so they reach ±5000.
 const MAX_PEN_OFFSET: i32 = 5000;
 /// The largest icon number Game.exe draws (the editor's list
 /// gives `0` to `9999`).
@@ -207,7 +207,8 @@ pub enum InlineImage {
     /// `\i[n]` / `\iS[n]`: icon `n`, `BasicData/icon<n>.png` (`n` at least 3
     /// digits, `"icon%03d.png"`).
     Icon(u32),
-    /// `\img[path]` / `\imgS[path]`: the image `path` under `Data`. Game.exe also reads cut and division tags in
+    /// `\img[path]` / `\imgS[path]`: the image `path` under `Data`.
+    /// Game.exe also reads cut and division tags in
     /// the path (`"<CUT/X"`, `"<DIV/X"`), not confirmed: a path
     /// with them names no file here.
     File(String),
@@ -338,7 +339,7 @@ impl ExpandedText {
 /// alignment tags become line alignment.
 ///
 /// An alignment tag applies from its line on, until the next tag: Game.exe
-/// keeps the alignment across line breaks (sets it once per text).
+/// keeps the alignment across line breaks (the draw sets it once per text).
 pub fn expand(raw: &str, value: impl Fn(&str, &str) -> Option<String>) -> ExpandedText {
     let text = expand_values(&raw.replace("\r\n", "\n"), value);
     let mut lines = Vec::new();
@@ -429,7 +430,8 @@ fn split_alignment_tags(text: &str) -> Vec<Result<&str, Align>> {
 /// `raw` with its value codes replaced by `value(name, arg)` where that
 /// returns a value; formatting codes, tags and `\\` stay as written.
 ///
-/// Command 122 stores a literal string this way: Game.exe's handler runs it through the value-code expander before
+/// Command 122 stores a literal string this way: Game.exe's handler
+/// runs it through the value-code expander before
 /// assigning it, so Sample Game CE 179 can build `C[7]` from
 /// `"..\f[\cself[17]]\cself[7]"` (the name already in `C[7]`) and show it
 /// as the text picture `"\cself[7]"`.

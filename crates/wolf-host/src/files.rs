@@ -148,7 +148,8 @@ impl wolf_core::StringHost for DiskGameFolder {
         <Self as wolf_core::SaveFiles>::write(self, file, bytes)
     }
 
-    /// The entry names of the folder (`FindFirstFileW`, minus `.` and `..`), sorted; `None` when it is no folder inside the game
+    /// The entry names of the folder (`FindFirstFileW`, minus `.` and `..`),
+    /// sorted; `None` when it is no folder inside the game
     /// folder.
     fn list_folder(&self, folder: &str) -> Option<Vec<String>> {
         let mut names: Vec<String> = std::fs::read_dir(self.path(folder)?)

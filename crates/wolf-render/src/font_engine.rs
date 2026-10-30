@@ -656,7 +656,8 @@ impl FontEngine {
     /// How far drawing `c` at `size` moves the pen, in pixels: the vector
     /// font's advance as `DxLib` measures it, else the bitmap glyph's scaled
     /// width. `DxLib` asks GDI for the glyph at `N` times the size and
-    /// divides the integer cell advance: `(round(N * advance) + N / 4) / N`, so a fraction from .50 up to `.625` (`N` =
+    /// divides the integer cell advance: `(round(N * advance) + N / 4) / N`,
+    /// so a fraction from .50 up to `.625` (`N` =
     /// 4) or `.6875` (`N` = 8) rounds down. `N` is the
     /// factor of the default font type, [`FontEngine::supersample`].
     pub fn advance(&self, slot: usize, c: char, size: i32) -> i32 {

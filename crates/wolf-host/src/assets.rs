@@ -951,10 +951,10 @@ const CHOICE_CURSOR_ROW: usize = 2;
 const TEXT_COLORS_TYPE: usize = 12;
 
 /// The window images of `databases`' system database, as the choice window
-/// loads them ((10, 1)` and `(10, 2)`, the cursor's
-/// divisions (10, 2, 1)`, at least 1) and the message window its
-/// continue icon (Data 0, divisions (10, 0,
-/// 1)`, at least 1); an empty name or an image that does not load
+/// loads them (Data 1 and 2 of type 10, the cursor's
+/// divisions at least 1) and the message window its
+/// continue icon (Data 0, its divisions at least
+/// 1); an empty name or an image that does not load
 /// leaves the window drawn without it. With them, the text colors
 /// ([`load_text_colors`]).
 pub fn load_window_skin(data: &dyn GameFiles, databases: &Databases) -> WindowSkin {
@@ -1011,7 +1011,8 @@ pub fn load_text_colors(databases: &Databases) -> Vec<Color> {
         .collect()
 }
 
-/// The image of an icon, `BasicData/icon<id>.png` (at least 3 digits), or of an inline image, its path under `Data`
+/// The image of an icon, `BasicData/icon<id>.png` (at least 3 digits,
+/// digits), or of an inline image, its path under `Data`
 /// `None` when it does not load, and Game.exe then draws
 /// nothing.
 pub fn load_inline_image(data: &dyn GameFiles, image: &InlineImage) -> Option<Texture> {
@@ -1020,7 +1021,7 @@ pub fn load_inline_image(data: &dyn GameFiles, image: &InlineImage) -> Option<Te
 
 /// Where a new game starts: the map ID and tile of the system database's
 /// "Starting Position" (type 7 "Position List", row 0), as Game.exe's
-/// new-game setup reads them (map ID to, X and Y
+/// new-game setup reads them (the map ID, X and Y
 /// doubled into half tiles, then the map load). The
 /// Sample Game starts on map 0 `TitleMap.mps` at (6, 6), where the title
 /// event runs by itself.

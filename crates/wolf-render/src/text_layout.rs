@@ -2,7 +2,7 @@
 //! goes, following Game.exe's text layout.
 //!
 //! Game.exe lays a text out twice, measuring then drawing (codes
-//! handled):
+//! handled by the same draw):
 //!
 //! - a pen starts at `(0, 0)`; each character is drawn at the pen and moves
 //!   it right by its width less the letter spacing (`\-`);
@@ -18,7 +18,7 @@
 //! - a character sits on the bottom of its line: smaller fonts are moved
 //!   down by `line height - font size`;
 //! - an icon (`\i[n]`) or image (`\img[path]`) goes
-//!   through the characters' path (then): its image size times the
+//!   through the characters' path: its image size times the
 //!   `\isize` percentage (default 100) over 100, it raises the line's height
 //!   to its own, sits on the line's bottom (top at `pen y + line height -
 //!   height`), and moves the pen by its width less the letter
@@ -27,15 +27,16 @@
 //! - a ruby (`\r[base,ruby]`) lays its base
 //!   out character by character, each moving the pen by its width less the
 //!   letter spacing, never back; its ruby, in the
-//!   font size `\fR` last set (code `0x2c`, read for the ruby's font), else system variable 23 "Ruby Font
+//!   font size `\fR` last set (code `0x2c`), else system variable 23 "Ruby Font
 //!   Size" as the text was shown ([`ExpandedText::ruby_size`]), and
 //!   for a size of 0 half the base's (at least 1; provisional: Game.exe
 //!   asks `DxLib` for a font of size 0, whose answer is
 //!   not confirmed), and the `\cR` color (row 13 of `SysDataBase` type 12 by
 //!   default), measured without the letter spacing, is
 //!   centered over the base (`(base - ruby) × 0.5`) and stands
-//!   on the base's top; the pen ends past the wider of the two. The font size and letter spacing are the base's again
-//!   after the `]` (saved, set back): the ruby's size only goes to its font.
+//!   on the base's top; the pen ends past the wider of the two.
+//!   The font size and letter spacing are the base's again
+//!   after the `]`: the ruby's size only goes to its font.
 //!
 //! Characters are measured by a [`FontEngine`]: a vector font gives each character its
 //! own advance at the font size (`GetDrawStringWidthToHandle`)
@@ -482,7 +483,7 @@ const MIN_SCALED_ADVANCE: i32 = 3;
 
 /// The width of a placed glyph: its font's advance plus its border width
 /// (`GetDrawStringWidthToHandle` adds the edge size),
-/// and the scale again for a bordered ASCII space (
+/// and the scale again for a bordered ASCII space.
 fn glyph_width(fonts: &FontEngine, pen: &Pen, glyph: PlacedGlyph) -> i32 {
     let advance = fonts.advance(glyph.font, glyph.c, glyph.size);
     let border = i32::from(glyph.style.border_width);

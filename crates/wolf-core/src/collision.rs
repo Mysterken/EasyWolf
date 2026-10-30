@@ -77,7 +77,7 @@ pub trait CollisionWorld {
     }
 
     /// Whether `mover` at `from` (half tiles) may step `mover.units` units
-    /// toward `direction`: Game.exe's. Worlds that do
+    /// toward `direction`: Game.exe. Worlds that do
     /// not model half tiles answer for the tile holding `from`.
     fn is_unit_step_open(&self, from: HalfPoint, direction: Direction, mover: Mover) -> bool {
         let _ = mover;
@@ -287,8 +287,8 @@ impl<'a> MapCollision<'a> {
     }
 
     /// Whether a tile of any layer at `(x, y)` has the counter attribute
-    /// (`0x80`): Game.exe's with "1 Tile" movement, which reads
-    /// every layer from the top, empty tiles included, through.
+    /// (`0x80`): Game.exe with "1 Tile" movement, which reads
+    /// every layer from the top, empty tiles included.
     /// That lookup wraps the position around the map's edges, so a
     /// position off the map reads the tile on the other side.
     pub fn has_counter(&self, x: i32, y: i32) -> bool {
@@ -312,10 +312,10 @@ impl<'a> MapCollision<'a> {
         })
     }
 
-    /// Game.exe's with "0.5 Tile" movement: whether a
+    /// Game.exe with "0.5 Tile" movement: whether a
     /// tile of any layer at one of the six half positions `(x + {−1, 0,
     /// 1}, y + {0, 1})` around `at` has the counter attribute. Each layer
-    /// reads all six through (wrapping, empty tiles included).
+    /// reads all six (wrapping, empty tiles included).
     pub fn has_counter_near(&self, at: HalfPoint) -> bool {
         let points = [
             (at.x, at.y),
@@ -352,21 +352,21 @@ impl<'a> MapCollision<'a> {
         self.unit_tiles().tile_flags(x, y, layer)
     }
 
-    /// Game.exe's: half position `(x, y)` is on the map, `y` one
+    /// Game.exe: half position `(x, y)` is on the map, `y` one
     /// unit above it allowed for a 1x1 hitbox (no looping maps).
     fn unit_in_bounds(&self, x: i32, y: i32, full_hitbox: bool) -> bool {
         self.unit_tiles()
             .in_bounds(x, y, full_hitbox, (false, false))
     }
 
-    /// Game.exe's on this map ([`UnitTiles::tiles_open`], no
+    /// Game.exe on this map ([`UnitTiles::tiles_open`], no
     /// looping axes).
     pub fn unit_tiles_open(&self, x: i32, y: i32, dir: i32, units: i32, full_hitbox: bool) -> bool {
         self.unit_tiles()
             .tiles_open(x, y, dir, units, full_hitbox, (false, false))
     }
 
-    /// Game.exe's tile part of: the destination is on
+    /// Game.exe's tile part of the step test: the destination is on
     /// the map (`x` in `0..2W − 1`, `y` in `−hitbox..2H − 1`), the tiles
     /// let the character leave ([`Self::unit_tiles_open`] with `dir`) and
     /// enter (at the destination with `10 − dir`). A 1x1 character moving
@@ -375,7 +375,8 @@ impl<'a> MapCollision<'a> {
     ///
     /// Game.exe's movers never hand a diagonal to the tile test: they take
     /// it when four cardinal tests pass, `V` and `H` from `from` and each
-    /// again from the position the other leads to (`native_click_move_trace.md` 12.4). A
+    /// again from the position the other leads to
+    /// (`native_click_move_trace.md` 12.4). A
     /// diagonal step is open here under the same rule.
     fn unit_step_tiles_open(&self, from: HalfPoint, direction: Direction, mover: Mover) -> bool {
         if let Some((horizontal, vertical)) = direction.components() {
@@ -404,14 +405,16 @@ impl<'a> MapCollision<'a> {
         })
     }
 
-    /// Whether half position `at` takes a character: Game.exe's floor test (x, y, 0, …, units + 1, 0)` with
+    /// Whether half position `at` takes a character: Game.exe's floor test
+    /// `(x, y, 0, …, units + 1, 0)` with
     /// half-tile movement.
     pub fn unit_takes_character(&self, at: HalfPoint, units: i32) -> bool {
         self.unit_tiles_open(at.x, at.y, 0, units + 1, false)
     }
 
     /// Whether `(x, y)` is on the map and its tile stack takes a landing
-    /// character: Game.exe's tile check with direction 0. From the top layer down, a tile blocked on all four
+    /// character: Game.exe's tile check with direction 0 (from the
+    /// step test). From the top layer down, a tile blocked on all four
     /// edges refuses, even when it matches the layer below; the first tile
     /// that does not match the layer below accepts. Star tiles are skipped,
     /// as for steps (provisional for landings).
@@ -457,7 +460,7 @@ impl<'a> MapCollision<'a> {
     }
 }
 
-/// The tile stack under half-tile positions, as Game.exe's and its
+/// The tile stack under half-tile positions, as Game.exe and its
 /// twin on the map object read it. It borrows the tiles and the
 /// passability flags, so both a [`MapCollision`] and a [`MapGrid`] snapshot
 /// can answer the half-tile tests.
@@ -489,7 +492,7 @@ impl PassabilityFlags<'_> {
 }
 
 impl UnitTiles<'_> {
-    /// Game.exe's: the passability slot of the tile under half
+    /// Game.exe: the passability slot of the tile under half
     /// position `(x, y)` on `layer` (the position halved, wrapping around
     /// the map): `raw / 100000 − 1` for autotiles, `raw + 32` for base tiles,
     /// read as a signed number (an unset `-1` is slot 31). `None` off the
@@ -523,7 +526,7 @@ impl UnitTiles<'_> {
         self.flags.get(slot)
     }
 
-    /// Game.exe's: half position `(x, y)` is on the
+    /// Game.exe: half position `(x, y)` is on the
     /// map, `y` one unit above it allowed for a 1x1 hitbox. An axis in
     /// `loops` has no edge; the tile lookup wraps it. (The trace gives the
     /// lower `y` bound without saying whether a looping `y` skips it; both
@@ -534,7 +537,7 @@ impl UnitTiles<'_> {
             && (loops.1 || (-i32::from(full_hitbox)..height * UNITS_PER_TILE - 1).contains(&y))
     }
 
-    /// Game.exe's (x, y, dir, …, units, hitbox)`: the
+    /// Game.exe: the
     /// tiles under a character at half position `(x, y)` let it leave
     /// (or, called with the opposite direction at the destination, enter)
     /// toward numpad direction `dir`. It reads the character's feet: the
@@ -686,7 +689,7 @@ pub struct Occupant {
     pub is_hero: bool,
 }
 
-/// `world` with the characters standing in a mover's way, as
+/// `world` with the characters standing in a mover's way, as the step test
 /// tests them after the tiles, for movement in half-tile units.
 /// A character is in the way of a destination `T` when its `x` is within
 /// one unit of `T.x` and its `y` equals `T.y`, or with its 1x1 hitbox
@@ -1336,7 +1339,7 @@ mod tests {
 
     #[test]
     fn half_steps_test_both_feet_columns() {
-        //→: a 4 x 3 floor with a wall at
+        // a 4 x 3 floor with a wall at
         // tile (2, 1). A character reads its feet's half row, both columns.
         let mut ground = vec![FLOOR; 12];
         ground[4 + 2] = WALL;
@@ -1448,7 +1451,7 @@ mod tests {
 
     #[test]
     fn the_path_search_tests_read_the_tiles_at_units_0_and_2() {
-        // The v2 destination check is (2x, 2y, 10, .., 0, 0)` and
+        // The v2 destination check is `(2x, 2y, 10, .., 0, 0)` and
         // the static grid's `(2x, 2y, dir, .., 2, 1)`: a ledge (down edge
         // blocked) at (1, 1), a wall at (2, 1), a quarter tile at (3, 1).
         const QUARTERED: u32 = 6;
@@ -1558,7 +1561,7 @@ mod tests {
 
     #[test]
     fn counters_near_a_half_position_read_six_points() {
-        //with settings byte 8 = 0: (x + {−1, 0, 1},
+        // Settings byte 8 = 0: (x + {−1, 0, 1},
         // y + {0, 1}).
         const DESK: u32 = 7;
         let mut ground = vec![FLOOR; 16];

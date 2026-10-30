@@ -15,6 +15,9 @@ target-mayo   := ".targets/mayoroba/Data"
 # Default game for desktop and web: EASYWOLF_DATA_DIR, else the 2.24Z Sample Game when present
 game := env_var_or_default("EASYWOLF_DATA_DIR", if path_exists(target-sample) == "true" { target-sample } else { "" })
 
+# Local recipes kept outside the repository, when present (git-ignored)
+import? 'local.just'
+
 # Default recipe lists all available commands
 default:
     @just --list
@@ -51,9 +54,9 @@ test-fast:
         cargo test --workspace; \
     fi
 
-# Offline tests of the Python golden-capture tooling (frame hook protocol, burst selection, run checks, promotion) and of the parity atlas data generator
+# Offline tests of the Python tooling: the parity atlas data generator, the range server and the game zipper
 test-tools:
-    python3 -m unittest tools/test_golden_hook.py tools/test_generate_parity_manifest.py tools/test_range_server.py tools/test_zip_game.py
+    python3 -m unittest tools/test_generate_parity_manifest.py tools/test_range_server.py tools/test_zip_game.py
 
 # Run wolf-parsers test fixtures specifically (v3 and v2.24 synthetic fixtures, no .targets/ needed)
 test-fixtures:
@@ -254,14 +257,6 @@ golden-load-eng *EXTRA:
 # Replay the scripts that start from the engine-written seeds saved after a map transfer (sample_load_xfer, v3_load_xfer, mayoroba_load_xfer: `just write-seed ... --map ID,X,Y` made `seeds_xfer/`, so the load lands on another map than the source save's) on the engine side only, as golden-load-eng does: per checkpoint the engine frame's tick, mean level and hash, the frames in renders_load_xfer/, and the oracle against the seed. They are scored once the owner has captured them natively. EXTRA as golden-load-eng
 golden-load-xfer *EXTRA:
     cargo run -q -p wolf-host --example golden_compare -- --engine-only --target sample_load_xfer --target v3_load_xfer --target mayoroba_load_xfer {{EXTRA}}
-
-# Capture gold masters from the real Windows Game.exe via powershell.exe (WSL2 only; skips elsewhere): a burst of presented frames per checkpoint from an in-process Present hook (needs Windows `py` with frame-hook 17.x; --no-hook = old PrintWindow grab, not valid on Direct3D 11 games). TARGET: sample, mf, v3, mayoroba; SCRIPT: tools/golden_capture/scripts/<name>.toml (default: the target's)
-golden-capture TARGET SCRIPT="" *EXTRA="":
-    python3 tools/golden_capture.py capture {{TARGET}} {{ if SCRIPT == "" { TARGET } else { SCRIPT } }} {{EXTRA}}
-
-# Capture save-state goldens from Windows Game.exe for a target or single checkpoint: TARGET [CHECKPOINT]. A game's checkpoints share one Game.exe session: the first boots cold, the next ones load their save through an F12 soft reset (a failed reset falls back to a fresh boot). EXTRA: --batch-size N (checkpoints per session, 0 = all, 1 = a cold boot each, the slower reference), --skip-existing, --mute
-golden-capture-saves TARGET CHECKPOINT="" *EXTRA="":
-    python3 tools/golden_capture.py capture-saves {{TARGET}} {{CHECKPOINT}} {{EXTRA}}
 
 # Crop a Windows Snipping Tool window-mode screenshot to native game resolution
 crop-golden SRC DEST="":

@@ -41,7 +41,7 @@ pub mod character_field {
     pub const CHIP_ROWS: i32 = 19;
     /// Total animation patterns.
     pub const TOTAL_PATTERNS: i32 = 20;
-    /// The last case of; fields above it read 0.
+    /// The last case of Game.exe's field switch; fields above it read 0.
     pub const LAST: i32 = 30;
 }
 
@@ -51,7 +51,7 @@ pub mod character_id {
     pub const THIS_EVENT: i32 = -1;
     /// The hero.
     pub const HERO: i32 = -2;
-    /// The followers, `-3` the first (- (id + 3) · 0x250`).
+    /// The followers, `-3` the first.
     pub const FOLLOWERS: core::ops::RangeInclusive<i32> = -7..=-3;
 }
 
