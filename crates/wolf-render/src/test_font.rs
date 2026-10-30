@@ -79,8 +79,78 @@ pub fn synthetic_font_with_tables(
     ascent: i16,
     extra: Vec<([u8; 4], Vec<u8>)>,
 ) -> Vec<u8> {
+    assemble_font(
+        name,
+        glyphs,
+        ascent,
+        [0, 1, 0, 0],
+        truetype_outlines(glyphs),
+        extra,
+    )
+}
+
+/// A minimal OpenType font with CFF2 outlines in place of `glyf`: the
+/// metrics and `cmap` of [`synthetic_font_with`] for `glyphs`, and
+/// `charstrings` as the CFF2 charstrings of glyph 0 (`.notdef`) and then of
+/// each of `glyphs`. The font has an empty variation store (`ttf-parser`
+/// needs one to outline anything) and no axes.
+pub fn synthetic_cff2_font(name: &str, glyphs: &[TestGlyph], charstrings: &[Vec<u8>]) -> Vec<u8> {
+    assert_eq!(
+        charstrings.len(),
+        glyphs.len() + 1,
+        "one per glyph + .notdef"
+    );
+    // CharStrings INDEX: count, offset size, offsets (from 1), data.
+    let mut index = u32::try_from(charstrings.len())
+        .unwrap()
+        .to_be_bytes()
+        .to_vec();
+    index.push(2);
+    let mut end = 1u16;
+    index.extend(end.to_be_bytes());
+    for charstring in charstrings {
+        end += u16::try_from(charstring.len()).unwrap();
+        index.extend(end.to_be_bytes());
+    }
+    for charstring in charstrings {
+        index.extend(charstring);
+    }
+    // Header (5 bytes), Top DICT (two 32-bit offsets), empty global subrs,
+    // then the CharStrings INDEX and the variation store.
+    const TOP_DICT_LEN: u32 = 12;
+    let charstrings_at = 5 + TOP_DICT_LEN + 4;
+    let store_at = charstrings_at + u32::try_from(index.len()).unwrap();
+    let mut cff2 = vec![2, 0, 5];
+    cff2.extend(u16::try_from(TOP_DICT_LEN).unwrap().to_be_bytes());
+    for (offset, operator) in [(charstrings_at, 17u8), (store_at, 24)] {
+        cff2.push(29); // a 32-bit operand
+        cff2.extend(offset.to_be_bytes());
+        cff2.push(operator); // CharStrings, VariationStore
+    }
+    cff2.extend(0u32.to_be_bytes()); // global subrs INDEX: no entries
+    cff2.extend(index);
+    // Variation store: length, format 1, the region list at 12 (no axes, no
+    // regions), one data subtable at 16 (no items, no regions).
+    cff2.extend(22u16.to_be_bytes());
+    cff2.extend(1u16.to_be_bytes());
+    cff2.extend(12u32.to_be_bytes());
+    cff2.extend(1u16.to_be_bytes());
+    cff2.extend(16u32.to_be_bytes());
+    cff2.extend([0; 4]); // region list: axis count, region count
+    cff2.extend([0; 6]); // data: item count, word delta count, region index count
+    assemble_font(
+        name,
+        glyphs,
+        800,
+        *b"OTTO",
+        vec![(*b"CFF2", cff2)],
+        Vec::new(),
+    )
+}
+
+/// The `glyf` and `loca` tables of `glyphs`.
+fn truetype_outlines(glyphs: &[TestGlyph]) -> Vec<([u8; 4], Vec<u8>)> {
     let be16 = |v: u16| v.to_be_bytes().to_vec();
-    let glyph_count = u16::try_from(glyphs.len() + 1).unwrap();
     // glyf: glyph 0 (.notdef) is empty; then one box per character.
     let mut glyf = Vec::new();
     let mut loca = vec![0u32];
@@ -107,7 +177,7 @@ pub fn synthetic_font_with_tables(
                 glyf.extend((y - last).to_be_bytes());
                 last = y;
             }
-            while glyf.len() % 4 != 0 {
+            while !glyf.len().is_multiple_of(4) {
                 glyf.push(0);
             }
         }
@@ -115,7 +185,21 @@ pub fn synthetic_font_with_tables(
     }
     loca.insert(0, 0); // glyph 0 occupies no bytes
     let loca: Vec<u8> = loca.iter().flat_map(|v| v.to_be_bytes()).collect();
+    vec![(*b"glyf", glyf), (*b"loca", loca)]
+}
 
+/// The font of `glyphs` as an sfnt of `version`: `outlines`, `extra`, and
+/// the metric, `cmap` and `name` tables.
+fn assemble_font(
+    name: &str,
+    glyphs: &[TestGlyph],
+    ascent: i16,
+    version: [u8; 4],
+    outlines: Vec<([u8; 4], Vec<u8>)>,
+    extra: Vec<([u8; 4], Vec<u8>)>,
+) -> Vec<u8> {
+    let be16 = |v: u16| v.to_be_bytes().to_vec();
+    let glyph_count = u16::try_from(glyphs.len() + 1).unwrap();
     let mut head = vec![0, 1, 0, 0, 0, 1, 0, 0]; // version, revision
     head.extend([0; 4]); // checksum adjustment
     head.extend(0x5F0F_3CF5u32.to_be_bytes());
@@ -192,22 +276,23 @@ pub fn synthetic_font_with_tables(
 
     let mut tables = vec![
         (*b"cmap", cmap),
-        (*b"glyf", glyf),
         (*b"head", head),
         (*b"hhea", hhea),
         (*b"hmtx", hmtx),
-        (*b"loca", loca),
         (*b"maxp", maxp),
         (*b"name", name_table),
     ];
+    tables.extend(outlines);
     tables.extend(extra);
     tables.sort_by_key(|(tag, _)| *tag);
     let count = u16::try_from(tables.len()).unwrap();
-    let mut font = vec![0, 1, 0, 0];
+    let mut font = version.to_vec();
     font.extend(be16(count));
-    font.extend(be16(128)); // search range
-    font.extend(be16(3)); // entry selector
-    font.extend(be16(count * 16 - 128)); // range shift
+    let entry_selector = count.ilog2();
+    let search_range = 16 << entry_selector;
+    font.extend(be16(u16::try_from(search_range).unwrap()));
+    font.extend(be16(u16::try_from(entry_selector).unwrap()));
+    font.extend(be16(count * 16 - u16::try_from(search_range).unwrap())); // range shift
     let mut offset = u32::from(12 + 16 * count);
     for (tag, data) in &tables {
         font.extend(tag);
@@ -218,7 +303,7 @@ pub fn synthetic_font_with_tables(
     }
     for (_, data) in &tables {
         font.extend(data);
-        while font.len() % 4 != 0 {
+        while !font.len().is_multiple_of(4) {
             font.push(0);
         }
     }

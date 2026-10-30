@@ -24,6 +24,8 @@ pub mod tone;
 pub mod transition;
 pub mod zoom;
 
+#[cfg(test)]
+mod cff2_glyphs;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_font;
 #[cfg(test)]
