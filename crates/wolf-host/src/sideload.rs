@@ -12,6 +12,7 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use crate::files::MemoryFiles;
+use crate::refusal::{Refusal, renamed_data_beside_gamepro};
 use wolf_parsers::extract_pe_icon;
 
 /// A dropped game that cannot be read.
@@ -281,6 +282,17 @@ pub fn needed_entries(paths: &[String]) -> Vec<usize> {
         .collect()
 }
 
+/// Why the game among `paths` is not played, when its files say so without
+/// being read: a `GamePro.exe` beside a renamed `Data.*` file, with no `Data`
+/// folder or `Data.wolf`, is the Pro protection's own packaging.
+pub fn refusal_for_paths(paths: &[String]) -> Option<Refusal> {
+    let normalized: Vec<String> = paths
+        .iter()
+        .filter_map(|path| normalize_path(path))
+        .collect();
+    renamed_data_beside_gamepro(normalized.iter().map(String::as_str)).then_some(Refusal::Protected)
+}
+
 /// A container entry: its normalized path and, until read, its content.
 struct Entry<T> {
     path: String,
@@ -317,6 +329,10 @@ pub fn ingest<T>(
         .collect();
     if entries.is_empty() {
         return Err(SideloadError::new("no files were found"));
+    }
+    // Decided from the names alone: nothing of the game is read.
+    if renamed_data_beside_gamepro(entries.iter().map(|entry| entry.path.as_str())) {
+        return Err(SideloadError::new(Refusal::Protected.to_string()));
     }
     let layout = Layout::new(find_data_root(
         entries.iter().map(|entry| entry.path.as_str()),
@@ -945,6 +961,31 @@ pub fn locate_game_dir(root: &Path) -> Option<DiskGame> {
     })
 }
 
+/// Why the folder `root` holds no playable game, when it is the Pro
+/// protection's own packaging ([`refusal_for_paths`]): only names are looked
+/// at, to [`MAX_SEARCH_DEPTH`] levels and a bounded number of files.
+pub fn disk_refusal(root: &Path) -> Option<Refusal> {
+    const MAX_FILES: usize = 20_000;
+    let mut found: Vec<String> = Vec::new();
+    let mut pending = vec![(String::new(), root.to_path_buf(), 0)];
+    while let Some((prefix, dir, depth)) = pending.pop() {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() && depth < MAX_SEARCH_DEPTH => {
+                    pending.push((format!("{prefix}{name}/"), entry.path(), depth + 1));
+                }
+                Ok(kind) if kind.is_file() => found.push(format!("{prefix}{name}")),
+                _ => {}
+            }
+        }
+        if found.len() > MAX_FILES {
+            break;
+        }
+    }
+    refusal_for_paths(&found)
+}
+
 /// The file `relative` in `dir`, ignoring case.
 fn read_ignoring_case(dir: &Path, relative: &str) -> Option<Vec<u8>> {
     std::fs::read(crate::resolve_ignoring_case(dir, relative)?).ok()
@@ -1425,6 +1466,45 @@ mod tests {
             .unwrap();
         bytes[central + 24..central + 28].copy_from_slice(&5u32.to_le_bytes());
         assert!(load_zip(&bytes).is_err());
+    }
+
+    #[test]
+    fn a_renamed_data_file_beside_gamepro_is_refused_without_reading_anything() {
+        let items = |names: &[&str]| -> Vec<(String, ())> {
+            names.iter().map(|name| ((*name).to_owned(), ())).collect()
+        };
+        let read = |()| -> Result<Vec<u8>, SideloadError> { panic!("nothing is read") };
+        let error = ingest(items(&["Game/GamePro.exe", "Game/Data.assets"]), read).unwrap_err();
+        assert_eq!(error.to_string(), Refusal::Protected.to_string());
+
+        let names = |paths: &[&str]| paths.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            refusal_for_paths(&names(&["G\\GamePro.exe", "G\\Data.bin"])),
+            Some(Refusal::Protected)
+        );
+        assert_eq!(
+            refusal_for_paths(&names(&["G/GamePro.exe", "G/Data.bin", "G/Data.wolf"])),
+            None
+        );
+        assert_eq!(
+            refusal_for_paths(&names(&["G/Game.exe", "G/Data.bin"])),
+            None
+        );
+    }
+
+    #[test]
+    fn a_folder_of_a_renamed_protected_archive_is_refused_by_its_names() {
+        let root = std::env::temp_dir().join(format!("easywolf-pro-{}", std::process::id()));
+        let game = root.join("MyGame");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(game.join("GamePro.exe"), b"MZ").unwrap();
+        std::fs::write(game.join("Data.assets"), b"opaque").unwrap();
+        assert_eq!(disk_refusal(&root), Some(Refusal::Protected));
+        assert!(locate_game_dir(&root).is_none());
+
+        std::fs::write(game.join("Data.wolf"), b"x").unwrap();
+        assert_eq!(disk_refusal(&root), None);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

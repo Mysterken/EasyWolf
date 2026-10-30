@@ -20,6 +20,7 @@ use binrw::{BinRead, Endian};
 use crate::bounded::{read_count, read_lz4_envelope};
 use crate::error::{ParserError, ParserResult};
 use crate::legacy_cipher::{deobfuscate, plain_header};
+use crate::protection::strip_notice;
 use crate::text::{WolfEncoding, WolfString};
 
 pub const DATABASE_MODE_UTF8_BYTE: u8 = 0x55;
@@ -263,6 +264,7 @@ pub struct WolfDatabaseDat {
 
 impl WolfDatabaseDat {
     pub fn from_bytes(bytes: &[u8]) -> ParserResult<Self> {
+        let bytes = strip_notice(bytes);
         if let Some(plain) = deobfuscate(bytes, [0, 3, 9], plain_header(DAT_MAGIC)) {
             return Self::from_reader(&mut Cursor::new(plain));
         }
@@ -273,12 +275,7 @@ impl WolfDatabaseDat {
     pub fn from_reader<R: Read + Seek>(reader: &mut R) -> ParserResult<Self> {
         let indicator = u8::read_le(reader)?;
         if indicator != 0 {
-            return Err(ParserError::Unsupported {
-                file: DAT_FILE,
-                details: format!(
-                    "Encrypted Database files (indicator {indicator:#04X}) are not supported"
-                ),
-            });
+            return Err(ParserError::Protected { file: DAT_FILE });
         }
 
         let mut magic = [0u8; 9];
@@ -853,7 +850,7 @@ mod tests {
         bytes[0] = 0x01;
         assert!(matches!(
             WolfDatabaseDat::from_bytes(&bytes),
-            Err(ParserError::Unsupported { .. })
+            Err(ParserError::Protected { .. })
         ));
     }
 

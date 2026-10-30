@@ -34,7 +34,7 @@ const DXA_DEFAULT_KEY_BYTE: u8 = 0xAA;
 const DARC_DIRECTORY_LEN_V3: usize = 16;
 const DARC_FILEHEAD_LEN_V3: usize = 44;
 const HEADER_LEN: usize = 64;
-/// Only crypt version `0x14B` (Editor v3.31) is implemented.
+/// The crypt version of the v3.31 editor, the only one read so far.
 const CRYPT_VERSION: u32 = 0x14B;
 /// Payload bytes, from the end of the header, that the AES layer covers.
 const AES_PAYLOAD_LEN: usize = 0x400;
@@ -60,6 +60,9 @@ pub const KEY_331: [u8; 53] = [
 pub const KEY_DXA_V2_DEFAULT: [u8; 11] = [
     0x4C, 0xD9, 0x2A, 0xB7, 0x28, 0x9B, 0xAC, 0x07, 0x3E, 0x77, 0xEC,
 ];
+
+/// The passwords the runtimes themselves open v3 archives with, tried in turn.
+const DEFAULT_V3_PASSWORDS: [&[u8]; 1] = [&KEY_DXA_V2_DEFAULT];
 
 /// Derives the 12-byte stream key of a `DXArchive` v3 from its password.
 ///
@@ -101,8 +104,20 @@ fn dxa_xor(key: &[u8; DXA_KEY_LEN], data: &mut [u8], start: usize) {
 pub enum WolfArchiveError {
     #[error("not a WOLF archive: bad magic {0:02X?}")]
     InvalidMagic([u8; 4]),
-    #[error("unsupported archive crypt version {0:#X} (only 0x14B)")]
+    /// The archive's version is one this reader does not know.
+    #[error("unsupported archive version")]
     UnsupportedCryptVersion(u32),
+    /// The editor's default scheme does not open the archive: the game uses
+    /// the Pro protection ([`crate::protection::PROTECTED_MESSAGE`]).
+    #[error("This game uses WOLF RPG Editor Pro protection, which EASYWolf does not support.")]
+    Protected,
+    /// No default key opens the archive: its creator chose a key, which the
+    /// player has to give.
+    #[error("the archive is locked with a key chosen by the game's creator")]
+    NeedsKey,
+    /// The key given does not open the archive.
+    #[error("the key given does not open the archive")]
+    WrongKey,
     #[error("archive truncated or table out of range: {0}")]
     OutOfRange(&'static str),
     #[error("corrupt Huffman stream: {0}")]
@@ -747,35 +762,59 @@ impl V8Keys {
 }
 
 impl WolfArchive {
-    /// Parses the header and the Table of Contents of `data`.
+    /// Parses the header and the Table of Contents of `data`, which only the
+    /// editors' own defaults open.
     ///
     /// A v8 archive is recognised by its plain magic. Anything else is tried
-    /// as a v3 archive keyed with [`KEY_DXA_V2_DEFAULT`]; use
-    /// [`WolfArchive::open_v3`] for another password.
+    /// as a v3 archive with each runtime default password.
+    ///
+    /// # Errors
+    ///
+    /// [`WolfArchiveError::Protected`] when a v8 archive's table does not
+    /// decode with its version's default scheme;
+    /// [`WolfArchiveError::UnsupportedCryptVersion`] for a version this
+    /// reader does not know; [`WolfArchiveError::NeedsKey`] when no default
+    /// opens a v3 archive; another error when the bytes are not an archive
+    /// or are cut short.
     pub fn open(data: &[u8]) -> Result<Self, WolfArchiveError> {
+        Self::open_with(data, None)
+    }
+
+    /// Like [`WolfArchive::open`], and a v3 archive that no default opens is
+    /// tried with `password`, the archive password its creator chose. A v8
+    /// archive is not opened with a password: its key is the editor's own or
+    /// it is protected.
+    ///
+    /// # Errors
+    ///
+    /// As [`WolfArchive::open`], and [`WolfArchiveError::WrongKey`] when
+    /// `password` does not open the v3 archive either.
+    pub fn open_with(data: &[u8], password: Option<&[u8]>) -> Result<Self, WolfArchiveError> {
         if data.get(..MAGIC.len()) == Some(&MAGIC[..]) {
             return Self::open_v8(data);
         }
-        let key = derive_dxa_key(Some(&KEY_DXA_V2_DEFAULT));
-        match Self::open_v3(data, &key) {
-            // Report the bytes as stored: the decrypted ones are noise.
-            Err(WolfArchiveError::InvalidMagic(_)) if data.len() >= MAGIC.len() => {
-                Err(WolfArchiveError::InvalidMagic([
-                    data[0], data[1], data[2], data[3],
-                ]))
+        if data.len() < HEADER_LEN_V3 {
+            return Err(WolfArchiveError::OutOfRange("header"));
+        }
+        let defaults = DEFAULT_V3_PASSWORDS.iter().map(|&password| Some(password));
+        for default in defaults {
+            match Self::open_v3(data, &derive_dxa_key(default)) {
+                Err(WolfArchiveError::InvalidMagic(_)) => {}
+                opened => return opened,
             }
-            result => result,
+        }
+        match password {
+            None => Err(WolfArchiveError::NeedsKey),
+            Some(password) => match Self::open_v3(data, &derive_dxa_key(Some(password))) {
+                Err(WolfArchiveError::InvalidMagic(_)) => Err(WolfArchiveError::WrongKey),
+                opened => opened,
+            },
         }
     }
 
-    /// Parses a `DXArchive` v3 whose password is `password`. A wrong password
-    /// shows as [`WolfArchiveError::InvalidMagic`].
-    pub fn open_with_password(data: &[u8], password: &[u8]) -> Result<Self, WolfArchiveError> {
-        Self::open_v3(data, &derive_dxa_key(Some(password)))
-    }
-
     /// Parses a `DXArchive` v3 whose stream key (from [`derive_dxa_key`]) is
-    /// `key`.
+    /// `key`. A key that does not open it shows as
+    /// [`WolfArchiveError::InvalidMagic`].
     fn open_v3(data: &[u8], key: &[u8; DXA_KEY_LEN]) -> Result<Self, WolfArchiveError> {
         read_dxa_v3(data, key)
     }
@@ -804,6 +843,33 @@ impl WolfArchive {
             aes: AesCtr::new(&pwd),
         };
 
+        // The table is checked: it has to decode to exactly the size the
+        // header names, and to a well-formed directory tree. An archive the
+        // version's default scheme does not open in that way is keyed by
+        // something else.
+        let entries = Self::read_v8_table(
+            data,
+            &keys,
+            [name_table_at, file_table_at, dir_table_at],
+            head_size,
+            char_code,
+        )
+        .map_err(|_| WolfArchiveError::Protected)?;
+        Ok(Self {
+            entries,
+            data_start,
+            cipher: Cipher::V8(Box::new(keys)),
+        })
+    }
+
+    /// The file table of a v8 archive, decoded with the default scheme `keys`.
+    fn read_v8_table(
+        data: &[u8],
+        keys: &V8Keys,
+        [name_table_at, file_table_at, dir_table_at]: [u64; 3],
+        head_size: usize,
+        char_code: u32,
+    ) -> Result<Vec<WolfArchiveEntry>, WolfArchiveError> {
         let toc_start = to_usize(name_table_at, "file name table")?;
         let mut toc = data
             .get(toc_start..)
@@ -824,18 +890,13 @@ impl WolfArchive {
                 actual: head.len(),
             });
         }
-        let entries = read_directory_entries(
+        read_directory_entries(
             &head,
             TocLayout::V8,
             to_usize(file_table_at, "file table")?,
             to_usize(dir_table_at, "directory table")?,
             char_code,
-        )?;
-        Ok(Self {
-            entries,
-            data_start,
-            cipher: Cipher::V8(Box::new(keys)),
-        })
+        )
     }
 
     /// The `/`-separated paths of the files of every directory, in archive
@@ -1382,15 +1443,60 @@ mod tests {
             WolfArchive::open(&[0; 10]),
             Err(WolfArchiveError::OutOfRange(_))
         ));
+        // 64 zero bytes are no default-keyed archive: if its creator keyed it,
+        // the player has to say how.
         assert!(matches!(
             WolfArchive::open(&[0; 64]),
-            Err(WolfArchiveError::InvalidMagic(_))
+            Err(WolfArchiveError::NeedsKey)
         ));
+    }
+
+    /// A v8 header: the magic, zeros, and `crypt_version` in the flags.
+    fn v8_header(crypt_version: u32) -> [u8; 64] {
         let mut header = [0u8; 64];
         header[..4].copy_from_slice(&MAGIC);
+        header[44..48].copy_from_slice(&(crypt_version << 16).to_le_bytes());
+        header
+    }
+
+    #[test]
+    fn a_version_this_reader_does_not_know_is_unsupported_not_protected() {
+        for version in [0x000, 0x13A, 0x15E, 0x777] {
+            let error = WolfArchive::open(&v8_header(version)).unwrap_err();
+            assert!(
+                matches!(error, WolfArchiveError::UnsupportedCryptVersion(v) if v == version),
+                "{version:#X}: {error}"
+            );
+            assert_eq!(error.to_string(), "unsupported archive version");
+        }
+    }
+
+    #[test]
+    fn a_v8_archive_whose_table_does_not_decode_is_protected() {
+        // Noise after a known version's header: the default scheme turns it
+        // into no well-formed table.
+        let mut data = v8_header(CRYPT_VERSION).to_vec();
+        data.extend((0..4096u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8));
+        let error = WolfArchive::open(&data).unwrap_err();
+        assert!(matches!(error, WolfArchiveError::Protected), "{error}");
+        assert_eq!(
+            error.to_string(),
+            "This game uses WOLF RPG Editor Pro protection, which EASYWolf does not support."
+        );
+        // A header cut short is a truncated file, not a protected one.
         assert!(matches!(
-            WolfArchive::open(&header),
-            Err(WolfArchiveError::UnsupportedCryptVersion(0))
+            WolfArchive::open(&v8_header(CRYPT_VERSION)[..40]),
+            Err(WolfArchiveError::OutOfRange(_))
+        ));
+    }
+
+    #[test]
+    fn a_password_never_opens_a_v8_archive() {
+        let mut data = v8_header(CRYPT_VERSION).to_vec();
+        data.extend_from_slice(&[0x55; 512]);
+        assert!(matches!(
+            WolfArchive::open_with(&data, Some(b"secret")),
+            Err(WolfArchiveError::Protected)
         ));
     }
 
@@ -1636,10 +1742,29 @@ mod tests {
     }
 
     #[test]
-    fn open_decrypts_v3_with_the_seeded_v2_key() {
+    fn open_reads_v3_with_the_default_password() {
         let bytes = build_v3(&DXA_V2_DERIVED_KEY);
         let archive = WolfArchive::open(&bytes).unwrap();
         assert_eq!(archive.names().count(), 2);
+        // A key given for nothing changes nothing.
+        let same = WolfArchive::open_with(&bytes, Some(b"unused")).unwrap();
+        assert_eq!(same.names().count(), 2);
+    }
+
+    #[test]
+    fn a_v3_archive_with_another_password_needs_the_key() {
+        let password = b"creator key";
+        let bytes = build_v3(&derive_dxa_key(Some(password)));
+        assert!(matches!(
+            WolfArchive::open(&bytes),
+            Err(WolfArchiveError::NeedsKey)
+        ));
+        assert!(matches!(
+            WolfArchive::open_with(&bytes, Some(b"another key")),
+            Err(WolfArchiveError::WrongKey)
+        ));
+        let archive = WolfArchive::open_with(&bytes, Some(password)).unwrap();
+        assert_eq!(archive.read(&bytes, "name.txt").unwrap(), b"hello dxa");
     }
 
     #[test]

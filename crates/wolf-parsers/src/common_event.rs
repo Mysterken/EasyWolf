@@ -22,6 +22,7 @@ use crate::command::{CommandFooter, Payload, read_command, read_i32s, read_str, 
 pub use crate::command::{EventCommand, MovementRoute, ROUTE_COMMAND_TERMINATOR, RouteCommand};
 use crate::error::{ParserError, ParserResult};
 use crate::legacy_cipher::{deobfuscate, plain_header};
+use crate::protection::strip_notice;
 use crate::text::{WolfEncoding, WolfString};
 
 pub const COMMON_EVENT_MAGIC: [u8; 9] = [0x57, 0x00, 0x00, 0x4F, 0x4C, 0x00, 0x46, 0x43, 0x00];
@@ -121,6 +122,7 @@ pub struct WolfCommonEventData {
 
 impl WolfCommonEventData {
     pub fn from_bytes(bytes: &[u8]) -> ParserResult<Self> {
+        let bytes = strip_notice(bytes);
         if let Some(plain) = deobfuscate(bytes, [0, 3, 9], plain_header(COMMON_EVENT_MAGIC)) {
             return Self::from_reader(&mut Cursor::new(plain));
         }
@@ -131,12 +133,7 @@ impl WolfCommonEventData {
     pub fn from_reader<R: Read + Seek>(reader: &mut R) -> ParserResult<Self> {
         let indicator = u8::read_le(reader)?;
         if indicator != 0 {
-            return Err(ParserError::Unsupported {
-                file: FILE,
-                details: format!(
-                    "Encrypted CommonEvent files (indicator {indicator:#04X}) are not supported"
-                ),
-            });
+            return Err(ParserError::Protected { file: FILE });
         }
 
         let mut magic = [0u8; 9];
@@ -674,7 +671,7 @@ mod tests {
         bytes[0] = 0x01;
         assert!(matches!(
             WolfCommonEventData::from_bytes(&bytes),
-            Err(ParserError::Unsupported { .. })
+            Err(ParserError::Protected { .. })
         ));
     }
 

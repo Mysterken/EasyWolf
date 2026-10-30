@@ -12,6 +12,7 @@ mod legacy_cipher;
 pub mod map;
 pub mod map_tree;
 pub mod pe_icon;
+pub mod protection;
 pub mod save_cipher;
 pub mod text;
 pub mod tileset;

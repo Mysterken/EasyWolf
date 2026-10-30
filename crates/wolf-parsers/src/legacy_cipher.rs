@@ -33,6 +33,14 @@ pub(crate) fn decrypt_dat_payload(payload: &mut [u8], keys: [u8; 3]) {
     }
 }
 
+/// Whether `bytes` start with a non-zero indicator followed by the readable
+/// magic of the 3.x format: no v2.0x file looks so (it hides its magic), and
+/// the free editor writes a zero indicator for 3.x files.
+pub(crate) fn has_foreign_indicator(bytes: &[u8]) -> bool {
+    bytes.first().is_some_and(|&indicator| indicator != 0)
+        && bytes.get(1..5) == Some(&READABLE_MAGIC[..])
+}
+
 /// Returns the plain file for an obfuscated v2.0x `bytes`, or `None` when the
 /// file is unobfuscated or in the v3.x format (the parser then reports it as
 /// it always did). `key_offsets` locate the three keys in the header, and

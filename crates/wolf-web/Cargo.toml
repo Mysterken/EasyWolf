@@ -77,6 +77,7 @@ web-sys = { version = "0.3", features = [
 [dev-dependencies]
 pretty_assertions = "1.4"
 wolf-host = { path = "../wolf-host", features = ["test-support"] }
+wolf-parsers = { path = "../wolf-parsers", features = ["test-support"] }
 
 [lints]
 workspace = true

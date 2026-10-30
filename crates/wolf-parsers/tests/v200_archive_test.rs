@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use pretty_assertions::assert_eq;
-use wolf_parsers::{WolfArchive, WolfArchiveError, WolfGameDat};
+use wolf_parsers::{WolfArchive, WolfGameDat};
 
 fn archive_bytes() -> Option<Vec<u8>> {
     let path =
@@ -59,12 +59,9 @@ fn ogg_music_reads_with_its_container_magic() {
 }
 
 #[test]
-fn a_wrong_password_does_not_open_the_archive() {
+fn the_default_password_opens_the_archive_and_a_given_one_is_not_needed() {
     let Some(bytes) = archive_bytes() else {
         return;
     };
-    assert!(matches!(
-        WolfArchive::open_with_password(&bytes, b"not the password"),
-        Err(WolfArchiveError::InvalidMagic(_))
-    ));
+    assert!(WolfArchive::open_with(&bytes, Some(b"not the password")).is_ok());
 }

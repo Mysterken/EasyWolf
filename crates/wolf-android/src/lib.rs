@@ -33,7 +33,8 @@ mod entry {
 
     use crate::app::MobileApp;
     use crate::files::{
-        ApkFiles, Boot, decide_boot, find_sideloaded_data, font_files_in, library_dirs,
+        ARCHIVE_KEY_FILES, ApkFiles, Boot, decide_boot, find_sideloaded_data, font_files_in,
+        library_dirs, read_archive_key,
     };
     use crate::library::{DiskLibrary, scan_dirs, start_session};
     use wolf_host::ContainerRegistry;
@@ -45,19 +46,22 @@ mod entry {
         app: &AndroidApp,
         files: std::rc::Rc<dyn wolf_host::GameFiles>,
         data_dir: Option<&Path>,
-    ) -> MobileApp {
+    ) -> Result<MobileApp, String> {
         let fonts = data_dir
             .and_then(Path::parent)
             .map(font_files_in)
             .unwrap_or_default();
         let saves = app.internal_data_path();
-        let session = start_session(Some(files), data_dir, fonts, saves.as_deref(), true);
+        let session = start_session(Some(files), data_dir, fonts, saves.as_deref(), true)?;
         let mut mobile = MobileApp::new(session.host, session.fps);
         mobile.set_audio_control(session.audio);
-        mobile
+        Ok(mobile)
     }
 
     pub fn run(app: AndroidApp, registry: ContainerRegistry) -> Result<(), Box<dyn Error>> {
+        if let Some(key) = read_archive_key(&ARCHIVE_KEY_FILES) {
+            registry.set_game_passphrase(Some(key));
+        }
         let registry = Rc::new(registry);
         let external = app.external_data_path();
         let dirs = library_dirs(external.as_deref());
@@ -69,33 +73,41 @@ mod entry {
         } else {
             0
         };
-        let mut mobile = match decide_boot(bundled.is_some(), legacy.clone(), installed) {
+        let launcher = |dirs, legacy| {
+            log::info!("Game library: {dirs:?}");
+            MobileApp::launcher(Box::new(DiskLibrary {
+                dirs,
+                legacy,
+                saves_root: app.internal_data_path(),
+                with_audio: true,
+                registry: registry.clone(),
+            }))
+        };
+        let boot = decide_boot(bundled.is_some(), legacy.clone(), installed);
+        let single = match boot {
             Boot::Bundled => {
                 log::info!("Game data: APK assets");
-                let files = bundled.map(|apk| apk.mounted(&registry));
-                match files {
-                    Some(files) => single_game(&app, files, None),
-                    None => return Ok(()),
-                }
+                let Some(apk) = bundled else { return Ok(()) };
+                Some(single_game(&app, apk.mounted(&registry), None))
             }
             Boot::Legacy(dir) => {
                 log::info!("Game data: {}", dir.display());
-                single_game(
+                Some(single_game(
                     &app,
                     wolf_host::open_dir_files_with(&dir, &registry),
                     Some(&dir),
-                )
+                ))
             }
-            Boot::Launcher => {
-                log::info!("Game library: {dirs:?}");
-                MobileApp::launcher(Box::new(DiskLibrary {
-                    dirs,
-                    legacy,
-                    saves_root: app.internal_data_path(),
-                    with_audio: true,
-                    registry: registry.clone(),
-                }))
+            Boot::Launcher => None,
+        };
+        let mut mobile = match single {
+            Some(Ok(mobile)) => mobile,
+            Some(Err(refusal)) => {
+                // The launcher tells the player why when the game is chosen.
+                log::error!("{refusal}");
+                launcher(dirs, legacy)
             }
+            None => launcher(dirs, legacy),
         };
         let event_loop = EventLoop::builder().with_android_app(app).build()?;
         event_loop.run_app(&mut mobile)?;

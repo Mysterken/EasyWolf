@@ -25,9 +25,19 @@ pub enum ParserError {
 
     #[error("Unsupported feature in {file}: {details}")]
     Unsupported { file: &'static str, details: String },
+
+    /// A data file with an indicator the free editor never writes: the game
+    /// uses the Pro protection ([`crate::protection::PROTECTED_MESSAGE`]).
+    #[error("This game uses WOLF RPG Editor Pro protection, which EASYWolf does not support.")]
+    Protected { file: &'static str },
 }
 
 impl ParserError {
+    /// Whether the game uses the Pro protection.
+    pub fn is_protected(&self) -> bool {
+        matches!(self, Self::Protected { .. })
+    }
+
     /// Whether the input ended inside the structure being read, as opposed to
     /// holding a wrong value.
     pub fn is_truncation(&self) -> bool {

@@ -21,6 +21,7 @@ use wolf_render::{
 };
 
 use crate::files::{GameFiles, data_path, join};
+use crate::refusal::{Refusal, refusal_of};
 use crate::target::target_for;
 
 pub const DEFAULT_TILE_SIZE: u32 = 16;
@@ -150,6 +151,9 @@ pub struct LoadedGame {
     pub system_info: SystemInfo,
     /// The base font size and the font families the game names.
     pub fonts: GameFonts,
+    /// Why the game is not played, when it is not ([`Refusal`]): front ends
+    /// show the reason and do not start it.
+    pub refusal: Option<Refusal>,
 }
 
 /// What a map is drawn with besides itself.
@@ -170,6 +174,7 @@ impl AssetLoader {
     /// synthetic game.
     pub fn load_from(files: Option<Rc<dyn GameFiles>>) -> LoadedGame {
         let data = files.as_deref();
+        let refusal = data.and_then(refusal_of);
         let mut synthetic = Vec::new();
 
         let game = data.and_then(load_game_dat);
@@ -297,6 +302,7 @@ impl AssetLoader {
                 .as_ref()
                 .map(GameFonts::from_game_dat)
                 .unwrap_or_default(),
+            refusal,
         }
     }
 
@@ -1154,6 +1160,24 @@ mod tests {
         assert_eq!(aligned.tag_numbers[base + 3], 19);
         // A tileset with 31 autotiles already is.
         assert_eq!(align_base_tile_slots(tileset(31, 40)), tileset(31, 40));
+    }
+
+    #[test]
+    fn a_game_with_protected_data_files_is_marked_refused() {
+        let flagged = {
+            let mut bytes = vec![1, b'W', 0, 0, b'O'];
+            bytes.extend_from_slice(&[0; 16]);
+            bytes
+        };
+        let mut files = MemoryFiles::new();
+        files.insert("BasicData/Game.dat", flagged);
+        let game = AssetLoader::load_from(Some(Rc::new(files)));
+        assert_eq!(game.refusal, Some(Refusal::Protected));
+
+        let game = AssetLoader::load_from(None);
+        assert_eq!(game.refusal, None);
+        let game = AssetLoader::load_from(Some(Rc::new(MemoryFiles::new())));
+        assert_eq!(game.refusal, None);
     }
 
     #[test]
