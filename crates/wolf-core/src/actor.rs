@@ -525,6 +525,12 @@ impl EventActor {
         self.plan = None;
     }
 
+    /// The forced route running, if any, as it was given: a host that gave
+    /// the route reads it to tell its own from one an event gave since.
+    pub fn forced_route(&self) -> Option<&MovementRoute> {
+        self.forced.as_ref().map(|forced| &forced.route)
+    }
+
     /// Whether a forced route is running.
     pub fn has_forced_route(&self) -> bool {
         self.forced.is_some()
@@ -4478,5 +4484,23 @@ mod tests {
         assert_eq!(actor.body.facing, Direction::Up);
         run(&mut actor, &event, (8, 8), 1);
         assert_eq!(actor.body.facing, Direction::Down);
+    }
+
+    #[test]
+    fn the_forced_route_can_be_read_and_is_replaced_whole() {
+        let (_, mut actor) = walker(1, 1, vec![cmd(2, &[])], 0);
+        assert_eq!(actor.forced_route(), None);
+        let first = forced(ROUTE_SKIP, vec![cmd(0, &[])]);
+        let second = forced(ROUTE_SKIP | ROUTE_WAIT, vec![cmd(1, &[]), cmd(1, &[])]);
+        actor.force_route(first.clone());
+        assert_eq!(actor.forced_route(), Some(&first));
+        actor.force_route(second.clone());
+        assert_eq!(
+            actor.forced_route(),
+            Some(&second),
+            "the new route took the slot"
+        );
+        actor.cancel_forced_route();
+        assert_eq!(actor.forced_route(), None);
     }
 }
