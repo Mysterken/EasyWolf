@@ -19,6 +19,7 @@ pub mod library;
 pub mod logger;
 pub mod midi;
 pub mod scaler;
+pub mod system_ui;
 pub mod text_entry;
 
 #[cfg(target_os = "android")]
@@ -109,6 +110,8 @@ mod entry {
             }
             None => launcher(dirs, legacy),
         };
+        let bars = app.clone();
+        mobile.set_system_ui(move || crate::system_ui::apply(&bars));
         let event_loop = EventLoop::builder().with_android_app(app).build()?;
         event_loop.run_app(&mut mobile)?;
         Ok(())
