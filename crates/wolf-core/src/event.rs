@@ -12,6 +12,7 @@ use crate::actor::{
 };
 use crate::audio::{SE_LIST_TYPE, SoundEffect, list_entry};
 use crate::character_effect::CharacterChange;
+use crate::character_path::{LARGE_BUDGET, Mover as PathMover, Plan, REPLAN};
 use crate::collision::{
     CollisionWorld, MapCollision, NoClip, Occupant, UnitOccupants, WithOccupants,
 };
@@ -635,6 +636,38 @@ impl EventRunner {
         }
     }
 
+    /// Map event `index` as the path search's obstacle table holds it.
+    fn path_entity(&self, events: &[WolfMapEvent], index: usize) -> Entity {
+        let event = &events[index];
+        let actor = self.actors.get(index);
+        let page = self.active_page(event);
+        let at = actor.map_or(HalfPoint::of_tile(event.x, event.y), EventActor::position);
+        Entity {
+            id: i32::try_from(event.id).unwrap_or(-1),
+            half: (at.x, at.y),
+            hidden: page.is_none() || actor.is_none_or(EventActor::is_erased),
+            pass_through: actor.is_some_and(|a| a.has_option(page_options::PASS_THROUGH)),
+            has_graphic: match (actor, page) {
+                (Some(actor), Some(page)) => Self::shows_graphic(actor, page),
+                (None, Some(page)) => page.has_graphic(),
+                _ => false,
+            },
+            full_hitbox: actor.is_some_and(|a| a.has_option(page_options::HITBOX_1X1)),
+            fraction: actor.map_or(0, |a| a.body.pixel.0),
+        }
+    }
+
+    /// The tiles map event `index` holds for the path search (spec 7.5):
+    /// two columns when it stands half a tile off a column, and the row
+    /// below (or two rows with the 1x1 hitbox) when it stands half a tile off
+    /// a row. Empty for no such event.
+    pub fn event_tiles(&self, events: &[WolfMapEvent], index: usize) -> Vec<(i32, i32)> {
+        if index >= events.len() {
+            return Vec::new();
+        }
+        find_path::footprint(&self.path_entity(events, index)).collect()
+    }
+
     /// The hero and the map events as the path search's obstacle table
     /// holds them (spec 7.5), at the positions they have now.
     fn path_entities(&self, events: &[WolfMapEvent], player: &Player) -> Vec<Entity> {
@@ -650,24 +683,7 @@ impl EventRunner {
             full_hitbox: self.hero_full_hitbox,
             fraction: player.pixel.0,
         };
-        let map_events = events.iter().enumerate().map(|(index, event)| {
-            let actor = self.actors.get(index);
-            let page = self.active_page(event);
-            let at = actor.map_or(HalfPoint::of_tile(event.x, event.y), EventActor::position);
-            Entity {
-                id: i32::try_from(event.id).unwrap_or(-1),
-                half: (at.x, at.y),
-                hidden: page.is_none() || actor.is_none_or(EventActor::is_erased),
-                pass_through: actor.is_some_and(|a| a.has_option(page_options::PASS_THROUGH)),
-                has_graphic: match (actor, page) {
-                    (Some(actor), Some(page)) => Self::shows_graphic(actor, page),
-                    (None, Some(page)) => page.has_graphic(),
-                    _ => false,
-                },
-                full_hitbox: actor.is_some_and(|a| a.has_option(page_options::HITBOX_1X1)),
-                fraction: actor.map_or(0, |a| a.body.pixel.0),
-            }
-        });
+        let map_events = (0..events.len()).map(|index| self.path_entity(events, index));
         std::iter::once(hero).chain(map_events).collect()
     }
 
@@ -775,17 +791,25 @@ impl EventRunner {
         map.can_land(tile.0, tile.1)
     }
 
-    /// Game.exe: marks every event whose active page
+    /// Game.exe: the events, in map order, whose active page
     /// has one of `triggers` and whose area holds the hero's position (one
     /// unit wider for event touch).
-    fn mark_at_hero(&mut self, events: &[WolfMapEvent], player: &Player, triggers: &[u8]) {
+    fn at_hero(&self, events: &[WolfMapEvent], player: &Player, triggers: &[u8]) -> Vec<usize> {
         let hero = Self::hero_position(player);
-        for index in 0..events.len() {
-            if let Some((body, trigger)) = self.trigger_body(events, index, triggers)
-                && body.holds_hero(hero, self.hero_full_hitbox, trigger == TRIGGER_EVENT_TOUCH)
-            {
-                self.mark(index);
-            }
+        (0..events.len())
+            .filter(|&index| {
+                self.trigger_body(events, index, triggers)
+                    .is_some_and(|(body, trigger)| {
+                        body.holds_hero(hero, self.hero_full_hitbox, trigger == TRIGGER_EVENT_TOUCH)
+                    })
+            })
+            .collect()
+    }
+
+    /// Marks the events of [`Self::at_hero`].
+    fn mark_at_hero(&mut self, events: &[WolfMapEvent], player: &Player, triggers: &[u8]) {
+        for index in self.at_hero(events, player, triggers) {
+            self.mark(index);
         }
     }
 
@@ -1421,7 +1445,25 @@ impl EventRunner {
         map: &MapCollision<'_>,
         player: &Player,
     ) {
-        self.mark_at_hero(events, player, &[TRIGGER_ACTION_KEY]);
+        for index in self.action_targets(events, map, player) {
+            self.mark(index);
+        }
+    }
+
+    /// The events the action key would mark for a hero standing and facing
+    /// as `player` does, in the order it marks them, each once, without
+    /// marking anything: the action-key events whose area holds the hero,
+    /// then the first in front, or past a counter (see
+    /// [`Self::mark_action_events`], which marks exactly these). Does not
+    /// look at the main event, the key permissions or whether the hero is
+    /// at rest; the caller asks for a hero that could press.
+    pub fn action_targets(
+        &self,
+        events: &[WolfMapEvent],
+        map: &MapCollision<'_>,
+        player: &Player,
+    ) -> Vec<usize> {
+        let mut targets = self.at_hero(events, player, &[TRIGGER_ACTION_KEY]);
         let facing = player.facing;
         let front = contact::faced(
             Self::hero_position(player),
@@ -1431,33 +1473,66 @@ impl EventRunner {
         );
         let sideways = contact::is_sideways(facing);
         let hitbox = self.hero_full_hitbox;
-        let first = |runner: &Self, holds: &dyn Fn(&EventBody) -> bool| {
+        let first = |holds: &dyn Fn(&EventBody) -> bool| {
             (0..events.len()).find(|&index| {
-                runner
-                    .trigger_body(events, index, &[TRIGGER_ACTION_KEY])
+                self.trigger_body(events, index, &[TRIGGER_ACTION_KEY])
                     .is_some_and(|(body, _)| holds(&body))
-                    && !runner.on_the_floor(events, index, map)
+                    && !self.on_the_floor(events, index, map)
             })
         };
-        if let Some(index) = first(self, &|body| body.holds_faced(front, hitbox, sideways)) {
-            self.mark(index);
-            return;
+        let ahead = first(&|body| body.holds_faced(front, hitbox, sideways)).or_else(|| {
+            // Game.exe reads Game.dat settings byte 8 itself: six half
+            // positions with "0.5 Tile", the one tile with "1 Tile".
+            let counter = if self.step_unit == StepUnit::Half {
+                map.has_counter_near(front)
+            } else {
+                let (tx, ty) = front.tile();
+                map.has_counter(tx, ty)
+            };
+            let past = contact::past_counter(front, facing);
+            counter
+                .then(|| first(&|body| body.holds_past_counter(past)))
+                .flatten()
+        });
+        if let Some(index) = ahead
+            && !targets.contains(&index)
+        {
+            targets.push(index);
         }
-        // Game.exe reads Game.dat settings byte 8 itself: six half
-        // positions with "0.5 Tile", the one tile with "1 Tile".
-        let counter = if self.step_unit == StepUnit::Half {
-            map.has_counter_near(front)
-        } else {
-            let (tx, ty) = front.tile();
-            map.has_counter(tx, ty)
+        targets
+    }
+
+    /// How many tiles the plan has that Auto Move (route command 61, the
+    /// large search budget) would make for the hero to reach tile `goal`
+    /// from where `player` is, among the characters as they stand now: the
+    /// search the route starts with, asked without starting a route. `None`:
+    /// no path, or the search is out of budget, which a route skipping blocked
+    /// walks does not walk either.
+    pub fn hero_walk_length(
+        &self,
+        events: &[WolfMapEvent],
+        map: &MapCollision<'_>,
+        player: &Player,
+        goal: (i32, i32),
+    ) -> Option<usize> {
+        let entities = self.path_entities(events, player);
+        let tiles = map.unit_tiles();
+        let at = player.position();
+        let mover = PathMover {
+            id: find_path::HERO,
+            position: (at.x, at.y),
+            heading: self
+                .hero
+                .last_direction()
+                .unwrap_or(player.facing)
+                .to_delta(),
+            full_hitbox: self.hero_full_hitbox,
+            eight_directions: self.character_settings.directions == 8,
+            loops: self.map_loop,
+            tiles: &tiles,
+            entities: &entities,
         };
-        if !counter {
-            return;
-        }
-        let past = contact::past_counter(front, facing);
-        if let Some(index) = first(self, &|body| body.holds_past_counter(past)) {
-            self.mark(index);
-        }
+        Plan::start(&mover, goal, REPLAN | LARGE_BUDGET).map(|plan| plan.len())
     }
 
     /// One frame of actor `index`, if its event shows a page
@@ -2965,6 +3040,172 @@ mod tests {
         assert_eq!(runner.tick(&mut player, &press, &events, &world), None);
         assert_eq!(runner.tick(&mut player, &press, &events, &world), None);
         assert!(!runner.is_busy(), "a wall is no counter");
+    }
+
+    #[test]
+    fn action_targets_list_the_events_the_press_would_mark_without_marking() {
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let events = [
+            visible(test_event(
+                0,
+                4,
+                4,
+                TRIGGER_ACTION_KEY,
+                vec![message("here")],
+            )),
+            visible(test_event(
+                1,
+                4,
+                5,
+                TRIGGER_ACTION_KEY,
+                vec![message("ahead")],
+            )),
+            visible(test_event(
+                2,
+                4,
+                5,
+                TRIGGER_ACTION_KEY,
+                vec![message("second")],
+            )),
+            visible(test_event(
+                3,
+                5,
+                4,
+                TRIGGER_PLAYER_TOUCH,
+                vec![message("touch")],
+            )),
+        ];
+        let mut runner = EventRunner::new();
+        runner.reset_actors(&events);
+        let mut player = Player::new(4, 4);
+        // At the hero first, then the first one in front, in map order.
+        assert_eq!(runner.action_targets(&events, &world, &player), vec![0, 1]);
+        assert_eq!(runner.find_marked_event(&events), None, "read-only");
+        // Facing away: only the one the hero stands on.
+        player.facing = Direction::Left;
+        assert_eq!(runner.action_targets(&events, &world, &player), vec![0]);
+    }
+
+    #[test]
+    fn action_targets_pass_over_events_on_the_floor() {
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let events = [
+            test_event(0, 4, 5, TRIGGER_ACTION_KEY, vec![message("floor")]),
+            test_event(1, 6, 2, TRIGGER_ACTION_KEY, vec![message("wall")]),
+        ];
+        let mut runner = EventRunner::new();
+        runner.reset_actors(&events);
+        let player = Player::new(4, 4);
+        assert_eq!(runner.action_targets(&events, &world, &player), vec![]);
+        let mut player = Player::new(5, 2);
+        player.facing = Direction::Right;
+        assert_eq!(runner.action_targets(&events, &world, &player), vec![1]);
+    }
+
+    #[test]
+    fn action_targets_reach_past_a_counter_but_not_a_wall() {
+        const COUNTER: u32 = 2;
+        let mut tiles = vec![0; 81];
+        tiles[3 * 9 + 4] = COUNTER;
+        tiles[3 * 9 + 6] = 1;
+        let map = map(9, 9, &[&tiles]);
+        let tileset = tileset(&[
+            (1, ALL_BLOCKED),
+            (COUNTER, ALL_BLOCKED | passability::COUNTER),
+        ]);
+        let world = MapCollision::new(&map, &tileset);
+        let events = [
+            visible(test_event(
+                0,
+                4,
+                2,
+                TRIGGER_ACTION_KEY,
+                vec![message("Welcome!")],
+            )),
+            visible(test_event(
+                1,
+                6,
+                2,
+                TRIGGER_ACTION_KEY,
+                vec![message("Psst")],
+            )),
+        ];
+        let mut runner = EventRunner::new();
+        runner.reset_actors(&events);
+        let mut player = Player::new(4, 4);
+        player.facing = Direction::Up;
+        assert_eq!(runner.action_targets(&events, &world, &player), vec![0]);
+        let mut player = Player::new(6, 4);
+        player.facing = Direction::Up;
+        assert_eq!(runner.action_targets(&events, &world, &player), vec![]);
+    }
+
+    #[test]
+    fn action_targets_are_what_the_action_key_marks() {
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let events = [visible(test_event(
+            3,
+            4,
+            5,
+            TRIGGER_ACTION_KEY,
+            vec![message("Hi")],
+        ))];
+        let mut runner = EventRunner::new();
+        runner.reset_actors(&events);
+        let mut player = Player::new(4, 4);
+        assert_eq!(runner.action_targets(&events, &world, &player), vec![0]);
+        assert_eq!(talk(&mut runner, &mut player, &events, &world), shown("Hi"));
+    }
+
+    #[test]
+    fn event_tiles_are_the_cells_the_path_search_holds_for_the_event() {
+        let mut events = [
+            visible(test_event(0, 4, 5, TRIGGER_ACTION_KEY, Vec::new())),
+            visible(test_event(1, 6, 5, TRIGGER_ACTION_KEY, Vec::new())),
+            visible(test_event(2, 8, 5, TRIGGER_ACTION_KEY, Vec::new())),
+        ];
+        events[0].pages[0].flags = 0;
+        events[1].pages[0].flags = page_options::HALF_TILE_UP;
+        events[2].pages[0].flags =
+            page_options::HALF_TILE_UP | page_options::HALF_TILE_LEFT | page_options::HITBOX_1X1;
+        let mut runner = EventRunner::new();
+        runner.reset_actors(&events);
+        let tiles = |index| {
+            let mut tiles = runner.event_tiles(&events, index);
+            tiles.sort_unstable();
+            tiles
+        };
+        assert_eq!(tiles(0), vec![(4, 5)]);
+        // Half a tile up with the standard hitbox: the row below its position.
+        assert_eq!(tiles(1), vec![(6, 5)]);
+        // Half a tile up and left with the 1x1 hitbox: two columns, two rows.
+        assert_eq!(tiles(2), vec![(7, 4), (7, 5), (8, 4), (8, 5)]);
+        assert_eq!(tiles(3), vec![], "no such event");
+    }
+
+    #[test]
+    fn hero_walk_length_is_the_plan_auto_move_would_follow() {
+        // A wall across row 3 with a gap at x = 8: the way to (4, 2) goes
+        // round it. Tile (0, 6) is walled in.
+        let mut tiles = vec![0; 81];
+        for x in 0..8 {
+            tiles[3 * 9 + x] = 1;
+        }
+        for (x, y) in [(1, 6), (0, 5), (0, 7)] {
+            tiles[y * 9 + x] = 1;
+        }
+        let map = map(9, 9, &[&tiles]);
+        let tileset = tileset(&[(1, ALL_BLOCKED)]);
+        let world = MapCollision::new(&map, &tileset);
+        let runner = EventRunner::new();
+        let player = Player::new(4, 4);
+        let near = runner.hero_walk_length(&[], &world, &player, (4, 6));
+        let far = runner.hero_walk_length(&[], &world, &player, (4, 2));
+        assert!(near.is_some_and(|near| far.is_some_and(|far| far > near + 4)));
+        assert_eq!(runner.hero_walk_length(&[], &world, &player, (0, 6)), None);
     }
 
     #[test]

@@ -531,6 +531,12 @@ impl EventActor {
         self.forced.as_ref().map(|forced| &forced.route)
     }
 
+    /// The direction of the last step that started, which says which
+    /// neighbour a character between tiles is entering.
+    pub(crate) fn last_direction(&self) -> Option<Direction> {
+        self.last_direction
+    }
+
     /// Whether a forced route is running.
     pub fn has_forced_route(&self) -> bool {
         self.forced.is_some()
