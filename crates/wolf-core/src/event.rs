@@ -8,7 +8,7 @@ use std::sync::Arc;
 use wolf_parsers::map::{WolfEventPage, WolfMapEvent, page_options};
 
 use crate::actor::{
-    CharacterSettings, EventActor, MoveRoute, RouteContext, RouteHost, RouteTarget,
+    CharacterSettings, EventActor, MoveRoute, RouteContext, RouteHost, RouteTarget, StepAttempt,
 };
 use crate::audio::{SE_LIST_TYPE, SoundEffect, list_entry};
 use crate::character_effect::CharacterChange;
@@ -1375,6 +1375,34 @@ impl EventRunner {
         }
         if control.pressed.action && !player.is_moving {
             self.mark_action_events(events, map, player);
+        }
+    }
+
+    /// For a host that walks the hero along a route of its own: runs the bump
+    /// check of [`Self::steer_hero`] for the hero's last route step when the
+    /// map or a character refused it, so that a walk ending against a tile
+    /// the player-touch and event-touch events cover (see
+    /// [`Self::mark_bumped`]) starts them as a held direction key does. The
+    /// step is read once, and none counts while the main event runs. Returns
+    /// whether a refused step was bumped.
+    ///
+    /// Not Game.exe behaviour for routes: whether its hero routes bump is
+    /// unconfirmed, so the engine's own routes never call this.
+    pub fn bump_refused_hero_step(
+        &mut self,
+        events: &[WolfMapEvent],
+        map: &MapCollision<'_>,
+    ) -> bool {
+        let attempt = self.hero.take_step_attempt();
+        match attempt {
+            Some(StepAttempt {
+                target,
+                refused: true,
+            }) if !self.interpreter.is_running() => {
+                self.mark_bumped(events, map, target);
+                true
+            }
+            _ => false,
         }
     }
 
@@ -2759,6 +2787,108 @@ mod tests {
             shown("Hey!")
         );
         assert_eq!((player.tile_x, player.tile_y), (4, 4));
+    }
+
+    /// The hero's forced route of `ids` (route commands), "Skip" when blocked.
+    fn hero_route(ids: &[u8]) -> wolf_parsers::MovementRoute {
+        wolf_parsers::MovementRoute {
+            unknown: [3, 3, 3, 0, 3],
+            flags: ROUTE_SKIP,
+            commands: ids
+                .iter()
+                .map(|&id| wolf_parsers::RouteCommand {
+                    id,
+                    args: Vec::new(),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn a_refused_hero_route_step_bumps_only_when_the_host_asks() {
+        // The hero's route steps up into the NPC's tile. The route marks nothing by itself (the
+        // key path does); the host's bump entry marks the touch event the refused step ran into.
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let events = [visible(test_event(
+            0,
+            4,
+            3,
+            TRIGGER_PLAYER_TOUCH,
+            vec![message("Hey!")],
+        ))];
+        let mut runner = EventRunner::new();
+        let mut player = Player::new(4, 4);
+        runner.hero.force_route(hero_route(&[3]));
+        let idle = held(None, false);
+        for _ in 0..4 {
+            runner.tick(&mut player, &idle, &events, &world);
+        }
+        assert_eq!(
+            (player.tile_x, player.tile_y),
+            (4, 4),
+            "the step is refused"
+        );
+        assert_eq!(
+            runner.find_marked_event(&events),
+            None,
+            "the route marks nothing"
+        );
+        assert!(runner.bump_refused_hero_step(&events, &world));
+        assert_eq!(runner.find_marked_event(&events), Some(0));
+        assert!(
+            !runner.bump_refused_hero_step(&events, &world),
+            "the refused step is read once"
+        );
+    }
+
+    #[test]
+    fn a_hero_route_step_that_took_bumps_nothing() {
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let events = [visible(test_event(
+            0,
+            4,
+            1,
+            TRIGGER_PLAYER_TOUCH,
+            vec![message("Hey!")],
+        ))];
+        let mut runner = EventRunner::new();
+        let mut player = Player::new(4, 4);
+        runner.hero.force_route(hero_route(&[3]));
+        let idle = held(None, false);
+        for _ in 0..4 {
+            runner.tick(&mut player, &idle, &events, &world);
+        }
+        assert!(!runner.bump_refused_hero_step(&events, &world));
+        assert_eq!(runner.find_marked_event(&events), None);
+    }
+
+    #[test]
+    fn the_bump_entry_marks_nothing_while_an_event_runs() {
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let events = [visible(test_event(
+            0,
+            4,
+            3,
+            TRIGGER_PLAYER_TOUCH,
+            vec![message("Hey!")],
+        ))];
+        let mut runner = EventRunner::new();
+        let mut player = Player::new(4, 4);
+        runner.hero.force_route(hero_route(&[3]));
+        let idle = held(None, false);
+        for _ in 0..4 {
+            runner.tick(&mut player, &idle, &events, &world);
+        }
+        let scope = EventScope {
+            map_id: 0,
+            event_id: NO_MAP_EVENT,
+        };
+        runner.interpreter.start(scope, &[message("Busy")]);
+        assert!(!runner.bump_refused_hero_step(&events, &world));
+        assert_eq!(runner.find_marked_event(&events), None);
     }
 
     #[test]

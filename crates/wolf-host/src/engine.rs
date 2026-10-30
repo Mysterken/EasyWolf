@@ -775,6 +775,8 @@ impl EngineHost {
                 args: vec![target_tile.0, target_tile.1],
             }],
         };
+        // A step an earlier route of the hero's tried is not this walk's.
+        self.events.hero.take_step_attempt();
         self.events.hero.force_route(route.clone());
         self.tap_route = Some(route);
         let tile_size = i32::try_from(self.tile_size).unwrap_or(i32::MAX);
@@ -797,6 +799,11 @@ impl EngineHost {
     /// a finished route clears it, and a new press of the left button on an
     /// idle map starts one. The tap's pulse moves on a tick.
     ///
+    /// A walk whose last step was refused (a blocked tile, a solid event) bumps what a held key
+    /// would ([`EventRunner::bump_refused_hero_step`]): an event whose player-touch area covers
+    /// tiles the hero cannot enter starts. Only this walk does; a route an event gave the hero
+    /// does not.
+    ///
     /// An `EASYWolf` host rule, not Game.exe behaviour. "An event starts" is
     /// the main event's busy flag rising ([`EventRunner::is_busy`], the flag
     /// that also refuses a new walk): a parallel map or common event runs on
@@ -817,9 +824,21 @@ impl EngineHost {
         if let Some(route) = &self.tap_route {
             if input.up || input.down || input.left || input.right || input.cancel {
                 self.cancel_tap_to_walk();
-            } else if self.events.hero.forced_route() != Some(route) {
-                // The route ended, or an event gave the hero its own.
-                self.tap_route = None;
+            } else {
+                // The step the walk tried last is the hero's own while the slot holds the walk's
+                // route, or nothing (the route ended with it): the walk ran into a blocked tile or
+                // a solid event and ends, so it bumps what a held key would.
+                let hero_route = self.events.hero.forced_route();
+                let ours = hero_route.is_none() || hero_route == Some(route);
+                let kept = hero_route == Some(route);
+                if ours {
+                    let world = MapCollision::new(&self.map, &self.tileset);
+                    self.events.bump_refused_hero_step(&self.map.events, &world);
+                }
+                if !kept {
+                    // The route ended, or an event gave the hero its own.
+                    self.tap_route = None;
+                }
             }
         }
         let pressed = input.mouse.left && !self.mouse_was_down;
