@@ -1,0 +1,181 @@
+// crates/wolf-android/src/jni_picker.rs
+//! The system's file picker through the Java activity (`java/`): [`JniPicker`] calls the methods
+//! of `EasyWolfActivity` on the activity object, from whichever thread needs them. The picker's
+//! answer is polled, not called back, so no native method is registered.
+//!
+//! A picked file opens as a real descriptor: the Java side hands out
+//! `ParcelFileDescriptor.detachFd()`, which is the caller's to close, and [`File`] closes it.
+
+use std::fs::File;
+use std::io;
+use std::os::fd::FromRawFd;
+use std::path::Path;
+
+use android_activity::AndroidApp;
+use jni::objects::{GlobalRef, JObject, JString, JValue};
+use jni::{JNIEnv, JavaVM};
+use wolf_host::import::GameSource;
+
+use crate::picker::{Documents, Picked, Picker, source_for};
+
+/// The activity's picker methods, reached through JNI.
+pub struct JniPicker {
+    vm: JavaVM,
+    activity: GlobalRef,
+}
+
+impl JniPicker {
+    /// The picker of the activity running `app`.
+    ///
+    /// # Errors
+    ///
+    /// The JVM refuses the thread or the reference.
+    #[allow(unsafe_code)] // JNI hands out raw pointers; the two conversions below are the only unsafe.
+    pub fn new(app: &AndroidApp) -> jni::errors::Result<Self> {
+        // SAFETY: `vm_as_ptr` is the process's `JavaVM`, valid for the process's life.
+        let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) }?;
+        let activity = {
+            let env = vm.attach_current_thread()?;
+            // SAFETY: `activity_as_ptr` is a global reference the glue owns, valid while `app` is;
+            // a `JObject` does not free what it wraps, and the new global reference outlives it.
+            let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast()) };
+            env.new_global_ref(&activity)?
+        };
+        Ok(Self { vm, activity })
+    }
+
+    /// Runs `call` on the activity with the current thread attached to the JVM. A Java exception
+    /// is cleared (a pending one would abort the next JNI call) and becomes the error.
+    fn call<R>(
+        &self,
+        call: impl FnOnce(&mut JNIEnv, &JObject) -> jni::errors::Result<R>,
+    ) -> Result<R, String> {
+        let mut env = self
+            .vm
+            .attach_current_thread()
+            .map_err(|error| error.to_string())?;
+        let result = env.with_local_frame(32, |env| call(env, self.activity.as_obj()));
+        result.map_err(|error| {
+            let _ = env.exception_clear();
+            error.to_string()
+        })
+    }
+
+    /// A string result; `None` for a Java null.
+    fn string_result(env: &mut JNIEnv, value: JObject) -> jni::errors::Result<Option<String>> {
+        if value.is_null() {
+            return Ok(None);
+        }
+        let text: String = env.get_string(&JString::from(value))?.into();
+        Ok(Some(text))
+    }
+
+    /// A descriptor the Java side detached, as a file; the error when it gave -1.
+    #[allow(unsafe_code)] // `from_raw_fd` is the only way to own a descriptor handed over by Java.
+    fn file_from(descriptor: Result<i32, String>) -> io::Result<File> {
+        let fd = descriptor.map_err(io::Error::other)?;
+        if fd < 0 {
+            return Err(io::Error::other("the provider would not open the file"));
+        }
+        // SAFETY: `detachFd` gave up ownership of `fd`: nothing else closes it, and it is open.
+        Ok(unsafe { File::from_raw_fd(fd) })
+    }
+}
+
+impl Picker for JniPicker {
+    fn pick_folder(&self) {
+        if let Err(error) = self.call(|env, activity| {
+            env.call_method(activity, "pickFolder", "()V", &[])?;
+            Ok(())
+        }) {
+            log::error!("the folder picker did not start: {error}");
+        }
+    }
+
+    fn pick_file(&self) {
+        if let Err(error) = self.call(|env, activity| {
+            env.call_method(activity, "pickFile", "()V", &[])?;
+            Ok(())
+        }) {
+            log::error!("the file picker did not start: {error}");
+        }
+    }
+
+    fn take_picked(&self) -> Option<Picked> {
+        let line = self
+            .call(|env, activity| {
+                let answer = env
+                    .call_method(activity, "takePicked", "()Ljava/lang/String;", &[])?
+                    .l()?;
+                Self::string_result(env, answer)
+            })
+            .map_err(|error| log::error!("the picker's answer was not read: {error}"))
+            .ok()??;
+        Picked::parse(&line)
+    }
+
+    fn open_source<'a>(&'a self, picked: &Picked) -> Result<Box<dyn GameSource + 'a>, String> {
+        source_for(self, picked)
+    }
+
+    fn free_bytes(&self, dir: &Path) -> Option<u64> {
+        let path = dir.to_string_lossy().into_owned();
+        let free = self
+            .call(|env, activity| {
+                let path = env.new_string(&path)?;
+                env.call_method(
+                    activity,
+                    "freeBytes",
+                    "(Ljava/lang/String;)J",
+                    &[JValue::Object(&path)],
+                )?
+                .j()
+            })
+            .ok()?;
+        u64::try_from(free).ok()
+    }
+}
+
+impl Documents for JniPicker {
+    fn list_tree(&self, tree_uri: &str) -> Result<String, String> {
+        self.call(|env, activity| {
+            let uri = env.new_string(tree_uri)?;
+            let listing = env
+                .call_method(
+                    activity,
+                    "listTree",
+                    "(Ljava/lang/String;)Ljava/lang/String;",
+                    &[JValue::Object(&uri)],
+                )?
+                .l()?;
+            Self::string_result(env, listing)
+        })?
+        .ok_or_else(|| "The folder could not be read.".to_owned())
+    }
+
+    fn open_tree_document(&self, tree_uri: &str, id: &str) -> io::Result<File> {
+        Self::file_from(self.call(|env, activity| {
+            let (tree, id) = (env.new_string(tree_uri)?, env.new_string(id)?);
+            env.call_method(
+                activity,
+                "openTreeDocument",
+                "(Ljava/lang/String;Ljava/lang/String;)I",
+                &[JValue::Object(&tree), JValue::Object(&id)],
+            )?
+            .i()
+        }))
+    }
+
+    fn open_document(&self, uri: &str) -> io::Result<File> {
+        Self::file_from(self.call(|env, activity| {
+            let uri = env.new_string(uri)?;
+            env.call_method(
+                activity,
+                "openDocument",
+                "(Ljava/lang/String;)I",
+                &[JValue::Object(&uri)],
+            )?
+            .i()
+        }))
+    }
+}

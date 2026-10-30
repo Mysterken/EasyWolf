@@ -31,6 +31,22 @@ pub trait GameLibrary {
     ///
     /// The game cannot be read; the message is for the player.
     fn start(&mut self, game: &GameDescriptor) -> Result<Session, String>;
+
+    /// The folder an added game is copied into; `None` when the library takes no new game.
+    fn import_dir(&self) -> Option<PathBuf> {
+        None
+    }
+
+    /// Deletes the files of `game` from the library. Its saves are kept: adding the game again
+    /// finds them.
+    ///
+    /// # Errors
+    ///
+    /// The game is not one the library holds, or its files cannot be deleted; the message is for
+    /// the player.
+    fn remove(&mut self, _game: &GameDescriptor) -> Result<(), String> {
+        Err("This game cannot be removed.".to_owned())
+    }
 }
 
 /// True if `path` names a `.zip` file.
@@ -90,6 +106,7 @@ pub fn start_session(
     fonts: Vec<Vec<u8>>,
     save_folder: Option<&Path>,
     with_audio: bool,
+    key_file: Option<&Path>,
 ) -> Result<Session, String> {
     let audio = if with_audio {
         AndroidAudio::new(files.clone(), data_dir)
@@ -99,7 +116,7 @@ pub fn start_session(
     let control = audio.control();
     let loaded = AssetLoader::load_from(files);
     if let Some(refusal) = loaded.refusal {
-        return Err(refusal_message(refusal));
+        return Err(refusal_message(refusal, key_file));
     }
     let fps = loaded.fps;
     let mut host = EngineHost::new(loaded);
@@ -123,23 +140,28 @@ pub fn start_session(
     })
 }
 
-/// What a player is told when `refusal` stops a game. A key can lift some
-/// refusals: it is left in [`crate::files::ARCHIVE_KEY_FILES`].
-pub fn refusal_message(refusal: wolf_host::Refusal) -> String {
-    if refusal.wants_key() {
-        format!(
-            "{refusal} Put its key in hexadecimal in {}.",
-            crate::files::ARCHIVE_KEY_FILES[0]
-        )
-    } else {
-        refusal.to_string()
+/// What a player is told when `refusal` stops a game. A key can lift some refusals: it is left
+/// in `key_file` (the app's files folder, [`crate::files::archive_key_file`]).
+pub fn refusal_message(refusal: wolf_host::Refusal, key_file: Option<&Path>) -> String {
+    match key_file {
+        Some(file) if refusal.wants_key() => {
+            format!(
+                "{refusal} Put its key in hexadecimal in {}.",
+                file.display()
+            )
+        }
+        _ => refusal.to_string(),
     }
 }
 
 /// The library on the device's storage.
 pub struct DiskLibrary {
-    /// The folders holding the games ([`crate::files::library_dirs`]).
+    /// The folders holding the games ([`crate::files::library_dirs`]); the first takes the games
+    /// that are added.
     pub dirs: Vec<PathBuf>,
+    /// Where the player leaves the key of a game its creator keyed
+    /// ([`crate::files::archive_key_file`]), for the message that asks for it.
+    pub key_file: Option<PathBuf>,
     /// The legacy single `Data` folder, listed too when games are installed.
     pub legacy: Option<PathBuf>,
     /// The app's private folder; each game's saves go to `Saves/<slug>` in it.
@@ -162,6 +184,31 @@ impl GameLibrary for DiskLibrary {
         scan_dirs(&self.dirs, self.legacy.as_slice())
     }
 
+    fn import_dir(&self) -> Option<PathBuf> {
+        self.dirs.first().cloned()
+    }
+
+    fn remove(&mut self, game: &GameDescriptor) -> Result<(), String> {
+        let held = game.source_path.parent().is_some_and(|parent| {
+            self.dirs.iter().any(|dir| {
+                parent == dir.as_path()
+                    || matches!(
+                        (std::fs::canonicalize(parent), std::fs::canonicalize(dir)),
+                        (Ok(a), Ok(b)) if a == b
+                    )
+            })
+        });
+        if !held {
+            return Err("Only a game added to the app can be removed.".to_owned());
+        }
+        let removed = if game.source_path.is_dir() {
+            std::fs::remove_dir_all(&game.source_path)
+        } else {
+            std::fs::remove_file(&game.source_path)
+        };
+        removed.map_err(|error| format!("{} could not be removed: {error}", game.title))
+    }
+
     fn start(&mut self, game: &GameDescriptor) -> Result<Session, String> {
         let save_folder = self.save_folder(game);
         if game.is_archive {
@@ -174,6 +221,7 @@ impl GameLibrary for DiskLibrary {
                 fonts,
                 save_folder.as_deref(),
                 self.with_audio,
+                self.key_file.as_deref(),
             );
         }
         let found = locate_game_dir(&game.source_path).ok_or_else(|| {
@@ -196,6 +244,7 @@ impl GameLibrary for DiskLibrary {
             fonts,
             save_folder.as_deref(),
             self.with_audio,
+            self.key_file.as_deref(),
         )
     }
 }
@@ -338,6 +387,7 @@ mod tests {
         let library = DiskLibrary {
             dirs: vec![temp.0.join("Games")],
             legacy: None,
+            key_file: None,
             saves_root: Some(temp.0.join("internal")),
             with_audio: false,
             registry: Rc::default(),
@@ -362,6 +412,7 @@ mod tests {
         let mut library = DiskLibrary {
             dirs: vec![temp.0.join("Games")],
             legacy: None,
+            key_file: None,
             saves_root: Some(temp.0.join("internal")),
             with_audio: false,
             registry: Rc::default(),
@@ -396,6 +447,7 @@ mod tests {
         let mut library = DiskLibrary {
             dirs: Vec::new(),
             legacy: None,
+            key_file: None,
             saves_root: None,
             with_audio: false,
             registry: Rc::default(),
@@ -414,5 +466,96 @@ mod tests {
             ..gone
         };
         assert!(library.start(&zipped).is_err());
+    }
+
+    #[test]
+    fn a_game_is_removed_and_its_saves_stay() {
+        let temp = library();
+        temp.write("internal/Saves/fixture-game/Save/SaveData01.sav", b"save");
+        let mut library = DiskLibrary {
+            dirs: vec![temp.0.join("Games")],
+            legacy: None,
+            key_file: None,
+            saves_root: Some(temp.0.join("internal")),
+            with_audio: false,
+            registry: Rc::default(),
+        };
+        let games = library.scan();
+        let folder = games
+            .iter()
+            .find(|game| game.slug == "fixture-game")
+            .unwrap();
+        let zipped = games.iter().find(|game| game.slug == "sample").unwrap();
+        library.remove(folder).unwrap();
+        library.remove(zipped).unwrap();
+        assert!(!temp.0.join("Games/Fixture Game").exists());
+        assert!(!temp.0.join("Games/Sample.zip").exists());
+        assert!(temp.0.join("Games/Packed Game").is_dir(), "the others stay");
+        assert!(
+            temp.0
+                .join("internal/Saves/fixture-game/Save/SaveData01.sav")
+                .is_file()
+        );
+        assert_eq!(library.scan().len(), 1);
+    }
+
+    #[test]
+    fn only_a_game_in_the_library_folder_can_be_removed() {
+        let temp = library();
+        temp.write("Elsewhere/Mine/Data/BasicData/Game.dat", &game_dat());
+        let mut library = DiskLibrary {
+            dirs: vec![temp.0.join("Games")],
+            legacy: Some(temp.0.join("Elsewhere/Mine/Data")),
+            key_file: None,
+            saves_root: None,
+            with_audio: false,
+            registry: Rc::default(),
+        };
+        for game in library
+            .scan()
+            .iter()
+            .filter(|game| game.source_path.starts_with(temp.0.join("Elsewhere")))
+        {
+            assert!(library.remove(game).is_err());
+        }
+        assert!(
+            temp.0
+                .join("Elsewhere/Mine/Data/BasicData/Game.dat")
+                .is_file()
+        );
+        // Not even by a path that steps out of the folder.
+        let outside = GameDescriptor {
+            title: "Out".to_owned(),
+            slug: "out".to_owned(),
+            icon: None,
+            source_path: temp.0.join("Games/../Elsewhere/Mine"),
+            is_archive: false,
+        };
+        assert!(library.remove(&outside).is_err());
+        assert!(temp.0.join("Elsewhere/Mine").is_dir());
+    }
+
+    #[test]
+    fn games_are_added_to_the_first_library_folder() {
+        let library = DiskLibrary {
+            dirs: vec![PathBuf::from("/ext/Games"), PathBuf::from("/int/Games")],
+            legacy: None,
+            key_file: None,
+            saves_root: None,
+            with_audio: false,
+            registry: Rc::default(),
+        };
+        assert_eq!(library.import_dir(), Some(PathBuf::from("/ext/Games")));
+    }
+
+    #[test]
+    fn the_message_for_a_locked_game_names_the_key_file() {
+        let key = Path::new("/ext/files/game-passphrase.txt");
+        let message = refusal_message(wolf_host::Refusal::NeedsKey, Some(key));
+        assert!(message.contains("/ext/files/game-passphrase.txt"), "{message}");
+        assert!(!message.contains("/sdcard"));
+        // A refusal no key lifts says nothing of one.
+        let protected = refusal_message(wolf_host::Refusal::Protected, Some(key));
+        assert!(!protected.contains("game-passphrase"));
     }
 }

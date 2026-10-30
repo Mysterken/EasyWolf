@@ -56,7 +56,7 @@ Pre-built binaries are generated for each release on GitHub:
    ```
    *Alternatively, simply place the game's `Data` folder (or `Data.wolf`) in the same directory as `wolf-desktop` and launch it directly.*
 
-   A few games are packaged with a key their creator chose. Such a game plays when you give that key (in hexadecimal) with `--game-passphrase <hex>` or the `EASYWOLF_GAME_PASSPHRASE` environment variable. On Android, put it in `/sdcard/EasyWolf/game-passphrase.txt`; the web page asks for it. EASYWolf ships no keys.
+   A few games are packaged with a key their creator chose. Such a game plays when you give that key (in hexadecimal) with `--game-passphrase <hex>` or the `EASYWOLF_GAME_PASSPHRASE` environment variable. On Android, put it in a file named `game-passphrase.txt` in the app's files folder (`Android/data/com.easywolf.engine/files/`); the web page asks for it. EASYWolf ships no keys.
 
 #### Default Controls
 * **Movement:** Arrow keys or `W` `A` `S` `D`
@@ -68,12 +68,8 @@ Pre-built binaries are generated for each release on GitHub:
 ### Android
 
 1. Download and install `easywolf-<tag>-android.apk` on your device.
-2. Place your WOLF RPG game folders in:
-   ```text
-   /storage/emulated/0/EasyWolf/Games/<Game Title>/
-   ```
-   *(or in the app's private files folder under `Android/data/com.easywolf.engine/files/Games/`)*.
-3. Open EasyWolf: the launcher automatically detects your games, displays their icons, and provides touch controls with customizable buttons.
+2. Open EasyWolf and tap **Add game**. Pick the game's own folder, or a `.zip` or `Data.wolf` file, in the system's file picker. The app asks for no storage permission: it copies only the files the game needs (not `Game.exe`, readmes or editor files) into its own storage, with a progress bar you can cancel.
+3. The launcher lists your games with their icons and provides touch controls with customizable buttons. Press and hold a game to remove it; its saves are kept.
 
 ### Web Browser
 

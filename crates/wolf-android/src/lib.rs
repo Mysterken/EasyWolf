@@ -11,10 +11,13 @@
 //!
 //! # The app's name, icon and package id
 //!
-//! The blank app (packaged with no game; it lists the games in `/sdcard/EasyWolf/Games`) is
+//! The blank app (packaged with no game; it lists the games added through the system's file
+//! picker, which are copied into the app's own storage; its only permission is `VIBRATE`) is
 //! named `EasyWolf`, has the generic icon and the id `com.easywolf.engine`: these are the files
 //! committed here (`res/values/strings.xml`, the `res/mipmap-*` icons, the `package` line of
-//! `Cargo.toml`), so that a bare `cargo apk build` makes it.
+//! `Cargo.toml`). Build every APK with `tools/package_apk.py`: it adds the `classes.dex` of the
+//! Java activity (`java/`) that `cargo apk build` leaves out, and without it the app does not
+//! start.
 //!
 //! An APK packaged with a game by `tools/package_apk.py` takes the game's own identity for the
 //! build and puts the files back afterwards: its title (from `Game.dat`) as the name, the icon
@@ -24,7 +27,7 @@
 //! differs between games, so two games install side by side and a rebuild installs over the old
 //! one. The id also names the app's private storage, where a packaged game saves (the app's
 //! `files` folder; the blank app's library saves in `Saves/<game>` below it), and its folder on
-//! shared storage (`/sdcard/Android/data/<id>/files`): a game's saves stay with its id.
+//! shared storage (`Android/data/<id>/files`): a game's saves stay with its id.
 //!
 //! **The generic icon is a placeholder**: a wolf head drawn in code by
 //! `tools/make_android_icon.py`. A designed icon is to replace it: PNGs of the same names dropped
@@ -36,11 +39,15 @@ pub mod audio;
 pub mod files;
 pub mod haptics;
 pub mod hud;
+pub mod importer;
 pub mod input;
+#[cfg(target_os = "android")]
+mod jni_picker;
 pub mod launcher_scene;
 pub mod library;
 pub mod logger;
 pub mod midi;
+pub mod picker;
 pub mod scaler;
 pub mod system_ui;
 pub mod text_entry;
@@ -57,9 +64,10 @@ mod entry {
 
     use crate::app::MobileApp;
     use crate::files::{
-        ARCHIVE_KEY_FILES, ApkFiles, Boot, decide_boot, find_sideloaded_data, font_files_in,
+        ApkFiles, Boot, archive_key_file, decide_boot, find_sideloaded_data, font_files_in,
         library_dirs, read_archive_key,
     };
+    use crate::jni_picker::JniPicker;
     use crate::library::{DiskLibrary, scan_dirs, start_session};
     use wolf_host::ContainerRegistry;
 
@@ -70,25 +78,42 @@ mod entry {
         app: &AndroidApp,
         files: std::rc::Rc<dyn wolf_host::GameFiles>,
         data_dir: Option<&Path>,
+        key_file: Option<&Path>,
     ) -> Result<MobileApp, String> {
         let fonts = data_dir
             .and_then(Path::parent)
             .map(font_files_in)
             .unwrap_or_default();
         let saves = app.internal_data_path();
-        let session = start_session(Some(files), data_dir, fonts, saves.as_deref(), true)?;
+        let session = start_session(
+            Some(files),
+            data_dir,
+            fonts,
+            saves.as_deref(),
+            true,
+            key_file,
+        )?;
         let mut mobile = MobileApp::new(session.host, session.fps);
         mobile.set_audio_control(session.audio);
         Ok(mobile)
     }
 
     pub fn run(app: AndroidApp, registry: ContainerRegistry) -> Result<(), Box<dyn Error>> {
-        if let Some(key) = read_archive_key(&ARCHIVE_KEY_FILES) {
+        let external = app.external_data_path();
+        let internal = app.internal_data_path();
+        // The creator's key is looked up in the app's own files folder, which needs no permission.
+        let key_file = archive_key_file(external.as_deref(), internal.as_deref());
+        if let Some(key) = key_file.as_deref().and_then(read_archive_key) {
             registry.set_game_passphrase(Some(key));
         }
         let registry = Rc::new(registry);
-        let external = app.external_data_path();
-        let dirs = library_dirs(external.as_deref());
+        let dirs = library_dirs(external.as_deref(), internal.as_deref());
+        // Where an added game is copied to; made now so that it can be found from a file manager.
+        if let Some(dir) = dirs.first()
+            && let Err(e) = std::fs::create_dir_all(dir)
+        {
+            log::warn!("cannot create {}: {e}", dir.display());
+        }
         let legacy = find_sideloaded_data(external.as_deref());
         let bundled = ApkFiles::open(app.asset_manager());
         // The legacy folder only boots directly when no game is installed.
@@ -101,6 +126,7 @@ mod entry {
             log::info!("Game library: {dirs:?}");
             MobileApp::launcher(Box::new(DiskLibrary {
                 dirs,
+                key_file: key_file.clone(),
                 legacy,
                 saves_root: app.internal_data_path(),
                 with_audio: true,
@@ -112,7 +138,12 @@ mod entry {
             Boot::Bundled => {
                 log::info!("Game data: APK assets");
                 let Some(apk) = bundled else { return Ok(()) };
-                Some(single_game(&app, apk.mounted(&registry), None))
+                Some(single_game(
+                    &app,
+                    apk.mounted(&registry),
+                    None,
+                    key_file.as_deref(),
+                ))
             }
             Boot::Legacy(dir) => {
                 log::info!("Game data: {}", dir.display());
@@ -120,6 +151,7 @@ mod entry {
                     &app,
                     wolf_host::open_dir_files_with(&dir, &registry),
                     Some(&dir),
+                    key_file.as_deref(),
                 ))
             }
             Boot::Launcher => None,
@@ -133,6 +165,10 @@ mod entry {
             }
             None => launcher(dirs, legacy),
         };
+        match JniPicker::new(&app) {
+            Ok(picker) => mobile.set_picker(std::sync::Arc::new(picker)),
+            Err(e) => log::error!("the file picker is not available: {e}"),
+        }
         let bars = app.clone();
         mobile.set_system_ui(move || crate::system_ui::apply(&bars));
         let buzzer = app.clone();

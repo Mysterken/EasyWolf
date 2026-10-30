@@ -13,51 +13,42 @@ use wolf_host::GameFiles;
 /// external files folder. Both need the user to have granted storage access.
 pub const SIDELOAD_DIRS: [&str; 2] = ["/sdcard/EasyWolf/Data", "/storage/emulated/0/EasyWolf/Data"];
 
-/// Folders probed for the library of sideloaded games, after the app's own
-/// `Games` folder. The two spell one place (`/sdcard` is a link to
-/// `/storage/emulated/0`), so only the first that exists is read. Both need
-/// the user to have granted storage access.
-pub const LIBRARY_DIRS: [&str; 2] = [
-    "/sdcard/EasyWolf/Games",
-    "/storage/emulated/0/EasyWolf/Games",
-];
+/// The name of the file a player can leave the key of a game whose creator keyed its archives in:
+/// the key in hexadecimal, as one line of text.
+pub const ARCHIVE_KEY_NAME: &str = "game-passphrase.txt";
 
-/// Where a player can leave the key of a game whose creator keyed its
-/// archives: the key in hexadecimal, as one line of text. The first that
-/// exists is read.
-pub const ARCHIVE_KEY_FILES: [&str; 2] = [
-    "/sdcard/EasyWolf/game-passphrase.txt",
-    "/storage/emulated/0/EasyWolf/game-passphrase.txt",
-];
-
-/// The archive key a player left in the first of `candidates` that holds one;
-/// a file that is no hexadecimal key is logged and skipped.
-pub fn read_archive_key(candidates: &[&str]) -> Option<Vec<u8>> {
-    candidates.iter().find_map(|path| {
-        let text = std::fs::read_to_string(path).ok()?;
-        match wolf_host::parse_game_passphrase(&text) {
-            Ok(key) => Some(key),
-            Err(why) => {
-                log::warn!("ignoring {path}: {why}");
-                None
-            }
-        }
-    })
-}
-
-/// The folders whose games make up the library: `Games` inside the app's
-/// external files folder, then the first of [`LIBRARY_DIRS`] that exists.
-pub fn library_dirs(external_files: Option<&Path>) -> Vec<PathBuf> {
-    library_dirs_from(external_files, &LIBRARY_DIRS)
-}
-
-/// [`library_dirs`] with the shared-storage candidates given.
-fn library_dirs_from(external_files: Option<&Path>, shared: &[&str]) -> Vec<PathBuf> {
+/// The file the creator's key is read from: [`ARCHIVE_KEY_NAME`] in the app's external files
+/// folder (reachable from a computer or a file manager), else in its internal one. `None` when the
+/// system gives neither.
+pub fn archive_key_file(
+    external_files: Option<&Path>,
+    internal_files: Option<&Path>,
+) -> Option<PathBuf> {
     external_files
+        .or(internal_files)
+        .map(|dir| dir.join(ARCHIVE_KEY_NAME))
+}
+
+/// The archive key a player left in `file`; a file that is no hexadecimal key is logged and skipped.
+pub fn read_archive_key(file: &Path) -> Option<Vec<u8>> {
+    let text = std::fs::read_to_string(file).ok()?;
+    match wolf_host::parse_game_passphrase(&text) {
+        Ok(key) => Some(key),
+        Err(why) => {
+            log::warn!("ignoring {}: {why}", file.display());
+            None
+        }
+    }
+}
+
+/// The folders whose games make up the library: `Games` inside the app's external files folder,
+/// or inside its internal files folder when the system gives no external one. The first is where
+/// an added game is copied to. Neither needs a permission, and neither has to exist yet.
+pub fn library_dirs(external_files: Option<&Path>, internal_files: Option<&Path>) -> Vec<PathBuf> {
+    external_files
+        .or(internal_files)
         .map(|dir| dir.join("Games"))
-        .filter(|dir| dir.is_dir())
         .into_iter()
-        .chain(shared.iter().map(PathBuf::from).find(|dir| dir.is_dir()))
         .collect()
 }
 
@@ -289,22 +280,29 @@ mod tests {
     }
 
     #[test]
-    fn the_archive_key_is_read_from_the_first_file_that_holds_one() {
-        let dir = std::env::temp_dir().join(format!("easywolf-key-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let bad = dir.join("bad.txt");
-        let good = dir.join("good.txt");
+    fn the_archive_key_is_read_from_the_file_when_it_holds_one() {
+        let temp = TempDir::new();
+        let bad = temp.0.join("bad.txt");
+        let good = temp.0.join("good.txt");
         std::fs::write(&bad, "not hexadecimal").unwrap();
         std::fs::write(&good, "4A 6f\n").unwrap();
-        let (bad, good) = (bad.to_str().unwrap(), good.to_str().unwrap());
-        let missing = "/nonexistent/game-passphrase.txt";
+        assert_eq!(read_archive_key(&good), Some(vec![0x4A, 0x6F]));
+        assert_eq!(read_archive_key(&bad), None);
+        assert_eq!(read_archive_key(&temp.0.join("missing.txt")), None);
+    }
+
+    #[test]
+    fn the_key_file_is_in_the_apps_external_files_folder_else_the_internal_one() {
+        let (external, internal) = (Path::new("/ext/files"), Path::new("/int/files"));
         assert_eq!(
-            read_archive_key(&[missing, bad, good]),
-            Some(vec![0x4A, 0x6F])
+            archive_key_file(Some(external), Some(internal)),
+            Some(PathBuf::from("/ext/files/game-passphrase.txt"))
         );
-        assert_eq!(read_archive_key(&[missing, bad]), None);
-        assert_eq!(read_archive_key(&[]), None);
-        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            archive_key_file(None, Some(internal)),
+            Some(PathBuf::from("/int/files/game-passphrase.txt"))
+        );
+        assert_eq!(archive_key_file(None, None), None);
     }
 
     #[test]
@@ -382,24 +380,23 @@ mod tests {
     }
 
     #[test]
-    fn the_library_is_the_app_folder_then_the_first_shared_one() {
-        let temp = TempDir::new();
-        let (first, second) = (temp.0.join("first"), temp.0.join("second"));
-        let shared = [first.to_str().unwrap(), second.to_str().unwrap()];
-        assert!(library_dirs_from(Some(&temp.0), &shared).is_empty());
-        std::fs::create_dir(temp.0.join("Games")).unwrap();
+    fn the_library_is_the_external_games_folder_else_the_internal_one() {
+        let (external, internal) = (Path::new("/ext/files"), Path::new("/int/files"));
         assert_eq!(
-            library_dirs_from(Some(&temp.0), &shared),
-            vec![temp.0.join("Games")]
+            library_dirs(Some(external), Some(internal)),
+            vec![PathBuf::from("/ext/files/Games")]
         );
-        // `/sdcard` and `/storage/emulated/0` are one place: read once.
-        std::fs::create_dir(&second).unwrap();
-        std::fs::create_dir(&first).unwrap();
         assert_eq!(
-            library_dirs_from(Some(&temp.0), &shared),
-            vec![temp.0.join("Games"), first.clone()]
+            library_dirs(None, Some(internal)),
+            vec![PathBuf::from("/int/files/Games")]
         );
-        assert_eq!(library_dirs_from(None, &shared).len(), 1);
+        assert!(library_dirs(None, None).is_empty());
+        // No folder outside the app's own: the games are added through the picker.
+        assert!(
+            library_dirs(Some(external), Some(internal))
+                .iter()
+                .all(|dir| !dir.starts_with("/sdcard") && !dir.starts_with("/storage"))
+        );
     }
 
     #[test]
