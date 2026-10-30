@@ -230,6 +230,9 @@ pub struct MobileApp {
     long_press_ticks: u32,
     /// Back was pressed on the library: the app ends.
     exit_requested: bool,
+    /// Hides the system bars again ([`crate::system_ui`]); run at start, on
+    /// focus gain, on resume and when the screen changes size.
+    system_ui: Option<Box<dyn Fn()>>,
 }
 
 /// A small synthetic game, standing in for the engine while the library shows.
@@ -268,6 +271,20 @@ impl MobileApp {
             game_fingers: HashSet::new(),
             long_press_ticks: 0,
             exit_requested: false,
+            system_ui: None,
+        }
+    }
+
+    /// Sets what hides the system bars: `apply` runs whenever the activity
+    /// may have shown them again (start, resume, focus gain, a new screen
+    /// size).
+    pub fn set_system_ui(&mut self, apply: impl Fn() + 'static) {
+        self.system_ui = Some(Box::new(apply));
+    }
+
+    fn reapply_system_ui(&self) {
+        if let Some(apply) = &self.system_ui {
+            apply();
         }
     }
 
@@ -461,6 +478,7 @@ impl MobileApp {
 
     /// The screen changed size: the controls are laid out again.
     fn on_resize(&mut self, size: PhysicalSize<u32>) {
+        self.reapply_system_ui();
         self.screen = (size.width, size.height);
         self.tracker.resize(size.width, size.height);
         if let Mode::Launcher(scene) = &mut self.mode {
@@ -469,6 +487,17 @@ impl MobileApp {
         if let Some(presenter) = &mut self.presenter {
             presenter.resize(size);
         }
+    }
+
+    /// The window gained or lost focus. Lifts are not delivered once it
+    /// loses it; the system bars may be back when it gains it.
+    fn on_focus(&mut self, focused: bool) {
+        if focused {
+            self.reapply_system_ui();
+        } else {
+            self.release_touches();
+        }
+        self.host.set_window_active(focused);
     }
 
     /// A key press or release. The Back button is the cancel key while the
@@ -602,6 +631,7 @@ impl MobileApp {
     }
 
     fn resume(&mut self, window: Arc<Window>) -> Result<(), softbuffer::SoftBufferError> {
+        self.reapply_system_ui();
         let presenter = Presenter::new(window)?;
         self.screen = (presenter.size.width, presenter.size.height);
         self.tracker
@@ -660,12 +690,7 @@ impl ApplicationHandler for MobileApp {
             }
             WindowEvent::Ime(Ime::Commit(text)) => self.on_ime_commit(text),
             // Lifts are not delivered once the window loses focus.
-            WindowEvent::Focused(focused) => {
-                if !focused {
-                    self.release_touches();
-                }
-                self.host.set_window_active(focused);
-            }
+            WindowEvent::Focused(focused) => self.on_focus(focused),
             WindowEvent::Resized(size) => {
                 self.on_resize(size);
                 if let Some(presenter) = &self.presenter {
@@ -738,6 +763,8 @@ impl ApplicationHandler for MobileApp {
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+    use std::cell::Cell;
+    use std::rc::Rc;
     use wolf_core::{InputSnapshot, TextInputRequest};
     use wolf_host::{AssetLoader, TextEntry};
 
@@ -748,6 +775,38 @@ mod tests {
         let mut app = MobileApp::new(EngineHost::new(AssetLoader::load_from(None)), 60);
         app.on_resize(PhysicalSize::new(W, H));
         app
+    }
+
+    #[test]
+    fn the_system_bars_are_hidden_again_on_focus_gain_and_a_new_screen_size() {
+        let mut app = app();
+        let hidden = Rc::new(Cell::new(0));
+        let count = hidden.clone();
+        app.set_system_ui(move || count.set(count.get() + 1));
+        app.on_focus(true);
+        assert_eq!(hidden.get(), 1);
+        app.on_focus(false);
+        assert_eq!(hidden.get(), 1, "nothing to hide while unfocused");
+        app.on_resize(PhysicalSize::new(H, W));
+        assert_eq!(hidden.get(), 2, "rotated or folded");
+    }
+
+    #[test]
+    fn a_tap_on_the_top_row_of_the_whole_screen_reaches_the_game() {
+        // With the bars hidden the window is the display: its first pixel row is the game's.
+        let mut app = rendered();
+        let top = app.map_point(1200.0, 0.0).expect("on the screen");
+        assert!(top.inside);
+        assert_eq!(top.position.1, 0);
+        let bottom = app
+            .map_point(1200.0, f64::from(H) - 1.0)
+            .expect("on the screen");
+        assert!(bottom.inside);
+        assert_eq!(bottom.position.1, app.host().framebuffer.height as i32 - 1);
+        app.on_touch(1, TouchPhase::Started, 1200.0, 0.0);
+        tick(&mut app);
+        assert!(app.host().input.mouse.left);
+        assert_eq!(app.host().input.mouse.y, 0);
     }
 
     #[test]

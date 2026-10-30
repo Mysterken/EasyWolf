@@ -38,6 +38,9 @@ winit = { version = "0.30", default-features = false, features = [
 ] }
 android-activity = { version = "0.6", features = ["native-activity"] }
 ndk = { version = "0.9", default-features = false }
+# Calls into the activity's Java `Window` to hide the system bars (`system_ui`).
+# Already in the build through rodio's audio backend.
+jni = "0.21"
 # Routes `log` to logcat, where an Android app's output goes.
 android_logger = "0.14"
 
@@ -64,6 +67,11 @@ assets = "assets"
 
 # Folding or unfolding changes the screen size and layout; handling them here
 # keeps Android from relaunching the NativeActivity.
+[package.metadata.android.application]
+# Hides the status bar from the first frame; `system_ui` hides the navigation bar and lays the
+# window out in the display cutout once the window exists.
+theme = "@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen"
+
 [package.metadata.android.application.activity]
 orientation = "sensorLandscape"
 config_changes = "orientation|keyboardHidden|screenSize|smallestScreenSize|screenLayout|uiMode|density"
