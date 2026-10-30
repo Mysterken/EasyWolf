@@ -412,7 +412,39 @@ fn a_game_that_reads_the_mouse_itself_gets_no_interaction() {
     let Some(mut host) = on_map_a(1, 7) else {
         return;
     };
-    host.events.world.mouse_polled = true;
+    // A parallel common event that polls the mouse's left button every tick.
+    let poll = EventCommand {
+        command_type: 123,
+        int_args: vec![2_000_000, 0x20310],
+        branch_depth: 0,
+        str_args: Vec::new(),
+        route: None,
+    };
+    let reader = wolf_parsers::CommonEvent {
+        id: 1,
+        // Parallel, whatever the variable holds.
+        condition_flags: 0x03,
+        condition_variable: 0,
+        condition_value: 0,
+        arg_num_count: 0,
+        arg_str_count: 0,
+        name: WolfString::new("Reader"),
+        commands: vec![poll],
+        description: WolfString::default(),
+        memo: WolfString::default(),
+        arg_names: Vec::new(),
+        spec_modes: Vec::new(),
+        manual_option_strings: Vec::new(),
+        manual_option_values: Vec::new(),
+        arg_num_default_values: vec![0, 1, 2, 3, 4],
+        color: 0,
+        cself_names: Vec::new(),
+        return_var_name: WolfString::default(),
+        return_value: None,
+    };
+    host.events.world.common_events = wolf_core::CommonEvents::new(&[reader]);
+    run(&mut host, 3);
+    assert!(host.events.world.mouse_polled);
     tap(&mut host, (4, 6));
     assert_eq!(host.tap_interaction(), None);
     assert!(!host.is_tap_walking());

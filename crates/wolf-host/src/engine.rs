@@ -295,6 +295,11 @@ fn inline_images(text: &ExpandedText) -> impl Iterator<Item = &InlineImage> + '_
 /// How far from a tapped event, in tiles by Manhattan distance, the hero may stand to talk to
 /// it ([`EngineHost::start_tap_to_walk`]).
 const TAP_INTERACT_RADIUS: i32 = 3;
+/// How many ticks the host's tap walk stays out of the way after the last tick in which a game
+/// read the mouse (command 123, device 3). A game's mouse read may run only every few frames or
+/// only while a switch is on, so a bare per-tick flag would let the tap walk flicker back in
+/// between the reads. An `EASYWolf` host option, not Game.exe behaviour.
+const MOUSE_OWNERSHIP_TICKS: u32 = 60;
 /// How many stand tiles one tap searches a path to; the nearest to the hero go first.
 const TAP_INTERACT_SEARCHES: usize = 12;
 /// The facings a stand tile is tried with, which is also their order of preference.
@@ -478,8 +483,11 @@ pub struct EngineHost {
     perf_window: Option<(Duration, u32)>,
     /// Whether a click or tap on the map walks the hero to that tile (an
     /// engine feature: Game.exe has no such input). On by default, and
-    /// idle for a game that reads the mouse itself.
+    /// idle while a game reads the mouse itself ([`MOUSE_OWNERSHIP_TICKS`]).
     pub tap_to_walk: bool,
+    /// Ticks left in which a game that read the mouse still owns the clicks; reset to
+    /// [`MOUSE_OWNERSHIP_TICKS`] by each tick that reads it.
+    mouse_hold: u32,
     /// Whether a tap that starts a walk ([`Self::tap_to_walk`]) on a map event the action key can
     /// start walks to it and talks to it; see [`Self::start_tap_to_walk`]. An `EASYWolf` host
     /// option, not Game.exe behaviour. On by default. Not persisted yet: the player settings
@@ -712,6 +720,7 @@ impl EngineHost {
             stream: None,
             perf_window: None,
             tap_to_walk: true,
+            mouse_hold: 0,
             tap_interact: true,
             tap_interaction: None,
             tap_route: None,
@@ -1240,8 +1249,14 @@ impl EngineHost {
         }
         let pressed = input.mouse.left && !self.mouse_was_down;
         self.mouse_was_down = input.mouse.left;
-        // A game that reads the mouse has its own click handling.
-        if !(self.tap_to_walk && pressed) || self.events.world.mouse_polled {
+        // A game that reads the mouse has its own click handling, for a while after its last read
+        // (the flag tells what the previous tick did: the events run after this).
+        self.mouse_hold = if self.events.world.mouse_polled {
+            MOUSE_OWNERSHIP_TICKS
+        } else {
+            self.mouse_hold.saturating_sub(1)
+        };
+        if !(self.tap_to_walk && pressed) || self.mouse_hold > 0 {
             return;
         }
         // Pixels of the logical screen to a tile of the map; a camera is a
@@ -1263,6 +1278,7 @@ impl EngineHost {
         self.cancel_tap_to_walk();
         self.tap_ring = None;
         self.event_was_running = false;
+        self.mouse_hold = 0;
         self.events.reset_game();
         let info = self.start.system_info;
         let variables = &mut self.events.world.variables;
@@ -4870,6 +4886,116 @@ mod tests {
         host.tap_assist = true;
         assert!(!host.assist_tap(Tap::One((0, 0))));
         assert_eq!(host.assist_pulse, (false, false));
+    }
+
+    /// A host whose game has one parallel common event, running while V[9] is 0, that reads the
+    /// mouse's left button (command 123, device 3).
+    fn mouse_reading_game() -> EngineHost {
+        let mut host = EngineHost::new(AssetLoader::load_from(None));
+        let read = EventCommand {
+            command_type: 123,
+            int_args: vec![2_000_000, 0x20310],
+            branch_depth: 0,
+            str_args: Vec::new(),
+            route: None,
+        };
+        let reader = wolf_parsers::CommonEvent {
+            id: 1,
+            // Parallel (2), and while the variable equals the value (2).
+            condition_flags: 0x22,
+            condition_variable: 2_000_009,
+            condition_value: 0,
+            arg_num_count: 0,
+            arg_str_count: 0,
+            name: WolfString::new("Reader"),
+            commands: vec![read],
+            description: WolfString::default(),
+            memo: WolfString::default(),
+            arg_names: Vec::new(),
+            spec_modes: Vec::new(),
+            manual_option_strings: Vec::new(),
+            manual_option_values: Vec::new(),
+            arg_num_default_values: vec![0, 1, 2, 3, 4],
+            color: 0,
+            cself_names: Vec::new(),
+            return_var_name: WolfString::default(),
+            return_value: None,
+        };
+        host.events.world.common_events = wolf_core::CommonEvents::new(&[reader]);
+        host
+    }
+
+    /// Lets the game read the mouse (`true`) or not (`false`) from the next tick on.
+    fn game_reads_mouse(host: &mut EngineHost, reads: bool) {
+        let scope = wolf_core::EventScope {
+            map_id: host.events.map_id,
+            event_id: wolf_core::NO_MAP_EVENT,
+        };
+        host.events
+            .world
+            .variables
+            .set_int(scope, 2_000_009, i32::from(!reads));
+    }
+
+    /// Presses the left button for one tick, then lets go; whether the host started a tap walk.
+    fn host_taps(host: &mut EngineHost) -> bool {
+        host.input.mouse.left = true;
+        host.step();
+        let walked = host.tap_ring.take().is_some();
+        host.cancel_tap_to_walk();
+        host.input.mouse.left = false;
+        host.step();
+        walked
+    }
+
+    #[test]
+    fn a_game_that_never_reads_the_mouse_leaves_the_tap_walk_alone() {
+        let mut host = mouse_reading_game();
+        game_reads_mouse(&mut host, false);
+        run(&mut host, 5);
+        assert!(!host.events.world.mouse_polled);
+        assert!(host_taps(&mut host));
+    }
+
+    #[test]
+    fn the_tap_walk_steps_aside_while_a_game_reads_the_mouse_and_returns_after_the_hold() {
+        let mut host = mouse_reading_game();
+        game_reads_mouse(&mut host, true);
+        run(&mut host, 5);
+        assert!(host.events.world.mouse_polled);
+        assert!(!host_taps(&mut host));
+        // The game stops: the hold keeps the walk out for a while...
+        game_reads_mouse(&mut host, false);
+        run(&mut host, 3);
+        assert!(!host.events.world.mouse_polled, "the flag follows the tick");
+        run(&mut host, MOUSE_OWNERSHIP_TICKS as usize / 2);
+        assert!(!host_taps(&mut host), "still held");
+        // ...and then the host's tap walk is back.
+        run(&mut host, MOUSE_OWNERSHIP_TICKS as usize);
+        assert!(host_taps(&mut host));
+    }
+
+    #[test]
+    fn a_game_that_reads_the_mouse_every_10th_tick_keeps_the_tap_walk_out() {
+        let mut host = mouse_reading_game();
+        for tick in 0..300 {
+            game_reads_mouse(&mut host, tick % 10 == 0);
+            host.step();
+            if tick > 100 && tick % 25 == 0 {
+                assert!(!host_taps(&mut host), "tick {tick}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_game_after_the_title_return_starts_without_a_hold() {
+        let mut host = mouse_reading_game();
+        game_reads_mouse(&mut host, true);
+        run(&mut host, 5);
+        host.return_to_title();
+        game_reads_mouse(&mut host, false);
+        run(&mut host, 3);
+        assert!(host_taps(&mut host));
     }
 
     #[test]

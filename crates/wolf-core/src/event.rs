@@ -1005,6 +1005,7 @@ impl EventRunner {
     ) -> Option<InterpreterSignal> {
         self.world.screen_scroll.begin_frame();
         self.world.basic_key_reads = BasicKeyReads::default();
+        self.world.mouse_polled = false;
         self.sync_actors(events);
         self.sync_hero_variables(player);
         self.sync_mouse_variables(input);
@@ -4663,6 +4664,36 @@ mod tests {
             );
         }
         assert!(!runner.is_busy());
+    }
+
+    #[test]
+    fn the_mouse_is_polled_only_by_the_ticks_that_read_it() {
+        // Parallel while V[9] == 0, polling the mouse's left button.
+        const POLL_MOUSE_LEFT: i32 = 0x20310;
+        let poll = triggered_common_event(
+            1,
+            0x22,
+            2_000_009,
+            0,
+            vec![command(123, &[2_000_000, POLL_MOUSE_LEFT])],
+        );
+        let mut runner = runner_with(&[poll]);
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let tick = |runner: &mut EventRunner| {
+            runner.tick(&mut Player::new(4, 4), &held(None, false), &[], &world);
+            runner.world.mouse_polled
+        };
+        assert!(tick(&mut runner));
+        assert!(tick(&mut runner));
+        // The game stops reading it: the flag is down within a tick, and stays down.
+        runner
+            .world
+            .variables
+            .set_int(trigger_scope(1), 2_000_009, 1);
+        tick(&mut runner);
+        assert!(!tick(&mut runner));
+        assert!(!tick(&mut runner));
     }
 
     #[test]
