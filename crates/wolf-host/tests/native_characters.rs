@@ -59,10 +59,10 @@ fn slot_saves() -> Vec<(String, PathBuf)> {
                 .components()
                 .any(|part| ENGINE_WRITTEN.iter().any(|name| part.as_os_str() == *name))
         })
-        // `mad_father/Save/AutoSave.sav` is an artifact of the engine's own writer, not a Game.exe save.
+        // `v200/Save/AutoSave.sav` is an artifact of the engine's own writer, not a Game.exe save.
         .filter(|file| {
             !(file.file_name().is_some_and(|name| name == "AutoSave.sav")
-                && file.to_string_lossy().contains("mad_father"))
+                && file.to_string_lossy().contains("v200"))
         })
         .filter_map(|file| {
             let game = file

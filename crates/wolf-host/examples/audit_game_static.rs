@@ -7,7 +7,7 @@
 //! nothing, database cells out of range and unbalanced branches or loops.
 //!
 //! ```text
-//! cargo run -p wolf-host --example audit_game_static -- [--target sample|mf|v3|v3735|mayoroba|v224|...]
+//! cargo run -p wolf-host --example audit_game_static -- [--target sample|v200|v3|v3735|v300_utf8|v224|...]
 //!     [--data-dir DIR] [--strict] [--verbose] [--json FILE]
 //! ```
 //!
@@ -53,7 +53,7 @@ use verify_support::{
     Args, FileIndex, MapEntry, list_maps, map_chip_paths, resolve_target, write_json,
 };
 
-const USAGE: &str = "usage: audit_game_static [--target sample|mf|v3|v3735|mayoroba|v224|...] \
+const USAGE: &str = "usage: audit_game_static [--target sample|v200|v3|v3735|v300_utf8|v224|...] \
                      [--data-dir DIR] [--strict] [--verbose] [--json FILE]";
 
 /// The most groups of equal findings the text report lists.

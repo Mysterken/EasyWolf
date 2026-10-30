@@ -184,7 +184,7 @@ fn the_v300_utf8_golden_saved_again_after_a_ui_load_is_the_loaded_save() {
         (Key::Confirm, 354),
         (Key::Confirm, 0),
     ];
-    let Some(differing) = resave("mayoroba", "goldens/Save", &keys) else {
+    let Some(differing) = resave("v300_utf8", "goldens/Save", &keys) else {
         return;
     };
     assert_eq!(differing, Vec::<String>::new(), "fields that differ");

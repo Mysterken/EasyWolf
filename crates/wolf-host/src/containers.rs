@@ -396,12 +396,12 @@ mod tests {
         assert_eq!(list(None, "sub/"), ["sub/Deep", "sub/c.ogg"]);
     }
 
-    /// The UTF-8 3.x game ships `Data/SE.wolf` (`.targets/mayoroba`, not checked in).
+    /// The UTF-8 3.x game ships `Data/SE.wolf` (`.targets/v300_utf8`, not checked in).
     /// Skipped when absent.
     #[test]
     fn wolf_archive_files_read_a_real_archive() {
         let path =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.targets/mayoroba/Data/SE.wolf");
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.targets/v300_utf8/Data/SE.wolf");
         let Ok(bytes) = std::fs::read(&path) else {
             eprintln!("skipped: {} not found", path.display());
             return;

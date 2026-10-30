@@ -34,7 +34,7 @@ fn press_confirm(host: &mut EngineHost, wait: u32) {
 
 /// The UTF-8 3.x game at its title, `save` (the seed's bytes) in slot 1; `None` without the game.
 fn start_v300_utf8(save: impl Fn(Vec<u8>) -> Vec<u8>) -> Option<EngineHost> {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/mayoroba");
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/v300_utf8");
     let data = root.join("Data");
     let seed = std::fs::read(root.join("load_seed/Save/SaveData01.sav")).ok()?;
     if !data.is_dir() {

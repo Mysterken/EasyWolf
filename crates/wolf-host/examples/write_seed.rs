@@ -583,8 +583,10 @@ mod tests {
     #[test]
     fn the_game_is_found_from_the_path_and_the_slot_from_the_name() {
         assert_eq!(
-            data_folder_of(Path::new(".targets/mayoroba/load_seed/Save/SaveData01.sav")),
-            Some(PathBuf::from(".targets/mayoroba/Data"))
+            data_folder_of(Path::new(
+                ".targets/v300_utf8/load_seed/Save/SaveData01.sav"
+            )),
+            Some(PathBuf::from(".targets/v300_utf8/Data"))
         );
         assert_eq!(data_folder_of(Path::new("/tmp/SaveData01.sav")), None);
         assert_eq!(slot_of("SaveData03.sav"), Some(3));

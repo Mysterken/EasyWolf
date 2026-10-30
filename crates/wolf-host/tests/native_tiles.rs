@@ -45,7 +45,7 @@ struct Game {
 }
 
 fn game() -> Option<Game> {
-    let root = targets().join("mayoroba");
+    let root = targets().join("v300_utf8");
     let (data, seed) = (
         root.join("Data"),
         root.join("seeds_xfer/Save/SaveData01.sav"),

@@ -4210,7 +4210,7 @@ const COLORS_GIVEN: i32 = 2;
 ///   -1510, -1510, 1, 4, 0]`, `[144, 5, -1520, -1520, 1, 4, 0]`;
 /// - `15` and `16` do nothing, `11..=14` and
 ///   `17..=27` are accepted without being modelled
-///   ([`PictureEffect::Extended`]; a Wolf game CE 400 `[224, 0, 1600002,
+///   ([`PictureEffect::Extended`]; the UTF-8 3.x game's CE 400 `[224, 0, 1600002,
 ///   1600002, 255, 0, 0]` is kind 14);
 /// - `28` change Z-order to `p1` (Sample Game
 ///   `SampleMapA` event 20: `[448, 0, 10, 10, 1, 0, 0]`).
@@ -4378,7 +4378,7 @@ enum CharacterCommand {
 ///   movement), `[129, 0, -3, 0, 1, 0, 0]` (walking pose on a follower),
 ///   `[193, 0, -2, 0, 1, 0, 0]` (fixed direction);
 /// - `50` the character sheet, `str_args[0]` with its value codes expanded.
-///   a Wolf game map 8 event 8: `[801, 0, -2, 0, 0, 0, 0]`;
+///   The UTF-8 3.x game's map 8 event 8: `[801, 0, -2, 0, 0, 0, 0]`;
 /// - every other type is accepted and changes nothing: 4..=6, 17..=49,
 ///   51, 52 (not modelled) and past 52.
 fn character_effect_command(
@@ -9305,7 +9305,7 @@ mod tests {
 
     #[test]
     fn character_graphic_expands_its_name_and_other_types_are_accepted() {
-        // a Wolf game map 8 event 8: `[801, 0, -2, 0, 0, 0, 0]`, type 50 with
+        // The UTF-8 3.x game's map 8 event 8: `[801, 0, -2, 0, 0, 0, 0]`, type 50 with
         // the sheet in `str_args`.
         let mut world = EventWorld::default();
         world.variables.globals.insert(5, 3);
@@ -9457,7 +9457,7 @@ mod tests {
     fn extended_picture_effect_kinds_are_accepted() {
         let mut world = EventWorld::default();
         let show = picture(&[0x20, 1, 0, 0, 0, 1, 255, 40, 30], "x");
-        // a Wolf game: kinds 16 (Map 1 event 36), 14 (CE 400) and 21 (Map 136),
+        // The UTF-8 3.x game: kinds 16 (Map 1 event 36), 14 (CE 400) and 21 (Map 136),
         // and the others of 11..=27.
         let mut commands = vec![show];
         commands.extend((11..=27).map(|kind| command(290, &[kind << 4, 0, 1, 1, 255, 0, 0])));
@@ -10828,7 +10828,7 @@ mod tests {
 
     #[test]
     fn a_loaded_v300_utf8_save_puts_its_black_picture_back() {
-        let (Some(cdb), Some(bytes)) = (target_cdb("mayoroba"), target_save_bytes("mayoroba"))
+        let (Some(cdb), Some(bytes)) = (target_cdb("v300_utf8"), target_save_bytes("v300_utf8"))
         else {
             eprintln!("skipped: the UTF-8 3.x game or its golden save is absent");
             return;

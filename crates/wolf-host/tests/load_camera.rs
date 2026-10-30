@@ -168,7 +168,7 @@ fn the_v300_utf8_save_loads_on_a_map_that_fits_the_screen() {
         (Key::Confirm, 354),
         (Key::Confirm, 0),
     ];
-    let Some(loaded) = load("mayoroba", "goldens/Save", &keys, 0) else {
+    let Some(loaded) = load("v300_utf8", "goldens/Save", &keys, 0) else {
         return;
     };
     assert_eq!((loaded.map, loaded.saved), (190, (0, 0)));

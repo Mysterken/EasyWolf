@@ -919,8 +919,8 @@ const MAX_HEAD_MAPS: u32 = 2_000;
 const MAX_HEAD_EVENTS: u32 = 10_000;
 const MAX_HEAD_SELF_VARIABLES: usize = 100;
 
-/// The fewest common events a scanned store holds: a game has dozens (Mad
-/// Father 91, the Sample Game 225, the UTF-8 3.x game 520), while one accidental match
+/// The fewest common events a scanned store holds: a game has dozens (the v2
+/// game 91, the Sample Game 225, the UTF-8 3.x game 520), while one accidental match
 /// inside event bytecode held a single one.
 const MIN_STORE_COMMONS: usize = 2;
 
@@ -2180,7 +2180,7 @@ mod tests {
     /// The v2 game `System.sav` (not checked in); `None` when absent.
     fn system_sav() -> Option<Vec<u8>> {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.targets/mad_father/Save/System.sav");
+            .join("../../.targets/v200/Save/System.sav");
         std::fs::read(path).ok()
     }
 
@@ -2227,7 +2227,7 @@ mod tests {
     #[test]
     fn gameplay_save_variable_record_follows_its_variable_length_records() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.targets/mad_father/Save/SaveData01.sav");
+            .join("../../.targets/v200/Save/SaveData01.sav");
         let Ok(file) = std::fs::read(path) else {
             eprintln!("skipped: Fixture Game SaveData01.sav not found");
             return;
@@ -2656,7 +2656,7 @@ mod tests {
 
     #[test]
     fn the_v300_utf8_save_holds_999_numbers_in_bank_zero() {
-        let Some(native) = golden_save("mayoroba/goldens/Save/SaveData01.sav") else {
+        let Some(native) = golden_save("v300_utf8/goldens/Save/SaveData01.sav") else {
             return;
         };
         let layout = native.variable_layout().unwrap();
@@ -2739,7 +2739,7 @@ mod tests {
     fn the_v300_utf8_save_strings_are_utf8() {
         // `S[8]` of the UTF-8 3.x game save is the name tag's `ﾌﾛｰﾄﾁｬﾝ`, which
         // Shift-JIS reads as mojibake (inferred encoding).
-        let Some(native) = golden_save("mayoroba/goldens/Save/SaveData01.sav") else {
+        let Some(native) = golden_save("v300_utf8/goldens/Save/SaveData01.sav") else {
             return;
         };
         let shift_jis = native.get_string(3_000_008).unwrap();
@@ -3645,7 +3645,7 @@ mod state_tests {
     #[test]
     fn the_v300_utf8_golden_save_decodes() {
         check_target(
-            "mayoroba/goldens/Save/SaveData01.sav",
+            "v300_utf8/goldens/Save/SaveData01.sav",
             &Expected {
                 layout: StateLayout::Version300Utf8,
                 map: 190,
@@ -3656,7 +3656,7 @@ mod state_tests {
                 graphic: Some("CharaChip/PC_Izumi.png"),
             },
         );
-        let state = target_save("mayoroba/goldens/Save/SaveData01.sav")
+        let state = target_save("v300_utf8/goldens/Save/SaveData01.sav")
             .map(|native| native.native_state().unwrap());
         if let Some(state) = state {
             assert!(state.followers.iter().all(|f| f.half_tile == (22, 16)));
@@ -3681,7 +3681,7 @@ mod state_tests {
 
     #[test]
     fn v200_save_decodes_erased_flags_and_route_pointers() {
-        let Some(native) = target_save("mad_father/Save/SaveData01.sav") else {
+        let Some(native) = target_save("v200/Save/SaveData01.sav") else {
             return;
         };
         let state = native.native_state().unwrap();
@@ -3708,7 +3708,7 @@ mod state_tests {
 
     #[test]
     fn v200_save_decodes_state() {
-        let Some(native) = target_save("mad_father/Save/SaveData01.sav") else {
+        let Some(native) = target_save("v200/Save/SaveData01.sav") else {
             return;
         };
         let state = native.native_state().unwrap();
@@ -3763,11 +3763,11 @@ mod state_tests {
 
     #[test]
     fn the_v200_save_holds_the_tiles_of_its_map_file() {
-        let Some(native) = target_save("mad_father/Save/SaveData01.sav") else {
+        let Some(native) = target_save("v200/Save/SaveData01.sav") else {
             return;
         };
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.targets/mad_father/Data/MapData/004二階東廊下.mps");
+            .join("../../.targets/v200/Data/MapData/004二階東廊下.mps");
         let Ok(file) = std::fs::read(&path) else {
             eprintln!("skipped: {} not found", path.display());
             return;
@@ -3780,7 +3780,7 @@ mod state_tests {
 
     #[test]
     fn the_v200_store_is_found_by_the_stream_walk() {
-        let Some(native) = target_save("mad_father/Save/SaveData01.sav") else {
+        let Some(native) = target_save("v200/Save/SaveData01.sav") else {
             return;
         };
         // Records 1 and 2 end at 0x24e1, then the store's token.
@@ -4049,7 +4049,7 @@ mod state_tests {
     fn a_v200_save_restores_its_map_hero_and_variables() {
         let Some(bytes) = std::fs::read(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../.targets/mad_father/Save/SaveData01.sav"),
+                .join("../../.targets/v200/Save/SaveData01.sav"),
         )
         .ok() else {
             eprintln!("skipped: Fixture Game save is absent");
@@ -4614,7 +4614,7 @@ mod state_tests {
         // sprite); under the default Shift-JIS they are mojibake.
         for path in [
             "wolf_game_v3/goldens/Save/SaveData01.sav",
-            "mayoroba/goldens/Save/SaveData01.sav",
+            "v300_utf8/goldens/Save/SaveData01.sav",
         ] {
             let Some(saves) = saves_of(path, WolfEncoding::Utf8) else {
                 eprintln!("skipped: {path} is absent");
@@ -4637,7 +4637,7 @@ mod state_tests {
     #[test]
     fn a_string_variable_of_a_utf8_save_reads_as_utf8() {
         // `S[8]` of the UTF-8 3.x game golden save; no v3 save holds a non-empty string variable.
-        let Some(saves) = saves_of("mayoroba/goldens/Save/SaveData01.sav", WolfEncoding::Utf8)
+        let Some(saves) = saves_of("v300_utf8/goldens/Save/SaveData01.sav", WolfEncoding::Utf8)
         else {
             return;
         };
@@ -4656,7 +4656,7 @@ mod state_tests {
                 "The Hero"
             );
         }
-        let Some(saves) = saves_of("mad_father/Save/SaveData01.sav", WolfEncoding::ShiftJis) else {
+        let Some(saves) = saves_of("v200/Save/SaveData01.sav", WolfEncoding::ShiftJis) else {
             return;
         };
         assert_eq!(
@@ -4726,7 +4726,7 @@ mod state_tests {
         // black one.
         for (path, types, picture_ids) in [
             ("wolf_game/goldens/Save/SaveData01.sav", 20, Vec::new()),
-            ("mayoroba/goldens/Save/SaveData01.sav", 80, vec![5000]),
+            ("v300_utf8/goldens/Save/SaveData01.sav", 80, vec![5000]),
         ] {
             let Ok(bytes) = std::fs::read(
                 std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -4800,7 +4800,7 @@ mod state_tests {
 
     #[test]
     fn the_v300_utf8_golden_tail_holds_one_picture_and_80_types() {
-        let Some(tail) = check_tail("mayoroba/goldens/Save/SaveData01.sav", 80) else {
+        let Some(tail) = check_tail("v300_utf8/goldens/Save/SaveData01.sav", 80) else {
             return;
         };
         let [black] = &tail.pictures[..] else {

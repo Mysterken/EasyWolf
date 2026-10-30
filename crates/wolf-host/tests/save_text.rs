@@ -51,7 +51,7 @@ fn hero(name: &str, class: &str) -> (String, String, String, i32) {
 
 #[test]
 fn the_slot_list_of_v3_and_v300_utf8_shows_japanese_text() {
-    for target in ["wolf_game_v3", "mayoroba"] {
+    for target in ["wolf_game_v3", "v300_utf8"] {
         let Some(host) = host_with_save(target, "goldens/Save/SaveData01.sav") else {
             continue;
         };
@@ -73,7 +73,7 @@ fn the_slot_list_of_the_sample_is_english() {
 
 #[test]
 fn a_shift_jis_game_reads_its_saves_as_shift_jis() {
-    let Some(host) = host_with_save("mad_father", "Save/SaveData01.sav") else {
+    let Some(host) = host_with_save("v200", "Save/SaveData01.sav") else {
         return;
     };
     let saves = &host.events.world.saves;

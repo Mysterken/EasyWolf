@@ -14,9 +14,9 @@ use wolf_render::{FrameBuffer, InlineImages, MessageOrigin, WindowStyle, render_
 
 const TARGETS: [(&str, &str); 4] = [
     ("sample", "wolf_game/Data"),
-    ("mf", "mad_father/Data"),
+    ("v200", "v200/Data"),
     ("v3", "wolf_game_v3/Data"),
-    ("mayoroba", "mayoroba/Data"),
+    ("v300_utf8", "v300_utf8/Data"),
 ];
 
 /// Pixels that are not the cleared background in the rows of the screen's lower quarter.

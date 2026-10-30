@@ -35,10 +35,10 @@ mod golden_support;
 mod png_out;
 use golden_support::{Verdict, frame_image, native_runs, save_image, score};
 
-const DEFAULT_DATA_DIR: &str = ".targets/mad_father/Data";
-const DEFAULT_RENDERS: &str = ".targets/mad_father/renders/actual";
-const DEFAULT_GOLDENS: &str = ".targets/mad_father/goldens";
-const DEFAULT_DIFFS: &str = ".targets/mad_father/renders/diff";
+const DEFAULT_DATA_DIR: &str = ".targets/v200/Data";
+const DEFAULT_RENDERS: &str = ".targets/v200/renders/actual";
+const DEFAULT_GOLDENS: &str = ".targets/v200/goldens";
+const DEFAULT_DIFFS: &str = ".targets/v200/renders/diff";
 
 /// The screen the v2 game runs at (`Game.dat` tile size 32).
 const SCREEN: (u32, u32) = (640, 480);

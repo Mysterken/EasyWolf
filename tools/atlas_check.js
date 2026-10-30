@@ -74,9 +74,9 @@ function mapsOf(tid) {
   return JSON.parse(text.slice(text.lastIndexOf('] = ') + 4).trim().replace(/;$/, ''));
 }
 
-/** The first two a Wolf game maps with a split export, the first with events. */
+/** The first two maps of the UTF-8 3.x game with a split export, the first with events. */
 function layeredMaps() {
-  const maps = mapsOf('mayoroba').filter((m) => m.layers && m.layers.length);
+  const maps = mapsOf('v300_utf8').filter((m) => m.layers && m.layers.length);
   const withEvents = maps.find((m) => m.event_count > 0 && m.layers.some((l) => l.kind === 'events'));
   return [withEvents, maps.find((m) => m !== withEvents)];
 }
@@ -103,21 +103,21 @@ async function bytesDuring(page, action) {
 
 const checks = {
   async loads({ page, open }) {
-    await open('#mayoroba/c/01_title_screen');
+    await open('#v300_utf8/c/01_title_screen');
     await settle(page);
     assert((await page.textContent('#vTitle')).trim().length > 0, 'no title');
     assert(await page.locator('#stageWrap img').count() > 0, 'no frame shown');
   },
 
   async 'maps-lazy'({ page, open, urls }) {
-    await open('#mayoroba/c/01_title_screen');
+    await open('#v300_utf8/c/01_title_screen');
     await settle(page);
     assert(!urls.some((u) => u.includes('parity_maps_')), 'map data loaded before the maps list was opened');
     await page.click('#listMaps');
     await page.waitForFunction(() => !document.querySelector('#rows').textContent.includes('Loading maps'));
     const loaded = urls.filter((u) => u.includes('parity_maps_'));
-    assert(loaded.length === 1 && loaded[0].includes('parity_maps_mayoroba.js'), 'map data requests: ' + loaded.join(', '));
-    assert(await page.locator('#rows button').count() > 100, 'a Wolf game maps not listed');
+    assert(loaded.length === 1 && loaded[0].includes('parity_maps_v300_utf8.js'), 'map data requests: ' + loaded.join(', '));
+    assert(await page.locator('#rows button').count() > 100, 'UTF-8 3.x game maps not listed');
   },
 
   'maps-file-missing': {
@@ -214,9 +214,9 @@ const checks = {
     for (const gone of ['Single-tick score', 'Engine tick vs plan', 'Native captures:']) {
       assert(!foot.includes(gone), 'footer still says ' + gone);
     }
-    await open('#mf/c/02_nursery_entry');
+    await open('#v200/c/02_nursery_entry');
     await page.waitForFunction(() => document.querySelector('#vFoot').textContent.includes('a single capture'));
-    assert((await page.textContent('#vFoot')).includes('at the planned tick (no search)'), 'a v2.x Wolf game engine frame wording');
+    assert((await page.textContent('#vFoot')).includes('at the planned tick (no search)'), 'v2 game engine frame wording');
   },
 
   async 'tooltip-allowance'({ page, open }) {
@@ -575,7 +575,7 @@ const checks = {
 
   async 'map-preview-first'({ page, open, urls }) {
     const [m] = layeredMaps();
-    await open('#mayoroba/m/' + encodeURIComponent(m.filename));
+    await open('#v300_utf8/m/' + encodeURIComponent(m.filename));
     await settle(page);
     const seen = imagesSince(urls, 0);
     assert(seen.some((u) => u.includes(refPath(m.preview_rel))), 'preview not loaded');
@@ -584,7 +584,7 @@ const checks = {
 
   async 'map-layers-lazy'({ page, open, urls }) {
     const [m, other] = layeredMaps();
-    await open('#mayoroba/m/' + encodeURIComponent(m.filename));
+    await open('#v300_utf8/m/' + encodeURIComponent(m.filename));
     await settle(page);
     await page.click('#layersToggle');
     await settle(page);
@@ -598,7 +598,7 @@ const checks = {
     await page.check('#layersPanel [data-layer-row="collision"] input[type="checkbox"]');
     await settle(page);
     assert(imagesSince(urls, 0).filter((u) => u.includes(refPath(collision.rel))).length === 1, 'collision not loaded once');
-    await page.evaluate((h) => { location.hash = h; }, '#mayoroba/m/' + encodeURIComponent(other.filename));
+    await page.evaluate((h) => { location.hash = h; }, '#v300_utf8/m/' + encodeURIComponent(other.filename));
     await settle(page);
     const left = await page.$$eval('#stageWrap img[data-layer-id]', (imgs) => imgs.map((i) => i.getAttribute('src')));
     assert(!left.some((s) => m.layers.some((l) => decodeURIComponent(s).includes(refPath(l.rel)))), 'previous map layers still in the page');
@@ -606,7 +606,7 @@ const checks = {
 
   async 'map-solo-isolate'({ page, open }) {
     const [m] = layeredMaps();
-    await open('#mayoroba/m/' + encodeURIComponent(m.filename));
+    await open('#v300_utf8/m/' + encodeURIComponent(m.filename));
     await settle(page);
     await page.click('#layersToggle');
     await settle(page);
@@ -624,11 +624,11 @@ const checks = {
 
   async 'map-event-hover'({ page, open, urls }) {
     const [m] = layeredMaps();
-    await open('#mayoroba/m/' + encodeURIComponent(m.filename));
+    await open('#v300_utf8/m/' + encodeURIComponent(m.filename));
     await settle(page);
     await page.click('#layersToggle');
     await settle(page);
-    const detail = await page.evaluate((key) => window.PARITY_MAP_DETAIL && window.PARITY_MAP_DETAIL[key], 'mayoroba/' + m.stem);
+    const detail = await page.evaluate((key) => window.PARITY_MAP_DETAIL && window.PARITY_MAP_DETAIL[key], 'v300_utf8/' + m.stem);
     assert(detail && detail.events.length, 'no map detail loaded');
     const e = detail.events[0];
     const box = await page.locator('#stageWrap .stage.mp').boundingBox();
@@ -641,7 +641,7 @@ const checks = {
 
   async 'map-opacity-keys'({ page, open }) {
     const [m] = layeredMaps();
-    await open('#mayoroba/m/' + encodeURIComponent(m.filename));
+    await open('#v300_utf8/m/' + encodeURIComponent(m.filename));
     await settle(page);
     await page.click('#layersToggle');
     await settle(page);
@@ -676,7 +676,7 @@ const checks = {
     context: { reducedMotion: 'reduce' },
     async run({ page, open }) {
       const [m] = layeredMaps();
-      await open('#mayoroba/m/' + encodeURIComponent(m.filename));
+      await open('#v300_utf8/m/' + encodeURIComponent(m.filename));
       await settle(page);
       await page.click('#layersToggle');
       await settle(page);
@@ -692,12 +692,12 @@ const checks = {
   },
 
   async 'map-flat-fallback'({ page, open }) {
-    await page.route('**/parity_maps_mayoroba.js*', async (route) => {
-      const file = path.join(path.dirname(path.join(REPO, pagePath)), 'parity_maps_mayoroba.js');
+    await page.route('**/parity_maps_v300_utf8.js*', async (route) => {
+      const file = path.join(path.dirname(path.join(REPO, pagePath)), 'parity_maps_v300_utf8.js');
       await route.fulfill({ contentType: 'text/javascript', body: fs.readFileSync(file, 'utf8').replace(/"layers":\[[^\]]*\]/g, '"layers":null') });
     });
     const [m] = layeredMaps();
-    await open('#mayoroba/m/' + encodeURIComponent(m.filename));
+    await open('#v300_utf8/m/' + encodeURIComponent(m.filename));
     await settle(page);
     assert(await page.locator('#stageWrap img').count() >= 1, 'no flat image');
     assert((await page.textContent('#vFoot')).includes('Flat render only: run just render-all-maps'), 'no fallback text');
@@ -711,7 +711,7 @@ const checks = {
     const toggles = await page.evaluate(() => ['clustersToggle', 'followToggle', 'maskToggle', 'grid'].map((id) => document.getElementById(id).checked));
     assert(toggles.every((on) => !on), 'a modified key toggled ' + JSON.stringify(toggles));
     const [m] = layeredMaps();
-    await open('#mayoroba/m/' + encodeURIComponent(m.filename));
+    await open('#v300_utf8/m/' + encodeURIComponent(m.filename));
     await settle(page);
     await page.click('#layersToggle');
     await page.focus('#layersPanel [data-layer-row="layer0"] select');

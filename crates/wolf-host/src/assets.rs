@@ -128,8 +128,8 @@ pub struct LoadedGame {
     /// slot is unused or its image is missing.
     pub autotile_textures: Vec<Option<Texture>>,
     /// The hero's sheet; `None` when the hero starts without a graphic: a
-    /// real game whose `Game.dat` has an empty default PC graphic (Mad
-    /// Father).
+    /// real game whose `Game.dat` has an empty default PC graphic (the v2
+    /// game).
     pub player_texture: Option<Texture>,
     /// Character sheets of the map's events, by the `graphic_name` of their
     /// first page. Sheets that are missing or fail to decode are absent.
@@ -1078,7 +1078,7 @@ mod tests {
     fn every_window_image_row_is_a_boot_candidate() {
         // No game at hand names a window image past the cursor's row, so this
         // guards the rows there are; the bound itself is `usize::MAX`.
-        let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.targets/mayoroba/Data");
+        let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.targets/v300_utf8/Data");
         if !data.join("BasicData").is_dir() {
             eprintln!("skipped: the UTF-8 3.x game is not in .targets");
             return;

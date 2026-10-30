@@ -15,17 +15,14 @@ use wolf_parsers::{MapTree, WolfDatabase};
 
 const TARGETS_DIR: &str = ".targets";
 /// Target aliases and the `.targets/` folder each names.
-const TARGETS: [(&str, &str); 13] = [
+const TARGETS: [(&str, &str); 10] = [
     ("sample", "wolf_game_v3691_en"),
     ("v3691", "wolf_game_v3691_en"),
-    ("mf", "mad_father"),
-    ("madfather", "mad_father"),
-    ("v200", "mad_father"),
+    ("v200", "v200"),
     ("v3", "wolf_game_v3733_ja"),
     ("v3733", "wolf_game_v3733_ja"),
     ("v3735", "wolf_game_v3735_ja"),
-    ("mayoroba", "mayoroba"),
-    ("v300_utf8", "mayoroba"),
+    ("v300_utf8", "v300_utf8"),
     ("v2", "wolf_game_v3691_en"),
     ("v224", "wolf_game_v224z_en"),
     ("v224z", "wolf_game_v224z_en"),
@@ -99,7 +96,7 @@ pub struct Target {
     pub data_dir: PathBuf,
 }
 
-/// The target `--target` or `--data-dir` names (a v2.x Wolf game, else the Sample
+/// The target `--target` or `--data-dir` names (the v2 game, else the Sample
 /// Game, without either).
 pub fn resolve_target(args: &Args, usage: &str) -> Result<Target, String> {
     let folder = |alias: &str| {
@@ -119,7 +116,7 @@ pub fn resolve_target(args: &Args, usage: &str) -> Result<Target, String> {
     } else {
         let alias = match args.value("--target") {
             Some(alias) => alias,
-            None if folder("mf")?.is_dir() => "mf",
+            None if folder("v200")?.is_dir() => "v200",
             None => "sample",
         };
         Target {
@@ -236,7 +233,7 @@ pub fn list_maps(
             .chain([numbered])
             .find(|path| index.contains(path))
     };
-    // Shipped games often strip the tree down to its root (a v2.x Wolf game lists
+    // Shipped games often strip the tree down to its root (the v2 game lists
     // map 0 alone): the map settings rows name the rest.
     let ids: BTreeSet<u32> = tree
         .iter()

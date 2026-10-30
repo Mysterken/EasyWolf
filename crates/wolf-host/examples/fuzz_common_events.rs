@@ -7,7 +7,7 @@
 //! limit.
 //!
 //! ```text
-//! cargo run -p wolf-host --example fuzz_common_events -- [--target sample|mf|v3|v3735|mayoroba|v224|...]
+//! cargo run -p wolf-host --example fuzz_common_events -- [--target sample|v200|v3|v3735|v300_utf8|v224|...]
 //!     [--data-dir DIR] [--ticks N] [--max-vectors N] [--event ID] [--all-slots]
 //!     [--seed N] [--strict] [--verbose] [--json FILE]
 //! ```
@@ -53,7 +53,7 @@ use wolf_parsers::{CommonEvent, WolfCommonEventData};
 mod verify_support;
 use verify_support::{Args, install_panic_capture, resolve_target, take_panic, write_json};
 
-const USAGE: &str = "usage: fuzz_common_events [--target sample|mf|v3|v3735|mayoroba|v224|...] \
+const USAGE: &str = "usage: fuzz_common_events [--target sample|v200|v3|v3735|v300_utf8|v224|...] \
                      [--data-dir DIR] [--ticks N] [--max-vectors N] [--event ID] [--all-slots] \
                      [--seed N] [--strict] [--verbose] [--json FILE]";
 

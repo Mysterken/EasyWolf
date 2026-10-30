@@ -224,8 +224,8 @@ const LEGACY_CHOICE_CENTER_Y: i64 = 170;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum LineSpacing {
     /// The engine's constant of 2 per unit of scale: the older executables
-    /// (`Game.dat` settings vectors below [`LINE_SPACING_SETTINGS_LEN`], Mad
-    /// Father and v2.24) are not confirmed.
+    /// (`Game.dat` settings vectors below [`LINE_SPACING_SETTINGS_LEN`], the v2
+    /// game and v2.24) are not confirmed.
     #[default]
     Fixed,
     /// Read from the variables as the confirmed `Game.exe` does: in one of two

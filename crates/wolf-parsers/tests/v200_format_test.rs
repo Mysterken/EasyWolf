@@ -1,4 +1,4 @@
-//! The v2 game v2.08 (`.targets/mad_father`, WOLF RPG Editor v2.0x, not checked
+//! The v2 game v2.08 (`.targets/v200`, WOLF RPG Editor v2.0x, not checked
 //! in): every data file parses. Skipped when absent.
 
 use std::path::PathBuf;
@@ -9,7 +9,7 @@ use wolf_parsers::{
 };
 
 fn data_dir() -> Option<PathBuf> {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/mad_father/Data");
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/v200/Data");
     if dir.is_dir() {
         Some(dir)
     } else {

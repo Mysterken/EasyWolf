@@ -1,5 +1,5 @@
 //! The autotile rule of command 242 against the editor's own patterns in
-//! The v2 game's maps (`.targets/mad_father`, not checked in; skipped when
+//! The v2 game's maps (`.targets/v200`, not checked in; skipped when
 //! absent): recomputing a cell from its neighbours gives what is stored for all but
 //! the few cells the editor left stale.
 
@@ -10,8 +10,7 @@ use wolf_parsers::WolfMap;
 
 #[test]
 fn stored_autotile_patterns_match_the_connection_rule() {
-    let dir =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/mad_father/Data/MapData");
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.targets/v200/Data/MapData");
     if !dir.is_dir() {
         eprintln!("skipped: {} not found", dir.display());
         return;
