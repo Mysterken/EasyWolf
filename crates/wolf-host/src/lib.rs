@@ -11,6 +11,8 @@ pub mod containers;
 pub mod engine;
 pub mod files;
 pub mod fonts;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod import;
 pub mod opt_out;
 pub mod pointer;
 pub mod probe;

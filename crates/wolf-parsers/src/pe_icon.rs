@@ -142,14 +142,13 @@ pub fn extract_pe_icon(bytes: &[u8]) -> Option<Vec<u8>> {
     Some(ico)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
+/// Builds PE images for the tests here and the front ends'.
+#[cfg(any(test, feature = "test-support"))]
+pub mod fixture {
     /// A minimal PE32 image: one `.rsrc` section holding a group icon
     /// (`RT_GROUP_ICON` 100 → icon id 7) and that `RT_ICON`.
     #[allow(clippy::cast_possible_truncation)]
-    fn synthetic_pe(icon: &[u8], width: u8, height: u8) -> Vec<u8> {
+    pub fn synthetic_pe(icon: &[u8], width: u8, height: u8) -> Vec<u8> {
         const RSRC_RVA: u32 = 0x2000;
         const RSRC_RAW: u32 = 0x400;
         let mut rsrc = Vec::new();
@@ -213,6 +212,12 @@ mod tests {
         pe.extend_from_slice(&rsrc);
         pe
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fixture::synthetic_pe;
+    use super::*;
 
     #[test]
     fn extracts_icon_from_synthetic_pe() {

@@ -286,6 +286,23 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_being_imported_stays_out_of_the_library() {
+        let temp = TempDir::new();
+        temp.write(
+            "Games/.importing-fixture-game/Data/BasicData/Game.dat",
+            &game_dat(),
+        );
+        assert_eq!(scan_dirs(&[temp.0.join("Games")], &[]), vec![]);
+        // Renamed into place, it is a game.
+        std::fs::rename(
+            temp.0.join("Games/.importing-fixture-game"),
+            temp.0.join("Games/fixture-game"),
+        )
+        .unwrap();
+        assert_eq!(scan_dirs(&[temp.0.join("Games")], &[]).len(), 1);
+    }
+
+    #[test]
     fn a_missing_or_empty_library_lists_nothing() {
         let temp = TempDir::new();
         assert_eq!(scan_dirs(&[temp.0.join("Games")], &[]), vec![]);
