@@ -1,0 +1,318 @@
+#!/usr/bin/env python3
+# tools/test_package_apk.py
+# Tests of the identity the APK packager gives an app (tools/package_apk.py): the title as an
+# Android string, the title fallback chain, the package id, the icon choice, the files the build
+# changes and puts back, and the reading of aapt's answer. Made-up games only; no Android SDK.
+#
+#   python3 -m unittest tools/test_package_apk.py        (or `just test-tools`)
+import pathlib
+import re
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+import icon_image  # noqa: E402
+import package_apk as pkg  # noqa: E402
+import pe_icon  # noqa: E402
+
+
+class EscapingTest(unittest.TestCase):
+    def test_a_title_becomes_an_android_string(self):
+        for title, expected in [
+            ("Plain Title", "Plain Title"),
+            ("Bob's Quest", r"Bob\'s Quest"),
+            ('The "Best" Game', r"The \"Best\" Game"),
+            ("Tom & Jerry", "Tom &amp; Jerry"),
+            ("<b>bold</b>", "&lt;b&gt;bold&lt;/b&gt;"),
+            ("@home", r"\@home"),
+            ("?what", r"\?what"),
+            ("mail@home ?", "mail@home ?"),
+            (r"back\slash", r"back\\slash"),
+            ("日本語のゲーム", "日本語のゲーム"),
+            ("ＦＵＬＬ　ＷＩＤＴＨ", "ＦＵＬＬ　ＷＩＤＴＨ"),
+            ("", ""),
+            ("  \t ", ""),
+            ("two\nlines\tand\r\nmore", "two lines and more"),
+            ("  padded   spaces  ", "padded spaces"),
+        ]:
+            self.assertEqual(pkg.android_string(title), expected, repr(title))
+
+    def test_the_resource_is_well_formed_xml(self):
+        import xml.etree.ElementTree as ET
+
+        for title in ["Bob's & <Co>", "日本語", "@x"]:
+            root = ET.fromstring(pkg.strings_xml(title))
+            self.assertEqual(root.find("string").get("name"), "app_name")
+
+    def test_the_committed_resource_is_the_blank_apps(self):
+        text = pkg.STRINGS_XML.read_text(encoding="utf-8")
+        self.assertEqual(text, pkg.strings_xml(pkg.BLANK_LABEL))
+
+
+class LabelTest(unittest.TestCase):
+    def test_the_fallback_chain(self):
+        self.assertEqual(pkg.resolve_label("Some Title", "folder"), ("Some Title", "Game.dat"))
+        self.assertEqual(pkg.resolve_label("  Spaced\nTitle ", "folder"), ("Spaced Title", "Game.dat"))
+        self.assertEqual(pkg.resolve_label(None, "folder"), ("folder", "folder name"))
+        self.assertEqual(pkg.resolve_label("", "folder"), ("folder", "folder name"))
+        self.assertEqual(pkg.resolve_label(" \n ", "folder"), ("folder", "folder name"))
+        self.assertEqual(pkg.resolve_label(None, ""), ("EasyWolf", "default"))
+        self.assertEqual(pkg.resolve_label(None, None), ("EasyWolf", "default"))
+
+    def test_a_game_without_a_readable_title_is_named_for_its_folder(self):
+        with tempfile.TemporaryDirectory() as folder:
+            game = pathlib.Path(folder) / "Made Up"
+            (game / "Data").mkdir(parents=True)
+            nothing = lambda path: pe_icon.Found(pe_icon.NONE, detail="no executable")  # noqa: E731
+            identity = pkg.game_identity("Made Up", game, game / "Data", lambda data: None, nothing)
+            self.assertEqual((identity.label, identity.label_source), ("Made Up", "folder name"))
+            identity = pkg.game_identity("Made Up", game, game / "Data", lambda data: "日本語", nothing)
+            self.assertEqual((identity.label, identity.label_source), ("日本語", "Game.dat"))
+
+
+class PackageIdTest(unittest.TestCase):
+    def test_the_slug(self):
+        for folder, slug in [
+            ("My Game", "my_game"),
+            ("My  --  Game!!", "my_game"),
+            ("3D World", "g3d_world"),
+            ("_hidden", "hidden"),
+            ("!!!", "game"),
+            ("日本語", "game"),
+            ("", "game"),
+            (None, "game"),
+            ("Ünïcode Dëmo", "n_code_d_mo"),
+            ("a" * 60, "a" * 24),
+            ("x" * 23 + "-tail", "x" * 23),
+            ("9" * 60, "g" + "9" * 23),
+        ]:
+            self.assertEqual(pkg.package_slug(folder), slug, repr(folder))
+
+    def test_the_id(self):
+        for folder, label in [
+            ("My Game", "My Game"),
+            ("3D World", "３Ｄ ワールド"),
+            ("!!!", "!!!"),
+            ("日本語のゲーム", "日本語のゲーム"),
+            ("a" * 80, "A very long title " * 10),
+        ]:
+            package = pkg.package_id(folder, label)
+            self.assertRegex(package, r"^com\.easywolf\.game\.[a-z][a-z0-9_]{0,23}_[0-9a-f]{6}$", package)
+            self.assertLessEqual(len(package.rsplit(".", 1)[1]), 24 + 7)
+
+    def test_the_id_is_stable_and_tells_games_apart(self):
+        first = pkg.package_id("My Game", "My Game")
+        self.assertEqual(first, pkg.package_id("My Game", "My Game"))
+        self.assertNotEqual(first, pkg.package_id("My Game", "My Game 2"))
+        self.assertNotEqual(first, pkg.package_id("Other", "My Game"))
+        # Two games with the same unusable folder name still differ by their titles.
+        self.assertNotEqual(pkg.package_id("日本語", "ゲームＡ"), pkg.package_id("日本語", "ゲームＢ"))
+
+    def test_the_hash_is_the_sha256_of_the_label(self):
+        # SHA-256("abc") starts with ba7816.
+        self.assertTrue(pkg.package_id("x", "abc").endswith("_ba7816"))
+
+    def test_the_title_is_not_in_the_id(self):
+        self.assertNotIn("secret", pkg.package_id("folder", "Secret Title"))
+
+    def test_the_package_line_is_set_and_nothing_else(self):
+        manifest = (
+            '[package]\nname = "wolf-android"\n\n[package.metadata.android]\r\n'
+            'package = "com.easywolf.engine"\r\nassets = "assets"\n\n'
+            '[package.metadata.android.sdk]\nmin_sdk_version = 26\n'
+        )
+        changed = pkg.set_package_id(manifest, "com.easywolf.game.x_000000")
+        self.assertEqual(
+            changed, manifest.replace("com.easywolf.engine", "com.easywolf.game.x_000000")
+        )
+        self.assertEqual(pkg.set_package_id(changed, "com.easywolf.engine"), manifest)
+        with self.assertRaises(ValueError):
+            pkg.set_package_id('[package]\nname = "x"\n', "a.b")
+
+    def test_the_committed_manifest_has_the_blank_apps_id(self):
+        manifest = pkg.CARGO_TOML.read_bytes().decode("utf-8")
+        self.assertEqual(pkg.set_package_id(manifest, pkg.BLANK_PACKAGE), manifest)
+        self.assertIn(f'package = "{pkg.BLANK_PACKAGE}"', manifest)
+
+
+class IconChoiceTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.game = pathlib.Path(self.dir.name) / "Game Folder"
+        (self.game / "Data").mkdir(parents=True)
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def identity(self, found):
+        return pkg.game_identity(
+            "Game Folder", self.game, self.game / "Data", lambda data: "T", lambda path: found
+        )
+
+    def test_the_executable_is_found_in_any_letter_case(self):
+        self.assertIsNone(pkg.find_game_exe(self.game))
+        for name in ("game.exe", "GAME.EXE", "Game.Exe"):
+            (self.game / name).write_bytes(b"x")
+            self.assertEqual(pkg.find_game_exe(self.game).name, name)
+            (self.game / name).unlink()
+        (self.game / "Other.exe").write_bytes(b"x")
+        self.assertIsNone(pkg.find_game_exe(self.game))
+        self.assertIsNone(pkg.find_game_exe(None))
+
+    def test_a_custom_icon_makes_the_games_layers(self):
+        image = icon_image.Image(2, 2, bytes([200, 10, 10, 255]) * 4)
+        identity = self.identity(pe_icon.Found(pe_icon.CUSTOM, image, "the game's own, 2x2"))
+        self.assertEqual(identity.icon_kind, pe_icon.CUSTOM)
+        self.assertEqual(len(identity.icon_files), 15)
+        self.assertIn("the game's own", identity.icon_detail)
+
+    def test_the_stock_unreadable_and_missing_icons_are_the_generic_one(self):
+        for kind, detail in [
+            (pe_icon.STOCK, "the runtime's stock icon"),
+            (pe_icon.UNREADABLE, "resources not readable"),
+            (pe_icon.NONE, "no executable beside the Data folder"),
+        ]:
+            identity = self.identity(pe_icon.Found(kind, detail=detail))
+            self.assertIsNone(identity.icon_files, kind)
+            self.assertIn("generic EASYWolf icon", identity.icon_detail)
+            self.assertIn(detail, identity.icon_detail)
+
+    def test_the_blank_app_is_the_committed_one(self):
+        identity = pkg.blank_identity()
+        self.assertEqual((identity.label, identity.package), ("EasyWolf", "com.easywolf.engine"))
+        self.assertIsNone(identity.icon_files)
+
+
+class RestoreTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self.dir.name)
+        self.res = self.root / "res"
+        (self.res / "values").mkdir(parents=True)
+        self.strings = self.res / "values" / "strings.xml"
+        self.strings.write_bytes(b"<original/>\r\n\xe3\x81\x82")
+        self.cargo = self.root / "Cargo.toml"
+        self.cargo.write_bytes(b'package = "a"\r\n')
+        self.staging = self.root / "assets"
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def snapshot(self):
+        return sorted(
+            (path.relative_to(self.root).as_posix(), path.read_bytes() if path.is_file() else None)
+            for path in self.root.rglob("*")
+        )
+
+    def test_everything_is_put_back_after_a_forced_failure(self):
+        before = self.snapshot()
+        with self.assertRaises(RuntimeError):
+            with pkg.BuildFiles(self.staging, self.root) as build:
+                build.write(self.strings, b"<changed/>")
+                build.write(self.strings, b"<changed again/>")
+                build.write(self.cargo, b'package = "b"\n')
+                build.write(self.res / "mipmap-mdpi" / "ic_launcher.png", b"new file")
+                build.write(self.res / "mipmap-hdpi" / "deeper" / "new.png", b"another")
+                (self.staging / "Data").mkdir(parents=True)
+                (self.staging / "Data" / "file").write_bytes(b"staged")
+                self.assertNotEqual(self.snapshot(), before)
+                raise RuntimeError("the build failed")
+        self.assertEqual(self.snapshot(), before)
+
+    def test_everything_is_put_back_after_ctrl_c(self):
+        before = self.snapshot()
+        with self.assertRaises(KeyboardInterrupt):
+            with pkg.BuildFiles(self.staging, self.root) as build:
+                build.write(self.cargo, b"changed")
+                raise KeyboardInterrupt
+        self.assertEqual(self.snapshot(), before)
+
+    def test_everything_is_put_back_after_a_normal_run(self):
+        before = self.snapshot()
+        with pkg.BuildFiles(self.staging, self.root) as build:
+            build.write(self.strings, b"x")
+            self.assertEqual(self.strings.read_bytes(), b"x")
+        self.assertEqual(self.snapshot(), before)
+
+    def test_a_stale_staging_folder_is_cleared_and_removed(self):
+        (self.staging / "Data").mkdir(parents=True)
+        with pkg.BuildFiles(self.staging, self.root) as build:
+            build.clear_staging()
+            self.assertFalse(self.staging.exists())
+            self.staging.mkdir()
+        self.assertFalse(self.staging.exists())
+
+    def test_the_files_written_for_a_game_are_the_ones_restored(self):
+        # The packager writes the manifest, the strings and the icon files of res/, all through
+        # the context. Run against copies, so that the repository is never touched.
+        crate = self.root / "crate"
+        (crate / "res" / "values").mkdir(parents=True)
+        (crate / "Cargo.toml").write_bytes(pkg.CARGO_TOML.read_bytes())
+        (crate / "res" / "values" / "strings.xml").write_bytes(pkg.STRINGS_XML.read_bytes())
+        image = icon_image.Image(2, 2, bytes([1, 2, 3, 255]) * 4)
+        identity = pkg.Identity("T", "Game.dat", "com.easywolf.game.t_000000", "custom", "x",
+                                pkg.make_android_icon.game_files(image))
+        before = self.snapshot()
+        with mock.patch.multiple(
+            pkg, ANDROID_CRATE_DIR=crate, RES_DIR=crate / "res",
+            CARGO_TOML=crate / "Cargo.toml", STRINGS_XML=crate / "res" / "values" / "strings.xml",
+        ):
+            with self.assertRaises(RuntimeError):
+                with pkg.BuildFiles(self.staging, crate) as build:
+                    pkg.write_identity(build, identity)
+                    touched = {path.relative_to(crate).as_posix() for path in build.originals}
+                    self.assertIn("Cargo.toml", touched)
+                    self.assertIn("res/values/strings.xml", touched)
+                    self.assertTrue(all(n.startswith("res/") or n == "Cargo.toml" for n in touched))
+                    self.assertEqual(len(touched), 17)
+                    self.assertIn("com.easywolf.game.t_000000", (crate / "Cargo.toml").read_text())
+                    self.assertIn(">T<", (crate / "res" / "values" / "strings.xml").read_text())
+                    raise RuntimeError("stop")
+        self.assertEqual(self.snapshot(), before)
+
+
+BADGING = """\
+package: name='com.easywolf.game.made_up_abc123' versionCode='1' versionName='0.1.0'
+sdkVersion:'26'
+application-label:'Bob's Game'
+application-icon-160:'res/mipmap-anydpi-v26/ic_launcher.xml'
+application-icon-480:'res/mipmap-anydpi-v26/ic_launcher.xml'
+application: label='Bob's Game' icon='res/mipmap-anydpi-v26/ic_launcher.xml'
+launchable-activity: name='android.app.NativeActivity'  label='' icon=''
+"""
+
+
+class BadgingTest(unittest.TestCase):
+    def test_aapts_answer_is_read(self):
+        badging = pkg.parse_badging(BADGING)
+        self.assertEqual(badging["package"], "com.easywolf.game.made_up_abc123")
+        self.assertEqual(badging["label"], "Bob's Game")
+        self.assertEqual(badging["icon"], "res/mipmap-anydpi-v26/ic_launcher.xml")
+        self.assertEqual(len(badging["icons"]), 2)
+        self.assertTrue(badging["launchable"])
+
+    def test_it_is_checked_against_the_identity(self):
+        identity = pkg.Identity("Bob's Game", "Game.dat", "com.easywolf.game.made_up_abc123", "x", "x")
+        self.assertEqual(pkg.check_identity(pkg.parse_badging(BADGING), identity), [])
+        for broken, fragment in [
+            (BADGING.replace("made_up_abc123", "other_000000"), "package"),
+            (BADGING.replace("application-label:'Bob's Game'", "application-label:'main'"), "label"),
+            (re.sub(r"icon='res[^']*'", "icon=''", BADGING), "icon"),
+            (BADGING.replace("launchable-activity", "activity"), "launchable"),
+        ]:
+            problems = pkg.check_identity(pkg.parse_badging(broken), identity)
+            self.assertTrue(any(fragment in problem for problem in problems), (fragment, problems))
+
+    def test_the_label_is_compared_as_the_title_was_written(self):
+        identity = pkg.Identity("  Spaced\nTitle ", "Game.dat", "a.b", "x", "x")
+        badging = {"package": "a.b", "label": "Spaced Title", "icon": "res/ic_launcher.xml",
+                   "icons": [], "launchable": "launchable-activity: x"}
+        self.assertEqual(pkg.check_identity(badging, identity), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

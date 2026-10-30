@@ -8,6 +8,28 @@
 //! an app that adds formats calls [`run`] with its own
 //! [`wolf_host::ContainerRegistry`]. Off Android the crate builds as a plain
 //! library so its input, scaling and lifecycle logic run under `cargo test`.
+//!
+//! # The app's name, icon and package id
+//!
+//! The blank app (packaged with no game; it lists the games in `/sdcard/EasyWolf/Games`) is
+//! named `EasyWolf`, has the generic icon and the id `com.easywolf.engine`: these are the files
+//! committed here (`res/values/strings.xml`, the `res/mipmap-*` icons, the `package` line of
+//! `Cargo.toml`), so that a bare `cargo apk build` makes it.
+//!
+//! An APK packaged with a game by `tools/package_apk.py` takes the game's own identity for the
+//! build and puts the files back afterwards: its title (from `Game.dat`) as the name, the icon
+//! of the `Game.exe` beside its `Data` folder (scaled by whole factors into the adaptive-icon
+//! layers; the runtime's stock icon and any unreadable one give the generic icon instead), and
+//! the id `com.easywolf.game.<folder>_<hash>`, which is the same on every build of a game and
+//! differs between games, so two games install side by side and a rebuild installs over the old
+//! one. The id also names the app's private storage, where a packaged game saves (the app's
+//! `files` folder; the blank app's library saves in `Saves/<game>` below it), and its folder on
+//! shared storage (`/sdcard/Android/data/<id>/files`): a game's saves stay with its id.
+//!
+//! **The generic icon is a placeholder**: a wolf head drawn in code by
+//! `tools/make_android_icon.py`. A designed icon is to replace it: PNGs of the same names dropped
+//! into `res/` (`mipmap-<density>/ic_launcher.png`, `ic_launcher_foreground.png` and
+//! `ic_launcher_monochrome.png`) replace the generated ones.
 
 pub mod app;
 pub mod audio;
