@@ -66,7 +66,7 @@ test-fast:
 [group('check')]
 [doc('Run the Python tool tests')]
 test-tools:
-    python3 -m unittest tools/test_generate_parity_manifest.py tools/test_range_server.py tools/test_zip_game.py
+    python3 -m unittest tools/test_generate_parity_manifest.py tools/test_range_server.py tools/test_zip_game.py tools/test_android_icon.py
 
 # The v3 and v2.24 synthetic fixtures; no game needed.
 [group('check')]
