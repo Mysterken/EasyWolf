@@ -1,12 +1,19 @@
 // crates/wolf-android/src/launcher_scene.rs
-//! The game library screen: a header, a vertically scrolling list of game
-//! cards (icon, title, source) drawn straight into softbuffer's `0x00RRGGBB`
-//! pixels, and the touch handling that scrolls it and picks a game.
+//! The game library screen: a header with the Add game button, a vertically scrolling list of game
+//! cards (icon, title, source) drawn straight into softbuffer's `0x00RRGGBB` pixels, and the touch
+//! handling that scrolls it and picks a game. A dialog on top of it takes the choices of adding a
+//! game, the progress of the import and the confirmation of removing one; what the player chose
+//! there comes out as [`LauncherEvent`]s.
 //!
 //! Text is the 8x8 bitmap font of `wolf_render::font`, which covers Latin and
 //! Japanese, so a game's own title shows as it is written.
 
+use std::collections::VecDeque;
+use std::time::Duration;
+
 use winit::event::TouchPhase;
+use wolf_host::LONG_PRESS;
+use wolf_host::import::Progress;
 use wolf_host::sideload::GameDescriptor;
 use wolf_render::Texture;
 
@@ -14,9 +21,13 @@ use crate::hud::Canvas;
 
 /// The screen's heading.
 pub const HEADING: &str = "EasyWolf Game Library";
+/// The header button that starts adding a game.
+pub const ADD_LABEL: &str = "Add game";
 /// Shown when the library holds no game.
 pub const EMPTY_MESSAGE: &str =
-    "No games found. Copy WOLF RPG game folders or .zip files to /sdcard/EasyWolf/Games/";
+    "No games yet. Tap Add game and pick a game's own folder, or a .zip or Data.wolf file.";
+/// What removing a game does, said in its confirmation.
+pub const REMOVE_NOTE: &str = "This deletes the game's files from the app. Its saves are kept: adding the game again finds them.";
 /// The least height of a card, in pixels: a thumb-sized target.
 pub const MIN_CARD_HEIGHT: f64 = 72.0;
 /// The most, on a tablet or an unfolded foldable.
@@ -37,6 +48,12 @@ const TITLE_TEXT: [u8; 4] = [240, 244, 250, 255];
 const SUBTITLE_TEXT: [u8; 4] = [150, 166, 190, 255];
 const ERROR_FILL: [u8; 4] = [120, 36, 36, 255];
 const SCROLLBAR: [u8; 4] = [200, 210, 230, 110];
+const NOTICE_FILL: [u8; 4] = [30, 100, 60, 255];
+const DIM: [u8; 4] = [0, 0, 0, 160];
+const BUTTON_FILL: [u8; 4] = [58, 78, 110, 255];
+const BUTTON_DANGER: [u8; 4] = [140, 44, 44, 255];
+const BAR_TRACK: [u8; 4] = [16, 24, 32, 255];
+const BAR_FILL: [u8; 4] = [90, 160, 120, 255];
 
 /// `v` rounded to a whole pixel; screen coordinates fit an `i32` many times over.
 #[allow(clippy::cast_possible_truncation)]
@@ -89,6 +106,20 @@ impl LauncherLayout {
             icon_scale: px((card_height * 0.65 / f64::from(ICON_EDGE)).floor()).max(1),
             slop: (card_height * 0.15).max(8.0),
         }
+    }
+
+    /// The Add game button, at the right of the header.
+    pub fn add_button(&self) -> Bounds {
+        let text = f64::from(8 * self.title_scale) * ADD_LABEL.chars().count() as f64;
+        let width = text + 2.0 * self.margin;
+        let height = self.header_height * 0.6;
+        let top = (self.header_height - height) / 2.0;
+        (
+            self.width - self.margin - width,
+            top,
+            self.width - self.margin,
+            top + height,
+        )
     }
 
     /// The height of the area the list shows in.
@@ -146,6 +177,75 @@ struct Finger {
     start: (f64, f64),
     start_scroll: f64,
     dragging: bool,
+    /// How long it has been down.
+    held: Duration,
+}
+
+/// What the player chose in a dialog of the screen, for the app to carry out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LauncherEvent {
+    /// Open the system's picker on a game folder.
+    PickFolder,
+    /// Open it on a `.zip` or `Data.wolf`.
+    PickFile,
+    /// Stop the import that is running.
+    CancelImport,
+    /// Remove game `n` of the list (confirmed).
+    Remove(usize),
+}
+
+/// The import the screen shows.
+#[derive(Debug, Clone)]
+struct ImportView {
+    name: String,
+    progress: Progress,
+}
+
+/// The dialog on top of the list, if any.
+#[derive(Debug, Clone)]
+enum Overlay {
+    None,
+    /// The choice of what to add.
+    AddMenu,
+    /// Game `n` is to be removed, if the player confirms.
+    ConfirmRemove(usize),
+    Importing(ImportView),
+}
+
+/// A button of a dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Choice {
+    PickFolder,
+    PickFile,
+    CloseMenu,
+    Remove,
+    Keep,
+    CancelImport,
+}
+
+/// What is under a point.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Hit {
+    Card(usize),
+    Add,
+    Choice(Choice),
+    /// A dialog is up and the point is on it, but on no button.
+    Dialog,
+    /// A dialog is up and the point is outside it.
+    Outside,
+    Nothing,
+}
+
+/// A row of text of a dialog: the top-left, the text, the scale and the color.
+type Row = ((i32, i32), String, i32, [u8; 4]);
+
+/// A dialog laid out for the window: what to draw and where its buttons are.
+struct Dialog {
+    bounds: Bounds,
+    rows: Vec<Row>,
+    /// The progress bar and how full it is.
+    bar: Option<(Bounds, f64)>,
+    buttons: Vec<(Bounds, &'static str, Choice)>,
 }
 
 /// The library screen for a list of games.
@@ -156,8 +256,12 @@ pub struct LauncherScene {
     layout: LauncherLayout,
     scroll: f64,
     finger: Option<Finger>,
-    /// A line shown at the bottom: why the last game did not start.
+    /// A line shown at the bottom: why the last game did not start, or that one was added.
     message: Option<String>,
+    /// The message is good news, not an error.
+    notice: bool,
+    overlay: Overlay,
+    events: VecDeque<LauncherEvent>,
     dirty: bool,
 }
 
@@ -179,8 +283,34 @@ impl LauncherScene {
             scroll: 0.0,
             finger: None,
             message: None,
+            notice: false,
+            overlay: Overlay::None,
+            events: VecDeque::new(),
             dirty: true,
         }
+    }
+
+    /// Lists `games` instead, as the library changed. The scroll stays where it can.
+    pub fn set_games(&mut self, games: Vec<GameDescriptor>) {
+        self.icons = games
+            .iter()
+            .map(|game| {
+                game.icon
+                    .as_deref()
+                    .and_then(|bytes| Texture::from_image_bytes(bytes).ok())
+            })
+            .collect();
+        self.games = games;
+        self.finger = None;
+        self.scroll = self
+            .scroll
+            .clamp(0.0, self.layout.max_scroll(self.games.len()));
+        if let Overlay::ConfirmRemove(index) = self.overlay
+            && index >= self.games.len()
+        {
+            self.overlay = Overlay::None;
+        }
+        self.dirty = true;
     }
 
     pub fn games(&self) -> &[GameDescriptor] {
@@ -201,10 +331,90 @@ impl LauncherScene {
         self.message.as_deref()
     }
 
-    /// Shows `message` at the bottom, or clears it.
+    /// Shows `message` at the bottom as an error, or clears it.
     pub fn set_message(&mut self, message: Option<String>) {
         self.message = message;
+        self.notice = false;
         self.dirty = true;
+    }
+
+    /// Shows `message` at the bottom as good news.
+    pub fn set_notice(&mut self, message: String) {
+        self.message = Some(message);
+        self.notice = true;
+        self.dirty = true;
+    }
+
+    /// What the player chose in a dialog since the last call, oldest first.
+    pub fn take_event(&mut self) -> Option<LauncherEvent> {
+        self.events.pop_front()
+    }
+
+    /// Shows the progress of the import of `name`; the Cancel button asks to stop it.
+    pub fn show_import(&mut self, name: &str) {
+        self.overlay = Overlay::Importing(ImportView {
+            name: name.to_owned(),
+            progress: Progress::default(),
+        });
+        self.message = None;
+        self.dirty = true;
+    }
+
+    /// Moves the progress bar of the import shown.
+    pub fn set_import_progress(&mut self, progress: Progress) {
+        if let Overlay::Importing(view) = &mut self.overlay
+            && view.progress != progress
+        {
+            view.progress = progress;
+            self.dirty = true;
+        }
+    }
+
+    /// Takes the import off the screen.
+    pub fn end_import(&mut self) {
+        if matches!(self.overlay, Overlay::Importing(_)) {
+            self.overlay = Overlay::None;
+            self.dirty = true;
+        }
+    }
+
+    pub fn is_importing(&self) -> bool {
+        matches!(self.overlay, Overlay::Importing(_))
+    }
+
+    /// Whether a dialog is up.
+    pub fn has_dialog(&self) -> bool {
+        !matches!(self.overlay, Overlay::None)
+    }
+
+    /// The Back key: closes the dialog that is up, or asks to cancel the import. False when the
+    /// screen shows only the list, so that Back leaves the app.
+    pub fn back(&mut self) -> bool {
+        match self.overlay {
+            Overlay::None => return false,
+            Overlay::Importing(_) => self.events.push_back(LauncherEvent::CancelImport),
+            Overlay::AddMenu | Overlay::ConfirmRemove(_) => self.overlay = Overlay::None,
+        }
+        self.dirty = true;
+        true
+    }
+
+    /// Time passes: a finger that rests on a card long enough asks to remove that game.
+    pub fn advance(&mut self, elapsed: Duration) {
+        let dialog = self.has_dialog();
+        let Some(finger) = self.finger.as_mut().filter(|finger| !finger.dragging) else {
+            return;
+        };
+        finger.held += elapsed;
+        if finger.held < LONG_PRESS || dialog {
+            return;
+        }
+        let at = (finger.start, finger.start_scroll);
+        if let Some(index) = self.layout.card_at(at.0.0, at.0.1, at.1, self.games.len()) {
+            self.finger = None;
+            self.overlay = Overlay::ConfirmRemove(index);
+            self.dirty = true;
+        }
     }
 
     /// True once after something changed that the screen must redraw.
@@ -240,14 +450,16 @@ impl LauncherScene {
                     start: (x, y),
                     start_scroll: self.scroll,
                     dragging: false,
+                    held: Duration::ZERO,
                 });
                 self.dirty = true;
             }
             TouchPhase::Moved => {
+                let dialog = self.has_dialog();
                 let finger = self.finger.as_mut().filter(|finger| finger.id == id)?;
                 let dy = y - finger.start.1;
                 finger.dragging |= (x - finger.start.0).hypot(dy) > self.layout.slop;
-                if finger.dragging {
+                if finger.dragging && !dialog {
                     let limit = self.layout.max_scroll(self.games.len());
                     self.scroll = (finger.start_scroll - dy).clamp(0.0, limit);
                     self.dirty = true;
@@ -258,12 +470,7 @@ impl LauncherScene {
                 self.finger = None;
                 self.dirty = true;
                 if !finger.dragging {
-                    return self.layout.card_at(
-                        finger.start.0,
-                        finger.start.1,
-                        finger.start_scroll,
-                        self.games.len(),
-                    );
+                    return self.tapped(finger.start, finger.start_scroll);
                 }
             }
             TouchPhase::Cancelled => {
@@ -275,6 +482,194 @@ impl LauncherScene {
             TouchPhase::Started => {}
         }
         None
+    }
+
+    /// What is under `(x, y)` when the list is scrolled `scroll` pixels.
+    fn hit(&self, (x, y): (f64, f64), scroll: f64) -> Hit {
+        let inside = |b: Bounds| x >= b.0 && x < b.2 && y >= b.1 && y < b.3;
+        if let Some(dialog) = self.dialog() {
+            return dialog
+                .buttons
+                .iter()
+                .find(|(bounds, ..)| inside(*bounds))
+                .map(|&(_, _, choice)| Hit::Choice(choice))
+                .or_else(|| inside(dialog.bounds).then_some(Hit::Dialog))
+                .unwrap_or(Hit::Outside);
+        }
+        if inside(self.layout.add_button()) {
+            return Hit::Add;
+        }
+        self.layout
+            .card_at(x, y, scroll, self.games.len())
+            .map_or(Hit::Nothing, Hit::Card)
+    }
+
+    /// A tap at `at`: opens or answers a dialog, or picks the card there (returned).
+    fn tapped(&mut self, at: (f64, f64), scroll: f64) -> Option<usize> {
+        let hit = self.hit(at, scroll);
+        match hit {
+            Hit::Card(index) => return Some(index),
+            Hit::Add => self.overlay = Overlay::AddMenu,
+            Hit::Choice(choice) => self.answer(choice),
+            // Outside a question, the question is dropped; an import goes on.
+            Hit::Outside if !self.is_importing() => self.overlay = Overlay::None,
+            Hit::Outside | Hit::Dialog | Hit::Nothing => {}
+        }
+        self.dirty = true;
+        None
+    }
+
+    fn answer(&mut self, choice: Choice) {
+        let removing = match self.overlay {
+            Overlay::ConfirmRemove(index) => Some(index),
+            _ => None,
+        };
+        match choice {
+            Choice::PickFolder => self.events.push_back(LauncherEvent::PickFolder),
+            Choice::PickFile => self.events.push_back(LauncherEvent::PickFile),
+            Choice::Remove => {
+                if let Some(index) = removing {
+                    self.events.push_back(LauncherEvent::Remove(index));
+                }
+            }
+            Choice::CancelImport => self.events.push_back(LauncherEvent::CancelImport),
+            Choice::CloseMenu | Choice::Keep => {}
+        }
+        // The import's dialog stays until the app takes it down; the others close.
+        if choice != Choice::CancelImport {
+            self.overlay = Overlay::None;
+        }
+    }
+
+    /// The dialog on top of the list, laid out for the window.
+    fn dialog(&self) -> Option<Dialog> {
+        let (title, body, fraction, buttons): (String, String, Option<f64>, Vec<_>) =
+            match &self.overlay {
+                Overlay::None => return None,
+                Overlay::AddMenu => (
+                    "Add a game".to_owned(),
+                    String::new(),
+                    None,
+                    vec![
+                        ("Game folder", Choice::PickFolder),
+                        ("Zip or Data.wolf file", Choice::PickFile),
+                        ("Cancel", Choice::CloseMenu),
+                    ],
+                ),
+                Overlay::ConfirmRemove(index) => (
+                    format!(
+                        "Remove {}?",
+                        self.games.get(*index).map_or("the game", |g| &g.title)
+                    ),
+                    REMOVE_NOTE.to_owned(),
+                    None,
+                    vec![("Remove", Choice::Remove), ("Cancel", Choice::Keep)],
+                ),
+                Overlay::Importing(view) => (
+                    format!("Adding {}", view.name),
+                    progress_text(&view.progress),
+                    Some(progress_fraction(&view.progress)),
+                    vec![("Cancel", Choice::CancelImport)],
+                ),
+            };
+        let layout = &self.layout;
+        let width = (layout.card_height * 11.0)
+            .min(layout.width - 2.0 * layout.margin)
+            .max(1.0);
+        let pad = layout.card_height * 0.25;
+        let (title_scale, body_scale) = (layout.title_scale, layout.subtitle_scale);
+        let columns = |scale: i32| {
+            let cell = f64::from(8 * scale);
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let fit = ((width - 2.0 * pad) / cell).floor().max(1.0) as usize;
+            fit
+        };
+        let title_lines = wrap(&title, columns(title_scale));
+        let body_lines = wrap(&body, columns(body_scale));
+        let row = |scale: i32| f64::from(8 * scale + scale * 2);
+        let button_height = layout.card_height * 0.7;
+        let gap = layout.gap;
+        let side_by_side = buttons.len() == 2;
+        let button_rows = if side_by_side { 1 } else { buttons.len() };
+        let bar_height = if fraction.is_some() { pad } else { 0.0 };
+        let height = pad
+            + title_lines.len() as f64 * row(title_scale)
+            + if body_lines.is_empty() {
+                0.0
+            } else {
+                pad * 0.5
+            }
+            + body_lines.len() as f64 * row(body_scale)
+            + if fraction.is_some() {
+                pad * 0.5 + bar_height
+            } else {
+                0.0
+            }
+            + pad * 0.75
+            + button_rows as f64 * (button_height + gap)
+            - gap
+            + pad;
+        let left = (layout.width - width) / 2.0;
+        let top = ((layout.height - height) / 2.0).max(0.0);
+        let bounds = (left, top, left + width, top + height);
+
+        let mut rows = Vec::new();
+        let mut y = top + pad;
+        for line in title_lines {
+            rows.push(((px(left + pad), px(y)), line, title_scale, TITLE_TEXT));
+            y += row(title_scale);
+        }
+        if !body_lines.is_empty() {
+            y += pad * 0.5;
+        }
+        for line in body_lines {
+            rows.push(((px(left + pad), px(y)), line, body_scale, SUBTITLE_TEXT));
+            y += row(body_scale);
+        }
+        let bar = fraction.map(|fraction| {
+            y += pad * 0.5;
+            let bar = (left + pad, y, left + width - pad, y + bar_height);
+            y += bar_height;
+            (bar, fraction)
+        });
+        y += pad * 0.75;
+        let inner = width - 2.0 * pad;
+        let count = buttons.len() as f64;
+        let buttons = buttons
+            .into_iter()
+            .enumerate()
+            .map(|(at, (label, choice))| {
+                let at = at as f64;
+                let bounds = if side_by_side {
+                    let each = (inner - gap) / count;
+                    let x = left + pad + at * (each + gap);
+                    (x, y, x + each, y + button_height)
+                } else {
+                    let row_top = y + at * (button_height + gap);
+                    (
+                        left + pad,
+                        row_top,
+                        left + pad + inner,
+                        row_top + button_height,
+                    )
+                };
+                (bounds, label, choice)
+            })
+            .collect();
+        Some(Dialog {
+            bounds,
+            rows,
+            bar,
+            buttons,
+        })
+    }
+
+    /// The middle of the dialog's button called `label`.
+    #[cfg(test)]
+    pub(crate) fn button_center(&self, label: &str) -> Option<(f64, f64)> {
+        let dialog = self.dialog()?;
+        let (b, ..) = dialog.buttons.into_iter().find(|(_, l, _)| *l == label)?;
+        Some(((b.0 + b.2) / 2.0, (b.1 + b.3) / 2.0))
     }
 
     /// The card the finger is on, while it has not started sliding.
@@ -315,6 +710,9 @@ impl LauncherScene {
         if let Some(message) = &self.message {
             self.draw_message(&mut canvas, message);
         }
+        if let Some(dialog) = self.dialog() {
+            self.draw_dialog(&mut canvas, &dialog);
+        }
     }
 
     fn draw_header(&self, canvas: &mut Canvas) {
@@ -325,7 +723,8 @@ impl LauncherScene {
         let heading_height = 8 * layout.title_scale;
         let count_height = 8 * layout.subtitle_scale;
         let top = (bottom - heading_height - count_height - layout.subtitle_scale * 2) / 2;
-        let right = px(layout.width - layout.margin);
+        let add = layout.add_button();
+        let right = px(add.0 - layout.margin);
         canvas.text(
             (margin, top),
             HEADING,
@@ -339,6 +738,17 @@ impl LauncherScene {
             layout.subtitle_scale,
             right,
             SUBTITLE_TEXT,
+        );
+        let edges = (px(add.0), px(add.1), px(add.2), px(add.3));
+        canvas.fill_rect(edges, BUTTON_FILL);
+        canvas.stroke_rect(edges, HEADER_RULE);
+        let cell = 8 * layout.title_scale;
+        canvas.text(
+            (px(add.0 + layout.margin), (edges.1 + edges.3 - cell) / 2),
+            ADD_LABEL,
+            layout.title_scale,
+            edges.2,
+            TITLE_TEXT,
         );
     }
 
@@ -432,12 +842,50 @@ impl LauncherScene {
         );
     }
 
+    fn draw_dialog(&self, canvas: &mut Canvas, dialog: &Dialog) {
+        let layout = &self.layout;
+        canvas.fill_rect((0, 0, px(layout.width), px(layout.height)), DIM);
+        let edges = |b: Bounds| (px(b.0), px(b.1), px(b.2), px(b.3));
+        canvas.fill_rect(edges(dialog.bounds), CARD_FILL);
+        canvas.stroke_rect(edges(dialog.bounds), HEADER_RULE);
+        let right = px(dialog.bounds.2 - layout.card_height * 0.25);
+        for ((x, y), text, scale, color) in &dialog.rows {
+            canvas.text((*x, *y), text, *scale, right, *color);
+        }
+        if let Some((bar, fraction)) = dialog.bar {
+            canvas.fill_rect(edges(bar), BAR_TRACK);
+            canvas.stroke_rect(edges(bar), CARD_BORDER);
+            let filled = bar.0 + (bar.2 - bar.0) * fraction.clamp(0.0, 1.0);
+            canvas.fill_rect(edges((bar.0, bar.1, filled, bar.3)), BAR_FILL);
+        }
+        let cell = 8 * layout.title_scale;
+        for &(bounds, label, choice) in &dialog.buttons {
+            let fill = if choice == Choice::Remove {
+                BUTTON_DANGER
+            } else {
+                BUTTON_FILL
+            };
+            let (x0, y0, x1, y1) = edges(bounds);
+            canvas.fill_rect((x0, y0, x1, y1), fill);
+            canvas.stroke_rect((x0, y0, x1, y1), CARD_BORDER);
+            let used = cell * i32::try_from(label.chars().count()).unwrap_or(0);
+            canvas.text(
+                (x0 + ((x1 - x0 - used) / 2).max(0), (y0 + y1 - cell) / 2),
+                label,
+                layout.title_scale,
+                x1,
+                TITLE_TEXT,
+            );
+        }
+    }
+
     fn draw_message(&self, canvas: &mut Canvas, message: &str) {
         let layout = &self.layout;
         let scale = layout.subtitle_scale;
         let height = 8 * scale + px(layout.gap) * 2;
         let top = px(layout.height) - height;
-        canvas.fill_rect((0, top, px(layout.width), px(layout.height)), ERROR_FILL);
+        let fill = if self.notice { NOTICE_FILL } else { ERROR_FILL };
+        canvas.fill_rect((0, top, px(layout.width), px(layout.height)), fill);
         canvas.text(
             (px(layout.margin), top + px(layout.gap)),
             message,
@@ -445,6 +893,32 @@ impl LauncherScene {
             px(layout.width - layout.margin),
             TITLE_TEXT,
         );
+    }
+}
+
+/// "12 of 340 files, 54 of 800 MB"; what the first moments say before the files are counted.
+fn progress_text(progress: &Progress) -> String {
+    if progress.files_total == 0 {
+        return "Reading the game's files...".to_owned();
+    }
+    format!(
+        "{} of {} files, {} of {} MB",
+        progress.files_done,
+        progress.files_total,
+        progress.bytes_done / 1_000_000,
+        progress.bytes_total.div_ceil(1_000_000),
+    )
+}
+
+/// How far the copy is, from 0 to 1: by bytes, else by files.
+#[allow(clippy::cast_precision_loss)]
+fn progress_fraction(progress: &Progress) -> f64 {
+    if progress.bytes_total > 0 {
+        progress.bytes_done as f64 / progress.bytes_total as f64
+    } else if progress.files_total > 0 {
+        progress.files_done as f64 / progress.files_total as f64
+    } else {
+        0.0
     }
 }
 
@@ -904,5 +1378,314 @@ mod tests {
         let mut short = vec![7u32; 100];
         scene.draw(&mut short, W, H);
         assert_eq!(short, vec![7u32; 100]);
+    }
+
+    // --- the Add game button, the dialogs and the long press ---------------------------------
+
+    fn tap_bounds(scene: &mut LauncherScene, bounds: Bounds) -> Option<usize> {
+        tap(scene, center(bounds))
+    }
+
+    fn tap_add(scene: &mut LauncherScene) -> Option<usize> {
+        let add = scene.layout().add_button();
+        tap_bounds(scene, add)
+    }
+
+    fn tap_button(scene: &mut LauncherScene, label: &str) -> Option<usize> {
+        let bounds = button(scene, label);
+        tap_bounds(scene, bounds)
+    }
+
+    fn button(scene: &LauncherScene, label: &str) -> Bounds {
+        scene
+            .dialog()
+            .and_then(|dialog| dialog.buttons.into_iter().find(|(_, l, _)| *l == label))
+            .map(|(bounds, ..)| bounds)
+            .unwrap_or_else(|| panic!("no {label} button"))
+    }
+
+    #[test]
+    fn the_add_button_is_in_the_header_even_with_no_game() {
+        for count in [0, 3] {
+            let mut scene = scene(count);
+            let add = scene.layout().add_button();
+            assert!(add.1 >= 0.0 && add.3 <= scene.layout().header_height);
+            assert!(add.2 <= f64::from(W) - scene.layout().margin + 0.001);
+            assert!(!scene.has_dialog());
+            assert_eq!(tap_add(&mut scene), None);
+            assert!(scene.has_dialog(), "{count} games");
+            assert_eq!(
+                scene.take_event(),
+                None,
+                "opening the menu asks for nothing"
+            );
+        }
+    }
+
+    #[test]
+    fn the_add_button_is_on_screen_on_a_small_phone() {
+        let layout = LauncherLayout::new(480, 320);
+        let add = layout.add_button();
+        assert!(add.0 > 0.0 && add.2 <= 480.0);
+    }
+
+    #[test]
+    fn the_menu_offers_a_folder_a_zip_or_data_wolf_and_cancel() {
+        let mut scene = scene(2);
+        tap_add(&mut scene);
+        let labels: Vec<&str> = scene
+            .dialog()
+            .unwrap()
+            .buttons
+            .iter()
+            .map(|(_, label, _)| *label)
+            .collect();
+        assert_eq!(labels, ["Game folder", "Zip or Data.wolf file", "Cancel"]);
+        // Every button is on screen and none overlaps another.
+        let buttons = scene.dialog().unwrap().buttons;
+        for (bounds, ..) in &buttons {
+            assert!(bounds.0 >= 0.0 && bounds.2 <= f64::from(W));
+            assert!(bounds.1 >= 0.0 && bounds.3 <= f64::from(H));
+        }
+        assert!(buttons.windows(2).all(|pair| pair[0].0.3 <= pair[1].0.1));
+    }
+
+    #[test]
+    fn choosing_a_folder_or_a_file_closes_the_menu_and_asks_for_the_picker() {
+        for (label, event) in [
+            ("Game folder", LauncherEvent::PickFolder),
+            ("Zip or Data.wolf file", LauncherEvent::PickFile),
+        ] {
+            let mut scene = scene(1);
+            tap_add(&mut scene);
+            tap_button(&mut scene, label);
+            assert_eq!(scene.take_event(), Some(event));
+            assert_eq!(scene.take_event(), None);
+            assert!(!scene.has_dialog());
+        }
+    }
+
+    #[test]
+    fn cancel_or_a_tap_outside_or_back_closes_the_menu_without_a_choice() {
+        let mut scene = scene(1);
+        tap_add(&mut scene);
+        tap_button(&mut scene, "Cancel");
+        assert!(!scene.has_dialog());
+
+        tap_add(&mut scene);
+        tap(&mut scene, (5.0, f64::from(H) - 5.0));
+        assert!(!scene.has_dialog());
+
+        tap_add(&mut scene);
+        assert!(scene.back());
+        assert!(!scene.has_dialog());
+        assert!(!scene.back(), "Back on the bare list is left to the app");
+        assert_eq!(scene.take_event(), None);
+    }
+
+    #[test]
+    fn a_dialog_takes_the_touches_the_list_would_have() {
+        let mut scene = scene(10);
+        let card = center(scene.layout().card_bounds(1, 0.0));
+        tap_add(&mut scene);
+        // A slide under the dialog does not scroll the list.
+        scene.on_touch(1, TouchPhase::Started, card.0, card.1);
+        scene.on_touch(1, TouchPhase::Moved, card.0, card.1 - 300.0);
+        assert_eq!(scene.scroll(), 0.0);
+        scene.on_touch(1, TouchPhase::Ended, card.0, card.1 - 300.0);
+    }
+
+    #[test]
+    fn the_import_dialog_names_the_game_and_shows_the_counts() {
+        let mut scene = scene(1);
+        scene.show_import("My Game");
+        assert!(scene.is_importing());
+        let rows = |scene: &LauncherScene| -> String {
+            scene
+                .dialog()
+                .unwrap()
+                .rows
+                .iter()
+                .map(|(_, text, ..)| text.clone())
+                .collect::<Vec<_>>()
+                .join(" | ")
+        };
+        assert!(rows(&scene).contains("Adding My Game"), "{}", rows(&scene));
+        assert!(rows(&scene).contains("Reading"));
+        scene.set_import_progress(Progress {
+            files_done: 12,
+            files_total: 340,
+            bytes_done: 54_000_000,
+            bytes_total: 800_000_000,
+        });
+        assert!(
+            rows(&scene).contains("12 of 340 files, 54 of 800 MB"),
+            "{}",
+            rows(&scene)
+        );
+        let (_, fraction) = scene.dialog().unwrap().bar.unwrap();
+        assert!((fraction - 0.0675).abs() < 1e-9);
+        scene.end_import();
+        assert!(!scene.has_dialog());
+    }
+
+    #[test]
+    fn the_progress_bar_is_drawn_in_proportion() {
+        let mut scene = scene(1);
+        scene.show_import("My Game");
+        scene.set_import_progress(Progress {
+            files_done: 1,
+            files_total: 2,
+            bytes_done: 50,
+            bytes_total: 100,
+        });
+        let (bar, _) = scene.dialog().unwrap().bar.unwrap();
+        let pixels = drawn(&scene);
+        let y = px((bar.1 + bar.3) / 2.0);
+        assert_eq!(at(&pixels, px(bar.0) + 3, y), rgb(BAR_FILL));
+        assert_eq!(at(&pixels, px(bar.2) - 3, y), rgb(BAR_TRACK));
+    }
+
+    #[test]
+    fn cancel_during_an_import_and_back_both_ask_to_stop_it() {
+        let mut scene = scene(1);
+        scene.show_import("My Game");
+        tap_button(&mut scene, "Cancel");
+        assert_eq!(scene.take_event(), Some(LauncherEvent::CancelImport));
+        assert!(
+            scene.is_importing(),
+            "the app ends the dialog when the copy has stopped"
+        );
+
+        assert!(scene.back());
+        assert_eq!(scene.take_event(), Some(LauncherEvent::CancelImport));
+        // A tap beside the dialog does not drop the import.
+        tap(&mut scene, (5.0, f64::from(H) - 5.0));
+        assert!(scene.is_importing());
+    }
+
+    #[test]
+    fn a_long_press_on_a_card_asks_whether_to_remove_that_game() {
+        let mut scene = scene(3);
+        let card = center(scene.layout().card_bounds(1, 0.0));
+        scene.on_touch(1, TouchPhase::Started, card.0, card.1);
+        scene.advance(LONG_PRESS - Duration::from_millis(1));
+        assert!(!scene.has_dialog());
+        scene.advance(Duration::from_millis(1));
+        let dialog = scene.dialog().unwrap();
+        let text: String = dialog
+            .rows
+            .iter()
+            .map(|(_, t, ..)| t.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(text.contains("Remove Game 1?"), "{text}");
+        // It says what happens to the files and to the saves.
+        for word in ["deletes", "saves are kept"] {
+            assert!(REMOVE_NOTE.contains(word));
+        }
+        let lines = wrap(REMOVE_NOTE, 40).join(" ");
+        assert!(
+            text.replace("  ", " ")
+                .contains(&lines.split(' ').next().unwrap().to_owned())
+        );
+        // Lifting the finger afterwards starts no game.
+        assert_eq!(scene.on_touch(1, TouchPhase::Ended, card.0, card.1), None);
+        assert_eq!(scene.take_event(), None);
+    }
+
+    #[test]
+    fn confirming_the_removal_asks_for_it_and_keeping_does_not() {
+        let mut scene = scene(3);
+        let card = center(scene.layout().card_bounds(2, 0.0));
+        scene.on_touch(1, TouchPhase::Started, card.0, card.1);
+        scene.advance(LONG_PRESS);
+        tap_button(&mut scene, "Cancel");
+        assert_eq!(scene.take_event(), None);
+        assert!(!scene.has_dialog());
+
+        scene.on_touch(1, TouchPhase::Started, card.0, card.1);
+        scene.advance(LONG_PRESS);
+        scene.on_touch(1, TouchPhase::Ended, card.0, card.1);
+        tap_button(&mut scene, "Remove");
+        assert_eq!(scene.take_event(), Some(LauncherEvent::Remove(2)));
+        assert!(!scene.has_dialog());
+    }
+
+    #[test]
+    fn a_short_press_a_slide_and_a_press_off_the_cards_remove_nothing() {
+        let mut scene = scene(10);
+        let card = center(scene.layout().card_bounds(1, 0.0));
+        // A slide, however long it rests afterwards, is scrolling.
+        scene.on_touch(1, TouchPhase::Started, card.0, card.1);
+        scene.on_touch(1, TouchPhase::Moved, card.0, card.1 - 300.0);
+        scene.advance(LONG_PRESS * 4);
+        assert!(!scene.has_dialog());
+        scene.on_touch(1, TouchPhase::Ended, card.0, card.1 - 300.0);
+        // The header is no card.
+        scene.on_touch(2, TouchPhase::Started, 20.0, 20.0);
+        scene.advance(LONG_PRESS * 4);
+        assert!(!scene.has_dialog());
+        // A press that ends in time is a tap, not a removal.
+        scene.on_touch(2, TouchPhase::Ended, 20.0, 20.0);
+        let card = center(scene.layout().card_bounds(4, 300.0));
+        scene.on_touch(3, TouchPhase::Started, card.0, card.1);
+        scene.advance(LONG_PRESS / 2);
+        assert!(
+            scene
+                .on_touch(3, TouchPhase::Ended, card.0, card.1)
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn a_message_is_an_error_and_a_notice_is_good_news() {
+        let mut scene = scene(2);
+        let probe = (px(scene.layout().margin) - 3, H as i32 - 3);
+        scene.set_notice("Added New Game".to_owned());
+        assert_eq!(scene.message(), Some("Added New Game"));
+        assert_eq!(at(&drawn(&scene), probe.0, probe.1), rgb(NOTICE_FILL));
+        scene.set_message(Some("cannot".to_owned()));
+        assert_eq!(at(&drawn(&scene), probe.0, probe.1), rgb(ERROR_FILL));
+    }
+
+    #[test]
+    fn the_list_is_replaced_without_losing_the_screen() {
+        let mut scene = scene(10);
+        scene.on_touch(1, TouchPhase::Started, 500.0, 900.0);
+        scene.on_touch(1, TouchPhase::Moved, 500.0, 0.0);
+        scene.on_touch(1, TouchPhase::Ended, 500.0, 0.0);
+        assert!(scene.scroll() > 0.0);
+        scene.set_games(games(2));
+        assert_eq!(scene.games().len(), 2);
+        assert_eq!(scene.scroll(), 0.0);
+        scene.set_games(games(0));
+        assert!(scene.games().is_empty());
+    }
+
+    #[test]
+    fn every_dialog_draws_on_a_small_screen() {
+        for (w, h) in [(480, 320), (800, 480), (1080, 2400)] {
+            let mut scene = LauncherScene::new(games(2), w, h);
+            let mut pixels = vec![0; (w * h) as usize];
+            tap_add(&mut scene);
+            scene.draw(&mut pixels, w, h);
+            scene.back();
+            scene.show_import("A very long game name that has to wrap around the dialog");
+            scene.draw(&mut pixels, w, h);
+            scene.end_import();
+            let card = center(scene.layout().card_bounds(0, 0.0));
+            scene.on_touch(1, TouchPhase::Started, card.0, card.1);
+            scene.advance(LONG_PRESS);
+            scene.draw(&mut pixels, w, h);
+            assert!(scene.has_dialog());
+        }
+    }
+
+    #[test]
+    fn the_empty_library_text_names_the_add_button_and_no_storage_path() {
+        assert!(EMPTY_MESSAGE.contains("Add game"));
+        assert!(!EMPTY_MESSAGE.contains("/sdcard"));
+        assert!(ADD_LABEL.eq("Add game"));
     }
 }

@@ -11,7 +11,7 @@
 use std::collections::HashSet;
 use std::num::NonZeroU32;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
@@ -23,11 +23,14 @@ use wolf_host::{AssetLoader, EngineHost, EntryKey, FixedTimestep, MappedPoint, P
 
 use crate::audio::AudioControl;
 use crate::hud::draw_hud;
+use crate::importer::{ImportJob, plan_for};
 use crate::input::{TouchControl, TouchTracker};
-use crate::launcher_scene::LauncherScene;
+use crate::launcher_scene::{LauncherEvent, LauncherScene};
 use crate::library::{GameLibrary, Session};
+use crate::picker::{Picked, PickedKind, Picker};
 use crate::scaler::{Viewport, blit_framebuffer};
 use crate::text_entry::entry_key;
+use wolf_host::import::ImportError;
 
 type Surface = softbuffer::Surface<Arc<Window>, Arc<Window>>;
 
@@ -223,6 +226,12 @@ pub struct MobileApp {
     mode: Mode,
     /// The games to pick from, when the app has a library.
     library: Option<Box<dyn GameLibrary>>,
+    /// The system's file picker, which adds games to the library.
+    picker: Option<Arc<dyn Picker>>,
+    /// The picker is open: its answer is polled for.
+    awaiting_pick: bool,
+    /// The game being copied into the library, if any.
+    import: Option<ImportJob>,
     title: TitleWatch,
     /// The fingers down on the game itself, not on a control.
     game_fingers: HashSet<u64>,
@@ -285,6 +294,9 @@ impl MobileApp {
             audio: AudioControl::default(),
             mode: Mode::Game,
             library: None,
+            picker: None,
+            awaiting_pick: false,
+            import: None,
             game_fingers: HashSet::new(),
             long_press_ticks: 0,
             exit_requested: false,
@@ -330,6 +342,11 @@ impl MobileApp {
         app.mode = Mode::Launcher(Box::new(LauncherScene::new(games, 0, 0)));
         app.library = Some(library);
         app
+    }
+
+    /// Sets the file picker the library's Add game button opens.
+    pub fn set_picker(&mut self, picker: Arc<dyn Picker>) {
+        self.picker = Some(picker);
     }
 
     /// True while the library is showing instead of a game.
@@ -400,6 +417,160 @@ impl MobileApp {
         self.request_redraw();
     }
 
+    /// The library screen's clock and its background work: a long press, the picker's answer, the
+    /// import's progress and end.
+    fn tick_launcher(&mut self, elapsed: Duration) {
+        if let Mode::Launcher(scene) = &mut self.mode {
+            scene.advance(elapsed);
+        }
+        self.poll_picker();
+        self.poll_import();
+    }
+
+    /// Carries out what the player chose in the screen's dialogs.
+    fn run_launcher_events(&mut self) {
+        loop {
+            let Mode::Launcher(scene) = &mut self.mode else {
+                return;
+            };
+            let Some(event) = scene.take_event() else {
+                return;
+            };
+            match event {
+                LauncherEvent::PickFolder | LauncherEvent::PickFile => {
+                    if let Some(picker) = &self.picker {
+                        if event == LauncherEvent::PickFolder {
+                            picker.pick_folder();
+                        } else {
+                            picker.pick_file();
+                        }
+                        self.awaiting_pick = true;
+                    } else {
+                        scene.set_message(Some("Adding games is not possible here.".to_owned()));
+                    }
+                }
+                LauncherEvent::CancelImport => {
+                    if let Some(job) = &self.import {
+                        job.cancel();
+                    }
+                }
+                LauncherEvent::Remove(index) => self.remove_game(index),
+            }
+        }
+    }
+
+    /// Takes the picker's answer when it has come and starts the import it asks for.
+    fn poll_picker(&mut self) {
+        if !self.awaiting_pick {
+            return;
+        }
+        let Some(picker) = self.picker.clone() else {
+            self.awaiting_pick = false;
+            return;
+        };
+        let Some(picked) = picker.take_picked() else {
+            return;
+        };
+        self.awaiting_pick = false;
+        self.start_import(picker, picked);
+    }
+
+    fn start_import(&mut self, picker: Arc<dyn Picker>, picked: Picked) {
+        let dest = self
+            .library
+            .as_ref()
+            .and_then(|library| library.import_dir());
+        let Mode::Launcher(scene) = &mut self.mode else {
+            return;
+        };
+        if picked.kind == PickedKind::Cancelled {
+            return;
+        }
+        let Some(dest) = dest else {
+            scene.set_message(Some("The app has no folder to keep games in.".to_owned()));
+            return;
+        };
+        match plan_for(&picked, &dest) {
+            Err(why) => scene.set_message(Some(why)),
+            Ok(plan) => {
+                let job = ImportJob::start(picker, picked, dest, plan);
+                scene.show_import(job.name());
+                self.import = Some(job);
+            }
+        }
+    }
+
+    /// Follows the import: the progress bar, then its end, which rescans the library.
+    fn poll_import(&mut self) {
+        let Some(job) = &mut self.import else {
+            return;
+        };
+        let progress = job.progress();
+        let outcome = job.finished();
+        if let Mode::Launcher(scene) = &mut self.mode {
+            scene.set_import_progress(progress);
+        }
+        let Some(outcome) = outcome else {
+            return;
+        };
+        self.import = None;
+        self.refresh_games();
+        let Mode::Launcher(scene) = &mut self.mode else {
+            return;
+        };
+        scene.end_import();
+        match outcome {
+            Ok(path) => {
+                let title = scene
+                    .games()
+                    .iter()
+                    .find(|game| game.source_path == path)
+                    .map(|game| game.title.clone())
+                    .or_else(|| {
+                        path.file_stem()
+                            .map(|name| name.to_string_lossy().into_owned())
+                    })
+                    .unwrap_or_default();
+                scene.set_notice(format!("Added {title}"));
+            }
+            Err(ImportError::Cancelled) => {
+                scene.set_notice("Adding the game was cancelled.".to_owned())
+            }
+            Err(error) => scene.set_message(Some(error.to_string())),
+        }
+    }
+
+    /// Deletes game `index` of the list from the library; its saves stay.
+    fn remove_game(&mut self, index: usize) {
+        let Mode::Launcher(scene) = &mut self.mode else {
+            return;
+        };
+        let (Some(game), Some(library)) = (scene.games().get(index).cloned(), &mut self.library)
+        else {
+            return;
+        };
+        let removed = library.remove(&game);
+        self.refresh_games();
+        let Mode::Launcher(scene) = &mut self.mode else {
+            return;
+        };
+        match removed {
+            Ok(()) => scene.set_notice(format!("Removed {}. Its saves are kept.", game.title)),
+            Err(why) => scene.set_message(Some(why)),
+        }
+    }
+
+    /// Lists the library again.
+    fn refresh_games(&mut self) {
+        let (Some(library), Mode::Launcher(_)) = (&mut self.library, &self.mode) else {
+            return;
+        };
+        let games = library.scan();
+        if let Mode::Launcher(scene) = &mut self.mode {
+            scene.set_games(games);
+        }
+    }
+
     fn request_redraw(&self) {
         if let Some(presenter) = &self.presenter {
             presenter.window.request_redraw();
@@ -443,8 +614,9 @@ impl MobileApp {
     /// keyboard never leaves the player stuck; other touches do nothing.
     pub fn on_touch(&mut self, id: u64, phase: TouchPhase, x: f64, y: f64) {
         if let Mode::Launcher(scene) = &mut self.mode {
-            if let Some(index) = scene.on_touch(id, phase, x, y) {
-                self.start_game(index);
+            match scene.on_touch(id, phase, x, y) {
+                Some(index) => self.start_game(index),
+                None => self.run_launcher_events(),
             }
             return;
         }
@@ -564,8 +736,15 @@ impl MobileApp {
     /// keyboard is dismissed and the player must not be stuck behind it.
     pub fn on_key(&mut self, logical: &Key, text: Option<&str>, state: ElementState, repeat: bool) {
         let back = matches!(logical, Key::Named(NamedKey::BrowserBack));
-        if matches!(self.mode, Mode::Launcher(_)) {
-            self.exit_requested |= back && state.is_pressed() && !repeat;
+        if let Mode::Launcher(scene) = &mut self.mode {
+            if back && state.is_pressed() && !repeat {
+                // Back closes a dialog or cancels the import first; on the bare list it leaves.
+                if scene.back() {
+                    self.run_launcher_events();
+                } else {
+                    self.exit_requested = true;
+                }
+            }
             return;
         }
         if let Some(entry) = &self.host.text_entry {
@@ -631,6 +810,7 @@ impl MobileApp {
     pub fn tick(&mut self, now: Instant) -> TickReport {
         let ticks = self.timestep.advance(now);
         if matches!(self.mode, Mode::Launcher(_)) {
+            self.tick_launcher(self.timestep.elapsed(ticks));
             return TickReport {
                 ticks: 0,
                 text_entry: None,
@@ -698,6 +878,8 @@ impl MobileApp {
         if let Mode::Launcher(scene) = &mut self.mode {
             scene.resize(presenter.size.width, presenter.size.height);
         }
+        // The picker may have run meanwhile, and files may have come or gone: list them again.
+        self.refresh_games();
         presenter.window.request_redraw();
         presenter
             .window
@@ -1415,15 +1597,18 @@ mod tests {
     /// A library of `count` games, each starting a synthetic game at 30 fps,
     /// except those named `broken`.
     struct FakeLibrary {
-        count: usize,
+        count: std::rc::Rc<std::cell::Cell<usize>>,
         started: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
         scans: std::rc::Rc<std::cell::Cell<u32>>,
+        /// Where added games go; none when the library takes no new game.
+        import_dir: Option<std::path::PathBuf>,
+        removed: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
     }
 
     impl GameLibrary for FakeLibrary {
         fn scan(&mut self) -> Vec<wolf_host::sideload::GameDescriptor> {
             self.scans.set(self.scans.get() + 1);
-            (0..self.count)
+            (0..self.count.get())
                 .map(|index| wolf_host::sideload::GameDescriptor {
                     title: if index == 1 {
                         "broken".to_owned()
@@ -1449,6 +1634,16 @@ mod tests {
                 audio: AudioControl::default(),
             })
         }
+
+        fn import_dir(&self) -> Option<std::path::PathBuf> {
+            self.import_dir.clone()
+        }
+
+        fn remove(&mut self, game: &wolf_host::sideload::GameDescriptor) -> Result<(), String> {
+            self.removed.borrow_mut().push(game.slug.clone());
+            self.count.set(self.count.get() - 1);
+            Ok(())
+        }
     }
 
     type Started = std::rc::Rc<std::cell::RefCell<Vec<String>>>;
@@ -1457,9 +1652,11 @@ mod tests {
         let started = Started::default();
         let scans = std::rc::Rc::default();
         let mut app = MobileApp::launcher(Box::new(FakeLibrary {
-            count,
+            count: std::rc::Rc::new(std::cell::Cell::new(count)),
             started: started.clone(),
             scans: std::rc::Rc::clone(&scans),
+            import_dir: None,
+            removed: Started::default(),
         }));
         app.on_resize(PhysicalSize::new(W, H));
         (app, started, scans)
@@ -1662,5 +1859,358 @@ mod tests {
         app.on_touch(2, TouchPhase::Started, layout.confirm.x, layout.confirm.y);
         run_ticks(&mut app, 300);
         assert!(!app.is_launcher());
+    }
+
+    // --- adding and removing games -----------------------------------------------------------
+
+    use crate::picker::fake::FakePicker;
+    use crate::picker::{Picked, PickedKind};
+
+    /// A temp folder to import into, removed on drop.
+    struct Dest(std::path::PathBuf);
+
+    impl Dest {
+        fn new() -> Self {
+            use std::sync::atomic::{AtomicU32, Ordering};
+            static NEXT: AtomicU32 = AtomicU32::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "wolf-android-app-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn entries(&self) -> Vec<String> {
+            let mut names: Vec<String> = std::fs::read_dir(&self.0)
+                .unwrap()
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
+        }
+    }
+
+    impl Drop for Dest {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn game_dat() -> Vec<u8> {
+        std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../wolf-parsers/tests/fixtures/blank_project/Data/BasicData/Game.dat"),
+        )
+        .unwrap()
+    }
+
+    fn picked(kind: PickedKind, name: &str) -> Picked {
+        Picked {
+            kind,
+            uri: "content://picked".into(),
+            name: name.into(),
+        }
+    }
+
+    fn files() -> Vec<(String, Vec<u8>)> {
+        vec![
+            ("Fixture Game/Data/BasicData/Game.dat".into(), game_dat()),
+            ("Fixture Game/Data/MapData/a.mps".into(), b"map".to_vec()),
+            ("Fixture Game/readme.txt".into(), b"read me".to_vec()),
+        ]
+    }
+
+    struct Rig {
+        app: MobileApp,
+        scans: std::rc::Rc<std::cell::Cell<u32>>,
+        removed: Started,
+        count: std::rc::Rc<std::cell::Cell<usize>>,
+    }
+
+    fn rig(count: usize, picker: Option<Arc<FakePicker>>, dest: Option<&Dest>) -> Rig {
+        let scans = std::rc::Rc::<std::cell::Cell<u32>>::default();
+        let removed = Started::default();
+        let count = std::rc::Rc::new(std::cell::Cell::new(count));
+        let mut app = MobileApp::launcher(Box::new(FakeLibrary {
+            count: count.clone(),
+            started: Started::default(),
+            scans: scans.clone(),
+            import_dir: dest.map(|d| d.0.clone()),
+            removed: removed.clone(),
+        }));
+        if let Some(picker) = picker {
+            app.set_picker(picker);
+        }
+        app.on_resize(PhysicalSize::new(W, H));
+        Rig {
+            app,
+            scans,
+            removed,
+            count,
+        }
+    }
+
+    fn tap_at(app: &mut MobileApp, (x, y): (f64, f64)) {
+        app.on_touch(1, TouchPhase::Started, x, y);
+        app.on_touch(1, TouchPhase::Ended, x, y);
+    }
+
+    fn tap_add(app: &mut MobileApp) {
+        let add = app.scene().unwrap().layout().add_button();
+        tap_at(app, ((add.0 + add.2) / 2.0, (add.1 + add.3) / 2.0));
+    }
+
+    fn tap_label(app: &mut MobileApp, label: &str) {
+        let at = app.scene().unwrap().button_center(label).unwrap();
+        tap_at(app, at);
+    }
+
+    /// Ticks until `done` holds, at most for twenty seconds.
+    fn tick_until(app: &mut MobileApp, done: impl Fn(&MobileApp) -> bool) {
+        let until = Instant::now() + Duration::from_secs(20);
+        while !done(app) {
+            assert!(Instant::now() < until, "gave up waiting");
+            tick(app);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn add_game_is_reachable_with_an_empty_library_and_opens_the_picker() {
+        let picker = Arc::new(FakePicker::default());
+        let mut rig = rig(0, Some(picker.clone()), None);
+        tap_add(&mut rig.app);
+        assert!(rig.app.scene().unwrap().has_dialog());
+        assert!(
+            picker.shown.lock().unwrap().is_empty(),
+            "the menu comes first"
+        );
+        tap_label(&mut rig.app, "Game folder");
+        assert_eq!(*picker.shown.lock().unwrap(), ["folder"]);
+
+        tap_add(&mut rig.app);
+        tap_label(&mut rig.app, "Zip or Data.wolf file");
+        assert_eq!(*picker.shown.lock().unwrap(), ["folder", "file"]);
+    }
+
+    #[test]
+    fn a_picked_folder_is_imported_with_progress_and_the_library_is_rescanned() {
+        let dest = Dest::new();
+        let picker = Arc::new(FakePicker::answering(
+            picked(PickedKind::Folder, "Fixture Game"),
+            files(),
+        ));
+        let mut rig = rig(1, Some(picker.clone()), Some(&dest));
+        let scans_before = rig.scans.get();
+        tap_add(&mut rig.app);
+        tap_label(&mut rig.app, "Game folder");
+        // The picker is open; nothing is copied before its answer is taken.
+        assert!(rig.app.import.is_none());
+        assert!(dest.entries().is_empty());
+        tick_until(&mut rig.app, |app| {
+            app.scene().is_some_and(|s| s.message().is_some())
+        });
+        assert_eq!(
+            dest.entries(),
+            ["fixture-game"],
+            "no staging folder is left"
+        );
+        assert!(dest.0.join("fixture-game/Data/MapData/a.mps").is_file());
+        assert!(!dest.0.join("fixture-game/readme.txt").exists());
+        let scene = rig.app.scene().unwrap();
+        assert_eq!(scene.message(), Some("Added fixture-game"));
+        assert!(rig.scans.get() > scans_before, "the library was rescanned");
+    }
+
+    #[test]
+    fn the_import_dialog_shows_while_the_copy_runs_and_back_cancels_it() {
+        let dest = Dest::new();
+        let picker = Arc::new(FakePicker::answering(
+            picked(PickedKind::Folder, "Fixture Game"),
+            files(),
+        ));
+        picker
+            .hold
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let mut rig = rig(0, Some(picker.clone()), Some(&dest));
+        tap_add(&mut rig.app);
+        tap_label(&mut rig.app, "Game folder");
+        tick_until(&mut rig.app, |app| {
+            app.scene().is_some_and(|s| s.is_importing())
+        });
+        // Back asks to stop the copy instead of leaving the app.
+        rig.app.on_key(&back(), None, ElementState::Pressed, false);
+        assert!(!rig.app.exit_requested());
+        picker
+            .hold
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        tick_until(&mut rig.app, |app| app.import.is_none());
+        assert!(!rig.app.scene().unwrap().is_importing());
+        assert_eq!(
+            rig.app.scene().unwrap().message(),
+            Some("Adding the game was cancelled.")
+        );
+        assert_eq!(
+            dest.entries(),
+            Vec::<String>::new(),
+            "the partial copy is gone"
+        );
+    }
+
+    #[test]
+    fn the_cancel_button_stops_the_import_too() {
+        let dest = Dest::new();
+        let picker = Arc::new(FakePicker::answering(
+            picked(PickedKind::Folder, "Fixture Game"),
+            files(),
+        ));
+        picker
+            .hold
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let mut rig = rig(0, Some(picker.clone()), Some(&dest));
+        tap_add(&mut rig.app);
+        tap_label(&mut rig.app, "Game folder");
+        tick_until(&mut rig.app, |app| {
+            app.scene().is_some_and(|s| s.is_importing())
+        });
+        tap_label(&mut rig.app, "Cancel");
+        picker
+            .hold
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        tick_until(&mut rig.app, |app| app.import.is_none());
+        assert_eq!(dest.entries(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_game_that_cannot_be_added_says_why() {
+        let dest = Dest::new();
+        // No game in the folder.
+        let picker = Arc::new(FakePicker::answering(
+            picked(PickedKind::Folder, "Docs"),
+            vec![("Docs/readme.txt".into(), b"x".to_vec())],
+        ));
+        let mut rig = rig(0, Some(picker.clone()), Some(&dest));
+        tap_add(&mut rig.app);
+        tap_label(&mut rig.app, "Game folder");
+        tick_until(&mut rig.app, |app| {
+            app.import.is_none() && app.scene().is_some_and(|s| s.message().is_some())
+        });
+        let message = rig.app.scene().unwrap().message().unwrap().to_owned();
+        assert!(message.contains("game's own folder"), "{message}");
+        assert_eq!(dest.entries(), Vec::<String>::new());
+
+        // A protected one is refused in the refusal's words.
+        *picker.answer.lock().unwrap() = Some(picked(PickedKind::Folder, "Pro"));
+        let protected = Arc::new(FakePicker::answering(
+            picked(PickedKind::Folder, "Pro"),
+            vec![
+                ("Pro/GamePro.exe".into(), b"MZ".to_vec()),
+                ("Pro/Data.bin".into(), b"x".to_vec()),
+            ],
+        ));
+        let mut rig = self::rig(0, Some(protected), Some(&dest));
+        tap_add(&mut rig.app);
+        tap_label(&mut rig.app, "Game folder");
+        tick_until(&mut rig.app, |app| {
+            app.import.is_none() && app.scene().is_some_and(|s| s.message().is_some())
+        });
+        assert_eq!(
+            rig.app.scene().unwrap().message(),
+            Some(wolf_host::Refusal::Protected.to_string().as_str())
+        );
+    }
+
+    #[test]
+    fn a_pick_that_is_not_a_game_file_or_was_backed_out_of_says_so_or_nothing() {
+        for (kind, expected) in [
+            (PickedKind::Rejected, Some(".zip")),
+            (PickedKind::Error, Some("could not be opened")),
+            (PickedKind::Cancelled, None),
+        ] {
+            let dest = Dest::new();
+            let picker = Arc::new(FakePicker::answering(picked(kind, ""), Vec::new()));
+            let mut rig = rig(0, Some(picker), Some(&dest));
+            tap_add(&mut rig.app);
+            tap_label(&mut rig.app, "Zip or Data.wolf file");
+            tick(&mut rig.app);
+            assert!(rig.app.import.is_none());
+            let message = rig.app.scene().unwrap().message();
+            match expected {
+                Some(text) => assert!(message.is_some_and(|m| m.contains(text)), "{kind:?}"),
+                None => assert_eq!(message, None),
+            }
+        }
+    }
+
+    #[test]
+    fn without_a_picker_or_a_folder_the_player_is_told() {
+        let mut no_picker = rig(0, None, None);
+        tap_add(&mut no_picker.app);
+        tap_label(&mut no_picker.app, "Game folder");
+        assert!(no_picker.app.scene().unwrap().message().is_some());
+
+        let picker = Arc::new(FakePicker::answering(
+            picked(PickedKind::Folder, "Fixture Game"),
+            files(),
+        ));
+        let mut no_folder = rig(0, Some(picker), None);
+        tap_add(&mut no_folder.app);
+        tap_label(&mut no_folder.app, "Game folder");
+        tick(&mut no_folder.app);
+        assert!(no_folder.app.import.is_none());
+        assert!(no_folder.app.scene().unwrap().message().is_some());
+    }
+
+    #[test]
+    fn a_long_press_then_remove_deletes_the_game_and_keeps_its_saves() {
+        let mut rig = rig(3, None, None);
+        let (x, y) = card_center(&rig.app, 2);
+        rig.app.on_touch(1, TouchPhase::Started, x, y);
+        // Half a second of a 60 tick-a-second launcher.
+        run_ticks(&mut rig.app, 31);
+        assert!(rig.app.scene().unwrap().has_dialog());
+        assert!(
+            rig.removed.borrow().is_empty(),
+            "nothing is deleted before the answer"
+        );
+        rig.app.on_touch(1, TouchPhase::Ended, x, y);
+        tap_label(&mut rig.app, "Remove");
+        assert_eq!(*rig.removed.borrow(), ["game-2"]);
+        assert_eq!(rig.app.scene().unwrap().games().len(), 2);
+        assert_eq!(
+            rig.app.scene().unwrap().message(),
+            Some("Removed Game 2. Its saves are kept.")
+        );
+        assert!(rig.scans.get() >= 2);
+    }
+
+    #[test]
+    fn keeping_the_game_removes_nothing() {
+        let mut rig = rig(3, None, None);
+        let (x, y) = card_center(&rig.app, 0);
+        rig.app.on_touch(1, TouchPhase::Started, x, y);
+        run_ticks(&mut rig.app, 31);
+        rig.app.on_touch(1, TouchPhase::Ended, x, y);
+        tap_label(&mut rig.app, "Cancel");
+        assert!(rig.removed.borrow().is_empty());
+        assert_eq!(rig.count.get(), 3);
+        // Back closes the question too.
+        let (x, y) = card_center(&rig.app, 0);
+        rig.app.on_touch(1, TouchPhase::Started, x, y);
+        run_ticks(&mut rig.app, 31);
+        rig.app.on_key(&back(), None, ElementState::Pressed, false);
+        assert!(!rig.app.scene().unwrap().has_dialog());
+        assert!(!rig.app.exit_requested());
+    }
+
+    #[test]
+    fn the_library_lists_what_is_there_when_it_is_refreshed() {
+        let mut rig = rig(1, None, None);
+        rig.count.set(4);
+        rig.app.refresh_games();
+        assert_eq!(rig.app.scene().unwrap().games().len(), 4);
     }
 }

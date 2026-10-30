@@ -1,0 +1,354 @@
+// crates/wolf-android/src/importer.rs
+//! An import running on a worker thread, so that the render loop never waits for the picker's
+//! files: [`ImportJob`] copies what the player picked into the library folder with
+//! [`wolf_host::import`], and shows how far it is.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+
+use wolf_host::import::{ImportError, ImportOptions, Progress, import_game, import_zip};
+use wolf_host::sideload::GameDescriptor;
+
+use crate::picker::{Picked, PickedKind, Picker};
+
+/// How many files an import copies at once. The provider answers each open with a delay of its
+/// own (about 25 ms), so a game of thousands of files is bound by latency, not by the disk, and
+/// more workers than one help. Measured on the phone.
+pub const IMPORT_WORKERS: usize = 4;
+
+/// What the player is shown for a pick that has no name.
+const UNNAMED: &str = "game";
+
+/// Where an import goes and what it is called.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Plan {
+    /// A game copied file by file into the folder `slug`.
+    Game(String),
+    /// A `.zip` copied as it is to `slug.zip`.
+    Zip(String),
+}
+
+/// What `picked` becomes below `dest_root`, or why it cannot: a folder or a `Data.wolf` is a
+/// folder named for the pick (the slug of the library), a `.zip` a file named for it. A name with
+/// no Latin letters or digits gives the slug `game`, which is made unique instead of refused, as
+/// every such game would otherwise be "already added".
+///
+/// # Errors
+///
+/// The pick is not a folder or a file the player chose.
+pub fn plan_for(picked: &Picked, dest_root: &Path) -> Result<Plan, String> {
+    let name = Path::new(&picked.name);
+    match picked.kind {
+        PickedKind::Folder => Ok(Plan::Game(unique_if_unnamed(
+            GameDescriptor::slug_for(name, false, None),
+            dest_root,
+        ))),
+        PickedKind::File if picked.name.to_ascii_lowercase().ends_with(".zip") => Ok(Plan::Zip(
+            unique_if_unnamed(GameDescriptor::slug_for(name, true, None), dest_root),
+        )),
+        // A `Data.wolf` says nothing of its game: it is "game", then "game-2"...
+        PickedKind::File => Ok(Plan::Game(unique_if_unnamed("game".to_owned(), dest_root))),
+        PickedKind::Rejected => Err("Pick a .zip file or a Data.wolf file.".to_owned()),
+        PickedKind::Error => Err("The file picker could not be opened.".to_owned()),
+        PickedKind::Cancelled => Err("Nothing was picked.".to_owned()),
+    }
+}
+
+fn unique_if_unnamed(slug: String, dest_root: &Path) -> String {
+    if slug != "game" {
+        return slug;
+    }
+    let taken = |slug: &str| {
+        dest_root.join(slug).exists() || dest_root.join(format!("{slug}.zip")).exists()
+    };
+    (1..)
+        .map(|n| {
+            if n == 1 {
+                "game".to_owned()
+            } else {
+                format!("game-{n}")
+            }
+        })
+        .find(|slug| !taken(slug))
+        .unwrap_or(slug)
+}
+
+/// What the worker and the screen share.
+#[derive(Default)]
+struct Shared {
+    progress: Mutex<Progress>,
+    cancel: AtomicBool,
+}
+
+/// An import in progress.
+pub struct ImportJob {
+    name: String,
+    shared: Arc<Shared>,
+    worker: Option<JoinHandle<Result<PathBuf, ImportError>>>,
+}
+
+impl ImportJob {
+    /// Starts copying `picked` into `dest_root` on a thread of its own.
+    pub fn start(picker: Arc<dyn Picker>, picked: Picked, dest_root: PathBuf, plan: Plan) -> Self {
+        let shared = Arc::new(Shared::default());
+        let name = if picked.name.is_empty() {
+            UNNAMED.to_owned()
+        } else {
+            picked.name.clone()
+        };
+        let worker = {
+            let shared = shared.clone();
+            std::thread::spawn(move || run(&*picker, &picked, &dest_root, &plan, &shared))
+        };
+        Self {
+            name,
+            shared,
+            worker: Some(worker),
+        }
+    }
+
+    /// The name the player picked it by.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn progress(&self) -> Progress {
+        *self
+            .shared
+            .progress
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Asks the copy to stop; it deletes what it wrote and ends with
+    /// [`ImportError::Cancelled`].
+    pub fn cancel(&self) {
+        self.shared.cancel.store(true, Ordering::Relaxed);
+    }
+
+    /// The outcome, once the worker has ended; `None` while it runs. Asked again after that it
+    /// gives `None`.
+    pub fn finished(&mut self) -> Option<Result<PathBuf, ImportError>> {
+        if !self.worker.as_ref()?.is_finished() {
+            return None;
+        }
+        let outcome = self.worker.take()?.join();
+        Some(outcome.unwrap_or_else(|_| {
+            Err(ImportError::Failed(
+                "the import stopped unexpectedly".to_owned(),
+            ))
+        }))
+    }
+}
+
+fn run(
+    picker: &dyn Picker,
+    picked: &Picked,
+    dest_root: &Path,
+    plan: &Plan,
+    shared: &Shared,
+) -> Result<PathBuf, ImportError> {
+    let source = picker.open_source(picked).map_err(ImportError::Failed)?;
+    let free_bytes = |dir: &Path| picker.free_bytes(dir);
+    let options = ImportOptions {
+        workers: IMPORT_WORKERS,
+        cancel: &shared.cancel,
+        free_bytes: &free_bytes,
+    };
+    let progress = |now: Progress| {
+        *shared.progress.lock().unwrap_or_else(|e| e.into_inner()) = now;
+    };
+    match plan {
+        Plan::Game(slug) => import_game(&*source, dest_root, slug, &options, &progress),
+        Plan::Zip(slug) => import_zip(&*source, dest_root, slug, &options, &progress),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::picker::fake::FakePicker;
+    use pretty_assertions::assert_eq;
+    use std::sync::atomic::AtomicU32;
+    use std::time::{Duration, Instant};
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new() -> Self {
+            static NEXT: AtomicU32 = AtomicU32::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "wolf-android-importer-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn game_dat() -> Vec<u8> {
+        std::fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../wolf-parsers/tests/fixtures/blank_project/Data/BasicData/Game.dat"),
+        )
+        .unwrap()
+    }
+
+    fn folder(name: &str) -> Picked {
+        Picked {
+            kind: PickedKind::Folder,
+            uri: "tree".into(),
+            name: name.into(),
+        }
+    }
+
+    fn game_files() -> Vec<(String, Vec<u8>)> {
+        vec![
+            ("Fixture Game/Data/BasicData/Game.dat".into(), game_dat()),
+            ("Fixture Game/Data/MapData/a.mps".into(), b"map".to_vec()),
+            ("Fixture Game/Game.exe".into(), b"MZ".to_vec()),
+        ]
+    }
+
+    fn wait(job: &mut ImportJob) -> Result<PathBuf, ImportError> {
+        let until = Instant::now() + Duration::from_secs(20);
+        loop {
+            if let Some(outcome) = job.finished() {
+                return outcome;
+            }
+            assert!(Instant::now() < until, "the import never ended");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_folder_pick_is_a_game_named_for_the_folder() {
+        let temp = TempDir::new();
+        assert_eq!(
+            plan_for(&folder("Fixture Game"), &temp.0),
+            Ok(Plan::Game("fixture-game".into()))
+        );
+    }
+
+    #[test]
+    fn a_zip_pick_is_a_file_named_for_the_zip() {
+        let temp = TempDir::new();
+        let zip = Picked {
+            kind: PickedKind::File,
+            uri: "doc".into(),
+            name: "My Game.ZIP".into(),
+        };
+        assert_eq!(plan_for(&zip, &temp.0), Ok(Plan::Zip("my-game".into())));
+    }
+
+    #[test]
+    fn a_bare_data_wolf_and_unnamed_folders_get_a_unique_slug() {
+        let temp = TempDir::new();
+        let wolf = Picked {
+            kind: PickedKind::File,
+            uri: "doc".into(),
+            name: "Data.wolf".into(),
+        };
+        assert_eq!(plan_for(&wolf, &temp.0), Ok(Plan::Game("game".into())));
+        std::fs::create_dir(temp.0.join("game")).unwrap();
+        assert_eq!(plan_for(&wolf, &temp.0), Ok(Plan::Game("game-2".into())));
+        std::fs::write(temp.0.join("game-2.zip"), b"z").unwrap();
+        assert_eq!(
+            plan_for(&folder("日本語のゲーム"), &temp.0),
+            Ok(Plan::Game("game-3".into()))
+        );
+        // A named game that is there already is not renamed: it is refused when imported.
+        std::fs::create_dir(temp.0.join("fixture-game")).unwrap();
+        assert_eq!(
+            plan_for(&folder("Fixture Game"), &temp.0),
+            Ok(Plan::Game("fixture-game".into()))
+        );
+    }
+
+    #[test]
+    fn a_pick_that_is_no_game_container_says_so() {
+        let temp = TempDir::new();
+        for (kind, text) in [
+            (PickedKind::Rejected, ".zip"),
+            (PickedKind::Error, "could not be opened"),
+        ] {
+            let picked = Picked {
+                kind,
+                uri: String::new(),
+                name: String::new(),
+            };
+            let why = plan_for(&picked, &temp.0).unwrap_err();
+            assert!(why.contains(text), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_job_copies_the_game_on_its_own_thread_and_reports_progress() {
+        let temp = TempDir::new();
+        let picker = Arc::new(FakePicker {
+            files: game_files(),
+            free: Some(u64::MAX),
+            ..FakePicker::default()
+        });
+        let picked = folder("Fixture Game");
+        let plan = plan_for(&picked, &temp.0).unwrap();
+        let mut job = ImportJob::start(picker, picked, temp.0.clone(), plan);
+        assert_eq!(job.name(), "Fixture Game");
+        let target = wait(&mut job).unwrap();
+        assert_eq!(target, temp.0.join("fixture-game"));
+        assert!(target.join("Data/MapData/a.mps").is_file());
+        assert!(!target.join("Game.exe").exists());
+        let progress = job.progress();
+        assert_eq!((progress.files_done, progress.files_total), (2, 2));
+        assert_eq!(progress.bytes_done, progress.bytes_total);
+        // The outcome is given once.
+        assert!(job.finished().is_none());
+    }
+
+    #[test]
+    fn a_job_that_is_cancelled_leaves_nothing() {
+        let temp = TempDir::new();
+        let picker = Arc::new(FakePicker {
+            files: game_files(),
+            free: Some(u64::MAX),
+            ..FakePicker::default()
+        });
+        let picked = folder("Fixture Game");
+        let plan = plan_for(&picked, &temp.0).unwrap();
+        let mut job = ImportJob::start(picker, picked, temp.0.clone(), plan);
+        job.cancel();
+        // The copy may have ended before the flag was seen; it never leaves a half game.
+        match wait(&mut job) {
+            Err(ImportError::Cancelled) => {
+                assert_eq!(std::fs::read_dir(&temp.0).unwrap().count(), 0);
+            }
+            Ok(target) => assert!(target.join("Data/BasicData/Game.dat").is_file()),
+            Err(other) => panic!("{other}"),
+        }
+        assert!(!temp.0.join(".importing-fixture-game").exists());
+    }
+
+    #[test]
+    fn a_job_with_too_little_room_ends_with_the_error() {
+        let temp = TempDir::new();
+        let picker = Arc::new(FakePicker {
+            files: game_files(),
+            free: Some(3),
+            ..FakePicker::default()
+        });
+        let picked = folder("Fixture Game");
+        let plan = plan_for(&picked, &temp.0).unwrap();
+        let mut job = ImportJob::start(picker, picked, temp.0.clone(), plan);
+        let error = wait(&mut job).unwrap_err();
+        assert!(matches!(error, ImportError::NoSpace { free: 3, .. }));
+    }
+}

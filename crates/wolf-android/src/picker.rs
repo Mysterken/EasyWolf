@@ -1,0 +1,471 @@
+// crates/wolf-android/src/picker.rs
+//! Getting a game from the system's file picker, which needs no storage permission: the player
+//! picks a folder, or a `.zip` or `Data.wolf` file, and the app copies the game into its own
+//! storage ([`wolf_host::import`]).
+//!
+//! The picker is the platform's ([`Picker`]; on Android the Java activity, reached through JNI in
+//! `jni_picker`). What it hands out is read through [`Documents`]: a folder is listed once and its
+//! files are opened one by one, a single file is opened as it is. Both become a
+//! [`GameSource`] for the importer, so this module and the importer run under `cargo test` with a
+//! fake.
+
+use std::fs::File;
+use std::io::{self, Read};
+use std::path::Path;
+use std::sync::Mutex;
+
+use wolf_host::import::{GameSource, SourceEntry};
+
+/// What the player did in the picker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickedKind {
+    /// A folder was chosen.
+    Folder,
+    /// A `.zip` or `Data.wolf` file was chosen.
+    File,
+    /// A file that is neither was chosen.
+    Rejected,
+    /// The player backed out.
+    Cancelled,
+    /// The picker could not open.
+    Error,
+}
+
+/// The picker's answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Picked {
+    pub kind: PickedKind,
+    /// What names the folder or file to the platform.
+    pub uri: String,
+    /// The folder's or file's name, as the picker shows it; empty when unknown.
+    pub name: String,
+}
+
+impl Picked {
+    /// The answer as the Java side writes it: `kind TAB uri TAB name`.
+    pub fn parse(line: &str) -> Option<Self> {
+        let mut parts = line.splitn(3, '\t');
+        let kind = match parts.next()? {
+            "folder" => PickedKind::Folder,
+            "file" => PickedKind::File,
+            "rejected" => PickedKind::Rejected,
+            "cancelled" => PickedKind::Cancelled,
+            "error" => PickedKind::Error,
+            _ => return None,
+        };
+        Some(Self {
+            kind,
+            uri: parts.next()?.to_owned(),
+            name: parts.next().unwrap_or_default().to_owned(),
+        })
+    }
+}
+
+/// A file of a picked folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TreeEntry {
+    /// `/` separated, relative to the folder.
+    pub path: String,
+    /// What opens the file below the folder.
+    pub id: String,
+    pub size: u64,
+}
+
+/// The lines `relative path TAB document id TAB size` the Java side lists a folder with. A line
+/// that does not parse is left out.
+pub fn parse_tree_listing(text: &str) -> Vec<TreeEntry> {
+    text.lines()
+        .filter_map(|line| {
+            let mut parts = line.splitn(3, '\t');
+            let (path, id, size) = (parts.next()?, parts.next()?, parts.next()?);
+            Some(TreeEntry {
+                path: path.to_owned(),
+                id: id.to_owned(),
+                size: size.trim().parse().unwrap_or(0),
+            })
+        })
+        .collect()
+}
+
+/// What the picker's documents are read with.
+pub trait Documents: Sync {
+    /// The listing of every file below the folder `tree_uri` ([`parse_tree_listing`]); the walk
+    /// stops past [`wolf_host::import::MAX_ENTRIES`].
+    ///
+    /// # Errors
+    ///
+    /// The folder cannot be read.
+    fn list_tree(&self, tree_uri: &str) -> Result<String, String>;
+
+    /// The file `id` below the folder `tree_uri`, opened for reading.
+    ///
+    /// # Errors
+    ///
+    /// The file cannot be opened.
+    fn open_tree_document(&self, tree_uri: &str, id: &str) -> io::Result<File>;
+
+    /// The picked file `uri`, opened for reading.
+    ///
+    /// # Errors
+    ///
+    /// The file cannot be opened.
+    fn open_document(&self, uri: &str) -> io::Result<File>;
+}
+
+/// The system's file picker, started from the render loop and polled from it.
+pub trait Picker: Send + Sync {
+    /// Opens the picker on a game folder.
+    fn pick_folder(&self);
+
+    /// Opens the picker on a game's `.zip` or `Data.wolf`.
+    fn pick_file(&self);
+
+    /// What the player chose, once; `None` while nothing new came.
+    fn take_picked(&self) -> Option<Picked>;
+
+    /// The files of what `picked` names, to copy. Nothing is read yet.
+    ///
+    /// # Errors
+    ///
+    /// `picked` names no game container; the message is for the player.
+    fn open_source<'a>(&'a self, picked: &Picked) -> Result<Box<dyn GameSource + 'a>, String>;
+
+    /// The bytes free for the app on the volume holding `dir`; `None` when the system does not
+    /// say.
+    fn free_bytes(&self, dir: &Path) -> Option<u64>;
+}
+
+/// The source for `picked`, read through `documents`: a folder is walked once when the importer
+/// asks for the listing, a file is its own single entry.
+///
+/// # Errors
+///
+/// `picked` is neither a folder nor a file.
+pub fn source_for<'a>(
+    documents: &'a dyn Documents,
+    picked: &Picked,
+) -> Result<Box<dyn GameSource + 'a>, String> {
+    match picked.kind {
+        PickedKind::Folder => Ok(Box::new(TreeSource {
+            documents,
+            tree_uri: picked.uri.clone(),
+            entries: Mutex::new(Vec::new()),
+        })),
+        PickedKind::File => Ok(Box::new(FileSource {
+            documents,
+            uri: picked.uri.clone(),
+            name: picked.name.clone(),
+        })),
+        _ => Err("Nothing was picked.".to_owned()),
+    }
+}
+
+/// A picked folder.
+struct TreeSource<'a> {
+    documents: &'a dyn Documents,
+    tree_uri: String,
+    /// The listing, in the order the importer indexes it.
+    entries: Mutex<Vec<TreeEntry>>,
+}
+
+impl GameSource for TreeSource<'_> {
+    fn list(&self) -> Result<Vec<SourceEntry>, String> {
+        let text = self.documents.list_tree(&self.tree_uri)?;
+        let entries = parse_tree_listing(&text);
+        let listing = entries
+            .iter()
+            .map(|entry| SourceEntry {
+                path: entry.path.clone(),
+                size: entry.size,
+            })
+            .collect();
+        *self.entries.lock().unwrap_or_else(|e| e.into_inner()) = entries;
+        Ok(listing)
+    }
+
+    fn open(&self, index: usize) -> io::Result<Box<dyn Read>> {
+        let id = self
+            .entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(index)
+            .map(|entry| entry.id.clone())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such entry"))?;
+        Ok(Box::new(
+            self.documents.open_tree_document(&self.tree_uri, &id)?,
+        ))
+    }
+}
+
+/// A picked `.zip` or `Data.wolf`.
+struct FileSource<'a> {
+    documents: &'a dyn Documents,
+    uri: String,
+    name: String,
+}
+
+impl GameSource for FileSource<'_> {
+    fn list(&self) -> Result<Vec<SourceEntry>, String> {
+        let file = self
+            .documents
+            .open_document(&self.uri)
+            .map_err(|error| format!("{} could not be opened: {error}", self.name))?;
+        let size = file.metadata().map_or(0, |meta| meta.len());
+        Ok(vec![SourceEntry {
+            path: self.name.clone(),
+            size,
+        }])
+    }
+
+    fn open(&self, index: usize) -> io::Result<Box<dyn Read>> {
+        if index != 0 {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "no such entry"));
+        }
+        Ok(Box::new(self.documents.open_document(&self.uri)?))
+    }
+}
+
+/// A picker for the tests: it answers with what it was given and reads in-memory files.
+#[cfg(test)]
+pub(crate) mod fake {
+    use super::*;
+    use wolf_host::import::test_support::MemorySource;
+
+    #[derive(Default)]
+    pub struct FakePicker {
+        /// What the next `pick_*` call is answered with.
+        pub answer: Mutex<Option<Picked>>,
+        /// What the player has been shown: `folder` or `file`, in order.
+        pub shown: Mutex<Vec<&'static str>>,
+        /// The picked answer, once picked.
+        pub pending: Mutex<Option<Picked>>,
+        /// The game's files.
+        pub files: Vec<(String, Vec<u8>)>,
+        pub free: Option<u64>,
+        /// While set, opening a file of the game waits: an import that is held up.
+        pub hold: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl FakePicker {
+        pub fn answering(answer: Picked, files: Vec<(String, Vec<u8>)>) -> Self {
+            Self {
+                answer: Mutex::new(Some(answer)),
+                files,
+                ..Self::default()
+            }
+        }
+
+        fn show(&self, what: &'static str) {
+            self.shown.lock().unwrap().push(what);
+            *self.pending.lock().unwrap() = self.answer.lock().unwrap().take();
+        }
+    }
+
+    impl Picker for FakePicker {
+        fn pick_folder(&self) {
+            self.show("folder");
+        }
+
+        fn pick_file(&self) {
+            self.show("file");
+        }
+
+        fn take_picked(&self) -> Option<Picked> {
+            self.pending.lock().unwrap().take()
+        }
+
+        fn open_source<'a>(&'a self, _: &Picked) -> Result<Box<dyn GameSource + 'a>, String> {
+            let files: Vec<(&str, &[u8])> = self
+                .files
+                .iter()
+                .map(|(path, bytes)| (path.as_str(), bytes.as_slice()))
+                .collect();
+            let mut source = MemorySource::new(&files);
+            let hold = self.hold.clone();
+            source.on_open = Some(Box::new(move |_| {
+                while hold.load(std::sync::atomic::Ordering::Relaxed) {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+            }));
+            Ok(Box::new(source))
+        }
+
+        fn free_bytes(&self, _: &Path) -> Option<u64> {
+            self.free
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    #[test]
+    fn the_pickers_answer_is_read() {
+        assert_eq!(
+            Picked::parse("folder\tcontent://tree/abc\tMy Game"),
+            Some(Picked {
+                kind: PickedKind::Folder,
+                uri: "content://tree/abc".into(),
+                name: "My Game".into(),
+            })
+        );
+        assert_eq!(
+            Picked::parse("file\tcontent://doc/1\tData.wolf").map(|p| p.kind),
+            Some(PickedKind::File)
+        );
+        for (word, kind) in [
+            ("rejected", PickedKind::Rejected),
+            ("cancelled", PickedKind::Cancelled),
+            ("error", PickedKind::Error),
+        ] {
+            assert_eq!(
+                Picked::parse(&format!("{word}\t\t")).map(|p| p.kind),
+                Some(kind)
+            );
+        }
+        // A name is optional; a word nobody knows is no answer.
+        assert_eq!(Picked::parse("folder\tx").unwrap().name, "");
+        assert_eq!(Picked::parse("sideways\tx\ty"), None);
+        assert_eq!(Picked::parse("folder"), None);
+    }
+
+    #[test]
+    fn a_folder_listing_gives_paths_ids_and_sizes() {
+        let text = "Game/Data/BasicData/Game.dat\tprimary:Game/1\t120\nGame/readme.txt\tprimary:Game/2\t0\n";
+        assert_eq!(
+            parse_tree_listing(text),
+            vec![
+                TreeEntry {
+                    path: "Game/Data/BasicData/Game.dat".into(),
+                    id: "primary:Game/1".into(),
+                    size: 120,
+                },
+                TreeEntry {
+                    path: "Game/readme.txt".into(),
+                    id: "primary:Game/2".into(),
+                    size: 0,
+                },
+            ]
+        );
+        // A broken line and a size that is no number are survived.
+        assert_eq!(parse_tree_listing("no tabs\nA\tid\tmany\n").len(), 1);
+        assert_eq!(parse_tree_listing("A\tid\tmany\n")[0].size, 0);
+        assert!(parse_tree_listing("").is_empty());
+    }
+
+    /// Documents that are files in a temp folder: the id of a tree file is its path below it.
+    struct DiskDocuments {
+        root: PathBuf,
+        listing: String,
+    }
+
+    impl Documents for DiskDocuments {
+        fn list_tree(&self, _: &str) -> Result<String, String> {
+            Ok(self.listing.clone())
+        }
+
+        fn open_tree_document(&self, _: &str, id: &str) -> io::Result<File> {
+            File::open(self.root.join(id))
+        }
+
+        fn open_document(&self, uri: &str) -> io::Result<File> {
+            File::open(self.root.join(uri))
+        }
+    }
+
+    fn temp_root() -> PathBuf {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "wolf-android-picker-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_picked_folder_is_listed_once_and_its_files_open_by_index() {
+        let root = temp_root();
+        std::fs::write(root.join("a"), b"first").unwrap();
+        std::fs::write(root.join("b"), b"second").unwrap();
+        let documents = DiskDocuments {
+            root: root.clone(),
+            listing: "Pick/x.txt\ta\t5\nPick/y.txt\tb\t6\n".into(),
+        };
+        let picked = Picked {
+            kind: PickedKind::Folder,
+            uri: "tree".into(),
+            name: "Pick".into(),
+        };
+        let source = source_for(&documents, &picked).unwrap();
+        // Nothing opens before the listing.
+        assert!(source.open(0).is_err());
+        let entries = source.list().unwrap();
+        assert_eq!(
+            entries,
+            vec![
+                SourceEntry {
+                    path: "Pick/x.txt".into(),
+                    size: 5
+                },
+                SourceEntry {
+                    path: "Pick/y.txt".into(),
+                    size: 6
+                },
+            ]
+        );
+        let mut text = String::new();
+        source.open(1).unwrap().read_to_string(&mut text).unwrap();
+        assert_eq!(text, "second");
+        assert!(source.open(2).is_err());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_picked_file_is_one_entry_with_its_size() {
+        let root = temp_root();
+        std::fs::write(root.join("doc"), b"archive").unwrap();
+        let documents = DiskDocuments {
+            root: root.clone(),
+            listing: String::new(),
+        };
+        let picked = Picked {
+            kind: PickedKind::File,
+            uri: "doc".into(),
+            name: "Data.wolf".into(),
+        };
+        let source = source_for(&documents, &picked).unwrap();
+        assert_eq!(
+            source.list().unwrap(),
+            vec![SourceEntry {
+                path: "Data.wolf".into(),
+                size: 7
+            }]
+        );
+        let mut text = String::new();
+        source.open(0).unwrap().read_to_string(&mut text).unwrap();
+        assert_eq!(text, "archive");
+        assert!(source.open(1).is_err());
+        let missing = Picked {
+            uri: "gone".into(),
+            ..picked
+        };
+        assert!(source_for(&documents, &missing).unwrap().list().is_err());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_cancelled_pick_has_no_source() {
+        let documents = DiskDocuments {
+            root: PathBuf::new(),
+            listing: String::new(),
+        };
+        let picked = Picked::parse("cancelled\t\t").unwrap();
+        assert!(source_for(&documents, &picked).is_err());
+    }
+}
