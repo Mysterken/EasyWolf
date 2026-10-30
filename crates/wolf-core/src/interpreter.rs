@@ -46,7 +46,7 @@ use crate::common_event::{CommonEventDef, CommonEvents, MAX_NUMBER_ARGS, MAX_STR
 use crate::database::{Databases, DbAddress, DbCell, DbKind};
 use crate::direction::Direction;
 use crate::input::{DirectionCodes, DirectionState, HeldFrames, InputSnapshot, WaitCodes};
-use crate::key_input::KeyInput;
+use crate::key_input::{BasicKeyRead, BasicKeyReads, KeyInput};
 use crate::key_permissions::{KeyMask, KeyPermissions};
 use crate::map_edit::{ChipOverwrite, literal_chip_slot, slot_tile};
 use crate::map_info::{CharacterLookup, MapInfo};
@@ -448,6 +448,10 @@ pub struct EventWorld {
     /// clicks itself, which a host's own click handling then leaves alone.
     /// Set by the interpreter, never cleared.
     pub mouse_polled: bool,
+    /// The reads of the basic keys (command 123, device 0) the interpreters
+    /// made this tick, by source. Set by the interpreters, cleared by the
+    /// [`crate::EventRunner`] at the start of each tick.
+    pub basic_key_reads: BasicKeyReads,
     /// Developer no-clip (Game.exe's test-play Ctrl): the hero
     /// walks through tiles and solid events, held by the map's edge only.
     /// Set by the host, never saved.
@@ -1490,6 +1494,7 @@ impl EventInterpreter {
             start_requests,
             events_move_during_main,
             mouse_polled,
+            basic_key_reads,
             strings,
             text_input,
             map_event_names,
@@ -1536,6 +1541,9 @@ impl EventInterpreter {
         } else if let Some(key) = event.key_wait {
             // the wait reads the keys at the event's turn, and
             // the turn ends there, answered or not.
+            if key.reads_basic_keys() {
+                basic_key_reads.record(self.parallel, BasicKeyRead::Waiting);
+            }
             let code = key.wait_code(&input, false);
             if code != 0 {
                 let frame = event.frames.last_mut()?;
@@ -1697,6 +1705,14 @@ impl EventInterpreter {
                 OPCODE_KEY_INPUT => {
                     let decoded = KeyInput::decode(&command.int_args, |raw| scope.get_int(raw));
                     *mouse_polled |= decoded.as_ref().is_some_and(KeyInput::reads_mouse);
+                    if let Some(key) = decoded.as_ref().filter(|key| key.reads_basic_keys()) {
+                        let read = if key.wait {
+                            BasicKeyRead::Waiting
+                        } else {
+                            BasicKeyRead::Polled
+                        };
+                        basic_key_reads.record(self.parallel, read);
+                    }
                     match decoded {
                         // Game.exe sets the wait and returns 1; the next
                         // check reads the keys at once and

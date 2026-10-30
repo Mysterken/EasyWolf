@@ -27,6 +27,7 @@ use crate::input::{
 use crate::interpreter::{
     ControlInput, EventInterpreter, EventWorld, InterpreterSignal, UnsupportedCommand,
 };
+use crate::key_input::BasicKeyReads;
 use crate::map_info::{CharacterInfo, EventInfo, MapGrid, MapInfo};
 use crate::message::ShownMessage;
 use crate::native_characters::{LiveEvent, MapEventPages};
@@ -979,6 +980,7 @@ impl EventRunner {
         collision: &MapCollision<'_>,
     ) -> Option<InterpreterSignal> {
         self.world.screen_scroll.begin_frame();
+        self.world.basic_key_reads = BasicKeyReads::default();
         self.sync_actors(events);
         self.sync_hero_variables(player);
         self.sync_mouse_variables(input);
@@ -2152,6 +2154,7 @@ mod tests {
     use crate::actor::{ROUTE_REPEAT, ROUTE_SKIP, ROUTE_WAIT};
     use crate::collision::MapCollision;
     use crate::common_event::CommonEvents;
+    use crate::key_input::BasicKeyRead;
     use crate::parallel::NO_MAP_EVENT;
     use crate::player::DEFAULT_WALK_TICKS;
     use crate::screen::SCROLL_INSTANT;
@@ -4375,6 +4378,130 @@ mod tests {
         player.facing = Direction::Up;
         runner.tick(&mut player, &none, &events, &world);
         assert_eq!(runner.world.variables.hero.facing, 8);
+    }
+
+    // ---- reads of the basic keys, by where the command ran -----------------
+
+    const POLL_BASIC: i32 = 0x01;
+    const WAIT_BASIC: i32 = 0x81;
+
+    fn key_reads_of(runner: &mut EventRunner, input: &InputSnapshot) -> BasicKeyReads {
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        runner.tick(&mut Player::new(4, 4), input, &[], &world);
+        runner.world.basic_key_reads
+    }
+
+    #[test]
+    fn a_plain_map_reads_no_basic_keys() {
+        let mut runner = runner_with(&[]);
+        assert_eq!(
+            key_reads_of(&mut runner, &held(None, false)),
+            BasicKeyReads::default()
+        );
+    }
+
+    #[test]
+    fn a_parallel_common_event_polling_the_keys_is_not_the_main_event() {
+        // Parallel while V[9] == 0, polling the basic keys each tick.
+        let poll = triggered_common_event(
+            1,
+            0x23,
+            2_000_009,
+            0,
+            vec![command(123, &[2_000_000, POLL_BASIC])],
+        );
+        let mut runner = runner_with(&[poll]);
+        for _ in 0..3 {
+            assert_eq!(
+                key_reads_of(&mut runner, &held(None, false)),
+                BasicKeyReads {
+                    main: None,
+                    parallel: Some(BasicKeyRead::Polled),
+                }
+            );
+        }
+        assert!(!runner.is_busy());
+    }
+
+    #[test]
+    fn the_main_event_waiting_for_a_basic_key_is_told_until_the_wait_ends() {
+        // Autorun while V[9] == 0: one 4-Dir key wait.
+        let wait = triggered_common_event(
+            1,
+            0x21,
+            2_000_009,
+            0,
+            vec![command(123, &[2_000_000, WAIT_BASIC])],
+        );
+        let mut runner = runner_with(&[wait]);
+        let waiting = BasicKeyReads {
+            main: Some(BasicKeyRead::Waiting),
+            parallel: None,
+        };
+        assert_eq!(key_reads_of(&mut runner, &held(None, false)), waiting);
+        // The wait holds the event: every tick is a read.
+        assert_eq!(key_reads_of(&mut runner, &held(None, false)), waiting);
+        assert!(runner.is_busy());
+        // The autorun must not restart once it ends; the press answers the
+        // wait (a read of this tick) and the next tick reads nothing.
+        runner
+            .world
+            .variables
+            .set_int(trigger_scope(1), 2_000_009, 1);
+        let down = held(Some(Direction::Down), false);
+        assert_eq!(key_reads_of(&mut runner, &down), waiting);
+        assert_eq!(
+            key_reads_of(&mut runner, &held(None, false)),
+            BasicKeyReads::default()
+        );
+        assert!(!runner.is_busy());
+    }
+
+    #[test]
+    fn a_main_poll_and_a_parallel_poll_of_one_tick_are_kept_apart() {
+        let main = triggered_common_event(
+            1,
+            0x21,
+            2_000_009,
+            0,
+            vec![command(123, &[2_000_000, POLL_BASIC])],
+        );
+        let side = triggered_common_event(
+            2,
+            0x23,
+            2_000_009,
+            0,
+            vec![command(123, &[2_000_001, POLL_BASIC])],
+        );
+        let mut runner = runner_with(&[main, side]);
+        assert_eq!(
+            key_reads_of(&mut runner, &held(None, false)),
+            BasicKeyReads {
+                main: Some(BasicKeyRead::Polled),
+                parallel: Some(BasicKeyRead::Polled),
+            }
+        );
+    }
+
+    #[test]
+    fn a_keyboard_or_mouse_read_is_not_a_basic_key_read() {
+        // Device 1 (keyboard), any key; device 3 (mouse), left button.
+        for flags in [0x101, 0x20310] {
+            let poll = triggered_common_event(
+                1,
+                0x23,
+                2_000_009,
+                0,
+                vec![command(123, &[2_000_000, flags])],
+            );
+            let mut runner = runner_with(&[poll]);
+            assert_eq!(
+                key_reads_of(&mut runner, &held(None, false)),
+                BasicKeyReads::default(),
+                "{flags:#x}"
+            );
+        }
     }
 
     #[test]

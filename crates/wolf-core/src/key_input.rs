@@ -117,6 +117,43 @@ impl KeyRead {
     }
 }
 
+/// How a command 123 read of the basic keys (device 0) ran.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BasicKeyRead {
+    /// A poll: the keys were read once and the event went on.
+    Polled,
+    /// A wait: the event held until a key answered (or was still holding).
+    Waiting,
+}
+
+/// The reads of the basic keys the interpreters made in the last tick, by
+/// where the command ran. A host can tell a script UI (the main event
+/// reading the keys) from a map where only a parallel event polls them.
+/// Cleared at the start of every tick by the [`crate::EventRunner`];
+/// [`Self::record`] is the interpreter's.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BasicKeyReads {
+    /// The main event, a map or common event that holds the hero.
+    pub main: Option<BasicKeyRead>,
+    /// A parallel map event or common event.
+    pub parallel: Option<BasicKeyRead>,
+}
+
+impl BasicKeyReads {
+    /// Notes a read from a parallel interpreter or the main one; a wait is
+    /// kept over a poll of the same tick.
+    pub fn record(&mut self, parallel: bool, read: BasicKeyRead) {
+        let slot = if parallel {
+            &mut self.parallel
+        } else {
+            &mut self.main
+        };
+        if *slot != Some(BasicKeyRead::Waiting) {
+            *slot = Some(read);
+        }
+    }
+}
+
 /// The device a command reads (bits 8..12).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyDevice {
@@ -329,6 +366,11 @@ impl KeyInput {
     /// Whether the command reads the mouse (device 3).
     pub fn reads_mouse(&self) -> bool {
         matches!(self.device, KeyDevice::Mouse { .. })
+    }
+
+    /// Whether the command reads the basic keys (device 0).
+    pub fn reads_basic_keys(&self) -> bool {
+        matches!(self.device, KeyDevice::Basic)
     }
 
     /// The code a poll (no wait) stores for `input`, or 0 when no key
@@ -606,6 +648,32 @@ mod tests {
         let mut keys = InputSnapshot::default();
         f(&mut keys);
         keys
+    }
+
+    #[test]
+    fn only_device_0_reads_the_basic_keys() {
+        let reads = |flags| decode(&[1_600_010, flags]).unwrap().reads_basic_keys();
+        assert!(reads(0x01));
+        assert!(reads(0xB0));
+        assert!(!reads(0x101), "keyboard");
+        assert!(!reads(0x201), "pad");
+        assert!(!reads(0x20310), "mouse");
+    }
+
+    #[test]
+    fn a_wait_is_kept_over_a_poll_of_the_same_tick() {
+        let mut reads = BasicKeyReads::default();
+        reads.record(false, BasicKeyRead::Polled);
+        reads.record(false, BasicKeyRead::Waiting);
+        reads.record(false, BasicKeyRead::Polled);
+        reads.record(true, BasicKeyRead::Polled);
+        assert_eq!(
+            reads,
+            BasicKeyReads {
+                main: Some(BasicKeyRead::Waiting),
+                parallel: Some(BasicKeyRead::Polled),
+            }
+        );
     }
 
     #[test]
