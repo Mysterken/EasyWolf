@@ -84,6 +84,11 @@ pub enum ProbeFailure {
     /// Left or Right changes a text in place and no cursor can be followed (a
     /// settings screen): left alone, the probe presses nothing on it.
     ValueScreen,
+    /// None of the four directions changes any picture, once the screen's own animation is
+    /// left out: a screen with one entry (a chooser with a single member, a list with one item)
+    /// or one that only waits for a key. The host reads a tap there as Confirm. Narrow on
+    /// purpose: a screen that answers a key in any way, or that a key leaves, is not this.
+    NothingToChoose,
     /// More than one picture moved the way a cursor does, or both a picture that
     /// moves and a row set apart changed.
     AmbiguousCursor { candidates: usize },
@@ -103,6 +108,7 @@ impl From<NoCursor> for ProbeFailure {
             NoCursor::Nothing => Self::NoCursor,
             NoCursor::NoneSetApart => Self::NoRowSetApart,
             NoCursor::ValueScreen => Self::ValueScreen,
+            NoCursor::NothingToChoose => Self::NothingToChoose,
             NoCursor::Ambiguous { candidates } => Self::AmbiguousCursor { candidates },
             NoCursor::Unmeasured => Self::UnmeasuredCursor,
         }
@@ -117,6 +123,7 @@ impl fmt::Display for ProbeFailure {
             Self::ValueScreen => {
                 f.write_str("Left / Right change a value in place on this screen (unsupported)")
             }
+            Self::NothingToChoose => f.write_str("nothing to choose: no key changes anything"),
             Self::NoRowSetApart => f.write_str(
                 "pictures change their look with a key but no row stands out among its siblings",
             ),
@@ -489,7 +496,14 @@ impl Explorer {
             })
             .collect();
         let (found, changed) = discover(&start.runner, &alone.runner, &views);
-        let discovery = found.map_err(|reason| failed(ProbeFailure::from(reason), meter))?;
+        let discovery = found.map_err(|reason| {
+            // A key that ended the screen did something: it is not a screen with nothing to choose.
+            let reason = match reason {
+                NoCursor::NothingToChoose if left_screen > 0 => NoCursor::Nothing,
+                other => other,
+            };
+            failed(ProbeFailure::from(reason), meter)
+        })?;
         let keys: Vec<Swipe> = KEYS
             .into_iter()
             .filter(|key| !discovery.value_keys.contains(key))
@@ -996,6 +1010,8 @@ mod tests {
         anim: bool,
         /// Left and Right change a text in place.
         values: bool,
+        /// This one key's code (8 Up, 2 Down, 4 Left, 6 Right) changes a text in place.
+        flash: Option<i32>,
     }
 
     fn stop_at_ends(row: usize, key: Swipe, rows: usize) -> usize {
@@ -1030,6 +1046,7 @@ mod tests {
                 dim: false,
                 anim: false,
                 values: false,
+                flash: None,
             }
         }
 
@@ -1090,7 +1107,7 @@ mod tests {
                 commands.push(window(ANIM, BAR_SIZE, (200, 5)));
                 commands.push(command(290, &[48, 5, ANIM, ANIM, 6, 6, 100_000]));
             }
-            if self.values {
+            if self.values || self.flash.is_some() {
                 commands.push(self.text(VALUE, "-"));
             }
             if self.decoy {
@@ -1105,6 +1122,12 @@ mod tests {
                     commands.push(at(2, self.text(VALUE, text)));
                     commands.push(at(1, command(499, &[])));
                 }
+            }
+            if let Some(code) = self.flash {
+                commands.push(at(1, command(111, &[1, KEY, code, 2])));
+                commands.push(at(1, command(401, &[1])));
+                commands.push(at(2, self.text(VALUE, "!")));
+                commands.push(at(1, command(499, &[])));
             }
             // The next row goes to NEXT so one key moves the cursor once.
             commands.push(at(1, command(121, &[NEXT, ROW, 0, 0])));
@@ -1524,6 +1547,71 @@ mod tests {
             panic!("{result:?}")
         };
         assert_eq!(reason, ProbeFailure::AmbiguousCursor { candidates: 2 });
+    }
+
+    /// A one-row screen the four directions leave as it is.
+    fn one_entry() -> Screen {
+        Screen {
+            next: |row, _, _| row,
+            ..Screen::new(1)
+        }
+    }
+
+    fn failure(result: ProbeResult) -> ProbeFailure {
+        match result {
+            ProbeResult::NotFound { reason, .. } => reason,
+            other => panic!("expected a failure, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_screen_the_four_directions_leave_alone_has_nothing_to_choose() {
+        // Wherever the tap is: the screen has no cursor to put anywhere.
+        for tap in [(40, 11), (300, 200)] {
+            let result = probe(&one_entry(), tap, ProbeBudget::default());
+            assert_eq!(failure(result), ProbeFailure::NothingToChoose, "{tap:?}");
+        }
+    }
+
+    #[test]
+    fn the_screens_own_animation_does_not_make_something_to_choose() {
+        let screen = Screen {
+            anim: true,
+            ..one_entry()
+        };
+        let result = probe(&screen, (40, 11), ProbeBudget::default());
+        assert_eq!(failure(result), ProbeFailure::NothingToChoose);
+    }
+
+    #[test]
+    fn a_picture_a_key_changes_is_not_nothing_to_choose() {
+        // Each direction alone changes a text: the screen answers a key, so a tap is not safe to
+        // make a Confirm of.
+        for code in [8, 2, 4, 6] {
+            let screen = Screen {
+                flash: Some(code),
+                ..one_entry()
+            };
+            let result = probe(&screen, (40, 11), ProbeBudget::default());
+            assert_ne!(failure(result), ProbeFailure::NothingToChoose, "key {code}");
+        }
+    }
+
+    #[test]
+    fn a_screen_with_a_cursor_to_move_is_not_nothing_to_choose() {
+        for screen in [Screen::new(3), Screen::tinted(3)] {
+            let result = probe(&screen, (300, 200), ProbeBudget::default());
+            assert!(
+                !matches!(
+                    result,
+                    ProbeResult::NotFound {
+                        reason: ProbeFailure::NothingToChoose,
+                        ..
+                    }
+                ),
+                "{result:?}"
+            );
+        }
     }
 
     #[test]

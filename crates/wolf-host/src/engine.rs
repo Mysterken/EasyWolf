@@ -48,8 +48,8 @@ use crate::files::{GameFiles, data_path};
 use crate::fonts::{FontFace, FontLibrary, assign_fonts, game_font_library, primary_face};
 use crate::pointer::{PointerInput, Swipe, Tap};
 use crate::probe::{
-    Explored, Explorer, ProbeBudget, ProbeLog, ProbeReplay, ProbeResult, probe_tap_path,
-    waits_for_basic_keys,
+    Explored, Explorer, ProbeBudget, ProbeFailure, ProbeLog, ProbeReplay, ProbeResult,
+    probe_tap_path, waits_for_basic_keys,
 };
 use crate::text_entry::{EntryKey, TextEntry};
 use crate::touch_map::{DragMode, ScreenSignature, TouchMap};
@@ -485,6 +485,8 @@ pub struct EngineHost {
     swipe_queue: VecDeque<Swipe>,
     /// A swipe press was made on the previous tick: this tick is the gap.
     swipe_gap: bool,
+    /// Ticks the presses queued have waited for a script screen that reads no key.
+    swipe_stall: u32,
     /// Probe taps, an `EASYWolf` host option and not Game.exe's behaviour: on a
     /// script screen ([`Self::script_ui_active`]) a tap finds, by trying key
     /// presses on a copy of the game ([`crate::probe`]), where the screen's
@@ -514,6 +516,11 @@ pub struct EngineHost {
     drag: DragMode,
     /// Where that finger is, in game pixels.
     drag_at: Option<(i32, i32)>,
+    /// Steps of distance a drag made that are not pressed yet: while its map is built, while a
+    /// snap's path is pressed, or while the game is between two reads of the keys. Released a
+    /// tick at a time ([`Self::release_drag_backlog`]), so a finger that stopped moving still
+    /// gets its presses.
+    drag_backlog: VecDeque<Swipe>,
     /// Haptic ticks made since the front end last asked ([`Self::take_haptics`]).
     haptics: u32,
 }
@@ -521,6 +528,9 @@ pub struct EngineHost {
 /// Probes of a drag's map one tick may run at most, and the time they may take once the host
 /// has a clock: a slow phone then does fewer, so the game does not hitch.
 const MAP_PROBES_PER_TICK: u32 = 3;
+/// Ticks the presses a drag queued wait for a busy script screen to read the keys again before
+/// they are dropped (about two seconds).
+const SWIPE_PATIENCE: u32 = 90;
 const MAP_TICK_BUDGET_US: u64 = 4_000;
 
 /// How long the ticks of a frame rate reading are counted over.
@@ -657,12 +667,14 @@ impl EngineHost {
             touch_navigation: false,
             swipe_queue: VecDeque::new(),
             swipe_gap: false,
+            swipe_stall: 0,
             probe_taps: false,
             probe_log: ProbeLog::default(),
             probe_replay: None,
             touch_map: TouchMap::None,
             drag: DragMode::Idle,
             drag_at: None,
+            drag_backlog: VecDeque::new(),
             haptics: 0,
             mouse_was_down: false,
             event_was_running: false,
@@ -811,6 +823,7 @@ impl EngineHost {
         }
         self.advance_probe_replay(swipe.is_some());
         self.advance_touch_map();
+        self.release_drag_backlog();
         self.drive_drag_select();
         self.apply_map_chip_overwrites();
         self.apply_tileset_request();
@@ -1691,7 +1704,14 @@ impl EngineHost {
     /// With [`Self::probe_taps`] off it is Confirm. With it on:
     /// - inside the cursor's rectangle: Confirm;
     /// - on another reachable item: the key presses that bring the cursor there, no Confirm;
-    /// - anywhere the probe cannot resolve: nothing, with the reason logged at debug level.
+    /// - on a screen with nothing to choose ([`ProbeFailure::NothingToChoose`]: none of the four
+    ///   directions changes any picture, once the screen's own animation is left out), anywhere:
+    ///   Confirm. That is how a player confirms a chooser with one member, a list with one item
+    ///   or a "press a key" screen. The rule is narrow on purpose: a screen whose cursor the
+    ///   probe merely failed to find (a settings screen, an ambiguous or fading cursor) still
+    ///   answers a key somehow, so it is not this, and a tap there must not become a Confirm of
+    ///   whatever an invisible cursor stands on, a purchase for one;
+    /// - anywhere else the probe cannot resolve: nothing, with the reason logged at debug level.
     ///
     /// The cursor positions come from the map of the screen when a drag built it
     /// ([`Self::assist_drag`]), else from a probe run here, in the tick that sees the tap.
@@ -1702,6 +1722,10 @@ impl EngineHost {
         }
         if !self.swipe_queue.is_empty() || self.swipe_gap || self.assist_pulse != (false, false) {
             log::debug!("probe tap at {at:?}: presses are still pending; ignored");
+            return;
+        }
+        if self.touch_map.has_nothing_to_choose(&self.events) {
+            self.assist_pulse.0 = true;
             return;
         }
         if self.tap_from_map(at) {
@@ -1727,11 +1751,29 @@ impl EngineHost {
                 ..
             } => self.start_path(keys, *cursor, reader.clone()),
             ProbeResult::AlreadyThere { .. } => self.assist_pulse.0 = true,
+            ProbeResult::NotFound {
+                reason: ProbeFailure::NothingToChoose,
+                ..
+            } => {
+                log::debug!("probe tap at {at:?}: nothing to choose; Confirm");
+                self.remember_nothing_to_choose();
+                self.assist_pulse.0 = true;
+            }
             ProbeResult::NotFound { reason, .. } => {
                 log::debug!("probe tap at {at:?}: {reason}; nothing done");
             }
         }
         self.probe_log.record(result, spent_us);
+    }
+
+    /// Keeps, for the screen shown, that it has nothing to choose, unless a map of it is being
+    /// built (the building would have found a cursor).
+    fn remember_nothing_to_choose(&mut self) {
+        if !matches!(self.touch_map, TouchMap::Building { .. }) {
+            self.touch_map = TouchMap::NothingToChoose {
+                screen: ScreenSignature::of(&self.events),
+            };
+        }
     }
 
     /// A tap resolved with the map of the screen, if one is ready. True when the tap is dealt
@@ -1843,29 +1885,41 @@ impl EngineHost {
     /// Reads the finger dragging on the game, after every move and every lift; true when it
     /// pressed or started something. An `EASYWolf` host option, not Game.exe's behaviour.
     ///
-    /// On a script screen waiting for the basic keys, one drag is read in one of two ways, never
-    /// both:
-    /// - with [`Self::probe_taps`] on, the highlight follows the finger: a map of the screen's
-    ///   cursor positions is built on a copy of the game from the drag's first move (a few
-    ///   probes a tick; the drag presses nothing meanwhile), and when the finger enters another
-    ///   item's rectangle the key path from where the cursor stands to that item is pressed. A
-    ///   path is not started while the one before is still being pressed. Lifting the finger
-    ///   leaves the selection where it is; there is no Confirm;
-    /// - else, or when no map can be built, every [`PointerInput::swipe_step`] of the drag is a
-    ///   direction press (the stepped swipe).
+    /// On a script screen waiting for the basic keys, with [`Self::probe_taps`] on, the highlight
+    /// follows the finger, anywhere on the screen. A map of the screen's cursor positions is
+    /// built on a copy of the game from the drag's first move (a few probes a tick; the travel of
+    /// the finger meanwhile is kept, so no step is lost), and then, as the finger moves:
+    /// - over an item's rectangle the selection snaps to that item: the key path from where the
+    ///   cursor stands is pressed (never while the path before is still being pressed);
+    /// - outside every rectangle (the part of the screen with no row, or beyond the first or the
+    ///   last row) the selection steps by distance: one press of the direction the finger moves
+    ///   in per [`PointerInput::swipe_step`] of travel along its main axis, counted from where
+    ///   the finger left the last rectangle (or began), without limit. Moving up and down goes on
+    ///   pressing, so a game that wraps or scrolls follows;
+    /// - a finger that enters a rectangle again snaps to its item and counts its steps from there.
     ///
-    /// Outside a script screen the drag is dropped.
+    /// One rule at a time: steps wait while a snap's path is being pressed. Lifting the finger
+    /// leaves the selection where it is; there is no Confirm.
+    ///
+    /// With no map (the option off, or the screen has no cursor the probe can follow) the whole
+    /// drag is the stepped swipe: every step of distance is a direction press. On a screen with
+    /// nothing to choose ([`ProbeFailure::NothingToChoose`]) the drag presses nothing and gives
+    /// no haptic tick. Outside a script screen the drag is dropped.
     pub fn assist_drag(&mut self, pointer: &mut PointerInput) -> bool {
         let step = pointer.swipe_step();
         if !self.script_ui_active() {
-            pointer.take_swipes(step);
             // The game is between two reads of the keys, handling a press the drag made: the
-            // drag goes on, and so does its map, for as long as the screen is the same one.
+            // drag goes on, its map and the travel of the finger are kept for as long as the
+            // screen is the same one.
             let same_screen = matches!(self.drag, DragMode::Select | DragMode::Waiting)
                 && self.touch_map.screen() == Some(&ScreenSignature::of(&self.events));
             match pointer.dragging().filter(|_| same_screen) {
-                Some(at) => self.drag_at = Some(at),
+                Some(at) => {
+                    self.drag_at = Some(at);
+                    self.drag_backlog.extend(pointer.take_swipes(step));
+                }
                 None => {
+                    pointer.take_swipes(step);
                     self.drag = DragMode::Idle;
                     self.drag_at = None;
                 }
@@ -1889,11 +1943,32 @@ impl EngineHost {
                 self.assist_swipes(&swipes)
             }
             DragMode::Select => {
-                // The finger's own path does not matter, only where it is.
-                pointer.take_swipes(step);
-                true
+                let over_an_item = self
+                    .touch_map
+                    .ready_for(&self.events)
+                    .is_some_and(|map| map.node_at(at).is_some());
+                if over_an_item {
+                    // Read by place: the item is snapped to, and the distance counts from here.
+                    pointer.restart_swipes();
+                    self.drag_backlog.clear();
+                    true
+                } else {
+                    // Pressed by the next tick, unless a snap's path is still being pressed.
+                    let swipes = pointer.take_swipes(step);
+                    self.drag_backlog.extend(&swipes);
+                    !swipes.is_empty()
+                }
             }
-            DragMode::Waiting | DragMode::Idle => false,
+            DragMode::Ignored => {
+                pointer.take_swipes(step);
+                false
+            }
+            DragMode::Waiting => {
+                // The travel is kept: no step of a quick drag is lost to the map being built.
+                self.drag_backlog.extend(pointer.take_swipes(step));
+                false
+            }
+            DragMode::Idle => false,
         }
     }
 
@@ -1906,6 +1981,7 @@ impl EngineHost {
         self.drag = match &self.touch_map {
             TouchMap::Ready { .. } if known => DragMode::Select,
             TouchMap::Failed { .. } if known => DragMode::Stepped,
+            TouchMap::NothingToChoose { .. } if known => DragMode::Ignored,
             TouchMap::Building { .. } if known => DragMode::Waiting,
             _ => {
                 let world = MapCollision::new(&self.map, &self.tileset);
@@ -1923,6 +1999,11 @@ impl EngineHost {
                             explorer: Box::new(explorer),
                         };
                         DragMode::Waiting
+                    }
+                    Err(failure) if failure.reason == ProbeFailure::NothingToChoose => {
+                        log::debug!("drag: nothing to choose; the drag is ignored");
+                        self.touch_map = TouchMap::NothingToChoose { screen };
+                        DragMode::Ignored
                     }
                     Err(failure) => {
                         log::debug!("drag: no map ({}); stepped swipes", failure.reason);
@@ -1998,6 +2079,40 @@ impl EngineHost {
         }
     }
 
+    /// After a tick: presses the steps of distance a drag made that are waiting. They wait while
+    /// the map is built, while a snap's path is pressed, and while the game is between two reads
+    /// of the keys; they go to the press queue together, one press per two ticks as any swipe.
+    /// A finger over an item reads by place and drops them (the distance counts again from where
+    /// it leaves the item), and so does a screen with nothing to choose. Steps that outlive the
+    /// screen are dropped: a press on the map would walk the hero.
+    fn release_drag_backlog(&mut self) {
+        if self.drag_backlog.is_empty() {
+            return;
+        }
+        let holding_on = matches!(self.drag, DragMode::Select | DragMode::Waiting)
+            && self.touch_map.screen() == Some(&ScreenSignature::of(&self.events));
+        if self.drag == DragMode::Ignored || (!self.script_ui_active() && !holding_on) {
+            self.drag_backlog.clear();
+            return;
+        }
+        if self.drag == DragMode::Waiting || !self.script_ui_active() || self.probe_replay.is_some()
+        {
+            return;
+        }
+        if self.drag == DragMode::Select
+            && let Some(at) = self.drag_at
+            && self
+                .touch_map
+                .ready_for(&self.events)
+                .is_some_and(|map| map.node_at(at).is_some())
+        {
+            self.drag_backlog.clear();
+            return;
+        }
+        self.haptics += u32::try_from(self.drag_backlog.len()).unwrap_or(u32::MAX);
+        self.swipe_queue.extend(self.drag_backlog.drain(..));
+    }
+
     /// After a tick, while a drag selects: when the finger is on an item other than the one the
     /// cursor stands on, and the presses before are all made and the screen has settled, queues
     /// the key path to it. The cursor is read from the real game, so the next path starts from
@@ -2036,14 +2151,28 @@ impl EngineHost {
         self.start_path(&keys, cursor, reader);
     }
 
-    /// The swipe press for this tick, if any: one per two ticks, and none
-    /// once the script screen has gone (a press on the map would walk).
+    /// The swipe press for this tick, if any: one per two ticks, and none once the script screen
+    /// has gone (a press on the map would walk).
+    ///
+    /// A script screen is often busy for a tick or two after a press, moving its cursor, and reads
+    /// no key then ([`Self::script_ui_active`] is false): the presses queued wait for it to read
+    /// the keys again instead of being dropped, so a drag that made several at once is pressed in
+    /// full. They go once the screen is gone (the event ended, a window opened), or after
+    /// [`SWIPE_PATIENCE`] ticks of waiting for a screen that reads no key (a cut scene).
     fn next_swipe_press(&mut self) -> Option<Swipe> {
         if !self.script_ui_active() {
-            self.swipe_queue.clear();
-            self.swipe_gap = false;
+            let alive = self.touch_navigation
+                && self.text_entry.is_none()
+                && self.events.is_busy()
+                && !self.events.interpreter.has_prompt();
+            self.swipe_stall += 1;
+            if !alive || self.swipe_stall > SWIPE_PATIENCE {
+                self.swipe_queue.clear();
+                self.swipe_gap = false;
+            }
             return None;
         }
+        self.swipe_stall = 0;
         if std::mem::take(&mut self.swipe_gap) {
             return None;
         }

@@ -62,6 +62,11 @@ pub(crate) enum TouchMap {
     Failed {
         screen: ScreenSignature,
     },
+    /// None of the four directions changes anything on the screen: there is nothing to choose.
+    /// A tap there is a Confirm; swipes and drags press nothing.
+    NothingToChoose {
+        screen: ScreenSignature,
+    },
 }
 
 impl TouchMap {
@@ -71,8 +76,14 @@ impl TouchMap {
             Self::None => None,
             Self::Building { screen, .. }
             | Self::Ready { screen, .. }
-            | Self::Failed { screen } => Some(screen),
+            | Self::Failed { screen }
+            | Self::NothingToChoose { screen } => Some(screen),
         }
+    }
+
+    /// Whether the screen `runner` shows is known to have nothing to choose.
+    pub(crate) fn has_nothing_to_choose(&self, runner: &EventRunner) -> bool {
+        matches!(self, Self::NothingToChoose { screen } if *screen == ScreenSignature::of(runner))
     }
 
     /// The map, when it is ready for the screen `runner` shows now.
@@ -91,8 +102,11 @@ pub(crate) enum DragMode {
     Idle,
     /// The map is being built; the drag presses nothing meanwhile.
     Waiting,
-    /// The selection follows the finger.
+    /// The selection follows the finger: it snaps to the item under it, and steps by distance
+    /// where the finger is over none.
     Select,
+    /// The screen has nothing to choose: the drag presses nothing.
+    Ignored,
     /// Every step of the drag is a direction press (the touch navigation).
     Stepped,
 }

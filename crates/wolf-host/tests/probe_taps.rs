@@ -270,6 +270,8 @@ fn items_by_row(host: &EngineHost) -> Vec<((i32, i32), ProbeCursor)> {
 /// Fingers as a front end feeds them to the host.
 struct Hand {
     pointer: PointerInput,
+    /// Whether the host ever said a move or a lift pressed or started something.
+    acted: bool,
 }
 
 impl Hand {
@@ -278,7 +280,10 @@ impl Hand {
         // 3 window pixels to the millimetre and a view the size of the game: a swipe step of 8 mm
         // is 24 game pixels.
         pointer.set_pixels_per_mm(3.0);
-        Self { pointer }
+        Self {
+            pointer,
+            acted: false,
+        }
     }
 
     fn at((x, y): (i32, i32)) -> Option<MappedPoint> {
@@ -304,13 +309,13 @@ impl Hand {
 
     fn touch_move(&mut self, host: &mut EngineHost, at: (i32, i32)) {
         self.pointer.touch_move(1, Self::at(at));
-        host.assist_drag(&mut self.pointer);
+        self.acted |= host.assist_drag(&mut self.pointer);
         self.tick(host, 1);
     }
 
     fn touch_end(&mut self, host: &mut EngineHost) {
         self.pointer.touch_end(1);
-        host.assist_drag(&mut self.pointer);
+        self.acted |= host.assist_drag(&mut self.pointer);
         if let Some(tap) = self.pointer.take_tap() {
             host.assist_tap(tap);
         }
@@ -718,4 +723,226 @@ fn a_drag_on_another_screen_selects_by_that_screens_own_items() {
     let (first, last) = (cells[0], *cells.last().expect("cells"));
     hand.drag(&mut host, first.0, &[last.0]);
     assert_eq!(selected(&host), last.1);
+}
+
+// ---- B8a: a drag anywhere, and screens with nothing to choose --------------------------------
+
+/// The start menu's rows hold x 5..75; this is far from them, in the part of the screen that has
+/// no row.
+const EMPTY_X: i32 = 200;
+/// Game pixels to a swipe step on `Hand`'s pointer (3 window pixels to the millimetre, 8 mm).
+const STEP: i32 = 24;
+
+#[test]
+fn a_drag_in_the_empty_part_of_the_start_menu_moves_the_cursor_a_row_per_step() {
+    let Some(mut host) = in_the_start_menu() else {
+        return;
+    };
+    let mut hand = Hand::new();
+    hand.drag(&mut host, (EMPTY_X, 100), &[(EMPTY_X, 100 + 3 * STEP)]);
+    assert_eq!(cursor(&host), 3, "three steps down, three rows");
+    assert_eq!(host.take_haptics(), 3, "a tick per press");
+    assert_eq!(
+        host.events.interpreter.root_common_event(),
+        Some(START_MENU),
+        "lifting confirmed nothing"
+    );
+    // And back up.
+    hand.drag(&mut host, (EMPTY_X, 200), &[(EMPTY_X, 200 - 2 * STEP)]);
+    assert_eq!(cursor(&host), 1);
+}
+
+#[test]
+fn a_long_drag_up_and_down_in_the_empty_part_never_stops_following() {
+    let Some(mut host) = in_the_start_menu() else {
+        return;
+    };
+    let mut hand = Hand::new();
+    let (top, bottom) = (10, 10 + 9 * STEP);
+    hand.touch_start(&mut host, (EMPTY_X, top));
+    let mut expected = 0;
+    let mut presses = 0;
+    for leg in 0..4 {
+        let (from, to) = if leg % 2 == 0 {
+            (top, bottom)
+        } else {
+            (bottom, top)
+        };
+        let mut at = from;
+        while at != to {
+            at += (to - at).clamp(-6, 6);
+            hand.touch_move(&mut host, (EMPTY_X, at));
+        }
+        hand.tick(&mut host, 80);
+        presses += 9;
+        expected = if leg % 2 == 0 {
+            (expected + 9) % ROWS
+        } else {
+            (expected + ROWS * 2 - 9 % ROWS) % ROWS
+        };
+        assert_eq!(cursor(&host), expected, "leg {leg}: still following");
+        assert_eq!(host.take_haptics(), 9, "leg {leg}");
+    }
+    assert_eq!(presses, 36, "18 presses in each direction");
+    hand.touch_end(&mut host);
+    hand.settle(&mut host);
+    assert!(host.script_ui_active(), "lifting confirmed nothing");
+}
+
+#[test]
+fn a_drag_that_crosses_the_rows_snaps_to_the_row_under_the_finger_and_steps_outside_them() {
+    let Some(mut host) = in_the_start_menu() else {
+        return;
+    };
+    let mut hand = Hand::new();
+    // From well below the rows: three steps up outside them (the finger waits there for the
+    // presses), then into the rows and on to the second one.
+    let below = FIRST_ROW_Y + ROW_HEIGHT * ROWS + 3 * STEP;
+    hand.touch_start(&mut host, (40, below));
+    let mut at = below;
+    while at > below - 3 * STEP {
+        at -= 6;
+        hand.touch_move(&mut host, (40, at));
+    }
+    hand.tick(&mut host, 80);
+    assert_eq!(
+        host.take_haptics(),
+        3,
+        "a press for each step outside the rows"
+    );
+    assert_eq!(
+        cursor(&host),
+        ROWS - 3,
+        "three Up presses from the first row, round the wrap"
+    );
+    while at > row_centre(1).1 {
+        at -= 6.min(at - row_centre(1).1);
+        hand.touch_move(&mut host, (40, at));
+    }
+    hand.tick(&mut host, 80);
+    hand.touch_end(&mut host);
+    hand.settle(&mut host);
+    assert_eq!(cursor(&host), 1, "the row under the finger when it lifted");
+    assert_eq!(
+        host.events.interpreter.root_common_event(),
+        Some(START_MENU)
+    );
+    assert!(host.events.shown_message().is_none());
+}
+
+#[test]
+fn a_drag_past_the_last_row_keeps_pressing_down() {
+    let Some(mut host) = in_the_start_menu() else {
+        return;
+    };
+    let mut hand = Hand::new();
+    // The finger goes to the last row, then on down the screen.
+    let last = row_centre(ROWS - 1);
+    hand.touch_start(&mut host, (40, last.1 - 20));
+    let mut at = last.1 - 20;
+    while at < last.1 {
+        at += 6.min(last.1 - at);
+        hand.touch_move(&mut host, (40, at));
+    }
+    hand.tick(&mut host, 80);
+    assert_eq!(cursor(&host), ROWS - 1, "snapped to the last row");
+    host.take_haptics();
+    let to = last.1 + 6 * STEP;
+    while at < to {
+        at += 6;
+        hand.touch_move(&mut host, (40, at));
+    }
+    hand.tick(&mut host, 120);
+    let presses = i32::try_from(host.take_haptics()).unwrap();
+    assert!(presses >= 5, "the presses went on: {presses}");
+    assert_eq!(cursor(&host), (ROWS - 1 + presses) % ROWS, "each was Down");
+    hand.touch_end(&mut host);
+    hand.settle(&mut host);
+}
+
+/// The Skills chooser ("Who will use ..."): one member, nothing for a cursor to move over.
+fn in_the_chooser() -> Option<EngineHost> {
+    after_keys("DDC")
+}
+
+#[test]
+fn the_skills_chooser_has_nothing_to_choose_and_a_tap_anywhere_confirms() {
+    for tap in [(10, 10), (160, 120), (300, 200)] {
+        let Some(mut host) = in_the_chooser() else {
+            return;
+        };
+        let mut hand = Hand::new();
+        hand.tap(&mut host, tap);
+        let record = host.probe_log().last.clone().expect("probed");
+        let ProbeResult::NotFound { reason, .. } = record.result else {
+            panic!("the chooser has no cursor: {:?}", record.result)
+        };
+        assert_eq!(reason, ProbeFailure::NothingToChoose, "{tap:?}");
+        assert_eq!(host.take_haptics(), 0, "a Confirm is no tick");
+        // The screen a plain player gets: Confirm.
+        let mut reference = in_the_chooser().expect("the Sample");
+        play(&mut reference, "C");
+        run(&mut host, 60);
+        run(&mut reference, 60);
+        assert_eq!(signature(&host), signature(&reference), "{tap:?} confirmed");
+        assert_ne!(
+            signature(&host),
+            signature(&in_the_chooser().expect("the Sample")),
+            "{tap:?}: the next screen opened"
+        );
+    }
+}
+
+#[test]
+fn on_the_skills_chooser_swipes_and_drags_press_nothing_and_give_no_tick() {
+    let Some(mut host) = in_the_chooser() else {
+        return;
+    };
+    let mut hand = Hand::new();
+    let before = signature(&host);
+    hand.drag(&mut host, (100, 40), &[(100, 160), (220, 160), (100, 40)]);
+    assert!(!hand.acted, "the drag pressed or started nothing");
+    assert_eq!(host.take_haptics(), 0, "no tick");
+    assert_eq!(signature(&host), before);
+    assert!(host.script_ui_active());
+}
+
+#[test]
+fn a_two_finger_tap_cancels_the_skills_chooser() {
+    let Some(mut host) = in_the_chooser() else {
+        return;
+    };
+    assert!(host.assist_tap(Tap::Two));
+    run(&mut host, 60);
+    let mut reference = in_the_chooser().expect("the Sample");
+    play(&mut reference, "X");
+    run(&mut reference, 60);
+    assert_eq!(signature(&host), signature(&reference));
+    assert_eq!(cursor(&host), 2, "back on Skills in the start menu");
+}
+
+#[test]
+fn a_screen_that_is_not_nothing_to_choose_still_does_nothing_for_a_tap() {
+    // Settings (a value screen): the B7 rule stays. Its test above checks the Confirm is absent;
+    // here the reason is not the new one.
+    let Some(mut host) = after_keys("DDDDC") else {
+        return;
+    };
+    assert!(host.assist_tap(Tap::One((100, 40))));
+    let record = host.probe_log().last.clone().expect("probed");
+    let ProbeResult::NotFound { reason, .. } = record.result else {
+        panic!("{:?}", record.result)
+    };
+    assert_ne!(reason, ProbeFailure::NothingToChoose);
+    // The start menu has a cursor: a far tap does nothing, it is not a Confirm.
+    let Some(mut menu) = in_the_start_menu() else {
+        return;
+    };
+    let mut hand = Hand::new();
+    hand.tap(&mut menu, (300, 200));
+    assert_eq!(
+        menu.events.interpreter.root_common_event(),
+        Some(START_MENU)
+    );
+    assert!(menu.events.shown_message().is_none());
 }
