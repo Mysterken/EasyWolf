@@ -71,9 +71,9 @@ use crate::string_command::{
 };
 use crate::system_info::{
     SYSTEM_ALLOW_MOUSE_ON_WINDOWS, SYSTEM_CHOICE_CANCEL_SE, SYSTEM_CHOICE_CONFIRM_SE,
-    SYSTEM_CHOICE_CURSOR_SE, SYSTEM_CHOICE_MARGIN_X, SYSTEM_CHOICE_MARGIN_Y,
-    SYSTEM_FACE_GRAPHIC_INDEX, SYSTEM_INITIAL_CHOICE, SYSTEM_MESSAGE_SHOWING, SYSTEM_MESSAGE_SPEED,
-    SYSTEM_RESOLUTION_MULTIPLIER, SYSTEM_RUBY_FONT_SIZE, SYSTEM_TILE_SIZE, is_read_only_system,
+    SYSTEM_CHOICE_CURSOR_SE, SYSTEM_FACE_GRAPHIC_INDEX, SYSTEM_INITIAL_CHOICE,
+    SYSTEM_MESSAGE_SHOWING, SYSTEM_MESSAGE_SPEED, SYSTEM_RUBY_FONT_SIZE, SYSTEM_TILE_SIZE,
+    is_read_only_system,
 };
 use crate::text_codes::{Align, ExpandedText, expand, expand_regex_values, expand_values};
 use crate::transition::{ScreenTransition, TRANSITION_IMAGE_TYPE, Transition};
@@ -955,13 +955,7 @@ impl<'a> ChoiceMouse<'a> {
     ) -> Option<Self> {
         (variables.system_var(SYSTEM_ALLOW_MOUSE_ON_WINDOWS) == 1).then(|| Self {
             layout,
-            settings: ChoiceHitSettings {
-                margin: (
-                    variables.system_var(SYSTEM_CHOICE_MARGIN_X),
-                    variables.system_var(SYSTEM_CHOICE_MARGIN_Y),
-                ),
-                multiplier: variables.system_var(SYSTEM_RESOLUTION_MULTIPLIER),
-            },
+            settings: ChoiceHitSettings::of(variables),
             clicks: keys.is_none_or(|keys| keys.mouse),
         })
     }
@@ -1320,6 +1314,23 @@ impl EventInterpreter {
     /// The open choice prompt, if any.
     pub fn choices(&self) -> Option<&ChoicePrompt> {
         self.running.as_ref()?.choice.as_ref()
+    }
+
+    /// Puts the open prompt's cursor on option `option`, without a sound (a
+    /// host's own pointing at a row). False without a prompt or such an
+    /// option.
+    pub fn set_choice_cursor(&mut self, option: usize) -> bool {
+        match self
+            .running
+            .as_mut()
+            .and_then(|event| event.choice.as_mut())
+        {
+            Some(prompt) if option < prompt.options.len() => {
+                prompt.cursor = option;
+                true
+            }
+            _ => false,
+        }
     }
 
     /// The sound effects requested since the last call, oldest first.

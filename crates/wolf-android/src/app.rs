@@ -238,9 +238,11 @@ fn idle_host() -> EngineHost {
 }
 
 /// `host` as the touch screen drives it: keyboard inputs open the input box,
-/// and the windows and their text are drawn at the screen's resolution.
+/// the windows and their text are drawn at the screen's resolution, and a tap
+/// on a message or a choice presses for a game that ignores the mouse.
 fn prepared(mut host: EngineHost) -> EngineHost {
     host.interactive_text_input = true;
+    host.tap_assist = true;
     host.use_high_res_ui();
     host
 }
@@ -427,13 +429,22 @@ impl MobileApp {
                 self.tracker.moved(id, x, y);
             }
             TouchPhase::Ended | TouchPhase::Cancelled => {
-                self.pointer.touch_end(id);
+                if phase == TouchPhase::Cancelled {
+                    self.pointer.touch_cancel(id);
+                } else {
+                    self.pointer.touch_end(id);
+                }
                 self.tracker.release(id);
                 self.game_fingers.remove(&id);
                 // Three fingers tapped together: the developer HUD's next tab.
                 if self.tracker.take_hud_tap() {
                     self.host.hud.cycle();
                     self.pointer.release_all();
+                }
+                // A tap on a message or a choice, or two fingers, for a game
+                // whose windows ignore the mouse.
+                if let Some(tap) = self.pointer.take_tap() {
+                    self.host.assist_tap(tap);
                 }
             }
         }
@@ -866,6 +877,68 @@ mod tests {
         app.on_touch(1, TouchPhase::Ended, x, y);
         let lifted = mouse_over(&mut app, 2);
         assert!(lifted.iter().all(|mouse| !mouse.right && !mouse.left));
+    }
+
+    /// A message typed out on the running game, as an event would show it.
+    fn open_message(app: &mut MobileApp) {
+        use wolf_parsers::{EventCommand, WolfString};
+        let message = EventCommand {
+            command_type: 101,
+            int_args: Vec::new(),
+            branch_depth: 0,
+            str_args: vec![WolfString::new("Welcome, traveller!")],
+            route: None,
+        };
+        let scope = wolf_core::EventScope {
+            map_id: 1,
+            event_id: wolf_core::NO_MAP_EVENT,
+        };
+        app.host.events.interpreter.start(scope, &[message]);
+        for _ in 0..100 {
+            tick(app);
+        }
+        assert!(app.host().events.shown_message().is_some());
+    }
+
+    /// Taps `at` (logical game pixels) with `fingers` fingers together.
+    fn tap(app: &mut MobileApp, at: (f64, f64), fingers: u64) {
+        let (x, y) = screen_of(app, at);
+        for id in 1..=fingers {
+            app.on_touch(id, TouchPhase::Started, x + 4.0 * id as f64, y);
+        }
+        tick(app);
+        for id in 1..=fingers {
+            app.on_touch(id, TouchPhase::Ended, x + 4.0 * id as f64, y);
+        }
+        tick(app);
+    }
+
+    fn middle_of_the_message(app: &MobileApp) -> (f64, f64) {
+        let (left, top, width, height) = app.host().message_window_box().unwrap();
+        (
+            f64::from(left) + f64::from(width) / 2.0,
+            f64::from(top) + f64::from(height) / 2.0,
+        )
+    }
+
+    #[test]
+    fn a_tap_on_a_message_confirms_it_for_a_game_that_ignores_the_mouse() {
+        let mut app = rendered();
+        open_message(&mut app);
+        // Outside the window: the mouse only.
+        tap(&mut app, (100.0, 20.0), 1);
+        assert!(app.host().events.shown_message().is_some());
+        let inside = middle_of_the_message(&app);
+        tap(&mut app, inside, 1);
+        assert_eq!(app.host().events.shown_message(), None);
+    }
+
+    #[test]
+    fn a_two_finger_tap_is_a_cancel_press() {
+        let mut app = rendered();
+        open_message(&mut app);
+        tap(&mut app, (100.0, 20.0), 2);
+        assert_eq!(app.host().events.shown_message(), None);
     }
 
     #[test]
