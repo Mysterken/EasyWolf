@@ -2,10 +2,10 @@
 """
 tools/package_game.py
 
-Bundles a reference game into a self-contained desktop release,
-dist/<target>/, that launches with no arguments or environment:
+Bundles a game into a self-contained desktop release,
+dist/<name>/, that launches with no arguments or environment:
 
-    dist/<target>/
+    dist/<name>/
         wolf-desktop[.exe]   release build of crates/wolf-desktop
         Data/                the game's Data folder (found beside the binary)
         *.sf2                SoundFonts for MIDI music, when the game has any
@@ -15,7 +15,7 @@ headless explorer plays the packaged Data for a few ticks with no skipped
 opcode, missing asset or hang.
 
 Usage:
-    python3 tools/package_game.py --target sample --out-dir dist
+    python3 tools/package_game.py --data path/to/Game/Data --out-dir dist
         [--link] [--soundfont FILE] [--max-ticks N] [--no-smoke]
 """
 
@@ -101,14 +101,27 @@ def find_soundfonts(game_dir, extra):
     return found
 
 
-def package(args):
+def resolve_game(args):
+    """The package's name, the game folder and its Data folder: `--data` names the Data folder
+    of any game, `--target` a reference game in .targets/."""
+    if args.data:
+        data_dir = Path(args.data).resolve()
+        if not data_dir.is_dir():
+            fail(f"{data_dir} is not a folder")
+        game_dir = data_dir.parent
+        return game_dir.name or "game", game_dir, data_dir
     folder = TARGETS.get(args.target)
     if folder is None:
         fail(f"unknown target '{args.target}' (one of: {', '.join(TARGETS)})")
     game_dir = TARGETS_DIR / folder
     data_dir = game_dir / "Data"
     if not data_dir.is_dir():
-        fail(f"{data_dir} not found; the target game is not in .targets/")
+        fail(f"{data_dir} not found; the target game is not in .targets/ (give --data DIR)")
+    return args.target, game_dir, data_dir
+
+
+def package(args):
+    name, game_dir, data_dir = resolve_game(args)
     if args.soundfont and not args.soundfont.is_file():
         fail(f"SoundFont {args.soundfont} not found")
 
@@ -117,7 +130,7 @@ def package(args):
     out_dir = Path(args.out_dir)
     if not out_dir.is_absolute():
         out_dir = ROOT / out_dir
-    package_dir = out_dir / args.target
+    package_dir = out_dir / name
     if package_dir.is_symlink() or package_dir.is_file():
         package_dir.unlink()
     elif package_dir.exists():
@@ -134,7 +147,7 @@ def package(args):
         shutil.copy2(soundfont, package_dir / soundfont.name)
 
     count, size = tree_stats(package_dir / "Data")
-    print(f"Packaged {args.target}: {package_dir}")
+    print(f"Packaged {name}: {package_dir}")
     print(f"  binary:     {executable.name}")
     print(f"  Data:       {count} files, {size / 1e6:.1f} MB"
           f"{' (linked)' if args.link else ''}")
@@ -169,7 +182,9 @@ def smoke_check(package_dir, source_data, args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--target", default="sample", choices=sorted(TARGETS))
+    parser.add_argument("--data", help="the Data folder of the game to package")
+    parser.add_argument("--target", default="sample", choices=sorted(TARGETS),
+                        help="a reference game in .targets/, when --data is not given")
     parser.add_argument("--out-dir", default="dist")
     parser.add_argument("--link", action="store_true",
                         help="symlink Data/ instead of copying it (not redistributable)")

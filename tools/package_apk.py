@@ -2,8 +2,8 @@
 """
 tools/package_apk.py
 
-Packages a reference or custom WOLF RPG game into a standalone Android APK:
-    dist/android/<target>.apk
+Packages a WOLF RPG Editor game into a standalone Android APK:
+    dist/android/<name>.apk
 
 Inside the APK:
     lib/arm64-v8a/libmain.so    native rust engine build of crates/wolf-android
@@ -14,7 +14,7 @@ Then smoke-checks the APK: verifies native library, manifest, and asset file
 tree count/size against the source Data/ directory.
 
 Usage:
-    python3 tools/package_apk.py --target sample [--out-dir dist/android]
+    python3 tools/package_apk.py --data path/to/Game/Data [--out-dir dist/android]
         [--soundfont FILE] [--no-smoke] [--dev]
 """
 
@@ -203,14 +203,27 @@ def smoke_check(apk_path, expected_count, soundfonts, midi_count=0):
     print(f"Smoke check passed: valid APK container, {len(asset_files)} asset files verified")
 
 
-def package_apk(args):
+def resolve_game(args):
+    """The package's name, the game folder and its Data folder: `--data` names the Data folder
+    of any game, `--target` a reference game in .targets/."""
+    if args.data:
+        data_dir = Path(args.data).resolve()
+        if not data_dir.is_dir():
+            fail(f"{data_dir} is not a folder")
+        game_dir = data_dir.parent
+        return game_dir.name or "game", game_dir, data_dir
     folder = TARGETS.get(args.target)
     if folder is None:
         fail(f"unknown target '{args.target}' (one of: {', '.join(TARGETS)})")
     game_dir = TARGETS_DIR / folder
     data_dir = game_dir / "Data"
     if not data_dir.is_dir():
-        fail(f"{data_dir} not found; target game is not in .targets/")
+        fail(f"{data_dir} not found; the target game is not in .targets/ (give --data DIR)")
+    return args.target, game_dir, data_dir
+
+
+def package_apk(args):
+    name, game_dir, data_dir = resolve_game(args)
     if args.soundfont and not args.soundfont.is_file():
         fail(f"SoundFont {args.soundfont} not found")
 
@@ -221,9 +234,9 @@ def package_apk(args):
     if not out_dir.is_absolute():
         out_dir = ROOT / out_dir
     out_dir.mkdir(parents=True, exist_ok=True)
-    dest_apk = out_dir / f"{args.target}.apk"
+    dest_apk = out_dir / f"{name}.apk"
 
-    print(f"Packaging Android APK for '{args.target}'...")
+    print(f"Packaging Android APK for '{name}'...")
     print(f"  Source Data: {data_dir}")
     print(f"  Output APK:  {dest_apk}")
 
@@ -242,7 +255,7 @@ def package_apk(args):
             shutil.rmtree(STAGING_ASSETS_DIR)
 
     apk_size_mb = dest_apk.stat().st_size / (1024 * 1024)
-    print(f"Packaged {args.target}: {dest_apk} ({apk_size_mb:.1f} MB)")
+    print(f"Packaged {name}: {dest_apk} ({apk_size_mb:.1f} MB)")
     print(f"  Assets:     {staged_count} files, {staged_size / 1e6:.1f} MB")
     print(f"  SoundFonts: {', '.join(s.name for s in soundfonts) or 'none'}")
 
@@ -253,7 +266,9 @@ def package_apk(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--target", default="sample", choices=sorted(TARGETS))
+    parser.add_argument("--data", help="the Data folder of the game to package")
+    parser.add_argument("--target", default="sample", choices=sorted(TARGETS),
+                        help="a reference game in .targets/, when --data is not given")
     parser.add_argument("--out-dir", default="dist/android")
     parser.add_argument("--soundfont", type=Path,
                         help="a .sf2 to bundle in addition to any beside the game")
