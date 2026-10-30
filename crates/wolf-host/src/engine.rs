@@ -24,8 +24,9 @@ use wolf_core::system_info::{
 use wolf_core::{
     AudioEngine, AudioMixer, AudioRequest, BgmChange, Direction, EventRunner, ExpandedText,
     HalfPoint, InlineImage, InputSnapshot, InterpreterSignal, MapCollision, MapPanoramaSpec,
-    NullAudio, Player, SYSTEM_WINDOW_ACTIVE, SaveFiles, Saves, ScreenCapture, StepUnit, StringHost,
-    StringServices, SystemInfo, TextInputAnswer, TextSpan, UnsupportedCommand, map_panorama,
+    MouseState, NullAudio, Player, SYSTEM_WINDOW_ACTIVE, SaveFiles, Saves, ScreenCapture, StepUnit,
+    StringHost, StringServices, SystemInfo, TextInputAnswer, TextSpan, UnsupportedCommand,
+    map_panorama,
 };
 use wolf_core::{ChoiceHitLayout, ChoiceHitSettings};
 use wolf_parsers::{MovementRoute, RouteCommand, WolfMap, WolfTileSet};
@@ -510,6 +511,11 @@ pub struct EngineHost {
     probe_log: ProbeLog,
     /// The key presses of a probe found, while they are being pressed.
     probe_replay: Option<ProbeReplay>,
+    /// Ticks one call of [`Self::step`] may run while those presses are made
+    /// ([`REPLAY_TICKS_PER_STEP`]); 1 makes them one tick a call, at the pace of a held pad.
+    pub replay_ticks_per_step: u32,
+    /// The sound effects played since the replay began, so none plays twice.
+    replay_sounds: Vec<wolf_core::audio::SoundEffect>,
     /// The map of the script screen last dragged on, being built or built.
     touch_map: TouchMap,
     /// How the finger dragging on a script screen is read.
@@ -521,6 +527,8 @@ pub struct EngineHost {
     /// tick at a time ([`Self::release_drag_backlog`]), so a finger that stopped moving still
     /// gets its presses.
     drag_backlog: VecDeque<Swipe>,
+    /// Ticks the backlog has waited for a script screen that reads no key.
+    backlog_stall: u32,
     /// Haptic ticks made since the front end last asked ([`Self::take_haptics`]).
     haptics: u32,
 }
@@ -528,6 +536,11 @@ pub struct EngineHost {
 /// Probes of a drag's map one tick may run at most, and the time they may take once the host
 /// has a clock: a slow phone then does fewer, so the game does not hitch.
 const MAP_PROBES_PER_TICK: u32 = 3;
+/// Ticks one call of [`EngineHost::step`] runs at most while the presses of a tap-select or a
+/// drag path are made: about half a second of game at 60 ticks a second. A path of the Sample's
+/// screens (up to six presses, each a press and a few quiet ticks) takes 20 to 40 ticks, so a
+/// distant item is reached in a frame or two; a longer path goes on in the next frame.
+pub const REPLAY_TICKS_PER_STEP: u32 = 30;
 /// Ticks the presses a drag queued wait for a busy script screen to read the keys again before
 /// they are dropped (about two seconds).
 const SWIPE_PATIENCE: u32 = 90;
@@ -671,10 +684,13 @@ impl EngineHost {
             probe_taps: false,
             probe_log: ProbeLog::default(),
             probe_replay: None,
+            replay_ticks_per_step: REPLAY_TICKS_PER_STEP,
+            replay_sounds: Vec::new(),
             touch_map: TouchMap::None,
             drag: DragMode::Idle,
             drag_at: None,
             drag_backlog: VecDeque::new(),
+            backlog_stall: 0,
             haptics: 0,
             mouse_was_down: false,
             event_was_running: false,
@@ -733,12 +749,52 @@ impl EngineHost {
     /// Advances the simulation by one tick: autotile animation clock, map
     /// events or player movement (see [`EventRunner::tick`]), hero transfers,
     /// then camera.
+    ///
+    /// While the presses of a tap-select or a drag path are being made on a script screen
+    /// ([`Self::is_probe_replaying`]) the call runs up to [`Self::replay_ticks_per_step`] ticks,
+    /// so the cursor jumps to its item within a frame or two instead of walking there at the
+    /// pace of the presses. The front end draws once, after the call. An `EASYWolf` host rule,
+    /// not Game.exe behaviour; see [`Self::tick_once`] and [`REPLAY_TICKS_PER_STEP`].
     pub fn step(&mut self) {
+        self.tick_once();
+        let mouse = self.input.mouse;
+        let mut ticks = 1;
+        while ticks < self.replay_ticks_per_step
+            && self.probe_replay.is_some()
+            && self.pending_transfer.is_none()
+            && !self.should_exit
+        {
+            // The frame's click is the first tick's alone: a game reading the pointer sees no
+            // button held for a whole batch.
+            self.input.mouse = MouseState {
+                left: false,
+                right: false,
+                middle: false,
+                ..mouse
+            };
+            self.tick_once();
+            ticks += 1;
+        }
+        self.input.mouse = mouse;
+    }
+
+    /// One tick of the simulation, the same function whether it is the only one of a
+    /// [`Self::step`] or one of a batch of a fast replay: every part of the host the game can
+    /// observe runs in it (the text variables, transfers, the audio requests, the fonts and
+    /// textures), and only the drawing is left to the front end.
+    ///
+    /// While a replay is under way ([`Self::probe_replay`]) and batched
+    /// ([`Self::replay_ticks_per_step`] over 1), a sound effect already played since the replay
+    /// began is not played again: the cursor moving along the rows gives one sound, not one per
+    /// press, though the replay goes on over several frames. Another effect plays once. The
+    /// cursor sound is not named anywhere: it is the effect the presses repeat.
+    fn tick_once(&mut self) {
         // A transfer waits for its map: nothing runs, the screen stays as the
         // transition left it.
         if self.pending_transfer.is_some() {
             return;
         }
+        let replaying = self.probe_replay.is_some() && self.replay_ticks_per_step > 1;
         self.sync_text_variables();
         self.tick_count = self.tick_count.wrapping_add(1);
         // Keeping the low 32 bits is harmless: the renderer wraps the frame
@@ -829,6 +885,12 @@ impl EngineHost {
         self.apply_tileset_request();
         self.answer_text_input();
         for sound in self.events.take_sounds() {
+            if replaying {
+                if self.replay_sounds.contains(&sound) {
+                    continue;
+                }
+                self.replay_sounds.push(sound.clone());
+            }
             self.mixer.play_sound(sound);
         }
         for request in std::mem::take(&mut self.events.world.audio_requests) {
@@ -1815,6 +1877,7 @@ impl EngineHost {
         reader: crate::probe::CursorReader,
     ) {
         self.probe_replay = ProbeReplay::start(keys, cursor, reader);
+        self.replay_sounds.clear();
         if let Some(&first) = keys.first() {
             self.swipe_queue.push_back(first);
             self.haptics += 1;
@@ -1858,7 +1921,18 @@ impl EngineHost {
             crate::probe::ReplayStep::Done => {
                 let landed = replay.landed(&self.events);
                 if !landed {
-                    log::debug!("probe path: the cursor is not at {:?}", replay.cursor().at);
+                    // Stop and do nothing more: no key, no Confirm, and a drag presses and
+                    // snaps no more until the finger is lifted.
+                    log::debug!(
+                        "probe path: the cursor is not at {:?}; stopped",
+                        replay.cursor().at
+                    );
+                    self.swipe_queue.clear();
+                    self.swipe_gap = false;
+                    self.drag_backlog.clear();
+                    if matches!(self.drag, DragMode::Select | DragMode::Waiting) {
+                        self.drag = DragMode::Ignored;
+                    }
                 }
                 self.probe_log.note_replay(landed);
                 return;
@@ -2089,10 +2163,19 @@ impl EngineHost {
         if self.drag_backlog.is_empty() {
             return;
         }
-        let holding_on = matches!(self.drag, DragMode::Select | DragMode::Waiting)
-            && self.touch_map.screen() == Some(&ScreenSignature::of(&self.events));
-        if self.drag == DragMode::Ignored || (!self.script_ui_active() && !holding_on) {
+        // Between two reads of the keys the steps wait, also after the finger has lifted, for as
+        // long as the screen is up and for [`SWIPE_PATIENCE`] ticks at most.
+        if self.script_ui_active() {
+            self.backlog_stall = 0;
+        } else {
+            self.backlog_stall += 1;
+        }
+        if self.drag == DragMode::Ignored
+            || !(self.script_ui_active() || self.script_screen_alive())
+            || self.backlog_stall > SWIPE_PATIENCE
+        {
             self.drag_backlog.clear();
+            self.backlog_stall = 0;
             return;
         }
         if self.drag == DragMode::Waiting || !self.script_ui_active() || self.probe_replay.is_some()
@@ -2151,6 +2234,15 @@ impl EngineHost {
         self.start_path(&keys, cursor, reader);
     }
 
+    /// Whether a script screen is still up although it reads no key this tick: the main event
+    /// runs, with no text entry and no window open.
+    fn script_screen_alive(&self) -> bool {
+        self.touch_navigation
+            && self.text_entry.is_none()
+            && self.events.is_busy()
+            && !self.events.interpreter.has_prompt()
+    }
+
     /// The swipe press for this tick, if any: one per two ticks, and none once the script screen
     /// has gone (a press on the map would walk).
     ///
@@ -2161,12 +2253,8 @@ impl EngineHost {
     /// [`SWIPE_PATIENCE`] ticks of waiting for a screen that reads no key (a cut scene).
     fn next_swipe_press(&mut self) -> Option<Swipe> {
         if !self.script_ui_active() {
-            let alive = self.touch_navigation
-                && self.text_entry.is_none()
-                && self.events.is_busy()
-                && !self.events.interpreter.has_prompt();
             self.swipe_stall += 1;
-            if !alive || self.swipe_stall > SWIPE_PATIENCE {
+            if !self.script_screen_alive() || self.swipe_stall > SWIPE_PATIENCE {
                 self.swipe_queue.clear();
                 self.swipe_gap = false;
             }
@@ -4351,6 +4439,54 @@ mod tests {
         for _ in 0..ticks {
             host.step();
         }
+    }
+
+    /// A list of fourteen rows whose cursor stops at the ends, with a tap-select to row 9 made
+    /// with `ticks` ticks allowed to a call of `step`: the calls it took and the bar's place.
+    fn tap_select_row_nine(ticks: u32) -> (u32, (i32, i32)) {
+        let mut host = EngineHost::new(AssetLoader::load_from(None));
+        host.touch_navigation = true;
+        host.tap_assist = true;
+        host.probe_taps = true;
+        host.replay_ticks_per_step = ticks;
+        let scope = wolf_core::EventScope {
+            map_id: 1,
+            event_id: wolf_core::NO_MAP_EVENT,
+        };
+        let screen = crate::probe::tests::Screen::new(14);
+        host.events.interpreter.start(scope, &screen.commands());
+        run(&mut host, 8);
+        assert!(host.script_ui_active());
+        let row = (40, 11 + 12 * 9);
+        assert!(host.assist_tap(Tap::One(row)));
+        assert!(host.is_probe_replaying(), "nine presses to make");
+        let mut calls = 0;
+        while host.is_probe_replaying() {
+            host.step();
+            calls += 1;
+            assert!(calls < 1000);
+        }
+        run(&mut host, 20);
+        let bar = host
+            .events
+            .world
+            .pictures
+            .get(10)
+            .expect("the bar")
+            .target();
+        assert_eq!(host.take_haptics(), 1, "one tick for the whole path");
+        (calls, (bar.x, bar.y))
+    }
+
+    #[test]
+    fn a_tap_select_nine_rows_down_takes_a_few_calls_and_lands_on_the_row() {
+        let (walked, bar) = tap_select_row_nine(1);
+        assert_eq!(bar, (40, 11 + 12 * 9));
+        let (calls, bar) = tap_select_row_nine(REPLAY_TICKS_PER_STEP);
+        assert_eq!(bar, (40, 11 + 12 * 9), "the cursor is on the row");
+        // Nine presses are more than one batch and far fewer than one call a tick.
+        assert_eq!(calls, walked.div_ceil(REPLAY_TICKS_PER_STEP));
+        assert!((2..=4).contains(&calls), "{calls} calls for {walked} ticks");
     }
 
     #[test]

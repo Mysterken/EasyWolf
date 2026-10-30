@@ -16,7 +16,8 @@ use wolf_core::database::{DbAddress, DbCell};
 use wolf_core::{DbKind, InputSnapshot, MapCollision, PictureSource};
 use wolf_host::{
     AssetLoader, EngineHost, Explored, Explorer, MappedPoint, PointerInput, ProbeBudget,
-    ProbeCursor, ProbeFailure, ProbeResult, Swipe, Tap, open_dir_files, probe_tap_path,
+    ProbeCursor, ProbeFailure, ProbeResult, REPLAY_TICKS_PER_STEP, Swipe, Tap, open_dir_files,
+    probe_tap_path,
 };
 
 const MAP_A: u32 = 1;
@@ -502,6 +503,8 @@ fn a_second_tap_while_the_path_is_pressed_is_ignored_and_a_two_finger_tap_cancel
     let Some(mut host) = in_the_start_menu() else {
         return;
     };
+    // The pace of a held pad: a batch would finish the path before the second tap.
+    host.replay_ticks_per_step = 1;
     assert!(host.assist_tap(Tap::One(row_centre(4))));
     assert!(host.is_probe_replaying());
     run(&mut host, 2);
@@ -945,4 +948,173 @@ fn a_screen_that_is_not_nothing_to_choose_still_does_nothing_for_a_tap() {
         Some(START_MENU)
     );
     assert!(menu.events.shown_message().is_none());
+}
+
+// ---- B8b: the presses of a path run in a batch ------------------------------------------------
+
+/// The start menu, with `ticks` ticks of the game allowed to one call of `step`.
+fn start_menu(ticks: u32) -> Option<EngineHost> {
+    let mut host = in_the_start_menu()?;
+    host.replay_ticks_per_step = ticks;
+    Some(host)
+}
+
+/// The row three presses of Up from the cursor (the menu wraps round).
+const THREE_PRESSES: i32 = 3;
+
+/// Taps `at` and calls `step` until the path is pressed: how many calls it took.
+fn tap_and_step(host: &mut EngineHost, at: (i32, i32)) -> u32 {
+    assert!(host.assist_tap(Tap::One(at)));
+    let mut calls = 0;
+    while host.is_probe_replaying() {
+        host.step();
+        calls += 1;
+        assert!(calls < 600, "the path was pressed in time");
+    }
+    run(host, 40);
+    calls
+}
+
+#[test]
+fn a_path_is_pressed_in_one_call_when_it_fits_the_cap_and_over_several_when_it_does_not() {
+    let at = row_centre(THREE_PRESSES);
+    let mut slow = start_menu(1).expect("the Sample");
+    let walked = tap_and_step(&mut slow, at);
+    assert_eq!(cursor(&slow), THREE_PRESSES, "one tick a call lands too");
+    assert!(walked > 6, "the walk took {walked} ticks");
+    let mut fast = start_menu(REPLAY_TICKS_PER_STEP).expect("the Sample");
+    let calls = tap_and_step(&mut fast, at);
+    assert_eq!(cursor(&fast), THREE_PRESSES);
+    assert_eq!(calls, walked.div_ceil(REPLAY_TICKS_PER_STEP));
+    assert_eq!(calls, 1, "three presses fit one frame");
+    assert_eq!(
+        fast.take_haptics(),
+        1,
+        "one tick for the path, not one per press"
+    );
+    // A cap shorter than the path: it goes on in the next frames and ends right.
+    let mut short = start_menu(4).expect("the Sample");
+    let calls = tap_and_step(&mut short, at);
+    assert_eq!(calls, walked.div_ceil(4));
+    assert!(calls > 3, "{calls} calls at 4 ticks each");
+    assert_eq!(cursor(&short), THREE_PRESSES);
+    assert!(short.script_ui_active());
+    assert!(short.events.shown_message().is_none(), "selected, not used");
+    assert_eq!(short.take_haptics(), 1);
+}
+
+#[test]
+fn the_game_sees_the_same_ticks_whether_a_path_is_batched_or_not() {
+    let at = row_centre(THREE_PRESSES);
+    let mut slow = start_menu(1).expect("the Sample");
+    assert!(slow.assist_tap(Tap::One(at)));
+    // The game after each tick of the unbatched replay, and ten more.
+    let mut trace = std::collections::HashMap::new();
+    trace.insert(slow.tick_count, (slow.events.clone(), slow.player.clone()));
+    let mut after = 0;
+    while after < 10 {
+        slow.step();
+        trace.insert(slow.tick_count, (slow.events.clone(), slow.player.clone()));
+        if !slow.is_probe_replaying() {
+            after += 1;
+        }
+    }
+    // A batched host, whatever the cap, ends each call on a tick the other one passed, with the
+    // same game: the same keys on the same ticks.
+    for cap in [REPLAY_TICKS_PER_STEP, 7, 2] {
+        let mut fast = start_menu(cap).expect("the Sample");
+        assert!(fast.assist_tap(Tap::One(at)));
+        let mut compared = 0;
+        while fast.tick_count < slow.tick_count {
+            fast.step();
+            let (events, player) = trace.get(&fast.tick_count).expect("a tick of the walk");
+            assert!(
+                fast.events == *events && fast.player == *player,
+                "cap {cap}, tick {}: the game differs",
+                fast.tick_count
+            );
+            compared += 1;
+        }
+        assert!(compared >= 1, "{compared} calls compared");
+        assert_eq!(cursor(&fast), THREE_PRESSES);
+    }
+}
+
+#[test]
+fn the_cursor_sound_is_requested_once_for_a_multi_row_replay() {
+    let play = |ticks: u32| {
+        let mut host = start_menu(ticks)?;
+        let log = wolf_core::RecordingAudio::new();
+        host.set_audio(Box::new(log.clone()));
+        tap_and_step(&mut host, row_centre(THREE_PRESSES));
+        Some(log.log().sounds)
+    };
+    let (Some(each), Some(once), Some(split)) = (play(1), play(REPLAY_TICKS_PER_STEP), play(4))
+    else {
+        return;
+    };
+    assert_eq!(each.len(), 3, "a sound per press unbatched");
+    assert_eq!(once, each[..1], "one request, the first kept");
+    assert_eq!(
+        split, once,
+        "one for the whole replay, though it took many calls"
+    );
+}
+
+#[test]
+fn a_cursor_that_lands_elsewhere_stops_the_presses_and_confirms_nothing() {
+    let Some(mut host) = start_menu(3) else {
+        return;
+    };
+    let screen = signature(&host).0;
+    assert!(host.assist_tap(Tap::One(row_centre(THREE_PRESSES))));
+    // After the first press something else moves the game's own cursor.
+    let mut calls = 0;
+    while cursor(&host) == 0 {
+        host.step();
+        calls += 1;
+        assert!(calls < 100);
+    }
+    host.events
+        .world
+        .common_selves
+        .get_mut(START_MENU)
+        .set_int(MENU_CURSOR, 1);
+    while host.is_probe_replaying() {
+        host.step();
+        calls += 1;
+        assert!(calls < 600);
+    }
+    run(&mut host, 60);
+    assert_eq!(host.probe_log().replays_diverged, 1, "the mismatch is told");
+    let (stopped_at, view) = (cursor(&host), signature(&host));
+    assert_ne!(
+        stopped_at, THREE_PRESSES,
+        "the game did not land where predicted"
+    );
+    // Nothing more is pressed, and nothing was confirmed.
+    run(&mut host, 200);
+    assert_eq!(cursor(&host), stopped_at);
+    assert_eq!(signature(&host), view);
+    assert_eq!(host.events.interpreter.root_common_event(), screen);
+    assert!(host.events.shown_message().is_none());
+    assert!(host.script_ui_active());
+}
+
+#[test]
+fn a_batch_ends_when_the_screen_closes() {
+    let Some(mut host) = start_menu(REPLAY_TICKS_PER_STEP) else {
+        return;
+    };
+    assert!(host.assist_tap(Tap::One(row_centre(THREE_PRESSES))));
+    // The event ends under the replay.
+    host.events.interpreter = wolf_core::EventInterpreter::new();
+    let before = host.tick_count;
+    host.step();
+    assert!(!host.is_probe_replaying(), "the replay is gone");
+    assert!(
+        host.tick_count - before <= 2,
+        "the batch stopped at once: {} ticks",
+        host.tick_count - before
+    );
 }

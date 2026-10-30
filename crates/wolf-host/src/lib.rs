@@ -25,7 +25,7 @@ mod touch_map;
 
 pub use assets::{AssetLoader, LoadedGame, MapAssets, game_title};
 pub use containers::{ContainerError, ContainerProvider, ContainerRegistry, WolfArchiveFiles};
-pub use engine::{EngineHost, PendingTransfer, TransferError, WarningSink};
+pub use engine::{EngineHost, PendingTransfer, REPLAY_TICKS_PER_STEP, TransferError, WarningSink};
 #[cfg(not(target_arch = "wasm32"))]
 pub use files::{
     DirFiles, DiskGameFolder, list_save_folder, open_archive_files, open_archive_files_with,
