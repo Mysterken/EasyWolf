@@ -53,7 +53,7 @@ use web_sys::{
     Window,
 };
 use wolf_core::{InputSnapshot, SeededRandom, StepUnit};
-use wolf_host::{AssetLoader, EngineHost, EntryKey, GameFiles, MemoryFiles};
+use wolf_host::{AssetLoader, ContainerRegistry, EngineHost, EntryKey, GameFiles, MemoryFiles};
 
 use crate::audio::WebAudio;
 use crate::clock::TickClock;
@@ -94,6 +94,8 @@ pub struct WebGame {
     streaming: Option<StreamingSource>,
     /// [`Self::download_all`] was asked for before the game started.
     download_all: bool,
+    /// The container formats the game's files are read from.
+    registry: Rc<ContainerRegistry>,
 }
 
 /// Opens the ZIP archive at `url`, `total_archive_size` bytes long, as a game
@@ -119,6 +121,19 @@ pub struct WebGame {
 /// The size is not one, a request fails, or the archive cannot be read.
 #[wasm_bindgen]
 pub async fn stream_game(url: String, total_archive_size: f64) -> Result<WebGame, JsValue> {
+    stream_game_with(url, total_archive_size, Rc::default()).await
+}
+
+/// [`stream_game`] reading the container formats of `registry`.
+///
+/// # Errors
+///
+/// As [`stream_game`].
+pub async fn stream_game_with(
+    url: String,
+    total_archive_size: f64,
+    registry: Rc<ContainerRegistry>,
+) -> Result<WebGame, JsValue> {
     let size = streaming::archive_size(total_archive_size).map_err(|e| JsValue::from_str(&e))?;
     let remote = Remote {
         cache: PersistentCache::open(&url, size).await,
@@ -130,14 +145,14 @@ pub async fn stream_game(url: String, total_archive_size: f64) -> Result<WebGame
     // the server for it.
     streaming::store_archive_size(&remote.url, size);
     let vfs = Rc::new(StreamingVfs::new(Some((*index).clone())));
-    streaming::hydrate_tier1_boot(&remote, &index, &vfs).await?;
+    streaming::hydrate_tier1_boot(&remote, &index, &vfs, &registry).await?;
     let fonts = streaming::boot_font_paths(&index)
         .iter()
         .filter_map(|path| vfs.read(path))
         .collect();
     // A game packaged in `.wolf` archives has them fetched whole above; they
     // are read in memory, below the loose entries still to come.
-    let files: Rc<dyn GameFiles> = wolf_host::mount_archives(vfs.clone());
+    let files: Rc<dyn GameFiles> = wolf_host::mount_archives_with(vfs.clone(), &registry);
     Ok(WebGame {
         fonts,
         dropped_count: index.paths().count(),
@@ -150,6 +165,7 @@ pub async fn stream_game(url: String, total_archive_size: f64) -> Result<WebGame
             backoff: Rc::default(),
             urgent: streaming::UrgentFetches::default(),
         }),
+        registry,
         ..WebGame::default()
     })
 }
@@ -396,6 +412,15 @@ pub struct WebRunner {
 }
 
 impl WebGame {
+    /// A game that reads the container formats of `registry`; [`Self::new`]
+    /// reads the built-in ones ([`ContainerRegistry::builtin`]).
+    pub fn with_registry(registry: ContainerRegistry) -> Self {
+        Self {
+            registry: Rc::new(registry),
+            ..Self::default()
+        }
+    }
+
     /// The dropped game, else the files the page added, with each `.wolf`
     /// archive among them mounted ([`wolf_host::open_memory_files`]); `None`
     /// without files.
@@ -404,7 +429,7 @@ impl WebGame {
             return Some(dropped);
         }
         let files = std::mem::take(&mut self.files);
-        (!files.is_empty()).then(|| wolf_host::open_memory_files(files))
+        (!files.is_empty()).then(|| wolf_host::open_memory_files_with(files, &self.registry))
     }
 
     fn take_zip(&mut self, zip_bytes: &[u8]) -> Result<u32, SideloadError> {
@@ -432,7 +457,7 @@ impl WebGame {
     fn take_dropped(&mut self, loaded: Sideloaded) -> u32 {
         let Sideloaded { files, fonts, icon } = loaded;
         self.dropped_count = files.len();
-        let mounted = wolf_host::open_memory_files(files);
+        let mounted = wolf_host::open_memory_files_with(files, &self.registry);
         self.title = wolf_host::game_title(mounted.as_ref());
         self.dropped = Some(mounted);
         self.files = MemoryFiles::new();

@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use wolf_host::{AssetLoader, GameFiles, LoadedGame};
+use wolf_host::{AssetLoader, ContainerRegistry, GameFiles, LoadedGame};
 
 /// Environment variable naming the data directory.
 pub const DATA_DIR_ENV: &str = "EASYWOLF_DATA_DIR";
@@ -31,12 +31,12 @@ pub const DATA_DIR_CANDIDATES: [&str; 6] = [
 /// Finds a data directory: `explicit`, then [`DATA_DIR_ENV`], then the game
 /// shipped beside the executable ([`beside_executable`]), then
 /// [`DATA_DIR_CANDIDATES`]. Each must contain WOLF data ([`is_data_dir`]).
-pub fn discover_data_dir(explicit: Option<&Path>) -> Option<PathBuf> {
+pub fn discover_data_dir(explicit: Option<&Path>, registry: &ContainerRegistry) -> Option<PathBuf> {
     let env = std::env::var_os(DATA_DIR_ENV).map(PathBuf::from);
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(Path::to_path_buf));
-    first_data_dir(explicit, env, exe_dir.as_deref())
+    first_data_dir(explicit, env, exe_dir.as_deref(), registry)
 }
 
 /// [`discover_data_dir`] with explicit inputs.
@@ -44,6 +44,7 @@ fn first_data_dir(
     explicit: Option<&Path>,
     env: Option<PathBuf>,
     exe_dir: Option<&Path>,
+    registry: &ContainerRegistry,
 ) -> Option<PathBuf> {
     explicit
         .map(Path::to_path_buf)
@@ -51,7 +52,7 @@ fn first_data_dir(
         .chain(env)
         .chain(exe_dir.into_iter().flat_map(beside_executable))
         .chain(DATA_DIR_CANDIDATES.iter().map(PathBuf::from))
-        .find(|dir| is_data_dir(dir))
+        .find(|dir| is_data_dir(dir, registry))
 }
 
 /// Where a packaged game keeps its data next to the executable in `exe_dir`:
@@ -69,9 +70,11 @@ fn beside_executable(exe_dir: &Path) -> impl Iterator<Item = PathBuf> {
 /// True if `dir` is a WOLF game data source: a `Data` directory (loose
 /// `BasicData/` or `MapData/`), a folder holding `Data.wolf`, or a `.wolf`
 /// archive file.
-pub fn is_data_dir(dir: &Path) -> bool {
+pub fn is_data_dir(dir: &Path, registry: &ContainerRegistry) -> bool {
     if dir.is_file() {
-        return dir.to_str().is_some_and(wolf_host::is_archive_name);
+        return dir
+            .to_str()
+            .is_some_and(|name| registry.is_container_name(name));
     }
     dir.join("BasicData").is_dir()
         || dir.join("MapData").is_dir()
@@ -79,8 +82,8 @@ pub fn is_data_dir(dir: &Path) -> bool {
 }
 
 /// Loads from `data_dir` without discovery; `None` yields a fully synthetic game.
-pub fn load_from(data_dir: Option<&Path>) -> LoadedGame {
-    AssetLoader::load_from(data_dir.map(open_files))
+pub fn load_from(data_dir: Option<&Path>, registry: &ContainerRegistry) -> LoadedGame {
+    AssetLoader::load_from(data_dir.map(|dir| open_files(dir, registry)))
 }
 
 /// The files of `data_dir`: the loose files first, then each `*.wolf` archive
@@ -88,18 +91,43 @@ pub fn load_from(data_dir: Option<&Path>) -> LoadedGame {
 /// `data_dir` is mounted as the root; beside `Data.wolf` the sibling `*.wolf`
 /// archives are mounted too (`SE.wolf` as `SE/…`), while any other archive
 /// stands alone. One that cannot be read serves nothing.
-pub fn open_files(data_dir: &Path) -> Rc<dyn GameFiles> {
+pub fn open_files(data_dir: &Path, registry: &ContainerRegistry) -> Rc<dyn GameFiles> {
     if data_dir.is_file() {
-        return wolf_host::open_archive_files(data_dir)
+        return wolf_host::open_archive_files_with(data_dir, registry)
             .unwrap_or_else(|| Rc::new(wolf_host::MemoryFiles::default()));
     }
-    wolf_host::open_dir_files(data_dir)
+    wolf_host::open_dir_files_with(data_dir, registry)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+
+    fn load_from(data_dir: Option<&Path>) -> LoadedGame {
+        super::load_from(data_dir, &ContainerRegistry::builtin())
+    }
+
+    fn open_files(data_dir: &Path) -> Rc<dyn GameFiles> {
+        super::open_files(data_dir, &ContainerRegistry::builtin())
+    }
+
+    fn discover_data_dir(explicit: Option<&Path>) -> Option<PathBuf> {
+        super::discover_data_dir(explicit, &ContainerRegistry::builtin())
+    }
+
+    fn is_data_dir(dir: &Path) -> bool {
+        super::is_data_dir(dir, &ContainerRegistry::builtin())
+    }
+
+    fn first_data_dir(
+        explicit: Option<&Path>,
+        env: Option<PathBuf>,
+        exe_dir: Option<&Path>,
+    ) -> Option<PathBuf> {
+        super::first_data_dir(explicit, env, exe_dir, &ContainerRegistry::builtin())
+    }
+
     use wolf_core::Databases;
     use wolf_host::DirFiles;
     use wolf_host::assets::{load_autotile_textures, load_event_textures};

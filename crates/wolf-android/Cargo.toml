@@ -11,6 +11,13 @@ rust-version.workspace = true
 name = "main"
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# The `NativeActivity` entry point (`android_main`, with the built-in
+# container formats). An app that adds formats turns it off and calls `run`
+# from its own entry point.
+default = ["entry"]
+entry = []
+
 [dependencies]
 wolf-core = { path = "../wolf-core" }
 wolf-parsers = { path = "../wolf-parsers" }

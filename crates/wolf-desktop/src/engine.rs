@@ -93,7 +93,12 @@ pub fn load_fonts(host: &mut EngineHost, data_dir: Option<&Path>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::asset_loader::load_from;
+    use crate::asset_loader::load_from as load_with;
+    use wolf_host::{ContainerRegistry, LoadedGame};
+
+    fn load_from(data_dir: Option<&std::path::Path>) -> LoadedGame {
+        load_with(data_dir, &ContainerRegistry::builtin())
+    }
     use pretty_assertions::assert_eq;
     use wolf_core::{
         CollisionWorld, DEFAULT_WALK_TICKS, Direction, InlineImage, InputSnapshot, MapCollision,

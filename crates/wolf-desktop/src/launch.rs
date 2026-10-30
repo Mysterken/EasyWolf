@@ -139,9 +139,15 @@ mod tests {
         let Source::Disk(Some(dir)) = resolve(Some(&root)) else {
             panic!("a folder");
         };
-        assert!(crate::asset_loader::is_data_dir(&dir));
+        assert!(crate::asset_loader::is_data_dir(
+            &dir,
+            &wolf_host::ContainerRegistry::builtin()
+        ));
         assert_eq!(
-            crate::asset_loader::discover_data_dir(Some(&dir)),
+            crate::asset_loader::discover_data_dir(
+                Some(&dir),
+                &wolf_host::ContainerRegistry::builtin()
+            ),
             Some(dir)
         );
         let _ = std::fs::remove_dir_all(&root);
