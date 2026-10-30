@@ -460,6 +460,9 @@ pub enum NoCursor {
     /// Left or Right changes a text in place and no cursor can be followed: a settings-style
     /// screen, left alone.
     ValueScreen,
+    /// No key changed any picture that is not changing anyway, and every key was tried: there is
+    /// nothing to select.
+    NothingToChoose,
     /// More than one picture, or more than one kind of cursor, qualifies.
     Ambiguous { candidates: usize },
     /// The cursor's size cannot be measured (no metrics or an image that does not load).
@@ -474,6 +477,7 @@ impl fmt::Display for NoCursor {
                 f.write_str("pictures changed their look but no row stands out among its siblings")
             }
             Self::ValueScreen => f.write_str("Left / Right change a value in place (unsupported)"),
+            Self::NothingToChoose => f.write_str("no key changes anything"),
             Self::Ambiguous { candidates } => {
                 write!(f, "{candidates} candidates for the cursor")
             }
@@ -580,6 +584,10 @@ fn find_reader(
         (None, Some((members, style))) => CursorKind::Selected { members, style },
         (Some(_), Some(_)) => return Err(NoCursor::Ambiguous { candidates: 2 }),
         (None, None) => {
+            // Every key tried, and not one changed a picture or reshaped the screen.
+            if keyed.len() == 4 && keyed.iter().all(|k| k.changes.is_empty() && !k.reshaped) {
+                return Err(NoCursor::NothingToChoose);
+            }
             // A horizontal key that only changes texts is a value being set.
             let sets_a_value = keyed.iter().any(|k| {
                 matches!(k.key, Swipe::Left | Swipe::Right)

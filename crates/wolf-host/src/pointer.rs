@@ -405,6 +405,14 @@ impl PointerInput {
         }
     }
 
+    /// Forgets the travel the driving finger has made since the last swipe press: the next press
+    /// is one `step` from where the finger is now. A host calls this while the finger is over
+    /// something that is read by place and not by distance (a row of a menu), so the distance
+    /// counts from where the finger leaves it.
+    pub fn restart_swipes(&mut self) {
+        self.swipe_from = self.position;
+    }
+
     /// The finger driving the pointer, if any.
     pub fn finger(&self) -> Option<u64> {
         self.finger
