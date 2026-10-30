@@ -28,6 +28,11 @@ For the build the script rewrites crates/wolf-android/res/ (the name, the icon P
 `package` line of crates/wolf-android/Cargo.toml and the staged assets/ folder, and puts every
 one back afterwards, also after an error or Ctrl-C: the working tree is clean after any run.
 
+aapt refuses every file whose name has a non-ASCII character ("Invalid filename"). Those files
+are left out of the staged assets and added to the built APK afterwards, under the same
+assets/Data/... paths with UTF-8 names; the APK is then zip-aligned and signed again with the
+keystore the build used. A game with no such names is packaged exactly as before.
+
 Then smoke-checks the APK: verifies native library, manifest, asset file tree count against
 the source Data/ directory and, with the SDK's aapt, the package id, name and icon.
 
@@ -180,20 +185,132 @@ def should_ignore_asset(dir_path, names):
     return ignored
 
 
+def walk_assets(data_dir):
+    """The files of the Data folder the APK carries, as paths relative to it, sorted: every file
+    under `data_dir` that `should_ignore_asset` lets through."""
+    data_dir = Path(data_dir)
+    found = []
+    for current, dirs, names in os.walk(data_dir):
+        skipped = set(should_ignore_asset(current, dirs + names))
+        dirs[:] = sorted(name for name in dirs if name not in skipped)
+        found.extend(
+            (Path(current) / name).relative_to(data_dir)
+            for name in names if name not in skipped
+        )
+    return sorted(found)
+
+
+def aapt_accepts(relative):
+    """Whether aapt takes the file at `relative` (a path inside Data): it refuses any name with a
+    non-ASCII character, in any locale."""
+    return relative.as_posix().isascii()
+
+
 def stage_assets(data_dir, soundfonts):
-    """Stages assets into crates/wolf-android/assets/ for cargo-apk bundling."""
+    """Stages assets into crates/wolf-android/assets/ for cargo-apk bundling. The files aapt
+    refuses (`aapt_accepts`) are not staged: the paths relative to Data of those left out are
+    returned, for `inject_assets`."""
     if STAGING_ASSETS_DIR.exists():
         shutil.rmtree(STAGING_ASSETS_DIR)
     STAGING_ASSETS_DIR.mkdir(parents=True)
 
     dest_data = STAGING_ASSETS_DIR / "Data"
-    shutil.copytree(data_dir, dest_data, ignore=should_ignore_asset)
+    dest_data.mkdir()
+    left_out = []
+    for relative in walk_assets(data_dir):
+        if not aapt_accepts(relative):
+            left_out.append(relative)
+            continue
+        target = dest_data / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(Path(data_dir) / relative, target)
 
     if soundfonts:
         # Bundled soundfont is copied to assets/soundfont.sf2 and, where the
         # engine's Data-rooted file listing finds it, to assets/Data/soundfont.sf2
         shutil.copy2(soundfonts[0], STAGING_ASSETS_DIR / "soundfont.sf2")
         shutil.copy2(soundfonts[0], dest_data / "soundfont.sf2")
+    return left_out
+
+
+# What aapt stores without compressing: the formats that are compressed already.
+STORED_SUFFIXES = {
+    ".jpg", ".jpeg", ".png", ".gif", ".wav", ".mp2", ".mp3", ".ogg", ".aac", ".mpg", ".mpeg",
+    ".mid", ".midi", ".smf", ".jet", ".rtttl", ".imy", ".xmf", ".mp4", ".m4a", ".m4v", ".3gp",
+    ".3gpp", ".3g2", ".3gpp2", ".amr", ".awb", ".wma", ".wmv", ".webm", ".mkv",
+}
+
+
+def inject_assets(apk_path, data_dir, left_out):
+    """Adds the files `left_out` of `data_dir` to the APK as assets/Data/<path>. The names are
+    UTF-8 (zipfile sets the flag for a name that is not ASCII). The compressed formats are
+    stored and the rest deflated, as aapt does. Returns the number of entries added."""
+    with zipfile.ZipFile(apk_path, "a") as zf:
+        present = set(zf.namelist())
+        for relative in left_out:
+            name = "assets/Data/" + relative.as_posix()
+            if name in present:
+                fail(f"{apk_path}: {name} is in the APK already")
+            stored = relative.suffix.lower() in STORED_SUFFIXES
+            zf.write(
+                Path(data_dir) / relative,
+                name,
+                compress_type=zipfile.ZIP_STORED if stored else zipfile.ZIP_DEFLATED,
+            )
+    return len(left_out)
+
+
+def find_build_tool(env, name):
+    """`name` from the SDK's newest build-tools, else one on PATH; None when there is none."""
+    for key in ("ANDROID_HOME", "ANDROID_SDK_ROOT"):
+        root = env.get(key)
+        if root:
+            tools = sorted((Path(root) / "build-tools").glob(f"*/{name}"))
+            if tools:
+                return tools[-1]
+    found = shutil.which(name, path=env.get("PATH"))
+    return Path(found) if found else None
+
+
+def signing_key(env, release=True):
+    """(keystore, password) the build signs with: cargo-apk's release keystore from the
+    environment, or the debug one for a `--dev` build."""
+    if release:
+        keystore = env.get("CARGO_APK_RELEASE_KEYSTORE")
+        password = env.get("CARGO_APK_RELEASE_KEYSTORE_PASSWORD", "")
+    else:
+        keystore = str(Path.home() / ".android" / "debug.keystore")
+        password = "android"
+    if not keystore or not Path(keystore).is_file():
+        fail(f"signing keystore not found ({keystore or 'CARGO_APK_RELEASE_KEYSTORE not set'})")
+    return keystore, password
+
+
+def align_and_sign(apk_path, env, release=True):
+    """Zip-aligns the APK and signs it with the keystore the build used, in place. Adding files
+    breaks both, and the alignment comes first because the signature covers it."""
+    zipalign = find_build_tool(env, "zipalign")
+    apksigner = find_build_tool(env, "apksigner")
+    if zipalign is None or apksigner is None:
+        fail("zipalign and apksigner (Android SDK build-tools) are needed to add the files aapt refuses")
+    keystore, password = signing_key(env, release)
+    apk_path = Path(apk_path)
+    aligned = apk_path.with_name(apk_path.stem + ".aligned.apk")
+    try:
+        for command in (
+            [str(zipalign), "-p", "-f", "4", str(apk_path), str(aligned)],
+            [str(apksigner), "sign", "--ks", keystore, "--ks-pass", f"pass:{password}", str(aligned)],
+            [str(apksigner), "verify", str(aligned)],
+        ):
+            print("+ " + " ".join(command[:2]) + " ...", flush=True)
+            result = subprocess.run(command, env=env, capture_output=True, text=True, encoding="utf-8")
+            if result.returncode != 0:
+                fail(f"{Path(command[0]).name} failed: {(result.stderr or result.stdout).strip()}")
+        os.replace(aligned, apk_path)
+    finally:
+        aligned.unlink(missing_ok=True)
+        # apksigner leaves the signature file of the output beside it.
+        Path(str(aligned) + ".idsig").unlink(missing_ok=True)
 
 
 def build_apk(release=True, env=None):
@@ -216,9 +333,27 @@ def build_apk(release=True, env=None):
     return apk_path
 
 
-def smoke_check(apk_path, expected_count, soundfonts, midi_count=0, blank=False):
-    """Verifies APK contents: native so, manifest, and asset tree parity. The blank app has no
-    assets to compare."""
+def check_data_entries(names, expected):
+    """The ways the APK's entries `names` differ from the Data files `expected` (paths relative
+    to Data, as `walk_assets` gives them, plus any file added to Data): a count mismatch first,
+    then the entries missing and unexpected."""
+    prefix = "assets/Data/"
+    found = {name[len(prefix):] for name in names if name.startswith(prefix) and not name.endswith("/")}
+    wanted = {Path(relative).as_posix() for relative in expected}
+    wrong = []
+    if len(found) != len(wanted):
+        wrong.append(f"asset count mismatch in APK: {len(found)} vs expected {len(wanted)}")
+    for label, extra in (("missing", sorted(wanted - found)), ("unexpected", sorted(found - wanted))):
+        if extra:
+            shown = ", ".join(extra[:3]) + (f" and {len(extra) - 3} more" if len(extra) > 3 else "")
+            wrong.append(f"{label} in APK: {shown}")
+    return wrong
+
+
+def smoke_check(apk_path, expected_assets, soundfonts, midi_count=0, blank=False):
+    """Verifies APK contents: native so, manifest, and asset tree parity. `expected_assets` are
+    the files the APK's Data folder is to hold, relative to it. The blank app has no assets to
+    compare."""
     with zipfile.ZipFile(apk_path, "r") as zf:
         namelist = set(zf.namelist())
 
@@ -230,17 +365,14 @@ def smoke_check(apk_path, expected_count, soundfonts, midi_count=0, blank=False)
             print("Smoke check passed: valid APK container, native library and manifest present")
             return
 
-        # Check assets/Data
-        asset_prefix = "assets/Data/"
-        asset_files = [name for name in namelist if name.startswith(asset_prefix) and not name.endswith("/")]
-
-        if len(asset_files) != expected_count:
-            fail(f"asset count mismatch in APK: {len(asset_files)} vs expected {expected_count}")
+        wrong = check_data_entries(namelist, expected_assets)
+        if wrong:
+            fail(f"{apk_path}: " + "; ".join(wrong))
 
         if (soundfonts or midi_count) and "assets/soundfont.sf2" not in namelist:
             fail(f"{apk_path}: expected assets/soundfont.sf2 was not packaged")
 
-    print(f"Smoke check passed: valid APK container, {len(asset_files)} asset files verified")
+    print(f"Smoke check passed: valid APK container, {len(expected_assets)} asset files verified")
 
 
 # --- the app's identity: name, package id, icon -------------------------------------------------
@@ -440,14 +572,7 @@ def write_identity(build, identity):
 
 def find_aapt(env):
     """The `aapt` of the SDK's newest build-tools, else one on PATH; None when there is none."""
-    for key in ("ANDROID_HOME", "ANDROID_SDK_ROOT"):
-        root = env.get(key)
-        if root:
-            tools = sorted((Path(root) / "build-tools").glob("*/aapt"))
-            if tools:
-                return tools[-1]
-    found = shutil.which("aapt", path=env.get("PATH"))
-    return Path(found) if found else None
+    return find_build_tool(env, "aapt")
 
 
 def parse_badging(text):
@@ -554,6 +679,8 @@ def package_apk(args):
     staged_count = 0
     staged_size = 0
     midi_count = 0
+    left_out = []
+    expected_assets = set()
     # Every file the build changes is put back when the block ends, also on an error or Ctrl-C.
     with BuildFiles() as build:
         build.clear_staging()  # nothing of an earlier run is packaged
@@ -561,20 +688,31 @@ def package_apk(args):
         if blank:
             STAGING_ASSETS_DIR.mkdir(parents=True)  # cargo-apk wants the folder, empty here
         else:
-            stage_assets(data_dir, soundfonts)
+            left_out = stage_assets(data_dir, soundfonts)
             staged_count, staged_size = tree_stats(STAGING_ASSETS_DIR / "Data")
             midi_count = count_midi(STAGING_ASSETS_DIR / "Data" / "BGM")
+            # What the Data folder is to hold: the source's files that pass the filter, and the
+            # SoundFont staged beside them.
+            expected_assets = {path.as_posix() for path in walk_assets(data_dir)}
+            if soundfonts:
+                expected_assets.add("soundfont.sf2")
         built_apk = build_apk(release=not args.dev, env=env)
         shutil.copy2(built_apk, dest_apk)
+
+    if left_out:
+        print(f"  Adding {len(left_out)} files aapt refuses (non-ASCII names) to the APK...")
+        inject_assets(dest_apk, data_dir, left_out)
+        align_and_sign(dest_apk, env, release=not args.dev)
 
     apk_size_mb = dest_apk.stat().st_size / (1024 * 1024)
     print(f"Packaged {name}: {dest_apk} ({apk_size_mb:.1f} MB)")
     if not blank:
-        print(f"  Assets:     {staged_count} files, {staged_size / 1e6:.1f} MB")
+        print(f"  Assets:     {staged_count + len(left_out)} files, {staged_size / 1e6:.1f} MB staged"
+              + (f", {len(left_out)} added after the build" if left_out else ""))
         print(f"  SoundFonts: {', '.join(s.name for s in soundfonts) or 'none'}")
 
     if not args.no_smoke:
-        smoke_check(dest_apk, staged_count, soundfonts, midi_count, blank)
+        smoke_check(dest_apk, expected_assets, soundfonts, midi_count, blank)
         smoke_check_identity(dest_apk, identity, env)
     print(f"OK: {dest_apk}")
 

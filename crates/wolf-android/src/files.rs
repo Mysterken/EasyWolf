@@ -2,12 +2,11 @@
 //! Where the game's files live on the device: the `Data` folder
 //! sideloaded onto the storage or packed into the APK.
 
+use std::ffi::{CStr, CString};
 use std::path::{Path, PathBuf};
-#[cfg(target_os = "android")]
 use std::rc::Rc;
 
 pub use wolf_host::DirFiles;
-#[cfg(any(target_os = "android", test))]
 use wolf_host::GameFiles;
 
 /// Folders probed for a sideloaded game's `Data` folder, after the app's own
@@ -127,30 +126,57 @@ pub fn font_files_in(dir: &Path) -> Vec<Vec<u8>> {
         .collect()
 }
 
+/// The assets of an APK as the NDK's asset manager serves them: a name is a UTF-8 C string,
+/// whatever the characters in it, and a folder lists the files directly inside it. A trait so
+/// that [`AssetFiles`] runs, off a device, over a fake.
+pub trait AssetSource {
+    /// The bytes of the asset `name`; `None` when there is none.
+    fn read_asset(&self, name: &CStr) -> Option<Vec<u8>>;
+
+    /// The names of the files directly inside the asset folder `dir` (no sub-folders, in no
+    /// particular order); empty when there is none.
+    fn list_assets(&self, dir: &CStr) -> Vec<CString>;
+}
+
+#[cfg(target_os = "android")]
+impl AssetSource for ndk::asset::AssetManager {
+    fn read_asset(&self, name: &CStr) -> Option<Vec<u8>> {
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        self.open(name)?.read_to_end(&mut bytes).ok()?;
+        Some(bytes)
+    }
+
+    fn list_assets(&self, dir: &CStr) -> Vec<CString> {
+        self.open_dir(dir).into_iter().flatten().collect()
+    }
+}
+
 /// A `Data` folder packed into the APK, read through the NDK's asset manager.
 #[cfg(target_os = "android")]
-pub struct ApkFiles {
-    manager: ndk::asset::AssetManager,
+pub type ApkFiles = AssetFiles<ndk::asset::AssetManager>;
+
+/// A `Data` folder packed into the assets of an APK, read through an [`AssetSource`].
+pub struct AssetFiles<S> {
+    source: S,
     /// `"Data"` when the APK keeps the folder's name, else empty.
     prefix: &'static str,
 }
 
-#[cfg(target_os = "android")]
-impl std::fmt::Debug for ApkFiles {
+impl<S> std::fmt::Debug for AssetFiles<S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ApkFiles")
+        f.debug_struct("AssetFiles")
             .field("prefix", &self.prefix)
             .finish_non_exhaustive()
     }
 }
 
-#[cfg(target_os = "android")]
-impl ApkFiles {
+impl<S: AssetSource + 'static> AssetFiles<S> {
     /// The game in the APK's assets: `assets/Data/...`, or the folder's
     /// content at the assets root. `None` when the APK carries no game.
-    pub fn open(manager: ndk::asset::AssetManager) -> Option<Self> {
+    pub fn open(source: S) -> Option<Self> {
         let mut files = Self {
-            manager,
+            source,
             prefix: "Data",
         };
         if files.has_game() {
@@ -178,13 +204,12 @@ impl ApkFiles {
 
     /// The files in the asset folder `asset_dir`, named as inside `dir`.
     fn list_asset_dir(&self, asset_dir: &str, dir: &str) -> Vec<String> {
-        let Ok(name) = std::ffi::CString::new(asset_dir) else {
+        let Ok(name) = CString::new(asset_dir) else {
             return Vec::new();
         };
-        self.manager
-            .open_dir(&name)
+        self.source
+            .list_assets(&name)
             .into_iter()
-            .flatten()
             .map(|file| {
                 let file = file.to_string_lossy();
                 if dir.is_empty() {
@@ -206,23 +231,18 @@ impl ApkFiles {
     }
 }
 
-#[cfg(target_os = "android")]
-impl GameFiles for ApkFiles {
+impl<S: AssetSource + 'static> GameFiles for AssetFiles<S> {
     fn read(&self, path: &str) -> Option<Vec<u8>> {
-        use std::io::Read;
         let open = |asset_path: &str| {
-            let name = std::ffi::CString::new(asset_path).ok()?;
-            self.manager.open(&name)
+            let name = CString::new(asset_path).ok()?;
+            self.source.read_asset(&name)
         };
         // Files bundled beside `Data` (the SoundFont) sit at the assets root.
-        let mut asset = open(&self.asset_path(path)).or_else(|| {
+        open(&self.asset_path(path)).or_else(|| {
             (!self.prefix.is_empty())
                 .then(|| open(path.trim_matches('/')))
                 .flatten()
-        })?;
-        let mut bytes = Vec::new();
-        asset.read_to_end(&mut bytes).ok()?;
-        Some(bytes)
+        })
     }
 
     /// The files directly inside `dir` (the NDK lists no sub-folders),
@@ -416,5 +436,65 @@ mod tests {
         );
         assert_eq!(files.list(""), vec!["Font.ttf", "MapData"]);
         assert!(files.list("CharaChip").is_empty());
+    }
+
+    /// An asset store with the files at the paths it is given (full asset paths), which lists the
+    /// files directly inside a folder as the NDK does. Names are compared as the UTF-8 bytes
+    /// the C strings carry.
+    struct FakeAssets(Vec<(&'static str, &'static [u8])>);
+
+    impl AssetSource for FakeAssets {
+        fn read_asset(&self, name: &CStr) -> Option<Vec<u8>> {
+            let name = name.to_bytes();
+            self.0
+                .iter()
+                .find(|(path, _)| path.as_bytes() == name)
+                .map(|(_, bytes)| bytes.to_vec())
+        }
+
+        fn list_assets(&self, dir: &CStr) -> Vec<CString> {
+            let dir = dir.to_str().unwrap();
+            self.0
+                .iter()
+                .filter_map(|(path, _)| {
+                    let rest = if dir.is_empty() {
+                        path
+                    } else {
+                        path.strip_prefix(dir)?.strip_prefix('/')?
+                    };
+                    (!rest.contains('/')).then(|| CString::new(rest).unwrap())
+                })
+                .collect()
+        }
+    }
+
+    #[test]
+    fn assets_with_non_ascii_names_are_listed_and_opened() {
+        let files = AssetFiles::open(FakeAssets(vec![
+            ("Data/BasicData/Game.dat", b"game"),
+            ("Data/BGM/\u{66f2}.ogg", b"ogg"),
+            ("Data/BGM/a.ogg", b"a"),
+            ("Data/Misc/\u{8aac}\u{660e} [1].dat", b"doc"),
+        ]))
+        .expect("a game");
+        assert_eq!(files.list("BGM"), vec!["BGM/a.ogg", "BGM/\u{66f2}.ogg"]);
+        assert_eq!(files.list("Misc"), vec!["Misc/\u{8aac}\u{660e} [1].dat"]);
+        assert_eq!(files.read("BGM/\u{66f2}.ogg"), Some(b"ogg".to_vec()));
+        assert_eq!(
+            files.read("Misc/\u{8aac}\u{660e} [1].dat"),
+            Some(b"doc".to_vec())
+        );
+        assert_eq!(files.read("BGM/\u{4ed6}.ogg"), None);
+    }
+
+    #[test]
+    fn a_game_at_the_assets_root_keeps_its_non_ascii_names_too() {
+        let files = AssetFiles::open(FakeAssets(vec![
+            ("MapData/Map001.mps", b"map"),
+            ("Pic/\u{7d75}.png", b"png"),
+        ]))
+        .expect("a game");
+        assert_eq!(files.list("Pic"), vec!["Pic/\u{7d75}.png"]);
+        assert_eq!(files.read("/Pic/\u{7d75}.png"), Some(b"png".to_vec()));
     }
 }
