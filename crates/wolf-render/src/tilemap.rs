@@ -26,12 +26,12 @@ pub enum StarFilter {
     NonStarOnly,
     /// Roofs, canopies and archways, drawn over characters.
     StarOnly,
-    /// Game.exe's tile pass 0 ((0, -1)`): per cell, the
+    /// Game.exe's tile pass 0: per cell, the
     /// layers from the bottom, up to the first star or triangle tile. A
     /// plain tile above such a tile is left to the later passes.
     GroundPass,
     /// What [`Self::GroundPass`] leaves: star and triangle tiles, and the
-    /// tiles above one in their cell ((2, -1)`).
+    /// tiles above one in their cell.
     AfterGroundPass,
 }
 

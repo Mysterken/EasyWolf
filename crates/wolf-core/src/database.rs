@@ -112,7 +112,8 @@ pub struct Databases {
     pub user: Option<WolfDatabase>,
     pub variable: Option<WolfDatabase>,
     pub system: Option<WolfDatabase>,
-    /// Rows of each variable database type as loaded (Game.exe's, filled), which a type reset restores.
+    /// Rows of each variable database type as loaded, which a type reset
+    /// restores.
     pub variable_rows: Vec<usize>,
 }
 
@@ -300,8 +301,8 @@ impl Databases {
     ///
     /// A field of `-1` reads the type's field count, else a
     /// data of `-1` its row count (`SysDataBase` types 1..=3,
-    /// the BGM / BGS / SE lists, 10 rows less), as command 250's reads do
-    /// (Game.exe →). A type of `-1` names no
+    /// the BGM / BGS / SE lists, 10 rows less), as command 250's reads do.
+    /// A type of `-1` names no
     /// type: Game.exe shows an error.
     ///
     /// The special index `-3` reads a name, as a string: a field of `-3` the
@@ -405,8 +406,9 @@ impl Databases {
     }
 
     /// Command 250's "reset data" (field `-2`): row `row` of type
-    /// `type_index` of the variable database gets its field defaults. A row past the last is left alone without a word
-    /// (→: the Sample Game's CE 144 resets enemy slots
+    /// `type_index` of the variable database gets its field defaults.
+    /// A row past the last is left alone without a word
+    /// (the Sample Game's CE 144 resets enemy slots
     /// up to 17 in 11-row types). False when there is no such type (Game.exe
     /// shows an error).
     pub fn reset_variable_row(&mut self, type_index: usize, row: usize) -> bool {
@@ -452,7 +454,7 @@ impl Databases {
     }
 }
 
-/// Resets every value of `row` as Game.exe's does: numbers to
+/// Resets every value of `row` as Game.exe does: numbers to
 /// their field's default, strings empty.
 fn reset_entry(fields: &[wolf_parsers::DbFieldSchema], row: &mut DbDataEntry) {
     for field in fields {

@@ -15,10 +15,12 @@
 //! are a black and a white 1-pixel frame around a translucent blue, the
 //! colors of the Sample Game's `WindowBase.png`.
 //!
-//! The dialog also draws Game.exe's continue icon, Data 0 `Text_Pause` drawn while the message waits for the confirm key
+//! The dialog also draws Game.exe's continue icon, Data 0 `Text_Pause`, drawn
+//! while the message waits for the confirm key
 //! ([`continue_icon_position`], [`ContinueIconState`]), and the choice
 //! window's placement, margins, cursor
-//! box and fade ([`ChoiceFade`]).
+//! box and fade
+//! ([`ChoiceFade`]).
 //!
 //! The dialog draws the rubies of `\r[base,ruby]` over their base
 //! ([`crate::text_layout`]) once the typewriter has shown the base, in their
@@ -163,7 +165,8 @@ pub struct WindowStyle<'a> {
     pub fonts: &'a FontEngine,
     /// How many times larger than the game's logical resolution the screen
     /// drawn on is (1: the logical screen). Game.exe draws its windows and
-    /// text at the window's resolution, not in the 2x upscaled scene: margins, paddings and placements scale with
+    /// text at the window's resolution, not in the 2x upscaled scene:
+    /// margins, paddings and placements scale with
     /// it, the font does not.
     pub scale: u32,
 }
@@ -292,8 +295,9 @@ pub fn continue_icon_position(
 /// When choices open, system variable 14 "Show Choice
 /// Window?" 0 hides the window and clears the opacity, 1 shows it (other
 /// values keep the last setting). While choices are shown with the window
-/// the opacity rises by 64 a frame to 255, else it falls by 60 to 0. Closing the choices stops the drawing at once
-/// (clears), so the fall shows only as a lower start
+/// the opacity rises by 64 a frame to 255, else it falls by 60 to 0.
+/// Closing the choices stops the drawing at once
+/// (Game.exe clears the opacity), so the fall shows only as a lower start
 /// when choices open again within 5 frames. The cursor waits for the full
 /// opacity while the window is shown.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -913,7 +917,8 @@ pub struct ChoicePlacement {
     /// leaves it.
     pub separation: i32,
     /// The tile size when the game's data version is below 2.30: Game.exe
-    /// then sizes and draws the window from it and ignores the margins. `None` from 2.30 on.
+    /// then sizes and draws the window from it and ignores the margins.
+    /// `None` from 2.30 on.
     pub legacy_tile: Option<i32>,
 }
 
@@ -953,10 +958,12 @@ impl ChoicePlacement {
 /// The text block is `W` x `H` (the options in the built-in font, rows a font
 /// size plus Sys 159 apart). Its left is `X = Sys 3 - W / 2` and its top
 /// `Y = Sys 4` (-1: the center point less `W / 2`, `H / 2`).
-/// The window is `(X - Sys 26, Y)`, `W + 2 Sys 26` x `H + 2 Sys 27`, the text drawn at `(X, Y + Sys 27)`.
+/// The window is `(X - Sys 26, Y)`, `W + 2 Sys 26` x `H + 2 Sys 27`,
+/// the text drawn at `(X, Y + Sys 27)`.
 ///
 /// Below 2.30 (`ChoicePlacement::legacy_tile`) the window is `W` =
-/// the text's width + 26 by `H` = the last row's top + its height + 26, at `X = Sys 3 - W / 2` (-1: `10 T - W / 2`, from the
+/// the text's width + 26 by `H` = the last row's top + its height + 26,
+/// at `X = Sys 3 - W / 2` (-1: `10 T - W / 2`, from the
 /// center) and `Y = Sys 4` (-1: the center less `H / 2`), the text at `(X +
 /// 4 T / 10 + 2, Y + 4 T / 10 + 2)`; the margins play no part.
 /// Its cursor bar is [`Self::cursor_box`]'s legacy branch.
@@ -1236,7 +1243,8 @@ pub fn render_choices(
             (look.opacity, style.scale),
         );
     }
-    // Game.exe draws the choice text at full opacity whatever the window's: with system variable 14 at 0 there is none.
+    // Game.exe draws the choice text at full opacity whatever the window's:
+    // with system variable 14 at 0 there is none.
     let text_color = DIALOG_TEXT;
     for (row, (index, line)) in (0..).zip((layout.first..).zip(&layout.rows)) {
         if index == cursor && look.cursor_shown {

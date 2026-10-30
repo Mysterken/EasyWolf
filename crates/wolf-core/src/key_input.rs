@@ -13,22 +13,25 @@
 //! - bits 4, 5, 6: confirm (code 10), cancel (11), sub (12);
 //! - bit 7: wait for input ("A wait function that can be skipped by pressing
 //!   a key" polls `16`; "Pausing Message" waits with `176`);
-//! - bits 8..12: the device (Game.exe): `0` the basic
+//! - bits 8..12: the device: `0` the basic
 //!   keys above, `1` the keyboard, `2` a pad, `3` the mouse; the basic keys
 //!   are not read for another device, whose reader gives the
 //!   code;
-//! - bit 12: one key, whose code is `int_args[2]` (resolved once), for the keyboard or pad device;
+//! - bit 12: one key, whose code is `int_args[2]` (resolved once),
+//!   for the keyboard or pad device;
 //! - bits 16..20: what of a key is read ([`KeyRead`]): `0` and `1`
-//!   held, `2` pressed, `3` released (for the basic keys, for the keyboard,
+//!   held, `2` pressed, `3` released (for the basic keys, the keyboard and
+//!   the pad alike), `4` the frames it has been held ([`crate::input::HeldFrames`]): not a key code but the count.
 //!   for the pad), `4` the frames it has been held ([`crate::input::HeldFrames`]): not a key code but the count.
 //!
 //! A poll stores the code of a held key, or 0 when none is ("key input is 0"
 //! when neither confirm nor cancel is held). Directions use numpad codes;
 //! keyboard keys are `100 +` their `DirectInput` code and pad buttons
-//! `300 +` their number. The basic keys are read before the directions, confirm before cancel before sub.
+//! `300 +` their number. The basic keys are read before the directions,
+//! confirm before cancel before sub.
 //!
 //! A wait reads each frame at the event's turn
-//! (→) until a key answers, and the turn ends on that
+//! until a key answers, and the turn ends on that
 //! frame too: the event goes on on the next ([`KeyInput::wait_code`]). Its
 //! held read takes the basic keys' presses, and repeats: the direction
 //! modes read [`crate::input::WaitCodes`], which repeat while a
@@ -69,7 +72,7 @@ const SINGLE_KEY_FLAG: i32 = 0x1000;
 const KNOWN_FLAGS: i32 = 0xF_1FFF;
 /// Read 4 (bits 16..20): the frames a key has been held.
 const READ_FRAMES_HELD: i32 = 4;
-/// The result every read stores as 0 (`cmp esi, 0x77359400; cmovne`).
+/// The result every read stores as 0.
 const NO_KEY_RESULT: i32 = 2_000_000_000;
 
 /// Keyboard keys are `100 +` their `DirectInput` code.
@@ -79,7 +82,8 @@ const KEYBOARD_CODE_BASE: i32 = 100;
 const KEYBOARD_SKIPPED: [u8; 8] = [0x01, 0x0E, 0x1C, 0x2A, 0x36, 0x39, 0x3A, 0x70];
 /// The `DirectInput` codes a keyboard read of any key goes through, in order.
 const KEYBOARD_SCANNED: std::ops::RangeInclusive<u8> = 0x02..=0x92;
-/// Pad button 1's code; button `n` is `300 + n` (its table: codes 301..315 for the pad bits `0x10..0x40000`, buttons 1
+/// Pad button 1's code; button `n` is `300 + n` (its table at
+/// codes 301..315 for the pad bits `0x10..0x40000`, buttons 1
 /// to 15).
 const PAD_CODE_FIRST: i32 = 301;
 const PAD_BUTTONS: i32 = 15;
@@ -220,7 +224,8 @@ impl DirectionKeys {
 
     /// The numpad code a wait's held read takes: the modes of several keys their [`WaitCodes`] code, the
     /// single keys their key pressed this frame or
-    /// held on a frame "4-Dir"'s wait code reads one, whatever else is held. `open`
+    /// held on a frame "4-Dir"'s wait code reads one,
+    /// whatever else is held. `open`
     /// is Game.exe's `edx`: when false, only the single keys' presses
     /// answer.
     fn wait_code(self, wait: &WaitCodes, input: &ControlInput, open: bool) -> Option<i32> {
@@ -289,7 +294,7 @@ impl KeyInput {
         }
         let wait = flags & WAIT_FLAG != 0;
         let read = KeyRead::from_code((flags >> 16) & 0x0F)?;
-        // The original reads the key only with at least three arguments.
+        // Game.exe reads the key only with at least three arguments.
         let key = int_args
             .get(2)
             .filter(|_| flags & SINGLE_KEY_FLAG != 0)
@@ -334,8 +339,7 @@ impl KeyInput {
 
     /// The code that answers a wait in `input`, or 0 to keep waiting.
     /// `first` is the command's own frame, on which the
-    /// keyboard and pad reads first note the keys already down
-    /// (with `cl = 1`).
+    /// keyboard and pad reads first note the keys already down.
     pub fn wait_code(&self, input: &ControlInput, first: bool) -> i32 {
         self.read_code(input, Some(first))
     }
@@ -359,7 +363,8 @@ impl KeyInput {
     /// over).
     ///
     /// The basic keys give the most frames of the buttons read and of the
-    /// direction mode's counter (then the table; the directions are read even when a button is held). The
+    /// direction mode's counter (then the table
+    /// the directions are read even when a button is held). The
     /// keyboard and pad give one key's count, or the most frames of the
     /// keys their scan of any key goes through.
     fn frames_held(&self, frames: &HeldFrames) -> i32 {
@@ -1006,7 +1011,7 @@ mod tests {
         assert_eq!(wait(0x10, &[confirm; 16], &on), KEY_CONFIRM);
         assert_eq!(wait(0x10, &[confirm; 16], &RepeatSettings::DEFAULT), 0);
         // Held with the variable odd, confirm keeps a wait that reads it
-        // from the directions (`edx`) ...
+        // from the directions (`edx`)...
         assert_eq!(wait(0x11, &[confirm, confirm_down], &on), 0);
         assert_eq!(
             wait(0x11, &[confirm, confirm_down], &RepeatSettings::DEFAULT),

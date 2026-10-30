@@ -22,7 +22,8 @@ pub trait RandomSource {
     }
 }
 
-/// Game.exe's event random number generator (the UTF-8 3.x game): Park-Miller "MINSTD", `state * 16807 mod
+/// Game.exe's event random number generator (the UTF-8 3.x game):
+/// Park-Miller "MINSTD", `state * 16807 mod
 /// (2^31 - 1)`, stepped again while the state is above 2,000,000,000. A game
 /// seeded the same way rolls the same numbers; Game.exe seeds itself with
 /// `GetTickCount()` on its first roll, and the host's clock stands for it.
@@ -49,7 +50,7 @@ impl SeededRandom {
         Self::at(((seed >> 32) ^ seed) as u32)
     }
 
-    /// Mode 2 of: the state becomes `seed`.
+    /// Mode 2 of the generator: the state becomes `seed`.
     pub fn set_seed(&mut self, seed: u32) {
         *self = Self::at(seed);
     }
@@ -122,7 +123,7 @@ mod tests {
 
     #[test]
     fn the_generator_is_game_exes_minstd_from_seed_1() {
-        //mode 0: state * 16807 mod (2^31 - 1), stepped again
+        // Mode 0: state * 16807 mod (2^31 - 1), stepped again
         // while the state is above 2,000,000,000. The tenth step
         // of plain MINSTD, 2,007,237,709, is above it and is stepped over.
         assert_eq!(

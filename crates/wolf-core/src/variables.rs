@@ -43,10 +43,11 @@ pub const COMMON_SELF_COUNT: usize = 100;
 /// keeps the item name in `C[8]`; string arguments arrive in `C[5..]`).
 pub const COMMON_SELF_STRINGS: std::ops::Range<usize> = 5..10;
 
-/// System variable 95, "Playing BGM Volume (%)": Game.exe's , written when music
+/// System variable 95, "Playing BGM Volume (%)": Game.exe
+/// (getter, setter), written when music
 /// starts ([`crate::audio::bgm_volume_percent`]).
 pub const SYSTEM_BGM_VOLUME: u32 = 95;
-/// System variable 96, "Playing BGM Tempo/Pitch (%)": the sound object's , 100 from
+/// System variable 96, "Playing BGM Tempo/Pitch (%)": the sound object's (getter, setter), 100 from
 /// its constructor, written when music starts
 /// ([`crate::audio::bgm_pitch_percent`]).
 pub const SYSTEM_BGM_PITCH: u32 = 96;
@@ -60,7 +61,8 @@ pub const SYSTEM_CAMERA_Y: u32 = 105;
 const FULL_PERCENT: i32 = 100;
 
 const LITERAL_LIMIT: i32 = 1_000_000;
-/// Self variables of any map event: `1_000_000 + 10 * event + slot`. The relative range below translates into it.
+/// Self variables of any map event: `1_000_000 + 10 * event + slot`.
+/// The relative range below translates into it.
 const MAP_EVENT_SELF_BASE: i32 = 1_000_000;
 const MAP_EVENT_SELF_SPAN: i32 = 100_000;
 const SELF_BASE: i32 = 1_100_000;
@@ -108,7 +110,7 @@ pub enum VarRef {
     /// System string `n`.
     SystemString(u32),
     /// Field `field` (`0..10`) of character `character` (`0..10`; 0 the
-    /// hero, 1..=5 the followers): Game.exe's.
+    /// hero, 1..=5 the followers): Game.exe.
     Character {
         character: usize,
         field: usize,
@@ -124,7 +126,7 @@ pub enum VarRef {
 }
 
 /// A database cell a reference names: `r` above the range's base is
-/// `type * 1_000_000 + data * 100 + field` (Game.exe ).
+/// `type * 1_000_000 + data * 100 + field`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DbRef {
     pub type_index: u32,
@@ -432,7 +434,8 @@ impl VariableStore {
     /// ([`SYSTEM_KEY_REPEAT_FIRST`], [`SYSTEM_KEY_REPEAT_NEXT`]) and the
     /// choice window's sounds ([`SYSTEM_CHOICE_CONFIRM_SE`] ..
     /// [`SYSTEM_CHOICE_CANCEL_SE`]), which read as Game.exe's constructor
-    /// sets them, 120, 16, 5 and -1, and the choice cursor ([`SYSTEM_CHOICE_CURSOR`]),
+    /// sets them, 120, 16, 5 and -1, and the choice cursor
+    /// ([`SYSTEM_CHOICE_CURSOR`]),
     /// -1 while no choice window is open. The camera's position
     /// ([`SYSTEM_CAMERA_X`], [`SYSTEM_CAMERA_Y`]) is the runner's.
     pub fn system_var(&self, n: u32) -> i32 {

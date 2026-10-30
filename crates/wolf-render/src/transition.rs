@@ -45,8 +45,8 @@ pub fn apply_transition(dest: &mut FrameBuffer, frozen: &FrameBuffer, alpha: u8)
 /// [`apply_transition`]).
 ///
 /// Game.exe draws the frozen graph with blend mode
-/// alpha 255 through `DxLib`'s blend graph: the original sets the rule image
-/// with border `255 − alpha` and border range **64** ((image,
+/// alpha 255 through `DxLib`'s blend graph: it sets the rule image
+/// with border `255 − alpha` and border range **64** (`(image,
 /// border, 0x40)`), draws, and restores the blend graph. Each pixel of the
 /// frozen frame then covers [`rule_coverage`] of the scene, from the rule
 /// image's value there: dark parts of the rule image let the new scene
@@ -99,7 +99,9 @@ pub fn apply_rule_transition(
 
 /// How much of the frozen frame (0..=255) covers a pixel whose rule image
 /// value is `value`, at blend graph border `border` with `DxLib`'s border
-/// range 64, as its Direct3D 9 setup computes it (- `c = 1280 − 1280·border / 255` (truncated);
+/// range 64, as its Direct3D 9 setup computes it:
+///
+/// - `c = 1280 − 1280·border / 255` (truncated);
 /// - below 1024: a texture-factor alpha of `255 − c·255 / 1024`
 ///   *subtracted* from the rule value; else `(c − 1024)·64 / 256` *added*;
 /// - then times 4 (`D3DTOP_MODULATE4X`), clamped to 0..=255.

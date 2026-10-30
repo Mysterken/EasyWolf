@@ -16,7 +16,8 @@ const AUTOTILE_SLOTS: i32 = 16;
 /// The cell value of an autotile with every quarter at the interior.
 const INTERIOR_PATTERN: u32 = 4444;
 
-/// The internal slot a literal chip number of command 242 stands for: `0..=7` are autotiles 0..=7, `-18..=-11` autotiles
+/// The internal slot a literal chip number of command 242 stands for:
+/// `0..=7` are autotiles 0..=7, `-18..=-11` autotiles
 /// 8..=15, from 8 up base tiles (slot `chip + 8`), and anything else slot 0.
 pub fn literal_chip_slot(chip: i32) -> i32 {
     match chip {
@@ -163,7 +164,6 @@ mod tests {
 
     #[test]
     fn literal_chips_map_to_internal_slots() {
-        //
         let slots = [8, 77, 0, 7, -11, -18, -10, -19, -1].map(literal_chip_slot);
         assert_eq!(slots, [16, 85, 0, 7, 8, 15, 0, 0, 0]);
     }

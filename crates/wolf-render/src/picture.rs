@@ -66,7 +66,7 @@ const GRADIENT_DIGITS: [usize; 6] = [7, 8, 9, 11, 12, 13];
 const GRADIENT_DIGIT_STEP: i32 = 29;
 
 /// A window picture Game.exe draws itself rather than loading its name as
-/// an image (drawn; Evidence).
+/// an image.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shape {
     /// `<SQUARE>...`: a white rectangle the window's size, or its 1-pixel
@@ -225,7 +225,7 @@ impl PictureOrder {
     pub fn slot_of(self, id: i32) -> PictureSlot {
         match self {
             Self::AfterScene => PictureSlot::AfterScene,
-            // The legacy branch of: the
+            // The legacy branch of Game.exe's picture slots: the
             // bucket bounds are Game.exe's `0x1869f` and `-0x1869f`.
             Self::Legacy => match id {
                 ..-99_999 => PictureSlot::BehindGround,
@@ -326,7 +326,7 @@ impl PictureLayer<'_> {
 
 /// The picture's look with its effects' zoom: the auto scale added to the
 /// zoom percents, then the zoom effect's percent multiplied in (the size
-/// scale times `percent / 100`,; where the position moves is
+/// scale times `percent / 100`; where the position moves is
 /// [`spread`]). The draw sums in a double; where those sums are cut to whole
 /// percents is not confirmed, so they are rounded to the nearest percent here.
 fn effect_look(picture: &Picture) -> PictureLook {
@@ -900,7 +900,7 @@ struct Rotation {
 }
 
 /// Frame point a rotated file picture turns about: the center of its
-/// anchored box (Game.exe, then
+/// anchored box (Game.exe's, in two forms, the second
 /// for version 2.30 and later), computed in floating point and truncated
 /// toward zero. `cell` is the image cell, `zoom` its width and height
 /// percentages.
@@ -1000,7 +1000,8 @@ fn draw_rotated(
 
 /// Draws `src` of `texture` stretched to the quad `corners` (top-left,
 /// top-right, bottom-left, bottom-right in frame pixels), as Game.exe's
-/// free-transform pictures (`0x988989`: `DxLib`'s `DrawModiGraphF`). The quad is two triangles, top-left / top-right /
+/// free-transform pictures (`DxLib`'s `DrawModiGraphF`).
+/// The quad is two triangles, top-left / top-right /
 /// bottom-right and top-left / bottom-right / bottom-left, each mapping
 /// the cell affinely from its corners. Each frame pixel whose center lies
 /// in one (edges included, the shared diagonal drawn once) takes the
@@ -1097,7 +1098,8 @@ fn trunc_to_i32(value: f64) -> i32 {
     truncated
 }
 
-/// Draws `texture` as a window picture of `size` at `(x, y)` (Game.exe): cut into 3 x 3 pieces of a cell each, the middle and
+/// Draws `texture` as a window picture of `size` at `(x, y)` (as Game.exe
+/// does): cut into 3 x 3 pieces of a cell each, the middle and
 /// the edges stretched along their side, the corners drawn last at the size
 /// of a cell *even when they overlap*: a window shorter than two cells shows
 /// both of its ornaments over each other, not the image squeezed.
@@ -1163,7 +1165,8 @@ pub(crate) fn draw_window_image(
 
 /// The `cell` of `texture` cut into 3 x 3 equal parts (a third of its width
 /// and height each), the corners drawn as they are and the
-/// edges and middle stretched to `size` (Game.exe's choice window,: nine `DrawExtendGraph` calls). A window smaller than two
+/// edges and middle stretched to `size` (Game.exe's choice window,
+/// nine `DrawExtendGraph` calls). A window smaller than two
 /// corners is the whole cell stretched.
 fn draw_window_cell(
     dest: &mut FrameBuffer,
@@ -1880,7 +1883,8 @@ mod tests {
 
     #[test]
     fn a_blink_over_full_color_brightens_toward_white() {
-        // Game.exe draws the brightness above 255 in a second additive pass: color 100 % with a positive tint
+        // Game.exe draws the brightness above 255 in a second additive pass:
+        // color 100 % with a positive tint
         // (CE 179's Blink A `[100, 100, 100]`) lifts a texture toward white.
         let paint = |color: i32, tint: i32| Paint {
             opacity: u8::MAX,

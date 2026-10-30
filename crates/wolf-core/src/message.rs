@@ -43,7 +43,8 @@ pub fn display_lines_with(
 }
 
 /// How the message window's typewriter runs: system variable 9
-/// "Message Speed (X chars/s)" as the window opened (read), and the encoding of the game's text, whose bytes it counts.
+/// "Message Speed (X chars/s)" as the window opened,
+/// and the encoding of the game's text, whose bytes it counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Typewriter {
     pub speed: i32,
@@ -78,7 +79,7 @@ pub struct Reveal {
 const MAX_POSITION: f64 = 50_000_000.0;
 /// Bytes of a marker without arguments: `0x01`, its length byte, its code
 /// (`\.`, `\!`, `\^`, `\r[`: `01 02 0e`, `01 02 0f`, `01 02 10`, `01 02 09`
-/// in the table at `0xc2e000`).
+/// in Game.exe's marker table).
 const MARKER_BYTES: u32 = 3;
 /// Bytes of a marker with three argument bytes (`01 05 <code>`, 6 in all):
 /// `\f`, `\m`, `\i`, `\iS`, `\mx`, `\my`, `\ax`, `\ay`, ....
@@ -111,7 +112,7 @@ fn layout_marker_bytes(code: LayoutCode) -> u32 {
 }
 
 /// The bytes of the marker a formatting code compiles to;
-/// `\se`'s are its file's and [`TEXT_MARKER_BYTES`] (adds each
+/// `\se`'s are its file's and [`TEXT_MARKER_BYTES`] (Game.exe adds each
 /// byte up to the `]`).
 fn format_marker_bytes(code: &FormatCode, text_bytes: impl Fn(&str) -> u32) -> u32 {
     match code {
@@ -166,7 +167,8 @@ impl Piece {
     /// be drawn, after `units` taken by the pieces before it.
     ///
     /// A character of `n` bytes is drawn once the position reaches its end
-    /// less what the draw adds back for it, `max(0, n - 2)`: it takes `min(n, 2)` units. A marker's `0x01` is a
+    /// less what the draw adds back for it, `max(0, n - 2)`:
+    /// it takes `min(n, 2)` units. A marker's `0x01` is a
     /// one-byte character, then its code adds all its bytes back (`add, 3`, and each code its arguments'): it
     /// needs one unit more than the pieces before it and takes none.
     ///
@@ -267,7 +269,7 @@ fn pieces(lines: &ExpandedText, encoding: WolfEncoding) -> (Vec<Piece>, Vec<Opti
     (pieces, sounds)
 }
 
-/// A message as the window shows it (Game.exe's message window: update, draw, codes).
+/// A message as the window shows it (Game.exe's message window).
 ///
 /// Each frame the update moves the typewriter's position on by `speed ×
 /// step / 30` (at most 50,000,000), unless a `\!` or a `\.`
@@ -281,7 +283,7 @@ fn pieces(lines: &ExpandedText, encoding: WolfEncoding) -> (Vec<Piece>, Vec<Opti
 ///
 /// A `\se[file]` plays its sound once, on the first draw that reaches it
 /// The window keeps the markers it played (by
-/// position), and the measuring pass ('s flag off)
+/// position), and the measuring pass (the draw with its flag off)
 /// only preloads the file.
 ///
 /// The text is all shown when the position and the bytes the last draw
@@ -385,7 +387,7 @@ impl ShownMessage {
         let mut compensated = 0;
         let mut reveal = Reveal::default();
         for (index, &piece) in self.pieces.iter().enumerate() {
-            // a `\.` holds what follows it;: so
+            // A `\.` holds what follows it, and so
             // does a `\!`.
             let held = |at: Option<usize>| at.is_some_and(|at| index > at);
             if self.wait > 0 && held(self.waited_at) {
@@ -625,7 +627,7 @@ mod tests {
 
     #[test]
     fn markers_count_their_compiled_bytes() {
-        // The table at `0xc2e000`: `01 <n> <code>
+        // Game.exe's marker table: `01 <n> <code>
         // <arguments>`.
         let size = |raw: &str| shown(raw, Typewriter::default()).size;
         for (raw, bytes) in [

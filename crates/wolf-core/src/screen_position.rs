@@ -52,8 +52,7 @@ impl SubMode {
 }
 
 /// Everything the conversions read: Game.exe's tile size, map
-/// size /, camera, and the zoom centre and percent
-///.
+/// size, camera, and the zoom centre and percent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScreenSpace {
     pub tile_size: i32,
@@ -135,7 +134,8 @@ impl ScreenSpace {
         }
     }
 
-    /// Tile `(x, y)` to its centre on the screen under the zoom. `half_units` is the header's `0x20` bit: the
+    /// Tile `(x, y)` to its centre on the screen under the zoom.
+    /// `half_units` is the header's `0x20` bit: the
     /// inputs are half tiles (so the result is the half tile's centre),
     /// otherwise tiles. No loop wrapping is applied.
     pub fn tile_to_screen(&self, half_units: bool, x: i32, y: i32) -> (i32, i32) {

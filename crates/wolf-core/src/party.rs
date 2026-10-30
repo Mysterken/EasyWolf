@@ -1,7 +1,8 @@
-//! The party's character sprites (command 270), confirmed in Game.exe.
+//! The party's character sprites (command 270), confirmed in Game.exe
+//! (handler).
 //!
 //! Six slots: the leader (position 1, Game.exe) and five
-//! followers (positions 2..=6, + i × 0x250`), each a character
+//! followers (positions 2..=6), each a character
 //! sheet file, empty when the slot is unused. Followers are not simulated
 //! on the map; the leader's sprite is the player's.
 
@@ -12,7 +13,7 @@ pub const PARTY_SLOTS: usize = 6;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Party {
     sprites: [String; PARTY_SLOTS],
-    /// The buffer "Save Party Graphics" fills (the v2 game), which "Load Party Graphics" copies back.
+    /// The buffer "Save Party Graphics" fills, which "Load Party Graphics" copies back.
     saved: [String; PARTY_SLOTS],
 }
 
@@ -36,7 +37,7 @@ impl Party {
     }
 
     /// Inserts `file` at `position` (1 the leader): the slots from there
-    /// move one down, the last one dropping out (Game.exe).
+    /// move one down, the last one dropping out.
     /// False for positions outside `1..=6`, which Game.exe reports as
     /// errors.
     pub fn insert(&mut self, position: i32, file: &str) -> bool {
@@ -88,7 +89,8 @@ impl Party {
         self.saved.clone_from(&self.sprites);
     }
 
-    /// Copies the saved buffer back to the slots ("Load Party Graphics"); empty slots when nothing was saved.
+    /// Copies the saved buffer back to the slots ("Load Party Graphics");
+    /// empty slots when nothing was saved.
     pub fn load(&mut self) {
         self.sprites.clone_from(&self.saved);
     }

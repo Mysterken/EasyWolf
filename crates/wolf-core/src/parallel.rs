@@ -143,9 +143,11 @@ pub struct ParallelPage<'a> {
 ///
 /// When an event switches to a page, the interpreters kept for
 /// it (a container keyed by event ID) are cleared; a page
-/// with trigger 2 gets a new one. Each frame the map update visits the events in map order: an idle
+/// with trigger 2 gets a new one. Each frame the map update
+/// visits the events in map order: an idle
 /// interpreter (no command list) starts the page's
-/// commands again, then runs until it waits, shows a message or ends. This happens before the main event runs, and only while
+/// commands again, then runs until it waits, shows a message or ends.
+/// This happens before the main event runs, and only while
 /// the event is not being erased (erasing is not
 /// modelled).
 #[derive(Debug, Clone, Default, PartialEq)]

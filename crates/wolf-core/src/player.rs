@@ -79,7 +79,7 @@ const DEFAULT_ANIMATION_FREQUENCY: u8 = 2;
 /// With [`Self::step_units`] set the character moves in Game.exe's units of
 /// half a tile instead: it may stand half a tile right of or below
 /// its tile ([`Self::half`]), steps by that many units, and asks
-/// [`CollisionWorld::is_unit_step_open`] (Game.exe's).
+/// [`CollisionWorld::is_unit_step_open`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct Player {
     /// The tile holding the position (Game.exe's position halved).
@@ -122,7 +122,7 @@ pub struct Player {
     /// trailing it (command 270 "Party Synchro ON / OFF",
     pub synchro: bool,
     /// Where the hero started its latest steps, newest first: the step
-    /// history the followers trail along (Game.exe's).
+    /// history the followers trail along.
     step_history: Vec<HalfPoint>,
     /// Frame steps counted toward the next walk pattern.
     pub accumulator: f64,
@@ -236,7 +236,7 @@ impl Player {
 
     /// The hero starts a step from `from`: follower `k` (from 0) steps to
     /// where the hero started the step `spacing * (k + 1) - 1` steps back,
-    /// all for [`Self::step_duration`] ticks (Game.exe). A party
+    /// all for [`Self::step_duration`] ticks. A party
     /// longer than the walk so far stays on the oldest position.
     fn lead_followers(&mut self, from: HalfPoint) {
         let spacing = self.follower_spacing();
@@ -368,7 +368,7 @@ impl Player {
     }
 
     /// [`Self::advance_step`] with the step taking `frame_step` ticks of
-    /// progress at once, Game.exe's `speed × ; the walk animation counts the same.
+    /// progress at once, Game.exe; the walk animation counts the same.
     pub fn advance_step_by(&mut self, frame_step: u32) -> bool {
         for follower in self.followers.iter_mut().filter(|f| !f.routed) {
             follower.advance_step_by(frame_step);
@@ -479,7 +479,7 @@ impl Player {
         }
     }
 
-    /// Command 290 type 7, pixel movement (Game.exe):
+    /// Command 290 type 7, pixel movement:
     /// moves `dx` then `dy` pixels, with tiles of `tile_size` pixels.
     ///
     /// The position moves in half tiles (`tile_size / 2` pixels), the rest
@@ -495,7 +495,7 @@ impl Player {
     /// reach the next half tile.
     ///
     /// A step under way keeps going toward the moved target. Not modelled:
-    /// the moved flags and pixel totals and the hero's scroll (..; the camera
+    /// the moved flags and pixel totals and the hero's scroll (the camera
     /// follows the drawn hero).
     pub fn pixel_move<C: CollisionWorld>(
         &mut self,
@@ -546,7 +546,8 @@ impl Player {
     }
 
     /// Counts `frame_step` toward the next walk pattern: past
-    /// the frequency's threshold the cycle moves on and the count restarts, so at frequency 2 a pattern lasts 11 frame steps.
+    /// the frequency's threshold the cycle moves on and the count restarts,
+    /// so at frequency 2 a pattern lasts 11 frame steps.
     pub(crate) fn advance_animation(&mut self, frame_step: u32) {
         self.accumulator += f64::from(frame_step.max(1)) * DEFAULT_STEP_ACCUMULATION;
         if self.accumulator > animation_threshold(self.animation_frequency) {
@@ -641,7 +642,7 @@ mod tests {
 
     #[test]
     fn steps_advance_by_the_frame_step() {
-        // the progress grows by `speed ×.
+        // The progress grows by `speed × frame step`.
         const FLOOR: u32 = 1;
         let ground = [FLOOR; 16];
         let m = map(4, 4, &[&ground, &[0; 16], &[u32::MAX; 16]]);
@@ -1111,7 +1112,7 @@ mod tests {
 
     #[test]
     fn pixel_movement_crosses_half_tiles() {
-        // Tiles of 16 pixels: half tiles of 8 (Game.exe).
+        // Tiles of 16 pixels: half tiles of 8.
         let world = HalfGrid { walls: Vec::new() };
         let mut player = Player::new(2, 2);
         player.pixel_move(5, 0, 16, &world);

@@ -194,7 +194,6 @@ fn the_public_texts_describe_a_player() {
         "CONTRIBUTING.md",
         "justfile",
         "crates/wolf-web/index.html",
-        "tools/generate_release_log_spec.py",
         "tools/zip_game.py",
         "tools/build_fixtures.py",
     ];
@@ -225,6 +224,82 @@ fn the_public_texts_describe_a_player() {
     }
     assert!(offenders.is_empty(), "player wording broken: {offenders:?}");
     assert!(root.join("LEGAL.md").is_file(), "LEGAL.md is missing");
+}
+
+/// Hex numbers of address width in the confirmed executables' code, data and
+/// heap ranges that are values, not addresses: command headers, a 24-bit
+/// sample bound and a color.
+const NOT_ADDRESSES: [u64; 4] = [0x98_2000, 0x99_2000, 0x80_0000, 0x64_6464];
+
+/// The `0x` numbers of six to eight digits in `line` that fall where the
+/// confirmed executables keep their code, data and heap.
+fn executable_addresses(line: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut rest = line;
+    while let Some(at) = rest.find("0x") {
+        let tail = &rest[at + 2..];
+        let end = tail
+            .find(|c: char| !c.is_ascii_hexdigit())
+            .unwrap_or(tail.len());
+        let word_ends = !tail[end..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_');
+        if (6..=8).contains(&end) && word_ends {
+            let value = u64::from_str_radix(&tail[..end], 16).unwrap_or(0);
+            let image = (0x40_1000..0xF6_0000).contains(&value)
+                || (0x130_0000..0x150_0000).contains(&value);
+            if image && !NOT_ADDRESSES.contains(&value) {
+                found.push(format!("0x{}", &tail[..end]));
+            }
+        }
+        rest = &tail[end..];
+    }
+    found
+}
+
+#[test]
+fn the_sources_cite_no_executable_addresses() {
+    let root = workspace_root();
+    let mut files = Vec::new();
+    for dir in ["crates", "tools", ".github"] {
+        files_below(&root.join(dir), &mut files);
+    }
+    files.push(root.join("justfile"));
+    let this = Path::new(file!()).file_name().map(ToOwned::to_owned);
+    let mut offenders = Vec::new();
+    for path in files {
+        let scanned = matches!(
+            path.extension().and_then(|ext| ext.to_str()),
+            Some("rs" | "py" | "js" | "toml" | "html" | "md" | "yml" | "yaml" | "sh" | "ps1")
+        ) || path.file_name().is_some_and(|name| name == "justfile");
+        if !scanned || path.file_name().map(ToOwned::to_owned) == this {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        for (number, line) in text.lines().enumerate() {
+            for address in executable_addresses(line) {
+                offenders.push(format!("{}:{}: {address}", path.display(), number + 1));
+            }
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "values that look like load addresses: {offenders:?}"
+    );
+}
+
+#[test]
+fn the_address_scan_tells_addresses_from_values() {
+    assert_eq!(
+        executable_addresses("the map update (`0x9d8e00`)"),
+        ["0x9d8e00"]
+    );
+    assert_eq!(
+        executable_addresses("a global at 0x13de7e8."),
+        ["0x13de7e8"]
+    );
+    assert!(executable_addresses("tone `0x281E1E`, header 0x982000").is_empty());
+    assert!(executable_addresses("0x00FF_0000 and 0x0196C896").is_empty());
 }
 
 #[test]

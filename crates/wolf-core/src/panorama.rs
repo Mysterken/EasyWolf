@@ -25,7 +25,7 @@ const PANORAMA_FILE_FIELD: i32 = 7;
 const PANORAMA_KEEP: i32 = -2;
 const PANORAMA_FROM_FILENAME: i32 = -3;
 
-/// The panorama map `map_id`'s settings pick (Game.exe):
+/// The panorama map `map_id`'s settings pick:
 /// `None` keeps the current one, `Some(None)` clears it.
 pub fn map_panorama(databases: &Databases, map_id: u32) -> Option<Option<MapPanoramaSpec>> {
     let row = i32::try_from(map_id).ok()?;

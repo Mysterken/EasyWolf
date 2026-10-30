@@ -78,7 +78,8 @@ impl PathTiles for UnitTiles<'_> {
     }
 }
 
-/// A character that can block the search (Game.exe's entity table, spec 7.5).
+/// A character that can block the search (Game.exe's entity table
+/// spec 7.5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Entity {
     /// The map event's ID; [`HERO`] for the hero.
@@ -393,8 +394,7 @@ impl StaticGrid {
     fn build(tiles: &dyn PathTiles, loops: (bool, bool)) -> Self {
         let size = tiles.size();
         let (width, height) = size;
-        // Per tile: which edges the half-tile test lets a character cross
-        // ((2x, 2y, dir, _, 2, 1)`).
+        // Per tile: which edges the half-tile test lets a character cross.
         let mut edges = vec![0u8; node_index(width, 0, height)];
         for x in 0..width {
             for y in 0..height {
@@ -494,7 +494,8 @@ impl StaticGrid {
         ((0..width).contains(&x) && (0..height).contains(&y)).then(|| node_index(x, y, height))
     }
 
-    /// The non-`/v2` rule for a destination the half-tile test refuses: its mask becomes `0xFF`, and each neighbour
+    /// The non-`/v2` rule for a destination the half-tile test refuses:
+    /// its mask becomes `0xFF`, and each neighbour
     /// gains the bit that enters it, but only if the neighbour already has an
     /// exit.
     fn open_destination(&mut self, (x, y): (i32, i32)) {
@@ -645,7 +646,7 @@ const UNREACHED: i64 = i64::MAX;
 const NO_PARENT: usize = usize::MAX;
 
 impl Search<'_> {
-    /// Kept as read; the meaning is not known.
+    /// The search's distance estimate.
     fn heuristic(&self, (x, y): (i32, i32), (goal_x, goal_y): (i32, i32)) -> i64 {
         let axis = |from: i32, to: i32, size: i32, looped: bool| {
             let distance = i64::from(from.abs_diff(to));
@@ -794,7 +795,8 @@ struct Entry {
     key: i64,
 }
 
-/// MSVC's `priority_queue` with `greater`, copied step by step: the order of equal keys decides which of
+/// MSVC's `priority_queue` with `greater`, copied step by step: the
+/// order of equal keys decides which of
 /// several equally long paths is found, so `BinaryHeap` is not used.
 #[derive(Debug, Default)]
 struct Heap {
@@ -1233,7 +1235,7 @@ mod tests {
 
     #[test]
     fn equal_keys_pop_in_the_order_of_the_executable_not_first_in_first_out() {
-        // Hand-run of: five entries of one key
+        // Hand-run of the executable's heap: five entries of one key
         // pop as A, C, E, B, D (a FIFO or a `BinaryHeap` gives A, B, C, D, E).
         let mut heap = Heap::default();
         for label in 0..5 {

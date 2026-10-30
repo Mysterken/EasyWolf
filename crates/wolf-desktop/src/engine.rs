@@ -1027,7 +1027,8 @@ mod tests {
         // Menu Man (event 11, (20, 18)) and Taiga (19, (11, 20)) repeat
         // "Face Toward Leader"; the Inn Cat (18) has the same route but
         // "Don't Move", so it keeps its page's direction (7, up-left). The
-        // route turns every second frame (its end takes a frame), so each position gets two.
+        // route turns every second frame (its end takes a frame),
+        // so each position gets two.
         let (menu_man, taiga, cat) = (
             event_index(&host, 11),
             event_index(&host, 19),

@@ -1,4 +1,4 @@
-//! Command 122's special commands and files (Evidence).
+//! Command 122's special commands and files.
 //!
 //! The operation `0x40200` hands its text to Game.exe's special command
 //! handler: a text starting `<<NAME>>` is replaced by the
@@ -109,7 +109,8 @@ pub struct TextInputRequest {
     pub max_chars: i32,
     /// Flag `0x2000`: the destination's text, shown in the box at first.
     pub initial: Option<String>,
-    /// Flag `0x1000`: the cancel key ends the input. `DxLib`'s own cancel ends it either way.
+    /// Flag `0x1000`: the cancel key ends the input.
+    /// `DxLib`'s own cancel ends it either way.
     pub cancellable: bool,
 }
 
@@ -183,19 +184,22 @@ impl TextInput {
     }
 }
 
-/// `<<MS_VOICE_PLAY/SPEED=s/VOL=v/VOICE=name/ABS>>text` (Evidence): the text after `>>`, and the options given. Game.exe
-/// speaks at speed 0 and volume 100 when an option is missing, as SAPI's rate (-10..=10) and volume (clamped to 0..=100,
+/// `<<MS_VOICE_PLAY/SPEED=s/VOL=v/VOICE=name/ABS>>text`:
+/// the text after `>>`, and the options given. Game.exe
+/// speaks at speed 0 and volume 100 when an option is missing,
+/// as SAPI's rate (-10..=10) and volume (clamped to 0..=100,
 /// boosted ×0.01 above 100). It stops the voice still
 /// speaking first and plays the new one without waiting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SpeechRequest<'a> {
     pub text: &'a str,
-    /// Spoken by the first voice whose name contains it (`wcsstr`); the default voice when none does, or when it is empty.
+    /// Spoken by the first voice whose name contains it (`wcsstr`);
+    /// the default voice when none does, or when it is empty.
     pub voice: Option<&'a str>,
     pub speed: Option<i32>,
     pub volume: Option<i32>,
     /// `/ABS`: the volume as given; without it Game.exe scales it by the
-    /// SE master volume (). The engine has no
+    /// SE master volume. The engine has no
     /// master volume, so both are the same for now.
     pub absolute: bool,
 }
@@ -227,12 +231,13 @@ const NOT_FOUND: &str = "<<NotFound>>";
 /// the text after its name:
 ///
 /// - `<<GET_STRING_BYTE_COUNT>>text`: the UTF-8 byte length of `text`
-///   (the original turns the expander's markers back into codes,
+///   (Game.exe turns the expander's markers back into codes,
 ///   which our strings never hold);
 /// - `<<GET_STRING_WIDTH_COUNT>>text`: its width ([`text_width`]) after
 ///   each `\` becomes `X` and the line breaks go;
 /// - `<<GET_MAPEVENT_ID_FROM_NAME>>name`, `<<GET_MAPEVENT_NAME_FROM_ID>>id`:
-///   the map event of the map shown by name (the last of a name wins,; `-1` when none) or by ID (`<<NotFound>>`);
+///   the map event of the map shown by name (the last of a name wins,
+///   `-1` when none) or by ID (`<<NotFound>>`);
 /// - `<<GET_COMMONEVENT_ID_FROM_NAME>>name`,
 ///   `<<GET_COMMONEVENT_NAME_FROM_ID>>id`: the same for common events (the
 ///   last event of a name wins and unnamed ones are left out);
@@ -330,7 +335,7 @@ pub fn run_special_command(text: &str, sources: &SpecialSources<'_>) -> Option<S
 /// letter (`C`, `S`, `U`; else `-1 <<Error>> Not DB type (CDB / SDB /
 /// UDB)`), the type after `/TYPE=` and the field after `/ITEM=` (each read
 /// with `atoi`; a missing key or one past the last gives an error text),
-/// then whether that field holds numbers (on the field's
+/// then whether that field holds numbers (Game.exe checks the field's
 /// reference).
 fn is_number_field(rest: &str, databases: &Databases) -> String {
     let kind = match rest.as_bytes().first() {
@@ -379,7 +384,8 @@ fn is_number_field(rest: &str, databases: &Databases) -> String {
     if is_string { "0" } else { "1" }.to_owned()
 }
 
-/// The options after `<<MS_VOICE_PLAY` and the text after `>>`. Each key is searched from the start of the
+/// The options after `<<MS_VOICE_PLAY` and the text after `>>`.
+/// Each key is searched from the start of the
 /// whole command, the spoken text included: `/SPEED=` and `/VOL=` read
 /// with `atoi`, `/VOICE=` up to the next `/` or `>>` after it (or the
 /// end), and `/ABS` anywhere.
@@ -416,10 +422,10 @@ pub fn text_width(text: &str) -> usize {
 }
 
 /// The text of a file Load File read: Shift-JIS
-/// when `encoding` is 2 or the bytes are not UTF-8 (checks), a
+/// when `encoding` is 2 or the bytes are not UTF-8 (Game.exe checks), a
 /// UTF-8 byte order mark dropped. `encoding` is the command's fourth
 /// number (0 when absent). Not modelled: Shift-JIS games, which convert
-/// every file (== 0`).
+/// every file.
 pub fn decode_file(bytes: &[u8], encoding: i32) -> String {
     const BOM: &[u8] = b"\xEF\xBB\xBF";
     let shift_jis = encoding == 2 || std::str::from_utf8(bytes).is_err();
@@ -436,7 +442,7 @@ pub fn decode_file(bytes: &[u8], encoding: i32) -> String {
 
 /// The bytes Save to File writes for `text`: with
 /// `encoding` 1 a UTF-8 byte order mark first, with 2 Shift-JIS (code page
-/// 932; Game.exe converts through, whose code page is not
+/// 932; Game.exe converts with a code page that is not
 /// confirmed), else UTF-8.
 pub fn encode_file(text: &str, encoding: i32) -> Vec<u8> {
     match encoding {
@@ -706,7 +712,7 @@ mod tests {
                 absolute: false,
             }
         );
-        // Game.exe searches every key from the command's start (
+        // Game.exe searches every key from the command's start (it
         // finds `/ABS` from 0), so keys in the spoken text count too.
         assert_eq!(
             request("<<MS_VOICE_PLAY>>Say /ABS /VOL=30 /VOICE=Zira/x"),

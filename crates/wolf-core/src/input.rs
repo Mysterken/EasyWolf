@@ -271,8 +271,7 @@ impl InputSnapshot {
 
 /// The direction keys that count, as Game.exe settles them every frame in
 /// `Input::update` from the keys held now
-/// (up, down, left, right) and the frame before
-/// (copied).
+/// (up, down, left, right) and the frame before.
 ///
 /// Each axis and the four directions together keep one key. The keys are
 /// gone through in order, up, down, left, right; a key pressed this frame
@@ -391,7 +390,9 @@ impl DirectionCodes {
     }
 
     /// The code the hero walks by: with settings byte
-    /// 2 "Character Movement Direction" at 8 the 8-dir code, at 4 the 4-dir code; with any other value the hero does not walk.
+    /// 2 "Character Movement Direction" at 8 the 8-dir code
+    /// (table), at 4 the 4-dir code (table); with any other
+    /// value the hero does not walk.
     pub const fn hero(&self, movement_directions: u8) -> Option<Direction> {
         match movement_directions {
             8 => self.eight,
@@ -413,7 +414,8 @@ pub struct RepeatSettings {
     pub confirm: i32,
     /// 60 "Repeat Cancel Key? (1:ON)".
     pub cancel: i32,
-    /// The frame step both waits are divided by ([`crate::system_info::frame_step`]).
+    /// The frame step both waits are divided by
+    /// ([`crate::system_info::frame_step`]).
     pub frame_step: u32,
 }
 
@@ -439,7 +441,8 @@ impl RepeatSettings {
         }
     }
 
-    /// True on the frames a key that has counted `frames` repeats: the first wait's, then every next wait's
+    /// True on the frames a key that has counted `frames` repeats:
+    /// the first wait's, then every next wait's
     /// after it. Both waits are divided by the frame step, then kept at 1
     /// or more: at 30 frames a second the
     /// default 16 and 5 wait 8 and 2 frames.
@@ -485,13 +488,15 @@ impl DirectionRepeat {
     }
 }
 
-/// What command 123's waits read of a frame's keys (read 0 / 1), as `Input::update` sets it every frame. On a frame the keys repeat
+/// What command 123's waits read of a frame's keys (read 0 / 1), as `Input::update` sets it every frame.
+/// On a frame the keys repeat
 /// ([`Self::repeated`]), the four direction codes are the frame's
 /// [`DirectionCodes`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct WaitCodes {
     /// "4-Dir": of up, down, left and right, the last pressed
-    /// this frame (the original is zeroed first, so a frame with no press reads none).
+    /// this frame (is zeroed first,
+    /// so a frame with no press reads none).
     pub four: Option<Direction>,
     /// "8-Dir": the 8-dir code when it differs from the frame
     /// before's.
@@ -617,7 +622,8 @@ const COUNTED_PAD_BUTTONS: usize = 16;
 ///
 /// The eight direction counters are one per direction mode of command 123
 /// (read through the mode's table), each going on its own: "4-Dir", "8-Dir", "Up/Down" and
-/// "Left/Right" count while that mode reads a direction ([`DirectionKeys::is_held`]), the
+/// "Left/Right" count while that mode reads a direction
+/// ([`DirectionKeys::is_held`]), the
 /// single keys while their key is held, whatever
 /// else is held.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1167,7 +1173,8 @@ mod tests {
 
     #[test]
     fn confirm_and_cancel_repeat_when_their_variable_is_one() {
-        // Read when system variable 59 / 60 is 1; odd, holding the key stops the
+        // Read when system variable 59 / 60 is 1;
+        // odd, holding the key stops the
         // directions.
         let frames = ["ZX"; 21];
         let repeats = |settings: RepeatSettings| -> Vec<(usize, bool, bool)> {

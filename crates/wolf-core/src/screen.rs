@@ -1,6 +1,7 @@
-//! Screen color tone and flash (command 151), confirmed in Game.exe (stepped), map zoom (command
-//! 290, target 2;, see [`MapZoom`]) and the screen shake
-//! (command 280;, see [`ScreenShake`]).
+//! Screen color tone and flash (command 151), confirmed in Game.exe (handler
+//! and per-frame step), map zoom (command
+//! 290, target 2, see [`MapZoom`]) and the screen shake
+//! (command 280, see [`ScreenShake`]).
 //!
 //! A tone is one offset per channel, red, green, blue: `-255` removes the
 //! channel, `0` leaves it, positive values brighten it. Command 151 gives
@@ -20,10 +21,10 @@
 //! `(c - 100) × 255 / 100 + 255` per channel and counts the flash's frames
 //! down; while frames remain, the frame fills the screen with
 //! that color (each channel clamped to 0..=255, `DrawBox`)
-//! alpha-blended at `remaining × 255 / total` (mode 1), after
+//! alpha-blended at `remaining × 255 / total`, after
 //! the map and pictures and before the message windows.
 //!
-//! Both live in the screen object (=).
+//! Both live in Game.exe's screen object.
 //! Each frame, after the main event and the parallel common events, its
 //! step eases the tone, `current = (start - target) × remaining
 //! / total + target`, before counting the frame, and counts the flash
@@ -126,7 +127,8 @@ impl ScreenTone {
         self.flash_remaining = self.flash_total;
     }
 
-    /// The flash drawn this frame over the screen: its color and its alpha, or `None` when no flash shows.
+    /// The flash drawn this frame over the screen: its color and its alpha,
+    /// or `None` when no flash shows.
     pub fn flash_overlay(&self) -> Option<([u8; 3], u8)> {
         if self.flash_remaining <= 0 {
             return None;
@@ -174,8 +176,9 @@ impl ScreenTone {
 /// Zoom percentage of a map drawn at its own size.
 pub const ZOOM_NEUTRAL: i32 = 100;
 
-/// The map's zoom (command 290, target 2), confirmed in Game.exe: the setter on the map object and the per-frame step in the
-/// map update .
+/// The map's zoom (command 290, target 2), confirmed in Game.exe: the setter
+/// on the map object and the per-frame step in the
+/// map update.
 ///
 /// The map, with its characters, is drawn scaled by `zoom / 100` around a
 /// fixed screen point, the center: a screen point `p` is drawn at
@@ -229,8 +232,8 @@ impl MapZoom {
         self.percent() == ZOOM_NEUTRAL
     }
 
-    /// Starts zooming to `percent` around `(x, y)` over `frames` frames
-    /// ((x, y, zoom, frames)`); command 290 passes `percent` at
+    /// Starts zooming to `percent` around `(x, y)` over `frames` frames;
+    /// command 290 passes `percent` at
     /// least 1.
     pub fn change(&mut self, x: i32, y: i32, percent: i32, frames: i32) {
         // The value reached so far becomes the start of the new change.
@@ -312,7 +315,7 @@ impl ShakeAxis {
         self.direction = 1;
     }
 
-    /// One frame of (Game.exe divides the step by its frame-skip
+    /// One frame of the zoom step (Game.exe divides the step by its frame-skip
     /// divisor, 1 at full speed, not modelled).
     fn tick(&mut self) {
         if self.remaining <= 0 && self.offset == 0 {
@@ -356,7 +359,8 @@ fn power_of_two(n: i32) -> i32 {
     1_i32.checked_shl(n.unsigned_abs()).unwrap_or(0)
 }
 
-/// The screen shake (command 280), confirmed in Game.exe: the handler, the setter and the per-frame step in
+/// The screen shake (command 280), confirmed in Game.exe: the handler
+/// the setter and the per-frame step in
 /// the map update (before the map's zoom and the
 /// events)..
 ///
@@ -365,7 +369,8 @@ fn power_of_two(n: i32) -> i32 {
 /// can run together. Each axis swings its offset by `2^speed × 2^strength
 /// × 64 / 10` units a frame (truncated) and turns back once beyond
 /// `±2^strength × 128`; the map and its characters are drawn
-/// `tile size × offset / 2048` pixels away (kept and added to every character's screen position). With 16-pixel tiles a strength of `s` reaches about `2^s`
+/// `tile size × offset / 2048` pixels away, added to every character's screen
+/// position. With 16-pixel tiles a strength of `s` reaches about `2^s`
 /// pixels.
 ///
 /// A shake lasts its frames + 1; on its last frame, and on every frame
@@ -626,7 +631,7 @@ pub enum CameraWrite {
     Y(i32),
 }
 
-/// What system variables 104 / 105 clamp and wrap their values by (The UTF-8 3.x game ): the map and the screen
+/// What system variables 104 / 105 clamp and wrap their values by (The UTF-8 3.x game getter, setter): the map and the screen
 /// in pixels, and the tile size. Everything 0 until the runner knows the
 /// map, which leaves a position as it is and a write at 0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -953,7 +958,8 @@ mod tests {
 
     #[test]
     fn tone_and_flash_count_down_by_the_frame_step() {
-        // the frames left drop by the frame step, 2 at 30 frames a second.
+        // the frames left drop by the frame step,
+        // 2 at 30 frames a second.
         let run = |step: u32, ticks: usize| {
             let mut tone = ScreenTone::default();
             tone.change([200, 100, 100], 3);
@@ -1044,7 +1050,7 @@ mod tests {
         let mut tone = ScreenTone::default();
         tone.change([30, 30, 40], 15);
         assert!(tone.is_neutral(), "nothing changes before the first frame");
-        // The command's own frame shows the start: the original eases before it
+        // The command's own frame shows the start: the step eases before it
         // counts the frame.
         tone.tick();
         assert!(tone.is_neutral());

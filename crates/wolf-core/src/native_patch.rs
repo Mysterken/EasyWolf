@@ -195,7 +195,7 @@ impl NativeStream {
             flag_block: &flag_block,
         };
         // An event tail carries the event's name from the engine version
-        // 3.64 on (`*>= 0x16c`, system variable 114); a game the
+        // 3.64 on (system variable 114); a game the
         // engine does not know the version of follows its base.
         let named = data
             .variables

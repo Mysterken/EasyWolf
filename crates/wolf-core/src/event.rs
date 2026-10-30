@@ -205,7 +205,7 @@ pub struct EventRunner {
     /// included ([`FRAME_COMMAND_LIMIT`] unless changed).
     pub frame_command_limit: u64,
     /// Pixels per tile ([`crate::SystemInfo::tile_size`], Game.exe's
-    /// `*), for pixel movement (command 290 type 7) and route
+    /// tile size), for pixel movement (command 290 type 7) and route
     /// command 53's rounding; set by the host, 16 unless changed.
     pub tile_size: i32,
     /// Whether the current map wraps on its x / y axis (Game.exe's, set from the map's loop setting by
@@ -317,7 +317,7 @@ impl EventRunner {
     /// Index of the page `event` shows: the highest whose conditions hold
     /// ([`active_page_index`]), except for an event command 173 reached
     /// One being erased keeps the page it showed (adjusted version
-    /// 323 or more,: no page switch while), an
+    /// 323 or more: no page switch while), an
     /// erased one shows none until the map loads.
     pub fn shown_page_index(&self, event: &WolfMapEvent) -> Option<usize> {
         match self.actor_of(event) {
@@ -334,7 +334,8 @@ impl EventRunner {
     }
 
     /// Whether event `index` may start or be marked: not reached by
-    /// command 173 (Game.exe tests in every trigger check, 's command 211 marks and the parallel page).
+    /// command 173 (Game.exe tests in every trigger check,
+    /// the command 211 marks and the parallel page).
     fn may_start(&self, index: usize) -> bool {
         self.actors
             .get(index)
@@ -372,7 +373,8 @@ impl EventRunner {
         self.sync_actors(events);
     }
 
-    /// The one map update a transfer to the map already loaded runs: the events show the page their conditions ask
+    /// The one map update a transfer to the map already loaded runs:
+    /// the events show the page their conditions ask
     /// for. Nothing else is reloaded: erased events stay erased, parallel
     /// events keep running.
     pub fn update_map(&mut self, events: &[WolfMapEvent]) {
@@ -462,7 +464,7 @@ impl EventRunner {
     /// stepped to during a step), with the page each event shows.
     ///
     /// Provisional: Game.exe brings the event's shown page up to date when
-    /// field 12 reads it (with 1); the snapshot holds the page of
+    /// field 12 reads it; the snapshot holds the page of
     /// this tick's sync, so a condition changed earlier in the same tick is
     /// not seen.
     fn map_info(
@@ -668,7 +670,7 @@ impl EventRunner {
         std::iter::once(hero).chain(map_events).collect()
     }
 
-    /// The characters tests a step against with half-tile
+    /// The characters Game.exe tests a step against with half-tile
     /// movement: every map event but `except` showing a page,
     /// neither erased nor passing through, at its position; and the hero
     /// when `hero` is given. A character midway through a step holds both
@@ -746,9 +748,9 @@ impl EventRunner {
             .then(|| (EventBody::new(actor.position(), page), page.trigger_type))
     }
 
-    /// Game.exe's: an event with no graphic (no tile chip, no
+    /// Game.exe: an event with no graphic (no tile chip, no
     /// sheet) or passing through is "on the floor" when its tile takes a
-    /// character (with direction 0, [`CollisionWorld::can_land`]
+    /// character (the tile check with direction 0, [`CollisionWorld::can_land`]
     /// on the map alone); the checks from in front, past a counter, by a
     /// bump and from the event's side pass over such an event.
     fn on_the_floor(&self, events: &[WolfMapEvent], index: usize, map: &MapCollision<'_>) -> bool {
@@ -772,7 +774,7 @@ impl EventRunner {
         map.can_land(tile.0, tile.1)
     }
 
-    /// Game.exe's (triggers)`: marks every event whose active page
+    /// Game.exe: marks every event whose active page
     /// has one of `triggers` and whose area holds the hero's position (one
     /// unit wider for event touch).
     fn mark_at_hero(&mut self, events: &[WolfMapEvent], player: &Player, triggers: &[u8]) {
@@ -786,7 +788,7 @@ impl EventRunner {
         }
     }
 
-    /// Game.exe's: the hero's step toward tile `target` was
+    /// Game.exe: the hero's step toward tile `target` was
     /// refused; marks every player-touch and event-touch event whose area
     /// holds it and that is not on the floor.
     fn mark_bumped(&mut self, events: &[WolfMapEvent], map: &MapCollision<'_>, target: HalfPoint) {
@@ -801,7 +803,7 @@ impl EventRunner {
         }
     }
 
-    /// Game.exe's, from the events' side: marks event `index`
+    /// Game.exe, from the events' side: marks event `index`
     /// if its page has the event-touch trigger, it is not on the floor and
     /// the hero is within its area around `at` (where it stands, or a
     /// step it tries would take it). Returns at once while the main event
@@ -829,13 +831,15 @@ impl EventRunner {
     /// The per-frame part of [`Self::mark_if_touching`]: each map event
     /// checks where it stands (in the map update,
     /// adjusted version 340 or more).
-    /// The map update's pass over the map events (→ per event, in map order): each
+    /// The map update's pass over the map events (per event, in map
+    /// order): each
     /// event takes its erase step (command 173,
     /// [`EventActor::step_erase`]), moves ([`Self::move_actor`]), checks
     /// for the hero where it stands (event touch), then runs its
     /// parallel page unless command 173 reached it. Its flash
     /// and shake step after it moves. Autonomous movement waits while the main event runs
-    /// (system variable 13) unless command 230 let events move. Returns the first map transfer a parallel page asked
+    /// (system variable 13) unless command 230 let events move.
+    /// Returns the first map transfer a parallel page asked
     /// for.
     fn update_map_events(
         &mut self,
@@ -847,7 +851,7 @@ impl EventRunner {
         let pages = self.parallel_pages(events);
         self.parallel_events.keep(&pages);
         // A transition that holds the events freezes the characters' routes
-        // too (leaves the event loop while the freeze flag is set).
+        // too (Game.exe leaves the event loop while the freeze flag is set).
         let autonomous = (self.world.events_move_during_main || !self.interpreter.is_running())
             && !self
                 .world
@@ -905,7 +909,7 @@ impl EventRunner {
     /// a command list, which always holds at least the end marker Game.exe
     /// appends on a page switch) is marked to start
     /// (also at the page switch); when the
-    /// main event is free, the original starts the first marked event by map
+    /// main event is free, Game.exe starts the first marked event by map
     /// index with its active page, and only if none is marked
     /// the first autorun common event whose condition holds. An autorun
     /// event's mark is not cleared when it starts, so it starts again each
@@ -946,20 +950,21 @@ impl EventRunner {
     ///
     /// Order, as Game.exe's map frame runs it for an adjusted version of
     /// 231 or more:
-    /// 1. system variable 13 is set from the main event; the screen shake and the map's zoom advance; then the map update visits the map
+    /// 1. system variable 13 is set from the main event; the screen shake
+    ///    and the map's zoom advance; then the map update visits the map
     ///    events in map order: each moves (its step, forced route, and the
     ///    page's move type, which waits while a main event runs unless
     ///    command 230 allowed it), checks for the hero where a refused or
     ///    ranged step leads and (event touch) where it stands, then runs its
     ///    parallel page ([`Self::update_map_events`]);
-    /// 2. the hero's movement half ([`Self::move_hero`], (0, 1)`),
+    /// 2. the hero's movement half ([`Self::move_hero`]),
     ///    then its flash and shake;
     /// 3. the main event ([`Self::run_main_event`]); an open
     ///    message or choice window holds it without seeing the presses;
     /// 4. the parallel common events (list; each
     ///    sees the tick's presses);
     /// 5. routes events gave (command 201) start, then the hero's input half
-    ///    ([`Self::steer_hero`], (1, 0)`), then the choice and
+    ///    ([`Self::steer_hero`]), then the choice and
     ///    message windows take the tick's press:
     ///    the press that closes a window never reaches the action key;
     /// 6. pictures advance ([`crate::picture::Pictures::tick`]), so a move
@@ -1125,8 +1130,9 @@ impl EventRunner {
     /// common event. A started event's mark is cleared.
     ///
     /// Game.exe chains in the same frame: the end marker clears the
-    /// interpreter's list and its loop calls again
-    /// at once, which first brings every page up to date (→ per event, when commands have run) and starts the next
+    /// interpreter's list and its loop checks for a marked event again
+    /// at once, which first brings every page up to date (per event, when
+    /// commands have run) and starts the next
     /// event. So the runner starts events until one does not end at once
     /// (or asks the host for a transfer), and returns the last signal. An
     /// autorun page that ends at once restarts until its commands hide it;
@@ -1263,11 +1269,11 @@ impl EventRunner {
         }
     }
 
-    /// The hero's movement half (Game.exe (0, 1)`, before the main
+    /// The hero's movement half (Game.exe, before the main
     /// event): a step under way advances, also while an event runs
-    /// (has no such check), or the hero follows its forced route;
+    /// (Game.exe's character step has no such check), or the hero follows its forced route;
     /// a hero that arrives on a tile while no event runs marks the
-    /// player-touch events whose area holds it (with trigger 3),
+    /// player-touch events whose area holds it (trigger 3),
     /// and every tick it is on a tile, the event-touch ones (trigger 4).
     fn move_hero(&mut self, player: &mut Player, events: &[WolfMapEvent], map: &MapCollision<'_>) {
         let (was_moving, from) = (player.is_moving, player.position());
@@ -1286,13 +1292,13 @@ impl EventRunner {
         if arrived {
             self.mark_at_hero(events, player, &[TRIGGER_PLAYER_TOUCH]);
         }
-        //({4})` every frame the hero is on a tile.
+        // The touch check marks trigger 4 every frame the hero is on a tile.
         if !player.is_moving {
             self.mark_at_hero(events, player, &[TRIGGER_EVENT_TOUCH]);
         }
     }
 
-    /// The hero's input half (Game.exe (1, 0)`, after the main
+    /// The hero's input half (Game.exe, after the main
     /// event and the parallel common events). Only a hero at rest,
     /// with no main event (system variable 13; `busy`: one runs
     /// or waits to start) and no forced route takes input:
@@ -1319,7 +1325,8 @@ impl EventRunner {
             player.reset_animation();
             return;
         }
-        // A transition that holds the events holds the hero's walking and action key too.
+        // A transition that holds the events holds the hero's walking
+        // and action key too.
         if self
             .world
             .screen_transition
@@ -1327,10 +1334,11 @@ impl EventRunner {
         {
             return;
         }
-        // The hero walks by the settled code of settings byte 2's mode, settled from every key held. Directions and
+        // The hero walks by the settled code of settings byte 2's mode,
+        // settled from every key held. Directions and
         // the action key command 126 disabled for movement do nothing: no
-        // step, no turn (`0x9d6bff`..), no check. A diagonal
-        // keeps its enabled part (..).
+        // step, no turn, no check. A diagonal
+        // keeps its enabled part.
         let movement = self.world.key_permissions.movement;
         let direction = control
             .directions
@@ -1370,8 +1378,8 @@ impl EventRunner {
         }
     }
 
-    /// Game.exe's action-key check: ({0})` marks
-    /// every action-key event whose area holds the hero; ({0})`
+    /// Game.exe's action-key check marks
+    /// every action-key event whose area holds the hero
     /// marks the first, in map order, whose area holds the position in
     /// front ([`contact::faced`]) and that is not on the floor. With none
     /// and a counter tile there (flag `0x80` on any layer), it
@@ -1405,7 +1413,7 @@ impl EventRunner {
             self.mark(index);
             return;
         }
-        // The original reads Game.dat settings byte 8 itself: six half
+        // Game.exe reads Game.dat settings byte 8 itself: six half
         // positions with "0.5 Tile", the one tile with "1 Tile".
         let counter = if self.step_unit == StepUnit::Half {
             map.has_counter_near(front)
@@ -1462,7 +1470,7 @@ impl EventRunner {
             };
             self.tick_actor(index, page, player, events, map, &world, autonomous, start);
         }
-        // .: a step refused, or tried by a page with a range,
+        // a step refused, or tried by a page with a range,
         // checks for the hero where it leads.
         let ranged = page.is_some_and(|p| p.contact_width != 0 || p.contact_height != 0);
         if let Some(attempt) = self.actors[index].take_step_attempt()
@@ -1563,7 +1571,7 @@ impl EventRunner {
     /// Applies the settings command 290 changed on characters,
     /// on the hero or a map event on the map (others take none): pixel
     /// movement tested in half tiles against the map and the other
-    /// characters (as Game.exe's with one-unit steps, whatever
+    /// characters (as Game.exe with one-unit steps, whatever
     /// [`Self::step_unit`]), the others at once. Not modelled: a mover's own
     /// pass-through, which the engine's steps do not model either.
     fn apply_character_changes(
@@ -2047,7 +2055,7 @@ impl RouteHost for RouteWorld<'_> {
         self.variables.set_int(self.scope, raw, value);
     }
 
-    /// The list row's file, volume and pitch, centered (gets no
+    /// The list row's file, volume and pitch, centered (Game.exe gets no
     /// pan from the route).
     fn play_sound(&mut self, row: i32) {
         if let Some((file, volume, pitch)) = list_entry(self.databases, SE_LIST_TYPE, row)
@@ -2207,7 +2215,8 @@ mod tests {
             (4, 4, false)
         );
         assert_eq!(runner.message(), Some("Hi"));
-        // Release, press: the window closes after the hero's input, and the event goes on at the next tick.
+        // Release, press: the window closes after the hero's input,
+        // and the event goes on at the next tick.
         runner.tick(&mut player, &held(None, false), &events, &world);
         assert_eq!(
             runner.tick(&mut player, &held(None, true), &events, &world),
@@ -2754,7 +2763,8 @@ mod tests {
 
     #[test]
     fn action_key_passes_over_floor_events_in_front() {
-        // A graphic-less event on an open tile is "on the floor": only standing on it reaches it. The same event on
+        // A graphic-less event on an open tile is "on the floor":
+        // only standing on it reaches it. The same event on
         // a wall is reached from in front.
         let (map, tileset) = floor();
         let world = MapCollision::new(&map, &tileset);
@@ -2780,7 +2790,7 @@ mod tests {
     #[test]
     fn action_key_reaches_past_counters_but_not_walls() {
         // A shop counter at (4, 3) and a plain wall at (6, 3), each with a
-        // clerk behind it (→).
+        // clerk behind it.
         const COUNTER: u32 = 2;
         let mut tiles = vec![0; 81];
         tiles[3 * 9 + 4] = COUNTER;
@@ -2901,7 +2911,7 @@ mod tests {
     #[test]
     fn event_touch_starts_when_an_npc_walks_into_the_player() {
         // The NPC steps down twice; the second step runs into the player,
-        // which marks it (→).
+        // which marks it.
         let (map, tileset) = floor();
         let world = MapCollision::new(&map, &tileset);
         let npc = test_event(0, 2, 1, TRIGGER_EVENT_TOUCH, vec![message("Gotcha!")]);
@@ -2940,8 +2950,8 @@ mod tests {
         assert_eq!(runner.tick(&mut player, &up, &events, &world), None);
         assert_eq!(runner.tick(&mut player, &up, &events, &world), shown("Oof"));
 
-        // A floor event: the hero standing on it marks it every frame
-        // (({4})`), so it starts again each time it ends.
+        // A floor event: the hero standing on it marks it every frame,
+        // so it starts again each time it ends.
         let events = [test_event(0, 4, 3, TRIGGER_EVENT_TOUCH, Vec::new())];
         let mut runner = EventRunner::new();
         let mut player = Player::new(4, 4);
@@ -3714,7 +3724,8 @@ mod tests {
             (4, 4),
             "movement stays locked"
         );
-        // The choice window takes the press after the hero's input; the picked case runs on the next tick.
+        // The choice window takes the press after the hero's input;
+        // the picked case runs on the next tick.
         let pressed = runner.tick(&mut player, &held(None, true), &events, &world);
         assert_eq!(pressed, None);
         assert_eq!(runner.interpreter.choices(), None);
@@ -3724,7 +3735,8 @@ mod tests {
 
     #[test]
     fn held_choice_cursors_repeat_by_the_key_repeat_and_the_frame_step() {
-        // The cursor reads the 4-dir code with key repeat: the press, then system variable 15's wait (16),
+        // The cursor reads the 4-dir code with key repeat:
+        // the press, then system variable 15's wait (16),
         // then every 16's (5), both divided by the frame step; each move
         // plays system variable 18's sound.
         let (map, tileset) = floor();
@@ -3782,7 +3794,7 @@ mod tests {
     fn a_message_before_choices_shows_with_them_and_they_wait_for_the_typewriter() {
         // a 101 whose next command is a 102 sets that one up at
         // once, so both windows are open together; the choice window reads
-        // no keys until the message is all shown (
+        // no keys until the message is all shown.
         let (map, tileset) = floor();
         let world = MapCollision::new(&map, &tileset);
         let events = [visible(test_event(
@@ -3906,8 +3918,7 @@ mod tests {
         // sets its self variable 0, which hides the page. Event 2 is also
         // autorun but its page needs V[9] == 1: the first shown by map order
         // wins, and map events go before autorun common events. Each end
-        // starts the next in the same tick, pages brought up to date first
-        // (→ →).
+        // starts the next in the same tick, pages brought up to date first.
         let (map, tileset) = floor();
         let world = MapCollision::new(&map, &tileset);
         let mut counter = test_event(
@@ -3961,7 +3972,8 @@ mod tests {
     #[test]
     fn autorun_pages_that_end_at_once_stop_at_the_frame_limit() {
         // An empty autorun page ends and restarts at once, as long as it is
-        // shown; Game.exe gives up on the frame at 5,000,000 commands. Each run counts one command, its list end.
+        // shown; Game.exe gives up on the frame at 5,000,000 commands.
+        // Each run counts one command, its list end.
         let (map, tileset) = floor();
         let world = MapCollision::new(&map, &tileset);
         let events = [test_event(0, 1, 1, TRIGGER_AUTORUN, Vec::new())];

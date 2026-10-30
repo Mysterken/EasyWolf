@@ -5,7 +5,8 @@
 //! placed on tile `(x, y)` stands at `(2x, 2y)`, half a tile up or left
 //! with the page options "Half-Tile Up" / "Half-Tile Left".
 //! A step moves units: 1, or 2 when Game.dat settings byte 8
-//! ("Default Character Movement Unit") is 1, "1 Tile". By default the engine moves whole tiles ([`StepUnit::Whole`],
+//! ("Default Character Movement Unit") is 1, "1 Tile".
+//! By default the engine moves whole tiles ([`StepUnit::Whole`],
 //! [`STEP_UNITS`] = 2), as Game.exe does with that setting; a host may run
 //! the game's own unit instead ([`StepUnit::from_settings_byte`]),
 //! and then [`StepUnit::Half`] steps move one unit, the faced position is
@@ -17,11 +18,13 @@
 //! [`WolfEventPage::contact_height`]), counted in the same half-tile units,
 //! so a width of 2 reaches one tile to either side.
 //!
-//! "1x1 Hitbox": for map events the page option `0x20`, for the hero Game.dat settings byte 9 == 1 ("Default
+//! "1x1 Hitbox": for map events the page option `0x20`,
+//! for the hero Game.dat settings byte 9 == 1 ("Default
 //! Hitbox"). It stretches the vertical tests by one unit.
 //!
 //! Not modelled: the pixel offsets the checks add
-//! for diagonal facings (no write in the event code; only ), and the extra passes over looping maps.
+//! for diagonal facings (no write in the event code), and the extra
+//! passes over looping maps.
 
 use wolf_parsers::map::{WolfEventPage, page_options};
 
@@ -171,7 +174,7 @@ impl EventBody {
             && self.reach_y(hero.y.saturating_sub(i32::from(hero_full_hitbox)), hero.y)
     }
 
-    ///'s first loop, the faced position `faced`: `|x − faced x|
+    /// The action-key check's first loop, the faced position `faced`: `|x − faced x|
     /// ≤ width + 1`, `faced y − height − (hero hitbox when facing left or
     /// right) ≤ y ≤ faced y + height + hitbox`.
     pub fn holds_faced(&self, faced: HalfPoint, hero_full_hitbox: bool, sideways: bool) -> bool {
@@ -181,7 +184,7 @@ impl EventBody {
         self.reach_x(faced.x, 1) && self.reach_y(low, faced.y)
     }
 
-    ///'s second loop, past a counter at `point`: as
+    /// The action-key check's second loop, past a counter at `point`: as
     /// [`Self::holds_faced`] without the hero's hitbox.
     pub fn holds_past_counter(&self, point: HalfPoint) -> bool {
         self.reach_x(point.x, 1) && self.reach_y(point.y, point.y)
@@ -216,7 +219,7 @@ impl EventBody {
     }
 }
 
-/// The position checks in front of the hero at `hero`: one step
+/// The position the action-key check tests in front of the hero at `hero`: one step
 /// of `unit` toward `facing`, except that a hero with a 1x1 hitbox facing
 /// up (7, 8, 9) always looks 2 units up. Not modelled: the
 /// pixel offsets it adds for left / up facings.

@@ -4,7 +4,7 @@
 //! an open step in front, puts a fresh game's hero there with command 130 as an event would, saves
 //! the slot with command 220 (the native writer) and writes the slot as a checkpoint folder of
 //! `.targets/<game>/save_goldens/`, the catalog `golden_compare --save-goldens` replays and
-//! `tools/golden_capture.py capture-saves` captures natively.
+//! the native capture records on Windows.
 //!
 //! ```text
 //! generate_save_goldens TARGET [--data DIR] [--out-dir DIR] [--types static,talk,step]

@@ -1,7 +1,7 @@
 // crates/wolf-web/src/speech.rs
-//! Command 122's `<<MS_VOICE_PLAY` (Evidence) through the Web
+//! Command 122's `<<MS_VOICE_PLAY` through the Web
 //! Speech API: Game.exe renders the text with SAPI and plays it as a
-//! sound, one at a time (stops the voice still speaking); the
+//! sound, one at a time (stopping the voice still speaking); the
 //! browser's `speechSynthesis` is cancelled the same way before each
 //! utterance. Speech starts without waiting for its end, as in Game.exe.
 //!
@@ -13,7 +13,7 @@
 
 use wolf_core::SpeechRequest;
 
-/// SAPI's volume (clamps it to 0..=100; 100 when
+/// SAPI's volume (clamped to 0..=100; 100 when
 /// missing) as the utterance's 0.0..=1.0. Game.exe boosts a volume over
 /// 100 in software; the browser cannot play louder than 1.0.
 pub fn speech_volume(volume: Option<i32>) -> f32 {
