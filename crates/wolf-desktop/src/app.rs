@@ -384,7 +384,15 @@ impl ApplicationHandler for DesktopApp {
                         self.pointer.touch_start(touch.id, at);
                     }
                     TouchPhase::Moved => self.pointer.touch_move(touch.id, at),
-                    TouchPhase::Ended | TouchPhase::Cancelled => self.pointer.touch_end(touch.id),
+                    TouchPhase::Ended => {
+                        self.pointer.touch_end(touch.id);
+                        // The tap assist is off on the desktop unless a
+                        // touch screen's player turns it on.
+                        if let Some(tap) = self.pointer.take_tap() {
+                            self.host.assist_tap(tap);
+                        }
+                    }
+                    TouchPhase::Cancelled => self.pointer.touch_cancel(touch.id),
                 }
             }
             // Releases are not delivered while unfocused; never leave keys stuck.

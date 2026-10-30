@@ -398,6 +398,8 @@ impl WebGame {
         let web_audio = WebAudio::new(files);
         host.set_audio(Box::new(web_audio.clone()));
         host.interactive_text_input = true;
+        // Only a finger makes a tap, so a mouse never reaches the assist.
+        host.tap_assist = true;
         host.use_high_res_ui();
         // A new run rolls new numbers; Date.now() is whole milliseconds.
         #[allow(clippy::cast_possible_truncation)]
@@ -823,7 +825,15 @@ impl Runner {
             match event.type_().as_str() {
                 "pointerdown" => self.keys.touch_start(id, at),
                 "pointermove" => self.keys.touch_move(id, at),
-                _ => self.keys.touch_end(id),
+                "pointercancel" => self.keys.touch_cancel(id),
+                _ => {
+                    self.keys.touch_end(id);
+                    // A tap on a message or a choice, or two fingers, for a
+                    // game whose windows ignore the mouse.
+                    if let Some(tap) = self.keys.take_tap() {
+                        self.host.assist_tap(tap);
+                    }
+                }
             }
         } else if let Some(point) = screen_point(client, rect, screen) {
             self.keys.set_pointer(point, event.buttons());

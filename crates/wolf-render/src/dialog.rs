@@ -743,6 +743,31 @@ pub fn wrap_text(text: &str, columns: usize) -> Vec<String> {
         .collect()
 }
 
+/// The box of the message window [`render_message`] draws `text` in on a
+/// `screen` of this size, as `(left, top, width, height)` in that screen's
+/// pixels: the area a tap on the message belongs to. `None` when the screen
+/// cannot fit the text.
+pub fn message_window_rect(
+    screen: (u32, u32),
+    text: &ExpandedText,
+    origin: MessageOrigin,
+    style: WindowStyle<'_>,
+) -> Option<(i32, i32, u32, u32)> {
+    let layout = DialogLayout::anchored(
+        style.fonts,
+        screen,
+        text,
+        |image| image_size(style.images, image),
+        (style.scale, origin),
+    )?;
+    Some((
+        to_i32(layout.x),
+        to_i32(layout.y),
+        layout.width,
+        layout.height,
+    ))
+}
+
 /// Draws the message window for `text` over `dest`, and the continue icon
 /// when `waiting` (the message waits for the confirm key): the skin's
 /// `Text_Pause` frame where Game.exe puts it ([`continue_icon_position`]),
@@ -2247,6 +2272,52 @@ mod tests {
         for row in 0..2 {
             assert_hit_matches_cursor_box(&layout, &hit, settings, row);
         }
+    }
+
+    #[test]
+    fn the_message_window_rect_holds_everything_the_message_draws() {
+        let images = no_images();
+        let message = text("A line of the message,\nand a second one.");
+        for scale in [1, 2] {
+            let style = WindowStyle {
+                scale,
+                ..plain_style(&images)
+            };
+            let screen = (320 * scale, 240 * scale);
+            let (left, top, width, height) =
+                message_window_rect(screen, &message, MessageOrigin::default(), style).unwrap();
+            assert!(width > 0 && height > 0);
+            let blank = FrameBuffer::new(screen.0, screen.1);
+            let mut fb = blank.clone();
+            render_message(
+                &mut fb,
+                &message,
+                (None, MessageOrigin::default()),
+                None,
+                style,
+            );
+            let mut painted = 0;
+            for y in 0..screen.1 {
+                for x in 0..screen.0 {
+                    if fb.get_pixel(x, y) != blank.get_pixel(x, y) {
+                        painted += 1;
+                        let (x, y) = (to_i32(x), to_i32(y));
+                        assert!(
+                            (left..left + to_i32(width)).contains(&x)
+                                && (top..top + to_i32(height)).contains(&y),
+                            "({x}, {y}) is outside {left},{top} {width}x{height} at {scale}x"
+                        );
+                    }
+                }
+            }
+            assert!(painted > 0, "the message draws something");
+        }
+        // Moving the text moves the box.
+        let style = plain_style(&images);
+        let at = |x, y| {
+            message_window_rect((320, 240), &message, MessageOrigin { x, y }, style).unwrap()
+        };
+        assert!(at(0, 0).1 < at(-1, -1).1);
     }
 
     #[test]

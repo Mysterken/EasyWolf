@@ -9,7 +9,6 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
-use wolf_core::ChoiceHitLayout;
 use wolf_core::actor::{ROUTE_SKIP, route};
 use wolf_core::event::UNKNOWN_MAP_ID;
 use wolf_core::follower::FOLLOWER_COUNT;
@@ -17,10 +16,10 @@ use wolf_core::interpreter::TRANSFER_TARGET_HERO;
 use wolf_core::map_edit::TileGrid;
 use wolf_core::picture::{Metrics, PictureMetrics, PictureSource};
 use wolf_core::system_info::{
-    FontMode, SYSTEM_BASE_FONT_SIZE, SYSTEM_CHOICE_MARGIN_X, SYSTEM_CHOICE_MARGIN_Y,
-    SYSTEM_CHOICE_SEPARATION, SYSTEM_CHOICE_WINDOW_X, SYSTEM_CHOICE_WINDOW_Y,
-    SYSTEM_CONTINUE_ICON_X, SYSTEM_CONTINUE_ICON_Y, SYSTEM_LINE_SPACING, SYSTEM_MESSAGE_WINDOW_X,
-    SYSTEM_MESSAGE_WINDOW_Y, SYSTEM_SHOW_CHOICE_WINDOW, SYSTEM_TILE_SIZE,
+    FontMode, SYSTEM_ALLOW_MOUSE_ON_WINDOWS, SYSTEM_BASE_FONT_SIZE, SYSTEM_CHOICE_MARGIN_X,
+    SYSTEM_CHOICE_MARGIN_Y, SYSTEM_CHOICE_SEPARATION, SYSTEM_CHOICE_WINDOW_X,
+    SYSTEM_CHOICE_WINDOW_Y, SYSTEM_CONTINUE_ICON_X, SYSTEM_CONTINUE_ICON_Y, SYSTEM_LINE_SPACING,
+    SYSTEM_MESSAGE_WINDOW_X, SYSTEM_MESSAGE_WINDOW_Y, SYSTEM_SHOW_CHOICE_WINDOW, SYSTEM_TILE_SIZE,
 };
 use wolf_core::{
     AudioEngine, AudioMixer, AudioRequest, BgmChange, Direction, EventRunner, ExpandedText,
@@ -28,6 +27,7 @@ use wolf_core::{
     NullAudio, Player, SYSTEM_WINDOW_ACTIVE, SaveFiles, Saves, ScreenCapture, StepUnit, StringHost,
     StringServices, SystemInfo, TextInputAnswer, TextSpan, UnsupportedCommand, map_panorama,
 };
+use wolf_core::{ChoiceHitLayout, ChoiceHitSettings};
 use wolf_parsers::{MovementRoute, RouteCommand, WolfMap, WolfTileSet};
 use wolf_render::{
     AudioStatus, Camera2D, ChoiceFade, ChoiceLayout, ChoiceLook, ChoicePlacement, Color,
@@ -36,7 +36,8 @@ use wolf_render::{
     PictureLayer, PictureOrder, PictureSlot, RenderEntity, Scene, SceneInsets, Shadow,
     StreamProgress, TapRing, Texture, TileMapView, WindowSkin, WindowStyle, apply_map_zoom,
     apply_rule_transition, apply_screen_flash, apply_screen_tone, apply_transition, event_entities,
-    render_choices, render_message, render_scene, render_scene_with, render_text_entry,
+    message_window_rect, render_choices, render_message, render_scene, render_scene_with,
+    render_text_entry,
 };
 
 use crate::assets::{
@@ -45,6 +46,7 @@ use crate::assets::{
 };
 use crate::files::{GameFiles, data_path};
 use crate::fonts::{FontFace, FontLibrary, assign_fonts, game_font_library, primary_face};
+use crate::pointer::Tap;
 use crate::text_entry::{EntryKey, TextEntry};
 
 /// Simulation ticks each autotile animation frame is shown for.
@@ -452,6 +454,15 @@ pub struct EngineHost {
     pub tap_ring: Option<TapRing>,
     /// The left button was down on the previous tick, to find a new press.
     mouse_was_down: bool,
+    /// Tap assist, a host option and not Game.exe's behaviour: a tap
+    /// ([`Self::assist_tap`]) on a message or a choice row is a Confirm
+    /// press, a two-finger tap a Cancel press, for a game whose windows
+    /// ignore the mouse (variable 73 at 0). Off here; the touch front ends
+    /// turn it on.
+    pub tap_assist: bool,
+    /// Presses the assist made, which the next tick reads as Confirm and
+    /// Cancel: `(confirm, cancel)`.
+    assist_pulse: (bool, bool),
 }
 
 /// How long the ticks of a frame rate reading are counted over.
@@ -563,6 +574,8 @@ impl EngineHost {
             tap_to_walk: true,
             is_tap_walking: false,
             tap_ring: None,
+            tap_assist: false,
+            assist_pulse: (false, false),
             mouse_was_down: false,
         };
         host.events.map_id = loaded.map_id.unwrap_or(UNKNOWN_MAP_ID);
@@ -637,11 +650,15 @@ impl EngineHost {
             self.panorama_accum.1 += spec.speed_y as f32 / PANORAMA_SPEED_UNITS;
         }
         // The input box takes the keys while it is open.
-        let input = if self.text_entry.is_some() {
+        let mut input = if self.text_entry.is_some() {
             InputSnapshot::default()
         } else {
             self.input
         };
+        // The presses the tap assist made, once.
+        let (confirm, cancel) = std::mem::take(&mut self.assist_pulse);
+        input.action |= confirm;
+        input.cancel |= cancel;
         self.update_tap_to_walk(&input);
         self.events.world.choice_hit = self.choice_hit_layout();
         let world = MapCollision::new(&self.map, &self.tileset);
@@ -1415,17 +1432,104 @@ impl EngineHost {
         }
     }
 
+    /// How many times larger than the logical screen the windows are laid
+    /// out and drawn: retro text is laid out on the logical frame, the rest
+    /// at the enlargement.
+    fn window_scale(&self) -> u32 {
+        if self.ui_scale > 1 && self.fonts.borrow().font_mode() == FontMode::Retro {
+            1
+        } else {
+            self.ui_scale
+        }
+    }
+
+    /// The message window's box on the logical screen, `(left, top, width,
+    /// height)`; `None` without a message.
+    pub fn message_window_box(&self) -> Option<(i32, i32, i32, i32)> {
+        let message = self.events.shown_message()?;
+        let scale = self.window_scale();
+        let base_size = u32::try_from(self.system_var(SYSTEM_BASE_FONT_SIZE)).unwrap_or(0);
+        let mut fonts = self.fonts.borrow_mut();
+        fonts.set_base_size(base_size);
+        let style = WindowStyle {
+            skin: &self.window_skin,
+            images: &self.inline_images,
+            fonts: &fonts,
+            scale,
+        };
+        let screen = (
+            self.framebuffer.width.saturating_mul(scale),
+            self.framebuffer.height.saturating_mul(scale),
+        );
+        let (left, top, width, height) =
+            message_window_rect(screen, &message.lines, self.message_origin(), style)?;
+        let scale = i32::try_from(scale.max(1)).unwrap_or(1);
+        let size = |pixels: u32| i32::try_from(pixels).unwrap_or(i32::MAX) / scale;
+        Some((left / scale, top / scale, size(width), size(height)))
+    }
+
+    /// Reads a tap of the touch screen as a press, for a game whose windows
+    /// ignore the mouse. True when it pressed something (at the next tick).
+    ///
+    /// With [`Self::tap_assist`] on, and only while variable 73 is 0 (the
+    /// windows read the mouse themselves otherwise):
+    /// - a tap inside the shown message is a Confirm press;
+    /// - a tap on a shown choice row puts the cursor on it and presses
+    ///   Confirm; a tap elsewhere on a choice window does nothing, except on
+    ///   the message above it while a `\!` holds the text, which presses
+    ///   Confirm;
+    /// - a two-finger tap is a Cancel press.
+    ///
+    /// Any other tap is the mouse's alone.
+    pub fn assist_tap(&mut self, tap: Tap) -> bool {
+        if !self.tap_assist
+            || self.text_entry.is_some()
+            || self.system_var(SYSTEM_ALLOW_MOUSE_ON_WINDOWS) == 1
+        {
+            return false;
+        }
+        match tap {
+            Tap::Two => self.assist_pulse.1 = true,
+            Tap::One(at) => {
+                if self.events.interpreter.choices().is_some() {
+                    let settings = ChoiceHitSettings::of(&self.events.world.variables);
+                    let row = self
+                        .choice_hit_layout()
+                        .and_then(|layout| layout.option_at(at, settings));
+                    let holding = self
+                        .events
+                        .shown_message()
+                        .is_some_and(wolf_core::message::ShownMessage::awaits_confirm);
+                    if let Some(option) = row {
+                        // The window reads no press while the message holds.
+                        if holding || !self.events.interpreter.set_choice_cursor(option) {
+                            return false;
+                        }
+                    } else if !(holding && self.on_message(at)) {
+                        return false;
+                    }
+                } else if !self.on_message(at) {
+                    return false;
+                }
+                self.assist_pulse.0 = true;
+            }
+        }
+        true
+    }
+
+    /// `at` is inside the message window shown.
+    fn on_message(&self, at: (i32, i32)) -> bool {
+        self.message_window_box()
+            .is_some_and(|(left, top, width, height)| {
+                (left..left + width).contains(&at.0) && (top..top + height).contains(&at.1)
+            })
+    }
+
     /// The open choice window's rows as the mouse hits them, laid out as
     /// [`Self::render_windows`] draws them; `None` without a prompt.
     fn choice_hit_layout(&self) -> Option<ChoiceHitLayout> {
         let prompt = self.events.interpreter.choices()?;
-        // Retro text is laid out on the logical frame, the rest at the
-        // enlargement.
-        let scale = if self.ui_scale > 1 && self.fonts.borrow().font_mode() == FontMode::Retro {
-            1
-        } else {
-            self.ui_scale
-        };
+        let scale = self.window_scale();
         let base_size = u32::try_from(self.system_var(SYSTEM_BASE_FONT_SIZE)).unwrap_or(0);
         let mut fonts = self.fonts.borrow_mut();
         fonts.set_base_size(base_size);
@@ -3282,6 +3386,193 @@ mod tests {
         host.input = mouse_at(row_center(&host, 1), true);
         host.step();
         assert_eq!(host.events.interpreter.choices().map(|p| p.cursor), Some(0));
+    }
+
+    /// `mouse_choices` for a game that leaves variable 73 at 0, the tap
+    /// assist on, with a prompt that has a cancel case (`header` 0x32).
+    fn assisted_choices(header: i32) -> EngineHost {
+        let mut host = EngineHost::new(AssetLoader::load_from(None));
+        let choices = EventCommand {
+            command_type: 102,
+            int_args: vec![header],
+            branch_depth: 0,
+            str_args: vec![
+                WolfString::new("Full recovery"),
+                WolfString::new("Do nothing"),
+            ],
+            route: None,
+        };
+        let end = EventCommand {
+            command_type: 499,
+            int_args: Vec::new(),
+            branch_depth: 0,
+            str_args: Vec::new(),
+            route: None,
+        };
+        let scope = wolf_core::EventScope {
+            map_id: 1,
+            event_id: wolf_core::NO_MAP_EVENT,
+        };
+        host.events.interpreter.start(scope, &[choices, end]);
+        host.tap_assist = true;
+        host.step();
+        assert!(host.events.interpreter.choices().is_some());
+        host
+    }
+
+    fn cursor(host: &EngineHost) -> Option<usize> {
+        host.events
+            .interpreter
+            .choices()
+            .map(|prompt| prompt.cursor)
+    }
+
+    /// A message open and typed out, the tap assist on.
+    fn assisted_message() -> EngineHost {
+        let mut host = EngineHost::new(AssetLoader::load_from(None));
+        let message = EventCommand {
+            command_type: 101,
+            int_args: Vec::new(),
+            branch_depth: 0,
+            str_args: vec![WolfString::new("Welcome, traveller!")],
+            route: None,
+        };
+        let scope = wolf_core::EventScope {
+            map_id: 1,
+            event_id: wolf_core::NO_MAP_EVENT,
+        };
+        host.events.interpreter.start(scope, &[message]);
+        host.tap_assist = true;
+        for _ in 0..100 {
+            host.step();
+        }
+        assert!(host.events.shown_message().is_some_and(|m| m.is_complete()));
+        host
+    }
+
+    fn middle_of_the_message(host: &EngineHost) -> (i32, i32) {
+        let (left, top, width, height) = host.message_window_box().expect("a message is shown");
+        (left + width / 2, top + height / 2)
+    }
+
+    #[test]
+    fn a_tap_on_a_choice_row_moves_the_cursor_there_and_confirms() {
+        let mut host = assisted_choices(0x32);
+        let row = row_center(&host, 1);
+        assert!(host.assist_tap(Tap::One(row)));
+        assert_eq!(cursor(&host), Some(1), "the cursor is on the tapped row");
+        host.step();
+        assert_eq!(host.events.interpreter.choices(), None, "answered");
+    }
+
+    #[test]
+    fn a_tap_outside_the_choice_window_does_nothing() {
+        let mut host = assisted_choices(0x32);
+        assert!(!host.assist_tap(Tap::One((3, 3))));
+        host.step();
+        assert_eq!(cursor(&host), Some(0));
+    }
+
+    #[test]
+    fn a_tap_inside_the_message_confirms_and_outside_does_not() {
+        let mut host = assisted_message();
+        assert!(!host.assist_tap(Tap::One((0, 0))));
+        host.step();
+        assert!(host.events.shown_message().is_some(), "still open");
+        assert!(host.assist_tap(Tap::One(middle_of_the_message(&host))));
+        host.step();
+        assert_eq!(host.events.shown_message(), None, "closed by the press");
+    }
+
+    #[test]
+    fn a_two_finger_tap_is_one_cancel_press() {
+        let mut host = assisted_choices(0x32);
+        assert!(host.assist_tap(Tap::Two));
+        host.step();
+        assert_eq!(host.events.interpreter.choices(), None, "the cancel case");
+        // One press: the next tick has none.
+        let mut host = assisted_message();
+        assert!(host.assist_tap(Tap::Two));
+        host.step();
+        assert_eq!(host.events.shown_message(), None);
+    }
+
+    #[test]
+    fn a_tap_is_nothing_while_variable_73_lets_the_windows_read_the_mouse() {
+        let mut host = assisted_choices(0x32);
+        host.events
+            .world
+            .variables
+            .system
+            .insert(wolf_core::system_info::SYSTEM_ALLOW_MOUSE_ON_WINDOWS, 1);
+        assert!(!host.assist_tap(Tap::One(row_center(&host, 1))));
+        assert!(!host.assist_tap(Tap::Two));
+        host.step();
+        assert_eq!(cursor(&host), Some(0));
+        let mut host = assisted_message();
+        host.events
+            .world
+            .variables
+            .system
+            .insert(wolf_core::system_info::SYSTEM_ALLOW_MOUSE_ON_WINDOWS, 1);
+        assert!(!host.assist_tap(Tap::One(middle_of_the_message(&host))));
+        host.step();
+        assert!(host.events.shown_message().is_some());
+    }
+
+    #[test]
+    fn a_tap_is_nothing_with_the_assist_off() {
+        let mut host = assisted_choices(0x32);
+        host.tap_assist = false;
+        assert!(!host.assist_tap(Tap::One(row_center(&host, 1))));
+        assert!(!host.assist_tap(Tap::Two));
+        host.step();
+        assert_eq!(cursor(&host), Some(0));
+        let mut host = assisted_message();
+        host.tap_assist = false;
+        assert!(!host.assist_tap(Tap::One(middle_of_the_message(&host))));
+        host.step();
+        assert!(host.events.shown_message().is_some());
+    }
+
+    #[test]
+    fn a_tap_on_the_message_above_choices_only_releases_a_hold() {
+        // "\!" holds the text; the choices wait for it.
+        let mut host = EngineHost::new(AssetLoader::load_from(None));
+        let message = EventCommand {
+            command_type: 101,
+            int_args: Vec::new(),
+            branch_depth: 0,
+            str_args: vec![WolfString::new("Pick\\!one of the two below, please")],
+            route: None,
+        };
+        let choices = EventCommand {
+            command_type: 102,
+            int_args: vec![0x12],
+            branch_depth: 0,
+            str_args: vec![WolfString::new("One"), WolfString::new("Two")],
+            route: None,
+        };
+        let scope = wolf_core::EventScope {
+            map_id: 1,
+            event_id: wolf_core::NO_MAP_EVENT,
+        };
+        host.events.interpreter.start(scope, &[message, choices]);
+        host.tap_assist = true;
+        for _ in 0..60 {
+            host.step();
+        }
+        let holding = |host: &EngineHost| {
+            host.events
+                .shown_message()
+                .is_some_and(wolf_core::message::ShownMessage::awaits_confirm)
+        };
+        assert!(holding(&host));
+        // A row is not tappable while the message holds the window.
+        assert!(host.assist_tap(Tap::One(middle_of_the_message(&host))));
+        host.step();
+        assert!(!holding(&host), "released");
+        assert!(host.events.interpreter.choices().is_some(), "not answered");
     }
 
     #[test]

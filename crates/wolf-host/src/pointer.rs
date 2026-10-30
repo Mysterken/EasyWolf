@@ -131,6 +131,23 @@ impl Pointer {
 /// to mouse conversion does the same; its threshold is not confirmed).
 pub const LONG_PRESS: Duration = Duration::from_millis(500);
 
+/// How far, in game pixels, a finger may wander and still be a tap. A host
+/// default.
+pub const TAP_SLOP: i32 = 16;
+
+/// Fingers a gesture tracks; more than that is no tap.
+const GESTURE_FINGERS: usize = 3;
+
+/// A touch that was lifted soon and stayed put, which a host may read as a
+/// press of its own ([`PointerInput::take_tap`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tap {
+    /// One finger, lifted at this pixel of the game's screen.
+    One((i32, i32)),
+    /// Two fingers on the game together.
+    Two,
+}
+
 /// A mouse and fingers driving one [`Pointer`].
 ///
 /// A button or finger counts only if it went down on the drawn game
@@ -160,6 +177,18 @@ pub struct PointerInput {
     /// The finger has been down for [`LONG_PRESS`]: its button is the right
     /// one.
     long_pressed: bool,
+    /// Every finger on the game and where it landed, for [`Tap`].
+    fingers: [Option<(u64, (i32, i32))>; GESTURE_FINGERS],
+    /// The most fingers down together in this gesture.
+    peak: usize,
+    /// How long since the gesture's first finger landed.
+    gesture_time: Duration,
+    /// A finger of the gesture wandered past [`TAP_SLOP`].
+    drifted: bool,
+    /// The gesture ended without a tap: a finger was cancelled.
+    cancelled: bool,
+    /// The last gesture was a tap and nobody has taken it.
+    tap: Option<Tap>,
 }
 
 impl PointerInput {
@@ -191,12 +220,13 @@ impl PointerInput {
 
     /// A finger landed at `at`. True if it now drives the pointer.
     pub fn touch_start(&mut self, id: u64, at: Option<MappedPoint>) -> bool {
-        if self.finger.is_some_and(|driver| driver != id) {
-            return false;
-        }
         let Some(at) = at.filter(|at| at.inside) else {
             return false;
         };
+        self.note_finger(id, at.position);
+        if self.finger.is_some_and(|driver| driver != id) {
+            return false;
+        }
         if self.finger != Some(id) {
             self.finger_down = Duration::ZERO;
             self.long_pressed = false;
@@ -210,6 +240,9 @@ impl PointerInput {
     /// `elapsed` time has passed (a frame's, or a tick's): a finger down for
     /// [`LONG_PRESS`] turns into the right button.
     pub fn advance(&mut self, elapsed: Duration) {
+        if self.fingers.iter().any(Option::is_some) {
+            self.gesture_time = self.gesture_time.saturating_add(elapsed);
+        }
         if self.finger.is_none() || self.long_pressed {
             return;
         }
@@ -222,6 +255,9 @@ impl PointerInput {
 
     /// A finger slid to `at`; only the one driving the pointer counts.
     pub fn touch_move(&mut self, id: u64, at: Option<MappedPoint>) {
+        if let Some(at) = at {
+            self.note_drift(id, at.position);
+        }
         if self.finger != Some(id) {
             return;
         }
@@ -233,10 +269,26 @@ impl PointerInput {
 
     /// A finger lifted, or the system took the touch away.
     pub fn touch_end(&mut self, id: u64) {
+        self.end_finger(id);
         if self.finger == Some(id) {
             self.release_finger();
             self.apply();
         }
+    }
+
+    /// The system took the touch away: it lets go as a lift does, but the
+    /// gesture it belonged to is no tap.
+    pub fn touch_cancel(&mut self, id: u64) {
+        self.cancelled = true;
+        self.touch_end(id);
+    }
+
+    /// The tap the last gesture made, once: one finger lifted soon and
+    /// still ([`Tap::One`]), or two that landed and lifted so
+    /// ([`Tap::Two`]). A mouse makes none; a gesture of three fingers is
+    /// the developer HUD's.
+    pub fn take_tap(&mut self) -> Option<Tap> {
+        self.tap.take()
     }
 
     /// The finger driving the pointer, if any.
@@ -249,8 +301,66 @@ impl PointerInput {
     pub fn release_all(&mut self) {
         self.buttons = 0;
         self.release_finger();
+        self.fingers = [None; GESTURE_FINGERS];
+        self.tap = None;
         self.apply();
         self.pointer.end_frame();
+    }
+
+    /// Notes a finger of the gesture landing at `position`.
+    fn note_finger(&mut self, id: u64, position: (i32, i32)) {
+        if self.fingers.iter().all(Option::is_none) {
+            self.peak = 0;
+            self.gesture_time = Duration::ZERO;
+            self.drifted = false;
+            self.cancelled = false;
+        }
+        if self.fingers.iter().flatten().any(|(known, _)| *known == id) {
+            return;
+        }
+        match self.fingers.iter_mut().find(|slot| slot.is_none()) {
+            Some(slot) => *slot = Some((id, position)),
+            // More fingers than a tap has.
+            None => self.peak = GESTURE_FINGERS + 1,
+        }
+        let down = self.fingers.iter().flatten().count();
+        self.peak = self.peak.max(down);
+    }
+
+    /// Notes a finger of the gesture at `position`: past [`TAP_SLOP`] from
+    /// where it landed, the gesture is a drag.
+    fn note_drift(&mut self, id: u64, position: (i32, i32)) {
+        let landed = self
+            .fingers
+            .iter()
+            .flatten()
+            .find(|(known, _)| *known == id);
+        if let Some((_, (x, y))) = landed
+            && ((position.0 - x).abs() > TAP_SLOP || (position.1 - y).abs() > TAP_SLOP)
+        {
+            self.drifted = true;
+        }
+    }
+
+    /// Notes a finger of the gesture lifting; the last one makes the tap.
+    fn end_finger(&mut self, id: u64) {
+        let Some(slot) = self
+            .fingers
+            .iter_mut()
+            .find(|slot| slot.is_some_and(|(known, _)| known == id))
+        else {
+            return;
+        };
+        *slot = None;
+        if self.fingers.iter().any(Option::is_some) {
+            return;
+        }
+        let still = !self.drifted && !self.cancelled && self.gesture_time < LONG_PRESS;
+        self.tap = match (still, self.peak) {
+            (true, 1) => Some(Tap::One(self.position)),
+            (true, 2) => Some(Tap::Two),
+            _ => None,
+        };
     }
 
     fn release_finger(&mut self) {
@@ -684,6 +794,100 @@ mod tests {
         input.touch_start(3, on_game(3, 3));
         input.advance(MS(99));
         assert!(!input.mouse().right, "the clock is the first finger's");
+    }
+
+    #[test]
+    fn a_finger_lifted_soon_and_still_is_one_tap_where_it_lifted() {
+        let mut input = PointerInput::new();
+        input.touch_start(1, on_game(40, 60));
+        input.advance(MS(120));
+        input.touch_move(1, on_game(44, 63));
+        input.touch_end(1);
+        assert_eq!(input.take_tap(), Some(Tap::One((44, 63))));
+        assert_eq!(input.take_tap(), None, "taken once");
+    }
+
+    #[test]
+    fn a_long_press_a_drag_a_cancel_or_a_letterbox_touch_is_no_tap() {
+        let mut input = PointerInput::new();
+        input.touch_start(1, on_game(40, 60));
+        input.advance(LONG_PRESS);
+        input.touch_end(1);
+        assert_eq!(input.take_tap(), None, "long press");
+
+        input.touch_start(1, on_game(40, 60));
+        input.touch_move(1, on_game(40 + TAP_SLOP + 1, 60));
+        input.touch_end(1);
+        assert_eq!(input.take_tap(), None, "dragged");
+
+        input.touch_start(1, on_game(40, 60));
+        input.touch_move(1, on_game(40 + TAP_SLOP, 60 - TAP_SLOP));
+        input.touch_end(1);
+        assert_eq!(
+            input.take_tap(),
+            Some(Tap::One((56, 44))),
+            "within the slop"
+        );
+
+        input.touch_start(1, on_game(40, 60));
+        input.touch_cancel(1);
+        assert_eq!(input.take_tap(), None, "taken over by the system");
+
+        input.touch_start(1, in_margin(0, 60));
+        input.touch_end(1);
+        assert_eq!(input.take_tap(), None, "in the letterbox");
+        input.release_all();
+        assert_eq!(input.take_tap(), None);
+    }
+
+    #[test]
+    fn two_fingers_down_together_and_lifted_soon_are_a_two_finger_tap() {
+        let mut input = PointerInput::new();
+        input.touch_start(1, on_game(40, 60));
+        input.advance(MS(30));
+        input.touch_start(2, on_game(200, 100));
+        input.advance(MS(60));
+        input.touch_end(1);
+        assert_eq!(input.take_tap(), None, "one is still down");
+        input.touch_end(2);
+        assert_eq!(input.take_tap(), Some(Tap::Two));
+        // Two fingers resting, dragging, or a third are no tap.
+        input.touch_start(1, on_game(40, 60));
+        input.touch_start(2, on_game(200, 100));
+        input.advance(LONG_PRESS);
+        input.touch_end(1);
+        input.touch_end(2);
+        assert_eq!(input.take_tap(), None, "resting");
+        input.touch_start(1, on_game(40, 60));
+        input.touch_start(2, on_game(200, 100));
+        input.touch_move(2, on_game(200, 100 + TAP_SLOP + 1));
+        input.touch_end(1);
+        input.touch_end(2);
+        assert_eq!(input.take_tap(), None, "dragged");
+        for id in 1..=3 {
+            input.touch_start(id, on_game(40 + 30 * i32::try_from(id).unwrap(), 60));
+        }
+        for id in 1..=3 {
+            input.touch_end(id);
+        }
+        assert_eq!(input.take_tap(), None, "three fingers are the HUD's");
+    }
+
+    #[test]
+    fn a_second_finger_does_not_take_the_pointer_from_the_first() {
+        let mut input = PointerInput::new();
+        input.touch_start(1, on_game(40, 60));
+        input.touch_start(2, on_game(200, 100));
+        assert_eq!((input.mouse().x, input.mouse().y), (40, 60));
+        assert_eq!(input.finger(), Some(1));
+    }
+
+    #[test]
+    fn the_mouse_makes_no_tap() {
+        let mut input = PointerInput::new();
+        input.button(POINTER_LEFT, true, on_game(5, 5));
+        input.button(POINTER_LEFT, false, on_game(5, 5));
+        assert_eq!(input.take_tap(), None);
     }
 
     #[test]

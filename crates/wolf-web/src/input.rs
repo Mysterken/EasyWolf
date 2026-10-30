@@ -44,7 +44,7 @@
 use std::time::Duration;
 
 use wolf_core::{InputSnapshot, MouseState};
-use wolf_host::{EntryKey, MappedPoint, Pointer, PointerInput, ViewRect};
+use wolf_host::{EntryKey, MappedPoint, Pointer, PointerInput, Tap, ViewRect};
 use wolf_render::HudKey;
 
 /// How far the left stick must lean (of 1.0) to hold a direction.
@@ -197,9 +197,19 @@ impl KeyMap {
         self.finger.touch_move(id, at);
     }
 
-    /// A finger lifted, or the browser took the touch away.
+    /// A finger lifted.
     pub fn touch_end(&mut self, id: u64) {
         self.finger.touch_end(id);
+    }
+
+    /// The browser took the touch away: a lift, but no tap.
+    pub fn touch_cancel(&mut self, id: u64) {
+        self.finger.touch_cancel(id);
+    }
+
+    /// The tap the last touch made, once ([`PointerInput::take_tap`]).
+    pub fn take_tap(&mut self) -> Option<Tap> {
+        self.finger.take_tap()
     }
 
     /// `elapsed` time has passed since the last call: a finger resting on

@@ -5,6 +5,11 @@
 //! update asks it which row a pointer position falls on. All of it is in
 //! pixels of the game's screen, the mouse's own unit.
 
+use crate::system_info::{
+    SYSTEM_CHOICE_MARGIN_X, SYSTEM_CHOICE_MARGIN_Y, SYSTEM_RESOLUTION_MULTIPLIER,
+};
+use crate::variables::VariableStore;
+
 /// Which of the two window layouts the rows were placed with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChoiceHitForm {
@@ -48,6 +53,19 @@ pub struct ChoiceHitSettings {
     pub margin: (i32, i32),
     /// System variable 119, "Screen Resolution Multiplier".
     pub multiplier: i32,
+}
+
+impl ChoiceHitSettings {
+    /// The settings the game's system variables give.
+    pub fn of(variables: &VariableStore) -> Self {
+        Self {
+            margin: (
+                variables.system_var(SYSTEM_CHOICE_MARGIN_X),
+                variables.system_var(SYSTEM_CHOICE_MARGIN_Y),
+            ),
+            multiplier: variables.system_var(SYSTEM_RESOLUTION_MULTIPLIER),
+        }
+    }
 }
 
 impl ChoiceHitLayout {
