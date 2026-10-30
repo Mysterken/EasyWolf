@@ -12,6 +12,7 @@
 pub mod app;
 pub mod audio;
 pub mod files;
+pub mod haptics;
 pub mod hud;
 pub mod input;
 pub mod launcher_scene;
@@ -112,6 +113,8 @@ mod entry {
         };
         let bars = app.clone();
         mobile.set_system_ui(move || crate::system_ui::apply(&bars));
+        let buzzer = app.clone();
+        mobile.set_haptics(move || crate::haptics::tick(&buzzer));
         let event_loop = EventLoop::builder().with_android_app(app).build()?;
         event_loop.run_app(&mut mobile)?;
         Ok(())

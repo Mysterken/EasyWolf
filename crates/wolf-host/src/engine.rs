@@ -46,11 +46,13 @@ use crate::assets::{
 };
 use crate::files::{GameFiles, data_path};
 use crate::fonts::{FontFace, FontLibrary, assign_fonts, game_font_library, primary_face};
-use crate::pointer::{Swipe, Tap};
+use crate::pointer::{PointerInput, Swipe, Tap};
 use crate::probe::{
-    ProbeBudget, ProbeLog, ProbeReplay, ProbeResult, probe_tap_path, waits_for_basic_keys,
+    Explored, Explorer, ProbeBudget, ProbeLog, ProbeReplay, ProbeResult, probe_tap_path,
+    waits_for_basic_keys,
 };
 use crate::text_entry::{EntryKey, TextEntry};
+use crate::touch_map::{DragMode, ScreenSignature, TouchMap};
 
 /// Simulation ticks each autotile animation frame is shown for.
 pub const TICKS_PER_AUTOTILE_FRAME: u32 = 16;
@@ -483,18 +485,43 @@ pub struct EngineHost {
     swipe_queue: VecDeque<Swipe>,
     /// A swipe press was made on the previous tick: this tick is the gap.
     swipe_gap: bool,
-    /// Probe taps, an `EASYWolf` host experiment and not Game.exe's
-    /// behaviour: on a script screen ([`Self::script_ui_active`]) a tap
-    /// finds, by trying key presses on a copy of the game
-    /// ([`crate::probe`]), the presses that bring the screen's cursor to the
-    /// tapped point, presses them and then Confirm. Off by default on every
-    /// front end and not persisted; with it off a tap is a plain Confirm.
+    /// Probe taps, an `EASYWolf` host option and not Game.exe's behaviour: on a
+    /// script screen ([`Self::script_ui_active`]) a tap finds, by trying key
+    /// presses on a copy of the game ([`crate::probe`]), where the screen's
+    /// cursor can be put:
+    /// - a tap inside the cursor's rectangle is one Confirm;
+    /// - a tap on another reachable item presses the keys that move the cursor
+    ///   there and nothing more (a second tap on it confirms);
+    /// - a tap where nothing can be resolved does nothing, and the reason is
+    ///   logged at debug level: no cursor found, an ambiguous cursor, outside
+    ///   every reachable rectangle, an unsupported screen. A player confirms
+    ///   there by swiping the cursor to the item and pressing the pad's Confirm
+    ///   button (a two-finger tap is Cancel);
+    /// - a drag moves the selection with the finger ([`Self::assist_drag`]).
+    ///
+    /// With it off a tap is a plain Confirm and a drag a stepped swipe (touch
+    /// navigation). Default off in the engine and on the desktop front end, on
+    /// in the Android and web front ends, which set it. Not persisted: the
+    /// player settings (P4) will make it a saved setting.
     pub probe_taps: bool,
     /// What the probes did, for the tests and the measurement example.
     probe_log: ProbeLog,
     /// The key presses of a probe found, while they are being pressed.
     probe_replay: Option<ProbeReplay>,
+    /// The map of the script screen last dragged on, being built or built.
+    touch_map: TouchMap,
+    /// How the finger dragging on a script screen is read.
+    drag: DragMode,
+    /// Where that finger is, in game pixels.
+    drag_at: Option<(i32, i32)>,
+    /// Haptic ticks made since the front end last asked ([`Self::take_haptics`]).
+    haptics: u32,
 }
+
+/// Probes of a drag's map one tick may run at most, and the time they may take once the host
+/// has a clock: a slow phone then does fewer, so the game does not hitch.
+const MAP_PROBES_PER_TICK: u32 = 3;
+const MAP_TICK_BUDGET_US: u64 = 4_000;
 
 /// How long the ticks of a frame rate reading are counted over.
 const PERF_WINDOW: Duration = Duration::from_millis(500);
@@ -633,6 +660,10 @@ impl EngineHost {
             probe_taps: false,
             probe_log: ProbeLog::default(),
             probe_replay: None,
+            touch_map: TouchMap::None,
+            drag: DragMode::Idle,
+            drag_at: None,
+            haptics: 0,
             mouse_was_down: false,
             event_was_running: false,
         };
@@ -779,6 +810,8 @@ impl EngineHost {
             _ => {}
         }
         self.advance_probe_replay(swipe.is_some());
+        self.advance_touch_map();
+        self.drive_drag_select();
         self.apply_map_chip_overwrites();
         self.apply_tileset_request();
         self.answer_text_input();
@@ -1653,14 +1686,25 @@ impl EngineHost {
         self.touch_navigation && self.text_entry.is_none() && waits_for_basic_keys(&self.events)
     }
 
-    /// A tap at `at` on a script screen: Confirm, after the presses a probe
-    /// found when [`Self::probe_taps`] is on. The probe runs here, in the
-    /// tick that sees the tap; whatever it cannot do (no path, a budget, a
-    /// screen it cannot read) leaves the plain Confirm.
+    /// A tap at `at` on a script screen. An `EASYWolf` host rule, not Game.exe's behaviour.
+    ///
+    /// With [`Self::probe_taps`] off it is Confirm. With it on:
+    /// - inside the cursor's rectangle: Confirm;
+    /// - on another reachable item: the key presses that bring the cursor there, no Confirm;
+    /// - anywhere the probe cannot resolve: nothing, with the reason logged at debug level.
+    ///
+    /// The cursor positions come from the map of the screen when a drag built it
+    /// ([`Self::assist_drag`]), else from a probe run here, in the tick that sees the tap.
     fn tap_script_screen(&mut self, at: (i32, i32)) {
-        let queued = !self.swipe_queue.is_empty() || self.swipe_gap;
-        if !self.probe_taps || queued || self.assist_pulse != (false, false) {
+        if !self.probe_taps {
             self.assist_pulse.0 = true;
+            return;
+        }
+        if !self.swipe_queue.is_empty() || self.swipe_gap || self.assist_pulse != (false, false) {
+            log::debug!("probe tap at {at:?}: presses are still pending; ignored");
+            return;
+        }
+        if self.tap_from_map(at) {
             return;
         }
         let watch = Stopwatch::start();
@@ -1676,17 +1720,63 @@ impl EngineHost {
         let spent_us = watch.elapsed_us();
         self.perf.probe_us = spent_us;
         match &result {
-            ProbeResult::Found { keys, cursor, .. } => {
-                self.probe_replay = ProbeReplay::start(keys, *cursor);
-                self.swipe_queue.extend(keys.first());
-            }
+            ProbeResult::Found {
+                keys,
+                cursor,
+                reader,
+                ..
+            } => self.start_path(keys, *cursor, reader.clone()),
             ProbeResult::AlreadyThere { .. } => self.assist_pulse.0 = true,
             ProbeResult::NotFound { reason, .. } => {
-                log::debug!("probe tap at {at:?}: {reason}; a plain Confirm");
-                self.assist_pulse.0 = true;
+                log::debug!("probe tap at {at:?}: {reason}; nothing done");
             }
         }
         self.probe_log.record(result, spent_us);
+    }
+
+    /// A tap resolved with the map of the screen, if one is ready. True when the tap is dealt
+    /// with: a Confirm, a path started, or nothing because no item holds it.
+    fn tap_from_map(&mut self, at: (i32, i32)) -> bool {
+        let Some(map) = self.touch_map.ready_for(&self.events) else {
+            return false;
+        };
+        let Some(here) = map
+            .reader()
+            .read(&self.events)
+            .and_then(|seat| map.index_of(seat.cursor))
+        else {
+            return false;
+        };
+        let Some(target) = map.node_at(at) else {
+            log::debug!("tap at {at:?}: outside every reachable item; nothing done");
+            return true;
+        };
+        if target == here {
+            self.assist_pulse.0 = true;
+            return true;
+        }
+        let Some(keys) = map.path(here, target) else {
+            log::debug!("tap at {at:?}: no key path to the item; nothing done");
+            return true;
+        };
+        let (cursor, reader) = (map.seat(target).cursor, map.reader().clone());
+        self.start_path(&keys, cursor, reader);
+        true
+    }
+
+    /// Presses `keys` on the real game, one at a time at the probe's pace, to leave the cursor
+    /// on `cursor`: one haptic tick, no Confirm.
+    fn start_path(
+        &mut self,
+        keys: &[Swipe],
+        cursor: crate::probe::ProbeCursor,
+        reader: crate::probe::CursorReader,
+    ) {
+        self.probe_replay = ProbeReplay::start(keys, cursor, reader);
+        if let Some(&first) = keys.first() {
+            self.swipe_queue.push_back(first);
+            self.haptics += 1;
+        }
     }
 
     /// What the probes did so far.
@@ -1699,51 +1789,46 @@ impl EngineHost {
         self.probe_replay.is_some()
     }
 
-    /// After a tick: presses the next key of a probe found once the screen has
-    /// settled from the last, and Confirm after the last. `pressed` is whether
-    /// a swipe press went into this tick. The pace is the probe's own (a press,
-    /// then the screen held still), so the real run follows the clone's.
+    /// How many haptic ticks happened since the last call: one per swipe press queued, per
+    /// selection a drag moved to another item, and per tap that moved the cursor. None for a
+    /// Confirm, a tap that did nothing, or a tap that is a walk. A front end with a vibrator
+    /// buzzes shortly for each; the others ignore the count.
+    ///
+    /// An `EASYWolf` host output, not Game.exe's behaviour.
+    pub fn take_haptics(&mut self) -> u32 {
+        std::mem::take(&mut self.haptics)
+    }
+
+    /// After a tick: presses the next key of a path once the screen has settled from the last.
+    /// `pressed` is whether a swipe press went into this tick. The pace is the probe's own (a
+    /// press, then the screen held still), so the real run follows the clone's.
     fn advance_probe_replay(&mut self, pressed: bool) {
         let Some(mut replay) = self.probe_replay.take() else {
             return;
         };
         if !self.events.is_busy() || self.events.interpreter.has_prompt() {
-            log::debug!("probe tap: the screen went away; no Confirm");
+            log::debug!("probe path: the screen went away");
             return;
         }
         match replay.after_tick(&self.events, pressed) {
             crate::probe::ReplayStep::Wait => {}
             crate::probe::ReplayStep::Press(key) => self.swipe_queue.push_back(key),
-            crate::probe::ReplayStep::Confirm => {
-                let at = self
-                    .events
-                    .world
-                    .pictures
-                    .get(replay.cursor().picture)
-                    .map(|picture| {
-                        let look = picture.target();
-                        (look.x, look.y)
-                    });
-                if at != Some(replay.cursor().at) {
-                    log::debug!(
-                        "probe tap: the cursor is at {at:?}, not {:?}; a plain Confirm",
-                        replay.cursor().at
-                    );
+            crate::probe::ReplayStep::Done => {
+                let landed = replay.landed(&self.events);
+                if !landed {
+                    log::debug!("probe path: the cursor is not at {:?}", replay.cursor().at);
                 }
-                self.probe_log.note_replay(at == Some(replay.cursor().at));
-                self.assist_pulse.0 = true;
+                self.probe_log.note_replay(landed);
                 return;
             }
         }
         self.probe_replay = Some(replay);
     }
 
-    /// Reads a drag of the touch screen ([`crate::PointerInput::take_swipes`])
-    /// as direction presses, for a script screen waiting for the basic keys.
-    /// True when they were queued; outside such a screen they are dropped, so
-    /// a drag on the map does nothing new. Each press is one tick of the
-    /// direction, which goes through the same input as the pad buttons, so
-    /// the game's own key rules apply.
+    /// Reads a drag of the touch screen as direction presses, for a script screen waiting for
+    /// the basic keys. True when presses were queued; outside such a screen the drag is dropped,
+    /// so a drag on the map does nothing new. Each press is one tick of the direction, which
+    /// goes through the same input as the pad buttons, so the game's own key rules apply.
     ///
     /// An `EASYWolf` host option, not Game.exe's behaviour.
     pub fn assist_swipes(&mut self, swipes: &[Swipe]) -> bool {
@@ -1751,7 +1836,204 @@ impl EngineHost {
             return false;
         }
         self.swipe_queue.extend(swipes);
+        self.haptics += u32::try_from(swipes.len()).unwrap_or(u32::MAX);
         true
+    }
+
+    /// Reads the finger dragging on the game, after every move and every lift; true when it
+    /// pressed or started something. An `EASYWolf` host option, not Game.exe's behaviour.
+    ///
+    /// On a script screen waiting for the basic keys, one drag is read in one of two ways, never
+    /// both:
+    /// - with [`Self::probe_taps`] on, the highlight follows the finger: a map of the screen's
+    ///   cursor positions is built on a copy of the game from the drag's first move (a few
+    ///   probes a tick; the drag presses nothing meanwhile), and when the finger enters another
+    ///   item's rectangle the key path from where the cursor stands to that item is pressed. A
+    ///   path is not started while the one before is still being pressed. Lifting the finger
+    ///   leaves the selection where it is; there is no Confirm;
+    /// - else, or when no map can be built, every [`PointerInput::swipe_step`] of the drag is a
+    ///   direction press (the stepped swipe).
+    ///
+    /// Outside a script screen the drag is dropped.
+    pub fn assist_drag(&mut self, pointer: &mut PointerInput) -> bool {
+        let step = pointer.swipe_step();
+        if !self.script_ui_active() {
+            pointer.take_swipes(step);
+            // The game is between two reads of the keys, handling a press the drag made: the
+            // drag goes on, and so does its map, for as long as the screen is the same one.
+            let same_screen = matches!(self.drag, DragMode::Select | DragMode::Waiting)
+                && self.touch_map.screen() == Some(&ScreenSignature::of(&self.events));
+            match pointer.dragging().filter(|_| same_screen) {
+                Some(at) => self.drag_at = Some(at),
+                None => {
+                    self.drag = DragMode::Idle;
+                    self.drag_at = None;
+                }
+            }
+            return false;
+        }
+        let Some(at) = pointer.dragging().filter(|_| self.probe_taps) else {
+            // Not a drag (a tap in the making, a lift), or the stepped swipe is all there is.
+            self.drag = DragMode::Idle;
+            self.drag_at = None;
+            let swipes = pointer.take_swipes(step);
+            return self.assist_swipes(&swipes);
+        };
+        self.drag_at = Some(at);
+        if self.drag == DragMode::Idle {
+            self.begin_drag();
+        }
+        match self.drag {
+            DragMode::Stepped => {
+                let swipes = pointer.take_swipes(step);
+                self.assist_swipes(&swipes)
+            }
+            DragMode::Select => {
+                // The finger's own path does not matter, only where it is.
+                pointer.take_swipes(step);
+                true
+            }
+            DragMode::Waiting | DragMode::Idle => false,
+        }
+    }
+
+    /// A drag starts on a script screen: picks how it is read, building the map if there is none.
+    fn begin_drag(&mut self) {
+        // The player has taken over from a path a tap started.
+        self.probe_replay = None;
+        let screen = ScreenSignature::of(&self.events);
+        let known = self.touch_map.screen() == Some(&screen);
+        self.drag = match &self.touch_map {
+            TouchMap::Ready { .. } if known => DragMode::Select,
+            TouchMap::Failed { .. } if known => DragMode::Stepped,
+            TouchMap::Building { .. } if known => DragMode::Waiting,
+            _ => {
+                let world = MapCollision::new(&self.map, &self.tileset);
+                match Explorer::start(
+                    &self.events,
+                    &self.player,
+                    &self.map.events,
+                    &world,
+                    None,
+                    ProbeBudget::for_map(),
+                ) {
+                    Ok(explorer) => {
+                        self.touch_map = TouchMap::Building {
+                            screen,
+                            explorer: Box::new(explorer),
+                        };
+                        DragMode::Waiting
+                    }
+                    Err(failure) => {
+                        log::debug!("drag: no map ({}); stepped swipes", failure.reason);
+                        self.touch_map = TouchMap::Failed { screen };
+                        DragMode::Stepped
+                    }
+                }
+            }
+        };
+    }
+
+    /// After a tick: a few more probes of the map being built, within a share of the frame. The
+    /// map is dropped once the screen's pictures change in kind.
+    fn advance_touch_map(&mut self) {
+        let stale = self
+            .touch_map
+            .screen()
+            .is_some_and(|screen| *screen != ScreenSignature::of(&self.events));
+        // Only a change of the screen drops the map: between two reads of the keys the game is
+        // busy with a press, and the screen is the same.
+        if stale {
+            self.touch_map = TouchMap::None;
+            self.drag = DragMode::Idle;
+            return;
+        }
+        let TouchMap::Building { screen, explorer } = &mut self.touch_map else {
+            return;
+        };
+        let watch = Stopwatch::start();
+        let world = MapCollision::new(&self.map, &self.tileset);
+        let mut outcome = Explored::More;
+        for _ in 0..MAP_PROBES_PER_TICK {
+            outcome = explorer.step(&self.map.events, &world, 1);
+            let over_time = watch
+                .elapsed_us()
+                .is_some_and(|us| us >= MAP_TICK_BUDGET_US);
+            if outcome != Explored::More || over_time {
+                break;
+            }
+        }
+        let screen = screen.clone();
+        let ready = match outcome {
+            Explored::Complete => true,
+            Explored::More => return,
+            Explored::OutOfBudget | Explored::Found(_) => false,
+        };
+        let TouchMap::Building { explorer, .. } =
+            std::mem::replace(&mut self.touch_map, TouchMap::None)
+        else {
+            return;
+        };
+        let map = explorer.into_map();
+        log::debug!(
+            "drag map: {} positions, {} probes, {} ticks, complete {}",
+            map.len(),
+            map.probes,
+            map.ticks,
+            ready && map.is_complete()
+        );
+        if ready && map.is_complete() {
+            self.touch_map = TouchMap::Ready {
+                screen,
+                map: Box::new(map),
+            };
+            if self.drag == DragMode::Waiting {
+                self.drag = DragMode::Select;
+            }
+        } else {
+            self.touch_map = TouchMap::Failed { screen };
+            if self.drag == DragMode::Waiting {
+                self.drag = DragMode::Stepped;
+            }
+        }
+    }
+
+    /// After a tick, while a drag selects: when the finger is on an item other than the one the
+    /// cursor stands on, and the presses before are all made and the screen has settled, queues
+    /// the key path to it. The cursor is read from the real game, so the next path starts from
+    /// where it really is.
+    fn drive_drag_select(&mut self) {
+        if self.drag != DragMode::Select
+            || self.probe_replay.is_some()
+            || !self.swipe_queue.is_empty()
+            || self.swipe_gap
+        {
+            return;
+        }
+        let Some(at) = self.drag_at else {
+            return;
+        };
+        let Some(map) = self.touch_map.ready_for(&self.events) else {
+            return;
+        };
+        let Some(target) = map.node_at(at) else {
+            return;
+        };
+        let Some(here) = map
+            .reader()
+            .read(&self.events)
+            .and_then(|seat| map.index_of(seat.cursor))
+        else {
+            return;
+        };
+        if here == target {
+            return;
+        }
+        let Some(keys) = map.path(here, target) else {
+            return;
+        };
+        let (cursor, reader) = (map.seat(target).cursor, map.reader().clone());
+        self.start_path(&keys, cursor, reader);
     }
 
     /// The swipe press for this tick, if any: one per two ticks, and none

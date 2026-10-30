@@ -30,7 +30,8 @@ use std::time::Instant;
 use wolf_core::database::{DbAddress, DbCell};
 use wolf_core::{DbKind, InputSnapshot, MapCollision, PictureSource};
 use wolf_host::{
-    AssetLoader, EngineHost, ProbeBudget, ProbeResult, Swipe, open_dir_files, probe_tap_path,
+    AssetLoader, CursorKind, EngineHost, Explored, Explorer, ProbeBudget, ProbeResult, Swipe,
+    open_dir_files, probe_tap_path,
 };
 
 const MAP_A: u32 = 1;
@@ -202,6 +203,13 @@ fn text_targets(host: &EngineHost) -> Vec<Target> {
             continue;
         };
         let (dx, dy) = picture.anchor.top_left_offset(w, h);
+        // Where it is drawn: the effects' offset too (the settings and shop rows are placed by it).
+        let (shift_x, shift_y) = picture.effects.offset();
+        let look = wolf_core::picture::PictureLook {
+            x: look.x + shift_x,
+            y: look.y + shift_y,
+            ..look
+        };
         targets.push(Target {
             id,
             text: text.plain().replace('\n', " "),
@@ -296,6 +304,104 @@ fn measure(host: &EngineHost, screen: &str, rows: &mut Vec<Row>, wanted: &dyn Fn
     }
 }
 
+/// One screen's map: what the discovery found and what exploring every position cost.
+struct MapRow {
+    screen: String,
+    cursor: String,
+    value_keys: String,
+    /// The most pictures one key changed, and the pictures that changed with no key.
+    changed: String,
+    nodes: String,
+    probes: u32,
+    ms: f64,
+    note: String,
+}
+
+/// Explores the whole screen from the cursor's first position, as a drag's map is built.
+fn map_row(host: &EngineHost, screen: &str) -> MapRow {
+    let world = MapCollision::new(&host.map, &host.tileset);
+    let start = Instant::now();
+    let mut row = MapRow {
+        screen: screen.to_owned(),
+        cursor: "-".into(),
+        value_keys: String::new(),
+        changed: String::new(),
+        nodes: "-".into(),
+        probes: 0,
+        ms: 0.0,
+        note: String::new(),
+    };
+    let mut explorer = match Explorer::start(
+        &host.events,
+        &host.player,
+        &host.map.events,
+        &world,
+        None,
+        ProbeBudget::for_map(),
+    ) {
+        Ok(explorer) => explorer,
+        Err(failure) => {
+            row.probes = failure.probes;
+            row.ms = start.elapsed().as_secs_f64() * 1000.0;
+            row.note = failure.reason.to_string();
+            return row;
+        }
+    };
+    row.cursor = match explorer.reader().kind() {
+        CursorKind::Moved { picture } => format!("moves #{picture}"),
+        CursorKind::Selected { members, .. } => format!("one of {} siblings", members.len()),
+    };
+    row.value_keys = keys_of(
+        &[Swipe::Left, Swipe::Right]
+            .into_iter()
+            .filter(|key| !explorer.keys().contains(key))
+            .collect::<Vec<_>>(),
+    );
+    row.changed = format!(
+        "{} / {} anim",
+        explorer.changed.most, explorer.changed.animated
+    );
+    let outcome = explorer.step(&host.map.events, &world, u32::MAX);
+    row.ms = start.elapsed().as_secs_f64() * 1000.0;
+    row.probes = explorer.spent().0;
+    row.nodes = explorer.positions().to_string();
+    if std::env::args().any(|arg| arg == "--rects") {
+        for index in 0..explorer.positions() {
+            let seat = explorer.seat(index);
+            println!(
+                "    {screen}: node {index} #{} at {:?} rect {:?}",
+                seat.cursor.picture, seat.cursor.at, seat.rect
+            );
+        }
+    }
+    row.note = match outcome {
+        Explored::Complete => "complete".into(),
+        _ => "NOT complete (budget)".into(),
+    };
+    row
+}
+
+fn print_map_table(rows: &[MapRow]) {
+    println!();
+    println!(
+        "{:<24} {:<20} {:<6} {:<16} {:>5} {:>6} {:>7}  note",
+        "screen", "cursor", "value", "changed/key", "nodes", "probes", "ms"
+    );
+    for row in rows {
+        println!(
+            "{:<24} {:<20} {:<6} {:<16} {:>5} {:>6} {:>7.2}  {}",
+            row.screen,
+            row.cursor,
+            row.value_keys,
+            row.changed,
+            row.nodes,
+            row.probes,
+            row.ms,
+            row.note
+        );
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
     let listing = args.iter().any(|arg| arg == "--pictures");
@@ -351,6 +457,7 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let mut rows = Vec::new();
+    let mut maps = Vec::new();
     for screen in SCREENS {
         let host = match screen.script {
             Some(script) => call_script(script),
@@ -371,8 +478,10 @@ fn main() -> ExitCode {
         measure(&host, screen.name, &mut rows, &|id| {
             screen.ids.contains(&id)
         });
+        maps.push(map_row(&host, screen.name));
     }
     print_table(&rows);
+    print_map_table(&maps);
     ExitCode::SUCCESS
 }
 

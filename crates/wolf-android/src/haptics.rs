@@ -1,0 +1,101 @@
+// crates/wolf-android/src/haptics.rs
+//! A short buzz under the thumb for each step of a touch selection: a swipe press, a selection a
+//! drag moved to another item, a tap that moved the cursor ([`wolf_host::EngineHost::take_haptics`]).
+//! An `EASYWolf` host feature, not Game.exe behaviour.
+//!
+//! The system vibrator is reached through the activity's `Context` on the Java main thread, as the
+//! system bars are ([`crate::system_ui`]); no new dependency. The app needs the `VIBRATE`
+//! permission (manifest metadata in `Cargo.toml`). A device without a vibrator, or a call that
+//! fails, is logged and ignored.
+
+/// Whether the ticks are made. A constant for now; the player settings (P4) will
+/// make it a saved setting.
+pub const HAPTIC_TICKS: bool = true;
+
+/// How long one tick buzzes.
+pub const TICK_MILLISECONDS: i64 = 12;
+
+/// `VibrationEffect.DEFAULT_AMPLITUDE`: the device's own strength.
+pub const DEFAULT_AMPLITUDE: i32 = -1;
+
+/// The buzz, on the Java main thread. One buzz stands for however many ticks the call carries: a
+/// batch of presses in one frame is one tick under the thumb, since the buzzes would overlap.
+#[cfg(target_os = "android")]
+pub fn tick(app: &android_activity::AndroidApp) {
+    let main_thread_app = app.clone();
+    app.run_on_java_main_thread(Box::new(move || {
+        if let Err(e) = on_main_thread(&main_thread_app) {
+            log::warn!("Failed to vibrate: {e}");
+        }
+    }));
+}
+
+#[cfg(target_os = "android")]
+#[allow(unsafe_code)] // JNI hands out raw pointers; the two casts below are the only unsafe.
+fn on_main_thread(app: &android_activity::AndroidApp) -> jni::errors::Result<()> {
+    use jni::JavaVM;
+    use jni::objects::JObject;
+
+    // SAFETY: `vm_as_ptr` is the process's `JavaVM`, valid for the process's life.
+    let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) }?;
+    let mut env = vm.attach_current_thread()?;
+    // SAFETY: `activity_as_ptr` is a global reference the glue owns, valid while `app` is; a
+    // `JObject` does not free what it wraps.
+    let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast()) };
+    let result = env.with_local_frame(16, |env| buzz(env, &activity));
+    if result.is_err() {
+        // A pending Java exception would abort the next JNI call.
+        let _ = env.exception_clear();
+    }
+    result
+}
+
+#[cfg(target_os = "android")]
+fn buzz(env: &mut jni::JNIEnv, activity: &jni::objects::JObject) -> jni::errors::Result<()> {
+    use jni::objects::{JObject, JValue};
+
+    let name = env.new_string("vibrator")?;
+    let service = env
+        .call_method(
+            activity,
+            "getSystemService",
+            "(Ljava/lang/String;)Ljava/lang/Object;",
+            &[JValue::Object(&name)],
+        )?
+        .l()?;
+    if service.is_null() {
+        // No vibrator service on this device.
+        return Ok(());
+    }
+    // API 26 and up (`min_sdk_version`): a one-shot effect of the default strength.
+    let effect = env
+        .call_static_method(
+            "android/os/VibrationEffect",
+            "createOneShot",
+            "(JI)Landroid/os/VibrationEffect;",
+            &[
+                JValue::Long(TICK_MILLISECONDS),
+                JValue::Int(DEFAULT_AMPLITUDE),
+            ],
+        )?
+        .l()?;
+    let effect: JObject = effect;
+    env.call_method(
+        &service,
+        "vibrate",
+        "(Landroid/os/VibrationEffect;)V",
+        &[JValue::Object(&effect)],
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tick_is_a_short_buzz_of_the_default_strength() {
+        assert!((10..=15).contains(&TICK_MILLISECONDS));
+        assert_eq!(DEFAULT_AMPLITUDE, -1);
+    }
+}

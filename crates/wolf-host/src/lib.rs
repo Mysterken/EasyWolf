@@ -14,12 +14,14 @@ pub mod fonts;
 pub mod opt_out;
 pub mod pointer;
 pub mod probe;
+mod probe_cursor;
 pub mod refusal;
 pub mod sideload;
 pub mod streaming;
 pub mod target;
 pub mod text_entry;
 pub mod timestep;
+mod touch_map;
 
 pub use assets::{AssetLoader, LoadedGame, MapAssets, game_title};
 pub use containers::{ContainerError, ContainerProvider, ContainerRegistry, WolfArchiveFiles};
@@ -38,12 +40,13 @@ pub use fonts::{
     FontAssignment, FontFace, FontLibrary, assign_fonts, game_font_library, primary_face,
 };
 pub use pointer::{
-    LONG_PRESS, MappedPoint, POINTER_LEFT, POINTER_MIDDLE, POINTER_RIGHT, Pointer, PointerInput,
-    SWIPE_STEP, Swipe, TAP_SLOP, Tap, ViewRect,
+    DEFAULT_PIXELS_PER_MM, LONG_PRESS, MappedPoint, POINTER_LEFT, POINTER_MIDDLE, POINTER_RIGHT,
+    Pointer, PointerInput, SWIPE_STEP_MM, Swipe, TAP_SLOP, Tap, ViewRect,
 };
 pub use probe::{
-    ProbeBudget, ProbeCursor, ProbeFailure, ProbeLog, ProbeRecord, ProbeResult, probe_tap_path,
-    waits_for_basic_keys,
+    Changed, CursorKind, CursorReader, Explored, Explorer, Fields, NodeMap, ProbeBudget,
+    ProbeCursor, ProbeFailure, ProbeLog, ProbeRecord, ProbeResult, Rect, Seat, StartFailure,
+    probe_tap_path, waits_for_basic_keys,
 };
 pub use refusal::{
     Refusal, parse_game_passphrase, refusal_of, refusal_of_with, renamed_data_beside_gamepro,

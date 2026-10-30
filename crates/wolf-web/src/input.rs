@@ -44,8 +44,12 @@
 use std::time::Duration;
 
 use wolf_core::{InputSnapshot, MouseState};
-use wolf_host::{EntryKey, MappedPoint, Pointer, PointerInput, SWIPE_STEP, Swipe, Tap, ViewRect};
+use wolf_host::{EngineHost, EntryKey, MappedPoint, Pointer, PointerInput, Tap, ViewRect};
 use wolf_render::HudKey;
+
+/// CSS pixels to the millimetre: a CSS pixel is 1/96 inch, an inch is 25.4 mm. Real screens differ
+/// a little (a phone's CSS pixel is often a little smaller); the step is a feel, not a ruler.
+pub const CSS_PIXELS_PER_MM: f32 = 96.0 / 25.4;
 
 /// How far the left stick must lean (of 1.0) to hold a direction.
 pub const STICK_DEAD_ZONE: f64 = 0.3;
@@ -207,10 +211,21 @@ impl KeyMap {
         self.finger.touch_cancel(id);
     }
 
-    /// The direction presses the finger's drag made since the last call
-    /// ([`PointerInput::take_swipes`]).
-    pub fn take_swipes(&mut self) -> Vec<Swipe> {
-        self.finger.take_swipes(SWIPE_STEP)
+    /// Hands the finger's drag to the host ([`EngineHost::assist_drag`]): a selection that
+    /// follows the finger on a script screen, or direction presses; dropped elsewhere. Call after
+    /// every move and every lift.
+    pub fn assist_drag(&mut self, host: &mut EngineHost) -> bool {
+        host.assist_drag(&mut self.finger)
+    }
+
+    /// Tells the finger where the game is drawn in the page and how big a millimetre is, so a
+    /// swipe step is the same distance on every device and at every game resolution
+    /// ([`PointerInput::swipe_step`]). Positions are the page's client (CSS) pixels, so a
+    /// millimetre is the CSS pixel's nominal 96 to the inch: the device pixel ratio cancels, as
+    /// the browser already counts in CSS pixels.
+    pub fn set_pointer_scale(&mut self, rect: (f64, f64, f64, f64), screen: (u32, u32)) {
+        self.finger.set_view(&view_rect(rect), screen);
+        self.finger.set_pixels_per_mm(CSS_PIXELS_PER_MM);
     }
 
     /// The tap the last touch made, once ([`PointerInput::take_tap`]).

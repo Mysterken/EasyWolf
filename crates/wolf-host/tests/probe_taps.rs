@@ -1,15 +1,22 @@
-//! `EASYWolf` host experiment: a tap on a script screen finds, by probing a copy of the game, the
-//! key presses that bring the screen's cursor to the tapped point. Runs on the v3.691 Sample
-//! Game's start menu (common event 127: six text pictures at `(40, 11 + 12 * row)` and a cursor
-//! bar, a window picture, that stands on the selected row); skipped without `.targets/`.
+//! `EASYWolf` host option: on a script screen a tap selects the item under the finger and a tap on
+//! the selected item confirms; a drag moves the selection with the finger; a tap the probe cannot
+//! resolve does nothing. The fingers go through the real `PointerInput`, as a front end feeds them,
+//! and the screens are the v3.691 Sample Game's (the start menu, the item list, the save slots, the
+//! system settings and the shop), read by probing copies of the game; skipped without `.targets/`.
+//!
+//! The shop is reached the way the measurement example reaches it: a synthetic main event of calls
+//! to its common events (draw, select, stock), because the Sample's maps call none. The screens are
+//! the game's own; the way in is not.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use pretty_assertions::assert_eq;
-use wolf_core::{InputSnapshot, MapCollision, PictureSource};
+use wolf_core::database::{DbAddress, DbCell};
+use wolf_core::{DbKind, InputSnapshot, MapCollision, PictureSource};
 use wolf_host::{
-    AssetLoader, EngineHost, ProbeBudget, ProbeFailure, ProbeResult, Swipe, Tap, open_dir_files,
-    probe_tap_path,
+    AssetLoader, EngineHost, Explored, Explorer, MappedPoint, PointerInput, ProbeBudget,
+    ProbeCursor, ProbeFailure, ProbeResult, Swipe, Tap, open_dir_files, probe_tap_path,
 };
 
 const MAP_A: u32 = 1;
@@ -22,8 +29,10 @@ const ROW_HEIGHT: i32 = 12;
 const ROWS: i32 = 6;
 /// The cursor bar's picture id in the Sample's data.
 const CURSOR_BAR: i32 = 10002;
-/// The first label of the system settings screen and its value text (the Sample's data).
-const SETTINGS_FIRST_VALUE: i32 = 12050;
+/// The system settings screen's value texts (the Sample's data).
+const SETTINGS_VALUES: std::ops::Range<i32> = 12050..12060;
+/// The shop's merchandise: common events 33, 34 (twice) and 35.
+const SHOP: &str = "33;34,1,1,2,3;34,2,1,2,3;35,3";
 
 fn sample() -> Option<EngineHost> {
     let data =
@@ -33,7 +42,7 @@ fn sample() -> Option<EngineHost> {
         return None;
     }
     let mut host = EngineHost::new(AssetLoader::load_from(Some(open_dir_files(&data))));
-    // What the touch front ends do, and the experiment.
+    // What the touch front ends do.
     host.tap_assist = true;
     host.touch_navigation = true;
     host.probe_taps = true;
@@ -46,34 +55,129 @@ fn run(host: &mut EngineHost, ticks: usize) {
     }
 }
 
-/// A key held for `held` ticks, then the screen left to settle.
-fn press(host: &mut EngineHost, key: InputSnapshot, held: usize) {
-    host.input = key;
-    run(host, held);
+fn key(held: impl FnOnce(&mut InputSnapshot)) -> InputSnapshot {
+    let mut input = InputSnapshot::NONE;
+    held(&mut input);
+    input
+}
+
+/// A key held for two ticks, then the screen left to settle.
+fn press(host: &mut EngineHost, input: InputSnapshot) {
+    host.input = input;
+    run(host, 2);
     host.input = InputSnapshot::NONE;
     run(host, 40);
 }
 
-const DOWN: InputSnapshot = InputSnapshot {
-    down: true,
-    ..InputSnapshot::NONE
-};
-const CONFIRM: InputSnapshot = InputSnapshot {
-    action: true,
-    ..InputSnapshot::NONE
-};
-const CANCEL: InputSnapshot = InputSnapshot {
-    cancel: true,
-    ..InputSnapshot::NONE
-};
+fn press_swipe(host: &mut EngineHost, swipe: Swipe) {
+    press(
+        host,
+        key(|input| match swipe {
+            Swipe::Up => input.up = true,
+            Swipe::Down => input.down = true,
+            Swipe::Left => input.left = true,
+            Swipe::Right => input.right = true,
+        }),
+    );
+}
+
+/// Plays `keys` (U, D, C for Confirm, X for Cancel; one press each).
+fn play(host: &mut EngineHost, keys: &str) {
+    for letter in keys.chars() {
+        match letter {
+            'U' => press_swipe(host, Swipe::Up),
+            'D' => press_swipe(host, Swipe::Down),
+            'C' => press(host, key(|input| input.action = true)),
+            _ => press(host, key(|input| input.cancel = true)),
+        }
+    }
+}
+
+/// Sets one cell of the Sample's variable database: type, row, field (indices of its data).
+fn set_cell(host: &mut EngineHost, type_index: i32, row: i32, field: i32, value: i32) {
+    let address = DbAddress {
+        type_name: None,
+        type_index,
+        data_name: None,
+        data_index: row,
+        field_name: None,
+        field_index: field,
+    };
+    host.events
+        .world
+        .databases
+        .set(DbKind::Variable, &address, DbCell::Int(value));
+}
+
+/// Items, weapons and armor in the party and a stronger first ally, through the cells the game reads
+/// (the variable database's "Owned Items" / "Owned Weapons" / "Owned Armors", types 7, 8 and 9, and
+/// the first ally's "Level", field 4 of type 0).
+fn stock_the_party(host: &mut EngineHost) {
+    for row in 0..6 {
+        set_cell(host, 7, row, 0, 3);
+    }
+    for row in 1..5 {
+        set_cell(host, 8, row, 0, 1);
+    }
+    set_cell(host, 9, 0, 0, 1);
+    set_cell(host, 0, 0, 4, 30);
+}
+
+fn on_the_map() -> Option<EngineHost> {
+    let mut host = sample()?;
+    stock_the_party(&mut host);
+    host.transfer(MAP_A, 15, 8).expect("the first map");
+    run(&mut host, 30);
+    Some(host)
+}
 
 fn in_the_start_menu() -> Option<EngineHost> {
-    let mut host = sample()?;
-    host.transfer(MAP_A, 15, 8).expect("SampleMapA");
-    run(&mut host, 30);
-    press(&mut host, CANCEL, 2);
+    let mut host = on_the_map()?;
+    play(&mut host, "X");
     assert!(host.script_ui_active(), "the start menu");
     Some(host)
+}
+
+/// The start menu, then `keys`.
+fn after_keys(keys: &str) -> Option<EngineHost> {
+    let mut host = in_the_start_menu()?;
+    play(&mut host, keys);
+    assert!(host.script_ui_active(), "a script screen after {keys}");
+    Some(host)
+}
+
+/// A main event of calls to the common events `script` lists ("33;34,1,1,2;35,3": a common event id
+/// and its number arguments, calls separated by `;`), started on `host`, which is on the first map.
+fn after_script(mut host: EngineHost, script: &str) -> EngineHost {
+    let commands: Vec<wolf_parsers::EventCommand> = script
+        .split(';')
+        .map(|call| {
+            let numbers: Vec<i32> = call
+                .split(',')
+                .map(|n| n.parse().expect("a number"))
+                .collect();
+            let mut int_args = vec![
+                500_000 + numbers[0],
+                i32::try_from(numbers.len() - 1).unwrap(),
+            ];
+            int_args.extend(&numbers[1..]);
+            wolf_parsers::EventCommand {
+                command_type: 210,
+                int_args,
+                branch_depth: 0,
+                str_args: Vec::new(),
+                route: None,
+            }
+        })
+        .collect();
+    let scope = wolf_core::EventScope {
+        map_id: MAP_A,
+        event_id: wolf_core::NO_MAP_EVENT,
+    };
+    host.events.interpreter.start(scope, &commands);
+    run(&mut host, 90);
+    assert!(host.script_ui_active(), "the shop");
+    host
 }
 
 fn cursor(host: &EngineHost) -> i32 {
@@ -115,40 +219,190 @@ fn signature(host: &EngineHost) -> Signature {
     )
 }
 
-/// The screen a plain player gets: `row` Down presses, then Confirm.
-fn by_keys(row: i32) -> EngineHost {
-    let mut host = in_the_start_menu().expect("the Sample");
-    for _ in 0..row {
-        press(&mut host, DOWN, 2);
+/// The screen and the item its cursor stands on: a selection that is a row's effects, not its place,
+/// is no part of the pictures' targets.
+fn view(host: &EngineHost) -> (Signature, ProbeCursor) {
+    (signature(host), selected(host))
+}
+
+/// The screen's whole map as the probe finds it, by a probe of its own.
+fn explore(host: &EngineHost) -> Explorer {
+    let world = MapCollision::new(&host.map, &host.tileset);
+    let mut explorer = Explorer::start(
+        &host.events,
+        &host.player,
+        &host.map.events,
+        &world,
+        None,
+        ProbeBudget::for_map(),
+    )
+    .expect("a cursor");
+    assert_eq!(
+        explorer.step(&host.map.events, &world, u32::MAX),
+        Explored::Complete
+    );
+    explorer
+}
+
+/// Where the cursor of the real game stands, read the way a probe reads it.
+fn selected(host: &EngineHost) -> ProbeCursor {
+    explore(host).first_seat().cursor
+}
+
+/// Every cursor position of the screen: the middle of its hit rectangle and the position.
+fn items(host: &EngineHost) -> Vec<((i32, i32), ProbeCursor)> {
+    let explorer = explore(host);
+    (0..explorer.positions())
+        .map(|index| {
+            let seat = explorer.seat(index);
+            (seat.rect.middle(), seat.cursor)
+        })
+        .collect()
+}
+
+/// The same items from the top of the screen to the bottom, then left to right.
+fn items_by_row(host: &EngineHost) -> Vec<((i32, i32), ProbeCursor)> {
+    let mut all = items(host);
+    all.sort_by_key(|((x, y), _)| (*y, *x));
+    all
+}
+
+/// Fingers as a front end feeds them to the host.
+struct Hand {
+    pointer: PointerInput,
+}
+
+impl Hand {
+    fn new() -> Self {
+        let mut pointer = PointerInput::new();
+        // 3 window pixels to the millimetre and a view the size of the game: a swipe step of 8 mm
+        // is 24 game pixels.
+        pointer.set_pixels_per_mm(3.0);
+        Self { pointer }
     }
-    assert_eq!(cursor(&host), row);
-    press(&mut host, CONFIRM, 2);
-    run(&mut host, 40);
-    host
+
+    fn at((x, y): (i32, i32)) -> Option<MappedPoint> {
+        Some(MappedPoint {
+            position: (x, y),
+            inside: true,
+        })
+    }
+
+    /// Ticks, with the pointer's mouse as the front ends hand it over.
+    fn tick(&mut self, host: &mut EngineHost, count: usize) {
+        for _ in 0..count {
+            host.input.mouse = self.pointer.mouse();
+            host.step();
+            self.pointer.end_frame();
+        }
+    }
+
+    fn touch_start(&mut self, host: &mut EngineHost, at: (i32, i32)) {
+        self.pointer.touch_start(1, Self::at(at));
+        self.tick(host, 1);
+    }
+
+    fn touch_move(&mut self, host: &mut EngineHost, at: (i32, i32)) {
+        self.pointer.touch_move(1, Self::at(at));
+        host.assist_drag(&mut self.pointer);
+        self.tick(host, 1);
+    }
+
+    fn touch_end(&mut self, host: &mut EngineHost) {
+        self.pointer.touch_end(1);
+        host.assist_drag(&mut self.pointer);
+        if let Some(tap) = self.pointer.take_tap() {
+            host.assist_tap(tap);
+        }
+        self.tick(host, 1);
+    }
+
+    /// The finger lands and lifts at once. Nothing is waited for: see [`Self::settle`].
+    fn touch_tap(&mut self, host: &mut EngineHost, at: (i32, i32)) {
+        self.touch_start(host, at);
+        self.pointer.advance(Duration::from_millis(60));
+        self.touch_end(host);
+    }
+
+    /// Ticks until the presses of a path are made and the screen is still.
+    fn settle(&mut self, host: &mut EngineHost) {
+        let mut guard = 0;
+        while host.is_probe_replaying() && guard < 600 {
+            self.tick(host, 1);
+            guard += 1;
+        }
+        assert!(!host.is_probe_replaying(), "the path was pressed in time");
+        self.tick(host, 40);
+    }
+
+    fn tap(&mut self, host: &mut EngineHost, at: (i32, i32)) {
+        self.touch_tap(host, at);
+        self.settle(host);
+    }
+
+    /// A finger down at `from`, dragged to each of `via` in steps of 6 pixels with a dwell on each,
+    /// and lifted.
+    fn drag(&mut self, host: &mut EngineHost, from: (i32, i32), via: &[(i32, i32)]) {
+        self.touch_start(host, from);
+        let mut at = from;
+        for &to in via {
+            while at != to {
+                at.0 += (to.0 - at.0).clamp(-6, 6);
+                at.1 += (to.1 - at.1).clamp(-6, 6);
+                self.touch_move(host, at);
+            }
+            // The presses are made at the game's pace: the finger waits for them.
+            self.tick(host, 80);
+        }
+        self.touch_end(host);
+        self.settle(host);
+    }
 }
 
 #[test]
-fn a_tap_on_each_start_menu_entry_moves_the_cursor_there_and_opens_it() {
-    for row in 0..ROWS {
+fn a_tap_on_another_start_menu_entry_moves_the_cursor_there_and_does_not_open_it() {
+    // Row 0 holds the cursor: a tap there is the second tap, which opens it.
+    for row in 1..ROWS {
         let Some(mut host) = in_the_start_menu() else {
             return;
         };
-        let before = (host.events.clone(), host.player.clone());
+        let game = (host.events.clone(), host.player.clone());
         assert!(host.assist_tap(Tap::One(row_centre(row))), "row {row}");
         assert!(
-            host.events == before.0 && host.player == before.1,
+            host.events == game.0 && host.player == game.1,
             "row {row}: the probe changed the game"
         );
-        assert_eq!(host.probe_log().runs, 1);
-        let ticks = (0..400).take_while(|_| host.is_probe_replaying()).count();
-        for _ in 0..ticks {
-            host.step();
-        }
-        assert!(!host.is_probe_replaying(), "row {row} was pressed in time");
+        let mut hand = Hand::new();
+        hand.settle(&mut host);
         assert_eq!(cursor(&host), row, "the real cursor is on the row");
         assert_eq!(bar(&host), row_centre(row));
+        // Selected, not opened.
+        assert!(host.script_ui_active(), "row {row}");
+        assert_eq!(
+            host.events.interpreter.root_common_event(),
+            Some(START_MENU),
+            "row {row} is not opened"
+        );
+        assert!(host.events.shown_message().is_none(), "row {row}");
+    }
+}
+
+#[test]
+fn a_second_tap_on_the_selected_start_menu_entry_opens_it() {
+    for row in [0, 4] {
+        let Some(mut host) = in_the_start_menu() else {
+            return;
+        };
+        let mut hand = Hand::new();
+        hand.tap(&mut host, row_centre(row));
+        assert_eq!(cursor(&host), row);
+        hand.tap(&mut host, row_centre(row));
         run(&mut host, 60);
-        let reference = by_keys(row);
+        // The screen a plain player gets: `row` Down presses, then Confirm.
+        let mut reference = in_the_start_menu().expect("the Sample");
+        play(&mut reference, &"D".repeat(usize::try_from(row).unwrap()));
+        play(&mut reference, "C");
+        run(&mut reference, 60);
         assert_eq!(signature(&host), signature(&reference), "row {row} opened");
         if row == 0 {
             assert!(
@@ -160,18 +414,56 @@ fn a_tap_on_each_start_menu_entry_moves_the_cursor_there_and_opens_it() {
 }
 
 #[test]
+fn a_tap_far_from_every_row_does_nothing_and_says_why() {
+    let Some(mut host) = in_the_start_menu() else {
+        return;
+    };
+    let mut hand = Hand::new();
+    let before = signature(&host);
+    hand.tap(&mut host, (300, 200));
+    assert_eq!(signature(&host), before);
+    assert_eq!(cursor(&host), 0);
+    assert_eq!(host.take_haptics(), 0, "no tick for a tap that did nothing");
+    let record = host.probe_log().last.clone().expect("probed");
+    let ProbeResult::NotFound { reason, .. } = record.result else {
+        panic!("a tap outside the rows is not found: {:?}", record.result)
+    };
+    assert!(
+        matches!(reason, ProbeFailure::Unreachable { .. }),
+        "{reason}"
+    );
+}
+
+#[test]
 fn with_the_option_off_a_tap_is_a_plain_confirm_and_nothing_is_probed() {
     let Some(mut host) = in_the_start_menu() else {
         return;
     };
     host.probe_taps = false;
-    assert!(host.assist_tap(Tap::One(row_centre(4))));
-    run(&mut host, 60);
+    let mut hand = Hand::new();
+    hand.tap(&mut host, row_centre(4));
     assert_eq!(host.probe_log().runs, 0);
-    assert!(!host.is_probe_replaying());
     assert_eq!(cursor(&host), 0, "the tap did not move the cursor");
     // The first entry's Confirm: its message.
     assert!(host.events.shown_message().is_some());
+    assert_eq!(host.take_haptics(), 0, "a Confirm is no tick");
+}
+
+#[test]
+fn a_tap_that_moves_the_cursor_is_one_haptic_tick_and_a_confirm_is_none() {
+    let Some(mut host) = in_the_start_menu() else {
+        return;
+    };
+    let mut hand = Hand::new();
+    assert_eq!(host.take_haptics(), 0);
+    hand.tap(&mut host, row_centre(3));
+    assert_eq!(
+        host.take_haptics(),
+        1,
+        "one tick for the path, not one per key"
+    );
+    hand.tap(&mut host, row_centre(3));
+    assert_eq!(host.take_haptics(), 0, "the second tap confirms: no tick");
 }
 
 #[test]
@@ -193,25 +485,9 @@ fn the_keys_the_probe_found_give_the_cursor_it_predicted_when_replayed() {
     };
     assert_eq!(cursor.picture, CURSOR_BAR);
     assert_eq!(cursor.at, row_centre(4));
-    // Replayed as the host presses them: one tick of the key, the screen left to settle.
     let mut real = host;
-    for key in keys {
-        let input = match key {
-            Swipe::Up => InputSnapshot {
-                up: true,
-                ..InputSnapshot::NONE
-            },
-            Swipe::Down => DOWN,
-            Swipe::Left => InputSnapshot {
-                left: true,
-                ..InputSnapshot::NONE
-            },
-            Swipe::Right => InputSnapshot {
-                right: true,
-                ..InputSnapshot::NONE
-            },
-        };
-        press(&mut real, input, 1);
+    for swipe in keys {
+        press_swipe(&mut real, swipe);
     }
     assert_eq!(bar(&real), cursor.at);
 }
@@ -236,43 +512,200 @@ fn a_second_tap_while_the_path_is_pressed_is_ignored_and_a_two_finger_tap_cancel
 }
 
 #[test]
-fn the_system_settings_screen_fails_with_a_reason_and_the_tap_still_confirms() {
+fn on_the_save_screen_a_tap_selects_a_slot_and_a_second_tap_confirms() {
+    let Some(mut host) = after_keys("DDDDDC") else {
+        return;
+    };
+    let slots = items_by_row(&host);
+    assert_eq!(slots.len(), 4, "four save slots");
+    let third = slots[2];
+    assert_ne!(selected(&host), third.1, "the cursor starts elsewhere");
+    let mut hand = Hand::new();
+    let before = view(&host);
+    let databases = host.events.world.databases.clone();
+    hand.tap(&mut host, third.0);
+    assert_eq!(selected(&host), third.1, "the slot under the finger");
+    assert_eq!(host.take_haptics(), 1);
+    // Selected, not confirmed: the screen is the one `DD` makes.
+    let mut moved = after_keys("DDDDDC").expect("the Sample");
+    play(&mut moved, "DD");
+    assert_ne!(view(&moved), before);
+    assert_eq!(view(&host), view(&moved));
+    assert_eq!(host.events.world.databases, databases);
+    // The second tap is the slot's Confirm.
+    play(&mut moved, "C");
+    hand.tap(&mut host, third.0);
+    assert_eq!(signature(&host), signature(&moved));
+
+    assert_eq!(host.take_haptics(), 0, "a Confirm is no tick");
+}
+
+#[test]
+fn on_the_save_screen_a_drag_selects_the_slot_under_the_finger_and_lifting_leaves_it() {
+    let Some(mut host) = after_keys("DDDDDC") else {
+        return;
+    };
+    let slots = items_by_row(&host);
+    let (first, second, third) = (slots[0], slots[1], slots[2]);
+    let mut hand = Hand::new();
+    let before = view(&host);
+    hand.drag(&mut host, first.0, &[second.0, third.0]);
+    assert_eq!(selected(&host), third.1, "the slot the finger lifted on");
+    assert!(host.script_ui_active());
+    assert_eq!(host.take_haptics(), 2, "a tick per node change");
+    // Lifting confirmed nothing: the screen is the one three presses of Down make.
+    let mut moved = after_keys("DDDDDC").expect("the Sample");
+    play(&mut moved, "DD");
+    assert_eq!(view(&host), view(&moved));
+    assert_ne!(view(&host), before);
+    // A drag back up selects the second slot.
+    hand.drag(&mut host, third.0, &[second.0]);
+    assert_eq!(selected(&host), second.1);
+}
+
+#[test]
+fn on_the_item_list_a_tap_in_the_second_column_selects_and_a_second_tap_confirms() {
+    let Some(mut host) = after_keys("DC") else {
+        return;
+    };
+    let cells = items_by_row(&host);
+    let first = selected(&host);
+    let column = |cursor: ProbeCursor| cursor.at.0;
+    let right = *cells
+        .iter()
+        .find(|(_, cell)| column(*cell) != column(first))
+        .expect("a cell in the second column");
+    let mut hand = Hand::new();
+    let before = view(&host);
+    hand.tap(&mut host, right.0);
+    assert_eq!(selected(&host), right.1, "the cell under the finger");
+    assert_ne!(view(&host), before);
+    assert!(host.events.shown_message().is_none(), "selected, not used");
+    // The screen a plain player gets: the keys to the cell, then Confirm.
+    let selected_only = view(&host);
+    let items_before = host.events.world.databases.clone();
+    hand.tap(&mut host, right.0);
+    assert_ne!(
+        (signature(&host), host.events.world.databases.clone()),
+        (selected_only.0, items_before),
+        "the second tap confirmed"
+    );
+}
+
+#[test]
+fn in_the_shop_a_tap_selects_an_item_and_does_not_buy_it_and_the_second_tap_buys() {
+    // Buy / Sell first, then the buy list.
+    let build = || {
+        let mut host = on_the_map()?;
+        // Gold (variable database type 6, "Party", field 0) for the purchase.
+        set_cell(&mut host, 6, 0, 0, 5000);
+        let mut host = after_script(host, SHOP);
+        play(&mut host, "C");
+        Some(host)
+    };
+    let Some(mut host) = build() else {
+        return;
+    };
+    let stock = items_by_row(&host);
+    assert!(stock.len() >= 2, "a list of merchandise");
+    let other = stock[1];
+    assert_ne!(selected(&host), other.1);
+    // The two screens a plain player gets: the cursor moved, and moved then confirmed.
+    let mut moved = build().expect("the Sample");
+    play(&mut moved, "D");
+    assert_eq!(selected(&moved), other.1);
+    let mut bought = build().expect("the Sample");
+    play(&mut bought, "DC");
+    assert_ne!(
+        bought.events.world.databases, moved.events.world.databases,
+        "Confirm on the item buys it"
+    );
+    let mut hand = Hand::new();
+    hand.tap(&mut host, other.0);
+    assert_eq!(selected(&host), other.1, "the item under the finger");
+    // Moving the cursor writes the shop's own selection cells; buying more.
+    assert_eq!(
+        host.events.world.databases, moved.events.world.databases,
+        "nothing bought"
+    );
+    assert_eq!(view(&host), view(&moved));
+    hand.tap(&mut host, other.0);
+    assert_eq!(
+        host.events.world.databases, bought.events.world.databases,
+        "the second tap bought it"
+    );
+    assert_eq!(signature(&host), signature(&bought));
+}
+
+#[test]
+fn the_system_settings_are_left_alone_a_tap_does_nothing_and_a_swipe_still_moves() {
+    let Some(mut host) = after_keys("DDDDC") else {
+        return;
+    };
+    let values = |host: &EngineHost| -> Vec<(i32, String)> {
+        SETTINGS_VALUES
+            .filter_map(|id| {
+                let picture = host.events.world.pictures.get(id)?;
+                match &picture.source {
+                    PictureSource::Text(text) => Some((id, text.plain())),
+                    _ => None,
+                }
+            })
+            .collect()
+    };
+    let before = (signature(&host), values(&host));
+    let snapshot = host.events.clone();
+    // A tap: the probe fails (Left / Right change a value here), nothing is pressed, not even
+    // Confirm, and the game is exactly as it was.
+    assert!(host.assist_tap(Tap::One((100, 40))));
+    let record = host.probe_log().last.clone().expect("probed");
+    let ProbeResult::NotFound { reason, .. } = record.result else {
+        panic!("the settings screen is not read: {:?}", record.result)
+    };
+    assert_eq!(reason, ProbeFailure::ValueScreen);
+    assert!(
+        host.events == snapshot,
+        "a failed probe leaves the real runner as it was"
+    );
+    let mut hand = Hand::new();
+    hand.tick(&mut host, 60);
+    assert_eq!((signature(&host), values(&host)), before);
+    assert_eq!(host.take_haptics(), 0);
+    // A drag is the stepped swipe: Up and Down only, so no value changes.
+    hand.drag(&mut host, (100, 40), &[(100, 100)]);
+    assert_eq!(
+        host.take_haptics(),
+        2,
+        "a tick per swipe press: 60 pixels, 24 to a step"
+    );
+    assert_eq!(values(&host), before.1, "Left and Right were never pressed");
+    assert_ne!(signature(&host), before.0, "the cursor moved");
+}
+
+#[test]
+fn a_failed_probe_leaves_the_real_game_equal_to_a_snapshot_taken_before_it() {
     let Some(mut host) = in_the_start_menu() else {
         return;
     };
-    for _ in 0..4 {
-        press(&mut host, DOWN, 2);
-    }
-    press(&mut host, CONFIRM, 2);
-    run(&mut host, 40);
-    assert!(host.script_ui_active(), "the settings screen");
-    let before = signature(&host);
-    let text_of = |host: &EngineHost| match &host.events.world.pictures.get(SETTINGS_FIRST_VALUE) {
-        Some(picture) => match &picture.source {
-            PictureSource::Text(text) => text.plain(),
-            _ => String::new(),
-        },
-        None => String::new(),
-    };
-    let first_value = text_of(&host);
-    assert!(host.assist_tap(Tap::One((100, 40))));
-    let record = host.probe_log().last.clone().expect("a probe ran");
-    let ProbeResult::NotFound { reason, .. } = record.result else {
-        panic!("{:?}", record.result)
-    };
-    assert!(
-        matches!(
-            reason,
-            ProbeFailure::NoCursor
-                | ProbeFailure::FadingCursor
-                | ProbeFailure::AmbiguousCursor { .. }
-        ),
-        "{reason}"
-    );
+    let before = (host.events.clone(), host.player.clone());
+    assert!(host.assist_tap(Tap::One((300, 200))));
+    assert!(host.events == before.0 && host.player == before.1);
     assert!(!host.is_probe_replaying());
-    run(&mut host, 30);
-    // The plain Confirm toggled the first setting's value.
+}
+
+#[test]
+fn a_drag_on_another_screen_selects_by_that_screens_own_items() {
+    let Some(mut host) = in_the_start_menu() else {
+        return;
+    };
+    let mut hand = Hand::new();
+    hand.drag(&mut host, row_centre(0), &[row_centre(2)]);
+    assert_eq!(cursor(&host), 2);
+    // The item list opens over the menu: the map of the menu is not the list's.
+    play(&mut host, "UC");
     assert!(host.script_ui_active());
-    assert_ne!(text_of(&host), first_value);
-    assert_ne!(signature(&host), before);
+    let cells = items_by_row(&host);
+    let (first, last) = (cells[0], *cells.last().expect("cells"));
+    hand.drag(&mut host, first.0, &[last.0]);
+    assert_eq!(selected(&host), last.1);
 }
