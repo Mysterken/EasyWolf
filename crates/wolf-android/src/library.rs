@@ -6,13 +6,14 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use wolf_host::saves::SaveStore;
 use wolf_host::sideload::{GameDescriptor, Sideloaded, locate_game_dir, open_zip_file};
 use wolf_host::{
     AssetLoader, ContainerRegistry, DiskGameFolder, EngineHost, GameFiles, PatchStore,
 };
 
 use crate::audio::{AndroidAudio, AudioControl};
-use crate::files::font_files_in;
+use crate::files::{font_files_in, saves_backup_dir, saves_dir};
 use crate::midi::{SoundFontPlan, SoundFontSource};
 
 /// A running game: its engine, its tick rate and the handle that pauses its
@@ -61,6 +62,12 @@ pub trait GameLibrary {
     /// Where the patches of the games are kept; `None` when the library takes none, and the app
     /// shows nothing about patches.
     fn patches(&self) -> Option<&PatchStore> {
+        None
+    }
+
+    /// Where the saves of the games are kept, for exporting and importing them; `None` when the
+    /// library keeps them nowhere the app can reach, and the app shows nothing about saves.
+    fn saves(&self) -> Option<SaveStore> {
         None
     }
 }
@@ -205,7 +212,7 @@ pub struct DiskLibrary {
 impl DiskLibrary {
     /// Where the saves of `game` live: `Saves/<slug>` below the app's folder.
     pub fn save_folder(&self, game: &GameDescriptor) -> Option<PathBuf> {
-        Some(self.saves_root.as_ref()?.join("Saves").join(&game.slug))
+        Some(saves_dir(self.saves_root.as_ref()?).join(&game.slug))
     }
 
     /// `files`, the files of `game`, with the patches of the game that are on laid over them:
@@ -266,6 +273,11 @@ impl GameLibrary for DiskLibrary {
 
     fn patches(&self) -> Option<&PatchStore> {
         self.patches.as_ref()
+    }
+
+    fn saves(&self) -> Option<SaveStore> {
+        let root = self.saves_root.as_ref()?;
+        Some(SaveStore::new(saves_dir(root), saves_backup_dir(root)))
     }
 
     fn start(&mut self, game: &GameDescriptor) -> Result<Session, String> {
@@ -974,6 +986,28 @@ mod tests {
     }
 
     #[test]
+    fn a_library_with_an_internal_folder_offers_the_save_store_where_the_games_save() {
+        let temp = library();
+        let mut with = patched_library(&temp);
+        let store = with.saves().unwrap();
+        assert_eq!(store.saves_root(), temp.0.join("internal/Saves"));
+        assert_eq!(store.backup_root(), temp.0.join("internal/SavesBackup"));
+        // The folder the store reads is the folder the game writes.
+        let game = game_named(&mut with, "fixture-game");
+        assert_eq!(
+            with.save_folder(&game),
+            store.save_dir("fixture-game"),
+            "export and import work on the game's own save folder"
+        );
+        // A library with no internal folder keeps saves nowhere the app can reach.
+        let without = DiskLibrary {
+            saves_root: None,
+            ..patched_library(&temp)
+        };
+        assert!(without.saves().is_none());
+    }
+
+    #[test]
     fn a_library_with_a_store_offers_it_and_the_default_does_not() {
         let temp = library();
         assert_eq!(
@@ -990,5 +1024,6 @@ mod tests {
             }
         }
         assert!(Bare.patches().is_none());
+        assert!(Bare.saves().is_none());
     }
 }

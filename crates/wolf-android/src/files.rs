@@ -136,6 +136,19 @@ pub fn patches_dir(
     library_root(external_files, internal_files).map(|dir| dir.join("Patches"))
 }
 
+/// The folder the games' saves are kept in, in the app's internal files folder: a game's are at
+/// `Saves/<game slug>/`, where the game finds its `Save` folder. The one place this name is
+/// chosen.
+pub fn saves_dir(internal_files: &Path) -> PathBuf {
+    internal_files.join("Saves")
+}
+
+/// The folder the backup of a game's saves is kept in before an import changes them: `SavesBackup`,
+/// beside [`saves_dir`], at `SavesBackup/<game slug>/`.
+pub fn saves_backup_dir(internal_files: &Path) -> PathBuf {
+    internal_files.join("SavesBackup")
+}
+
 /// What the app starts with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Boot {
@@ -481,6 +494,16 @@ mod tests {
             patches_dir(Some(external), None)
                 .as_deref()
                 .and_then(Path::parent)
+        );
+    }
+
+    #[test]
+    fn saves_and_their_backup_are_side_by_side_in_the_internal_folder() {
+        let internal = Path::new("/data/files");
+        assert_eq!(saves_dir(internal), Path::new("/data/files/Saves"));
+        assert_eq!(
+            saves_backup_dir(internal),
+            Path::new("/data/files/SavesBackup")
         );
     }
 
