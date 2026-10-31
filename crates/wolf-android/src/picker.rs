@@ -5,7 +5,8 @@
 //!
 //! The picker is the platform's ([`Picker`]; on Android the Java activity, reached through JNI in
 //! `jni_picker`). What it hands out is read through [`Documents`]: a folder is listed once and its
-//! files are opened one by one, a single file is opened as it is. Both become a
+//! files are opened one by one; a `.zip` is opened once, as the one real file the picker gives, and
+//! read by position ([`ZipSource`]); a `Data.wolf` is its own single entry. Each becomes a
 //! [`GameSource`] for the importer, so this module and the importer run under `cargo test` with a
 //! fake.
 
@@ -15,6 +16,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use wolf_host::import::{GameSource, SourceEntry};
+use wolf_host::zip_source::ZipSource;
 
 /// What the player did in the picker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -136,7 +138,8 @@ pub trait Picker: Send + Sync {
 }
 
 /// The source for `picked`, read through `documents`: a folder is walked once when the importer
-/// asks for the listing, a file is its own single entry.
+/// asks for the listing, a `.zip` is opened once and its entries are read from that one file, any
+/// other file is its own single entry.
 ///
 /// # Errors
 ///
@@ -151,6 +154,14 @@ pub fn source_for<'a>(
             tree_uri: picked.uri.clone(),
             entries: Mutex::new(Vec::new()),
         })),
+        PickedKind::File if picked.name.to_ascii_lowercase().ends_with(".zip") => {
+            let file = documents
+                .open_document(&picked.uri)
+                .map_err(|error| format!("{} could not be opened: {error}", picked.name))?;
+            let source = ZipSource::from_file(file)
+                .map_err(|error| format!("{} could not be read: {error}", picked.name))?;
+            Ok(Box::new(source))
+        }
         PickedKind::File => Ok(Box::new(FileSource {
             documents,
             uri: picked.uri.clone(),
@@ -197,7 +208,7 @@ impl GameSource for TreeSource<'_> {
     }
 }
 
-/// A picked `.zip` or `Data.wolf`.
+/// A picked `Data.wolf`.
 struct FileSource<'a> {
     documents: &'a dyn Documents,
     uri: String,
@@ -229,6 +240,7 @@ impl GameSource for FileSource<'_> {
 #[cfg(test)]
 pub(crate) mod fake {
     use super::*;
+    use std::path::PathBuf;
     use wolf_host::import::test_support::MemorySource;
 
     #[derive(Default)]
@@ -244,9 +256,62 @@ pub(crate) mod fake {
         pub free: Option<u64>,
         /// While set, opening a file of the game waits: an import that is held up.
         pub hold: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        /// A real file the picked document is, read through the picker's own routing
+        /// ([`source_for`]) instead of `files`.
+        pub document: Option<TempFile>,
+        /// How many times a document was opened.
+        pub opened: std::sync::atomic::AtomicUsize,
+    }
+
+    /// A file in the temp folder, deleted on drop.
+    pub struct TempFile(PathBuf);
+
+    impl TempFile {
+        pub fn with(bytes: &[u8]) -> Self {
+            use std::sync::atomic::{AtomicU32, Ordering};
+            static NEXT: AtomicU32 = AtomicU32::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "wolf-android-document-{}-{}.zip",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::write(&path, bytes).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempFile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    impl Documents for FakePicker {
+        fn list_tree(&self, _: &str) -> Result<String, String> {
+            Err("no folders here".to_owned())
+        }
+
+        fn open_tree_document(&self, _: &str, _: &str) -> io::Result<File> {
+            Err(io::ErrorKind::NotFound.into())
+        }
+
+        fn open_document(&self, _: &str) -> io::Result<File> {
+            self.opened
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            File::open(&self.document.as_ref().ok_or(io::ErrorKind::NotFound)?.0)
+        }
     }
 
     impl FakePicker {
+        /// A picker whose pick is the `.zip` archive `bytes`.
+        pub fn answering_zip(answer: Picked, bytes: &[u8]) -> Self {
+            Self {
+                answer: Mutex::new(Some(answer)),
+                document: Some(TempFile::with(bytes)),
+                ..Self::default()
+            }
+        }
+
         pub fn answering(answer: Picked, files: Vec<(String, Vec<u8>)>) -> Self {
             Self {
                 answer: Mutex::new(Some(answer)),
@@ -274,7 +339,10 @@ pub(crate) mod fake {
             self.pending.lock().unwrap().take()
         }
 
-        fn open_source<'a>(&'a self, _: &Picked) -> Result<Box<dyn GameSource + 'a>, String> {
+        fn open_source<'a>(&'a self, picked: &Picked) -> Result<Box<dyn GameSource + 'a>, String> {
+            if self.document.is_some() {
+                return source_for(self, picked);
+            }
             let files: Vec<(&str, &[u8])> = self
                 .files
                 .iter()
@@ -467,5 +535,64 @@ mod tests {
         };
         let picked = Picked::parse("cancelled\t\t").unwrap();
         assert!(source_for(&documents, &picked).is_err());
+    }
+
+    #[test]
+    fn a_picked_zip_is_listed_from_its_one_opened_file_and_a_data_wolf_stays_one_entry() {
+        use crate::picker::fake::FakePicker;
+        use wolf_host::sideload::test_support::zip;
+
+        let archive = zip(&[
+            (b"Game/", b"", false),
+            (b"Game/Data/BasicData/Game.dat", b"dat", true),
+            (b"Game/Data/a.mps", b"map", false),
+        ]);
+        let picker =
+            FakePicker::answering_zip(Picked::parse("file\tdoc\tGame.ZIP").unwrap(), &archive);
+        let source = source_for(&picker, &Picked::parse("file\tdoc\tGame.ZIP").unwrap()).unwrap();
+        let listing = source.list().unwrap();
+        assert_eq!(
+            listing,
+            vec![
+                SourceEntry {
+                    path: "Game/Data/BasicData/Game.dat".into(),
+                    size: 3
+                },
+                SourceEntry {
+                    path: "Game/Data/a.mps".into(),
+                    size: 3
+                },
+            ]
+        );
+        let mut content = Vec::new();
+        source.open(1).unwrap().read_to_end(&mut content).unwrap();
+        source.open(0).unwrap().read_to_end(&mut content).unwrap();
+        assert_eq!(content, b"mapdat");
+        assert_eq!(
+            picker.opened.load(Ordering::Relaxed),
+            1,
+            "one open for the listing and every entry"
+        );
+
+        // Any other file is its own single entry, opened for each read.
+        let wolf = Picked::parse("file\tdoc\tData.wolf").unwrap();
+        let picker = FakePicker::answering_zip(wolf.clone(), b"archive bytes");
+        let source = source_for(&picker, &wolf).unwrap();
+        assert_eq!(
+            source.list().unwrap(),
+            vec![SourceEntry {
+                path: "Data.wolf".into(),
+                size: 13
+            }]
+        );
+    }
+
+    #[test]
+    fn a_picked_zip_that_is_no_archive_says_so() {
+        use crate::picker::fake::FakePicker;
+        let zip = Picked::parse("file\tdoc\tbroken.zip").unwrap();
+        let picker = FakePicker::answering_zip(zip.clone(), b"not an archive at all");
+        let why = source_for(&picker, &zip).err().unwrap();
+        assert!(why.starts_with("broken.zip could not be read"), "{why}");
     }
 }

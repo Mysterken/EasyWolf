@@ -25,9 +25,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use wolf_parsers::extract_pe_icon;
 
 use crate::refusal::Refusal;
-use crate::sideload::{
-    GameDescriptor, ICON_ICO, ICON_PNG, game_count, import_plan, refusal_for_paths,
-};
+use crate::sideload::{ICON_ICO, ICON_PNG, game_count, import_plan, refusal_for_paths};
 
 /// The most entries a listing may hold. A bigger one is a whole storage, not
 /// a game, and walking it would take minutes.
@@ -219,78 +217,6 @@ pub fn import_game(
         .and_then(|()| std::fs::rename(&staging, &target).map_err(failed));
     if result.is_err() {
         let _ = std::fs::remove_dir_all(&staging);
-    }
-    result.map(|()| target)
-}
-
-/// Copies the `.zip` archive in `source` (its one entry) unchanged to
-/// `dest_root/<slug>.zip`: the library lists and plays zips as they are.
-/// Returns that file. Like [`import_game`], the copy goes to a hidden name
-/// first and is renamed; an error, a cancel or an archive with no WOLF game
-/// in it deletes it.
-///
-/// # Errors
-///
-/// See [`ImportError`].
-pub fn import_zip(
-    source: &dyn GameSource,
-    dest_root: &Path,
-    slug: &str,
-    options: &ImportOptions,
-    progress: &(dyn Fn(Progress) + Sync),
-) -> Result<PathBuf, ImportError> {
-    check_slug(slug)?;
-    let target = dest_root.join(format!("{slug}.zip"));
-    if target.exists() {
-        return Err(ImportError::AlreadyAdded(slug.to_owned()));
-    }
-    let entries = source.list().map_err(ImportError::Failed)?;
-    let [entry] = entries.as_slice() else {
-        return Err(failed("pick one .zip file"));
-    };
-    let total = Progress {
-        files_total: 1,
-        bytes_total: entry.size,
-        ..Progress::default()
-    };
-    std::fs::create_dir_all(dest_root).map_err(failed)?;
-    if let Some(free) = (options.free_bytes)(dest_root)
-        && free < total.bytes_total
-    {
-        return Err(ImportError::NoSpace {
-            needed: total.bytes_total,
-            free,
-        });
-    }
-    let staging = dest_root.join(format!("{}.zip", importing_name(slug)));
-    let _ = std::fs::remove_file(&staging);
-    progress(total);
-    let bytes_done = std::cell::Cell::new(0);
-    let copied = copy_file(source, 0, &staging, |chunk| {
-        bytes_done.set(bytes_done.get() + chunk);
-        progress(Progress {
-            bytes_done: bytes_done.get(),
-            ..total
-        });
-        !options.cancel.load(Ordering::Relaxed)
-    });
-    let result = match copied {
-        Err(error) => Err(failed(format!("{}: {error}", entry.path))),
-        Ok(false) => Err(ImportError::Cancelled),
-        Ok(true) if options.cancel.load(Ordering::Relaxed) => Err(ImportError::Cancelled),
-        Ok(true) if GameDescriptor::from_zip(&staging).is_none() => {
-            Err(failed("that file holds no WOLF RPG game"))
-        }
-        Ok(true) => std::fs::rename(&staging, &target).map_err(failed),
-    };
-    if result.is_err() {
-        let _ = std::fs::remove_file(&staging);
-    } else {
-        progress(Progress {
-            files_done: 1,
-            bytes_done: total.bytes_total,
-            ..total
-        });
     }
     result.map(|()| target)
 }
@@ -1434,87 +1360,6 @@ mod tests {
             .unwrap_err();
             assert!(matches!(error, ImportError::Failed(_)), "{relative}");
         }
-        assert_eq!(files_below(&temp.0), Vec::<String>::new());
-    }
-
-    #[test]
-    fn a_zip_is_copied_unchanged_as_one_file() {
-        let temp = TempDir::new();
-        let archive = crate::sideload::test_support::zip(&[
-            (b"Sample/Data/BasicData/Game.dat", &game_dat(), true),
-            (b"Sample/Data/MapData/a.mps", b"map", true),
-        ]);
-        let source = MemorySource::new(&[("Sample Game.zip", &archive)]);
-        let cancel = AtomicBool::new(false);
-        let options = ImportOptions {
-            workers: 4,
-            cancel: &cancel,
-            free_bytes: ROOMY,
-        };
-        let target = import_zip(&source, &temp.0, "sample-game", &options, &|_| {}).unwrap();
-        assert_eq!(target, temp.0.join("sample-game.zip"));
-        assert_eq!(std::fs::read(&target).unwrap(), archive);
-        assert_eq!(files_below(&temp.0), vec!["sample-game.zip"]);
-        let game = GameDescriptor::from_zip(&target).unwrap();
-        assert_eq!(game.slug, "sample-game");
-    }
-
-    #[test]
-    fn a_zip_without_a_game_is_deleted_again() {
-        let temp = TempDir::new();
-        let archive = crate::sideload::test_support::zip(&[(b"notes.txt", b"hi", true)]);
-        let source = MemorySource::new(&[("notes.zip", &archive)]);
-        let cancel = AtomicBool::new(false);
-        let options = ImportOptions {
-            workers: 1,
-            cancel: &cancel,
-            free_bytes: ROOMY,
-        };
-        let error = import_zip(&source, &temp.0, "notes", &options, &|_| {}).unwrap_err();
-        assert!(matches!(&error, ImportError::Failed(why) if why.contains("no WOLF RPG game")));
-        assert_eq!(files_below(&temp.0), Vec::<String>::new());
-    }
-
-    #[test]
-    fn a_zip_added_already_is_refused_and_a_short_disk_is_an_error() {
-        let temp = TempDir::new();
-        let archive =
-            crate::sideload::test_support::zip(&[(b"Data/BasicData/Game.dat", &game_dat(), true)]);
-        let source = MemorySource::new(&[("g.zip", &archive)]);
-        let cancel = AtomicBool::new(false);
-        let options = ImportOptions {
-            workers: 1,
-            cancel: &cancel,
-            free_bytes: ROOMY,
-        };
-        import_zip(&source, &temp.0, "g", &options, &|_| {}).unwrap();
-        let again = import_zip(&source, &temp.0, "g", &options, &|_| {}).unwrap_err();
-        assert_eq!(again, ImportError::AlreadyAdded("g".into()));
-
-        let tight = ImportOptions {
-            free_bytes: &|_| Some(5),
-            ..options
-        };
-        let error = import_zip(&source, &temp.0, "h", &tight, &|_| {}).unwrap_err();
-        assert!(matches!(error, ImportError::NoSpace { free: 5, .. }));
-        assert_eq!(files_below(&temp.0), vec!["g.zip"]);
-    }
-
-    #[test]
-    fn cancelling_a_zip_copy_deletes_the_partial_file() {
-        let temp = TempDir::new();
-        let archive = vec![7u8; CHUNK * 3];
-        let mut source = MemorySource::new(&[("big.zip", &archive)]);
-        let cancel = Arc::new(AtomicBool::new(false));
-        let flag = cancel.clone();
-        source.on_open = Some(Box::new(move |_| flag.store(true, Ordering::Relaxed)));
-        let options = ImportOptions {
-            workers: 1,
-            cancel: &cancel,
-            free_bytes: ROOMY,
-        };
-        let error = import_zip(&source, &temp.0, "big", &options, &|_| {}).unwrap_err();
-        assert_eq!(error, ImportError::Cancelled);
         assert_eq!(files_below(&temp.0), Vec::<String>::new());
     }
 }
