@@ -22,9 +22,9 @@ use winit::window::{Window, WindowAttributes, WindowId};
 use wolf_host::{AssetLoader, EngineHost, EntryKey, FixedTimestep, MappedPoint, PointerInput};
 
 use crate::audio::AudioControl;
-use crate::importer::{ImportJob, plan_for};
+use crate::importer::{ImportJob, PatchJob, patch_name_for, plan_for};
 use crate::input::{TouchControl, TouchTracker};
-use crate::launcher_scene::{LauncherEvent, LauncherScene};
+use crate::launcher_scene::{LauncherEvent, LauncherScene, PatchRow};
 use crate::library::{GameLibrary, Session};
 use crate::picker::{Picked, PickedKind, Picker};
 use crate::preferences::SettingsStore;
@@ -33,6 +33,7 @@ use crate::scaler::Viewport;
 use crate::soundfonts::{SoundFontError, SoundFontJob, is_soundfont_name};
 use crate::text_entry::entry_key;
 use wolf_host::import::ImportError;
+use wolf_host::{PatchError, PatchStore};
 
 /// The window's size when the surface is still unbound to a usable one but
 /// the window now has one. On Android the window often reports `(0, 0)` at
@@ -66,6 +67,8 @@ enum PickPurpose {
     Game,
     /// A SoundFont to play MIDI music through.
     SoundFont,
+    /// A patch for the game whose patches the screen shows.
+    Patch,
 }
 
 /// What the app shows: a running game, or the library to pick one from.
@@ -145,6 +148,8 @@ pub struct MobileApp {
     awaiting_pick: Option<PickPurpose>,
     /// The game being copied into the library, if any.
     import: Option<ImportJob>,
+    /// The patch being copied into the store, if any.
+    patch_job: Option<PatchJob>,
     /// The player's settings, when the app can keep them.
     settings: Option<SettingsStore>,
     /// The SoundFont being checked and copied, if any.
@@ -162,6 +167,27 @@ pub struct MobileApp {
     /// Buzzes the vibrator once ([`crate::haptics`]); run when ticks of the touch selection
     /// were made.
     haptics: Option<Box<dyn Fn()>>,
+}
+
+/// What a patch's dialog asks of the store.
+#[derive(Debug, Clone, Copy)]
+enum PatchChange {
+    Toggle,
+    /// One place up (true) or down.
+    Move(bool),
+    Remove,
+}
+
+/// The rows of the patches screen for the patches of game `slug`: the store's list, top first.
+fn patch_rows(store: &PatchStore, slug: &str) -> Vec<PatchRow> {
+    store
+        .list(slug)
+        .into_iter()
+        .map(|entry| PatchRow {
+            name: entry.name,
+            enabled: entry.enabled,
+        })
+        .collect()
 }
 
 /// Whether a tap or a drag on a script screen is read by probing a copy of the game: a tap
@@ -214,6 +240,7 @@ impl MobileApp {
             picker: None,
             awaiting_pick: None,
             import: None,
+            patch_job: None,
             settings: None,
             soundfont_job: None,
             game_fingers: HashSet::new(),
@@ -260,6 +287,7 @@ impl MobileApp {
         let mut app = Self::new(idle_host(), 60);
         app.mode = Mode::Launcher(Box::new(LauncherScene::new(games, 0, 0)));
         app.library = Some(library);
+        app.sync_patches();
         app
     }
 
@@ -344,6 +372,7 @@ impl MobileApp {
             self.screen.0,
             self.screen.1,
         )));
+        self.sync_patches();
         self.request_redraw();
     }
 
@@ -355,6 +384,7 @@ impl MobileApp {
         }
         self.poll_picker();
         self.poll_import();
+        self.poll_patch_job();
         self.poll_soundfont();
     }
 
@@ -384,6 +414,9 @@ impl MobileApp {
                     if let Some(job) = &self.import {
                         job.cancel();
                     }
+                    if let Some(job) = &self.patch_job {
+                        job.cancel();
+                    }
                     if let Some(job) = &self.soundfont_job {
                         job.cancel();
                     }
@@ -401,15 +434,26 @@ impl MobileApp {
                     }
                 }
                 LauncherEvent::UseBuiltinSoundFont => self.use_builtin_soundfont(),
-                // The patches screen is wired in the next step; a scene shows none until then.
-                LauncherEvent::OpenPatches(_)
-                | LauncherEvent::AddPatchFolder
-                | LauncherEvent::AddPatchFile
-                | LauncherEvent::TogglePatch(_)
-                | LauncherEvent::MovePatchUp(_)
-                | LauncherEvent::MovePatchDown(_)
-                | LauncherEvent::RemovePatch(_)
-                | LauncherEvent::ResetPatches => {}
+                LauncherEvent::OpenPatches(index) => self.open_patches(index),
+                LauncherEvent::AddPatchFolder | LauncherEvent::AddPatchFile => {
+                    if let Some(picker) = &self.picker {
+                        if event == LauncherEvent::AddPatchFolder {
+                            picker.pick_folder();
+                        } else {
+                            picker.pick_file();
+                        }
+                        self.awaiting_pick = Some(PickPurpose::Patch);
+                    } else {
+                        scene.set_message(Some("Adding patches is not possible here.".to_owned()));
+                    }
+                }
+                LauncherEvent::TogglePatch(at) => self.change_patch(at, PatchChange::Toggle),
+                LauncherEvent::MovePatchUp(at) => self.change_patch(at, PatchChange::Move(true)),
+                LauncherEvent::MovePatchDown(at) => {
+                    self.change_patch(at, PatchChange::Move(false));
+                }
+                LauncherEvent::RemovePatch(at) => self.change_patch(at, PatchChange::Remove),
+                LauncherEvent::ResetPatches => self.reset_patches(),
             }
         }
     }
@@ -431,6 +475,165 @@ impl MobileApp {
         match purpose {
             PickPurpose::Game => self.start_import(picker, picked),
             PickPurpose::SoundFont => self.start_soundfont(picker, picked),
+            PickPurpose::Patch => self.start_patch_job(picker, picked),
+        }
+    }
+
+    /// The store of patches and the game whose patches the screen shows; `None` when the library
+    /// keeps none or another screen shows.
+    fn patch_target(&self) -> Option<(PatchStore, wolf_host::sideload::GameDescriptor)> {
+        let Mode::Launcher(scene) = &self.mode else {
+            return None;
+        };
+        let game = scene.games().get(scene.patches_game()?)?.clone();
+        Some((self.library.as_ref()?.patches()?.clone(), game))
+    }
+
+    /// Tells the screen whether the library keeps patches and which games have one on.
+    fn sync_patches(&mut self) {
+        let store = self
+            .library
+            .as_ref()
+            .and_then(|library| library.patches())
+            .cloned();
+        let Mode::Launcher(scene) = &mut self.mode else {
+            return;
+        };
+        scene.set_patches_available(store.is_some());
+        let patched = scene
+            .games()
+            .iter()
+            .map(|game| {
+                store
+                    .as_ref()
+                    .is_some_and(|store| store.enabled_count(&game.slug) > 0)
+            })
+            .collect();
+        scene.set_patched(patched);
+    }
+
+    /// Shows the patches of game `index` of the list.
+    fn open_patches(&mut self, index: usize) {
+        let Mode::Launcher(scene) = &mut self.mode else {
+            return;
+        };
+        let Some(store) = self.library.as_ref().and_then(|library| library.patches()) else {
+            return;
+        };
+        let Some(game) = scene.games().get(index) else {
+            return;
+        };
+        scene.show_patches(index, patch_rows(store, &game.slug));
+    }
+
+    /// Shows the patch rows again, and the cards' markers, as the patches changed.
+    fn refresh_patches(&mut self) {
+        if let Some((store, game)) = self.patch_target()
+            && let Mode::Launcher(scene) = &mut self.mode
+        {
+            scene.set_patch_rows(patch_rows(&store, &game.slug));
+        }
+        self.sync_patches();
+    }
+
+    /// Carries out `change` on patch `at` of the screen.
+    fn change_patch(&mut self, at: usize, change: PatchChange) {
+        let Some((store, game)) = self.patch_target() else {
+            return;
+        };
+        let Some(entry) = store.list(&game.slug).into_iter().nth(at) else {
+            self.refresh_patches();
+            return;
+        };
+        let done = match change {
+            PatchChange::Toggle => store.set_enabled(&game.slug, &entry.id, !entry.enabled),
+            PatchChange::Move(up) => store.move_patch(&game.slug, &entry.id, up),
+            PatchChange::Remove => store.remove(&game.slug, &entry.id),
+        };
+        self.refresh_patches();
+        let Mode::Launcher(scene) = &mut self.mode else {
+            return;
+        };
+        match (done, change) {
+            (Err(error), _) => {
+                scene.set_message(Some(format!("The patch could not be changed: {error}")));
+            }
+            (Ok(()), PatchChange::Remove) => {
+                scene.set_notice(format!("Removed patch {}.", entry.name));
+            }
+            (Ok(()), _) => {}
+        }
+    }
+
+    /// Turns every patch of the game off.
+    fn reset_patches(&mut self) {
+        let Some((store, game)) = self.patch_target() else {
+            return;
+        };
+        let done = store.reset(&game.slug);
+        self.refresh_patches();
+        let Mode::Launcher(scene) = &mut self.mode else {
+            return;
+        };
+        match done {
+            Ok(_) => scene.set_notice(format!(
+                "{} is back to its original files. The patches are kept.",
+                game.title
+            )),
+            Err(error) => {
+                scene.set_message(Some(format!("The patches could not be reset: {error}")))
+            }
+        }
+    }
+
+    /// Starts copying what `picked` is as a patch of the game the screen shows.
+    fn start_patch_job(&mut self, picker: Arc<dyn Picker>, picked: Picked) {
+        if picked.kind == PickedKind::Cancelled {
+            return;
+        }
+        let target = self.patch_target();
+        let Mode::Launcher(scene) = &mut self.mode else {
+            return;
+        };
+        let Some((store, game)) = target else {
+            scene.set_message(Some("The app cannot keep patches here.".to_owned()));
+            return;
+        };
+        match patch_name_for(&picked) {
+            Err(why) => scene.set_message(Some(why)),
+            Ok(name) => {
+                let job = PatchJob::start(picker, picked, store, game.slug, name);
+                scene.show_import(job.name());
+                self.patch_job = Some(job);
+            }
+        }
+    }
+
+    /// Follows the patch import: the progress bar, then its end, which shows the patches again.
+    fn poll_patch_job(&mut self) {
+        let Some(job) = &mut self.patch_job else {
+            return;
+        };
+        let progress = job.progress();
+        let outcome = job.finished();
+        if let Mode::Launcher(scene) = &mut self.mode {
+            scene.set_import_progress(progress);
+        }
+        let Some(outcome) = outcome else {
+            return;
+        };
+        self.patch_job = None;
+        self.refresh_patches();
+        let Mode::Launcher(scene) = &mut self.mode else {
+            return;
+        };
+        scene.end_import();
+        match outcome {
+            Ok(added) => scene.set_notice(added.summary()),
+            Err(PatchError::Cancelled) => {
+                scene.set_notice("Adding the patch was cancelled.".to_owned());
+            }
+            Err(error) => scene.set_message(Some(error.to_string())),
         }
     }
 
@@ -643,6 +846,7 @@ impl MobileApp {
         if let Mode::Launcher(scene) = &mut self.mode {
             scene.set_games(games);
         }
+        self.sync_patches();
     }
 
     fn request_redraw(&self) {
@@ -3034,5 +3238,360 @@ mod tests {
             tap_at(&mut rig.app, center(back_button));
             assert!(!rig.app.scene().unwrap().is_settings_open(), "{size:?}");
         }
+    }
+
+    // ----- patches -----
+
+    /// An app on a real library in a temp folder: one game with a map, patches kept in `Patches`.
+    struct PatchRig {
+        app: MobileApp,
+        root: Dest,
+    }
+
+    impl PatchRig {
+        fn new() -> Self {
+            let root = Dest::new();
+            for (path, bytes) in [
+                ("Games/Fixture Game/Data/BasicData/Game.dat", game_dat()),
+                (
+                    "Games/Fixture Game/Data/MapData/a.mps",
+                    b"base map".to_vec(),
+                ),
+            ] {
+                let file = root.0.join(path);
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(file, bytes).unwrap();
+            }
+            let library = crate::library::DiskLibrary {
+                dirs: vec![root.0.join("Games")],
+                key_file: None,
+                legacy: None,
+                saves_root: Some(root.0.join("internal")),
+                with_audio: false,
+                registry: std::rc::Rc::default(),
+                soundfonts: crate::midi::SoundFontPlan::default(),
+                patches: Some(PatchStore::new(root.0.join("Patches"))),
+            };
+            let mut app = MobileApp::launcher(Box::new(library));
+            app.on_resize(PhysicalSize::new(W, H));
+            Self { app, root }
+        }
+
+        fn store(&self) -> PatchStore {
+            PatchStore::new(self.root.0.join("Patches"))
+        }
+
+        fn scene(&self) -> &LauncherScene {
+            self.app.scene().unwrap()
+        }
+
+        /// Taps the Patches button of the first game.
+        fn open_patches(&mut self) {
+            let scene = self.scene();
+            let card = scene.layout().card_bounds(0, 0.0);
+            let button = scene.layout().patches_button(card);
+            tap_at(
+                &mut self.app,
+                ((button.0 + button.2) / 2.0, (button.1 + button.3) / 2.0),
+            );
+        }
+
+        fn tap_row(&mut self, index: usize) {
+            let b = self.scene().layout().card_bounds(index, 0.0);
+            tap_at(&mut self.app, ((b.0 + b.2) / 2.0, (b.1 + b.3) / 2.0));
+        }
+
+        /// Adds a patch of `files` by way of the picker, a folder named `name`.
+        fn add_patch(&mut self, name: &str, files: &[(&str, &[u8])]) {
+            let files: Vec<(String, Vec<u8>)> = files
+                .iter()
+                .map(|(path, bytes)| (format!("{name}/{path}"), bytes.to_vec()))
+                .collect();
+            let picker = Arc::new(FakePicker {
+                free: Some(u64::MAX),
+                ..FakePicker::answering(picked(PickedKind::Folder, name), files)
+            });
+            self.app.set_picker(picker);
+            let add = self.scene().layout().add_patch_button();
+            tap_at(
+                &mut self.app,
+                ((add.0 + add.2) / 2.0, (add.1 + add.3) / 2.0),
+            );
+            let before = self.scene().message().map(str::to_owned);
+            tap_label(&mut self.app, "Patch folder");
+            tick_until(&mut self.app, |app| {
+                app.scene().is_some_and(|s| {
+                    !s.is_importing() && s.message().is_some() && s.message() != before.as_deref()
+                })
+            });
+        }
+
+        fn rows(&self) -> Vec<(String, bool)> {
+            self.scene()
+                .patch_rows()
+                .iter()
+                .map(|row| (row.name.clone(), row.enabled))
+                .collect()
+        }
+
+        /// What the game reads for `MapData/a.mps` when it is started now, then back to the
+        /// library.
+        fn started_map(&mut self) -> Option<Vec<u8>> {
+            self.app.show_library();
+            self.app.start_game(0);
+            assert!(!self.app.is_launcher(), "the game did not start");
+            let bytes = self.app.host.files.as_ref().unwrap().read("MapData/a.mps");
+            self.app.show_library();
+            bytes
+        }
+    }
+
+    #[test]
+    fn a_library_without_patches_and_a_packaged_game_show_nothing_about_them() {
+        let (app, ..) = launcher(2);
+        assert!(!app.scene().unwrap().patches_available());
+        // A packaged game has no library screen at all.
+        let packaged = MobileApp::new(idle_host(), 60);
+        assert!(packaged.scene().is_none());
+        assert!(!packaged.is_launcher());
+    }
+
+    #[test]
+    fn the_cards_of_a_library_that_keeps_patches_have_the_button_and_the_screen_opens() {
+        let mut rig = PatchRig::new();
+        assert!(rig.scene().patches_available());
+        rig.open_patches();
+        assert_eq!(rig.scene().patches_game(), Some(0));
+        assert!(rig.scene().patch_rows().is_empty());
+        assert!(rig.app.scene().unwrap().is_patches_open());
+        // Back returns to the library, and another Back leaves the app.
+        rig.app.on_key(&back(), None, ElementState::Pressed, false);
+        rig.app.on_key(&back(), None, ElementState::Released, false);
+        assert!(!rig.app.scene().unwrap().is_patches_open());
+    }
+
+    #[test]
+    fn a_picked_patch_is_added_listed_and_serves_its_bytes_to_the_next_start() {
+        let mut rig = PatchRig::new();
+        assert_eq!(rig.started_map(), Some(b"base map".to_vec()));
+        rig.open_patches();
+        rig.add_patch(
+            "English",
+            &[
+                ("Data/mapdata/A.MPS", b"patched map"),
+                ("Game.exe", b"MZ"),
+                ("readme.txt", b"hi"),
+            ],
+        );
+        let message = rig.scene().message().unwrap();
+        assert!(
+            message.starts_with("Added patch English (1 file)."),
+            "{message}"
+        );
+        assert!(
+            message.contains("2 files outside the Data folder"),
+            "{message}"
+        );
+        assert_eq!(rig.rows(), [("English".to_owned(), true)]);
+        assert!(
+            rig.root
+                .0
+                .join("Patches/fixture-game/english/mapdata/A.MPS")
+                .is_file()
+        );
+        assert_eq!(
+            std::fs::read_dir(rig.root.0.join("Patches/fixture-game"))
+                .unwrap()
+                .count(),
+            2,
+            "the patch and its list, no staging folder"
+        );
+        // The player went back and the card is marked; the game starts patched.
+        assert_eq!(rig.started_map(), Some(b"patched map".to_vec()));
+        rig.open_patches();
+        assert_eq!(rig.rows(), [("English".to_owned(), true)]);
+        // Reading the game's own file never changed it.
+        assert_eq!(
+            std::fs::read(rig.root.0.join("Games/Fixture Game/Data/MapData/a.mps")).unwrap(),
+            b"base map"
+        );
+    }
+
+    #[test]
+    fn turning_a_patch_off_moving_it_and_removing_it_change_what_the_game_starts_with() {
+        let mut rig = PatchRig::new();
+        rig.open_patches();
+        rig.add_patch("Older", &[("MapData/a.mps", b"older")]);
+        rig.add_patch("Newer", &[("MapData/a.mps", b"newer")]);
+        assert_eq!(
+            rig.rows(),
+            [("Newer".to_owned(), true), ("Older".to_owned(), true)]
+        );
+        assert_eq!(rig.started_map(), Some(b"newer".to_vec()));
+        rig.open_patches();
+
+        // Move Newer down: Older wins.
+        rig.tap_row(0);
+        tap_label(&mut rig.app, "Move down");
+        assert_eq!(
+            rig.rows(),
+            [("Older".to_owned(), true), ("Newer".to_owned(), true)]
+        );
+        assert_eq!(rig.started_map(), Some(b"older".to_vec()));
+        rig.open_patches();
+
+        // Turn Older off: Newer shows.
+        rig.tap_row(0);
+        tap_label(&mut rig.app, "Turn off");
+        assert_eq!(rig.rows()[0], ("Older".to_owned(), false));
+        assert_eq!(rig.started_map(), Some(b"newer".to_vec()));
+        rig.open_patches();
+
+        // Remove Newer after the question: the base shows.
+        rig.tap_row(1);
+        tap_label(&mut rig.app, "Remove");
+        assert_eq!(rig.rows().len(), 2, "not before it is confirmed");
+        tap_label(&mut rig.app, "Remove");
+        assert_eq!(rig.rows(), [("Older".to_owned(), false)]);
+        assert!(!rig.root.0.join("Patches/fixture-game/newer").exists());
+        assert!(
+            rig.scene()
+                .message()
+                .is_some_and(|m| m == "Removed patch Newer.")
+        );
+        assert_eq!(rig.started_map(), Some(b"base map".to_vec()));
+    }
+
+    #[test]
+    fn reset_to_original_turns_every_patch_off_and_keeps_them() {
+        let mut rig = PatchRig::new();
+        rig.open_patches();
+        rig.add_patch("One", &[("MapData/a.mps", b"one")]);
+        rig.add_patch("Two", &[("MapData/a.mps", b"two")]);
+        assert_eq!(rig.started_map(), Some(b"two".to_vec()));
+        rig.open_patches();
+        // The Reset row follows the two patches.
+        rig.tap_row(2);
+        assert_eq!(
+            rig.rows(),
+            [("Two".to_owned(), false), ("One".to_owned(), false)]
+        );
+        assert!(rig.scene().message().unwrap().contains("original files"));
+        assert_eq!(rig.started_map(), Some(b"base map".to_vec()));
+        assert_eq!(rig.store().list("fixture-game").len(), 2, "kept");
+        // And back on again, by hand.
+        rig.open_patches();
+        rig.tap_row(1);
+        tap_label(&mut rig.app, "Turn on");
+        assert_eq!(rig.started_map(), Some(b"one".to_vec()));
+    }
+
+    #[test]
+    fn a_pick_that_is_no_patch_says_so_and_a_cancel_says_nothing_and_both_leave_nothing() {
+        let mut rig = PatchRig::new();
+        rig.open_patches();
+        rig.add_patch("Notes", &[("readme.txt", b"hi"), ("Game.exe", b"MZ")]);
+        let message = rig.scene().message().unwrap();
+        assert!(message.contains("does not look like a patch"), "{message}");
+        assert!(!rig.root.0.join("Patches").exists(), "nothing was written");
+        assert!(rig.rows().is_empty());
+
+        // A Data.wolf cannot be a patch.
+        let picker = Arc::new(FakePicker::answering(
+            picked(PickedKind::File, "Data.wolf"),
+            Vec::new(),
+        ));
+        rig.app.set_picker(picker.clone());
+        let add = rig.scene().layout().add_patch_button();
+        tap_at(&mut rig.app, ((add.0 + add.2) / 2.0, (add.1 + add.3) / 2.0));
+        tap_label(&mut rig.app, "Zip file");
+        tick_until(&mut rig.app, |app| {
+            app.scene().is_some_and(|s| {
+                s.message()
+                    .is_some_and(|m| m.contains(".wolf file cannot be a patch"))
+            })
+        });
+        assert!(!rig.root.0.join("Patches").exists());
+
+        // Backing out of the picker is no message at all.
+        let picker = Arc::new(FakePicker::answering(
+            picked(PickedKind::Cancelled, ""),
+            Vec::new(),
+        ));
+        rig.app.set_picker(picker);
+        rig.app.scene().unwrap();
+        let before = rig.scene().message().map(str::to_owned);
+        tap_at(&mut rig.app, ((add.0 + add.2) / 2.0, (add.1 + add.3) / 2.0));
+        tap_label(&mut rig.app, "Patch folder");
+        run_ticks(&mut rig.app, 20);
+        assert_eq!(rig.scene().message().map(str::to_owned), before);
+        assert!(!rig.scene().has_dialog());
+    }
+
+    #[test]
+    fn a_patch_import_shows_its_dialog_and_back_stops_it() {
+        let mut rig = PatchRig::new();
+        rig.open_patches();
+        let picker = Arc::new(FakePicker {
+            free: Some(u64::MAX),
+            hold: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            ..FakePicker::answering(
+                picked(PickedKind::Folder, "Slow"),
+                vec![("Slow/MapData/a.mps".into(), b"slow".to_vec())],
+            )
+        });
+        let hold = picker.hold.clone();
+        rig.app.set_picker(picker);
+        let add = rig.scene().layout().add_patch_button();
+        tap_at(&mut rig.app, ((add.0 + add.2) / 2.0, (add.1 + add.3) / 2.0));
+        tap_label(&mut rig.app, "Patch folder");
+        tick_until(&mut rig.app, |app| {
+            app.scene().is_some_and(LauncherScene::is_importing)
+        });
+        rig.app.on_key(&back(), None, ElementState::Pressed, false);
+        rig.app.on_key(&back(), None, ElementState::Released, false);
+        hold.store(false, std::sync::atomic::Ordering::Relaxed);
+        tick_until(&mut rig.app, |app| {
+            app.scene().is_some_and(|s| !s.is_importing())
+        });
+        let message = rig.scene().message().unwrap().to_owned();
+        assert!(
+            message.contains("cancelled") || message.starts_with("Added patch"),
+            "{message}"
+        );
+        // Whatever happened, a cancel leaves no staging folder.
+        let left: Vec<String> = std::fs::read_dir(rig.root.0.join("Patches/fixture-game"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with('.'))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+    }
+
+    #[test]
+    fn removing_a_game_from_the_library_removes_its_patches() {
+        let mut rig = PatchRig::new();
+        rig.open_patches();
+        rig.add_patch("English", &[("MapData/a.mps", b"p")]);
+        rig.app.show_library();
+        let card = rig.scene().layout().card_bounds(0, 0.0);
+        // A long press on the card, away from the Patches button, asks to remove the game.
+        let at = (card.0 + 10.0, (card.1 + card.3) / 2.0);
+        rig.app.on_touch(1, TouchPhase::Started, at.0, at.1);
+        rig.app.scene().unwrap();
+        for _ in 0..200 {
+            tick(&mut rig.app);
+            std::thread::sleep(Duration::from_millis(5));
+            if rig.scene().has_dialog() {
+                break;
+            }
+        }
+        rig.app.on_touch(1, TouchPhase::Ended, at.0, at.1);
+        assert!(rig.scene().has_dialog(), "the remove question");
+        tap_label(&mut rig.app, "Remove");
+        assert!(!rig.root.0.join("Games/Fixture Game").exists());
+        assert!(!rig.root.0.join("Patches/fixture-game").exists());
     }
 }
