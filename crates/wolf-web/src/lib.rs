@@ -384,6 +384,7 @@ impl WebGame {
         // Saves are kept per game, under its title.
         let loaded_title = loaded.title.clone();
         let mut host = EngineHost::new(loaded);
+        host.set_clock(Rc::new(WebClock));
         host.set_warning_sink(Box::new(audio::warn));
         host.add_game_fonts(fonts);
         let folder = WebFolder::new(files.clone(), &loaded_title);
@@ -956,6 +957,18 @@ impl Runner {
             // A browser lets the lock go when the page is hidden.
             self.wake_lock.request();
         }
+    }
+}
+
+/// The play time's clock (system variables 28 to 31): the page's `performance.now()`.
+struct WebClock;
+
+impl wolf_core::play_time::MonotonicClock for WebClock {
+    fn now_ms(&self) -> u64 {
+        // `performance.now()` is never negative; the fraction of a millisecond is dropped.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let ms = now_ms().max(0.0) as u64;
+        ms
     }
 }
 

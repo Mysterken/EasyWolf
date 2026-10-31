@@ -7,6 +7,8 @@
 //! memory; windows, audio devices and key events stay with each front end.
 
 pub mod assets;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod clock;
 pub mod containers;
 pub mod engine;
 pub mod files;
@@ -29,6 +31,8 @@ mod touch_map;
 pub mod zip_source;
 
 pub use assets::{AssetLoader, LoadedGame, MapAssets, game_title};
+#[cfg(not(target_arch = "wasm32"))]
+pub use clock::InstantClock;
 pub use containers::{ContainerError, ContainerProvider, ContainerRegistry, WolfArchiveFiles};
 pub use engine::{
     EngineHost, PendingTransfer, REPLAY_TICKS_PER_STEP, TapInteraction, TransferError, WarningSink,
