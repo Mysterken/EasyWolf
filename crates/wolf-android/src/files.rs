@@ -41,12 +41,20 @@ pub fn read_archive_key(file: &Path) -> Option<Vec<u8>> {
     }
 }
 
-/// The folders whose games make up the library: `Games` inside the app's external files folder,
-/// or inside its internal files folder when the system gives no external one. The first is where
-/// an added game is copied to. Neither needs a permission, and neither has to exist yet.
+/// The folder the app keeps its library under (`Games`, `Soundfonts`): the app's external files
+/// folder, or its internal files folder when the system gives no external one. Neither needs a
+/// permission and neither has to exist yet. The one place the choice is made.
+pub fn library_root<'a>(
+    external_files: Option<&'a Path>,
+    internal_files: Option<&'a Path>,
+) -> Option<&'a Path> {
+    external_files.or(internal_files)
+}
+
+/// The folders whose games make up the library: `Games` inside [`library_root`]. The first is
+/// where an added game is copied to.
 pub fn library_dirs(external_files: Option<&Path>, internal_files: Option<&Path>) -> Vec<PathBuf> {
-    external_files
-        .or(internal_files)
+    library_root(external_files, internal_files)
         .map(|dir| dir.join("Games"))
         .into_iter()
         .collect()
@@ -110,16 +118,13 @@ pub fn settings_file(internal_files: Option<&Path>) -> Option<PathBuf> {
     internal_files.map(|dir| dir.join(SETTINGS_NAME))
 }
 
-/// The folder the SoundFont the player chose is copied into: `Soundfonts` beside `Games`, in the
-/// app's external files folder or, when the system gives none, its internal one. Like `Games`, it
-/// needs no permission and need not exist yet.
+/// The folder the SoundFont the player chose is copied into: `Soundfonts` beside `Games`, in
+/// [`library_root`].
 pub fn soundfonts_dir(
     external_files: Option<&Path>,
     internal_files: Option<&Path>,
 ) -> Option<PathBuf> {
-    external_files
-        .or(internal_files)
-        .map(|dir| dir.join("Soundfonts"))
+    library_root(external_files, internal_files).map(|dir| dir.join("Soundfonts"))
 }
 
 /// What the app starts with.
@@ -447,6 +452,19 @@ mod tests {
             vec![b"a".to_vec(), b"b".to_vec(), b"c".to_vec()]
         );
         assert!(font_files_in(&temp.0.join("missing")).is_empty());
+    }
+
+    #[test]
+    fn the_library_root_is_the_external_files_folder_else_the_internal_one() {
+        let (external, internal) = (Path::new("/ext/files"), Path::new("/int/files"));
+        assert_eq!(library_root(Some(external), Some(internal)), Some(external));
+        assert_eq!(library_root(None, Some(internal)), Some(internal));
+        assert_eq!(library_root(None, None), None);
+        // Both the games and the SoundFonts live under the one root.
+        assert_eq!(
+            soundfonts_dir(Some(external), Some(internal)),
+            Some(PathBuf::from("/ext/files/Soundfonts"))
+        );
     }
 
     #[test]

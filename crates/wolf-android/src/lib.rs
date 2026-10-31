@@ -34,7 +34,17 @@
 //! `tools/make_android_icon.py`. A designed icon is to replace it: PNGs of the same names dropped
 //! into `res/` (`mipmap-<density>/ic_launcher.png`, `ic_launcher_foreground.png` and
 //! `ic_launcher_monochrome.png`) replace the generated ones.
+//!
+//! # The full flavour
+//!
+//! `tools/package_apk.py --blank --full` builds the same app with the `all-files` feature and
+//! one more permission, `MANAGE_EXTERNAL_STORAGE` (All files access), as `EASYWolf Full` with the
+//! id `com.easywolf.engine.full`, so that it installs beside the default build. The default
+//! build never holds the permission. For now the full flavour only asks whether the access is
+//! granted (`all_files`, logged) and keeps the restricted library root either way.
 
+#[cfg(feature = "all-files")]
+pub mod all_files;
 pub mod app;
 pub mod audio;
 pub mod block_ring;
@@ -118,6 +128,8 @@ mod entry {
             registry.set_game_passphrase(Some(key));
         }
         let registry = Rc::new(registry);
+        #[cfg(feature = "all-files")]
+        log::info!("All files access: {:?}", crate::all_files::query(&app));
         let dirs = library_dirs(external.as_deref(), internal.as_deref());
         // Where an added game is copied to; made now so that it can be found from a file manager.
         if let Some(dir) = dirs.first()

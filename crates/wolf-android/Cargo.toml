@@ -18,6 +18,10 @@ crate-type = ["cdylib", "rlib"]
 # from its own entry point.
 default = ["entry"]
 entry = []
+# The "full" flavour: the code that asks whether All files access (`MANAGE_EXTERNAL_STORAGE`) is
+# granted. Off by default and not in `default`: the permission itself is added to the manifest only
+# by `tools/package_apk.py --full`, which builds with this feature, so a default build holds neither.
+all-files = []
 
 [dependencies]
 wolf-core = { path = "../wolf-core" }
@@ -101,6 +105,7 @@ config_changes = "orientation|keyboardHidden|screenSize|smallestScreenSize|scree
 
 # The only permission: the haptic tick. The app holds no storage permission; a game is added through
 # the system's file picker and copied into the app's own storage (`wolf_host::import`).
+# `tools/package_apk.py --full` adds `MANAGE_EXTERNAL_STORAGE` for the build and puts this back.
 [[package.metadata.android.uses_permission]]
 name = "android.permission.VIBRATE"
 
