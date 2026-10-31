@@ -14,10 +14,11 @@ import android.util.Log;
 
 import java.util.ArrayList;
 import java.util.Locale;
+import java.util.TimeZone;
 
 /**
  * The app's activity: a {@link NativeActivity} that also asks the system's file picker for a game
- * or a SoundFont and hands the result to the Rust side, which polls for it with JNI calls on this
+ * or a SoundFont (and the save-to dialog for a place to write a saves export) and hands the result to the Rust side, which polls for it with JNI calls on this
  * object. What the pick is for decides what is accepted: a game is a folder, a {@code .zip} or a
  * {@code Data.wolf}, a SoundFont is a {@code .sf2}; the Rust side remembers the purpose it asked
  * for, and the answer does not carry it.
@@ -34,11 +35,15 @@ public class EasyWolfActivity extends NativeActivity {
     private static final int REQUEST_FOLDER = 4101;
     private static final int REQUEST_FILE = 4102;
     private static final int REQUEST_SOUNDFONT = 4103;
+    private static final int REQUEST_CREATE = 4104;
     /** The most entries {@link #listTree} returns; a longer tree is a whole storage, not a game. */
     private static final int MAX_ENTRIES = 200000;
 
     /** The picker's answer not yet taken: {@code kind TAB uri TAB name}, else null. */
     private String picked;
+
+    /** The save-to dialog's answer not yet taken: {@code kind TAB uri TAB name}, else null. */
+    private String created;
 
     /** Opens the picker on a game folder. */
     public void pickFolder() {
@@ -55,11 +60,26 @@ public class EasyWolfActivity extends NativeActivity {
         runOnUiThread(new PickLauncher(this, REQUEST_SOUNDFONT));
     }
 
-    /** Runs on the UI thread, from {@link PickLauncher}. */
-    void launchPicker(int request) {
+    /**
+     * Opens the system's save-to dialog for a new {@code .zip} document, named {@code
+     * suggestedName} to begin with. The answer comes through {@link #takeCreated}; the player
+     * chooses where it goes (Downloads, a cloud folder, a USB drive) and the app needs no
+     * permission for it.
+     */
+    public void createZip(String suggestedName) {
+        runOnUiThread(new PickLauncher(this, REQUEST_CREATE, suggestedName));
+    }
+
+    /** Runs on the UI thread, from {@link PickLauncher}; {@code name} is for the save-to dialog. */
+    void launchPicker(int request, String name) {
         try {
             Intent intent;
-            if (request == REQUEST_FOLDER) {
+            if (request == REQUEST_CREATE) {
+                intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType("application/zip");
+                intent.putExtra(Intent.EXTRA_TITLE, name);
+            } else if (request == REQUEST_FOLDER) {
                 intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
             } else {
                 // Providers type a .sf2 as anything: the name is checked in the answer.
@@ -70,13 +90,26 @@ public class EasyWolfActivity extends NativeActivity {
             startActivityForResult(intent, request);
         } catch (Exception e) {
             Log.e(TAG, "the file picker did not open", e);
-            setPicked("error", "", e.toString());
+            if (request == REQUEST_CREATE) {
+                setCreated("error", "", e.toString());
+            } else {
+                setPicked("error", "", e.toString());
+            }
         }
     }
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_CREATE) {
+            Uri created = data == null ? null : data.getData();
+            if (resultCode != RESULT_OK || created == null) {
+                setCreated("cancelled", "", "");
+            } else {
+                setCreated("file", created.toString(), displayName(created));
+            }
+            return;
+        }
         if (requestCode != REQUEST_FOLDER && requestCode != REQUEST_FILE
                 && requestCode != REQUEST_SOUNDFONT) {
             return;
@@ -97,6 +130,20 @@ public class EasyWolfActivity extends NativeActivity {
             }
             setPicked(accepted ? "file" : "rejected", uri.toString(), name);
         }
+    }
+
+    private synchronized void setCreated(String kind, String uri, String name) {
+        created = kind + "\t" + uri + "\t" + name.replace('\t', ' ').replace('\n', ' ');
+    }
+
+    /**
+     * The save-to dialog's answer once: {@code kind TAB uri TAB name}, where kind is {@code file}
+     * (the document was created), {@code cancelled} or {@code error}; null while nothing new came.
+     */
+    public synchronized String takeCreated() {
+        String answer = created;
+        created = null;
+        return answer;
     }
 
     private synchronized void setPicked(String kind, String uri, String name) {
@@ -177,17 +224,31 @@ public class EasyWolfActivity extends NativeActivity {
 
     /** A read-only descriptor, owned by the caller, for the picked file {@code uri}; -1 on failure. */
     public int openDocument(String uri) {
-        return detach(Uri.parse(uri));
+        return detach(Uri.parse(uri), "r");
+    }
+
+    /**
+     * A write-only descriptor, owned by the caller, for the document {@code uri} made by the
+     * save-to dialog; the document is emptied first. -1 on failure.
+     */
+    public int openOutputDocument(String uri) {
+        return detach(Uri.parse(uri), "wt");
+    }
+
+    /** How far the device's time zone is from UTC at {@code unixSeconds}, in seconds. */
+    public int utcOffsetSeconds(long unixSeconds) {
+        return TimeZone.getDefault().getOffset(unixSeconds * 1000L) / 1000;
     }
 
     /** A read-only descriptor for the file with {@code documentId} below the picked tree. */
     public int openTreeDocument(String treeUri, String documentId) {
-        return detach(DocumentsContract.buildDocumentUriUsingTree(Uri.parse(treeUri), documentId));
+        return detach(
+                DocumentsContract.buildDocumentUriUsingTree(Uri.parse(treeUri), documentId), "r");
     }
 
-    private int detach(Uri uri) {
+    private int detach(Uri uri, String mode) {
         try {
-            ParcelFileDescriptor descriptor = getContentResolver().openFileDescriptor(uri, "r");
+            ParcelFileDescriptor descriptor = getContentResolver().openFileDescriptor(uri, mode);
             return descriptor == null ? -1 : descriptor.detachFd();
         } catch (Exception e) {
             Log.e(TAG, "opening " + uri + " failed", e);
