@@ -9,11 +9,14 @@
 //! not open, the default one plays instead.
 
 use std::any::Any;
+use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 
 use rodio::dynamic_mixer::{DynamicMixer, DynamicMixerController};
-use rodio::{OutputStream, OutputStreamHandle, PlayError, Sink};
+use rodio::queue::SourcesQueueOutput;
+use rodio::source::SeekError;
+use rodio::{OutputStream, OutputStreamHandle, PlayError, Sink, Source};
 
 /// How the output was opened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,13 +44,130 @@ impl Mixing {
     /// The output is gone.
     pub fn sink(&self) -> Result<Sink, PlayError> {
         match self {
-            Self::Default(handle) => Sink::try_new(handle),
+            Self::Default(handle) => {
+                let (sink, queue) = idle_sink();
+                handle.play_raw(queue)?;
+                Ok(sink)
+            }
             Self::Direct(mixer) => {
-                let (sink, queue) = Sink::new_idle();
+                let (sink, queue) = idle_sink();
                 mixer.add(queue);
                 Ok(sink)
             }
         }
+    }
+}
+
+/// [`Sink::new_idle`], and the queue to hand to a mixer, which plays the first sound of the sink in
+/// the format of that sound.
+///
+/// A mixer reads the format of what it is given (channels, rate, length of the first span) when it
+/// is added. `rodio` 0.20's queue starts out holding an empty mono 48 kHz source, so a fresh
+/// queue reports that format and a span of 512 samples; the sound appended after that is then read
+/// as 512 mono samples, the first 256 frames of a stereo sound played at twice their speed.
+pub fn idle_sink() -> (Sink, impl Source<Item = f32> + Send + use<>) {
+    let (sink, queue) = Sink::new_idle();
+    (sink, FirstSpan::new(queue))
+}
+
+/// Where a [`FirstSpan`] is in announcing its format.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Announced {
+    /// Nothing has asked yet.
+    Nothing,
+    /// A first span of no samples was announced; the mixer asks for the length again at once, and
+    /// the format after that.
+    Empty,
+    /// The queue has moved on to its first source: the format reported is the queue's.
+    Settled,
+}
+
+/// A sink's queue whose first announced span has no samples. The mixer that was just handed it
+/// asks again at once, and the queue is then on its first source (or its silence), so the format
+/// the mixer reads is the right one. After that it is the queue itself.
+struct FirstSpan {
+    state: RefCell<FirstSpanState>,
+}
+
+struct FirstSpanState {
+    queue: SourcesQueueOutput<f32>,
+    announced: Announced,
+    /// The sample read to move the queue onto its first source.
+    pending: Option<f32>,
+}
+
+impl FirstSpan {
+    fn new(queue: SourcesQueueOutput<f32>) -> Self {
+        Self {
+            state: RefCell::new(FirstSpanState {
+                queue,
+                announced: Announced::Nothing,
+                pending: None,
+            }),
+        }
+    }
+}
+
+impl FirstSpanState {
+    fn settle(&mut self) {
+        if self.announced != Announced::Settled {
+            self.announced = Announced::Settled;
+            self.pending = self.queue.next();
+        }
+    }
+}
+
+impl Iterator for FirstSpan {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        let state = self.state.get_mut();
+        state.settle();
+        state.pending.take().or_else(|| state.queue.next())
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let state = self.state.borrow();
+        let (lower, _) = state.queue.size_hint();
+        (lower + usize::from(state.pending.is_some()), None)
+    }
+}
+
+impl Source for FirstSpan {
+    fn current_frame_len(&self) -> Option<usize> {
+        let mut state = self.state.borrow_mut();
+        match state.announced {
+            Announced::Nothing => {
+                state.announced = Announced::Empty;
+                return Some(0);
+            }
+            Announced::Empty => state.settle(),
+            Announced::Settled => {}
+        }
+        let pending = usize::from(state.pending.is_some());
+        let channels = usize::from(state.queue.channels().max(1));
+        state.queue.current_frame_len().map(|left| {
+            // The queue counts the samples left, or a flat 512 when the source cannot say. Either
+            // way the span is whole frames, so that no span starts in the middle of one.
+            let span = left + pending;
+            (span - span % channels).max(span.min(channels))
+        })
+    }
+
+    fn channels(&self) -> u16 {
+        self.state.borrow().queue.channels()
+    }
+
+    fn sample_rate(&self) -> u32 {
+        self.state.borrow().queue.sample_rate()
+    }
+
+    fn total_duration(&self) -> Option<std::time::Duration> {
+        None
+    }
+
+    fn try_seek(&mut self, pos: std::time::Duration) -> Result<(), SeekError> {
+        self.state.get_mut().queue.try_seek(pos)
     }
 }
 
@@ -328,6 +448,129 @@ mod tests {
         // Whatever the second sink's start, it ends up added to the first one.
         let both = pull(&mut feed, 240, 4_000);
         assert_eq!(both.last(), Some(&(0.375, 0.375)));
+    }
+
+    /// A source whose frame never ends, like the MIDI synthesizer: stereo, the ramp forever.
+    struct Endless {
+        n: u32,
+        rate: u32,
+    }
+
+    impl Iterator for Endless {
+        type Item = f32;
+
+        fn next(&mut self) -> Option<f32> {
+            self.n += 1;
+            let frame = (self.n - 1) / 2 + 1;
+            let value = frame as f32 / 1000.0;
+            Some(if self.n % 2 == 1 { value } else { -value })
+        }
+    }
+
+    impl rodio::Source for Endless {
+        fn current_frame_len(&self) -> Option<usize> {
+            None
+        }
+
+        fn channels(&self) -> u16 {
+            2
+        }
+
+        fn sample_rate(&self) -> u32 {
+            self.rate
+        }
+
+        fn total_duration(&self) -> Option<std::time::Duration> {
+            None
+        }
+    }
+
+    fn pcm(channels: u16, sample_rate: u32, samples: Vec<f32>) -> PcmSource {
+        PcmSource::new(&DecodedSound {
+            channels,
+            sample_rate,
+            samples: samples.into(),
+        })
+    }
+
+    /// `frames` of what `source` sounds like through a fresh sink of the direct mixer.
+    fn through_sink<S>(source: S, frames: usize) -> Vec<(f32, f32)>
+    where
+        S: rodio::Source<Item = f32> + Send + 'static,
+    {
+        let (mut feed, controller) = feed();
+        let sink = Mixing::Direct(controller).sink().unwrap();
+        sink.append(source);
+        pull(&mut feed, 240, frames)
+    }
+
+    /// `frames` of what `source` sounds like added to the mixer itself, in its own format: the
+    /// reference a sink must match.
+    fn through_mixer<S>(source: S, frames: usize) -> Vec<(f32, f32)>
+    where
+        S: rodio::Source<Item = f32> + Send + 'static,
+    {
+        let (mut feed, controller) = feed();
+        controller.add(source);
+        pull(&mut feed, 240, frames)
+    }
+
+    #[test]
+    fn a_stereo_sound_of_a_sink_is_heard_from_its_first_frame() {
+        assert_eq!(through_sink(source_of(&ramp(1_000)), 1_000), ramp(1_000));
+    }
+
+    #[test]
+    fn a_mono_sound_of_a_sink_is_heard_from_its_first_frame() {
+        let samples: Vec<f32> = (1..=1_000).map(|n| n as f32 / 1000.0).collect();
+        let played = through_sink(pcm(1, RATE, samples.clone()), 1_000);
+        let expected: Vec<_> = samples.iter().map(|s| (*s, *s)).collect();
+        assert_eq!(played, expected);
+    }
+
+    #[test]
+    fn a_sound_shorter_than_the_first_span_of_a_sink_is_heard_whole() {
+        let mut expected = ramp(10);
+        expected.resize(400, (0.0, 0.0));
+        assert_eq!(through_sink(source_of(&ramp(10)), 400), expected);
+    }
+
+    #[test]
+    fn a_sound_at_another_rate_is_converted_from_its_first_frame() {
+        let samples: Vec<f32> = ramp(1_000).iter().flat_map(|(l, r)| [*l, *r]).collect();
+        let slow = || pcm(2, RATE / 2, samples.clone());
+        assert_eq!(through_sink(slow(), 1_200), through_mixer(slow(), 1_200));
+    }
+
+    #[test]
+    fn a_sound_is_converted_from_its_first_frame_by_a_mixer_of_another_rate() {
+        // A converting mixer reads from the queue while the sink is being added.
+        let play = |through_sink: bool| {
+            let (controller, mixer) = dynamic_mixer::mixer::<f32>(2, 44_100);
+            let (mut feed, mixer_in) = MixerFeed::new();
+            mixer_in.send(mixer).unwrap();
+            let sound = source_of(&ramp(1_000));
+            if through_sink {
+                let sink = Mixing::Direct(controller).sink().unwrap();
+                sink.append(sound);
+                sink.detach();
+            } else {
+                controller.add(sound);
+            }
+            pull(&mut feed, 240, 1_000)
+        };
+        assert_eq!(play(true), play(false));
+    }
+
+    #[test]
+    fn a_source_without_a_frame_length_is_heard_from_its_first_frame() {
+        let source = || Endless { n: 0, rate: RATE };
+        assert_eq!(through_sink(source(), 1_200), ramp(1_200));
+        // At another rate the queue's flat spans are resampled one by one, so the values differ
+        // from the mixer's in the last digits; the channels stay where they belong.
+        let played = through_sink(Endless { n: 0, rate: 44_100 }, 1_200);
+        assert_eq!(played[0], (0.001, -0.001));
+        assert!(played.iter().all(|(l, r)| *l > 0.0 && (l + r).abs() < 1e-3));
     }
 
     #[test]
