@@ -390,6 +390,11 @@ impl MobileApp {
         self.exit_requested
     }
 
+    /// True once the app should end: Back on the library, or the one packaged game's `ExitGame`.
+    pub fn wants_exit(&self) -> bool {
+        self.exit_requested || self.host.should_exit
+    }
+
     /// Starts the game at `index` of the library screen. One that cannot be
     /// read keeps the library up with the reason at the bottom.
     pub fn start_game(&mut self, index: usize) {
@@ -987,6 +992,14 @@ impl MobileApp {
             for _ in 0..ticks {
                 self.host.step();
             }
+            // The game's ExitGame ends the game, not the app, when there is a library to return to.
+            if self.host.should_exit && self.library.is_some() {
+                self.show_library();
+                return TickReport {
+                    ticks,
+                    text_entry: None,
+                };
+            }
             self.tracker.advance(ticks);
             self.buzz_for_haptics();
             // A tap made between ticks has now been seen by one.
@@ -1125,7 +1138,7 @@ impl ApplicationHandler for MobileApp {
             return;
         }
         let report = self.tick(Instant::now());
-        if self.exit_requested {
+        if self.wants_exit() {
             event_loop.exit();
             return;
         }
@@ -1153,10 +1166,6 @@ impl ApplicationHandler for MobileApp {
             if report.ticks > 0 {
                 presenter.window.request_redraw();
             }
-        }
-        if self.host.should_exit {
-            event_loop.exit();
-            return;
         }
         event_loop.set_control_flow(ControlFlow::WaitUntil(self.timestep.next_tick()));
     }
@@ -2036,6 +2045,47 @@ mod tests {
         assert!(!app.exit_requested());
         app.on_key(&back(), None, ElementState::Pressed, false);
         assert!(app.exit_requested());
+    }
+
+    #[test]
+    fn exit_game_in_the_library_app_returns_to_the_rescanned_library() {
+        let (mut app, _, scans) = launcher(3);
+        tap_card(&mut app, 0);
+        assert!(!app.is_launcher());
+        app.host.should_exit = true;
+        tick(&mut app);
+        assert!(app.is_launcher());
+        assert!(!app.exit_requested());
+        assert!(!app.wants_exit());
+        assert_eq!(scans.get(), 2);
+        assert_eq!(app.scene().unwrap().games().len(), 3);
+    }
+
+    #[test]
+    fn exit_game_in_a_one_game_app_ends_the_app() {
+        let mut single = app();
+        assert!(!single.wants_exit());
+        single.host.should_exit = true;
+        tick(&mut single);
+        assert!(!single.is_launcher());
+        assert!(single.wants_exit());
+    }
+
+    #[test]
+    fn leaving_a_game_and_starting_another_works_twice_in_a_row() {
+        let (mut app, started, _) = launcher(3);
+        for index in [0, 2] {
+            tap_card(&mut app, index);
+            assert!(!app.is_launcher());
+            app.host.should_exit = true;
+            tick(&mut app);
+            assert!(app.is_launcher());
+            assert!(!app.wants_exit());
+        }
+        assert_eq!(*started.borrow(), ["game-0", "game-2"]);
+        // Back on the bare list is what leaves the app.
+        app.on_key(&back(), None, ElementState::Pressed, false);
+        assert!(app.wants_exit());
     }
 
     #[test]

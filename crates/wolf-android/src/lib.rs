@@ -241,4 +241,8 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
     if let Err(e) = run(app, wolf_host::ContainerRegistry::builtin()) {
         log::error!("EasyWolf stopped: {e}");
     }
+    // Returning leaves the process alive on a dead activity glue, and the next launch reuses it
+    // and never shows: end the process so that the next start is a fresh one.
+    log::logger().flush();
+    std::process::exit(0);
 }
