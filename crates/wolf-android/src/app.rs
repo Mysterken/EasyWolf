@@ -1801,11 +1801,6 @@ mod tests {
         assert_eq!((frame.width, frame.height), (640, 480));
     }
 
-    thread_local! {
-        /// How many times this test's library was asked to hide its files from the media scanner.
-        static MEDIA_SCANNER_HIDES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-    }
-
     /// A library of `count` games, each starting a synthetic game at 30 fps,
     /// except those named `broken`.
     struct FakeLibrary {
@@ -1815,6 +1810,8 @@ mod tests {
         /// Where added games go; none when the library takes no new game.
         import_dir: Option<std::path::PathBuf>,
         removed: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+        /// How many times the library was asked to hide its files from the media scanner.
+        hides: std::rc::Rc<std::cell::Cell<u32>>,
     }
 
     impl GameLibrary for FakeLibrary {
@@ -1853,7 +1850,7 @@ mod tests {
         }
 
         fn hide_from_media_scanner(&self) {
-            MEDIA_SCANNER_HIDES.with(|n| n.set(n.get() + 1));
+            self.hides.set(self.hides.get() + 1);
         }
 
         fn remove(&mut self, game: &wolf_host::sideload::GameDescriptor) -> Result<(), String> {
@@ -1874,6 +1871,7 @@ mod tests {
             scans: std::rc::Rc::clone(&scans),
             import_dir: None,
             removed: Started::default(),
+            hides: std::rc::Rc::default(),
         }));
         app.on_resize(PhysicalSize::new(W, H));
         (app, started, scans)
@@ -2186,18 +2184,21 @@ mod tests {
         scans: std::rc::Rc<std::cell::Cell<u32>>,
         removed: Started,
         count: std::rc::Rc<std::cell::Cell<usize>>,
+        hides: std::rc::Rc<std::cell::Cell<u32>>,
     }
 
     fn rig(count: usize, picker: Option<Arc<FakePicker>>, dest: Option<&Dest>) -> Rig {
         let scans = std::rc::Rc::<std::cell::Cell<u32>>::default();
         let removed = Started::default();
         let count = std::rc::Rc::new(std::cell::Cell::new(count));
+        let hides = std::rc::Rc::<std::cell::Cell<u32>>::default();
         let mut app = MobileApp::launcher(Box::new(FakeLibrary {
             count: count.clone(),
             started: Started::default(),
             scans: scans.clone(),
             import_dir: dest.map(|d| d.0.clone()),
             removed: removed.clone(),
+            hides: hides.clone(),
         }));
         if let Some(picker) = picker {
             app.set_picker(picker);
@@ -2208,6 +2209,7 @@ mod tests {
             scans,
             removed,
             count,
+            hides,
         }
     }
 
@@ -2263,7 +2265,7 @@ mod tests {
         ));
         let mut rig = rig(1, Some(picker.clone()), Some(&dest));
         let scans_before = rig.scans.get();
-        let hides_before = MEDIA_SCANNER_HIDES.with(std::cell::Cell::get);
+        let hides_before = rig.hides.get();
         tap_add(&mut rig.app);
         tap_label(&mut rig.app, "Game folder");
         // The picker is open; nothing is copied before its answer is taken.
@@ -2283,7 +2285,7 @@ mod tests {
         assert_eq!(scene.message(), Some("Added fixture-game"));
         assert!(rig.scans.get() > scans_before, "the library was rescanned");
         assert!(
-            MEDIA_SCANNER_HIDES.with(std::cell::Cell::get) > hides_before,
+            rig.hides.get() > hides_before,
             "the import re-checks the media scanner marker"
         );
     }
