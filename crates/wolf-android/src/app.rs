@@ -2026,6 +2026,41 @@ mod tests {
     }
 
     #[test]
+    fn a_picked_zip_is_unpacked_to_a_game_folder_and_a_second_pick_is_already_added() {
+        let dest = Dest::new();
+        let archive = wolf_host::sideload::test_support::zip(&[
+            (b"Fixture Game/Data/BasicData/Game.dat", &game_dat(), true),
+            (b"Fixture Game/Data/MapData/a.mps", b"map", false),
+            (b"Fixture Game/readme.txt", b"read me", true),
+        ]);
+        for round in 0..2 {
+            let picker = Arc::new(FakePicker::answering_zip(
+                picked(PickedKind::File, "Fixture Game.zip"),
+                &archive,
+            ));
+            let mut rig = rig(0, Some(picker), Some(&dest));
+            tap_add(&mut rig.app);
+            tap_label(&mut rig.app, "Zip or Data.wolf file");
+            tick_until(&mut rig.app, |app| {
+                app.import.is_none() && app.scene().is_some_and(|s| s.message().is_some())
+            });
+            let message = rig.app.scene().unwrap().message().unwrap().to_owned();
+            // The folder, and no archive next to it, whether the pick was added or refused.
+            assert_eq!(dest.entries(), ["fixture-game"]);
+            if round == 0 {
+                assert_eq!(message, "Added fixture-game");
+                assert!(dest.0.join("fixture-game/Data/MapData/a.mps").is_file());
+                assert!(!dest.0.join("fixture-game/readme.txt").exists());
+            } else {
+                assert_eq!(
+                    message,
+                    "\"fixture-game\" is already added. Remove it first."
+                );
+            }
+        }
+    }
+
+    #[test]
     fn the_import_dialog_shows_while_the_copy_runs_and_back_cancels_it() {
         let dest = Dest::new();
         let picker = Arc::new(FakePicker::answering(

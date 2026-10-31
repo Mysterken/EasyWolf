@@ -1,14 +1,16 @@
 // crates/wolf-android/src/importer.rs
 //! An import running on a worker thread, so that the render loop never waits for the picker's
 //! files: [`ImportJob`] copies what the player picked into the library folder with
-//! [`wolf_host::import`], and shows how far it is.
+//! [`wolf_host::import`], and shows how far it is. A folder, a `.zip` and a `Data.wolf` all end as
+//! a game folder in the library: what the game needs is copied, or inflated out of the archive,
+//! once, and the game is read from disk from then on.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
-use wolf_host::import::{ImportError, ImportOptions, Progress, import_game, import_zip};
+use wolf_host::import::{ImportError, ImportOptions, Progress, import_game};
 use wolf_host::sideload::GameDescriptor;
 
 use crate::picker::{Picked, PickedKind, Picker};
@@ -24,16 +26,14 @@ const UNNAMED: &str = "game";
 /// Where an import goes and what it is called.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Plan {
-    /// A game copied file by file into the folder `slug`.
+    /// A game put file by file into the folder `slug`.
     Game(String),
-    /// A `.zip` copied as it is to `slug.zip`.
-    Zip(String),
 }
 
-/// What `picked` becomes below `dest_root`, or why it cannot: a folder or a `Data.wolf` is a
-/// folder named for the pick (the slug of the library), a `.zip` a file named for it. A name with
-/// no Latin letters or digits gives the slug `game`, which is made unique instead of refused, as
-/// every such game would otherwise be "already added".
+/// What `picked` becomes below `dest_root`, or why it cannot: a folder, a `.zip` or a `Data.wolf`
+/// is a game folder named for the pick (the slug of the library). A name with no Latin letters or
+/// digits gives the slug `game`, which is made unique instead of refused, as every such game would
+/// otherwise be "already added".
 ///
 /// # Errors
 ///
@@ -45,7 +45,7 @@ pub fn plan_for(picked: &Picked, dest_root: &Path) -> Result<Plan, String> {
             GameDescriptor::slug_for(name, false, None),
             dest_root,
         ))),
-        PickedKind::File if picked.name.to_ascii_lowercase().ends_with(".zip") => Ok(Plan::Zip(
+        PickedKind::File if picked.name.to_ascii_lowercase().ends_with(".zip") => Ok(Plan::Game(
             unique_if_unnamed(GameDescriptor::slug_for(name, true, None), dest_root),
         )),
         // A `Data.wolf` says nothing of its game: it is "game", then "game-2"...
@@ -60,6 +60,7 @@ fn unique_if_unnamed(slug: String, dest_root: &Path) -> String {
     if slug != "game" {
         return slug;
     }
+    // A `.zip` put in the folder by hand is a game of that name too.
     let taken = |slug: &str| {
         dest_root.join(slug).exists() || dest_root.join(format!("{slug}.zip")).exists()
     };
@@ -160,19 +161,23 @@ fn run(
     let progress = |now: Progress| {
         *shared.progress.lock().unwrap_or_else(|e| e.into_inner()) = now;
     };
-    match plan {
-        Plan::Game(slug) => import_game(&*source, dest_root, slug, &options, &progress),
-        Plan::Zip(slug) => import_zip(&*source, dest_root, slug, &options, &progress),
+    let Plan::Game(slug) = plan;
+    // A game put in the folder as a `.zip` by hand is a game of this name already.
+    if dest_root.join(format!("{slug}.zip")).exists() {
+        return Err(ImportError::AlreadyAdded(slug.clone()));
     }
+    import_game(&*source, dest_root, slug, &options, &progress)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::library::scan_dirs;
     use crate::picker::fake::FakePicker;
     use pretty_assertions::assert_eq;
     use std::sync::atomic::AtomicU32;
     use std::time::{Duration, Instant};
+    use wolf_host::sideload::test_support::zip;
 
     struct TempDir(PathBuf);
 
@@ -240,14 +245,136 @@ mod tests {
     }
 
     #[test]
-    fn a_zip_pick_is_a_file_named_for_the_zip() {
+    fn a_zip_pick_is_a_game_folder_named_for_the_zip() {
         let temp = TempDir::new();
         let zip = Picked {
             kind: PickedKind::File,
             uri: "doc".into(),
             name: "My Game.ZIP".into(),
         };
-        assert_eq!(plan_for(&zip, &temp.0), Ok(Plan::Zip("my-game".into())));
+        assert_eq!(plan_for(&zip, &temp.0), Ok(Plan::Game("my-game".into())));
+    }
+
+    fn zip_pick(name: &str) -> Picked {
+        Picked {
+            kind: PickedKind::File,
+            uri: "doc".into(),
+            name: name.into(),
+        }
+    }
+
+    const ICON: &[u8] = b"\x89PNG icon as shipped";
+
+    /// A shipped game as an archive: stored and deflated entries, and clutter around it.
+    fn zipped_game() -> Vec<u8> {
+        let dat = game_dat();
+        zip(&[
+            (b"Fixture Game/Data/BasicData/Game.dat", &dat, true),
+            (b"Fixture Game/Data/MapData/a.mps", b"map", false),
+            (b"Fixture Game/icon.png", ICON, true),
+            (b"Fixture Game/Game.exe", b"MZ", true),
+            (b"Fixture Game/readme.txt", b"read me", false),
+        ])
+    }
+
+    #[test]
+    fn a_picked_zip_is_unpacked_to_a_game_folder_the_catalog_lists_with_its_icon() {
+        let temp = TempDir::new();
+        let picker = Arc::new(FakePicker {
+            free: Some(u64::MAX),
+            ..FakePicker::answering_zip(zip_pick("Fixture Game.zip"), &zipped_game())
+        });
+        let picked = zip_pick("Fixture Game.zip");
+        let plan = plan_for(&picked, &temp.0).unwrap();
+        let mut job = ImportJob::start(picker.clone(), picked, temp.0.clone(), plan);
+        let target = wait(&mut job).unwrap();
+
+        assert_eq!(target, temp.0.join("fixture-game"));
+        assert!(target.is_dir(), "a folder, not a copy of the archive");
+        let mut names: Vec<String> = std::fs::read_dir(&temp.0)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["fixture-game"], "no .zip file next to it");
+        assert_eq!(
+            std::fs::read(target.join("Data/MapData/a.mps")).unwrap(),
+            b"map"
+        );
+        assert!(!target.join("readme.txt").exists());
+        assert!(!target.join("Game.exe").exists());
+        assert_eq!(
+            picker.opened.load(Ordering::Relaxed),
+            1,
+            "the document is opened once for the whole import"
+        );
+        let progress = job.progress();
+        assert_eq!((progress.files_done, progress.files_total), (2, 2));
+        assert_eq!(progress.bytes_done, progress.bytes_total);
+
+        let games = scan_dirs(std::slice::from_ref(&temp.0), &[]);
+        assert_eq!(games.len(), 1);
+        assert_eq!(games[0].slug, "fixture-game");
+        assert!(!games[0].is_archive);
+        assert_eq!(games[0].source_path, target);
+        assert_eq!(games[0].icon.as_deref(), Some(ICON));
+    }
+
+    #[test]
+    fn a_second_pick_of_the_same_zip_is_already_added() {
+        let temp = TempDir::new();
+        let pick = |temp: &TempDir| {
+            let picker = Arc::new(FakePicker {
+                free: Some(u64::MAX),
+                ..FakePicker::answering_zip(zip_pick("Fixture Game.zip"), &zipped_game())
+            });
+            let picked = zip_pick("Fixture Game.zip");
+            let plan = plan_for(&picked, &temp.0).unwrap();
+            wait(&mut ImportJob::start(picker, picked, temp.0.clone(), plan))
+        };
+        pick(&temp).unwrap();
+        let error = pick(&temp).unwrap_err();
+        assert_eq!(error, ImportError::AlreadyAdded("fixture-game".into()));
+        assert_eq!(
+            error.to_string(),
+            "\"fixture-game\" is already added. Remove it first."
+        );
+        assert_eq!(std::fs::read_dir(&temp.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_zip_put_in_the_folder_by_hand_counts_as_added() {
+        let temp = TempDir::new();
+        std::fs::write(temp.0.join("fixture-game.zip"), zipped_game()).unwrap();
+        let picker = Arc::new(FakePicker {
+            free: Some(u64::MAX),
+            ..FakePicker::answering_zip(zip_pick("Fixture Game.zip"), &zipped_game())
+        });
+        let picked = zip_pick("Fixture Game.zip");
+        let plan = plan_for(&picked, &temp.0).unwrap();
+        let error = wait(&mut ImportJob::start(picker, picked, temp.0.clone(), plan)).unwrap_err();
+        assert_eq!(error, ImportError::AlreadyAdded("fixture-game".into()));
+        assert_eq!(
+            std::fs::read_dir(&temp.0).unwrap().count(),
+            1,
+            "nothing was added"
+        );
+    }
+
+    #[test]
+    fn a_zip_with_no_game_is_an_error_and_leaves_nothing() {
+        let temp = TempDir::new();
+        let archive = zip(&[(b"notes/readme.txt", b"hi", true)]);
+        let picker = Arc::new(FakePicker {
+            free: Some(u64::MAX),
+            ..FakePicker::answering_zip(zip_pick("notes.zip"), &archive)
+        });
+        let picked = zip_pick("notes.zip");
+        let plan = plan_for(&picked, &temp.0).unwrap();
+        let error = wait(&mut ImportJob::start(picker, picked, temp.0.clone(), plan)).unwrap_err();
+        assert_eq!(error, ImportError::NoGame);
+        assert_eq!(std::fs::read_dir(&temp.0).unwrap().count(), 0);
     }
 
     #[test]
