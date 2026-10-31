@@ -1,6 +1,6 @@
 // crates/wolf-android/src/all_files.rs
-//! The "full" flavour's question: is All files access granted? Built only with the `all-files`
-//! feature, which `tools/package_apk.py --full` turns on together with the
+//! The "storage" flavour's question: is All files access granted? Built only with the `all-files`
+//! feature, which `tools/package_apk.py --storage` turns on together with the
 //! `MANAGE_EXTERNAL_STORAGE` permission in the manifest.
 //!
 //! Step 1 only asks. The app keeps the library root of the restricted build whatever the answer

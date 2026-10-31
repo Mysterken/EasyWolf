@@ -1,6 +1,6 @@
 // crates/wolf-android/tests/flavour.rs
 //! The two flavours of the app, as the committed `Cargo.toml` declares them: the default build
-//! is the restricted one, and the `all-files` feature (the full flavour's) is off unless asked for.
+//! is the restricted one, and the `all-files` feature (the storage flavour's) is off unless asked for.
 
 const MANIFEST: &str = include_str!("../Cargo.toml");
 
