@@ -5,6 +5,11 @@
 //! synthesizer renders in one go, and it must not wait for one. A [`BlockProducer`] runs on its own
 //! thread and keeps the ring full; the callback only takes finished blocks out of it, reads them in
 //! pieces of any size, and gives them back for reuse.
+//!
+//! The end of the source is announced through the ring itself ([`Item::End`], sent after the last
+//! block), never inferred from the producer's thread being gone: the reader knows the end the
+//! moment it takes the last block out, and mistakes it for a late block only while the producer is
+//! still working out that it has ended.
 
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
 
@@ -24,14 +29,44 @@ pub trait BlockProducer: Send + 'static {
     fn render(&mut self, block: &mut Vec<f32>) -> bool;
 }
 
+/// What the producer's thread hands to the reader.
+enum Item {
+    /// A rendered block.
+    Block(Vec<f32>),
+    /// The producer ended: no block follows.
+    End,
+}
+
+/// Renders blocks into `ready` until the producer ends or the reader is gone. The end is sent
+/// before the producer is dropped and the thread exits. A thread that dies without sending it
+/// (a panic) closes the channel, which ends the reader too.
+fn produce(
+    mut producer: impl BlockProducer,
+    ready: &SyncSender<Item>,
+    reusable: &Receiver<Vec<f32>>,
+) {
+    loop {
+        let mut block = reusable.try_recv().unwrap_or_default();
+        if !producer.render(&mut block) {
+            // A reader that is gone needs no end.
+            let _ = ready.send(Item::End);
+            return;
+        }
+        if ready.send(Item::Block(block)).is_err() {
+            return;
+        }
+    }
+}
+
 /// The samples read from the ring: blocks rendered ahead, read in pieces of any size.
 pub struct BlockRing {
-    blocks: Receiver<Vec<f32>>,
+    blocks: Receiver<Item>,
     spare: SyncSender<Vec<f32>>,
     starved: Starved,
     current: Vec<f32>,
     position: usize,
     underruns: u32,
+    ended: bool,
 }
 
 impl BlockRing {
@@ -44,22 +79,17 @@ impl BlockRing {
     ///
     /// The thread cannot be started.
     pub fn spawn(
-        mut producer: impl BlockProducer,
+        producer: impl BlockProducer,
         capacity: usize,
         starved: Starved,
     ) -> std::io::Result<Self> {
-        let (ready, blocks) = sync_channel::<Vec<f32>>(capacity);
+        // One more than `capacity`, for the end: it never waits for the reader to make room, and
+        // the ring still holds `capacity` blocks ahead.
+        let (ready, blocks) = sync_channel::<Item>(capacity + 1);
         let (spare, reusable) = sync_channel::<Vec<f32>>(capacity + 2);
         std::thread::Builder::new()
             .name("block-ring".to_owned())
-            .spawn(move || {
-                loop {
-                    let mut block = reusable.try_recv().unwrap_or_default();
-                    if !producer.render(&mut block) || ready.send(block).is_err() {
-                        break;
-                    }
-                }
-            })?;
+            .spawn(move || produce(producer, &ready, &reusable))?;
         Ok(Self {
             blocks,
             spare,
@@ -67,6 +97,7 @@ impl BlockRing {
             current: Vec::new(),
             position: 0,
             underruns: 0,
+            ended: false,
         })
     }
 
@@ -82,9 +113,12 @@ impl BlockRing {
 
     /// Moves on to the next block; `false` when there will be none.
     fn advance(&mut self) -> bool {
-        let block = match self.blocks.try_recv() {
-            Ok(block) => block,
-            Err(TryRecvError::Disconnected) => return false,
+        if self.ended {
+            return false;
+        }
+        let item = match self.blocks.try_recv() {
+            Ok(item) => Some(item),
+            Err(TryRecvError::Disconnected) => None,
             Err(TryRecvError::Empty) => match self.starved {
                 Starved::Silence => {
                     self.underruns += 1;
@@ -93,11 +127,13 @@ impl BlockRing {
                     self.position = 0;
                     return true;
                 }
-                Starved::Wait => match self.blocks.recv() {
-                    Ok(block) => block,
-                    Err(_) => return false,
-                },
+                Starved::Wait => self.blocks.recv().ok(),
             },
+        };
+        let Some(Item::Block(block)) = item else {
+            // The end was announced, or the thread is gone without announcing it.
+            self.ended = true;
+            return false;
         };
         let spent = std::mem::replace(&mut self.current, block);
         // A full spare queue only means the producer has enough to reuse.
@@ -121,17 +157,23 @@ mod tests {
 
     const BLOCK: usize = 8;
 
-    /// Blocks of a rising count, `total` of them, then it ends.
+    /// Blocks of a rising count, `total` of them, then it ends. `done` is set when the ring's
+    /// thread lets go of the producer, which it does only after it announced the end.
     struct Counting {
         next: f32,
         left: usize,
         done: Arc<AtomicBool>,
     }
 
+    impl Drop for Counting {
+        fn drop(&mut self) {
+            self.done.store(true, Ordering::SeqCst);
+        }
+    }
+
     impl BlockProducer for Counting {
         fn render(&mut self, block: &mut Vec<f32>) -> bool {
             if self.left == 0 {
-                self.done.store(true, Ordering::SeqCst);
                 return false;
             }
             self.left -= 1;
@@ -166,8 +208,28 @@ mod tests {
     }
 
     fn wait_until_rendered(done: &AtomicBool) {
-        while !done.load(Ordering::SeqCst) {
+        wait_for(done);
+    }
+
+    fn wait_for(flag: &AtomicBool) {
+        while !flag.load(Ordering::SeqCst) {
             std::thread::yield_now();
+        }
+    }
+
+    /// Sets its flag when dropped, so a test that fails never leaves a thread held.
+    struct Release(Arc<AtomicBool>);
+
+    impl Drop for Release {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Spins until `flag` is set, without taking a core all to itself.
+    fn hold_until(flag: &AtomicBool) {
+        while !flag.load(Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
     }
 
@@ -193,6 +255,132 @@ mod tests {
         assert_eq!(read_in_pieces(&mut ring, BLOCK * 2, 5).len(), BLOCK * 2);
         assert_eq!(ring.next_sample(), None);
         assert_eq!(ring.next_sample(), None);
+    }
+
+    /// Delegates to `inner`, and holds the thread when the ring lets go of it: by then the end has
+    /// been announced, but the thread has not exited and its channel is not closed.
+    struct HeldAtExit {
+        inner: Counting,
+        entered: Arc<AtomicBool>,
+        release: Arc<AtomicBool>,
+    }
+
+    impl BlockProducer for HeldAtExit {
+        fn render(&mut self, block: &mut Vec<f32>) -> bool {
+            self.inner.render(block)
+        }
+    }
+
+    impl Drop for HeldAtExit {
+        fn drop(&mut self) {
+            self.entered.store(true, Ordering::SeqCst);
+            hold_until(&self.release);
+        }
+    }
+
+    #[test]
+    fn the_end_is_known_when_announced_and_not_when_the_thread_has_exited() {
+        let (inner, _) = counting(2);
+        let entered = Arc::new(AtomicBool::new(false));
+        let release = Arc::new(AtomicBool::new(false));
+        let _release = Release(Arc::clone(&release));
+        let producer = HeldAtExit {
+            inner,
+            entered: Arc::clone(&entered),
+            release,
+        };
+        let mut ring = BlockRing::spawn(producer, 4, Starved::Silence).unwrap();
+        wait_for(&entered);
+        // The thread is still alive and holds the sender: only the announcement ends the ring.
+        assert_eq!(read_in_pieces(&mut ring, BLOCK * 2, 3).len(), BLOCK * 2);
+        assert_eq!(ring.next_sample(), None);
+        assert_eq!(ring.underruns(), 0);
+    }
+
+    /// Renders `total` blocks, then holds in the render that ends the source until released.
+    struct Stalled {
+        inner: Counting,
+        stalled: Arc<AtomicBool>,
+        release: Arc<AtomicBool>,
+    }
+
+    impl BlockProducer for Stalled {
+        fn render(&mut self, block: &mut Vec<f32>) -> bool {
+            if self.inner.left == 0 {
+                self.stalled.store(true, Ordering::SeqCst);
+                hold_until(&self.release);
+            }
+            self.inner.render(block)
+        }
+    }
+
+    #[test]
+    fn a_late_end_is_a_late_block_until_the_end_arrives_and_then_none() {
+        let (inner, exited) = counting(2);
+        let stalled = Arc::new(AtomicBool::new(false));
+        let release = Arc::new(AtomicBool::new(false));
+        let _release = Release(Arc::clone(&release));
+        let producer = Stalled {
+            inner,
+            stalled: Arc::clone(&stalled),
+            release: Arc::clone(&release),
+        };
+        let mut ring = BlockRing::spawn(producer, 4, Starved::Silence).unwrap();
+        wait_for(&stalled);
+        // Every block is read while the end has not been sent: the next one is simply late.
+        assert_eq!(read_in_pieces(&mut ring, BLOCK * 2, 5).len(), BLOCK * 2);
+        for _ in 0..BlockRing::SILENCE_SAMPLES {
+            assert_eq!(ring.next_sample(), Some(0.0));
+        }
+        assert_eq!(ring.underruns(), 1);
+        release.store(true, Ordering::SeqCst);
+        wait_for(&exited);
+        assert_eq!(ring.next_sample(), None);
+        assert_eq!(ring.next_sample(), None);
+        assert_eq!(ring.underruns(), 1);
+    }
+
+    #[test]
+    fn a_source_that_ends_promptly_counts_no_underrun_whatever_the_size_of_the_pieces() {
+        for piece in [
+            1,
+            2,
+            3,
+            7,
+            BLOCK - 1,
+            BLOCK,
+            BLOCK + 1,
+            BLOCK * 3,
+            100,
+            1000,
+        ] {
+            let (producer, done) = counting(5);
+            let mut ring = BlockRing::spawn(producer, 8, Starved::Silence).unwrap();
+            wait_until_rendered(&done);
+            let samples = read_in_pieces(&mut ring, BLOCK * 5, piece);
+            let expected: Vec<f32> = (0..BLOCK * 5).map(|n| n as f32).collect();
+            assert_eq!(samples, expected, "pieces of {piece}");
+            assert_eq!(ring.next_sample(), None, "pieces of {piece}");
+            assert_eq!(ring.underruns(), 0, "pieces of {piece}");
+        }
+    }
+
+    #[test]
+    fn a_producer_that_panics_ends_the_ring_once_its_blocks_are_read() {
+        struct Panics(bool);
+        impl BlockProducer for Panics {
+            fn render(&mut self, block: &mut Vec<f32>) -> bool {
+                assert!(!self.0, "the producer fails on purpose");
+                self.0 = true;
+                block.clear();
+                block.resize(BLOCK, 1.0);
+                true
+            }
+        }
+        let mut ring = BlockRing::spawn(Panics(false), 4, Starved::Wait).unwrap();
+        assert_eq!(read_in_pieces(&mut ring, BLOCK, 4), vec![1.0; BLOCK]);
+        assert_eq!(ring.next_sample(), None);
+        assert_eq!(ring.underruns(), 0);
     }
 
     #[test]

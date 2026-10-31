@@ -856,6 +856,33 @@ pub(crate) mod tests {
         assert!(peak(samples.into_iter()) > 0.01);
     }
 
+    #[test]
+    fn the_end_of_a_file_is_exactly_the_blocks_the_sequencer_renders() {
+        let Some(slot) = loaded_slot() else {
+            return;
+        };
+        let midi = parse(&one_note_midi());
+        // What the producer renders: whole blocks until the sequencer says it is over.
+        let soundfont = slot.get().unwrap().clone().unwrap();
+        let settings = SynthesizerSettings::new(SYNTH_SAMPLE_RATE);
+        let mut sequencer =
+            MidiFileSequencer::new(Synthesizer::new(&soundfont, &settings).unwrap());
+        sequencer.play(&midi, false);
+        let (mut left, mut right) = (vec![0.0; BLOCK_FRAMES], vec![0.0; BLOCK_FRAMES]);
+        let mut expected = Vec::new();
+        while !sequencer.end_of_sequence() {
+            sequencer.render(&mut left, &mut right);
+            expected.extend(left.iter().zip(&right).flat_map(|(l, r)| [*l, *r]));
+        }
+        let mut source = MidiSource::offline(midi, slot, false);
+        let played: Vec<f32> = source.by_ref().collect();
+        // No silence is appended after the last block, and the source stays ended.
+        assert_eq!(played.len(), expected.len());
+        assert!(played == expected, "the samples differ");
+        assert_eq!(source.next(), None);
+        assert_eq!(source.ring.as_ref().map(BlockRing::underruns), Some(0));
+    }
+
     /// The synthesizer's output for `midi`, rendered in blocks straight from the sequencer.
     fn rendered_directly(midi: &Arc<MidiFile>, slot: &SoundFontSlot, frames: usize) -> Vec<f32> {
         let soundfont = slot.get().unwrap().clone().unwrap();
