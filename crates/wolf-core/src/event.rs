@@ -5554,6 +5554,7 @@ mod tests {
                 direction: 8,
                 events: Vec::new(),
                 tiles: None,
+                hero_opacity: None,
             })
         );
         assert_eq!((v(&runner, 5), v(&runner, 1)), (1, 0));

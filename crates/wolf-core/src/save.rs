@@ -619,6 +619,10 @@ pub struct SaveData {
     /// variable banks (types 14 to 23), which size the banks of a save
     /// written with no base; `None` when the game gave none.
     pub bank_capacities: Option<[usize; 10]>,
+    /// The opacity the hero was saved with, read from a Game.exe save's hero block; `None` for
+    /// an engine save, which leaves the hero as she is. A load puts it back, so a hero hidden
+    /// by the event that ended in the load (the game over) is seen again.
+    pub hero_opacity: Option<u8>,
 }
 
 /// The tileset of a map as the state stream holds it (§B rows 5 and 6).
@@ -1337,6 +1341,9 @@ pub struct NativeCharacter {
     /// The route instruction pointer: the index of the movement route command to run next.
     /// In the `0x7D` layout it sits, and a negative value reads as 0.
     pub route_index: i16,
+    /// The opacity (the `0x7D` layout's): the first word of the run, clamped to
+    /// `0..=255`; 255 when the run is short.
+    pub opacity: u8,
 }
 
 /// The map record of the state stream.
@@ -1418,6 +1425,9 @@ impl NativeSave {
             direction: c.direction,
             erased: c.raw_c0_ba.bytes.get(4).is_some_and(|&flag| flag != 0),
             kind: c.kind,
+            opacity: c.raw_48_4a.bytes.get(..2).map_or(u8::MAX, |b| {
+                u8::try_from(i16::from_le_bytes([b[0], b[1]]).clamp(0, 255)).unwrap_or(u8::MAX)
+            }),
             route_index: {
                 let index = c
                     .raw_counters
@@ -1848,6 +1858,7 @@ impl SaveData {
             state.hero.half_tile.1.div_euclid(2),
         );
         self.direction = numpad(state.hero.direction);
+        self.hero_opacity = Some(state.hero.opacity);
         let mut sprites: [String; PARTY_SLOTS] = Default::default();
         let members = std::iter::once(&state.hero).chain(&state.followers);
         for (sprite, member) in sprites.iter_mut().zip(members) {
@@ -1934,6 +1945,7 @@ impl SaveData {
             event_pages: MapEventPages::default(),
             native_base: NativeBase::default(),
             bank_capacities: None,
+            hero_opacity: None,
         })
     }
 }
@@ -3730,6 +3742,7 @@ mod state_tests {
         assert_eq!(state.hero.half_tile, (16, 14));
         assert_eq!(state.hero.direction, 8);
         assert_eq!(state.hero.graphic, "CharaChip/[キャラ]アヤ.png");
+        assert_eq!(state.hero.opacity, 255, "Game.exe saved her visible");
         let followers: Vec<_> = state
             .followers
             .iter()
@@ -3802,6 +3815,7 @@ mod state_tests {
             erased: false,
             kind: 0,
             route_index: 0,
+            opacity: u8::MAX,
         }
     }
 
@@ -3846,6 +3860,18 @@ mod state_tests {
             sprites,
             ["CharaChip/Hero.png", "CharaChip/Friend.png", "", "", "", ""]
         );
+    }
+
+    #[test]
+    fn a_decoded_state_gives_the_opacity_the_hero_was_saved_with() {
+        let mut data = SaveData::default();
+        assert_eq!(data.hero_opacity, None, "an engine save says nothing");
+        data.apply_state(&state(12));
+        assert_eq!(data.hero_opacity, Some(u8::MAX));
+        let mut hidden = state(12);
+        hidden.hero.opacity = 0;
+        data.apply_state(&hidden);
+        assert_eq!(data.hero_opacity, Some(0));
     }
 
     #[test]
@@ -4350,6 +4376,31 @@ mod state_tests {
                 reread.map.camera.0,
                 native.native_state().unwrap().map.camera.0 + 4
             );
+        }
+    }
+
+    #[test]
+    fn the_hero_opacity_is_the_word_the_character_block_holds() {
+        for layout in LAYOUTS {
+            let native = native_with_tail(layout, &tail_bytes(layout, &[], 0));
+            assert_eq!(
+                native.native_state().expect("state").hero.opacity,
+                u8::MAX,
+                "{layout:?}: a fresh hero is opaque"
+            );
+            let mut stream = native.native_stream().expect("stream");
+            stream.hero_block.hero.raw_48_4a.bytes[..2].copy_from_slice(&0i16.to_le_bytes());
+            let hidden = NativeSave::new(native.header.clone(), stream.write(), native.keys)
+                .native_state()
+                .expect("state");
+            assert_eq!(hidden.hero.opacity, 0, "{layout:?}");
+            // A word past the byte range clamps to it.
+            let mut stream = native.native_stream().expect("stream");
+            stream.hero_block.hero.raw_48_4a.bytes[..2].copy_from_slice(&300i16.to_le_bytes());
+            let clamped = NativeSave::new(native.header.clone(), stream.write(), native.keys)
+                .native_state()
+                .expect("state");
+            assert_eq!(clamped.hero.opacity, u8::MAX, "{layout:?}: clamped");
         }
     }
 

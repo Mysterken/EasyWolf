@@ -739,7 +739,8 @@ pub enum InterpreterSignal {
     /// (numpad), and puts the map `events` back once the map is loaded (only
     /// a Game.exe save holds them). The map's `tiles` are the save's, applied
     /// after the map is built from its file and before the events are put back
-    /// (`None` for an engine save, or a stream that takes them from the file).
+    /// (`None` for an engine save, or a stream that takes them from the file). The hero is
+    /// given back the opacity the save held, `hero_opacity`.
     GameLoaded {
         map_id: u32,
         x: i32,
@@ -747,6 +748,9 @@ pub enum InterpreterSignal {
         direction: u8,
         events: Vec<SavedEvent>,
         tiles: Option<MapTiles>,
+        /// The opacity the save's hero block holds (`None` for an engine save), which the host
+        /// gives the hero back.
+        hero_opacity: Option<u8>,
     },
     /// Command 130 on the hero. The host moves the hero, then calls
     /// [`EventInterpreter::resume`] again to continue the event. A map
@@ -2048,6 +2052,7 @@ impl EventInterpreter {
                             bgm_levels: None,
                             screen_tone: Some(*screen_tone),
                             bank_capacities: databases.bank_capacities(),
+                            hero_opacity: None,
                         };
                         saves.save(slot, &path, &data);
                         // Game.exe returns 1 on every path.
@@ -2072,6 +2077,7 @@ impl EventInterpreter {
                             direction: data.direction,
                             events: data.events.clone(),
                             tiles: data.tiles.clone(),
+                            hero_opacity: data.hero_opacity,
                         };
                         let music = load_music(&data, databases);
                         let number = data.bgm_number;
@@ -10626,6 +10632,7 @@ mod tests {
                 direction: 6,
                 events: Vec::new(),
                 tiles: None,
+                hero_opacity: None,
             })
         );
         assert!(!interpreter.is_running());
@@ -11164,6 +11171,7 @@ mod tests {
             y,
             direction,
             events,
+            hero_opacity,
             ..
         }) = interpreter.resume(NONE, &mut world)
         else {
@@ -11171,6 +11179,11 @@ mod tests {
         };
         assert_eq!((map_id, x, y, direction), (1, 15, 23, 2));
         assert_eq!(events.len(), 24);
+        assert_eq!(
+            hero_opacity,
+            Some(u8::MAX),
+            "a Game.exe save holds her opaque"
+        );
     }
 
     // ---- a native load replaces the changeable database and the pictures ----
