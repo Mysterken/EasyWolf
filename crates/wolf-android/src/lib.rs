@@ -74,7 +74,7 @@ mod entry {
     use crate::app::MobileApp;
     use crate::files::{
         ApkFiles, Boot, archive_key_file, decide_boot, find_sideloaded_data, font_files_in,
-        library_dirs, read_archive_key, settings_file, soundfonts_dir,
+        hide_from_media_scanner, library_dirs, read_archive_key, settings_file, soundfonts_dir,
     };
     use crate::jni_picker::JniPicker;
     use crate::library::{DiskLibrary, scan_dirs, start_session};
@@ -125,6 +125,9 @@ mod entry {
         {
             log::warn!("cannot create {}: {e}", dir.display());
         }
+        // The games' images and sounds stay out of the gallery; the marker covers `Games` and
+        // `Soundfonts` below it. A failure is logged, never fatal.
+        hide_from_media_scanner(external.as_deref());
         let legacy = find_sideloaded_data(external.as_deref());
         let bundled = ApkFiles::open(app.asset_manager());
         // The legacy folder only boots directly when no game is installed.

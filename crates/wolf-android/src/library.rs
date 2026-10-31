@@ -40,6 +40,11 @@ pub trait GameLibrary {
         None
     }
 
+    /// Keeps the library's files out of the system's media scanner, whenever that is needed: at
+    /// start-up and after an import, which can find the marker gone (the app's data cleared by a
+    /// file manager). Never fails; the default does nothing.
+    fn hide_from_media_scanner(&self) {}
+
     /// Deletes the files of `game` from the library. Its saves are kept: adding the game again
     /// finds them.
     ///
@@ -199,6 +204,11 @@ impl GameLibrary for DiskLibrary {
 
     fn import_dir(&self) -> Option<PathBuf> {
         self.dirs.first().cloned()
+    }
+
+    fn hide_from_media_scanner(&self) {
+        // The root holding `Games` (and `Soundfonts`): the app's external files folder.
+        crate::files::hide_from_media_scanner(self.dirs.first().and_then(|dir| dir.parent()));
     }
 
     fn remove(&mut self, game: &GameDescriptor) -> Result<(), String> {
@@ -394,6 +404,24 @@ mod tests {
         let games = scan_dirs(&[temp.0.join("Games")], std::slice::from_ref(&legacy));
         assert_eq!(games.len(), 4);
         assert!(games.iter().any(|game| game.source_path == legacy));
+    }
+
+    #[test]
+    fn the_library_writes_the_nomedia_file_in_the_root_above_games() {
+        let temp = library();
+        let library = DiskLibrary {
+            dirs: vec![temp.0.join("Games")],
+            legacy: None,
+            key_file: None,
+            saves_root: None,
+            with_audio: false,
+            registry: Rc::default(),
+            soundfonts: SoundFontPlan::default(),
+        };
+        assert!(!temp.0.join(".nomedia").exists());
+        library.hide_from_media_scanner();
+        assert!(temp.0.join(".nomedia").is_file());
+        assert!(!temp.0.join("Games/.nomedia").exists());
     }
 
     #[test]
