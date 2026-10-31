@@ -75,6 +75,45 @@ fn pixels_off(
     off
 }
 
+/// Ticks into the title the dust is measured at: the golden was captured
+/// about six seconds in, and the dust (Fog layer, system variables 61 to
+/// 65) loads on the title's first ticks and fades in with the screen.
+const TITLE_DUST_TICKS: u32 = 360;
+/// The title's text and menu, which the dust count leaves out.
+const TITLE_UI: [(u32, u32, u32, u32); 3] =
+    [(0, 0, 300, 70), (260, 370, 100, 90), (0, 455, 100, 25)];
+/// A pixel this bright (its largest channel) counts as dust.
+const DUST_LEVEL: u8 = 100;
+/// The dust count may differ from the golden's by this much (its positions
+/// follow the scroll phase, its count hardly moves), and its mean
+/// brightness by this many levels.
+const DUST_COUNT_TOLERANCE: f64 = 0.2;
+const DUST_BRIGHTNESS_TOLERANCE: f64 = 10.0;
+
+/// The bright dust pixels of a title frame, outside its text and menu:
+/// how many and their mean brightness.
+fn dust_stats(frame: &image::RgbaImage) -> (u32, f64) {
+    let (mut count, mut sum) = (0_u32, 0_u64);
+    for (x, y, pixel) in frame.enumerate_pixels() {
+        let in_ui = TITLE_UI
+            .iter()
+            .any(|&(ux, uy, w, h)| (ux..ux + w).contains(&x) && (uy..uy + h).contains(&y));
+        let level = pixel.0[..3].iter().copied().max().unwrap_or(0);
+        if !in_ui && level > DUST_LEVEL {
+            count += 1;
+            sum += u64::from(level);
+        }
+    }
+    (
+        count,
+        if count == 0 {
+            0.0
+        } else {
+            sum as f64 / f64::from(count)
+        },
+    )
+}
+
 /// The screen the v2 game runs at (`Game.dat` tile size 32).
 const SCREEN: (u32, u32) = (640, 480);
 /// The title BGM, as the title's Command 140 plays it.
@@ -289,7 +328,45 @@ impl Audit {
             bgm_ok,
             bgm.map_or_else(|| "none".to_owned(), |b| format!("{b:?}")),
         );
-        self.checkpoint(name)
+        self.checkpoint(name)?;
+        self.title_dust()
+    }
+
+    /// The title's dust (the Fog layer) as the native golden shows it: the
+    /// frame the audit grabs is the title's first, before the dust is
+    /// loaded, so a second game is run to the golden's own moment. The
+    /// positions follow the scroll phase, so the count and the brightness
+    /// are compared, not the pixels.
+    fn title_dust(&mut self) -> Step {
+        let Some(goldens) = self.options.compare_goldens.clone() else {
+            return Ok(());
+        };
+        let path = goldens.join("01_title_screen.png");
+        if !path.is_file() {
+            return Ok(());
+        }
+        let golden = image::open(&path)
+            .map_err(|error| format!("{}: {error}", path.display()))?
+            .to_rgba8();
+        let files = open_dir_files(&self.options.data_dir);
+        let mut host = EngineHost::new(AssetLoader::load_from(Some(files)));
+        host.use_system_fonts();
+        host.use_high_res_ui();
+        for _ in 0..TITLE_DUST_TICKS {
+            host.step();
+        }
+        host.render();
+        let (want_count, want_level) = dust_stats(&golden);
+        let (count, level) = dust_stats(&frame_image(host.presentation()));
+        let close = (f64::from(count) - f64::from(want_count)).abs()
+            <= DUST_COUNT_TOLERANCE * f64::from(want_count)
+            && (level - want_level).abs() <= DUST_BRIGHTNESS_TOLERANCE;
+        self.check(
+            "01 title: dust matches golden",
+            want_count > 0 && close,
+            format!("{count} px at {level:.1} (golden {want_count} px at {want_level:.1})"),
+        );
+        Ok(())
     }
 
     /// Checkpoint 2: NEW GAME, skip the prologue, arrive in the nursery.
