@@ -68,8 +68,8 @@ pub use event::{EventRunner, TRIGGER_ACTION_KEY, TRIGGER_PLAYER_TOUCH};
 pub use follower::Follower;
 pub use input::{InputSnapshot, KeyboardKeys, MouseState, dik_code};
 pub use interpreter::{
-    ChoiceCancel, ChoicePrompt, ControlInput, EventInterpreter, EventWorld, InterpreterSignal,
-    UnsupportedCommand,
+    ChoiceCancel, ChoiceColor, ChoicePrompt, ControlInput, EventInterpreter, EventWorld,
+    InterpreterSignal, UnsupportedCommand,
 };
 pub use key_input::{BasicKeyRead, BasicKeyReads, KeyDevice, KeyInput, MouseReadMode};
 pub use key_permissions::{KeyMask, KeyPermissions};

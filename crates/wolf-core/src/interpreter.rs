@@ -75,7 +75,9 @@ use crate::system_info::{
     SYSTEM_MESSAGE_SHOWING, SYSTEM_MESSAGE_SPEED, SYSTEM_RUBY_FONT_SIZE, SYSTEM_TILE_SIZE,
     is_read_only_system,
 };
-use crate::text_codes::{Align, ExpandedText, expand, expand_regex_values, expand_values};
+use crate::text_codes::{
+    Align, ExpandedText, FormatCode, TextSpan, expand, expand_regex_values, expand_values,
+};
 use crate::transition::{ScreenTransition, TRANSITION_IMAGE_TYPE, Transition};
 use crate::variables::{
     COMMON_SELF_STRINGS, CommonSelf, CommonSelves, Comparison, DbRef, EventScope, SYSTEM_BGM_PITCH,
@@ -708,11 +710,51 @@ impl ChoiceCancel {
     }
 }
 
+/// A `\c[n]` in a choice's text: from the character `from` of the visible text (counted after
+/// the codes and the `<C>` / `<R>` tag are dropped) to the end of the row or the next `\c`, the
+/// text is drawn in row `row` of `SysDataBase` type 12 "Text Colors".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChoiceColor {
+    pub from: usize,
+    pub row: i32,
+}
+
+/// The `\c[n]` codes of `text`, in order, with where each takes effect among the characters of
+/// [`ExpandedText::plain`].
+fn choice_colors(text: &ExpandedText) -> Vec<ChoiceColor> {
+    let mut colors = Vec::new();
+    let mut at = 0;
+    for (index, line) in text.lines.iter().enumerate() {
+        if index > 0 {
+            at += 1;
+        }
+        for span in &line.spans {
+            match span {
+                TextSpan::Text(text) | TextSpan::Ruby { base: text, .. } => {
+                    at += text.chars().count();
+                }
+                &TextSpan::Format(FormatCode::Color(row)) => {
+                    colors.push(ChoiceColor { from: at, row });
+                }
+                _ => {}
+            }
+        }
+    }
+    colors
+}
+
 /// An open choice prompt.
+///
+/// Its texts are resolved when it opens, as the message window's are: a variable that changes
+/// while the prompt is open does not change a row. The choices of the command stay as written.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChoicePrompt {
-    /// The choices shown: those whose text is not empty once substituted.
+    /// The choices shown: those whose text is not empty once substituted. Without their
+    /// formatting codes, so that the window measures what it draws.
     pub options: Vec<String>,
+    /// The `\c[n]` codes of each of [`Self::options`] ([`ChoiceColor`]); none for a row in the
+    /// default color.
+    pub colors: Vec<Vec<ChoiceColor>>,
     /// Index into [`Self::options`].
     pub cursor: usize,
     pub cancel: ChoiceCancel,
@@ -2722,7 +2764,7 @@ fn choice_prompt(command: &EventCommand, at: usize, scope: &mut Scope<'_>) -> Op
     let count = usize::try_from(header & 0x0F).unwrap_or(0);
     let initial = scope.vars.system_var(SYSTEM_INITIAL_CHOICE);
     scope.vars.system.insert(SYSTEM_INITIAL_CHOICE, 0);
-    let (mut options, mut cases) = (Vec::new(), Vec::new());
+    let (mut options, mut colors, mut cases) = (Vec::new(), Vec::new(), Vec::new());
     // Per choice as written, shown or hidden.
     let mut shown = Vec::new();
     for (case, raw) in (FIRST_CHOICE_CASE..).zip(command.str_args.iter().take(count)) {
@@ -2735,6 +2777,7 @@ fn choice_prompt(command: &EventCommand, at: usize, scope: &mut Scope<'_>) -> Op
                 Some(Align::Right) => format!("<R>{text}"),
                 _ => text,
             });
+            colors.push(choice_colors(&expanded));
             cases.push(case);
         }
     }
@@ -2751,6 +2794,7 @@ fn choice_prompt(command: &EventCommand, at: usize, scope: &mut Scope<'_>) -> Op
     let cursor = shown[..cursor].iter().filter(|&&shown| shown).count();
     (!options.is_empty()).then_some(ChoicePrompt {
         options,
+        colors,
         cursor,
         cancel: ChoiceCancel::from_code((header >> 4) & 0x0F),
         cases,
@@ -7191,6 +7235,68 @@ mod tests {
                 "<R>Quit".to_owned(),
                 "Load".to_owned()
             ])
+        );
+    }
+
+    #[test]
+    fn choices_keep_their_color_codes_beside_the_plain_text() {
+        // a v2.x Wolf game's title: the third row is `\c[\self[6]]GALLERY`, self variable 6 set from the
+        // gallery flag. The text shown is the plain word; the color is kept for the window, from
+        // the character the code stands before.
+        let prompt = [
+            choices(
+                0x03,
+                &["<C>Start", "\\c[2]<C>Load", "\\c[\\self[6]]GALLERY"],
+            ),
+            command(401, &[2]),
+            command(401, &[3]),
+            command(401, &[4]),
+            command(499, &[]),
+        ];
+        let open = |flag: i32| {
+            let (mut interpreter, mut vars) = run(&prompt);
+            vars.variables.set_int(SCOPE, 1_100_006, flag);
+            interpreter.resume(NONE, &mut vars);
+            interpreter.choices().cloned().unwrap()
+        };
+        for flag in [0, 5] {
+            let shown = open(flag);
+            assert_eq!(shown.options, ["<C>Start", "<C>Load", "GALLERY"]);
+            assert_eq!(shown.colors[0], []);
+            assert_eq!(shown.colors[1], [ChoiceColor { from: 0, row: 2 }]);
+            assert_eq!(shown.colors[2], [ChoiceColor { from: 0, row: flag }]);
+        }
+    }
+
+    #[test]
+    fn a_color_code_in_the_middle_of_a_choice_starts_at_the_next_character() {
+        let prompt = [choices(0x01, &["ab\\c[3]cd\\c[0]e"]), command(499, &[])];
+        let (mut interpreter, mut vars) = run(&prompt);
+        interpreter.resume(NONE, &mut vars);
+        let shown = interpreter.choices().unwrap();
+        assert_eq!(shown.options, ["abcde"]);
+        assert_eq!(
+            shown.colors[0],
+            [
+                ChoiceColor { from: 2, row: 3 },
+                ChoiceColor { from: 4, row: 0 }
+            ]
+        );
+    }
+
+    #[test]
+    fn a_choice_is_resolved_when_it_opens_not_when_a_variable_changes() {
+        // As the message window's text: the choice command keeps its text as written, the prompt
+        // its values as they were when it opened.
+        let prompt = [choices(0x01, &["\\c[\\self[6]]x"]), command(499, &[])];
+        let (mut interpreter, mut vars) = run(&prompt);
+        vars.variables.set_int(SCOPE, 1_100_006, 4);
+        interpreter.resume(NONE, &mut vars);
+        vars.variables.set_int(SCOPE, 1_100_006, 9);
+        interpreter.resume(NONE, &mut vars);
+        assert_eq!(
+            interpreter.choices().unwrap().colors[0],
+            [ChoiceColor { from: 0, row: 4 }]
         );
     }
 

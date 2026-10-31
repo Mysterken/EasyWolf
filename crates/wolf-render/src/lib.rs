@@ -40,7 +40,7 @@ pub use dialog::{
     ChoiceFade, ChoiceLayout, ChoiceLook, ChoicePlacement, ContinueIconPlacement,
     ContinueIconState, ContinueLook, CursorLook, CursorPulse, DialogLayout, MessageOrigin,
     WindowSkin, WindowStyle, continue_icon_position, message_window_rect, render_choices,
-    render_dialog, render_message, render_text_entry, wrap_text,
+    render_choices_colored, render_dialog, render_message, render_text_entry, wrap_text,
 };
 pub use entity::{
     EntityGraphic, RenderEntity, Shadow, depth_sorted, event_entities, render_entities,
