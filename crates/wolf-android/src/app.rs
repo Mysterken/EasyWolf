@@ -706,8 +706,15 @@ impl MobileApp {
         viewport.rect().map((x, y), screen)
     }
 
-    /// The screen changed size: the controls are laid out again.
+    /// The screen changed size: the controls are laid out again. A resize to the size already
+    /// shown is ignored: hiding the system bars makes the system send one, which would hide them
+    /// again for good and drop the finger of a tap in progress. A surface created for the same
+    /// size (after `Resumed`) is not bound to it yet, so that still goes through.
     fn on_resize(&mut self, size: PhysicalSize<u32>) {
+        let bound = self.presenter.as_ref().is_none_or(|p| p.size == size);
+        if (size.width, size.height) == self.screen && bound {
+            return;
+        }
         self.reapply_system_ui();
         self.screen = (size.width, size.height);
         self.tracker.resize(size.width, size.height);
@@ -2239,6 +2246,62 @@ mod tests {
         rig.app.on_key(&back(), None, ElementState::Pressed, false);
         assert!(!rig.app.scene().unwrap().has_dialog());
         assert!(!rig.app.exit_requested());
+    }
+
+    /// Counts how often the system bars are hidden again.
+    fn count_system_ui(app: &mut MobileApp) -> Rc<Cell<u32>> {
+        let hidden = Rc::new(Cell::new(0));
+        let count = hidden.clone();
+        app.set_system_ui(move || count.set(count.get() + 1));
+        hidden
+    }
+
+    #[test]
+    fn a_resize_to_the_same_size_between_the_two_halves_of_a_tap_keeps_the_tap() {
+        let mut rig = rig(0, None, None);
+        let add = rig.app.scene().unwrap().layout().add_button();
+        let (x, y) = ((add.0 + add.2) / 2.0, (add.1 + add.3) / 2.0);
+        rig.app.on_touch(1, TouchPhase::Started, x, y);
+        // Hiding the system bars makes the system send the same size again.
+        rig.app.on_resize(PhysicalSize::new(W, H));
+        rig.app.on_touch(1, TouchPhase::Ended, x, y);
+        assert!(rig.app.scene().unwrap().has_dialog(), "the Add menu opens");
+    }
+
+    #[test]
+    fn a_resize_to_the_same_size_does_not_hide_the_system_bars_again() {
+        let mut rig = rig(0, None, None);
+        let hidden = count_system_ui(&mut rig.app);
+        rig.app.on_resize(PhysicalSize::new(W, H));
+        assert_eq!(hidden.get(), 0, "nothing changed");
+        rig.app.on_resize(PhysicalSize::new(H, W));
+        assert_eq!(hidden.get(), 1, "a rotation hides them once");
+        // The system's echo of that rotation is ignored.
+        rig.app.on_resize(PhysicalSize::new(H, W));
+        assert_eq!(hidden.get(), 1);
+        assert_eq!(rig.app.scene().unwrap().layout().width, f64::from(H));
+    }
+
+    #[test]
+    fn a_real_resize_between_the_two_halves_of_a_tap_cancels_it() {
+        let mut rig = rig(0, None, None);
+        let add = rig.app.scene().unwrap().layout().add_button();
+        let (x, y) = ((add.0 + add.2) / 2.0, (add.1 + add.3) / 2.0);
+        rig.app.on_touch(1, TouchPhase::Started, x, y);
+        rig.app.on_resize(PhysicalSize::new(H, W));
+        rig.app.on_touch(1, TouchPhase::Ended, x, y);
+        assert!(!rig.app.scene().unwrap().has_dialog());
+    }
+
+    #[test]
+    fn a_resize_to_the_same_size_keeps_a_finger_held_on_the_game() {
+        let mut app = app();
+        count_system_ui(&mut app);
+        app.on_touch(1, TouchPhase::Started, 1200.0, 540.0);
+        let held = app.tracker().snapshot();
+        app.on_resize(PhysicalSize::new(W, H));
+        assert_eq!(app.tracker().snapshot(), held);
+        assert!(app.game_fingers.contains(&1));
     }
 
     #[test]
