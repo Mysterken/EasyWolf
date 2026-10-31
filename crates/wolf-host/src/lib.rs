@@ -24,6 +24,8 @@ pub mod target;
 pub mod text_entry;
 pub mod timestep;
 mod touch_map;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod zip_source;
 
 pub use assets::{AssetLoader, LoadedGame, MapAssets, game_title};
 pub use containers::{ContainerError, ContainerProvider, ContainerRegistry, WolfArchiveFiles};
