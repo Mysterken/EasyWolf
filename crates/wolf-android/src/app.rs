@@ -1592,6 +1592,137 @@ mod tests {
         );
     }
 
+    /// Phone portrait sizes, an unfolded one and a small one.
+    const PORTRAIT: [(u32, u32); 4] = [(1060, 2376), (1080, 2400), (1344, 2992), (720, 1280)];
+
+    #[test]
+    fn a_game_in_portrait_is_drawn_whole_and_clear_of_the_gamepad() {
+        for (w, h) in PORTRAIT {
+            let layout = crate::input::HudLayout::new(w, h);
+            let controls_top = [
+                layout.dpad,
+                layout.confirm,
+                layout.cancel,
+                layout.sub,
+                layout.dash,
+            ]
+            .iter()
+            .map(|c| c.y - c.radius)
+            .fold(f64::MAX, f64::min);
+            // A 4:3 and a 16:9 game.
+            for (fw, fh) in [(640, 480), (1280, 720)] {
+                let view = Viewport::fit(fw, fh, w, h);
+                assert!(
+                    view.x + view.width <= w && view.y + view.height <= h,
+                    "{w}x{h}"
+                );
+                assert_eq!(view.width, w, "{w}x{h}: the game fills the width");
+                assert!(
+                    f64::from(view.y + view.height) <= controls_top,
+                    "{w}x{h}: {fw}x{fh} reaches the gamepad"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_touch_on_the_game_in_portrait_lands_on_the_pixel_drawn_there() {
+        for (w, h) in PORTRAIT {
+            let mut app = app();
+            app.on_resize(PhysicalSize::new(w, h));
+            app.host.render();
+            let frame = app.host().presentation();
+            let view = Viewport::fit(frame.width, frame.height, w, h);
+            let fb = (
+                app.host().framebuffer.width as i32,
+                app.host().framebuffer.height as i32,
+            );
+            let top_left = app
+                .map_point(f64::from(view.x) + 0.5, f64::from(view.y) + 0.5)
+                .unwrap();
+            assert!(
+                top_left.inside && top_left.position == (0, 0),
+                "{w}x{h}: {top_left:?}"
+            );
+            let bottom_right = app
+                .map_point(
+                    f64::from(view.x + view.width) - 0.5,
+                    f64::from(view.y + view.height) - 0.5,
+                )
+                .unwrap();
+            assert!(
+                bottom_right.inside && bottom_right.position == (fb.0 - 1, fb.1 - 1),
+                "{w}x{h}: {bottom_right:?}"
+            );
+            // Above and below the game is margin, not game.
+            for y in [
+                4.0,
+                f64::from(view.y) - 4.0,
+                f64::from(view.y + view.height) + 4.0,
+            ] {
+                assert!(
+                    !app.map_point(f64::from(w) / 2.0, y).unwrap().inside,
+                    "{w}x{h} y={y}"
+                );
+            }
+            // A finger on the middle of the game clicks the middle of the game.
+            let (x, y) = screen_of(
+                &app,
+                (f64::from(fb.0) / 2.0 - 0.5, f64::from(fb.1) / 2.0 - 0.5),
+            );
+            app.on_touch(1, TouchPhase::Started, x, y);
+            tick(&mut app);
+            assert!(app.host().input.mouse.left, "{w}x{h}");
+            assert!(
+                (app.host().input.mouse.x - fb.0 / 2).abs() <= 1
+                    && (app.host().input.mouse.y - fb.1 / 2).abs() <= 1,
+                "{w}x{h}: ({}, {})",
+                app.host().input.mouse.x,
+                app.host().input.mouse.y
+            );
+        }
+    }
+
+    #[test]
+    fn rotating_a_running_game_keeps_the_game_and_the_fingers_held() {
+        let mut app = rendered();
+        let hidden = count_system_ui(&mut app);
+        let confirm = app.tracker().layout().confirm;
+        let (gx, gy) = screen_of(&app, GAME);
+        app.on_touch(1, TouchPhase::Started, confirm.x, confirm.y);
+        app.on_touch(2, TouchPhase::Started, gx, gy);
+        run_ticks(&mut app, 3);
+        assert!(app.host().input.action && app.host().input.mouse.left);
+        let ticks = app.host().tick_count;
+
+        app.on_resize(PhysicalSize::new(H, W));
+        assert!(!app.is_launcher(), "still the game");
+        assert_eq!(app.screen, (H, W));
+        assert_eq!(*app.tracker().layout(), crate::input::HudLayout::new(H, W));
+        assert_eq!(hidden.get(), 1, "the system bars are hidden once");
+        app.on_resize(PhysicalSize::new(H, W));
+        assert_eq!(hidden.get(), 1, "and the echo changes nothing");
+        run_ticks(&mut app, 3);
+        assert!(app.host().tick_count >= ticks + 3, "the game kept running");
+        assert!(app.host().input.action, "Confirm is still held");
+        assert!(
+            app.host().input.mouse.left,
+            "the finger on the game is still down"
+        );
+        assert!(app.game_fingers.contains(&2));
+
+        // The lifts that follow are still understood.
+        app.on_touch(1, TouchPhase::Ended, confirm.x, confirm.y);
+        app.on_touch(2, TouchPhase::Ended, gx, gy);
+        run_ticks(&mut app, 2);
+        assert!(!app.host().input.action && !app.host().input.mouse.left);
+
+        // And back again: the original layout.
+        app.on_resize(PhysicalSize::new(W, H));
+        assert_eq!(*app.tracker().layout(), crate::input::HudLayout::new(W, H));
+        assert_eq!(hidden.get(), 2);
+    }
+
     #[test]
     fn the_host_uses_the_high_resolution_ui_and_interactive_input() {
         let mut app = app();

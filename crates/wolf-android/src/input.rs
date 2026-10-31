@@ -790,6 +790,43 @@ mod tests {
     }
 
     #[test]
+    fn the_controls_fit_and_stay_apart_on_every_screen_both_ways_up() {
+        for (w, h) in [(1060, 2376), (1080, 2400), (1344, 2992), (720, 1280)]
+            .into_iter()
+            .flat_map(|(w, h)| [(w, h), (h, w)])
+        {
+            let l = HudLayout::new(w, h);
+            let circles = [l.dpad, l.confirm, l.cancel, l.sub, l.dash];
+            for c in circles {
+                assert!(c.x - c.radius >= 0.0 && c.y - c.radius >= 0.0, "{w}x{h}");
+                assert!(
+                    c.x + c.radius <= f64::from(w) && c.y + c.radius <= f64::from(h),
+                    "{w}x{h}"
+                );
+            }
+            for (at, a) in circles.iter().enumerate() {
+                for b in &circles[at + 1..] {
+                    assert!(
+                        (a.x - b.x).hypot(a.y - b.y) >= a.radius + b.radius - 0.001,
+                        "{w}x{h}: controls overlap"
+                    );
+                }
+            }
+            // What is drawn is what is pressed.
+            assert_eq!(l.classify(l.dpad.x, l.dpad.y), TouchControl::Dpad);
+            for control in TouchControl::BUTTONS {
+                let c = l.button(control).unwrap();
+                assert_eq!(l.classify(c.x, c.y), control, "{w}x{h}");
+            }
+            assert_eq!(
+                l.classify(f64::from(w) / 2.0, f64::from(h) / 2.0),
+                TouchControl::GameArea,
+                "{w}x{h}: the middle of the screen is the game"
+            );
+        }
+    }
+
+    #[test]
     fn degenerate_window_sizes_do_not_panic() {
         let mut t = TouchTracker::new(0, 0);
         t.press(1, 0.0, 0.0);
