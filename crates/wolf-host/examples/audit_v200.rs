@@ -40,6 +40,33 @@ const DEFAULT_RENDERS: &str = ".targets/v200/renders/actual";
 const DEFAULT_GOLDENS: &str = ".targets/v200/goldens";
 const DEFAULT_DIFFS: &str = ".targets/v200/renders/diff";
 
+/// East Hallway's left chandelier in the 640 x 480 frame, `(x, y, width, height)`, and what a
+/// pixel there may differ from the golden by (any channel) before it counts as off.
+const CHANDELIER: (u32, u32, u32, u32) = (110, 165, 70, 70);
+const CHANDELIER_TOLERANCE: u8 = 8;
+/// The most pixels of [`CHANDELIER`] that may be off.
+const CHANDELIER_MAX_OFF: u32 = 25;
+
+/// The pixels of `(x, y, width, height)` where `actual` and `golden` differ by more than
+/// `tolerance` in any channel.
+fn pixels_off(
+    actual: &image::RgbaImage,
+    golden: &image::RgbaImage,
+    (x, y, width, height): (u32, u32, u32, u32),
+    tolerance: u8,
+) -> u32 {
+    let mut off = 0;
+    for py in y..y + height {
+        for px in x..x + width {
+            let (a, g) = (actual.get_pixel(px, py), golden.get_pixel(px, py));
+            if a.0.iter().zip(g.0).any(|(a, g)| a.abs_diff(g) > tolerance) {
+                off += 1;
+            }
+        }
+    }
+    off
+}
+
 /// The screen the v2 game runs at (`Game.dat` tile size 32).
 const SCREEN: (u32, u32) = (640, 480);
 /// The title BGM, as the title's Command 140 plays it.
@@ -770,6 +797,16 @@ impl Audit {
             "similarity {:.2} % ({:.1} % judged)",
             scored.similarity, scored.judged_percent
         );
+        // East Hallway's left chandelier (events 19 and 20 are "Half-Tile Up": the whole frame
+        // score hides a sprite drawn half a tile low).
+        if matches!(name, "04_east_hallway" | "05_crow_cutscene") {
+            let off = pixels_off(&actual, &golden, CHANDELIER, CHANDELIER_TOLERANCE);
+            self.check(
+                format!("{name}: chandelier region matches golden"),
+                off <= CHANDELIER_MAX_OFF,
+                format!("{off} of {} pixels off", CHANDELIER.2 * CHANDELIER.3),
+            );
+        }
         if scored.verdict == Verdict::Pass {
             self.check(format!("{name}: matches golden"), true, summary);
             return Ok(());

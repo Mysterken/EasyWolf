@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use wolf_core::actor::EventActor;
+use wolf_core::contact;
 use wolf_core::{CharacterEffects, Follower, Player, event_sheet_column};
 use wolf_parsers::map::{WolfEventPage, WolfMapEvent};
 
@@ -43,7 +44,8 @@ pub struct Shadow<'a> {
 /// A player or map event to draw in the entity pass.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RenderEntity<'a> {
-    /// World pixel position of the top-left corner of the entity's tile.
+    /// World pixel position of the top-left corner of the entity's tile
+    /// (an event's, less its half-tile shift).
     pub world_x: f32,
     pub world_y: f32,
     pub graphic: EntityGraphic<'a>,
@@ -151,7 +153,8 @@ impl<'a> RenderEntity<'a> {
     /// ([`EventActor::sprite_name`]), position, facing, column
     /// ([`EventActor::sheet_column`]), opacity and effects
     /// ([`Self::with_effects`]); without, the page's
-    /// sheet, the map position, the page's direction, [`event_sheet_column`]
+    /// sheet, the map position less the page's half-tile shift
+    /// ([`contact::placed`]), the page's direction, [`event_sheet_column`]
     /// and the page's opacity.
     ///
     /// A page with a sheet name draws that sheet (and nothing when the sheet
@@ -186,10 +189,18 @@ impl<'a> RenderEntity<'a> {
             }
         };
         let tile = tile_size as f32;
-        let (world_x, world_y) = actor
-            .map_or((event.x as f32 * tile, event.y as f32 * tile), |actor| {
-                actor.body.render_position(tile)
-            });
+        let (world_x, world_y) = actor.map_or_else(
+            || {
+                // Without an actor, the page's own half-tile shift.
+                let at = contact::placed(0, 0, Some(page));
+                let unit = tile / contact::UNITS_PER_TILE as f32;
+                (
+                    event.x as f32 * tile + at.x as f32 * unit,
+                    event.y as f32 * tile + at.y as f32 * unit,
+                )
+            },
+            |actor| actor.render_position(tile),
+        );
         let shadow = matches!(graphic, EntityGraphic::Sheet { .. })
             .then(|| shadows.get(usize::from(page.shadow_graphic))?.as_ref())
             .flatten()
@@ -437,6 +448,7 @@ mod tests {
     use crate::test_support::{solid_tiles_texture, test_event, test_page};
     use crate::texture::Rect;
     use pretty_assertions::assert_eq;
+    use wolf_core::HalfPoint;
 
     const TILE: u32 = 4;
     /// Every event shown as its first page.
@@ -678,6 +690,88 @@ mod tests {
         render_entities(&mut fb, &Camera2D::new(TILE, TILE), &[entity], &tiles, TILE);
         // 100 × 509 / 255 = 199; 200 saturates; 40 × 1 / 255 = 0.
         assert_eq!(fb.get_pixel(1, 1), Some(Color::rgb(199, 255, 0)));
+    }
+
+    /// The entity of a tile-graphic event at tile `(x, y)` whose page has
+    /// `flags`, placed as the map load places it.
+    fn placed_entity(flags: u8, (x, y): (i32, i32)) -> (WolfMapEvent, EventActor) {
+        let mut page = test_page(3, "");
+        page.flags = flags;
+        let event = test_event(0, x, y, vec![page]);
+        let mut actor = EventActor::new(&event);
+        actor.place(event.pages.first());
+        (event, actor)
+    }
+
+    fn drawn_at(event: &WolfMapEvent, actor: &EventActor) -> (f32, f32) {
+        let textures = HashMap::new();
+        let entity = RenderEntity::from_event_page(
+            event,
+            &event.pages[0],
+            Some(actor),
+            &textures,
+            &[],
+            TILE,
+        )
+        .unwrap();
+        (entity.world_x, entity.world_y)
+    }
+
+    #[test]
+    fn half_tile_up_draws_the_event_half_a_tile_higher() {
+        let (event, actor) = placed_entity(0x40, (1, 2));
+        assert_eq!(drawn_at(&event, &actor), (4.0, 6.0));
+    }
+
+    #[test]
+    fn half_tile_left_draws_the_event_half_a_tile_further_left() {
+        let (event, actor) = placed_entity(0x80, (1, 2));
+        assert_eq!(drawn_at(&event, &actor), (2.0, 8.0));
+        let (event, actor) = placed_entity(0xc0, (1, 2));
+        assert_eq!(drawn_at(&event, &actor), (2.0, 6.0));
+    }
+
+    #[test]
+    fn a_stepping_event_keeps_its_half_tile_shift() {
+        let (event, mut actor) = placed_entity(0x40, (1, 2));
+        // Half way through a step right: 2 of 4 pixels on, still half a tile up.
+        let to = HalfPoint {
+            x: actor.body.position().x + 2,
+            y: actor.body.position().y,
+        };
+        assert!(actor.body.begin_step_to(to, 4));
+        actor.body.step_progress = 2;
+        assert_eq!(drawn_at(&event, &actor), (6.0, 6.0));
+    }
+
+    #[test]
+    fn an_event_without_an_actor_is_shifted_by_its_page() {
+        let textures = HashMap::new();
+        let mut page = test_page(3, "");
+        page.flags = 0xc0;
+        let events = [test_event(0, 1, 2, vec![page])];
+        let entities = event_entities(&events, &[], FIRST_PAGE, &textures, &[], TILE, false);
+        assert_eq!((entities[0].world_x, entities[0].world_y), (2.0, 6.0));
+    }
+
+    #[test]
+    fn the_shifted_event_sorts_and_lifts_from_where_it_is_drawn() {
+        let (event, mut actor) = placed_entity(0x40, (1, 2));
+        actor.body.pixel = (0, 0);
+        let textures = HashMap::new();
+        let entity = RenderEntity::from_event_page(
+            &event,
+            &event.pages[0],
+            Some(&actor),
+            &textures,
+            &[],
+            TILE,
+        )
+        .unwrap();
+        // The feet are half a tile above the tile's bottom (12), and an
+        // unshifted event on the row above would sort level with them.
+        assert_eq!(entity.bottom_y(TILE), 10.0);
+        assert_eq!(entity.lift, 0.0);
     }
 
     #[test]
