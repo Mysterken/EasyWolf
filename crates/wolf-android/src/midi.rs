@@ -130,6 +130,9 @@ pub struct SoundFontPlan {
     pub env: Option<PathBuf>,
     /// The app's own SoundFont.
     pub app_asset: Option<AppAsset>,
+    /// Folders searched after the game's own files and before the app's own SoundFont
+    /// ([`crate::location::LibraryLocation::soundfont_dirs`]), in order.
+    pub extra_dirs: Vec<PathBuf>,
 }
 
 impl SoundFontPlan {
@@ -151,6 +154,7 @@ impl SoundFontPlan {
             soundfonts_dir,
             env,
             app_asset,
+            extra_dirs: Vec::new(),
         }
     }
 
@@ -164,7 +168,8 @@ impl SoundFontPlan {
 
     /// The SoundFont to use: the player's choice, else `EASYWOLF_SOUNDFONT`, else one in the
     /// game's folder or its `Data` folder (`data_dir` is the sideloaded `Data` folder, so its
-    /// parent is the game's folder) or among the game's own `files`, else the app's.
+    /// parent is the game's folder) or among the game's own `files`, else one in the
+    /// [`extra_dirs`](Self::extra_dirs), else the app's.
     pub fn find(
         &self,
         files: Option<&Rc<dyn GameFiles>>,
@@ -175,6 +180,7 @@ impl SoundFontPlan {
             self.env.clone(),
             files,
             data_dir,
+            &self.extra_dirs,
             self.app_asset.as_ref(),
         )
     }
@@ -196,6 +202,7 @@ fn first_soundfont(
     env: Option<PathBuf>,
     files: Option<&Rc<dyn GameFiles>>,
     data_dir: Option<&Path>,
+    extra_dirs: &[PathBuf],
     app: Option<&AppAsset>,
 ) -> Option<SoundFontSource> {
     let game_dir = data_dir.and_then(Path::parent);
@@ -207,6 +214,12 @@ fn first_soundfont(
         .find(|path| path.is_file())
         .map(SoundFontSource::File)
         .or_else(|| bundled_soundfont(files?))
+        .or_else(|| {
+            extra_dirs
+                .iter()
+                .find_map(|dir| soundfont_in(dir))
+                .map(SoundFontSource::File)
+        })
         .or_else(|| {
             app.filter(|app| app.exists())
                 .cloned()
@@ -631,6 +644,7 @@ pub(crate) mod tests {
                 Some(env.clone()),
                 present(Place::GameFiles).then_some(&apk),
                 Some(&data),
+                &[],
                 present(Place::App).then_some(&asset),
             );
             let expected = PLACES
@@ -647,7 +661,7 @@ pub(crate) mod tests {
             assert_eq!(found, expected, "mask {mask:06b}");
         }
         // Nothing asked for, nothing found: no stray lookup of a shared-storage folder.
-        assert_eq!(first_soundfont(None, None, None, None, None), None);
+        assert_eq!(first_soundfont(None, None, None, None, &[], None), None);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -657,7 +671,7 @@ pub(crate) mod tests {
         let game = root.join("game");
         let data = game.join("Data");
         std::fs::create_dir_all(&data).unwrap();
-        let find = || first_soundfont(None, None, None, Some(&data), None);
+        let find = || first_soundfont(None, None, None, Some(&data), &[], None);
         std::fs::write(game.join("readme.txt"), b"").unwrap();
         std::fs::create_dir(game.join("folder.sf2")).unwrap();
         assert_eq!(find(), None, "a text file and a folder are no SoundFont");
@@ -679,28 +693,67 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_extra_folders_come_after_the_games_own_files_and_before_the_apps() {
+        let root = temp_dir("sf2-extra");
+        let (first, second) = (root.join("first"), root.join("second"));
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        let extra = [first.clone(), second.clone()];
+        let app = app_asset(vec![("soundfont.sf2", b"sf2".to_vec())]);
+        let apk = bundled(&["soundfont.sf2"]);
+        // Nothing in them: the app's own.
+        assert_eq!(
+            first_soundfont(None, None, None, None, &extra, Some(&app)),
+            Some(SoundFontSource::App(app.clone()))
+        );
+        // The later folder is used when the earlier one is empty, the earlier one when both hold one.
+        std::fs::write(second.join("b.sf2"), b"").unwrap();
+        assert_eq!(
+            first_soundfont(None, None, None, None, &extra, Some(&app)),
+            Some(SoundFontSource::File(second.join("b.sf2")))
+        );
+        std::fs::write(first.join("a.sf2"), b"").unwrap();
+        assert_eq!(
+            first_soundfont(None, None, None, None, &extra, Some(&app)),
+            Some(SoundFontSource::File(first.join("a.sf2")))
+        );
+        // A SoundFont among the game's own files wins over them.
+        assert_eq!(
+            first_soundfont(None, None, Some(&apk), None, &extra, Some(&app)),
+            Some(SoundFontSource::Bundled(apk.clone(), "soundfont.sf2"))
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn the_apk_may_keep_the_soundfont_in_its_data_folder() {
         let apk = bundled(&["Data/soundfont.sf2"]);
         assert_eq!(
-            first_soundfont(None, None, Some(&apk), None, None),
+            first_soundfont(None, None, Some(&apk), None, &[], None),
             Some(SoundFontSource::Bundled(apk.clone(), "Data/soundfont.sf2"))
         );
         let other = bundled(&["Data/other.sf2", "SE/soundfont.sf2"]);
-        assert_eq!(first_soundfont(None, None, Some(&other), None, None), None);
+        assert_eq!(
+            first_soundfont(None, None, Some(&other), None, &[], None),
+            None
+        );
     }
 
     #[test]
     fn the_apps_asset_is_found_only_when_the_apk_lists_it() {
         let present = app_asset(vec![("soundfont.sf2", b"sf2".to_vec())]);
         assert_eq!(
-            first_soundfont(None, None, None, None, Some(&present)),
+            first_soundfont(None, None, None, None, &[], Some(&present)),
             Some(SoundFontSource::App(present.clone()))
         );
         // The APK has no such asset: silence, not a source that fails later.
         let absent = app_asset(vec![("other.bin", b"x".to_vec())]);
-        assert_eq!(first_soundfont(None, None, None, None, Some(&absent)), None);
         assert_eq!(
-            first_soundfont(None, None, None, None, Some(&app_asset(Vec::new()))),
+            first_soundfont(None, None, None, None, &[], Some(&absent)),
+            None
+        );
+        assert_eq!(
+            first_soundfont(None, None, None, None, &[], Some(&app_asset(Vec::new()))),
             None
         );
     }

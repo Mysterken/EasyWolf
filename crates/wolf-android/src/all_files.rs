@@ -3,9 +3,9 @@
 //! feature, which `tools/package_apk.py --storage` turns on together with the
 //! `MANAGE_EXTERNAL_STORAGE` permission in the manifest.
 //!
-//! Step 1 only asks. The app keeps the library root of the restricted build whatever the answer
-//! ([`crate::files::library_root`]) and shows nothing extra: the answer is logged. Using the
-//! public folder is a later step.
+//! The answer is asked each time it matters ([`SystemAccess`], an
+//! [`AccessProvider`](crate::location::AccessProvider)): [`crate::location::SharedFolder`] keeps the
+//! games in the public folder while it is "granted" and the app shows it in Settings.
 
 /// The first Android release (11, API 30) that has All files access: below it the permission
 /// does not exist and the answer is always "not granted".
@@ -51,6 +51,58 @@ pub fn query(app: &android_activity::AndroidApp) -> AllFilesAccess {
             AllFilesAccess::NotGranted
         }
     }
+}
+
+/// The system's answers, asked through JNI each time: the permission can be switched in the
+/// system's settings while the app runs. The API level cannot change, so it is read once.
+#[cfg(target_os = "android")]
+pub struct SystemAccess {
+    app: android_activity::AndroidApp,
+    sdk_int: i32,
+}
+
+#[cfg(target_os = "android")]
+impl SystemAccess {
+    pub fn new(app: &android_activity::AndroidApp) -> Self {
+        // A failure reads as an old device: the shared folder is then not used.
+        let sdk_int = read_sdk_int(app).unwrap_or_else(|e| {
+            log::warn!("cannot read the API level: {e}");
+            0
+        });
+        Self {
+            app: app.clone(),
+            sdk_int,
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
+impl crate::location::AccessProvider for SystemAccess {
+    fn sdk_int(&self) -> i32 {
+        self.sdk_int
+    }
+
+    fn access(&self) -> AllFilesAccess {
+        query(&self.app)
+    }
+}
+
+#[cfg(target_os = "android")]
+#[allow(unsafe_code)] // JNI hands out a raw pointer; the one cast below is the only unsafe.
+fn read_sdk_int(app: &android_activity::AndroidApp) -> jni::errors::Result<i32> {
+    use jni::JavaVM;
+
+    // SAFETY: `vm_as_ptr` is the process's `JavaVM`, valid for the process's life.
+    let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) }?;
+    let mut env = vm.attach_current_thread()?;
+    let result = env
+        .get_static_field("android/os/Build$VERSION", "SDK_INT", "I")
+        .and_then(|value| value.i());
+    if result.is_err() {
+        // A pending Java exception would abort the next JNI call.
+        let _ = env.exception_clear();
+    }
+    result
 }
 
 #[cfg(target_os = "android")]

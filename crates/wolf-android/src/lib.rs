@@ -59,6 +59,7 @@ pub mod input;
 mod jni_picker;
 pub mod launcher_scene;
 pub mod library;
+pub mod location;
 pub mod logger;
 pub mod midi;
 pub mod out_stream;
@@ -85,12 +86,13 @@ mod entry {
     use crate::app::MobileApp;
     use crate::files::{
         ApkFiles, Boot, archive_key_file, decide_boot, find_sideloaded_data, font_files_in,
-        hide_from_media_scanner, library_dirs, patches_dir, read_archive_key, settings_file,
-        soundfonts_dir,
+        hide_from_media_scanner, patches_dir, read_archive_key, settings_file, soundfonts_dir,
     };
     use crate::jni_picker::JniPicker;
     use crate::library::{DiskLibrary, scan_dirs, start_session};
+    use crate::location::{AppFolders, LibraryLocation};
     use crate::midi::{AppAsset, SoundFontPlan};
+    use crate::picker::Picker;
     use wolf_host::ContainerRegistry;
 
     /// The app's one game, read from `files` (`data_dir` its sideloaded
@@ -121,6 +123,33 @@ mod entry {
         Ok(mobile)
     }
 
+    /// Where the library lives: the shared folder in the storage build, else the app's folders.
+    #[cfg_attr(not(feature = "all-files"), allow(unused_variables))]
+    fn library_location(
+        app: &AndroidApp,
+        app_folders: AppFolders,
+        picker: Option<&dyn Picker>,
+    ) -> Box<dyn LibraryLocation> {
+        #[cfg(feature = "all-files")]
+        {
+            use crate::all_files::SystemAccess;
+            use crate::location::{SharedFolder, shared_root_in};
+
+            let root = picker
+                .and_then(|picker| picker.external_storage_path())
+                .as_deref()
+                .and_then(shared_root_in);
+            log::info!("Shared folder root: {root:?}");
+            Box::new(SharedFolder::new(
+                app_folders,
+                root,
+                Box::new(SystemAccess::new(app)),
+            ))
+        }
+        #[cfg(not(feature = "all-files"))]
+        Box::new(app_folders)
+    }
+
     pub fn run(app: AndroidApp, registry: ContainerRegistry) -> Result<(), Box<dyn Error>> {
         let external = app.external_data_path();
         let internal = app.internal_data_path();
@@ -132,9 +161,9 @@ mod entry {
         let registry = Rc::new(registry);
         #[cfg(feature = "all-files")]
         log::info!("All files access: {:?}", crate::all_files::query(&app));
-        let dirs = library_dirs(external.as_deref(), internal.as_deref());
+        let app_folders = AppFolders::from_dirs(external.as_deref(), internal.as_deref());
         // Where an added game is copied to; made now so that it can be found from a file manager.
-        if let Some(dir) = dirs.first()
+        if let Some(dir) = app_folders.game_dirs().first()
             && let Err(e) = std::fs::create_dir_all(dir)
         {
             log::warn!("cannot create {}: {e}", dir.display());
@@ -142,11 +171,26 @@ mod entry {
         // The games' images and sounds stay out of the gallery; the marker covers `Games` and
         // `Soundfonts` below it. A failure is logged, never fatal.
         hide_from_media_scanner(external.as_deref());
+        // The picker also tells the external storage folder, so it is made before the library.
+        let picker = match JniPicker::new(&app) {
+            Ok(picker) => Some(std::sync::Arc::new(picker)),
+            Err(e) => {
+                log::error!("the file picker is not available: {e}");
+                None
+            }
+        };
+        let location = library_location(
+            &app,
+            app_folders,
+            picker.as_deref().map(|picker| picker as &dyn Picker),
+        );
+        // The shared folder and its marker, when All files access is already granted.
+        location.prepare();
         let legacy = find_sideloaded_data(external.as_deref());
         let bundled = ApkFiles::open(app.asset_manager());
         // The legacy folder only boots directly when no game is installed.
         let installed = if bundled.is_none() && legacy.is_some() {
-            scan_dirs(&dirs, &[]).len()
+            scan_dirs(&location.game_dirs(), &[]).len()
         } else {
             0
         };
@@ -157,10 +201,14 @@ mod entry {
             soundfonts_dir(external.as_deref(), internal.as_deref()),
             Some(AppAsset::new(std::sync::Arc::new(app.asset_manager()))),
         );
-        let launcher = |dirs, legacy| {
-            log::info!("Game library: {dirs:?}");
+        let launcher = |location: Box<dyn LibraryLocation>, legacy| {
+            log::info!(
+                "Game library: {:?} ({})",
+                location.game_dirs(),
+                location.describe()
+            );
             MobileApp::launcher(Box::new(DiskLibrary {
-                dirs,
+                location,
                 key_file: key_file.clone(),
                 legacy,
                 saves_root: app.internal_data_path(),
@@ -199,13 +247,12 @@ mod entry {
             Some(Err(refusal)) => {
                 // The launcher tells the player why when the game is chosen.
                 log::error!("{refusal}");
-                launcher(dirs, legacy)
+                launcher(location, legacy)
             }
-            None => launcher(dirs, legacy),
+            None => launcher(location, legacy),
         };
-        match JniPicker::new(&app) {
-            Ok(picker) => mobile.set_picker(std::sync::Arc::new(picker)),
-            Err(e) => log::error!("the file picker is not available: {e}"),
+        if let Some(picker) = picker {
+            mobile.set_picker(picker);
         }
         // The settings screen belongs to the library; a packaged game has none.
         if mobile.is_launcher()

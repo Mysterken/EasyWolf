@@ -3657,7 +3657,7 @@ mod tests {
                 std::fs::write(file, bytes).unwrap();
             }
             let library = crate::library::DiskLibrary {
-                dirs: vec![root.0.join("Games")],
+                location: Box::new(crate::location::AppFolders::new(Some(root.0.clone()))),
                 key_file: None,
                 legacy: None,
                 saves_root: Some(root.0.join("internal")),

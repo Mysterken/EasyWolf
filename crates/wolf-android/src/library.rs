@@ -14,6 +14,7 @@ use wolf_host::{
 
 use crate::audio::{AndroidAudio, AudioControl};
 use crate::files::{font_files_in, saves_backup_dir, saves_dir};
+use crate::location::{LibraryLocation, SharedFolderState};
 use crate::midi::{SoundFontPlan, SoundFontSource};
 
 /// A running game: its engine, its tick rate and the handle that pauses its
@@ -57,6 +58,22 @@ pub trait GameLibrary {
     /// the player.
     fn remove(&mut self, _game: &GameDescriptor) -> Result<(), String> {
         Err("This game cannot be removed.".to_owned())
+    }
+
+    /// Makes the folders the library needs and its media-scanner marker. Run at start-up and
+    /// whenever [`GameLibrary::shared_folder`] changes; the default does nothing.
+    fn prepare(&self) {}
+
+    /// One line saying where the games are kept ("App folder", "Shared folder: ..."); `None` for
+    /// a library that has no such place to tell.
+    fn describe_location(&self) -> Option<String> {
+        None
+    }
+
+    /// What the Settings screen says of the shared folder, asked each time it matters; the
+    /// default has none and the app shows nothing about it.
+    fn shared_folder(&self) -> SharedFolderState {
+        SharedFolderState::Hidden
     }
 
     /// Where the patches of the games are kept; `None` when the library takes none, and the app
@@ -188,9 +205,9 @@ pub fn refusal_message(refusal: wolf_host::Refusal, key_file: Option<&Path>) -> 
 
 /// The library on the device's storage.
 pub struct DiskLibrary {
-    /// The folders holding the games ([`crate::files::library_dirs`]); the first takes the games
-    /// that are added.
-    pub dirs: Vec<PathBuf>,
+    /// Where the library lives, asked each time it scans, imports, hides its files from the media
+    /// scanner, removes a game or starts one ([`crate::location::LibraryLocation`]).
+    pub location: Box<dyn LibraryLocation>,
     /// Where the player leaves the key of a game its creator keyed
     /// ([`crate::files::archive_key_file`]), for the message that asks for it.
     pub key_file: Option<PathBuf>,
@@ -215,6 +232,14 @@ impl DiskLibrary {
         Some(saves_dir(self.saves_root.as_ref()?).join(&game.slug))
     }
 
+    /// The SoundFont plan for a game starting now: the app's, with the folders the location adds.
+    fn soundfont_plan(&self) -> SoundFontPlan {
+        SoundFontPlan {
+            extra_dirs: self.location.soundfont_dirs(),
+            ..self.soundfonts.clone()
+        }
+    }
+
     /// `files`, the files of `game`, with the patches of the game that are on laid over them:
     /// `files` itself when there are none. Read when the game starts, so a change made later
     /// shows at the next start.
@@ -228,21 +253,34 @@ impl DiskLibrary {
 
 impl GameLibrary for DiskLibrary {
     fn scan(&mut self) -> Vec<GameDescriptor> {
-        scan_dirs(&self.dirs, self.legacy.as_slice())
+        scan_dirs(&self.location.game_dirs(), self.legacy.as_slice())
     }
 
     fn import_dir(&self) -> Option<PathBuf> {
-        self.dirs.first().cloned()
+        self.location.game_dirs().into_iter().next()
     }
 
     fn hide_from_media_scanner(&self) {
-        // The root holding `Games` (and `Soundfonts`): the app's external files folder.
-        crate::files::hide_from_media_scanner(self.dirs.first().and_then(|dir| dir.parent()));
+        // The root holding `Games` (and `Soundfonts`).
+        crate::files::hide_from_media_scanner(self.location.media_marker_root().as_deref());
+    }
+
+    fn prepare(&self) {
+        self.location.prepare();
+    }
+
+    fn describe_location(&self) -> Option<String> {
+        Some(self.location.describe())
+    }
+
+    fn shared_folder(&self) -> SharedFolderState {
+        self.location.shared_folder()
     }
 
     fn remove(&mut self, game: &GameDescriptor) -> Result<(), String> {
+        let dirs = self.location.game_dirs();
         let held = game.source_path.parent().is_some_and(|parent| {
-            self.dirs.iter().any(|dir| {
+            dirs.iter().any(|dir| {
                 parent == dir.as_path()
                     || matches!(
                         (std::fs::canonicalize(parent), std::fs::canonicalize(dir)),
@@ -282,6 +320,7 @@ impl GameLibrary for DiskLibrary {
 
     fn start(&mut self, game: &GameDescriptor) -> Result<Session, String> {
         let save_folder = self.save_folder(game);
+        let soundfonts = self.soundfont_plan();
         if game.is_archive {
             let Sideloaded { files, fonts, .. } =
                 open_zip_file(&game.source_path).map_err(|error| error.to_string())?;
@@ -294,7 +333,7 @@ impl GameLibrary for DiskLibrary {
                 save_folder.as_deref(),
                 self.with_audio,
                 self.key_file.as_deref(),
-                &self.soundfonts,
+                &soundfonts,
             );
         }
         let found = locate_game_dir(&game.source_path).ok_or_else(|| {
@@ -316,7 +355,7 @@ impl GameLibrary for DiskLibrary {
             save_folder.as_deref(),
             self.with_audio,
             self.key_file.as_deref(),
-            &self.soundfonts,
+            &soundfonts,
         )
     }
 }
@@ -324,6 +363,8 @@ impl GameLibrary for DiskLibrary {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::location::AppFolders;
+    use crate::location::test_support::FixedDirs;
     use pretty_assertions::assert_eq;
     use std::sync::atomic::{AtomicU32, Ordering};
     use wolf_host::sideload::test_support::zip;
@@ -457,7 +498,7 @@ mod tests {
     fn the_library_writes_the_nomedia_file_in_the_root_above_games() {
         let temp = library();
         let library = DiskLibrary {
-            dirs: vec![temp.0.join("Games")],
+            location: Box::new(AppFolders::new(Some(temp.0.clone()))),
             legacy: None,
             key_file: None,
             saves_root: None,
@@ -476,7 +517,7 @@ mod tests {
     fn saves_are_isolated_per_game() {
         let temp = library();
         let library = DiskLibrary {
-            dirs: vec![temp.0.join("Games")],
+            location: Box::new(AppFolders::new(Some(temp.0.clone()))),
             legacy: None,
             key_file: None,
             saves_root: Some(temp.0.join("internal")),
@@ -503,7 +544,7 @@ mod tests {
     fn a_picked_game_starts_with_its_own_title_and_save_folder() {
         let temp = library();
         let mut library = DiskLibrary {
-            dirs: vec![temp.0.join("Games")],
+            location: Box::new(AppFolders::new(Some(temp.0.clone()))),
             legacy: None,
             key_file: None,
             saves_root: Some(temp.0.join("internal")),
@@ -541,7 +582,7 @@ mod tests {
     fn library_with_soundfonts(temp: &TempDir) -> (DiskLibrary, crate::midi::AppAsset) {
         let asset = crate::midi::tests::app_asset(vec![("soundfont.sf2", b"sf2".to_vec())]);
         let library = DiskLibrary {
-            dirs: vec![temp.0.join("Games")],
+            location: Box::new(AppFolders::new(Some(temp.0.clone()))),
             legacy: None,
             key_file: None,
             saves_root: Some(temp.0.join("internal")),
@@ -552,6 +593,7 @@ mod tests {
                 soundfonts_dir: Some(temp.0.join("Soundfonts")),
                 env: None,
                 app_asset: Some(asset.clone()),
+                extra_dirs: Vec::new(),
             },
             patches: None,
         };
@@ -640,7 +682,7 @@ mod tests {
     fn a_library_with_no_asset_and_no_choice_starts_games_in_silence() {
         let temp = library();
         let mut plain = DiskLibrary {
-            dirs: vec![temp.0.join("Games")],
+            location: Box::new(AppFolders::new(Some(temp.0.clone()))),
             legacy: None,
             key_file: None,
             saves_root: None,
@@ -657,7 +699,7 @@ mod tests {
     fn a_game_that_vanished_is_an_error_for_the_player() {
         let temp = library();
         let mut library = DiskLibrary {
-            dirs: Vec::new(),
+            location: Box::new(AppFolders::new(None)),
             legacy: None,
             key_file: None,
             saves_root: None,
@@ -687,7 +729,7 @@ mod tests {
         let temp = library();
         temp.write("internal/Saves/fixture-game/Save/SaveData01.sav", b"save");
         let mut library = DiskLibrary {
-            dirs: vec![temp.0.join("Games")],
+            location: Box::new(AppFolders::new(Some(temp.0.clone()))),
             legacy: None,
             key_file: None,
             saves_root: Some(temp.0.join("internal")),
@@ -720,7 +762,7 @@ mod tests {
         let temp = library();
         temp.write("Elsewhere/Mine/Data/BasicData/Game.dat", &game_dat());
         let mut library = DiskLibrary {
-            dirs: vec![temp.0.join("Games")],
+            location: Box::new(AppFolders::new(Some(temp.0.clone()))),
             legacy: Some(temp.0.join("Elsewhere/Mine/Data")),
             key_file: None,
             saves_root: None,
@@ -756,7 +798,10 @@ mod tests {
     #[test]
     fn games_are_added_to_the_first_library_folder() {
         let library = DiskLibrary {
-            dirs: vec![PathBuf::from("/ext/Games"), PathBuf::from("/int/Games")],
+            location: Box::new(FixedDirs(vec![
+                PathBuf::from("/ext/Games"),
+                PathBuf::from("/int/Games"),
+            ])),
             legacy: None,
             key_file: None,
             saves_root: None,
@@ -782,7 +827,7 @@ mod tests {
     /// The library of [`library`] with a store of patches in `Patches`.
     fn patched_library(temp: &TempDir) -> DiskLibrary {
         DiskLibrary {
-            dirs: vec![temp.0.join("Games")],
+            location: Box::new(AppFolders::new(Some(temp.0.clone()))),
             legacy: None,
             key_file: None,
             saves_root: Some(temp.0.join("internal")),
@@ -1135,5 +1180,203 @@ mod tests {
         }
         assert!(Bare.patches().is_none());
         assert!(Bare.saves().is_none());
+    }
+
+    /// The library over the storage build's location, with the access a test flips.
+    #[cfg(feature = "all-files")]
+    mod shared_folder {
+        use super::*;
+        use crate::location::test_support::FakeAccess;
+        use crate::location::{AppFolders, SharedFolder};
+        use pretty_assertions::assert_eq;
+        use std::cell::Cell;
+
+        /// Games in `temp/app/Games` (the app's folder) and the shared root `temp/sd/EasyWolf`.
+        fn shared_library(
+            temp: &TempDir,
+            sdk: i32,
+            granted: bool,
+        ) -> (DiskLibrary, Rc<Cell<bool>>) {
+            let flag = Rc::new(Cell::new(granted));
+            let library = DiskLibrary {
+                location: Box::new(SharedFolder::new(
+                    AppFolders::new(Some(temp.0.join("app"))),
+                    Some(temp.0.join("sd/EasyWolf")),
+                    Box::new(FakeAccess {
+                        sdk,
+                        granted: flag.clone(),
+                    }),
+                )),
+                legacy: None,
+                key_file: None,
+                saves_root: Some(temp.0.join("internal")),
+                with_audio: false,
+                registry: Rc::default(),
+                soundfonts: SoundFontPlan::default(),
+                patches: None,
+            };
+            (library, flag)
+        }
+
+        fn add_game(temp: &TempDir, folder: &str) -> PathBuf {
+            temp.write(&format!("{folder}/Data/BasicData/Game.dat"), &game_dat());
+            temp.0.join(folder)
+        }
+
+        #[test]
+        fn a_game_in_the_shared_folder_is_listed_and_starts_in_place_only_while_access_is_on() {
+            let temp = TempDir::new();
+            let place = add_game(&temp, "sd/EasyWolf/Games/Hand Copied");
+            let (mut library, access) = shared_library(&temp, 34, false);
+            assert_eq!(
+                library.scan(),
+                vec![],
+                "access off: the shared games are hidden"
+            );
+
+            access.set(true);
+            let games = library.scan();
+            assert_eq!(games.len(), 1);
+            assert_eq!(games[0].source_path, place);
+            // It runs where it lies: no copy was made anywhere.
+            let session = library.start(&games[0]).unwrap();
+            assert_eq!(session.fps, 60);
+            drop(session);
+            assert!(!temp.0.join("app").exists());
+
+            access.set(false);
+            assert_eq!(library.scan(), vec![], "revoked: hidden again");
+            assert_eq!(
+                std::fs::read(place.join("Data/BasicData/Game.dat")).unwrap(),
+                game_dat(),
+                "nothing was deleted or changed"
+            );
+
+            access.set(true);
+            assert_eq!(library.scan().len(), 1, "granted again: back");
+        }
+
+        #[test]
+        fn on_android_10_the_shared_games_stay_hidden_even_if_the_system_says_yes() {
+            let temp = TempDir::new();
+            add_game(&temp, "sd/EasyWolf/Games/Hand Copied");
+            let (mut library, _) = shared_library(&temp, 29, true);
+            assert_eq!(library.scan(), vec![]);
+        }
+
+        #[test]
+        fn a_game_in_both_folders_is_listed_once_per_source_with_one_saves_slug() {
+            let temp = TempDir::new();
+            add_game(&temp, "sd/EasyWolf/Games/Same Game");
+            add_game(&temp, "app/Games/Same Game");
+            let (mut library, _) = shared_library(&temp, 34, true);
+            let games = library.scan();
+            // As the scan does for equal names today: every place is a source of its own.
+            assert_eq!(games.len(), 2);
+            let mut places: Vec<&Path> = games.iter().map(|g| g.source_path.as_path()).collect();
+            places.sort();
+            assert_eq!(
+                places,
+                vec![
+                    temp.0.join("app/Games/Same Game").as_path(),
+                    temp.0.join("sd/EasyWolf/Games/Same Game").as_path()
+                ]
+            );
+            assert_eq!(games[0].slug, games[1].slug);
+            assert_eq!(
+                library.save_folder(&games[0]),
+                library.save_folder(&games[1])
+            );
+        }
+
+        #[test]
+        fn games_are_added_to_the_shared_folder_and_the_marker_goes_above_it() {
+            let temp = TempDir::new();
+            let (library, access) = shared_library(&temp, 34, false);
+            assert_eq!(library.import_dir(), Some(temp.0.join("app/Games")));
+            access.set(true);
+            assert_eq!(library.import_dir(), Some(temp.0.join("sd/EasyWolf/Games")));
+            library.prepare();
+            library.hide_from_media_scanner();
+            assert!(temp.0.join("sd/EasyWolf/Games").is_dir());
+            assert!(temp.0.join("sd/EasyWolf/.nomedia").is_file());
+            assert!(!temp.0.join("sd/EasyWolf/Games/.nomedia").exists());
+        }
+
+        #[test]
+        fn removing_a_shared_game_deletes_its_folder_and_only_while_it_is_listed() {
+            let temp = TempDir::new();
+            let place = add_game(&temp, "sd/EasyWolf/Games/Hand Copied");
+            let (mut library, access) = shared_library(&temp, 34, true);
+            let game = library.scan().remove(0);
+            // Access revoked meanwhile: the folder is no longer the library's to delete.
+            access.set(false);
+            assert!(library.remove(&game).is_err());
+            assert!(place.is_dir());
+            access.set(true);
+            library.remove(&game).unwrap();
+            assert!(!place.exists());
+            assert_eq!(library.scan(), vec![]);
+        }
+
+        #[test]
+        fn the_soundfont_search_adds_the_shared_folders_between_the_game_and_the_app() {
+            let temp = TempDir::new();
+            add_game(&temp, "app/Games/Fixture Game");
+            let (mut library, access) = shared_library(&temp, 34, false);
+            let asset = crate::midi::tests::app_asset(vec![("soundfont.sf2", b"sf2".to_vec())]);
+            library.soundfonts = SoundFontPlan {
+                settings_file: Some(temp.0.join("internal/settings.txt")),
+                soundfonts_dir: Some(temp.0.join("app/Soundfonts")),
+                env: None,
+                app_asset: Some(asset.clone()),
+                extra_dirs: Vec::new(),
+            };
+            let font_of = |library: &mut DiskLibrary| {
+                let game = first_game(library);
+                library.start(&game).unwrap().soundfont
+            };
+            // Access off: the app's own SoundFont.
+            temp.write("sd/EasyWolf/soundfont.sf2", b"sf2");
+            assert_eq!(
+                font_of(&mut library),
+                Some(SoundFontSource::App(asset.clone()))
+            );
+
+            access.set(true);
+            assert_eq!(
+                font_of(&mut library),
+                Some(SoundFontSource::File(
+                    temp.0.join("sd/EasyWolf/soundfont.sf2")
+                ))
+            );
+            // The folder of SoundFonts is searched first, by name.
+            temp.write("sd/EasyWolf/Soundfonts/b.sf2", b"sf2");
+            temp.write("sd/EasyWolf/Soundfonts/a.sf2", b"sf2");
+            assert_eq!(
+                font_of(&mut library),
+                Some(SoundFontSource::File(
+                    temp.0.join("sd/EasyWolf/Soundfonts/a.sf2")
+                ))
+            );
+            // A SoundFont of the game itself keeps its priority.
+            temp.write("app/Games/Fixture Game/own.sf2", b"sf2");
+            assert_eq!(
+                font_of(&mut library),
+                Some(SoundFontSource::File(
+                    temp.0.join("app/Games/Fixture Game/own.sf2")
+                ))
+            );
+            std::fs::remove_file(temp.0.join("app/Games/Fixture Game/own.sf2")).unwrap();
+            // The player's choice beats them all.
+            temp.write("internal/settings.txt", b"soundfont=file:Piano.sf2\n");
+            temp.write("app/Soundfonts/Piano.sf2", b"sf2");
+            assert_eq!(
+                font_of(&mut library),
+                Some(SoundFontSource::File(
+                    temp.0.join("app/Soundfonts/Piano.sf2")
+                ))
+            );
+        }
     }
 }
