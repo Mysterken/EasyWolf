@@ -949,3 +949,100 @@ fn the_known_v200_saves_read_the_play_time_the_game_showed() {
         }
     }
 }
+
+/// The fog of a `0x7D` save (a v2.x Wolf game) is five `i32` of its system record from byte 110:
+/// system variables 61 (number), 62 and 63 (speeds), 64 (blend) and 65 (opacity). A fresh game
+/// keeps the template's -1, 0, 0, 0, 255, the live values are written there and no other byte of
+/// the record changes, and a load gives the five back (the game then shows that fog again, or
+/// none for -1).
+#[test]
+fn a_v200_save_writes_and_loads_back_the_fog_variables() {
+    const FOG: [u32; 5] = [61, 62, 63, 64, 65];
+    let write = |fog: Option<[i32; 5]>| {
+        let memory = MemorySaves::new();
+        let saves = Saves::new(Rc::new(memory.clone())).with_native_magic(Some(0x7D));
+        let mut data = fresh_game();
+        data.tileset.as_mut().unwrap().autotile_chips = vec![String::new(); 15];
+        if let Some(fog) = fog {
+            for (n, value) in FOG.into_iter().zip(fog) {
+                data.variables.system.insert(n, value);
+            }
+        }
+        assert_eq!(
+            saves.write_save(1, DEFAULT_SAVE_PATH, &data),
+            SaveWrite::NativeRebuilt
+        );
+        memory.file(SLOT).unwrap()
+    };
+    let record = |bytes: &[u8]| stream_of(bytes, WolfEncoding::ShiftJis).write();
+    let fog_of = |bytes: &[u8]| {
+        let (variables, _) = NativeSave::parse(bytes).unwrap().parse_variables().unwrap();
+        FOG.map(|n| variables.system.get(&n).copied())
+    };
+
+    // The fresh template holds the start-up values, written or not.
+    let none = write(None);
+    assert_eq!(fog_of(&none), [-1, 0, 0, 0, 255].map(Some));
+    let defaults = write(Some([-1, 0, 0, 0, 255]));
+    assert_eq!(record(&none), record(&defaults));
+
+    // The title's dust: row 4 of the fog list, speeds 20 and -30, blend 1, opacity 200.
+    let dust = write(Some([4, 20, -30, 1, 200]));
+    assert_eq!(fog_of(&dust), [4, 20, -30, 1, 200].map(Some));
+    let (base, moved) = (record(&defaults), record(&dust));
+    assert_eq!(base.len(), moved.len());
+    let first = (0..base.len()).find(|&i| base[i] != moved[i]).unwrap();
+    let last = (0..base.len()).rfind(|&i| base[i] != moved[i]).unwrap();
+    // Only bytes 110..130 of the record differ; the record sits in the stream at one place, so
+    // the changed span cannot be wider than those twenty bytes.
+    assert!(last - first < 20, "{first}..={last}");
+
+    // A load gives the five back.
+    for fog in [[4, 20, -30, 1, 200], [-1, -20, 7, 0, 255], [0, 5, 6, 1, 0]] {
+        let memory = MemorySaves::new();
+        memory.write(SLOT, &write(Some(fog)));
+        let saves = Saves::new(Rc::new(memory)).with_native_magic(Some(0x7D));
+        let loaded = saves.load(1, DEFAULT_SAVE_PATH).expect("the slot loads");
+        assert_eq!(
+            FOG.map(|n| loaded.variables.system.get(&n).copied()),
+            fog.map(Some)
+        );
+    }
+}
+
+/// The owner's saves of a v2.x Wolf game v2.08 hold no fog (-1), or the title's dust with its speeds
+/// (`.targets/owner_saves/v200_known_times`), and a fresh `System.sav` the start-up values.
+#[test]
+fn the_known_v200_saves_read_the_fog_variables_they_hold() {
+    let dir = targets().join("owner_saves/v200_known_times");
+    if !dir.is_dir() {
+        eprintln!("skipped: {} not found", dir.display());
+        return;
+    }
+    for file in [
+        "SaveData01.sav",
+        "SaveData05.sav",
+        "SaveData02.sav",
+        "AutoSave.sav",
+    ] {
+        let bytes = std::fs::read(dir.join(file)).unwrap();
+        let (variables, _) = NativeSave::parse(&bytes)
+            .unwrap()
+            .parse_variables()
+            .unwrap();
+        assert_eq!(variables.system.get(&61), Some(&-1), "{file}");
+        assert_eq!(variables.system.get(&65), Some(&255), "{file}");
+        let speed = variables.system.get(&62).copied().unwrap();
+        assert!(speed == 20 || speed == -20, "{file}: {speed}");
+        assert_eq!(variables.system.get(&63), Some(&-30), "{file}");
+    }
+    let bytes = std::fs::read(dir.join("System.sav")).unwrap();
+    let (variables, _) = NativeSave::parse(&bytes)
+        .unwrap()
+        .parse_variables()
+        .unwrap();
+    assert_eq!(
+        [61, 62, 63, 64, 65].map(|n| variables.system.get(&n).copied()),
+        [-1, 0, 0, 0, 255].map(Some)
+    );
+}
