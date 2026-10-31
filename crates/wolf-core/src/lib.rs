@@ -13,6 +13,7 @@ pub mod database;
 pub mod direction;
 pub mod event;
 pub mod find_path;
+pub mod fog;
 pub mod follower;
 pub mod input;
 pub mod interpreter;
@@ -65,6 +66,12 @@ pub use contact::{HalfPoint, StepUnit};
 pub use database::{CdbMismatch, Databases, DbCell, DbKind, map_loop};
 pub use direction::Direction;
 pub use event::{EventRunner, TRIGGER_ACTION_KEY, TRIGGER_PLAYER_TOUCH};
+pub use fog::{
+    DEFAULT_FOG_BLEND, DEFAULT_FOG_NUMBER, DEFAULT_FOG_OPACITY, FOG_FROM_STRING, FOG_NONE,
+    FOG_SCREEN_DARKENING, FogBlend, FogImageError, FogLayer, FogLoad, FogSpec, SYSTEM_FOG_BLEND,
+    SYSTEM_FOG_NUMBER, SYSTEM_FOG_OPACITY, SYSTEM_FOG_SPEED_X, SYSTEM_FOG_SPEED_Y, fog_alpha,
+    fog_row,
+};
 pub use follower::Follower;
 pub use input::{InputSnapshot, KeyboardKeys, MouseState, dik_code};
 pub use interpreter::{

@@ -28,6 +28,10 @@ use crate::database::DbKind;
 use crate::direction::Direction;
 use crate::screen::{CameraSpace, CameraWrite};
 
+use crate::fog::{
+    DEFAULT_FOG_BLEND, DEFAULT_FOG_NUMBER, DEFAULT_FOG_OPACITY, SYSTEM_FOG_BLEND,
+    SYSTEM_FOG_NUMBER, SYSTEM_FOG_OPACITY,
+};
 use crate::system_info::{
     DEFAULT_CHOICE_SE, DEFAULT_KEY_REPEAT_FIRST, DEFAULT_KEY_REPEAT_NEXT, DEFAULT_MESSAGE_SPEED,
     NO_CHOICE_CURSOR, SYSTEM_CHOICE_CANCEL_SE, SYSTEM_CHOICE_CONFIRM_SE, SYSTEM_CHOICE_CURSOR,
@@ -436,7 +440,8 @@ impl VariableStore {
     /// [`SYSTEM_CHOICE_CANCEL_SE`]), which read as Game.exe's constructor
     /// sets them, 120, 16, 5 and -1, and the choice cursor
     /// ([`SYSTEM_CHOICE_CURSOR`]),
-    /// -1 while no choice window is open. The camera's position
+    /// -1 while no choice window is open, and the fog's number, blend mode
+    /// and opacity ([`DEFAULT_FOG_NUMBER`] .. [`DEFAULT_FOG_OPACITY`], assumed). The camera's position
     /// ([`SYSTEM_CAMERA_X`], [`SYSTEM_CAMERA_Y`]) is the runner's.
     pub fn system_var(&self, n: u32) -> i32 {
         let unset = match n {
@@ -450,6 +455,9 @@ impl VariableStore {
                 DEFAULT_CHOICE_SE
             }
             SYSTEM_CHOICE_CURSOR => NO_CHOICE_CURSOR,
+            SYSTEM_FOG_NUMBER => DEFAULT_FOG_NUMBER,
+            SYSTEM_FOG_BLEND => DEFAULT_FOG_BLEND,
+            SYSTEM_FOG_OPACITY => DEFAULT_FOG_OPACITY,
             _ => 0,
         };
         self.system.get(&n).copied().unwrap_or(unset)

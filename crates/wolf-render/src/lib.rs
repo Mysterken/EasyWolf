@@ -9,6 +9,7 @@ pub mod diagnostic_hud;
 pub mod dialog;
 pub mod entity;
 pub mod error;
+pub mod fog;
 pub mod font;
 pub mod font_engine;
 pub mod framebuffer;
@@ -47,6 +48,7 @@ pub use entity::{
     visible_entities,
 };
 pub use error::RenderError;
+pub use fog::{Fog, render_fog};
 pub use font::GLYPH_SIZE;
 pub use font_engine::{
     DEFAULT_BASE_FONT_SIZE, DEFAULT_THRESHOLD, FONT_SLOTS, FontEngine, PictureText,
