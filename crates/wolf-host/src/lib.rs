@@ -23,6 +23,8 @@ pub mod pointer;
 pub mod probe;
 mod probe_cursor;
 pub mod refusal;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod saves;
 pub mod settings;
 pub mod sideload;
 pub mod streaming;
