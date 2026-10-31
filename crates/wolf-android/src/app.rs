@@ -401,6 +401,15 @@ impl MobileApp {
                     }
                 }
                 LauncherEvent::UseBuiltinSoundFont => self.use_builtin_soundfont(),
+                // The patches screen is wired in the next step; a scene shows none until then.
+                LauncherEvent::OpenPatches(_)
+                | LauncherEvent::AddPatchFolder
+                | LauncherEvent::AddPatchFile
+                | LauncherEvent::TogglePatch(_)
+                | LauncherEvent::MovePatchUp(_)
+                | LauncherEvent::MovePatchDown(_)
+                | LauncherEvent::RemovePatch(_)
+                | LauncherEvent::ResetPatches => {}
             }
         }
     }
