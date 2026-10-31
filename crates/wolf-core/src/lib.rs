@@ -31,6 +31,7 @@ pub mod parallel;
 pub mod party;
 pub mod picture;
 pub mod picture_effect;
+pub mod play_time;
 pub mod player;
 pub mod random;
 pub mod save;
@@ -78,6 +79,7 @@ pub use parallel::{NO_MAP_EVENT, ParallelCommonEvents};
 pub use picture::{
     Anchor, BlendMode, Picture, PictureLook, PictureSource, Pictures, RestoredPicture,
 };
+pub use play_time::{MonotonicClock, PlayTime};
 pub use player::{DEFAULT_SPRINT_TICKS, DEFAULT_WALK_TICKS, Player};
 pub use random::{RandomSource, SeededRandom};
 pub use save::{
