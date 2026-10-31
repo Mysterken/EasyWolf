@@ -42,16 +42,33 @@ pub fn render_panorama(
     let start_x = (-(base_x + accum_x)).rem_euclid(tex_w) - tex_w;
     let start_y = (-(base_y + accum_y)).rem_euclid(tex_h) - tex_h;
     let full = Rect::new(0, 0, texture.width, texture.height);
+    // Each tile sits a whole texture from the last, so rounding the first
+    // one's corner places them all.
+    for_each_tile(
+        (dest.width, dest.height),
+        (texture.width, texture.height),
+        (round_to_i32(start_x), round_to_i32(start_y)),
+        |x, y| texture.blit_rect(dest, x, y, full),
+    );
+}
 
-    let (view_w, view_h) = (dest.width as f32, dest.height as f32);
-    let mut y = start_y;
-    while y < view_h {
-        let mut x = start_x;
-        while x < view_w {
-            texture.blit_rect(dest, round_to_i32(x), round_to_i32(y), full);
-            x += tex_w;
+/// Calls `draw` with the top-left corner of every tile of a `texture`-sized
+/// image that covers a `view`, the first at `start` (which lies within one
+/// texture above and left of the view's corner) and each next one a whole
+/// texture further: the four-rectangle wrap the panorama and the fog share.
+pub(crate) fn for_each_tile(
+    view: (u32, u32),
+    texture: (u32, u32),
+    start: (i32, i32),
+    mut draw: impl FnMut(i32, i32),
+) {
+    let step = |size: u32| usize::try_from(size.max(1)).unwrap_or(usize::MAX);
+    let to_i32 = |size: u32| i32::try_from(size).unwrap_or(i32::MAX);
+    let (view_w, view_h) = (to_i32(view.0), to_i32(view.1));
+    for y in (start.1..view_h).step_by(step(texture.1)) {
+        for x in (start.0..view_w).step_by(step(texture.0)) {
+            draw(x, y);
         }
-        y += tex_h;
     }
 }
 

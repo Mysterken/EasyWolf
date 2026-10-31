@@ -3,6 +3,7 @@
 use crate::camera::Camera2D;
 use crate::color::Color;
 use crate::entity::{RenderEntity, render_entities};
+use crate::fog::{Fog, render_fog};
 use crate::framebuffer::FrameBuffer;
 use crate::panorama::{Panorama, render_panorama};
 use crate::tilemap::{StarFilter, TileMapView, render_layer};
@@ -17,6 +18,8 @@ pub struct Scene<'a> {
     pub entities: &'a [RenderEntity<'a>],
     /// Drawn over the clear color, beneath every tile.
     pub panorama: Option<Panorama<'a>>,
+    /// Drawn last, over every tile and character.
+    pub fog: Option<Fog<'a>>,
 }
 
 /// Renders a full frame: clear, the panorama, non-star tiles of every layer, the entities
@@ -30,6 +33,16 @@ pub fn render_scene(
     clear_and_panorama(framebuffer, camera, scene, clear_color);
     draw_ground(framebuffer, camera, scene);
     draw_above_ground(framebuffer, camera, scene);
+    draw_fog(framebuffer, scene);
+}
+
+/// The fog, the last thing of the map scene (Game.exe draws it after the
+/// last tile layer). It is never zoomed with the map: the zoomed path
+/// draws it over the zoomed layers.
+fn draw_fog(framebuffer: &mut FrameBuffer, scene: &Scene<'_>) {
+    if let Some(fog) = &scene.fog {
+        render_fog(framebuffer, fog);
+    }
 }
 
 /// The clear color and the panorama.
@@ -163,6 +176,7 @@ pub fn render_scene_with(
         draw_ground_pass(framebuffer, camera, scene);
         (insets.over_ground)(framebuffer);
         draw_after_ground_pass(framebuffer, camera, scene);
+        draw_fog(framebuffer, scene);
         return;
     };
     apply_map_zoom(framebuffer, center, percent);
@@ -180,6 +194,7 @@ pub fn render_scene_with(
             (insets.over_ground)(framebuffer);
         }
     }
+    draw_fog(framebuffer, scene);
 }
 
 /// `layer` over `dest`, pixel by pixel.
@@ -237,6 +252,7 @@ mod tests {
             },
             entities: &entities,
             panorama: None,
+            fog: None,
         };
         let camera = Camera2D::new(2 * TILE, 2 * TILE);
         let mut fb = FrameBuffer::new(2 * TILE, 2 * TILE);
@@ -256,6 +272,117 @@ mod tests {
         // ...and the star tile is drawn over the player in the top half.
         assert_eq!(fb.get_pixel(4, 4), Some(Color::BLUE));
         assert_eq!(fb.get_pixel(7, 5), Some(Color::BLUE));
+    }
+
+    /// The ground/player/star scene of `composites_ground_player_and_overhead_star`
+    /// with a fog of one pixel adding `(10, 0, 0)`.
+    fn fogged(draw: impl FnOnce(&mut FrameBuffer, &Camera2D, &Scene<'_>)) -> FrameBuffer {
+        let map = test_map(2, 2, &[&[1, 1, 1, 1], &[0, 0, 0, 4]]);
+        let tileset = test_tileset();
+        let tiles = solid_tiles_texture(TILE);
+        let player = Player::new(1, 1);
+        let sheet = player_sheet();
+        let entities = [RenderEntity::player(&player, &sheet, TILE)];
+        let mist = Texture::from_rgba(1, 1, vec![Color::rgb(10, 0, 0)]).unwrap();
+        let scene = Scene {
+            tilemap: TileMapView {
+                map: &map,
+                tileset: &tileset,
+                texture: &tiles,
+                autotile_textures: &[],
+                autotile_frame: 0,
+                tile_size: TILE,
+            },
+            entities: &entities,
+            panorama: None,
+            fog: Some(Fog {
+                texture: &mist,
+                shift: (0, 0),
+                blend: wolf_core::FogBlend::Add,
+                alpha: 255,
+            }),
+        };
+        let mut fb = FrameBuffer::new(2 * TILE, 2 * TILE);
+        draw(&mut fb, &Camera2D::new(2 * TILE, 2 * TILE), &scene);
+        fb
+    }
+
+    fn assert_fog_over_everything(fb: &FrameBuffer) {
+        // Over the ground, the player (bottom half) and the star tile
+        // (top half) alike.
+        assert_eq!(fb.get_pixel(0, 0), Some(Color::rgb(10, 255, 0)));
+        assert_eq!(fb.get_pixel(5, 6), Some(Color::rgb(210, 0, 200)));
+        assert_eq!(fb.get_pixel(4, 4), Some(Color::rgb(10, 0, 255)));
+    }
+
+    #[test]
+    fn the_fog_is_drawn_over_the_tiles_and_the_characters() {
+        let fb = fogged(|fb, camera, scene| render_scene(fb, camera, scene, Color::BLACK));
+        assert_fog_over_everything(&fb);
+    }
+
+    #[test]
+    fn the_fog_is_drawn_last_in_the_layered_order_too() {
+        let fb = fogged(|fb, camera, scene| {
+            let mut nothing = |_: &mut FrameBuffer| {};
+            let mut also_nothing = |_: &mut FrameBuffer| {};
+            render_scene_with(
+                fb,
+                camera,
+                scene,
+                Color::BLACK,
+                &mut SceneInsets {
+                    behind_ground: &mut nothing,
+                    over_ground: &mut also_nothing,
+                    zoom: None,
+                },
+            );
+        });
+        assert_fog_over_everything(&fb);
+    }
+
+    #[test]
+    fn the_fog_is_drawn_over_the_picture_insets() {
+        let fb = fogged(|fb, camera, scene| {
+            let mut behind = |dest: &mut FrameBuffer| dest.set_pixel(0, 0, Color::rgb(0, 0, 90));
+            let mut over = |dest: &mut FrameBuffer| dest.set_pixel(1, 0, Color::rgb(0, 0, 80));
+            render_scene_with(
+                fb,
+                camera,
+                scene,
+                Color::BLACK,
+                &mut SceneInsets {
+                    behind_ground: &mut behind,
+                    over_ground: &mut over,
+                    zoom: None,
+                },
+            );
+        });
+        // The inset behind the ground is covered by it; the one over the
+        // ground shows, with the fog on it.
+        assert_eq!(fb.get_pixel(0, 0), Some(Color::rgb(10, 255, 0)));
+        assert_eq!(fb.get_pixel(1, 0), Some(Color::rgb(10, 0, 80)));
+    }
+
+    #[test]
+    fn the_fog_is_drawn_over_a_zoomed_map_without_being_zoomed() {
+        let fb = fogged(|fb, camera, scene| {
+            let mut nothing = |_: &mut FrameBuffer| {};
+            let mut also_nothing = |_: &mut FrameBuffer| {};
+            render_scene_with(
+                fb,
+                camera,
+                scene,
+                Color::BLACK,
+                &mut SceneInsets {
+                    behind_ground: &mut nothing,
+                    over_ground: &mut also_nothing,
+                    zoom: Some(((TILE as i32, TILE as i32), 200)),
+                },
+            );
+        });
+        // A one-pixel fog is the same everywhere: every pixel took it.
+        assert!(fb.pixels.iter().all(|p| p.r >= 10));
     }
 
     #[test]
@@ -281,6 +408,7 @@ mod tests {
                 accum: (0.0, 0.0),
                 scroll_flag: 1,
             }),
+            fog: None,
         };
         let mut fb = FrameBuffer::new(2 * TILE, TILE);
         render_scene(
@@ -313,6 +441,7 @@ mod tests {
             },
             entities: &entities,
             panorama: None,
+            fog: None,
         };
         let mut fb = FrameBuffer::new(TILE, TILE);
         fb.clear(Color::RED);
@@ -357,6 +486,7 @@ mod tests {
             },
             entities: &entities,
             panorama: None,
+            fog: None,
         };
         let mut fb = FrameBuffer::new(3 * TILE, 2 * TILE);
         render_scene(
@@ -400,6 +530,7 @@ mod tests {
             },
             entities: &entities,
             panorama: None,
+            fog: None,
         };
         let mut fb = FrameBuffer::new(2 * TILE, 2 * TILE);
         render_scene_with(

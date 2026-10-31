@@ -24,18 +24,19 @@ use wolf_core::system_info::{
 };
 use wolf_core::{
     AudioEngine, AudioMixer, AudioRequest, BgmChange, CollisionWorld, Direction, EventRunner,
-    ExpandedText, HalfPoint, InlineImage, InputSnapshot, InterpreterSignal, MapCollision,
-    MapPanoramaSpec, MouseState, NullAudio, Player, SYSTEM_WINDOW_ACTIVE, SaveFiles, Saves,
-    ScreenCapture, StepUnit, StringHost, StringServices, SystemInfo, TRIGGER_ACTION_KEY,
-    TextInputAnswer, TextSpan, UnsupportedCommand, map_panorama,
+    ExpandedText, FOG_SCREEN_DARKENING, FogBlend, FogLayer, FogLoad, HalfPoint, InlineImage,
+    InputSnapshot, InterpreterSignal, MapCollision, MapPanoramaSpec, MouseState, NullAudio, Player,
+    SYSTEM_FOG_BLEND, SYSTEM_FOG_OPACITY, SYSTEM_WINDOW_ACTIVE, SaveFiles, Saves, ScreenCapture,
+    StepUnit, StringHost, StringServices, SystemInfo, TRIGGER_ACTION_KEY, TextInputAnswer,
+    TextSpan, UnsupportedCommand, fog_alpha, map_panorama,
 };
 use wolf_core::{ChoiceHitLayout, ChoiceHitSettings};
 use wolf_parsers::{MovementRoute, RouteCommand, WolfMap, WolfTileSet};
 use wolf_render::{
     AudioStatus, Camera2D, ChoiceFade, ChoiceLayout, ChoiceLook, ChoicePlacement, Color,
     ContinueIconPlacement, ContinueIconState, ContinueLook, CursorLook, CursorPulse, DiagnosticHud,
-    FONT_SLOTS, FontEngine, FrameBuffer, HudView, InlineImages, MessageOrigin, Panorama, PerfStats,
-    PictureLayer, PictureOrder, PictureSlot, RenderEntity, Scene, SceneInsets, Shadow,
+    FONT_SLOTS, Fog, FontEngine, FrameBuffer, HudView, InlineImages, MessageOrigin, Panorama,
+    PerfStats, PictureLayer, PictureOrder, PictureSlot, RenderEntity, Scene, SceneInsets, Shadow,
     StreamProgress, TapRing, Texture, TileMapView, WindowSkin, WindowStyle, apply_map_zoom,
     apply_rule_transition, apply_screen_flash, apply_screen_tone, apply_transition, event_entities,
     message_window_rect, render_choices_colored, render_message, render_scene, render_scene_with,
@@ -381,6 +382,11 @@ pub struct EngineHost {
     /// The panorama's auto-scroll so far, in pixels.
     pub panorama_accum: (f32, f32),
     /// The frame at the game's logical resolution.
+    /// The fog layer (system variables 61 to 65): its scroll state and its
+    /// image, drawn over the whole map scene. Not part of a save: the
+    /// variables are, and the fog loads again from variable 61.
+    pub fog: FogLayer,
+    pub fog_texture: Option<Texture>,
     pub framebuffer: FrameBuffer,
     /// Input applied on the next [`EngineHost::step`].
     pub input: InputSnapshot,
@@ -668,6 +674,8 @@ impl EngineHost {
             panorama_texture: None,
             panorama_accum: (0.0, 0.0),
             framebuffer: FrameBuffer::new(loaded.resolution_width, loaded.resolution_height),
+            fog: FogLayer::new(),
+            fog_texture: None,
             input: InputSnapshot::default(),
             tile_size: loaded.tile_size,
             clear_color: Color::BLACK,
@@ -873,6 +881,7 @@ impl EngineHost {
         // The input box takes the keys while it is open.
         let mut input = if self.text_entry.is_some() {
             InputSnapshot::default()
+        self.update_fog();
         } else {
             self.input
         };
@@ -3061,6 +3070,72 @@ impl EngineHost {
     /// Switches to map `map_id`'s music unless it is already playing; a
     /// map that names no music keeps the current track.
     fn change_bgm(&mut self, map_id: u32) {
+    /// Loads the fog variable 61 names when it changed, then scrolls it a
+    /// tick.
+    fn update_fog(&mut self) {
+        let world = &mut self.events.world;
+        if let Some(load) = self.fog.sync(&mut world.variables, &world.databases) {
+            self.load_fog(load);
+        }
+        // The camera's pixels; the fog's camera term is in 1/8 pixel.
+        #[allow(clippy::cast_possible_truncation)]
+        let camera = (self.camera.x as i32, self.camera.y as i32);
+        self.fog.step(&self.events.world.variables, camera);
+    }
+
+    /// Loads the image the fog layer asked for. A missing image, a row the
+    /// list does not have and an image not larger than the screen are
+    /// reported once, and the fog is not drawn.
+    fn load_fog(&mut self, load: FogLoad) {
+        self.fog_texture = None;
+        let file = match load {
+            FogLoad::Clear => return,
+            FogLoad::RowMissing(number) => {
+                self.record_fault(
+                    FaultCategory::MissingImage,
+                    format!("changed to fog image {number}, but picture cannot be found!"),
+                );
+                return;
+            }
+            FogLoad::Image(file) => file,
+        };
+        let Some(files) = self.files.as_deref() else {
+            return;
+        };
+        let Some(texture) = load_picture_texture(files, &file) else {
+            self.record_fault(
+                FaultCategory::MissingImage,
+                format!("fog {file:?} not found"),
+            );
+            return;
+        };
+        let screen = (self.framebuffer.width, self.framebuffer.height);
+        if self
+            .fog
+            .image_ready((texture.width, texture.height), screen)
+            .is_err()
+        {
+            self.record_fault(
+                FaultCategory::MissingImage,
+                format!(
+                    "fog {file:?} is not larger than one screen! > W{} H{} (need above {}x{})",
+                    texture.width, texture.height, screen.0, screen.1
+                ),
+            );
+            return;
+        }
+        self.fog_texture = Some(texture);
+    }
+
+    /// How the fog is blended: variable 64's mode and the alpha variable
+    /// 65 gives.
+    fn fog_blend(&self) -> (FogBlend, u8) {
+        (
+            FogBlend::from_variable(self.system_var(SYSTEM_FOG_BLEND)),
+            fog_alpha(self.system_var(SYSTEM_FOG_OPACITY), FOG_SCREEN_DARKENING),
+        )
+    }
+
         let Some(bgm) = self.events.world.start_map_bgm(map_id) else {
             return;
         };
@@ -3308,6 +3383,7 @@ impl EngineHost {
         let scene = Scene {
             tilemap: TileMapView {
                 map: &self.map,
+        let (fog_blend, fog_alpha_value) = self.fog_blend();
                 tileset: &self.tileset,
                 texture: &self.base_texture,
                 autotile_textures: &self.autotile_textures,
@@ -3327,6 +3403,16 @@ impl EngineHost {
         };
         // The screen shake moves the map and its characters.
         let tile_size = i32::try_from(self.tile_size).unwrap_or(i32::MAX);
+            fog: self
+                .fog_texture
+                .as_ref()
+                .filter(|_| self.fog.is_drawn())
+                .map(|texture| Fog {
+                    texture,
+                    shift: self.fog.shift(),
+                    blend: fog_blend,
+                    alpha: fog_alpha_value,
+                }),
         let shake = self.events.world.screen_shake.offset(tile_size);
         self.fonts
             .borrow_mut()
@@ -3636,6 +3722,181 @@ mod tests {
     #[test]
     fn synthetic_games_run_without_files() {
         let mut host = EngineHost::new(AssetLoader::load_from(None));
+    /// A `width` x `height` PNG whose top-left pixel is opaque white and
+    /// the rest transparent.
+    fn fog_png(width: u32, height: u32) -> Vec<u8> {
+        let mut image = image::RgbaImage::new(width, height);
+        image.put_pixel(0, 0, image::Rgba([255, 255, 255, 255]));
+        let mut bytes = Vec::new();
+        image
+            .write_to(
+                &mut std::io::Cursor::new(&mut bytes),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        bytes
+    }
+
+    /// The synthetic host (a 320 x 240 screen) with `Fog/dust.png` of
+    /// `size` in its files and a fog list in its system database: row 0
+    /// names `Fog/dust.png` (speeds 20 and -30, link 0), row 1 a file that
+    /// is not there.
+    fn host_with_fog_list(size: (u32, u32)) -> EngineHost {
+        use wolf_parsers::{
+            DbDataEntry, DbFieldSchema, DbType, DbValueIndex, WolfDatabase, WolfString,
+        };
+        let mut files = MemoryFiles::new();
+        files.insert("Fog/dust.png", fog_png(size.0, size.1));
+        let mut game = AssetLoader::load_from(None);
+        game.files = Some(Rc::new(files));
+        let mut host = EngineHost::new(game);
+        let field = |name: &str, value_index| DbFieldSchema {
+            name: WolfString::new(name),
+            field_type: 0,
+            unknown1: WolfString::default(),
+            string_args: Vec::new(),
+            int_args: Vec::new(),
+            default_value: 0,
+            value_index,
+        };
+        let row = |file: &str, x, y, link| DbDataEntry {
+            name: WolfString::default(),
+            int_values: vec![x, y, link],
+            string_values: vec![WolfString::new(file)],
+        };
+        let mut types: Vec<DbType> = (0..=wolf_core::PANORAMA_IMAGE_TYPE)
+            .map(|n| DbType {
+                name: WolfString::new(format!("Type {n}")),
+                description: WolfString::default(),
+                fields: Vec::new(),
+                data: Vec::new(),
+                unknown1: 0,
+                index_infos: Vec::new(),
+            })
+            .collect();
+        types[wolf_core::PANORAMA_IMAGE_TYPE].fields = vec![
+            field("File", DbValueIndex::String(0)),
+            field("Speed X", DbValueIndex::Int(0)),
+            field("Speed Y", DbValueIndex::Int(1)),
+            field("Link", DbValueIndex::Int(2)),
+        ];
+        types[wolf_core::PANORAMA_IMAGE_TYPE].data = vec![
+            row("Fog/dust.png", 20, -30, 0),
+            row("Fog/gone.png", 1, 1, 0),
+        ];
+        host.events.world.databases.system = Some(WolfDatabase {
+            is_utf8: true,
+            types,
+        });
+        host
+    }
+
+    fn set_fog(host: &mut EngineHost, number: i32) {
+        host.events
+            .world
+            .variables
+            .system
+            .insert(wolf_core::SYSTEM_FOG_NUMBER, number);
+    }
+
+    #[test]
+    fn a_game_with_no_fog_number_draws_no_fog() {
+        let mut host = host_with_fog_list((320, 240));
+        host.step();
+        assert!(host.fog_texture.is_none());
+        assert!(!host.fog.is_drawn());
+        assert!(host.faults().is_empty());
+    }
+
+    #[test]
+    fn a_fog_number_loads_its_image_and_writes_the_row_speeds() {
+        let mut host = host_with_fog_list((320, 240));
+        set_fog(&mut host, 0);
+        host.step();
+        assert_eq!(host.fog_texture.as_ref().map(|t| t.width), Some(320));
+        assert!(host.fog.is_drawn());
+        let variables = &host.events.world.variables;
+        assert_eq!(variables.system_var(wolf_core::SYSTEM_FOG_SPEED_X), 20);
+        assert_eq!(variables.system_var(wolf_core::SYSTEM_FOG_SPEED_Y), -30);
+    }
+
+    #[test]
+    fn the_fog_scrolls_each_tick_by_its_speed_variables() {
+        let mut host = host_with_fog_list((320, 240));
+        set_fog(&mut host, 0);
+        host.step();
+        host.step();
+        // Two ticks of 20 eighths across: 40. Down, each tick adds 1920 - 30
+        // eighths: 3780, and (3780 + 1920) mod 1920 = 1860.
+        assert_eq!(host.fog.output(), (40, 1860));
+        assert_eq!(host.fog.shift(), (5, 232));
+    }
+
+    #[test]
+    fn a_fog_image_that_is_not_there_is_reported_and_draws_nothing() {
+        let mut host = host_with_fog_list((320, 240));
+        set_fog(&mut host, 1);
+        host.step();
+        assert!(host.fog_texture.is_none());
+        assert!(!host.fog.is_drawn());
+        assert_eq!(host.faults().len(), 1, "{:?}", host.faults());
+        assert_eq!(host.faults()[0].category, FaultCategory::MissingImage);
+        // It does not complain every tick.
+        host.step();
+        assert_eq!(host.faults().len(), 1);
+    }
+
+    #[test]
+    fn a_fog_number_past_the_list_is_reported_and_draws_nothing() {
+        let mut host = host_with_fog_list((320, 240));
+        set_fog(&mut host, 7);
+        host.step();
+        assert!(!host.fog.is_drawn());
+        assert_eq!(host.faults().len(), 1, "{:?}", host.faults());
+    }
+
+    #[test]
+    fn a_fog_image_not_larger_than_the_screen_is_reported() {
+        let mut host = host_with_fog_list((319, 240));
+        set_fog(&mut host, 0);
+        host.step();
+        assert!(host.fog_texture.is_none());
+        assert!(!host.fog.is_drawn());
+        assert_eq!(host.faults().len(), 1, "{:?}", host.faults());
+    }
+
+    #[test]
+    fn minus_one_takes_the_fog_away() {
+        let mut host = host_with_fog_list((320, 240));
+        set_fog(&mut host, 0);
+        host.step();
+        set_fog(&mut host, -1);
+        host.step();
+        assert!(host.fog_texture.is_none());
+        assert!(!host.fog.is_drawn());
+    }
+
+    #[test]
+    fn the_fog_is_drawn_over_the_map_with_the_blend_and_opacity_variables() {
+        let mut host = host_with_fog_list((320, 240));
+        host.map.tiles.fill(u32::MAX);
+        set_fog(&mut host, 0);
+        // Tick 1 puts the output at (20, 1890) eighths: the image's
+        // white corner lands at screen (2, 236).
+        host.step();
+        host.render();
+        assert_eq!(host.fog.shift(), (2, 236));
+        assert_eq!(host.framebuffer.get_pixel(2, 236), Some(Color::WHITE));
+        // Opacity 0 draws nothing.
+        host.events
+            .world
+            .variables
+            .system
+            .insert(wolf_core::SYSTEM_FOG_OPACITY, 0);
+        host.render();
+        assert_ne!(host.framebuffer.get_pixel(2, 236), Some(Color::WHITE));
+    }
+
         assert_eq!((host.player.tile_x, host.player.tile_y), (10, 7));
         host.input.right = true;
         for _ in 0..wolf_core::DEFAULT_WALK_TICKS {
