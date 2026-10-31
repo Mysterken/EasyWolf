@@ -18,6 +18,7 @@ pub mod pointer;
 pub mod probe;
 mod probe_cursor;
 pub mod refusal;
+pub mod settings;
 pub mod sideload;
 pub mod streaming;
 pub mod target;
@@ -57,5 +58,6 @@ pub use probe::{
 pub use refusal::{
     Refusal, parse_game_passphrase, refusal_of, refusal_of_with, renamed_data_beside_gamepro,
 };
+pub use settings::{Settings, SoundFontChoice};
 pub use text_entry::{EntryKey, TextEntry};
 pub use timestep::{FixedTimestep, MAX_CATCH_UP_TICKS};
