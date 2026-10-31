@@ -226,11 +226,13 @@ pub struct PendingTransfer {
 #[derive(Debug)]
 enum FollowUp {
     /// Command 220 loaded a save: its tiles and actors replace the map's, and
-    /// the hero faces `direction` (a numpad digit).
+    /// the hero faces `direction` (a numpad digit) with the opacity the save held (`None`: an
+    /// engine save, which leaves it).
     LoadedGame {
         events: Vec<wolf_core::SavedEvent>,
         tiles: Option<wolf_core::MapTiles>,
         direction: u8,
+        hero_opacity: Option<u8>,
     },
     /// Command 174: the start map is on screen as a new game's.
     ReturnToTitle,
@@ -915,6 +917,7 @@ impl EngineHost {
                 direction,
                 events,
                 tiles,
+                hero_opacity,
             }) => self.transfer_waiting(
                 map_id,
                 HalfPoint::of_tile(x, y),
@@ -922,6 +925,7 @@ impl EngineHost {
                     events,
                     tiles,
                     direction,
+                    hero_opacity,
                 },
             ),
             // Command 174: back to the title.
@@ -1361,6 +1365,7 @@ impl EngineHost {
                 events,
                 tiles,
                 direction,
+                hero_opacity,
             } => {
                 if moved {
                     if let Some(tiles) = tiles {
@@ -1370,6 +1375,11 @@ impl EngineHost {
                 }
                 if let Some(facing) = Direction::from_numpad(direction) {
                     self.player.facing = facing;
+                }
+                // The event that ended in the load may have hidden the hero (the game over
+                // fades her out): she is as the save held her, not as that event left her.
+                if let Some(opacity) = hero_opacity {
+                    self.events.hero.opacity = opacity;
                 }
             }
             FollowUp::ReturnToTitle => self.finish_return_to_title(),
@@ -5923,6 +5933,7 @@ mod tests {
                 events: Vec::new(),
                 tiles: None,
                 direction: 4,
+                hero_opacity: None,
             },
         );
         assert_eq!(
@@ -5954,11 +5965,67 @@ mod tests {
                 events: Vec::new(),
                 tiles: None,
                 direction: 6,
+                hero_opacity: None,
             },
         );
         host.cancel_pending_transfer();
         assert_eq!(host.pending_transfer(), None);
         assert_eq!(host.player.facing, Direction::Right);
+    }
+
+    #[test]
+    fn a_loaded_game_gives_the_hero_the_opacity_it_was_saved_with() {
+        let (mut host, vfs, blank) = streamed_host();
+        vfs.insert("MapData/Map007.mps", blank);
+        // The game over faded her out; the save held her opaque.
+        host.events.hero.opacity = 0;
+        host.transfer_waiting(
+            7,
+            HalfPoint::of_tile(3, 4),
+            FollowUp::LoadedGame {
+                events: Vec::new(),
+                tiles: None,
+                direction: 2,
+                hero_opacity: Some(u8::MAX),
+            },
+        );
+        assert_eq!(host.events.hero.opacity, u8::MAX);
+        // A save made while she was half faded gives that back, and an engine save (no
+        // opacity) leaves her as she is.
+        for (saved, shown, want) in [(Some(40), 0, 40), (None, 90, 90)] {
+            host.events.hero.opacity = shown;
+            host.transfer_waiting(
+                7,
+                HalfPoint::of_tile(3, 4),
+                FollowUp::LoadedGame {
+                    events: Vec::new(),
+                    tiles: None,
+                    direction: 2,
+                    hero_opacity: saved,
+                },
+            );
+            assert_eq!(host.events.hero.opacity, want, "saved {saved:?}");
+        }
+    }
+
+    #[test]
+    fn a_loaded_game_waiting_for_its_map_gives_the_hero_her_opacity_when_it_arrives() {
+        let (mut host, vfs, blank) = streamed_host();
+        host.events.hero.opacity = 0;
+        host.transfer_waiting(
+            7,
+            HalfPoint::of_tile(3, 4),
+            FollowUp::LoadedGame {
+                events: Vec::new(),
+                tiles: None,
+                direction: 2,
+                hero_opacity: Some(u8::MAX),
+            },
+        );
+        assert_eq!(host.events.hero.opacity, 0, "not before the map is there");
+        vfs.insert("MapData/Map007.mps", blank);
+        assert_eq!(host.resume_pending_transfer(), Ok(true));
+        assert_eq!(host.events.hero.opacity, u8::MAX);
     }
 
     #[test]
@@ -5976,6 +6043,7 @@ mod tests {
                 events: Vec::new(),
                 tiles: None,
                 direction: 8,
+                hero_opacity: None,
             },
         );
         assert_eq!(host.pending_transfer(), None);
