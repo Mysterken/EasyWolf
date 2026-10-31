@@ -40,6 +40,14 @@ const DEFAULT_RENDERS: &str = ".targets/v200/renders/actual";
 const DEFAULT_GOLDENS: &str = ".targets/v200/goldens";
 const DEFAULT_DIFFS: &str = ".targets/v200/renders/diff";
 
+/// The room-name label of map 4: its picture, the flag Common Event 76 runs while it is 1, and
+/// the ticks after the first step of a tap walk it may take to end (20 frames of erasing).
+const ROOM_NAME_PICTURE: i32 = 550;
+const ROOM_NAME_FLAG: i32 = 2_900_037;
+const LABEL_END_TICKS: u32 = 40;
+/// Where the tap walk goes: east along row 7 of the hallway.
+const TAP_WALK_GOAL: (i32, i32) = (11, 7);
+
 /// East Hallway's left chandelier in the 640 x 480 frame, `(x, y, width, height)`, and what a
 /// pixel there may differ from the golden by (any channel) before it counts as off.
 const CHANDELIER: (u32, u32, u32, u32) = (110, 165, 70, 70);
@@ -505,7 +513,83 @@ impl Audit {
         self.check("05 crow: nothing starts at x = 7", !busy, "");
         self.walk(Direction::Left, 1)?;
         self.dismiss_event("the room name")?;
-        self.checkpoint(name)
+        self.checkpoint(name)?;
+        self.room_name_ends_by_tap_walk()
+    }
+
+    /// The room-name label (Common Event 76, picture 550, flag 2900037) waits for a held
+    /// direction key, which a player on the keys always gives with the first step. A tap walk
+    /// gives the same step through the host's key feed, so the label must end within
+    /// [`LABEL_END_TICKS`] ticks of the first step.
+    fn room_name_ends_by_tap_walk(&mut self) -> Step {
+        let flag = |audit: &Self| {
+            let scope = EventScope {
+                map_id: 0,
+                event_id: 0,
+            };
+            audit
+                .host
+                .events
+                .world
+                .variables
+                .get_int(scope, ROOM_NAME_FLAG)
+        };
+        let up = self
+            .host
+            .events
+            .world
+            .pictures
+            .get(ROOM_NAME_PICTURE)
+            .is_some();
+        self.check(
+            "05 crow: room name is up before the tap walk",
+            up && flag(self) == 1,
+            format!("picture {up}, flag {}", flag(self)),
+        );
+        let started = self.host.start_tap_to_walk(TAP_WALK_GOAL);
+        self.check(
+            "05 crow: tap walk starts",
+            started,
+            format!("{TAP_WALK_GOAL:?}"),
+        );
+        self.run_until(STEP_TICK_LIMIT, "the first step of the tap walk", |host| {
+            host.player.is_moving
+        })?;
+        let mut ended_after = None;
+        for tick in 0..=LABEL_END_TICKS {
+            let gone = self
+                .host
+                .events
+                .world
+                .pictures
+                .get(ROOM_NAME_PICTURE)
+                .is_none();
+            if gone && flag(self) == 0 {
+                ended_after = Some(tick);
+                break;
+            }
+            self.host.step();
+        }
+        self.check(
+            "05 crow: room name ends by tap walk",
+            ended_after.is_some(),
+            format!(
+                "ended {ended_after:?} ticks after the first step (limit {LABEL_END_TICKS}); \
+                 picture {}, flag {}",
+                self.host
+                    .events
+                    .world
+                    .pictures
+                    .get(ROOM_NAME_PICTURE)
+                    .is_some(),
+                flag(self)
+            ),
+        );
+        println!("room name ended {ended_after:?} ticks after the first step of the tap walk");
+        // Let the walk finish so the audit ends at rest.
+        self.run_until(EVENT_TICK_LIMIT, "the tap walk to end", |host| {
+            !host.is_tap_walking() && !host.player.is_moving
+        })
     }
 
     // -----------------------------------------------------------------------
