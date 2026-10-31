@@ -85,7 +85,9 @@ has_code = true
 
 [package.metadata.android.application.activity]
 name = "com.easywolf.player.EasyWolfActivity"
-orientation = "sensorLandscape"
+# The blank engine app turns with the sensor, as the phone's auto-rotate allows; `tools/package_apk.py`
+# puts `sensorLandscape` here for an APK packaged with one game, and this line back afterwards.
+orientation = "fullSensor"
 config_changes = "orientation|keyboardHidden|screenSize|smallestScreenSize|screenLayout|uiMode|density"
 
 # The only permission: the haptic tick. The app holds no storage permission; a game is added through

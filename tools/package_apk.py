@@ -20,15 +20,17 @@ The APK takes the game's own identity, all from the game's files:
     package id  com.easywolf.game.<folder name>_<6 hex digits of the SHA-256 of the name>:
                 stable across rebuilds (an update installs over the old build), different
                 per game (two games installed side by side)
+    orientation sensorLandscape: the game stays in landscape (either way up)
 
 `--blank` builds the app with no game: "EasyWolf", the generic icon and the id
 com.easywolf.engine. It lists the games added through the system's file picker and plays the
-chosen one. Its only permission is VIBRATE.
+chosen one. It turns with the sensor in all four rotations (fullSensor), as the phone's
+auto-rotate allows. Its only permission is VIBRATE.
 The generic icon is a placeholder drawn by tools/make_android_icon.py; a designed icon is to
 replace it (PNGs of the same names in crates/wolf-android/res/).
 
 For the build the script rewrites crates/wolf-android/res/ (the name, the icon PNGs), the
-`package` line of crates/wolf-android/Cargo.toml and the staged assets/ folder, and puts every
+`package` and `orientation` lines of crates/wolf-android/Cargo.toml and the staged assets/ folder, and puts every
 one back afterwards, also after an error or Ctrl-C: the working tree is clean after any run.
 
 aapt refuses every file whose name has a non-ASCII character ("Invalid filename"). Those files
@@ -39,8 +41,8 @@ keystore the build used. The Java classes are top-level only: d8 crashes on an i
 compiled by a recent JDK, so a class name with a `$` stops the build.
 
 Then smoke-checks the APK: verifies native library, classes.dex, manifest, asset file tree count
-against the source Data/ directory and, with the SDK's aapt, the package id, name and icon, that
-our activity is the launchable one and that VIBRATE is the only permission.
+against the source Data/ directory and, with the SDK's aapt, the package id, name, icon and
+screen orientation, that our activity is the launchable one and that VIBRATE is the only permission.
 
 Usage:
     python3 tools/package_apk.py --data path/to/Game/Data [--out-dir dist/android]
@@ -86,6 +88,13 @@ TARGET_SDK = 34
 BLANK_LABEL = "EasyWolf"
 BLANK_PACKAGE = "com.easywolf.engine"
 BLANK_APK = "easywolf.apk"
+# The activity's `orientation` in Cargo.toml: the engine app turns with the sensor (the phone's
+# auto-rotate allows), an APK packaged with one game stays in landscape. The committed manifest
+# holds the blank app's, as it does its id.
+BLANK_ORIENTATION = "fullSensor"
+GAME_ORIENTATION = "sensorLandscape"
+# android:screenOrientation as aapt prints it (`ActivityInfo.SCREEN_ORIENTATION_*`).
+ORIENTATION_NAMES = {0x6: "sensorLandscape", 0xA: "fullSensor"}
 
 # Fallback General MIDI SoundFont, tried in order, when the game ships none.
 DEFAULT_SOUNDFONTS = [
@@ -541,6 +550,26 @@ def package_id(folder_name, label):
     return f"com.easywolf.game.{package_slug(folder_name)}_{digest}"
 
 
+def set_orientation(cargo_text, orientation):
+    """`cargo_text` with the `orientation = "..."` line of the activity's section set."""
+    section = "[package.metadata.android.application.activity]"
+    lines = cargo_text.splitlines(keepends=True)
+    in_section = False
+    for at, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped.startswith("["):
+            in_section = stripped == section
+        elif in_section and re.match(r"orientation\s*=", stripped):
+            lines[at] = re.sub(
+                r'^(\s*orientation\s*=\s*)"[^"]*"',
+                lambda match: f'{match.group(1)}"{orientation}"',
+                line,
+                count=1,
+            )
+            return "".join(lines)
+    raise ValueError(f"no `orientation` line in {section}")
+
+
 def set_package_id(cargo_text, package):
     """`cargo_text` with the `package = "..."` line of `[package.metadata.android]` set."""
     lines = cargo_text.splitlines(keepends=True)
@@ -591,6 +620,7 @@ class Identity:
     icon_kind: str
     icon_detail: str
     icon_files: dict = None  # res/-relative path -> PNG bytes, when the game's own icon is used
+    orientation: str = BLANK_ORIENTATION
 
 
 def find_game_exe(game_dir):
@@ -615,7 +645,7 @@ def game_identity(name, game_dir, data_dir, read_title=read_game_title, load_ico
     else:
         icon_files = None
         detail = f"generic EASYWolf icon ({found.detail})"
-    return Identity(label, source, package_id(name, label), found.kind, detail, icon_files)
+    return Identity(label, source, package_id(name, label), found.kind, detail, icon_files, GAME_ORIENTATION)
 
 
 def blank_identity():
@@ -668,11 +698,14 @@ class BuildFiles:
 
 
 def write_identity(build, identity):
-    """Puts the identity into the files cargo-apk builds from. The blank app's are the
-    committed ones, left as they are."""
+    """Puts the identity into the files cargo-apk builds from: the manifest's package id and
+    orientation, the name, the icon. The blank app's are the committed ones, left as they are."""
+    manifest = CARGO_TOML.read_bytes().decode("utf-8")
+    changed = set_orientation(manifest, identity.orientation)
     if identity.package != BLANK_PACKAGE:
-        manifest = CARGO_TOML.read_bytes().decode("utf-8")
-        build.write(CARGO_TOML, set_package_id(manifest, identity.package).encode("utf-8"))
+        changed = set_package_id(changed, identity.package)
+    if changed != manifest:
+        build.write(CARGO_TOML, changed.encode("utf-8"))
     if identity.label != BLANK_LABEL:
         build.write(STRINGS_XML, strings_xml(identity.label).encode("utf-8"))
     for relative, content in (identity.icon_files or {}).items():
@@ -722,12 +755,32 @@ def check_identity(badging, identity):
     return wrong
 
 
+def parse_orientation(xmltree):
+    """The `android:screenOrientation` of the activity in `aapt dump xmltree` of the manifest, by
+    name; the hex value when it is none of the two the packager writes; None when it has none."""
+    match = re.search(r"android:screenOrientation\([^)]*\)=\(type 0x\w+\)0x([0-9a-fA-F]+)", xmltree)
+    if not match:
+        return None
+    value = int(match.group(1), 16)
+    return ORIENTATION_NAMES.get(value, f"0x{value:x}")
+
+
+def check_orientation(xmltree, identity):
+    """The ways the manifest's screen orientation differs from the one written for `identity`."""
+    found = parse_orientation(xmltree)
+    if found is None:
+        return ["no screen orientation in the manifest"]
+    if found != identity.orientation:
+        return [f"screen orientation {found!r}, expected {identity.orientation!r}"]
+    return []
+
+
 def smoke_check_identity(apk_path, identity, env):
-    """Asserts with aapt that the APK's package, label and icon are the ones written for it.
-    Skipped, with a note, when the SDK has no aapt."""
+    """Asserts with aapt that the APK's package, label, icon and screen orientation are the ones
+    written for it. Skipped, with a note, when the SDK has no aapt."""
     aapt = find_aapt(env)
     if aapt is None:
-        print("Smoke check: aapt not found; package id, label and icon not checked")
+        print("Smoke check: aapt not found; package id, label, icon and orientation not checked")
         return
     result = subprocess.run(
         [str(aapt), "dump", "badging", str(apk_path)], capture_output=True, text=True, encoding="utf-8"
@@ -737,12 +790,20 @@ def smoke_check_identity(apk_path, identity, env):
         return
     badging = parse_badging(result.stdout)
     wrong = check_identity(badging, identity)
+    tree = subprocess.run(
+        [str(aapt), "dump", "xmltree", str(apk_path), "AndroidManifest.xml"],
+        capture_output=True, text=True, encoding="utf-8",
+    )
+    if tree.returncode == 0:
+        wrong += check_orientation(tree.stdout, identity)
+    else:
+        print(f"Smoke check: aapt could not read the manifest ({tree.stderr.strip()}); orientation not checked")
     if wrong:
         fail(f"{apk_path}: " + "; ".join(wrong))
     print(
         f"Smoke check passed: package {badging['package']}, label {badging['label']!r}, "
         f"icon {badging['icon']}, launchable {badging['launchable_activity']}, "
-        f"permissions {', '.join(badging['permissions'])}"
+        f"permissions {', '.join(badging['permissions'])}, orientation {identity.orientation}"
     )
 
 

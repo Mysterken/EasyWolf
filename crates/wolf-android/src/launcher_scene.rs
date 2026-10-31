@@ -108,6 +108,18 @@ impl LauncherLayout {
         }
     }
 
+    /// The scale of the heading: the title's, or smaller where the heading would run into the Add
+    /// game button (a portrait screen is narrow).
+    pub fn heading_scale(&self) -> i32 {
+        let room = self.add_button().0 - 2.0 * self.margin;
+        #[allow(clippy::cast_precision_loss)]
+        let chars = HEADING.chars().count() as f64;
+        (1..=self.title_scale)
+            .rev()
+            .find(|&scale| f64::from(8 * scale) * chars <= room)
+            .unwrap_or(1)
+    }
+
     /// The Add game button, at the right of the header.
     pub fn add_button(&self) -> Bounds {
         let text = f64::from(8 * self.title_scale) * ADD_LABEL.chars().count() as f64;
@@ -711,9 +723,7 @@ impl LauncherScene {
             self.draw_scrollbar(&mut canvas);
         }
         self.draw_header(&mut canvas);
-        if let Some(message) = &self.message {
-            self.draw_message(&mut canvas, message);
-        }
+        self.draw_message(&mut canvas);
         if let Some(dialog) = self.dialog() {
             self.draw_dialog(&mut canvas, &dialog);
         }
@@ -724,18 +734,13 @@ impl LauncherScene {
         let (margin, bottom) = (px(layout.margin), px(layout.header_height));
         canvas.fill_rect((0, 0, px(layout.width), bottom), HEADER_FILL);
         canvas.fill_rect((0, bottom - 2, px(layout.width), bottom), HEADER_RULE);
-        let heading_height = 8 * layout.title_scale;
+        let heading_scale = layout.heading_scale();
+        let heading_height = 8 * heading_scale;
         let count_height = 8 * layout.subtitle_scale;
         let top = (bottom - heading_height - count_height - layout.subtitle_scale * 2) / 2;
         let add = layout.add_button();
         let right = px(add.0 - layout.margin);
-        canvas.text(
-            (margin, top),
-            HEADING,
-            layout.title_scale,
-            right,
-            TITLE_TEXT,
-        );
+        canvas.text((margin, top), HEADING, heading_scale, right, TITLE_TEXT);
         canvas.text(
             (margin, top + heading_height + layout.subtitle_scale * 2),
             &game_count(self.games.len()),
@@ -795,8 +800,9 @@ impl LauncherScene {
         );
     }
 
-    /// The instruction card shown when there is no game.
-    fn draw_empty(&self, canvas: &mut Canvas) {
+    /// The instruction card shown when there is no game: its bounds, the lines of the text and
+    /// their scale.
+    fn empty_card(&self) -> (Bounds, Vec<String>, i32) {
         let layout = &self.layout;
         let scale = layout.title_scale;
         let cell = 8 * scale;
@@ -809,15 +815,29 @@ impl LauncherScene {
         let lines = wrap(EMPTY_MESSAGE, columns);
         let lines_height = i32::try_from(lines.len()).unwrap_or(0) * (cell + scale * 2);
         let top = px(layout.header_height + layout.gap);
-        let edges = (left, top, right, top + lines_height + 2 * pad);
+        let edges = (
+            f64::from(left),
+            f64::from(top),
+            f64::from(right),
+            f64::from(top + lines_height + 2 * pad),
+        );
+        (edges, lines, scale)
+    }
+
+    fn draw_empty(&self, canvas: &mut Canvas) {
+        let layout = &self.layout;
+        let (card, lines, scale) = self.empty_card();
+        let cell = 8 * scale;
+        let pad = px(layout.card_height * 0.25).max(1);
+        let edges = (px(card.0), px(card.1), px(card.2), px(card.3));
         canvas.fill_rect(edges, CARD_FILL);
         canvas.stroke_rect(edges, CARD_BORDER);
         for (row, line) in (0i32..).zip(&lines) {
             canvas.text(
-                (left + pad, top + pad + row * (cell + scale * 2)),
+                (edges.0 + pad, edges.1 + pad + row * (cell + scale * 2)),
                 line,
                 scale,
-                right - pad,
+                edges.2 - pad,
                 TITLE_TEXT,
             );
         }
@@ -883,20 +903,45 @@ impl LauncherScene {
         }
     }
 
-    fn draw_message(&self, canvas: &mut Canvas, message: &str) {
+    /// The bar at the bottom that shows the message: its bounds, the message wrapped to the width
+    /// and the scale of its text.
+    fn message_lines(&self) -> Option<(Bounds, Vec<String>, i32)> {
+        let message = self.message.as_deref()?;
         let layout = &self.layout;
         let scale = layout.subtitle_scale;
-        let height = 8 * scale + px(layout.gap) * 2;
-        let top = px(layout.height) - height;
+        let cell = f64::from(8 * scale);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let columns = ((layout.width - 2.0 * layout.margin) / cell)
+            .floor()
+            .max(1.0) as usize;
+        let lines = wrap(message, columns);
+        #[allow(clippy::cast_precision_loss)]
+        let text_height =
+            lines.len().max(1) as f64 * (cell + f64::from(scale * 2)) - f64::from(scale * 2);
+        let height = text_height + layout.gap * 2.0;
+        let bar = (0.0, layout.height - height, layout.width, layout.height);
+        Some((bar, lines, scale))
+    }
+
+    fn draw_message(&self, canvas: &mut Canvas) {
+        let Some((bar, lines, scale)) = self.message_lines() else {
+            return;
+        };
+        let layout = &self.layout;
         let fill = if self.notice { NOTICE_FILL } else { ERROR_FILL };
-        canvas.fill_rect((0, top, px(layout.width), px(layout.height)), fill);
-        canvas.text(
-            (px(layout.margin), top + px(layout.gap)),
-            message,
-            scale,
-            px(layout.width - layout.margin),
-            TITLE_TEXT,
-        );
+        canvas.fill_rect((px(bar.0), px(bar.1), px(bar.2), px(bar.3)), fill);
+        for (row, line) in (0i32..).zip(&lines) {
+            canvas.text(
+                (
+                    px(layout.margin),
+                    px(bar.1 + layout.gap) + row * (8 * scale + scale * 2),
+                ),
+                line,
+                scale,
+                px(layout.width - layout.margin),
+                TITLE_TEXT,
+            );
+        }
     }
 }
 
@@ -1717,6 +1762,233 @@ mod tests {
             scene.draw(&mut pixels, w, h);
             assert!(scene.has_dialog());
         }
+    }
+
+    /// The phone's portrait sizes, a big unfolded one and a small one; each is tried both ways.
+    const SCREENS: [(u32, u32); 4] = [(1060, 2376), (1080, 2400), (1344, 2992), (720, 1280)];
+
+    fn both_orientations() -> Vec<(u32, u32)> {
+        SCREENS
+            .iter()
+            .flat_map(|&(w, h)| [(w, h), (h, w)])
+            .collect()
+    }
+
+    /// `b` is a non-empty rectangle inside `outer`, to half a pixel.
+    fn within(b: Bounds, outer: Bounds) -> bool {
+        b.0 >= outer.0 - 0.5
+            && b.1 >= outer.1 - 0.5
+            && b.2 <= outer.2 + 0.5
+            && b.3 <= outer.3 + 0.5
+            && b.0 < b.2
+            && b.1 < b.3
+    }
+
+    fn screen_bounds(w: u32, h: u32) -> Bounds {
+        (0.0, 0.0, f64::from(w), f64::from(h))
+    }
+
+    #[test]
+    fn the_header_and_the_add_button_fit_both_ways_up() {
+        for (w, h) in both_orientations() {
+            let layout = LauncherLayout::new(w, h);
+            let add = layout.add_button();
+            let header = (0.0, 0.0, f64::from(w), layout.header_height);
+            assert!(within(add, header), "{w}x{h}: Add game {add:?}");
+            assert!(
+                add.3 - add.1 >= MIN_CARD_HEIGHT * 0.5,
+                "{w}x{h}: a thumb-sized button"
+            );
+            // The heading and the count stop where the button starts.
+            let room = add.0 - 2.0 * layout.margin;
+            let heading = f64::from(8 * layout.heading_scale()) * HEADING.chars().count() as f64;
+            assert!(
+                heading <= room + 0.5,
+                "{w}x{h}: heading {heading} in {room}"
+            );
+            let count =
+                f64::from(8 * layout.subtitle_scale) * game_count(888).chars().count() as f64;
+            assert!(count <= room + 0.5, "{w}x{h}: count {count} in {room}");
+            let stack = f64::from(8 * layout.heading_scale() + 8 * layout.subtitle_scale)
+                + f64::from(layout.subtitle_scale * 2);
+            assert!(
+                stack <= layout.header_height,
+                "{w}x{h}: two rows in the header"
+            );
+        }
+        // A wide screen keeps the full-size heading.
+        let wide = LauncherLayout::new(W, H);
+        assert_eq!(wide.heading_scale(), wide.title_scale);
+    }
+
+    #[test]
+    fn the_cards_fit_the_width_and_the_last_one_can_be_scrolled_to() {
+        for (w, h) in both_orientations() {
+            let mut scene = LauncherScene::new(games(30), w, h);
+            let layout = *scene.layout();
+            for index in [0, 29] {
+                let card = layout.card_bounds(index, 0.0);
+                assert!(
+                    card.0 > 0.0 && card.2 < f64::from(w),
+                    "{w}x{h}: card {index}"
+                );
+            }
+            // Slide the list to its end.
+            for _ in 0..10 {
+                scene.on_touch(1, TouchPhase::Started, 100.0, f64::from(h) - 10.0);
+                scene.on_touch(1, TouchPhase::Moved, 100.0, 0.0);
+                scene.on_touch(1, TouchPhase::Ended, 100.0, 0.0);
+            }
+            assert_eq!(scene.scroll(), layout.max_scroll(30), "{w}x{h}");
+            let last = layout.card_bounds(29, scene.scroll());
+            assert!(
+                last.3 <= f64::from(h) + 0.5 && last.1 >= layout.header_height,
+                "{w}x{h}"
+            );
+            assert_eq!(tap_bounds(&mut scene, last), Some(29), "{w}x{h}");
+        }
+    }
+
+    #[test]
+    fn the_empty_library_text_fits_the_screen_both_ways_up() {
+        for (w, h) in both_orientations() {
+            let scene = LauncherScene::new(Vec::new(), w, h);
+            let (card, lines, scale) = scene.empty_card();
+            assert!(within(card, screen_bounds(w, h)), "{w}x{h}: {card:?}");
+            assert!(
+                card.1 >= scene.layout().header_height,
+                "{w}x{h}: below the header"
+            );
+            let pad = scene.layout().card_height * 0.25;
+            for line in &lines {
+                let used = f64::from(8 * scale) * line.chars().count() as f64;
+                assert!(used <= card.2 - card.0 - 2.0 * pad + 0.5, "{w}x{h}: {line}");
+            }
+            assert_eq!(lines.join(" "), EMPTY_MESSAGE, "{w}x{h}: the whole text");
+        }
+    }
+
+    /// Every part of `dialog` is on the screen, and the text and the buttons are in the dialog.
+    fn assert_dialog_fits(scene: &LauncherScene, (w, h): (u32, u32), what: &str) {
+        let dialog = scene
+            .dialog()
+            .unwrap_or_else(|| panic!("{what}: no dialog"));
+        let layout = scene.layout();
+        let pad = layout.card_height * 0.25;
+        let tag = format!("{w}x{h} {what}");
+        assert!(
+            within(dialog.bounds, screen_bounds(w, h)),
+            "{tag}: {:?}",
+            dialog.bounds
+        );
+        for ((x, y), text, scale, _) in &dialog.rows {
+            let used = f64::from(8 * scale) * text.chars().count() as f64;
+            let row = (
+                f64::from(*x),
+                f64::from(*y),
+                f64::from(*x) + used,
+                f64::from(*y + 8 * scale),
+            );
+            assert!(within(row, dialog.bounds), "{tag}: row {text:?} {row:?}");
+            assert!(
+                row.2 <= dialog.bounds.2 - pad + 0.5,
+                "{tag}: row {text:?} past the padding"
+            );
+        }
+        if let Some((bar, fraction)) = dialog.bar {
+            assert!((0.0..=1.0).contains(&fraction));
+            assert!(within(bar, dialog.bounds), "{tag}: bar {bar:?}");
+        }
+        assert!(!dialog.buttons.is_empty(), "{tag}");
+        for (bounds, label, _) in &dialog.buttons {
+            assert!(within(*bounds, dialog.bounds), "{tag}: {label} {bounds:?}");
+            assert!(
+                within(*bounds, screen_bounds(w, h)),
+                "{tag}: {label} on screen"
+            );
+            let used = f64::from(8 * layout.title_scale) * label.chars().count() as f64;
+            assert!(
+                used <= bounds.2 - bounds.0 + 0.5,
+                "{tag}: {label} fits its button"
+            );
+            assert!(
+                bounds.3 - bounds.1 >= MIN_CARD_HEIGHT * 0.5,
+                "{tag}: {label} is thumb-sized"
+            );
+        }
+        // No two buttons overlap.
+        for (at, (a, ..)) in dialog.buttons.iter().enumerate() {
+            for (b, ..) in &dialog.buttons[at + 1..] {
+                assert!(
+                    a.2 <= b.0 + 0.5 || b.2 <= a.0 + 0.5 || a.3 <= b.1 + 0.5 || b.3 <= a.1 + 0.5
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_dialog_fits_the_screen_both_ways_up() {
+        let long = "A very long game name that has to wrap around the dialog and then some more";
+        let unbroken = "W".repeat(90);
+        for (w, h) in both_orientations() {
+            let mut scene = LauncherScene::new(games(3), w, h);
+            tap_add(&mut scene);
+            assert_dialog_fits(&scene, (w, h), "the Add menu");
+            scene.back();
+
+            for title in [long, unbroken.as_str()] {
+                let mut named = vec![game(title, "long")];
+                named.extend(games(2));
+                scene.set_games(named);
+                let card = center(scene.layout().card_bounds(0, 0.0));
+                scene.on_touch(1, TouchPhase::Started, card.0, card.1);
+                scene.advance(LONG_PRESS);
+                assert_dialog_fits(&scene, (w, h), "the remove question");
+                scene.on_touch(1, TouchPhase::Ended, card.0, card.1);
+                scene.back();
+            }
+
+            for name in [long, unbroken.as_str(), "Short"] {
+                scene.show_import(name);
+                assert_dialog_fits(&scene, (w, h), "the import, before it counts");
+                scene.set_import_progress(Progress {
+                    files_done: 12_345,
+                    files_total: 23_456,
+                    bytes_done: 123_456_000_000,
+                    bytes_total: 234_567_000_000,
+                });
+                assert_dialog_fits(&scene, (w, h), "the import, counting");
+                scene.end_import();
+            }
+        }
+    }
+
+    #[test]
+    fn a_long_message_wraps_at_the_bottom_instead_of_running_off_the_screen() {
+        let message = "Fixture Game: the folder holds no game's own files, only Game.exe; pick the \
+                       game's own folder or its Data.wolf and try again with the same game.";
+        for (w, h) in both_orientations() {
+            let mut scene = LauncherScene::new(games(2), w, h);
+            scene.set_message(Some(message.to_owned()));
+            let (bar, lines, scale) = scene.message_lines().unwrap();
+            assert!(within(bar, screen_bounds(w, h)), "{w}x{h}: {bar:?}");
+            assert_eq!(bar.3, f64::from(h), "{w}x{h}: at the bottom");
+            let room = f64::from(w) - 2.0 * scene.layout().margin;
+            for line in &lines {
+                let used = f64::from(8 * scale) * line.chars().count() as f64;
+                assert!(used <= room + 0.5, "{w}x{h}: {line}");
+            }
+            assert_eq!(lines.join(" "), message, "{w}x{h}: all of it");
+            assert!(
+                bar.3 - bar.1 < f64::from(h) / 3.0,
+                "{w}x{h}: a bar, not a page"
+            );
+        }
+        assert!(
+            LauncherScene::new(Vec::new(), W, H)
+                .message_lines()
+                .is_none()
+        );
     }
 
     #[test]

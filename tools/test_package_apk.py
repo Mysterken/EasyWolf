@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # tools/test_package_apk.py
 # Tests of the identity the APK packager gives an app (tools/package_apk.py): the title as an
-# Android string, the title fallback chain, the package id, the icon choice, the files the build
-# changes and puts back, the files aapt refuses, and the reading of aapt's answer. Made-up games only; no Android SDK.
+# Android string, the title fallback chain, the package id, the screen orientation, the icon choice,
+# the files the build changes and puts back, the files aapt refuses, and the reading of aapt's answer. Made-up games only; no Android SDK.
 #
 #   python3 -m unittest tools/test_package_apk.py        (or `just test-tools`)
 import contextlib
@@ -140,6 +140,95 @@ class PackageIdTest(unittest.TestCase):
         manifest = pkg.CARGO_TOML.read_bytes().decode("utf-8")
         self.assertEqual(pkg.set_package_id(manifest, pkg.BLANK_PACKAGE), manifest)
         self.assertIn(f'package = "{pkg.BLANK_PACKAGE}"', manifest)
+
+
+ACTIVITY_SECTION = (
+    '[package.metadata.android.application.activity]\r\n'
+    'name = "com.easywolf.player.EasyWolfActivity"\r\n'
+    'orientation = "fullSensor"\r\n'
+    'config_changes = "orientation|screenSize"\n'
+)
+
+
+class OrientationTest(unittest.TestCase):
+    def test_the_orientation_line_is_set_and_nothing_else(self):
+        manifest = (
+            '[package.metadata.android.application]\nlabel = "x"\norientation = "user"\n\n'
+            + ACTIVITY_SECTION + '\n[package.metadata.android.sdk]\nmin_sdk_version = 26\n'
+        )
+        changed = pkg.set_orientation(manifest, "sensorLandscape")
+        self.assertEqual(
+            changed, manifest.replace('orientation = "fullSensor"', 'orientation = "sensorLandscape"')
+        )
+        self.assertEqual(pkg.set_orientation(changed, "fullSensor"), manifest)
+        with self.assertRaises(ValueError):
+            pkg.set_orientation('[package.metadata.android.application.activity]\nname = "x"\n', "user")
+
+    def test_the_committed_manifest_has_the_blank_apps_orientation(self):
+        manifest = pkg.CARGO_TOML.read_bytes().decode("utf-8")
+        self.assertEqual(pkg.set_orientation(manifest, pkg.BLANK_ORIENTATION), manifest)
+        self.assertEqual(pkg.BLANK_ORIENTATION, "fullSensor")
+        self.assertEqual(pkg.GAME_ORIENTATION, "sensorLandscape")
+
+    def test_the_engine_app_follows_the_sensor_and_a_game_stays_in_landscape(self):
+        self.assertEqual(pkg.blank_identity().orientation, "fullSensor")
+        with tempfile.TemporaryDirectory() as folder:
+            game = pathlib.Path(folder)
+            nothing = lambda path: pe_icon.Found(pe_icon.NONE, detail="no executable")  # noqa: E731
+            identity = pkg.game_identity("Made Up", game, game / "Data", lambda data: None, nothing)
+        self.assertEqual(identity.orientation, "sensorLandscape")
+
+    def test_only_a_game_rewrites_the_orientation_in_the_manifest(self):
+        with tempfile.TemporaryDirectory() as folder:
+            crate = pathlib.Path(folder) / "crate"
+            crate.mkdir()
+            (crate / "Cargo.toml").write_bytes(pkg.CARGO_TOML.read_bytes())
+            committed = (crate / "Cargo.toml").read_bytes()
+            game = pkg.Identity("T", "x", "com.easywolf.game.t_000000", "generic", "x",
+                                orientation=pkg.GAME_ORIENTATION)
+            with mock.patch.multiple(pkg, CARGO_TOML=crate / "Cargo.toml", STRINGS_XML=crate / "s.xml",
+                                     RES_DIR=crate / "res"):
+                with pkg.BuildFiles(crate / "assets", crate) as build:
+                    pkg.write_identity(build, pkg.blank_identity())
+                    self.assertEqual((crate / "Cargo.toml").read_bytes(), committed)
+                    self.assertEqual(build.originals, {})
+                    pkg.write_identity(build, game)
+                    text = (crate / "Cargo.toml").read_text()
+                    self.assertIn('orientation = "sensorLandscape"', text)
+                    self.assertNotIn('"fullSensor"', text)
+                self.assertEqual((crate / "Cargo.toml").read_bytes(), committed)
+
+    def test_the_orientation_is_read_back_from_the_manifest(self):
+        self.assertEqual(pkg.parse_orientation(XMLTREE.format(0xa)), "fullSensor")
+        self.assertEqual(pkg.parse_orientation(XMLTREE.format(0x6)), "sensorLandscape")
+        self.assertEqual(pkg.parse_orientation(XMLTREE.format(0x63)), "0x63")
+        self.assertIsNone(pkg.parse_orientation(XMLTREE.replace("screenOrientation", "other").format(1)))
+
+    def test_the_smoke_check_names_an_orientation_that_is_not_the_apps(self):
+        engine = pkg.blank_identity()
+        game = pkg.Identity("T", "x", "a.b", "generic", "x", orientation=pkg.GAME_ORIENTATION)
+        self.assertEqual(pkg.check_orientation(XMLTREE.format(0xa), engine), [])
+        self.assertEqual(pkg.check_orientation(XMLTREE.format(0x6), game), [])
+        for text, identity, fragment in [
+            (XMLTREE.format(0x6), engine, "sensorLandscape"),
+            (XMLTREE.format(0xa), game, "fullSensor"),
+            (XMLTREE.replace("screenOrientation", "other").format(1), game, "no screen orientation"),
+        ]:
+            problems = pkg.check_orientation(text, identity)
+            self.assertTrue(any(fragment in problem for problem in problems), (fragment, problems))
+
+
+# `aapt dump xmltree <apk> AndroidManifest.xml`, cut down to the activity.
+XMLTREE = """\
+N: android=http://schemas.android.com/apk/res/android
+  E: manifest (line=2)
+    A: package="a.b.c" (Raw: "a.b.c")
+    E: application (line=3)
+      E: activity (line=4)
+        A: android:name(0x01010003)="com.easywolf.player.EasyWolfActivity" (Raw: "com.easywolf.player.EasyWolfActivity")
+        A: android:screenOrientation(0x0101001e)=(type 0x10)0x{:x}
+        A: android:exported(0x01010010)=(type 0x12)0xffffffff
+"""
 
 
 class IconChoiceTest(unittest.TestCase):
