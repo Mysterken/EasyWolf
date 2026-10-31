@@ -4,7 +4,9 @@
 //! answer is polled, not called back, so no native method is registered.
 //!
 //! A picked file opens as a real descriptor: the Java side hands out
-//! `ParcelFileDescriptor.detachFd()`, which is the caller's to close, and [`File`] closes it.
+//! `ParcelFileDescriptor.detachFd()`, which is the caller's to close, and [`File`] closes it. A
+//! document made by the save-to dialog (`createZip`, `takeCreated`) opens for writing the same
+//! way (`openOutputDocument`).
 
 use std::fs::File;
 use std::io;
@@ -70,6 +72,20 @@ impl JniPicker {
         Ok(Some(text))
     }
 
+    /// The answer the activity's method `method` (`takePicked`, `takeCreated`) holds, once.
+    fn take_answer(&self, method: &str) -> Option<Picked> {
+        let line = self
+            .call(|env, activity| {
+                let answer = env
+                    .call_method(activity, method, "()Ljava/lang/String;", &[])?
+                    .l()?;
+                Self::string_result(env, answer)
+            })
+            .map_err(|error| log::error!("the picker's answer was not read: {error}"))
+            .ok()??;
+        Picked::parse(&line)
+    }
+
     /// A descriptor the Java side detached, as a file; the error when it gave -1.
     #[allow(unsafe_code)] // `from_raw_fd` is the only way to own a descriptor handed over by Java.
     fn file_from(descriptor: Result<i32, String>) -> io::Result<File> {
@@ -111,16 +127,47 @@ impl Picker for JniPicker {
     }
 
     fn take_picked(&self) -> Option<Picked> {
-        let line = self
-            .call(|env, activity| {
-                let answer = env
-                    .call_method(activity, "takePicked", "()Ljava/lang/String;", &[])?
-                    .l()?;
-                Self::string_result(env, answer)
-            })
-            .map_err(|error| log::error!("the picker's answer was not read: {error}"))
-            .ok()??;
-        Picked::parse(&line)
+        self.take_answer("takePicked")
+    }
+
+    fn create_zip(&self, suggested_name: &str) {
+        if let Err(error) = self.call(|env, activity| {
+            let name = env.new_string(suggested_name)?;
+            env.call_method(
+                activity,
+                "createZip",
+                "(Ljava/lang/String;)V",
+                &[JValue::Object(&name)],
+            )?;
+            Ok(())
+        }) {
+            log::error!("the save-to dialog did not start: {error}");
+        }
+    }
+
+    fn take_created(&self) -> Option<Picked> {
+        self.take_answer("takeCreated")
+    }
+
+    fn open_output_document(&self, uri: &str) -> io::Result<File> {
+        Self::file_from(self.call(|env, activity| {
+            let uri = env.new_string(uri)?;
+            env.call_method(
+                activity,
+                "openOutputDocument",
+                "(Ljava/lang/String;)I",
+                &[JValue::Object(&uri)],
+            )?
+            .i()
+        }))
+    }
+
+    fn utc_offset_seconds(&self, unix: i64) -> i32 {
+        self.call(|env, activity| {
+            env.call_method(activity, "utcOffsetSeconds", "(J)I", &[JValue::Long(unix)])?
+                .i()
+        })
+        .unwrap_or(0)
     }
 
     fn open_source<'a>(&'a self, picked: &Picked) -> Result<Box<dyn GameSource + 'a>, String> {

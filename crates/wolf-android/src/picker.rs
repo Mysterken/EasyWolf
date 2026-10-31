@@ -130,6 +130,33 @@ pub trait Picker: Send + Sync {
     /// What the player chose, once; `None` while nothing new came.
     fn take_picked(&self) -> Option<Picked>;
 
+    /// Opens the system's save-to dialog for a new `.zip` document, `suggested_name` to begin
+    /// with. The answer comes through [`Picker::take_created`]. The default does nothing: a
+    /// picker that cannot write documents never answers.
+    fn create_zip(&self, _suggested_name: &str) {}
+
+    /// The document the save-to dialog made, once: [`PickedKind::File`] with its `uri` and name,
+    /// [`PickedKind::Cancelled`] when the player backed out (nothing was made), or
+    /// [`PickedKind::Error`]; `None` while nothing new came.
+    fn take_created(&self) -> Option<Picked> {
+        None
+    }
+
+    /// The document `uri` made by the save-to dialog, opened for writing and emptied.
+    ///
+    /// # Errors
+    ///
+    /// The document cannot be opened for writing.
+    fn open_output_document(&self, _uri: &str) -> io::Result<File> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    /// How far the device's time zone is from UTC at `unix` seconds, in seconds east; 0 where
+    /// the platform cannot say.
+    fn utc_offset_seconds(&self, _unix: i64) -> i32 {
+        0
+    }
+
     /// The files of what `picked` names, to copy. Nothing is read yet.
     ///
     /// # Errors
@@ -254,6 +281,8 @@ pub(crate) mod fake {
         pub answer: Mutex<Option<Picked>>,
         /// What the player has been shown: `folder` or `file`, in order.
         pub shown: Mutex<Vec<&'static str>>,
+        /// The suggested names the save-to dialog was shown with.
+        pub created_names: Mutex<Vec<String>>,
         /// The picked answer, once picked.
         pub pending: Mutex<Option<Picked>>,
         /// The game's files.
@@ -266,6 +295,16 @@ pub(crate) mod fake {
         pub document: Option<TempFile>,
         /// How many times a document was opened.
         pub opened: std::sync::atomic::AtomicUsize,
+        /// What the next [`Picker::create_zip`] is answered with.
+        pub create_answer: Mutex<Option<Picked>>,
+        /// The answer of the save-to dialog, once shown.
+        pub created: Mutex<Option<Picked>>,
+        /// The file the created document is: where [`Picker::open_output_document`] writes.
+        pub output: Mutex<Option<PathBuf>>,
+        /// Opening the created document fails.
+        pub output_fails: std::sync::atomic::AtomicBool,
+        /// The time zone: seconds east of UTC.
+        pub utc_offset: i32,
     }
 
     /// A file in the temp folder, deleted on drop.
@@ -346,6 +385,36 @@ pub(crate) mod fake {
 
         fn take_picked(&self) -> Option<Picked> {
             self.pending.lock().unwrap().take()
+        }
+
+        fn create_zip(&self, suggested_name: &str) {
+            self.created_names
+                .lock()
+                .unwrap()
+                .push(suggested_name.to_owned());
+            self.shown.lock().unwrap().push("create");
+            *self.created.lock().unwrap() = self.create_answer.lock().unwrap().take();
+        }
+
+        fn take_created(&self) -> Option<Picked> {
+            self.created.lock().unwrap().take()
+        }
+
+        fn open_output_document(&self, _: &str) -> io::Result<File> {
+            if self.output_fails.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(io::Error::other("the document would not open"));
+            }
+            let path = self
+                .output
+                .lock()
+                .unwrap()
+                .clone()
+                .ok_or(io::ErrorKind::NotFound)?;
+            File::create(path)
+        }
+
+        fn utc_offset_seconds(&self, _: i64) -> i32 {
+            self.utc_offset
         }
 
         fn open_source<'a>(&'a self, picked: &Picked) -> Result<Box<dyn GameSource + 'a>, String> {
