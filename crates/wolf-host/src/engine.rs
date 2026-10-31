@@ -54,6 +54,7 @@ use crate::probe::{
     Explored, Explorer, ProbeBudget, ProbeFailure, ProbeLog, ProbeReplay, ProbeResult,
     probe_tap_path, waits_for_basic_keys,
 };
+use crate::target::target_for;
 use crate::text_entry::{EntryKey, TextEntry};
 use crate::touch_map::{DragMode, ScreenSignature, TouchMap};
 
@@ -381,12 +382,12 @@ pub struct EngineHost {
     pub panorama_texture: Option<Texture>,
     /// The panorama's auto-scroll so far, in pixels.
     pub panorama_accum: (f32, f32),
-    /// The frame at the game's logical resolution.
     /// The fog layer (system variables 61 to 65): its scroll state and its
     /// image, drawn over the whole map scene. Not part of a save: the
     /// variables are, and the fog loads again from variable 61.
     pub fog: FogLayer,
     pub fog_texture: Option<Texture>,
+    /// The frame at the game's logical resolution.
     pub framebuffer: FrameBuffer,
     /// Input applied on the next [`EngineHost::step`].
     pub input: InputSnapshot,
@@ -673,9 +674,9 @@ impl EngineHost {
             panorama_spec: None,
             panorama_texture: None,
             panorama_accum: (0.0, 0.0),
-            framebuffer: FrameBuffer::new(loaded.resolution_width, loaded.resolution_height),
             fog: FogLayer::new(),
             fog_texture: None,
+            framebuffer: FrameBuffer::new(loaded.resolution_width, loaded.resolution_height),
             input: InputSnapshot::default(),
             tile_size: loaded.tile_size,
             clear_color: Color::BLACK,
@@ -697,7 +698,9 @@ impl EngineHost {
             continue_icon: ContinueIconState::default(),
             choice_center: loaded.system_info.choice_center(),
             legacy_choice_window: loaded.system_info.legacy_choice_window,
-            picture_order: if loaded.system_info.legacy_windows {
+            picture_order: if loaded.system_info.legacy_windows
+                || target_for(&loaded.title).negative_pictures_in_scene
+            {
                 PictureOrder::Legacy
             } else {
                 PictureOrder::AfterScene
@@ -878,10 +881,10 @@ impl EngineHost {
             self.panorama_accum.0 += spec.speed_x as f32 / PANORAMA_SPEED_UNITS;
             self.panorama_accum.1 += spec.speed_y as f32 / PANORAMA_SPEED_UNITS;
         }
+        self.update_fog();
         // The input box takes the keys while it is open.
         let mut input = if self.text_entry.is_some() {
             InputSnapshot::default()
-        self.update_fog();
         } else {
             self.input
         };
@@ -3067,9 +3070,6 @@ impl EngineHost {
         self.panorama_spec = Some(spec);
     }
 
-    /// Switches to map `map_id`'s music unless it is already playing; a
-    /// map that names no music keeps the current track.
-    fn change_bgm(&mut self, map_id: u32) {
     /// Loads the fog variable 61 names when it changed, then scrolls it a
     /// tick.
     fn update_fog(&mut self) {
@@ -3136,6 +3136,9 @@ impl EngineHost {
         )
     }
 
+    /// Switches to map `map_id`'s music unless it is already playing; a
+    /// map that names no music keeps the current track.
+    fn change_bgm(&mut self, map_id: u32) {
         let Some(bgm) = self.events.world.start_map_bgm(map_id) else {
             return;
         };
@@ -3380,10 +3383,10 @@ impl EngineHost {
                 );
             }
         }
+        let (fog_blend, fog_alpha_value) = self.fog_blend();
         let scene = Scene {
             tilemap: TileMapView {
                 map: &self.map,
-        let (fog_blend, fog_alpha_value) = self.fog_blend();
                 tileset: &self.tileset,
                 texture: &self.base_texture,
                 autotile_textures: &self.autotile_textures,
@@ -3400,9 +3403,6 @@ impl EngineHost {
                     accum: self.panorama_accum,
                     scroll_flag: spec.scroll_flag,
                 }),
-        };
-        // The screen shake moves the map and its characters.
-        let tile_size = i32::try_from(self.tile_size).unwrap_or(i32::MAX);
             fog: self
                 .fog_texture
                 .as_ref()
@@ -3413,6 +3413,9 @@ impl EngineHost {
                     blend: fog_blend,
                     alpha: fog_alpha_value,
                 }),
+        };
+        // The screen shake moves the map and its characters.
+        let tile_size = i32::try_from(self.tile_size).unwrap_or(i32::MAX);
         let shake = self.events.world.screen_shake.offset(tile_size);
         self.fonts
             .borrow_mut()
@@ -3719,9 +3722,6 @@ mod tests {
         assert_eq!(host.framebuffer.get_pixel(0, 0), Some(Color::RED));
     }
 
-    #[test]
-    fn synthetic_games_run_without_files() {
-        let mut host = EngineHost::new(AssetLoader::load_from(None));
     /// A `width` x `height` PNG whose top-left pixel is opaque white and
     /// the rest transparent.
     fn fog_png(width: u32, height: u32) -> Vec<u8> {
@@ -3897,6 +3897,9 @@ mod tests {
         assert_ne!(host.framebuffer.get_pixel(2, 236), Some(Color::WHITE));
     }
 
+    #[test]
+    fn synthetic_games_run_without_files() {
+        let mut host = EngineHost::new(AssetLoader::load_from(None));
         assert_eq!((host.player.tile_x, host.player.tile_y), (10, 7));
         host.input.right = true;
         for _ in 0..wolf_core::DEFAULT_WALK_TICKS {
@@ -5992,6 +5995,13 @@ mod tests {
         assert_eq!(
             EngineHost::new(loaded.clone()).picture_order,
             PictureOrder::AfterScene
+        );
+        let mut mad_father = loaded.clone();
+        mad_father.title = "a v2.x Wolf game".to_owned();
+        assert!(!mad_father.system_info.legacy_windows);
+        assert_eq!(
+            EngineHost::new(mad_father).picture_order,
+            PictureOrder::Legacy
         );
         loaded.system_info = loaded.system_info.with_legacy_windows(true);
         assert_eq!(EngineHost::new(loaded).picture_order, PictureOrder::Legacy);

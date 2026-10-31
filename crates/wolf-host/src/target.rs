@@ -16,21 +16,41 @@ pub struct Target {
     /// windows). Else the screen branch, with every picture over
     /// the scene.
     pub legacy_windows: bool,
+    /// The executable draws the pictures with a negative ID inside the
+    /// map scene, before the characters and the fog, and the others over
+    /// the scene (a v2.x Wolf game's map scene coordinator calls its picture
+    /// buckets -2 and -1 between the panorama and the last tile layer, and
+    /// the fog after them: the title's dust shows over picture -1 in the
+    /// native golden). The window branch is not implied: a v2.x Wolf game's stays
+    /// the screen branch.
+    pub negative_pictures_in_scene: bool,
 }
 
 /// The screen branch: the Sample Game, its v3 build, the v2 game and v2.24
 /// (measured or not, nothing shows them in the legacy one).
 const SCREEN: Target = Target {
     legacy_windows: false,
+    negative_pictures_in_scene: false,
 };
 
-/// The games measured to run the legacy branch, by `Game.dat` title.
-const TARGETS: [(&str, Target); 1] = [(
-    "迷宮郷まよろば",
-    Target {
-        legacy_windows: true,
-    },
-)];
+/// The games measured to run the legacy branch, or to draw their negative
+/// pictures inside the scene, by `Game.dat` title.
+const TARGETS: [(&str, Target); 2] = [
+    (
+        "迷宮郷まよろば",
+        Target {
+            legacy_windows: true,
+            negative_pictures_in_scene: true,
+        },
+    ),
+    (
+        "a v2.x Wolf game",
+        Target {
+            legacy_windows: false,
+            negative_pictures_in_scene: true,
+        },
+    ),
+];
 
 /// The target of the game titled `title`.
 pub fn target_for(title: &str) -> Target {
@@ -50,6 +70,13 @@ mod tests {
     }
 
     #[test]
+    fn mad_father_draws_negative_pictures_in_the_scene_on_the_screen_branch() {
+        let target = target_for("a v2.x Wolf game");
+        assert!(target.negative_pictures_in_scene);
+        assert!(!target.legacy_windows);
+    }
+
+    #[test]
     fn the_other_games_run_the_screen_branch() {
         for title in [
             "Wolfarl's Sample Game",
@@ -59,6 +86,7 @@ mod tests {
             "",
         ] {
             assert!(!target_for(title).legacy_windows, "{title}");
+            assert!(!target_for(title).negative_pictures_in_scene, "{title}");
         }
     }
 }
