@@ -127,6 +127,15 @@ pub fn soundfonts_dir(
     library_root(external_files, internal_files).map(|dir| dir.join("Soundfonts"))
 }
 
+/// The folder the patches of the library's games are kept in: `Patches` beside `Games`, in
+/// [`library_root`]. A patch lives at `Patches/<game slug>/<patch id>/`.
+pub fn patches_dir(
+    external_files: Option<&Path>,
+    internal_files: Option<&Path>,
+) -> Option<PathBuf> {
+    library_root(external_files, internal_files).map(|dir| dir.join("Patches"))
+}
+
 /// What the app starts with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Boot {
@@ -452,6 +461,27 @@ mod tests {
             vec![b"a".to_vec(), b"b".to_vec(), b"c".to_vec()]
         );
         assert!(font_files_in(&temp.0.join("missing")).is_empty());
+    }
+
+    #[test]
+    fn patches_are_kept_beside_the_games_in_the_library_root() {
+        let (external, internal) = (Path::new("/ext/files"), Path::new("/int/files"));
+        assert_eq!(
+            patches_dir(Some(external), Some(internal)),
+            Some(PathBuf::from("/ext/files/Patches"))
+        );
+        assert_eq!(
+            patches_dir(None, Some(internal)),
+            Some(PathBuf::from("/int/files/Patches"))
+        );
+        assert_eq!(patches_dir(None, None), None);
+        // Beside `Games`, not inside it, where it would be scanned as a game.
+        assert_eq!(
+            library_dirs(Some(external), None)[0].parent(),
+            patches_dir(Some(external), None)
+                .as_deref()
+                .and_then(Path::parent)
+        );
     }
 
     #[test]

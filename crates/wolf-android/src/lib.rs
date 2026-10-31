@@ -84,7 +84,8 @@ mod entry {
     use crate::app::MobileApp;
     use crate::files::{
         ApkFiles, Boot, archive_key_file, decide_boot, find_sideloaded_data, font_files_in,
-        hide_from_media_scanner, library_dirs, read_archive_key, settings_file, soundfonts_dir,
+        hide_from_media_scanner, library_dirs, patches_dir, read_archive_key, settings_file,
+        soundfonts_dir,
     };
     use crate::jni_picker::JniPicker;
     use crate::library::{DiskLibrary, scan_dirs, start_session};
@@ -165,6 +166,8 @@ mod entry {
                 with_audio: true,
                 registry: registry.clone(),
                 soundfonts: soundfonts.clone(),
+                patches: patches_dir(external.as_deref(), internal.as_deref())
+                    .map(wolf_host::PatchStore::new),
             }))
         };
         let boot = decide_boot(bundled.is_some(), legacy.clone(), installed);
