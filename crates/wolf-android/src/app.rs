@@ -454,6 +454,13 @@ impl MobileApp {
                 }
                 LauncherEvent::RemovePatch(at) => self.change_patch(at, PatchChange::Remove),
                 LauncherEvent::ResetPatches => self.reset_patches(),
+                LauncherEvent::OpenSaves(_)
+                | LauncherEvent::ExportSaves
+                | LauncherEvent::ImportSavesFolder
+                | LauncherEvent::ImportSavesFile
+                | LauncherEvent::ConfirmSavesImport
+                | LauncherEvent::DeclineSavesImport
+                | LauncherEvent::UndoSaves => {}
             }
         }
     }
