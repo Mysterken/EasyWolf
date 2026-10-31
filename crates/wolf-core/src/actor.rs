@@ -700,6 +700,19 @@ impl EventActor {
         self.shifted_point(at)
     }
 
+    /// Where the event is drawn, in pixels for tiles of `tile_size` pixels:
+    /// the body's interpolated position ([`Player::render_position`]) less
+    /// the half-tile shift, which Game.exe applies to the drawing as it does
+    /// to [`Self::position`].
+    pub fn render_position(&self, tile_size: f32) -> (f32, f32) {
+        let (x, y) = self.body.render_position(tile_size);
+        let unit = tile_size / contact::UNITS_PER_TILE as f32;
+        (
+            x - self.shift.0 as f32 * unit,
+            y - self.shift.1 as f32 * unit,
+        )
+    }
+
     /// Tile `(x, y)` in half tiles, less the event's half-tile shift.
     pub fn shifted(&self, x: i32, y: i32) -> HalfPoint {
         self.shifted_point(HalfPoint::of_tile(x, y))
