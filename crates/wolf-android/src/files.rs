@@ -52,6 +52,55 @@ pub fn library_dirs(external_files: Option<&Path>, internal_files: Option<&Path>
         .collect()
 }
 
+/// The name of the marker file that tells the system's media scanner to skip a folder and
+/// everything below it.
+pub const NOMEDIA_NAME: &str = ".nomedia";
+
+/// What [`ensure_nomedia_file`] found or did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoMedia {
+    /// The marker was missing and is written now.
+    Created,
+    /// The marker was already there and is left as it is.
+    Present,
+}
+
+/// Makes sure the folder `root` holds an empty [`NOMEDIA_NAME`] file, so that the media scanner
+/// skips `root` and the folders below it (`Games`, `Soundfonts`): the images and sounds of an
+/// added game would otherwise fill the gallery. A file already there is not touched.
+///
+/// # Errors
+///
+/// The marker cannot be written: `root` is missing or read-only.
+pub fn ensure_nomedia_file(root: &Path) -> std::io::Result<NoMedia> {
+    // `create_new` makes the check and the creation one step, so that nothing is overwritten.
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(root.join(NOMEDIA_NAME))
+    {
+        Ok(_) => Ok(NoMedia::Created),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(NoMedia::Present),
+        Err(e) => Err(e),
+    }
+}
+
+/// [`ensure_nomedia_file`] for the app's files root, for the places that must not fail on it: a
+/// failure is logged at error level (the phone's logcat shows only errors) and the app goes on.
+/// `None`, the system giving no external folder, does nothing: the app's internal storage is not
+/// scanned.
+pub fn hide_from_media_scanner(root: Option<&Path>) {
+    let Some(root) = root else { return };
+    match ensure_nomedia_file(root) {
+        Ok(NoMedia::Created) => log::info!("wrote {}", root.join(NOMEDIA_NAME).display()),
+        Ok(NoMedia::Present) => {}
+        Err(e) => log::error!(
+            "cannot write {} (the media scanner may list the games' files): {e}",
+            root.join(NOMEDIA_NAME).display()
+        ),
+    }
+}
+
 /// The file the player's settings are kept in, in the app's internal files folder.
 pub const SETTINGS_NAME: &str = "settings.txt";
 
@@ -418,6 +467,54 @@ mod tests {
                 .iter()
                 .all(|dir| !dir.starts_with("/sdcard") && !dir.starts_with("/storage"))
         );
+    }
+
+    #[test]
+    fn the_nomedia_file_is_created_when_missing() {
+        let temp = TempDir::new();
+        assert_eq!(ensure_nomedia_file(&temp.0).unwrap(), NoMedia::Created);
+        let marker = temp.0.join(".nomedia");
+        assert!(marker.is_file());
+        assert_eq!(std::fs::metadata(&marker).unwrap().len(), 0);
+        // It sits in the root, so it covers `Games` and `Soundfonts` below it.
+        assert_eq!(ensure_nomedia_file(&temp.0).unwrap(), NoMedia::Present);
+    }
+
+    #[test]
+    fn the_nomedia_file_is_left_alone_when_present() {
+        let temp = TempDir::new();
+        std::fs::write(temp.0.join(".nomedia"), b"kept").unwrap();
+        assert_eq!(ensure_nomedia_file(&temp.0).unwrap(), NoMedia::Present);
+        assert_eq!(std::fs::read(temp.0.join(".nomedia")).unwrap(), b"kept");
+        hide_from_media_scanner(Some(&temp.0));
+        assert_eq!(std::fs::read(temp.0.join(".nomedia")).unwrap(), b"kept");
+    }
+
+    #[test]
+    fn a_missing_root_is_an_error_not_a_panic() {
+        let temp = TempDir::new();
+        let missing = temp.0.join("gone");
+        assert!(ensure_nomedia_file(&missing).is_err());
+        hide_from_media_scanner(Some(&missing));
+        hide_from_media_scanner(None);
+        assert!(!missing.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_read_only_root_does_not_panic() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = TempDir::new();
+        std::fs::set_permissions(&temp.0, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let result = ensure_nomedia_file(&temp.0);
+        hide_from_media_scanner(Some(&temp.0));
+        // A superuser writes anyway; anyone else gets the error and no file.
+        if temp.0.join(".nomedia").exists() {
+            assert!(result.is_ok());
+        } else {
+            assert!(result.is_err());
+        }
+        std::fs::set_permissions(&temp.0, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     #[test]
