@@ -15,6 +15,7 @@ use wolf_core::follower::FOLLOWER_COUNT;
 use wolf_core::interpreter::TRANSFER_TARGET_HERO;
 use wolf_core::map_edit::TileGrid;
 use wolf_core::picture::{Metrics, PictureMetrics, PictureSource};
+use wolf_core::play_time::{MonotonicClock, PlayTime};
 use wolf_core::system_info::{
     FontMode, SYSTEM_ALLOW_MOUSE_ON_WINDOWS, SYSTEM_BASE_FONT_SIZE, SYSTEM_CHOICE_MARGIN_X,
     SYSTEM_CHOICE_MARGIN_Y, SYSTEM_CHOICE_SEPARATION, SYSTEM_CHOICE_WINDOW_X,
@@ -341,6 +342,11 @@ pub struct EngineHost {
     pub autotile_frame: u32,
     /// Simulation ticks run by [`EngineHost::step`], wrapping on overflow.
     pub tick_count: u64,
+    /// System variables 28 to 31 (elapsed frames, play time, frame rate).
+    play_time: PlayTime,
+    /// The host's monotonic clock for the play time; without one only
+    /// variable 28 counts.
+    clock: Option<Rc<dyn MonotonicClock>>,
     /// The hero's sheet; `None` while the hero has no graphic.
     pub player_texture: Option<Texture>,
     /// The party leader's sprite file the player texture was loaded from
@@ -645,6 +651,8 @@ impl EngineHost {
             autotile_textures: loaded.autotile_textures,
             autotile_frame: 0,
             tick_count: 0,
+            play_time: PlayTime::new(),
+            clock: None,
             player_texture: loaded.player_texture,
             leader_sprite: String::new(),
             leader_waiting: false,
@@ -851,6 +859,8 @@ impl EngineHost {
         let replaying = self.probe_replay.is_some() && self.replay_ticks_per_step > 1;
         self.sync_text_variables();
         self.tick_count = self.tick_count.wrapping_add(1);
+        let now = self.clock.as_deref().map(MonotonicClock::now_ms);
+        self.play_time.tick(now, &mut self.events.world.variables);
         // Keeping the low 32 bits is harmless: the renderer wraps the frame
         // at each image's frame count.
         #[allow(clippy::cast_possible_truncation)]
@@ -1305,6 +1315,8 @@ impl EngineHost {
         let variables = &mut self.events.world.variables;
         info.apply(variables);
         info.apply_window_defaults(variables);
+        // Whether a new game starts the play time over is not confirmed; see `PlayTime`.
+        self.play_time.new_game(variables);
         self.frozen_frame = None;
         self.text_entry = None;
         self.mixer.request(
@@ -2989,8 +3001,20 @@ impl EngineHost {
         &self.missing_images
     }
 
+    /// Gives the play time (system variables 28 to 31) the host's monotonic clock and starts
+    /// counting from now. Without a clock, variables 29 to 31 stay as they are.
+    pub fn set_clock(&mut self, clock: Rc<dyn MonotonicClock>) {
+        self.play_time.start(clock.now_ms());
+        self.clock = Some(clock);
+    }
+
     /// Sets system variable 111 "Window Active?", which events cannot write.
+    ///
+    /// The play time (variables 28 to 31) does not count while the window is not active, the
+    /// app being paused or in the background: a deliberate deviation, see [`PlayTime`].
     pub fn set_window_active(&mut self, active: bool) {
+        let now = self.clock.as_deref().map(MonotonicClock::now_ms);
+        self.play_time.set_active(active, now);
         self.events
             .world
             .variables
@@ -6074,5 +6098,89 @@ mod tests {
         assert_eq!(host.resume_pending_transfer(), Ok(true));
         assert_eq!(host.events.map_id, 7);
         assert_eq!(host.player.facing, Direction::Down);
+    }
+
+    /// A clock the test moves by hand.
+    #[derive(Default)]
+    struct FakeClock(std::cell::Cell<u64>);
+
+    impl wolf_core::play_time::MonotonicClock for FakeClock {
+        fn now_ms(&self) -> u64 {
+            self.0.get()
+        }
+    }
+
+    fn host_with_clock() -> (EngineHost, Rc<FakeClock>) {
+        let clock = Rc::new(FakeClock::default());
+        let mut host = EngineHost::new(AssetLoader::load_from(None));
+        host.set_clock(clock.clone());
+        (host, clock)
+    }
+
+    fn system(host: &EngineHost, n: u32) -> i32 {
+        host.events.world.variables.system_var(n)
+    }
+
+    const FRAMES: u32 = 28;
+    const SECONDS: u32 = 29;
+    const MILLIS: u32 = 30;
+
+    #[test]
+    fn the_play_time_follows_the_clock_whatever_the_tick_count() {
+        let (mut host, clock) = host_with_clock();
+        for _ in 0..100 {
+            host.step();
+        }
+        assert_eq!((system(&host, FRAMES), system(&host, SECONDS)), (100, 0));
+        clock.0.set(1000);
+        host.step();
+        assert_eq!((system(&host, FRAMES), system(&host, SECONDS)), (101, 1));
+        assert_eq!(system(&host, MILLIS), 1000);
+        // Ten seconds in a single tick: a slow device does not slow the time.
+        clock.0.set(11_000);
+        host.step();
+        assert_eq!((system(&host, FRAMES), system(&host, SECONDS)), (102, 11));
+    }
+
+    #[test]
+    fn an_event_write_to_the_play_time_is_counted_on_from() {
+        let (mut host, clock) = host_with_clock();
+        clock.0.set(1000);
+        host.step();
+        let scope = wolf_core::variables::EventScope {
+            map_id: 0,
+            event_id: 0,
+        };
+        assert!(host.events.world.variables.set_int(scope, 9_000_029, 3600));
+        clock.0.set(3000);
+        host.step();
+        assert_eq!(system(&host, SECONDS), 3602);
+    }
+
+    #[test]
+    fn a_window_that_is_not_active_does_not_count() {
+        let (mut host, clock) = host_with_clock();
+        clock.0.set(2000);
+        host.step();
+        host.set_window_active(false);
+        clock.0.set(600_000);
+        host.step();
+        assert_eq!(system(&host, SECONDS), 2);
+        host.set_window_active(true);
+        clock.0.set(601_000);
+        host.step();
+        assert_eq!(system(&host, SECONDS), 3);
+    }
+
+    #[test]
+    fn returning_to_the_title_keeps_the_play_time() {
+        let (mut host, clock) = host_with_clock();
+        clock.0.set(5000);
+        host.step();
+        host.return_to_title();
+        assert_eq!(system(&host, SECONDS), 5);
+        clock.0.set(6000);
+        host.step();
+        assert_eq!(system(&host, SECONDS), 6);
     }
 }
