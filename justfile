@@ -168,6 +168,14 @@ web-stream PORT="8080" GAME=game:
 apk GAME=game OUT="dist/android" *EXTRA:
     python3 tools/package_apk.py --data {{quote(GAME)}} --out-dir {{OUT}} {{EXTRA}}
 
+# The engine app's full flavour: All files access on top of the default build's VIBRATE, named
+# "EASYWolf Full" with the id com.easywolf.engine.full, so that it installs beside the default
+# app. The APK is OUT/easywolf-full.apk. A packaged game is never full.
+[group('package')]
+[doc('Package the engine app with All files access (easywolf-full.apk)')]
+apk-full OUT="dist/android" *EXTRA:
+    python3 tools/package_apk.py --blank --full --out-dir {{OUT}} {{EXTRA}}
+
 # GAME: the game's Data folder (default: EASYWOLF_DATA_DIR); the release is named after the
 # folder above it.
 [group('package')]
