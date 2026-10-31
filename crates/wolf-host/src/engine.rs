@@ -877,6 +877,7 @@ impl EngineHost {
             None => {}
         }
         self.update_tap_to_walk(&input);
+        self.events.set_walk_key(self.tap_walk_step_key());
         self.events.world.choice_hit = self.choice_hit_layout();
         let world = MapCollision::new(&self.map, &self.tileset);
         let signal = self
@@ -1036,6 +1037,22 @@ impl EngineHost {
         self.tap_route = Some(route);
         self.tap_ring = Some(TapRing::at_tile(target_tile, tile_size));
         true
+    }
+
+    /// The direction key the parallel interpreters' key reads (command 123, basic keys) see as
+    /// held this tick: the direction of the hero's step while a tap walk
+    /// ([`Self::start_tap_to_walk`]) is under way and the hero is stepping, else none. A game
+    /// that waits for "any direction" on a map (a v2.x Wolf game's room-name label, Common Event 76)
+    /// is written for a player on the keys; a tap walk sends none, so without this its label
+    /// would never end.
+    ///
+    /// An `EASYWolf` host rule, not Game.exe behaviour. It feeds only that read
+    /// ([`EventRunner::set_walk_key`]): not the hero's own input (the walk would drive itself),
+    /// not [`Self::update_tap_to_walk`] (it would cancel the walk), not the confirm, cancel and
+    /// sub keys, the keyboard and pad devices or the mouse. A read still counts as a basic-key
+    /// read ([`EventWorld::basic_key_reads`]), as for a real key.
+    fn tap_walk_step_key(&self) -> Option<Direction> {
+        (self.tap_route.is_some() && self.player.is_moving).then_some(self.player.facing)
     }
 
     /// Stops a walk begun by [`Self::start_tap_to_walk`], and the interaction it was going to

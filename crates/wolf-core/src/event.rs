@@ -217,14 +217,14 @@ pub struct EventRunner {
     /// set by the hero's action-key and touch checks, cleared when the
     /// event starts as the main event.
     marks: Vec<bool>,
-    /// Buttons of the previous tick, so a held button is one press.
-    previous: InputSnapshot,
-    /// How long each key has been held, counted every tick.
-    held_frames: HeldFrames,
-    /// The direction keys that count, settled every tick.
-    directions: DirectionState,
-    /// The frames the 8-dir code has kept, for the key repeat.
-    repeat: DirectionRepeat,
+    /// The keys the hero and the windows read: the host's input as it is.
+    keys: KeyTracker,
+    /// The keys the parallel interpreters read: [`Self::keys`] plus
+    /// [`Self::walk_key`].
+    read_keys: KeyTracker,
+    /// A direction the host's tap walk makes the parallel interpreters' key reads (command 123,
+    /// basic keys) see as held, set by the host for each tick ([`Self::set_walk_key`]).
+    walk_key: Option<Direction>,
     /// Sound effects route commands played (46), oldest first.
     route_sounds: Vec<SoundEffect>,
     /// The current map's tiles for command 124, rebuilt when the
@@ -233,6 +233,46 @@ pub struct EventRunner {
     /// The pages of the map's events, kept for a save of the map; rebuilt
     /// with the actors.
     pages: MapEventPages,
+}
+
+/// What the runner remembers of a stream of key input from one tick to the next: the buttons of
+/// the tick before, how long each key has been held, the direction keys that count, and the
+/// frames the 8-dir code has kept (for the key repeat).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct KeyTracker {
+    /// Buttons of the previous tick, so a held button is one press.
+    previous: InputSnapshot,
+    held_frames: HeldFrames,
+    directions: DirectionState,
+    repeat: DirectionRepeat,
+}
+
+impl KeyTracker {
+    const NONE: Self = Self {
+        previous: InputSnapshot::NONE,
+        held_frames: HeldFrames::NONE,
+        directions: DirectionState::NONE,
+        repeat: DirectionRepeat::NONE,
+    };
+
+    /// Takes the tick's `input` in and gives what the interpreters read of it.
+    fn advance(&mut self, input: &InputSnapshot, repeat_settings: &RepeatSettings) -> ControlInput {
+        let previous_directions = self.directions.codes();
+        self.directions = self.directions.next(input, &self.previous);
+        let directions = self.directions.codes();
+        self.repeat = self.repeat.next(&directions, &previous_directions);
+        self.held_frames.update(input, &directions);
+        let control = ControlInput {
+            held_frames: self.held_frames,
+            directions,
+            previous_directions,
+            wait: WaitCodes::pressed(input, &self.previous, &directions, &previous_directions)
+                .repeated(&directions, self.repeat, &self.held_frames, repeat_settings),
+            ..ControlInput::between(input, &self.previous)
+        };
+        self.previous = *input;
+        control
+    }
 }
 
 impl Default for EventRunner {
@@ -253,10 +293,9 @@ impl Default for EventRunner {
             tile_size: DEFAULT_TILE_SIZE,
             map_loop: (false, false),
             marks: Vec::new(),
-            previous: InputSnapshot::default(),
-            held_frames: HeldFrames::NONE,
-            directions: DirectionState::NONE,
-            repeat: DirectionRepeat::NONE,
+            keys: KeyTracker::NONE,
+            read_keys: KeyTracker::NONE,
+            walk_key: None,
             route_sounds: Vec::new(),
             grid: Arc::default(),
             pages: MapEventPages::default(),
@@ -1012,24 +1051,14 @@ impl EventRunner {
         self.apply_step_units(player);
         self.world.map_info = self.map_info(player, events, collision);
         self.world.pictures.set_camera(self.world.variables.camera);
-        let previous_directions = self.directions.codes();
-        self.directions = self.directions.next(input, &self.previous);
-        let directions = self.directions.codes();
-        self.repeat = self.repeat.next(&directions, &previous_directions);
-        self.held_frames.update(input, &directions);
         let repeat = RepeatSettings::from_system(
             |n| self.world.variables.system_var(n),
             self.world.frame_step,
         );
-        let control = ControlInput {
-            held_frames: self.held_frames,
-            directions,
-            previous_directions,
-            wait: WaitCodes::pressed(input, &self.previous, &directions, &previous_directions)
-                .repeated(&directions, self.repeat, &self.held_frames, &repeat),
-            ..ControlInput::between(input, &self.previous)
-        };
-        self.previous = *input;
+        let control = self.keys.advance(input, &repeat);
+        // What the parallel interpreters read: the same keys, and the tap walk's step as held.
+        // The hero, the windows and the main event keep `control`.
+        let read_control = self.read_keys.advance(&self.with_walk_key(*input), &repeat);
         let active = i32::from(self.interpreter.is_running());
         let scope = trigger_scope(self.map_id);
         self.world
@@ -1038,7 +1067,7 @@ impl EventRunner {
         self.world.screen_shake.tick();
         self.world.map_zoom.tick();
         self.world.screen_scroll.tick();
-        let map_parallel = self.update_map_events(player, events, collision, control);
+        let map_parallel = self.update_map_events(player, events, collision, read_control);
         self.move_hero(player, events, collision);
         self.world.map_info = self.map_info(player, events, collision);
         self.world.routes_running = self.routes_running(events);
@@ -1061,7 +1090,8 @@ impl EventRunner {
         let common_parallel = if loaded {
             None
         } else {
-            self.parallel.tick(control, &mut self.world, self.map_id)
+            self.parallel
+                .tick(read_control, &mut self.world, self.map_id)
         };
         self.apply_erase_requests(events);
         self.apply_character_effects(events);
@@ -1110,6 +1140,32 @@ impl EventRunner {
         }
     }
 
+    /// Makes the parallel interpreters' key reads (command 123, basic keys, device 0: the
+    /// "held" reads and the pressed / released edges that follow them) see `direction` as held
+    /// from the next [`Self::tick`] on, `None` for no feed. An `EASYWolf` host rule, not Game.exe
+    /// behaviour: the host feeds the direction of the hero's step while a tap walk runs, so a map
+    /// event waiting for "any direction" ends as it does for a player on the keys.
+    ///
+    /// Only the map events' and the common events' parallel pages read it. The hero's own input,
+    /// the message and choice windows and the main event keep the host's input: the walk does not
+    /// drive itself, and the main event cannot run during a tap walk (one starting ends it).
+    /// Everything but the four direction keys is as the host's input.
+    pub fn set_walk_key(&mut self, direction: Option<Direction>) {
+        self.walk_key = direction;
+    }
+
+    /// `input` with the walk's direction key held, if there is one.
+    fn with_walk_key(&self, mut input: InputSnapshot) -> InputSnapshot {
+        match self.walk_key {
+            Some(Direction::Up) => input.up = true,
+            Some(Direction::Down) => input.down = true,
+            Some(Direction::Left) => input.left = true,
+            Some(Direction::Right) => input.right = true,
+            _ => {}
+        }
+        input
+    }
+
     /// Closes the main event's message if a command 105 asked for it:
     /// there is one message window, whichever event opened it.
     fn apply_close_message(&mut self) {
@@ -1131,10 +1187,9 @@ impl EventRunner {
         self.follower_actors = std::array::from_fn(|_| EventActor::hero());
         self.actors.clear();
         self.marks.clear();
-        self.previous = InputSnapshot::default();
-        self.held_frames = HeldFrames::NONE;
-        self.directions = DirectionState::NONE;
-        self.repeat = DirectionRepeat::NONE;
+        self.keys = KeyTracker::NONE;
+        self.read_keys = KeyTracker::NONE;
+        self.walk_key = None;
         self.route_sounds.clear();
         self.world.reset_game();
     }
