@@ -465,7 +465,10 @@ const V200_WORDS_RUN: &str = "+0x8ec … +0x914";
 const V200_VECTOR_RUN: &str = "+0x8cc vector";
 
 /// The system record of a `0x7D` stream, which is kept whole.
-const V200_SYSTEM_RUN: &str = "0x7D system record (+0x8a8 … +0xb04)";
+pub(crate) const V200_SYSTEM_RUN: &str = "0x7D system record (+0x8a8 … +0xb04)";
+/// Where the play time sits in that record: the `u32`, after the two bytes. Whole seconds, system variable 29 (the shown "H:MM" is the game's
+/// common event dividing it).
+pub(crate) const V200_PLAY_SECONDS_AT: usize = 2;
 /// What a `0x7D` picture holds after its text.
 const V200_PICTURE_RUN: &str = "0x7D picture, after the text";
 
@@ -534,10 +537,15 @@ pub struct SystemBlock {
 }
 
 impl SystemBlock {
-    /// The play time in seconds.
+    /// The play time in seconds (the `u32` in the `0x7D` record).
     pub fn play_seconds(&self) -> Option<i32> {
         self.parts.iter().find_map(|part| match part {
             SystemPart::PlayTime(seconds) => Some(*seconds),
+            SystemPart::Raw(raw) if raw.name == V200_SYSTEM_RUN => raw
+                .bytes
+                .get(V200_PLAY_SECONDS_AT..V200_PLAY_SECONDS_AT + 4)
+                .and_then(|b| <[u8; 4]>::try_from(b).ok())
+                .map(i32::from_le_bytes),
             _ => None,
         })
     }

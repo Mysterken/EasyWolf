@@ -1359,8 +1359,8 @@ pub struct NativeMapState {
 
 /// What the state stream of a Game.exe save says about the map, the hero and
 /// the party (stages C1 and C2 of the spec); every other field is skipped.
-/// The `0x7D` layout's system record is passed over, so its music is `""` at
-/// the default levels and its play time `None`.
+/// The `0x7D` layout's system record is kept whole, so its music is `""` at
+/// the default levels; its play time is the `u32` at byte 2 of the record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeState {
     pub layout: StateLayout,
@@ -3759,8 +3759,8 @@ mod state_tests {
             ]
         );
         assert!(state.tiles.is_some());
-        // The system record is passed over: no music and no play time.
-        assert_eq!((state.bgm.as_str(), state.play_seconds), ("", None));
+        // The system record is kept whole: no music, and the play time is its `u32` at byte 2.
+        assert_eq!((state.bgm.as_str(), state.play_seconds), ("", Some(81)));
         assert_eq!(
             native.native_stream().unwrap().layout,
             StateLayout::Version200
@@ -4094,10 +4094,13 @@ mod state_tests {
             data.screen_tone.map(|t| t.offsets()),
             Some([-127, -127, -51])
         );
-        // The variables come from the store, the play time included.
+        // The variables come from the store; the play time (system variable 29, 81 seconds) is
+        // the state stream's.
         let native = NativeSave::parse(&bytes).unwrap();
         let (variables, commons) = native.parse_variables().unwrap();
-        assert_eq!(data.variables, variables);
+        let mut restored = data.variables.clone();
+        assert_eq!(restored.system.remove(&SYSTEM_PLAY_TIME), Some(81));
+        assert_eq!(restored, variables);
         assert_eq!(data.common_selves, commons);
     }
 

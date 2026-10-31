@@ -502,7 +502,7 @@ fn an_engine_value_changed_changes_only_its_field() {
 /// load gives system variable 29 back.
 #[test]
 fn the_play_time_is_written_in_seconds_and_frames_and_loads_back() {
-    // The `0x7D` system record is not decoded, so it holds no play time to write.
+    // The `0x7D` record keeps seconds only, no frames: it has its own test below.
     let test_slots: Vec<Slot> = slots()
         .into_iter()
         .filter(|slot| slot.layout != StateLayout::Version200)
@@ -859,5 +859,93 @@ fn a_fresh_game_sizes_its_banks_by_the_capacities_it_declares() {
             &[18, 4, 5, 4, 1, 1, 1, 1, 1, 10]
         };
         assert_eq!(lengths, expected, "{magic:#x}");
+    }
+}
+
+/// The play time of a `0x7D` save (a v2.x Wolf game) is the `u32` at byte 2 of its system record, in
+/// whole seconds. A fresh game writes it from variable 29, touching no other byte of the record,
+/// and reading it back (command 221 on variable 29 of the slot, and a load) gives it again.
+#[test]
+fn a_v200_save_writes_and_reads_the_play_time_at_byte_2_of_its_system_record() {
+    // Each write starts from a fresh game: an empty save folder.
+    let write = |seconds: Option<i32>| {
+        let memory = MemorySaves::new();
+        let saves = Saves::new(Rc::new(memory.clone())).with_native_magic(Some(0x7D));
+        let mut data = fresh_game();
+        data.tileset.as_mut().unwrap().autotile_chips = vec![String::new(); 15];
+        if let Some(seconds) = seconds {
+            data.variables.system.insert(SYSTEM_PLAY_TIME, seconds);
+        }
+        assert_eq!(
+            saves.write_save(1, DEFAULT_SAVE_PATH, &data),
+            SaveWrite::NativeRebuilt
+        );
+        memory.file(SLOT).unwrap()
+    };
+    let record = |bytes: &[u8]| stream_of(bytes, WolfEncoding::ShiftJis).write();
+    let play_time_of = |bytes: &[u8]| {
+        NativeSave::parse(bytes)
+            .unwrap()
+            .get_int(9_000_000 + i32::try_from(SYSTEM_PLAY_TIME).unwrap())
+    };
+
+    // The fresh template keeps 0; a game that holds no variable 29 leaves it so.
+    let none = write(None);
+    assert_eq!(play_time_of(&none), Some(0));
+    let zero = write(Some(0));
+    assert_eq!(play_time_of(&zero), Some(0));
+    assert_eq!(record(&none), record(&zero));
+
+    // 2:29:17, the time the game showed (2:29) for the owner's SaveData01.
+    let played = write(Some(8957));
+    assert_eq!(play_time_of(&played), Some(8957));
+    let state = NativeSave::parse(&played).unwrap().native_state().unwrap();
+    assert_eq!(state.play_seconds, Some(8957));
+    assert_eq!(
+        state.play_frames, None,
+        "the 0x7D layout has no frame counter"
+    );
+    // Only the four bytes changed.
+    let (base, moved) = (record(&zero), record(&played));
+    assert_eq!(base.len(), moved.len());
+    let changed: Vec<usize> = (0..base.len()).filter(|&i| base[i] != moved[i]).collect();
+    // 8957 = 0x22FD differs from 0 in two bytes, side by side, the low two of the `u32`.
+    assert_eq!(changed.len(), 2, "{changed:?}");
+    assert_eq!(changed[1], changed[0] + 1, "{changed:?}");
+
+    // A load gives variable 29 back.
+    let memory = MemorySaves::new();
+    memory.write(SLOT, &played);
+    let saves = Saves::new(Rc::new(memory)).with_native_magic(Some(0x7D));
+    let loaded = saves.load(1, DEFAULT_SAVE_PATH).expect("the slot loads");
+    assert_eq!(loaded.variables.system.get(&SYSTEM_PLAY_TIME), Some(&8957));
+}
+
+/// The owner's saves of a v2.x Wolf game v2.08 with the time the game showed
+/// (`.targets/owner_saves/v200_known_times/README.txt`).
+#[test]
+fn the_known_v200_saves_read_the_play_time_the_game_showed() {
+    let dir = targets().join("owner_saves/v200_known_times");
+    if !dir.is_dir() {
+        eprintln!("skipped: {} not found", dir.display());
+        return;
+    }
+    for (file, seconds) in [
+        ("SaveData01.sav", 8957),
+        ("SaveData05.sav", 6982),
+        ("SaveData02.sav", 29),
+        ("AutoSave.sav", 29),
+        ("System.sav", 0),
+    ] {
+        let bytes = std::fs::read(dir.join(file)).unwrap();
+        let save = NativeSave::parse(&bytes).unwrap();
+        assert_eq!(save.get_int(9_000_029), Some(seconds), "{file}");
+        if file != "System.sav" {
+            assert_eq!(
+                save.native_state().unwrap().play_seconds,
+                Some(seconds),
+                "{file}"
+            );
+        }
     }
 }
