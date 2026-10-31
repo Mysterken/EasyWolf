@@ -79,6 +79,9 @@ pub const SYSTEM_EVENT_ACTIVE: i32 = 9_000_013;
 /// tiles. Sample Game-era footsteps (the v2 game CE 25)
 /// test it.
 const SYSTEM_HERO_MOVING: u32 = 35;
+/// The farthest half-tile position (per axis) command 130 may put a map
+/// event at; a safety bound, far beyond any map, not a Game.exe limit.
+const MAX_EVENT_TRANSFER_UNITS: i32 = i16::MAX as i32;
 
 /// Low nibble of a page condition operator: the condition is in use.
 const CONDITION_ENABLED_MASK: u8 = 0x0F;
@@ -396,6 +399,28 @@ impl EventRunner {
                 && let Some(actor) = self.actors.get_mut(index)
             {
                 actor.erase(request.frames);
+            }
+        }
+    }
+
+    /// Applies the moves command 130 asked for: the body of a map event of
+    /// the current map goes to the half-tile position at once, at rest
+    /// ([`EventActor::move_to`]); the event keeps its page's half-tile shift.
+    /// A request naming no event of the map, or a position outside
+    /// `0..=MAX_EVENT_TRANSFER_UNITS` on either axis, is dropped.
+    fn apply_event_transfers(&mut self, events: &[WolfMapEvent]) {
+        for request in std::mem::take(&mut self.world.event_transfers) {
+            let in_range = |value: i32| (0..=MAX_EVENT_TRANSFER_UNITS).contains(&value);
+            if !in_range(request.x) || !in_range(request.y) {
+                continue;
+            }
+            if let Some(index) = events.iter().position(|event| event.id == request.event_id)
+                && let Some(actor) = self.actors.get_mut(index)
+            {
+                actor.move_to(HalfPoint {
+                    x: request.x,
+                    y: request.y,
+                });
             }
         }
     }
@@ -940,6 +965,7 @@ impl EventRunner {
                 transfer.get_or_insert(signal);
             }
             self.apply_erase_requests(events);
+            self.apply_event_transfers(events);
             self.apply_character_effects(events);
         }
         transfer
@@ -1083,6 +1109,7 @@ impl EventRunner {
         let signal = self.run_main_event(main_control, player, events);
         self.update_message_showing();
         self.apply_erase_requests(events);
+        self.apply_event_transfers(events);
         self.apply_character_effects(events);
         self.apply_character_changes(player, events, collision);
         // A load stops the frame's other interpreters.
@@ -1094,6 +1121,7 @@ impl EventRunner {
                 .tick(read_control, &mut self.world, self.map_id)
         };
         self.apply_erase_requests(events);
+        self.apply_event_transfers(events);
         self.apply_character_effects(events);
         self.apply_character_changes(player, events, collision);
         self.apply_close_message();
@@ -1270,6 +1298,7 @@ impl EventRunner {
         events: &[WolfMapEvent],
     ) -> Option<Option<InterpreterSignal>> {
         self.apply_erase_requests(events);
+        self.apply_event_transfers(events);
         self.apply_character_effects(events);
         self.apply_start_requests(events);
         if let Some(id) = self.world.reserved_common_event.take() {
@@ -5686,6 +5715,114 @@ mod tests {
         let mut player = Player::new(4, 4);
         runner.tick(&mut player, &held(None, false), &events, &world);
         assert!(v(&runner, 1) > 0, "the autorun page ran");
+    }
+
+    /// A map with event 10 (half a tile up, at tile (6, 10)) and an autorun
+    /// event 11 that runs `transfer` once; returns the runner after one tick.
+    fn run_event_transfer(transfer: EventCommand) -> (EventRunner, Vec<WolfMapEvent>) {
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let mut chandelier = visible(test_event(10, 6, 10, 0, Vec::new()));
+        chandelier.pages[0].flags |= page_options::HALF_TILE_UP;
+        let events = vec![
+            chandelier,
+            visible(test_event(
+                11,
+                2,
+                2,
+                TRIGGER_AUTORUN,
+                vec![transfer, command(123, &[0])],
+            )),
+        ];
+        let mut runner = runner_with(&[]);
+        runner.reset_actors(&events);
+        let mut player = Player::new(4, 4);
+        runner.tick(&mut player, &held(None, false), &events, &world);
+        (runner, events)
+    }
+
+    #[test]
+    fn a_transfer_moves_the_map_event_in_half_tiles_and_keeps_its_page_shift() {
+        // a v2.x Wolf game's `130 [10, 13, 20, 0, 1]`: the chandelier read at
+        // (12, 19) is read and drawn at (13, 19), 16 pixels to the right.
+        let before = {
+            let mut chandelier = visible(test_event(10, 6, 10, 0, Vec::new()));
+            chandelier.pages[0].flags |= page_options::HALF_TILE_UP;
+            let mut runner = runner_with(&[]);
+            runner.reset_actors(&[chandelier]);
+            (
+                runner.actors[0].position(),
+                runner.actors[0].render_position(16.0),
+            )
+        };
+        assert_eq!(before.0, HalfPoint { x: 12, y: 19 });
+        let (runner, _) = run_event_transfer(command(130, &[10, 13, 20, 0, 1]));
+        let actor = &runner.actors[0];
+        assert_eq!(actor.position(), HalfPoint { x: 13, y: 19 });
+        let (x, y) = actor.render_position(16.0);
+        assert!((x - before.1.0 - 8.0).abs() < 1e-3, "{x} vs {}", before.1.0);
+        assert!((y - before.1.1).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_whole_tile_transfer_of_a_map_event_is_doubled() {
+        let (runner, _) = run_event_transfer(command(130, &[10, 7, 10, 0, 0]));
+        assert_eq!(runner.actors[0].position(), HalfPoint { x: 14, y: 19 });
+    }
+
+    #[test]
+    fn a_transfer_of_minus_two_moves_the_running_map_event() {
+        let (runner, _) = run_event_transfer(command(130, &[-2, 9, 8, 5, 1]));
+        assert_eq!(runner.actors[1].position(), HalfPoint { x: 9, y: 8 });
+        assert_eq!(
+            runner.actors[0].position(),
+            HalfPoint { x: 12, y: 19 },
+            "the other event stays"
+        );
+    }
+
+    #[test]
+    fn a_map_event_transfer_keeps_the_facing_and_the_animation() {
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let events = [
+            visible(test_event(10, 6, 10, 0, Vec::new())),
+            visible(test_event(
+                11,
+                2,
+                2,
+                TRIGGER_AUTORUN,
+                vec![command(130, &[10, 13, 20, 0, 1]), command(123, &[0])],
+            )),
+        ];
+        let mut runner = runner_with(&[]);
+        runner.reset_actors(&events);
+        runner.actors[0].body.facing = Direction::Left;
+        runner.actors[0].body.cycle_index = 3;
+        let mut player = Player::new(4, 4);
+        runner.tick(&mut player, &held(None, false), &events, &world);
+        assert_eq!(runner.actors[0].position(), HalfPoint { x: 13, y: 20 });
+        assert_eq!(runner.actors[0].body.facing, Direction::Left);
+        assert_eq!(runner.actors[0].body.cycle_index, 3);
+    }
+
+    #[test]
+    fn out_of_range_or_unknown_map_event_transfers_are_ignored() {
+        for transfer in [
+            command(130, &[10, -4, 8, 0, 1]),
+            command(130, &[10, 8, -4, 0, 1]),
+            command(130, &[10, 500_000, 8, 0, 1]),
+            command(130, &[10, 20_000, 20_000, 0, 0]),
+            command(130, &[99, 8, 8, 0, 1]),
+            command(130, &[-5, 8, 8, 0, 1]),
+        ] {
+            let (runner, _) = run_event_transfer(transfer);
+            assert_eq!(
+                runner.actors[0].position(),
+                HalfPoint { x: 12, y: 19 },
+                "stays"
+            );
+        }
     }
 
     #[test]

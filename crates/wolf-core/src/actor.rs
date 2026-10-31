@@ -678,6 +678,28 @@ impl EventActor {
         self.sprite = sprite;
     }
 
+    /// Puts the event's body at rest at `at`, in half tiles, as command 130
+    /// does; the page's half-tile shift stays, so [`Self::position`] reads
+    /// `at` less that shift. The facing and the walk animation are left as
+    /// they were (unlike [`Player::warp_to`], which restarts the cycle).
+    pub fn move_to(&mut self, at: HalfPoint) {
+        let body = &mut self.body;
+        let (tile_x, tile_y) = (
+            at.x.div_euclid(contact::UNITS_PER_TILE),
+            at.y.div_euclid(contact::UNITS_PER_TILE),
+        );
+        let half = (
+            at.x.rem_euclid(contact::UNITS_PER_TILE),
+            at.y.rem_euclid(contact::UNITS_PER_TILE),
+        );
+        (body.tile_x, body.tile_y) = (tile_x, tile_y);
+        (body.target_x, body.target_y) = (tile_x, tile_y);
+        body.half = half;
+        body.target_half = half;
+        body.is_moving = false;
+        body.step_progress = 0;
+    }
+
     /// The index of the page route command to run next.
     pub fn route_index(&self) -> usize {
         self.route_index
