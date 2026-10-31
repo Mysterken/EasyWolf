@@ -21,6 +21,7 @@ use crate::native_characters::{BuildNotes, CharacterBuild, LiveEvent};
 use crate::native_picture_templates::{SAMPLE_PICTURE, V3_PICTURE};
 use crate::native_stream::{
     CdbRow, CdbType, Character, EventTail, MapEvent, NativeStream, Picture, RawText, SystemPart,
+    V200_PLAY_SECONDS_AT, V200_SYSTEM_RUN,
 };
 use crate::picture::{PictureSource, RestoredPicture};
 use crate::save::{
@@ -314,8 +315,8 @@ impl NativeStream {
     }
 
     fn patch_system(&mut self, data: &SaveData, text: Text) {
-        // The engine's clock is system variable 29, in seconds; it keeps no frame
-        // counter. A game that holds no variable 29 leaves both words as the base has them.
+        // The engine's clock is system variable 29, in seconds (or the `u32` at byte 2
+        // of the `0x7D` record); it keeps no frame counter. A game that holds no variable 29 leaves both words as the base has them.
         let seconds = data.variables.system.get(&SYSTEM_PLAY_TIME).copied();
         let base_seconds = self.system.play_seconds();
         for part in &mut self.system.parts {
@@ -336,12 +337,22 @@ impl NativeStream {
                 }
                 SystemPart::Bgm(bgm) => text.keep(bgm, &data.bgm_file),
                 SystemPart::Raw(raw) => {
+                    // The `0x7D` record holds the seconds as a `u32` at byte 2 and no frame
+                    // counter; the other bytes stay as the base has them.
+                    if raw.name == V200_SYSTEM_RUN
+                        && let Some(seconds) = seconds
+                        && let Some(at) = raw
+                            .bytes
+                            .get_mut(V200_PLAY_SECONDS_AT..V200_PLAY_SECONDS_AT + 4)
+                    {
+                        at.copy_from_slice(&seconds.max(0).to_le_bytes());
+                    }
                     let Some(tone) = &data.screen_tone else {
                         continue;
                     };
                     // The tone sits at offset 62 of the v2.00 system record and
                     // in its own run in the v2.24 and v3 layouts.
-                    if raw.name.starts_with("0x7D system record") && raw.bytes.len() >= 94 {
+                    if raw.name == V200_SYSTEM_RUN && raw.bytes.len() >= 94 {
                         raw.bytes[62..94].copy_from_slice(&tone.to_raw());
                     } else if raw.name == "+0x914 +0x926 +0x928 +0x92a +0x930 +0x932"
                         && raw.bytes.len() >= 32
