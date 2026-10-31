@@ -9,6 +9,12 @@
 //! rows of a label and a value ([`SettingsRow`]). The rows are data the app hands over, each with
 //! the choices a tap on it offers in a dialog, so a new setting is a new row.
 //!
+//! A library that keeps patches ([`LauncherScene::set_patches_available`]) puts a Patches button on
+//! each game's card. It opens a third screen of the same style: the game's patches as rows (name,
+//! on or off, place in the order), an Add patch button, and a Reset to original row. A tap on a
+//! row opens a dialog to turn it on or off, move it or remove it; the rows are data the app hands
+//! over ([`PatchRow`]), the order is the order of the rows, the top one first.
+//!
 //! Text is the 8x8 bitmap font of `wolf_render::font`, which covers Latin and
 //! Japanese, so a game's own title shows as it is written.
 
@@ -27,6 +33,17 @@ use crate::hud::Canvas;
 pub const HEADING: &str = "EasyWolf Game Library";
 /// The header button that starts adding a game.
 pub const ADD_LABEL: &str = "Add game";
+/// The button of a game's card that opens its patches (only in a library that keeps patches).
+pub const PATCHES_LABEL: &str = "Patches";
+/// The header button of the patches screen that adds a patch.
+pub const ADD_PATCH_LABEL: &str = "Add patch";
+/// The row that turns every patch off.
+pub const RESET_LABEL: &str = "Reset to original";
+/// What the patches screen says when the game has none.
+pub const PATCHES_EMPTY_MESSAGE: &str = "This game has no patches. Tap Add patch and pick a patch folder or a .zip file. A patch lies over the game; the game's own files are never changed.";
+/// What removing a patch does.
+pub const REMOVE_PATCH_NOTE: &str =
+    "This deletes the patch's files from the app. The game itself is not changed.";
 /// The header button that opens the settings.
 pub const SETTINGS_LABEL: &str = "Settings";
 /// The settings screen's button back to the library.
@@ -183,6 +200,40 @@ impl LauncherLayout {
         )
     }
 
+    /// The Add patch button of the patches screen, at the right of its header.
+    pub fn add_patch_button(&self) -> Bounds {
+        let width = self.button_width(ADD_PATCH_LABEL);
+        let add = self.add_button();
+        (
+            self.width - self.margin - width,
+            add.1,
+            self.width - self.margin,
+            add.3,
+        )
+    }
+
+    /// The scale of the patches screen's heading, between the Back and the Add patch buttons.
+    pub fn patches_heading_scale(&self) -> i32 {
+        self.fit_scale(
+            PATCHES_LABEL,
+            self.add_patch_button().0 - self.back_button().2 - 2.0 * self.margin,
+        )
+    }
+
+    /// The Patches button on the card at `card`: at its right, as high as the header buttons and
+    /// centred.
+    pub fn patches_button(&self, card: Bounds) -> Bounds {
+        let height = self.card_height * 0.6;
+        let top = card.1 + (card.3 - card.1 - height) / 2.0;
+        let right = card.2 - self.card_height * 0.14;
+        (
+            right - self.button_width(PATCHES_LABEL),
+            top,
+            right,
+            top + height,
+        )
+    }
+
     /// The height of the area the list shows in.
     pub fn viewport_height(&self) -> f64 {
         (self.height - self.header_height).max(0.0)
@@ -260,6 +311,23 @@ pub enum LauncherEvent {
     ChooseSoundFont,
     /// Go back to the SoundFont the app carries.
     UseBuiltinSoundFont,
+    /// The Patches button of game `n` of the list was tapped: show its patches
+    /// ([`LauncherScene::show_patches`]).
+    OpenPatches(usize),
+    /// Open the picker on a patch folder.
+    AddPatchFolder,
+    /// Open it on a patch `.zip`.
+    AddPatchFile,
+    /// Turn patch `n` of the screen on or off.
+    TogglePatch(usize),
+    /// Move patch `n` of the screen one place up (it wins more).
+    MovePatchUp(usize),
+    /// Move patch `n` of the screen one place down.
+    MovePatchDown(usize),
+    /// Remove patch `n` of the screen (confirmed).
+    RemovePatch(usize),
+    /// Turn every patch of the game off.
+    ResetPatches,
 }
 
 /// The screen shown.
@@ -267,6 +335,7 @@ pub enum LauncherEvent {
 enum Screen {
     Library,
     Settings,
+    Patches,
 }
 
 /// One answer a setting's dialog offers, and what it asks of the app.
@@ -283,6 +352,13 @@ pub struct SettingsRow {
     pub label: &'static str,
     pub value: String,
     pub choices: Vec<RowChoice>,
+}
+
+/// A patch of the game shown on the patches screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PatchRow {
+    pub name: String,
+    pub enabled: bool,
 }
 
 /// The import the screen shows.
@@ -302,6 +378,12 @@ enum Overlay {
     ConfirmRemove(usize),
     /// The choices of settings row `n`.
     RowMenu(usize),
+    /// The choice of how to add a patch.
+    AddPatchMenu,
+    /// The choices for patch `n`.
+    PatchMenu(usize),
+    /// Patch `n` is to be removed, if the player confirms.
+    ConfirmRemovePatch(usize),
     Importing(ImportView),
 }
 
@@ -316,16 +398,29 @@ enum Choice {
     CancelImport,
     /// Choice `n` of the open settings row.
     Row(usize),
+    PickPatchFolder,
+    PickPatchFile,
+    PatchToggle,
+    PatchUp,
+    PatchDown,
+    /// Ask whether to remove the patch.
+    PatchAskRemove,
+    RemovePatch,
 }
 
 /// What is under a point.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Hit {
     Card(usize),
+    /// The Patches button of card `n`.
+    CardPatches(usize),
     Add,
     Settings,
     Back,
     Row(usize),
+    AddPatch,
+    Patch(usize),
+    Reset,
     Choice(Choice),
     /// A dialog is up and the point is on it, but on no button.
     Dialog,
@@ -355,8 +450,15 @@ pub struct LauncherScene {
     scroll: f64,
     screen: Screen,
     rows: Vec<SettingsRow>,
-    /// Where the list was scrolled to while the settings screen shows.
+    /// Where the list was scrolled to while the settings or patches screen shows.
     library_scroll: f64,
+    /// Whether the library keeps patches: each card has a Patches button.
+    patches_available: bool,
+    /// Per game, whether any of its patches is on (the card's marker).
+    patched: Vec<bool>,
+    /// The game whose patches the patches screen shows.
+    patches_game: usize,
+    patch_rows: Vec<PatchRow>,
     finger: Option<Finger>,
     /// A line shown at the bottom: why the last game did not start, or that one was added.
     message: Option<String>,
@@ -386,6 +488,10 @@ impl LauncherScene {
             screen: Screen::Library,
             rows: Vec::new(),
             library_scroll: 0.0,
+            patches_available: false,
+            patched: Vec::new(),
+            patches_game: 0,
+            patch_rows: Vec::new(),
             finger: None,
             message: None,
             notice: false,
@@ -410,13 +516,20 @@ impl LauncherScene {
         let limit = self.layout.max_scroll(self.games.len());
         match self.screen {
             Screen::Library => self.scroll = self.scroll.clamp(0.0, limit),
-            Screen::Settings => self.library_scroll = self.library_scroll.clamp(0.0, limit),
+            Screen::Settings | Screen::Patches => {
+                self.library_scroll = self.library_scroll.clamp(0.0, limit);
+            }
         }
         if let Overlay::ConfirmRemove(index) = self.overlay
             && index >= self.games.len()
         {
             self.overlay = Overlay::None;
         }
+        // The game whose patches show is gone: back to the list.
+        if self.screen == Screen::Patches && self.patches_game >= self.games.len() {
+            self.leave_to_library();
+        }
+        self.patched.resize(self.games.len(), false);
         self.dirty = true;
     }
 
@@ -429,7 +542,13 @@ impl LauncherScene {
         match self.screen {
             Screen::Library => self.games.len(),
             Screen::Settings => self.rows.len(),
+            Screen::Patches => self.patch_rows.len() + usize::from(self.reset_shown()),
         }
+    }
+
+    /// Whether the patches screen has the Reset to original row: while any patch is on.
+    fn reset_shown(&self) -> bool {
+        self.patch_rows.iter().any(|row| row.enabled)
     }
 
     /// Shows the settings screen with `rows`, in place of the library. The list starts at the top;
@@ -470,13 +589,77 @@ impl LauncherScene {
     }
 
     /// Back to the library, scrolled where it was.
-    fn leave_settings(&mut self) {
+    fn leave_to_library(&mut self) {
         self.screen = Screen::Library;
         self.finger = None;
         self.scroll = self
             .library_scroll
             .clamp(0.0, self.layout.max_scroll(self.games.len()));
         self.dirty = true;
+    }
+
+    /// Says whether the library keeps patches: when it does, each card has a Patches button. Off
+    /// for a library that keeps none, which then shows nothing about patches.
+    pub fn set_patches_available(&mut self, available: bool) {
+        self.patches_available = available;
+        self.dirty = true;
+    }
+
+    /// Whether the cards have a Patches button.
+    pub fn patches_available(&self) -> bool {
+        self.patches_available
+    }
+
+    /// Sets which games have a patch on (one flag per game of the list): their card is marked.
+    pub fn set_patched(&mut self, patched: Vec<bool>) {
+        self.patched = patched;
+        self.patched.resize(self.games.len(), false);
+        self.dirty = true;
+    }
+
+    /// Shows the patches of game `game` of the list, `rows` in the order they are laid (the top
+    /// one first), in place of the library. The list starts at the top; the library's scroll comes
+    /// back with it.
+    pub fn show_patches(&mut self, game: usize, rows: Vec<PatchRow>) {
+        if self.screen == Screen::Library {
+            self.library_scroll = self.scroll;
+            self.scroll = 0.0;
+        }
+        self.screen = Screen::Patches;
+        self.patches_game = game;
+        self.finger = None;
+        self.set_patch_rows(rows);
+    }
+
+    /// Replaces the patch rows, as one changed. A dialog of a row that is gone closes.
+    pub fn set_patch_rows(&mut self, rows: Vec<PatchRow>) {
+        self.patch_rows = rows;
+        if self.screen == Screen::Patches {
+            self.scroll = self
+                .scroll
+                .clamp(0.0, self.layout.max_scroll(self.item_count()));
+        }
+        if let Overlay::PatchMenu(index) | Overlay::ConfirmRemovePatch(index) = self.overlay
+            && index >= self.patch_rows.len()
+        {
+            self.overlay = Overlay::None;
+        }
+        self.dirty = true;
+    }
+
+    pub fn patch_rows(&self) -> &[PatchRow] {
+        &self.patch_rows
+    }
+
+    /// Whether the patches screen shows instead of the library.
+    pub fn is_patches_open(&self) -> bool {
+        self.screen == Screen::Patches
+    }
+
+    /// The game whose patches the screen shows, as an index of the list; `None` on the other
+    /// screens.
+    pub fn patches_game(&self) -> Option<usize> {
+        (self.screen == Screen::Patches).then_some(self.patches_game)
     }
 
     pub fn layout(&self) -> &LauncherLayout {
@@ -550,14 +733,19 @@ impl LauncherScene {
     }
 
     /// The Back key: closes the dialog that is up, or asks to cancel the import, or leaves the
-    /// settings screen. False when the screen shows only the library's list, so that Back leaves
-    /// the app.
+    /// settings or patches screen. False when the screen shows only the library's list, so that
+    /// Back leaves the app.
     pub fn back(&mut self) -> bool {
         match self.overlay {
-            Overlay::None if self.screen == Screen::Settings => self.leave_settings(),
+            Overlay::None if self.screen != Screen::Library => self.leave_to_library(),
             Overlay::None => return false,
             Overlay::Importing(_) => self.events.push_back(LauncherEvent::CancelImport),
-            Overlay::AddMenu | Overlay::ConfirmRemove(_) | Overlay::RowMenu(_) => {
+            Overlay::AddMenu
+            | Overlay::ConfirmRemove(_)
+            | Overlay::RowMenu(_)
+            | Overlay::AddPatchMenu
+            | Overlay::PatchMenu(_)
+            | Overlay::ConfirmRemovePatch(_) => {
                 self.overlay = Overlay::None;
             }
         }
@@ -577,7 +765,8 @@ impl LauncherScene {
             return;
         }
         let at = (finger.start, finger.start_scroll);
-        if let Some(index) = self.layout.card_at(at.0.0, at.0.1, at.1, self.games.len()) {
+        // A press that began on a card's Patches button is not a press on the card.
+        if let Hit::Card(index) = self.hit(at.0, at.1) {
             self.finger = None;
             self.overlay = Overlay::ConfirmRemove(index);
             self.dirty = true;
@@ -679,9 +868,30 @@ impl LauncherScene {
                 if inside(self.layout.settings_button()) {
                     return Hit::Settings;
                 }
-                self.layout
-                    .card_at(x, y, scroll, self.games.len())
-                    .map_or(Hit::Nothing, Hit::Card)
+                let Some(index) = self.layout.card_at(x, y, scroll, self.games.len()) else {
+                    return Hit::Nothing;
+                };
+                let button = self
+                    .layout
+                    .patches_button(self.layout.card_bounds(index, scroll));
+                if self.patches_available && inside(button) {
+                    Hit::CardPatches(index)
+                } else {
+                    Hit::Card(index)
+                }
+            }
+            Screen::Patches => {
+                if inside(self.layout.back_button()) {
+                    return Hit::Back;
+                }
+                if inside(self.layout.add_patch_button()) {
+                    return Hit::AddPatch;
+                }
+                match self.layout.card_at(x, y, scroll, self.item_count()) {
+                    Some(index) if index < self.patch_rows.len() => Hit::Patch(index),
+                    Some(_) => Hit::Reset,
+                    None => Hit::Nothing,
+                }
             }
             Screen::Settings => {
                 if inside(self.layout.back_button()) {
@@ -701,7 +911,11 @@ impl LauncherScene {
             Hit::Card(index) => return Some(index),
             Hit::Add => self.overlay = Overlay::AddMenu,
             Hit::Settings => self.events.push_back(LauncherEvent::OpenSettings),
-            Hit::Back => self.leave_settings(),
+            Hit::Back => self.leave_to_library(),
+            Hit::CardPatches(index) => self.events.push_back(LauncherEvent::OpenPatches(index)),
+            Hit::AddPatch => self.overlay = Overlay::AddPatchMenu,
+            Hit::Patch(index) => self.overlay = Overlay::PatchMenu(index),
+            Hit::Reset => self.events.push_back(LauncherEvent::ResetPatches),
             Hit::Row(index) => {
                 if self
                     .rows
@@ -725,6 +939,10 @@ impl LauncherScene {
             Overlay::ConfirmRemove(index) => Some(index),
             _ => None,
         };
+        let patch = match self.overlay {
+            Overlay::PatchMenu(index) | Overlay::ConfirmRemovePatch(index) => Some(index),
+            _ => None,
+        };
         let row_choice = |scene: &Self, at: usize| match scene.overlay {
             Overlay::RowMenu(row) => scene.rows.get(row)?.choices.get(at).map(|c| c.event),
             _ => None,
@@ -738,6 +956,35 @@ impl LauncherScene {
                 }
             }
             Choice::CancelImport => self.events.push_back(LauncherEvent::CancelImport),
+            Choice::PickPatchFolder => self.events.push_back(LauncherEvent::AddPatchFolder),
+            Choice::PickPatchFile => self.events.push_back(LauncherEvent::AddPatchFile),
+            Choice::PatchToggle => {
+                if let Some(index) = patch {
+                    self.events.push_back(LauncherEvent::TogglePatch(index));
+                }
+            }
+            Choice::PatchUp => {
+                if let Some(index) = patch {
+                    self.events.push_back(LauncherEvent::MovePatchUp(index));
+                }
+            }
+            Choice::PatchDown => {
+                if let Some(index) = patch {
+                    self.events.push_back(LauncherEvent::MovePatchDown(index));
+                }
+            }
+            Choice::PatchAskRemove => {
+                // The question replaces the menu.
+                if let Some(index) = patch {
+                    self.overlay = Overlay::ConfirmRemovePatch(index);
+                    return;
+                }
+            }
+            Choice::RemovePatch => {
+                if let Some(index) = patch {
+                    self.events.push_back(LauncherEvent::RemovePatch(index));
+                }
+            }
             Choice::Row(at) => {
                 if let Some(event) = row_choice(self, at) {
                     self.events.push_back(event);
@@ -753,46 +1000,88 @@ impl LauncherScene {
 
     /// The dialog on top of the list, laid out for the window.
     fn dialog(&self) -> Option<Dialog> {
-        let (title, body, fraction, buttons): (String, String, Option<f64>, Vec<_>) =
-            match &self.overlay {
-                Overlay::None => return None,
-                Overlay::AddMenu => (
-                    "Add a game".to_owned(),
-                    String::new(),
-                    None,
-                    vec![
-                        ("Game folder", Choice::PickFolder),
-                        ("Zip or Data.wolf file", Choice::PickFile),
-                        ("Cancel", Choice::CloseMenu),
-                    ],
+        let (title, body, fraction, buttons): (String, String, Option<f64>, Vec<_>) = match &self
+            .overlay
+        {
+            Overlay::None => return None,
+            Overlay::AddMenu => (
+                "Add a game".to_owned(),
+                String::new(),
+                None,
+                vec![
+                    ("Game folder", Choice::PickFolder),
+                    ("Zip or Data.wolf file", Choice::PickFile),
+                    ("Cancel", Choice::CloseMenu),
+                ],
+            ),
+            Overlay::ConfirmRemove(index) => (
+                format!(
+                    "Remove {}?",
+                    self.games.get(*index).map_or("the game", |g| &g.title)
                 ),
-                Overlay::ConfirmRemove(index) => (
-                    format!(
-                        "Remove {}?",
-                        self.games.get(*index).map_or("the game", |g| &g.title)
-                    ),
-                    REMOVE_NOTE.to_owned(),
-                    None,
-                    vec![("Remove", Choice::Remove), ("Cancel", Choice::Keep)],
-                ),
-                Overlay::RowMenu(index) => {
-                    let row = self.rows.get(*index)?;
-                    let mut buttons: Vec<(&'static str, Choice)> = row
-                        .choices
-                        .iter()
-                        .enumerate()
-                        .map(|(at, choice)| (choice.label, Choice::Row(at)))
-                        .collect();
-                    buttons.push(("Cancel", Choice::CloseMenu));
-                    (row.label.to_owned(), row.value.clone(), None, buttons)
+                REMOVE_NOTE.to_owned(),
+                None,
+                vec![("Remove", Choice::Remove), ("Cancel", Choice::Keep)],
+            ),
+            Overlay::RowMenu(index) => {
+                let row = self.rows.get(*index)?;
+                let mut buttons: Vec<(&'static str, Choice)> = row
+                    .choices
+                    .iter()
+                    .enumerate()
+                    .map(|(at, choice)| (choice.label, Choice::Row(at)))
+                    .collect();
+                buttons.push(("Cancel", Choice::CloseMenu));
+                (row.label.to_owned(), row.value.clone(), None, buttons)
+            }
+            Overlay::AddPatchMenu => (
+                "Add a patch".to_owned(),
+                "A patch lies over the game; the game's own files are never changed.".to_owned(),
+                None,
+                vec![
+                    ("Patch folder", Choice::PickPatchFolder),
+                    ("Zip file", Choice::PickPatchFile),
+                    ("Cancel", Choice::CloseMenu),
+                ],
+            ),
+            Overlay::PatchMenu(index) => {
+                let row = self.patch_rows.get(*index)?;
+                let count = self.patch_rows.len();
+                let mut buttons: Vec<(&'static str, Choice)> = vec![(
+                    if row.enabled { "Turn off" } else { "Turn on" },
+                    Choice::PatchToggle,
+                )];
+                if *index > 0 {
+                    buttons.push(("Move up", Choice::PatchUp));
                 }
-                Overlay::Importing(view) => (
-                    format!("Adding {}", view.name),
-                    progress_text(&view.progress),
-                    Some(progress_fraction(&view.progress)),
-                    vec![("Cancel", Choice::CancelImport)],
+                if index + 1 < count {
+                    buttons.push(("Move down", Choice::PatchDown));
+                }
+                buttons.push(("Remove", Choice::PatchAskRemove));
+                buttons.push(("Cancel", Choice::CloseMenu));
+                (
+                    row.name.clone(),
+                    patch_state(*index, count, row),
+                    None,
+                    buttons,
+                )
+            }
+            Overlay::ConfirmRemovePatch(index) => (
+                format!(
+                    "Remove {}?",
+                    self.patch_rows.get(*index).map_or("the patch", |r| &r.name)
                 ),
-            };
+                REMOVE_PATCH_NOTE.to_owned(),
+                None,
+                vec![("Remove", Choice::RemovePatch), ("Cancel", Choice::Keep)],
+            ),
+            Overlay::Importing(view) => (
+                format!("Adding {}", view.name),
+                progress_text(&view.progress),
+                Some(progress_fraction(&view.progress)),
+                vec![("Cancel", Choice::CancelImport)],
+            ),
+        };
         let layout = &self.layout;
         let width = (layout.card_height * 11.0)
             .min(layout.width - 2.0 * layout.margin)
@@ -893,6 +1182,12 @@ impl LauncherScene {
         Some(((b.0 + b.2) / 2.0, (b.1 + b.3) / 2.0))
     }
 
+    /// Card `index`'s bounds at the scene's scroll.
+    #[cfg(test)]
+    pub(crate) fn card_bounds_for_test(&self, index: usize) -> Bounds {
+        self.layout.card_bounds(index, self.scroll)
+    }
+
     /// The card the finger is on, while it has not started sliding.
     fn pressed(&self) -> Option<usize> {
         let finger = self.finger.filter(|finger| !finger.dragging)?;
@@ -915,7 +1210,12 @@ impl LauncherScene {
             (0, 0, px(f64::from(width)), px(f64::from(height))),
             BACKDROP,
         );
-        if self.screen == Screen::Library && self.games.is_empty() {
+        let nothing_to_list = match self.screen {
+            Screen::Library => self.games.is_empty(),
+            Screen::Patches => self.patch_rows.is_empty(),
+            Screen::Settings => false,
+        };
+        if nothing_to_list {
             self.draw_empty(&mut canvas);
         } else {
             let pressed = self.pressed();
@@ -926,6 +1226,7 @@ impl LauncherScene {
                     match self.screen {
                         Screen::Library => self.draw_card(&mut canvas, index, bounds, pressed),
                         Screen::Settings => self.draw_row(&mut canvas, index, bounds, pressed),
+                        Screen::Patches => self.draw_patch_row(&mut canvas, index, bounds, pressed),
                     }
                 }
             }
@@ -934,6 +1235,7 @@ impl LauncherScene {
         match self.screen {
             Screen::Library => self.draw_header(&mut canvas),
             Screen::Settings => self.draw_settings_header(&mut canvas),
+            Screen::Patches => self.draw_patches_header(&mut canvas),
         }
         self.draw_message(&mut canvas);
         if let Some(dialog) = self.dialog() {
@@ -1035,6 +1337,94 @@ impl LauncherScene {
         );
     }
 
+    /// The Patches button of a card: green while a patch of the game is on.
+    fn draw_patches_button(&self, canvas: &mut Canvas, bounds: Bounds, patched: bool) {
+        let layout = &self.layout;
+        let edges = (px(bounds.0), px(bounds.1), px(bounds.2), px(bounds.3));
+        canvas.fill_rect(edges, if patched { BAR_FILL } else { BUTTON_FILL });
+        canvas.stroke_rect(edges, if patched { TITLE_TEXT } else { HEADER_RULE });
+        let cell = 8 * layout.title_scale;
+        canvas.text(
+            (px(bounds.0 + layout.margin), (edges.1 + edges.3 - cell) / 2),
+            PATCHES_LABEL,
+            layout.title_scale,
+            edges.2,
+            TITLE_TEXT,
+        );
+    }
+
+    /// The header of the patches screen: Back at the left, the heading over the game's title, Add
+    /// patch at the right.
+    fn draw_patches_header(&self, canvas: &mut Canvas) {
+        let layout = &self.layout;
+        self.draw_header_band(canvas);
+        let back = layout.back_button();
+        self.draw_button(canvas, back, BACK_LABEL);
+        let add = layout.add_patch_button();
+        self.draw_button(canvas, add, ADD_PATCH_LABEL);
+        let scale = layout.patches_heading_scale();
+        let heading_height = 8 * scale;
+        let game_height = 8 * layout.subtitle_scale;
+        let top =
+            (px(layout.header_height) - heading_height - game_height - layout.subtitle_scale * 2)
+                / 2;
+        let (left, right) = (px(back.2 + layout.margin), px(add.0 - layout.margin));
+        canvas.text((left, top), PATCHES_LABEL, scale, right, TITLE_TEXT);
+        if let Some(game) = self.games.get(self.patches_game) {
+            canvas.text(
+                (left, top + heading_height + layout.subtitle_scale * 2),
+                &game.title,
+                layout.subtitle_scale,
+                right,
+                SUBTITLE_TEXT,
+            );
+        }
+    }
+
+    /// A row of the patches screen: a patch (a mark that is green while it is on, its name over
+    /// its state), or, after the last, the Reset to original row.
+    fn draw_patch_row(&self, canvas: &mut Canvas, index: usize, bounds: Bounds, pressed: bool) {
+        let layout = &self.layout;
+        let edges = (px(bounds.0), px(bounds.1), px(bounds.2), px(bounds.3));
+        canvas.fill_rect(edges, if pressed { CARD_PRESSED } else { CARD_FILL });
+        canvas.stroke_rect(edges, CARD_BORDER);
+        let pad = px(layout.card_height * 0.25);
+        let right = edges.2 - pad;
+        let (title, state, on): (&str, String, Option<bool>) = match self.patch_rows.get(index) {
+            Some(row) => (
+                &row.name,
+                patch_state(index, self.patch_rows.len(), row),
+                Some(row.enabled),
+            ),
+            None => (
+                RESET_LABEL,
+                "Turns every patch off; they are kept.".to_owned(),
+                None,
+            ),
+        };
+        let mut left = edges.0 + pad;
+        if let Some(on) = on {
+            let side = px(layout.card_height * 0.3);
+            let mark = (left, (edges.1 + edges.3 - side) / 2);
+            let box_edges = (mark.0, mark.1, mark.0 + side, mark.1 + side);
+            canvas.fill_rect(box_edges, if on { BAR_FILL } else { BAR_TRACK });
+            canvas.stroke_rect(box_edges, if on { TITLE_TEXT } else { CARD_BORDER });
+            left += side + pad;
+        }
+        let title_height = 8 * layout.title_scale;
+        let state_height = 8 * layout.subtitle_scale;
+        let spacing = layout.subtitle_scale * 2;
+        let top = edges.1 + (edges.3 - edges.1 - title_height - spacing - state_height) / 2;
+        canvas.text((left, top), title, layout.title_scale, right, TITLE_TEXT);
+        canvas.text(
+            (left, top + title_height + spacing),
+            &state,
+            layout.subtitle_scale,
+            right,
+            SUBTITLE_TEXT,
+        );
+    }
+
     fn draw_card(&self, canvas: &mut Canvas, index: usize, bounds: Bounds, pressed: bool) {
         let layout = &self.layout;
         let Some(game) = self.games.get(index) else {
@@ -1053,7 +1443,12 @@ impl LauncherScene {
         }
 
         let text_x = icon_at.0 + icon_edge + pad;
-        let right = edges.2 - pad;
+        let mut right = edges.2 - pad;
+        if self.patches_available {
+            let button = layout.patches_button(bounds);
+            right = px(button.0) - pad;
+            self.draw_patches_button(canvas, button, self.patched.get(index) == Some(&true));
+        }
         let title_height = 8 * layout.title_scale;
         let source_height = 8 * layout.subtitle_scale;
         let spacing = layout.subtitle_scale * 2;
@@ -1086,7 +1481,12 @@ impl LauncherScene {
         let left = px(layout.margin).max(0);
         let right = px(layout.width - layout.margin).max(left + 2 * pad + cell);
         let columns = usize::try_from(((right - left - 2 * pad) / cell).max(1)).unwrap_or(1);
-        let lines = wrap(EMPTY_MESSAGE, columns);
+        let message = if self.screen == Screen::Patches {
+            PATCHES_EMPTY_MESSAGE
+        } else {
+            EMPTY_MESSAGE
+        };
+        let lines = wrap(message, columns);
         let lines_height = i32::try_from(lines.len()).unwrap_or(0) * (cell + scale * 2);
         let top = px(layout.header_height + layout.gap);
         let edges = (
@@ -1158,7 +1558,7 @@ impl LauncherScene {
         }
         let cell = 8 * layout.title_scale;
         for &(bounds, label, choice) in &dialog.buttons {
-            let fill = if choice == Choice::Remove {
+            let fill = if matches!(choice, Choice::Remove | Choice::RemovePatch) {
                 BUTTON_DANGER
             } else {
                 BUTTON_FILL
@@ -1217,6 +1617,21 @@ impl LauncherScene {
             );
         }
     }
+}
+
+/// What a patch row says under its name: whether it is on, and its place among `count`.
+fn patch_state(index: usize, count: usize, row: &PatchRow) -> String {
+    format!(
+        "{} - {} of {}{}",
+        if row.enabled { "On" } else { "Off" },
+        index + 1,
+        count,
+        if index == 0 && count > 1 {
+            " (top)"
+        } else {
+            ""
+        }
+    )
 }
 
 /// "12 of 340 files, 54 of 800 MB"; what the first moments say before the files are counted.
@@ -2663,5 +3078,475 @@ mod tests {
                 assert_dialog_fits(&scene, (w, h), "the copy dialog");
             }
         }
+    }
+
+    // ----- patches -----
+
+    fn rows(spec: &[(&str, bool)]) -> Vec<PatchRow> {
+        spec.iter()
+            .map(|(name, enabled)| PatchRow {
+                name: (*name).to_owned(),
+                enabled: *enabled,
+            })
+            .collect()
+    }
+
+    /// A scene of `count` games in a library that keeps patches.
+    fn patch_library(count: usize) -> LauncherScene {
+        let mut scene = scene(count);
+        scene.set_patches_available(true);
+        scene
+    }
+
+    /// A scene with the patches screen of game 0 shown, with `spec` as its patches.
+    fn patches_scene(spec: &[(&str, bool)]) -> LauncherScene {
+        let mut scene = patch_library(2);
+        let button = scene
+            .layout()
+            .patches_button(scene.layout().card_bounds(0, 0.0));
+        tap_bounds(&mut scene, button);
+        assert_eq!(scene.take_event(), Some(LauncherEvent::OpenPatches(0)));
+        scene.show_patches(0, rows(spec));
+        scene
+    }
+
+    fn row_center(scene: &LauncherScene, index: usize) -> (f64, f64) {
+        center(scene.layout().card_bounds(index, scene.scroll()))
+    }
+
+    fn tap_row(scene: &mut LauncherScene, index: usize) {
+        let at = row_center(scene, index);
+        tap(scene, at);
+    }
+
+    fn labels(scene: &LauncherScene) -> Vec<&'static str> {
+        scene
+            .dialog()
+            .map(|d| d.buttons.iter().map(|(_, label, _)| *label).collect())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_library_that_keeps_no_patches_shows_nothing_about_them() {
+        let mut plain = scene(3);
+        assert!(!plain.patches_available());
+        // Where the button would be, a tap picks the game as it always did.
+        let spot = plain
+            .layout()
+            .patches_button(plain.layout().card_bounds(1, 0.0));
+        assert_eq!(tap_bounds(&mut plain, spot), Some(1));
+        assert_eq!(plain.take_event(), None);
+        // And the card is drawn without the button: the same pixels as a scene that never knew
+        // of patches.
+        let before = drawn(&plain);
+        plain.set_patches_available(false);
+        assert_eq!(drawn(&plain), before);
+        let mut with = patch_library(3);
+        with.set_patches_available(true);
+        assert_ne!(
+            drawn(&with),
+            before,
+            "the button is drawn when patches are kept"
+        );
+    }
+
+    #[test]
+    fn each_card_has_a_patches_button_that_opens_that_games_patches_and_starts_nothing() {
+        let mut scene = patch_library(3);
+        for index in 0..3 {
+            let button = scene
+                .layout()
+                .patches_button(scene.layout().card_bounds(index, 0.0));
+            assert_eq!(tap_bounds(&mut scene, button), None, "card {index}");
+            assert_eq!(scene.take_event(), Some(LauncherEvent::OpenPatches(index)));
+            assert_eq!(scene.take_event(), None);
+        }
+        // The rest of the card still picks the game.
+        let card = scene.layout().card_bounds(2, 0.0);
+        assert_eq!(tap(&mut scene, (card.0 + 10.0, center(card).1)), Some(2));
+    }
+
+    #[test]
+    fn the_patches_button_is_thumb_sized_and_inside_its_card_on_every_screen() {
+        for (w, h) in both_orientations() {
+            let scene = LauncherScene::new(games(2), w, h);
+            let layout = scene.layout();
+            let card = layout.card_bounds(0, 0.0);
+            let button = layout.patches_button(card);
+            assert!(within(button, card), "{w}x{h}: {button:?} in {card:?}");
+            assert!(button.3 - button.1 >= MIN_CARD_HEIGHT * 0.5, "{w}x{h}");
+            let used = f64::from(8 * layout.title_scale) * PATCHES_LABEL.len() as f64;
+            assert!(used <= button.2 - button.0, "{w}x{h}: the label fits");
+            // Room is left for the title: at least a third of the card.
+            assert!(
+                button.0 - card.0 > (card.2 - card.0) / 3.0,
+                "{w}x{h}: {button:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_long_press_on_the_patches_button_asks_nothing_but_on_the_card_it_asks_to_remove() {
+        let mut scene = patch_library(2);
+        let button = center(
+            scene
+                .layout()
+                .patches_button(scene.layout().card_bounds(0, 0.0)),
+        );
+        scene.on_touch(1, TouchPhase::Started, button.0, button.1);
+        scene.advance(LONG_PRESS);
+        assert!(!scene.has_dialog());
+        scene.on_touch(1, TouchPhase::Ended, button.0, button.1);
+        let card = scene.layout().card_bounds(0, 0.0);
+        let on_card = (card.0 + 10.0, center(card).1);
+        scene.on_touch(1, TouchPhase::Started, on_card.0, on_card.1);
+        scene.advance(LONG_PRESS);
+        assert!(scene.has_dialog());
+        assert!(scene.button_center("Remove").is_some());
+    }
+
+    #[test]
+    fn a_card_is_marked_while_a_patch_of_its_game_is_on() {
+        let mut scene = patch_library(2);
+        let mark = |scene: &LauncherScene, index: usize| {
+            let button = scene
+                .layout()
+                .patches_button(scene.card_bounds_for_test(index));
+            // Just inside the button's border, left of its label.
+            at(&drawn(scene), px(button.0 + 4.0), px(center(button).1))
+        };
+        assert_eq!(mark(&scene, 0), rgb(BUTTON_FILL));
+        scene.set_patched(vec![true, false]);
+        assert_eq!(mark(&scene, 0), rgb(BAR_FILL));
+        assert_eq!(mark(&scene, 1), rgb(BUTTON_FILL));
+        scene.set_patched(vec![false, true]);
+        assert_eq!(mark(&scene, 0), rgb(BUTTON_FILL));
+        assert_eq!(mark(&scene, 1), rgb(BAR_FILL));
+        // A shorter list of flags marks the rest nothing; a longer list of games keeps the marks.
+        scene.set_patched(vec![true]);
+        assert_eq!(mark(&scene, 1), rgb(BUTTON_FILL));
+        scene.set_games(games(3));
+        assert_eq!(mark(&scene, 0), rgb(BAR_FILL));
+    }
+
+    #[test]
+    fn the_patches_screen_lists_the_rows_below_a_header_with_back_and_add_patch() {
+        let scene = patches_scene(&[("English", true), ("Fix", false), ("Menu", true)]);
+        assert!(scene.is_patches_open());
+        assert!(!scene.is_settings_open());
+        assert_eq!(scene.patches_game(), Some(0));
+        assert_eq!(scene.patch_rows().len(), 3);
+        let layout = scene.layout();
+        let back = layout.back_button();
+        let add = layout.add_patch_button();
+        assert!(back.2 < add.0, "Back is left of Add patch");
+        assert_eq!(back.1, add.1);
+        // Rows are the cards, under the header; three patches and the Reset row.
+        assert!(layout.card_bounds(0, 0.0).1 >= layout.header_height);
+        assert_eq!(scene.item_count(), 4);
+        let pixels = drawn(&scene);
+        // The on rows have a green mark and the off row has none.
+        let mark = |index: usize| {
+            let card = layout.card_bounds(index, 0.0);
+            let side = layout.card_height * 0.3;
+            at(
+                &pixels,
+                px(card.0 + layout.card_height * 0.25 + side / 2.0),
+                px(center(card).1),
+            )
+        };
+        assert_eq!(mark(0), rgb(BAR_FILL));
+        assert_eq!(mark(1), rgb(BAR_TRACK));
+        assert_eq!(mark(2), rgb(BAR_FILL));
+        // The header is drawn over the list, with the band color at its corners.
+        assert_eq!(at(&pixels, 1, 1), rgb(HEADER_FILL));
+    }
+
+    #[test]
+    fn a_row_state_names_the_place_in_the_order() {
+        let on = PatchRow {
+            name: "A".into(),
+            enabled: true,
+        };
+        let off = PatchRow {
+            name: "B".into(),
+            enabled: false,
+        };
+        assert_eq!(patch_state(0, 3, &on), "On - 1 of 3 (top)");
+        assert_eq!(patch_state(1, 3, &off), "Off - 2 of 3");
+        assert_eq!(patch_state(0, 1, &on), "On - 1 of 1");
+    }
+
+    #[test]
+    fn back_the_button_and_the_key_return_to_the_library_scrolled_where_it_was() {
+        let mut scene = patch_library(30);
+        scene.on_touch(1, TouchPhase::Started, 600.0, 900.0);
+        scene.on_touch(1, TouchPhase::Moved, 600.0, 300.0);
+        scene.on_touch(1, TouchPhase::Ended, 600.0, 300.0);
+        let scrolled = scene.scroll();
+        assert!(scrolled > 0.0);
+        let button = scene
+            .layout()
+            .patches_button(scene.layout().card_bounds(5, scrolled));
+        tap_bounds(&mut scene, button);
+        assert_eq!(scene.take_event(), Some(LauncherEvent::OpenPatches(5)));
+        scene.show_patches(5, rows(&[("A", true)]));
+        assert_eq!(scene.scroll(), 0.0, "the patches start at the top");
+        assert_eq!(scene.patches_game(), Some(5));
+        let back = scene.layout().back_button();
+        tap_bounds(&mut scene, back);
+        assert!(!scene.is_patches_open());
+        assert_eq!(scene.scroll(), scrolled);
+        // The key does the same.
+        scene.show_patches(5, rows(&[("A", true)]));
+        assert!(scene.back());
+        assert!(!scene.is_patches_open());
+        assert!(!scene.back(), "the library's own Back leaves the app");
+    }
+
+    #[test]
+    fn a_tap_on_a_patch_offers_to_turn_it_off_move_it_or_remove_it() {
+        let mut scene = patches_scene(&[("Top", true), ("Mid", false), ("Low", true)]);
+        tap_row(&mut scene, 0);
+        assert_eq!(
+            labels(&scene),
+            ["Turn off", "Move down", "Remove", "Cancel"],
+            "the top patch cannot go up"
+        );
+        scene.back();
+        tap_row(&mut scene, 1);
+        assert_eq!(
+            labels(&scene),
+            ["Turn on", "Move up", "Move down", "Remove", "Cancel"]
+        );
+        scene.back();
+        tap_row(&mut scene, 2);
+        assert_eq!(
+            labels(&scene),
+            ["Turn off", "Move up", "Remove", "Cancel"],
+            "the last cannot go down"
+        );
+    }
+
+    #[test]
+    fn toggling_and_moving_ask_the_app_and_close_the_dialog() {
+        let mut scene = patches_scene(&[("Top", true), ("Mid", false), ("Low", true)]);
+        for (row, label, event) in [
+            (1, "Turn on", LauncherEvent::TogglePatch(1)),
+            (0, "Turn off", LauncherEvent::TogglePatch(0)),
+            (1, "Move up", LauncherEvent::MovePatchUp(1)),
+            (1, "Move down", LauncherEvent::MovePatchDown(1)),
+        ] {
+            tap_row(&mut scene, row);
+            tap_button(&mut scene, label);
+            assert_eq!(scene.take_event(), Some(event), "{label}");
+            assert_eq!(scene.take_event(), None);
+            assert!(!scene.has_dialog());
+        }
+        // Cancel, a tap outside and Back ask for nothing.
+        tap_row(&mut scene, 1);
+        tap_button(&mut scene, "Cancel");
+        tap_row(&mut scene, 1);
+        tap(&mut scene, (2.0, f64::from(H) - 2.0));
+        tap_row(&mut scene, 1);
+        scene.back();
+        assert_eq!(scene.take_event(), None);
+        assert!(scene.is_patches_open(), "Back closed the dialog only");
+    }
+
+    #[test]
+    fn removing_a_patch_asks_to_confirm_and_keeping_it_removes_nothing() {
+        let mut scene = patches_scene(&[("English v2", true), ("Fix", true)]);
+        tap_row(&mut scene, 0);
+        tap_button(&mut scene, "Remove");
+        assert_eq!(scene.take_event(), None, "the question comes first");
+        assert_eq!(labels(&scene), ["Remove", "Cancel"]);
+        let dialog = scene.dialog().unwrap();
+        assert!(
+            dialog
+                .rows
+                .iter()
+                .any(|(_, text, ..)| text.contains("English v2")),
+            "the question names the patch"
+        );
+        assert!(
+            dialog
+                .rows
+                .iter()
+                .any(|(_, text, ..)| text.contains("game itself is not changed"))
+        );
+        tap_button(&mut scene, "Cancel");
+        assert_eq!(scene.take_event(), None);
+        assert!(!scene.has_dialog());
+
+        tap_row(&mut scene, 1);
+        tap_button(&mut scene, "Remove");
+        tap_button(&mut scene, "Remove");
+        assert_eq!(scene.take_event(), Some(LauncherEvent::RemovePatch(1)));
+        assert_eq!(scene.take_event(), None);
+        assert!(!scene.has_dialog());
+    }
+
+    #[test]
+    fn reset_to_original_is_a_row_after_the_patches_while_one_is_on() {
+        let mut scene = patches_scene(&[("A", false), ("B", true)]);
+        assert_eq!(scene.item_count(), 3);
+        tap_row(&mut scene, 2);
+        assert_eq!(scene.take_event(), Some(LauncherEvent::ResetPatches));
+        assert!(!scene.has_dialog(), "one action, no question");
+        // All off: nothing to reset, no row.
+        scene.set_patch_rows(rows(&[("A", false), ("B", false)]));
+        assert_eq!(scene.item_count(), 2);
+        let below = row_center(&scene, 2);
+        tap(&mut scene, below);
+        assert_eq!(scene.take_event(), None);
+        // The row is drawn with its label's colors where a row would be.
+        scene.set_patch_rows(rows(&[("A", true)]));
+        let reset = scene.layout().card_bounds(1, 0.0);
+        assert_eq!(
+            at(&drawn(&scene), px(reset.0 + 2.0), px(reset.1 + 2.0)),
+            rgb(CARD_FILL)
+        );
+    }
+
+    #[test]
+    fn add_patch_offers_a_folder_or_a_zip_and_asks_the_app_for_the_picker() {
+        let mut scene = patches_scene(&[("A", true)]);
+        let add = scene.layout().add_patch_button();
+        tap_bounds(&mut scene, add);
+        assert_eq!(labels(&scene), ["Patch folder", "Zip file", "Cancel"]);
+        tap_button(&mut scene, "Patch folder");
+        assert_eq!(scene.take_event(), Some(LauncherEvent::AddPatchFolder));
+        assert!(!scene.has_dialog());
+        tap_bounds(&mut scene, add);
+        tap_button(&mut scene, "Zip file");
+        assert_eq!(scene.take_event(), Some(LauncherEvent::AddPatchFile));
+        tap_bounds(&mut scene, add);
+        tap_button(&mut scene, "Cancel");
+        tap_bounds(&mut scene, add);
+        scene.back();
+        assert_eq!(scene.take_event(), None);
+        assert!(scene.is_patches_open());
+    }
+
+    #[test]
+    fn a_game_with_no_patches_says_so_and_still_offers_add_patch() {
+        let mut scene = patches_scene(&[]);
+        assert_eq!(scene.item_count(), 0);
+        let (card, lines, _) = scene.empty_card();
+        assert!(
+            lines.join(" ").contains("no patches"),
+            "{lines:?} in {card:?}"
+        );
+        let pixels = drawn(&scene);
+        assert_eq!(
+            at(&pixels, px(card.0 + 2.0), px(card.1 + 2.0)),
+            rgb(CARD_FILL)
+        );
+        let add = scene.layout().add_patch_button();
+        tap_bounds(&mut scene, add);
+        assert!(scene.has_dialog());
+    }
+
+    #[test]
+    fn patch_rows_are_replaced_while_the_screen_is_open_and_a_dialog_of_a_row_that_went_closes() {
+        let mut scene = patches_scene(&[("A", true), ("B", true), ("C", true)]);
+        tap_row(&mut scene, 2);
+        assert!(scene.has_dialog());
+        scene.set_patch_rows(rows(&[("A", true), ("B", true)]));
+        assert!(!scene.has_dialog());
+        tap_row(&mut scene, 1);
+        tap_button(&mut scene, "Remove");
+        scene.set_patch_rows(rows(&[("A", true)]));
+        assert!(
+            !scene.has_dialog(),
+            "the question of a patch that went closes"
+        );
+        scene.set_patch_rows(rows(&[("A", false), ("B", true)]));
+        assert_eq!(scene.patch_rows()[0].enabled, false);
+    }
+
+    #[test]
+    fn the_screen_goes_back_when_its_game_leaves_the_list() {
+        let mut scene = patch_library(3);
+        scene.show_patches(2, rows(&[("A", true)]));
+        scene.set_games(games(2));
+        assert!(!scene.is_patches_open());
+    }
+
+    #[test]
+    fn the_patches_screen_and_its_dialogs_fit_both_ways_up() {
+        let long = "A very long patch name that has to wrap around the dialog and then some more";
+        let unbroken = "W".repeat(90);
+        for (w, h) in both_orientations() {
+            let mut scene = LauncherScene::new(games(2), w, h);
+            scene.set_patches_available(true);
+            let many: Vec<PatchRow> = (0..12)
+                .map(|n| PatchRow {
+                    name: format!("Patch number {n}"),
+                    enabled: n % 2 == 0,
+                })
+                .collect();
+            scene.show_patches(0, many);
+            let layout = *scene.layout();
+            let screen = screen_bounds(w, h);
+            for button in [layout.back_button(), layout.add_patch_button()] {
+                assert!(within(button, screen), "{w}x{h}: {button:?}");
+                assert!(button.3 - button.1 >= MIN_CARD_HEIGHT * 0.5);
+            }
+            assert!(
+                layout.back_button().2 < layout.add_patch_button().0,
+                "{w}x{h}"
+            );
+            let heading = layout.patches_heading_scale();
+            assert!(heading >= 1);
+            let room = layout.add_patch_button().0 - layout.back_button().2 - 2.0 * layout.margin;
+            assert!(
+                f64::from(8 * heading) * PATCHES_LABEL.len() as f64 <= room.max(8.0),
+                "{w}x{h}: the heading fits between the buttons"
+            );
+            // Scrolled to the end, the last row (Reset to original) is on the screen.
+            scene.scroll = layout.max_scroll(scene.item_count());
+            let last = layout.card_bounds(scene.item_count() - 1, scene.scroll);
+            assert!(
+                last.3 <= f64::from(h) + 0.5 && last.1 >= layout.header_height - 0.5,
+                "{w}x{h}: {last:?}"
+            );
+            scene.scroll = 0.0;
+
+            let add = layout.add_patch_button();
+            tap_bounds(&mut scene, add);
+            assert_dialog_fits(&scene, (w, h), "the Add patch menu");
+            scene.back();
+
+            for name in [long, unbroken.as_str(), "Short"] {
+                let mut named = rows(&[("First", true), ("Last", false)]);
+                named.insert(
+                    1,
+                    PatchRow {
+                        name: name.to_owned(),
+                        enabled: true,
+                    },
+                );
+                scene.set_patch_rows(named);
+                scene.scroll = 0.0;
+                tap_row(&mut scene, 1);
+                assert_dialog_fits(&scene, (w, h), "the patch menu");
+                tap_button(&mut scene, "Remove");
+                assert_dialog_fits(&scene, (w, h), "the remove-patch question");
+                scene.back();
+            }
+        }
+    }
+
+    #[test]
+    fn a_rotation_keeps_the_patches_screen_and_lays_it_out_again() {
+        let mut scene = patches_scene(&[("A", true), ("B", true)]);
+        tap_row(&mut scene, 0);
+        scene.resize(H, W);
+        assert!(scene.is_patches_open());
+        assert!(scene.has_dialog(), "the dialog stays");
+        assert_eq!(scene.layout().width, f64::from(H));
+        assert_eq!(scene.patches_game(), Some(0));
     }
 }
