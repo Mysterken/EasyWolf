@@ -1,7 +1,8 @@
 //! The game's `Data` folder as the engine reads it: a virtual file system,
 //! so hosts without a disk (the browser) serve the same files from memory.
 
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -313,6 +314,97 @@ impl GameFiles for FallbackFiles {
         let mut entries: Vec<String> = self.layers.iter().flat_map(|l| l.list(dir)).collect();
         entries.sort();
         entries.dedup();
+        entries
+    }
+}
+
+/// `Data` folders stacked, the topmost first, as the patches of a game lie over it: a file is
+/// served by the first layer that has it, and a name differing only by case from another is the
+/// same file.
+///
+/// This is the layering for names that come from a case-insensitive Windows disk. It differs from
+/// [`FallbackFiles`], which keeps the exact spelling the archives were written with:
+///
+/// - [`LayeredFiles::list`] merges the layers' entries and names each file once, in the spelling of
+///   the highest layer that has it, however the lower layers spell it.
+/// - [`LayeredFiles::read`] reaches the topmost layer that has the file under any spelling. A layer
+///   that matches names ignoring case itself ([`DirFiles`]) finds it at once; for one that does not,
+///   the spelling that layer listed is used, once a listing has shown it.
+///
+/// A layer below the top ones is asked exactly what it would be asked without the layers above it,
+/// so a game with no layer holding a file reads that file as before.
+#[derive(Debug)]
+pub struct LayeredFiles {
+    layers: Vec<Rc<dyn GameFiles>>,
+    /// Per layer: the lower-case path of an entry its listings showed and the path as that layer
+    /// spells it.
+    spellings: RefCell<Vec<HashMap<String, String>>>,
+}
+
+impl LayeredFiles {
+    /// The layers, topmost first.
+    pub fn new(layers: Vec<Rc<dyn GameFiles>>) -> Self {
+        let spellings = RefCell::new(vec![HashMap::new(); layers.len()]);
+        Self { layers, spellings }
+    }
+
+    /// How layer `at` spells `path`, when a listing of it showed that spelling.
+    fn spelling(&self, at: usize, path: &str) -> Option<String> {
+        self.spellings
+            .borrow()
+            .get(at)?
+            .get(&path.to_lowercase())
+            .cloned()
+    }
+}
+
+impl GameFiles for LayeredFiles {
+    fn read(&self, path: &str) -> Option<Vec<u8>> {
+        self.layers.iter().enumerate().find_map(|(at, layer)| {
+            layer.read(path).or_else(|| {
+                let own = self.spelling(at, path).filter(|own| own != path)?;
+                layer.read(&own)
+            })
+        })
+    }
+
+    /// Whether a layer knows the file and has not got it yet.
+    fn is_pending(&self, path: &str) -> bool {
+        self.layers.iter().any(|layer| layer.is_pending(path))
+    }
+
+    fn refusal(&self) -> Option<Refusal> {
+        self.layers.iter().find_map(|layer| layer.refusal())
+    }
+
+    /// The entries of `dir` in every layer, each named once, with the spelling of the highest
+    /// layer that has it; a layer is asked for `dir` in the spelling it listed it with, when it
+    /// listed it.
+    fn list(&self, dir: &str) -> Vec<String> {
+        let dir = dir.trim_end_matches('/');
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut entries: Vec<String> = Vec::new();
+        let mut spellings = self.spellings.borrow_mut();
+        for (at, layer) in self.layers.iter().enumerate() {
+            let own_dir = spellings[at]
+                .get(&dir.to_lowercase())
+                .map_or(dir, String::as_str)
+                .to_owned();
+            for own in layer.list(&own_dir) {
+                let name = own.rsplit_once('/').map_or(own.as_str(), |(_, name)| name);
+                let path = if dir.is_empty() {
+                    name.to_owned()
+                } else {
+                    format!("{dir}/{name}")
+                };
+                let key = path.to_lowercase();
+                spellings[at].insert(key.clone(), own);
+                if seen.insert(key) {
+                    entries.push(path);
+                }
+            }
+        }
+        entries.sort();
         entries
     }
 }
@@ -900,5 +992,191 @@ mod tests {
         let files = mount_archives(Rc::new(loose));
         assert!(files.read(sound).unwrap().starts_with(b"OggS"));
         assert_eq!(files.read("Broken/anything.ogg"), None);
+    }
+
+    /// A folder under the system temp folder, removed on drop.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(tag: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "easywolf-layered-{tag}-{}-{:?}",
+                std::process::id(),
+                std::thread::current().id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn write(&self, relative: &str, bytes: &[u8]) {
+            let path = self.0.join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn base_game() -> MemoryFiles {
+        let mut base = MemoryFiles::new();
+        base.insert("BasicData/Game.dat", b"base game".to_vec());
+        base.insert("BasicData/CommonEvent.dat", b"base common".to_vec());
+        base.insert("MapData/Town.mps", b"base town".to_vec());
+        base.insert("MapData/Cave.mps", b"base cave".to_vec());
+        base
+    }
+
+    fn layered(layers: Vec<Rc<dyn GameFiles>>) -> LayeredFiles {
+        LayeredFiles::new(layers)
+    }
+
+    #[test]
+    fn a_layer_whose_names_differ_by_case_replaces_the_file_and_adds_no_duplicate() {
+        let patch = Scratch::new("case");
+        patch.write("basicdata/commonevent.DAT", b"patched common");
+        patch.write("mapdata/TOWN.mps", b"patched town");
+        patch.write("mapdata/New.mps", b"new map");
+        let files = layered(vec![Rc::new(DirFiles::new(&patch.0)), Rc::new(base_game())]);
+        assert_eq!(
+            files.read("BasicData/CommonEvent.dat"),
+            Some(b"patched common".to_vec())
+        );
+        assert_eq!(
+            files.read("MapData/Town.mps"),
+            Some(b"patched town".to_vec())
+        );
+        assert_eq!(files.read("MapData/Cave.mps"), Some(b"base cave".to_vec()));
+        assert_eq!(files.read("MapData/New.mps"), Some(b"new map".to_vec()));
+        assert_eq!(files.read("MapData/Missing.mps"), None);
+        // Every spelling reaches the patch.
+        assert_eq!(
+            files.read("MAPDATA/town.MPS"),
+            Some(b"patched town".to_vec())
+        );
+        // One entry per file, in the highest layer's spelling.
+        assert_eq!(
+            files.list("BasicData"),
+            ["BasicData/Game.dat", "BasicData/commonevent.DAT"]
+        );
+        assert_eq!(
+            files.list("MapData"),
+            ["MapData/Cave.mps", "MapData/New.mps", "MapData/TOWN.mps"]
+        );
+    }
+
+    #[test]
+    fn the_listing_of_a_folder_in_the_spelling_of_the_top_layer_still_shows_the_lower_layers() {
+        let patch = Scratch::new("dirs");
+        patch.write("mapdata/New.mps", b"new map");
+        let files = layered(vec![Rc::new(DirFiles::new(&patch.0)), Rc::new(base_game())]);
+        // The root lists `mapdata` (the patch) once, not beside `MapData` (the base)...
+        let root = files.list("");
+        assert_eq!(root, ["BasicData", "mapdata"]);
+        // ...and listing it by that name reaches the base's `MapData` as well.
+        assert_eq!(
+            files.list("mapdata"),
+            ["mapdata/Cave.mps", "mapdata/New.mps", "mapdata/Town.mps"]
+        );
+        // The path listed reads, whichever layer holds it.
+        assert_eq!(
+            files.read("mapdata/Town.mps"),
+            Some(b"base town".to_vec()),
+            "the base's file is reached through the spelling its listing showed"
+        );
+        assert_eq!(files.read("mapdata/New.mps"), Some(b"new map".to_vec()));
+    }
+
+    #[test]
+    fn the_higher_of_two_layers_wins_and_reordering_flips_it() {
+        let (low, high) = (Scratch::new("low"), Scratch::new("high"));
+        low.write("MapData/Town.mps", b"low");
+        low.write("MapData/OnlyLow.mps", b"only low");
+        high.write("mapdata/town.mps", b"high");
+        let dirs = |first: &Scratch, second: &Scratch| -> Vec<Rc<dyn GameFiles>> {
+            vec![
+                Rc::new(DirFiles::new(&first.0)),
+                Rc::new(DirFiles::new(&second.0)),
+                Rc::new(base_game()),
+            ]
+        };
+        let files = layered(dirs(&high, &low));
+        assert_eq!(files.read("MapData/Town.mps"), Some(b"high".to_vec()));
+        assert_eq!(
+            files.read("MapData/OnlyLow.mps"),
+            Some(b"only low".to_vec())
+        );
+        assert_eq!(
+            files.list("MapData"),
+            [
+                "MapData/Cave.mps",
+                "MapData/OnlyLow.mps",
+                "MapData/town.mps"
+            ],
+        );
+        let flipped = layered(dirs(&low, &high));
+        assert_eq!(flipped.read("MapData/Town.mps"), Some(b"low".to_vec()));
+        assert_eq!(
+            flipped.list("MapData"),
+            [
+                "MapData/Cave.mps",
+                "MapData/OnlyLow.mps",
+                "MapData/Town.mps"
+            ],
+        );
+    }
+
+    #[test]
+    fn a_layer_with_nothing_in_it_serves_the_base_as_the_base_does() {
+        let empty = Scratch::new("empty");
+        let base = Rc::new(base_game());
+        let files = layered(vec![Rc::new(DirFiles::new(&empty.0)), base.clone()]);
+        for dir in ["", "BasicData", "MapData", "Nowhere"] {
+            assert_eq!(files.list(dir), base.list(dir), "{dir:?}");
+        }
+        for path in [
+            "BasicData/Game.dat",
+            "BasicData/CommonEvent.dat",
+            "MapData/Town.mps",
+            "MapData/Cave.mps",
+            "MapData/Gone.mps",
+        ] {
+            assert_eq!(files.read(path), base.read(path), "{path}");
+        }
+        // Before any listing showed a spelling, a base that matches exactly is asked what it was
+        // asked without the layer.
+        let fresh = layered(vec![Rc::new(DirFiles::new(&empty.0)), base.clone()]);
+        assert_eq!(
+            fresh.read("mapdata/town.mps"),
+            base.read("mapdata/town.mps")
+        );
+    }
+
+    #[test]
+    fn pending_files_and_refusals_come_from_the_layers() {
+        #[derive(Debug)]
+        struct Refusing;
+        impl GameFiles for Refusing {
+            fn read(&self, _: &str) -> Option<Vec<u8>> {
+                None
+            }
+            fn list(&self, _: &str) -> Vec<String> {
+                Vec::new()
+            }
+            fn is_pending(&self, path: &str) -> bool {
+                path == "Later.png"
+            }
+            fn refusal(&self) -> Option<Refusal> {
+                Some(Refusal::NeedsKey)
+            }
+        }
+        let files = layered(vec![Rc::new(MemoryFiles::new()), Rc::new(Refusing)]);
+        assert!(files.is_pending("Later.png"));
+        assert!(!files.is_pending("Now.png"));
+        assert_eq!(files.refusal(), Some(Refusal::NeedsKey));
     }
 }
