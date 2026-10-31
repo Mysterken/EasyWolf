@@ -404,7 +404,7 @@ const CRC_TABLE: [u32; 256] = {
 };
 
 /// `crc` (0 to start) extended over `bytes`.
-fn crc32_update(crc: u32, bytes: &[u8]) -> u32 {
+pub(crate) fn crc32_update(crc: u32, bytes: &[u8]) -> u32 {
     let mut c = !crc;
     for &byte in bytes {
         c = CRC_TABLE[((c ^ u32::from(byte)) & 0xff) as usize] ^ (c >> 8);

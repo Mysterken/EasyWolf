@@ -256,7 +256,7 @@ pub struct PatchPlan {
 
 /// Whether `path` (a name from a container's listing) leaves the folder it is copied into or
 /// names another place: absolute, with a `..` component, a drive or stream (`:`) or a NUL.
-fn escapes(path: &str) -> bool {
+pub(crate) fn escapes(path: &str) -> bool {
     let path = path.replace('\\', "/");
     path.starts_with('/')
         || path
