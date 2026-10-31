@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 
 /// The key of the soundfont choice.
 const SOUNDFONT_KEY: &str = "soundfont";
+/// The key that is written once the player has answered the question about the shared folder.
+const SHARED_ASKED_KEY: &str = "shared_folder_asked";
 /// The value of [`SoundFontChoice::Builtin`].
 const BUILTIN_VALUE: &str = "builtin";
 /// What precedes the file name in the value of [`SoundFontChoice::File`].
@@ -33,6 +35,10 @@ pub enum SoundFontChoice {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Settings {
     pub soundfont: SoundFontChoice,
+    /// The player has been asked once whether the games may live in the shared folder (Android's
+    /// "storage" build), whatever the answer was: the question is not asked again. Written only
+    /// when set, so a file of a player who never met the question reads as it always did.
+    pub shared_folder_asked: bool,
     /// The `key=value` lines of keys this version does not know, in file order.
     unknown: Vec<(String, String)>,
 }
@@ -64,6 +70,8 @@ impl Settings {
             }
             if key == SOUNDFONT_KEY {
                 settings.soundfont = parse_soundfont(value);
+            } else if key == SHARED_ASKED_KEY {
+                settings.shared_folder_asked = value.trim() == "1";
             } else {
                 settings.unknown.push((key.to_owned(), value.to_owned()));
             }
@@ -78,6 +86,9 @@ impl Settings {
             SoundFontChoice::File(name) => format!("{FILE_PREFIX}{name}"),
         };
         let mut text = format!("{SOUNDFONT_KEY}={value}\n");
+        if self.shared_folder_asked {
+            text.push_str(&format!("{SHARED_ASKED_KEY}=1\n"));
+        }
         for (key, value) in &self.unknown {
             text.push_str(&format!("{key}={value}\n"));
         }
@@ -206,6 +217,26 @@ mod tests {
     fn the_defaults_use_the_built_in_soundfont() {
         assert_eq!(Settings::default().soundfont, SoundFontChoice::Builtin);
         assert_eq!(Settings::default().to_text(), "soundfont=builtin\n");
+    }
+
+    #[test]
+    fn the_answered_question_is_written_only_once_asked_and_survives_the_round_trip() {
+        let asked = Settings {
+            shared_folder_asked: true,
+            ..chosen("Piano.sf2")
+        };
+        assert_eq!(
+            asked.to_text(),
+            "soundfont=file:Piano.sf2\nshared_folder_asked=1\n"
+        );
+        assert_eq!(Settings::parse(&asked.to_text()), asked);
+        assert!(!Settings::parse("soundfont=builtin\n").shared_folder_asked);
+        assert!(!Settings::parse("shared_folder_asked=maybe\n").shared_folder_asked);
+        // It is a key this version owns, not one kept as unknown.
+        assert_eq!(
+            Settings::parse("shared_folder_asked=1\n").to_text(),
+            "soundfont=builtin\nshared_folder_asked=1\n"
+        );
     }
 
     #[test]
