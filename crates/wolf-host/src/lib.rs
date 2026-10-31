@@ -16,6 +16,8 @@ pub mod fonts;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod import;
 pub mod opt_out;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod patches;
 pub mod pointer;
 pub mod probe;
 mod probe_cursor;
@@ -49,6 +51,11 @@ pub use files::{
 };
 pub use fonts::{
     FontAssignment, FontFace, FontLibrary, assign_fonts, game_font_library, primary_face,
+};
+#[cfg(not(target_arch = "wasm32"))]
+pub use patches::{
+    ImportedPatch, PatchEntry, PatchError, PatchList, PatchPlan, PatchStore, display_name_for,
+    patch_plan,
 };
 pub use pointer::{
     DEFAULT_PIXELS_PER_MM, LONG_PRESS, MappedPoint, POINTER_LEFT, POINTER_MIDDLE, POINTER_RIGHT,
