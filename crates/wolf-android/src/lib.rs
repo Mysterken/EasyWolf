@@ -66,6 +66,7 @@ pub mod picker;
 pub mod preferences;
 pub mod presenter;
 pub mod reopen;
+pub mod saves_jobs;
 pub mod scaler;
 pub mod soundfonts;
 pub mod system_ui;

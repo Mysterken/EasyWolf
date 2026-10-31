@@ -985,6 +985,116 @@ mod tests {
         assert!(again.is_err(), "already gone");
     }
 
+    /// Waits for a saves job to end.
+    macro_rules! wait_for {
+        ($job:expr) => {{
+            let start = std::time::Instant::now();
+            loop {
+                if let Some(outcome) = $job.finished() {
+                    break outcome;
+                }
+                assert!(start.elapsed().as_secs() < 20, "the job hangs");
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        }};
+    }
+
+    #[test]
+    fn exported_saves_wiped_and_imported_back_are_read_by_the_started_game() {
+        use crate::picker::fake::FakePicker;
+        use crate::picker::{Picked, Picker};
+        use crate::saves_jobs::{ExportDetails, SavesExportJob, SavesImportJob, export_file_name};
+        use std::sync::Arc;
+
+        let temp = library();
+        let mut library = patched_library(&temp);
+        let game = game_named(&mut library, "fixture-game");
+        let store = library.saves().unwrap();
+
+        // The game saves, as it does when it is played.
+        let session = library.start(&game).unwrap();
+        let strings = &session.host.events.world.strings;
+        assert!(strings.write_file("Save/SaveData01.sav", b"slot one"));
+        assert!(strings.write_file("Save/System.sav", b"system"));
+        drop(session);
+        assert_eq!(store.summary(&game.slug).files, 2);
+
+        // Export through the save-to dialog.
+        let exported = temp.0.join("exported.zip");
+        let picker = Arc::new(FakePicker {
+            create_answer: std::sync::Mutex::new(Some(
+                Picked::parse("file\tcontent://made/1\tfixture-game-saves-20261031.zip").unwrap(),
+            )),
+            output: std::sync::Mutex::new(Some(exported.clone())),
+            ..FakePicker::default()
+        });
+        picker.create_zip(&export_file_name(&game.slug, "20261031"));
+        assert_eq!(
+            *picker.created_names.lock().unwrap(),
+            ["fixture-game-saves-20261031.zip"]
+        );
+        let document = picker.take_created().unwrap();
+        let mut job = SavesExportJob::start(
+            picker,
+            document,
+            store.clone(),
+            ExportDetails {
+                slug: game.slug.clone(),
+                title: game.title.clone(),
+                date: "2026-10-31".into(),
+                engine: "0.1.0".into(),
+                now: 1_793_470_807,
+            },
+            "export".into(),
+        );
+        assert_eq!(wait_for!(job).unwrap().files, 2);
+
+        // Wipe: the game starts and finds no saves.
+        std::fs::remove_dir_all(library.save_folder(&game).unwrap()).unwrap();
+        let session = library.start(&game).unwrap();
+        assert_eq!(
+            session
+                .host
+                .events
+                .world
+                .strings
+                .read_file("Save/SaveData01.sav"),
+            None
+        );
+        drop(session);
+
+        // Import the export (a picked zip).
+        let archive = std::fs::read(&exported).unwrap();
+        let pick = Picked::parse("file\tdoc\texported.zip").unwrap();
+        let picker = Arc::new(FakePicker::answering_zip(pick.clone(), &archive));
+        let mut job = SavesImportJob::start(
+            picker,
+            pick,
+            store.clone(),
+            game.slug.clone(),
+            "exported.zip".into(),
+        );
+        let imported = wait_for!(job).unwrap();
+        assert_eq!((imported.files, imported.marked), (2, true));
+
+        // The game starts and reads them.
+        let session = library.start(&game).unwrap();
+        let strings = &session.host.events.world.strings;
+        assert_eq!(
+            strings.read_file("Save/SaveData01.sav"),
+            Some(b"slot one".to_vec())
+        );
+        assert_eq!(
+            strings.read_file("Save/System.sav"),
+            Some(b"system".to_vec())
+        );
+        assert_eq!(
+            strings.read_file("easywolf-saves.txt"),
+            None,
+            "the marker is no save"
+        );
+    }
+
     #[test]
     fn a_library_with_an_internal_folder_offers_the_save_store_where_the_games_save() {
         let temp = library();

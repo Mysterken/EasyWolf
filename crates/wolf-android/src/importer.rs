@@ -79,9 +79,9 @@ fn unique_if_unnamed(slug: String, dest_root: &Path) -> String {
 
 /// What the worker and the screen share.
 #[derive(Default)]
-struct Shared {
-    progress: Mutex<Progress>,
-    cancel: AtomicBool,
+pub(crate) struct Shared {
+    pub(crate) progress: Mutex<Progress>,
+    pub(crate) cancel: AtomicBool,
 }
 
 /// An import in progress.
