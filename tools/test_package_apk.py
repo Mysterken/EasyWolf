@@ -545,6 +545,75 @@ class NonAsciiAssetsTest(unittest.TestCase):
             pkg.smoke_check(apk, expected, [font])
 
 
+class BlankSoundFontTest(unittest.TestCase):
+    """The blank app carries the web client's soundfont, microGM, so that the games added to it
+    have music; it stays a small download."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self.dir.name)
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def apk(self, names):
+        path = self.root / "blank.apk"
+        with zipfile.ZipFile(path, "w") as zf:
+            for name in names:
+                zf.writestr(name, b"x")
+        return path
+
+    BASE = ["lib/arm64-v8a/libmain.so", "AndroidManifest.xml", "classes.dex"]
+
+    def test_the_soundfont_is_the_one_tracked_beside_the_web_client(self):
+        self.assertEqual(
+            pkg.BLANK_SOUNDFONT, pkg.ROOT / "crates" / "wolf-web" / "assets" / "soundfont.sf2")
+        self.assertTrue(pkg.BLANK_SOUNDFONT.is_file())
+        self.assertFalse(pkg.BLANK_SOUNDFONT.is_symlink(), "a tracked file, not a link")
+        self.assertLess(pkg.BLANK_SOUNDFONT.stat().st_size, 8_000_000)
+
+    def test_the_blank_app_stages_the_soundfont_and_no_game(self):
+        staging = self.root / "assets"
+        with mock.patch.object(pkg, "STAGING_ASSETS_DIR", staging):
+            pkg.stage_blank_assets()
+        self.assertEqual(sorted(p.name for p in staging.iterdir()), ["soundfont.sf2"])
+        self.assertEqual((staging / "soundfont.sf2").read_bytes(), pkg.BLANK_SOUNDFONT.read_bytes())
+
+    def test_staging_the_blank_app_clears_what_an_earlier_run_left(self):
+        staging = self.root / "assets"
+        (staging / "Data").mkdir(parents=True)
+        (staging / "Data" / "old.dat").write_bytes(b"old")
+        with mock.patch.object(pkg, "STAGING_ASSETS_DIR", staging):
+            pkg.stage_blank_assets()
+        self.assertEqual(sorted(p.name for p in staging.iterdir()), ["soundfont.sf2"])
+
+    def test_a_blank_apk_with_the_soundfont_passes_the_smoke_check(self):
+        apk = self.apk(self.BASE + ["assets/soundfont.sf2"])
+        with contextlib.redirect_stdout(io.StringIO()):
+            pkg.smoke_check(apk, set(), [], blank=True)
+
+    def test_a_blank_apk_without_the_soundfont_fails_the_smoke_check(self):
+        apk = self.apk(self.BASE)
+        with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
+            pkg.smoke_check(apk, set(), [], blank=True)
+        self.assertIn("assets/soundfont.sf2", err.getvalue())
+
+    def test_a_blank_apk_that_grew_too_big_fails_the_smoke_check(self):
+        apk = self.apk(self.BASE + ["assets/soundfont.sf2"])
+        with mock.patch.object(pkg, "BLANK_APK_MAX_BYTES", apk.stat().st_size - 1):
+            with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
+                pkg.smoke_check(apk, set(), [], blank=True)
+        self.assertIn("too big", err.getvalue())
+        with mock.patch.object(pkg, "BLANK_APK_MAX_BYTES", apk.stat().st_size):
+            with contextlib.redirect_stdout(io.StringIO()):
+                pkg.smoke_check(apk, set(), [], blank=True)
+
+    def test_the_real_limit_leaves_room_for_the_soundfont_and_no_more(self):
+        # The engine without a soundfont was 3.6 MB; microGM adds at most its own size.
+        self.assertGreater(pkg.BLANK_APK_MAX_BYTES, 3_600_000 + pkg.BLANK_SOUNDFONT.stat().st_size)
+        self.assertLessEqual(pkg.BLANK_APK_MAX_BYTES, 16 * 1024 * 1024)
+
+
 class AlignAndSignTest(unittest.TestCase):
     def test_the_apk_is_aligned_then_signed_with_the_keystore_of_the_build(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -655,10 +724,10 @@ class JavaDexTest(unittest.TestCase):
                     for name in names:
                         zf.writestr(name, b"x")
 
-            build(entries + ["classes.dex"])
+            build(entries + ["classes.dex", "assets/soundfont.sf2"])
             with contextlib.redirect_stdout(io.StringIO()):
                 pkg.smoke_check(apk, set(), [], blank=True)
-            build(entries)
+            build(entries + ["assets/soundfont.sf2"])
             with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
                 pkg.smoke_check(apk, set(), [], blank=True)
             self.assertIn("classes.dex", err.getvalue())

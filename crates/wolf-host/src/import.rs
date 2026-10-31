@@ -633,6 +633,28 @@ mod tests {
     }
 
     #[test]
+    fn a_game_keeps_its_own_soundfont_wherever_it_lies_beside_or_in_its_data_folder() {
+        let temp = TempDir::new();
+        let mut files = shipped(&game_dat());
+        files.push(("Fixture Game/GM.sf2".into(), b"beside".to_vec()));
+        files.push(("Fixture Game/Data/Piano.sf2".into(), b"inside".to_vec()));
+        files.push((
+            "Fixture Game/Extras/Other.sf2".into(),
+            b"elsewhere".to_vec(),
+        ));
+        let target = run(&memory(&files), &temp.0, "fixture-game").unwrap();
+        let below = files_below(&target);
+        assert!(below.contains(&"GM.sf2".to_owned()), "{below:?}");
+        assert!(below.contains(&"Data/Piano.sf2".to_owned()), "{below:?}");
+        assert!(
+            !below.iter().any(|path| path.contains("Other.sf2")),
+            "{below:?}"
+        );
+        assert_eq!(std::fs::read(target.join("GM.sf2")).unwrap(), b"beside");
+        assert!(locate_game_dir(&target).is_some());
+    }
+
+    #[test]
     fn a_failing_entry_removes_the_partial_folder() {
         let temp = TempDir::new();
         let mut source = memory(&shipped(&game_dat()));

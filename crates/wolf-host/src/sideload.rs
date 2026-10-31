@@ -242,6 +242,12 @@ impl Layout {
         self.game_dirs.iter().position(|known| known == dir)
     }
 
+    /// Whether `path` is a SoundFont lying directly in the game's folder, beside its `Data`
+    /// folder and not in it: the game's own, which an import keeps like its fonts.
+    fn is_soundfont_beside_data(&self, path: &str) -> bool {
+        self.beside.as_deref() == Some(dir_of(path)) && has_extension(file_name(path), &["sf2"])
+    }
+
     /// The role of the file at the normalized `path`; `None` for a file the
     /// game has no use for.
     fn role<'a>(&self, path: &'a str) -> Option<Role<'a>> {
@@ -330,6 +336,10 @@ pub fn import_plan(paths: &[String]) -> Option<ImportPlan> {
         let Some(path) = path.as_deref() else {
             continue;
         };
+        if layout.role(path).is_none() && layout.is_soundfont_beside_data(path) {
+            copies.push((index, file_name(path).to_owned()));
+            continue;
+        }
         match layout.role(path) {
             Some(Role::Data(relative)) => {
                 if let Some(dir) = layout.game_dir(dir_of(path))
@@ -338,10 +348,10 @@ pub fn import_plan(paths: &[String]) -> Option<ImportPlan> {
                     pngs[dir].push(index);
                 }
                 // Beside a `Data.wolf` the files at the top (readmes, an ini) are not the
-                // game's: its archives and the folders of loose files are.
+                // game's: its archives, its SoundFont and the folders of loose files are.
                 let stray = kind == RootKind::Archive
                     && !relative.contains('/')
-                    && !has_extension(relative, &["wolf"]);
+                    && !has_extension(relative, &["wolf", "sf2"]);
                 if !stray {
                     copies.push((index, format!("{data_folder}{relative}")));
                 }
@@ -2205,6 +2215,74 @@ mod tests {
             "Games/Two/Blank/Data/BasicData/Game.dat",
         ]);
         assert_eq!(game_count(&siblings), 2);
+    }
+
+    /// The destinations `import_plan` gives the files of `listing`, by listing order.
+    fn destinations(listing: &[String]) -> Vec<String> {
+        import_plan(listing)
+            .unwrap()
+            .copies
+            .into_iter()
+            .map(|(_, destination)| destination)
+            .collect()
+    }
+
+    #[test]
+    fn a_soundfont_in_the_data_folder_is_copied_with_it_and_one_beside_it_is_too() {
+        let loose = paths(&[
+            "Dist/Game/Game.exe",
+            "Dist/Game/Data/BasicData/Game.dat",
+            "Dist/Game/Data/Piano.SF2",
+            "Dist/Game/Data/Music/Organ.sf2",
+            "Dist/Game/GM.sf2",
+            "Dist/Game/Extras/Other.sf2",
+            "Dist/Other.sf2",
+            "Dist/Game/readme.txt",
+        ]);
+        assert_eq!(
+            destinations(&loose),
+            [
+                "Data/BasicData/Game.dat",
+                "Data/Piano.SF2",
+                "Data/Music/Organ.sf2",
+                "GM.sf2"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_soundfont_beside_a_data_wolf_is_kept_and_the_other_files_there_are_not() {
+        let archive = paths(&[
+            "Game/Game.exe",
+            "Game/Data.wolf",
+            "Game/GM.sf2",
+            "Game/readme.txt",
+        ]);
+        assert_eq!(destinations(&archive), ["Data.wolf", "GM.sf2"]);
+    }
+
+    #[test]
+    fn needed_entries_leaves_a_soundfont_beside_the_data_folder_to_the_importer() {
+        // The page that reads a dropped folder into memory takes what is in `Data`; the
+        // importer alone copies a SoundFont beside it.
+        let listing = paths(&[
+            "Game/Game.exe",
+            "Game/Data/BasicData/Game.dat",
+            "Game/Data/Piano.sf2",
+            "Game/GM.sf2",
+        ]);
+        let needed: Vec<&str> = needed_entries(&listing)
+            .into_iter()
+            .map(|index| listing[index].as_str())
+            .collect();
+        assert_eq!(
+            needed,
+            [
+                "Game/Game.exe",
+                "Game/Data/BasicData/Game.dat",
+                "Game/Data/Piano.sf2"
+            ]
+        );
     }
 
     #[test]

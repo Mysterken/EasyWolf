@@ -20,7 +20,7 @@ use wolf_core::{AudioEngine, BgmTrack, SoundEffect};
 use wolf_host::GameFiles;
 use wolf_host::files::{data_path, join};
 
-use crate::midi::{MidiSource, SOUNDFONT_ENV, SoundFontLoader, SoundFontSource, find_soundfont};
+use crate::midi::{MidiSource, SOUNDFONT_ENV, SoundFontLoader, SoundFontSource};
 
 /// Files kept in memory (decoded sound effects, encoded music); each cache
 /// is emptied when it grows past this.
@@ -172,11 +172,10 @@ pub struct AndroidAudio {
 impl AndroidAudio {
     /// Opens the default output device; without one, logs a warning and
     /// stays silent. `files` are the game's files (`None`: the synthetic
-    /// game, which has no audio) and `data_dir` its sideloaded `Data`
-    /// folder, if that is where they are. MIDI music uses the SoundFont
-    /// [`find_soundfont`] finds, loaded when the first MIDI track plays.
-    pub fn new(files: Option<Rc<dyn GameFiles>>, data_dir: Option<&Path>) -> Self {
-        let soundfont = find_soundfont(files.as_ref(), data_dir);
+    /// game, which has no audio). MIDI music uses `soundfont`
+    /// ([`crate::midi::SoundFontPlan::find`] finds it), loaded when the first
+    /// MIDI track plays.
+    pub fn new(files: Option<Rc<dyn GameFiles>>, soundfont: Option<SoundFontSource>) -> Self {
         let output = match OutputStream::try_default() {
             Ok((stream, handle)) => Some(Output {
                 _stream: stream,

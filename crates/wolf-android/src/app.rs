@@ -1770,6 +1770,7 @@ mod tests {
                 host: EngineHost::new(AssetLoader::load_from(None)),
                 fps: 30,
                 audio: AudioControl::default(),
+                soundfont: None,
             })
         }
 

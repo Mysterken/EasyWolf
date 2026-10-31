@@ -24,7 +24,8 @@ The APK takes the game's own identity, all from the game's files:
 
 `--blank` builds the app with no game: "EasyWolf", the generic icon and the id
 com.easywolf.engine. It lists the games added through the system's file picker and plays the
-chosen one. It turns with the sensor in all four rotations (fullSensor), as the phone's
+chosen one. It carries the web client's SoundFont (microGM, crates/wolf-web/assets/) as
+assets/soundfont.sf2, the music of the games that bring none. It turns with the sensor in all four rotations (fullSensor), as the phone's
 auto-rotate allows. Its only permission is VIBRATE.
 The generic icon is a placeholder drawn by tools/make_android_icon.py; a designed icon is to
 replace it (PNGs of the same names in crates/wolf-android/res/).
@@ -96,7 +97,14 @@ GAME_ORIENTATION = "sensorLandscape"
 # android:screenOrientation as aapt prints it (`ActivityInfo.SCREEN_ORIENTATION_*`).
 ORIENTATION_NAMES = {0x6: "sensorLandscape", 0xA: "fullSensor"}
 
-# Fallback General MIDI SoundFont, tried in order, when the game ships none.
+# The SoundFont the blank app carries: microGM, the web client's (WTFPL 2.0, attribution in
+# crates/wolf-web/assets/README.md). A tracked file, 2.6 MB.
+BLANK_SOUNDFONT = ROOT / "crates" / "wolf-web" / "assets" / "soundfont.sf2"
+# The most the blank APK may weigh: it is a download. 3.6 MB without the SoundFont, and the SoundFont adds at most its own 2.6 MB.
+BLANK_APK_MAX_BYTES = 12 * 1024 * 1024
+
+# Fallback General MIDI SoundFont of an APK packaged with a game, tried in order, when the game
+# ships none.
 DEFAULT_SOUNDFONTS = [
     ROOT / "crates" / "wolf-web" / "game" / "soundfont.sf2",
     ROOT / "soundfont.sf2",
@@ -255,6 +263,14 @@ def stage_assets(data_dir, soundfonts):
         shutil.copy2(soundfonts[0], STAGING_ASSETS_DIR / "soundfont.sf2")
         shutil.copy2(soundfonts[0], dest_data / "soundfont.sf2")
     return left_out
+
+
+def stage_blank_assets():
+    """Stages the blank app's assets: the SoundFont and no game. cargo-apk wants the folder."""
+    if STAGING_ASSETS_DIR.exists():
+        shutil.rmtree(STAGING_ASSETS_DIR)
+    STAGING_ASSETS_DIR.mkdir(parents=True)
+    shutil.copy2(BLANK_SOUNDFONT, STAGING_ASSETS_DIR / "soundfont.sf2")
 
 
 # What aapt stores without compressing: the formats that are compressed already.
@@ -483,7 +499,14 @@ def smoke_check(apk_path, expected_assets, soundfonts, midi_count=0, blank=False
         if "classes.dex" not in namelist:
             fail(f"{apk_path}: missing classes.dex (the manifest's activity is in it)")
         if blank:
-            print("Smoke check passed: valid APK container, native library, classes.dex and manifest present")
+            if "assets/soundfont.sf2" not in namelist:
+                fail(f"{apk_path}: expected assets/soundfont.sf2 was not packaged")
+            size = Path(apk_path).stat().st_size
+            if size > BLANK_APK_MAX_BYTES:
+                fail(f"{apk_path}: {size / 1e6:.1f} MB is too big for the blank app "
+                     f"(at most {BLANK_APK_MAX_BYTES / 1e6:.1f} MB)")
+            print("Smoke check passed: valid APK container, native library, classes.dex, "
+                  "manifest and SoundFont present")
             return
 
         wrong = check_data_entries(namelist, expected_assets)
@@ -870,7 +893,7 @@ def package_apk(args):
         build.clear_staging()  # nothing of an earlier run is packaged
         write_identity(build, identity)
         if blank:
-            STAGING_ASSETS_DIR.mkdir(parents=True)  # cargo-apk wants the folder, empty here
+            stage_blank_assets()
         else:
             left_out = stage_assets(data_dir, soundfonts)
             staged_count, staged_size = tree_stats(STAGING_ASSETS_DIR / "Data")
