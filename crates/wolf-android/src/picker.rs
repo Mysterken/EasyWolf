@@ -122,6 +122,11 @@ pub trait Picker: Send + Sync {
     /// Opens the picker on a game's `.zip` or `Data.wolf`.
     fn pick_file(&self);
 
+    /// Opens the picker on a SoundFont, a `.sf2` file. The answer comes through
+    /// [`Picker::take_picked`] like a game's: [`PickedKind::File`] for a `.sf2`, [`PickedKind::Rejected`]
+    /// for any other file.
+    fn pick_soundfont(&self);
+
     /// What the player chose, once; `None` while nothing new came.
     fn take_picked(&self) -> Option<Picked>;
 
@@ -333,6 +338,10 @@ pub(crate) mod fake {
 
         fn pick_file(&self) {
             self.show("file");
+        }
+
+        fn pick_soundfont(&self) {
+            self.show("soundfont");
         }
 
         fn take_picked(&self) -> Option<Picked> {

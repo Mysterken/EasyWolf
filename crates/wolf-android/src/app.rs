@@ -28,7 +28,9 @@ use crate::input::{TouchControl, TouchTracker};
 use crate::launcher_scene::{LauncherEvent, LauncherScene};
 use crate::library::{GameLibrary, Session};
 use crate::picker::{Picked, PickedKind, Picker};
+use crate::preferences::SettingsStore;
 use crate::scaler::{Viewport, blit_framebuffer};
+use crate::soundfonts::{SoundFontError, SoundFontJob, is_soundfont_name};
 use crate::text_entry::entry_key;
 use wolf_host::import::ImportError;
 
@@ -155,6 +157,15 @@ pub struct TickReport {
 /// How long two fingers rest on the game before it returns to the library.
 const LONG_PRESS_SECONDS: u32 = 2;
 
+/// What the picker that is open is for: the answer is read accordingly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PickPurpose {
+    /// A game to add to the library.
+    Game,
+    /// A SoundFont to play MIDI music through.
+    SoundFont,
+}
+
 /// What the app shows: a running game, or the library to pick one from.
 enum Mode {
     Game,
@@ -228,10 +239,14 @@ pub struct MobileApp {
     library: Option<Box<dyn GameLibrary>>,
     /// The system's file picker, which adds games to the library.
     picker: Option<Arc<dyn Picker>>,
-    /// The picker is open: its answer is polled for.
-    awaiting_pick: bool,
+    /// The picker is open for this purpose: its answer is polled for.
+    awaiting_pick: Option<PickPurpose>,
     /// The game being copied into the library, if any.
     import: Option<ImportJob>,
+    /// The player's settings, when the app can keep them.
+    settings: Option<SettingsStore>,
+    /// The SoundFont being checked and copied, if any.
+    soundfont_job: Option<SoundFontJob>,
     title: TitleWatch,
     /// The fingers down on the game itself, not on a control.
     game_fingers: HashSet<u64>,
@@ -295,8 +310,10 @@ impl MobileApp {
             mode: Mode::Game,
             library: None,
             picker: None,
-            awaiting_pick: false,
+            awaiting_pick: None,
             import: None,
+            settings: None,
+            soundfont_job: None,
             game_fingers: HashSet::new(),
             long_press_ticks: 0,
             exit_requested: false,
@@ -347,6 +364,12 @@ impl MobileApp {
     /// Sets the file picker the library's Add game button opens.
     pub fn set_picker(&mut self, picker: Arc<dyn Picker>) {
         self.picker = Some(picker);
+    }
+
+    /// Keeps the player's settings in `file`, and the SoundFont they choose in the folder
+    /// `soundfonts_dir`. The settings are read now; a missing or corrupt file gives the defaults.
+    pub fn set_settings(&mut self, file: std::path::PathBuf, soundfonts_dir: std::path::PathBuf) {
+        self.settings = Some(SettingsStore::load(file, soundfonts_dir));
     }
 
     /// True while the library is showing instead of a game.
@@ -425,6 +448,7 @@ impl MobileApp {
         }
         self.poll_picker();
         self.poll_import();
+        self.poll_soundfont();
     }
 
     /// Carries out what the player chose in the screen's dialogs.
@@ -444,7 +468,7 @@ impl MobileApp {
                         } else {
                             picker.pick_file();
                         }
-                        self.awaiting_pick = true;
+                        self.awaiting_pick = Some(PickPurpose::Game);
                     } else {
                         scene.set_message(Some("Adding games is not possible here.".to_owned()));
                     }
@@ -453,26 +477,157 @@ impl MobileApp {
                     if let Some(job) = &self.import {
                         job.cancel();
                     }
+                    if let Some(job) = &self.soundfont_job {
+                        job.cancel();
+                    }
                 }
                 LauncherEvent::Remove(index) => self.remove_game(index),
+                LauncherEvent::OpenSettings => self.open_settings(),
+                LauncherEvent::ChooseSoundFont => {
+                    if let Some(picker) = &self.picker {
+                        picker.pick_soundfont();
+                        self.awaiting_pick = Some(PickPurpose::SoundFont);
+                    } else {
+                        scene.set_message(Some(
+                            "Choosing a SoundFont is not possible here.".to_owned(),
+                        ));
+                    }
+                }
+                LauncherEvent::UseBuiltinSoundFont => self.use_builtin_soundfont(),
             }
         }
     }
 
-    /// Takes the picker's answer when it has come and starts the import it asks for.
+    /// Takes the picker's answer when it has come and starts what it was opened for: the import of
+    /// a game, or the copy of a SoundFont.
     fn poll_picker(&mut self) {
-        if !self.awaiting_pick {
+        let Some(purpose) = self.awaiting_pick else {
             return;
-        }
+        };
         let Some(picker) = self.picker.clone() else {
-            self.awaiting_pick = false;
+            self.awaiting_pick = None;
             return;
         };
         let Some(picked) = picker.take_picked() else {
             return;
         };
-        self.awaiting_pick = false;
-        self.start_import(picker, picked);
+        self.awaiting_pick = None;
+        match purpose {
+            PickPurpose::Game => self.start_import(picker, picked),
+            PickPurpose::SoundFont => self.start_soundfont(picker, picked),
+        }
+    }
+
+    /// Shows the settings screen with the rows of the settings as they are now.
+    fn open_settings(&mut self) {
+        let rows = self.settings.as_ref().map(SettingsStore::rows);
+        let Mode::Launcher(scene) = &mut self.mode else {
+            return;
+        };
+        match rows {
+            Some(rows) => scene.show_settings(rows),
+            None => scene.set_message(Some("Settings cannot be kept on this device.".to_owned())),
+        }
+    }
+
+    /// Shows the settings rows again, as a setting changed.
+    fn refresh_settings(&mut self) {
+        let Some(rows) = self.settings.as_ref().map(SettingsStore::rows) else {
+            return;
+        };
+        if let Mode::Launcher(scene) = &mut self.mode {
+            scene.set_settings_rows(rows);
+        }
+    }
+
+    /// Checks and copies the SoundFont `picked`, as the setting to be.
+    fn start_soundfont(&mut self, picker: Arc<dyn Picker>, picked: Picked) {
+        let Mode::Launcher(scene) = &mut self.mode else {
+            return;
+        };
+        match picked.kind {
+            PickedKind::Cancelled => return,
+            PickedKind::Error => {
+                scene.set_message(Some("The file picker could not be opened.".to_owned()));
+                return;
+            }
+            PickedKind::File if is_soundfont_name(&picked.name) => {}
+            _ => {
+                scene.set_message(Some("Pick a .sf2 SoundFont file.".to_owned()));
+                return;
+            }
+        }
+        let Some(store) = &self.settings else {
+            scene.set_message(Some("Settings cannot be kept on this device.".to_owned()));
+            return;
+        };
+        let job = SoundFontJob::start(
+            picker,
+            picked,
+            store.soundfonts_dir().to_path_buf(),
+            store.file().to_path_buf(),
+            store.settings().clone(),
+        );
+        scene.show_import(job.name());
+        self.soundfont_job = Some(job);
+    }
+
+    /// Follows the SoundFont copy: the progress bar, then its end.
+    fn poll_soundfont(&mut self) {
+        let Some(job) = &mut self.soundfont_job else {
+            return;
+        };
+        let progress = job.progress();
+        let outcome = job.finished();
+        if let Mode::Launcher(scene) = &mut self.mode {
+            scene.set_import_progress(progress);
+        }
+        let Some(outcome) = outcome else {
+            return;
+        };
+        self.soundfont_job = None;
+        let chosen = match &outcome {
+            Ok(settings) => {
+                if let Some(store) = &mut self.settings {
+                    store.set(settings.clone());
+                }
+                self.settings
+                    .as_ref()
+                    .and_then(SettingsStore::chosen_soundfont)
+                    .map(|chosen| chosen.name)
+            }
+            Err(_) => None,
+        };
+        self.refresh_settings();
+        let Mode::Launcher(scene) = &mut self.mode else {
+            return;
+        };
+        scene.end_import();
+        match outcome {
+            Ok(_) => {
+                scene.set_notice(format!("Soundfont set to {}", chosen.unwrap_or_default()));
+            }
+            Err(SoundFontError::Cancelled) => {
+                scene.set_notice("Adding the SoundFont was cancelled.".to_owned());
+            }
+            Err(error) => scene.set_message(Some(error.to_string())),
+        }
+    }
+
+    /// Goes back to the SoundFont the app carries.
+    fn use_builtin_soundfont(&mut self) {
+        let result = match &mut self.settings {
+            Some(store) => store.use_builtin(),
+            None => Err("Settings cannot be kept on this device.".to_owned()),
+        };
+        self.refresh_settings();
+        let Mode::Launcher(scene) = &mut self.mode else {
+            return;
+        };
+        match result {
+            Ok(()) => scene.set_notice("Using the built-in SoundFont.".to_owned()),
+            Err(why) => scene.set_message(Some(why)),
+        }
     }
 
     fn start_import(&mut self, picker: Arc<dyn Picker>, picked: Picked) {
@@ -2442,5 +2597,462 @@ mod tests {
         rig.count.set(4);
         rig.app.refresh_games();
         assert_eq!(rig.app.scene().unwrap().games().len(), 4);
+    }
+
+    // --- the settings screen and the SoundFont ------------------------------------------------
+
+    /// The bytes of a SoundFont as far as the app checks: RIFF, a size and the form type.
+    fn soundfont_bytes(payload: usize) -> Vec<u8> {
+        let mut bytes = b"RIFF".to_vec();
+        bytes.extend_from_slice(&u32::try_from(payload + 4).unwrap().to_le_bytes());
+        bytes.extend_from_slice(b"sfbk");
+        bytes.resize(12 + payload, 0);
+        bytes
+    }
+
+    fn soundfont_picker(name: &str, bytes: Vec<u8>) -> Arc<FakePicker> {
+        Arc::new(FakePicker {
+            free: Some(u64::MAX),
+            ..FakePicker::answering(
+                picked(PickedKind::File, name),
+                vec![(name.to_owned(), bytes)],
+            )
+        })
+    }
+
+    /// The library app with the settings kept below `home`, as the entry point sets them up.
+    fn settings_rig(picker: Option<Arc<FakePicker>>, home: &Dest, games: &Dest) -> Rig {
+        let mut rig = rig(1, picker, Some(games));
+        rig.app.set_settings(
+            home.0.join("internal/settings.txt"),
+            home.0.join("Soundfonts"),
+        );
+        rig
+    }
+
+    fn open_settings(app: &mut MobileApp) {
+        let button = app.scene().unwrap().layout().settings_button();
+        tap_at(
+            app,
+            ((button.0 + button.2) / 2.0, (button.1 + button.3) / 2.0),
+        );
+        assert!(app.scene().unwrap().is_settings_open());
+    }
+
+    fn tap_row(app: &mut MobileApp, index: usize) {
+        let row = app.scene().unwrap().layout().card_bounds(index, 0.0);
+        tap_at(app, ((row.0 + row.2) / 2.0, (row.1 + row.3) / 2.0));
+    }
+
+    fn row_value(app: &MobileApp) -> String {
+        app.scene().unwrap().settings_rows()[0].value.clone()
+    }
+
+    /// Chooses the SoundFont the picker answers with, and waits for the copy to end.
+    fn choose_soundfont(rig: &mut Rig) {
+        open_settings(&mut rig.app);
+        tap_row(&mut rig.app, 0);
+        tap_label(&mut rig.app, "Choose a file");
+        tick_until(&mut rig.app, |app| {
+            app.soundfont_job.is_none() && app.scene().is_some_and(|s| s.message().is_some())
+        });
+    }
+
+    #[test]
+    fn the_settings_button_opens_the_screen_with_the_soundfont_row_and_back_returns() {
+        let (home, games) = (Dest::new(), Dest::new());
+        let mut rig = settings_rig(None, &home, &games);
+        open_settings(&mut rig.app);
+        let scene = rig.app.scene().unwrap();
+        assert_eq!(scene.settings_rows().len(), 1);
+        assert_eq!(scene.settings_rows()[0].label, "Soundfont");
+        assert_eq!(row_value(&rig.app), "Built-in (microGM)");
+        // The system key goes back to the library; on the library it leaves the app.
+        rig.app.on_key(&back(), None, ElementState::Pressed, false);
+        assert!(!rig.app.scene().unwrap().is_settings_open());
+        assert!(!rig.app.exit_requested());
+        rig.app.on_key(&back(), None, ElementState::Pressed, false);
+        assert!(rig.app.exit_requested());
+    }
+
+    #[test]
+    fn the_back_button_of_the_screen_returns_to_the_library() {
+        let (home, games) = (Dest::new(), Dest::new());
+        let mut rig = settings_rig(None, &home, &games);
+        open_settings(&mut rig.app);
+        let back = rig.app.scene().unwrap().layout().back_button();
+        tap_at(
+            &mut rig.app,
+            ((back.0 + back.2) / 2.0, (back.1 + back.3) / 2.0),
+        );
+        assert!(!rig.app.scene().unwrap().is_settings_open());
+        assert!(rig.app.is_launcher());
+    }
+
+    #[test]
+    fn without_a_place_to_keep_settings_the_player_is_told() {
+        let mut rig = rig(1, None, None);
+        let button = rig.app.scene().unwrap().layout().settings_button();
+        tap_at(
+            &mut rig.app,
+            ((button.0 + button.2) / 2.0, (button.1 + button.3) / 2.0),
+        );
+        assert!(!rig.app.scene().unwrap().is_settings_open());
+        assert!(rig.app.scene().unwrap().message().is_some());
+    }
+
+    #[test]
+    fn choosing_a_soundfont_asks_the_picker_copies_it_and_shows_it() {
+        let (home, games) = (Dest::new(), Dest::new());
+        let picker = soundfont_picker("Piano.sf2", soundfont_bytes(5000));
+        let mut rig = settings_rig(Some(picker.clone()), &home, &games);
+        choose_soundfont(&mut rig);
+        assert_eq!(*picker.shown.lock().unwrap(), ["soundfont"]);
+        assert_eq!(
+            rig.app.scene().unwrap().message(),
+            Some("Soundfont set to Piano.sf2")
+        );
+        assert_eq!(row_value(&rig.app), "Piano.sf2 (5 KB)");
+        assert_eq!(
+            std::fs::read(home.0.join("Soundfonts/Piano.sf2")).unwrap(),
+            soundfont_bytes(5000)
+        );
+        assert_eq!(
+            std::fs::read_to_string(home.0.join("internal/settings.txt")).unwrap(),
+            "soundfont=file:Piano.sf2\n"
+        );
+        // A SoundFont is not a game: nothing went to the library's folder.
+        assert_eq!(games.entries(), Vec::<String>::new());
+        assert!(rig.app.import.is_none());
+        // The progress dialog is gone and the screen is still the settings.
+        assert!(!rig.app.scene().unwrap().has_dialog());
+        assert!(rig.app.scene().unwrap().is_settings_open());
+        // The dialog now offers the built-in one.
+        tap_row(&mut rig.app, 0);
+        assert!(
+            rig.app
+                .scene()
+                .unwrap()
+                .button_center("Use the built-in one")
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn a_file_that_is_no_soundfont_says_so_and_changes_nothing() {
+        let (home, games) = (Dest::new(), Dest::new());
+        let picker = soundfont_picker("Fake.sf2", b"definitely not a soundfont".to_vec());
+        let mut rig = settings_rig(Some(picker), &home, &games);
+        choose_soundfont(&mut rig);
+        assert_eq!(
+            rig.app.scene().unwrap().message(),
+            Some("That file is not a SoundFont (.sf2).")
+        );
+        assert_eq!(row_value(&rig.app), "Built-in (microGM)");
+        assert!(!home.0.join("internal/settings.txt").exists());
+        let left = std::fs::read_dir(home.0.join("Soundfonts")).map_or(0, Iterator::count);
+        assert_eq!(left, 0, "no copy, not even a hidden one");
+    }
+
+    #[test]
+    fn a_pick_that_is_not_a_sf2_or_was_backed_out_of_says_so_or_nothing() {
+        for (kind, name, expected) in [
+            (PickedKind::Rejected, "Data.wolf", Some(".sf2")),
+            (PickedKind::File, "Game.zip", Some(".sf2")),
+            (PickedKind::Error, "", Some("could not be opened")),
+            (PickedKind::Cancelled, "", None),
+        ] {
+            let (home, games) = (Dest::new(), Dest::new());
+            let picker = Arc::new(FakePicker::answering(picked(kind, name), Vec::new()));
+            let mut rig = settings_rig(Some(picker), &home, &games);
+            open_settings(&mut rig.app);
+            tap_row(&mut rig.app, 0);
+            tap_label(&mut rig.app, "Choose a file");
+            tick(&mut rig.app);
+            assert!(rig.app.soundfont_job.is_none(), "{kind:?}");
+            let message = rig.app.scene().unwrap().message();
+            match expected {
+                Some(text) => assert!(
+                    message.is_some_and(|m| m.contains(text)),
+                    "{kind:?}: {message:?}"
+                ),
+                None => assert_eq!(message, None, "{kind:?}"),
+            }
+            assert_eq!(row_value(&rig.app), "Built-in (microGM)");
+        }
+    }
+
+    #[test]
+    fn a_game_pick_still_rejects_a_sf2_file() {
+        // The game flow is untouched: the Java side answers `rejected` for it, and the importer
+        // says what a game pick wants.
+        let dest = Dest::new();
+        let picker = Arc::new(FakePicker::answering(
+            picked(PickedKind::Rejected, "Piano.sf2"),
+            Vec::new(),
+        ));
+        let mut rig = rig(0, Some(picker.clone()), Some(&dest));
+        tap_add(&mut rig.app);
+        tap_label(&mut rig.app, "Zip or Data.wolf file");
+        tick(&mut rig.app);
+        assert_eq!(*picker.shown.lock().unwrap(), ["file"]);
+        let message = rig.app.scene().unwrap().message().unwrap();
+        assert!(message.contains(".zip"), "{message}");
+        assert!(rig.app.soundfont_job.is_none());
+    }
+
+    #[test]
+    fn cancelling_in_the_middle_of_the_copy_leaves_the_old_choice_and_no_partial_file() {
+        let (home, games) = (Dest::new(), Dest::new());
+        std::fs::create_dir_all(home.0.join("Soundfonts")).unwrap();
+        std::fs::write(home.0.join("Soundfonts/Old.sf2"), soundfont_bytes(10)).unwrap();
+        std::fs::create_dir_all(home.0.join("internal")).unwrap();
+        std::fs::write(
+            home.0.join("internal/settings.txt"),
+            "soundfont=file:Old.sf2\n",
+        )
+        .unwrap();
+        let picker = soundfont_picker("New.sf2", soundfont_bytes(5000));
+        picker
+            .hold
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let mut rig = settings_rig(Some(picker.clone()), &home, &games);
+        open_settings(&mut rig.app);
+        tap_row(&mut rig.app, 0);
+        tap_label(&mut rig.app, "Choose a file");
+        tick_until(&mut rig.app, |app| {
+            app.scene().is_some_and(|s| s.is_importing())
+        });
+        tap_label(&mut rig.app, "Cancel");
+        picker
+            .hold
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        tick_until(&mut rig.app, |app| app.soundfont_job.is_none());
+        assert_eq!(
+            rig.app.scene().unwrap().message(),
+            Some("Adding the SoundFont was cancelled.")
+        );
+        assert_eq!(row_value(&rig.app), "Old.sf2 (22 B)");
+        let mut names: Vec<String> = std::fs::read_dir(home.0.join("Soundfonts"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["Old.sf2"]);
+        assert_eq!(
+            std::fs::read_to_string(home.0.join("internal/settings.txt")).unwrap(),
+            "soundfont=file:Old.sf2\n"
+        );
+    }
+
+    #[test]
+    fn back_in_the_middle_of_the_copy_asks_to_stop_it_and_stays_on_the_screen() {
+        let (home, games) = (Dest::new(), Dest::new());
+        let picker = soundfont_picker("New.sf2", soundfont_bytes(5000));
+        picker
+            .hold
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let mut rig = settings_rig(Some(picker.clone()), &home, &games);
+        open_settings(&mut rig.app);
+        tap_row(&mut rig.app, 0);
+        tap_label(&mut rig.app, "Choose a file");
+        tick_until(&mut rig.app, |app| {
+            app.scene().is_some_and(|s| s.is_importing())
+        });
+        rig.app.on_key(&back(), None, ElementState::Pressed, false);
+        picker
+            .hold
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        tick_until(&mut rig.app, |app| app.soundfont_job.is_none());
+        assert!(rig.app.scene().unwrap().is_settings_open());
+        assert!(!rig.app.exit_requested());
+        assert_eq!(row_value(&rig.app), "Built-in (microGM)");
+    }
+
+    #[test]
+    fn using_the_built_in_one_deletes_the_copy_and_is_offered_only_while_a_file_is_chosen() {
+        let (home, games) = (Dest::new(), Dest::new());
+        let picker = soundfont_picker("Piano.sf2", soundfont_bytes(500));
+        let mut rig = settings_rig(Some(picker), &home, &games);
+        open_settings(&mut rig.app);
+        tap_row(&mut rig.app, 0);
+        assert!(
+            rig.app
+                .scene()
+                .unwrap()
+                .button_center("Use the built-in one")
+                .is_none()
+        );
+        tap_label(&mut rig.app, "Cancel");
+        choose_soundfont(&mut rig);
+        tap_row(&mut rig.app, 0);
+        tap_label(&mut rig.app, "Use the built-in one");
+        assert_eq!(row_value(&rig.app), "Built-in (microGM)");
+        assert!(!home.0.join("Soundfonts/Piano.sf2").exists());
+        assert_eq!(
+            std::fs::read_to_string(home.0.join("internal/settings.txt")).unwrap(),
+            "soundfont=builtin\n"
+        );
+        assert_eq!(
+            rig.app.scene().unwrap().message(),
+            Some("Using the built-in SoundFont.")
+        );
+        tap_row(&mut rig.app, 0);
+        assert!(
+            rig.app
+                .scene()
+                .unwrap()
+                .button_center("Use the built-in one")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_chosen_file_that_vanished_shows_the_built_in_one_when_the_screen_opens() {
+        let (home, games) = (Dest::new(), Dest::new());
+        std::fs::create_dir_all(home.0.join("internal")).unwrap();
+        std::fs::write(
+            home.0.join("internal/settings.txt"),
+            "soundfont=file:Gone.sf2\n",
+        )
+        .unwrap();
+        let mut rig = settings_rig(None, &home, &games);
+        open_settings(&mut rig.app);
+        assert_eq!(row_value(&rig.app), "Built-in (microGM)");
+        tap_row(&mut rig.app, 0);
+        assert!(
+            rig.app
+                .scene()
+                .unwrap()
+                .button_center("Use the built-in one")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn the_choice_survives_a_new_app_instance() {
+        let (home, games) = (Dest::new(), Dest::new());
+        let picker = soundfont_picker("Piano.sf2", soundfont_bytes(5000));
+        let mut first = settings_rig(Some(picker), &home, &games);
+        choose_soundfont(&mut first);
+        drop(first);
+        let mut second = settings_rig(None, &home, &games);
+        open_settings(&mut second.app);
+        assert_eq!(row_value(&second.app), "Piano.sf2 (5 KB)");
+    }
+
+    #[test]
+    fn a_rotation_with_the_settings_screen_open_is_not_swallowed() {
+        let (home, games) = (Dest::new(), Dest::new());
+        let mut rig = settings_rig(None, &home, &games);
+        let hidden = count_system_ui(&mut rig.app);
+        open_settings(&mut rig.app);
+        tap_row(&mut rig.app, 0);
+        // The system's echo of the same size changes nothing.
+        rig.app.on_resize(PhysicalSize::new(W, H));
+        assert_eq!(hidden.get(), 0);
+        assert!(rig.app.scene().unwrap().has_dialog());
+        // A real rotation lays the screen out again, with the screen and its dialog kept.
+        rig.app.on_resize(PhysicalSize::new(H, W));
+        assert_eq!(hidden.get(), 1);
+        let scene = rig.app.scene().unwrap();
+        assert!(scene.is_settings_open());
+        assert!(scene.has_dialog());
+        assert_eq!(scene.layout().width, f64::from(H));
+        tap_label(&mut rig.app, "Cancel");
+        let back = rig.app.scene().unwrap().layout().back_button();
+        tap_at(
+            &mut rig.app,
+            ((back.0 + back.2) / 2.0, (back.1 + back.3) / 2.0),
+        );
+        assert!(!rig.app.scene().unwrap().is_settings_open());
+    }
+
+    #[test]
+    fn a_resize_to_the_same_size_between_the_halves_of_a_tap_on_settings_keeps_the_tap() {
+        let (home, games) = (Dest::new(), Dest::new());
+        let mut rig = settings_rig(None, &home, &games);
+        let button = rig.app.scene().unwrap().layout().settings_button();
+        let (x, y) = ((button.0 + button.2) / 2.0, (button.1 + button.3) / 2.0);
+        rig.app.on_touch(1, TouchPhase::Started, x, y);
+        rig.app.on_resize(PhysicalSize::new(W, H));
+        rig.app.on_touch(1, TouchPhase::Ended, x, y);
+        assert!(rig.app.scene().unwrap().is_settings_open());
+        // A real rotation between the halves cancels it, as for Add game.
+        rig.app.on_key(&back(), None, ElementState::Pressed, false);
+        let button = rig.app.scene().unwrap().layout().settings_button();
+        let (x, y) = ((button.0 + button.2) / 2.0, (button.1 + button.3) / 2.0);
+        rig.app.on_touch(1, TouchPhase::Started, x, y);
+        rig.app.on_resize(PhysicalSize::new(H, W));
+        rig.app.on_touch(1, TouchPhase::Ended, x, y);
+        assert!(!rig.app.scene().unwrap().is_settings_open());
+    }
+
+    #[test]
+    fn every_button_is_on_the_screen_and_works_at_the_portrait_and_landscape_sizes() {
+        let inside = |b: (f64, f64, f64, f64), (w, h): (u32, u32)| {
+            b.0 >= 0.0
+                && b.1 >= 0.0
+                && b.2 <= f64::from(w)
+                && b.3 <= f64::from(h)
+                && b.0 < b.2
+                && b.1 < b.3
+        };
+        let center = |b: (f64, f64, f64, f64)| ((b.0 + b.2) / 2.0, (b.1 + b.3) / 2.0);
+        for size in PORTRAIT.iter().flat_map(|&(w, h)| [(w, h), (h, w)]) {
+            let (home, games) = (Dest::new(), Dest::new());
+            let picker = soundfont_picker("Piano.sf2", soundfont_bytes(500));
+            picker
+                .hold
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            let mut rig = settings_rig(Some(picker.clone()), &home, &games);
+            rig.app.on_resize(PhysicalSize::new(size.0, size.1));
+            let layout = *rig.app.scene().unwrap().layout();
+            // The library's header buttons.
+            for (name, b) in [
+                ("Settings", layout.settings_button()),
+                ("Add game", layout.add_button()),
+            ] {
+                assert!(inside(b, size), "{size:?}: {name} {b:?}");
+            }
+            // Settings, then its Back, the row, the dialog and the copy's Cancel.
+            open_settings(&mut rig.app);
+            let back_button = layout.back_button();
+            assert!(inside(back_button, size), "{size:?}: Back");
+            let row = layout.card_bounds(0, 0.0);
+            assert!(inside(row, size), "{size:?}: row");
+            tap_at(&mut rig.app, center(row));
+            for label in ["Choose a file", "Cancel"] {
+                let at = rig.app.scene().unwrap().button_center(label).unwrap();
+                assert!(
+                    at.0 > 0.0
+                        && at.0 < f64::from(size.0)
+                        && at.1 > 0.0
+                        && at.1 < f64::from(size.1),
+                    "{size:?}: {label}"
+                );
+            }
+            tap_label(&mut rig.app, "Choose a file");
+            tick_until(&mut rig.app, |app| {
+                app.scene().is_some_and(|s| s.is_importing())
+            });
+            let cancel = rig.app.scene().unwrap().button_center("Cancel").unwrap();
+            assert!(
+                cancel.0 > 0.0
+                    && cancel.0 < f64::from(size.0)
+                    && cancel.1 > 0.0
+                    && cancel.1 < f64::from(size.1),
+                "{size:?}: copy Cancel"
+            );
+            tap_at(&mut rig.app, cancel);
+            picker
+                .hold
+                .store(false, std::sync::atomic::Ordering::Relaxed);
+            tick_until(&mut rig.app, |app| app.soundfont_job.is_none());
+            // Back, by the button.
+            tap_at(&mut rig.app, center(back_button));
+            assert!(!rig.app.scene().unwrap().is_settings_open(), "{size:?}");
+        }
     }
 }

@@ -101,6 +101,15 @@ impl Picker for JniPicker {
         }
     }
 
+    fn pick_soundfont(&self) {
+        if let Err(error) = self.call(|env, activity| {
+            env.call_method(activity, "pickSoundFont", "()V", &[])?;
+            Ok(())
+        }) {
+            log::error!("the SoundFont picker did not start: {error}");
+        }
+    }
+
     fn take_picked(&self) -> Option<Picked> {
         let line = self
             .call(|env, activity| {
