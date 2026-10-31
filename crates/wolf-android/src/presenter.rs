@@ -2,7 +2,7 @@
 //! The window and what presents into it. The GPU path ([`GpuPresenter`]) is
 //! tried first; when the GPU cannot start (no adapter, no surface, no format
 //! that leaves the picture as it is) or gives up later, the CPU path
-//! ([`SoftPresenter`], softbuffer) takes over for the rest of the window's life.
+//! (`SoftPresenter`, softbuffer) takes over for the rest of the window's life.
 //! Which one runs is written to the log at error level, the only level the
 //! phone's logcat keeps.
 //!

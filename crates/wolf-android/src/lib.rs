@@ -1,7 +1,8 @@
 // crates/wolf-android/src/lib.rs
 //! `EasyWolf` Android front end: [`wolf_host::EngineHost`] in a
-//! `NativeActivity`, drawn into the activity's window through softbuffer and
-//! played with an on-screen gamepad.
+//! `NativeActivity`, drawn into the activity's window by the GPU (`wgpu`, with
+//! softbuffer as the fallback; see [`presenter`]) and played with an on-screen
+//! gamepad.
 //!
 //! The `NativeActivity` loads `libmain.so` and calls `android_main`, which is
 //! [`run`] with the built-in container formats (the default `entry` feature);
