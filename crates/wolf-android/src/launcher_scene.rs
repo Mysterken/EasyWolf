@@ -15,6 +15,13 @@
 //! row opens a dialog to turn it on or off, move it or remove it; the rows are data the app hands
 //! over ([`PatchRow`]), the order is the order of the rows, the top one first.
 //!
+//! A library that keeps saves ([`LauncherScene::set_saves_available`]) puts a Saves button beside
+//! it. It opens a fourth screen of the same style: a line saying what the game's saves are (how many,
+//! when the newest was made), and the rows Export saves, Import saves and Undo last import, which is
+//! greyed while there is nothing to undo. The rows only ask ([`LauncherEvent`]); the app does the
+//! work, and a pick to import is confirmed in a dialog ([`LauncherScene::ask_import_saves`]) before
+//! anything is replaced.
+//!
 //! Text is the 8x8 bitmap font of `wolf_render::font`, which covers Latin and
 //! Japanese, so a game's own title shows as it is written.
 
@@ -35,6 +42,14 @@ pub const HEADING: &str = "EasyWolf Game Library";
 pub const ADD_LABEL: &str = "Add game";
 /// The button of a game's card that opens its patches (only in a library that keeps patches).
 pub const PATCHES_LABEL: &str = "Patches";
+/// The button of a game's card that opens its saves (only in a library that keeps saves).
+pub const SAVES_LABEL: &str = "Saves";
+/// The row that writes the saves out.
+pub const EXPORT_SAVES_LABEL: &str = "Export saves";
+/// The row that brings saves in.
+pub const IMPORT_SAVES_LABEL: &str = "Import saves";
+/// The row that puts the saves back as they were before the last import.
+pub const UNDO_SAVES_LABEL: &str = "Undo last import";
 /// The header button of the patches screen that adds a patch.
 pub const ADD_PATCH_LABEL: &str = "Add patch";
 /// The row that turns every patch off.
@@ -79,6 +94,14 @@ const BUTTON_FILL: [u8; 4] = [58, 78, 110, 255];
 const BUTTON_DANGER: [u8; 4] = [140, 44, 44, 255];
 const BAR_TRACK: [u8; 4] = [16, 24, 32, 255];
 const BAR_FILL: [u8; 4] = [90, 160, 120, 255];
+const DISABLED_FILL: [u8; 4] = [26, 36, 52, 255];
+const DISABLED_TEXT: [u8; 4] = [96, 108, 128, 255];
+
+/// The rows of the saves screen: the summary, then Export, Import and Undo.
+const SAVES_ROWS: usize = 4;
+const SAVES_ROW_EXPORT: usize = 1;
+const SAVES_ROW_IMPORT: usize = 2;
+const SAVES_ROW_UNDO: usize = 3;
 
 /// `v` rounded to a whole pixel; screen coordinates fit an `i32` many times over.
 #[allow(clippy::cast_possible_truncation)]
@@ -234,6 +257,26 @@ impl LauncherLayout {
         )
     }
 
+    /// The Saves button on the card at `card`: the Patches button's size and height, left of it
+    /// when the library keeps patches too (`beside_patches`), else where it would be.
+    pub fn saves_button(&self, card: Bounds, beside_patches: bool) -> Bounds {
+        let patches = self.patches_button(card);
+        let right = if beside_patches {
+            patches.0 - self.gap
+        } else {
+            patches.2
+        };
+        (right - (patches.2 - patches.0), patches.1, right, patches.3)
+    }
+
+    /// The scale of the saves screen's heading, beside the Back button.
+    pub fn saves_heading_scale(&self) -> i32 {
+        self.fit_scale(
+            SAVES_LABEL,
+            self.width - self.back_button().2 - 2.0 * self.margin,
+        )
+    }
+
     /// The height of the area the list shows in.
     pub fn viewport_height(&self) -> f64 {
         (self.height - self.header_height).max(0.0)
@@ -328,6 +371,21 @@ pub enum LauncherEvent {
     RemovePatch(usize),
     /// Turn every patch of the game off.
     ResetPatches,
+    /// The Saves button of game `n` of the list was tapped: show its saves
+    /// ([`LauncherScene::show_saves`]).
+    OpenSaves(usize),
+    /// Write the game's saves to a place the player chooses.
+    ExportSaves,
+    /// Open the picker on a folder of saves.
+    ImportSavesFolder,
+    /// Open it on a `.zip` of saves.
+    ImportSavesFile,
+    /// The player confirmed replacing the saves with the pick ([`LauncherScene::ask_import_saves`]).
+    ConfirmSavesImport,
+    /// The player backed out of that question: nothing is replaced.
+    DeclineSavesImport,
+    /// Put the saves back as they were before the last import.
+    UndoSaves,
 }
 
 /// The screen shown.
@@ -336,6 +394,7 @@ enum Screen {
     Library,
     Settings,
     Patches,
+    Saves,
 }
 
 /// One answer a setting's dialog offers, and what it asks of the app.
@@ -361,10 +420,29 @@ pub struct PatchRow {
     pub enabled: bool,
 }
 
+/// What the saves screen says of the game's saves.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SavesView {
+    /// "3 saves, newest 2026-10-31 18:20", or "No saves yet".
+    pub summary: String,
+    /// There is an import to undo.
+    pub can_undo: bool,
+}
+
+/// A pick of saves waiting for the player's yes.
+#[derive(Debug, Clone)]
+struct SavesAsk {
+    /// How many files would come in.
+    files: usize,
+    /// What the pick is called.
+    name: String,
+}
+
 /// The import the screen shows.
 #[derive(Debug, Clone)]
 struct ImportView {
-    name: String,
+    /// The dialog's title.
+    title: String,
     progress: Progress,
 }
 
@@ -384,6 +462,10 @@ enum Overlay {
     PatchMenu(usize),
     /// Patch `n` is to be removed, if the player confirms.
     ConfirmRemovePatch(usize),
+    /// The choice of how to bring saves in.
+    ImportSavesMenu,
+    /// Saves are to replace the game's, if the player confirms.
+    ConfirmSavesImport(SavesAsk),
     Importing(ImportView),
 }
 
@@ -406,6 +488,12 @@ enum Choice {
     /// Ask whether to remove the patch.
     PatchAskRemove,
     RemovePatch,
+    PickSavesFolder,
+    PickSavesFile,
+    /// Replace the saves with the pick.
+    ReplaceSaves,
+    /// Leave the saves as they are.
+    KeepSaves,
 }
 
 /// What is under a point.
@@ -421,6 +509,10 @@ enum Hit {
     AddPatch,
     Patch(usize),
     Reset,
+    /// The Saves button of card `n`.
+    CardSaves(usize),
+    /// Row `n` of the saves screen: 0 is the summary, then Export, Import and Undo.
+    SavesRow(usize),
     Choice(Choice),
     /// A dialog is up and the point is on it, but on no button.
     Dialog,
@@ -459,6 +551,11 @@ pub struct LauncherScene {
     /// The game whose patches the patches screen shows.
     patches_game: usize,
     patch_rows: Vec<PatchRow>,
+    /// Whether the library keeps saves: each card has a Saves button.
+    saves_available: bool,
+    /// The game whose saves the saves screen shows.
+    saves_game: usize,
+    saves_view: SavesView,
     finger: Option<Finger>,
     /// A line shown at the bottom: why the last game did not start, or that one was added.
     message: Option<String>,
@@ -492,6 +589,9 @@ impl LauncherScene {
             patched: Vec::new(),
             patches_game: 0,
             patch_rows: Vec::new(),
+            saves_available: false,
+            saves_game: 0,
+            saves_view: SavesView::default(),
             finger: None,
             message: None,
             notice: false,
@@ -516,7 +616,7 @@ impl LauncherScene {
         let limit = self.layout.max_scroll(self.games.len());
         match self.screen {
             Screen::Library => self.scroll = self.scroll.clamp(0.0, limit),
-            Screen::Settings | Screen::Patches => {
+            Screen::Settings | Screen::Patches | Screen::Saves => {
                 self.library_scroll = self.library_scroll.clamp(0.0, limit);
             }
         }
@@ -527,6 +627,11 @@ impl LauncherScene {
         }
         // The game whose patches show is gone: back to the list.
         if self.screen == Screen::Patches && self.patches_game >= self.games.len() {
+            self.leave_to_library();
+        }
+        // So is the game whose saves show.
+        if self.screen == Screen::Saves && self.saves_game >= self.games.len() {
+            self.overlay = Overlay::None;
             self.leave_to_library();
         }
         self.patched.resize(self.games.len(), false);
@@ -543,6 +648,7 @@ impl LauncherScene {
             Screen::Library => self.games.len(),
             Screen::Settings => self.rows.len(),
             Screen::Patches => self.patch_rows.len() + usize::from(self.reset_shown()),
+            Screen::Saves => SAVES_ROWS,
         }
     }
 
@@ -662,6 +768,64 @@ impl LauncherScene {
         (self.screen == Screen::Patches).then_some(self.patches_game)
     }
 
+    /// Says whether the library keeps saves: when it does, each card has a Saves button. Off for a
+    /// library that keeps none, which then shows nothing about saves.
+    pub fn set_saves_available(&mut self, available: bool) {
+        self.saves_available = available;
+        self.dirty = true;
+    }
+
+    /// Whether the cards have a Saves button.
+    pub fn saves_available(&self) -> bool {
+        self.saves_available
+    }
+
+    /// Shows the saves screen of game `game` of the list, in place of the library. It starts at
+    /// the top; the library's scroll comes back with it.
+    pub fn show_saves(&mut self, game: usize, view: SavesView) {
+        if self.screen == Screen::Library {
+            self.library_scroll = self.scroll;
+        }
+        self.scroll = 0.0;
+        self.screen = Screen::Saves;
+        self.saves_game = game;
+        self.finger = None;
+        self.set_saves_view(view);
+    }
+
+    /// Replaces what the saves screen says, as the saves changed.
+    pub fn set_saves_view(&mut self, view: SavesView) {
+        self.saves_view = view;
+        self.dirty = true;
+    }
+
+    pub fn saves_view(&self) -> &SavesView {
+        &self.saves_view
+    }
+
+    /// Whether the saves screen shows instead of the library.
+    pub fn is_saves_open(&self) -> bool {
+        self.screen == Screen::Saves
+    }
+
+    /// The game whose saves the screen shows, as an index of the list; `None` on the other
+    /// screens.
+    pub fn saves_game(&self) -> Option<usize> {
+        (self.screen == Screen::Saves).then_some(self.saves_game)
+    }
+
+    /// Asks whether to replace the game's saves with the `files` files of the pick called `name`.
+    /// The answer comes as [`LauncherEvent::ConfirmSavesImport`] or
+    /// [`LauncherEvent::DeclineSavesImport`]; any way of closing the question is a decline.
+    pub fn ask_import_saves(&mut self, files: usize, name: &str) {
+        self.overlay = Overlay::ConfirmSavesImport(SavesAsk {
+            files,
+            name: name.to_owned(),
+        });
+        self.message = None;
+        self.dirty = true;
+    }
+
     pub fn layout(&self) -> &LauncherLayout {
         &self.layout
     }
@@ -697,8 +861,13 @@ impl LauncherScene {
 
     /// Shows the progress of the import of `name`; the Cancel button asks to stop it.
     pub fn show_import(&mut self, name: &str) {
+        self.show_task(format!("Adding {name}"));
+    }
+
+    /// Shows the progress of work called `title` (with a Cancel button), like an import.
+    pub fn show_task(&mut self, title: String) {
         self.overlay = Overlay::Importing(ImportView {
-            name: name.to_owned(),
+            title,
             progress: Progress::default(),
         });
         self.message = None;
@@ -740,12 +909,17 @@ impl LauncherScene {
             Overlay::None if self.screen != Screen::Library => self.leave_to_library(),
             Overlay::None => return false,
             Overlay::Importing(_) => self.events.push_back(LauncherEvent::CancelImport),
+            Overlay::ConfirmSavesImport(_) => {
+                self.overlay = Overlay::None;
+                self.events.push_back(LauncherEvent::DeclineSavesImport);
+            }
             Overlay::AddMenu
             | Overlay::ConfirmRemove(_)
             | Overlay::RowMenu(_)
             | Overlay::AddPatchMenu
             | Overlay::PatchMenu(_)
-            | Overlay::ConfirmRemovePatch(_) => {
+            | Overlay::ConfirmRemovePatch(_)
+            | Overlay::ImportSavesMenu => {
                 self.overlay = Overlay::None;
             }
         }
@@ -871,14 +1045,24 @@ impl LauncherScene {
                 let Some(index) = self.layout.card_at(x, y, scroll, self.games.len()) else {
                     return Hit::Nothing;
                 };
-                let button = self
-                    .layout
-                    .patches_button(self.layout.card_bounds(index, scroll));
-                if self.patches_available && inside(button) {
+                let card = self.layout.card_bounds(index, scroll);
+                if self.patches_available && inside(self.layout.patches_button(card)) {
                     Hit::CardPatches(index)
+                } else if self.saves_available
+                    && inside(self.layout.saves_button(card, self.patches_available))
+                {
+                    Hit::CardSaves(index)
                 } else {
                     Hit::Card(index)
                 }
+            }
+            Screen::Saves => {
+                if inside(self.layout.back_button()) {
+                    return Hit::Back;
+                }
+                self.layout
+                    .card_at(x, y, scroll, SAVES_ROWS)
+                    .map_or(Hit::Nothing, Hit::SavesRow)
             }
             Screen::Patches => {
                 if inside(self.layout.back_button()) {
@@ -916,6 +1100,13 @@ impl LauncherScene {
             Hit::AddPatch => self.overlay = Overlay::AddPatchMenu,
             Hit::Patch(index) => self.overlay = Overlay::PatchMenu(index),
             Hit::Reset => self.events.push_back(LauncherEvent::ResetPatches),
+            Hit::CardSaves(index) => self.events.push_back(LauncherEvent::OpenSaves(index)),
+            Hit::SavesRow(SAVES_ROW_EXPORT) => self.events.push_back(LauncherEvent::ExportSaves),
+            Hit::SavesRow(SAVES_ROW_IMPORT) => self.overlay = Overlay::ImportSavesMenu,
+            Hit::SavesRow(SAVES_ROW_UNDO) if self.saves_view.can_undo => {
+                self.events.push_back(LauncherEvent::UndoSaves);
+            }
+            Hit::SavesRow(_) => {}
             Hit::Row(index) => {
                 if self
                     .rows
@@ -927,7 +1118,12 @@ impl LauncherScene {
             }
             Hit::Choice(choice) => self.answer(choice),
             // Outside a question, the question is dropped; an import goes on.
-            Hit::Outside if !self.is_importing() => self.overlay = Overlay::None,
+            Hit::Outside if !self.is_importing() => {
+                if matches!(self.overlay, Overlay::ConfirmSavesImport(_)) {
+                    self.events.push_back(LauncherEvent::DeclineSavesImport);
+                }
+                self.overlay = Overlay::None;
+            }
             Hit::Outside | Hit::Dialog | Hit::Nothing => {}
         }
         self.dirty = true;
@@ -985,6 +1181,10 @@ impl LauncherScene {
                     self.events.push_back(LauncherEvent::RemovePatch(index));
                 }
             }
+            Choice::PickSavesFolder => self.events.push_back(LauncherEvent::ImportSavesFolder),
+            Choice::PickSavesFile => self.events.push_back(LauncherEvent::ImportSavesFile),
+            Choice::ReplaceSaves => self.events.push_back(LauncherEvent::ConfirmSavesImport),
+            Choice::KeepSaves => self.events.push_back(LauncherEvent::DeclineSavesImport),
             Choice::Row(at) => {
                 if let Some(event) = row_choice(self, at) {
                     self.events.push_back(event);
@@ -1075,8 +1275,32 @@ impl LauncherScene {
                 None,
                 vec![("Remove", Choice::RemovePatch), ("Cancel", Choice::Keep)],
             ),
+            Overlay::ImportSavesMenu => (
+                "Import saves".to_owned(),
+                "Pick the folder or the .zip that holds the saves. Your current saves are kept as a backup.".to_owned(),
+                None,
+                vec![
+                    ("Folder", Choice::PickSavesFolder),
+                    ("Zip file", Choice::PickSavesFile),
+                    ("Cancel", Choice::CloseMenu),
+                ],
+            ),
+            Overlay::ConfirmSavesImport(ask) => (
+                format!(
+                    "Replace {} with the saves from {}?",
+                    count_of(ask.files, "file", "files"),
+                    ask.name
+                ),
+                "Your current saves are kept as a backup. Undo last import brings them back."
+                    .to_owned(),
+                None,
+                vec![
+                    ("Replace", Choice::ReplaceSaves),
+                    ("Cancel", Choice::KeepSaves),
+                ],
+            ),
             Overlay::Importing(view) => (
-                format!("Adding {}", view.name),
+                view.title.clone(),
                 progress_text(&view.progress),
                 Some(progress_fraction(&view.progress)),
                 vec![("Cancel", Choice::CancelImport)],
@@ -1191,12 +1415,16 @@ impl LauncherScene {
     /// The card the finger is on, while it has not started sliding.
     fn pressed(&self) -> Option<usize> {
         let finger = self.finger.filter(|finger| !finger.dragging)?;
-        self.layout.card_at(
+        let index = self.layout.card_at(
             finger.start.0,
             finger.start.1,
             finger.start_scroll,
             self.item_count(),
-        )
+        )?;
+        // The summary and a greyed row do not answer a touch.
+        let inert = self.screen == Screen::Saves
+            && (index == 0 || (index == SAVES_ROW_UNDO && !self.saves_view.can_undo));
+        (!inert).then_some(index)
     }
 
     /// Draws the screen into the `width` x `height` pixels of `pixels`
@@ -1213,7 +1441,7 @@ impl LauncherScene {
         let nothing_to_list = match self.screen {
             Screen::Library => self.games.is_empty(),
             Screen::Patches => self.patch_rows.is_empty(),
-            Screen::Settings => false,
+            Screen::Settings | Screen::Saves => false,
         };
         if nothing_to_list {
             self.draw_empty(&mut canvas);
@@ -1227,6 +1455,7 @@ impl LauncherScene {
                         Screen::Library => self.draw_card(&mut canvas, index, bounds, pressed),
                         Screen::Settings => self.draw_row(&mut canvas, index, bounds, pressed),
                         Screen::Patches => self.draw_patch_row(&mut canvas, index, bounds, pressed),
+                        Screen::Saves => self.draw_saves_row(&mut canvas, index, bounds, pressed),
                     }
                 }
             }
@@ -1236,6 +1465,7 @@ impl LauncherScene {
             Screen::Library => self.draw_header(&mut canvas),
             Screen::Settings => self.draw_settings_header(&mut canvas),
             Screen::Patches => self.draw_patches_header(&mut canvas),
+            Screen::Saves => self.draw_saves_header(&mut canvas),
         }
         self.draw_message(&mut canvas);
         if let Some(dialog) = self.dialog() {
@@ -1425,6 +1655,134 @@ impl LauncherScene {
         );
     }
 
+    /// The Saves button of a card, its label centred.
+    fn draw_saves_button(&self, canvas: &mut Canvas, bounds: Bounds) {
+        let layout = &self.layout;
+        let edges = (px(bounds.0), px(bounds.1), px(bounds.2), px(bounds.3));
+        canvas.fill_rect(edges, BUTTON_FILL);
+        canvas.stroke_rect(edges, HEADER_RULE);
+        let cell = 8 * layout.title_scale;
+        let used = cell * i32::try_from(SAVES_LABEL.chars().count()).unwrap_or(0);
+        canvas.text(
+            (
+                edges.0 + ((edges.2 - edges.0 - used) / 2).max(0),
+                (edges.1 + edges.3 - cell) / 2,
+            ),
+            SAVES_LABEL,
+            layout.title_scale,
+            edges.2,
+            TITLE_TEXT,
+        );
+    }
+
+    /// The header of the saves screen: Back at the left, the heading over the game's title.
+    fn draw_saves_header(&self, canvas: &mut Canvas) {
+        let layout = &self.layout;
+        self.draw_header_band(canvas);
+        let back = layout.back_button();
+        self.draw_button(canvas, back, BACK_LABEL);
+        let scale = layout.saves_heading_scale();
+        let heading_height = 8 * scale;
+        let game_height = 8 * layout.subtitle_scale;
+        let top =
+            (px(layout.header_height) - heading_height - game_height - layout.subtitle_scale * 2)
+                / 2;
+        let (left, right) = (px(back.2 + layout.margin), px(layout.width - layout.margin));
+        canvas.text((left, top), SAVES_LABEL, scale, right, TITLE_TEXT);
+        if let Some(game) = self.games.get(self.saves_game) {
+            canvas.text(
+                (left, top + heading_height + layout.subtitle_scale * 2),
+                &game.title,
+                layout.subtitle_scale,
+                right,
+                SUBTITLE_TEXT,
+            );
+        }
+    }
+
+    /// What row `index` of the saves screen says: its title, the line under it, and whether a tap
+    /// does anything.
+    fn saves_row_text(&self, index: usize) -> Option<(&'static str, String, bool)> {
+        Some(match index {
+            0 => ("", self.saves_view.summary.clone(), false),
+            SAVES_ROW_EXPORT => (
+                EXPORT_SAVES_LABEL,
+                "Write them to a .zip you choose".to_owned(),
+                true,
+            ),
+            SAVES_ROW_IMPORT => (
+                IMPORT_SAVES_LABEL,
+                "From a folder or a .zip; yours are kept".to_owned(),
+                true,
+            ),
+            SAVES_ROW_UNDO => (
+                UNDO_SAVES_LABEL,
+                if self.saves_view.can_undo {
+                    "Brings your previous saves back".to_owned()
+                } else {
+                    "Nothing to undo".to_owned()
+                },
+                self.saves_view.can_undo,
+            ),
+            _ => return None,
+        })
+    }
+
+    /// A row of the saves screen: the summary line (its text large, as a title), or an action with
+    /// a line under its name; Undo is greyed while there is nothing to undo.
+    fn draw_saves_row(&self, canvas: &mut Canvas, index: usize, bounds: Bounds, pressed: bool) {
+        let layout = &self.layout;
+        let Some((title, line, enabled)) = self.saves_row_text(index) else {
+            return;
+        };
+        let edges = (px(bounds.0), px(bounds.1), px(bounds.2), px(bounds.3));
+        let fill = match (index, enabled) {
+            (0, _) => CARD_FILL,
+            (_, false) => DISABLED_FILL,
+            _ if pressed => CARD_PRESSED,
+            _ => CARD_FILL,
+        };
+        canvas.fill_rect(edges, fill);
+        canvas.stroke_rect(edges, CARD_BORDER);
+        let pad = px(layout.card_height * 0.25);
+        let right = edges.2 - pad;
+        let (title_color, line_color) = if enabled || index == 0 {
+            (TITLE_TEXT, SUBTITLE_TEXT)
+        } else {
+            (DISABLED_TEXT, DISABLED_TEXT)
+        };
+        if index == 0 {
+            // The summary is the one line of the card, in the title's size.
+            let cell = 8 * layout.title_scale;
+            canvas.text(
+                (edges.0 + pad, (edges.1 + edges.3 - cell) / 2),
+                &line,
+                layout.title_scale,
+                right,
+                title_color,
+            );
+            return;
+        }
+        let title_height = 8 * layout.title_scale;
+        let line_height = 8 * layout.subtitle_scale;
+        let spacing = layout.subtitle_scale * 2;
+        let top = edges.1 + (edges.3 - edges.1 - title_height - spacing - line_height) / 2;
+        canvas.text(
+            (edges.0 + pad, top),
+            title,
+            layout.title_scale,
+            right,
+            title_color,
+        );
+        canvas.text(
+            (edges.0 + pad, top + title_height + spacing),
+            &line,
+            layout.subtitle_scale,
+            right,
+            line_color,
+        );
+    }
+
     fn draw_card(&self, canvas: &mut Canvas, index: usize, bounds: Bounds, pressed: bool) {
         let layout = &self.layout;
         let Some(game) = self.games.get(index) else {
@@ -1448,6 +1806,11 @@ impl LauncherScene {
             let button = layout.patches_button(bounds);
             right = px(button.0) - pad;
             self.draw_patches_button(canvas, button, self.patched.get(index) == Some(&true));
+        }
+        if self.saves_available {
+            let button = layout.saves_button(bounds, self.patches_available);
+            right = px(button.0) - pad;
+            self.draw_saves_button(canvas, button);
         }
         let title_height = 8 * layout.title_scale;
         let source_height = 8 * layout.subtitle_scale;
@@ -1617,6 +1980,11 @@ impl LauncherScene {
             );
         }
     }
+}
+
+/// "1 file", "12 files".
+fn count_of(count: usize, one: &str, many: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { many })
 }
 
 /// What a patch row says under its name: whether it is on, and its place among `count`.
@@ -3548,5 +3916,412 @@ mod tests {
         assert!(scene.has_dialog(), "the dialog stays");
         assert_eq!(scene.layout().width, f64::from(H));
         assert_eq!(scene.patches_game(), Some(0));
+    }
+
+    // ----- saves -----
+
+    /// A scene of `count` games in a library that keeps patches and saves.
+    fn saves_library(count: usize) -> LauncherScene {
+        let mut scene = patch_library(count);
+        scene.set_saves_available(true);
+        scene
+    }
+
+    fn view(summary: &str, can_undo: bool) -> SavesView {
+        SavesView {
+            summary: summary.to_owned(),
+            can_undo,
+        }
+    }
+
+    /// A scene with the saves screen of game 0 shown.
+    fn saves_scene(view: SavesView) -> LauncherScene {
+        let mut scene = saves_library(2);
+        let button = scene
+            .layout()
+            .saves_button(scene.layout().card_bounds(0, 0.0), true);
+        tap_bounds(&mut scene, button);
+        assert_eq!(scene.take_event(), Some(LauncherEvent::OpenSaves(0)));
+        scene.show_saves(0, view);
+        scene
+    }
+
+    fn dialog_text(scene: &LauncherScene) -> String {
+        scene
+            .dialog()
+            .map(|d| {
+                d.rows
+                    .iter()
+                    .map(|row| row.1.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_library_that_keeps_no_saves_shows_nothing_about_them() {
+        let mut plain = patch_library(3);
+        assert!(!plain.saves_available());
+        // Where the button would be, a tap picks the game.
+        let spot = plain
+            .layout()
+            .saves_button(plain.layout().card_bounds(1, 0.0), true);
+        assert_eq!(tap_bounds(&mut plain, spot), Some(1));
+        assert_eq!(plain.take_event(), None);
+        // And it is drawn without the button: the same pixels as before saves were known.
+        let before = drawn(&plain);
+        plain.set_saves_available(false);
+        assert_eq!(drawn(&plain), before);
+        let mut with = patch_library(3);
+        with.set_saves_available(true);
+        assert_ne!(
+            drawn(&with),
+            before,
+            "the button is drawn when saves are kept"
+        );
+        // A library with no patches either looks as it always did.
+        let bare = scene(3);
+        let mut also_bare = scene(3);
+        also_bare.set_saves_available(false);
+        assert_eq!(drawn(&bare), drawn(&also_bare));
+    }
+
+    #[test]
+    fn each_card_has_a_saves_button_beside_patches_that_opens_that_games_saves() {
+        let mut scene = saves_library(3);
+        for index in 0..3 {
+            let card = scene.layout().card_bounds(index, 0.0);
+            let saves = scene.layout().saves_button(card, true);
+            assert_eq!(tap_bounds(&mut scene, saves), None, "card {index}");
+            assert_eq!(scene.take_event(), Some(LauncherEvent::OpenSaves(index)));
+            assert_eq!(scene.take_event(), None);
+            // Patches still answers on its own button.
+            let patches = scene.layout().patches_button(card);
+            tap_bounds(&mut scene, patches);
+            assert_eq!(scene.take_event(), Some(LauncherEvent::OpenPatches(index)));
+        }
+        // The rest of the card still picks the game.
+        let card = scene.layout().card_bounds(2, 0.0);
+        assert_eq!(tap(&mut scene, (card.0 + 10.0, center(card).1)), Some(2));
+    }
+
+    #[test]
+    fn without_patches_the_saves_button_takes_the_place_of_the_patches_button() {
+        let mut scene = scene(2);
+        scene.set_saves_available(true);
+        let card = scene.layout().card_bounds(0, 0.0);
+        let alone = scene.layout().saves_button(card, false);
+        assert_eq!(alone, scene.layout().patches_button(card));
+        tap_bounds(&mut scene, alone);
+        assert_eq!(scene.take_event(), Some(LauncherEvent::OpenSaves(0)));
+    }
+
+    #[test]
+    fn the_saves_button_is_the_patches_buttons_size_beside_it_on_every_screen() {
+        for (w, h) in both_orientations() {
+            let scene = LauncherScene::new(games(2), w, h);
+            let layout = scene.layout();
+            let card = layout.card_bounds(0, 0.0);
+            let (saves, patches) = (layout.saves_button(card, true), layout.patches_button(card));
+            let tag = format!("{w}x{h}: {saves:?} {patches:?} in {card:?}");
+            assert!(within(saves, card), "{tag}");
+            assert_eq!(
+                saves.3 - saves.1,
+                patches.3 - patches.1,
+                "{tag}: same height"
+            );
+            assert_eq!(
+                saves.2 - saves.0,
+                patches.2 - patches.0,
+                "{tag}: same width"
+            );
+            assert_eq!((saves.1, saves.3), (patches.1, patches.3), "{tag}");
+            assert!(saves.2 < patches.0, "{tag}: left of Patches, not touching");
+            let used = f64::from(8 * layout.title_scale) * SAVES_LABEL.len() as f64;
+            assert!(used <= saves.2 - saves.0, "{tag}: the label fits");
+            // A quarter of the card is left for the title.
+            assert!(saves.0 - card.0 > (card.2 - card.0) / 4.0, "{tag}");
+        }
+    }
+
+    #[test]
+    fn a_long_press_on_the_saves_button_asks_nothing() {
+        let mut scene = saves_library(2);
+        let button = center(
+            scene
+                .layout()
+                .saves_button(scene.layout().card_bounds(0, 0.0), true),
+        );
+        scene.on_touch(1, TouchPhase::Started, button.0, button.1);
+        scene.advance(LONG_PRESS);
+        assert!(!scene.has_dialog());
+    }
+
+    #[test]
+    fn the_saves_screen_says_what_is_there_and_offers_three_rows() {
+        let scene = saves_scene(view("3 saves, newest 2026-10-31 18:20", true));
+        assert!(scene.is_saves_open());
+        assert!(!scene.is_patches_open() && !scene.is_settings_open());
+        assert_eq!(scene.saves_game(), Some(0));
+        assert_eq!(
+            scene.saves_view().summary,
+            "3 saves, newest 2026-10-31 18:20"
+        );
+        assert_eq!(scene.item_count(), 4);
+        let text = |index: usize| scene.saves_row_text(index).unwrap();
+        assert_eq!(text(0).1, "3 saves, newest 2026-10-31 18:20");
+        assert_eq!(text(1).0, "Export saves");
+        assert_eq!(text(2).0, "Import saves");
+        assert_eq!(text(3).0, "Undo last import");
+        assert!(text(1).2 && text(2).2 && text(3).2);
+        // Back at the left, rows under the header, the summary drawn in the first card.
+        let layout = scene.layout();
+        assert!(layout.card_bounds(0, 0.0).1 >= layout.header_height);
+        let pixels = drawn(&scene);
+        let card = layout.card_bounds(0, 0.0);
+        let lit = (px(card.1)..px(card.3))
+            .flat_map(|y| (px(card.0)..px(card.2)).map(move |x| (x, y)))
+            .filter(|&(x, y)| at(&pixels, x, y) == rgb(TITLE_TEXT))
+            .count();
+        assert!(lit > 100, "{lit} summary pixels");
+        assert_eq!(at(&pixels, 1, 1), rgb(HEADER_FILL));
+        let empty = saves_scene(view("No saves yet", false));
+        assert_eq!(empty.saves_row_text(0).unwrap().1, "No saves yet");
+    }
+
+    #[test]
+    fn export_asks_the_app_and_import_asks_how_to_pick() {
+        let mut scene = saves_scene(view("2 saves", false));
+        tap_row(&mut scene, SAVES_ROW_EXPORT);
+        assert_eq!(scene.take_event(), Some(LauncherEvent::ExportSaves));
+        assert!(!scene.has_dialog());
+
+        tap_row(&mut scene, SAVES_ROW_IMPORT);
+        assert_eq!(scene.take_event(), None, "the choice comes first");
+        assert_eq!(labels(&scene), ["Folder", "Zip file", "Cancel"]);
+        assert!(dialog_text(&scene).contains("Your current saves are kept as a backup"));
+        tap_button(&mut scene, "Folder");
+        assert_eq!(scene.take_event(), Some(LauncherEvent::ImportSavesFolder));
+        assert!(!scene.has_dialog());
+        tap_row(&mut scene, SAVES_ROW_IMPORT);
+        tap_button(&mut scene, "Zip file");
+        assert_eq!(scene.take_event(), Some(LauncherEvent::ImportSavesFile));
+        tap_row(&mut scene, SAVES_ROW_IMPORT);
+        tap_button(&mut scene, "Cancel");
+        assert_eq!(scene.take_event(), None);
+        assert!(!scene.has_dialog());
+        // Back closes the choice as well.
+        tap_row(&mut scene, SAVES_ROW_IMPORT);
+        assert!(scene.back());
+        assert!(!scene.has_dialog() && scene.is_saves_open());
+        assert_eq!(scene.take_event(), None);
+    }
+
+    #[test]
+    fn the_summary_card_does_nothing_and_does_not_light_up() {
+        let mut scene = saves_scene(view("2 saves", true));
+        let card = scene.layout().card_bounds(0, 0.0);
+        let probe = (px(card.0) + 2, px(card.1) + 2);
+        let finger = center(card);
+        scene.on_touch(1, TouchPhase::Started, finger.0, finger.1);
+        assert_eq!(at(&drawn(&scene), probe.0, probe.1), rgb(CARD_FILL));
+        scene.on_touch(1, TouchPhase::Ended, finger.0, finger.1);
+        assert_eq!(scene.take_event(), None);
+        assert!(!scene.has_dialog());
+    }
+
+    #[test]
+    fn undo_is_greyed_and_dead_while_there_is_no_backup() {
+        let mut scene = saves_scene(view("2 saves", false));
+        let row = scene.layout().card_bounds(SAVES_ROW_UNDO, 0.0);
+        let probe = (px(row.0) + 2, px(row.1) + 2);
+        let export = scene.layout().card_bounds(SAVES_ROW_EXPORT, 0.0);
+        let pixels = drawn(&scene);
+        assert_eq!(at(&pixels, probe.0, probe.1), rgb(DISABLED_FILL));
+        assert_eq!(
+            at(&pixels, px(export.0) + 2, px(export.1) + 2),
+            rgb(CARD_FILL)
+        );
+        // A finger on it lights nothing and a tap asks nothing.
+        let finger = center(row);
+        scene.on_touch(1, TouchPhase::Started, finger.0, finger.1);
+        assert_eq!(at(&drawn(&scene), probe.0, probe.1), rgb(DISABLED_FILL));
+        scene.on_touch(1, TouchPhase::Ended, finger.0, finger.1);
+        assert_eq!(scene.take_event(), None);
+        assert!(!scene.has_dialog());
+        assert_eq!(
+            scene.saves_row_text(SAVES_ROW_UNDO).unwrap().1,
+            "Nothing to undo"
+        );
+
+        // With a backup the row is a row like the others.
+        scene.set_saves_view(view("2 saves", true));
+        assert_eq!(at(&drawn(&scene), probe.0, probe.1), rgb(CARD_FILL));
+        tap_row(&mut scene, SAVES_ROW_UNDO);
+        assert_eq!(scene.take_event(), Some(LauncherEvent::UndoSaves));
+    }
+
+    #[test]
+    fn replacing_the_saves_is_asked_first_and_every_way_out_but_replace_declines() {
+        let mut scene = saves_scene(view("2 saves", false));
+        scene.ask_import_saves(12, "Backup.zip");
+        assert!(scene.has_dialog());
+        assert_eq!(
+            dialog_text(&scene),
+            "Replace 12 files with the saves from Backup.zip? Your current saves are kept as a \
+             backup. Undo last import brings them back."
+        );
+        assert_eq!(labels(&scene), ["Replace", "Cancel"]);
+        assert_eq!(
+            scene.take_event(),
+            None,
+            "nothing happens until the player answers"
+        );
+
+        tap_button(&mut scene, "Replace");
+        assert_eq!(scene.take_event(), Some(LauncherEvent::ConfirmSavesImport));
+        assert!(!scene.has_dialog());
+        assert_eq!(scene.take_event(), None);
+
+        scene.ask_import_saves(1, "Saves");
+        assert!(dialog_text(&scene).starts_with("Replace 1 file with the saves from Saves?"));
+        tap_button(&mut scene, "Cancel");
+        assert_eq!(scene.take_event(), Some(LauncherEvent::DeclineSavesImport));
+        assert!(!scene.has_dialog());
+
+        scene.ask_import_saves(3, "Saves");
+        assert!(scene.back());
+        assert_eq!(scene.take_event(), Some(LauncherEvent::DeclineSavesImport));
+        assert!(!scene.has_dialog() && scene.is_saves_open());
+
+        scene.ask_import_saves(3, "Saves");
+        tap(&mut scene, (2.0, 2.0));
+        assert_eq!(scene.take_event(), Some(LauncherEvent::DeclineSavesImport));
+        assert!(!scene.has_dialog());
+        assert_eq!(scene.take_event(), None);
+    }
+
+    #[test]
+    fn the_progress_dialog_carries_the_work_it_shows() {
+        let mut scene = saves_scene(view("2 saves", false));
+        scene.show_task("Exporting saves".to_owned());
+        assert!(scene.is_importing());
+        assert!(dialog_text(&scene).contains("Exporting saves"));
+        scene.set_import_progress(Progress {
+            files_done: 1,
+            files_total: 2,
+            bytes_done: 10,
+            bytes_total: 20,
+        });
+        assert!(dialog_text(&scene).contains("1 of 2 files"));
+        tap_button(&mut scene, "Cancel");
+        assert_eq!(scene.take_event(), Some(LauncherEvent::CancelImport));
+        scene.end_import();
+        assert!(!scene.has_dialog());
+        // An import of a game still says "Adding".
+        scene.show_import("Foo");
+        assert!(dialog_text(&scene).contains("Adding Foo"));
+    }
+
+    #[test]
+    fn results_show_in_the_message_bar_of_the_saves_screen() {
+        let mut scene = saves_scene(view("2 saves", true));
+        scene.set_notice("Saves exported".to_owned());
+        assert_eq!(scene.message(), Some("Saves exported"));
+        scene.set_message(Some("There are no saves in it.".to_owned()));
+        assert_eq!(scene.message(), Some("There are no saves in it."));
+        // The bar is drawn over the rows without breaking the screen.
+        let _ = drawn(&scene);
+    }
+
+    #[test]
+    fn back_the_button_and_the_key_return_to_the_library_scrolled_where_it_was_from_saves() {
+        let mut scene = saves_library(30);
+        scene.on_touch(1, TouchPhase::Started, 600.0, 900.0);
+        scene.on_touch(1, TouchPhase::Moved, 600.0, 300.0);
+        scene.on_touch(1, TouchPhase::Ended, 600.0, 300.0);
+        let scrolled = scene.scroll();
+        assert!(scrolled > 0.0);
+        let button = scene
+            .layout()
+            .saves_button(scene.layout().card_bounds(5, scrolled), true);
+        tap_bounds(&mut scene, button);
+        assert_eq!(scene.take_event(), Some(LauncherEvent::OpenSaves(5)));
+        scene.show_saves(5, view("No saves yet", false));
+        assert_eq!(scene.scroll(), 0.0);
+        assert_eq!(scene.saves_game(), Some(5));
+        let back = scene.layout().back_button();
+        tap_bounds(&mut scene, back);
+        assert!(!scene.is_saves_open());
+        assert_eq!(scene.scroll(), scrolled);
+        scene.show_saves(5, view("No saves yet", false));
+        assert!(scene.back());
+        assert!(!scene.is_saves_open());
+        assert_eq!(scene.scroll(), scrolled);
+        assert!(!scene.back(), "on the bare list Back leaves the app");
+    }
+
+    #[test]
+    fn a_game_that_leaves_the_list_closes_its_saves_screen() {
+        let mut scene = saves_library(3);
+        scene.show_saves(2, view("1 save", false));
+        scene.ask_import_saves(2, "x");
+        scene.set_games(games(2));
+        assert!(!scene.is_saves_open());
+        assert!(!scene.has_dialog());
+        // Another game's screen stays.
+        scene.show_saves(0, view("1 save", false));
+        scene.set_games(games(2));
+        assert!(scene.is_saves_open());
+    }
+
+    #[test]
+    fn the_saves_screen_and_its_dialogs_fit_every_screen_both_ways_up() {
+        for (w, h) in both_orientations() {
+            let mut scene = LauncherScene::new(games(2), w, h);
+            scene.set_patches_available(true);
+            scene.set_saves_available(true);
+            let tag = format!("{w}x{h}");
+            let mut pixels = vec![0u32; (w * h) as usize];
+            scene.draw(&mut pixels, w, h);
+            scene.show_saves(0, view("12 saves, newest 2026-10-31 18:20", true));
+            scene.draw(&mut pixels, w, h);
+            let layout = *scene.layout();
+            let back = layout.back_button();
+            assert!(
+                f64::from(8 * layout.saves_heading_scale()) * SAVES_LABEL.len() as f64
+                    <= layout.width - back.2 - 2.0 * layout.margin,
+                "{tag}: the heading fits"
+            );
+            for index in 0..SAVES_ROWS {
+                let row = layout.card_bounds(index, 0.0);
+                assert!(row.3 <= layout.height, "{tag}: row {index} on the screen");
+                assert!(
+                    row.3 - row.1 >= MIN_CARD_HEIGHT.min(layout.card_height),
+                    "{tag}"
+                );
+            }
+            tap_row(&mut scene, SAVES_ROW_IMPORT);
+            assert_dialog_fits(&scene, (w, h), "the import choice");
+            scene.back();
+            scene.ask_import_saves(1234, "A rather long name of a folder of saves.zip");
+            assert_dialog_fits(&scene, (w, h), "the confirmation");
+            scene.back();
+            scene.show_task("Exporting saves".to_owned());
+            assert_dialog_fits(&scene, (w, h), "the progress");
+            scene.draw(&mut pixels, w, h);
+        }
+    }
+
+    #[test]
+    fn a_rotation_keeps_the_saves_screen_and_its_question() {
+        let mut scene = saves_scene(view("2 saves", true));
+        scene.ask_import_saves(4, "x.zip");
+        scene.resize(H, W);
+        assert!(scene.is_saves_open());
+        assert!(scene.has_dialog(), "the question stays");
+        assert_eq!(scene.layout().width, f64::from(H));
+        assert_eq!(scene.saves_game(), Some(0));
     }
 }
