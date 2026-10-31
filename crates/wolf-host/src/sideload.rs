@@ -1058,7 +1058,7 @@ fn game_dat_title(bytes: &[u8]) -> Option<String> {
 /// `name` as a file-system-safe slug: lower-case ASCII letters and digits,
 /// the runs between them (and anything else) one `-`; empty when `name` has
 /// none.
-fn slugify(name: &str) -> String {
+pub(crate) fn slugify(name: &str) -> String {
     let mut slug = String::new();
     for character in name.chars() {
         if character.is_ascii_alphanumeric() {
