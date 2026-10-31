@@ -469,6 +469,12 @@ pub(crate) const V200_SYSTEM_RUN: &str = "0x7D system record (+0x8a8 … +0xb04)
 /// Where the play time sits in that record: the `u32`, after the two bytes. Whole seconds, system variable 29 (the shown "H:MM" is the game's
 /// common event dividing it).
 pub(crate) const V200_PLAY_SECONDS_AT: usize = 2;
+/// Where the fog sits in that record: five `i32` from byte 110, read from
+/// real saves as system variables 61 (number), 62 and 63 (speeds), 64 (blend) and 65 (opacity).
+/// The loader that assigns them was not read.
+pub(crate) const V200_FOG_AT: usize = 110;
+/// The system variables of those five words, in order.
+pub(crate) const V200_FOG_VARIABLES: [u32; 5] = [61, 62, 63, 64, 65];
 /// What a `0x7D` picture holds after its text.
 const V200_PICTURE_RUN: &str = "0x7D picture, after the text";
 
@@ -568,7 +574,7 @@ impl SystemBlock {
                 _ => None,
             })
         };
-        SYSTEM_FIELDS
+        let mut variables: Vec<(u32, i32)> = SYSTEM_FIELDS
             .iter()
             .filter_map(|&(n, name, at, field)| {
                 let bytes = run(name)?;
@@ -581,7 +587,22 @@ impl SystemBlock {
                 };
                 Some((n, value))
             })
-            .collect()
+            .collect();
+        // The fog of a `0x7D` record: all five words or none.
+        if let Some(bytes) = run(V200_SYSTEM_RUN)
+            && bytes.len() >= V200_FOG_AT + 4 * V200_FOG_VARIABLES.len()
+        {
+            for (i, n) in V200_FOG_VARIABLES.into_iter().enumerate() {
+                let at = V200_FOG_AT + 4 * i;
+                if let Some(word) = bytes
+                    .get(at..at + 4)
+                    .and_then(|w| <[u8; 4]>::try_from(w).ok())
+                {
+                    variables.push((n, i32::from_le_bytes(word)));
+                }
+            }
+        }
+        variables
     }
 
     /// The music playing.
@@ -2469,6 +2490,39 @@ mod tests {
 
     use super::*;
     use pretty_assertions::assert_eq;
+
+    /// The `0x7D` record holds the fog (system variables 61 to 65) as five `i32` from byte 110.
+    #[test]
+    fn the_v200_system_record_gives_the_fog_variables_at_bytes_110_to_126() {
+        let record = |len: usize| {
+            let mut bytes = vec![0u8; len];
+            for (n, value) in [-1, 20, -30, 1, 255].into_iter().enumerate() {
+                if let Some(at) = bytes.get_mut(110 + 4 * n..114 + 4 * n) {
+                    at.copy_from_slice(&i32::to_le_bytes(value));
+                }
+            }
+            SystemBlock {
+                parts: vec![SystemPart::Raw(Raw {
+                    name: V200_SYSTEM_RUN,
+                    bytes,
+                    text: false,
+                })],
+            }
+        };
+        let values: std::collections::BTreeMap<u32, i32> =
+            record(338).system_variables().into_iter().collect();
+        assert_eq!(
+            [61, 62, 63, 64, 65].map(|n| values.get(&n).copied()),
+            [-1, 20, -30, 1, 255].map(Some)
+        );
+        // A record too short to hold all five gives none of them.
+        let short: Vec<u32> = record(126)
+            .system_variables()
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect();
+        assert!(short.iter().all(|n| *n < 61), "{short:?}");
+    }
 
     #[test]
     fn the_system_block_gives_the_system_variables_it_holds() {

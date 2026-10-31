@@ -21,7 +21,7 @@ use crate::native_characters::{BuildNotes, CharacterBuild, LiveEvent};
 use crate::native_picture_templates::{SAMPLE_PICTURE, V3_PICTURE};
 use crate::native_stream::{
     CdbRow, CdbType, Character, EventTail, MapEvent, NativeStream, Picture, RawText, SystemPart,
-    V200_PLAY_SECONDS_AT, V200_SYSTEM_RUN,
+    V200_FOG_AT, V200_FOG_VARIABLES, V200_PLAY_SECONDS_AT, V200_SYSTEM_RUN,
 };
 use crate::picture::{PictureSource, RestoredPicture};
 use crate::save::{
@@ -346,6 +346,18 @@ impl NativeStream {
                             .get_mut(V200_PLAY_SECONDS_AT..V200_PLAY_SECONDS_AT + 4)
                     {
                         at.copy_from_slice(&seconds.max(0).to_le_bytes());
+                    }
+                    // The same record holds the live fog, system variables 61 to 65, as five
+                    // `i32` from byte 110 (a variable never set reads as the start-up value
+                    // the template holds).
+                    if raw.name == V200_SYSTEM_RUN
+                        && raw.bytes.len() >= V200_FOG_AT + 4 * V200_FOG_VARIABLES.len()
+                    {
+                        for (i, n) in V200_FOG_VARIABLES.into_iter().enumerate() {
+                            let at = V200_FOG_AT + 4 * i;
+                            raw.bytes[at..at + 4]
+                                .copy_from_slice(&data.variables.system_var(n).to_le_bytes());
+                        }
                     }
                     let Some(tone) = &data.screen_tone else {
                         continue;
