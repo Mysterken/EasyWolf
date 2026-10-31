@@ -5,13 +5,18 @@ import android.app.NativeActivity;
 import android.content.ContentResolver;
 import android.content.Intent;
 import android.database.Cursor;
+import android.content.ActivityNotFoundException;
 import android.net.Uri;
+import android.os.Build;
+import android.os.Environment;
 import android.os.ParcelFileDescriptor;
 import android.os.StatFs;
 import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
+import android.provider.Settings;
 import android.util.Log;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.Locale;
 import java.util.TimeZone;
@@ -27,7 +32,7 @@ import java.util.TimeZone;
  * the player chooses, until the process ends. The grant is not made persistable, because an
  * import copies the game once.
  *
- * Top-level classes only (this one and {@link PickLauncher}): the SDK's d8 crashes on a class with
+ * Top-level classes only (this one, {@link PickLauncher} and {@link SettingsLauncher}): the SDK's d8 crashes on a class with
  * an inner or an anonymous class compiled by a recent JDK.
  */
 public class EasyWolfActivity extends NativeActivity {
@@ -253,6 +258,51 @@ public class EasyWolfActivity extends NativeActivity {
         } catch (Exception e) {
             Log.e(TAG, "opening " + uri + " failed", e);
             return -1;
+        }
+    }
+
+    /**
+     * The external storage folder the system names ({@code /storage/emulated/0} on most devices),
+     * asked and not guessed; the empty string when the system names none or the call fails.
+     */
+    public String externalStoragePath() {
+        try {
+            File storage = Environment.getExternalStorageDirectory();
+            return storage == null ? "" : storage.getAbsolutePath();
+        } catch (Exception e) {
+            Log.e(TAG, "no external storage folder", e);
+            return "";
+        }
+    }
+
+    /**
+     * Opens the system's page where the player allows this app to manage all files. The answer is
+     * not returned: the Rust side asks the system again when the app is back in the foreground.
+     */
+    public void openAllFilesSettings() {
+        runOnUiThread(new SettingsLauncher(this));
+    }
+
+    /**
+     * Runs on the UI thread, from {@link SettingsLauncher}: the page of this app, else the general
+     * list of apps (some devices have no page of their own); a device with neither is logged.
+     */
+    void launchAllFilesSettings() {
+        if (Build.VERSION.SDK_INT < 30) {
+            return;
+        }
+        try {
+            Intent intent = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
+            intent.setData(Uri.parse("package:" + getPackageName()));
+            startActivity(intent);
+        } catch (ActivityNotFoundException e) {
+            try {
+                startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+            } catch (Exception again) {
+                Log.e(TAG, "no All files access page on this device", again);
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "the All files access page did not open", e);
         }
     }
 

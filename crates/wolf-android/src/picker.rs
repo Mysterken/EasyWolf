@@ -167,6 +167,17 @@ pub trait Picker: Send + Sync {
     /// The bytes free for the app on the volume holding `dir`; `None` when the system does not
     /// say.
     fn free_bytes(&self, dir: &Path) -> Option<u64>;
+
+    /// The external storage folder the system names (`/storage/emulated/0`), asked, never
+    /// guessed; `None` when it says none.
+    fn external_storage_path(&self) -> Option<String> {
+        None
+    }
+
+    /// Opens the system's page where the player allows the app All files access. The answer is
+    /// not returned: the app reads the permission again when it comes back to the foreground. The
+    /// default does nothing.
+    fn open_all_files_settings(&self) {}
 }
 
 /// The source for `picked`, read through `documents`: a folder is walked once when the importer
@@ -305,6 +316,8 @@ pub(crate) mod fake {
         pub output_fails: std::sync::atomic::AtomicBool,
         /// The time zone: seconds east of UTC.
         pub utc_offset: i32,
+        /// How many times the system's All files access page was opened.
+        pub settings_opened: std::sync::atomic::AtomicU32,
     }
 
     /// A file in the temp folder, deleted on drop.
@@ -438,6 +451,11 @@ pub(crate) mod fake {
 
         fn free_bytes(&self, _: &Path) -> Option<u64> {
             self.free
+        }
+
+        fn open_all_files_settings(&self) {
+            self.settings_opened
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
     }
 }
