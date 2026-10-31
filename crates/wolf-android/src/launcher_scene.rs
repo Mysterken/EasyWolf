@@ -422,8 +422,12 @@ impl LauncherScene {
         std::mem::take(&mut self.dirty)
     }
 
-    /// The window changed size: the cards are laid out again.
+    /// The window changed size: the cards are laid out again. The same size changes nothing, and
+    /// the finger, the scroll and the dialog stay as they are.
     pub fn resize(&mut self, width: u32, height: u32) {
+        if self.layout.width == f64::from(width) && self.layout.height == f64::from(height) {
+            return;
+        }
         self.layout = LauncherLayout::new(width, height);
         self.finger = None;
         self.scroll = self
@@ -1222,6 +1226,39 @@ mod tests {
         scene.resize(H, W);
         assert!(scene.scroll() <= scene.layout().max_scroll(10));
         assert_eq!(scene.layout().width, f64::from(H));
+    }
+
+    #[test]
+    fn a_resize_to_the_same_size_keeps_the_finger_the_scroll_and_the_dialog() {
+        let mut scene = scene(10);
+        scene.on_touch(1, TouchPhase::Started, 500.0, 900.0);
+        scene.on_touch(1, TouchPhase::Moved, 500.0, 0.0);
+        let scroll = scene.scroll();
+        assert!(scroll > 0.0);
+        scene.resize(W, H);
+        scene.on_touch(1, TouchPhase::Ended, 500.0, 0.0);
+        assert_eq!(scene.scroll(), scroll);
+
+        let add = scene.layout().add_button();
+        scene.on_touch(1, TouchPhase::Started, center(add).0, center(add).1);
+        scene.resize(W, H);
+        scene.on_touch(1, TouchPhase::Ended, center(add).0, center(add).1);
+        assert!(
+            scene.has_dialog(),
+            "the tap straddling a resize still opens the menu"
+        );
+        scene.resize(W, H);
+        assert!(scene.has_dialog());
+    }
+
+    #[test]
+    fn a_resize_to_another_size_lets_go_of_the_finger() {
+        let mut scene = scene(10);
+        let add = scene.layout().add_button();
+        scene.on_touch(1, TouchPhase::Started, center(add).0, center(add).1);
+        scene.resize(H, W);
+        scene.on_touch(1, TouchPhase::Ended, center(add).0, center(add).1);
+        assert!(!scene.has_dialog());
     }
 
     #[test]
