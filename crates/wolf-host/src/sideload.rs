@@ -374,8 +374,9 @@ pub fn import_plan(paths: &[String]) -> Option<ImportPlan> {
 
 /// How many games `paths` hold: the folders with a `Game.exe` beside a data
 /// root (a `Data` and a `Data-empty` of one game folder are one game), else
-/// the data roots at the shallowest depth. A listing of a whole storage
-/// holds many; the player is to pick the game's own folder.
+/// the data roots at the shallowest depth. A game whose folder holds all the
+/// others (samples bundled inside it) is the one game. A listing of a whole
+/// storage holds many; the player is to pick the game's own folder.
 pub fn game_count(paths: &[String]) -> usize {
     let normalized: Vec<String> = paths
         .iter()
@@ -414,6 +415,15 @@ pub fn game_count(paths: &[String]) -> usize {
     }
     owners.sort_unstable_by_key(|dir| dir.to_ascii_lowercase());
     owners.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    // Games bundled inside one game's folder (an editor package's samples) are
+    // not more games; siblings, and unrelated folders, are.
+    if owners.iter().any(|outer| {
+        owners
+            .iter()
+            .all(|dir| strip_prefix_ci(dir, outer).is_some())
+    }) {
+        return 1;
+    }
     owners.len()
 }
 
@@ -2099,5 +2109,138 @@ mod tests {
         assert!(missing.to_string().contains("missing.zip"), "{missing}");
         let junk = temp.write("junk.zip", b"nope");
         assert!(open_zip_file(&junk).is_err());
+    }
+
+    fn paths(list: &[&str]) -> Vec<String> {
+        list.iter().map(|path| (*path).to_owned()).collect()
+    }
+
+    /// The WOLF editor package: the game, a sample game in `Extras/`, and
+    /// blank project templates that hold `Data` folders only.
+    const EDITOR_PACKAGE: [&str; 11] = [
+        "wolf_game_v224z_en/Game.exe",
+        "wolf_game_v224z_en/Data/BasicData/Game.dat",
+        "wolf_game_v224z_en/Data/MapData/a.mps",
+        "wolf_game_v224z_en/Data/AutoBackup1/BasicData/Game.dat",
+        "wolf_game_v224z_en/Extras/SaveMapEvPos(Dev)/Game.exe",
+        "wolf_game_v224z_en/Extras/SaveMapEvPos(Dev)/Data/BasicData/Game.dat",
+        "wolf_game_v224z_en/Extras/SaveMapEvPos(Dev)/Data/MapData/b.mps",
+        "wolf_game_v224z_en/Extras/SaveMapEvPos(Dev)/Data/AutoBackup1/BasicData/Game.dat",
+        "wolf_game_v224z_en/Other Data Collection/(Blank Data [With Base System])/Data/BasicData/Game.dat",
+        "wolf_game_v224z_en/Other Data Collection/(Completely Blank Data)/Data/BasicData/Game.dat",
+        "wolf_game_v224z_en/Other Data Collection/(Completely Blank Data)/Data/AutoBackup1/BasicData/Game.dat",
+    ];
+
+    #[test]
+    fn a_game_bundling_other_games_inside_its_folder_is_one_game() {
+        assert_eq!(game_count(&paths(&EDITOR_PACKAGE)), 1);
+    }
+
+    #[test]
+    fn the_outer_game_is_found_whatever_the_case_and_separators() {
+        let listing = paths(&[
+            "Pack\\Game.exe",
+            "Pack\\Data\\BasicData\\Game.dat",
+            "pack\\extras\\Sample\\Game.exe",
+            "pack\\extras\\Sample\\Data\\BasicData\\Game.dat",
+        ]);
+        assert_eq!(game_count(&listing), 1);
+    }
+
+    #[test]
+    fn two_sibling_games_are_still_two() {
+        let listing = paths(&[
+            "Games/One/Game.exe",
+            "Games/One/Data/BasicData/Game.dat",
+            "Games/Two/Game.exe",
+            "Games/Two/Data/BasicData/Game.dat",
+        ]);
+        assert_eq!(game_count(&listing), 2);
+    }
+
+    #[test]
+    fn a_bundling_game_beside_an_unrelated_game_is_still_two() {
+        let mut listing = paths(&EDITOR_PACKAGE);
+        listing.extend(paths(&[
+            "other_game/Game.exe",
+            "other_game/Data/BasicData/Game.dat",
+        ]));
+        assert_eq!(game_count(&listing), 3);
+        // Even when the third game sits in no folder of the first.
+        let listing = paths(&[
+            "a/Game.exe",
+            "a/Data/BasicData/Game.dat",
+            "a/Extras/Game.exe",
+            "a/Extras/Data/BasicData/Game.dat",
+            "b/Game.exe",
+            "b/Data/BasicData/Game.dat",
+        ]);
+        assert_eq!(game_count(&listing), 3);
+    }
+
+    #[test]
+    fn a_folder_that_only_starts_with_the_others_name_is_not_inside_it() {
+        let listing = paths(&[
+            "game/Game.exe",
+            "game/Data/BasicData/Game.dat",
+            "game2/Game.exe",
+            "game2/Data/BasicData/Game.dat",
+        ]);
+        assert_eq!(game_count(&listing), 2);
+    }
+
+    #[test]
+    fn a_bundled_game_without_an_executable_changes_nothing() {
+        let listing = paths(&[
+            "Game/Game.exe",
+            "Game/Data/BasicData/Game.dat",
+            "Game/Other Data Collection/Blank/Data/BasicData/Game.dat",
+        ]);
+        assert_eq!(game_count(&listing), 1);
+        let siblings = paths(&[
+            "Games/One/Game.exe",
+            "Games/One/Data/BasicData/Game.dat",
+            "Games/Two/Game.exe",
+            "Games/Two/Data/BasicData/Game.dat",
+            "Games/Two/Blank/Data/BasicData/Game.dat",
+        ]);
+        assert_eq!(game_count(&siblings), 2);
+    }
+
+    #[test]
+    fn the_plan_of_a_bundling_game_copies_only_the_outer_game() {
+        let listing = paths(&EDITOR_PACKAGE);
+        let plan = import_plan(&listing).unwrap();
+        let copied: Vec<&str> = plan
+            .copies
+            .iter()
+            .map(|(index, _)| listing[*index].as_str())
+            .collect();
+        assert_eq!(
+            copied,
+            [
+                "wolf_game_v224z_en/Data/BasicData/Game.dat",
+                "wolf_game_v224z_en/Data/MapData/a.mps",
+                "wolf_game_v224z_en/Data/AutoBackup1/BasicData/Game.dat",
+            ]
+        );
+        let outer = ["wolf_game_v224z_en/Game.exe"];
+        assert_eq!(
+            plan.icons
+                .iter()
+                .map(|icon| listing[icon.index].as_str())
+                .collect::<Vec<_>>(),
+            outer
+        );
+        let needed: Vec<&str> = needed_entries(&listing)
+            .into_iter()
+            .map(|index| listing[index].as_str())
+            .collect();
+        assert!(
+            needed
+                .iter()
+                .all(|path| !path.contains("Extras") && !path.contains("Other Data Collection")),
+            "{needed:?}"
+        );
     }
 }
