@@ -98,10 +98,10 @@ const DISABLED_FILL: [u8; 4] = [26, 36, 52, 255];
 const DISABLED_TEXT: [u8; 4] = [96, 108, 128, 255];
 
 /// The rows of the saves screen: the summary, then Export, Import and Undo.
-const SAVES_ROWS: usize = 4;
-const SAVES_ROW_EXPORT: usize = 1;
-const SAVES_ROW_IMPORT: usize = 2;
-const SAVES_ROW_UNDO: usize = 3;
+pub(crate) const SAVES_ROWS: usize = 4;
+pub(crate) const SAVES_ROW_EXPORT: usize = 1;
+pub(crate) const SAVES_ROW_IMPORT: usize = 2;
+pub(crate) const SAVES_ROW_UNDO: usize = 3;
 
 /// `v` rounded to a whole pixel; screen coordinates fit an `i32` many times over.
 #[allow(clippy::cast_possible_truncation)]
@@ -1404,6 +1404,21 @@ impl LauncherScene {
         let dialog = self.dialog()?;
         let (b, ..) = dialog.buttons.into_iter().find(|(_, l, _)| *l == label)?;
         Some(((b.0 + b.2) / 2.0, (b.1 + b.3) / 2.0))
+    }
+
+    /// The text of the dialog on top, its lines joined by spaces; empty without one.
+    #[cfg(test)]
+    pub(crate) fn dialog_text_for_test(&self) -> String {
+        self.dialog()
+            .map(|dialog| {
+                dialog
+                    .rows
+                    .iter()
+                    .map(|row| row.1.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .unwrap_or_default()
     }
 
     /// Card `index`'s bounds at the scene's scroll.

@@ -24,15 +24,20 @@ use wolf_host::{AssetLoader, EngineHost, EntryKey, FixedTimestep, MappedPoint, P
 use crate::audio::AudioControl;
 use crate::importer::{ImportJob, PatchJob, patch_name_for, plan_for};
 use crate::input::{TouchControl, TouchTracker};
-use crate::launcher_scene::{LauncherEvent, LauncherScene, PatchRow};
+use crate::launcher_scene::{LauncherEvent, LauncherScene, PatchRow, SavesView};
 use crate::library::{GameLibrary, Session};
 use crate::picker::{Picked, PickedKind, Picker};
 use crate::preferences::SettingsStore;
 use crate::presenter::{Presenter, PresenterError};
+use crate::saves_jobs::{
+    ExportDetails, SavesExportJob, SavesImportJob, SavesPlanJob, export_file_name, saves_pick_name,
+};
 use crate::scaler::Viewport;
 use crate::soundfonts::{SoundFontError, SoundFontJob, is_soundfont_name};
 use crate::text_entry::entry_key;
+use wolf_host::calendar::Civil;
 use wolf_host::import::ImportError;
+use wolf_host::saves::{SaveError, SaveStore};
 use wolf_host::{PatchError, PatchStore};
 
 /// The window's size when the surface is still unbound to a usable one but
@@ -69,6 +74,16 @@ enum PickPurpose {
     SoundFont,
     /// A patch for the game whose patches the screen shows.
     Patch,
+    /// Saves to restore into the game whose saves the screen shows.
+    SavesImport,
+}
+
+/// The pick whose saves the player is asked about, with the game they would go to.
+struct PendingSaves {
+    picked: Picked,
+    /// As the pick shows to the player.
+    name: String,
+    slug: String,
 }
 
 /// What the app shows: a running game, or the library to pick one from.
@@ -150,6 +165,16 @@ pub struct MobileApp {
     import: Option<ImportJob>,
     /// The patch being copied into the store, if any.
     patch_job: Option<PatchJob>,
+    /// The save-to dialog is open for the saves of this game (its slug).
+    awaiting_create: Option<String>,
+    /// The pick being read to count its saves, if any.
+    saves_plan: Option<SavesPlanJob>,
+    /// The pick the player is asked to confirm, or that is being read.
+    saves_pending: Option<PendingSaves>,
+    /// The saves being restored, if any.
+    saves_import: Option<SavesImportJob>,
+    /// The saves being written to a document, if any.
+    saves_export: Option<SavesExportJob>,
     /// The player's settings, when the app can keep them.
     settings: Option<SettingsStore>,
     /// The SoundFont being checked and copied, if any.
@@ -176,6 +201,20 @@ enum PatchChange {
     /// One place up (true) or down.
     Move(bool),
     Remove,
+}
+
+/// The seconds since 1970-01-01 UTC now; 0 if the clock is set before that.
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| {
+            i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
+        })
+}
+
+/// "1 file", "12 files".
+fn files_text(count: usize) -> String {
+    format!("{count} {}", if count == 1 { "file" } else { "files" })
 }
 
 /// The rows of the patches screen for the patches of game `slug`: the store's list, top first.
@@ -241,6 +280,11 @@ impl MobileApp {
             awaiting_pick: None,
             import: None,
             patch_job: None,
+            awaiting_create: None,
+            saves_plan: None,
+            saves_pending: None,
+            saves_import: None,
+            saves_export: None,
             settings: None,
             soundfont_job: None,
             game_fingers: HashSet::new(),
@@ -288,6 +332,7 @@ impl MobileApp {
         app.mode = Mode::Launcher(Box::new(LauncherScene::new(games, 0, 0)));
         app.library = Some(library);
         app.sync_patches();
+        app.sync_saves();
         app
     }
 
@@ -373,6 +418,7 @@ impl MobileApp {
             self.screen.1,
         )));
         self.sync_patches();
+        self.sync_saves();
         self.request_redraw();
     }
 
@@ -385,6 +431,10 @@ impl MobileApp {
         self.poll_picker();
         self.poll_import();
         self.poll_patch_job();
+        self.poll_created();
+        self.poll_saves_plan();
+        self.poll_saves_import();
+        self.poll_saves_export();
         self.poll_soundfont();
     }
 
@@ -418,6 +468,15 @@ impl MobileApp {
                         job.cancel();
                     }
                     if let Some(job) = &self.soundfont_job {
+                        job.cancel();
+                    }
+                    if let Some(job) = &self.saves_plan {
+                        job.cancel();
+                    }
+                    if let Some(job) = &self.saves_import {
+                        job.cancel();
+                    }
+                    if let Some(job) = &self.saves_export {
                         job.cancel();
                     }
                 }
@@ -454,13 +513,15 @@ impl MobileApp {
                 }
                 LauncherEvent::RemovePatch(at) => self.change_patch(at, PatchChange::Remove),
                 LauncherEvent::ResetPatches => self.reset_patches(),
-                LauncherEvent::OpenSaves(_)
-                | LauncherEvent::ExportSaves
-                | LauncherEvent::ImportSavesFolder
-                | LauncherEvent::ImportSavesFile
-                | LauncherEvent::ConfirmSavesImport
-                | LauncherEvent::DeclineSavesImport
-                | LauncherEvent::UndoSaves => {}
+                LauncherEvent::OpenSaves(index) => self.open_saves(index),
+                LauncherEvent::ExportSaves => self.ask_saves_export(),
+                LauncherEvent::ImportSavesFolder | LauncherEvent::ImportSavesFile => {
+                    let folder = event == LauncherEvent::ImportSavesFolder;
+                    self.ask_saves_import(folder);
+                }
+                LauncherEvent::ConfirmSavesImport => self.start_saves_import(),
+                LauncherEvent::DeclineSavesImport => self.saves_pending = None,
+                LauncherEvent::UndoSaves => self.undo_saves(),
             }
         }
     }
@@ -483,6 +544,7 @@ impl MobileApp {
             PickPurpose::Game => self.start_import(picker, picked),
             PickPurpose::SoundFont => self.start_soundfont(picker, picked),
             PickPurpose::Patch => self.start_patch_job(picker, picked),
+            PickPurpose::SavesImport => self.start_saves_plan(picker, picked),
         }
     }
 
@@ -641,6 +703,330 @@ impl MobileApp {
                 scene.set_notice("Adding the patch was cancelled.".to_owned());
             }
             Err(error) => scene.set_message(Some(error.to_string())),
+        }
+    }
+
+    // ----- saves -----
+
+    /// Shows `message` at the bottom of the library as an error.
+    fn say(&mut self, message: impl Into<String>) {
+        if let Mode::Launcher(scene) = &mut self.mode {
+            scene.set_message(Some(message.into()));
+        }
+    }
+
+    /// Shows `message` at the bottom of the library as good news.
+    fn tell(&mut self, message: impl Into<String>) {
+        if let Mode::Launcher(scene) = &mut self.mode {
+            scene.set_notice(message.into());
+        }
+    }
+
+    /// Tells the screen whether the library keeps saves it can export and import.
+    fn sync_saves(&mut self) {
+        let kept = self
+            .library
+            .as_ref()
+            .is_some_and(|library| library.saves().is_some());
+        if let Mode::Launcher(scene) = &mut self.mode {
+            scene.set_saves_available(kept);
+        }
+    }
+
+    /// The store of saves and the game whose saves the screen shows; `None` when the library
+    /// keeps none or another screen shows.
+    fn saves_target(&self) -> Option<(SaveStore, wolf_host::sideload::GameDescriptor)> {
+        let Mode::Launcher(scene) = &self.mode else {
+            return None;
+        };
+        let game = scene.games().get(scene.saves_game()?)?.clone();
+        Some((self.library.as_ref()?.saves()?, game))
+    }
+
+    /// How far the device's local time is from UTC at `unix`, in seconds east.
+    fn utc_offset(&self, unix: i64) -> i32 {
+        self.picker
+            .as_ref()
+            .map_or(0, |picker| picker.utc_offset_seconds(unix))
+    }
+
+    /// What the Saves screen of `slug` shows.
+    fn saves_view(&self, store: &SaveStore, slug: &str) -> SavesView {
+        let offset = self.utc_offset(unix_now());
+        SavesView {
+            summary: store.summary(slug).text(offset),
+            can_undo: store.has_backup(slug),
+        }
+    }
+
+    /// Shows the Saves screen of game `index` of the list.
+    fn open_saves(&mut self, index: usize) {
+        let Some(store) = self.library.as_ref().and_then(|library| library.saves()) else {
+            self.say("The app cannot keep saves here.");
+            return;
+        };
+        let Mode::Launcher(scene) = &self.mode else {
+            return;
+        };
+        let Some(game) = scene.games().get(index) else {
+            return;
+        };
+        let view = self.saves_view(&store, &game.slug);
+        if let Mode::Launcher(scene) = &mut self.mode {
+            scene.show_saves(index, view);
+        }
+    }
+
+    /// Shows the summary and the Undo row again, as the saves changed.
+    fn refresh_saves(&mut self) {
+        if let Some((store, game)) = self.saves_target() {
+            let view = self.saves_view(&store, &game.slug);
+            if let Mode::Launcher(scene) = &mut self.mode {
+                scene.set_saves_view(view);
+            }
+        }
+    }
+
+    /// Opens the save-to dialog for an export of the saves the screen shows.
+    fn ask_saves_export(&mut self) {
+        let Some((store, game)) = self.saves_target() else {
+            self.say("The app cannot keep saves here.");
+            return;
+        };
+        let Some(picker) = self.picker.clone() else {
+            self.say("Exporting saves is not possible here.");
+            return;
+        };
+        if store.summary(&game.slug).files == 0 {
+            self.say(SaveError::NothingToExport.to_string());
+            return;
+        }
+        let now = unix_now();
+        let day = Civil::from_unix(now, picker.utc_offset_seconds(now)).compact_date();
+        picker.create_zip(&export_file_name(&game.slug, &day));
+        self.awaiting_create = Some(game.slug);
+    }
+
+    /// Takes the save-to dialog's answer when it has come: a document to write the export to. A
+    /// dialog the player backed out of changes nothing and says nothing.
+    fn poll_created(&mut self) {
+        let Some(slug) = self.awaiting_create.clone() else {
+            return;
+        };
+        let Some(picker) = self.picker.clone() else {
+            self.awaiting_create = None;
+            return;
+        };
+        let Some(created) = picker.take_created() else {
+            return;
+        };
+        self.awaiting_create = None;
+        match created.kind {
+            PickedKind::Cancelled => {}
+            PickedKind::File => self.start_saves_export(picker, created, &slug),
+            _ => self.say("The file to export to could not be created."),
+        }
+    }
+
+    /// Starts writing the saves of game `slug` into the document `created`.
+    fn start_saves_export(&mut self, picker: Arc<dyn Picker>, created: Picked, slug: &str) {
+        let target = self.saves_target();
+        let Some((store, game)) = target.filter(|(_, game)| game.slug == slug) else {
+            self.say("The saves to export are no longer on the screen.");
+            return;
+        };
+        let now = unix_now();
+        let date = Civil::from_unix(now, picker.utc_offset_seconds(now)).date();
+        let details = ExportDetails {
+            slug: game.slug,
+            title: game.title,
+            date,
+            engine: env!("CARGO_PKG_VERSION").to_owned(),
+            now,
+        };
+        let name = if created.name.is_empty() {
+            "the file".to_owned()
+        } else {
+            created.name.clone()
+        };
+        let job = SavesExportJob::start(picker, created, store, details, name);
+        if let Mode::Launcher(scene) = &mut self.mode {
+            scene.show_task("Exporting saves".to_owned());
+        }
+        self.saves_export = Some(job);
+    }
+
+    /// Follows the export: the progress bar, then its end.
+    fn poll_saves_export(&mut self) {
+        let Some(job) = &mut self.saves_export else {
+            return;
+        };
+        let progress = job.progress();
+        let outcome = job.finished();
+        if let Mode::Launcher(scene) = &mut self.mode {
+            scene.set_import_progress(progress);
+        }
+        let Some(outcome) = outcome else {
+            return;
+        };
+        self.saves_export = None;
+        self.refresh_saves();
+        let Mode::Launcher(scene) = &mut self.mode else {
+            return;
+        };
+        scene.end_import();
+        match outcome {
+            Ok(done) => scene.set_notice(format!("Saves exported ({}).", files_text(done.files))),
+            Err(SaveError::Cancelled) => {
+                scene.set_notice("Exporting the saves was cancelled.".to_owned());
+            }
+            Err(error) => scene.set_message(Some(error.to_string())),
+        }
+    }
+
+    /// Opens the picker on saves to restore into the game the screen shows.
+    fn ask_saves_import(&mut self, folder: bool) {
+        if self.saves_target().is_none() {
+            self.say("The app cannot keep saves here.");
+            return;
+        }
+        let Some(picker) = &self.picker else {
+            self.say("Importing saves is not possible here.");
+            return;
+        };
+        if folder {
+            picker.pick_folder();
+        } else {
+            picker.pick_file();
+        }
+        self.awaiting_pick = Some(PickPurpose::SavesImport);
+    }
+
+    /// Starts reading what `picked` holds, to ask whether to replace the saves with it.
+    fn start_saves_plan(&mut self, picker: Arc<dyn Picker>, picked: Picked) {
+        if picked.kind == PickedKind::Cancelled {
+            return;
+        }
+        let name = match saves_pick_name(&picked) {
+            Ok(name) => name,
+            Err(why) => {
+                self.say(why);
+                return;
+            }
+        };
+        let Some((_, game)) = self.saves_target() else {
+            self.say("The app cannot keep saves here.");
+            return;
+        };
+        let job = SavesPlanJob::start(picker, picked.clone(), name.clone());
+        if let Mode::Launcher(scene) = &mut self.mode {
+            scene.show_task(format!("Reading {name}"));
+        }
+        self.saves_pending = Some(PendingSaves {
+            picked,
+            name,
+            slug: game.slug,
+        });
+        self.saves_plan = Some(job);
+    }
+
+    /// Follows the reading of the pick; at its end the player is asked, or told what is wrong.
+    fn poll_saves_plan(&mut self) {
+        let Some(job) = &mut self.saves_plan else {
+            return;
+        };
+        let progress = job.progress();
+        let outcome = job.finished();
+        if let Mode::Launcher(scene) = &mut self.mode {
+            scene.set_import_progress(progress);
+        }
+        let Some(outcome) = outcome else {
+            return;
+        };
+        self.saves_plan = None;
+        let name = self
+            .saves_pending
+            .as_ref()
+            .map(|pending| pending.name.clone());
+        let Mode::Launcher(scene) = &mut self.mode else {
+            return;
+        };
+        scene.end_import();
+        match (outcome, name) {
+            (Ok(files), Some(name)) => scene.ask_import_saves(files, &name),
+            (Err(SaveError::Cancelled), _) => {
+                self.saves_pending = None;
+                scene.set_notice("Nothing was changed.".to_owned());
+            }
+            (Err(error), _) => {
+                self.saves_pending = None;
+                scene.set_message(Some(error.to_string()));
+            }
+            (Ok(_), None) => {}
+        }
+    }
+
+    /// The player confirmed: restores the pick, keeping the current saves as a backup.
+    fn start_saves_import(&mut self) {
+        let Some(pending) = self.saves_pending.take() else {
+            return;
+        };
+        let Some(picker) = self.picker.clone() else {
+            return;
+        };
+        let target = self.saves_target();
+        let Some((store, game)) = target.filter(|(_, game)| game.slug == pending.slug) else {
+            self.say("The saves to replace are no longer on the screen.");
+            return;
+        };
+        let job = SavesImportJob::start(picker, pending.picked, store, game.slug, pending.name);
+        if let Mode::Launcher(scene) = &mut self.mode {
+            scene.show_task("Restoring saves".to_owned());
+        }
+        self.saves_import = Some(job);
+    }
+
+    /// Follows the restoring of the saves: the progress bar, then its end.
+    fn poll_saves_import(&mut self) {
+        let Some(job) = &mut self.saves_import else {
+            return;
+        };
+        let progress = job.progress();
+        let outcome = job.finished();
+        if let Mode::Launcher(scene) = &mut self.mode {
+            scene.set_import_progress(progress);
+        }
+        let Some(outcome) = outcome else {
+            return;
+        };
+        self.saves_import = None;
+        self.refresh_saves();
+        let Mode::Launcher(scene) = &mut self.mode else {
+            return;
+        };
+        scene.end_import();
+        match outcome {
+            Ok(done) => scene.set_notice(done.summary()),
+            Err(SaveError::Cancelled) => scene
+                .set_notice("Restoring the saves was cancelled. Nothing was changed.".to_owned()),
+            Err(error) => scene.set_message(Some(error.to_string())),
+        }
+    }
+
+    /// Brings back the saves the last import replaced.
+    fn undo_saves(&mut self) {
+        let Some((store, game)) = self.saves_target() else {
+            self.say("The app cannot keep saves here.");
+            return;
+        };
+        let outcome = store.undo(&game.slug);
+        self.refresh_saves();
+        match outcome {
+            Ok(files) => self.tell(format!(
+                "Your previous saves are back ({}).",
+                files_text(files)
+            )),
+            Err(error) => self.say(error.to_string()),
         }
     }
 
@@ -854,6 +1240,7 @@ impl MobileApp {
             scene.set_games(games);
         }
         self.sync_patches();
+        self.sync_saves();
     }
 
     fn request_redraw(&self) {
@@ -3600,5 +3987,387 @@ mod tests {
         tap_label(&mut rig.app, "Remove");
         assert!(!rig.root.0.join("Games/Fixture Game").exists());
         assert!(!rig.root.0.join("Patches/fixture-game").exists());
+    }
+
+    // ----- saves -----
+
+    /// Where the rig's saves of the one game are kept.
+    fn saves_of(rig: &PatchRig) -> SaveStore {
+        SaveStore::new(
+            crate::files::saves_dir(&rig.root.0.join("internal")),
+            crate::files::saves_backup_dir(&rig.root.0.join("internal")),
+        )
+    }
+
+    impl PatchRig {
+        /// Writes `Save/<name>` of the game.
+        fn write_save(&self, name: &str, bytes: &[u8]) {
+            let file = saves_of(self)
+                .save_dir("fixture-game")
+                .unwrap()
+                .join("Save")
+                .join(name);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, bytes).unwrap();
+        }
+
+        fn read_save(&self, name: &str) -> Option<Vec<u8>> {
+            let file = saves_of(self)
+                .save_dir("fixture-game")
+                .unwrap()
+                .join("Save")
+                .join(name);
+            std::fs::read(file).ok()
+        }
+
+        /// Taps the Saves button of the first game.
+        fn open_saves(&mut self) {
+            let scene = self.scene();
+            let card = scene.layout().card_bounds(0, 0.0);
+            let button = scene.layout().saves_button(card, true);
+            tap_at(
+                &mut self.app,
+                ((button.0 + button.2) / 2.0, (button.1 + button.3) / 2.0),
+            );
+        }
+
+        /// Ticks until no work shows and a message is there that was not before.
+        fn finish_task(&mut self, before: Option<String>) -> String {
+            tick_until(&mut self.app, |app| {
+                app.scene().is_some_and(|s| {
+                    !s.is_importing() && s.message().is_some() && s.message() != before.as_deref()
+                })
+            });
+            self.scene().message().unwrap().to_owned()
+        }
+
+        /// Imports the `files` of a folder called `name` as saves, up to the question.
+        fn pick_saves(&mut self, name: &str, files: &[(&str, &[u8])]) -> Arc<FakePicker> {
+            let files: Vec<(String, Vec<u8>)> = files
+                .iter()
+                .map(|(path, bytes)| ((*path).to_owned(), bytes.to_vec()))
+                .collect();
+            let picker = Arc::new(FakePicker {
+                free: Some(u64::MAX),
+                ..FakePicker::answering(picked(PickedKind::Folder, name), files)
+            });
+            self.app.set_picker(picker.clone());
+            self.tap_row(crate::launcher_scene::SAVES_ROW_IMPORT);
+            tap_label(&mut self.app, "Folder");
+            picker
+        }
+
+        /// Exports through a dialog that answers `answer`; the export goes to `out`.
+        fn export_to(&mut self, answer: Picked, out: &std::path::Path) -> Arc<FakePicker> {
+            let picker = Arc::new(FakePicker {
+                create_answer: std::sync::Mutex::new(Some(answer)),
+                output: std::sync::Mutex::new(Some(out.to_owned())),
+                ..FakePicker::default()
+            });
+            self.app.set_picker(picker.clone());
+            self.tap_row(crate::launcher_scene::SAVES_ROW_EXPORT);
+            picker
+        }
+    }
+
+    #[test]
+    fn a_library_that_keeps_no_saves_offers_none() {
+        let (app, ..) = launcher(2);
+        assert!(!app.scene().unwrap().saves_available());
+        let rig = PatchRig::new();
+        assert!(rig.scene().saves_available());
+    }
+
+    #[test]
+    fn the_saves_screen_opens_on_the_summary_and_goes_back() {
+        let mut rig = PatchRig::new();
+        rig.open_saves();
+        assert_eq!(rig.scene().saves_game(), Some(0));
+        assert_eq!(rig.scene().saves_view().summary, "No saves yet");
+        assert!(!rig.scene().saves_view().can_undo);
+        rig.app.on_key(&back(), None, ElementState::Pressed, false);
+        rig.app.on_key(&back(), None, ElementState::Released, false);
+        assert!(!rig.scene().is_saves_open());
+
+        rig.write_save("SaveData01.sav", b"one");
+        rig.write_save("System.sav", b"sys");
+        rig.open_saves();
+        let summary = rig.scene().saves_view().summary.clone();
+        assert!(summary.starts_with("2 saves, newest 20"), "{summary}");
+    }
+
+    #[test]
+    fn exporting_writes_a_zip_with_the_saves_and_a_marker_and_says_so() {
+        let mut rig = PatchRig::new();
+        rig.write_save("SaveData01.sav", b"slot one");
+        rig.write_save("System.sav", b"system");
+        rig.open_saves();
+        let out = rig.root.0.join("made.zip");
+        let picker = rig.export_to(picked(PickedKind::File, "made.zip"), &out);
+        let before = rig.scene().message().map(str::to_owned);
+        let message = rig.finish_task(before);
+        assert_eq!(message, "Saves exported (2 files).");
+        let names = picker.created_names.lock().unwrap().clone();
+        assert_eq!(names.len(), 1);
+        let day = names[0]
+            .strip_prefix("fixture-game-saves-")
+            .and_then(|rest| rest.strip_suffix(".zip"))
+            .unwrap_or_default();
+        assert!(
+            day.len() == 8 && day.bytes().all(|b| b.is_ascii_digit()),
+            "{names:?}"
+        );
+        let archive = std::fs::read(&out).unwrap();
+        assert!(archive.starts_with(b"PK"));
+        for name in [
+            "easywolf-saves.txt",
+            "Save/SaveData01.sav",
+            "Save/System.sav",
+        ] {
+            assert!(
+                archive.windows(name.len()).any(|w| w == name.as_bytes()),
+                "{name} missing from the archive"
+            );
+        }
+        // The notice is good news, and nothing in the saves changed.
+        assert_eq!(rig.read_save("System.sav"), Some(b"system".to_vec()));
+    }
+
+    #[test]
+    fn a_dialog_the_player_backs_out_of_changes_and_says_nothing() {
+        let mut rig = PatchRig::new();
+        rig.write_save("System.sav", b"system");
+        rig.open_saves();
+        let out = rig.root.0.join("never.zip");
+        rig.export_to(picked(PickedKind::Cancelled, ""), &out);
+        for _ in 0..20 {
+            tick(&mut rig.app);
+        }
+        assert_eq!(rig.scene().message(), None);
+        assert!(!rig.scene().is_importing());
+        assert!(!out.exists());
+        assert!(rig.app.awaiting_create.is_none());
+    }
+
+    #[test]
+    fn with_no_saves_the_dialog_is_not_even_opened() {
+        let mut rig = PatchRig::new();
+        rig.open_saves();
+        let out = rig.root.0.join("never.zip");
+        let picker = rig.export_to(picked(PickedKind::File, "never.zip"), &out);
+        assert_eq!(
+            rig.scene().message(),
+            Some("There are no saves to export yet.")
+        );
+        assert!(picker.shown.lock().unwrap().is_empty());
+        assert!(!out.exists());
+    }
+
+    #[test]
+    fn an_export_that_cannot_open_its_document_reports_an_error() {
+        let mut rig = PatchRig::new();
+        rig.write_save("System.sav", b"system");
+        rig.open_saves();
+        let out = rig.root.0.join("made.zip");
+        let picker = Arc::new(FakePicker {
+            create_answer: std::sync::Mutex::new(Some(picked(PickedKind::File, "made.zip"))),
+            output: std::sync::Mutex::new(Some(out.clone())),
+            output_fails: std::sync::atomic::AtomicBool::new(true),
+            ..FakePicker::default()
+        });
+        rig.app.set_picker(picker);
+        rig.tap_row(crate::launcher_scene::SAVES_ROW_EXPORT);
+        let message = rig.finish_task(None);
+        assert!(
+            message.starts_with("The saves could not be exported:"),
+            "{message}"
+        );
+        assert!(!out.exists());
+    }
+
+    #[test]
+    fn importing_asks_first_then_replaces_keeps_a_backup_and_undo_brings_it_back() {
+        let mut rig = PatchRig::new();
+        rig.write_save("SaveData01.sav", b"mine one");
+        rig.write_save("System.sav", b"mine system");
+        rig.open_saves();
+        rig.pick_saves(
+            "Backup",
+            &[
+                ("Save/SaveData01.sav", b"theirs one"),
+                ("Save/SaveData02.sav", b"theirs two"),
+            ],
+        );
+        tick_until(&mut rig.app, |app| {
+            app.scene()
+                .is_some_and(|s| s.dialog_text_for_test().starts_with("Replace"))
+        });
+        assert!(
+            rig.scene()
+                .dialog_text_for_test()
+                .starts_with("Replace 2 files with the saves from Backup?"),
+            "{}",
+            rig.scene().dialog_text_for_test()
+        );
+        // Nothing changed yet.
+        assert_eq!(rig.read_save("SaveData01.sav"), Some(b"mine one".to_vec()));
+        assert_eq!(rig.read_save("SaveData02.sav"), None);
+
+        tap_label(&mut rig.app, "Replace");
+        let message = rig.finish_task(None);
+        assert_eq!(
+            message,
+            "2 files restored, your previous saves are kept (Undo last import)."
+        );
+        assert_eq!(
+            rig.read_save("SaveData01.sav"),
+            Some(b"theirs one".to_vec())
+        );
+        assert_eq!(
+            rig.read_save("SaveData02.sav"),
+            Some(b"theirs two".to_vec())
+        );
+        // A merge: what the pick does not hold stays.
+        assert_eq!(rig.read_save("System.sav"), Some(b"mine system".to_vec()));
+        assert!(rig.scene().saves_view().can_undo);
+        assert!(saves_of(&rig).has_backup("fixture-game"));
+
+        rig.tap_row(crate::launcher_scene::SAVES_ROW_UNDO);
+        assert_eq!(
+            rig.scene().message(),
+            Some("Your previous saves are back (2 files).")
+        );
+        assert_eq!(rig.read_save("SaveData01.sav"), Some(b"mine one".to_vec()));
+        assert_eq!(rig.read_save("SaveData02.sav"), None);
+        assert_eq!(rig.read_save("System.sav"), Some(b"mine system".to_vec()));
+        assert!(!rig.scene().saves_view().can_undo);
+        assert!(!saves_of(&rig).has_backup("fixture-game"));
+    }
+
+    #[test]
+    fn declining_the_question_leaves_the_saves_and_makes_no_backup() {
+        let mut rig = PatchRig::new();
+        rig.write_save("SaveData01.sav", b"mine");
+        rig.open_saves();
+        rig.pick_saves("Backup", &[("Save/SaveData01.sav", b"theirs")]);
+        tick_until(&mut rig.app, |app| {
+            app.scene()
+                .is_some_and(|s| s.dialog_text_for_test().starts_with("Replace"))
+        });
+        tap_label(&mut rig.app, "Cancel");
+        for _ in 0..10 {
+            tick(&mut rig.app);
+        }
+        assert!(rig.app.saves_pending.is_none());
+        assert!(!rig.scene().has_dialog());
+        assert_eq!(rig.read_save("SaveData01.sav"), Some(b"mine".to_vec()));
+        assert!(!saves_of(&rig).has_backup("fixture-game"));
+        assert!(!rig.scene().saves_view().can_undo);
+    }
+
+    #[test]
+    fn a_pick_without_saves_says_so_and_a_pick_that_is_nothing_says_what_to_pick() {
+        let mut rig = PatchRig::new();
+        rig.write_save("SaveData01.sav", b"mine");
+        rig.open_saves();
+        rig.pick_saves("Notes", &[("readme.txt", b"hi")]);
+        let message = rig.finish_task(None);
+        assert_eq!(message, "There are no saves in it.");
+        assert!(!rig.scene().has_dialog());
+        assert!(rig.app.saves_pending.is_none());
+        assert_eq!(rig.read_save("SaveData01.sav"), Some(b"mine".to_vec()));
+
+        // A cancelled picker says nothing.
+        let picker = Arc::new(FakePicker::answering(
+            picked(PickedKind::Cancelled, ""),
+            Vec::new(),
+        ));
+        rig.app.set_picker(picker);
+        if let Mode::Launcher(scene) = &mut rig.app.mode {
+            scene.set_message(None);
+        }
+        rig.tap_row(crate::launcher_scene::SAVES_ROW_IMPORT);
+        tap_label(&mut rig.app, "Zip file");
+        for _ in 0..10 {
+            tick(&mut rig.app);
+        }
+        assert_eq!(rig.scene().message(), None);
+
+        // A file that is no zip is refused in plain words.
+        let picker = Arc::new(FakePicker::answering(
+            picked(PickedKind::File, "notes.txt"),
+            Vec::new(),
+        ));
+        rig.app.set_picker(picker);
+        rig.tap_row(crate::launcher_scene::SAVES_ROW_IMPORT);
+        tap_label(&mut rig.app, "Zip file");
+        let message = rig.finish_task(None);
+        assert_eq!(
+            message,
+            "Pick the folder or the .zip file that holds the saves."
+        );
+    }
+
+    #[test]
+    fn a_pick_that_points_outside_the_save_folder_is_refused_and_nothing_changes() {
+        let mut rig = PatchRig::new();
+        rig.write_save("SaveData01.sav", b"mine");
+        rig.open_saves();
+        rig.pick_saves(
+            "Evil",
+            &[("Save/ok.sav", b"fine"), ("Save/../../escape.sav", b"x")],
+        );
+        let message = rig.finish_task(None);
+        assert!(message.contains("outside the save folder"), "{message}");
+        assert_eq!(rig.read_save("SaveData01.sav"), Some(b"mine".to_vec()));
+        assert_eq!(rig.read_save("ok.sav"), None);
+        assert!(!saves_of(&rig).has_backup("fixture-game"));
+    }
+
+    #[test]
+    fn back_stops_a_restore_and_leaves_no_staging_folder() {
+        let mut rig = PatchRig::new();
+        rig.write_save("SaveData01.sav", b"mine");
+        rig.open_saves();
+        let picker = rig.pick_saves("Slow", &[("Save/SaveData01.sav", b"theirs")]);
+        picker
+            .hold
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        tick_until(&mut rig.app, |app| {
+            app.scene()
+                .is_some_and(|s| s.dialog_text_for_test().starts_with("Replace"))
+        });
+        tap_label(&mut rig.app, "Replace");
+        tick_until(&mut rig.app, |app| {
+            app.scene().is_some_and(LauncherScene::is_importing)
+        });
+        rig.app.on_key(&back(), None, ElementState::Pressed, false);
+        rig.app.on_key(&back(), None, ElementState::Released, false);
+        picker
+            .hold
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        tick_until(&mut rig.app, |app| {
+            app.scene().is_some_and(|s| !s.is_importing())
+        });
+        let message = rig.scene().message().unwrap().to_owned();
+        assert!(
+            message.contains("cancelled") || message.contains("restored"),
+            "{message}"
+        );
+        if message.contains("cancelled") {
+            assert_eq!(rig.read_save("SaveData01.sav"), Some(b"mine".to_vec()));
+            assert!(!saves_of(&rig).has_backup("fixture-game"));
+        }
+        let internal = rig.root.0.join("internal");
+        for dir in [internal.join("Saves"), internal.join("SavesBackup")] {
+            let left: Vec<String> = std::fs::read_dir(dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|name| name.starts_with('.'))
+                .collect();
+            assert!(left.is_empty(), "{left:?}");
+        }
     }
 }
