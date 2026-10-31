@@ -51,6 +51,7 @@ pub mod midi;
 pub mod out_stream;
 pub mod picker;
 pub mod preferences;
+pub mod reopen;
 pub mod scaler;
 pub mod soundfonts;
 pub mod system_ui;
