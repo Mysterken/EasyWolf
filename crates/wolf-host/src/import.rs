@@ -1362,4 +1362,179 @@ mod tests {
         }
         assert_eq!(files_below(&temp.0), Vec::<String>::new());
     }
+
+    // ---- a game that bundles other games ----
+
+    const PACKAGE: &str = "wolf_game_v224z_en";
+
+    /// The game `PACKAGE/`, alone: its own `Game.dat` is the readable one.
+    fn package_game(dat: &[u8]) -> Vec<(String, Vec<u8>)> {
+        let mut files: Vec<(String, Vec<u8>)> = [
+            ("Game.exe", b"MZ".as_slice()),
+            ("Data/BasicData/Game.dat", dat),
+            ("Data/MapData/a.mps", b"map"),
+            ("Data/AutoBackup1/BasicData/Game.dat", dat),
+            ("Font.ttf", b"font"),
+        ]
+        .into_iter()
+        .map(|(path, bytes)| (format!("{PACKAGE}/{path}"), bytes.to_vec()))
+        .collect();
+        files.sort();
+        files
+    }
+
+    /// The editor package: the game plus a sample game in `Extras/` and blank
+    /// templates (`Data` folders only) in `Other Data Collection/`. The bundled
+    /// `Game.dat` files are not valid, so a title read from one would show.
+    fn bundling_package(dat: &[u8]) -> Vec<(String, Vec<u8>)> {
+        let mut files = package_game(dat);
+        for path in [
+            "Extras/SaveMapEvPos(Dev)/Game.exe",
+            "Extras/SaveMapEvPos(Dev)/Data/BasicData/Game.dat",
+            "Extras/SaveMapEvPos(Dev)/Data/MapData/b.mps",
+            "Extras/SaveMapEvPos(Dev)/Data/AutoBackup1/BasicData/Game.dat",
+            "Extras/SaveMapEvPos(Dev)/icon.png",
+            "Other Data Collection/(Blank Data [With Base System])/Data/BasicData/Game.dat",
+            "Other Data Collection/(Completely Blank Data)/Data/BasicData/Game.dat",
+            "Other Data Collection/(Completely Blank Data)/Data/AutoBackup1/BasicData/Game.dat",
+        ] {
+            files.push((format!("{PACKAGE}/{path}"), b"bundled".to_vec()));
+        }
+        files.sort();
+        files
+    }
+
+    fn write_tree(dir: &Path, files: &[(String, Vec<u8>)]) {
+        for (path, bytes) in files {
+            let at = dir.join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, bytes).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_game_bundling_other_games_imports_as_the_game_alone() {
+        let temp = TempDir::new();
+        let alone = run(
+            &memory(&package_game(&game_dat())),
+            &temp.0.join("alone"),
+            "g",
+        )
+        .unwrap();
+        let bundled = run(
+            &memory(&bundling_package(&game_dat())),
+            &temp.0.join("bundled"),
+            "g",
+        )
+        .unwrap();
+        assert_eq!(contents(&bundled), contents(&alone));
+        assert_eq!(
+            files_below(&bundled),
+            vec![
+                "Data/AutoBackup1/BasicData/Game.dat",
+                "Data/BasicData/Game.dat",
+                "Data/MapData/a.mps",
+                "Font.ttf",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_bundled_games_are_never_opened() {
+        let temp = TempDir::new();
+        let source = memory(&bundling_package(&game_dat()));
+        run(&source, &temp.0, "g").unwrap();
+        let opened = source.opened();
+        assert!(
+            !opened
+                .iter()
+                .any(|path| path.contains("Extras") || path.contains("Other Data Collection")),
+            "{opened:?}"
+        );
+    }
+
+    #[test]
+    fn a_zip_of_a_game_bundling_other_games_imports_as_the_game_alone() {
+        let temp = TempDir::new();
+        let alone = run_zip(
+            zip_of(&package_game(&game_dat())),
+            &temp.0.join("alone"),
+            "g",
+        )
+        .unwrap();
+        let bundled = run_zip(
+            zip_of(&bundling_package(&game_dat())),
+            &temp.0.join("bundled"),
+            "g",
+        )
+        .unwrap();
+        assert_eq!(contents(&bundled), contents(&alone));
+        assert_eq!(files_below(&bundled).len(), 4);
+    }
+
+    #[test]
+    fn a_bundling_game_beside_an_unrelated_game_is_still_refused() {
+        let temp = TempDir::new();
+        let mut files = bundling_package(&game_dat());
+        files.push(("elsewhere/Game.exe".into(), b"MZ".to_vec()));
+        files.push(("elsewhere/Data/BasicData/Game.dat".into(), game_dat()));
+        let error = run(&memory(&files), &temp.0, "g").unwrap_err();
+        assert_eq!(error, ImportError::ManyGames);
+    }
+
+    #[test]
+    fn a_folder_named_like_the_start_of_another_is_a_second_game() {
+        let temp = TempDir::new();
+        let dat = game_dat();
+        let source = MemorySource::new(&[
+            ("game/Game.exe", b"MZ"),
+            ("game/Data/BasicData/Game.dat", &dat),
+            ("game2/Game.exe", b"MZ"),
+            ("game2/Data/BasicData/Game.dat", &dat),
+        ]);
+        let error = run(&source, &temp.0, "g").unwrap_err();
+        assert_eq!(error, ImportError::ManyGames);
+    }
+
+    #[test]
+    fn the_library_finds_the_outer_game_of_a_bundling_folder_and_zip() {
+        let temp = TempDir::new();
+        let files = bundling_package(&game_dat());
+        let folder = temp.0.join("picked");
+        write_tree(&folder, &files);
+
+        // A folder: the picked one, and the package inside it.
+        for root in [folder.clone(), folder.join(PACKAGE)] {
+            let located = locate_game_dir(&root).unwrap();
+            assert_eq!(located.data_dir, folder.join(PACKAGE).join("Data"));
+            assert_eq!(
+                located.game_dirs,
+                vec![folder.join(PACKAGE), folder.join(PACKAGE).join("Data")]
+            );
+            let described = GameDescriptor::from_dir(&root).unwrap();
+            // The title is the outer game's (the bundled `Game.dat` files read as no title).
+            assert_eq!(described.title, "New Game");
+        }
+
+        // The archive of it.
+        let archive = temp.0.join("package.zip");
+        std::fs::write(&archive, zip_of(&files)).unwrap();
+        let described = GameDescriptor::from_zip(&archive).unwrap();
+        assert_eq!(described.title, "New Game");
+    }
+
+    #[test]
+    fn the_library_describes_a_folder_and_its_import_alike() {
+        let temp = TempDir::new();
+        let files = bundling_package(&game_dat());
+        let folder = temp.0.join("picked");
+        write_tree(&folder, &files);
+        let original = GameDescriptor::from_dir(&folder).unwrap();
+        let target = run(&memory(&files), &temp.0.join("library"), &original.slug).unwrap();
+        let imported = GameDescriptor::from_dir(&target).unwrap();
+        assert_eq!(imported.title, original.title);
+        assert_eq!(imported.icon, original.icon);
+        // The sample game's `icon.png` is not the game's.
+        assert_eq!(original.icon, None);
+    }
 }
