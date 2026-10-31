@@ -26,6 +26,7 @@
 //! ([`crate::text_layout`]) once the typewriter has shown the base, in their
 //! `SysDataBase` type 12 "Text Colors" row ([`WindowSkin::text_colors`]).
 
+use wolf_core::ChoiceColor;
 use wolf_core::choice_hit::{ChoiceHitForm, ChoiceHitLayout, ChoiceHitRow};
 use wolf_core::message::Reveal;
 use wolf_core::picture::BlendMode;
@@ -1274,10 +1275,27 @@ impl ChoiceLayout {
 
 /// Draws the choice window over `dest` as `look` says: the window and its
 /// options at the fade's opacity, then the row at `cursor` covered by the
-/// cursor image, or without one highlighted.
+/// cursor image, or without one highlighted. Every option is drawn in the default color
+/// ([`render_choices_colored`] draws their `\c[n]` colors).
 pub fn render_choices(
     dest: &mut FrameBuffer,
     options: &[String],
+    cursor: usize,
+    placement: ChoicePlacement,
+    style: WindowStyle<'_>,
+    look: ChoiceLook,
+) {
+    render_choices_colored(dest, (options, &[]), cursor, placement, style, look);
+}
+
+/// [`render_choices`] with the `\c[n]` codes of the options: `colors[i]` are the codes of
+/// `options[i]` ([`wolf_core::ChoiceColor`]; an option past the end of `colors` has none). A
+/// color holds from its code to the end of the row or the next `\c`, and every row starts in the
+/// default color. The options are the visible texts: the codes are not in them, and the
+/// layout (and so the hit rows) measures them as drawn.
+pub fn render_choices_colored(
+    dest: &mut FrameBuffer,
+    (options, colors): (&[String], &[Vec<ChoiceColor>]),
     cursor: usize,
     placement: ChoicePlacement,
     style: WindowStyle<'_>,
@@ -1326,7 +1344,17 @@ pub fn render_choices(
         let row_y = layout.text.1 + layout.row_pitch * i32::try_from(row).unwrap_or(0);
         if text_color.a > 0 {
             let size = to_i32(layout.text_height);
-            fonts.draw_text(dest, (layout.row_x(row), row_y), line, size, text_color);
+            let runs = colors.get(index).map_or(&[][..], Vec::as_slice);
+            let mut pen = layout.row_x(row);
+            for (at, c) in line.chars().enumerate() {
+                // The last code at or before this character holds.
+                let color = runs
+                    .iter()
+                    .rfind(|run| run.from <= at)
+                    .map_or(text_color, |run| style.skin.text_color(run.row));
+                fonts.draw_glyph(dest, (pen, row_y), 0, c, size, color);
+                pen = pen.saturating_add(fonts.advance(0, c, size));
+            }
         }
     }
 }
@@ -2369,6 +2397,85 @@ mod tests {
         assert!(none((320, 10), &seven));
         assert!(none((320, 240), &[]));
         assert!(none((20, 240), &seven));
+    }
+
+    /// Count of `color` pixels in `fb` between rows `top..bottom`.
+    fn pixels_of(fb: &FrameBuffer, color: Color, (top, bottom): (u32, u32)) -> usize {
+        (top..bottom)
+            .flat_map(|y| (0..fb.width).map(move |x| (x, y)))
+            .filter(|&(x, y)| fb.get_pixel(x, y) == Some(color))
+            .count()
+    }
+
+    #[test]
+    fn a_choice_row_with_a_color_draws_its_glyphs_in_it_and_the_next_row_in_the_default() {
+        let red = Color::rgb(255, 0, 0);
+        let green = Color::rgb(0, 200, 0);
+        let skin = WindowSkin {
+            text_colors: vec![DIALOG_TEXT, green, red],
+            ..NO_SKIN
+        };
+        let images = no_images();
+        let style = WindowStyle {
+            skin: &skin,
+            images: &images,
+            fonts: fonts(),
+            scale: 1,
+        };
+        let rows = options(&["Aaaa", "Bbbb"]);
+        let layout = ChoiceLayout::new(&bitmap(), (320, 240), &rows, 0, SAMPLE_PLACEMENT).unwrap();
+        let (first, second) = (
+            (
+                layout.text.1 as u32,
+                layout.text.1 as u32 + layout.text_height,
+            ),
+            (
+                layout.text.1 as u32 + layout.row_pitch as u32,
+                layout.text.1 as u32 + layout.row_pitch as u32 + layout.text_height,
+            ),
+        );
+        let draw = |colors: &[Vec<ChoiceColor>]| {
+            let mut fb = FrameBuffer::new(320, 240);
+            let look = ChoiceLook {
+                cursor_shown: false,
+                ..ChoiceLook::default()
+            };
+            render_choices_colored(&mut fb, (&rows, colors), 0, SAMPLE_PLACEMENT, style, look);
+            fb
+        };
+        let plain = draw(&[]);
+        let drawn = pixels_of(&plain, DIALOG_TEXT, first);
+        assert!(drawn > 0);
+        assert_eq!(pixels_of(&plain, red, first), 0);
+        // `\c[2]Aaaa` and a plain second row.
+        let painted = draw(&[vec![ChoiceColor { from: 0, row: 2 }]]);
+        assert_eq!(pixels_of(&painted, red, first), drawn, "all glyph pixels");
+        assert_eq!(pixels_of(&painted, DIALOG_TEXT, first), 0);
+        assert_eq!(pixels_of(&painted, red, second), 0, "the next row");
+        assert_eq!(
+            pixels_of(&painted, DIALOG_TEXT, second),
+            pixels_of(&plain, DIALOG_TEXT, second)
+        );
+        // A color holds up to the next code: `A\c[1]aa\c[0]a`.
+        let runs = vec![
+            ChoiceColor { from: 1, row: 1 },
+            ChoiceColor { from: 3, row: 0 },
+        ];
+        let mixed = draw(&[runs]);
+        let (white, others) = (
+            pixels_of(&mixed, DIALOG_TEXT, first),
+            pixels_of(&mixed, green, first),
+        );
+        assert!(white > 0 && others > 0);
+        assert_eq!(white + others, drawn, "no glyph pixel moved or was lost");
+        // Colors change no pixel but the glyphs': the layout and the plain frame agree elsewhere.
+        let no_text = |fb: &FrameBuffer| {
+            fb.pixels
+                .iter()
+                .filter(|&&p| p != DIALOG_TEXT && p != red && p != green)
+                .count()
+        };
+        assert_eq!(no_text(&plain), no_text(&painted));
     }
 
     #[test]

@@ -38,7 +38,7 @@ use wolf_render::{
     PictureLayer, PictureOrder, PictureSlot, RenderEntity, Scene, SceneInsets, Shadow,
     StreamProgress, TapRing, Texture, TileMapView, WindowSkin, WindowStyle, apply_map_zoom,
     apply_rule_transition, apply_screen_flash, apply_screen_tone, apply_transition, event_entities,
-    message_window_rect, render_choices, render_message, render_scene, render_scene_with,
+    message_window_rect, render_choices_colored, render_message, render_scene, render_scene_with,
     render_text_entry,
 };
 
@@ -3466,9 +3466,9 @@ impl EngineHost {
                 );
             }
             if let Some(prompt) = choices {
-                render_choices(
+                render_choices_colored(
                     target,
-                    &prompt.options,
+                    (&prompt.options, &prompt.colors),
                     prompt.cursor,
                     placement,
                     style,
@@ -4433,15 +4433,17 @@ mod tests {
 
     /// A host with the mouse allowed on windows, two choices open.
     fn mouse_choices() -> EngineHost {
+        choices_open(&["Full recovery", "Do nothing"])
+    }
+
+    /// A host with the mouse allowed on windows and the choices `texts` open.
+    fn choices_open(texts: &[&str]) -> EngineHost {
         let mut host = EngineHost::new(AssetLoader::load_from(None));
         let choices = EventCommand {
             command_type: 102,
-            int_args: vec![0x12],
+            int_args: vec![0x10 | i32::try_from(texts.len()).unwrap()],
             branch_depth: 0,
-            str_args: vec![
-                WolfString::new("Full recovery"),
-                WolfString::new("Do nothing"),
-            ],
+            str_args: texts.iter().map(|text| WolfString::new(*text)).collect(),
             route: None,
         };
         let end = EventCommand {
@@ -4487,6 +4489,39 @@ mod tests {
             },
             ..InputSnapshot::default()
         }
+    }
+
+    #[test]
+    fn the_codes_of_a_choice_are_neither_measured_nor_hit() {
+        // a v2.x Wolf game's `\c[\self[6]]GALLERY`: the window, the mouse's rows and the width they
+        // hit are those of the word alone.
+        let coded = choices_open(&["Start", "\\c[2]Load", "\\c[\\self[6]]GALLERY"]);
+        let plain = choices_open(&["Start", "Load", "GALLERY"]);
+        assert_eq!(coded.choice_hit_layout(), plain.choice_hit_layout());
+        let prompt = coded.events.interpreter.choices().unwrap();
+        assert_eq!(prompt.options, ["Start", "Load", "GALLERY"]);
+    }
+
+    #[test]
+    fn a_choice_row_is_drawn_in_the_color_its_code_names() {
+        let red = Color::rgb(255, 0, 0);
+        let mut host = choices_open(&["\\c[1]Aaa", "Bbb"]);
+        host.window_skin.text_colors = vec![Color::WHITE, red];
+        host.render();
+        let hit = host.choice_hit_layout().unwrap();
+        let margin_y = host.system_var(SYSTEM_CHOICE_MARGIN_Y);
+        let fb = host.presentation();
+        let count = |row: usize, color: Color| {
+            let top = u32::try_from(hit.y + margin_y + hit.rows[row].offset).unwrap();
+            let height = u32::try_from(hit.rows[row].height).unwrap();
+            (top..top + height)
+                .flat_map(|y| (0..fb.width).map(move |x| (x, y)))
+                .filter(|&(x, y)| fb.get_pixel(x, y) == Some(color))
+                .count()
+        };
+        assert!(count(0, red) > 0, "the first row is red");
+        assert_eq!(count(1, red), 0, "the second row is not");
+        assert!(count(1, Color::WHITE) > 0, "it is in the default color");
     }
 
     #[test]
