@@ -27,17 +27,17 @@ com.easywolf.engine. It lists the games added through the system's file picker a
 chosen one. It carries the web client's SoundFont (microGM, crates/wolf-web/assets/) as
 assets/soundfont.sf2, the music of the games that bring none. It turns with the sensor in all four rotations (fullSensor), as the phone's
 auto-rotate allows. Its only permission is VIBRATE.
-`--blank --full` (or `--full` alone) builds the same app as the full flavour: crate feature
-`all-files`, the extra permission MANAGE_EXTERNAL_STORAGE (All files access), the name "EASYWolf Full"
-and the id com.easywolf.engine.full, so that it installs beside the default build, as
-easywolf-full.apk. A packaged-game APK is never full: --full refuses --data and --target. The
+`--blank --storage` (or `--storage` alone) builds the same app as the storage flavour: crate feature
+`all-files`, the extra permission MANAGE_EXTERNAL_STORAGE (All files access), the name "EASYWolf Storage"
+and the id com.easywolf.engine.storage, so that it installs beside the default build, as
+easywolf-storage.apk. A packaged game APK cannot be a storage build: --storage refuses --data and --target. The
 default build never holds the permission, and the smoke check fails a default APK that has it and a
-full APK that lacks it.
+storage APK that lacks it.
 The generic icon is a placeholder drawn by tools/make_android_icon.py; a designed icon is to
 replace it (PNGs of the same names in crates/wolf-android/res/).
 
 For the build the script rewrites crates/wolf-android/res/ (the name, the icon PNGs), the
-`package` and `orientation` lines of crates/wolf-android/Cargo.toml (for `--full`, one more
+`package` and `orientation` lines of crates/wolf-android/Cargo.toml (for `--storage`, one more
 uses_permission entry too) and the staged assets/ folder, and puts every one back afterwards, also after an error or Ctrl-C: the working tree is clean after any run.
 
 aapt refuses every file whose name has a non-ASCII character ("Invalid filename"). Those files
@@ -50,13 +50,13 @@ compiled by a recent JDK, so a class name with a `$` stops the build.
 Then smoke-checks the APK: verifies native library, classes.dex, manifest, asset file tree count
 against the source Data/ directory and, with the SDK's aapt, the package id, name, icon and
 screen orientation, that our activity is the launchable one and the permissions: VIBRATE alone, or
-VIBRATE and MANAGE_EXTERNAL_STORAGE for `--full`.
+VIBRATE and MANAGE_EXTERNAL_STORAGE for `--storage`.
 
 Usage:
     python3 tools/package_apk.py --data path/to/Game/Data [--out-dir dist/android]
         [--soundfont FILE] [--no-smoke] [--dev]
     python3 tools/package_apk.py --blank [--out-dir dist/android]
-    python3 tools/package_apk.py --blank --full [--out-dir dist/android]
+    python3 tools/package_apk.py --blank --storage [--out-dir dist/android]
 """
 
 import argparse
@@ -97,14 +97,14 @@ TARGET_SDK = 34
 BLANK_LABEL = "EasyWolf"
 BLANK_PACKAGE = "com.easywolf.engine"
 BLANK_APK = "easywolf.apk"
-# The full flavour of the blank app (`--full`): All files access on top of VIBRATE, built with the
+# The storage flavour of the blank app (`--storage`): All files access on top of VIBRATE, built with the
 # crate feature that asks whether it is granted. Another id and name, so that it installs beside
 # the default build.
-FULL_LABEL = "EASYWolf Full"
-FULL_PACKAGE = "com.easywolf.engine.full"
-FULL_APK = "easywolf-full.apk"
-FULL_PERMISSION = "android.permission.MANAGE_EXTERNAL_STORAGE"
-FULL_FEATURE = "all-files"
+STORAGE_LABEL = "EASYWolf Storage"
+STORAGE_PACKAGE = "com.easywolf.engine.storage"
+STORAGE_APK = "easywolf-storage.apk"
+STORAGE_PERMISSION = "android.permission.MANAGE_EXTERNAL_STORAGE"
+STORAGE_FEATURE = "all-files"
 # The activity's `orientation` in Cargo.toml: the engine app turns with the sensor (the phone's
 # auto-rotate allows), an APK packaged with one game stays in landscape. The committed manifest
 # holds the blank app's, as it does its id.
@@ -516,21 +516,21 @@ def declares_permission(manifest, name):
     return name.encode("utf-8") in manifest or name.encode("utf-16-le") in manifest
 
 
-def check_flavour(manifest, full):
-    """The ways the compiled manifest differs from the flavour: the full app declares
+def check_flavour(manifest, storage):
+    """The ways the compiled manifest differs from the flavour: the storage app declares
     MANAGE_EXTERNAL_STORAGE, the default one never does."""
-    declared = declares_permission(manifest, FULL_PERMISSION)
-    if declared and not full:
-        return [f"the default build declares {FULL_PERMISSION}; only --full may"]
-    if full and not declared:
-        return [f"the full build does not declare {FULL_PERMISSION}"]
+    declared = declares_permission(manifest, STORAGE_PERMISSION)
+    if declared and not storage:
+        return [f"the default build declares {STORAGE_PERMISSION}; only --storage may"]
+    if storage and not declared:
+        return [f"the storage build does not declare {STORAGE_PERMISSION}"]
     return []
 
 
-def smoke_check(apk_path, expected_assets, soundfonts, midi_count=0, blank=False, full=False):
+def smoke_check(apk_path, expected_assets, soundfonts, midi_count=0, blank=False, storage=False):
     """Verifies APK contents: native so, manifest, and asset tree parity. `expected_assets` are
     the files the APK's Data folder is to hold, relative to it. The blank app has no assets to
-    compare. `full` is the full flavour, the only one that declares MANAGE_EXTERNAL_STORAGE."""
+    compare. `storage` is the storage flavour, the only one that declares MANAGE_EXTERNAL_STORAGE."""
     with zipfile.ZipFile(apk_path, "r") as zf:
         namelist = set(zf.namelist())
 
@@ -540,7 +540,7 @@ def smoke_check(apk_path, expected_assets, soundfonts, midi_count=0, blank=False
             fail(f"{apk_path}: missing AndroidManifest.xml")
         if "classes.dex" not in namelist:
             fail(f"{apk_path}: missing classes.dex (the manifest's activity is in it)")
-        wrong = check_flavour(zf.read("AndroidManifest.xml"), full)
+        wrong = check_flavour(zf.read("AndroidManifest.xml"), storage)
         if wrong:
             fail(f"{apk_path}: " + "; ".join(wrong))
         if blank:
@@ -746,12 +746,12 @@ def blank_identity():
     return Identity(BLANK_LABEL, "default", BLANK_PACKAGE, "generic", "generic EASYWolf icon (blank app)")
 
 
-def full_identity():
-    """The blank app's full flavour: its own name and id (installs beside the default build), the
+def storage_identity():
+    """The blank app's storage flavour: its own name and id (installs beside the default build), the
     blank app's icon and orientation, All files access and the feature that asks for it."""
     return Identity(
-        FULL_LABEL, "--full", FULL_PACKAGE, "generic", "generic EASYWolf icon (blank app)",
-        permissions=(*PERMISSIONS, FULL_PERMISSION), features=(FULL_FEATURE,),
+        STORAGE_LABEL, "--storage", STORAGE_PACKAGE, "generic", "generic EASYWolf icon (blank app)",
+        permissions=(*PERMISSIONS, STORAGE_PERMISSION), features=(STORAGE_FEATURE,),
     )
 
 
@@ -935,21 +935,21 @@ def resolve_game(args):
     return target, game_dir, data_dir
 
 
-def refuse_full_with_a_game(args):
-    """Stops the run when --full is asked for with a game: the full flavour is the engine app, and
-    a packaged-game APK is never full."""
-    if args.full and (args.data or args.target):
-        fail("--full is the engine app with All files access, not a game: it takes neither "
-             "--data nor --target (a packaged-game APK is never full)")
+def refuse_storage_with_a_game(args):
+    """Stops the run when --storage is asked for with a game: the storage flavour is the engine app, and
+    a packaged game APK cannot be a storage build."""
+    if args.storage and (args.data or args.target):
+        fail("--storage is the engine app with All files access, not a game: it takes neither "
+             "--data nor --target (a packaged game APK cannot be a storage build)")
 
 
 def package_apk(args):
-    refuse_full_with_a_game(args)
-    full = args.full
-    blank = args.blank or full  # the full flavour is a flavour of the blank app
+    refuse_storage_with_a_game(args)
+    storage = args.storage
+    blank = args.blank or storage  # the storage flavour is a flavour of the blank app
     if blank:
         if args.data or args.soundfont:
-            fail("--blank and --full package no game: they take neither --data nor --soundfont")
+            fail("--blank and --storage package no game: they take neither --data nor --soundfont")
         name, game_dir, data_dir = "easywolf", None, None
     else:
         name, game_dir, data_dir = resolve_game(args)
@@ -963,10 +963,10 @@ def package_apk(args):
     if not out_dir.is_absolute():
         out_dir = ROOT / out_dir
     out_dir.mkdir(parents=True, exist_ok=True)
-    dest_apk = out_dir / (FULL_APK if full else BLANK_APK if blank else f"{name}.apk")
+    dest_apk = out_dir / (STORAGE_APK if storage else BLANK_APK if blank else f"{name}.apk")
 
-    if full:
-        print("Packaging the full Android app (no game; All files access)...")
+    if storage:
+        print("Packaging the storage Android app (no game; All files access)...")
     elif blank:
         print("Packaging the blank Android app (no game)...")
     else:
@@ -975,8 +975,8 @@ def package_apk(args):
         print(f"  Source Data: {data_dir}")
     print(f"  Output APK:  {dest_apk}")
 
-    if full:
-        identity = full_identity()
+    if storage:
+        identity = storage_identity()
     elif blank:
         identity = blank_identity()
     else:
@@ -1029,7 +1029,7 @@ def package_apk(args):
         print(f"  SoundFonts: {', '.join(s.name for s in soundfonts) or 'none'}")
 
     if not args.no_smoke:
-        smoke_check(dest_apk, expected_assets, soundfonts, midi_count, blank, full)
+        smoke_check(dest_apk, expected_assets, soundfonts, midi_count, blank, storage)
         smoke_check_identity(dest_apk, identity, env)
     print(f"OK: {dest_apk}")
 
@@ -1042,10 +1042,10 @@ def parse_args(argv=None):
                              f"(default: {DEFAULT_TARGET})")
     parser.add_argument("--blank", action="store_true",
                         help="package no game: the blank app that lists the games on the device")
-    parser.add_argument("--full", action="store_true",
-                        help="the engine app's full flavour (implies --blank): All files access "
-                             f"({FULL_PERMISSION}), built with the {FULL_FEATURE} feature as "
-                             f"{FULL_LABEL!r}, id {FULL_PACKAGE}; refused with --data or --target")
+    parser.add_argument("--storage", action="store_true",
+                        help="the engine app's storage flavour (implies --blank): All files access "
+                             f"({STORAGE_PERMISSION}), built with the {STORAGE_FEATURE} feature as "
+                             f"{STORAGE_LABEL!r}, id {STORAGE_PACKAGE}; refused with --data or --target")
     parser.add_argument("--out-dir", default="dist/android")
     parser.add_argument("--soundfont", type=Path,
                         help="a .sf2 to bundle in addition to any beside the game")

@@ -651,8 +651,8 @@ class AlignAndSignTest(unittest.TestCase):
             pkg.signing_key({"CARGO_APK_RELEASE_KEYSTORE": "/nonexistent/x.keystore"}, release=True)
 
 
-class FullFlavourTest(unittest.TestCase):
-    """`--full`: the engine app with All files access, beside the default build."""
+class StorageFlavourTest(unittest.TestCase):
+    """`--storage`: the engine app with All files access, beside the default build."""
 
     MANAGE = "android.permission.MANAGE_EXTERNAL_STORAGE"
     VIBRATE = "android.permission.VIBRATE"
@@ -673,39 +673,39 @@ class FullFlavourTest(unittest.TestCase):
                 zf.writestr(name, b"x")
         return path
 
-    def smoke(self, manifest, full):
+    def smoke(self, manifest, storage):
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
             try:
-                pkg.smoke_check(self.manifest_apk(manifest), set(), [], blank=True, full=full)
+                pkg.smoke_check(self.manifest_apk(manifest), set(), [], blank=True, storage=storage)
             except SystemExit:
                 return err.getvalue()
         return None
 
     def test_the_identity_has_its_own_id_and_name_so_it_installs_beside_the_default_build(self):
-        full, default = pkg.full_identity(), pkg.blank_identity()
-        self.assertEqual(full.package, "com.easywolf.engine.full")
-        self.assertEqual(full.label, "EASYWolf Full")
-        self.assertNotEqual(full.package, default.package)
-        self.assertNotEqual(full.label, default.label)
-        self.assertEqual(pkg.FULL_APK, "easywolf-full.apk")
-        self.assertNotEqual(pkg.FULL_APK, pkg.BLANK_APK)
+        storage, default = pkg.storage_identity(), pkg.blank_identity()
+        self.assertEqual(storage.package, "com.easywolf.engine.storage")
+        self.assertEqual(storage.label, "EASYWolf Storage")
+        self.assertNotEqual(storage.package, default.package)
+        self.assertNotEqual(storage.label, default.label)
+        self.assertEqual(pkg.STORAGE_APK, "easywolf-storage.apk")
+        self.assertNotEqual(pkg.STORAGE_APK, pkg.BLANK_APK)
         # The engine app otherwise: its orientation and its icon.
-        self.assertEqual(full.orientation, default.orientation)
-        self.assertIsNone(full.icon_files)
+        self.assertEqual(storage.orientation, default.orientation)
+        self.assertIsNone(storage.icon_files)
 
-    def test_the_default_identity_has_vibrate_and_no_feature_and_the_full_one_adds_the_two(self):
-        default, full = pkg.blank_identity(), pkg.full_identity()
+    def test_the_default_identity_has_vibrate_and_no_feature_and_the_storage_one_adds_the_two(self):
+        default, storage = pkg.blank_identity(), pkg.storage_identity()
         self.assertEqual(list(default.permissions), [self.VIBRATE])
         self.assertEqual(default.features, ())
-        self.assertEqual(list(full.permissions), [self.VIBRATE, self.MANAGE])
-        self.assertEqual(full.features, ("all-files",))
+        self.assertEqual(list(storage.permissions), [self.VIBRATE, self.MANAGE])
+        self.assertEqual(storage.features, ("all-files",))
 
-    def test_the_build_asks_for_the_feature_only_for_the_full_app(self):
+    def test_the_build_asks_for_the_feature_only_for_the_storage_app(self):
         self.assertEqual(pkg.build_command(True), ["cargo", "apk", "build", "--release", "-p", "wolf-android"])
         self.assertNotIn("--features", pkg.build_command(False))
-        full = pkg.build_command(True, pkg.full_identity().features)
-        self.assertEqual(full[-2:], ["--features", "all-files"])
-        self.assertEqual(full[:-2], pkg.build_command(True))
+        storage = pkg.build_command(True, pkg.storage_identity().features)
+        self.assertEqual(storage[-2:], ["--features", "all-files"])
+        self.assertEqual(storage[:-2], pkg.build_command(True))
 
     def test_the_permission_entry_goes_after_the_last_one_and_nothing_else_changes(self):
         committed = pkg.CARGO_TOML.read_bytes().decode("utf-8")
@@ -734,13 +734,13 @@ class FullFlavourTest(unittest.TestCase):
                                  STRINGS_XML=crate / "res" / "values" / "strings.xml",
                                  RES_DIR=crate / "res"):
             with pkg.BuildFiles(crate / "assets", crate) as build:
-                pkg.write_identity(build, pkg.full_identity())
+                pkg.write_identity(build, pkg.storage_identity())
                 text = (crate / "Cargo.toml").read_text(encoding="utf-8")
-                self.assertIn('package = "com.easywolf.engine.full"', text)
+                self.assertIn('package = "com.easywolf.engine.storage"', text)
                 self.assertEqual(re.findall(r'name = "(android\.permission\.[A-Z_]+)"', text),
                                  [self.VIBRATE, self.MANAGE])
                 self.assertIn('orientation = "fullSensor"', text)
-                self.assertIn("EASYWolf Full", (crate / "res" / "values" / "strings.xml").read_text(encoding="utf-8"))
+                self.assertIn("EASYWolf Storage", (crate / "res" / "values" / "strings.xml").read_text(encoding="utf-8"))
             self.assertEqual({p: p.read_bytes() for p in crate.rglob("*") if p.is_file()}, before)
             # The default app writes none of it.
             with pkg.BuildFiles(crate / "assets", crate) as build:
@@ -751,33 +751,33 @@ class FullFlavourTest(unittest.TestCase):
     def test_the_committed_manifest_is_the_default_builds(self):
         text = pkg.CARGO_TOML.read_text(encoding="utf-8")
         self.assertNotIn(f'name = "{self.MANAGE}"', text)
-        self.assertNotIn(pkg.FULL_PACKAGE, text)
+        self.assertNotIn(pkg.STORAGE_PACKAGE, text)
         self.assertIn(f'package = "{pkg.BLANK_PACKAGE}"', text)
 
     def test_the_flags(self):
-        self.assertTrue(pkg.parse_args(["--blank", "--full"]).full)
-        self.assertTrue(pkg.parse_args(["--full"]).full)
-        self.assertFalse(pkg.parse_args(["--blank"]).full)
-        self.assertIsNone(pkg.parse_args(["--full"]).target)
+        self.assertTrue(pkg.parse_args(["--blank", "--storage"]).storage)
+        self.assertTrue(pkg.parse_args(["--storage"]).storage)
+        self.assertFalse(pkg.parse_args(["--blank"]).storage)
+        self.assertIsNone(pkg.parse_args(["--storage"]).target)
 
-    def test_a_game_is_never_full(self):
+    def test_a_packaged_game_cannot_be_a_storage_build(self):
         data = self.root / "Data"
         data.mkdir()
-        for argv in (["--full", "--data", str(data)], ["--blank", "--full", "--data", str(data)],
-                     ["--full", "--target", "v3"], ["--blank", "--full", "--target", "sample"],
-                     ["--data", str(data), "--full"]):
+        for argv in (["--storage", "--data", str(data)], ["--blank", "--storage", "--data", str(data)],
+                     ["--storage", "--target", "v3"], ["--blank", "--storage", "--target", "sample"],
+                     ["--data", str(data), "--storage"]):
             with self.subTest(argv=argv):
                 with mock.patch.object(pkg, "setup_android_env") as env, \
                      mock.patch.object(pkg, "build_apk") as build, \
                      contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as stop:
                     pkg.package_apk(pkg.parse_args(argv))
                 self.assertEqual(stop.exception.code, 1)
-                self.assertIn("never full", err.getvalue())
-                self.assertIn("--full", err.getvalue())
+                self.assertIn("cannot be a storage build", err.getvalue())
+                self.assertIn("--storage", err.getvalue())
                 env.assert_not_called()
                 build.assert_not_called()
 
-    def test_a_game_without_full_still_resolves_its_target(self):
+    def test_a_game_without_storage_still_resolves_its_target(self):
         self.assertEqual(pkg.parse_args(["--target", "v3"]).target, "v3")
         with mock.patch.object(pkg, "TARGETS_DIR", self.root):
             (self.root / "wolf_game_v3691_en" / "Data").mkdir(parents=True)
@@ -789,30 +789,30 @@ class FullFlavourTest(unittest.TestCase):
         both = pkg.parse_badging(BADGING + f"uses-permission: name='{self.MANAGE}'\n")
         only_vibrate = pkg.parse_badging(BADGING)
         default = pkg.Identity("Bob's Game", "x", "com.easywolf.game.made_up_abc123", "x", "x")
-        full = pkg.Identity("Bob's Game", "x", "com.easywolf.game.made_up_abc123", "x", "x",
-                            permissions=pkg.full_identity().permissions)
+        storage = pkg.Identity("Bob's Game", "x", "com.easywolf.game.made_up_abc123", "x", "x",
+                            permissions=pkg.storage_identity().permissions)
 
         def has_permission_problem(badging, identity):
             return any("permissions" in problem for problem in pkg.check_identity(badging, identity))
 
         self.assertFalse(has_permission_problem(only_vibrate, default))
-        self.assertFalse(has_permission_problem(both, full))
+        self.assertFalse(has_permission_problem(both, storage))
         self.assertTrue(has_permission_problem(both, default), "a default build with the extra permission")
-        self.assertTrue(has_permission_problem(only_vibrate, full), "a full build without it")
+        self.assertTrue(has_permission_problem(only_vibrate, storage), "a storage build without it")
         other = pkg.parse_badging(BADGING + "uses-permission: name='android.permission.INTERNET'\n")
         self.assertTrue(has_permission_problem(other, default))
-        self.assertTrue(has_permission_problem(other, full))
+        self.assertTrue(has_permission_problem(other, storage))
 
     def test_the_compiled_manifest_is_checked_without_aapt_in_either_encoding(self):
         name = self.MANAGE
         for manifest in (b"binary " + name.encode("utf-8") + b" xml", name.encode("utf-16-le")):
             self.assertTrue(pkg.declares_permission(manifest, name))
-            self.assertIn("default build declares", self.smoke(manifest, full=False))
-            self.assertIsNone(self.smoke(manifest, full=True))
+            self.assertIn("default build declares", self.smoke(manifest, storage=False))
+            self.assertIsNone(self.smoke(manifest, storage=True))
         plain = b"binary " + self.VIBRATE.encode("utf-8")
         self.assertFalse(pkg.declares_permission(plain, name))
-        self.assertIsNone(self.smoke(plain, full=False))
-        self.assertIn("full build does not declare", self.smoke(plain, full=True))
+        self.assertIsNone(self.smoke(plain, storage=False))
+        self.assertIn("storage build does not declare", self.smoke(plain, storage=True))
 
 
 class JavaDexTest(unittest.TestCase):

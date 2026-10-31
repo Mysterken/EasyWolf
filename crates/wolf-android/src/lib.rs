@@ -35,12 +35,12 @@
 //! into `res/` (`mipmap-<density>/ic_launcher.png`, `ic_launcher_foreground.png` and
 //! `ic_launcher_monochrome.png`) replace the generated ones.
 //!
-//! # The full flavour
+//! # The storage flavour
 //!
-//! `tools/package_apk.py --blank --full` builds the same app with the `all-files` feature and
-//! one more permission, `MANAGE_EXTERNAL_STORAGE` (All files access), as `EASYWolf Full` with the
-//! id `com.easywolf.engine.full`, so that it installs beside the default build. The default
-//! build never holds the permission. For now the full flavour only asks whether the access is
+//! `tools/package_apk.py --blank --storage` builds the same app with the `all-files` feature and
+//! one more permission, `MANAGE_EXTERNAL_STORAGE` (All files access), as `EASYWolf Storage` with the
+//! id `com.easywolf.engine.storage`, so that it installs beside the default build. The default
+//! build never holds the permission. For now the storage flavour only asks whether the access is
 //! granted (`all_files`, logged) and keeps the restricted library root either way.
 
 #[cfg(feature = "all-files")]
