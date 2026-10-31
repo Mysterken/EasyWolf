@@ -41,6 +41,9 @@ ndk = { version = "0.9", default-features = false }
 # Calls into the activity's Java `Window` to hide the system bars (`system_ui`).
 # Already in the build through rodio's audio backend.
 jni = "0.21"
+# The low-latency audio stream (`out_stream`): `cpal`'s Oboe backend cannot ask for the
+# performance mode. The version `cpal` 0.15 already builds.
+oboe = "0.6"
 # Routes `log` to logcat, where an Android app's output goes.
 android_logger = "0.14"
 

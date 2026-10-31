@@ -36,6 +36,7 @@
 
 pub mod app;
 pub mod audio;
+pub mod block_ring;
 pub mod files;
 pub mod haptics;
 pub mod hud;
@@ -47,6 +48,7 @@ pub mod launcher_scene;
 pub mod library;
 pub mod logger;
 pub mod midi;
+pub mod out_stream;
 pub mod picker;
 pub mod preferences;
 pub mod scaler;
