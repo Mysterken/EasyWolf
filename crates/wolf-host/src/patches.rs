@@ -693,13 +693,20 @@ impl PatchStore {
             ..Progress::default()
         };
         std::fs::create_dir_all(&game_dir).map_err(|e| PatchError::from(failed(e)))?;
+        // The folders made for this import go again when it fails: only empty ones, so the
+        // patches already there stay.
+        let tidy = |error: PatchError| {
+            let _ = std::fs::remove_dir(&game_dir);
+            let _ = std::fs::remove_dir(&self.root);
+            error
+        };
         if let Some(free) = (options.free_bytes)(&game_dir)
             && free < total.bytes_total
         {
-            return Err(PatchError::NoSpace {
+            return Err(tidy(PatchError::NoSpace {
                 needed: total.bytes_total,
                 free,
-            });
+            }));
         }
 
         let state_file = game_dir.join(STATE_FILE);
@@ -711,7 +718,7 @@ impl PatchStore {
         );
         // A copy a crash left behind.
         let _ = std::fs::remove_dir_all(&staging);
-        std::fs::create_dir_all(&staging).map_err(|e| PatchError::from(failed(e)))?;
+        std::fs::create_dir_all(&staging).map_err(|e| tidy(PatchError::from(failed(e))))?;
         let entry = PatchEntry {
             id,
             name,
@@ -738,7 +745,7 @@ impl PatchStore {
         if outcome.is_err() {
             let _ = std::fs::remove_dir_all(&staging);
         }
-        outcome.map(|()| ImportedPatch {
+        outcome.map_err(tidy).map(|()| ImportedPatch {
             files: plan.copies.len(),
             ignored_outside: plan.ignored_outside,
             ignored_archives: plan.ignored_archives,
@@ -1242,6 +1249,10 @@ mod tests {
             .unwrap_err();
         assert_eq!(error, PatchError::Cancelled);
         assert_eq!(files_below(store.root()), Vec::<String>::new());
+        assert!(
+            !store.root().exists(),
+            "no folder is left, not even an empty one"
+        );
         assert!(store.list("game").is_empty());
     }
 
@@ -1267,7 +1278,10 @@ mod tests {
                 free: 3
             }
         );
-        assert_eq!(files_below(store.root()), Vec::<String>::new());
+        assert!(
+            !store.root().exists(),
+            "no folder is left, not even an empty one"
+        );
     }
 
     #[test]
