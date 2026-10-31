@@ -2,8 +2,8 @@
 //! MIDI background music: Standard MIDI Files synthesized through a
 //! SoundFont with `rustysynth` and streamed as a `rodio` source.
 //!
-//! Synthesis runs inside rodio's mixer thread (the [`MidiSource`] renders as
-//! it is pulled), never on the simulation thread. The SoundFont (tens of MB)
+//! Synthesis runs on a thread of its own, a ring of blocks ahead of rodio's mixer
+//! ([`crate::block_ring`]), never on the simulation thread nor in the audio callback. The SoundFont (tens of MB)
 //! is parsed once, on a background thread, when the first MIDI track starts;
 //! until it is ready that track plays silence, then starts from its
 //! beginning.
@@ -25,6 +25,7 @@ use rodio::Source;
 use rustysynth::{MidiFile, MidiFileSequencer, SoundFont, Synthesizer, SynthesizerSettings};
 use wolf_host::{GameFiles, Settings, SoundFontChoice};
 
+use crate::block_ring::{BlockProducer, BlockRing, Starved};
 use crate::files::AssetSource;
 
 /// Output rate of the synthesizer, in Hz.
@@ -354,69 +355,33 @@ pub fn load_soundfont(reader: &mut impl Read) -> Result<SoundFont, String> {
     SoundFont::new(reader).map_err(|error| error.to_string())
 }
 
-/// A MIDI file rendered as interleaved stereo `f32` samples at
-/// [`MIDI_SAMPLE_RATE`]. Silent while the SoundFont loads; ends at once
-/// when it failed to load, and at the end of the track unless looping.
-pub struct MidiSource {
+/// Blocks the ring holds ahead of the audio callback: about 93 ms of music.
+const RING_BLOCKS: usize = 8;
+
+/// Renders a MIDI file through a SoundFont, one block at a time, on the ring's thread: the
+/// synthesizer is built there too, so neither it nor a block costs the audio callback anything.
+struct SynthBlocks {
     midi: Arc<MidiFile>,
-    soundfont: SoundFontSlot,
+    soundfont: Arc<SoundFont>,
     looping: bool,
     sequencer: Option<MidiFileSequencer>,
     left: Vec<f32>,
     right: Vec<f32>,
-    /// One rendered block, interleaved left / right.
-    buffer: Vec<f32>,
-    position: usize,
-    finished: bool,
 }
 
-impl MidiSource {
-    /// Plays `midi` with the SoundFont in `soundfont`; `looping` restarts it
-    /// at its loop start (CC #111, else the beginning) after the end.
-    pub fn new(midi: Arc<MidiFile>, soundfont: SoundFontSlot, looping: bool) -> Self {
-        Self {
-            midi,
-            soundfont,
-            looping,
-            sequencer: None,
-            left: vec![0.0; BLOCK_FRAMES],
-            right: vec![0.0; BLOCK_FRAMES],
-            buffer: vec![0.0; BLOCK_FRAMES * 2],
-            position: BLOCK_FRAMES * 2,
-            finished: false,
-        }
-    }
-
-    /// Renders the next block into `buffer`; `false` when the source ended.
-    fn fill(&mut self) -> bool {
-        if self.finished {
-            return false;
-        }
+impl BlockProducer for SynthBlocks {
+    fn render(&mut self, block: &mut Vec<f32>) -> bool {
         if self.sequencer.is_none() {
-            match self.soundfont.get() {
-                None => {
-                    self.buffer.fill(0.0);
-                    self.position = 0;
-                    return true;
+            let settings = SynthesizerSettings::new(SYNTH_SAMPLE_RATE);
+            match Synthesizer::new(&self.soundfont, &settings) {
+                Ok(synthesizer) => {
+                    let mut sequencer = MidiFileSequencer::new(synthesizer);
+                    sequencer.play(&self.midi, self.looping);
+                    self.sequencer = Some(sequencer);
                 }
-                Some(None) => {
-                    self.finished = true;
+                Err(error) => {
+                    log::warn!("MIDI synthesizer: {error}");
                     return false;
-                }
-                Some(Some(soundfont)) => {
-                    let settings = SynthesizerSettings::new(SYNTH_SAMPLE_RATE);
-                    match Synthesizer::new(soundfont, &settings) {
-                        Ok(synthesizer) => {
-                            let mut sequencer = MidiFileSequencer::new(synthesizer);
-                            sequencer.play(&self.midi, self.looping);
-                            self.sequencer = Some(sequencer);
-                        }
-                        Err(error) => {
-                            log::warn!("MIDI synthesizer: {error}");
-                            self.finished = true;
-                            return false;
-                        }
-                    }
                 }
             }
         }
@@ -424,20 +389,92 @@ impl MidiSource {
             return false;
         };
         if !self.looping && sequencer.end_of_sequence() {
-            self.finished = true;
             return false;
         }
         sequencer.render(&mut self.left, &mut self.right);
-        for ([left, right], (l, r)) in self
-            .buffer
-            .as_chunks_mut::<2>()
-            .0
-            .iter_mut()
-            .zip(self.left.iter().zip(&self.right))
-        {
-            (*left, *right) = (*l, *r);
+        block.clear();
+        block.extend(
+            self.left
+                .iter()
+                .zip(&self.right)
+                .flat_map(|(left, right)| [*left, *right]),
+        );
+        true
+    }
+}
+
+/// A MIDI file rendered as interleaved stereo `f32` samples at
+/// [`MIDI_SAMPLE_RATE`]. Silent while the SoundFont loads; ends at once
+/// when it failed to load, and at the end of the track unless looping.
+///
+/// The blocks are rendered ahead by a thread of their own ([`BlockRing`]), so the audio callback,
+/// however small, only copies samples out.
+pub struct MidiSource {
+    midi: Arc<MidiFile>,
+    soundfont: SoundFontSlot,
+    looping: bool,
+    starved: Starved,
+    ring: Option<BlockRing>,
+    finished: bool,
+}
+
+impl MidiSource {
+    /// Plays `midi` with the SoundFont in `soundfont`; `looping` restarts it
+    /// at its loop start (CC #111, else the beginning) after the end. A block that is late
+    /// plays as silence: the audio callback never waits.
+    pub fn new(midi: Arc<MidiFile>, soundfont: SoundFontSlot, looping: bool) -> Self {
+        Self::with_starvation(midi, soundfont, looping, Starved::Silence)
+    }
+
+    /// Like [`Self::new`], for reading faster than real time: a late block is waited for.
+    #[cfg(test)]
+    pub fn offline(midi: Arc<MidiFile>, soundfont: SoundFontSlot, looping: bool) -> Self {
+        Self::with_starvation(midi, soundfont, looping, Starved::Wait)
+    }
+
+    fn with_starvation(
+        midi: Arc<MidiFile>,
+        soundfont: SoundFontSlot,
+        looping: bool,
+        starved: Starved,
+    ) -> Self {
+        Self {
+            midi,
+            soundfont,
+            looping,
+            starved,
+            ring: None,
+            finished: false,
         }
-        self.position = 0;
+    }
+
+    /// Starts rendering once the SoundFont is there. `false` when the source ended instead;
+    /// until the SoundFont is loaded the ring stays unset and the source plays silence.
+    fn start_ring(&mut self) -> bool {
+        let soundfont = match self.soundfont.get() {
+            None => return true,
+            Some(None) => {
+                self.finished = true;
+                return false;
+            }
+            Some(Some(soundfont)) => Arc::clone(soundfont),
+        };
+        let producer = SynthBlocks {
+            midi: Arc::clone(&self.midi),
+            soundfont,
+            looping: self.looping,
+            sequencer: None,
+            left: vec![0.0; BLOCK_FRAMES],
+            right: vec![0.0; BLOCK_FRAMES],
+        };
+        match BlockRing::spawn(producer, RING_BLOCKS, self.starved) {
+            Ok(ring) => self.ring = Some(ring),
+            Err(error) => {
+                log::warn!("MIDI render thread: {error}");
+                self.finished = true;
+                return false;
+            }
+        }
         true
     }
 }
@@ -446,11 +483,17 @@ impl Iterator for MidiSource {
     type Item = f32;
 
     fn next(&mut self) -> Option<f32> {
-        if self.position >= self.buffer.len() && !self.fill() {
+        if self.finished {
             return None;
         }
-        let sample = self.buffer.get(self.position).copied();
-        self.position += 1;
+        if self.ring.is_none() && !self.start_ring() {
+            return None;
+        }
+        let Some(ring) = self.ring.as_mut() else {
+            return Some(0.0);
+        };
+        let sample = ring.next_sample();
+        self.finished = sample.is_none();
         sample
     }
 }
@@ -807,10 +850,56 @@ pub(crate) mod tests {
         let Some(slot) = loaded_slot() else {
             return;
         };
-        let samples: Vec<f32> = MidiSource::new(parse(&one_note_midi()), slot, false).collect();
+        let samples: Vec<f32> = MidiSource::offline(parse(&one_note_midi()), slot, false).collect();
         assert!(samples.len() >= 44_100, "{} samples", samples.len());
         assert!(samples.len() < 44_100 * 2, "{} samples", samples.len());
         assert!(peak(samples.into_iter()) > 0.01);
+    }
+
+    /// The synthesizer's output for `midi`, rendered in blocks straight from the sequencer.
+    fn rendered_directly(midi: &Arc<MidiFile>, slot: &SoundFontSlot, frames: usize) -> Vec<f32> {
+        let soundfont = slot.get().unwrap().clone().unwrap();
+        let settings = SynthesizerSettings::new(SYNTH_SAMPLE_RATE);
+        let mut sequencer =
+            MidiFileSequencer::new(Synthesizer::new(&soundfont, &settings).unwrap());
+        sequencer.play(midi, true);
+        let (mut left, mut right) = (vec![0.0; BLOCK_FRAMES], vec![0.0; BLOCK_FRAMES]);
+        let mut out = Vec::new();
+        while out.len() < frames * 2 {
+            sequencer.render(&mut left, &mut right);
+            out.extend(left.iter().zip(&right).flat_map(|(l, r)| [*l, *r]));
+        }
+        out.truncate(frames * 2);
+        out
+    }
+
+    #[test]
+    fn the_source_stays_continuous_for_callbacks_smaller_and_larger_than_a_block() {
+        let Some(slot) = loaded_slot() else {
+            return;
+        };
+        let midi = parse(&one_note_midi());
+        let frames = BLOCK_FRAMES * 7 + 100;
+        let expected = rendered_directly(&midi, &slot, frames);
+        assert!(peak(expected.iter().copied()) > 0.01);
+        // A callback of 96 or 240 frames (the device's bursts), one of exactly a block, and
+        // larger ones that straddle several.
+        for callback in [
+            96,
+            240,
+            BLOCK_FRAMES - 1,
+            BLOCK_FRAMES,
+            1000,
+            BLOCK_FRAMES * 3,
+        ] {
+            let mut source = MidiSource::offline(Arc::clone(&midi), slot.clone(), true);
+            let mut played = Vec::new();
+            while played.len() < frames * 2 {
+                let want = (callback * 2).min(frames * 2 - played.len());
+                played.extend(source.by_ref().take(want));
+            }
+            assert_eq!(played, expected, "callbacks of {callback} frames");
+        }
     }
 
     #[test]
@@ -818,7 +907,7 @@ pub(crate) mod tests {
         let Some(slot) = loaded_slot() else {
             return;
         };
-        let source = MidiSource::new(parse(&one_note_midi()), slot, true);
+        let source = MidiSource::offline(parse(&one_note_midi()), slot, true);
         let tail: Vec<f32> = source.skip(44_100 * 2 * 10).take(44_100).collect();
         assert_eq!(tail.len(), 44_100);
         assert!(peak(tail.into_iter()) > 0.01);

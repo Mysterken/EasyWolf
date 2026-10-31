@@ -3,8 +3,8 @@
 //! background music and sounds (Ogg, or MIDI through a SoundFont) read
 //! through the game's [`GameFiles`], so APK assets and a sideloaded `Data`
 //! folder play alike. Fades come from [`wolf_core::AudioMixer`] as sink
-//! volumes. `rodio` reaches the device through `cpal`'s `AAudio` / `OpenSL ES`
-//! backend.
+//! volumes. The sinks play into [`crate::out_stream`]'s output: a low-latency Oboe stream on
+//! Android, `rodio`'s default stream where that does not open.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -14,13 +14,14 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use rodio::source::ChannelVolume;
-use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink, Source};
+use rodio::{Decoder, Sink, Source};
 use rustysynth::{MidiFile, MidiFileLoopType};
 use wolf_core::{AudioEngine, BgmTrack, SoundEffect};
 use wolf_host::GameFiles;
 use wolf_host::files::{data_path, join};
 
 use crate::midi::{MidiSource, SOUNDFONT_ENV, SoundFontLoader, SoundFontSource};
+use crate::out_stream;
 
 /// Files kept in memory (decoded sound effects, encoded music); each cache
 /// is emptied when it grows past this.
@@ -127,8 +128,7 @@ impl Playing {
 /// An open output device.
 struct Output {
     /// Dropping the stream stops all audio, so it lives as long as the host.
-    _stream: OutputStream,
-    handle: OutputStreamHandle,
+    stream: out_stream::Output,
     playing: Rc<Playing>,
 }
 
@@ -176,12 +176,14 @@ impl AndroidAudio {
     /// ([`crate::midi::SoundFontPlan::find`] finds it), loaded when the first
     /// MIDI track plays.
     pub fn new(files: Option<Rc<dyn GameFiles>>, soundfont: Option<SoundFontSource>) -> Self {
-        let output = match OutputStream::try_default() {
-            Ok((stream, handle)) => Some(Output {
-                _stream: stream,
-                handle,
-                playing: Rc::default(),
-            }),
+        let output = match out_stream::open() {
+            Ok(stream) => {
+                log::info!("audio output: {:?}", stream.opened);
+                Some(Output {
+                    stream,
+                    playing: Rc::default(),
+                })
+            }
             Err(error) => {
                 log::warn!("no audio output ({error}); running silent");
                 None
@@ -297,7 +299,7 @@ impl AndroidAudio {
     /// A sink playing `bgm` looped on `output`, or `None` (reported).
     fn music_sink(&self, output: &Output, bgm: &BgmTrack) -> Option<Sink> {
         let source = self.bgm_source(bgm)?;
-        match Sink::try_new(&output.handle) {
+        match output.stream.mixing.sink() {
             Ok(sink) => {
                 sink.append(source);
                 Some(sink)
@@ -407,7 +409,7 @@ impl AudioEngine for AndroidAudio {
             .amplify(sound.volume)
             .speed(sound.pitch);
         let panned = ChannelVolume::new(source, vec![left, right]);
-        match Sink::try_new(&output.handle) {
+        match output.stream.mixing.sink() {
             Ok(sink) => {
                 sink.append(panned);
                 let mut sounds = output.playing.sounds.borrow_mut();
