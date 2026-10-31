@@ -448,14 +448,21 @@ impl EventRunner {
     }
 
     /// One actor per event at its map position, half a tile up / left as
-    /// the page shown now asks.
+    /// the page its conditions ask. The actors still held are the previous
+    /// map's (or the same map's, when the count changed): an erase over
+    /// there has no say here, so the page comes from the conditions alone
+    /// ([`Self::shown_page_index`] is for the actors of the map shown).
     fn place_actors(&mut self, events: &[WolfMapEvent]) {
         self.pages = MapEventPages::of_events(events);
+        let map_id = self.map_id;
+        let variables = &self.world.variables;
         self.actors = events
             .iter()
             .map(|event| {
                 let mut actor = EventActor::new(event);
-                actor.place(self.active_page(event));
+                let page = active_page_index(event, variables, map_id)
+                    .and_then(|index| event.pages.get(index));
+                actor.place(page);
                 actor
             })
             .collect();
@@ -5763,6 +5770,40 @@ mod tests {
         let (x, y) = actor.render_position(16.0);
         assert!((x - before.1.0 - 8.0).abs() < 1e-3, "{x} vs {}", before.1.0);
         assert!((y - before.1.1).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_new_map_places_its_events_without_reading_the_previous_maps_actors() {
+        // Measured on v200: map 047's event 6 erases itself, then a transfer
+        // to map 007, whose event 6 is a half-tile-up clock: it stood at
+        // the whole tile on the first visit.
+        let mut zombie_trigger = visible(test_event(6, 2, 2, 0, Vec::new()));
+        zombie_trigger.pages[0].flags |= page_options::HALF_TILE_UP;
+        let mut clock = visible(test_event(6, 6, 10, 0, Vec::new()));
+        clock.pages[0].flags |= page_options::HALF_TILE_UP;
+        let fresh = {
+            let mut runner = runner_with(&[]);
+            runner.reset_actors(std::slice::from_ref(&clock));
+            (
+                runner.actors[0].position(),
+                runner.actors[0].render_position(32.0),
+            )
+        };
+        assert_eq!(fresh.0, HalfPoint { x: 12, y: 19 });
+
+        let mut runner = runner_with(&[]);
+        runner.reset_actors(&[zombie_trigger]);
+        // The erase finished: the old actor shows no page.
+        runner.actors[0].restore_erased();
+        runner.reset_actors(std::slice::from_ref(&clock));
+        assert_eq!(runner.actors[0].position(), fresh.0);
+        let (x, y) = runner.actors[0].render_position(32.0);
+        assert!((x - fresh.1.0).abs() < 1e-3 && (y - fresh.1.1).abs() < 1e-3);
+        assert_eq!(
+            runner.actors[0].page,
+            Some(0),
+            "the new event shows its page"
+        );
     }
 
     #[test]
