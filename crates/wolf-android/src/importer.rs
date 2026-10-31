@@ -12,6 +12,7 @@ use std::thread::JoinHandle;
 
 use wolf_host::import::{ImportError, ImportOptions, Progress, import_game};
 use wolf_host::sideload::GameDescriptor;
+use wolf_host::{ImportedPatch, PatchError, PatchStore, display_name_for};
 
 use crate::picker::{Picked, PickedKind, Picker};
 
@@ -138,6 +139,107 @@ impl ImportJob {
         let outcome = self.worker.take()?.join();
         Some(outcome.unwrap_or_else(|_| {
             Err(ImportError::Failed(
+                "the import stopped unexpectedly".to_owned(),
+            ))
+        }))
+    }
+}
+
+/// What the player is told for a pick that cannot be a patch.
+const NOT_A_PATCH_PICK: &str = "Pick a patch folder or a .zip file.";
+
+/// The name `picked` shows as, when it is a patch: a folder, or a `.zip` file. A `Data.wolf` or
+/// any other file cannot be one (a patch is loose files).
+///
+/// # Errors
+///
+/// The pick is no folder or `.zip` the player chose; the message is for the player.
+pub fn patch_name_for(picked: &Picked) -> Result<String, String> {
+    match picked.kind {
+        PickedKind::Folder => Ok(display_name_for(&picked.name)),
+        PickedKind::File if picked.name.to_ascii_lowercase().ends_with(".zip") => {
+            Ok(display_name_for(&picked.name))
+        }
+        PickedKind::File => Err(
+            "A .wolf file cannot be a patch. Pick a patch folder or a .zip \
+                                 file."
+                .to_owned(),
+        ),
+        PickedKind::Rejected => Err(NOT_A_PATCH_PICK.to_owned()),
+        PickedKind::Error => Err("The file picker could not be opened.".to_owned()),
+        PickedKind::Cancelled => Err("Nothing was picked.".to_owned()),
+    }
+}
+
+/// A patch being copied into the store, on a thread of its own: the same worker as an
+/// [`ImportJob`], with the patch store's rules ([`PatchStore::import`]).
+pub struct PatchJob {
+    name: String,
+    shared: Arc<Shared>,
+    worker: Option<JoinHandle<Result<ImportedPatch, PatchError>>>,
+}
+
+impl PatchJob {
+    /// Starts copying `picked` as a patch of game `slug`, shown as `name`.
+    pub fn start(
+        picker: Arc<dyn Picker>,
+        picked: Picked,
+        store: PatchStore,
+        slug: String,
+        name: String,
+    ) -> Self {
+        let shared = Arc::new(Shared::default());
+        let shown = name.clone();
+        let worker = {
+            let shared = shared.clone();
+            std::thread::spawn(move || {
+                let source = picker.open_source(&picked).map_err(PatchError::Failed)?;
+                let free_bytes = |dir: &Path| picker.free_bytes(dir);
+                let options = ImportOptions {
+                    workers: IMPORT_WORKERS,
+                    cancel: &shared.cancel,
+                    free_bytes: &free_bytes,
+                };
+                let progress = |now: Progress| {
+                    *shared.progress.lock().unwrap_or_else(|e| e.into_inner()) = now;
+                };
+                store.import(&*source, &slug, &name, &options, &progress)
+            })
+        };
+        Self {
+            name: shown,
+            shared,
+            worker: Some(worker),
+        }
+    }
+
+    /// The name the patch is shown by.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn progress(&self) -> Progress {
+        *self
+            .shared
+            .progress
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Asks the copy to stop; it deletes what it wrote and ends with [`PatchError::Cancelled`].
+    pub fn cancel(&self) {
+        self.shared.cancel.store(true, Ordering::Relaxed);
+    }
+
+    /// The outcome, once the worker has ended; `None` while it runs. Asked again after that it
+    /// gives `None`.
+    pub fn finished(&mut self) -> Option<Result<ImportedPatch, PatchError>> {
+        if !self.worker.as_ref()?.is_finished() {
+            return None;
+        }
+        let outcome = self.worker.take()?.join();
+        Some(outcome.unwrap_or_else(|_| {
+            Err(PatchError::Failed(
                 "the import stopped unexpectedly".to_owned(),
             ))
         }))
@@ -477,5 +579,218 @@ mod tests {
         let mut job = ImportJob::start(picker, picked, temp.0.clone(), plan);
         let error = wait(&mut job).unwrap_err();
         assert!(matches!(error, ImportError::NoSpace { free: 3, .. }));
+    }
+
+    fn patch_store(temp: &TempDir) -> PatchStore {
+        PatchStore::new(temp.0.join("Patches"))
+    }
+
+    fn wait_patch(job: &mut PatchJob) -> Result<ImportedPatch, PatchError> {
+        let until = Instant::now() + Duration::from_secs(20);
+        loop {
+            if let Some(outcome) = job.finished() {
+                return outcome;
+            }
+            assert!(Instant::now() < until, "the import never ended");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn patch_files() -> Vec<(String, Vec<u8>)> {
+        vec![
+            ("Fix/Data/MapData/a.mps".into(), b"patched".to_vec()),
+            ("Fix/Data/SE/b.ogg".into(), b"sound".to_vec()),
+            ("Fix/Game.exe".into(), b"MZ".to_vec()),
+        ]
+    }
+
+    #[test]
+    fn a_folder_or_a_zip_pick_is_a_patch_and_a_wolf_file_is_not() {
+        assert_eq!(
+            patch_name_for(&folder("English Patch")),
+            Ok("English Patch".into())
+        );
+        assert_eq!(
+            patch_name_for(&zip_pick("English Patch.ZIP")),
+            Ok("English Patch".into())
+        );
+        let why = patch_name_for(&zip_pick("Data.wolf")).unwrap_err();
+        assert!(why.contains(".wolf"), "{why}");
+        for (kind, text) in [
+            (PickedKind::Rejected, "folder or a .zip"),
+            (PickedKind::Error, "could not be opened"),
+            (PickedKind::Cancelled, "Nothing"),
+        ] {
+            let picked = Picked {
+                kind,
+                uri: String::new(),
+                name: String::new(),
+            };
+            let why = patch_name_for(&picked).unwrap_err();
+            assert!(why.contains(text), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_job_copies_a_picked_folder_as_a_patch_and_reports_progress() {
+        let temp = TempDir::new();
+        let store = patch_store(&temp);
+        let picker = Arc::new(FakePicker {
+            files: patch_files(),
+            free: Some(u64::MAX),
+            ..FakePicker::default()
+        });
+        let mut job = PatchJob::start(
+            picker,
+            folder("Fix"),
+            store.clone(),
+            "game".into(),
+            "Fix".into(),
+        );
+        assert_eq!(job.name(), "Fix");
+        let done = wait_patch(&mut job).unwrap();
+        assert_eq!(
+            (done.entry.id.as_str(), done.files, done.ignored_outside),
+            ("fix", 2, 1)
+        );
+        assert_eq!(
+            std::fs::read(temp.0.join("Patches/game/fix/MapData/a.mps")).unwrap(),
+            b"patched"
+        );
+        let progress = job.progress();
+        assert_eq!((progress.files_done, progress.files_total), (2, 2));
+        assert!(job.finished().is_none(), "the outcome is given once");
+        assert_eq!(store.list("game").len(), 1);
+    }
+
+    #[test]
+    fn a_picked_zip_with_shift_jis_names_is_a_patch() {
+        // `Data/MapData/マップ.mps` in Shift-JIS, without the UTF-8 flag.
+        let name: &[u8] = b"Data/MapData/\x83}\x83b\x83v.mps";
+        let archive = wolf_host::sideload::test_support::zip_files(&[
+            wolf_host::sideload::test_support::ZipFile::new(name, b"sjis map", true),
+            wolf_host::sideload::test_support::ZipFile::new(b"readme.txt", b"hi", true),
+        ]);
+        let temp = TempDir::new();
+        let picker = Arc::new(FakePicker {
+            free: Some(u64::MAX),
+            ..FakePicker::answering_zip(zip_pick("Jp Fix.zip"), &archive)
+        });
+        let mut job = PatchJob::start(
+            picker.clone(),
+            zip_pick("Jp Fix.zip"),
+            patch_store(&temp),
+            "game".into(),
+            "Jp Fix".into(),
+        );
+        let done = wait_patch(&mut job).unwrap();
+        assert_eq!(done.files, 1);
+        assert_eq!(
+            std::fs::read(temp.0.join("Patches/game/jp-fix/MapData/マップ.mps")).unwrap(),
+            b"sjis map"
+        );
+        assert_eq!(picker.opened.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn a_zip_slip_zip_is_refused_and_leaves_nothing() {
+        let archive = zip(&[
+            (b"Data/MapData/a.mps", b"a", true),
+            (b"Data/../../evil.txt", b"evil", true),
+        ]);
+        let temp = TempDir::new();
+        let picker = Arc::new(FakePicker {
+            free: Some(u64::MAX),
+            ..FakePicker::answering_zip(zip_pick("Slip.zip"), &archive)
+        });
+        let mut job = PatchJob::start(
+            picker,
+            zip_pick("Slip.zip"),
+            patch_store(&temp),
+            "game".into(),
+            "Slip".into(),
+        );
+        let error = wait_patch(&mut job).unwrap_err();
+        assert!(matches!(error, PatchError::UnsafeName(_)), "{error}");
+        assert_eq!(std::fs::read_dir(&temp.0).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_pick_with_no_data_file_is_refused_and_leaves_nothing() {
+        let temp = TempDir::new();
+        let picker = Arc::new(FakePicker {
+            files: vec![("Notes/readme.txt".into(), b"hi".to_vec())],
+            free: Some(u64::MAX),
+            ..FakePicker::default()
+        });
+        let mut job = PatchJob::start(
+            picker,
+            folder("Notes"),
+            patch_store(&temp),
+            "game".into(),
+            "Notes".into(),
+        );
+        let error = wait_patch(&mut job).unwrap_err();
+        assert!(matches!(error, PatchError::NotAPatch { .. }));
+        assert!(
+            error.to_string().contains("does not look like a patch"),
+            "{error}"
+        );
+        assert_eq!(std::fs::read_dir(&temp.0).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_cancelled_job_leaves_no_folder_and_no_entry() {
+        let temp = TempDir::new();
+        let store = patch_store(&temp);
+        let picker = Arc::new(FakePicker {
+            files: patch_files(),
+            free: Some(u64::MAX),
+            ..FakePicker::default()
+        });
+        let mut job = PatchJob::start(
+            picker,
+            folder("Fix"),
+            store.clone(),
+            "game".into(),
+            "Fix".into(),
+        );
+        job.cancel();
+        // The copy may have ended before the flag was seen; it never leaves half a patch.
+        match wait_patch(&mut job) {
+            Err(PatchError::Cancelled) => {
+                assert!(store.list("game").is_empty());
+                let left: Vec<_> = std::fs::read_dir(temp.0.join("Patches/game"))
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .collect();
+                assert!(left.is_empty(), "{left:?}");
+            }
+            Ok(done) => assert_eq!(store.list("game")[0].id, done.entry.id),
+            Err(other) => panic!("{other}"),
+        }
+    }
+
+    #[test]
+    fn a_patch_job_with_too_little_room_ends_with_the_error() {
+        let temp = TempDir::new();
+        let picker = Arc::new(FakePicker {
+            files: patch_files(),
+            free: Some(3),
+            ..FakePicker::default()
+        });
+        let mut job = PatchJob::start(
+            picker,
+            folder("Fix"),
+            patch_store(&temp),
+            "game".into(),
+            "Fix".into(),
+        );
+        assert!(matches!(
+            wait_patch(&mut job).unwrap_err(),
+            PatchError::NoSpace { free: 3, .. }
+        ));
+        assert_eq!(std::fs::read_dir(&temp.0).unwrap().count(), 0);
     }
 }
