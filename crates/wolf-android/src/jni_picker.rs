@@ -6,7 +6,8 @@
 //! A picked file opens as a real descriptor: the Java side hands out
 //! `ParcelFileDescriptor.detachFd()`, which is the caller's to close, and [`File`] closes it. A
 //! document made by the save-to dialog (`createZip`, `takeCreated`) opens for writing the same
-//! way (`openOutputDocument`).
+//! way (`openOutputDocument`). The same object tells the external storage folder
+//! (`externalStoragePath`) and opens the system's All files access page (`openAllFilesSettings`).
 
 use std::fs::File;
 use std::io;
@@ -189,6 +190,29 @@ impl Picker for JniPicker {
             })
             .ok()?;
         u64::try_from(free).ok()
+    }
+
+    fn external_storage_path(&self) -> Option<String> {
+        let path = self
+            .call(|env, activity| {
+                let path = env
+                    .call_method(activity, "externalStoragePath", "()Ljava/lang/String;", &[])?
+                    .l()?;
+                Self::string_result(env, path)
+            })
+            .map_err(|error| log::error!("the external storage folder was not asked: {error}"))
+            .ok()??;
+        // The Java side answers "" when the system names none.
+        (!path.is_empty()).then_some(path)
+    }
+
+    fn open_all_files_settings(&self) {
+        if let Err(error) = self.call(|env, activity| {
+            env.call_method(activity, "openAllFilesSettings", "()V", &[])?;
+            Ok(())
+        }) {
+            log::error!("the All files access page did not open: {error}");
+        }
     }
 }
 
