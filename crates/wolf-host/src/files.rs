@@ -523,7 +523,9 @@ impl GameFiles for DirFiles {
     }
 
     /// Sorted, so the choice among them is deterministic (`read_dir` order
-    /// is not).
+    /// is not). Names that differ only in case are one entry, in the first
+    /// spelling by sorted name: [`DirFiles::read`] finds either, and the game
+    /// would otherwise see a file twice.
     fn list(&self, dir: &str) -> Vec<String> {
         let folder = Some(self.root.join(dir))
             .filter(|folder| folder.is_dir())
@@ -543,6 +545,8 @@ impl GameFiles for DirFiles {
             })
             .collect();
         entries.sort();
+        let mut seen = std::collections::HashSet::new();
+        entries.retain(|entry| seen.insert(entry.to_lowercase()));
         entries
     }
 }
@@ -703,6 +707,47 @@ mod tests {
         assert_eq!(resolve("SystemFile/Missing.png"), None);
         assert_eq!(resolve("Nowhere/Title.png"), None);
         assert_eq!(resolve("../Exact.dat"), None, "stays inside the folder");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A player edits a shared folder by hand, on a case-sensitive disk: a patch copied beside the
+    /// original with other casing makes two files whose names differ only in case.
+    #[test]
+    fn two_spellings_of_one_name_read_and_list_deterministically() {
+        let root = std::env::temp_dir().join(format!("easywolf-twin-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("Data")).unwrap();
+        std::fs::write(root.join("Data/CommonEvent.dat"), b"original").unwrap();
+        std::fs::write(root.join("Data/commonevent.dat"), b"patch").unwrap();
+        std::fs::write(root.join("Data/Other.dat"), b"x").unwrap();
+        let files = DirFiles::new(&root);
+        // The exact spelling wins, whichever it is.
+        assert_eq!(
+            files.read("Data/CommonEvent.dat"),
+            Some(b"original".to_vec())
+        );
+        assert_eq!(files.read("Data/commonevent.dat"), Some(b"patch".to_vec()));
+        // A third spelling takes the first by sorted name, the same every time.
+        for _ in 0..3 {
+            assert_eq!(
+                files.read("Data/COMMONEVENT.DAT"),
+                Some(b"original".to_vec())
+            );
+        }
+        // The listing has one entry per name folded to lower case, in the first sorted spelling.
+        assert_eq!(
+            files.list("Data"),
+            vec!["Data/CommonEvent.dat", "Data/Other.dat"]
+        );
+        // The folder itself in two spellings: the exact one lists its own files, and the root
+        // lists the name once.
+        std::fs::create_dir_all(root.join("data")).unwrap();
+        std::fs::write(root.join("data/Extra.dat"), b"y").unwrap();
+        assert_eq!(files.list(""), vec!["Data"]);
+        assert_eq!(files.list("data"), vec!["data/Extra.dat"]);
+        assert_eq!(
+            files.list("DATA"),
+            vec!["DATA/CommonEvent.dat", "DATA/Other.dat"]
+        );
         std::fs::remove_dir_all(&root).unwrap();
     }
 
