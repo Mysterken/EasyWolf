@@ -1,0 +1,580 @@
+// crates/wolf-android/src/gpu_layout.rs
+//! The arithmetic of the GPU presenter, apart from the GPU: where the frame
+//! lands on the screen, which source pixel each screen pixel shows, and the
+//! patches of screen the gamepad is drawn on. Everything here mirrors what the
+//! softbuffer path does ([`blit_framebuffer`](crate::scaler::blit_framebuffer),
+//! [`draw_hud`](crate::hud::draw_hud)), so the tests can hold the two to the
+//! same result on any host.
+//!
+//! # Colour
+//!
+//! The softbuffer path puts the frame's bytes on the screen as they are, and
+//! blends the gamepad over them in that encoded space. The GPU path does the
+//! same: it draws into a non-sRGB surface, so nothing is converted, and it
+//! blends the gamepad with a plain alpha blend. (An sRGB surface would blend in
+//! linear light and the gamepad would look brighter.)
+//!
+//! # The gamepad as a mask
+//!
+//! Every layer of the gamepad is white, so the gamepad composited over any
+//! picture is `picture * (1 - a) + 255 * a` for one coverage `a` per pixel.
+//! Drawing the gamepad over black with the very code the CPU path uses leaves
+//! `255 * a` in each pixel: the red channel of that drawing is the mask, and
+//! the GPU blends white by it. The mask is drawn only for the screen areas the
+//! two clusters (D-pad, buttons) can touch, and again only when the gamepad's
+//! state changes.
+
+use wolf_core::Direction;
+use wolf_render::FrameBuffer;
+
+use crate::hud::{Canvas, draw_controls};
+use crate::input::{Circle, HudLayout, TouchControl, TouchTracker};
+use crate::scaler::Viewport;
+
+/// What the frame shader reads: where the frame is drawn and how big it and
+/// the target are. Matches `FrameUniforms` in `frame.wgsl`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct FrameUniforms {
+    /// The frame's place on the target: x, y, width, height in pixels.
+    pub viewport: [u32; 4],
+    /// The frame texture's width and height.
+    pub source: [u32; 2],
+    /// The target's width and height.
+    pub target: [u32; 2],
+}
+
+impl FrameUniforms {
+    /// A `source` sized frame shown on a `target` sized screen as
+    /// [`Viewport::fit`] places it.
+    pub fn new(source: (u32, u32), target: (u32, u32)) -> Self {
+        let v = Viewport::fit(source.0, source.1, target.0, target.1);
+        Self {
+            viewport: [v.x, v.y, v.width, v.height],
+            source: [source.0, source.1],
+            target: [target.0, target.1],
+        }
+    }
+
+    /// True when the frame covers no pixel: nothing is drawn.
+    pub fn is_empty(&self) -> bool {
+        self.viewport[2] == 0 || self.viewport[3] == 0
+    }
+
+    /// The viewport as the scaler states it.
+    pub fn viewport(&self) -> Viewport {
+        let [x, y, width, height] = self.viewport;
+        Viewport {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    /// The source pixel under the screen pixel `(x, y)`, `None` in the black
+    /// margins. This is the shader's integer arithmetic (`x * source / width`,
+    /// the blit's), written once more for the tests.
+    pub fn texel_at(&self, x: u32, y: u32) -> Option<(u32, u32)> {
+        let [vx, vy, vw, vh] = self.viewport;
+        let [sw, sh] = self.source;
+        if vw == 0 || vh == 0 || x < vx || y < vy || x >= vx + vw || y >= vy + vh {
+            return None;
+        }
+        let tx = ((x - vx) * sw / vw).min(sw.saturating_sub(1));
+        let ty = ((y - vy) * sh / vh).min(sh.saturating_sub(1));
+        Some((tx, ty))
+    }
+}
+
+/// Packs `frame` for the frame texture (`Rgba8Unorm`) into `out`, replacing
+/// its contents: the bytes of softbuffer's `0x00RRGGBB` pixel in memory order,
+/// which is also what the launcher's pixels are, so the shader reads both the
+/// same way (it puts the texture's red where blue is expected). `None` when
+/// `frame` holds fewer pixels than its size says.
+pub fn pack_frame(frame: &FrameBuffer, out: &mut Vec<u8>) -> Option<()> {
+    let count = (frame.width as usize).checked_mul(frame.height as usize)?;
+    let pixels = frame.pixels.get(..count)?;
+    out.clear();
+    out.resize(count.checked_mul(4)?, 0);
+    let (texels, _) = out.as_chunks_mut::<4>();
+    for (texel, color) in texels.iter_mut().zip(pixels) {
+        *texel = [color.b, color.g, color.r, 0xFF];
+    }
+    Some(())
+}
+
+/// A rectangle of screen pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PixelRect {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl PixelRect {
+    /// The rectangle `[x0, x1) x [y0, y1)` cut to the `screen`; `None` if
+    /// nothing of it is left.
+    fn clipped(x0: f64, y0: f64, x1: f64, y1: f64, screen: (u32, u32)) -> Option<Self> {
+        let clamp = |v: f64, limit: u32| v.clamp(0.0, f64::from(limit));
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let (x0, y0, x1, y1) = (
+            clamp(x0.floor(), screen.0) as u32,
+            clamp(y0.floor(), screen.1) as u32,
+            clamp(x1.ceil(), screen.0) as u32,
+            clamp(y1.ceil(), screen.1) as u32,
+        );
+        (x1 > x0 && y1 > y0).then_some(Self {
+            x: x0,
+            y: y0,
+            width: x1 - x0,
+            height: y1 - y0,
+        })
+    }
+
+    /// Pixels in the rectangle.
+    pub fn area(&self) -> usize {
+        self.width as usize * self.height as usize
+    }
+
+    /// True if the screen pixel `(x, y)` is inside.
+    pub fn contains(&self, x: u32, y: u32) -> bool {
+        x >= self.x && y >= self.y && x < self.x + self.width && y < self.y + self.height
+    }
+}
+
+/// How far past a circle's or an arm's edge the gamepad paints, in pixels, beyond
+/// the halo of a held control: a border and the rounding of the pixel grid.
+const REGION_SLACK: f64 = 3.0;
+
+/// The halo of a held button reaches `radius * 1.12` from its center (`hud.rs`).
+const BUTTON_REACH: f64 = 1.12;
+
+/// The halo of a held D-pad arm is `radius * 0.05` wide, around arms that
+/// reach `radius` from the center (`hud.rs`).
+const DPAD_REACH: f64 = 1.05;
+
+/// The screen areas the D-pad and the four buttons of `layout` can paint on a
+/// `screen` sized screen, held or not: the D-pad's square and the box around
+/// the diamond of buttons.
+pub fn hud_regions(layout: &HudLayout, screen: (u32, u32)) -> [Option<PixelRect>; 2] {
+    let reach = layout.dpad.radius * DPAD_REACH + REGION_SLACK;
+    let dpad = PixelRect::clipped(
+        layout.dpad.x - reach,
+        layout.dpad.y - reach,
+        layout.dpad.x + reach,
+        layout.dpad.y + reach,
+        screen,
+    );
+    let mut bounds: Option<(f64, f64, f64, f64)> = None;
+    for control in TouchControl::BUTTONS {
+        if let Some(Circle { x, y, radius }) = layout.button(control) {
+            let reach = radius * BUTTON_REACH + REGION_SLACK;
+            let (x0, y0, x1, y1) = (x - reach, y - reach, x + reach, y + reach);
+            bounds = Some(match bounds {
+                None => (x0, y0, x1, y1),
+                Some((a, b, c, d)) => (a.min(x0), b.min(y0), c.max(x1), d.max(y1)),
+            });
+        }
+    }
+    let buttons = bounds.and_then(|(x0, y0, x1, y1)| PixelRect::clipped(x0, y0, x1, y1, screen));
+    [dpad, buttons]
+}
+
+/// Everything the gamepad's look depends on besides the screen's size (which
+/// the layout follows): two equal states draw the same mask.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HudState {
+    pub layout: HudLayout,
+    /// The D-pad arm that is held.
+    pub dpad: Option<Direction>,
+    /// Which of [`TouchControl::BUTTONS`] are held.
+    pub held: [bool; 4],
+}
+
+impl HudState {
+    /// The gamepad as it is drawn now; `None` while it is hidden.
+    pub fn of(tracker: &TouchTracker) -> Option<Self> {
+        tracker.is_enabled().then(|| Self {
+            layout: *tracker.layout(),
+            dpad: tracker.dpad_direction(),
+            held: TouchControl::BUTTONS.map(|control| tracker.is_held(control)),
+        })
+    }
+
+    fn is_held(&self, control: TouchControl) -> bool {
+        TouchControl::BUTTONS
+            .iter()
+            .position(|&c| c == control)
+            .is_some_and(|index| self.held[index])
+    }
+
+    /// The coverage of the gamepad over `region`, one byte per pixel, rows from
+    /// the top: the red channel of the gamepad drawn over black by the code the
+    /// softbuffer path draws it with.
+    pub fn mask(&self, region: PixelRect) -> Vec<u8> {
+        let (dx, dy) = (f64::from(region.x), f64::from(region.y));
+        let moved = |c: Circle| Circle {
+            x: c.x - dx,
+            y: c.y - dy,
+            radius: c.radius,
+        };
+        let layout = HudLayout {
+            dpad: moved(self.layout.dpad),
+            confirm: moved(self.layout.confirm),
+            cancel: moved(self.layout.cancel),
+            sub: moved(self.layout.sub),
+            dash: moved(self.layout.dash),
+        };
+        let mut pixels = vec![0u32; region.area()];
+        if let Some(mut canvas) = Canvas::new(&mut pixels, region.width, region.height) {
+            draw_controls(&mut canvas, &layout, self.dpad, |c| self.is_held(c));
+        }
+        // The red byte of `0x00RRGGBB`.
+        pixels.into_iter().map(|p| p.to_le_bytes()[2]).collect()
+    }
+}
+
+/// The surface format to draw into: `Rgba8Unorm` or `Bgra8Unorm`, which put the
+/// bytes on the screen as they are. `None` when only converting (sRGB) formats
+/// are offered, which would change the gamepad's look: the CPU path stays.
+pub fn pick_surface_format(formats: &[wgpu::TextureFormat]) -> Option<wgpu::TextureFormat> {
+    use wgpu::TextureFormat::{Bgra8Unorm, Rgba8Unorm};
+    [Rgba8Unorm, Bgra8Unorm]
+        .into_iter()
+        .find(|format| formats.contains(format))
+}
+
+#[cfg(test)]
+#[allow(clippy::cast_possible_truncation)]
+mod tests {
+    use super::*;
+    use crate::hud::draw_hud;
+    use crate::scaler::{blit_framebuffer, to_surface_pixel};
+    use pretty_assertions::assert_eq;
+    use wolf_render::Color;
+
+    /// The inner display both ways, the outer one, and the screens the scaler's own
+    /// tests worry about: whole-number fits, fractional fits and a screen smaller than
+    /// the frame.
+    const SCREENS: [(u32, u32); 9] = [
+        (2344, 2156),
+        (2156, 2344),
+        (1060, 2376),
+        (2400, 1080),
+        (1080, 2400),
+        (640, 480),
+        (1280, 960),
+        (500, 300),
+        (97, 53),
+    ];
+
+    /// A frame whose every pixel differs from its neighbours.
+    fn frame() -> FrameBuffer {
+        let mut frame = FrameBuffer::new(640, 480);
+        for y in 0..480usize {
+            for x in 0..640usize {
+                frame.pixels[y * 640 + x] = Color::rgb(
+                    (x * 7 + y) as u8,
+                    (x / 3 + y * 5) as u8,
+                    ((x ^ y) * 3) as u8,
+                );
+            }
+        }
+        frame
+    }
+
+    /// What the frame shader puts on the screen, pixel by pixel.
+    fn shaded(frame: &FrameBuffer, screen: (u32, u32)) -> Vec<u32> {
+        let uniforms = FrameUniforms::new((frame.width, frame.height), screen);
+        let mut packed = Vec::new();
+        pack_frame(frame, &mut packed).unwrap();
+        let mut out = Vec::with_capacity(screen.0 as usize * screen.1 as usize);
+        for y in 0..screen.1 {
+            for x in 0..screen.0 {
+                out.push(match uniforms.texel_at(x, y) {
+                    None => 0,
+                    Some((tx, ty)) => {
+                        let i = (ty * frame.width + tx) as usize * 4;
+                        // The texture's red holds blue; the shader swaps them back.
+                        let [r, g, b] = [packed[i + 2], packed[i + 1], packed[i]];
+                        u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b)
+                    }
+                });
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn the_frame_shader_shows_what_the_blit_shows() {
+        let frame = frame();
+        for screen in SCREENS {
+            let mut blit = vec![0xDEAD_BEEF; screen.0 as usize * screen.1 as usize];
+            let viewport = blit_framebuffer(&frame, &mut blit, screen.0, screen.1);
+            let uniforms = FrameUniforms::new((640, 480), screen);
+            assert_eq!(uniforms.viewport(), viewport, "{screen:?}");
+            assert!(shaded(&frame, screen) == blit, "{screen:?}: pixels differ");
+        }
+    }
+
+    #[test]
+    fn the_phones_screens_letterbox_as_before() {
+        // The scaler's rules on the owner's displays. A whole-number fit has to cover
+        // 65 % of the screen: 3x (1920 x 1440) covers 55 % of the inner display, so
+        // it is fitted by the fraction that just fits instead: 2344 / 640 = 3.6625,
+        // 2156 / 640 = 3.36875; on the outer display the fit is 1060 / 640 = 1.65625.
+        let viewport = |w, h| FrameUniforms::new((640, 480), (w, h)).viewport();
+        let at = |x, y, width, height| Viewport {
+            x,
+            y,
+            width,
+            height,
+        };
+        assert_eq!(viewport(2344, 2156), at(0, 199, 2344, 1758));
+        assert_eq!(viewport(2156, 2344), at(0, 363, 2156, 1617));
+        assert_eq!(viewport(1060, 2376), at(0, 790, 1060, 795));
+        // 2x (1280 x 960) covers 47 % of a 2400 x 1080 phone: fractional again, 2.25x.
+        assert_eq!(viewport(2400, 1080), at(480, 0, 1440, 1080));
+        // A screen the whole-number scale fills is shown at that scale.
+        assert_eq!(viewport(1920, 1440), at(0, 0, 1920, 1440));
+    }
+
+    #[test]
+    fn an_empty_frame_or_screen_draws_nothing() {
+        assert!(FrameUniforms::new((0, 0), (100, 100)).is_empty());
+        assert!(FrameUniforms::new((640, 480), (0, 100)).is_empty());
+        assert_eq!(
+            FrameUniforms::new((640, 480), (0, 100)).texel_at(0, 0),
+            None
+        );
+    }
+
+    #[test]
+    fn the_launcher_texture_is_shown_one_to_one() {
+        // The launcher is drawn at the screen's size, so the same shader shows it
+        // untouched.
+        for screen in SCREENS {
+            let uniforms = FrameUniforms::new(screen, screen);
+            assert_eq!(
+                uniforms.viewport(),
+                Viewport::fit(screen.0, screen.1, screen.0, screen.1)
+            );
+            for (x, y) in [
+                (0, 0),
+                (screen.0 - 1, screen.1 - 1),
+                (screen.0 / 2, screen.1 / 3),
+            ] {
+                assert_eq!(uniforms.texel_at(x, y), Some((x, y)), "{screen:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_packed_frame_is_the_scalers_pixel_in_memory_order() {
+        let mut frame = FrameBuffer::new(2, 1);
+        frame.pixels = vec![Color::rgba(1, 2, 3, 4), Color::rgb(250, 0, 9)];
+        let mut out = vec![7; 99];
+        pack_frame(&frame, &mut out).unwrap();
+        assert_eq!(out, vec![3, 2, 1, 255, 9, 0, 250, 255]);
+        for (texel, color) in out.chunks(4).zip(&frame.pixels) {
+            assert_eq!(
+                u32::from_le_bytes([texel[0], texel[1], texel[2], 0]),
+                to_surface_pixel(*color)
+            );
+        }
+        frame.pixels.pop();
+        assert_eq!(
+            pack_frame(&frame, &mut out),
+            None,
+            "fewer pixels than its size"
+        );
+    }
+
+    const BACKDROP: u32 = 0x0020_4060;
+
+    /// The gamepad blended over `base` as the GPU does it: white by the mask.
+    fn composited(base: u32, mask: u8) -> u32 {
+        let a = u32::from(mask);
+        let mix = |shift: u32| {
+            let below = (base >> shift) & 0xFF;
+            ((255 * a + below * (255 - a) + 127) / 255) << shift
+        };
+        mix(16) | mix(8) | mix(0)
+    }
+
+    /// A tracker for `screen` with some controls held.
+    fn tracker(screen: (u32, u32), held: &[TouchControl]) -> TouchTracker {
+        let mut tracker = TouchTracker::new(screen.0, screen.1);
+        for (id, control) in (1u64..).zip(held) {
+            let layout = *tracker.layout();
+            let (x, y) = match control {
+                TouchControl::Dpad => (layout.dpad.x + layout.dpad.radius * 0.6, layout.dpad.y),
+                other => {
+                    let c = layout.button(*other).unwrap();
+                    (c.x, c.y)
+                }
+            };
+            tracker.press(id, x, y);
+        }
+        tracker
+    }
+
+    #[test]
+    fn the_gamepad_masks_land_where_the_softbuffer_gamepad_is_drawn() {
+        let states: [&[TouchControl]; 4] = [
+            &[],
+            &[TouchControl::Dpad],
+            &[TouchControl::Confirm, TouchControl::Dash],
+            &[TouchControl::Dpad, TouchControl::Cancel, TouchControl::Sub],
+        ];
+        for screen in [(2344, 2156), (2156, 2344), (1060, 2376), (2400, 1080)] {
+            for held in states {
+                let tracker = tracker(screen, held);
+                let mut cpu = vec![BACKDROP; screen.0 as usize * screen.1 as usize];
+                draw_hud(&mut cpu, screen.0, screen.1, &tracker);
+
+                let state = HudState::of(&tracker).expect("the gamepad is shown");
+                let regions = hud_regions(&state.layout, screen).map(|r| r.expect("on screen"));
+                let mut gpu = vec![BACKDROP; cpu.len()];
+                for region in regions {
+                    let mask = state.mask(region);
+                    assert_eq!(mask.len(), region.area());
+                    for ry in 0..region.height {
+                        for rx in 0..region.width {
+                            let at = ((region.y + ry) * screen.0 + region.x + rx) as usize;
+                            gpu[at] = composited(BACKDROP, mask[(ry * region.width + rx) as usize]);
+                        }
+                    }
+                }
+                let mut worst = 0;
+                let mut differing = 0usize;
+                for (i, (a, b)) in cpu.iter().zip(&gpu).enumerate() {
+                    if a == b {
+                        continue;
+                    }
+                    differing += 1;
+                    for shift in [0, 8, 16] {
+                        let (a, b) = ((a >> shift) & 0xFF, (b >> shift) & 0xFF);
+                        worst = worst.max(a.abs_diff(b));
+                    }
+                    let (x, y) = (i as u32 % screen.0, i as u32 / screen.0);
+                    assert!(
+                        regions.iter().any(|r| r.contains(x, y)) || a == &BACKDROP,
+                        "{screen:?} {held:?}: the gamepad paints ({x}, {y}) outside its regions"
+                    );
+                }
+                // Both blend in 8 bits, in a different order: a level of rounding apart.
+                assert!(
+                    worst <= 1,
+                    "{screen:?} {held:?}: {worst} levels apart on {differing} pixels"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_regions_hold_every_pixel_the_gamepad_changes() {
+        for screen in [
+            (2344, 2156),
+            (2156, 2344),
+            (1060, 2376),
+            (2400, 1080),
+            (480, 640),
+        ] {
+            let tracker = tracker(
+                screen,
+                &[
+                    TouchControl::Dpad,
+                    TouchControl::Confirm,
+                    TouchControl::Cancel,
+                    TouchControl::Sub,
+                    TouchControl::Dash,
+                ],
+            );
+            let mut cpu = vec![BACKDROP; screen.0 as usize * screen.1 as usize];
+            draw_hud(&mut cpu, screen.0, screen.1, &tracker);
+            let regions = hud_regions(tracker.layout(), screen);
+            let regions: Vec<PixelRect> = regions.into_iter().flatten().collect();
+            for (i, pixel) in cpu.iter().enumerate() {
+                if *pixel != BACKDROP {
+                    let (x, y) = (i as u32 % screen.0, i as u32 / screen.0);
+                    assert!(
+                        regions.iter().any(|r| r.contains(x, y)),
+                        "{screen:?}: ({x}, {y}) is painted outside the regions"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_regions_are_small_and_on_the_screen() {
+        for screen in [(2344, 2156), (2156, 2344), (1060, 2376)] {
+            let layout = HudLayout::new(screen.0, screen.1);
+            let regions = hud_regions(&layout, screen);
+            let total: usize = regions.iter().flatten().map(PixelRect::area).sum();
+            for r in regions.iter().flatten() {
+                assert!(r.x + r.width <= screen.0 && r.y + r.height <= screen.1);
+            }
+            // Half a megabyte of masks at most (the buttons' box is mostly empty corners),
+            // not a screen's 5 million pixels.
+            assert!(total < 600_000, "{screen:?}: {total}");
+        }
+    }
+
+    #[test]
+    fn regions_off_the_screen_are_dropped() {
+        let layout = HudLayout::new(2344, 2156);
+        assert_eq!(hud_regions(&layout, (0, 0)), [None, None]);
+        // A layout made for another size is cut, not rejected.
+        let [dpad, buttons] = hud_regions(&layout, (300, 300));
+        assert!(dpad.is_none_or(|r| r.x + r.width <= 300));
+        assert!(buttons.is_none_or(|r| r.x + r.width <= 300));
+    }
+
+    #[test]
+    fn the_gamepad_state_follows_what_is_held() {
+        let idle = tracker((2344, 2156), &[]);
+        let held = tracker((2344, 2156), &[TouchControl::Dash]);
+        assert_eq!(HudState::of(&idle), HudState::of(&idle));
+        assert_ne!(HudState::of(&idle), HudState::of(&held));
+        assert_ne!(
+            HudState::of(&idle),
+            HudState::of(&tracker((2156, 2344), &[])),
+            "the layout is part of the state"
+        );
+        let mut hidden = tracker((2344, 2156), &[]);
+        hidden.set_enabled(false);
+        assert_eq!(HudState::of(&hidden), None);
+    }
+
+    #[test]
+    fn a_held_control_changes_the_mask_only_in_its_region() {
+        let screen = (2344, 2156);
+        let idle = HudState::of(&tracker(screen, &[])).unwrap();
+        let held = HudState::of(&tracker(screen, &[TouchControl::Dpad])).unwrap();
+        let [dpad, buttons] = hud_regions(&idle.layout, screen).map(Option::unwrap);
+        assert_ne!(idle.mask(dpad), held.mask(dpad));
+        assert_eq!(idle.mask(buttons), held.mask(buttons));
+    }
+
+    #[test]
+    fn only_non_converting_surface_formats_are_taken() {
+        use wgpu::TextureFormat::{
+            Bgra8Unorm, Bgra8UnormSrgb, Rgba8Unorm, Rgba8UnormSrgb, Rgba16Float,
+        };
+        assert_eq!(
+            pick_surface_format(&[Rgba8UnormSrgb, Bgra8Unorm, Rgba8Unorm]),
+            Some(Rgba8Unorm)
+        );
+        assert_eq!(
+            pick_surface_format(&[Bgra8UnormSrgb, Bgra8Unorm]),
+            Some(Bgra8Unorm)
+        );
+        assert_eq!(pick_surface_format(&[Rgba8UnormSrgb, Bgra8UnormSrgb]), None);
+        assert_eq!(pick_surface_format(&[Rgba16Float]), None);
+        assert_eq!(pick_surface_format(&[]), None);
+    }
+}

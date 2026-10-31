@@ -26,6 +26,10 @@ wolf-render = { path = "../wolf-render" }
 wolf-host = { path = "../wolf-host" }
 winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
 softbuffer = "0.4"
+# GPU presentation (Vulkan, else OpenGL ES): the frame is uploaded as a texture and drawn scaled,
+# softbuffer stays as the fallback (`gpu`). Version and features as wolf-desktop's.
+wgpu = "24"
+bytemuck = { version = "1.19", features = ["derive"] }
 log = "0.4"
 # Audio output: Ogg Vorbis (the Sample Game's sound effects), WAV and MP3.
 rodio = { version = "0.20", default-features = false, features = ["vorbis", "wav", "minimp3"] }
@@ -60,6 +64,8 @@ winit = { version = "0.30", default-features = false, features = [
 [dev-dependencies]
 pretty_assertions = "1.4"
 wolf-host = { path = "../wolf-host", features = ["test-support"] }
+# Checks the presenter's shaders without a GPU (the version wgpu builds on).
+naga = { version = "24", features = ["wgsl-in"] }
 # Encodes the test icons.
 image = { version = "0.25", default-features = false, features = ["png"] }
 

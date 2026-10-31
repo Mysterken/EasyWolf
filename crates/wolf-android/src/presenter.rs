@@ -1,0 +1,281 @@
+// crates/wolf-android/src/presenter.rs
+//! The window and what presents into it. The GPU path ([`GpuPresenter`]) is
+//! tried first; when the GPU cannot start (no adapter, no surface, no format
+//! that leaves the picture as it is) or gives up later, the CPU path
+//! ([`SoftPresenter`], softbuffer) takes over for the rest of the window's life.
+//! Which one runs is written to the log at error level, the only level the
+//! phone's logcat keeps.
+//!
+//! A window gets one `Presenter`: Android destroys the `ANativeWindow` when the
+//! activity stops or folds, and the owner drops the presenter then and builds a
+//! new one for the window that comes back (the GPU path is tried again).
+
+use std::fmt;
+use std::num::NonZeroU32;
+use std::sync::Arc;
+
+use winit::dpi::PhysicalSize;
+use winit::window::Window;
+use wolf_host::EngineHost;
+
+use crate::gpu::{GpuPresenter, Outcome};
+use crate::hud::draw_hud;
+use crate::input::TouchTracker;
+use crate::launcher_scene::LauncherScene;
+use crate::scaler::blit_framebuffer;
+
+/// Why a window could not be given anything to present with.
+#[derive(Debug)]
+pub struct PresenterError(String);
+
+impl fmt::Display for PresenterError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for PresenterError {}
+
+/// How many times a window's GPU presenter may be built again after its
+/// surface was lost before the CPU path takes the window.
+const MAX_GPU_REBUILDS: u32 = 2;
+
+type SoftSurface = softbuffer::Surface<Arc<Window>, Arc<Window>>;
+
+/// The CPU path: a softbuffer surface the size of the screen, painted and
+/// copied by the CPU every frame.
+struct SoftPresenter {
+    // Field order is drop order: the surface goes before its context.
+    surface: SoftSurface,
+    context: softbuffer::Context<Arc<Window>>,
+}
+
+impl SoftPresenter {
+    fn new(window: &Arc<Window>) -> Result<Self, softbuffer::SoftBufferError> {
+        let context = softbuffer::Context::new(window.clone())?;
+        let surface = softbuffer::Surface::new(&context, window.clone())?;
+        Ok(Self { surface, context })
+    }
+
+    /// Binds the surface to `size`; true if it took, else a fresh surface
+    /// is tried for the window.
+    fn resize(&mut self, window: &Arc<Window>, w: NonZeroU32, h: NonZeroU32) -> bool {
+        match self.surface.resize(w, h) {
+            Ok(()) => true,
+            Err(e) => {
+                // Folding or unfolding makes the system destroy and recreate
+                // the native window; bind a fresh surface to it.
+                log::warn!("Failed to resize surface: {e}; re-creating it");
+                let rebuilt = softbuffer::Context::new(window.clone()).and_then(|context| {
+                    let mut surface = softbuffer::Surface::new(&context, window.clone())?;
+                    surface.resize(w, h)?;
+                    Ok((context, surface))
+                });
+                match rebuilt {
+                    Ok((context, surface)) => {
+                        self.surface = surface;
+                        self.context = context;
+                        true
+                    }
+                    Err(e) => {
+                        log::warn!("Failed to re-create the surface: {e}");
+                        false
+                    }
+                }
+            }
+        }
+    }
+
+    /// Presents a frame that `paint` draws into the `width` x `height` pixels
+    /// of the surface's buffer.
+    fn present_with(
+        &mut self,
+        window: &Window,
+        size: PhysicalSize<u32>,
+        paint: impl FnOnce(&mut [u32], u32, u32),
+    ) {
+        let PhysicalSize { width, height } = size;
+        if width == 0 || height == 0 {
+            return;
+        }
+        let mut buffer = match self.surface.buffer_mut() {
+            Ok(buffer) => buffer,
+            Err(e) => {
+                log::warn!("Failed to acquire surface buffer: {e}");
+                return;
+            }
+        };
+        paint(&mut buffer, width, height);
+        window.pre_present_notify();
+        if let Err(e) = buffer.present() {
+            log::warn!("Failed to present frame: {e}");
+        }
+    }
+}
+
+/// What a window presents with now.
+enum Backend {
+    Gpu(Box<GpuPresenter>),
+    Soft(SoftPresenter),
+    /// Between giving up one and making the next: the old surface has to be
+    /// gone before the window can be bound to a new one.
+    Empty,
+}
+
+/// The window and its presentation, alive between `Resumed` and `Suspended`.
+pub(crate) struct Presenter {
+    // Field order is drop order: what draws goes before the window it draws to.
+    backend: Backend,
+    pub(crate) window: Arc<Window>,
+    /// The size the presenter is bound to; zero until the window has one.
+    pub(crate) size: PhysicalSize<u32>,
+    gpu_rebuilds: u32,
+}
+
+impl Presenter {
+    /// Presents into `window` with the GPU if it can, else with softbuffer.
+    pub(crate) fn new(window: Arc<Window>) -> Result<Self, PresenterError> {
+        let backend = Self::start(&window)?;
+        let mut presenter = Self {
+            backend,
+            size: PhysicalSize::new(0, 0),
+            window,
+            gpu_rebuilds: 0,
+        };
+        presenter.resize(presenter.window.inner_size());
+        Ok(presenter)
+    }
+
+    /// The GPU path, or the CPU path when the GPU cannot start. Logs the choice.
+    fn start(window: &Arc<Window>) -> Result<Backend, PresenterError> {
+        match GpuPresenter::new(window) {
+            Ok(gpu) => {
+                log::error!("Presentation: GPU, {}", gpu.summary());
+                Ok(Backend::Gpu(Box::new(gpu)))
+            }
+            Err(gpu_error) => {
+                let soft = SoftPresenter::new(window).map_err(|soft_error| {
+                    PresenterError(format!("GPU: {gpu_error}; softbuffer: {soft_error}"))
+                })?;
+                log::error!("Presentation: CPU (softbuffer), the GPU did not start: {gpu_error}");
+                Ok(Backend::Soft(soft))
+            }
+        }
+    }
+
+    /// Follows a window that now has `size`. An empty size is ignored: the
+    /// window is not laid out yet, and the last real one stays bound.
+    pub(crate) fn resize(&mut self, size: PhysicalSize<u32>) {
+        let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else {
+            log::debug!(
+                "Ignoring an empty window size {}x{}",
+                size.width,
+                size.height
+            );
+            return;
+        };
+        let bound = match &mut self.backend {
+            Backend::Gpu(gpu) => {
+                let fits = gpu.resize(size);
+                if !fits {
+                    log::error!(
+                        "Presentation: the GPU cannot make textures of {}x{}; using the CPU",
+                        size.width,
+                        size.height
+                    );
+                    self.use_cpu();
+                    // The CPU surface binds to the size below.
+                    return self.resize(size);
+                }
+                true
+            }
+            Backend::Soft(soft) => soft.resize(&self.window, w, h),
+            Backend::Empty => false,
+        };
+        if bound {
+            self.size = size;
+        }
+    }
+
+    /// Gives the GPU up for the CPU path, for the rest of this window's life.
+    fn use_cpu(&mut self) {
+        self.backend = Backend::Empty;
+        match SoftPresenter::new(&self.window) {
+            Ok(soft) => {
+                log::error!("Presentation: CPU (softbuffer), the GPU path was given up");
+                self.backend = Backend::Soft(soft);
+            }
+            Err(e) => log::error!("Failed to start the CPU presentation: {e}"),
+        }
+        // The new surface is unbound until the next resize.
+        self.size = PhysicalSize::new(0, 0);
+    }
+
+    /// The GPU surface is gone with its window: build a new one for the
+    /// window, or give up after [`MAX_GPU_REBUILDS`].
+    fn rebuild_gpu(&mut self) {
+        // The old surface must go before another is bound to the window.
+        self.backend = Backend::Empty;
+        self.gpu_rebuilds += 1;
+        if self.gpu_rebuilds <= MAX_GPU_REBUILDS
+            && let Ok(gpu) = GpuPresenter::new(&self.window)
+        {
+            log::error!(
+                "Presentation: GPU rebuilt ({}), {}",
+                self.gpu_rebuilds,
+                gpu.summary()
+            );
+            self.backend = Backend::Gpu(Box::new(gpu));
+        } else {
+            self.use_cpu();
+        }
+        let size = self.window.inner_size();
+        self.resize(size);
+    }
+
+    /// Acts on what the GPU said about the frame it was given.
+    fn after_gpu(&mut self, outcome: Outcome) {
+        match outcome {
+            Outcome::Presented | Outcome::Skipped => {}
+            Outcome::SurfaceLost => self.rebuild_gpu(),
+            Outcome::Failed => self.use_cpu_and_bind(),
+        }
+    }
+
+    fn use_cpu_and_bind(&mut self) {
+        self.use_cpu();
+        let size = self.window.inner_size();
+        self.resize(size);
+    }
+
+    /// Scales `host`'s frame into the screen and draws the gamepad over it.
+    pub(crate) fn present(&mut self, host: &EngineHost, tracker: &TouchTracker) {
+        let outcome = match &mut self.backend {
+            Backend::Gpu(gpu) => gpu.present_game(host.presentation(), tracker),
+            Backend::Soft(soft) => {
+                soft.present_with(&self.window, self.size, |buffer, width, height| {
+                    blit_framebuffer(host.presentation(), buffer, width, height);
+                    draw_hud(buffer, width, height, tracker);
+                });
+                return;
+            }
+            Backend::Empty => return,
+        };
+        self.after_gpu(outcome);
+    }
+
+    /// Draws the game library over the whole screen.
+    pub(crate) fn present_launcher(&mut self, scene: &LauncherScene) {
+        let outcome = match &mut self.backend {
+            Backend::Gpu(gpu) => gpu.present_launcher(scene),
+            Backend::Soft(soft) => {
+                soft.present_with(&self.window, self.size, |buffer, width, height| {
+                    scene.draw(buffer, width, height);
+                });
+                return;
+            }
+            Backend::Empty => return,
+        };
+        self.after_gpu(outcome);
+    }
+}

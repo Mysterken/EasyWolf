@@ -1,0 +1,848 @@
+// crates/wolf-android/src/gpu.rs
+//! GPU presentation: the engine's 640x480 frame is uploaded as a texture and
+//! drawn scaled into the screen by one small quad, the gamepad is blended over
+//! it from two small masks, and the launcher's screen (drawn by the CPU as it
+//! always was) is shown as a texture of its own. The CPU's share of a frame
+//! falls from scaling and copying a screen's worth of pixels (about 5 million
+//! on the foldable) to packing the frame's 307 thousand.
+//!
+//! The scaling is exactly [`blit_framebuffer`](crate::scaler::blit_framebuffer)'s:
+//! the viewport is [`Viewport::fit`](crate::scaler::Viewport::fit) and each
+//! screen pixel reads the texel `x * source / width` (`frame.wgsl`), so the
+//! picture is the same pixels. The arithmetic and the gamepad's masks are in
+//! [`gpu_layout`](crate::gpu_layout), where the tests hold them to the
+//! softbuffer path's results.
+//!
+//! # The gamepad: masks, not a screen-sized overlay
+//!
+//! The gamepad changes only when a finger lands, moves between controls or
+//! lifts. Its two clusters (D-pad, buttons) are drawn by the same code as the
+//! softbuffer path onto small single-channel masks (half a megabyte together at
+//! most, one byte a pixel) when that state changes, and a frame
+//! blends them in two more small quads. A screen-sized RGBA overlay would be
+//! 20 MB to clear and upload at every touch; this is about half a megabyte.
+//!
+//! # Lifecycle
+//!
+//! A [`GpuPresenter`] owns the instance's surface for one native window. Android
+//! destroys that window on stopping and on folding, so the owner drops the
+//! presenter on `Suspended` (the surface must go before the window does) and
+//! builds a new one on `Resumed`; rotation only resizes. If the surface is lost
+//! without that (a window replaced under us), [`Outcome::SurfaceLost`] tells the
+//! owner to build a new presenter, and [`Outcome::Failed`] to give the GPU up.
+
+use std::fmt;
+use std::future::Future;
+use std::num::NonZeroU64;
+use std::pin::pin;
+use std::sync::Arc;
+use std::task::{Context, Poll, Wake, Waker};
+use std::thread::{self, Thread};
+
+use winit::dpi::PhysicalSize;
+use winit::window::Window;
+use wolf_render::FrameBuffer;
+
+use crate::gpu_layout::{
+    FrameUniforms, HudState, PixelRect, hud_regions, pack_frame, pick_surface_format,
+};
+use crate::input::TouchTracker;
+use crate::launcher_scene::LauncherScene;
+
+#[cfg(not(target_endian = "little"))]
+compile_error!("the launcher's pixels are uploaded as the bytes of little-endian words");
+
+/// Why the GPU pipeline could not be set up.
+#[derive(Debug)]
+pub struct GpuInitError(String);
+
+impl fmt::Display for GpuInitError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for GpuInitError {}
+
+fn init_error(stage: &str, cause: impl fmt::Display) -> GpuInitError {
+    GpuInitError(format!("{stage}: {cause}"))
+}
+
+/// What came of asking for a frame to be presented.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// The frame was drawn and queued for the display.
+    Presented,
+    /// Nothing was drawn, for now: no size yet, a swapchain that was just
+    /// reconfigured, a busy display. The next frame draws.
+    Skipped,
+    /// The surface does not work any more and reconfiguring did not help for
+    /// a while: it is bound to a window that is gone. Build a new presenter.
+    SurfaceLost,
+    /// The GPU path cannot go on (out of memory, an error it does not name,
+    /// frame after frame). Use the CPU path.
+    Failed,
+}
+
+/// Drives the adapter and device requests, which are ready at once on native
+/// targets, without an async runtime.
+fn block_on<F: Future>(future: F) -> F::Output {
+    struct Unpark(Thread);
+    impl Wake for Unpark {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let waker = Waker::from(Arc::new(Unpark(thread::current())));
+    let mut cx = Context::from_waker(&waker);
+    let mut future = pin!(future);
+    loop {
+        match future.as_mut().poll(&mut cx) {
+            Poll::Ready(output) => return output,
+            Poll::Pending => thread::park(),
+        }
+    }
+}
+
+/// Frames in a row the surface may stay outdated or lost, after being configured again, before
+/// it is taken for one bound to a window that is gone (half a second at 60 frames a second). A
+/// rotation leaves it outdated for a frame or two, until the new size arrives.
+const LOST_FRAMES_BEFORE_REBUILD: u32 = 30;
+
+/// Frames in a row that may fail for a reason the GPU does not name (or with no memory) before
+/// the GPU path is given up.
+const FAILED_FRAMES_BEFORE_CPU: u32 = 10;
+
+/// The two triangles of a quad, as `frame.wgsl` and `hud.wgsl` draw them.
+const QUAD_VERTICES: u32 = 6;
+
+/// What `hud.wgsl` reads: where a mask patch is drawn. 32 bytes, as the shader's struct.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct HudUniforms {
+    rect: [f32; 4],
+    target_size: [f32; 2],
+    padding: [f32; 2],
+}
+
+/// A bind group layout of a uniform buffer (binding 0) and a texture read by
+/// `textureLoad` (binding 1).
+fn bind_group_layout(
+    device: &wgpu::Device,
+    label: &str,
+    uniform_size: usize,
+) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some(label),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: NonZeroU64::new(uniform_size as u64),
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+        ],
+    })
+}
+
+/// A pipeline drawing a quad with `source` (`vs_main`, `fs_main`) into targets of `format`.
+fn quad_pipeline(
+    device: &wgpu::Device,
+    label: &str,
+    source: &str,
+    layout: &wgpu::BindGroupLayout,
+    format: wgpu::TextureFormat,
+    blend: Option<wgpu::BlendState>,
+) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some(label),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
+    });
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some(label),
+        bind_group_layouts: &[layout],
+        push_constant_ranges: &[],
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_main"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers: &[],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_main"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        multiview: None,
+        cache: None,
+    })
+}
+
+fn uniform_buffer(device: &wgpu::Device, label: &str, size: usize) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size: size as u64,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+/// A 2D texture of `format` that is written by the queue and read by a shader.
+fn create_texture(
+    device: &wgpu::Device,
+    label: &str,
+    (width, height): (u32, u32),
+    format: wgpu::TextureFormat,
+) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    })
+}
+
+fn bind_group(
+    device: &wgpu::Device,
+    label: &str,
+    layout: &wgpu::BindGroupLayout,
+    uniforms: &wgpu::Buffer,
+    texture: &wgpu::Texture,
+) -> wgpu::BindGroup {
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some(label),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniforms.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(&view),
+            },
+        ],
+    })
+}
+
+/// Writes `bytes` (`bytes_per_texel` each, rows packed) over the whole texture.
+fn write_texture(
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    (width, height): (u32, u32),
+    bytes_per_texel: u32,
+    bytes: &[u8],
+) {
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        bytes,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(bytes_per_texel * width),
+            rows_per_image: Some(height),
+        },
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+}
+
+/// The texture format of the frame and of the launcher's screen: the bytes of
+/// softbuffer's pixels, read without conversion.
+const PICTURE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+/// A picture's texture and the bind group that shows it.
+struct Picture {
+    texture: wgpu::Texture,
+    bind_group: wgpu::BindGroup,
+    size: (u32, u32),
+}
+
+/// What draws a picture: the pipeline, the layout of its bind groups and the
+/// uniform buffer they share (a frame draws one picture).
+struct PicturePass {
+    pipeline: wgpu::RenderPipeline,
+    layout: wgpu::BindGroupLayout,
+    uniforms: wgpu::Buffer,
+}
+
+impl PicturePass {
+    fn new(device: &wgpu::Device, target: wgpu::TextureFormat) -> Self {
+        let layout = bind_group_layout(device, "picture layout", size_of::<FrameUniforms>());
+        let pipeline = quad_pipeline(
+            device,
+            "picture pipeline",
+            include_str!("frame.wgsl"),
+            &layout,
+            target,
+            None,
+        );
+        Self {
+            pipeline,
+            layout,
+            uniforms: uniform_buffer(device, "picture uniforms", size_of::<FrameUniforms>()),
+        }
+    }
+
+    /// The picture in `slot`, made (or made again) to be `size`.
+    fn picture<'a>(
+        &self,
+        device: &wgpu::Device,
+        slot: &'a mut Option<Picture>,
+        label: &str,
+        size: (u32, u32),
+    ) -> &'a Picture {
+        if slot.as_ref().is_none_or(|picture| picture.size != size) {
+            let texture = create_texture(device, label, size, PICTURE_FORMAT);
+            let bind_group = bind_group(device, label, &self.layout, &self.uniforms, &texture);
+            *slot = Some(Picture {
+                texture,
+                bind_group,
+                size,
+            });
+        }
+        slot.as_ref().expect("the picture was just made")
+    }
+}
+
+/// One cluster of the gamepad: a mask texture and the quad that blends it.
+struct Patch {
+    rect: PixelRect,
+    texture: wgpu::Texture,
+    bind_group: wgpu::BindGroup,
+}
+
+/// The gamepad's masks, drawn over the picture.
+struct HudOverlay {
+    pipeline: wgpu::RenderPipeline,
+    layout: wgpu::BindGroupLayout,
+    /// The screen the patches are placed on.
+    screen: (u32, u32),
+    /// The D-pad's patch and the buttons', as [`hud_regions`] places them.
+    patches: [Option<Patch>; 2],
+    /// What the patches show now; `None` until drawn and while hidden.
+    shown: Option<HudState>,
+    visible: bool,
+}
+
+impl HudOverlay {
+    fn new(device: &wgpu::Device, target: wgpu::TextureFormat) -> Self {
+        let layout = bind_group_layout(device, "hud layout", size_of::<HudUniforms>());
+        // Plain alpha blending in the target's own encoding, which is what the
+        // softbuffer path computes; the target's alpha stays as it is.
+        let blend = wgpu::BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::SrcAlpha,
+                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::Zero,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+        };
+        let pipeline = quad_pipeline(
+            device,
+            "hud pipeline",
+            include_str!("hud.wgsl"),
+            &layout,
+            target,
+            Some(blend),
+        );
+        Self {
+            pipeline,
+            layout,
+            screen: (0, 0),
+            patches: [None, None],
+            shown: None,
+            visible: false,
+        }
+    }
+
+    /// Makes the patches show `state` on a `screen` sized screen; `None`
+    /// hides the gamepad. Masks are drawn and uploaded only when the state
+    /// differs from what they show.
+    fn update(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        state: Option<HudState>,
+        screen: (u32, u32),
+    ) {
+        let Some(state) = state else {
+            self.visible = false;
+            return;
+        };
+        self.visible = true;
+        let regions = hud_regions(&state.layout, screen);
+        let same_places = screen == self.screen
+            && regions
+                .iter()
+                .zip(&self.patches)
+                .all(|(region, patch)| *region == patch.as_ref().map(|patch| patch.rect));
+        if !same_places {
+            self.screen = screen;
+            self.patches = regions.map(|region| region.map(|r| self.make_patch(device, queue, r)));
+            self.shown = None;
+        }
+        // Only the cluster whose controls changed is drawn again: a finger on the
+        // D-pad leaves the buttons' mask as it is.
+        let shown = self.shown;
+        let drawn = |changed: fn(&HudState, &HudState) -> bool| {
+            shown.is_none_or(|before| changed(&before, &state))
+        };
+        let redraw = [
+            drawn(|before, now| before.layout != now.layout || before.dpad != now.dpad),
+            drawn(|before, now| before.layout != now.layout || before.held != now.held),
+        ];
+        for (patch, redraw) in self.patches.iter().zip(redraw) {
+            if let (Some(patch), true) = (patch, redraw) {
+                let mask = state.mask(patch.rect);
+                write_texture(
+                    queue,
+                    &patch.texture,
+                    (patch.rect.width, patch.rect.height),
+                    1,
+                    &mask,
+                );
+            }
+        }
+        self.shown = Some(state);
+    }
+
+    fn make_patch(&self, device: &wgpu::Device, queue: &wgpu::Queue, rect: PixelRect) -> Patch {
+        let texture = create_texture(
+            device,
+            "hud mask",
+            (rect.width, rect.height),
+            wgpu::TextureFormat::R8Unorm,
+        );
+        let uniforms = uniform_buffer(device, "hud uniforms", size_of::<HudUniforms>());
+        #[allow(clippy::cast_precision_loss)]
+        let data = HudUniforms {
+            rect: [
+                rect.x as f32,
+                rect.y as f32,
+                rect.width as f32,
+                rect.height as f32,
+            ],
+            target_size: [self.screen.0 as f32, self.screen.1 as f32],
+            padding: [0.0; 2],
+        };
+        queue.write_buffer(&uniforms, 0, bytemuck::bytes_of(&data));
+        let bind_group = bind_group(device, "hud mask", &self.layout, &uniforms, &texture);
+        Patch {
+            rect,
+            texture,
+            bind_group,
+        }
+    }
+}
+
+/// Which texture a frame shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shown {
+    Game,
+    Launcher,
+}
+
+/// Records the pass that makes a frame: clears `view` to black, draws `picture`
+/// into its viewport (the uniforms the pass holds say where) and then the
+/// gamepad's patches over it.
+fn record_present(
+    encoder: &mut wgpu::CommandEncoder,
+    view: &wgpu::TextureView,
+    pass: &PicturePass,
+    picture: Option<&Picture>,
+    hud: &HudOverlay,
+) {
+    let mut render = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("present pass"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+    });
+    if let Some(picture) = picture {
+        render.set_pipeline(&pass.pipeline);
+        render.set_bind_group(0, &picture.bind_group, &[]);
+        render.draw(0..QUAD_VERTICES, 0..1);
+    }
+    if hud.visible {
+        render.set_pipeline(&hud.pipeline);
+        for patch in hud.patches.iter().flatten() {
+            render.set_bind_group(0, &patch.bind_group, &[]);
+            render.draw(0..QUAD_VERTICES, 0..1);
+        }
+    }
+}
+
+/// Presents the engine's frame and the launcher through `wgpu`: Vulkan, else
+/// OpenGL ES.
+pub struct GpuPresenter {
+    // Field order is drop order: the surface goes before the window it draws to.
+    surface: wgpu::Surface<'static>,
+    window: Arc<Window>,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    config: wgpu::SurfaceConfiguration,
+    /// The swapchain is configured for a usable size.
+    configured: bool,
+    pass: PicturePass,
+    hud: HudOverlay,
+    game: Option<Picture>,
+    launcher: Option<Picture>,
+    /// The frame, packed for upload; kept to be reused.
+    bytes: Vec<u8>,
+    /// The launcher's pixels, as the scene draws them; empty outside the launcher.
+    launcher_pixels: Vec<u32>,
+    /// Frames in a row for which the surface was outdated or lost.
+    lost_frames: u32,
+    /// Frames in a row that failed otherwise.
+    failed_frames: u32,
+    /// The backend, device and surface format, for the log.
+    summary: String,
+}
+
+impl GpuPresenter {
+    /// Sets up the GPU for `window`: Vulkan first, OpenGL ES when Vulkan gives
+    /// no adapter. Nothing is drawn until [`Self::resize`] gives it a size.
+    /// Fails, with the window left unbound, when no usable adapter or surface
+    /// format exists; the caller then draws with the CPU.
+    pub fn new(window: &Arc<Window>) -> Result<Self, GpuInitError> {
+        Self::with_backends(window, wgpu::Backends::PRIMARY).or_else(|primary| {
+            Self::with_backends(window, wgpu::Backends::GL)
+                .map_err(|gl| GpuInitError(format!("{primary}; OpenGL ES: {gl}")))
+        })
+    }
+
+    fn with_backends(window: &Arc<Window>, backends: wgpu::Backends) -> Result<Self, GpuInitError> {
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            backends,
+            ..Default::default()
+        });
+        let surface = instance
+            .create_surface(window.clone())
+            .map_err(|e| init_error("create surface", e))?;
+        let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            force_fallback_adapter: false,
+            compatible_surface: Some(&surface),
+        }))
+        .ok_or_else(|| init_error("request adapter", "no compatible adapter"))?;
+        let info = adapter.get_info();
+        let (device, queue) = block_on(adapter.request_device(
+            &wgpu::DeviceDescriptor {
+                label: Some("wolf-android"),
+                required_features: wgpu::Features::empty(),
+                // Downlevel limits run everywhere; the texture size limit is
+                // raised to what the adapter has so the foldable's 2344 pixels
+                // fit (the downlevel limit is 2048).
+                required_limits:
+                    wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
+                memory_hints: wgpu::MemoryHints::default(),
+            },
+            None,
+        ))
+        .map_err(|e| init_error("request device", e))?;
+        // The default handler panics, which would end the app; a rejected
+        // frame is logged and the next one tried.
+        device.on_uncaptured_error(Box::new(|e| log::error!("GPU error: {e}")));
+
+        let capabilities = surface.get_capabilities(&adapter);
+        let format = pick_surface_format(&capabilities.formats).ok_or_else(|| {
+            init_error(
+                "surface format",
+                format!(
+                    "no Rgba8Unorm or Bgra8Unorm among {:?}; only those leave the gamepad's blend as it is",
+                    capabilities.formats
+                ),
+            )
+        })?;
+        let alpha_mode = if capabilities
+            .alpha_modes
+            .contains(&wgpu::CompositeAlphaMode::Opaque)
+        {
+            wgpu::CompositeAlphaMode::Opaque
+        } else {
+            capabilities
+                .alpha_modes
+                .first()
+                .copied()
+                .ok_or_else(|| init_error("alpha mode", "the surface supports no alpha mode"))?
+        };
+        let config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format,
+            width: 1,
+            height: 1,
+            present_mode: wgpu::PresentMode::AutoVsync,
+            desired_maximum_frame_latency: 2,
+            alpha_mode,
+            view_formats: vec![],
+        };
+        let pass = PicturePass::new(&device, format);
+        let hud = HudOverlay::new(&device, format);
+        Ok(Self {
+            surface,
+            window: window.clone(),
+            device,
+            queue,
+            config,
+            configured: false,
+            pass,
+            hud,
+            game: None,
+            launcher: None,
+            bytes: Vec::new(),
+            launcher_pixels: Vec::new(),
+            lost_frames: 0,
+            failed_frames: 0,
+            summary: format!(
+                "{:?} {} ({:?}), surface {:?}",
+                info.backend, info.name, info.device_type, format
+            ),
+        })
+    }
+
+    /// The backend, the device and the surface format, for the log.
+    pub fn summary(&self) -> &str {
+        &self.summary
+    }
+
+    /// Configures the swapchain for the window's new size. A zero size leaves
+    /// nothing to draw into: frames are skipped until a real size arrives.
+    /// False when the size is more than the device can make a texture of (the
+    /// launcher's screen would not fit): use the CPU path.
+    pub fn resize(&mut self, size: PhysicalSize<u32>) -> bool {
+        if size.width == 0 || size.height == 0 {
+            self.configured = false;
+            return true;
+        }
+        let limit = self.device.limits().max_texture_dimension_2d;
+        if size.width > limit || size.height > limit {
+            self.configured = false;
+            return false;
+        }
+        self.config.width = size.width;
+        self.config.height = size.height;
+        self.surface.configure(&self.device, &self.config);
+        self.configured = true;
+        self.lost_frames = 0;
+        self.failed_frames = 0;
+        true
+    }
+
+    /// Uploads `frame`, scales it into the screen and blends `tracker`'s gamepad over it.
+    pub fn present_game(&mut self, frame: &FrameBuffer, tracker: &TouchTracker) -> Outcome {
+        if !self.configured || frame.width == 0 || frame.height == 0 {
+            return Outcome::Skipped;
+        }
+        if pack_frame(frame, &mut self.bytes).is_none() {
+            return Outcome::Skipped;
+        }
+        // The launcher's screen-sized pixels are not needed while a game runs.
+        if self.launcher.is_some() {
+            self.launcher = None;
+            self.launcher_pixels = Vec::new();
+        }
+        let size = (frame.width, frame.height);
+        let picture = self
+            .pass
+            .picture(&self.device, &mut self.game, "game frame", size);
+        write_texture(&self.queue, &picture.texture, size, 4, &self.bytes);
+        let screen = (self.config.width, self.config.height);
+        self.hud
+            .update(&self.device, &self.queue, HudState::of(tracker), screen);
+        self.draw(Shown::Game, size)
+    }
+
+    /// Draws the library screen at the screen's size and shows it as it is.
+    pub fn present_launcher(&mut self, scene: &LauncherScene) -> Outcome {
+        if !self.configured {
+            return Outcome::Skipped;
+        }
+        let size = (self.config.width, self.config.height);
+        self.launcher_pixels
+            .resize(size.0 as usize * size.1 as usize, 0);
+        scene.draw(&mut self.launcher_pixels, size.0, size.1);
+        let picture = self
+            .pass
+            .picture(&self.device, &mut self.launcher, "launcher screen", size);
+        write_texture(
+            &self.queue,
+            &picture.texture,
+            size,
+            4,
+            bytemuck::cast_slice(&self.launcher_pixels),
+        );
+        self.hud.update(&self.device, &self.queue, None, size);
+        self.draw(Shown::Launcher, size)
+    }
+
+    /// Clears the surface, draws the picture and then the gamepad, presents.
+    fn draw(&mut self, shown: Shown, source: (u32, u32)) -> Outcome {
+        let target = (self.config.width, self.config.height);
+        let uniforms = FrameUniforms::new(source, target);
+        self.queue
+            .write_buffer(&self.pass.uniforms, 0, bytemuck::bytes_of(&uniforms));
+        let output = match self.surface.get_current_texture() {
+            Ok(output) => output,
+            Err(e) => return self.surface_error(e),
+        };
+        self.lost_frames = 0;
+        self.failed_frames = 0;
+        let picture = match shown {
+            Shown::Game => self.game.as_ref(),
+            Shown::Launcher => self.launcher.as_ref(),
+        };
+        let view = output
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("present encoder"),
+            });
+        let picture = picture.filter(|_| !uniforms.is_empty());
+        record_present(&mut encoder, &view, &self.pass, picture, &self.hud);
+        self.queue.submit([encoder.finish()]);
+        // Lets winit pace `RedrawRequested` by the compositor, as the CPU path does.
+        self.window.pre_present_notify();
+        output.present();
+        Outcome::Presented
+    }
+
+    /// What a failed acquire asks for. A swapchain that no longer matches the
+    /// window is configured again (on the first failure and every fifth after)
+    /// and the frame skipped; if that does not help for
+    /// [`LOST_FRAMES_BEFORE_REBUILD`] frames the surface belongs to a window
+    /// that is gone. Other failures are tried [`FAILED_FRAMES_BEFORE_CPU`]
+    /// times before the GPU is given up.
+    fn surface_error(&mut self, error: wgpu::SurfaceError) -> Outcome {
+        match error {
+            wgpu::SurfaceError::Outdated | wgpu::SurfaceError::Lost => {
+                self.lost_frames += 1;
+                if self.lost_frames >= LOST_FRAMES_BEFORE_REBUILD {
+                    log::error!(
+                        "GPU surface still {error} after {} frames of configuring it again",
+                        self.lost_frames
+                    );
+                    return Outcome::SurfaceLost;
+                }
+                if self.lost_frames % 5 == 1 {
+                    self.surface.configure(&self.device, &self.config);
+                }
+                Outcome::Skipped
+            }
+            wgpu::SurfaceError::Timeout => Outcome::Skipped,
+            wgpu::SurfaceError::OutOfMemory | wgpu::SurfaceError::Other => {
+                self.failed_frames += 1;
+                if self.failed_frames == 1 {
+                    log::error!("GPU surface failed: {error}");
+                }
+                if self.failed_frames >= FAILED_FRAMES_BEFORE_CPU {
+                    return Outcome::Failed;
+                }
+                Outcome::Skipped
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    /// Parses and validates a shader without a GPU, and returns the size of the
+    /// struct its uniform buffer `u` holds, for comparing with the Rust side.
+    fn checked(source: &str) -> usize {
+        let module = naga::front::wgsl::parse_str(source).expect("the shader parses");
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .expect("the shader validates");
+        let entries: Vec<&str> = module
+            .entry_points
+            .iter()
+            .map(|e| e.name.as_str())
+            .collect();
+        assert_eq!(entries, ["vs_main", "fs_main"]);
+        let uniform = module
+            .global_variables
+            .iter()
+            .find(|(_, global)| global.name.as_deref() == Some("u"))
+            .map(|(_, global)| global.ty)
+            .expect("the shader has a uniform `u`");
+        match module.types[uniform].inner {
+            naga::TypeInner::Struct { span, .. } => span as usize,
+            ref other => panic!("`u` is {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_frame_shader_is_valid_and_reads_the_uniforms_as_laid_out() {
+        assert_eq!(
+            checked(include_str!("frame.wgsl")),
+            size_of::<FrameUniforms>()
+        );
+    }
+
+    #[test]
+    fn the_gamepad_shader_is_valid_and_reads_the_uniforms_as_laid_out() {
+        assert_eq!(checked(include_str!("hud.wgsl")), size_of::<HudUniforms>());
+    }
+}

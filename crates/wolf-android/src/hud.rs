@@ -191,15 +191,28 @@ pub fn draw_hud(pixels: &mut [u32], width: u32, height: u32, tracker: &TouchTrac
     let Some(mut canvas) = Canvas::new(pixels, width, height) else {
         return;
     };
-    draw_dpad(&mut canvas, tracker.layout(), tracker.dpad_direction());
+    draw_controls(
+        &mut canvas,
+        tracker.layout(),
+        tracker.dpad_direction(),
+        |control| tracker.is_held(control),
+    );
+}
+
+/// Draws the D-pad and the four buttons of `layout` on `canvas`: the D-pad
+/// arm toward `dpad` lit, and the buttons `held` reports lit. The canvas may
+/// be a window of the screen, with `layout` moved to match; the GPU
+/// presenter draws each cluster on a canvas of its own.
+pub(crate) fn draw_controls(
+    canvas: &mut Canvas,
+    layout: &HudLayout,
+    dpad: Option<Direction>,
+    held: impl Fn(TouchControl) -> bool,
+) {
+    draw_dpad(canvas, layout, dpad);
     for control in TouchControl::BUTTONS {
-        if let Some(circle) = tracker.layout().button(control) {
-            draw_button(
-                &mut canvas,
-                circle,
-                label(control),
-                tracker.is_held(control),
-            );
+        if let Some(circle) = layout.button(control) {
+            draw_button(canvas, circle, label(control), held(control));
         }
     }
 }
