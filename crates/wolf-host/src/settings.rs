@@ -107,29 +107,39 @@ impl Settings {
     ///
     /// The folder cannot be made or written to; the temporary file is deleted.
     pub fn save(&self, path: &Path) -> io::Result<()> {
-        let name = path
-            .file_name()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no file name"))?;
-        let folder = path
-            .parent()
-            .filter(|folder| !folder.as_os_str().is_empty());
-        if let Some(folder) = folder {
-            std::fs::create_dir_all(folder)?;
-        }
-        let mut temporary_name = std::ffi::OsString::from(".");
-        temporary_name.push(name);
-        temporary_name.push(".tmp");
-        let temporary: PathBuf = folder.map_or_else(
-            || PathBuf::from(&temporary_name),
-            |folder| folder.join(&temporary_name),
-        );
-        let written = write_file(&temporary, self.to_text().as_bytes())
-            .and_then(|()| std::fs::rename(&temporary, path));
-        if written.is_err() {
-            let _ = std::fs::remove_file(&temporary);
-        }
-        written
+        write_atomically(path, self.to_text().as_bytes())
     }
+}
+
+/// Writes `bytes` to `path` in one step: a temporary file beside it is written and renamed over
+/// it, so a crash leaves the old file or the new one, never half of either. The folder is made
+/// when it is missing. The settings and the patch lists ([`crate::patches`]) are kept this way.
+///
+/// # Errors
+///
+/// The folder cannot be made or written to; the temporary file is deleted.
+pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let name = path
+        .file_name()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no file name"))?;
+    let folder = path
+        .parent()
+        .filter(|folder| !folder.as_os_str().is_empty());
+    if let Some(folder) = folder {
+        std::fs::create_dir_all(folder)?;
+    }
+    let mut temporary_name = std::ffi::OsString::from(".");
+    temporary_name.push(name);
+    temporary_name.push(".tmp");
+    let temporary: PathBuf = folder.map_or_else(
+        || PathBuf::from(&temporary_name),
+        |folder| folder.join(&temporary_name),
+    );
+    let written = write_file(&temporary, bytes).and_then(|()| std::fs::rename(&temporary, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    written
 }
 
 /// The choice a `soundfont=` value names; the built-in one for a value that names none.

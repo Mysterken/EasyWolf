@@ -140,7 +140,7 @@ impl fmt::Display for ImportError {
 impl std::error::Error for ImportError {}
 
 /// `bytes` in megabytes, rounded up, for a message.
-fn size_text(bytes: u64) -> String {
+pub(crate) fn size_text(bytes: u64) -> String {
     format!("{} MB", bytes.div_ceil(1_000_000))
 }
 
@@ -152,7 +152,7 @@ fn check_slug(slug: &str) -> Result<(), ImportError> {
     Ok(())
 }
 
-fn failed(error: impl fmt::Display) -> ImportError {
+pub(crate) fn failed(error: impl fmt::Display) -> ImportError {
     ImportError::Failed(error.to_string())
 }
 
@@ -213,19 +213,30 @@ pub fn import_game(
     // A copy a crash left behind.
     let _ = std::fs::remove_dir_all(&staging);
     std::fs::create_dir_all(&staging).map_err(failed)?;
-    let result = copy_into(source, &staging, &plan, &entries, total, options, progress)
-        .and_then(|()| std::fs::rename(&staging, &target).map_err(failed));
+    write_icon_sidecar(source, &staging, &plan);
+    let result = copy_into(
+        source,
+        &staging,
+        &plan.copies,
+        &entries,
+        total,
+        options,
+        progress,
+    )
+    .and_then(|()| std::fs::rename(&staging, &target).map_err(failed));
     if result.is_err() {
         let _ = std::fs::remove_dir_all(&staging);
     }
     result.map(|()| target)
 }
 
-/// The copy itself, into the empty folder `staging`.
-fn copy_into(
+/// The copy itself, into the empty folder `staging`: each of `copies` (an index into `entries`
+/// and a destination relative to `staging`) is written by `options.workers` threads at once.
+/// Shared with the patch import ([`crate::patches`]).
+pub(crate) fn copy_into(
     source: &dyn GameSource,
     staging: &Path,
-    plan: &crate::sideload::ImportPlan,
+    copies: &[(usize, String)],
     entries: &[SourceEntry],
     total: Progress,
     options: &ImportOptions,
@@ -233,7 +244,7 @@ fn copy_into(
 ) -> Result<(), ImportError> {
     // `import_plan` takes plain relative names only; this holds a name that is not to the
     // staging folder, whatever the plan is.
-    if let Some((_, relative)) = plan.copies.iter().find(|(_, relative)| {
+    if let Some((_, relative)) = copies.iter().find(|(_, relative)| {
         Path::new(relative)
             .components()
             .any(|part| !matches!(part, std::path::Component::Normal(_)))
@@ -242,7 +253,6 @@ fn copy_into(
             "\"{relative}\" is not a name inside the game"
         )));
     }
-    write_icon_sidecar(source, staging, plan);
 
     let (next, files_done, bytes_done) =
         (AtomicUsize::new(0), AtomicUsize::new(0), AtomicU64::new(0));
@@ -262,7 +272,7 @@ fn copy_into(
                 return;
             }
             let at = next.fetch_add(1, Ordering::Relaxed);
-            let Some((index, relative)) = plan.copies.get(at) else {
+            let Some((index, relative)) = copies.get(at) else {
                 return;
             };
             let copied = copy_file(source, *index, &staging.join(relative), |chunk| {
@@ -1373,7 +1383,7 @@ mod tests {
             let error = copy_into(
                 &source,
                 &staging,
-                &plan,
+                &plan.copies,
                 &entries,
                 Progress::default(),
                 &options,
