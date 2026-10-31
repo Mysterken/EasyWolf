@@ -68,9 +68,10 @@ Pre-built binaries are generated for each release on GitHub:
 ### Android
 
 1. Download and install `easywolf-<tag>-android.apk` on your device.
-2. Open EasyWolf and tap **Add game**. Pick the game's own folder, or a `.zip` or `Data.wolf` file, in the system's file picker. The app asks for no storage permission: it copies only the files the game needs (not `Game.exe`, readmes or editor files) into its own storage, with a progress bar you can cancel. A `.zip` is read once, when you add it: the files the game needs are written to the app's storage like those of a folder, and the game is played from disk after that, so it starts fast and holds no archive in memory.
+2. Open EasyWolf and tap **Add game**. Pick the game's own folder, or a `.zip` or `Data.wolf` file, in the system's file picker. The app asks for no storage permission: it copies only the files the game needs (not `Game.exe`, readmes or editor files) into its own storage, with a progress bar you can cancel. A `.zip` is read once, when you add it: the files the game needs are written to the app's storage like those of a folder, and the game is played from disk after that, so it starts fast and holds no archive in memory. A `.sf2` SoundFont a game carries beside its `Data` folder or in it is copied with the game.
 3. The launcher lists your games with their icons and provides touch controls with customizable buttons. Press and hold a game to remove it; its saves are kept.
 4. The EasyWolf app follows the phone's auto-rotate in all four rotations, in portrait as well as landscape; an APK packaged with a single game stays in landscape.
+5. Games whose music is MIDI play it through the SoundFont of the game if it carries one, else through the one built into the app: microGM by Bruno Lopez (WTFPL 2.0).
 
 ### Web Browser
 

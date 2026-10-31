@@ -11,6 +11,7 @@ use wolf_host::{AssetLoader, ContainerRegistry, DiskGameFolder, EngineHost, Game
 
 use crate::audio::{AndroidAudio, AudioControl};
 use crate::files::font_files_in;
+use crate::midi::{SoundFontPlan, SoundFontSource};
 
 /// A running game: its engine, its tick rate and the handle that pauses its
 /// audio with the activity.
@@ -18,6 +19,8 @@ pub struct Session {
     pub host: EngineHost,
     pub fps: u32,
     pub audio: AudioControl,
+    /// The SoundFont the game's MIDI music plays through, if any was found.
+    pub soundfont: Option<SoundFontSource>,
 }
 
 /// What the launcher lists and starts.
@@ -99,7 +102,8 @@ pub fn scan_dirs(dirs: &[PathBuf], singles: &[PathBuf]) -> Vec<GameDescriptor> {
 
 /// The engine for a game whose `files` are read as given: `data_dir` is the
 /// sideloaded `Data` folder, if that is where they are, and `fonts` are the
-/// font files shipped beside it.
+/// font files shipped beside it. `soundfonts` says where its MIDI music finds
+/// a SoundFont.
 pub fn start_session(
     files: Option<Rc<dyn GameFiles>>,
     data_dir: Option<&Path>,
@@ -107,9 +111,15 @@ pub fn start_session(
     save_folder: Option<&Path>,
     with_audio: bool,
     key_file: Option<&Path>,
+    soundfonts: &SoundFontPlan,
 ) -> Result<Session, String> {
+    let soundfont = soundfonts.find(files.as_ref(), data_dir);
+    match &soundfont {
+        Some(source) => log::info!("MIDI SoundFont: {}", source.describe()),
+        None => log::info!("MIDI SoundFont: none"),
+    }
     let audio = if with_audio {
-        AndroidAudio::new(files.clone(), data_dir)
+        AndroidAudio::new(files.clone(), soundfont.clone())
     } else {
         AndroidAudio::silent(files.clone())
     };
@@ -137,6 +147,7 @@ pub fn start_session(
         host,
         fps,
         audio: control,
+        soundfont,
     })
 }
 
@@ -170,6 +181,8 @@ pub struct DiskLibrary {
     pub with_audio: bool,
     /// The container formats the games' files are read from.
     pub registry: Rc<ContainerRegistry>,
+    /// Where the SoundFont of a game's MIDI music is looked for besides the game's own files.
+    pub soundfonts: SoundFontPlan,
 }
 
 impl DiskLibrary {
@@ -222,6 +235,7 @@ impl GameLibrary for DiskLibrary {
                 save_folder.as_deref(),
                 self.with_audio,
                 self.key_file.as_deref(),
+                &self.soundfonts,
             );
         }
         let found = locate_game_dir(&game.source_path).ok_or_else(|| {
@@ -245,6 +259,7 @@ impl GameLibrary for DiskLibrary {
             save_folder.as_deref(),
             self.with_audio,
             self.key_file.as_deref(),
+            &self.soundfonts,
         )
     }
 }
@@ -391,6 +406,7 @@ mod tests {
             saves_root: Some(temp.0.join("internal")),
             with_audio: false,
             registry: Rc::default(),
+            soundfonts: SoundFontPlan::default(),
         };
         let mut library = library;
         let games = library.scan();
@@ -416,6 +432,7 @@ mod tests {
             saves_root: Some(temp.0.join("internal")),
             with_audio: false,
             registry: Rc::default(),
+            soundfonts: SoundFontPlan::default(),
         };
         for game in library.scan().iter().take(2) {
             let session = library.start(game).unwrap();
@@ -441,6 +458,121 @@ mod tests {
         assert!(!other.join("Save/SaveData02.sav").exists());
     }
 
+    /// A library whose games look for a SoundFont as the app does: the settings file and the
+    /// folder of copies are in `internal`, and the APK carries one.
+    fn library_with_soundfonts(temp: &TempDir) -> (DiskLibrary, crate::midi::AppAsset) {
+        let asset = crate::midi::tests::app_asset(vec![("soundfont.sf2", b"sf2".to_vec())]);
+        let library = DiskLibrary {
+            dirs: vec![temp.0.join("Games")],
+            legacy: None,
+            key_file: None,
+            saves_root: Some(temp.0.join("internal")),
+            with_audio: false,
+            registry: Rc::default(),
+            soundfonts: SoundFontPlan {
+                settings_file: Some(temp.0.join("internal/settings.txt")),
+                soundfonts_dir: Some(temp.0.join("Soundfonts")),
+                env: None,
+                app_asset: Some(asset.clone()),
+            },
+        };
+        (library, asset)
+    }
+
+    fn first_game(library: &mut DiskLibrary) -> GameDescriptor {
+        library
+            .scan()
+            .into_iter()
+            .find(|game| game.slug == "fixture-game")
+            .unwrap()
+    }
+
+    #[test]
+    fn a_game_with_no_soundfont_of_its_own_plays_through_the_apps() {
+        let temp = library();
+        let (mut library, asset) = library_with_soundfonts(&temp);
+        let game = first_game(&mut library);
+        let session = library.start(&game).unwrap();
+        assert_eq!(session.soundfont, Some(SoundFontSource::App(asset)));
+    }
+
+    #[test]
+    fn the_players_choice_is_read_when_a_game_starts_and_not_before() {
+        let temp = library();
+        let (mut library, asset) = library_with_soundfonts(&temp);
+        let game = first_game(&mut library);
+        temp.write("Soundfonts/Piano.sf2", b"sf2");
+        // Chosen after the library was made: the next game start sees it.
+        temp.write("internal/settings.txt", b"soundfont=file:Piano.sf2\n");
+        assert_eq!(
+            library.start(&game).unwrap().soundfont,
+            Some(SoundFontSource::File(temp.0.join("Soundfonts/Piano.sf2")))
+        );
+        // Back to the built-in one.
+        temp.write("internal/settings.txt", b"soundfont=builtin\n");
+        assert_eq!(
+            library.start(&game).unwrap().soundfont,
+            Some(SoundFontSource::App(asset))
+        );
+    }
+
+    #[test]
+    fn a_chosen_file_that_vanished_falls_back_to_the_next_entry() {
+        let temp = library();
+        let (mut library, asset) = library_with_soundfonts(&temp);
+        let game = first_game(&mut library);
+        temp.write("internal/settings.txt", b"soundfont=file:Gone.sf2\n");
+        assert_eq!(
+            library.start(&game).unwrap().soundfont,
+            Some(SoundFontSource::App(asset))
+        );
+        // The game's own is the next entry when it has one.
+        temp.write("Games/Fixture Game/GM.sf2", b"sf2");
+        assert_eq!(
+            library.start(&game).unwrap().soundfont,
+            Some(SoundFontSource::File(
+                temp.0.join("Games/Fixture Game/GM.sf2")
+            ))
+        );
+    }
+
+    #[test]
+    fn a_game_that_carries_its_own_soundfont_keeps_it_over_the_apps() {
+        let temp = library();
+        temp.write("Games/Fixture Game/GM.sf2", b"sf2");
+        let (mut library, _) = library_with_soundfonts(&temp);
+        let game = first_game(&mut library);
+        assert_eq!(
+            library.start(&game).unwrap().soundfont,
+            Some(SoundFontSource::File(
+                temp.0.join("Games/Fixture Game/GM.sf2")
+            ))
+        );
+        // The player's choice still comes first.
+        temp.write("Soundfonts/Piano.sf2", b"sf2");
+        temp.write("internal/settings.txt", b"soundfont=file:Piano.sf2\n");
+        assert_eq!(
+            library.start(&game).unwrap().soundfont,
+            Some(SoundFontSource::File(temp.0.join("Soundfonts/Piano.sf2")))
+        );
+    }
+
+    #[test]
+    fn a_library_with_no_asset_and_no_choice_starts_games_in_silence() {
+        let temp = library();
+        let mut plain = DiskLibrary {
+            dirs: vec![temp.0.join("Games")],
+            legacy: None,
+            key_file: None,
+            saves_root: None,
+            with_audio: false,
+            registry: Rc::default(),
+            soundfonts: SoundFontPlan::default(),
+        };
+        let game = first_game(&mut plain);
+        assert_eq!(plain.start(&game).unwrap().soundfont, None);
+    }
+
     #[test]
     fn a_game_that_vanished_is_an_error_for_the_player() {
         let temp = library();
@@ -451,6 +583,7 @@ mod tests {
             saves_root: None,
             with_audio: false,
             registry: Rc::default(),
+            soundfonts: SoundFontPlan::default(),
         };
         let gone = GameDescriptor {
             title: "Gone".to_owned(),
@@ -479,6 +612,7 @@ mod tests {
             saves_root: Some(temp.0.join("internal")),
             with_audio: false,
             registry: Rc::default(),
+            soundfonts: SoundFontPlan::default(),
         };
         let games = library.scan();
         let folder = games
@@ -510,6 +644,7 @@ mod tests {
             saves_root: None,
             with_audio: false,
             registry: Rc::default(),
+            soundfonts: SoundFontPlan::default(),
         };
         for game in library
             .scan()
@@ -544,6 +679,7 @@ mod tests {
             saves_root: None,
             with_audio: false,
             registry: Rc::default(),
+            soundfonts: SoundFontPlan::default(),
         };
         assert_eq!(library.import_dir(), Some(PathBuf::from("/ext/Games")));
     }

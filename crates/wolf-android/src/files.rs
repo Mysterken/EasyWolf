@@ -52,6 +52,27 @@ pub fn library_dirs(external_files: Option<&Path>, internal_files: Option<&Path>
         .collect()
 }
 
+/// The file the player's settings are kept in, in the app's internal files folder.
+pub const SETTINGS_NAME: &str = "settings.txt";
+
+/// The settings file: [`SETTINGS_NAME`] in the app's internal files folder. `None` when the system
+/// gives none, and the settings are not kept.
+pub fn settings_file(internal_files: Option<&Path>) -> Option<PathBuf> {
+    internal_files.map(|dir| dir.join(SETTINGS_NAME))
+}
+
+/// The folder the SoundFont the player chose is copied into: `Soundfonts` beside `Games`, in the
+/// app's external files folder or, when the system gives none, its internal one. Like `Games`, it
+/// needs no permission and need not exist yet.
+pub fn soundfonts_dir(
+    external_files: Option<&Path>,
+    internal_files: Option<&Path>,
+) -> Option<PathBuf> {
+    external_files
+        .or(internal_files)
+        .map(|dir| dir.join("Soundfonts"))
+}
+
 /// What the app starts with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Boot {
@@ -396,6 +417,32 @@ mod tests {
             library_dirs(Some(external), Some(internal))
                 .iter()
                 .all(|dir| !dir.starts_with("/sdcard") && !dir.starts_with("/storage"))
+        );
+    }
+
+    #[test]
+    fn the_settings_are_kept_in_the_internal_folder_and_the_copies_beside_the_games() {
+        let (external, internal) = (Path::new("/ext/files"), Path::new("/int/files"));
+        assert_eq!(
+            settings_file(Some(internal)),
+            Some(PathBuf::from("/int/files/settings.txt"))
+        );
+        assert_eq!(settings_file(None), None);
+        assert_eq!(
+            soundfonts_dir(Some(external), Some(internal)),
+            Some(PathBuf::from("/ext/files/Soundfonts"))
+        );
+        assert_eq!(
+            soundfonts_dir(None, Some(internal)),
+            Some(PathBuf::from("/int/files/Soundfonts"))
+        );
+        assert_eq!(soundfonts_dir(None, None), None);
+        // The same root as the games.
+        assert_eq!(
+            library_dirs(Some(external), Some(internal))[0].parent(),
+            soundfonts_dir(Some(external), Some(internal))
+                .as_deref()
+                .and_then(Path::parent)
         );
     }
 

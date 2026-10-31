@@ -65,10 +65,11 @@ mod entry {
     use crate::app::MobileApp;
     use crate::files::{
         ApkFiles, Boot, archive_key_file, decide_boot, find_sideloaded_data, font_files_in,
-        library_dirs, read_archive_key,
+        library_dirs, read_archive_key, settings_file, soundfonts_dir,
     };
     use crate::jni_picker::JniPicker;
     use crate::library::{DiskLibrary, scan_dirs, start_session};
+    use crate::midi::{AppAsset, SoundFontPlan};
     use wolf_host::ContainerRegistry;
 
     /// The app's one game, read from `files` (`data_dir` its sideloaded
@@ -92,6 +93,7 @@ mod entry {
             saves.as_deref(),
             true,
             key_file,
+            &SoundFontPlan::from_environment(None, None, None),
         )?;
         let mut mobile = MobileApp::new(session.host, session.fps);
         mobile.set_audio_control(session.audio);
@@ -122,6 +124,13 @@ mod entry {
         } else {
             0
         };
+        // The engine's own SoundFont is an asset of the APK; the player's choice is a copy in the
+        // app's files folder, named in the settings.
+        let soundfonts = SoundFontPlan::from_environment(
+            settings_file(internal.as_deref()),
+            soundfonts_dir(external.as_deref(), internal.as_deref()),
+            Some(AppAsset::new(std::sync::Arc::new(app.asset_manager()))),
+        );
         let launcher = |dirs, legacy| {
             log::info!("Game library: {dirs:?}");
             MobileApp::launcher(Box::new(DiskLibrary {
@@ -131,6 +140,7 @@ mod entry {
                 saves_root: app.internal_data_path(),
                 with_audio: true,
                 registry: registry.clone(),
+                soundfonts: soundfonts.clone(),
             }))
         };
         let boot = decide_boot(bundled.is_some(), legacy.clone(), installed);
