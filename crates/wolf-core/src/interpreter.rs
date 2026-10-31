@@ -469,6 +469,9 @@ pub struct EventWorld {
     /// Erases command 173 asked for, oldest first, applied by the
     /// [`crate::EventRunner`] before anything reads them.
     pub erase_requests: Vec<EraseRequest>,
+    /// Moves command 130 gave map events, oldest first, applied by the
+    /// [`crate::EventRunner`] before anything reads the events' positions.
+    pub event_transfers: Vec<EventTransferRequest>,
     /// Flashes and shakes command 290 gave characters, oldest first,
     /// applied by the [`crate::EventRunner`] before anything steps them.
     pub character_effects: Vec<CharacterEffectRequest>,
@@ -548,6 +551,16 @@ pub struct EraseRequest {
     /// For the running event itself, the map it runs on: the erase is
     /// dropped when another map is shown.
     pub map_id: Option<u32>,
+}
+
+/// A map event command 130 moves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EventTransferRequest {
+    pub event_id: u32,
+    /// The destination of the event's body, in half tiles. Out of range
+    /// values are the runner's to refuse.
+    pub x: i32,
+    pub y: i32,
 }
 
 /// System string 33, "[RO] Playing BGM File".
@@ -735,11 +748,11 @@ pub enum InterpreterSignal {
         events: Vec<SavedEvent>,
         tiles: Option<MapTiles>,
     },
-    /// Command 130. The host moves `target` (`-1` the hero), then calls
-    /// [`EventInterpreter::resume`] again to continue the event.
+    /// Command 130 on the hero. The host moves the hero, then calls
+    /// [`EventInterpreter::resume`] again to continue the event. A map
+    /// event's move is not a signal: see [`EventTransferRequest`].
     MapTransfer {
-        /// [`TRANSFER_TARGET_HERO`], `-2` the running map event, or a map
-        /// event ID.
+        /// Always [`TRANSFER_TARGET_HERO`].
         target: i32,
         map_id: u32,
         /// The destination in half tiles.
@@ -1501,6 +1514,7 @@ impl EventInterpreter {
             text_input,
             map_event_names,
             erase_requests,
+            event_transfers,
             character_effects,
             character_changes,
             key_permissions,
@@ -1838,9 +1852,7 @@ impl EventInterpreter {
                         // The handler returns 1, and a hero transfer sets the
                         // one-frame wait, which the
                         // next check spends: the turn ends here, and the event
-                        // goes on next frame on the new map. A map event's
-                        // move (no wait) is left to the host,
-                        // which does not carry it out.
+                        // goes on next frame on the new map.
                         Some(Transfer::Move(signal)) => {
                             if let InterpreterSignal::MapTransfer {
                                 target,
@@ -1860,6 +1872,13 @@ impl EventInterpreter {
                                 screen_transition.start_map_transfer(transition, wait);
                             }
                             return Some(signal);
+                        }
+                        // A map event's move has no wait and no map change:
+                        // the runner places its actor, and the next command
+                        // runs at once.
+                        Some(Transfer::Event(request)) => {
+                            event_transfers.push(request);
+                            true
                         }
                         Some(Transfer::Nobody) => true,
                         None => false,
@@ -4150,11 +4169,19 @@ fn restore_save(
         *screen_tone = tone;
     }
     let mut loaded = data.variables;
-    for (&n, &value) in &vars.system {
+    // Game.exe reads the stream into the running game's objects, so a system variable the save
+    // does not hold keeps the value the game has (CE 37's base font size, set once at
+    // start-up). The save's own values go over the running ones, then the read-only ones are
+    // the host's again.
+    let running = std::mem::take(&mut vars.system);
+    let mut system = running.clone();
+    system.extend(loaded.system.iter().map(|(&n, &value)| (n, value)));
+    for (&n, &value) in &running {
         if is_read_only_system(n) {
-            loaded.system.insert(n, value);
+            system.insert(n, value);
         }
     }
+    loaded.system = system;
     loaded.system.insert(SYSTEM_SAVE_READ_CHECK, 1);
     *vars = loaded;
     *common_selves = data.common_selves;
@@ -4992,8 +5019,9 @@ mod system_field {
 ///   (resolved) of `SysDataBase` type 7, whose fields 0, 1 and 2 are the
 ///   map ID, x and y, each resolved as a reference, the coordinates in
 ///   tiles; `-2` the running map event; any other
-///   value is resolved: `-2` then is the hero on the current map, and at
-///   or below `-1000` no one (the command does nothing);
+///   value is resolved: `-2` then is the hero on the current map, at
+///   or below `-1000` no one (the command does nothing), and from 0 up a
+///   map event ID (a request for the runner; the map argument is ignored);
 /// - x, y and the map ID are resolved; a map ID of `-1` is the current map;
 /// - x and y are doubled into half tiles unless flags bit 0 says they are
 ///   half tiles already (`2 - (flags & 1)`).
@@ -5025,6 +5053,14 @@ fn transfer_signal(
         TRANSFER_CURRENT_MAP => Some(current_map),
         id => u32::try_from(id).ok(),
     };
+    // A map event moves on the map shown: the map argument is ignored.
+    let event_move = |event_id: u32| {
+        Some(Transfer::Event(EventTransferRequest {
+            event_id,
+            x: half(raw_x, unit),
+            y: half(raw_y, unit),
+        }))
+    };
     let (target, map_id, x, y) = match raw_target {
         TRANSFER_TARGET_POSITION_LIST => {
             let row = scope.get_int(raw_x);
@@ -5052,12 +5088,12 @@ fn transfer_signal(
             half(raw_x, unit),
             half(raw_y, unit),
         ),
-        TRANSFER_TARGET_THIS_EVENT => (
-            TRANSFER_TARGET_THIS_EVENT,
-            map(raw_map)?,
-            half(raw_x, unit),
-            half(raw_y, unit),
-        ),
+        TRANSFER_TARGET_THIS_EVENT => {
+            return match scope.event.event_id {
+                NO_MAP_EVENT => Some(Transfer::Nobody),
+                running => event_move(running),
+            };
+        }
         _ => match scope.get_int(raw_target) {
             TRANSFER_RESOLVED_HERO => (
                 TRANSFER_TARGET_HERO,
@@ -5066,7 +5102,12 @@ fn transfer_signal(
                 half(raw_y, unit),
             ),
             target if target <= TRANSFER_NO_TARGET => return Some(Transfer::Nobody),
-            target => (target, map(raw_map)?, half(raw_x, unit), half(raw_y, unit)),
+            target => {
+                return match u32::try_from(target) {
+                    Ok(event_id) => event_move(event_id),
+                    Err(_) => Some(Transfer::Nobody),
+                };
+            }
         },
     };
     Some(Transfer::Move(InterpreterSignal::MapTransfer {
@@ -5083,6 +5124,8 @@ fn transfer_signal(
 enum Transfer {
     /// Someone moves: the host carries it out.
     Move(InterpreterSignal),
+    /// A map event moves on the current map, with no wait.
+    Event(EventTransferRequest),
     /// The target names no one: nothing happens and the event goes on.
     Nobody,
 }
@@ -5404,6 +5447,7 @@ mod tests {
             // One resolved to -1000 or less is no one: nothing happens.
             command(130, &[2_000_002, 1, 1, 9, 0]),
             command(130, &[-2, 4, 4, 9, 0]),
+            command(130, &[-1, 1, 1, 9, 0]),
         ];
         let mut interpreter = EventInterpreter::new();
         interpreter.start(SCOPE, &commands);
@@ -5412,8 +5456,9 @@ mod tests {
         assert_eq!(resume(), Some((-1, 2, 7, 8)), "half tiles");
         assert_eq!(resume(), Some((-1, 8, 6, 18)), "row 1 of type 7");
         assert_eq!(resume(), Some((-1, 5, 2, 2)), "resolved -2");
-        // The -1000 target runs on to the next: the running map event.
-        assert_eq!(resume(), Some((-2, 9, 8, 8)));
+        // The -1000 target runs on to the next: the running map event, which
+        // the host is not asked to move.
+        assert_eq!(resume(), Some((-1, 9, 2, 2)));
         assert!(interpreter.take_unsupported().is_empty());
         // A row the list does not have skips the command.
         let mut world = EventWorld::default();
@@ -5421,6 +5466,86 @@ mod tests {
         let (mut interpreter, _) = run(&[command(130, &[-10001, 7, 0, 0, 0])]);
         interpreter.resume(NONE, &mut world);
         assert_eq!(interpreter.take_unsupported().len(), 1);
+    }
+
+    /// Runs `commands` as map event 7 and gives the transfers it asked for.
+    fn event_transfers(
+        commands: &[EventCommand],
+        scope: EventScope,
+    ) -> (Vec<EventTransferRequest>, Option<InterpreterSignal>, usize) {
+        let mut world = EventWorld::default();
+        world.variables.set_int(scope, 2_000_000, 13);
+        let mut interpreter = EventInterpreter::new();
+        interpreter.start(scope, commands);
+        let signal = interpreter.resume(NONE, &mut world);
+        let skipped = interpreter.take_unsupported().len();
+        (world.event_transfers, signal, skipped)
+    }
+
+    #[test]
+    fn transfers_of_a_map_event_become_requests_and_do_not_wait() {
+        // a v2.x Wolf game's `130 [10, 13, 20, 0, 1]`: flags bit 0 keeps half
+        // tiles. The map argument (0 here) is ignored, no transition starts,
+        // and the next command runs in the same frame.
+        let (requests, signal, _) = event_transfers(
+            &[command(130, &[10, 13, 20, 0, 1]), message("after")],
+            SCOPE,
+        );
+        assert_eq!(
+            requests,
+            [EventTransferRequest {
+                event_id: 10,
+                x: 13,
+                y: 20
+            }]
+        );
+        assert_eq!(signal, shown("after"));
+    }
+
+    #[test]
+    fn whole_tile_transfers_of_a_map_event_are_doubled() {
+        let (requests, _, _) = event_transfers(&[command(130, &[10, 2_000_000, 4, 99, 0])], SCOPE);
+        assert_eq!(
+            requests,
+            [EventTransferRequest {
+                event_id: 10,
+                x: 26,
+                y: 8
+            }]
+        );
+    }
+
+    #[test]
+    fn a_transfer_of_minus_two_moves_the_running_event() {
+        let (requests, _, _) = event_transfers(&[command(130, &[-2, 3, 5, -1, 1])], SCOPE);
+        assert_eq!(
+            requests,
+            [EventTransferRequest {
+                event_id: SCOPE.event_id,
+                x: 3,
+                y: 5
+            }]
+        );
+        // A common event has no map event to move: nothing is asked.
+        let common = EventScope {
+            map_id: 1,
+            event_id: NO_MAP_EVENT,
+        };
+        let (requests, signal, skipped) =
+            event_transfers(&[command(130, &[-2, 3, 5, -1, 1])], common);
+        assert!(requests.is_empty());
+        assert_eq!(signal, Some(InterpreterSignal::Completed));
+        assert_eq!(skipped, 0);
+    }
+
+    #[test]
+    fn a_map_event_transfer_to_a_negative_id_is_dropped() {
+        // -5 is no map event ID: the command is done, nothing moves.
+        let (requests, signal, skipped) =
+            event_transfers(&[command(130, &[-5, 3, 5, 0, 1])], SCOPE);
+        assert!(requests.is_empty());
+        assert_eq!(signal, Some(InterpreterSignal::Completed));
+        assert_eq!(skipped, 0);
     }
 
     /// Runs one 121 command on `dest` = `initial` and returns `dest`.
@@ -10526,6 +10651,36 @@ mod tests {
             Some(InterpreterSignal::Completed)
         );
         assert_eq!(v(&world, 1), 1);
+    }
+
+    #[test]
+    fn a_load_keeps_the_system_variables_the_save_does_not_hold() {
+        // The v2.x Wolf game game over: CE 37 set variable 8 (Base Font Size) at start-up and the
+        // `0x7D` layout's system record gives no variable back, so CONTINUE's load must not
+        // zero it (message and choice windows then draw at size 0).
+        let mut data = SaveData::default();
+        data.variables.system.insert(0, 5);
+        data.variables.system.insert(84, 9);
+        let mut vars = VariableStore::default();
+        for (n, value) in [(0, 1), (8, 20), (23, 6), (84, 2), (125, 4)] {
+            vars.system.insert(n, value);
+        }
+        restore_save(
+            data,
+            &mut vars,
+            &mut CommonSelves::default(),
+            &mut Party::default(),
+            &mut Databases::default(),
+            &mut Pictures::default(),
+            &mut ScreenTone::default(),
+        );
+        let system = |n: u32| vars.system.get(&n).copied();
+        assert_eq!(system(0), Some(5), "the save's own value wins");
+        assert_eq!(system(8), Some(20), "base font size stays");
+        assert_eq!(system(23), Some(6), "ruby font size stays");
+        assert_eq!(system(125), Some(4), "font thickness stays");
+        assert_eq!(system(84), Some(2), "a read-only variable is the host's");
+        assert_eq!(system(SYSTEM_SAVE_READ_CHECK), Some(1), "marked as loaded");
     }
 
     #[test]
