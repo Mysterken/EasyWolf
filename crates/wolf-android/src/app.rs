@@ -1,15 +1,15 @@
 // crates/wolf-android/src/app.rs
-//! winit application for Android: the activity's window and softbuffer
-//! surface come and go with its lifecycle, a fixed 60 Hz tick loop drives
-//! the engine, and the touch gamepad is drawn over each presented frame.
+//! winit application for Android: the activity's window and its presentation
+//! (GPU, else softbuffer; see [`crate::presenter`]) come and go with its
+//! lifecycle, a fixed 60 Hz tick loop drives the engine, and the touch gamepad
+//! is drawn over each presented frame.
 //!
 //! Android destroys the `ANativeWindow` when the activity stops
 //! (`Suspended`); drawing to it afterwards crashes the process, so the
-//! surface and the window are dropped there and rebuilt on `Resumed`. The
+//! presenter and the window are dropped there and rebuilt on `Resumed`. The
 //! engine itself lives on across the gap.
 
 use std::collections::HashSet;
-use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -22,29 +22,17 @@ use winit::window::{Window, WindowAttributes, WindowId};
 use wolf_host::{AssetLoader, EngineHost, EntryKey, FixedTimestep, MappedPoint, PointerInput};
 
 use crate::audio::AudioControl;
-use crate::hud::draw_hud;
 use crate::importer::{ImportJob, plan_for};
 use crate::input::{TouchControl, TouchTracker};
 use crate::launcher_scene::{LauncherEvent, LauncherScene};
 use crate::library::{GameLibrary, Session};
 use crate::picker::{Picked, PickedKind, Picker};
 use crate::preferences::SettingsStore;
-use crate::scaler::{Viewport, blit_framebuffer};
+use crate::presenter::{Presenter, PresenterError};
+use crate::scaler::Viewport;
 use crate::soundfonts::{SoundFontError, SoundFontJob, is_soundfont_name};
 use crate::text_entry::entry_key;
 use wolf_host::import::ImportError;
-
-type Surface = softbuffer::Surface<Arc<Window>, Arc<Window>>;
-
-/// The window and its presentation surface, alive between `Resumed` and
-/// `Suspended`.
-struct Presenter {
-    // Field order is drop order: the surface goes before its context and window.
-    surface: Surface,
-    _context: softbuffer::Context<Arc<Window>>,
-    window: Arc<Window>,
-    size: PhysicalSize<u32>,
-}
 
 /// The window's size when the surface is still unbound to a usable one but
 /// the window now has one. On Android the window often reports `(0, 0)` at
@@ -56,92 +44,6 @@ fn unreported_size(
 ) -> Option<PhysicalSize<u32>> {
     let usable = |size: PhysicalSize<u32>| size.width > 0 && size.height > 0;
     (!usable(bound) && usable(window)).then_some(window)
-}
-
-impl Presenter {
-    fn new(window: Arc<Window>) -> Result<Self, softbuffer::SoftBufferError> {
-        let context = softbuffer::Context::new(window.clone())?;
-        let surface = softbuffer::Surface::new(&context, window.clone())?;
-        let mut presenter = Self {
-            surface,
-            _context: context,
-            size: PhysicalSize::new(0, 0),
-            window,
-        };
-        presenter.resize(presenter.window.inner_size());
-        Ok(presenter)
-    }
-
-    fn resize(&mut self, size: PhysicalSize<u32>) {
-        let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else {
-            // Not laid out yet: keep what is bound and wait for a real size.
-            log::debug!(
-                "Ignoring an empty window size {}x{}",
-                size.width,
-                size.height
-            );
-            return;
-        };
-        match self.surface.resize(w, h) {
-            Ok(()) => self.size = size,
-            Err(e) => {
-                // Folding or unfolding makes the system destroy and recreate
-                // the native window; bind a fresh surface to it.
-                log::warn!("Failed to resize surface: {e}; re-creating it");
-                self.recreate_surface(w, h, size);
-            }
-        }
-    }
-
-    fn recreate_surface(&mut self, w: NonZeroU32, h: NonZeroU32, size: PhysicalSize<u32>) {
-        let rebuilt = softbuffer::Context::new(self.window.clone()).and_then(|context| {
-            let mut surface = softbuffer::Surface::new(&context, self.window.clone())?;
-            surface.resize(w, h)?;
-            Ok((context, surface))
-        });
-        match rebuilt {
-            Ok((context, surface)) => {
-                self.surface = surface;
-                self._context = context;
-                self.size = size;
-            }
-            Err(e) => log::warn!("Failed to re-create the surface: {e}"),
-        }
-    }
-
-    /// Presents a frame that `paint` draws into the `width` x `height` pixels
-    /// of the surface's buffer.
-    fn present_with(&mut self, paint: impl FnOnce(&mut [u32], u32, u32)) {
-        let PhysicalSize { width, height } = self.size;
-        if width == 0 || height == 0 {
-            return;
-        }
-        let mut buffer = match self.surface.buffer_mut() {
-            Ok(buffer) => buffer,
-            Err(e) => {
-                log::warn!("Failed to acquire surface buffer: {e}");
-                return;
-            }
-        };
-        paint(&mut buffer, width, height);
-        self.window.pre_present_notify();
-        if let Err(e) = buffer.present() {
-            log::warn!("Failed to present frame: {e}");
-        }
-    }
-
-    /// Scales `host`'s frame into the screen and draws the gamepad over it.
-    fn present(&mut self, host: &EngineHost, tracker: &TouchTracker) {
-        self.present_with(|buffer, width, height| {
-            blit_framebuffer(host.presentation(), buffer, width, height);
-            draw_hud(buffer, width, height, tracker);
-        });
-    }
-
-    /// Draws the game library over the whole screen.
-    fn present_launcher(&mut self, scene: &LauncherScene) {
-        self.present_with(|buffer, width, height| scene.draw(buffer, width, height));
-    }
 }
 
 /// What a batch of ticks changed that the window must follow.
@@ -1044,7 +946,7 @@ impl MobileApp {
         self.audio.pause();
     }
 
-    fn resume(&mut self, window: Arc<Window>) -> Result<(), softbuffer::SoftBufferError> {
+    fn resume(&mut self, window: Arc<Window>) -> Result<(), PresenterError> {
         self.reapply_system_ui();
         let presenter = Presenter::new(window)?;
         self.screen = (presenter.size.width, presenter.size.height);
