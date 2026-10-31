@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use wolf_host::sideload::{GameDescriptor, Sideloaded, locate_game_dir, open_zip_file};
-use wolf_host::{AssetLoader, ContainerRegistry, DiskGameFolder, EngineHost, GameFiles};
+use wolf_host::{
+    AssetLoader, ContainerRegistry, DiskGameFolder, EngineHost, GameFiles, PatchStore,
+};
 
 use crate::audio::{AndroidAudio, AudioControl};
 use crate::files::font_files_in;
@@ -54,6 +56,12 @@ pub trait GameLibrary {
     /// the player.
     fn remove(&mut self, _game: &GameDescriptor) -> Result<(), String> {
         Err("This game cannot be removed.".to_owned())
+    }
+
+    /// Where the patches of the games are kept; `None` when the library takes none, and the app
+    /// shows nothing about patches.
+    fn patches(&self) -> Option<&PatchStore> {
+        None
     }
 }
 
@@ -189,12 +197,25 @@ pub struct DiskLibrary {
     pub registry: Rc<ContainerRegistry>,
     /// Where the SoundFont of a game's MIDI music is looked for besides the game's own files.
     pub soundfonts: SoundFontPlan,
+    /// The patches laid over the games ([`crate::files::patches_dir`]); `None` for a library
+    /// that takes none.
+    pub patches: Option<PatchStore>,
 }
 
 impl DiskLibrary {
     /// Where the saves of `game` live: `Saves/<slug>` below the app's folder.
     pub fn save_folder(&self, game: &GameDescriptor) -> Option<PathBuf> {
         Some(self.saves_root.as_ref()?.join("Saves").join(&game.slug))
+    }
+
+    /// `files`, the files of `game`, with the patches of the game that are on laid over them:
+    /// `files` itself when there are none. Read when the game starts, so a change made later
+    /// shows at the next start.
+    fn patched(&self, game: &GameDescriptor, files: Rc<dyn GameFiles>) -> Rc<dyn GameFiles> {
+        match &self.patches {
+            Some(store) => store.with_patches(&game.slug, files),
+            None => files,
+        }
     }
 }
 
@@ -230,7 +251,21 @@ impl GameLibrary for DiskLibrary {
         } else {
             std::fs::remove_file(&game.source_path)
         };
-        removed.map_err(|error| format!("{} could not be removed: {error}", game.title))
+        removed.map_err(|error| format!("{} could not be removed: {error}", game.title))?;
+        // The game's patches go with it; its saves stay.
+        if let Some(store) = &self.patches {
+            store.remove_game(&game.slug).map_err(|error| {
+                format!(
+                    "{} was removed, but its patches could not be: {error}",
+                    game.title
+                )
+            })?;
+        }
+        Ok(())
+    }
+
+    fn patches(&self) -> Option<&PatchStore> {
+        self.patches.as_ref()
     }
 
     fn start(&mut self, game: &GameDescriptor) -> Result<Session, String> {
@@ -239,6 +274,7 @@ impl GameLibrary for DiskLibrary {
             let Sideloaded { files, fonts, .. } =
                 open_zip_file(&game.source_path).map_err(|error| error.to_string())?;
             let files = wolf_host::open_memory_files_with(files, &self.registry);
+            let files = self.patched(game, files);
             return start_session(
                 Some(files),
                 None,
@@ -260,11 +296,9 @@ impl GameLibrary for DiskLibrary {
             .first()
             .map(|dir| font_files_in(dir))
             .unwrap_or_default();
+        let files = wolf_host::open_dir_files_with(&found.data_dir, &self.registry);
         start_session(
-            Some(wolf_host::open_dir_files_with(
-                &found.data_dir,
-                &self.registry,
-            )),
+            Some(self.patched(game, files)),
             Some(&found.data_dir),
             fonts,
             save_folder.as_deref(),
@@ -418,6 +452,7 @@ mod tests {
             with_audio: false,
             registry: Rc::default(),
             soundfonts: SoundFontPlan::default(),
+            patches: None,
         };
         assert!(!temp.0.join(".nomedia").exists());
         library.hide_from_media_scanner();
@@ -436,6 +471,7 @@ mod tests {
             with_audio: false,
             registry: Rc::default(),
             soundfonts: SoundFontPlan::default(),
+            patches: None,
         };
         let mut library = library;
         let games = library.scan();
@@ -462,6 +498,7 @@ mod tests {
             with_audio: false,
             registry: Rc::default(),
             soundfonts: SoundFontPlan::default(),
+            patches: None,
         };
         for game in library.scan().iter().take(2) {
             let session = library.start(game).unwrap();
@@ -504,6 +541,7 @@ mod tests {
                 env: None,
                 app_asset: Some(asset.clone()),
             },
+            patches: None,
         };
         (library, asset)
     }
@@ -597,6 +635,7 @@ mod tests {
             with_audio: false,
             registry: Rc::default(),
             soundfonts: SoundFontPlan::default(),
+            patches: None,
         };
         let game = first_game(&mut plain);
         assert_eq!(plain.start(&game).unwrap().soundfont, None);
@@ -613,6 +652,7 @@ mod tests {
             with_audio: false,
             registry: Rc::default(),
             soundfonts: SoundFontPlan::default(),
+            patches: None,
         };
         let gone = GameDescriptor {
             title: "Gone".to_owned(),
@@ -642,6 +682,7 @@ mod tests {
             with_audio: false,
             registry: Rc::default(),
             soundfonts: SoundFontPlan::default(),
+            patches: None,
         };
         let games = library.scan();
         let folder = games
@@ -674,6 +715,7 @@ mod tests {
             with_audio: false,
             registry: Rc::default(),
             soundfonts: SoundFontPlan::default(),
+            patches: None,
         };
         for game in library
             .scan()
@@ -709,6 +751,7 @@ mod tests {
             with_audio: false,
             registry: Rc::default(),
             soundfonts: SoundFontPlan::default(),
+            patches: None,
         };
         assert_eq!(library.import_dir(), Some(PathBuf::from("/ext/Games")));
     }
@@ -722,5 +765,230 @@ mod tests {
         // A refusal no key lifts says nothing of one.
         let protected = refusal_message(wolf_host::Refusal::Protected, Some(key));
         assert!(!protected.contains("game-passphrase"));
+    }
+
+    /// The library of [`library`] with a store of patches in `Patches`.
+    fn patched_library(temp: &TempDir) -> DiskLibrary {
+        DiskLibrary {
+            dirs: vec![temp.0.join("Games")],
+            legacy: None,
+            key_file: None,
+            saves_root: Some(temp.0.join("internal")),
+            with_audio: false,
+            registry: Rc::default(),
+            soundfonts: SoundFontPlan::default(),
+            patches: Some(PatchStore::new(temp.0.join("Patches"))),
+        }
+    }
+
+    /// Adds a patch to game `slug`, as an import of these files would.
+    fn add_patch(library: &DiskLibrary, slug: &str, name: &str, files: &[(&str, &[u8])]) {
+        use std::sync::atomic::AtomicBool;
+        use wolf_host::import::ImportOptions;
+        use wolf_host::import::test_support::MemorySource;
+        let cancel = AtomicBool::new(false);
+        let options = ImportOptions {
+            workers: 2,
+            cancel: &cancel,
+            free_bytes: &|_| Some(u64::MAX),
+        };
+        library
+            .patches
+            .as_ref()
+            .unwrap()
+            .import(&MemorySource::new(files), slug, name, &options, &|_| {})
+            .unwrap();
+    }
+
+    /// What a started game reads: every file of a few folders, with the listing.
+    fn served(session: &Session) -> Vec<(String, Option<Vec<u8>>)> {
+        let files = session.host.files.as_ref().unwrap();
+        let mut out = Vec::new();
+        for dir in ["", "BasicData", "MapData", "Extra"] {
+            for path in files.list(dir) {
+                let bytes = files.read(&path);
+                out.push((path, bytes));
+            }
+        }
+        out.push(("MapData/Missing.mps".to_owned(), None));
+        out
+    }
+
+    fn game_named(library: &mut DiskLibrary, slug: &str) -> GameDescriptor {
+        library
+            .scan()
+            .into_iter()
+            .find(|game| game.slug == slug)
+            .unwrap()
+    }
+
+    #[test]
+    fn a_patched_folder_game_starts_with_the_patch_and_without_it_when_it_is_off() {
+        let temp = library();
+        temp.write("Games/Fixture Game/Data/MapData/a.mps", b"base map");
+        temp.write("Games/Fixture Game/Data/Extra/keep.txt", b"keep");
+        let mut library = patched_library(&temp);
+        let game = game_named(&mut library, "fixture-game");
+        let original = served(&library.start(&game).unwrap());
+        assert!(
+            original
+                .iter()
+                .any(|(path, bytes)| path == "MapData/a.mps"
+                    && bytes.as_deref() == Some(b"base map"))
+        );
+
+        // A Windows patch: the same file with other casing, and a new one.
+        add_patch(
+            &library,
+            "fixture-game",
+            "Fix",
+            &[
+                ("Fix/Data/mapdata/A.MPS", b"patched map"),
+                ("Fix/Data/MapData/new.mps", b"new map"),
+                ("Fix/Game.exe", b"MZ"),
+            ],
+        );
+        let session = library.start(&game).unwrap();
+        let files = session.host.files.as_ref().unwrap();
+        assert_eq!(files.read("MapData/a.mps"), Some(b"patched map".to_vec()));
+        assert_eq!(files.read("MapData/new.mps"), Some(b"new map".to_vec()));
+        assert_eq!(files.read("Extra/keep.txt"), Some(b"keep".to_vec()));
+        let map_files: Vec<String> = files.list("MapData");
+        assert_eq!(map_files.len(), 2, "no duplicate: {map_files:?}");
+
+        // Off, reset and removed: the same as the game alone, file by file.
+        let store = library.patches.clone().unwrap();
+        store.set_enabled("fixture-game", "fix", false).unwrap();
+        assert_eq!(served(&library.start(&game).unwrap()), original);
+        store.set_enabled("fixture-game", "fix", true).unwrap();
+        assert_ne!(served(&library.start(&game).unwrap()), original);
+        store.reset("fixture-game").unwrap();
+        assert_eq!(served(&library.start(&game).unwrap()), original);
+        store.set_enabled("fixture-game", "fix", true).unwrap();
+        store.remove("fixture-game", "fix").unwrap();
+        assert_eq!(served(&library.start(&game).unwrap()), original);
+        // The game's own files were never touched.
+        assert_eq!(
+            std::fs::read(temp.0.join("Games/Fixture Game/Data/MapData/a.mps")).unwrap(),
+            b"base map"
+        );
+    }
+
+    #[test]
+    fn two_patches_of_a_game_start_in_the_players_order() {
+        let temp = library();
+        temp.write("Games/Fixture Game/Data/MapData/a.mps", b"base map");
+        let mut library = patched_library(&temp);
+        let game = game_named(&mut library, "fixture-game");
+        add_patch(
+            &library,
+            "fixture-game",
+            "Older",
+            &[("MapData/a.mps", b"older")],
+        );
+        add_patch(
+            &library,
+            "fixture-game",
+            "Newer",
+            &[("MapData/a.mps", b"newer")],
+        );
+        let read = |library: &mut DiskLibrary| {
+            let session = library.start(&game).unwrap();
+            session.host.files.as_ref().unwrap().read("MapData/a.mps")
+        };
+        assert_eq!(read(&mut library), Some(b"newer".to_vec()));
+        let store = library.patches.clone().unwrap();
+        store.move_patch("fixture-game", "newer", false).unwrap();
+        assert_eq!(read(&mut library), Some(b"older".to_vec()));
+    }
+
+    #[test]
+    fn a_zipped_game_starts_with_the_patch_and_without_it_when_it_is_off() {
+        let temp = library();
+        let mut library = patched_library(&temp);
+        let game = game_named(&mut library, "sample");
+        assert!(game.is_archive);
+        let original = served(&library.start(&game).unwrap());
+        add_patch(
+            &library,
+            "sample",
+            "Zip fix",
+            &[("Data/mapdata/A.mps", b"patched in zip game")],
+        );
+        let session = library.start(&game).unwrap();
+        let files = session.host.files.as_ref().unwrap();
+        // The zip's own spelling and the patch's both reach the patch, once.
+        assert_eq!(
+            files.read("MapData/a.mps"),
+            Some(b"patched in zip game".to_vec())
+        );
+        assert_eq!(files.list("MapData").len(), 1);
+        library
+            .patches
+            .as_ref()
+            .unwrap()
+            .set_enabled("sample", "zip-fix", false)
+            .unwrap();
+        assert_eq!(served(&library.start(&game).unwrap()), original);
+        assert!(temp.0.join("Games/Sample.zip").is_file());
+    }
+
+    #[test]
+    fn a_game_without_a_store_of_patches_starts_as_before() {
+        let temp = library();
+        temp.write("Patches/fixture-game/patches.txt", b"patch=on\tfix\tFix\n");
+        temp.write("Patches/fixture-game/fix/MapData/a.mps", b"ignored");
+        let mut plain = DiskLibrary {
+            patches: None,
+            ..patched_library(&temp)
+        };
+        assert!(plain.patches().is_none());
+        let game = game_named(&mut plain, "fixture-game");
+        let session = plain.start(&game).unwrap();
+        assert_eq!(
+            session.host.files.as_ref().unwrap().read("MapData/a.mps"),
+            None
+        );
+    }
+
+    #[test]
+    fn removing_a_game_removes_its_patches_and_only_its_own() {
+        let temp = library();
+        let mut library = patched_library(&temp);
+        let (folder, zipped) = (
+            game_named(&mut library, "fixture-game"),
+            game_named(&mut library, "sample"),
+        );
+        let files: &[(&str, &[u8])] = &[("MapData/a.mps", b"p")];
+        add_patch(&library, "fixture-game", "One", files);
+        add_patch(&library, "sample", "Two", files);
+        assert!(temp.0.join("Patches/fixture-game/one").is_dir());
+        library.remove(&folder).unwrap();
+        assert!(!temp.0.join("Patches/fixture-game").exists());
+        assert!(temp.0.join("Patches/sample/two").is_dir(), "another game's");
+        library.remove(&zipped).unwrap();
+        assert!(!temp.0.join("Patches/sample").exists());
+        // Its saves stay, as before.
+        let again = library.remove(&folder);
+        assert!(again.is_err(), "already gone");
+    }
+
+    #[test]
+    fn a_library_with_a_store_offers_it_and_the_default_does_not() {
+        let temp = library();
+        assert_eq!(
+            patched_library(&temp).patches().map(PatchStore::root),
+            Some(temp.0.join("Patches").as_path())
+        );
+        struct Bare;
+        impl GameLibrary for Bare {
+            fn scan(&mut self) -> Vec<GameDescriptor> {
+                Vec::new()
+            }
+            fn start(&mut self, _: &GameDescriptor) -> Result<Session, String> {
+                Err(String::new())
+            }
+        }
+        assert!(Bare.patches().is_none());
     }
 }

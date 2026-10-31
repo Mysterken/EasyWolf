@@ -1527,4 +1527,55 @@ mod tests {
             &store.with_patches("game", plain.clone())
         ));
     }
+
+    #[test]
+    fn patches_lie_over_a_game_packed_in_a_wolf_archive_and_nothing_is_extracted() {
+        use wolf_parsers::archive_fixture::stored_v3_archive;
+        let temp = TempDir::new();
+        let data = temp.0.join("Game/Data");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(
+            data.join("Data.wolf"),
+            stored_v3_archive(&[
+                ("MapData/Town.mps", b"packed town"),
+                ("MapData/Cave.mps", b"packed cave"),
+            ]),
+        )
+        .unwrap();
+        let before = files_below(&temp.0);
+        let packed = crate::open_dir_files(&data);
+        assert_eq!(
+            packed.read("MapData/Town.mps"),
+            Some(b"packed town".to_vec())
+        );
+        let original = snapshot(packed.as_ref());
+
+        let store = temp.store();
+        import(&store, &[("Data/mapdata/town.mps", b"patched town")], "Fix").unwrap();
+        let files = store.with_patches("game", crate::open_dir_files(&data));
+        assert_eq!(
+            files.read("MapData/Town.mps"),
+            Some(b"patched town".to_vec())
+        );
+        assert_eq!(
+            files.read("MapData/Cave.mps"),
+            Some(b"packed cave".to_vec())
+        );
+        assert_eq!(
+            files.list("MapData"),
+            ["MapData/Cave.mps", "MapData/town.mps"],
+            "no duplicate beside the packed file"
+        );
+        // Nothing of the archive was written out beside it.
+        assert_eq!(
+            files_below(&data),
+            ["Data.wolf"],
+            "the game's folder is as it was"
+        );
+        assert!(files_below(&temp.0).len() > before.len());
+
+        store.reset("game").unwrap();
+        let files = store.with_patches("game", crate::open_dir_files(&data));
+        assert_eq!(snapshot(files.as_ref()), original);
+    }
 }
