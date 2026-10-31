@@ -110,8 +110,10 @@ impl HalfPoint {
 
 /// Where a map event's page places it on tile `(x, y)`: half a tile up
 /// and / or left with "Half-Tile Up" (`0x40`) / "Half-Tile Left" (`0x80`),
-/// `2·x − 1`. Game.exe applies them once, from the
-/// page shown when the map loads.
+/// `2·x − 1`. An event takes them from the page it shows: the one shown
+/// when the map loads, and each page that shows later
+/// ([`crate::actor::EventActor::show_page`]). Game.exe's exact rule for the
+/// pages shown after the load is not confirmed; this follows the v200 captures.
 pub fn placed(x: i32, y: i32, page: Option<&WolfEventPage>) -> HalfPoint {
     let shift = |option: u8| i32::from(page.is_some_and(|page| page.has_option(option)));
     let at = HalfPoint::of_tile(x, y);

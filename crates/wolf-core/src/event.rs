@@ -5806,6 +5806,98 @@ mod tests {
         );
     }
 
+    /// Event 16 at tile (8, 12) with two pages: page 0 while variable
+    /// `2_000_001` is 1, page 1 while it is 2 (`later_flags` added to its
+    /// options). With the variable at 0 the event shows no page.
+    fn crow(later_flags: u8) -> WolfMapEvent {
+        let mut crow = visible(test_event(16, 8, 12, 0, Vec::new()));
+        crow.pages.push(crow.pages[0].clone());
+        require(&mut crow, 0, 2_000_001, 1);
+        require(&mut crow, 1, 2_000_001, 2);
+        crow.pages[1].flags |= later_flags;
+        crow
+    }
+
+    fn set_trigger_variable(runner: &mut EventRunner, value: i32) {
+        runner
+            .world
+            .variables
+            .set_int(trigger_scope(1), 2_000_001, value);
+    }
+
+    #[test]
+    fn a_page_shown_after_the_load_shifts_the_event_half_a_tile() {
+        // Measured on v200: map 004's crow (event 16) has no page at load and
+        // shows its Half-Tile Up page after the autorun; it was drawn half a
+        // tile low until the map reloaded.
+        let events = [crow(page_options::HALF_TILE_UP)];
+        let mut runner = runner_with(&[]);
+        runner.map_id = 1;
+        runner.reset_actors(&events);
+        assert_eq!(runner.actors[0].page, None);
+        let hidden = runner.actors[0].render_position(32.0);
+
+        set_trigger_variable(&mut runner, 2);
+        runner.update_map(&events);
+        assert_eq!(runner.actors[0].page, Some(1));
+        let (x, y) = runner.actors[0].render_position(32.0);
+        assert!((x - hidden.0).abs() < 1e-3, "{x} vs {}", hidden.0);
+        assert!((y - (hidden.1 - 16.0)).abs() < 1e-3, "{y} vs {}", hidden.1);
+
+        // It stands where a load that showed the page at once puts it.
+        let mut loaded = runner_with(&[]);
+        loaded.map_id = 1;
+        set_trigger_variable(&mut loaded, 2);
+        loaded.reset_actors(&events);
+        assert_eq!(runner.actors[0].position(), loaded.actors[0].position());
+        assert_eq!(runner.actors[0].position(), HalfPoint { x: 16, y: 23 });
+    }
+
+    #[test]
+    fn a_page_shown_after_the_load_with_the_same_options_changes_nothing() {
+        for flags in [0, page_options::HALF_TILE_UP] {
+            let mut event = crow(0);
+            event.pages[0].flags |= flags;
+            event.pages[1].flags |= flags;
+            let events = [event];
+            let mut runner = runner_with(&[]);
+            runner.map_id = 1;
+            set_trigger_variable(&mut runner, 1);
+            runner.reset_actors(&events);
+            let before = (
+                runner.actors[0].position(),
+                runner.actors[0].render_position(32.0),
+            );
+            set_trigger_variable(&mut runner, 2);
+            runner.update_map(&events);
+            assert_eq!(runner.actors[0].page, Some(1));
+            assert_eq!(
+                (
+                    runner.actors[0].position(),
+                    runner.actors[0].render_position(32.0)
+                ),
+                before,
+                "flags {flags:#x}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_page_shown_later_leaves_an_event_moved_by_command_130_where_it_was_moved() {
+        let events = [crow(page_options::HALF_TILE_UP)];
+        let mut runner = runner_with(&[]);
+        runner.map_id = 1;
+        runner.reset_actors(&events);
+        runner.actors[0].move_to(HalfPoint { x: 21, y: 30 });
+        assert_eq!(runner.actors[0].position(), HalfPoint { x: 21, y: 30 });
+        let drawn = runner.actors[0].render_position(32.0);
+        set_trigger_variable(&mut runner, 2);
+        runner.update_map(&events);
+        assert_eq!(runner.actors[0].page, Some(1));
+        assert_eq!(runner.actors[0].position(), HalfPoint { x: 21, y: 30 });
+        assert_eq!(runner.actors[0].render_position(32.0), drawn);
+    }
+
     #[test]
     fn a_whole_tile_transfer_of_a_map_event_is_doubled() {
         let (runner, _) = run_event_transfer(command(130, &[10, 7, 10, 0, 0]));
