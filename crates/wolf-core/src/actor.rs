@@ -385,8 +385,13 @@ pub struct EventActor {
     /// The route of a command 201, run before the page's.
     forced: Option<ForcedRoute>,
     /// Half-tile units the event stands up and left of its tile, from the
-    /// page shown when the map loaded ([`crate::contact::placed`]).
+    /// page it shows ([`crate::contact::placed`]); refreshed whenever a page
+    /// is shown ([`Self::show_page`]).
     shift: (i32, i32),
+    /// Command 130 put the body at a position of its own
+    /// ([`Self::move_to`]): a later page's shift then leaves
+    /// [`Self::position`] where it was moved to.
+    moved: bool,
     /// The last step a route command tried, for the event's touch check.
     attempt: Option<StepAttempt>,
     /// The direction of the last step that started, which a
@@ -469,6 +474,7 @@ impl EventActor {
             finished: false,
             forced: None,
             shift: (0, 0),
+            moved: false,
             attempt: None,
             last_direction: None,
             plan: None,
@@ -609,8 +615,13 @@ impl EventActor {
     /// Switches to page `index` (`page` being that page): a new page brings
     /// its facing, options, speeds, opacity, pattern and sprite, resets the
     /// step units, and restarts its route. A new facing
-    /// forgets the facing saved at the event's start. The
-    /// position is kept. The same page again changes nothing.
+    /// forgets the facing saved at the event's start. A shown page also
+    /// brings its half-tile shift ([`Self::place`]): an event that had no page
+    /// when the map loaded stands half a tile up / left once its page shows,
+    /// as if the page had been there at the load. The body is not moved, so
+    /// [`Self::position`] follows the shift, except for an event command 130
+    /// moved, which keeps the position it was moved to. The same page again
+    /// changes nothing.
     pub fn show_page(&mut self, index: Option<usize>, page: Option<&WolfEventPage>) {
         if index == self.page {
             return;
@@ -622,6 +633,7 @@ impl EventActor {
         self.finished = false;
         self.plan = None;
         if let Some(page) = page {
+            self.refresh_shift(page);
             let facing = Direction::from_numpad(page.direction).unwrap_or(Direction::Down);
             if facing != self.body.facing {
                 self.body.facing = facing;
@@ -650,11 +662,50 @@ impl EventActor {
             .unwrap_or_else(|| page.graphic_name.as_str())
     }
 
-    /// Places the event half a tile up / left as `page` asks (Game.exe does
-    /// it once, when the map loads).
+    /// Places the event half a tile up / left as `page` asks. The map load
+    /// does it for the page shown then; [`Self::show_page`] does it again
+    /// for a page shown later. Game.exe's exact rule for the later pages is
+    /// not confirmed: this follows what the v200 captures show (a page with
+    /// "Half-Tile Up" shown after the load is drawn half a tile up).
     pub fn place(&mut self, page: Option<&WolfEventPage>) {
         let at = contact::placed(0, 0, page);
         self.shift = (-at.x, -at.y);
+    }
+
+    /// Takes the shift of `page`, a page shown after the load. An event
+    /// command 130 moved keeps its position: its body moves with the shift
+    /// change. Which of the two Game.exe does for a moved event is not
+    /// confirmed.
+    fn refresh_shift(&mut self, page: &WolfEventPage) {
+        let before = self.shift;
+        self.place(Some(page));
+        if self.moved {
+            let (dx, dy) = (self.shift.0 - before.0, self.shift.1 - before.1);
+            self.translate_body(dx, dy);
+        }
+    }
+
+    /// Moves the body, and the step it is on, by `(dx, dy)` half-tile units.
+    fn translate_body(&mut self, dx: i32, dy: i32) {
+        let body = &mut self.body;
+        let split = |at: HalfPoint| {
+            (
+                (
+                    at.x.div_euclid(contact::UNITS_PER_TILE),
+                    at.y.div_euclid(contact::UNITS_PER_TILE),
+                ),
+                (
+                    at.x.rem_euclid(contact::UNITS_PER_TILE),
+                    at.y.rem_euclid(contact::UNITS_PER_TILE),
+                ),
+            )
+        };
+        let moved = |at: HalfPoint| HalfPoint {
+            x: at.x.saturating_add(dx),
+            y: at.y.saturating_add(dy),
+        };
+        ((body.tile_x, body.tile_y), body.half) = split(moved(body.position()));
+        ((body.target_x, body.target_y), body.target_half) = split(moved(body.target_position()));
     }
 
     /// Puts the event back where a Game.exe save had it: at rest at
@@ -680,7 +731,8 @@ impl EventActor {
 
     /// Puts the event's body at rest at `at`, in half tiles, as command 130
     /// does; the page's half-tile shift stays, so [`Self::position`] reads
-    /// `at` less that shift. The facing and the walk animation are left as
+    /// `at` less that shift, and a page shown later keeps that position
+    /// ([`Self::show_page`]). The facing and the walk animation are left as
     /// they were (unlike [`Player::warp_to`], which restarts the cycle).
     pub fn move_to(&mut self, at: HalfPoint) {
         let body = &mut self.body;
@@ -698,6 +750,7 @@ impl EventActor {
         body.target_half = half;
         body.is_moving = false;
         body.step_progress = 0;
+        self.moved = true;
     }
 
     /// The index of the page route command to run next.
