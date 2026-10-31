@@ -651,6 +651,170 @@ class AlignAndSignTest(unittest.TestCase):
             pkg.signing_key({"CARGO_APK_RELEASE_KEYSTORE": "/nonexistent/x.keystore"}, release=True)
 
 
+class FullFlavourTest(unittest.TestCase):
+    """`--full`: the engine app with All files access, beside the default build."""
+
+    MANAGE = "android.permission.MANAGE_EXTERNAL_STORAGE"
+    VIBRATE = "android.permission.VIBRATE"
+    BASE = ["lib/arm64-v8a/libmain.so", "classes.dex", "assets/soundfont.sf2"]
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self.dir.name)
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def manifest_apk(self, manifest):
+        path = self.root / "app.apk"
+        with zipfile.ZipFile(path, "w") as zf:
+            zf.writestr("AndroidManifest.xml", manifest)
+            for name in self.BASE:
+                zf.writestr(name, b"x")
+        return path
+
+    def smoke(self, manifest, full):
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+            try:
+                pkg.smoke_check(self.manifest_apk(manifest), set(), [], blank=True, full=full)
+            except SystemExit:
+                return err.getvalue()
+        return None
+
+    def test_the_identity_has_its_own_id_and_name_so_it_installs_beside_the_default_build(self):
+        full, default = pkg.full_identity(), pkg.blank_identity()
+        self.assertEqual(full.package, "com.easywolf.engine.full")
+        self.assertEqual(full.label, "EASYWolf Full")
+        self.assertNotEqual(full.package, default.package)
+        self.assertNotEqual(full.label, default.label)
+        self.assertEqual(pkg.FULL_APK, "easywolf-full.apk")
+        self.assertNotEqual(pkg.FULL_APK, pkg.BLANK_APK)
+        # The engine app otherwise: its orientation and its icon.
+        self.assertEqual(full.orientation, default.orientation)
+        self.assertIsNone(full.icon_files)
+
+    def test_the_default_identity_has_vibrate_and_no_feature_and_the_full_one_adds_the_two(self):
+        default, full = pkg.blank_identity(), pkg.full_identity()
+        self.assertEqual(list(default.permissions), [self.VIBRATE])
+        self.assertEqual(default.features, ())
+        self.assertEqual(list(full.permissions), [self.VIBRATE, self.MANAGE])
+        self.assertEqual(full.features, ("all-files",))
+
+    def test_the_build_asks_for_the_feature_only_for_the_full_app(self):
+        self.assertEqual(pkg.build_command(True), ["cargo", "apk", "build", "--release", "-p", "wolf-android"])
+        self.assertNotIn("--features", pkg.build_command(False))
+        full = pkg.build_command(True, pkg.full_identity().features)
+        self.assertEqual(full[-2:], ["--features", "all-files"])
+        self.assertEqual(full[:-2], pkg.build_command(True))
+
+    def test_the_permission_entry_goes_after_the_last_one_and_nothing_else_changes(self):
+        committed = pkg.CARGO_TOML.read_bytes().decode("utf-8")
+        for newline in ("\n", "\r\n"):
+            text = committed.replace("\r\n", "\n").replace("\n", newline)
+            changed = pkg.add_permission(text, self.MANAGE)
+            self.assertEqual(re.findall(r'name = "(android\.permission\.[A-Z_]+)"', changed),
+                             [self.VIBRATE, self.MANAGE])
+            added = (f"{newline}[[package.metadata.android.uses_permission]]{newline}"
+                     f'name = "{self.MANAGE}"{newline}')
+            self.assertEqual(changed.replace(added, "", 1), text)
+            # Line endings stay the file's own: the entry's three lines end like the rest.
+            self.assertEqual(changed.count("\r\n"), text.count("\r\n") + (3 if newline == "\r\n" else 0))
+            with self.assertRaises(ValueError):
+                pkg.add_permission(changed, self.MANAGE)
+        with self.assertRaises(ValueError):
+            pkg.add_permission('[package]\nname = "x"\n', self.MANAGE)
+
+    def test_the_manifest_gets_the_permission_the_id_and_the_name_and_all_is_put_back(self):
+        crate = self.root / "crate"
+        (crate / "res" / "values").mkdir(parents=True)
+        (crate / "Cargo.toml").write_bytes(pkg.CARGO_TOML.read_bytes())
+        (crate / "res" / "values" / "strings.xml").write_bytes(pkg.STRINGS_XML.read_bytes())
+        before = {p: p.read_bytes() for p in crate.rglob("*") if p.is_file()}
+        with mock.patch.multiple(pkg, CARGO_TOML=crate / "Cargo.toml",
+                                 STRINGS_XML=crate / "res" / "values" / "strings.xml",
+                                 RES_DIR=crate / "res"):
+            with pkg.BuildFiles(crate / "assets", crate) as build:
+                pkg.write_identity(build, pkg.full_identity())
+                text = (crate / "Cargo.toml").read_text(encoding="utf-8")
+                self.assertIn('package = "com.easywolf.engine.full"', text)
+                self.assertEqual(re.findall(r'name = "(android\.permission\.[A-Z_]+)"', text),
+                                 [self.VIBRATE, self.MANAGE])
+                self.assertIn('orientation = "fullSensor"', text)
+                self.assertIn("EASYWolf Full", (crate / "res" / "values" / "strings.xml").read_text(encoding="utf-8"))
+            self.assertEqual({p: p.read_bytes() for p in crate.rglob("*") if p.is_file()}, before)
+            # The default app writes none of it.
+            with pkg.BuildFiles(crate / "assets", crate) as build:
+                pkg.write_identity(build, pkg.blank_identity())
+                self.assertEqual(build.originals, {})
+                self.assertNotIn(self.MANAGE, (crate / "Cargo.toml").read_text(encoding="utf-8"))
+
+    def test_the_committed_manifest_is_the_default_builds(self):
+        text = pkg.CARGO_TOML.read_text(encoding="utf-8")
+        self.assertNotIn(f'name = "{self.MANAGE}"', text)
+        self.assertNotIn(pkg.FULL_PACKAGE, text)
+        self.assertIn(f'package = "{pkg.BLANK_PACKAGE}"', text)
+
+    def test_the_flags(self):
+        self.assertTrue(pkg.parse_args(["--blank", "--full"]).full)
+        self.assertTrue(pkg.parse_args(["--full"]).full)
+        self.assertFalse(pkg.parse_args(["--blank"]).full)
+        self.assertIsNone(pkg.parse_args(["--full"]).target)
+
+    def test_a_game_is_never_full(self):
+        data = self.root / "Data"
+        data.mkdir()
+        for argv in (["--full", "--data", str(data)], ["--blank", "--full", "--data", str(data)],
+                     ["--full", "--target", "v3"], ["--blank", "--full", "--target", "sample"],
+                     ["--data", str(data), "--full"]):
+            with self.subTest(argv=argv):
+                with mock.patch.object(pkg, "setup_android_env") as env, \
+                     mock.patch.object(pkg, "build_apk") as build, \
+                     contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as stop:
+                    pkg.package_apk(pkg.parse_args(argv))
+                self.assertEqual(stop.exception.code, 1)
+                self.assertIn("never full", err.getvalue())
+                self.assertIn("--full", err.getvalue())
+                env.assert_not_called()
+                build.assert_not_called()
+
+    def test_a_game_without_full_still_resolves_its_target(self):
+        self.assertEqual(pkg.parse_args(["--target", "v3"]).target, "v3")
+        with mock.patch.object(pkg, "TARGETS_DIR", self.root):
+            (self.root / "wolf_game_v3691_en" / "Data").mkdir(parents=True)
+            name, _, data = pkg.resolve_game(pkg.parse_args([]))
+        self.assertEqual(name, "sample")
+        self.assertEqual(data, self.root / "wolf_game_v3691_en" / "Data")
+
+    def test_the_manifest_check_expects_the_permission_list_of_the_mode_both_ways(self):
+        both = pkg.parse_badging(BADGING + f"uses-permission: name='{self.MANAGE}'\n")
+        only_vibrate = pkg.parse_badging(BADGING)
+        default = pkg.Identity("Bob's Game", "x", "com.easywolf.game.made_up_abc123", "x", "x")
+        full = pkg.Identity("Bob's Game", "x", "com.easywolf.game.made_up_abc123", "x", "x",
+                            permissions=pkg.full_identity().permissions)
+
+        def has_permission_problem(badging, identity):
+            return any("permissions" in problem for problem in pkg.check_identity(badging, identity))
+
+        self.assertFalse(has_permission_problem(only_vibrate, default))
+        self.assertFalse(has_permission_problem(both, full))
+        self.assertTrue(has_permission_problem(both, default), "a default build with the extra permission")
+        self.assertTrue(has_permission_problem(only_vibrate, full), "a full build without it")
+        other = pkg.parse_badging(BADGING + "uses-permission: name='android.permission.INTERNET'\n")
+        self.assertTrue(has_permission_problem(other, default))
+        self.assertTrue(has_permission_problem(other, full))
+
+    def test_the_compiled_manifest_is_checked_without_aapt_in_either_encoding(self):
+        name = self.MANAGE
+        for manifest in (b"binary " + name.encode("utf-8") + b" xml", name.encode("utf-16-le")):
+            self.assertTrue(pkg.declares_permission(manifest, name))
+            self.assertIn("default build declares", self.smoke(manifest, full=False))
+            self.assertIsNone(self.smoke(manifest, full=True))
+        plain = b"binary " + self.VIBRATE.encode("utf-8")
+        self.assertFalse(pkg.declares_permission(plain, name))
+        self.assertIsNone(self.smoke(plain, full=False))
+        self.assertIn("full build does not declare", self.smoke(plain, full=True))
+
+
 class JavaDexTest(unittest.TestCase):
     """The Java activity: how it is compiled into classes.dex, and what is checked of the result."""
 
