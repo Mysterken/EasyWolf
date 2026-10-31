@@ -5,6 +5,10 @@
 //! game, the progress of the import and the confirmation of removing one; what the player chose
 //! there comes out as [`LauncherEvent`]s.
 //!
+//! The Settings button of the header opens a second screen of the same style: a Back button, and
+//! rows of a label and a value ([`SettingsRow`]). The rows are data the app hands over, each with
+//! the choices a tap on it offers in a dialog, so a new setting is a new row.
+//!
 //! Text is the 8x8 bitmap font of `wolf_render::font`, which covers Latin and
 //! Japanese, so a game's own title shows as it is written.
 
@@ -23,6 +27,10 @@ use crate::hud::Canvas;
 pub const HEADING: &str = "EasyWolf Game Library";
 /// The header button that starts adding a game.
 pub const ADD_LABEL: &str = "Add game";
+/// The header button that opens the settings.
+pub const SETTINGS_LABEL: &str = "Settings";
+/// The settings screen's button back to the library.
+pub const BACK_LABEL: &str = "Back";
 /// Shown when the library holds no game.
 pub const EMPTY_MESSAGE: &str =
     "No games yet. Tap Add game and pick a game's own folder, or a .zip or Data.wolf file.";
@@ -108,22 +116,63 @@ impl LauncherLayout {
         }
     }
 
-    /// The scale of the heading: the title's, or smaller where the heading would run into the Add
-    /// game button (a portrait screen is narrow).
-    pub fn heading_scale(&self) -> i32 {
-        let room = self.add_button().0 - 2.0 * self.margin;
+    /// The scale of `text` at most the title's: the largest that fits in `room` pixels (1 where
+    /// none does).
+    fn fit_scale(&self, text: &str, room: f64) -> i32 {
         #[allow(clippy::cast_precision_loss)]
-        let chars = HEADING.chars().count() as f64;
+        let chars = text.chars().count() as f64;
         (1..=self.title_scale)
             .rev()
             .find(|&scale| f64::from(8 * scale) * chars <= room)
             .unwrap_or(1)
     }
 
+    /// The scale of the heading: the title's, or smaller where the heading would run into the
+    /// Settings button (a portrait screen is narrow).
+    pub fn heading_scale(&self) -> i32 {
+        self.fit_scale(HEADING, self.settings_button().0 - 2.0 * self.margin)
+    }
+
+    /// The scale of the settings screen's heading, beside the Back button.
+    pub fn settings_heading_scale(&self) -> i32 {
+        self.fit_scale(
+            SETTINGS_LABEL,
+            self.width - self.back_button().2 - 2.0 * self.margin,
+        )
+    }
+
+    /// A header button labelled `label`, as wide as its text and the margins.
+    fn button_width(&self, label: &str) -> f64 {
+        let text = f64::from(8 * self.title_scale) * label.chars().count() as f64;
+        text + 2.0 * self.margin
+    }
+
+    /// The Settings button, left of the Add game button.
+    pub fn settings_button(&self) -> Bounds {
+        let add = self.add_button();
+        let right = add.0 - self.gap;
+        (
+            right - self.button_width(SETTINGS_LABEL),
+            add.1,
+            right,
+            add.3,
+        )
+    }
+
+    /// The Back button of the settings screen, at the left of its header.
+    pub fn back_button(&self) -> Bounds {
+        let add = self.add_button();
+        (
+            self.margin,
+            add.1,
+            self.margin + self.button_width(BACK_LABEL),
+            add.3,
+        )
+    }
+
     /// The Add game button, at the right of the header.
     pub fn add_button(&self) -> Bounds {
-        let text = f64::from(8 * self.title_scale) * ADD_LABEL.chars().count() as f64;
-        let width = text + 2.0 * self.margin;
+        let width = self.button_width(ADD_LABEL);
         let height = self.header_height * 0.6;
         let top = (self.header_height - height) / 2.0;
         (
@@ -204,6 +253,36 @@ pub enum LauncherEvent {
     CancelImport,
     /// Remove game `n` of the list (confirmed).
     Remove(usize),
+    /// The Settings button was tapped: show the settings screen with its rows
+    /// ([`LauncherScene::show_settings`]).
+    OpenSettings,
+    /// Open the picker on a SoundFont file.
+    ChooseSoundFont,
+    /// Go back to the SoundFont the app carries.
+    UseBuiltinSoundFont,
+}
+
+/// The screen shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Screen {
+    Library,
+    Settings,
+}
+
+/// One answer a setting's dialog offers, and what it asks of the app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RowChoice {
+    pub label: &'static str,
+    pub event: LauncherEvent,
+}
+
+/// A row of the settings screen: the setting's name, its value now and the choices a tap on it
+/// offers. A row with no choice shows a value that cannot be changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettingsRow {
+    pub label: &'static str,
+    pub value: String,
+    pub choices: Vec<RowChoice>,
 }
 
 /// The import the screen shows.
@@ -221,6 +300,8 @@ enum Overlay {
     AddMenu,
     /// Game `n` is to be removed, if the player confirms.
     ConfirmRemove(usize),
+    /// The choices of settings row `n`.
+    RowMenu(usize),
     Importing(ImportView),
 }
 
@@ -233,6 +314,8 @@ enum Choice {
     Remove,
     Keep,
     CancelImport,
+    /// Choice `n` of the open settings row.
+    Row(usize),
 }
 
 /// What is under a point.
@@ -240,6 +323,9 @@ enum Choice {
 enum Hit {
     Card(usize),
     Add,
+    Settings,
+    Back,
+    Row(usize),
     Choice(Choice),
     /// A dialog is up and the point is on it, but on no button.
     Dialog,
@@ -267,6 +353,10 @@ pub struct LauncherScene {
     icons: Vec<Option<Texture>>,
     layout: LauncherLayout,
     scroll: f64,
+    screen: Screen,
+    rows: Vec<SettingsRow>,
+    /// Where the list was scrolled to while the settings screen shows.
+    library_scroll: f64,
     finger: Option<Finger>,
     /// A line shown at the bottom: why the last game did not start, or that one was added.
     message: Option<String>,
@@ -293,6 +383,9 @@ impl LauncherScene {
             icons,
             layout: LauncherLayout::new(width, height),
             scroll: 0.0,
+            screen: Screen::Library,
+            rows: Vec::new(),
+            library_scroll: 0.0,
             finger: None,
             message: None,
             notice: false,
@@ -314,9 +407,11 @@ impl LauncherScene {
             .collect();
         self.games = games;
         self.finger = None;
-        self.scroll = self
-            .scroll
-            .clamp(0.0, self.layout.max_scroll(self.games.len()));
+        let limit = self.layout.max_scroll(self.games.len());
+        match self.screen {
+            Screen::Library => self.scroll = self.scroll.clamp(0.0, limit),
+            Screen::Settings => self.library_scroll = self.library_scroll.clamp(0.0, limit),
+        }
         if let Overlay::ConfirmRemove(index) = self.overlay
             && index >= self.games.len()
         {
@@ -327,6 +422,61 @@ impl LauncherScene {
 
     pub fn games(&self) -> &[GameDescriptor] {
         &self.games
+    }
+
+    /// How many things the list shows: the games, or the settings rows.
+    fn item_count(&self) -> usize {
+        match self.screen {
+            Screen::Library => self.games.len(),
+            Screen::Settings => self.rows.len(),
+        }
+    }
+
+    /// Shows the settings screen with `rows`, in place of the library. The list starts at the top;
+    /// the library's scroll comes back with it.
+    pub fn show_settings(&mut self, rows: Vec<SettingsRow>) {
+        if self.screen == Screen::Library {
+            self.library_scroll = self.scroll;
+            self.scroll = 0.0;
+        }
+        self.screen = Screen::Settings;
+        self.finger = None;
+        self.set_settings_rows(rows);
+    }
+
+    /// Replaces the rows, as a setting changed. A dialog of a row that is gone closes.
+    pub fn set_settings_rows(&mut self, rows: Vec<SettingsRow>) {
+        self.rows = rows;
+        if self.screen == Screen::Settings {
+            self.scroll = self
+                .scroll
+                .clamp(0.0, self.layout.max_scroll(self.rows.len()));
+        }
+        if let Overlay::RowMenu(index) = self.overlay
+            && index >= self.rows.len()
+        {
+            self.overlay = Overlay::None;
+        }
+        self.dirty = true;
+    }
+
+    pub fn settings_rows(&self) -> &[SettingsRow] {
+        &self.rows
+    }
+
+    /// Whether the settings screen shows instead of the library.
+    pub fn is_settings_open(&self) -> bool {
+        self.screen == Screen::Settings
+    }
+
+    /// Back to the library, scrolled where it was.
+    fn leave_settings(&mut self) {
+        self.screen = Screen::Library;
+        self.finger = None;
+        self.scroll = self
+            .library_scroll
+            .clamp(0.0, self.layout.max_scroll(self.games.len()));
+        self.dirty = true;
     }
 
     pub fn layout(&self) -> &LauncherLayout {
@@ -399,13 +549,17 @@ impl LauncherScene {
         !matches!(self.overlay, Overlay::None)
     }
 
-    /// The Back key: closes the dialog that is up, or asks to cancel the import. False when the
-    /// screen shows only the list, so that Back leaves the app.
+    /// The Back key: closes the dialog that is up, or asks to cancel the import, or leaves the
+    /// settings screen. False when the screen shows only the library's list, so that Back leaves
+    /// the app.
     pub fn back(&mut self) -> bool {
         match self.overlay {
+            Overlay::None if self.screen == Screen::Settings => self.leave_settings(),
             Overlay::None => return false,
             Overlay::Importing(_) => self.events.push_back(LauncherEvent::CancelImport),
-            Overlay::AddMenu | Overlay::ConfirmRemove(_) => self.overlay = Overlay::None,
+            Overlay::AddMenu | Overlay::ConfirmRemove(_) | Overlay::RowMenu(_) => {
+                self.overlay = Overlay::None;
+            }
         }
         self.dirty = true;
         true
@@ -414,11 +568,12 @@ impl LauncherScene {
     /// Time passes: a finger that rests on a card long enough asks to remove that game.
     pub fn advance(&mut self, elapsed: Duration) {
         let dialog = self.has_dialog();
+        let library = self.screen == Screen::Library;
         let Some(finger) = self.finger.as_mut().filter(|finger| !finger.dragging) else {
             return;
         };
         finger.held += elapsed;
-        if finger.held < LONG_PRESS || dialog {
+        if finger.held < LONG_PRESS || dialog || !library {
             return;
         }
         let at = (finger.start, finger.start_scroll);
@@ -444,6 +599,9 @@ impl LauncherScene {
         self.finger = None;
         self.scroll = self
             .scroll
+            .clamp(0.0, self.layout.max_scroll(self.item_count()));
+        self.library_scroll = self
+            .library_scroll
             .clamp(0.0, self.layout.max_scroll(self.games.len()));
         self.dirty = true;
     }
@@ -472,11 +630,12 @@ impl LauncherScene {
             }
             TouchPhase::Moved => {
                 let dialog = self.has_dialog();
+                let count = self.item_count();
                 let finger = self.finger.as_mut().filter(|finger| finger.id == id)?;
                 let dy = y - finger.start.1;
                 finger.dragging |= (x - finger.start.0).hypot(dy) > self.layout.slop;
                 if finger.dragging && !dialog {
-                    let limit = self.layout.max_scroll(self.games.len());
+                    let limit = self.layout.max_scroll(count);
                     self.scroll = (finger.start_scroll - dy).clamp(0.0, limit);
                     self.dirty = true;
                 }
@@ -512,12 +671,27 @@ impl LauncherScene {
                 .or_else(|| inside(dialog.bounds).then_some(Hit::Dialog))
                 .unwrap_or(Hit::Outside);
         }
-        if inside(self.layout.add_button()) {
-            return Hit::Add;
+        match self.screen {
+            Screen::Library => {
+                if inside(self.layout.add_button()) {
+                    return Hit::Add;
+                }
+                if inside(self.layout.settings_button()) {
+                    return Hit::Settings;
+                }
+                self.layout
+                    .card_at(x, y, scroll, self.games.len())
+                    .map_or(Hit::Nothing, Hit::Card)
+            }
+            Screen::Settings => {
+                if inside(self.layout.back_button()) {
+                    return Hit::Back;
+                }
+                self.layout
+                    .card_at(x, y, scroll, self.rows.len())
+                    .map_or(Hit::Nothing, Hit::Row)
+            }
         }
-        self.layout
-            .card_at(x, y, scroll, self.games.len())
-            .map_or(Hit::Nothing, Hit::Card)
     }
 
     /// A tap at `at`: opens or answers a dialog, or picks the card there (returned).
@@ -526,6 +700,17 @@ impl LauncherScene {
         match hit {
             Hit::Card(index) => return Some(index),
             Hit::Add => self.overlay = Overlay::AddMenu,
+            Hit::Settings => self.events.push_back(LauncherEvent::OpenSettings),
+            Hit::Back => self.leave_settings(),
+            Hit::Row(index) => {
+                if self
+                    .rows
+                    .get(index)
+                    .is_some_and(|row| !row.choices.is_empty())
+                {
+                    self.overlay = Overlay::RowMenu(index);
+                }
+            }
             Hit::Choice(choice) => self.answer(choice),
             // Outside a question, the question is dropped; an import goes on.
             Hit::Outside if !self.is_importing() => self.overlay = Overlay::None,
@@ -540,6 +725,10 @@ impl LauncherScene {
             Overlay::ConfirmRemove(index) => Some(index),
             _ => None,
         };
+        let row_choice = |scene: &Self, at: usize| match scene.overlay {
+            Overlay::RowMenu(row) => scene.rows.get(row)?.choices.get(at).map(|c| c.event),
+            _ => None,
+        };
         match choice {
             Choice::PickFolder => self.events.push_back(LauncherEvent::PickFolder),
             Choice::PickFile => self.events.push_back(LauncherEvent::PickFile),
@@ -549,6 +738,11 @@ impl LauncherScene {
                 }
             }
             Choice::CancelImport => self.events.push_back(LauncherEvent::CancelImport),
+            Choice::Row(at) => {
+                if let Some(event) = row_choice(self, at) {
+                    self.events.push_back(event);
+                }
+            }
             Choice::CloseMenu | Choice::Keep => {}
         }
         // The import's dialog stays until the app takes it down; the others close.
@@ -581,6 +775,17 @@ impl LauncherScene {
                     None,
                     vec![("Remove", Choice::Remove), ("Cancel", Choice::Keep)],
                 ),
+                Overlay::RowMenu(index) => {
+                    let row = self.rows.get(*index)?;
+                    let mut buttons: Vec<(&'static str, Choice)> = row
+                        .choices
+                        .iter()
+                        .enumerate()
+                        .map(|(at, choice)| (choice.label, Choice::Row(at)))
+                        .collect();
+                    buttons.push(("Cancel", Choice::CloseMenu));
+                    (row.label.to_owned(), row.value.clone(), None, buttons)
+                }
                 Overlay::Importing(view) => (
                     format!("Adding {}", view.name),
                     progress_text(&view.progress),
@@ -695,7 +900,7 @@ impl LauncherScene {
             finger.start.0,
             finger.start.1,
             finger.start_scroll,
-            self.games.len(),
+            self.item_count(),
         )
     }
 
@@ -710,36 +915,66 @@ impl LauncherScene {
             (0, 0, px(f64::from(width)), px(f64::from(height))),
             BACKDROP,
         );
-        if self.games.is_empty() {
+        if self.screen == Screen::Library && self.games.is_empty() {
             self.draw_empty(&mut canvas);
         } else {
             let pressed = self.pressed();
-            for index in 0..self.games.len() {
+            for index in 0..self.item_count() {
                 let bounds = layout.card_bounds(index, self.scroll);
                 if bounds.3 > layout.header_height && bounds.1 < layout.height {
-                    self.draw_card(&mut canvas, index, bounds, pressed == Some(index));
+                    let pressed = pressed == Some(index);
+                    match self.screen {
+                        Screen::Library => self.draw_card(&mut canvas, index, bounds, pressed),
+                        Screen::Settings => self.draw_row(&mut canvas, index, bounds, pressed),
+                    }
                 }
             }
             self.draw_scrollbar(&mut canvas);
         }
-        self.draw_header(&mut canvas);
+        match self.screen {
+            Screen::Library => self.draw_header(&mut canvas),
+            Screen::Settings => self.draw_settings_header(&mut canvas),
+        }
         self.draw_message(&mut canvas);
         if let Some(dialog) = self.dialog() {
             self.draw_dialog(&mut canvas, &dialog);
         }
     }
 
+    /// The header's band and its rule.
+    fn draw_header_band(&self, canvas: &mut Canvas) {
+        let layout = &self.layout;
+        let bottom = px(layout.header_height);
+        canvas.fill_rect((0, 0, px(layout.width), bottom), HEADER_FILL);
+        canvas.fill_rect((0, bottom - 2, px(layout.width), bottom), HEADER_RULE);
+    }
+
+    /// A header button: a filled box with `label` in it.
+    fn draw_button(&self, canvas: &mut Canvas, bounds: Bounds, label: &str) {
+        let layout = &self.layout;
+        let edges = (px(bounds.0), px(bounds.1), px(bounds.2), px(bounds.3));
+        canvas.fill_rect(edges, BUTTON_FILL);
+        canvas.stroke_rect(edges, HEADER_RULE);
+        let cell = 8 * layout.title_scale;
+        canvas.text(
+            (px(bounds.0 + layout.margin), (edges.1 + edges.3 - cell) / 2),
+            label,
+            layout.title_scale,
+            edges.2,
+            TITLE_TEXT,
+        );
+    }
+
     fn draw_header(&self, canvas: &mut Canvas) {
         let layout = &self.layout;
         let (margin, bottom) = (px(layout.margin), px(layout.header_height));
-        canvas.fill_rect((0, 0, px(layout.width), bottom), HEADER_FILL);
-        canvas.fill_rect((0, bottom - 2, px(layout.width), bottom), HEADER_RULE);
+        self.draw_header_band(canvas);
         let heading_scale = layout.heading_scale();
         let heading_height = 8 * heading_scale;
         let count_height = 8 * layout.subtitle_scale;
         let top = (bottom - heading_height - count_height - layout.subtitle_scale * 2) / 2;
-        let add = layout.add_button();
-        let right = px(add.0 - layout.margin);
+        let settings = layout.settings_button();
+        let right = px(settings.0 - layout.margin);
         canvas.text((margin, top), HEADING, heading_scale, right, TITLE_TEXT);
         canvas.text(
             (margin, top + heading_height + layout.subtitle_scale * 2),
@@ -748,16 +983,55 @@ impl LauncherScene {
             right,
             SUBTITLE_TEXT,
         );
-        let edges = (px(add.0), px(add.1), px(add.2), px(add.3));
-        canvas.fill_rect(edges, BUTTON_FILL);
-        canvas.stroke_rect(edges, HEADER_RULE);
-        let cell = 8 * layout.title_scale;
+        self.draw_button(canvas, settings, SETTINGS_LABEL);
+        self.draw_button(canvas, layout.add_button(), ADD_LABEL);
+    }
+
+    /// The header of the settings screen: Back at the left, then the heading.
+    fn draw_settings_header(&self, canvas: &mut Canvas) {
+        let layout = &self.layout;
+        self.draw_header_band(canvas);
+        let back = layout.back_button();
+        self.draw_button(canvas, back, BACK_LABEL);
+        let scale = layout.settings_heading_scale();
+        let top = (px(layout.header_height) - 8 * scale) / 2;
         canvas.text(
-            (px(add.0 + layout.margin), (edges.1 + edges.3 - cell) / 2),
-            ADD_LABEL,
-            layout.title_scale,
-            edges.2,
+            (px(back.2 + layout.margin), top),
+            SETTINGS_LABEL,
+            scale,
+            px(layout.width - layout.margin),
             TITLE_TEXT,
+        );
+    }
+
+    /// A settings row: a card with the setting's name over its value.
+    fn draw_row(&self, canvas: &mut Canvas, index: usize, bounds: Bounds, pressed: bool) {
+        let layout = &self.layout;
+        let Some(row) = self.rows.get(index) else {
+            return;
+        };
+        let edges = (px(bounds.0), px(bounds.1), px(bounds.2), px(bounds.3));
+        canvas.fill_rect(edges, if pressed { CARD_PRESSED } else { CARD_FILL });
+        canvas.stroke_rect(edges, CARD_BORDER);
+        let pad = px(layout.card_height * 0.25);
+        let right = edges.2 - pad;
+        let label_height = 8 * layout.title_scale;
+        let value_height = 8 * layout.subtitle_scale;
+        let spacing = layout.subtitle_scale * 2;
+        let top = edges.1 + (edges.3 - edges.1 - label_height - spacing - value_height) / 2;
+        canvas.text(
+            (edges.0 + pad, top),
+            row.label,
+            layout.title_scale,
+            right,
+            TITLE_TEXT,
+        );
+        canvas.text(
+            (edges.0 + pad, top + label_height + spacing),
+            &row.value,
+            layout.subtitle_scale,
+            right,
+            SUBTITLE_TEXT,
         );
     }
 
@@ -846,12 +1120,12 @@ impl LauncherScene {
     /// A thin bar at the right edge showing where the list is scrolled to.
     fn draw_scrollbar(&self, canvas: &mut Canvas) {
         let layout = &self.layout;
-        let limit = layout.max_scroll(self.games.len());
+        let limit = layout.max_scroll(self.item_count());
         if limit <= 0.0 {
             return;
         }
         let track = layout.viewport_height();
-        let content = layout.content_height(self.games.len());
+        let content = layout.content_height(self.item_count());
         let length = (track * track / content).max(layout.gap * 2.0);
         let top = layout.header_height + (track - length) * (self.scroll / limit);
         let x = px(layout.width) - px(layout.margin * 0.4).max(3);
@@ -1799,8 +2073,8 @@ mod tests {
                 add.3 - add.1 >= MIN_CARD_HEIGHT * 0.5,
                 "{w}x{h}: a thumb-sized button"
             );
-            // The heading and the count stop where the button starts.
-            let room = add.0 - 2.0 * layout.margin;
+            // The heading and the count stop where the Settings button starts.
+            let room = layout.settings_button().0 - 2.0 * layout.margin;
             let heading = f64::from(8 * layout.heading_scale()) * HEADING.chars().count() as f64;
             assert!(
                 heading <= room + 0.5,
@@ -1996,5 +2270,398 @@ mod tests {
         assert!(EMPTY_MESSAGE.contains("Add game"));
         assert!(!EMPTY_MESSAGE.contains("/sdcard"));
         assert!(ADD_LABEL.eq("Add game"));
+    }
+
+    // --- the Settings screen -----------------------------------------------------------------
+
+    const ROW_SOUNDFONT: &str = "Soundfont";
+
+    fn soundfont_row(value: &str, with_builtin: bool) -> SettingsRow {
+        let mut choices = vec![RowChoice {
+            label: "Choose a file",
+            event: LauncherEvent::ChooseSoundFont,
+        }];
+        if with_builtin {
+            choices.push(RowChoice {
+                label: "Use the built-in one",
+                event: LauncherEvent::UseBuiltinSoundFont,
+            });
+        }
+        SettingsRow {
+            label: ROW_SOUNDFONT,
+            value: value.to_owned(),
+            choices,
+        }
+    }
+
+    fn tap_settings(scene: &mut LauncherScene) {
+        let button = scene.layout().settings_button();
+        tap_bounds(scene, button);
+    }
+
+    /// A scene with `count` games, the Settings button tapped and its screen shown.
+    fn settings_scene(count: usize, rows: Vec<SettingsRow>) -> LauncherScene {
+        let mut scene = scene(count);
+        tap_settings(&mut scene);
+        assert_eq!(scene.take_event(), Some(LauncherEvent::OpenSettings));
+        scene.show_settings(rows);
+        scene
+    }
+
+    #[test]
+    fn the_settings_button_is_left_of_add_game_and_asks_the_app_to_open_the_screen() {
+        for count in [0, 3] {
+            let mut scene = scene(count);
+            let layout = *scene.layout();
+            let (settings, add) = (layout.settings_button(), layout.add_button());
+            assert!(settings.2 < add.0, "left of Add game, with a gap");
+            assert_eq!((settings.1, settings.3), (add.1, add.3), "as tall as it");
+            assert!(!scene.is_settings_open());
+            tap_settings(&mut scene);
+            assert_eq!(scene.take_event(), Some(LauncherEvent::OpenSettings));
+            assert_eq!(scene.take_event(), None);
+            // The app answers with the rows.
+            assert!(
+                !scene.is_settings_open(),
+                "{count} games: not before the rows come"
+            );
+            assert!(!scene.has_dialog(), "{count} games");
+        }
+    }
+
+    #[test]
+    fn the_header_buttons_and_the_heading_do_not_overlap_both_ways_up() {
+        for (w, h) in both_orientations() {
+            let layout = LauncherLayout::new(w, h);
+            let (settings, add) = (layout.settings_button(), layout.add_button());
+            let header = (0.0, 0.0, f64::from(w), layout.header_height);
+            assert!(within(settings, header), "{w}x{h}: Settings {settings:?}");
+            assert!(within(add, header), "{w}x{h}: Add game {add:?}");
+            assert!(
+                settings.3 - settings.1 >= MIN_CARD_HEIGHT * 0.5,
+                "{w}x{h}: a thumb-sized button"
+            );
+            assert!(settings.2 <= add.0 - 1.0, "{w}x{h}: the buttons are apart");
+            let heading = f64::from(8 * layout.heading_scale()) * HEADING.chars().count() as f64;
+            assert!(
+                layout.margin + heading <= settings.0 + 0.5,
+                "{w}x{h}: heading {heading} runs into Settings at {}",
+                settings.0
+            );
+            let count =
+                f64::from(8 * layout.subtitle_scale) * game_count(888).chars().count() as f64;
+            assert!(
+                layout.margin + count <= settings.0 + 0.5,
+                "{w}x{h}: the count runs into Settings"
+            );
+            let label = f64::from(8 * layout.title_scale) * SETTINGS_LABEL.chars().count() as f64;
+            assert!(
+                label <= settings.2 - settings.0 + 0.5,
+                "{w}x{h}: label fits its button"
+            );
+        }
+    }
+
+    #[test]
+    fn the_buttons_are_found_where_they_are_drawn() {
+        for (w, h) in both_orientations() {
+            let mut scene = LauncherScene::new(games(3), w, h);
+            tap_settings(&mut scene);
+            assert_eq!(
+                scene.take_event(),
+                Some(LauncherEvent::OpenSettings),
+                "{w}x{h}"
+            );
+            assert!(!scene.has_dialog(), "{w}x{h}: Settings is not the Add menu");
+            tap_add(&mut scene);
+            assert!(scene.has_dialog(), "{w}x{h}");
+            assert_eq!(scene.take_event(), None, "{w}x{h}");
+        }
+    }
+
+    #[test]
+    fn the_settings_screen_lists_the_rows_below_a_header_with_back_at_the_left() {
+        for (w, h) in both_orientations() {
+            let mut scene = LauncherScene::new(games(3), w, h);
+            tap_settings(&mut scene);
+            scene.take_event();
+            scene.show_settings(vec![
+                soundfont_row("Built-in (microGM)", false),
+                soundfont_row("Piano.sf2 (3 MB)", true),
+            ]);
+            assert!(scene.is_settings_open(), "{w}x{h}");
+            let layout = *scene.layout();
+            let back = layout.back_button();
+            let header = (0.0, 0.0, f64::from(w), layout.header_height);
+            assert!(within(back, header), "{w}x{h}: Back {back:?}");
+            assert!(back.0 <= layout.margin + 0.5, "{w}x{h}: at the left");
+            assert!(
+                back.3 - back.1 >= MIN_CARD_HEIGHT * 0.5,
+                "{w}x{h}: thumb-sized"
+            );
+            let heading = f64::from(8 * layout.settings_heading_scale())
+                * SETTINGS_LABEL.chars().count() as f64;
+            assert!(
+                back.2 + layout.margin + heading <= f64::from(w) - layout.margin + 0.5,
+                "{w}x{h}: the heading fits beside Back"
+            );
+            for index in 0..2 {
+                let row = layout.card_bounds(index, 0.0);
+                assert!(within(row, screen_bounds(w, h)), "{w}x{h}: row {index}");
+                assert!(row.1 >= layout.header_height, "{w}x{h}: below the header");
+            }
+            assert_eq!(scene.settings_rows().len(), 2);
+            // The games are not listed here: a tap on the first row is no tap on a game.
+            let first = layout.card_bounds(0, 0.0);
+            assert_eq!(tap_bounds(&mut scene, first), None, "{w}x{h}");
+        }
+    }
+
+    #[test]
+    fn back_the_button_and_the_key_return_to_the_library_and_then_leave_the_app() {
+        let mut scene = settings_scene(3, vec![soundfont_row("Built-in (microGM)", false)]);
+        let back = scene.layout().back_button();
+        tap_bounds(&mut scene, back);
+        assert!(!scene.is_settings_open());
+        assert_eq!(
+            scene.take_event(),
+            None,
+            "going back asks the app for nothing"
+        );
+        // The key does the same, and on the library it is not taken.
+        scene.show_settings(vec![soundfont_row("Built-in (microGM)", false)]);
+        assert!(scene.back());
+        assert!(!scene.is_settings_open());
+        assert!(!scene.back(), "on the library Back leaves the app");
+    }
+
+    #[test]
+    fn the_librarys_scroll_is_kept_across_a_visit_to_the_settings() {
+        let mut scene = scene(30);
+        scene.on_touch(1, TouchPhase::Started, 100.0, 900.0);
+        scene.on_touch(1, TouchPhase::Moved, 100.0, 300.0);
+        scene.on_touch(1, TouchPhase::Ended, 100.0, 300.0);
+        let scroll = scene.scroll();
+        assert!(scroll > 0.0);
+        tap_settings(&mut scene);
+        scene.take_event();
+        scene.show_settings(vec![soundfont_row("Built-in (microGM)", false)]);
+        assert_eq!(scene.scroll(), 0.0, "the rows start at the top");
+        scene.back();
+        assert_eq!(scene.scroll(), scroll);
+    }
+
+    #[test]
+    fn tapping_a_row_opens_a_dialog_with_its_choices_and_cancel() {
+        let mut scene = settings_scene(
+            1,
+            vec![
+                soundfont_row("Built-in (microGM)", false),
+                soundfont_row("Piano.sf2 (3 MB)", true),
+            ],
+        );
+        let labels = |scene: &LauncherScene| -> Vec<&'static str> {
+            scene
+                .dialog()
+                .unwrap()
+                .buttons
+                .iter()
+                .map(|(_, label, _)| *label)
+                .collect()
+        };
+        let row = scene.layout().card_bounds(0, 0.0);
+        tap_bounds(&mut scene, row);
+        assert!(scene.has_dialog());
+        assert_eq!(labels(&scene), ["Choose a file", "Cancel"]);
+        assert_eq!(scene.take_event(), None, "opening it asks for nothing");
+        scene.back();
+        assert!(!scene.has_dialog());
+        assert!(scene.is_settings_open(), "Back closed the dialog only");
+
+        let row = scene.layout().card_bounds(1, 0.0);
+        tap_bounds(&mut scene, row);
+        assert_eq!(
+            labels(&scene),
+            ["Choose a file", "Use the built-in one", "Cancel"]
+        );
+        let rows: Vec<String> = scene
+            .dialog()
+            .unwrap()
+            .rows
+            .iter()
+            .map(|(_, text, ..)| text.clone())
+            .collect();
+        assert!(rows.contains(&ROW_SOUNDFONT.to_owned()), "{rows:?}");
+        assert!(rows.iter().any(|row| row.contains("Piano.sf2")), "{rows:?}");
+    }
+
+    #[test]
+    fn a_choice_asks_the_app_and_closes_the_dialog_and_cancel_asks_for_nothing() {
+        let mut scene = settings_scene(0, vec![soundfont_row("Piano.sf2 (3 MB)", true)]);
+        let row = scene.layout().card_bounds(0, 0.0);
+        for (label, event) in [
+            ("Choose a file", Some(LauncherEvent::ChooseSoundFont)),
+            (
+                "Use the built-in one",
+                Some(LauncherEvent::UseBuiltinSoundFont),
+            ),
+            ("Cancel", None),
+        ] {
+            tap_bounds(&mut scene, row);
+            tap_button(&mut scene, label);
+            assert_eq!(scene.take_event(), event, "{label}");
+            assert_eq!(scene.take_event(), None, "{label}");
+            assert!(!scene.has_dialog(), "{label}");
+            assert!(scene.is_settings_open(), "{label}");
+        }
+        // A tap outside the dialog drops the question too.
+        tap_bounds(&mut scene, row);
+        tap(&mut scene, (2.0, f64::from(H) - 2.0));
+        assert!(!scene.has_dialog());
+        assert_eq!(scene.take_event(), None);
+    }
+
+    #[test]
+    fn a_row_with_no_choices_opens_nothing() {
+        let mut scene = settings_scene(
+            0,
+            vec![SettingsRow {
+                label: "About",
+                value: "EasyWolf".into(),
+                choices: Vec::new(),
+            }],
+        );
+        let row = scene.layout().card_bounds(0, 0.0);
+        tap_bounds(&mut scene, row);
+        assert!(!scene.has_dialog());
+        assert_eq!(scene.take_event(), None);
+    }
+
+    #[test]
+    fn rows_are_replaced_while_the_screen_is_open_and_a_dialog_of_a_row_that_went_closes() {
+        let mut scene = settings_scene(0, vec![soundfont_row("Built-in (microGM)", false)]);
+        scene.set_settings_rows(vec![soundfont_row("Piano.sf2 (3 MB)", true)]);
+        assert_eq!(scene.settings_rows()[0].value, "Piano.sf2 (3 MB)");
+        let row = scene.layout().card_bounds(0, 0.0);
+        tap_bounds(&mut scene, row);
+        assert!(scene.has_dialog());
+        scene.set_settings_rows(Vec::new());
+        assert!(!scene.has_dialog());
+        assert!(scene.is_settings_open());
+        assert!(scene.take_dirty());
+    }
+
+    #[test]
+    fn a_long_press_on_a_row_removes_nothing() {
+        let mut scene = settings_scene(2, vec![soundfont_row("Built-in (microGM)", false)]);
+        let row = center(scene.layout().card_bounds(0, 0.0));
+        scene.on_touch(1, TouchPhase::Started, row.0, row.1);
+        scene.advance(LONG_PRESS);
+        assert!(!scene.has_dialog(), "no question about removing anything");
+        // Lifting the finger is a tap on the row, which opens the row's own choices.
+        scene.on_touch(1, TouchPhase::Ended, row.0, row.1);
+        let labels: Vec<&str> = scene
+            .dialog()
+            .unwrap()
+            .buttons
+            .iter()
+            .map(|(_, label, _)| *label)
+            .collect();
+        assert_eq!(labels, ["Choose a file", "Cancel"]);
+        assert_eq!(scene.take_event(), None);
+    }
+
+    #[test]
+    fn the_copy_progress_dialog_shows_on_the_settings_screen_and_back_cancels_it() {
+        let mut scene = settings_scene(0, vec![soundfont_row("Built-in (microGM)", false)]);
+        scene.show_import("Piano.sf2");
+        assert!(scene.is_importing());
+        assert!(scene.back());
+        assert_eq!(scene.take_event(), Some(LauncherEvent::CancelImport));
+        assert!(scene.is_settings_open(), "the screen stays up behind it");
+        tap_button(&mut scene, "Cancel");
+        assert_eq!(scene.take_event(), Some(LauncherEvent::CancelImport));
+        scene.end_import();
+        assert!(!scene.has_dialog());
+        assert!(scene.is_settings_open());
+    }
+
+    #[test]
+    fn a_rotation_keeps_the_settings_screen_and_its_dialog_and_lays_it_out_again() {
+        let mut scene = settings_scene(0, vec![soundfont_row("Piano.sf2 (3 MB)", true)]);
+        let row = scene.layout().card_bounds(0, 0.0);
+        tap_bounds(&mut scene, row);
+        scene.resize(W, H);
+        assert!(scene.has_dialog(), "the same size changes nothing");
+        scene.resize(H, W);
+        assert!(scene.is_settings_open());
+        assert!(scene.has_dialog());
+        assert_eq!(scene.layout().width, f64::from(H));
+        // The buttons are where the new layout puts them.
+        assert_dialog_fits(&scene, (H, W), "the row dialog after a rotation");
+        scene.back();
+        let back = scene.layout().back_button();
+        tap_bounds(&mut scene, back);
+        assert!(!scene.is_settings_open());
+    }
+
+    #[test]
+    fn the_settings_screen_draws_its_header_rows_and_dialog_on_every_screen() {
+        let long = "A_very_long_SoundFont_file_name_that_has_to_be_clipped_or_wrapped_somewhere.sf2 (148 MB)";
+        for (w, h) in both_orientations()
+            .into_iter()
+            .chain([(1, 1), (40, 30), (480, 320)])
+        {
+            let mut scene = LauncherScene::new(games(2), w, h);
+            scene.show_settings(vec![soundfont_row(long, true), soundfont_row("x", false)]);
+            let mut pixels = vec![0; (w * h) as usize];
+            scene.draw(&mut pixels, w, h);
+            let row = center(scene.layout().card_bounds(0, 0.0));
+            tap(&mut scene, row);
+            scene.draw(&mut pixels, w, h);
+            scene.set_message(Some("That file is not a SoundFont (.sf2).".to_owned()));
+            scene.draw(&mut pixels, w, h);
+        }
+        // A row is a card: its middle is not the backdrop, and the header is the header's.
+        let scene = settings_scene(2, vec![soundfont_row("Built-in (microGM)", false)]);
+        let pixels = drawn(&scene);
+        let corner = at(&pixels, 2, i32::try_from(H).unwrap() - 2);
+        assert_eq!(corner, rgb(BACKDROP), "below the rows is the backdrop");
+        let row = scene.layout().card_bounds(0, 0.0);
+        assert_eq!(
+            at(&pixels, px(row.0) + 2, px(row.1) + 2),
+            rgb(CARD_FILL),
+            "the first row is a card"
+        );
+        // Two games are listed on the library; the settings screen has one row and no game.
+        let second = scene.layout().card_bounds(1, 0.0);
+        assert_eq!(
+            at(&pixels, px(second.0) + 2, px(second.1) + 2),
+            rgb(BACKDROP),
+            "no card for the second game"
+        );
+        assert_eq!(
+            at(&pixels, 2, 2),
+            rgb(HEADER_FILL),
+            "the header is as in the library"
+        );
+    }
+
+    #[test]
+    fn the_settings_dialogs_fit_the_screen_both_ways_up() {
+        let long = "A very long SoundFont file name that has to wrap around the dialog and then some.sf2 (148 MB)";
+        let unbroken = format!("{}.sf2 (1 MB)", "W".repeat(90));
+        for (w, h) in both_orientations() {
+            for value in [long, unbroken.as_str(), "Built-in (microGM)"] {
+                let mut scene = LauncherScene::new(games(2), w, h);
+                scene.show_settings(vec![soundfont_row(value, true)]);
+                let row = center(scene.layout().card_bounds(0, 0.0));
+                tap(&mut scene, row);
+                assert_dialog_fits(&scene, (w, h), "the soundfont dialog");
+                scene.back();
+                scene.show_import(value);
+                assert_dialog_fits(&scene, (w, h), "the copy dialog");
+            }
+        }
     }
 }

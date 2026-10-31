@@ -1,0 +1,291 @@
+// crates/wolf-android/src/preferences.rs
+//! The player's settings as the app holds them: [`SettingsStore`] keeps the [`Settings`] read from
+//! the settings file and builds the rows the settings screen shows ([`SettingsRow`]). A new
+//! setting is a new field of [`Settings`] and a new row here.
+
+use std::path::{Path, PathBuf};
+
+use wolf_host::{Settings, SoundFontChoice};
+
+use crate::launcher_scene::{LauncherEvent, RowChoice, SettingsRow};
+use crate::soundfonts::delete_copy;
+
+/// What the SoundFont row says while the SoundFont the app carries plays.
+const BUILTIN_VALUE: &str = "Built-in (microGM)";
+
+/// The SoundFont file the player chose, as it lies in the app's folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChosenSoundFont {
+    pub name: String,
+    pub path: PathBuf,
+    pub bytes: u64,
+}
+
+/// The settings and where they are kept.
+#[derive(Debug)]
+pub struct SettingsStore {
+    file: PathBuf,
+    soundfonts_dir: PathBuf,
+    settings: Settings,
+}
+
+impl SettingsStore {
+    /// The settings in `file`; the defaults when it is missing or corrupt. `soundfonts_dir` is
+    /// where the SoundFont they name is kept.
+    pub fn load(file: PathBuf, soundfonts_dir: PathBuf) -> Self {
+        let settings = Settings::load(&file);
+        Self {
+            file,
+            soundfonts_dir,
+            settings,
+        }
+    }
+
+    pub fn file(&self) -> &Path {
+        &self.file
+    }
+
+    pub fn soundfonts_dir(&self) -> &Path {
+        &self.soundfonts_dir
+    }
+
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    /// Takes `settings` as the current ones, as a job has written them to the file.
+    pub fn set(&mut self, settings: Settings) {
+        self.settings = settings;
+    }
+
+    /// The SoundFont file the player chose, if the setting names one and the file is there. A
+    /// file that has vanished is the built-in choice again, as the engine plays it.
+    pub fn chosen_soundfont(&self) -> Option<ChosenSoundFont> {
+        let SoundFontChoice::File(name) = &self.settings.soundfont else {
+            return None;
+        };
+        let path = self.soundfonts_dir.join(name);
+        let meta = std::fs::metadata(&path)
+            .ok()
+            .filter(std::fs::Metadata::is_file)?;
+        Some(ChosenSoundFont {
+            name: name.clone(),
+            path,
+            bytes: meta.len(),
+        })
+    }
+
+    /// The rows of the settings screen, as the settings are now.
+    pub fn rows(&self) -> Vec<SettingsRow> {
+        let chosen = self.chosen_soundfont();
+        let mut choices = vec![RowChoice {
+            label: "Choose a file",
+            event: LauncherEvent::ChooseSoundFont,
+        }];
+        if chosen.is_some() {
+            choices.push(RowChoice {
+                label: "Use the built-in one",
+                event: LauncherEvent::UseBuiltinSoundFont,
+            });
+        }
+        let value = chosen.map_or_else(
+            || BUILTIN_VALUE.to_owned(),
+            |chosen| format!("{} ({})", chosen.name, size_label(chosen.bytes)),
+        );
+        vec![SettingsRow {
+            label: "Soundfont",
+            value,
+            choices,
+        }]
+    }
+
+    /// Goes back to the SoundFont the app carries: the setting is saved, then the copy is
+    /// deleted. The copy stays when the setting cannot be saved.
+    ///
+    /// # Errors
+    ///
+    /// The setting cannot be saved; the message is for the player.
+    pub fn use_builtin(&mut self) -> Result<(), String> {
+        let mut settings = self.settings.clone();
+        let previous = std::mem::replace(&mut settings.soundfont, SoundFontChoice::Builtin);
+        settings
+            .save(&self.file)
+            .map_err(|error| format!("The setting could not be saved: {error}"))?;
+        self.settings = settings;
+        if let SoundFontChoice::File(name) = previous {
+            delete_copy(&self.soundfonts_dir, &name);
+        }
+        Ok(())
+    }
+}
+
+/// `bytes` for a row: "148.4 MB", "12 KB", "999 B".
+fn size_label(bytes: u64) -> String {
+    #[allow(clippy::cast_precision_loss)]
+    match bytes {
+        1_000_000.. => format!("{:.1} MB", bytes as f64 / 1e6),
+        1_000.. => format!("{} KB", (bytes + 500) / 1_000),
+        _ => format!("{bytes} B"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use wolf_host::SoundFontChoice;
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new() -> Self {
+            static NEXT: AtomicU32 = AtomicU32::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "wolf-android-preferences-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn store(&self) -> SettingsStore {
+            SettingsStore::load(self.0.join("settings.txt"), self.0.join("Soundfonts"))
+        }
+
+        fn write(&self, relative: &str, bytes: &[u8]) {
+            let path = self.0.join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn labels(row: &SettingsRow) -> Vec<&'static str> {
+        row.choices.iter().map(|choice| choice.label).collect()
+    }
+
+    #[test]
+    fn a_new_install_uses_the_built_in_soundfont_and_offers_to_choose_a_file() {
+        let temp = TempDir::new();
+        let store = temp.store();
+        assert_eq!(store.chosen_soundfont(), None);
+        let rows = store.rows();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].label, "Soundfont");
+        assert_eq!(rows[0].value, "Built-in (microGM)");
+        assert_eq!(labels(&rows[0]), ["Choose a file"]);
+        assert_eq!(rows[0].choices[0].event, LauncherEvent::ChooseSoundFont);
+    }
+
+    #[test]
+    fn a_chosen_file_shows_its_name_and_size_and_offers_the_built_in_one() {
+        let temp = TempDir::new();
+        temp.write("settings.txt", b"soundfont=file:Piano.sf2\n");
+        temp.write("Soundfonts/Piano.sf2", &vec![0; 2_600_000]);
+        let store = temp.store();
+        let chosen = store.chosen_soundfont().unwrap();
+        assert_eq!(chosen.name, "Piano.sf2");
+        assert_eq!(chosen.path, temp.0.join("Soundfonts/Piano.sf2"));
+        assert_eq!(chosen.bytes, 2_600_000);
+        let rows = store.rows();
+        assert_eq!(rows[0].value, "Piano.sf2 (2.6 MB)");
+        assert_eq!(labels(&rows[0]), ["Choose a file", "Use the built-in one"]);
+        assert_eq!(rows[0].choices[1].event, LauncherEvent::UseBuiltinSoundFont);
+    }
+
+    #[test]
+    fn sizes_read_naturally() {
+        assert_eq!(size_label(0), "0 B");
+        assert_eq!(size_label(999), "999 B");
+        assert_eq!(size_label(12_345), "12 KB");
+        assert_eq!(size_label(999_999), "1000 KB");
+        assert_eq!(size_label(1_000_000), "1.0 MB");
+        assert_eq!(size_label(148_398_306), "148.4 MB");
+    }
+
+    #[test]
+    fn a_chosen_file_that_vanished_shows_the_built_in_one_again() {
+        let temp = TempDir::new();
+        temp.write("settings.txt", b"soundfont=file:Gone.sf2\n");
+        let store = temp.store();
+        assert_eq!(store.chosen_soundfont(), None);
+        let rows = store.rows();
+        assert_eq!(rows[0].value, "Built-in (microGM)");
+        assert_eq!(labels(&rows[0]), ["Choose a file"]);
+        // A folder of that name is no SoundFont either.
+        std::fs::create_dir_all(temp.0.join("Soundfonts/Gone.sf2")).unwrap();
+        assert_eq!(temp.store().chosen_soundfont(), None);
+    }
+
+    #[test]
+    fn a_hostile_name_in_the_file_is_the_built_in_choice() {
+        let temp = TempDir::new();
+        temp.write("outside.sf2", b"x");
+        temp.write("settings.txt", b"soundfont=file:../outside.sf2\n");
+        assert_eq!(temp.store().chosen_soundfont(), None);
+    }
+
+    #[test]
+    fn going_back_to_the_built_in_one_saves_it_and_deletes_the_copy() {
+        let temp = TempDir::new();
+        temp.write("settings.txt", b"soundfont=file:Piano.sf2\nfuture=1\n");
+        temp.write("Soundfonts/Piano.sf2", b"sf2");
+        temp.write("Soundfonts/Other.sf2", b"sf2");
+        let mut store = temp.store();
+        store.use_builtin().unwrap();
+        assert_eq!(store.chosen_soundfont(), None);
+        assert_eq!(store.rows()[0].value, "Built-in (microGM)");
+        assert!(!temp.0.join("Soundfonts/Piano.sf2").exists());
+        assert!(
+            temp.0.join("Soundfonts/Other.sf2").exists(),
+            "only its own copy"
+        );
+        assert_eq!(
+            std::fs::read_to_string(temp.0.join("settings.txt")).unwrap(),
+            "soundfont=builtin\nfuture=1\n"
+        );
+        // And the next start finds it so.
+        assert_eq!(temp.store().settings().soundfont, SoundFontChoice::Builtin);
+    }
+
+    #[test]
+    fn a_setting_that_cannot_be_saved_changes_nothing() {
+        let temp = TempDir::new();
+        temp.write("Soundfonts/Piano.sf2", b"sf2");
+        // The settings are read from a file, then the file's place is taken by a folder.
+        temp.write("settings.txt", b"soundfont=file:Piano.sf2\n");
+        let mut store = temp.store();
+        std::fs::remove_file(temp.0.join("settings.txt")).unwrap();
+        std::fs::create_dir_all(temp.0.join("settings.txt/inside")).unwrap();
+        let why = store.use_builtin().unwrap_err();
+        assert!(why.contains("could not be saved"), "{why}");
+        assert!(
+            temp.0.join("Soundfonts/Piano.sf2").exists(),
+            "the copy stays"
+        );
+        assert_eq!(
+            store.settings().soundfont,
+            SoundFontChoice::File("Piano.sf2".into()),
+            "the choice is as it was"
+        );
+    }
+
+    #[test]
+    fn settings_a_job_wrote_become_the_stores_and_survive_a_new_instance() {
+        let temp = TempDir::new();
+        temp.write("Soundfonts/Piano.sf2", b"sf2");
+        let mut store = temp.store();
+        let chosen = Settings::parse("soundfont=file:Piano.sf2\n");
+        chosen.save(&temp.0.join("settings.txt")).unwrap();
+        store.set(chosen);
+        assert_eq!(store.rows()[0].value, "Piano.sf2 (3 B)");
+        assert_eq!(temp.store().rows()[0].value, "Piano.sf2 (3 B)");
+    }
+}

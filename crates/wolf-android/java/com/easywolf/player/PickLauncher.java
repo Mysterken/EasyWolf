@@ -7,15 +7,15 @@ package com.easywolf.player;
  */
 class PickLauncher implements Runnable {
     private final EasyWolfActivity activity;
-    private final boolean folder;
+    private final int request;
 
-    PickLauncher(EasyWolfActivity activity, boolean folder) {
+    PickLauncher(EasyWolfActivity activity, int request) {
         this.activity = activity;
-        this.folder = folder;
+        this.request = request;
     }
 
     @Override
     public void run() {
-        activity.launchPicker(folder);
+        activity.launchPicker(request);
     }
 }

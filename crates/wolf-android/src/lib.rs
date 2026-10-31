@@ -48,7 +48,9 @@ pub mod library;
 pub mod logger;
 pub mod midi;
 pub mod picker;
+pub mod preferences;
 pub mod scaler;
+pub mod soundfonts;
 pub mod system_ui;
 pub mod text_entry;
 
@@ -178,6 +180,15 @@ mod entry {
         match JniPicker::new(&app) {
             Ok(picker) => mobile.set_picker(std::sync::Arc::new(picker)),
             Err(e) => log::error!("the file picker is not available: {e}"),
+        }
+        // The settings screen belongs to the library; a packaged game has none.
+        if mobile.is_launcher()
+            && let (Some(file), Some(folder)) = (
+                settings_file(internal.as_deref()),
+                soundfonts_dir(external.as_deref(), internal.as_deref()),
+            )
+        {
+            mobile.set_settings(file, folder);
         }
         let bars = app.clone();
         mobile.set_system_ui(move || crate::system_ui::apply(&bars));
