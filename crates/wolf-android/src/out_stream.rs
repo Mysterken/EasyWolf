@@ -311,7 +311,8 @@ mod oboe_out {
 
     use super::{Mixing, Opened, Output, SharedFeed, buffer_frames};
     use crate::reopen::{
-        Backoff, Event, RETRY_DELAYS, RateRequest, Reopening, StreamError, rate_request, supervise,
+        Backoff, Event, RETRY_DELAYS, RateRequest, Reopening, StreamError, rate_note, rate_request,
+        supervise,
     };
 
     use oboe::{
@@ -481,11 +482,8 @@ mod oboe_out {
                     let mut stream = open_stream(&feed, &thread_events, rate_request(Some(rate)))?;
                     let got = stream.get_sample_rate();
                     start(&mut stream, "audio stream reopened")?;
-                    if u32::try_from(got) != Ok(rate) {
-                        log::warn!(
-                            "audio stream reopened at {got} Hz; the mixer plays at {rate} Hz"
-                        );
-                    }
+                    let (level, note) = rate_note(rate, got);
+                    log::log!(level, "{note}");
                     Ok(stream)
                 };
                 supervise(&incoming, &mut Backoff::new(&RETRY_DELAYS), stream, reopen);
