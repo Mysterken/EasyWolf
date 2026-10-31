@@ -162,8 +162,10 @@ fn parent_dir(prefix: &str) -> &str {
 
 /// `path` as the container's file list names it: `/` separated, without a
 /// leading `./` or `/`. `None` for what is not game data: a folder entry, an
-/// empty name, a path stepping out with `..`, macOS's `__MACOSX` shadow
-/// files.
+/// empty name, macOS's `__MACOSX` shadow files, and a name that could leave
+/// the folder it is copied into or name another place: a `..`, `.` or empty
+/// component, a component holding a `:` (a drive prefix, a stream name) or a
+/// NUL. What is returned is always a plain relative path.
 pub fn normalize_path(path: &str) -> Option<String> {
     let path = path.replace('\\', "/");
     let path = path.trim_start_matches("./").trim_start_matches('/');
@@ -171,7 +173,7 @@ pub fn normalize_path(path: &str) -> Option<String> {
         || path.ends_with('/')
         || path
             .split('/')
-            .any(|part| part == ".." || part == "__MACOSX");
+            .any(|part| matches!(part, "" | "." | ".." | "__MACOSX") || part.contains([':', '\0']));
     (!skipped).then(|| path.to_owned())
 }
 
@@ -545,6 +547,7 @@ pub struct ZipEntry {
     method: u16,
     compressed_size: u32,
     size: u32,
+    crc32: u32,
     header_offset: u32,
 }
 
@@ -563,6 +566,41 @@ impl ZipEntry {
     pub fn size(&self) -> u64 {
         u64::from(self.size)
     }
+
+    /// The CRC-32 of the entry's unpacked content, as the directory records it.
+    pub fn crc32(&self) -> u32 {
+        self.crc32
+    }
+
+    /// Whether the entry is encrypted.
+    pub fn is_encrypted(&self) -> bool {
+        self.flags & FLAG_ENCRYPTED != 0
+    }
+
+    /// Whether the entry's data is stored as it is.
+    pub fn is_stored(&self) -> bool {
+        self.method == METHOD_STORED
+    }
+
+    /// Whether the entry's data is deflated.
+    pub fn is_deflated(&self) -> bool {
+        self.method == METHOD_DEFLATED
+    }
+}
+
+/// The length of an entry's local header before its name.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) const LOCAL_HEADER_LEN: usize = 30;
+
+/// Where an entry's data starts, relative to the start of its local header,
+/// from the first [`LOCAL_HEADER_LEN`] bytes of that header; `None` when they
+/// are no local header.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn local_data_start(header: &[u8]) -> Option<u64> {
+    if le32(header, 0) != Some(LOCAL_SIGNATURE) {
+        return None;
+    }
+    Some(LOCAL_HEADER_LEN as u64 + u64::from(le16(header, 26)?) + u64::from(le16(header, 28)?))
 }
 
 const EOCD_SIGNATURE: u32 = 0x0605_4b50;
@@ -654,6 +692,7 @@ fn parse_central_directory(directory: &[u8], count: u16) -> Result<Vec<ZipEntry>
             method: field16(10)?,
             compressed_size: field32(20)?,
             size: field32(24)?,
+            crc32: field32(16)?,
             header_offset: field32(42)?,
         });
         at += 46 + name_len + extra_len + comment_len;
@@ -1139,25 +1178,96 @@ pub fn dir_icon(dir: &Path) -> Option<Vec<u8>> {
 /// Builds ZIP archives for the tests here and the front ends'.
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support {
-    use super::{CENTRAL_SIGNATURE, EOCD_SIGNATURE, LOCAL_SIGNATURE};
+    use super::{CENTRAL_SIGNATURE, EOCD_SIGNATURE, FLAG_ENCRYPTED, LOCAL_SIGNATURE};
+
+    /// One entry of an archive to build; the defaults are a well-formed one.
+    pub struct ZipFile<'a> {
+        name: &'a [u8],
+        content: &'a [u8],
+        deflated: bool,
+        flags: u16,
+        crc: Option<u32>,
+        method: Option<u16>,
+    }
+
+    impl<'a> ZipFile<'a> {
+        /// An entry named `name` (raw bytes, as the archive holds them) of
+        /// `content`, deflated or stored. A name ending in `/` is a folder.
+        pub fn new(name: &'a [u8], content: &'a [u8], deflated: bool) -> Self {
+            Self {
+                name,
+                content,
+                deflated,
+                flags: 0,
+                crc: None,
+                method: None,
+            }
+        }
+
+        /// Marks the entry as encrypted (its data is not).
+        #[must_use]
+        pub fn encrypted(mut self) -> Self {
+            self.flags |= FLAG_ENCRYPTED;
+            self
+        }
+
+        /// Records `crc` in place of the content's.
+        #[must_use]
+        pub fn with_crc(mut self, crc: u32) -> Self {
+            self.crc = Some(crc);
+            self
+        }
+
+        /// Records the compression method `method` in place of the true one.
+        #[must_use]
+        pub fn with_method(mut self, method: u16) -> Self {
+            self.method = Some(method);
+            self
+        }
+    }
+
+    /// The CRC-32 of `bytes`, bit by bit: slow, and a check of the table-driven one in use.
+    pub fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc = !0u32;
+        for &byte in bytes {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                crc = (crc >> 1) ^ (0xedb8_8320 & 0u32.wrapping_sub(crc & 1));
+            }
+        }
+        !crc
+    }
 
     /// A ZIP archive of `(name bytes, content, deflated)` entries.
-    #[allow(clippy::cast_possible_truncation)]
     pub fn zip(entries: &[(&[u8], &[u8], bool)]) -> Vec<u8> {
+        let files: Vec<ZipFile> = entries
+            .iter()
+            .map(|(name, content, deflated)| ZipFile::new(name, content, *deflated))
+            .collect();
+        zip_files(&files)
+    }
+
+    /// A ZIP archive of `entries`.
+    #[allow(clippy::cast_possible_truncation)]
+    pub fn zip_files(entries: &[ZipFile]) -> Vec<u8> {
         let mut out = Vec::new();
         let mut central = Vec::new();
-        for (name, content, deflated) in entries {
-            let packed = if *deflated {
+        for entry in entries {
+            let (name, content) = (entry.name, entry.content);
+            let packed = if entry.deflated {
                 miniz_oxide::deflate::compress_to_vec(content, 6)
             } else {
                 content.to_vec()
             };
-            let method: u16 = if *deflated { 8 } else { 0 };
+            let method = entry.method.unwrap_or(if entry.deflated { 8 } else { 0 });
+            let crc = entry.crc.unwrap_or_else(|| crc32(content));
             let offset = out.len() as u32;
             out.extend_from_slice(&LOCAL_SIGNATURE.to_le_bytes());
-            out.extend_from_slice(&[20, 0, 0, 0]);
+            out.extend_from_slice(&[20, 0]);
+            out.extend_from_slice(&entry.flags.to_le_bytes());
             out.extend_from_slice(&method.to_le_bytes());
-            out.extend_from_slice(&[0; 8]);
+            out.extend_from_slice(&[0; 4]);
+            out.extend_from_slice(&crc.to_le_bytes());
             out.extend_from_slice(&(packed.len() as u32).to_le_bytes());
             out.extend_from_slice(&(content.len() as u32).to_le_bytes());
             out.extend_from_slice(&(name.len() as u16).to_le_bytes());
@@ -1166,9 +1276,11 @@ pub mod test_support {
             out.extend_from_slice(&packed);
 
             central.extend_from_slice(&CENTRAL_SIGNATURE.to_le_bytes());
-            central.extend_from_slice(&[20, 0, 20, 0, 0, 0]);
+            central.extend_from_slice(&[20, 0, 20, 0]);
+            central.extend_from_slice(&entry.flags.to_le_bytes());
             central.extend_from_slice(&method.to_le_bytes());
-            central.extend_from_slice(&[0; 8]);
+            central.extend_from_slice(&[0; 4]);
+            central.extend_from_slice(&crc.to_le_bytes());
             central.extend_from_slice(&(packed.len() as u32).to_le_bytes());
             central.extend_from_slice(&(content.len() as u32).to_le_bytes());
             central.extend_from_slice(&(name.len() as u16).to_le_bytes());
@@ -1407,7 +1519,22 @@ mod tests {
         assert_eq!(normalize_path(r"a\b/c.png").as_deref(), Some("a/b/c.png"));
         assert_eq!(normalize_path("./a.png").as_deref(), Some("a.png"));
         assert_eq!(normalize_path("/a.png").as_deref(), Some("a.png"));
-        for skipped in ["", "dir/", "../a.png", "a/../b.png", "__MACOSX/a/._b.png"] {
+        for skipped in [
+            "",
+            "dir/",
+            "../a.png",
+            "a/../b.png",
+            "__MACOSX/a/._b.png",
+            r"..\a.png",
+            "a//b.png",
+            "a/./b.png",
+            "/./a.png",
+            "C:/a.png",
+            r"C:\a.png",
+            "Data/C:a.png",
+            "a.png:stream",
+            "a\0.png",
+        ] {
             assert_eq!(normalize_path(skipped), None, "{skipped:?}");
         }
     }

@@ -12,7 +12,9 @@
 //! a game; a failure or a cancel deletes it. Nothing is decoded: `.wolf`
 //! archives are copied as they are shipped.
 //!
-//! This module knows no platform: the entries come from a [`GameSource`].
+//! This module knows no platform: the entries come from a [`GameSource`], a picked folder's
+//! provider or a `.zip` archive ([`crate::zip_source::ZipSource`]), whose needed entries are
+//! inflated once into the same folder.
 
 use std::fmt;
 use std::io::{self, Read, Write};
@@ -303,6 +305,17 @@ fn copy_into(
     options: &ImportOptions,
     progress: &(dyn Fn(Progress) + Sync),
 ) -> Result<(), ImportError> {
+    // `import_plan` takes plain relative names only; this holds a name that is not to the
+    // staging folder, whatever the plan is.
+    if let Some((_, relative)) = plan.copies.iter().find(|(_, relative)| {
+        Path::new(relative)
+            .components()
+            .any(|part| !matches!(part, std::path::Component::Normal(_)))
+    }) {
+        return Err(failed(format!(
+            "\"{relative}\" is not a name inside the game"
+        )));
+    }
     write_icon_sidecar(source, staging, plan);
 
     let (next, files_done, bytes_done) =
@@ -490,7 +503,9 @@ pub mod test_support {
 mod tests {
     use super::test_support::MemorySource;
     use super::*;
-    use crate::sideload::locate_game_dir;
+    use crate::sideload::test_support::{ZipFile, zip_files};
+    use crate::sideload::{GameDescriptor, locate_game_dir};
+    use crate::zip_source::{ReadAt, ZipSource};
     use pretty_assertions::assert_eq;
     use std::sync::Arc;
     use std::sync::atomic::AtomicU32;
@@ -568,7 +583,7 @@ mod tests {
 
     const ROOMY: &(dyn Fn(&Path) -> Option<u64> + Sync) = &|_| Some(u64::MAX);
 
-    fn run(source: &MemorySource, dest: &Path, slug: &str) -> Result<PathBuf, ImportError> {
+    fn run(source: &dyn GameSource, dest: &Path, slug: &str) -> Result<PathBuf, ImportError> {
         let cancel = AtomicBool::new(false);
         let options = ImportOptions {
             workers: 4,
@@ -889,6 +904,537 @@ mod tests {
                 Err(ImportError::Failed(_))
             ));
         }
+    }
+
+    // ---- a game inside a zip archive ----
+
+    /// `files` as an archive, deflated and stored entries alternating.
+    fn zip_of(files: &[(String, Vec<u8>)]) -> Vec<u8> {
+        let entries: Vec<ZipFile> = files
+            .iter()
+            .enumerate()
+            .map(|(i, (path, bytes))| ZipFile::new(path.as_bytes(), bytes, i % 2 == 0))
+            .collect();
+        zip_files(&entries)
+    }
+
+    fn zip_source(archive: Vec<u8>) -> Result<ZipSource<Vec<u8>>, String> {
+        let len = archive.len() as u64;
+        ZipSource::new(Arc::new(archive), len)
+    }
+
+    fn run_zip(archive: Vec<u8>, dest: &Path, slug: &str) -> Result<PathBuf, ImportError> {
+        run(
+            &zip_source(archive).map_err(ImportError::Failed)?,
+            dest,
+            slug,
+        )
+    }
+
+    /// What `dir` holds as `(path, bytes)`.
+    fn contents(dir: &Path) -> Vec<(String, Vec<u8>)> {
+        files_below(dir)
+            .into_iter()
+            .map(|path| {
+                let bytes = std::fs::read(dir.join(&path)).unwrap();
+                (path, bytes)
+            })
+            .collect()
+    }
+
+    /// Bytes that deflate to something smaller but not to nothing.
+    fn patterned(len: usize) -> Vec<u8> {
+        let mut state = 12345u32;
+        (0..len)
+            .map(|i| {
+                state = state.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                if i % 3 == 0 {
+                    u8::try_from(state >> 24).unwrap()
+                } else {
+                    u8::try_from(i % 7).unwrap()
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_zip_imports_to_the_files_of_the_same_loose_layout() {
+        let temp = TempDir::new();
+        let mut files: Vec<(String, Vec<u8>)> = vec![
+            ("Data/BasicData/Game.dat".into(), game_dat()),
+            ("Data/MapData/a.mps".into(), b"map".to_vec()),
+            ("Data/Pictures/deep/er/p.png".into(), b"pic".to_vec()),
+            ("Game.exe".into(), b"MZ".to_vec()),
+            ("readme.txt".into(), b"read me".to_vec()),
+            ("Font.ttf".into(), b"font".to_vec()),
+            ("Editor/Editor.exe".into(), b"MZ".to_vec()),
+        ];
+        files.sort();
+        let from_folder = run(&memory(&files), &temp.0.join("folder"), "g").unwrap();
+        let from_zip = run_zip(zip_of(&files), &temp.0.join("zip"), "g").unwrap();
+        assert_eq!(contents(&from_zip), contents(&from_folder));
+        assert_eq!(
+            files_below(&from_zip),
+            vec![
+                "Data/BasicData/Game.dat",
+                "Data/MapData/a.mps",
+                "Data/Pictures/deep/er/p.png",
+                "Font.ttf",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_game_under_one_top_folder_of_the_zip_imports_the_same() {
+        let temp = TempDir::new();
+        let files = shipped(&game_dat());
+        let from_folder = run(&memory(&files), &temp.0.join("folder"), "g").unwrap();
+        let from_zip = run_zip(zip_of(&files), &temp.0.join("zip"), "g").unwrap();
+        assert_eq!(contents(&from_zip), contents(&from_folder));
+        assert_eq!(files_below(&from_zip).len(), 4);
+    }
+
+    #[test]
+    fn the_imported_zip_describes_the_game_the_archive_does() {
+        let temp = TempDir::new();
+        let mut files = shipped(&game_dat());
+        files.push(("Fixture Game/icon.png".into(), png(200)));
+        let archive = temp.0.join("Fixture Game.zip");
+        std::fs::write(&archive, zip_of(&files)).unwrap();
+        let original = GameDescriptor::from_zip(&archive).unwrap();
+        let source = ZipSource::from_file(std::fs::File::open(&archive).unwrap()).unwrap();
+        let target = run(&source, &temp.0.join("library"), &original.slug).unwrap();
+        let imported = GameDescriptor::from_dir(&target).unwrap();
+        assert_eq!(imported.title, original.title);
+        assert_eq!(imported.slug, original.slug);
+        assert_eq!(imported.icon, original.icon);
+        assert!(imported.icon.is_some());
+        assert!(!imported.is_archive);
+    }
+
+    #[test]
+    fn a_data_wolf_in_a_zip_is_copied_as_shipped_into_its_own_folder() {
+        let temp = TempDir::new();
+        let files: Vec<(String, Vec<u8>)> = vec![
+            ("Pick/Data.wolf".into(), patterned(5000)),
+            ("Pick/Data2.wolf".into(), b"more".to_vec()),
+            ("Pick/Game.exe".into(), b"MZ".to_vec()),
+            ("Pick/readme.txt".into(), b"x".to_vec()),
+        ];
+        let target = run_zip(zip_of(&files), &temp.0, "pick").unwrap();
+        assert_eq!(target, temp.0.join("pick"));
+        assert_eq!(files_below(&target), vec!["Data.wolf", "Data2.wolf"]);
+        assert_eq!(std::fs::read(target.join("Data.wolf")).unwrap(), files[0].1);
+        assert!(locate_game_dir(&target).is_some());
+        assert_eq!(
+            files_below(&temp.0).len(),
+            2,
+            "only the folder is in the library"
+        );
+    }
+
+    #[test]
+    fn stored_deflated_and_chunk_spanning_entries_round_trip() {
+        let temp = TempDir::new();
+        let big = patterned(CHUNK * 3 + 17);
+        let files: Vec<(String, Vec<u8>)> = vec![
+            ("Data/BasicData/Game.dat".into(), game_dat()),
+            ("Data/Big/stored.bin".into(), big.clone()),
+            ("Data/Big/deflated.bin".into(), big.clone()),
+            ("Data/Big/empty.bin".into(), Vec::new()),
+            ("Data/Big/one.bin".into(), vec![9]),
+        ];
+        let entries: Vec<ZipFile> = files
+            .iter()
+            .map(|(path, bytes)| ZipFile::new(path.as_bytes(), bytes, path.contains("deflated")))
+            .collect();
+        let archive = zip_files(&entries);
+        assert!(
+            archive.len() < big.len() * 2,
+            "the deflated copy must be smaller than the stored one"
+        );
+        let target = run_zip(archive, &temp.0, "big").unwrap();
+        for (path, bytes) in &files {
+            assert_eq!(&std::fs::read(target.join(path)).unwrap(), bytes, "{path}");
+        }
+    }
+
+    #[test]
+    fn a_damaged_archive_fails_cleanly_and_leaves_no_staging_folder() {
+        let temp = TempDir::new();
+        let files = vec![
+            ("Data/BasicData/Game.dat".to_owned(), game_dat()),
+            ("Data/MapData/a.mps".to_owned(), patterned(4000)),
+        ];
+        let archive = zip_of(&files);
+
+        // The tail is gone: no end record.
+        let cut = archive[..archive.len() - 10].to_vec();
+        assert!(matches!(
+            run_zip(cut, &temp.0, "g"),
+            Err(ImportError::Failed(_))
+        ));
+
+        // A checksum that is not the content's.
+        let entries = [
+            ZipFile::new(b"Data/BasicData/Game.dat", &files[0].1, true),
+            ZipFile::new(b"Data/MapData/a.mps", &files[1].1, true).with_crc(0xdead_beef),
+        ];
+        let error = run_zip(zip_files(&entries), &temp.0, "g").unwrap_err();
+        assert!(
+            matches!(&error, ImportError::Failed(why) if why.contains("a.mps") && why.contains("checksum")),
+            "{error}"
+        );
+        let entries = [
+            ZipFile::new(b"Data/BasicData/Game.dat", &files[0].1, false),
+            ZipFile::new(b"Data/MapData/a.mps", &files[1].1, false).with_crc(1),
+        ];
+        assert!(matches!(
+            run_zip(zip_files(&entries), &temp.0, "g"),
+            Err(ImportError::Failed(why)) if why.contains("checksum")
+        ));
+
+        // The directory is whole but the data of an entry is not there.
+        let big = patterned(CHUNK * 2);
+        for deflated in [false, true] {
+            let entries = [
+                ZipFile::new(b"Data/BasicData/Game.dat", &files[0].1, true),
+                ZipFile::new(b"Data/MapData/big.bin", &big, deflated),
+            ];
+            let archive = zip_files(&entries);
+            let big_entry = crate::sideload::read_zip_directory(&archive).unwrap()[1].offset();
+            let hole =
+                usize::try_from(big_entry).unwrap() + 30 + b"Data/MapData/big.bin".len() + 1000;
+            let end = archive.len() - 22;
+            let directory_start =
+                u32::from_le_bytes(archive[end + 16..end + 20].try_into().unwrap()) as usize;
+            let file = Arc::new(Holed {
+                bytes: archive.clone(),
+                from: hole,
+                to: directory_start,
+                lost: AtomicBool::new(false),
+            });
+            let source = ZipSource::new(file.clone(), archive.len() as u64).unwrap();
+            // The stretch goes missing after the archive was listed.
+            file.lost.store(true, Ordering::Relaxed);
+            let error = run(&source, &temp.0, "g").unwrap_err();
+            assert!(
+                matches!(&error, ImportError::Failed(why) if why.contains("big.bin") && why.contains("cut short")),
+                "deflated {deflated}: {error}"
+            );
+        }
+        assert_eq!(files_below(&temp.0), Vec::<String>::new());
+        assert!(!temp.0.join(".importing-g").exists());
+    }
+
+    /// A file with a stretch that reads as nothing once `lost` is set.
+    struct Holed {
+        bytes: Vec<u8>,
+        from: usize,
+        to: usize,
+        lost: AtomicBool,
+    }
+
+    impl ReadAt for Holed {
+        fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<usize> {
+            let offset = usize::try_from(offset).unwrap();
+            let lost = self.lost.load(Ordering::Relaxed);
+            if lost && (self.from..self.to).contains(&offset) {
+                return Ok(0);
+            }
+            let end = if lost && offset < self.from {
+                self.from
+            } else {
+                self.bytes.len()
+            };
+            let Some(rest) = self.bytes.get(offset..end) else {
+                return Ok(0);
+            };
+            let n = rest.len().min(buf.len());
+            buf[..n].copy_from_slice(&rest[..n]);
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn cancelling_a_zip_import_deletes_the_staging_folder() {
+        let temp = TempDir::new();
+        let files = vec![
+            ("Data/BasicData/Game.dat".to_owned(), game_dat()),
+            ("Data/MapData/big.bin".to_owned(), patterned(CHUNK * 4)),
+        ];
+        let source = zip_source(zip_of(&files)).unwrap();
+        let cancel = AtomicBool::new(false);
+        let options = ImportOptions {
+            workers: 1,
+            cancel: &cancel,
+            free_bytes: ROOMY,
+        };
+        let error = import_game(&source, &temp.0, "g", &options, &|progress| {
+            if progress.bytes_done > 0 {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        })
+        .unwrap_err();
+        assert_eq!(error, ImportError::Cancelled);
+        assert_eq!(files_below(&temp.0), Vec::<String>::new());
+        assert!(!temp.0.join(".importing-g").exists());
+    }
+
+    #[test]
+    fn a_zip_is_judged_like_a_folder() {
+        let temp = TempDir::new();
+        let dat = game_dat();
+        let two: Vec<(String, Vec<u8>)> = vec![
+            ("Games/One/Data/BasicData/Game.dat".into(), dat.clone()),
+            ("Games/One/Game.exe".into(), b"MZ".to_vec()),
+            ("Games/Two/Data/BasicData/Game.dat".into(), dat),
+            ("Games/Two/Game.exe".into(), b"MZ".to_vec()),
+        ];
+        assert_eq!(
+            run_zip(zip_of(&two), &temp.0, "g").unwrap_err(),
+            ImportError::ManyGames
+        );
+        let none: Vec<(String, Vec<u8>)> = vec![
+            ("Docs/readme.txt".into(), b"x".to_vec()),
+            ("Docs/".into(), Vec::new()),
+        ];
+        assert_eq!(
+            run_zip(zip_of(&none), &temp.0, "g").unwrap_err(),
+            ImportError::NoGame
+        );
+        let pro: Vec<(String, Vec<u8>)> = vec![
+            ("Pro Game/GamePro.exe".into(), b"MZ".to_vec()),
+            ("Pro Game/Data.bin".into(), b"locked".to_vec()),
+        ];
+        let error = run_zip(zip_of(&pro), &temp.0, "g").unwrap_err();
+        let folder = run(&memory(&pro), &temp.0, "g").unwrap_err();
+        assert_eq!(error, ImportError::Refused(Refusal::Protected));
+        assert_eq!(error, folder);
+        assert_eq!(files_below(&temp.0), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_shift_jis_name_without_the_utf8_flag_is_read_as_shift_jis() {
+        let temp = TempDir::new();
+        // 表 ends in the byte of a backslash; the name must be decoded before it is split.
+        let (name, _, _) = encoding_rs::SHIFT_JIS.encode("Data/Pictures/表示.png");
+        assert!(name.contains(&b'\\'));
+        let dat = game_dat();
+        let archive = zip_files(&[
+            ZipFile::new(b"Data/BasicData/Game.dat", &dat, true),
+            ZipFile::new(&name, b"picture", true),
+        ]);
+        let target = run_zip(archive, &temp.0, "g").unwrap();
+        assert_eq!(
+            files_below(&target),
+            vec!["Data/BasicData/Game.dat", "Data/Pictures/表示.png"]
+        );
+        assert_eq!(
+            std::fs::read(target.join("Data/Pictures/表示.png")).unwrap(),
+            b"picture"
+        );
+    }
+
+    #[test]
+    fn four_workers_open_the_same_archive_file_at_once() {
+        let temp = TempDir::new();
+        let mut files: Vec<(String, Vec<u8>)> =
+            vec![("Data/BasicData/Game.dat".into(), game_dat())];
+        files.extend((0..300).map(|i| {
+            (
+                format!("Data/Pictures/d{}/f{i}.bin", i % 7),
+                patterned(100 + i * 13),
+            )
+        }));
+        let archive = temp.0.join("many.zip");
+        std::fs::write(&archive, zip_of(&files)).unwrap();
+        let source = ZipSource::from_file(std::fs::File::open(&archive).unwrap()).unwrap();
+        let target = run(&source, &temp.0.join("library"), "many").unwrap();
+        for (path, bytes) in &files {
+            assert_eq!(&std::fs::read(target.join(path)).unwrap(), bytes, "{path}");
+        }
+        assert_eq!(files_below(&target).len(), files.len());
+    }
+
+    #[test]
+    fn free_space_and_progress_count_the_inflated_sizes() {
+        let temp = TempDir::new();
+        let files: Vec<(String, Vec<u8>)> = vec![
+            ("Data/BasicData/Game.dat".into(), game_dat()),
+            ("Data/MapData/a.bin".into(), vec![0; 100_000]),
+            ("Game.exe".into(), vec![0; 50_000]),
+        ];
+        let entries: Vec<ZipFile> = files
+            .iter()
+            .map(|(path, bytes)| ZipFile::new(path.as_bytes(), bytes, true))
+            .collect();
+        let archive = zip_files(&entries);
+        let wanted = (files[0].1.len() + files[1].1.len()) as u64;
+        assert!(
+            (archive.len() as u64) < wanted,
+            "the archive is smaller than its content"
+        );
+
+        let source = zip_source(archive).unwrap();
+        let cancel = AtomicBool::new(false);
+        let tight = ImportOptions {
+            workers: 2,
+            cancel: &cancel,
+            free_bytes: &|_| Some(wanted - 1),
+        };
+        let error = import_game(&source, &temp.0, "g", &tight, &|_| {}).unwrap_err();
+        assert_eq!(
+            error,
+            ImportError::NoSpace {
+                needed: wanted,
+                free: wanted - 1
+            }
+        );
+
+        let last = Mutex::new(Progress::default());
+        let exact = ImportOptions {
+            free_bytes: &|_| Some(wanted),
+            ..tight
+        };
+        import_game(&source, &temp.0, "g", &exact, &|p| {
+            *last.lock().unwrap() = p;
+        })
+        .unwrap();
+        assert_eq!(
+            *last.lock().unwrap(),
+            Progress {
+                files_done: 2,
+                files_total: 2,
+                bytes_done: wanted,
+                bytes_total: wanted,
+            }
+        );
+    }
+
+    #[test]
+    fn an_entry_the_game_does_not_need_never_blocks_the_import() {
+        let temp = TempDir::new();
+        let dat = game_dat();
+        let archive = zip_files(&[
+            ZipFile::new(b"Data/BasicData/Game.dat", &dat, true),
+            ZipFile::new(b"readme.txt", b"locked", false).encrypted(),
+            ZipFile::new(b"Editor/tool.bin", b"packed", false).with_method(12),
+        ]);
+        let target = run_zip(archive, &temp.0, "g").unwrap();
+        assert_eq!(files_below(&target), vec!["Data/BasicData/Game.dat"]);
+
+        // The same entries are an error when the game needs them.
+        for (entry, why) in [
+            (
+                ZipFile::new(b"Data/MapData/a.mps", b"x", false).encrypted(),
+                "encrypted",
+            ),
+            (
+                ZipFile::new(b"Data/MapData/a.mps", b"x", false).with_method(12),
+                "compression method",
+            ),
+        ] {
+            let archive = zip_files(&[ZipFile::new(b"Data/BasicData/Game.dat", &dat, true), entry]);
+            let error = run_zip(archive, &temp.0, "h").unwrap_err();
+            assert!(
+                matches!(&error, ImportError::Failed(text) if text.contains("a.mps") && text.contains(why)),
+                "{error}"
+            );
+        }
+        assert_eq!(files_below(&temp.0), vec!["g/Data/BasicData/Game.dat"]);
+    }
+
+    #[test]
+    fn hostile_names_never_reach_outside_the_staging_folder() {
+        let temp = TempDir::new();
+        let library = temp.0.join("library");
+        let dat = game_dat();
+        let hostile: [&[u8]; 12] = [
+            b"../escape.txt",
+            b"../Data/escape.mps",
+            b"Data/../../escape.mps",
+            b"Data/MapData/../../../escape.mps",
+            b"/abs/Data/escape.mps",
+            br"\abs\Data\escape.mps",
+            b"C:/Data/escape.mps",
+            br"C:\Data\escape.mps",
+            b"Data//empty.mps",
+            b"Data/./dot.mps",
+            br"..\..\Font.ttf",
+            b"Data/MapData/colon:stream.mps",
+        ];
+        let mut entries = vec![ZipFile::new(b"Data/BasicData/Game.dat", &dat, true)];
+        entries.extend(
+            hostile
+                .iter()
+                .map(|name| ZipFile::new(name, b"evil", false)),
+        );
+        let target = run_zip(zip_files(&entries), &library, "g").unwrap();
+        // Nothing but the folder of the game was made, and it holds the one safe file and the
+        // leading-slash entries cut to relative names inside it.
+        assert_eq!(
+            files_below(&temp.0)
+                .iter()
+                .filter(|p| !p.starts_with("library/g/"))
+                .count(),
+            0
+        );
+        let inside = files_below(&target);
+        assert!(
+            inside.contains(&"Data/BasicData/Game.dat".to_owned()),
+            "{inside:?}"
+        );
+        assert!(
+            inside.iter().all(|path| !path.contains("escape")
+                || path.starts_with("Data/abs/")
+                || path.starts_with("abs/")),
+            "{inside:?}"
+        );
+        // Names with an empty or `.` component, or a `:`, are left out, not repaired.
+        for odd in ["empty.mps", "dot.mps", "colon"] {
+            assert!(
+                !inside.iter().any(|path| path.contains(odd)),
+                "{odd}: {inside:?}"
+            );
+        }
+        for path in ["escape.txt", "Font.ttf"] {
+            assert!(!temp.0.join(path).exists() && !library.join(path).exists());
+        }
+        assert!(!temp.0.join("Data").exists() && !library.join("Data").exists());
+    }
+
+    #[test]
+    fn the_copy_itself_refuses_a_name_outside_its_folder() {
+        let temp = TempDir::new();
+        let source = MemorySource::new(&[("a", b"evil")]);
+        let entries = source.list().unwrap();
+        let cancel = AtomicBool::new(false);
+        let options = ImportOptions {
+            workers: 1,
+            cancel: &cancel,
+            free_bytes: ROOMY,
+        };
+        for relative in ["../escape", "/escape", "Data/../../escape"] {
+            let plan = crate::sideload::ImportPlan {
+                copies: vec![(0, relative.to_owned())],
+                icons: Vec::new(),
+            };
+            let staging = temp.0.join("staging");
+            std::fs::create_dir_all(&staging).unwrap();
+            let error = copy_into(
+                &source,
+                &staging,
+                &plan,
+                &entries,
+                Progress::default(),
+                &options,
+                &|_| {},
+            )
+            .unwrap_err();
+            assert!(matches!(error, ImportError::Failed(_)), "{relative}");
+        }
+        assert_eq!(files_below(&temp.0), Vec::<String>::new());
     }
 
     #[test]
