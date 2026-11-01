@@ -7,7 +7,11 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use wolf_parsers::ByteSource;
+
 use crate::containers::{ContainerError, ContainerRegistry};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::file_source::FileSource;
 use crate::refusal::Refusal;
 
 /// Read-only access to a WOLF `Data` folder. Paths are relative to it and
@@ -32,6 +36,13 @@ pub trait GameFiles: fmt::Debug {
     /// Why the game is not played, when a container of it was refused
     /// ([`Refusal`]); the files that could be read still read.
     fn refusal(&self) -> Option<Refusal> {
+        None
+    }
+
+    /// The file at `path` as a source of bytes read by range, for a file too big to hold
+    /// (a `.wolf` archive of a game); `None` when the layer cannot offer one, and the file
+    /// is then read whole by [`Self::read`]. A layer on disk offers one without reading the file.
+    fn open_source(&self, _path: &str) -> Option<Rc<dyn ByteSource>> {
         None
     }
 
@@ -516,6 +527,11 @@ pub(crate) fn layer_archives(
     let mut files = FallbackFiles::new();
     files.push(base.clone());
     for path in paths {
+        // A base that offers the container as a source (a folder on disk) keeps it there.
+        if let Some(source) = base.open_source(path) {
+            files.mounted(path, registry.mount_source(path, source));
+            continue;
+        }
         let Some(bytes) = base.read(path) else {
             continue;
         };
@@ -548,6 +564,20 @@ impl GameFiles for DirFiles {
         std::fs::read(self.root.join(path))
             .ok()
             .or_else(|| std::fs::read(resolve_ignoring_case(&self.root, path)?).ok())
+    }
+
+    /// The open file, found as [`DirFiles::read`] finds it; a path that steps out of the folder
+    /// is not offered.
+    fn open_source(&self, path: &str) -> Option<Rc<dyn ByteSource>> {
+        let inside = !path
+            .split('/')
+            .any(|part| part == ".." || part.contains(':'));
+        let exact = inside
+            .then(|| FileSource::open(&self.root.join(path)).ok())
+            .flatten();
+        let source =
+            exact.or_else(|| FileSource::open(&resolve_ignoring_case(&self.root, path)?).ok())?;
+        Some(Rc::new(source))
     }
 
     /// Sorted, so the choice among them is deterministic (`read_dir` order
@@ -622,8 +652,9 @@ fn push_dir_archives(
     archives.sort();
     for path in archives {
         let name = path.to_string_lossy();
-        match std::fs::read(&path) {
-            Ok(bytes) => files.mounted(&name, registry.mount(&name, bytes)),
+        // The archive stays on disk: its table is read now, a file's bytes when it is used.
+        match FileSource::open(&path) {
+            Ok(source) => files.mounted(&name, registry.mount_source(&name, Rc::new(source))),
             Err(error) => eprintln!("skipped archive {}: {error}", path.display()),
         }
     }
@@ -645,9 +676,9 @@ pub fn open_archive_files_with(
         || "Data".to_owned(),
         |ext| format!("Data.{}", ext.to_string_lossy()),
     );
-    let mounted = std::fs::read(archive)
+    let mounted = FileSource::open(archive)
         .map_err(|error| ContainerError::Unreadable(error.to_string()))
-        .and_then(|bytes| registry.mount(&root_name, bytes));
+        .and_then(|source| registry.mount_source(&root_name, Rc::new(source)));
     let root = match mounted {
         Ok(files) => files,
         Err(ContainerError::Refused(refusal)) => {
