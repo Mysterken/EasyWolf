@@ -52,6 +52,11 @@ wolf-render = { path = "../wolf-render", features = ["test-support"] }
 name = "mem_report"
 required-features = ["mem-stats"]
 
+# The memory gate (`just audit-mem`): its judging is in `mem_budget`, tested with the workspace's.
+[[example]]
+name = "audit_memory"
+required-features = ["mem-stats"]
+
 [[example]]
 name = "generate_save_goldens"
 test = true

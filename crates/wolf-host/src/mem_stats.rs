@@ -10,40 +10,100 @@
 //!
 //! Textures are counted by capacity, so slack of a grown `Vec` shows.
 
+use std::alloc::{GlobalAlloc, Layout, System};
 use std::fmt;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use wolf_render::{FrameBuffer, Texture};
 
-/// The process's memory as the kernel reports it (Linux and Android; zeros elsewhere).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct ProcessMemory {
-    /// `VmRSS`: resident now, in bytes.
-    pub rss: u64,
-    /// `VmHWM`: the resident peak so far, in bytes.
-    pub hwm: u64,
+pub use crate::process_memory::ProcessMemory;
+
+/// A global allocator that counts the heap bytes of the process, live now and the peak so far,
+/// and forwards every call to the system allocator. A tool installs one:
+///
+/// ```ignore
+/// #[global_allocator]
+/// static ALLOCATOR: wolf_host::mem_stats::CountingAlloc = wolf_host::mem_stats::CountingAlloc::new();
+/// ```
+#[derive(Debug)]
+pub struct CountingAlloc {
+    live: AtomicUsize,
+    peak: AtomicUsize,
 }
 
-impl ProcessMemory {
-    /// Reads `/proc/self/status`.
-    pub fn read() -> Self {
-        std::fs::read_to_string("/proc/self/status")
-            .map(|status| Self::parse(&status))
-            .unwrap_or_default()
+impl CountingAlloc {
+    pub const fn new() -> Self {
+        Self {
+            live: AtomicUsize::new(0),
+            peak: AtomicUsize::new(0),
+        }
     }
 
-    /// The `VmRSS` and `VmHWM` lines of a `/proc/<pid>/status` text.
-    pub fn parse(status: &str) -> Self {
-        let kib = |key: &str| {
-            status
-                .lines()
-                .find_map(|line| line.strip_prefix(key)?.strip_prefix(':'))
-                .and_then(|rest| rest.split_whitespace().next()?.parse::<u64>().ok())
-                .map_or(0, |kib| kib * 1024)
-        };
-        Self {
-            rss: kib("VmRSS"),
-            hwm: kib("VmHWM"),
+    /// The heap bytes allocated and not yet freed.
+    pub fn live(&self) -> usize {
+        self.live.load(Ordering::Relaxed)
+    }
+
+    /// The most heap bytes that were live at any time so far.
+    pub fn peak(&self) -> usize {
+        self.peak.load(Ordering::Relaxed)
+    }
+
+    fn grew(&self, by: usize) {
+        let now = self.live.fetch_add(by, Ordering::Relaxed) + by;
+        self.peak.fetch_max(now, Ordering::Relaxed);
+    }
+
+    fn shrank(&self, by: usize) {
+        self.live.fetch_sub(by, Ordering::Relaxed);
+    }
+}
+
+impl Default for CountingAlloc {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+// SAFETY: every call forwards unchanged to `System`, which upholds the `GlobalAlloc` contract; the
+// counters are only bookkeeping and never allocate.
+#[allow(unsafe_code)]
+unsafe impl GlobalAlloc for CountingAlloc {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: `layout` is the caller's, passed on as it came.
+        let ptr = unsafe { System.alloc(layout) };
+        if !ptr.is_null() {
+            self.grew(layout.size());
         }
+        ptr
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: as `alloc`.
+        let ptr = unsafe { System.alloc_zeroed(layout) };
+        if !ptr.is_null() {
+            self.grew(layout.size());
+        }
+        ptr
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        self.shrank(layout.size());
+        // SAFETY: `ptr` and `layout` are the pair the caller got from this allocator.
+        unsafe { System.dealloc(ptr, layout) };
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        // SAFETY: the arguments are the caller's, passed on as they came.
+        let moved = unsafe { System.realloc(ptr, layout, new_size) };
+        if !moved.is_null() {
+            if new_size >= layout.size() {
+                self.grew(new_size - layout.size());
+            } else {
+                self.shrank(layout.size() - new_size);
+            }
+        }
+        moved
     }
 }
 
@@ -160,16 +220,30 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     #[test]
-    fn process_memory_reads_the_status_lines() {
-        let status = "Name:\tx\nVmHWM:\t  2048 kB\nVmRSS:\t   1024 kB\nVmData:\t5 kB\n";
-        assert_eq!(
-            ProcessMemory::parse(status),
-            ProcessMemory {
-                rss: 1024 * 1024,
-                hwm: 2048 * 1024
-            }
-        );
-        assert_eq!(ProcessMemory::parse("nothing"), ProcessMemory::default());
+    #[allow(unsafe_code)]
+    fn the_counting_allocator_tracks_live_and_peak_bytes() {
+        use std::alloc::{GlobalAlloc, Layout};
+        let counting = CountingAlloc::new();
+        assert_eq!((counting.live(), counting.peak()), (0, 0));
+        let layout = Layout::from_size_align(1000, 8).unwrap();
+        // SAFETY: each pointer below comes from `counting` with the layout it is given back with.
+        unsafe {
+            let first = counting.alloc(layout);
+            let zeroed = counting.alloc_zeroed(layout);
+            assert_eq!((counting.live(), counting.peak()), (2000, 2000));
+            counting.dealloc(first, layout);
+            assert_eq!(
+                (counting.live(), counting.peak()),
+                (1000, 2000),
+                "the peak stays"
+            );
+            let grown = counting.realloc(zeroed, layout, 3000);
+            assert_eq!((counting.live(), counting.peak()), (3000, 3000));
+            let shrunk = counting.realloc(grown, Layout::from_size_align(3000, 8).unwrap(), 500);
+            assert_eq!((counting.live(), counting.peak()), (500, 3000));
+            counting.dealloc(shrunk, Layout::from_size_align(500, 8).unwrap());
+        }
+        assert_eq!((counting.live(), counting.peak()), (0, 3000));
     }
 
     #[test]

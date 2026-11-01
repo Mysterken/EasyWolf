@@ -249,6 +249,14 @@ fuzz-ce GAME=game:
 render-map GAME=game MAP="3" *EXTRA:
     cargo run -p wolf-host --example render_map -- {{ if GAME == "" { "" } else if path_exists(GAME) == "true" { "--data-dir " + quote(GAME) } else { "--target " + quote(GAME) } }} {{MAP}} {{EXTRA}}
 
+# Plays 300 ticks (title, menu, first map) of each reference game under .targets/ in a process of its
+# own and checks the heap peak and VmHWM against hard ceilings; a game that is not there is skipped.
+# Exits 1 when one is over. `mem_report` shows where a game's bytes go.
+[group('audit')]
+[doc("Verify engine memory usage against hard ceiling budgets")]
+audit-mem:
+    cargo run -p wolf-host --release --features mem-stats --example audit_memory
+
 # --- maintenance --------------------------------------------------------------------------------
 
 [group('maintenance')]

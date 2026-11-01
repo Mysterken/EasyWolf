@@ -436,6 +436,13 @@ impl FontEngine {
         self.strike_cache.borrow_mut().clear();
     }
 
+    /// How many glyphs the caches hold: the rasterised ones and the bitmap-strike ones that
+    /// exist, for the diagnostic overlay.
+    pub fn glyph_cache_count(&self) -> usize {
+        let strikes = self.strike_cache.borrow();
+        self.cache.borrow().len() + strikes.values().flatten().count()
+    }
+
     /// The glyph caches and strike tables, in entries and bytes.
     #[cfg(feature = "mem-stats")]
     pub fn memory(&self) -> FontMemory {
@@ -1237,9 +1244,12 @@ mod tests {
         fonts
             .load_font_bytes(0, &synthetic_font("Test Sans"))
             .unwrap();
+        assert_eq!(fonts.glyph_cache_count(), 0);
         let before = drawn(&fonts, 0, 'm');
         assert!(!fonts.cache.borrow().is_empty());
+        assert_eq!(fonts.glyph_cache_count(), fonts.cache.borrow().len());
         fonts.trim_glyph_caches();
+        assert_eq!(fonts.glyph_cache_count(), 0);
         assert!(fonts.cache.borrow().is_empty());
         assert!(fonts.strike_cache.borrow().is_empty());
         assert_eq!(drawn(&fonts, 0, 'm'), before);

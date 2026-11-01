@@ -29,7 +29,7 @@ use crate::interpreter::{
     ControlInput, EventInterpreter, EventWorld, InterpreterSignal, UnsupportedCommand,
 };
 use crate::key_input::BasicKeyReads;
-use crate::map_info::{CharacterInfo, EventInfo, MapGrid, MapInfo};
+use crate::map_info::{CharacterInfo, EventInfo, MapGrid};
 use crate::message::ShownMessage;
 use crate::native_characters::{LiveEvent, MapEventPages};
 use crate::parallel::{
@@ -244,6 +244,32 @@ pub struct EventRunner {
     /// The pages of the map's events, kept for a save of the map; rebuilt
     /// with the actors.
     pages: MapEventPages,
+    /// Buffers the tick refills ([`TickScratch`]).
+    scratch: TickScratch,
+}
+
+/// Buffers the tick refills instead of allocating anew: the characters a step is tested against,
+/// the tiles they hold, the pages that run in parallel. They carry no state between uses, so a
+/// copy starts with empty ones and two runners compare equal whatever they hold.
+#[derive(Debug, Default)]
+struct TickScratch {
+    entities: Vec<Entity>,
+    tiles: Vec<(i32, i32)>,
+    occupants: Vec<Occupant>,
+    /// `(event ID, page)` of the parallel pages shown this tick.
+    parallel: Vec<(u32, usize)>,
+}
+
+impl Clone for TickScratch {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl PartialEq for TickScratch {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 /// What the runner remembers of a stream of key input from one tick to the next: the buttons of
@@ -310,6 +336,7 @@ impl Default for EventRunner {
             route_sounds: Vec::new(),
             grid: Arc::default(),
             pages: MapEventPages::default(),
+            scratch: TickScratch::default(),
         }
     }
 }
@@ -548,19 +575,25 @@ impl EventRunner {
     /// field 12 reads it; the snapshot holds the page of
     /// this tick's sync, so a condition changed earlier in the same tick is
     /// not seen.
-    fn map_info(
+    ///
+    /// Refills [`EventWorld::map_info`] in place: its lists keep their allocation from one
+    /// tick to the next.
+    fn refresh_map_info(
         &mut self,
         player: &Player,
         events: &[WolfMapEvent],
         collision: &MapCollision<'_>,
-    ) -> MapInfo {
+    ) {
         let size = |n: u32| i32::try_from(n).unwrap_or(i32::MAX);
         let tile_size = self.tile_size;
+        // Before the snapshot is borrowed: the camera's writes may read it.
         let camera = self.camera_origin(player, collision);
+        let grid = self.map_grid(collision);
         let hero_position = Self::hero_position(player);
         #[allow(clippy::cast_precision_loss)]
         let tile_px = tile_size as f32;
-        let hero = CharacterInfo {
+        let info = &mut self.world.map_info;
+        info.hero = CharacterInfo {
             position: hero_position,
             quarter_pixel: quarter_pixels(player.render_position(tile_px)),
             direction: player.facing as u8,
@@ -570,24 +603,21 @@ impl EventRunner {
             tile_tag: i32::from(collision.tile_tag(hero_position.x, hero_position.y)),
             solid: false,
         };
-        let graphics = self
-            .actors
-            .iter()
-            .zip(events)
-            .map(|(actor, event)| {
-                actor.sprite.clone().unwrap_or_else(|| {
-                    actor
-                        .page
-                        .and_then(|i| event.pages.get(i))
-                        .map_or_else(String::new, |page| page.graphic_name.as_str().to_owned())
-                })
-            })
-            .collect();
-        let events = self
-            .actors
-            .iter()
-            .zip(events)
-            .map(|(actor, event)| {
+        let characters = self.actors.len().min(events.len());
+        info.graphics.resize_with(characters, String::new);
+        for ((graphic, actor), event) in info.graphics.iter_mut().zip(&self.actors).zip(events) {
+            let name = actor.sprite.as_deref().unwrap_or_else(|| {
+                actor
+                    .page
+                    .and_then(|i| event.pages.get(i))
+                    .map_or("", |page| page.graphic_name.as_str())
+            });
+            graphic.clear();
+            graphic.push_str(name);
+        }
+        info.events.clear();
+        info.events
+            .extend(self.actors.iter().zip(events).map(|(actor, event)| {
                 let page = actor.page.and_then(|i| event.pages.get(i));
                 let position = actor.position();
                 CharacterInfo {
@@ -606,38 +636,28 @@ impl EventRunner {
                     tile_tag: i32::from(collision.tile_tag(position.x, position.y)),
                     solid: page.is_some_and(|p| actor.is_solid(p)) && !actor.is_erased(),
                 }
-            })
-            .collect();
-        let looks = self
-            .actors
-            .iter()
-            .map(|actor| LiveEvent {
-                page: actor.page,
-                options: actor.options,
-                animation_frequency: actor.animation_frequency,
-                move_speed: actor.move_speed,
-                move_frequency: actor.move_frequency,
-                opacity: actor.opacity,
-                pattern: actor.pattern,
-                height: actor.height,
-                erased: actor.is_erased(),
-                route_index: Some(actor.route_index()),
-            })
-            .collect();
-        MapInfo {
-            map_id: self.map_id,
-            size: (size(collision.map.width), size(collision.map.height)),
-            hero,
-            events,
-            graphics,
-            looks,
-            pages: self.pages.clone(),
-            tile_size,
-            camera,
-            grid: self.map_grid(collision),
-            hero_full_hitbox: self.hero_full_hitbox,
-            map_loop: self.map_loop,
-        }
+            }));
+        info.looks.clear();
+        info.looks.extend(self.actors.iter().map(|actor| LiveEvent {
+            page: actor.page,
+            options: actor.options,
+            animation_frequency: actor.animation_frequency,
+            move_speed: actor.move_speed,
+            move_frequency: actor.move_frequency,
+            opacity: actor.opacity,
+            pattern: actor.pattern,
+            height: actor.height,
+            erased: actor.is_erased(),
+            route_index: Some(actor.route_index()),
+        }));
+        info.map_id = self.map_id;
+        info.size = (size(collision.map.width), size(collision.map.height));
+        info.pages.clone_from(&self.pages);
+        info.tile_size = tile_size;
+        info.camera = camera;
+        info.grid = grid;
+        info.hero_full_hitbox = self.hero_full_hitbox;
+        info.map_loop = self.map_loop;
     }
 
     /// The tiles of `collision`'s map, kept while its size and tile IDs stay
@@ -754,6 +774,18 @@ impl EventRunner {
     /// The hero and the map events as the path search's obstacle table
     /// holds them (spec 7.5), at the positions they have now.
     fn path_entities(&self, events: &[WolfMapEvent], player: &Player) -> Vec<Entity> {
+        let mut entities = Vec::new();
+        self.path_entities_into(events, player, &mut entities);
+        entities
+    }
+
+    /// [`Self::path_entities`] into `entities`, which it empties first.
+    fn path_entities_into(
+        &self,
+        events: &[WolfMapEvent],
+        player: &Player,
+        entities: &mut Vec<Entity>,
+    ) {
         let hero = Entity {
             id: find_path::HERO,
             half: {
@@ -766,8 +798,9 @@ impl EventRunner {
             full_hitbox: self.hero_full_hitbox,
             fraction: player.pixel.0,
         };
-        let map_events = (0..events.len()).map(|index| self.path_entity(events, index));
-        std::iter::once(hero).chain(map_events).collect()
+        entities.clear();
+        entities.push(hero);
+        entities.extend((0..events.len()).map(|index| self.path_entity(events, index)));
     }
 
     /// The characters Game.exe tests a step against with half-tile
@@ -783,6 +816,19 @@ impl EventRunner {
         hero: Option<&Player>,
     ) -> Vec<Occupant> {
         let mut occupants = Vec::new();
+        self.unit_occupants_into(events, except, hero, &mut occupants);
+        occupants
+    }
+
+    /// [`Self::unit_occupants`] into `occupants`, which it empties first.
+    fn unit_occupants_into(
+        &self,
+        events: &[WolfMapEvent],
+        except: Option<usize>,
+        hero: Option<&Player>,
+        occupants: &mut Vec<Occupant>,
+    ) {
+        occupants.clear();
         for index in (0..events.len()).filter(|&index| Some(index) != except) {
             let (Some(page), Some(actor)) = (
                 events.get(index).and_then(|event| self.active_page(event)),
@@ -824,7 +870,39 @@ impl EventRunner {
                 });
             }
         }
-        occupants
+    }
+
+    /// Runs `step` with the occupants [`Self::unit_occupants_into`] lists, held in the runner's
+    /// scratch buffer so that a tick takes no allocation for them.
+    fn with_unit_occupants<R>(
+        &mut self,
+        events: &[WolfMapEvent],
+        except: Option<usize>,
+        hero: Option<&Player>,
+        step: impl FnOnce(&mut Self, &[Occupant]) -> R,
+    ) -> R {
+        let mut occupants = std::mem::take(&mut self.scratch.occupants);
+        self.unit_occupants_into(events, except, hero, &mut occupants);
+        let result = step(self, &occupants);
+        self.scratch.occupants = occupants;
+        result
+    }
+
+    /// Runs `step` with the tiles [`Self::solid_tiles_into`] lists for `except`, then `extra`,
+    /// held in the runner's scratch buffer.
+    fn with_solid_tiles<R>(
+        &mut self,
+        events: &[WolfMapEvent],
+        except: Option<usize>,
+        extra: &[(i32, i32)],
+        step: impl FnOnce(&mut Self, &[(i32, i32)]) -> R,
+    ) -> R {
+        let mut tiles = std::mem::take(&mut self.scratch.tiles);
+        self.solid_tiles_into(events, except, &mut tiles);
+        tiles.extend_from_slice(extra);
+        let result = step(self, &tiles);
+        self.scratch.tiles = tiles;
+        result
     }
 
     /// Whether `actor` shows a graphic for `page`: a tile chip or a sheet
@@ -956,8 +1034,17 @@ impl EventRunner {
         map: &MapCollision<'_>,
         control: ControlInput,
     ) -> Option<InterpreterSignal> {
-        let pages = self.parallel_pages(events);
-        self.parallel_events.keep(&pages);
+        let mut shown = std::mem::take(&mut self.scratch.parallel);
+        shown.clear();
+        shown.extend(
+            events
+                .iter()
+                .enumerate()
+                .filter_map(|(index, event)| self.parallel_page(index, event))
+                .map(|page| (page.event_id, page.page)),
+        );
+        self.parallel_events
+            .keep_where(|id, page| shown.contains(&(id, page)));
         // A transition that holds the events freezes the characters' routes
         // too (Game.exe leaves the event loop while the freeze flag is set).
         let autonomous = (self.world.events_move_during_main || !self.interpreter.is_running())
@@ -975,11 +1062,19 @@ impl EventRunner {
                 let at = self.actors[index].position();
                 self.mark_if_touching(events, map, player, index, at);
             }
-            if let Some(page) = pages.iter().find(|page| page.event_id == event.id)
+            if let Some(&(_, page_index)) = shown.iter().find(|(id, _)| *id == event.id)
                 && self.may_start(index)
-                && let Some(signal) =
-                    self.parallel_events
-                        .run_page(page, control, &mut self.world, self.map_id)
+                && let Some(page) = event.pages.get(page_index)
+                && let Some(signal) = self.parallel_events.run_page(
+                    &ParallelPage {
+                        event_id: event.id,
+                        page: page_index,
+                        commands: &page.commands,
+                    },
+                    control,
+                    &mut self.world,
+                    self.map_id,
+                )
             {
                 transfer.get_or_insert(signal);
             }
@@ -987,6 +1082,7 @@ impl EventRunner {
             self.apply_event_transfers(events);
             self.apply_character_effects(events);
         }
+        self.scratch.parallel = shown;
         transfer
     }
 
@@ -1034,22 +1130,19 @@ impl EventRunner {
         })
     }
 
-    /// The pages with the parallel trigger shown on the map, in map order.
-    fn parallel_pages<'e>(&self, events: &'e [WolfMapEvent]) -> Vec<ParallelPage<'e>> {
-        events
-            .iter()
-            .enumerate()
-            .filter(|&(index, _)| self.may_start(index))
-            .filter_map(|(_, event)| {
-                let index = self.shown_page_index(event)?;
-                let page = event.pages.get(index)?;
-                (page.trigger_type == TRIGGER_PARALLEL).then_some(ParallelPage {
-                    event_id: event.id,
-                    page: index,
-                    commands: &page.commands,
-                })
-            })
-            .collect()
+    /// The parallel page `event` (the map's event `index`) shows, if its active page has the
+    /// parallel trigger and the event may start.
+    fn parallel_page<'e>(&self, index: usize, event: &'e WolfMapEvent) -> Option<ParallelPage<'e>> {
+        if !self.may_start(index) {
+            return None;
+        }
+        let page_index = self.shown_page_index(event)?;
+        let page = event.pages.get(page_index)?;
+        (page.trigger_type == TRIGGER_PARALLEL).then_some(ParallelPage {
+            event_id: event.id,
+            page: page_index,
+            commands: &page.commands,
+        })
     }
 
     /// Advances one 60 Hz tick. Returns the main event's signal, if any, or
@@ -1094,7 +1187,7 @@ impl EventRunner {
         self.sync_hero_variables(player);
         self.sync_mouse_variables(input);
         self.apply_step_units(player);
-        self.world.map_info = self.map_info(player, events, collision);
+        self.refresh_map_info(player, events, collision);
         self.world.pictures.set_camera(self.world.variables.camera);
         let repeat = RepeatSettings::from_system(
             |n| self.world.variables.system_var(n),
@@ -1114,8 +1207,10 @@ impl EventRunner {
         self.world.screen_scroll.tick();
         let map_parallel = self.update_map_events(player, events, collision, read_control);
         self.move_hero(player, events, collision);
-        self.world.map_info = self.map_info(player, events, collision);
-        self.world.routes_running = self.routes_running(events);
+        self.refresh_map_info(player, events, collision);
+        let mut running = std::mem::take(&mut self.world.routes_running);
+        self.routes_running_into(events, &mut running);
+        self.world.routes_running = running;
         // An open message or choice window takes its answer after the
         // hero's input, not here.
         let prompt_open = self.interpreter.has_prompt();
@@ -1158,7 +1253,9 @@ impl EventRunner {
         if prompt_open {
             self.interpreter.answer_prompt(control, &self.world);
         }
-        self.world.routes_running = self.routes_running(events);
+        let mut running = std::mem::take(&mut self.world.routes_running);
+        self.routes_running_into(events, &mut running);
+        self.world.routes_running = running;
         self.update_message_showing();
         // The choice window's cursor row, or -1 without one.
         let cursor = self
@@ -1476,29 +1573,31 @@ impl EventRunner {
             .and_then(|direction| movement.walkable(direction));
         let control = movement.filter_control(control);
         let bumped = if self.step_unit == StepUnit::Half {
-            let occupants = self.unit_occupants(events, None, None);
-            let world = UnitOccupants {
-                world: map,
-                occupants: &occupants,
-                mover_is_hero: true,
-                mover_has_graphic: true,
-            };
-            let world = NoClip {
-                world: &world,
-                enabled: self.world.no_clip,
-            };
-            player.walk_toward(direction, &world)
+            self.with_unit_occupants(events, None, None, |this, occupants| {
+                let world = UnitOccupants {
+                    world: map,
+                    occupants,
+                    mover_is_hero: true,
+                    mover_has_graphic: true,
+                };
+                let world = NoClip {
+                    world: &world,
+                    enabled: this.world.no_clip,
+                };
+                player.walk_toward(direction, &world)
+            })
         } else {
-            let occupied = self.solid_event_tiles(events);
-            let world = WithOccupants {
-                world: map,
-                occupied: &occupied,
-            };
-            let world = NoClip {
-                world: &world,
-                enabled: self.world.no_clip,
-            };
-            player.walk_toward(direction, &world)
+            self.with_solid_tiles(events, None, &[], |this, occupied| {
+                let world = WithOccupants {
+                    world: map,
+                    occupied,
+                };
+                let world = NoClip {
+                    world: &world,
+                    enabled: this.world.no_clip,
+                };
+                player.walk_toward(direction, &world)
+            })
         };
         if let Some(target) = bumped {
             self.mark_bumped(events, map, target);
@@ -1660,24 +1759,25 @@ impl EventRunner {
         }
         let leader = (player.tile_x, player.tile_y);
         if self.step_unit == StepUnit::Half {
-            let occupants = self.unit_occupants(events, Some(index), Some(player));
-            let world = UnitOccupants {
-                world: map,
-                occupants: &occupants,
-                mover_is_hero: false,
-                mover_has_graphic: page
-                    .is_some_and(|page| Self::shows_graphic(&self.actors[index], page)),
-            };
-            self.tick_actor(index, page, player, events, map, &world, autonomous, start);
+            self.with_unit_occupants(events, Some(index), Some(player), |this, occupants| {
+                let world = UnitOccupants {
+                    world: map,
+                    occupants,
+                    mover_is_hero: false,
+                    mover_has_graphic: page
+                        .is_some_and(|page| Self::shows_graphic(&this.actors[index], page)),
+                };
+                this.tick_actor(index, page, player, events, map, &world, autonomous, start);
+            });
         } else {
-            let mut occupied = self.solid_tiles(events, Some(index));
-            occupied.push(leader);
-            occupied.push((player.target_x, player.target_y));
-            let world = WithOccupants {
-                world: map,
-                occupied: &occupied,
-            };
-            self.tick_actor(index, page, player, events, map, &world, autonomous, start);
+            let behind = [leader, (player.target_x, player.target_y)];
+            self.with_solid_tiles(events, Some(index), &behind, |this, occupied| {
+                let world = WithOccupants {
+                    world: map,
+                    occupied,
+                };
+                this.tick_actor(index, page, player, events, map, &world, autonomous, start);
+            });
         }
         // a step refused, or tried by a page with a range,
         // checks for the hero where it leads.
@@ -1703,7 +1803,8 @@ impl EventRunner {
         autonomous: bool,
         start: Option<MoveRoute>,
     ) {
-        let entities = self.path_entities(events, player);
+        let mut entities = std::mem::take(&mut self.scratch.entities);
+        self.path_entities_into(events, player, &mut entities);
         let context = RouteContext {
             map,
             world,
@@ -1731,6 +1832,7 @@ impl EventRunner {
             (None, Some(page)) => self.actors[index].tick(page, &context, &mut host, autonomous),
             (None, None) => self.actors[index].tick_forced(&context, &mut host),
         }
+        self.scratch.entities = entities;
     }
 
     /// The hero, or the map event with the target's ID if it is on the
@@ -1949,21 +2051,23 @@ impl EventRunner {
         start: Option<MoveRoute>,
     ) {
         if self.step_unit == StepUnit::Half {
-            let occupants = self.unit_occupants(events, None, None);
-            let world = UnitOccupants {
-                world: map,
-                occupants: &occupants,
-                mover_is_hero: true,
-                mover_has_graphic: true,
-            };
-            self.step_hero_with(player, events, map, &world, start);
+            self.with_unit_occupants(events, None, None, |this, occupants| {
+                let world = UnitOccupants {
+                    world: map,
+                    occupants,
+                    mover_is_hero: true,
+                    mover_has_graphic: true,
+                };
+                this.step_hero_with(player, events, map, &world, start);
+            });
         } else {
-            let occupied = self.solid_event_tiles(events);
-            let world = WithOccupants {
-                world: map,
-                occupied: &occupied,
-            };
-            self.step_hero_with(player, events, map, &world, start);
+            self.with_solid_tiles(events, None, &[], |this, occupied| {
+                let world = WithOccupants {
+                    world: map,
+                    occupied,
+                };
+                this.step_hero_with(player, events, map, &world, start);
+            });
         }
     }
 
@@ -1976,7 +2080,8 @@ impl EventRunner {
         world: &C,
         start: Option<MoveRoute>,
     ) {
-        let entities = self.path_entities(events, player);
+        let mut entities = std::mem::take(&mut self.scratch.entities);
+        self.path_entities_into(events, player, &mut entities);
         // The player is swapped into the hero's body while the route runs.
         let followers = player.followers.clone();
         let world = NoClip {
@@ -2011,6 +2116,7 @@ impl EventRunner {
             None => self.hero.tick_hero(&context, &mut host),
         }
         std::mem::swap(&mut self.hero.body, player);
+        self.scratch.entities = entities;
         // The hero is party slot 0 in Game.exe: a
         // route's graphic is the leader's sprite, taken once so that a later
         // party change is not undone by it.
@@ -2061,21 +2167,23 @@ impl EventRunner {
         start: Option<MoveRoute>,
     ) {
         if self.step_unit == StepUnit::Half {
-            let occupants = self.unit_occupants(events, None, None);
-            let world = UnitOccupants {
-                world: map,
-                occupants: &occupants,
-                mover_is_hero: true,
-                mover_has_graphic: true,
-            };
-            self.step_follower_with(k, player, events, map, &world, start);
+            self.with_unit_occupants(events, None, None, |this, occupants| {
+                let world = UnitOccupants {
+                    world: map,
+                    occupants,
+                    mover_is_hero: true,
+                    mover_has_graphic: true,
+                };
+                this.step_follower_with(k, player, events, map, &world, start);
+            });
         } else {
-            let occupied = self.solid_event_tiles(events);
-            let world = WithOccupants {
-                world: map,
-                occupied: &occupied,
-            };
-            self.step_follower_with(k, player, events, map, &world, start);
+            self.with_solid_tiles(events, None, &[], |this, occupied| {
+                let world = WithOccupants {
+                    world: map,
+                    occupied,
+                };
+                this.step_follower_with(k, player, events, map, &world, start);
+            });
         }
     }
 
@@ -2089,7 +2197,8 @@ impl EventRunner {
         world: &C,
         start: Option<MoveRoute>,
     ) {
-        let entities = self.path_entities(events, player);
+        let mut entities = std::mem::take(&mut self.scratch.entities);
+        self.path_entities_into(events, player, &mut entities);
         let followers = player.followers.clone();
         let context = RouteContext {
             map,
@@ -2120,10 +2229,11 @@ impl EventRunner {
         }
         player.followers[k].take_from(&actor.body);
         player.followers[k].routed = actor.has_forced_route();
+        self.scratch.entities = entities;
     }
 
     /// The characters running a forced route.
-    fn routes_running(&self, events: &[WolfMapEvent]) -> Vec<RouteTarget> {
+    fn routes_running_into(&self, events: &[WolfMapEvent], running: &mut Vec<RouteTarget>) {
         let hero = self.hero.has_forced_route().then_some(RouteTarget::Hero);
         let followers = self
             .follower_actors
@@ -2137,7 +2247,8 @@ impl EventRunner {
             .zip(events)
             .filter(|(actor, _)| actor.has_forced_route())
             .map(|(_, event)| RouteTarget::Event(event.id));
-        hero.into_iter().chain(followers).chain(events).collect()
+        running.clear();
+        running.extend(hero.into_iter().chain(followers).chain(events));
     }
 
     /// Tiles of the events the player cannot walk through: those whose
@@ -2145,12 +2256,19 @@ impl EventRunner {
     /// not "Pass-Through", where they stand and where they are stepping to.
     /// Events with no graphic are walked over.
     pub fn solid_event_tiles(&self, events: &[WolfMapEvent]) -> Vec<(i32, i32)> {
-        self.solid_tiles(events, None)
+        let mut tiles = Vec::new();
+        self.solid_tiles_into(events, None, &mut tiles);
+        tiles
     }
 
-    /// [`Self::solid_event_tiles`] without event `except`.
-    fn solid_tiles(&self, events: &[WolfMapEvent], except: Option<usize>) -> Vec<(i32, i32)> {
-        let mut tiles = Vec::new();
+    /// [`Self::solid_event_tiles`] without event `except`, into `tiles`, which it empties first.
+    fn solid_tiles_into(
+        &self,
+        events: &[WolfMapEvent],
+        except: Option<usize>,
+        tiles: &mut Vec<(i32, i32)>,
+    ) {
+        tiles.clear();
         for (index, event) in events.iter().enumerate() {
             let Some(page) = self.active_page(event).filter(|_| Some(index) != except) else {
                 continue;
@@ -2164,7 +2282,6 @@ impl EventRunner {
                 None => {}
             }
         }
-        tiles
     }
 
     /// Starts the first autorun common event (by ID) whose condition holds as

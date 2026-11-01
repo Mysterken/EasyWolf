@@ -18,6 +18,7 @@ pub mod files;
 pub mod fonts;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod import;
+pub mod mem_budget;
 #[cfg(feature = "mem-stats")]
 pub mod mem_stats;
 pub mod opt_out;
@@ -28,6 +29,7 @@ pub mod pointer;
 pub mod precise_wait;
 pub mod probe;
 mod probe_cursor;
+pub mod process_memory;
 pub mod refusal;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod saves;

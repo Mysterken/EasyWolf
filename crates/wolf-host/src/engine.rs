@@ -3311,12 +3311,37 @@ impl EngineHost {
         self.perf.draw_us = duration_us(spent);
     }
 
+    /// The figures of the overlay's memory line: the process as the kernel reports it (none
+    /// where it cannot be read), the decoded pictures against their budget, and the glyphs the
+    /// font caches hold.
+    fn hud_memory(&self) -> wolf_render::MemoryStats {
+        const MIB: f32 = 1024.0 * 1024.0;
+        #[allow(clippy::cast_precision_loss)]
+        let mib = |bytes: usize| bytes as f32 / MIB;
+        let process = crate::process_memory::ProcessMemory::current();
+        #[allow(clippy::cast_precision_loss)]
+        let process_mib = |bytes: u64| bytes as f32 / MIB;
+        wolf_render::MemoryStats {
+            vm_rss_mib: process.map(|memory| process_mib(memory.rss)),
+            vm_hwm_mib: process.map(|memory| process_mib(memory.hwm)),
+            texture_used_mib: mib(self
+                .picture_textures
+                .values()
+                .map(crate::texture_cache::texture_bytes)
+                .sum()),
+            texture_budget_mib: self.picture_budget.limit().map(mib),
+            texture_evictions: self.picture_budget.evictions(),
+            glyph_cache_count: self.fonts.borrow().glyph_cache_count(),
+        }
+    }
+
     /// The overlay over the frame shown, at the scale the windows are drawn
     /// at; nothing while no tab is open.
     fn render_hud(&mut self) {
         if !self.hud.is_open() {
             return;
         }
+        let memory = self.hud_memory();
         let scale = self.ui_scale;
         let shown = if scale > 1 {
             &mut self.presentation
@@ -3336,6 +3361,7 @@ impl EngineHost {
             player: &self.player,
             perf: PerfStats {
                 ticks: self.tick_count,
+                memory: Some(memory),
                 ..self.perf
             },
             audio: AudioStatus {
@@ -6199,9 +6225,11 @@ mod tests {
         }));
         host.render();
         assert_ne!(host.framebuffer, without, "the pacing line is drawn");
+        assert!(host.perf.pacing.is_some());
         host.set_pacing(None);
-        host.render();
-        assert_eq!(host.framebuffer, without, "and goes with the measurement");
+        // Not compared to `without` pixel for pixel: the overlay's memory line shows the live
+        // resident size of the process, which moves between two renders.
+        assert!(host.perf.pacing.is_none(), "and goes with the measurement");
     }
 
     fn sheet_png(width: u32, height: u32) -> Vec<u8> {
@@ -6368,6 +6396,40 @@ mod tests {
         host.step();
         let kept: Vec<&str> = host.picture_textures.keys().map(String::as_str).collect();
         assert_eq!(kept, ["Picture/C.png"]);
+    }
+
+    #[test]
+    fn the_overlay_memory_figures_count_the_pictures_the_budget_and_the_glyphs() {
+        const MIB: f32 = 1024.0 * 1024.0;
+        let mut host = host_with_pictures();
+        let none = host.hud_memory();
+        assert_eq!(none.texture_used_mib, 0.0);
+        assert_eq!(none.texture_budget_mib, None);
+        assert_eq!(none.texture_evictions, 0);
+
+        host.set_texture_budget(Some(2 * 4096));
+        for (id, file) in [(1, "A"), (2, "B"), (3, "C")] {
+            show_picture(&mut host, id, &format!("Picture/{file}.png"));
+            host.step();
+            erase_picture(&mut host, id);
+        }
+        let memory = host.hud_memory();
+        assert_eq!(memory.texture_budget_mib, Some(2.0 * 4096.0 / MIB));
+        assert_eq!(
+            memory.texture_used_mib,
+            2.0 * 4096.0 / MIB,
+            "two of three kept"
+        );
+        assert_eq!(memory.texture_evictions, 1);
+        assert_eq!(
+            memory.glyph_cache_count,
+            host.fonts.borrow().glyph_cache_count()
+        );
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            let (rss, hwm) = (memory.vm_rss_mib.unwrap(), memory.vm_hwm_mib.unwrap());
+            assert!(rss > 0.0 && hwm >= rss, "{rss} {hwm}");
+        }
     }
 
     #[test]

@@ -89,73 +89,19 @@
 //! Not measured here: audio (the MIDI SoundFont and decoded music live in `wolf-android`), the GPU
 //! and the process's idle cost; the phone's own peak is the number to compare.
 
-use std::alloc::{GlobalAlloc, Layout, System};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use wolf_core::InputSnapshot;
-use wolf_host::mem_stats::{ProcessMemory, mib};
+use wolf_host::mem_stats::{CountingAlloc, ProcessMemory, mib};
 use wolf_host::{AssetLoader, ContainerRegistry, EngineHost, FontLibrary, GameFiles, assign_fonts};
 use wolf_render::FontEngine;
 
 /// Counts the live and peak heap bytes of the process.
-struct Counting;
-
-static LIVE: AtomicUsize = AtomicUsize::new(0);
-static PEAK: AtomicUsize = AtomicUsize::new(0);
-
-fn grew(by: usize) {
-    let now = LIVE.fetch_add(by, Ordering::Relaxed) + by;
-    PEAK.fetch_max(now, Ordering::Relaxed);
-}
-
-// SAFETY: every call forwards unchanged to `System`, which upholds the `GlobalAlloc` contract; the
-// counters are only bookkeeping.
-#[allow(unsafe_code)]
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        // SAFETY: `layout` is the caller's, passed on as it came.
-        let ptr = unsafe { System.alloc(layout) };
-        if !ptr.is_null() {
-            grew(layout.size());
-        }
-        ptr
-    }
-
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        // SAFETY: as `alloc`.
-        let ptr = unsafe { System.alloc_zeroed(layout) };
-        if !ptr.is_null() {
-            grew(layout.size());
-        }
-        ptr
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        LIVE.fetch_sub(layout.size(), Ordering::Relaxed);
-        // SAFETY: `ptr` and `layout` are the pair the caller got from this allocator.
-        unsafe { System.dealloc(ptr, layout) };
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        // SAFETY: the arguments are the caller's, passed on as they came.
-        let moved = unsafe { System.realloc(ptr, layout, new_size) };
-        if !moved.is_null() {
-            if new_size >= layout.size() {
-                grew(new_size - layout.size());
-            } else {
-                LIVE.fetch_sub(layout.size() - new_size, Ordering::Relaxed);
-            }
-        }
-        moved
-    }
-}
-
 #[global_allocator]
-static ALLOCATOR: Counting = Counting;
+static ALLOCATOR: CountingAlloc = CountingAlloc::new();
 
 struct Options {
     source: Source,
@@ -240,8 +186,8 @@ impl Run {
     fn mark(&mut self, name: &'static str) {
         self.stages.push(Stage {
             name,
-            live: LIVE.load(Ordering::Relaxed),
-            peak: PEAK.load(Ordering::Relaxed),
+            live: ALLOCATOR.live(),
+            peak: ALLOCATOR.peak(),
             process: ProcessMemory::read(),
             seconds: self.started.elapsed().as_secs_f64(),
         });
@@ -270,13 +216,13 @@ impl Run {
 /// game's names resolve to into a fresh engine (the work `use_system_fonts` does).
 fn font_probe(host: &EngineHost) {
     let names: [String; 4] = std::array::from_fn(|slot| host.font_name(slot).to_owned());
-    let before = LIVE.load(Ordering::Relaxed);
+    let before = ALLOCATOR.live();
     let system = FontLibrary::system();
-    let indexed = LIVE.load(Ordering::Relaxed).saturating_sub(before);
+    let indexed = ALLOCATOR.live().saturating_sub(before);
     let mut engine = FontEngine::new();
-    let before = LIVE.load(Ordering::Relaxed);
+    let before = ALLOCATOR.live();
     let assigned = assign_fonts(&mut engine, &names, &FontLibrary::new(), Some(&system));
-    let loaded = LIVE.load(Ordering::Relaxed).saturating_sub(before);
+    let loaded = ALLOCATOR.live().saturating_sub(before);
     println!("-- fonts: names {names:?}");
     println!(
         "  host font index (clone of the cached one): {}",
@@ -369,23 +315,23 @@ fn probe_font_file(path: &std::path::Path) -> Result<(), String> {
     println!("font file {} ({})", path.display(), mib(bytes.len()));
     for index in 0..8 {
         let mut engine = FontEngine::new();
-        let before = LIVE.load(Ordering::Relaxed);
+        let before = ALLOCATOR.live();
         let started = Instant::now();
         if engine.load_font_face(0, &bytes, index).is_err() {
             break;
         }
         println!(
             "  face {index}: parsed font keeps {} ({:.2} s)",
-            mib(LIVE.load(Ordering::Relaxed).saturating_sub(before)),
+            mib(ALLOCATOR.live().saturating_sub(before)),
             started.elapsed().as_secs_f64()
         );
         let started = Instant::now();
-        let before = LIVE.load(Ordering::Relaxed);
+        let before = ALLOCATOR.live();
         let (digest, glyphs) = raster_digest(&engine);
         println!(
             "    raster digest {digest:016x} over {glyphs} glyphs ({:.2} s); heap after drawing them {}",
             started.elapsed().as_secs_f64(),
-            mib(LIVE.load(Ordering::Relaxed).saturating_sub(before))
+            mib(ALLOCATOR.live().saturating_sub(before))
         );
         let memory = engine.memory();
         println!(
@@ -395,7 +341,7 @@ fn probe_font_file(path: &std::path::Path) -> Result<(), String> {
             memory.face_build_worst.as_secs_f64() * 1000.0
         );
     }
-    println!("  peak heap {}", mib(PEAK.load(Ordering::Relaxed)));
+    println!("  peak heap {}", mib(ALLOCATOR.peak()));
     Ok(())
 }
 
