@@ -32,6 +32,14 @@ pub struct BitmapStrikes {
     strikes: Vec<Strike>,
 }
 
+impl BitmapStrikes {
+    /// The bytes of the two tables this keeps (the memory report).
+    #[cfg(feature = "mem-stats")]
+    pub fn table_bytes(&self) -> usize {
+        self.eblc.capacity() + self.ebdt.capacity()
+    }
+}
+
 #[derive(Debug, Clone)]
 struct Strike {
     ppem: u8,

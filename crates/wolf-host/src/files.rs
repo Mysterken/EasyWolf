@@ -34,6 +34,14 @@ pub trait GameFiles: fmt::Debug {
     fn refusal(&self) -> Option<Refusal> {
         None
     }
+
+    /// The bytes of file content this layer keeps in memory (zip bytes,
+    /// loaded entries, archive bytes), for the memory report; a layer that
+    /// reads from disk on demand holds none.
+    #[cfg(feature = "mem-stats")]
+    fn held_bytes(&self) -> usize {
+        0
+    }
 }
 
 /// A WOLF path relative to the `Data` folder, which may use `\` separators,
@@ -233,6 +241,11 @@ impl GameFiles for MemoryFiles {
         self.files.get(path).cloned()
     }
 
+    #[cfg(feature = "mem-stats")]
+    fn held_bytes(&self) -> usize {
+        self.files.values().map(Vec::capacity).sum()
+    }
+
     /// Files directly inside `dir`, and the first level of its folders.
     fn list(&self, dir: &str) -> Vec<String> {
         let dir = dir.trim_end_matches('/');
@@ -309,6 +322,11 @@ impl GameFiles for FallbackFiles {
             .or_else(|| self.layers.iter().find_map(|layer| layer.refusal()))
     }
 
+    #[cfg(feature = "mem-stats")]
+    fn held_bytes(&self) -> usize {
+        self.layers.iter().map(|layer| layer.held_bytes()).sum()
+    }
+
     /// The layers' listings merged.
     fn list(&self, dir: &str) -> Vec<String> {
         let mut entries: Vec<String> = self.layers.iter().flat_map(|l| l.list(dir)).collect();
@@ -375,6 +393,11 @@ impl GameFiles for LayeredFiles {
 
     fn refusal(&self) -> Option<Refusal> {
         self.layers.iter().find_map(|layer| layer.refusal())
+    }
+
+    #[cfg(feature = "mem-stats")]
+    fn held_bytes(&self) -> usize {
+        self.layers.iter().map(|layer| layer.held_bytes()).sum()
     }
 
     /// The entries of `dir` in every layer, each named once, with the spelling of the highest
