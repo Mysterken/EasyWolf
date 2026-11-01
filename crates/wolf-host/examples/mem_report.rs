@@ -4,7 +4,7 @@
 //! ```text
 //! cargo run -p wolf-host --release --features mem-stats --example mem_report -- \
 //!     (--data-dir DATA | --zip FILE | --probe-font FILE) [--ticks N] [--enter-map]
-//!     [--no-system-fonts] [--font FILE]...
+//!     [--no-system-fonts] [--font FILE]... [--eager-zip]
 //! ```
 //!
 //! The run follows the Android library's `start`: open the files (a folder read on demand, or a ZIP
@@ -163,6 +163,8 @@ struct Options {
     /// `Data` folder: with `--no-system-fonts` they stand in for the device's own (a phone's
     /// Noto Sans CJK pulled with adb, say).
     fonts: Vec<PathBuf>,
+    /// Open a zip the way `open_zip_file` does (inflated whole into memory), for comparison.
+    eager_zip: bool,
 }
 
 enum Source {
@@ -178,6 +180,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
     let mut enter_map = false;
     let mut system_fonts = true;
     let mut fonts = Vec::new();
+    let mut eager_zip = false;
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         let mut value = || it.next().cloned().ok_or(format!("{arg} needs a value"));
@@ -189,6 +192,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--enter-map" => enter_map = true,
             "--no-system-fonts" => system_fonts = false,
             "--font" => fonts.push(PathBuf::from(value()?)),
+            "--eager-zip" => eager_zip = true,
             other => return Err(format!("unknown argument {other}")),
         }
     }
@@ -198,6 +202,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         enter_map,
         system_fonts,
         fonts,
+        eager_zip,
     })
 }
 
@@ -282,15 +287,24 @@ fn font_probe(host: &EngineHost) {
 /// The files of the game and the font files found beside its `Data` folder.
 type Opened = (Rc<dyn GameFiles>, Vec<Vec<u8>>);
 
-fn open_files(source: &Source, registry: &ContainerRegistry) -> Result<Opened, String> {
+fn open_files(
+    source: &Source,
+    registry: &ContainerRegistry,
+    eager: bool,
+) -> Result<Opened, String> {
     match source {
         Source::Dir(dir) => Ok((wolf_host::open_dir_files_with(dir, registry), Vec::new())),
         Source::Font(_) => Err("no files to open".to_owned()),
-        Source::Zip(path) => {
+        Source::Zip(path) if eager => {
             let loaded =
                 wolf_host::sideload::open_zip_file(path).map_err(|error| error.to_string())?;
             let files = wolf_host::open_memory_files_with(loaded.files, registry);
             Ok((files, loaded.fonts))
+        }
+        Source::Zip(path) => {
+            let game = wolf_host::zip_files::open_zip_game(path, registry)
+                .map_err(|error| error.to_string())?;
+            Ok((game.files, game.fonts))
         }
     }
 }
@@ -327,7 +341,7 @@ fn run(options: &Options) -> Result<(), String> {
         stages: Vec::new(),
     };
     run.mark("start");
-    let (files, mut fonts) = open_files(&options.source, &registry)?;
+    let (files, mut fonts) = open_files(&options.source, &registry, options.eager_zip)?;
     for path in &options.fonts {
         fonts.push(std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?);
     }

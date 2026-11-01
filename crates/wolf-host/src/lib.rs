@@ -35,6 +35,8 @@ pub mod text_entry;
 pub mod timestep;
 mod touch_map;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod zip_files;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod zip_source;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod zip_writer;

@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use wolf_host::saves::SaveStore;
-use wolf_host::sideload::{GameDescriptor, Sideloaded, locate_game_dir, open_zip_file};
+use wolf_host::sideload::{GameDescriptor, locate_game_dir};
+use wolf_host::zip_files::{ZipGame, open_zip_game};
 use wolf_host::{
     AssetLoader, ContainerRegistry, DiskGameFolder, EngineHost, GameFiles, PatchStore,
 };
@@ -322,9 +323,9 @@ impl GameLibrary for DiskLibrary {
         let save_folder = self.save_folder(game);
         let soundfonts = self.soundfont_plan();
         if game.is_archive {
-            let Sideloaded { files, fonts, .. } =
-                open_zip_file(&game.source_path).map_err(|error| error.to_string())?;
-            let files = wolf_host::open_memory_files_with(files, &self.registry);
+            // Served from the zip file: only its directory stays in memory.
+            let ZipGame { files, fonts, .. } = open_zip_game(&game.source_path, &self.registry)
+                .map_err(|error| error.to_string())?;
             let files = self.patched(game, files);
             return start_session(
                 Some(files),
