@@ -87,10 +87,21 @@ fn read_exact_at(
 
 /// A cursor of its own over a [`ReadAt`] of `len` bytes: `Read + Seek`, with the position kept
 /// here and not in the file.
-struct Cursor<R: ReadAt + ?Sized> {
+pub(crate) struct Cursor<R: ReadAt + ?Sized> {
     source: Arc<R>,
     position: u64,
     len: u64,
+}
+
+impl<R: ReadAt + ?Sized> Cursor<R> {
+    /// A cursor at the start of the `len` bytes of `source`.
+    pub(crate) fn new(source: Arc<R>, len: u64) -> Self {
+        Self {
+            source,
+            position: 0,
+            len,
+        }
+    }
 }
 
 impl<R: ReadAt + ?Sized> Read for Cursor<R> {

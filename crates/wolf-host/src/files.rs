@@ -248,26 +248,31 @@ impl GameFiles for MemoryFiles {
 
     /// Files directly inside `dir`, and the first level of its folders.
     fn list(&self, dir: &str) -> Vec<String> {
-        let dir = dir.trim_end_matches('/');
-        let prefix = if dir.is_empty() {
-            String::new()
-        } else {
-            format!("{dir}/")
-        };
-        let mut entries: Vec<String> = self
-            .files
-            .range(prefix.clone()..)
-            .map(|(path, _)| path)
-            .take_while(|path| path.starts_with(&prefix))
-            .map(|path| match path[prefix.len()..].split_once('/') {
-                Some((folder, _)) => format!("{prefix}{folder}"),
-                None => path.clone(),
-            })
-            .collect();
-        entries.sort();
-        entries.dedup();
-        entries
+        list_in(&self.files, dir)
     }
+}
+
+/// [`GameFiles::list`] of a file table keyed by relative path: the files directly inside `dir`,
+/// and the first level of its folders, sorted.
+pub(crate) fn list_in<V>(files: &BTreeMap<String, V>, dir: &str) -> Vec<String> {
+    let dir = dir.trim_end_matches('/');
+    let prefix = if dir.is_empty() {
+        String::new()
+    } else {
+        format!("{dir}/")
+    };
+    let mut entries: Vec<String> = files
+        .range(prefix.clone()..)
+        .map(|(path, _)| path)
+        .take_while(|path| path.starts_with(&prefix))
+        .map(|path| match path[prefix.len()..].split_once('/') {
+            Some((folder, _)) => format!("{prefix}{folder}"),
+            None => path.clone(),
+        })
+        .collect();
+    entries.sort();
+    entries.dedup();
+    entries
 }
 
 /// Several [`GameFiles`] layered: the first that has a file serves it, so a
@@ -503,7 +508,7 @@ pub fn mount_archives(files: Rc<dyn GameFiles>) -> Rc<dyn GameFiles> {
 }
 
 /// `base` with the containers at `paths` of it mounted below.
-fn layer_archives(
+pub(crate) fn layer_archives(
     base: Rc<dyn GameFiles>,
     paths: &[String],
     registry: &ContainerRegistry,

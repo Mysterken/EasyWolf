@@ -63,9 +63,8 @@ fn load_game(
 ) -> Result<Game, Box<dyn std::error::Error>> {
     match launch::resolve(argument) {
         launch::Source::Archive(path) => {
-            let wolf_host::sideload::Sideloaded { files, fonts, icon } =
-                wolf_host::sideload::open_zip_file(&path)?;
-            let files = wolf_host::open_memory_files_with(files, registry);
+            let wolf_host::zip_files::ZipGame { files, fonts, icon } =
+                wolf_host::zip_files::open_zip_game(&path, registry)?;
             let loaded = wolf_host::AssetLoader::load_from(Some(files.clone()));
             let slug =
                 wolf_host::sideload::GameDescriptor::slug_for(&path, true, Some(&loaded.title));

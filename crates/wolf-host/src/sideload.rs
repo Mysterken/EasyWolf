@@ -471,8 +471,41 @@ struct Entry<T> {
 /// A content that `read` cannot read, or a container without files.
 pub fn ingest<T>(
     items: impl IntoIterator<Item = (String, T)>,
-    mut read: impl FnMut(T) -> Result<Vec<u8>, SideloadError>,
+    read: impl FnMut(T) -> Result<Vec<u8>, SideloadError>,
 ) -> Result<Sideloaded, SideloadError> {
+    let mut files = MemoryFiles::new();
+    let rest = ingest_with(items, read, |relative, item, want, read| {
+        let bytes = read(item)?;
+        let kept = want.then(|| bytes.clone());
+        files.insert(relative, bytes);
+        Ok(kept)
+    })?;
+    Ok(Sideloaded {
+        files,
+        fonts: rest.fonts,
+        icon: rest.icon,
+    })
+}
+
+/// What [`ingest_with`] reads besides the files of the `Data` folder.
+#[derive(Debug, Default)]
+pub(crate) struct IngestedRest {
+    pub fonts: Vec<Vec<u8>>,
+    pub icon: Option<Vec<u8>>,
+}
+
+/// What a data sink is given to read a content with.
+type ReadItem<'a, T> = &'a mut dyn FnMut(T) -> Result<Vec<u8>, SideloadError>;
+
+/// [`ingest`] with the files of the `Data` folder left to `store`: it is called with each file's
+/// path relative to the data root, its content handle, whether the caller needs its bytes (the
+/// folder's own `icon.png` stands for the game) and the reader; it returns the bytes when asked
+/// for them. Fonts, icons and executables are read here.
+pub(crate) fn ingest_with<T>(
+    items: impl IntoIterator<Item = (String, T)>,
+    mut read: impl FnMut(T) -> Result<Vec<u8>, SideloadError>,
+    mut store: impl FnMut(&str, T, bool, ReadItem<'_, T>) -> Result<Option<Vec<u8>>, SideloadError>,
+) -> Result<IngestedRest, SideloadError> {
     let mut entries: Vec<Entry<T>> = items
         .into_iter()
         .filter_map(|(path, item)| {
@@ -493,7 +526,7 @@ pub fn ingest<T>(
         entries.iter().map(|entry| entry.path.as_str()),
     ));
 
-    let mut loaded = Sideloaded::default();
+    let mut loaded = IngestedRest::default();
     let mut png_icons: Vec<(usize, Vec<u8>)> = Vec::new();
     let mut executables: Vec<(usize, usize)> = Vec::new();
     for (index, entry) in entries.iter_mut().enumerate() {
@@ -502,14 +535,14 @@ pub fn ingest<T>(
                 let Some(item) = entry.item.take() else {
                     continue;
                 };
-                let bytes = read(item)?;
                 // The folder's own `icon.png` also stands for the game.
-                if let Some(dir) = layout.game_dir(dir_of(&entry.path))
-                    && file_name(&entry.path).eq_ignore_ascii_case(ICON_PNG)
-                {
-                    png_icons.push((dir, bytes.clone()));
+                let icon_dir = layout
+                    .game_dir(dir_of(&entry.path))
+                    .filter(|_| file_name(&entry.path).eq_ignore_ascii_case(ICON_PNG));
+                let bytes = store(relative, item, icon_dir.is_some(), &mut read)?;
+                if let (Some(dir), Some(bytes)) = (icon_dir, bytes) {
+                    png_icons.push((dir, bytes));
                 }
-                loaded.files.insert(relative, bytes);
             }
             Some(Role::Font) => {
                 if let Some(item) = entry.item.take() {
@@ -804,6 +837,20 @@ pub fn read_zip_directory_from(
     let mut directory = vec![0; usize::try_from(end.size).map_err(|_| broken())?];
     source.read_exact(&mut directory).map_err(unreadable)?;
     parse_central_directory(&directory, end.count)
+}
+
+/// Whether `entry` can be unpacked at all: it is not encrypted and is stored or deflated. The
+/// errors are those of [`read_zip_entry`], so a game that would not open whole does not open lazily.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn check_entry(entry: &ZipEntry) -> Result<(), SideloadError> {
+    let failed = |reason: &str| SideloadError::new(format!("{}: {reason}", entry.name));
+    if entry.flags & FLAG_ENCRYPTED != 0 {
+        return Err(failed("encrypted entries are not supported"));
+    }
+    if !matches!(entry.method, METHOD_STORED | METHOD_DEFLATED) {
+        return Err(failed("unsupported compression method"));
+    }
+    Ok(())
 }
 
 /// The bytes of `entry` as the archive holds them, unpacked.
