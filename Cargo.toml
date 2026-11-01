@@ -16,13 +16,8 @@ exclude = ["third_party/*"]
 # ttf-parser 0.25.1 never closes the last contour of a CFF2 glyph, and fontdue fills such a contour's
 # whole box: letters like L, F and W of the phone's Noto Sans CJK JP are drawn as solid blocks. The
 # copy differs by one line (third_party/ttf-parser/PATCHES.md); remove it once crates.io has a fix.
-#
-# fontdue outlines every glyph of a font when it loads it and keeps all of them: 330 MiB for one
-# face of Android's Noto Sans CJK. The copy outlines a glyph when it is first used
-# (third_party/fontdue/PATCHES.md); what it draws is the same.
 [patch.crates-io]
 ttf-parser = { path = "third_party/ttf-parser" }
-fontdue = { path = "third_party/fontdue" }
 
 [workspace.package]
 rust-version = "1.99"
