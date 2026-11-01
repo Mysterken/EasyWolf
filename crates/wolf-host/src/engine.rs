@@ -3259,6 +3259,13 @@ impl EngineHost {
         self.stream = progress;
     }
 
+    /// Sets the pacing figures the overlay shows under the frame rate, measured
+    /// by the front end ([`crate::pacing::PacingStats::hud`]); `None` for a front
+    /// end that does not measure them.
+    pub fn set_pacing(&mut self, pacing: Option<wolf_render::PacingHud>) {
+        self.perf.pacing = pacing;
+    }
+
     /// Notes that drawing the last frame took `spent`.
     pub fn record_draw(&mut self, spent: Duration) {
         self.perf.draw_us = duration_us(spent);
@@ -6136,6 +6143,25 @@ mod tests {
         assert_eq!(host.perf.tick_us, 2000);
         host.record_draw(ms(3));
         assert_eq!(host.perf.draw_us, 3000);
+    }
+
+    #[test]
+    fn the_overlay_shows_the_pacing_a_front_end_measured() {
+        let mut host = EngineHost::new(AssetLoader::load_from(None));
+        host.hud.toggle(wolf_render::HudTab::EngineOverview);
+        host.render();
+        let without = host.framebuffer.clone();
+        host.set_pacing(Some(wolf_render::PacingHud {
+            present_p95_us: 16_900,
+            late_1ms: 4,
+            late_4ms: 1,
+            double_ticks: 2,
+        }));
+        host.render();
+        assert_ne!(host.framebuffer, without, "the pacing line is drawn");
+        host.set_pacing(None);
+        host.render();
+        assert_eq!(host.framebuffer, without, "and goes with the measurement");
     }
 
     fn sheet_png(width: u32, height: u32) -> Vec<u8> {
