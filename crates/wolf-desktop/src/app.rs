@@ -12,7 +12,9 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::PhysicalKey;
 use winit::window::{Icon, Window, WindowAttributes, WindowId};
 use wolf_core::InputSnapshot;
-use wolf_host::{EngineHost, EntryKey, FixedTimestep, MappedPoint, PointerInput};
+use wolf_host::precise_wait::SystemWaitClock;
+use wolf_host::vsync_steps::VsyncSteps;
+use wolf_host::{EngineHost, EntryKey, MappedPoint, PointerInput};
 use wolf_render::HudKey;
 
 use crate::input_map::{InputMap, hud_key, is_no_clip_key};
@@ -20,7 +22,8 @@ use crate::options::PacingOptions;
 use crate::pointer_map::{Geometry, button_bit, view_rect};
 use crate::scaler::scale_framebuffer;
 use crate::text_entry::entry_key;
-use crate::wgpu_presenter::{PresenterSettings, WgpuPresenter};
+use crate::tick_source::{TimerTicks, choose_tick_source};
+use crate::wgpu_presenter::{self, PresenterSettings, WgpuPresenter};
 
 type Surface = softbuffer::Surface<Arc<Window>, Arc<Window>>;
 
@@ -56,16 +59,17 @@ impl SoftbufferPresenter {
         }
     }
 
-    /// Scales `host`'s frame into the window. Skipped while minimized.
-    fn present(&mut self, host: &EngineHost) {
+    /// Scales `host`'s frame into the window. Skipped while minimized. True
+    /// when a frame was presented.
+    fn present(&mut self, host: &EngineHost) -> bool {
         if self.size.width == 0 || self.size.height == 0 {
-            return;
+            return false;
         }
         let mut buffer = match self.surface.buffer_mut() {
             Ok(buffer) => buffer,
             Err(e) => {
                 eprintln!("Failed to acquire surface buffer: {e}");
-                return;
+                return false;
             }
         };
         scale_framebuffer(
@@ -80,7 +84,9 @@ impl SoftbufferPresenter {
         self.window.pre_present_notify();
         if let Err(e) = buffer.present() {
             eprintln!("Failed to present frame: {e}");
+            return false;
         }
+        true
     }
 }
 
@@ -194,10 +200,19 @@ impl PresenterBackend {
         }
     }
 
-    fn present(&mut self, host: &EngineHost) {
+    /// Shows the host's frame; true when one was presented.
+    fn present(&mut self, host: &EngineHost) -> bool {
         match self {
             Self::Wgpu(presenter) => presenter.present(host),
             Self::Softbuffer(presenter) => presenter.present(host),
+        }
+    }
+
+    /// Whether presenting waits for the display, so that frames come at its pace.
+    fn waits_for_display(&self) -> bool {
+        match self {
+            Self::Wgpu(presenter) => wgpu_presenter::waits_for_display(presenter.present_mode()),
+            Self::Softbuffer(_) => false,
         }
     }
 
@@ -226,7 +241,12 @@ pub struct DesktopApp {
     icon: Option<Icon>,
     /// Initial window size as a multiple of the logical resolution.
     scale: u32,
-    timestep: FixedTimestep,
+    timestep: TimerTicks,
+    /// The game's frame rate.
+    fps: u32,
+    /// The frame-locked schedule, when `--tick-source vsync` applies: ticks run on
+    /// presented frames and `timestep` is idle. `None`: the timer schedules ticks.
+    vsync: Option<VsyncSteps>,
     /// The presentation and pacing switches of the command line.
     options: PacingOptions,
     /// When the host was made: the clock the HUD's frame rate counts by.
@@ -260,7 +280,9 @@ impl DesktopApp {
             title,
             icon,
             scale: scale.max(1),
-            timestep: FixedTimestep::new(fps, Instant::now()),
+            timestep: TimerTicks::new(fps, Instant::now(), options.spin()),
+            fps,
+            vsync: None,
             options,
             started: Instant::now(),
             presenter: None,
@@ -370,6 +392,29 @@ impl ApplicationHandler for DesktopApp {
         let frame_size = (presentation.width, presentation.height);
         match PresenterBackend::new(window, frame_size, PresenterSettings::from(&self.options)) {
             Ok(presenter) => {
+                let refresh = presenter
+                    .window()
+                    .current_monitor()
+                    .and_then(|monitor| monitor.refresh_rate_millihertz());
+                let choice = choose_tick_source(
+                    self.options.tick_source,
+                    presenter.waits_for_display(),
+                    refresh,
+                    self.fps,
+                );
+                if let Some(notice) = &choice.notice {
+                    eprintln!("notice: {notice}");
+                }
+                let source = choice.effective();
+                self.vsync = choice.vsync;
+                match &self.vsync {
+                    Some(steps) => println!(
+                        "  Tick source: {} (one tick per {} presented frames)",
+                        source.label(),
+                        steps.frames_per_tick()
+                    ),
+                    None => println!("  Tick source: {}", source.label()),
+                }
                 presenter.window().request_redraw();
                 self.presenter = Some(presenter);
                 self.timestep.reset(Instant::now());
@@ -455,11 +500,22 @@ impl ApplicationHandler for DesktopApp {
                 }
             }
             WindowEvent::RedrawRequested => {
+                // Frame-locked ticks run first, so the frame shows their result.
+                let locked = self.vsync.as_mut().map(|steps| steps.frame(Instant::now()));
+                if let Some(ticks) = locked {
+                    self.run_ticks(ticks);
+                }
                 let began = Instant::now();
                 self.host.render();
                 self.host.record_draw(began.elapsed());
                 if let Some(presenter) = &mut self.presenter {
                     presenter.present(&self.host);
+                    // The present waits for the display, which paces the next frame; a
+                    // minimized window has nothing to wait for and restarts on a resize.
+                    let size = presenter.window().inner_size();
+                    if locked.is_some() && size.width > 0 && size.height > 0 {
+                        presenter.window().request_redraw();
+                    }
                 }
             }
             _ => {}
@@ -467,49 +523,72 @@ impl ApplicationHandler for DesktopApp {
     }
 
     /// Runs the ticks that are due, requests a redraw if any ran, and sleeps
-    /// until the next one.
+    /// until the next one. With frame-locked ticks the redraws drive the game and
+    /// this only waits for events.
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        let Some(presenter) = &self.presenter else {
+        if self.presenter.is_none() {
             return;
-        };
-        let ticks = self.timestep.advance(Instant::now());
-        if ticks > 0 {
-            let typing = self.host.text_entry.is_some();
-            // A finger resting on the game turns into a right click.
-            self.pointer.advance(self.timestep.elapsed(ticks));
-            self.host.input = InputSnapshot {
-                mouse: self.pointer.mouse(),
-                ..self.input_map.snapshot
-            };
-            let began = Instant::now();
-            for _ in 0..ticks {
-                self.host.step();
-            }
-            let now = Instant::now();
-            self.host.record_ticks(
-                now.saturating_duration_since(self.started),
-                ticks,
-                now - began,
-            );
-            // A click made between ticks has now been seen by one.
-            self.pointer.end_frame();
-            // An input box opened: keys held until now are let go, and the
-            // input method may compose text for it.
-            let opened = self.host.text_entry.is_some();
-            if opened != typing {
-                if opened {
-                    self.input_map.release_all();
-                    self.pointer.release_all();
-                }
-                presenter.window().set_ime_allowed(opened);
-            }
-            presenter.window().request_redraw();
         }
+        let wake = if self.vsync.is_some() {
+            None
+        } else {
+            let (ticks, wake) = self.timestep.due(Instant::now(), &SystemWaitClock);
+            if ticks > 0 {
+                self.run_ticks(ticks);
+                if let Some(presenter) = &self.presenter {
+                    presenter.window().request_redraw();
+                }
+            }
+            Some(wake)
+        };
         if self.host.should_exit {
             event_loop.exit();
             return;
         }
-        event_loop.set_control_flow(ControlFlow::WaitUntil(self.timestep.next_tick()));
+        event_loop.set_control_flow(match wake {
+            Some(wake) => ControlFlow::WaitUntil(wake),
+            None => ControlFlow::Wait,
+        });
+    }
+}
+
+impl DesktopApp {
+    /// Simulates `ticks` ticks with the input the window has seen so far.
+    fn run_ticks(&mut self, ticks: u32) {
+        if ticks == 0 {
+            return;
+        }
+        let typing = self.host.text_entry.is_some();
+        // A finger resting on the game turns into a right click.
+        self.pointer.advance(self.timestep.elapsed(ticks));
+        self.host.input = InputSnapshot {
+            mouse: self.pointer.mouse(),
+            ..self.input_map.snapshot
+        };
+        let began = Instant::now();
+        for _ in 0..ticks {
+            self.host.step();
+        }
+        let now = Instant::now();
+        self.host.record_ticks(
+            now.saturating_duration_since(self.started),
+            ticks,
+            now - began,
+        );
+        // A click made between ticks has now been seen by one.
+        self.pointer.end_frame();
+        // An input box opened: keys held until now are let go, and the
+        // input method may compose text for it.
+        let opened = self.host.text_entry.is_some();
+        if opened != typing {
+            if opened {
+                self.input_map.release_all();
+                self.pointer.release_all();
+            }
+            if let Some(presenter) = &self.presenter {
+                presenter.window().set_ime_allowed(opened);
+            }
+        }
     }
 }
 

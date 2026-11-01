@@ -144,6 +144,16 @@ impl From<&PacingOptions> for PresenterSettings {
     }
 }
 
+/// Whether presenting in `mode` waits for the display: the modes that queue
+/// frames behind the vertical blank (`Fifo` and what `AutoVsync` picks). The
+/// others return at once, so frames are not paced by the display.
+pub fn waits_for_display(mode: wgpu::PresentMode) -> bool {
+    matches!(
+        mode,
+        wgpu::PresentMode::AutoVsync | wgpu::PresentMode::Fifo | wgpu::PresentMode::FifoRelaxed
+    )
+}
+
 /// The present mode to configure for `choice` on a surface that offers
 /// `supported`, and the notice to print when it is not one of them. The
 /// automatic modes are always accepted: wgpu picks what the surface has. An
@@ -556,6 +566,11 @@ impl WgpuPresenter {
         &self.window
     }
 
+    /// The present mode the swapchain was configured with.
+    pub fn present_mode(&self) -> wgpu::PresentMode {
+        self.config.present_mode
+    }
+
     /// Where the game is drawn in the window: the pointer maps through it.
     pub fn integer_scale(&self) -> bool {
         self.look.integer
@@ -572,10 +587,11 @@ impl WgpuPresenter {
         }
     }
 
-    /// Uploads `host`'s frame and scales it into the window. Skipped while minimized.
-    pub fn present(&mut self, host: &EngineHost) {
+    /// Uploads `host`'s frame and scales it into the window. Skipped while
+    /// minimized. True when a frame was presented.
+    pub fn present(&mut self, host: &EngineHost) -> bool {
         if self.size.width == 0 || self.size.height == 0 {
-            return;
+            return false;
         }
         if !self.display.prepare(
             &self.device,
@@ -583,7 +599,7 @@ impl WgpuPresenter {
             host.presentation(),
             (self.config.width, self.config.height),
         ) {
-            return;
+            return false;
         }
         let output = match self.surface.get_current_texture() {
             Ok(output) => output,
@@ -591,12 +607,12 @@ impl WgpuPresenter {
             // the next frame draw.
             Err(wgpu::SurfaceError::Outdated | wgpu::SurfaceError::Lost) => {
                 self.surface.configure(&self.device, &self.config);
-                return;
+                return false;
             }
-            Err(wgpu::SurfaceError::Timeout) => return,
+            Err(wgpu::SurfaceError::Timeout) => return false,
             Err(e) => {
                 eprintln!("Failed to acquire surface texture: {e}");
-                return;
+                return false;
             }
         };
         let view = output
@@ -613,6 +629,7 @@ impl WgpuPresenter {
         // compositor's pace (see SoftbufferPresenter::present).
         self.window.pre_present_notify();
         output.present();
+        true
     }
 }
 
@@ -983,6 +1000,17 @@ mod tests {
             resolve_present_mode(PresentModeChoice::Mailbox, &[Mailbox, FifoRelaxed]),
             (Mailbox, None)
         );
+    }
+
+    #[test]
+    fn only_the_queueing_present_modes_wait_for_the_display() {
+        use wgpu::PresentMode::{AutoNoVsync, AutoVsync, Fifo, FifoRelaxed, Immediate, Mailbox};
+        for mode in [AutoVsync, Fifo, FifoRelaxed] {
+            assert!(waits_for_display(mode), "{mode:?}");
+        }
+        for mode in [Mailbox, Immediate, AutoNoVsync] {
+            assert!(!waits_for_display(mode), "{mode:?}");
+        }
     }
 
     #[test]
