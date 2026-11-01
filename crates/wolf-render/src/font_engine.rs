@@ -165,10 +165,43 @@ impl Place {
     const PLAIN: Self = Self { block: 1, shift: 0 };
 }
 
+/// Which bytes and which face of them a font was parsed from: the file's length, a hash of
+/// all of its bytes and the collection index. Two loads with the same source are the same font.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FontSource {
+    len: usize,
+    hash: u64,
+    index: u32,
+}
+
+impl FontSource {
+    fn of(bytes: &[u8], index: u32) -> Self {
+        // FxHash over 8-byte words: not cryptographic, but a file of 30 MiB hashes in a few
+        // milliseconds, which parsing it again would not.
+        const SEED: u64 = 0x51_7c_c1_b7_27_22_0a_95;
+        let mut hash = 0u64;
+        let (words, rest) = bytes.as_chunks::<8>();
+        for word in words {
+            hash = (hash.rotate_left(5) ^ u64::from_le_bytes(*word)).wrapping_mul(SEED);
+        }
+        for &byte in rest {
+            hash = (hash.rotate_left(5) ^ u64::from(byte)).wrapping_mul(SEED);
+        }
+        Self {
+            len: bytes.len(),
+            hash,
+            index,
+        }
+    }
+}
+
 /// The four fonts of a game and the text drawn with them.
 pub struct FontEngine {
     /// The slots, then the fallback font and the symbol fallback font.
-    fonts: [Option<Font>; TOTAL_SLOTS],
+    fonts: [Option<Rc<Font>>; TOTAL_SLOTS],
+    /// What each loaded slot's font was parsed from, so that a face that serves several slots is
+    /// parsed once and a slot assigned the same face again keeps what it has.
+    sources: [Option<FontSource>; TOTAL_SLOTS],
     base_size: i32,
     /// System variable 21 "Text Shadow?".
     shadow: i32,
@@ -177,7 +210,7 @@ pub struct FontEngine {
     palette: Vec<Color>,
     cache: RefCell<HashMap<GlyphKey, Rc<Raster>>>,
     /// The embedded bitmap strikes of each font, where it has any.
-    strikes: [Option<BitmapStrikes>; TOTAL_SLOTS],
+    strikes: [Option<Rc<BitmapStrikes>>; TOTAL_SLOTS],
     /// How text on the logical layer (picture text) is rasterised.
     picture_text: Cell<PictureText>,
     /// Whether text is being laid out and drawn on the logical layer.
@@ -293,6 +326,7 @@ impl FontEngine {
     pub fn new() -> Self {
         Self {
             fonts: [None, None, None, None, None, None],
+            sources: [None; TOTAL_SLOTS],
             base_size: to_i32(DEFAULT_BASE_FONT_SIZE),
             shadow: 0,
             palette: Vec::new(),
@@ -367,9 +401,27 @@ impl FontEngine {
             collection_index: index,
             ..FontSettings::default()
         };
-        let font = Font::from_bytes(bytes, settings).map_err(|e| RenderError::Font(e.into()))?;
+        let source = FontSource::of(bytes, index);
+        if self.sources[place] == Some(source) {
+            // The slot already holds this face, parsed from these bytes: the fonts, the strikes
+            // and the glyphs drawn from them stay as they are.
+            return Ok(());
+        }
+        let shared = (0..TOTAL_SLOTS)
+            .find(|&other| other != place && self.sources[other] == Some(source))
+            .and_then(|other| Some((self.fonts[other].clone()?, self.strikes[other].clone())));
+        let (font, strikes) = match shared {
+            Some(shared) => shared,
+            None => (
+                Rc::new(
+                    Font::from_bytes(bytes, settings).map_err(|e| RenderError::Font(e.into()))?,
+                ),
+                BitmapStrikes::parse(bytes, index).map(Rc::new),
+            ),
+        };
         self.fonts[place] = Some(font);
-        self.strikes[place] = BitmapStrikes::parse(bytes, index);
+        self.strikes[place] = strikes;
+        self.sources[place] = Some(source);
         self.cache.borrow_mut().clear();
         self.strike_cache.borrow_mut().clear();
         Ok(())
@@ -381,7 +433,19 @@ impl FontEngine {
         let cache = self.cache.borrow();
         let strikes = self.strike_cache.borrow();
         FontMemory {
-            fonts: self.fonts.iter().flatten().count(),
+            fonts: {
+                let mut seen: Vec<*const Font> = Vec::new();
+                self.fonts
+                    .iter()
+                    .flatten()
+                    .filter(|font| {
+                        let at = Rc::as_ptr(font);
+                        let fresh = !seen.contains(&at);
+                        seen.push(at);
+                        fresh
+                    })
+                    .count()
+            },
             glyphs: cache.len(),
             glyph_bytes: cache.values().map(|r| r.coverage.capacity()).sum(),
             strike_glyphs: strikes.values().flatten().count(),
@@ -390,12 +454,21 @@ impl FontEngine {
                 .flatten()
                 .map(|s| s.raster.coverage.capacity())
                 .sum(),
-            strike_table_bytes: self
-                .strikes
-                .iter()
-                .flatten()
-                .map(crate::bitmap_strike::BitmapStrikes::table_bytes)
-                .sum(),
+            strike_table_bytes: {
+                // A face that serves several slots is held once.
+                let mut seen: Vec<*const BitmapStrikes> = Vec::new();
+                self.strikes
+                    .iter()
+                    .flatten()
+                    .filter(|strikes| {
+                        let at = Rc::as_ptr(strikes);
+                        let fresh = !seen.contains(&at);
+                        seen.push(at);
+                        fresh
+                    })
+                    .map(|strikes| strikes.table_bytes())
+                    .sum()
+            },
         }
     }
 
@@ -680,7 +753,7 @@ impl FontEngine {
     fn face(&self, slot: usize, c: char) -> Option<(usize, &Font)> {
         std::iter::once(slot)
             .chain(0..TOTAL_SLOTS)
-            .filter_map(|s| Some((s, self.fonts.get(s)?.as_ref()?)))
+            .filter_map(|s| Some((s, self.fonts.get(s)?.as_deref()?)))
             .find(|(_, font)| font.lookup_glyph_index(c) != 0)
     }
 
@@ -865,8 +938,8 @@ impl FontEngine {
         let baseline_font = self
             .fonts
             .get(slot)
-            .and_then(Option::as_ref)
-            .or_else(|| self.fonts[0].as_ref())
+            .and_then(Option::as_deref)
+            .or_else(|| self.fonts[0].as_deref())
             .unwrap_or(font);
         let top = y
             .saturating_add(ascent(baseline_font, size))
@@ -1066,6 +1139,81 @@ mod tests {
             .load_font_bytes(0, &synthetic_font("Test Sans"))
             .unwrap();
         fonts
+    }
+
+    /// The glyph `c` drawn through `slot` on a fresh frame.
+    fn drawn(fonts: &FontEngine, slot: usize, c: char) -> FrameBuffer {
+        let mut frame = FrameBuffer::new(24, 24);
+        fonts.draw_glyph_painted(
+            &mut frame,
+            (3, 2),
+            slot,
+            c,
+            16,
+            &GlyphPaint::new(Color::RED),
+        );
+        frame
+    }
+
+    #[test]
+    fn slots_loaded_from_the_same_face_share_one_parsed_font() {
+        let bytes = synthetic_font("Test Sans");
+        let mut fonts = FontEngine::new();
+        fonts.load_font_bytes(0, &bytes).unwrap();
+        fonts.load_font_bytes(2, &bytes).unwrap();
+        fonts.load_fallback_bytes(&bytes, 0).unwrap();
+        let first = fonts.fonts[0].clone().unwrap();
+        assert!(Rc::ptr_eq(&first, fonts.fonts[2].as_ref().unwrap()));
+        assert!(Rc::ptr_eq(&first, fonts.fonts[FALLBACK].as_ref().unwrap()));
+        // Other bytes are another font, and the shared one stays with the others.
+        fonts
+            .load_font_bytes(1, &synthetic_font("Other Sans"))
+            .unwrap();
+        assert!(!Rc::ptr_eq(&first, fonts.fonts[1].as_ref().unwrap()));
+        assert_eq!(fonts.font_name(1), Some("Other Sans"));
+        assert_eq!(fonts.font_name(2), Some("Test Sans"));
+    }
+
+    #[test]
+    fn a_shared_font_draws_what_a_font_of_its_own_draws() {
+        let bytes = synthetic_font("Test Sans");
+        let mut shared = FontEngine::new();
+        shared.load_font_bytes(0, &bytes).unwrap();
+        shared.load_font_bytes(3, &bytes).unwrap();
+        let mut separate = FontEngine::new();
+        separate.load_font_bytes(0, &bytes).unwrap();
+        separate
+            .load_font_bytes(3, &synthetic_font("Test Sans"))
+            .unwrap();
+        for c in "mW.".chars() {
+            for slot in [0, 3] {
+                assert_eq!(drawn(&shared, slot, c), drawn(&separate, slot, c), "{c:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn loading_a_slots_own_face_again_keeps_its_font_and_glyphs() {
+        let bytes = synthetic_font("Test Sans");
+        let mut fonts = FontEngine::new();
+        fonts.load_font_bytes(0, &bytes).unwrap();
+        let before = drawn(&fonts, 0, 'm');
+        let font = fonts.fonts[0].clone().unwrap();
+        assert!(!fonts.cache.borrow().is_empty());
+        fonts.load_font_bytes(0, &bytes).unwrap();
+        assert!(Rc::ptr_eq(&font, fonts.fonts[0].as_ref().unwrap()));
+        assert!(
+            !fonts.cache.borrow().is_empty(),
+            "the glyph cache was dropped"
+        );
+        assert_eq!(drawn(&fonts, 0, 'm'), before);
+        // A different face replaces it and empties the cache.
+        fonts
+            .load_font_bytes(0, &synthetic_font("Other Sans"))
+            .unwrap();
+        assert!(!Rc::ptr_eq(&font, fonts.fonts[0].as_ref().unwrap()));
+        assert!(fonts.cache.borrow().is_empty());
+        assert_eq!(fonts.font_name(0), Some("Other Sans"));
     }
 
     #[test]
