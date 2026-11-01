@@ -12,6 +12,8 @@ pub mod calendar;
 pub mod clock;
 pub mod containers;
 pub mod engine;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod file_source;
 pub mod files;
 pub mod fonts;
 #[cfg(not(target_arch = "wasm32"))]
@@ -49,6 +51,8 @@ pub use containers::{ContainerError, ContainerProvider, ContainerRegistry, WolfA
 pub use engine::{
     EngineHost, PendingTransfer, REPLAY_TICKS_PER_STEP, TapInteraction, TransferError, WarningSink,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use file_source::FileSource;
 #[cfg(not(target_arch = "wasm32"))]
 pub use files::{
     DirFiles, DiskGameFolder, list_save_folder, open_archive_files, open_archive_files_with,

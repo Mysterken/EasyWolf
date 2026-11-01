@@ -12,7 +12,7 @@ use std::cell::RefCell;
 use std::fmt;
 use std::rc::Rc;
 
-use wolf_parsers::{WolfArchive, WolfArchiveError};
+use wolf_parsers::{ByteSource, WolfArchive, WolfArchiveError};
 
 use crate::files::{GameFiles, MemoryFiles, data_path, is_archive_name};
 use crate::refusal::Refusal;
@@ -87,6 +87,25 @@ pub trait ContainerProvider {
         _key: Option<&[u8]>,
     ) -> Result<Rc<dyn GameFiles>, ContainerError> {
         self.mount(name, bytes)
+    }
+
+    /// [`Self::mount_keyed`] for a container that is read from `src` by byte
+    /// ranges, not handed over whole. The default reads the whole source and
+    /// mounts the bytes, so a format that has no use for ranges is not
+    /// changed; a format that does override it and keeps `src`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::mount`], and the source cannot be read.
+    fn mount_source(
+        &self,
+        name: &str,
+        src: Rc<dyn ByteSource>,
+        key: Option<&[u8]>,
+    ) -> Result<Rc<dyn GameFiles>, ContainerError> {
+        let bytes =
+            read_whole(&*src).map_err(|error| ContainerError::Unreadable(error.to_string()))?;
+        self.mount_keyed(name, bytes, key)
     }
 
     /// Whether containers of this format found among a game's files are
@@ -178,6 +197,42 @@ impl ContainerRegistry {
             .ok_or_else(|| ContainerError::Unclaimed(name.to_owned()))?;
         provider.mount_keyed(name, bytes, self.game_passphrase.borrow().as_deref())
     }
+
+    /// [`Self::mount`] for a container read from `src` by byte ranges: only
+    /// its first bytes are read to pick the provider, and a provider that
+    /// reads by ranges ([`ContainerProvider::mount_source`]) keeps `src`
+    /// instead of the container's bytes.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::mount`], and the source cannot be read.
+    pub fn mount_source(
+        &self,
+        name: &str,
+        src: Rc<dyn ByteSource>,
+    ) -> Result<Rc<dyn GameFiles>, ContainerError> {
+        let mut head = [0u8; HEAD_LEN];
+        let have = usize::try_from(src.len()).map_or(HEAD_LEN, |len| len.min(HEAD_LEN));
+        src.read_at(0, &mut head[..have])
+            .map_err(|error| ContainerError::Unreadable(error.to_string()))?;
+        let provider = self
+            .provider_for(name, &head[..have])
+            .ok_or_else(|| ContainerError::Unclaimed(name.to_owned()))?;
+        provider.mount_source(name, src, self.game_passphrase.borrow().as_deref())
+    }
+}
+
+/// Every byte of `src`.
+fn read_whole(src: &dyn ByteSource) -> std::io::Result<Vec<u8>> {
+    let len = usize::try_from(src.len())
+        .map_err(|_| std::io::Error::other("the container does not fit in memory"))?;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(len)
+        .map_err(|_| std::io::Error::other("the container does not fit in memory"))?;
+    bytes.resize(len, 0);
+    src.read_at(0, &mut bytes)?;
+    Ok(bytes)
 }
 
 impl Default for ContainerRegistry {
@@ -232,6 +287,22 @@ impl ContainerProvider for WolfArchiveProvider {
             prefix_of_container(name),
         )))
     }
+
+    /// The archive stays in `src`: its table is read now and each file's
+    /// bytes when the game reads the file.
+    fn mount_source(
+        &self,
+        name: &str,
+        src: Rc<dyn ByteSource>,
+        key: Option<&[u8]>,
+    ) -> Result<Rc<dyn GameFiles>, ContainerError> {
+        let archive = WolfArchive::open_source(&*src, key)?;
+        Ok(Rc::new(WolfArchiveFiles::from_source(
+            archive,
+            src,
+            prefix_of_container(name),
+        )))
+    }
 }
 
 /// A ZIP of a game folder: its files, below the folder that holds the `Data`
@@ -268,16 +339,27 @@ impl ContainerProvider for ZipProvider {
 #[derive(Clone)]
 pub struct WolfArchiveFiles {
     archive: WolfArchive,
-    data: Rc<Vec<u8>>,
+    source: Rc<dyn ByteSource>,
     mount_prefix: Option<String>,
 }
 
 impl WolfArchiveFiles {
-    /// `data` is the archive file `archive` was opened from.
+    /// `data` is the archive file `archive` was opened from, held in memory.
     pub fn new(archive: WolfArchive, data: Rc<Vec<u8>>, mount_prefix: Option<String>) -> Self {
+        Self::from_source(archive, data, mount_prefix)
+    }
+
+    /// `source` is what `archive` was opened from ([`WolfArchive::open_source`]); a file is read
+    /// from it when the game asks for it. A read that fails (a file cut short since it was
+    /// opened) is a file that is not there.
+    pub fn from_source(
+        archive: WolfArchive,
+        source: Rc<dyn ByteSource>,
+        mount_prefix: Option<String>,
+    ) -> Self {
         Self {
             archive,
-            data,
+            source,
             mount_prefix: mount_prefix.map(|prefix| prefix.trim_matches('/').to_owned()),
         }
     }
@@ -288,23 +370,24 @@ impl fmt::Debug for WolfArchiveFiles {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WolfArchiveFiles")
             .field("archive", &self.archive)
-            .field("bytes", &self.data.len())
+            .field("bytes", &self.source.len())
             .field("mount_prefix", &self.mount_prefix)
             .finish()
     }
 }
 
 impl GameFiles for WolfArchiveFiles {
+    /// The file table, the key material, and the archive's bytes when the source is memory.
     #[cfg(feature = "mem-stats")]
     fn held_bytes(&self) -> usize {
-        self.data.capacity()
+        self.archive.resident_bytes() + self.source.resident_bytes()
     }
 
     /// The file under the mount prefix, else the file at `path` itself.
     fn read(&self, path: &str) -> Option<Vec<u8>> {
         archive_paths(self.mount_prefix.as_deref(), path)
             .iter()
-            .find_map(|name| self.archive.read(&self.data, name).ok())
+            .find_map(|name| self.archive.read_source(&*self.source, name).ok())
     }
 
     /// One level below `dir`, the archive's entries seen under the mount.
@@ -536,6 +619,60 @@ mod tests {
                 .unwrap_err(),
             ContainerError::Refused(Refusal::Protected)
         );
+    }
+
+    #[test]
+    fn a_provider_without_ranges_is_handed_the_whole_source() {
+        use crate::sideload::test_support::zip;
+        // The ZIP provider keeps the default `mount_source`: it reads the source whole.
+        let bytes = zip(&[(b"Game/Data/BasicData/Game.dat", b"zipped", true)]);
+        let registry = ContainerRegistry::builtin();
+        let files = registry
+            .mount_source("Game.zip", Rc::new(bytes.clone()))
+            .unwrap();
+        let whole = registry.mount("Game.zip", bytes).unwrap();
+        assert_eq!(files.list(""), whole.list(""));
+        assert_eq!(files.read("BasicData/Game.dat"), Some(b"zipped".to_vec()));
+        assert_eq!(
+            files.read("BasicData/Game.dat"),
+            whole.read("BasicData/Game.dat")
+        );
+    }
+
+    /// A provider that does not read by ranges mounts what the default hands it.
+    #[test]
+    fn the_default_mount_source_passes_the_key_and_the_bytes_on() {
+        struct Spy;
+        impl ContainerProvider for Spy {
+            fn id(&self) -> &'static str {
+                "spy"
+            }
+            fn claims(&self, name: &str, _head: &[u8]) -> bool {
+                name.ends_with(".spy")
+            }
+            fn mount(&self, _: &str, _: Vec<u8>) -> Result<Rc<dyn GameFiles>, ContainerError> {
+                unreachable!("the key is passed on")
+            }
+            fn mount_keyed(
+                &self,
+                name: &str,
+                bytes: Vec<u8>,
+                key: Option<&[u8]>,
+            ) -> Result<Rc<dyn GameFiles>, ContainerError> {
+                let mut files = MemoryFiles::new();
+                files.insert(&format!("{name}.bytes"), bytes);
+                files.insert("key", key.unwrap_or(b"none").to_vec());
+                Ok(Rc::new(files))
+            }
+        }
+        let registry = ContainerRegistry::builtin()
+            .with(Box::new(Spy))
+            .with_game_passphrase(b"k".to_vec());
+        let files = registry
+            .mount_source("a.spy", Rc::new(b"payload".to_vec()))
+            .unwrap();
+        assert_eq!(files.read("a.spy.bytes"), Some(b"payload".to_vec()));
+        assert_eq!(files.read("key"), Some(b"k".to_vec()));
     }
 
     /// A format of a third party: `.pak` files holding one file, `pak.txt`.
