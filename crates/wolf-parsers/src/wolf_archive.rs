@@ -1,6 +1,6 @@
 //! Reader for WOLF RPG Editor `.wolf` archives: `DXArchive` v8 (crypt version
-//! `0x14B` of Editor v3.31 and `0x15E` of Editor v3.50) and the classic
-//! `DXArchive` v3 of Editor v2.0x.
+//! `0x14B` of Editor v3.31 and `0x15E` of Editor v3.50), `DXArchive` v6 and
+//! the classic `DXArchive` v3 of Editor v2.0x.
 //!
 //! An archive is a 64-byte header, the file payloads and a Table of Contents
 //! (TOC) at the end. Four layers protect it:
@@ -12,6 +12,11 @@
 //! address scramble, a two-counter XOR stream, another AES key and counter
 //! derivation, and an AES window of 800 to 1299 bytes derived from the
 //! password and the archive size instead of the fixed `0x400`.
+//!
+//! A v6 archive has a 48-byte header and 64-byte file records without the
+//! Huffman fields. Like v3 it is one XOR layer with a 12-byte key, but the
+//! stream starts at 0 for the header and the TOC, and a file's payload starts
+//! at its size modulo 12.
 //!
 //! A v3 archive has a 24-byte header, no compression of the TOC and one layer:
 //! the whole file, header included, is XOR-ed with a 12-byte repeating key at
@@ -38,6 +43,10 @@ const MAGIC: [u8; 4] = *b"DX\x08\x00";
 /// Classic archive magic: `"DX"`, then version 3.
 const MAGIC_V3: [u8; 4] = *b"DX\x03\x00";
 const HEADER_LEN_V3: usize = 24;
+/// Archive magic: `"DX"`, then version 6.
+const MAGIC_V6: [u8; 4] = *b"DX\x06\x00";
+const HEADER_LEN_V6: usize = 48;
+const DARC_FILEHEAD_LEN_V6: usize = 64;
 const DXA_KEY_LEN: usize = 12;
 const DXA_DEFAULT_KEY_BYTE: u8 = 0xAA;
 const DARC_DIRECTORY_LEN_V3: usize = 16;
@@ -75,8 +84,15 @@ pub const KEY_DXA_V2_DEFAULT: [u8; 11] = [
     0x4C, 0xD9, 0x2A, 0xB7, 0x28, 0x9B, 0xAC, 0x07, 0x3E, 0x77, 0xEC,
 ];
 
-/// The passwords the runtimes themselves open v3 archives with, tried in turn.
-const DEFAULT_V3_PASSWORDS: [&[u8]; 1] = [&KEY_DXA_V2_DEFAULT];
+/// The v2.2x runtime's default archive password for `DXArchive` v6 files.
+/// Two unrelated creators' games on that runtime open with it.
+pub const KEY_DXA_V6_DEFAULT: [u8; 11] = [
+    0x38, 0x50, 0x40, 0x28, 0x72, 0x4F, 0x21, 0x70, 0x3B, 0x73, 0x35,
+];
+
+/// The passwords the runtimes themselves open v3 and v6 archives with, tried
+/// in turn.
+const DEFAULT_PASSWORDS: [&[u8]; 2] = [&KEY_DXA_V6_DEFAULT, &KEY_DXA_V2_DEFAULT];
 
 /// Derives the 12-byte stream key of a `DXArchive` v3 from its password.
 ///
@@ -111,6 +127,15 @@ pub fn derive_dxa_key(password: Option<&[u8]>) -> [u8; DXA_KEY_LEN] {
 fn dxa_xor(key: &[u8; DXA_KEY_LEN], data: &mut [u8], start: u64) {
     for (i, byte) in data.iter_mut().enumerate() {
         *byte ^= key[(start.wrapping_add(i as u64) % DXA_KEY_LEN as u64) as usize];
+    }
+}
+
+/// XORs a v6 payload with the repeating `key`. The stream starts at the
+/// file's size modulo the key length, not at its place in the archive.
+fn dxa_v6_payload_xor(key: &[u8; DXA_KEY_LEN], data: &mut [u8], data_size: u64) {
+    let start = (data_size % DXA_KEY_LEN as u64) as usize;
+    for (i, byte) in data.iter_mut().enumerate() {
+        *byte ^= key[(start + i) % DXA_KEY_LEN];
     }
 }
 
@@ -903,6 +928,7 @@ pub struct WolfArchive {
 enum Cipher {
     V8(Box<V8Keys>),
     V3 { key: [u8; DXA_KEY_LEN] },
+    V6 { key: [u8; DXA_KEY_LEN] },
 }
 
 /// The crypt version a v8 archive is read with.
@@ -1069,19 +1095,36 @@ impl WolfArchive {
         let raw: [u8; HEADER_LEN_V3] = head[..first]
             .try_into()
             .map_err(|_| WolfArchiveError::OutOfRange("header"))?;
-        let defaults = DEFAULT_V3_PASSWORDS.iter().map(|&password| Some(password));
+        let defaults = DEFAULT_PASSWORDS.iter().map(|&password| Some(password));
         for default in defaults {
-            match Self::open_v3(src, &raw, &derive_dxa_key(default)) {
+            match Self::open_dxa(src, &raw, &derive_dxa_key(default)) {
                 Err(WolfArchiveError::InvalidMagic(_)) => {}
                 opened => return opened,
             }
         }
         match password {
             None => Err(WolfArchiveError::NeedsKey),
-            Some(password) => match Self::open_v3(src, &raw, &derive_dxa_key(Some(password))) {
+            Some(password) => match Self::open_dxa(src, &raw, &derive_dxa_key(Some(password))) {
                 Err(WolfArchiveError::InvalidMagic(_)) => Err(WolfArchiveError::WrongKey),
                 opened => opened,
             },
+        }
+    }
+
+    /// Parses a v3 or a v6 archive, whichever the header says once `key` has
+    /// opened it. A key that opens neither shows as
+    /// [`WolfArchiveError::InvalidMagic`].
+    fn open_dxa(
+        src: &dyn ByteSource,
+        raw_header: &[u8; HEADER_LEN_V3],
+        key: &[u8; DXA_KEY_LEN],
+    ) -> Result<Self, WolfArchiveError> {
+        let mut magic = [raw_header[0], raw_header[1], raw_header[2], raw_header[3]];
+        dxa_xor(key, &mut magic, 0);
+        if magic == MAGIC_V6 {
+            read_dxa_v6(src, raw_header, key)
+        } else {
+            Self::open_v3(src, raw_header, key)
         }
     }
 
@@ -1191,7 +1234,7 @@ impl WolfArchive {
                 .sum::<usize>();
         let keys = match &self.cipher {
             Cipher::V8(keys) => size_of::<V8Keys>() + keys.key_other.len() + keys.key_normal.len(),
-            Cipher::V3 { .. } => DXA_KEY_LEN,
+            Cipher::V3 { .. } | Cipher::V6 { .. } => DXA_KEY_LEN,
         };
         size_of::<Self>() + entries + keys
     }
@@ -1231,6 +1274,7 @@ impl WolfArchive {
                 keys.xor(&keys.key_normal, &mut buf, key_pos);
             }
             Cipher::V3 { key } => dxa_xor(key, &mut buf, start),
+            Cipher::V6 { key } => dxa_v6_payload_xor(key, &mut buf, key_pos),
         }
         Ok(buf)
     }
@@ -1262,8 +1306,9 @@ impl WolfArchive {
         let stream_size = entry.press_data_size.unwrap_or(entry.data_size);
         let huffman_encode_kb = match &self.cipher {
             Cipher::V8(keys) => keys.huffman_encode_kb,
-            // v3 has no Huffman layer, `huff_press_data_size` is always `None`.
-            Cipher::V3 { .. } => 0,
+            // v3 and v6 have no Huffman layer, `huff_press_data_size` is
+            // always `None`.
+            Cipher::V3 { .. } | Cipher::V6 { .. } => 0,
         };
         let window = u64::from(huffman_encode_kb) * 1024;
 
@@ -1338,6 +1383,56 @@ fn read_range(
     Ok(buf)
 }
 
+/// Parses a `DXArchive` v6: a 48-byte header, then payloads and an
+/// uncompressed TOC, all XOR-ed with `key`. The header and the TOC start the
+/// key stream at 0. `raw_header` is the first 24 bytes as stored; the rest of
+/// the header is read here once `key` has opened the magic. Names follow the
+/// header's code page.
+fn read_dxa_v6(
+    src: &dyn ByteSource,
+    raw_header: &[u8; HEADER_LEN_V3],
+    key: &[u8; DXA_KEY_LEN],
+) -> Result<WolfArchive, WolfArchiveError> {
+    let mut magic = [raw_header[0], raw_header[1], raw_header[2], raw_header[3]];
+    dxa_xor(key, &mut magic, 0);
+    if magic != MAGIC_V6 {
+        return Err(WolfArchiveError::InvalidMagic(magic));
+    }
+    if src.len() < HEADER_LEN_V6 as u64 {
+        return Err(WolfArchiveError::OutOfRange("header"));
+    }
+    let mut header = [0u8; HEADER_LEN_V6];
+    header[..HEADER_LEN_V3].copy_from_slice(raw_header);
+    src.read_at(HEADER_LEN_V3 as u64, &mut header[HEADER_LEN_V3..])?;
+    dxa_xor(key, &mut header, 0);
+
+    const HEADER: WolfArchiveError = WolfArchiveError::OutOfRange("header");
+    let head_size = u64::from(read_u32(&header, 4).ok_or(HEADER)?);
+    let data_start = read_u64(&header, 8).ok_or(HEADER)?;
+    let name_table_at = read_u64(&header, 16).ok_or(HEADER)?;
+    let file_table_at = read_u64(&header, 24).ok_or(HEADER)?;
+    let dir_table_at = read_u64(&header, 32).ok_or(HEADER)?;
+    let code_page = u32::try_from(read_u64(&header, 40).ok_or(HEADER)?).unwrap_or_default();
+    if head_size == 0 {
+        return Err(WolfArchiveError::OutOfRange("table of contents"));
+    }
+
+    let mut head = read_range(src, name_table_at, head_size, "table of contents")?;
+    dxa_xor(key, &mut head, 0);
+    let entries = read_directory_entries(
+        &head,
+        TocLayout::V6,
+        to_usize(file_table_at, "file table")?,
+        to_usize(dir_table_at, "directory table")?,
+        code_page,
+    )?;
+    Ok(WolfArchive {
+        entries,
+        data_start,
+        cipher: Cipher::V6 { key: *key },
+    })
+}
+
 /// Parses a classic `DXArchive` v3: a 24-byte header, then payloads and an
 /// uncompressed TOC, all XOR-ed with `key` at their absolute file offsets.
 /// `raw_header` is the header as stored. Names are Shift-JIS.
@@ -1403,10 +1498,12 @@ fn read_directory_entries(
     Ok(entries)
 }
 
-/// The record layout of a TOC: v8 has 64-bit fields, v3 32-bit ones.
+/// The record layout of a TOC: v8 and v6 have 64-bit fields (v6 without the
+/// Huffman size), v3 32-bit ones.
 #[derive(Debug, Clone, Copy)]
 enum TocLayout {
     V8,
+    V6,
     V3,
 }
 
@@ -1423,7 +1520,7 @@ struct FileRecord {
 impl TocLayout {
     fn directory_len(self) -> usize {
         match self {
-            Self::V8 => DARC_DIRECTORY_LEN,
+            Self::V8 | Self::V6 => DARC_DIRECTORY_LEN,
             Self::V3 => DARC_DIRECTORY_LEN_V3,
         }
     }
@@ -1431,6 +1528,7 @@ impl TocLayout {
     fn filehead_len(self) -> usize {
         match self {
             Self::V8 => DARC_FILEHEAD_LEN,
+            Self::V6 => DARC_FILEHEAD_LEN_V6,
             Self::V3 => DARC_FILEHEAD_LEN_V3,
         }
     }
@@ -1438,7 +1536,7 @@ impl TocLayout {
     /// The `(file count, first file record offset)` of a directory record.
     fn directory(self, rec: &[u8]) -> Option<(u64, u64)> {
         match self {
-            Self::V8 => Some((read_u64(rec, 16)?, read_u64(rec, 24)?)),
+            Self::V8 | Self::V6 => Some((read_u64(rec, 16)?, read_u64(rec, 24)?)),
             Self::V3 => Some((read_u32(rec, 8)?.into(), read_u32(rec, 12)?.into())),
         }
     }
@@ -1453,6 +1551,15 @@ impl TocLayout {
                 data_size: read_u64(rec, 48)?,
                 press_data_size: unpressed(read_u64(rec, 56)?, u64::MAX),
                 huff_press_data_size: unpressed(read_u64(rec, 64)?, u64::MAX),
+            },
+            // The v8 record without its last field.
+            Self::V6 => FileRecord {
+                name_address: read_u64(rec, 0)?,
+                attributes: read_u64(rec, 8)?,
+                data_address: read_u64(rec, 40)?,
+                data_size: read_u64(rec, 48)?,
+                press_data_size: unpressed(read_u64(rec, 56)?, u64::MAX),
+                huff_press_data_size: None,
             },
             // name, attributes, three 8-byte times, then address, size, press size.
             Self::V3 => FileRecord {
@@ -1783,7 +1890,7 @@ mod tests {
 
     #[test]
     fn a_version_this_reader_does_not_know_is_unsupported_not_protected() {
-        for version in [0x000, 0x13A, 0x777] {
+        for version in [0x000, 0x064, 0x12C, 0x13A, 0x14A, 0x777] {
             let error = WolfArchive::open(&v8_header(version)).unwrap_err();
             assert!(
                 matches!(error, WolfArchiveError::UnsupportedCryptVersion(v) if v == version),
