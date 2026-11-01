@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use wolf_host::{Settings, SoundFontChoice};
 
 use crate::launcher_scene::{LauncherEvent, RowChoice, SettingsRow};
+use crate::location::SharedFolderState;
 use crate::soundfonts::delete_copy;
 
 /// What the SoundFont row says while the SoundFont the app carries plays.
@@ -58,6 +59,29 @@ impl SettingsStore {
         self.settings = settings;
     }
 
+    /// Whether the player was asked once about the shared folder.
+    pub fn shared_folder_asked(&self) -> bool {
+        self.settings.shared_folder_asked
+    }
+
+    /// Writes down that the question about the shared folder was asked. Idempotent.
+    ///
+    /// # Errors
+    ///
+    /// The setting cannot be saved; the message is for the log.
+    pub fn set_shared_folder_asked(&mut self) -> Result<(), String> {
+        if self.settings.shared_folder_asked {
+            return Ok(());
+        }
+        let mut settings = self.settings.clone();
+        settings.shared_folder_asked = true;
+        settings
+            .save(&self.file)
+            .map_err(|error| format!("The shared folder answer could not be saved: {error}"))?;
+        self.settings = settings;
+        Ok(())
+    }
+
     /// The SoundFont file the player chose, if the setting names one and the file is there. A
     /// file that has vanished is the built-in choice again, as the engine plays it.
     pub fn chosen_soundfont(&self) -> Option<ChosenSoundFont> {
@@ -96,6 +120,7 @@ impl SettingsStore {
             label: "Soundfont",
             value,
             choices,
+            tap: None,
         }]
     }
 
@@ -117,6 +142,34 @@ impl SettingsStore {
         }
         Ok(())
     }
+}
+
+/// What the Shared folder row says while the shared folder is off.
+pub const SHARED_OFF_VALUE: &str = "Off, tap to allow";
+/// What it says on a device older than Android 11.
+pub const SHARED_OLD_ANDROID_VALUE: &str = "Needs Android 11 or newer";
+/// What it says when the system names no external storage.
+pub const SHARED_UNAVAILABLE_VALUE: &str = "Not available on this device";
+
+/// The Shared folder row for `state`, or `None` where the build has no shared folder. Off is the
+/// only state a tap does something in: it opens the system's page where access is allowed.
+pub fn shared_folder_row(state: &SharedFolderState) -> Option<SettingsRow> {
+    let (value, tap) = match state {
+        SharedFolderState::Hidden => return None,
+        SharedFolderState::NeedsAndroid11 => (SHARED_OLD_ANDROID_VALUE.to_owned(), None),
+        SharedFolderState::Unavailable => (SHARED_UNAVAILABLE_VALUE.to_owned(), None),
+        SharedFolderState::Off(_) => (
+            SHARED_OFF_VALUE.to_owned(),
+            Some(LauncherEvent::AllowSharedFolder),
+        ),
+        SharedFolderState::On(games) => (format!("On: {}", games.display()), None),
+    };
+    Some(SettingsRow {
+        label: "Shared folder",
+        value,
+        choices: Vec::new(),
+        tap,
+    })
 }
 
 /// `bytes` for a row: "148.4 MB", "12 KB", "999 B".
@@ -287,5 +340,60 @@ mod tests {
         store.set(chosen);
         assert_eq!(store.rows()[0].value, "Piano.sf2 (3 B)");
         assert_eq!(temp.store().rows()[0].value, "Piano.sf2 (3 B)");
+    }
+
+    #[test]
+    fn the_shared_folder_row_has_one_text_per_state_and_only_off_acts_on_a_tap() {
+        let games = PathBuf::from("/sd/EasyWolf/Games");
+        assert_eq!(shared_folder_row(&SharedFolderState::Hidden), None);
+        for (state, value, tap) in [
+            (
+                SharedFolderState::Off(games.clone()),
+                "Off, tap to allow",
+                Some(LauncherEvent::AllowSharedFolder),
+            ),
+            (
+                SharedFolderState::On(games.clone()),
+                "On: /sd/EasyWolf/Games",
+                None,
+            ),
+            (
+                SharedFolderState::NeedsAndroid11,
+                "Needs Android 11 or newer",
+                None,
+            ),
+            (
+                SharedFolderState::Unavailable,
+                "Not available on this device",
+                None,
+            ),
+        ] {
+            let row = shared_folder_row(&state).unwrap();
+            assert_eq!(row.label, "Shared folder");
+            assert_eq!(row.value, value);
+            assert_eq!(row.tap, tap, "{state:?}");
+            assert!(row.choices.is_empty(), "{state:?}: no dialog");
+        }
+    }
+
+    #[test]
+    fn the_answered_question_is_kept_in_the_file_and_nothing_else_changes() {
+        let temp = TempDir::new();
+        temp.write("Soundfonts/Piano.sf2", b"sf2");
+        let mut store = temp.store();
+        let chosen = Settings::parse("soundfont=file:Piano.sf2\n");
+        chosen.save(&temp.0.join("settings.txt")).unwrap();
+        store.set(chosen);
+        assert!(!store.shared_folder_asked());
+        store.set_shared_folder_asked().unwrap();
+        assert!(store.shared_folder_asked());
+        store.set_shared_folder_asked().unwrap();
+        let again = temp.store();
+        assert!(again.shared_folder_asked());
+        assert_eq!(
+            again.rows()[0].value,
+            "Piano.sf2 (3 B)",
+            "the choice is as it was"
+        );
     }
 }

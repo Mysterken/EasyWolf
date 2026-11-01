@@ -19,9 +19,10 @@ pub const SHARED_DIR_NAME: &str = "EasyWolf";
 const GAMES_DIR: &str = "Games";
 
 /// What the Settings screen says of the shared folder.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum SharedFolderState {
     /// This build has no shared folder (the restricted build): nothing about it is shown.
+    #[default]
     Hidden,
     /// The device is older than Android 11, which has no All files access.
     NeedsAndroid11,

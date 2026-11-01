@@ -7,7 +7,8 @@
 //!
 //! The Settings button of the header opens a second screen of the same style: a Back button, and
 //! rows of a label and a value ([`SettingsRow`]). The rows are data the app hands over, each with
-//! the choices a tap on it offers in a dialog, so a new setting is a new row.
+//! the choices a tap on it offers in a dialog (or one event a tap sends at once), so a new setting
+//! is a new row.
 //!
 //! A library that keeps patches ([`LauncherScene::set_patches_available`]) puts a Patches button on
 //! each game's card. It opens a third screen of the same style: the game's patches as rows (name,
@@ -68,6 +69,12 @@ pub const EMPTY_MESSAGE: &str =
     "No games yet. Tap Add game and pick a game's own folder, or a .zip or Data.wolf file.";
 /// What removing a game does, said in its confirmation.
 pub const REMOVE_NOTE: &str = "This deletes the game's files from the app. Its saves are kept: adding the game again finds them.";
+/// What the one-time question about the shared folder is called.
+pub const SHARED_ASK_TITLE: &str = "Keep your games in a shared folder?";
+/// The question's button that opens the system's page.
+pub const SHARED_ALLOW_LABEL: &str = "Allow";
+/// The question's button that leaves things as they are.
+pub const SHARED_SKIP_LABEL: &str = "Not now";
 /// The least height of a card, in pixels: a thumb-sized target.
 pub const MIN_CARD_HEIGHT: f64 = 72.0;
 /// The most, on a tablet or an unfolded foldable.
@@ -350,6 +357,10 @@ pub enum LauncherEvent {
     /// The Settings button was tapped: show the settings screen with its rows
     /// ([`LauncherScene::show_settings`]).
     OpenSettings,
+    /// Open the system's page where the player allows All files access (the shared folder).
+    AllowSharedFolder,
+    /// The player answered "Not now" to the question about the shared folder.
+    SkipSharedFolder,
     /// Open the picker on a SoundFont file.
     ChooseSoundFont,
     /// Go back to the SoundFont the app carries.
@@ -411,6 +422,9 @@ pub struct SettingsRow {
     pub label: &'static str,
     pub value: String,
     pub choices: Vec<RowChoice>,
+    /// What a tap on the row asks of the app at once, with no dialog (the row has no choices
+    /// then): a setting that is changed somewhere else, in the system's settings.
+    pub tap: Option<LauncherEvent>,
 }
 
 /// A patch of the game shown on the patches screen.
@@ -464,6 +478,8 @@ enum Overlay {
     ConfirmRemovePatch(usize),
     /// The choice of how to bring saves in.
     ImportSavesMenu,
+    /// The one-time question whether the games may live in the shared folder (this folder).
+    AskSharedFolder(String),
     /// Saves are to replace the game's, if the player confirms.
     ConfirmSavesImport(SavesAsk),
     Importing(ImportView),
@@ -490,6 +506,10 @@ enum Choice {
     RemovePatch,
     PickSavesFolder,
     PickSavesFile,
+    /// Open the system's All files access page.
+    AllowShared,
+    /// Leave the games where they are.
+    SkipShared,
     /// Replace the saves with the pick.
     ReplaceSaves,
     /// Leave the saves as they are.
@@ -556,6 +576,12 @@ pub struct LauncherScene {
     /// The game whose saves the saves screen shows.
     saves_game: usize,
     saves_view: SavesView,
+    /// Where the games are kept, in words, while that is the shared folder (the library says so
+    /// in its empty hint and in the Add game dialog); `None` for the app's own folder.
+    home: Option<String>,
+    /// The shared folder holding games, while it is in use: a game in it is the player's own
+    /// folder, and removing it says so.
+    shared_games_dir: Option<std::path::PathBuf>,
     finger: Option<Finger>,
     /// A line shown at the bottom: why the last game did not start, or that one was added.
     message: Option<String>,
@@ -592,6 +618,8 @@ impl LauncherScene {
             saves_available: false,
             saves_game: 0,
             saves_view: SavesView::default(),
+            home: None,
+            shared_games_dir: None,
             finger: None,
             message: None,
             notice: false,
@@ -687,6 +715,45 @@ impl LauncherScene {
 
     pub fn settings_rows(&self) -> &[SettingsRow] {
         &self.rows
+    }
+
+    /// Says where the games are kept while that is the shared folder (`None` for the app's own
+    /// folder, which the screen does not mention): the empty library's hint and the Add game
+    /// dialog show it.
+    pub fn set_home(&mut self, home: Option<String>) {
+        if self.home != home {
+            self.home = home;
+            self.dirty = true;
+        }
+    }
+
+    /// Says which folder is the shared one holding games (`None` when none is in use): removing a
+    /// game inside it names the path and says the folder is deleted from shared storage.
+    pub fn set_shared_games_dir(&mut self, dir: Option<std::path::PathBuf>) {
+        self.shared_games_dir = dir;
+    }
+
+    /// Asks once whether the games may be kept in `games_dir` (the shared folder): the dialog
+    /// answers with [`LauncherEvent::AllowSharedFolder`] or [`LauncherEvent::SkipSharedFolder`].
+    /// Nothing is asked over another dialog.
+    pub fn ask_shared_folder(&mut self, games_dir: &std::path::Path) {
+        if matches!(self.overlay, Overlay::None) {
+            self.overlay = Overlay::AskSharedFolder(games_dir.display().to_string());
+            self.dirty = true;
+        }
+    }
+
+    /// The note of the confirmation to remove `game`: the folder is the player's own when it lies
+    /// in the shared folder.
+    fn remove_note(&self, game: Option<&GameDescriptor>) -> String {
+        match (game, &self.shared_games_dir) {
+            (Some(game), Some(shared)) if game.source_path.starts_with(shared) => format!(
+                "This deletes the game's {} {} from shared storage. Its saves are kept: adding the game again finds them.",
+                if game.is_archive { "file" } else { "folder" },
+                game.source_path.display()
+            ),
+            _ => REMOVE_NOTE.to_owned(),
+        }
     }
 
     /// Whether the settings screen shows instead of the library.
@@ -913,6 +980,10 @@ impl LauncherScene {
                 self.overlay = Overlay::None;
                 self.events.push_back(LauncherEvent::DeclineSavesImport);
             }
+            Overlay::AskSharedFolder(_) => {
+                self.overlay = Overlay::None;
+                self.events.push_back(LauncherEvent::SkipSharedFolder);
+            }
             Overlay::AddMenu
             | Overlay::ConfirmRemove(_)
             | Overlay::RowMenu(_)
@@ -1108,12 +1179,12 @@ impl LauncherScene {
             }
             Hit::SavesRow(_) => {}
             Hit::Row(index) => {
-                if self
-                    .rows
-                    .get(index)
-                    .is_some_and(|row| !row.choices.is_empty())
-                {
-                    self.overlay = Overlay::RowMenu(index);
+                if let Some(row) = self.rows.get(index) {
+                    if let Some(event) = row.tap {
+                        self.events.push_back(event);
+                    } else if !row.choices.is_empty() {
+                        self.overlay = Overlay::RowMenu(index);
+                    }
                 }
             }
             Hit::Choice(choice) => self.answer(choice),
@@ -1121,6 +1192,9 @@ impl LauncherScene {
             Hit::Outside if !self.is_importing() => {
                 if matches!(self.overlay, Overlay::ConfirmSavesImport(_)) {
                     self.events.push_back(LauncherEvent::DeclineSavesImport);
+                }
+                if matches!(self.overlay, Overlay::AskSharedFolder(_)) {
+                    self.events.push_back(LauncherEvent::SkipSharedFolder);
                 }
                 self.overlay = Overlay::None;
             }
@@ -1181,6 +1255,8 @@ impl LauncherScene {
                     self.events.push_back(LauncherEvent::RemovePatch(index));
                 }
             }
+            Choice::AllowShared => self.events.push_back(LauncherEvent::AllowSharedFolder),
+            Choice::SkipShared => self.events.push_back(LauncherEvent::SkipSharedFolder),
             Choice::PickSavesFolder => self.events.push_back(LauncherEvent::ImportSavesFolder),
             Choice::PickSavesFile => self.events.push_back(LauncherEvent::ImportSavesFile),
             Choice::ReplaceSaves => self.events.push_back(LauncherEvent::ConfirmSavesImport),
@@ -1206,7 +1282,7 @@ impl LauncherScene {
             Overlay::None => return None,
             Overlay::AddMenu => (
                 "Add a game".to_owned(),
-                String::new(),
+                self.home.clone().unwrap_or_default(),
                 None,
                 vec![
                     ("Game folder", Choice::PickFolder),
@@ -1219,7 +1295,7 @@ impl LauncherScene {
                     "Remove {}?",
                     self.games.get(*index).map_or("the game", |g| &g.title)
                 ),
-                REMOVE_NOTE.to_owned(),
+                self.remove_note(self.games.get(*index)),
                 None,
                 vec![("Remove", Choice::Remove), ("Cancel", Choice::Keep)],
             ),
@@ -1274,6 +1350,17 @@ impl LauncherScene {
                 REMOVE_PATCH_NOTE.to_owned(),
                 None,
                 vec![("Remove", Choice::RemovePatch), ("Cancel", Choice::Keep)],
+            ),
+            Overlay::AskSharedFolder(path) => (
+                SHARED_ASK_TITLE.to_owned(),
+                format!(
+                    "EASYWolf Storage can keep your games in {path} so you can copy and patch them with a file manager. Allow access?"
+                ),
+                None,
+                vec![
+                    (SHARED_ALLOW_LABEL, Choice::AllowShared),
+                    (SHARED_SKIP_LABEL, Choice::SkipShared),
+                ],
             ),
             Overlay::ImportSavesMenu => (
                 "Import saves".to_owned(),
@@ -1859,12 +1946,14 @@ impl LauncherScene {
         let left = px(layout.margin).max(0);
         let right = px(layout.width - layout.margin).max(left + 2 * pad + cell);
         let columns = usize::try_from(((right - left - 2 * pad) / cell).max(1)).unwrap_or(1);
-        let message = if self.screen == Screen::Patches {
-            PATCHES_EMPTY_MESSAGE
-        } else {
-            EMPTY_MESSAGE
+        let message = match (&self.screen, &self.home) {
+            (Screen::Patches, _) => PATCHES_EMPTY_MESSAGE.to_owned(),
+            (_, Some(home)) => format!(
+                "{EMPTY_MESSAGE} {home}. You can also copy a game's folder there with a file manager."
+            ),
+            (_, None) => EMPTY_MESSAGE.to_owned(),
         };
-        let lines = wrap(message, columns);
+        let lines = wrap(&message, columns);
         let lines_height = i32::try_from(lines.len()).unwrap_or(0) * (cell + scale * 2);
         let top = px(layout.header_height + layout.gap);
         let edges = (
@@ -3089,6 +3178,7 @@ mod tests {
             label: ROW_SOUNDFONT,
             value: value.to_owned(),
             choices,
+            tap: None,
         }
     }
 
@@ -3327,6 +3417,7 @@ mod tests {
                 label: "About",
                 value: "EasyWolf".into(),
                 choices: Vec::new(),
+                tap: None,
             }],
         );
         let row = scene.layout().card_bounds(0, 0.0);
@@ -4338,5 +4429,191 @@ mod tests {
         assert!(scene.has_dialog(), "the question stays");
         assert_eq!(scene.layout().width, f64::from(H));
         assert_eq!(scene.saves_game(), Some(0));
+    }
+
+    // --- the shared folder: a row that acts at once, a one-time question, the places named ---
+
+    /// The Shared folder row as the app hands it over while access is off.
+    fn off_row() -> SettingsRow {
+        SettingsRow {
+            label: "Shared folder",
+            value: "Off, tap to allow".to_owned(),
+            choices: Vec::new(),
+            tap: Some(LauncherEvent::AllowSharedFolder),
+        }
+    }
+
+    /// `text` without spaces: the dialog wraps a long path where it likes.
+    fn squeezed(text: &str) -> String {
+        text.replace(' ', "")
+    }
+
+    #[test]
+    fn a_row_with_a_tap_event_sends_it_at_once_and_opens_no_dialog() {
+        let mut scene = settings_scene(0, vec![soundfont_row("Built-in", false), off_row()]);
+        let row = scene.layout().card_bounds(1, 0.0);
+        tap_bounds(&mut scene, row);
+        assert_eq!(scene.take_event(), Some(LauncherEvent::AllowSharedFolder));
+        assert_eq!(scene.take_event(), None);
+        assert!(!scene.has_dialog());
+        // The Soundfont row still asks in a dialog.
+        let first = scene.layout().card_bounds(0, 0.0);
+        tap_bounds(&mut scene, first);
+        assert!(scene.has_dialog());
+        assert_eq!(scene.take_event(), None);
+    }
+
+    #[test]
+    fn the_one_time_question_names_the_folder_and_offers_allow_and_not_now() {
+        for (w, h) in both_orientations() {
+            let mut scene = LauncherScene::new(games(2), w, h);
+            scene.ask_shared_folder(std::path::Path::new("/storage/emulated/0/EasyWolf/Games"));
+            assert!(scene.has_dialog(), "{w}x{h}");
+            let text = dialog_text(&scene);
+            assert!(
+                text.contains("Keep your games in a shared folder?"),
+                "{text}"
+            );
+            assert!(
+                text.contains("EASYWolf Storage can keep your games in"),
+                "{text}"
+            );
+            assert!(
+                squeezed(&text).contains("/storage/emulated/0/EasyWolf/Games"),
+                "{text}"
+            );
+            assert!(
+                text.contains("so you can copy and patch them with a file manager. Allow access?"),
+                "{text}"
+            );
+            // Both buttons are inside the screen and as tall as the other dialogs' buttons.
+            let dialog = scene.dialog().unwrap();
+            for label in ["Allow", "Not now"] {
+                let b = button(&scene, label);
+                assert!(within(b, screen_bounds(w, h)), "{w}x{h}: {label} {b:?}");
+                assert!(
+                    b.3 - b.1 >= MIN_CARD_HEIGHT * 0.5,
+                    "{w}x{h}: {label} thumb-sized"
+                );
+            }
+            assert_eq!(dialog.buttons.len(), 2);
+        }
+    }
+
+    #[test]
+    fn allow_sends_the_event_and_closes_not_now_sends_its_own() {
+        let mut scene = scene(1);
+        let games_dir = std::path::Path::new("/sd/EasyWolf/Games");
+        scene.ask_shared_folder(games_dir);
+        tap_button(&mut scene, "Allow");
+        assert_eq!(scene.take_event(), Some(LauncherEvent::AllowSharedFolder));
+        assert!(!scene.has_dialog());
+
+        scene.ask_shared_folder(games_dir);
+        tap_button(&mut scene, "Not now");
+        assert_eq!(scene.take_event(), Some(LauncherEvent::SkipSharedFolder));
+        assert!(!scene.has_dialog());
+    }
+
+    #[test]
+    fn backing_out_of_the_question_or_tapping_beside_it_is_not_now() {
+        let mut scene = scene(1);
+        let games_dir = std::path::Path::new("/sd/EasyWolf/Games");
+        scene.ask_shared_folder(games_dir);
+        assert!(scene.back());
+        assert_eq!(scene.take_event(), Some(LauncherEvent::SkipSharedFolder));
+        assert!(!scene.has_dialog());
+
+        scene.ask_shared_folder(games_dir);
+        tap(&mut scene, (1.0, 1.0));
+        assert_eq!(scene.take_event(), Some(LauncherEvent::SkipSharedFolder));
+        assert!(!scene.has_dialog());
+    }
+
+    #[test]
+    fn the_question_does_not_cover_another_dialog() {
+        let mut scene = scene(1);
+        tap_add(&mut scene);
+        scene.ask_shared_folder(std::path::Path::new("/sd/EasyWolf/Games"));
+        assert!(dialog_text(&scene).contains("Add a game"));
+    }
+
+    /// A scene whose games lie where `places` say, with a long press on card `index` made.
+    fn press_card(scene: &mut LauncherScene, index: usize) {
+        let card = scene.layout().card_bounds(index, 0.0);
+        let (x, y) = center(card);
+        scene.on_touch(1, TouchPhase::Started, x, y);
+        scene.advance(LONG_PRESS);
+    }
+
+    #[test]
+    fn removing_a_game_of_the_shared_folder_names_its_path_and_the_app_folder_keeps_the_old_words()
+    {
+        let mut shared = game("Shared Game", "shared-game");
+        shared.source_path = "/storage/emulated/0/EasyWolf/Games/Shared Game".into();
+        let mut own = game("Own Game", "own-game");
+        own.source_path = "/storage/emulated/0/Android/data/x/files/Games/Own Game".into();
+        let mut zipped = game("Zipped", "zipped");
+        zipped.source_path = "/storage/emulated/0/EasyWolf/Games/Zipped.zip".into();
+        zipped.is_archive = true;
+        let mut scene = LauncherScene::new(vec![own, shared, zipped], W, H);
+        scene.set_shared_games_dir(Some("/storage/emulated/0/EasyWolf/Games".into()));
+
+        press_card(&mut scene, 1);
+        let text = dialog_text(&scene);
+        assert!(text.contains("Remove Shared Game?"), "{text}");
+        assert!(text.contains("deletes the game's folder"), "{text}");
+        assert!(text.contains("from shared storage"), "{text}");
+        assert!(
+            squeezed(&text).contains("/storage/emulated/0/EasyWolf/Games/SharedGame"),
+            "{text}"
+        );
+        assert!(text.contains("Its saves are kept"), "{text}");
+        tap_button(&mut scene, "Cancel");
+
+        press_card(&mut scene, 2);
+        let text = dialog_text(&scene);
+        assert!(text.contains("deletes the game's file"), "{text}");
+        assert!(squeezed(&text).contains("Games/Zipped.zip"), "{text}");
+        tap_button(&mut scene, "Cancel");
+
+        press_card(&mut scene, 0);
+        assert_eq!(
+            dialog_text(&scene),
+            format!("Remove Own Game? {REMOVE_NOTE}").replace("  ", " ")
+        );
+    }
+
+    #[test]
+    fn a_scene_with_no_shared_folder_in_use_says_the_old_words_for_every_game() {
+        let mut shared = game("Shared Game", "shared-game");
+        shared.source_path = "/storage/emulated/0/EasyWolf/Games/Shared Game".into();
+        let mut scene = LauncherScene::new(vec![shared], W, H);
+        press_card(&mut scene, 0);
+        assert!(dialog_text(&scene).contains("deletes the game's files from the app"));
+    }
+
+    #[test]
+    fn the_empty_hint_and_the_add_game_dialog_say_where_games_go_while_the_shared_folder_is_on() {
+        let mut scene = scene(0);
+        // The app's own folder is not mentioned.
+        let (_, plain, _) = scene.empty_card();
+        assert_eq!(plain.join(" "), EMPTY_MESSAGE);
+        tap_add(&mut scene);
+        assert!(!dialog_text(&scene).contains("Shared folder"));
+        tap_button(&mut scene, "Cancel");
+
+        scene.set_home(Some("Shared folder: /sd/EasyWolf/Games".to_owned()));
+        let (_, hint, _) = scene.empty_card();
+        let hint = hint.join(" ");
+        assert!(hint.starts_with(EMPTY_MESSAGE), "{hint}");
+        assert!(hint.contains("Shared folder: /sd/EasyWolf/Games"), "{hint}");
+        assert!(hint.contains("copy a game's folder"), "{hint}");
+        tap_add(&mut scene);
+        assert!(
+            dialog_text(&scene).contains("Shared folder: /sd/EasyWolf/Games"),
+            "{}",
+            dialog_text(&scene)
+        );
     }
 }
