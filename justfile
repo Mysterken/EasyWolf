@@ -202,10 +202,22 @@ package-windows OUT="dist/windows" *EXTRA:
 # game's own icon into it and lays out the release the way the game was distributed: Game.exe,
 # Game.ini, Data (or the .wolf archives) and the readme files, in OUT/<game title>. No scripts,
 # no logs. GAME: the game's folder, or its Data folder (default: EASYWOLF_DATA_DIR).
+# PLATFORM linux (a standalone folder: Game, Game.ini, Data, icon.png, a .desktop entry) and macos
+# (a <title>.app bundle) build wolf-desktop natively, so run them on that system.
 [group('package')]
-[doc('Package an authentic desktop game release folder')]
-package-desktop GAME=game OUT="dist/desktop":
-    python3 tools/package_desktop.py --game {{ if GAME == "" { quote(game) } else { quote(GAME) } }} --out-dir {{quote(OUT)}}
+[doc('Package an authentic desktop game release (PLATFORM: windows, linux or macos)')]
+package-desktop GAME=game OUT="dist/desktop" PLATFORM="windows":
+    python3 tools/package_desktop.py --platform {{quote(PLATFORM)}} --game {{ if GAME == "" { quote(game) } else { quote(GAME) } }} --out-dir {{quote(OUT)}}
+
+[group('package')]
+[doc('Package a standalone Linux game folder (build on Linux)')]
+package-desktop-linux GAME=game OUT="dist/desktop":
+    python3 tools/package_desktop.py --platform linux --game {{ if GAME == "" { quote(game) } else { quote(GAME) } }} --out-dir {{quote(OUT)}}
+
+[group('package')]
+[doc('Package a macOS .app bundle (build on a Mac)')]
+package-desktop-macos GAME=game OUT="dist/desktop":
+    python3 tools/package_desktop.py --platform macos --game {{ if GAME == "" { quote(game) } else { quote(GAME) } }} --out-dir {{quote(OUT)}}
 
 # --- audits -------------------------------------------------------------------------------------
 

@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from unittest import mock
+from xml.etree import ElementTree
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -398,6 +399,274 @@ class PackageTest(GameFolder):
         with mock.patch.object(package_desktop, "package") as package:
             self.assertEqual(package_desktop.main(["--game", str(self.game), "--out-dir", str(self.out)]), 0)
             self.assertEqual(package.call_args.args[1], self.out)
+
+
+class LinuxReleaseTest(GameFolder):
+    def assemble(self, title="My Game", icon=None):
+        icon = icon if icon is not None else b"\x89PNG\r\n\x1a\nicon"
+        return package_desktop.assemble_linux(
+            self.game, self.game / "Data", self.out / title, self.exe, title, icon
+        )
+
+    def test_the_release_is_game_ini_data_icon_and_launcher(self):
+        (self.game / "Game.ini").write_bytes(b"[DEFAULT]\r\nStart=1\r\n")
+        release = self.assemble()
+        self.assertEqual(self.names(release), ["Data", "Game", "Game.ini", "icon.png", "my-game.desktop"])
+        self.assertEqual((release / "Game").read_bytes(), b"MZ engine")
+        self.assertTrue((release / "Game").stat().st_mode & 0o111 == 0o111)
+        self.assertEqual((release / "Game.ini").read_bytes(), b"[DEFAULT]\r\nStart=1\r\n")
+        self.assertEqual((release / "Data" / "BasicData" / "Game.dat").read_bytes(), b"dat")
+        self.assertFalse((release / "Data" / "Thumbs.db").exists())
+        self.assertEqual((release / "icon.png").read_bytes(), b"\x89PNG\r\n\x1a\nicon")
+
+    def test_the_desktop_entry_is_a_freedesktop_launcher(self):
+        entry = (self.assemble("a v2.x Wolf game") / "mad-father.desktop").read_text(encoding="utf-8")
+        self.assertEqual(
+            entry,
+            "[Desktop Entry]\nType=Application\nName=a v2.x Wolf game\nExec=./Game\n"
+            "Icon=icon\nTerminal=false\nCategories=Game;\n",
+        )
+
+    def test_a_title_with_no_ascii_letters_falls_back_to_a_plain_launcher_name(self):
+        release = self.assemble("ゲーム")
+        self.assertEqual(self.names(release), ["Data", "Game", "Game.ini", "game.desktop", "icon.png"])
+        self.assertIn("Name=ゲーム\n", (release / "game.desktop").read_text(encoding="utf-8"))
+
+    def test_documents_are_copied_and_scripts_and_logs_are_not(self):
+        (self.game / "Readme.txt").write_bytes(b"read me")
+        (self.game / "play.sh").write_bytes(b"#!/bin/sh")
+        (self.game / "debug.log").write_bytes(b"debug")
+        release = self.assemble()
+        self.assertEqual((release / "Readme.txt").read_bytes(), b"read me")
+        self.assertNotIn("play.sh", self.names(release))
+        self.assertNotIn("debug.log", self.names(release))
+
+    def test_a_game_without_ini_gets_the_default_one(self):
+        self.assertTrue((self.assemble() / "Game.ini").read_bytes().startswith(b"[DEFAULT]\r\n"))
+
+    def test_archive_games_ship_their_wolf_files(self):
+        archived = self.root / "src" / "Archived"
+        archived.mkdir()
+        (archived / "Data.wolf").write_bytes(b"D")
+        release = package_desktop.assemble_linux(
+            archived, None, self.out / "Archived", self.exe, "Archived", b"png"
+        )
+        self.assertEqual(
+            self.names(release), ["Data.wolf", "Game", "Game.ini", "archived.desktop", "icon.png"]
+        )
+
+    def test_check_clean_refuses_a_stray_script(self):
+        release = self.assemble()
+        (release / "run.sh").write_bytes(b"")
+        with self.assertRaisesRegex(ValueError, "run.sh"):
+            package_desktop.check_clean(release)
+
+    def test_the_games_own_folder_is_never_replaced(self):
+        with self.assertRaises(ValueError):
+            package_desktop.assemble_linux(self.game, self.game / "Data", self.game, self.exe, "T", b"p")
+
+
+class MacosBundleTest(GameFolder):
+    def assemble(self, title="My Game", icon=None):
+        icon = icon if icon is not None else b"\x89PNG\r\n\x1a\nicon"
+        return package_desktop.assemble_macos(
+            self.game, self.game / "Data", self.out / f"{title}.app", self.exe, title, icon
+        )
+
+    def test_the_bundle_has_the_app_layout(self):
+        (self.game / "Game.ini").write_bytes(b"x=1")
+        (self.game / "Readme.txt").write_bytes(b"read me")
+        app = self.assemble()
+        contents = app / "Contents"
+        self.assertEqual(self.names(app), ["Contents"])
+        self.assertEqual(self.names(contents), ["Info.plist", "MacOS", "Resources"])
+        self.assertEqual(self.names(contents / "MacOS"), ["Game"])
+        self.assertEqual((contents / "MacOS" / "Game").read_bytes(), b"MZ engine")
+        self.assertTrue((contents / "MacOS" / "Game").stat().st_mode & 0o111 == 0o111)
+        resources = contents / "Resources"
+        self.assertEqual(self.names(resources), ["Data", "Game.ini", "Readme.txt", "icon.png"])
+        self.assertEqual((resources / "Data" / "BasicData" / "Game.dat").read_bytes(), b"dat")
+        self.assertFalse((resources / "Data" / "Thumbs.db").exists())
+        self.assertEqual((resources / "Game.ini").read_bytes(), b"x=1")
+        self.assertEqual((resources / "icon.png").read_bytes(), b"\x89PNG\r\n\x1a\nicon")
+
+    def test_info_plist_is_valid_xml_with_the_bundle_keys(self):
+        import plistlib
+
+        plist = self.assemble("a v2.x Wolf game") / "Contents" / "Info.plist"
+        ElementTree.parse(plist)  # well-formed XML
+        info = plistlib.loads(plist.read_bytes())
+        self.assertEqual(
+            info,
+            {
+                "CFBundleExecutable": "Game",
+                "CFBundleIdentifier": "com.easywolf.game.mad-father",
+                "CFBundleName": "a v2.x Wolf game",
+                "CFBundleDisplayName": "a v2.x Wolf game",
+                "CFBundlePackageType": "APPL",
+                "CFBundleVersion": "1.0.0",
+                "CFBundleShortVersionString": "1.0.0",
+                "CFBundleIconFile": "icon",
+            },
+        )
+        self.assertTrue(plist.read_text(encoding="utf-8").startswith('<?xml version="1.0" encoding="UTF-8"?>\n'))
+
+    def test_markup_in_a_title_is_escaped_in_the_plist(self):
+        import plistlib
+
+        app = self.assemble("Tom & <Jerry>")
+        info = plistlib.loads((app / "Contents" / "Info.plist").read_bytes())
+        self.assertEqual(info["CFBundleName"], "Tom & <Jerry>")
+        self.assertEqual(info["CFBundleIdentifier"], "com.easywolf.game.tom-jerry")
+
+    def test_archive_games_ship_their_wolf_files_in_resources(self):
+        archived = self.root / "src" / "Archived"
+        archived.mkdir()
+        (archived / "Data.wolf").write_bytes(b"D")
+        app = package_desktop.assemble_macos(
+            archived, None, self.out / "Archived.app", self.exe, "Archived", b"png"
+        )
+        self.assertEqual(
+            self.names(app / "Contents" / "Resources"), ["Data.wolf", "Game.ini", "icon.png"]
+        )
+
+    def test_an_earlier_bundle_is_replaced_and_the_games_folder_is_safe(self):
+        stale = self.out / "My Game.app"
+        (stale / "Contents").mkdir(parents=True)
+        (stale / "Contents" / "old.sh").write_bytes(b"old")
+        app = self.assemble()
+        self.assertFalse((app / "Contents" / "old.sh").exists())
+        with self.assertRaises(ValueError):
+            package_desktop.assemble_macos(self.game, self.game / "Data", self.game, self.exe, "T", b"p")
+
+    def test_scripts_and_logs_are_not_bundled(self):
+        (self.game / "run.sh").write_bytes(b"")
+        (self.game / "Log.txt").write_bytes(b"log")
+        app = self.assemble()
+        self.assertEqual(self.names(app / "Contents" / "Resources"), ["Data", "Game.ini", "icon.png"])
+
+
+class SlugTest(unittest.TestCase):
+    def test_slugs_are_lowercase_ascii_words_joined_by_hyphens(self):
+        slug = package_desktop.slug_of
+        self.assertEqual(slug("a v2.x Wolf game"), "mad-father")
+        self.assertEqual(slug("  Tom & <Jerry>!  "), "tom-jerry")
+        self.assertEqual(slug("Ib 2"), "ib-2")
+        self.assertEqual(slug("ゲーム"), "game")
+        self.assertEqual(slug(""), "game")
+
+
+class PngIconTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self.dir.name)
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def test_the_games_own_icon_becomes_a_png(self):
+        exe = self.root / "Game.exe"
+        exe.write_bytes(icon_exe())
+        png, found = package_desktop.icon_png(exe)
+        self.assertEqual(found.kind, pe_icon.CUSTOM)
+        image = icon_image.decode_png(png)
+        self.assertEqual((image.width, image.height), (2, 2))
+        self.assertEqual(image.pixel(0, 0), RED)
+
+    def test_no_game_exe_gets_the_generic_png(self):
+        png, found = package_desktop.icon_png(None)
+        self.assertNotEqual(found.kind, pe_icon.CUSTOM)
+        image = icon_image.decode_png(png)
+        self.assertEqual((image.width, image.height), (256, 256))
+
+    def test_a_garbage_executable_gets_the_generic_png(self):
+        exe = self.root / "Game.exe"
+        exe.write_bytes(b"garbage")
+        png, found = package_desktop.icon_png(exe)
+        self.assertNotEqual(found.kind, pe_icon.CUSTOM)
+        self.assertEqual(png, package_desktop.icon_png(None)[0])
+
+
+class NativeBuildTest(unittest.TestCase):
+    def test_the_native_build_is_a_release_cargo_build_of_wolf_desktop(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(package_desktop.subprocess, "run") as run:
+            run.return_value = mock.Mock(returncode=0)
+            exe = package_desktop.build_native(pathlib.Path(tmp) / "target")
+        command = run.call_args.args[0]
+        self.assertEqual(command[:4], ["cargo", "build", "--release", "-p"])
+        self.assertIn("wolf-desktop", command)
+        self.assertEqual(command[command.index("--target-dir") + 1], str(pathlib.Path(tmp) / "target"))
+        self.assertEqual(exe, pathlib.Path(tmp) / "target" / "release" / "wolf-desktop")
+
+    def test_a_failed_native_build_is_a_build_error(self):
+        with mock.patch.object(package_desktop.subprocess, "run", return_value=mock.Mock(returncode=101)):
+            with self.assertRaises(build_windows.BuildError):
+                package_desktop.build_native(pathlib.Path("t"))
+
+
+class PlatformPackageTest(GameFolder):
+    def package(self, platform, title="My: Title"):
+        calls = []
+
+        def fake_build(target_dir, **kwargs):
+            calls.append((target_dir, kwargs))
+            return self.exe
+
+        with mock.patch.object(build_windows, "cross_build", side_effect=AssertionError("cross-build")), \
+                mock.patch.object(package_desktop, "build_native", side_effect=AssertionError("native build")):
+            release = package_desktop.package(
+                self.game, self.out, self.root / "target", platform=platform,
+                build=fake_build, title_of=lambda *_: title,
+            )
+        return release, calls
+
+    def test_linux_packages_a_folder_named_after_the_title(self):
+        release, calls = self.package("linux")
+        self.assertEqual(release, self.out / "My Title")
+        self.assertEqual(self.names(release), ["Data", "Game", "Game.ini", "icon.png", "my-title.desktop"])
+        self.assertEqual(calls, [(self.root / "target", {})])
+        image = icon_image.decode_png((release / "icon.png").read_bytes())
+        self.assertEqual(image.pixel(0, 0), RED)  # the game's own icon
+
+    def test_macos_packages_an_app_bundle_named_after_the_title(self):
+        release, calls = self.package("macos")
+        self.assertEqual(release, self.out / "My Title.app")
+        self.assertEqual(self.names(release / "Contents"), ["Info.plist", "MacOS", "Resources"])
+        self.assertEqual(calls, [(self.root / "target", {})])
+
+    def test_windows_is_still_the_default(self):
+        calls = []
+
+        def fake_build(target_dir, icon=None):
+            calls.append(icon)
+            return self.exe
+
+        release = package_desktop.package(
+            self.game, self.out, self.root / "target", build=fake_build, title_of=lambda *_: "T"
+        )
+        self.assertEqual(self.names(release), ["Data", "Game.exe", "Game.ini"])
+        self.assertIsNotNone(calls[0])
+
+    def test_an_unknown_platform_is_refused(self):
+        with self.assertRaises(ValueError):
+            self.package("beos")
+
+    def test_the_default_build_of_each_platform(self):
+        self.assertIs(package_desktop.default_build("windows"), build_windows.cross_build)
+        self.assertIs(package_desktop.default_build("linux"), package_desktop.build_native)
+        self.assertIs(package_desktop.default_build("macos"), package_desktop.build_native)
+
+    def test_main_takes_a_platform(self):
+        with mock.patch.object(package_desktop, "package") as package:
+            self.assertEqual(
+                package_desktop.main(["--game", str(self.game), "--platform", "linux"]), 0
+            )
+            self.assertEqual(package.call_args.kwargs["platform"], "linux")
+            package_desktop.main(["--game", str(self.game)])
+            self.assertEqual(package.call_args.kwargs["platform"], "windows")
+        with self.assertRaises(SystemExit):
+            package_desktop.main(["--game", str(self.game), "--platform", "beos"])
 
 
 if __name__ == "__main__":
