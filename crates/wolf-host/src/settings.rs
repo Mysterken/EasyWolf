@@ -1,11 +1,14 @@
 // crates/wolf-host/src/settings.rs
 //! The player's settings, kept between runs as a plain `key=value` text file, one setting per
-//! line. The type knows no platform: [`Settings::parse`] and [`Settings::to_text`] are pure, and
-//! [`Settings::load`] and [`Settings::save`] take the path the front end gives them.
+//! line. The type knows no platform: [`PlayerSettings::parse`] and [`PlayerSettings::to_text`] are
+//! pure, and [`PlayerSettings::load`] and [`PlayerSettings::save`] take the path the front end
+//! gives them.
 //!
 //! The file is forgiving in both directions. A missing, empty or corrupt file gives the defaults
-//! and never stops the app from starting, and a key this version does not know is kept and written
-//! back as it was, so a file written by a newer app survives a run of an older one.
+//! and never stops the app from starting; a known key with a value that makes no sense gives that
+//! setting's default, and a number out of its range is clamped into it. A key this version does
+//! not know is kept and written back as it was, so a file written by a newer app survives a run of
+//! an older one.
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -21,6 +24,17 @@ const FILE_PREFIX: &str = "file:";
 /// The longest file name the file systems this runs on hold.
 const MAX_NAME_BYTES: usize = 255;
 
+/// The opacity of the virtual pad: its lowest, highest and default value.
+const PAD_OPACITY: (f32, f32, f32) = (0.10, 1.00, 0.50);
+/// The size factor of the virtual pad: its lowest, highest and default value.
+const PAD_SCALE: (f32, f32, f32) = (0.60, 1.50, 1.00);
+/// The long-press time in milliseconds: its lowest, highest and default value.
+const LONG_PRESS_MS: (u32, u32, u32) = (200, 2000, 500);
+/// A volume in percent: its lowest, highest and default value.
+const VOLUME: (u32, u32, u32) = (0, 100, 100);
+/// The fast-forward multiplier: its lowest, highest and default value.
+const FAST_FORWARD: (u32, u32, u32) = (2, 10, 3);
+
 /// Which soundfont plays MIDI music.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum SoundFontChoice {
@@ -31,16 +45,212 @@ pub enum SoundFontChoice {
     File(String),
 }
 
+/// Gives a unit-variant enum its text form in the settings file: lowercase words joined by
+/// underscores. Reading ignores case and surrounding blanks.
+macro_rules! text_enum {
+    ($type:ident { $($variant:ident => $text:literal),+ $(,)? }) => {
+        impl $type {
+            /// The value as the settings file writes it.
+            fn as_text(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $text),+
+                }
+            }
+
+            /// The value `text` names, if it names one.
+            fn from_text(text: &str) -> Option<Self> {
+                let text = text.trim();
+                $(if text.eq_ignore_ascii_case($text) {
+                    return Some(Self::$variant);
+                })+
+                None
+            }
+        }
+    };
+}
+
+/// How much of the screen the on-screen controls take, if any.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PadLayout {
+    /// D-pad in the bottom-left, Confirm / Cancel / Sub / Dash in the bottom-right.
+    #[default]
+    Classic,
+    /// Hidden controls: tap-only navigation with a small menu gear in the top-right.
+    Minimal,
+    /// No on-screen controls at all (keyboard or a physical gamepad).
+    Off,
+}
+
+text_enum!(PadLayout { Classic => "classic", Minimal => "minimal", Off => "off" });
+
+/// How the game screen is fitted into the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ScaleMode {
+    /// Proportional scaling, letterboxed to the window.
+    #[default]
+    AspectFit,
+    /// A whole-number multiplier (1x, 2x, 3x, ...), centered.
+    IntegerScale,
+    /// Fills the whole window and ignores the aspect ratio.
+    Stretch,
+}
+
+text_enum!(ScaleMode {
+    AspectFit => "aspect_fit",
+    IntegerScale => "integer_scale",
+    Stretch => "stretch",
+});
+
+/// How the scaled game screen is sampled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FilterMode {
+    /// Crisp pixels.
+    #[default]
+    Nearest,
+    /// Bilinear smoothing.
+    Linear,
+}
+
+text_enum!(FilterMode { Nearest => "nearest", Linear => "linear" });
+
+/// How much the diagnostic HUD shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HudMode {
+    /// Nothing is drawn.
+    #[default]
+    Off,
+    /// A small frames-per-second badge.
+    Minimal,
+    /// Frames per second and frame time.
+    Standard,
+    /// The tick / draw / present split and the memory in use besides.
+    Detailed,
+}
+
+text_enum!(HudMode {
+    Off => "off",
+    Minimal => "minimal",
+    Standard => "standard",
+    Detailed => "detailed",
+});
+
+/// The corner of the window the diagnostic HUD sits in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HudCorner {
+    TopLeft,
+    #[default]
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+text_enum!(HudCorner {
+    TopLeft => "top_left",
+    TopRight => "top_right",
+    BottomLeft => "bottom_left",
+    BottomRight => "bottom_right",
+});
+
 /// What the player has set.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct Settings {
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlayerSettings {
+    // Controls and the virtual pad.
+    pub pad_layout: PadLayout,
+    /// `0.10..=1.00`, default `0.50`.
+    pub pad_opacity: f32,
+    /// `0.60..=1.50`, default `1.00`.
+    pub pad_scale: f32,
+    /// The D-pad and the action cluster swap sides.
+    pub left_handed: bool,
+    /// Vibration feedback on the buttons and on drags.
+    pub haptics: bool,
+
+    // Touch and interaction.
+    /// Assisted tap-to-confirm and choice selection; on by default on touch platforms (Android,
+    /// iOS, the web) and off on the desktop.
+    pub tap_assist: bool,
+    /// Tapping a walkable tile sends the hero there.
+    pub tap_to_walk: bool,
+    /// Tapping an event that takes the action key walks to it and interacts.
+    pub tap_to_interact: bool,
+    /// How long a press must last to count as a long press, in milliseconds: `200..=2000`,
+    /// default `500`.
+    pub long_press_ms: u32,
+    /// A two-finger tap is Cancel / Menu.
+    pub two_finger_cancel: bool,
+
+    // Display and the HUD.
+    pub scale_mode: ScaleMode,
+    pub filter_mode: FilterMode,
+    pub hud_mode: HudMode,
+    pub hud_corner: HudCorner,
+
+    // Audio.
+    /// Percent, `0..=100`, default `100`.
+    pub master_volume: u32,
+    /// Percent, `0..=100`, default `100`.
+    pub bgm_volume: u32,
+    /// Percent, `0..=100`, default `100`.
+    pub se_volume: u32,
     pub soundfont: SoundFontChoice,
+
+    // Developer options.
+    /// The master gate that shows the developer tools at all.
+    pub developer_options: bool,
+    /// The hero passes through solid tiles and events.
+    pub no_clip: bool,
+    /// The multiplier while fast-forward is held: `2..=10`, default `3`.
+    pub fast_forward_speed: u32,
+    /// Draws which tiles can be walked on.
+    pub show_collision: bool,
+    /// Draws the event numbers over the actors.
+    pub show_event_ids: bool,
+
     /// The player has been asked once whether the games may live in the shared folder (Android's
     /// "storage" build), whatever the answer was: the question is not asked again. Written only
     /// when set, so a file of a player who never met the question reads as it always did.
     pub shared_folder_asked: bool,
     /// The `key=value` lines of keys this version does not know, in file order.
-    unknown: Vec<(String, String)>,
+    pub unknown: Vec<(String, String)>,
+}
+
+/// The settings under the name they had before they grew.
+pub type Settings = PlayerSettings;
+
+impl Default for PlayerSettings {
+    fn default() -> Self {
+        Self {
+            pad_layout: PadLayout::default(),
+            pad_opacity: PAD_OPACITY.2,
+            pad_scale: PAD_SCALE.2,
+            left_handed: false,
+            haptics: true,
+            tap_assist: cfg!(any(
+                target_os = "android",
+                target_os = "ios",
+                target_arch = "wasm32"
+            )),
+            tap_to_walk: true,
+            tap_to_interact: true,
+            long_press_ms: LONG_PRESS_MS.2,
+            two_finger_cancel: true,
+            scale_mode: ScaleMode::default(),
+            filter_mode: FilterMode::default(),
+            hud_mode: HudMode::default(),
+            hud_corner: HudCorner::default(),
+            master_volume: VOLUME.2,
+            bgm_volume: VOLUME.2,
+            se_volume: VOLUME.2,
+            soundfont: SoundFontChoice::default(),
+            developer_options: false,
+            no_clip: false,
+            fast_forward_speed: FAST_FORWARD.2,
+            show_collision: false,
+            show_event_ids: false,
+            shared_folder_asked: false,
+            unknown: Vec::new(),
+        }
+    }
 }
 
 /// Whether `name` is one plain file name: not empty, not hidden, and with no path separator, `..`,
@@ -55,11 +265,13 @@ pub fn is_plain_file_name(name: &str) -> bool {
         && !name.chars().any(char::is_control)
 }
 
-impl Settings {
-    /// The settings in `text`. A line that is no `key=value` is skipped, and a known key with a
-    /// value that makes no sense gives that setting's default.
+impl PlayerSettings {
+    /// The settings in `text`. A line that is no `key=value` is skipped, a known key with a value
+    /// that makes no sense gives that setting's default, and a number out of its range is clamped
+    /// into it. The last line of a known key wins.
     pub fn parse(text: &str) -> Self {
         let mut settings = Self::default();
+        let defaults = Self::default();
         for line in text.lines() {
             let Some((key, value)) = line.split_once('=') else {
                 continue;
@@ -68,24 +280,119 @@ impl Settings {
             if key.is_empty() || key.starts_with('#') {
                 continue;
             }
-            if key == SOUNDFONT_KEY {
-                settings.soundfont = parse_soundfont(value);
-            } else if key == SHARED_ASKED_KEY {
-                settings.shared_folder_asked = value.trim() == "1";
-            } else {
-                settings.unknown.push((key.to_owned(), value.to_owned()));
+            match key {
+                "pad_layout" => {
+                    settings.pad_layout =
+                        PadLayout::from_text(value).unwrap_or(defaults.pad_layout);
+                }
+                "pad_opacity" => settings.pad_opacity = parse_float(value, PAD_OPACITY),
+                "pad_scale" => settings.pad_scale = parse_float(value, PAD_SCALE),
+                "left_handed" => settings.left_handed = parse_flag(value, defaults.left_handed),
+                "haptics" => settings.haptics = parse_flag(value, defaults.haptics),
+                "tap_assist" => settings.tap_assist = parse_flag(value, defaults.tap_assist),
+                "tap_to_walk" => settings.tap_to_walk = parse_flag(value, defaults.tap_to_walk),
+                "tap_to_interact" => {
+                    settings.tap_to_interact = parse_flag(value, defaults.tap_to_interact);
+                }
+                "long_press_ms" => settings.long_press_ms = parse_count(value, LONG_PRESS_MS),
+                "two_finger_cancel" => {
+                    settings.two_finger_cancel = parse_flag(value, defaults.two_finger_cancel);
+                }
+                "scale_mode" => {
+                    settings.scale_mode =
+                        ScaleMode::from_text(value).unwrap_or(defaults.scale_mode);
+                }
+                "filter_mode" => {
+                    settings.filter_mode =
+                        FilterMode::from_text(value).unwrap_or(defaults.filter_mode);
+                }
+                "hud_mode" => {
+                    settings.hud_mode = HudMode::from_text(value).unwrap_or(defaults.hud_mode);
+                }
+                "hud_corner" => {
+                    settings.hud_corner =
+                        HudCorner::from_text(value).unwrap_or(defaults.hud_corner);
+                }
+                "master_volume" => settings.master_volume = parse_count(value, VOLUME),
+                "bgm_volume" => settings.bgm_volume = parse_count(value, VOLUME),
+                "se_volume" => settings.se_volume = parse_count(value, VOLUME),
+                SOUNDFONT_KEY => settings.soundfont = parse_soundfont(value),
+                "developer_options" => {
+                    settings.developer_options = parse_flag(value, defaults.developer_options);
+                }
+                "no_clip" => settings.no_clip = parse_flag(value, defaults.no_clip),
+                "fast_forward_speed" => {
+                    settings.fast_forward_speed = parse_count(value, FAST_FORWARD);
+                }
+                "show_collision" => {
+                    settings.show_collision = parse_flag(value, defaults.show_collision);
+                }
+                "show_event_ids" => {
+                    settings.show_event_ids = parse_flag(value, defaults.show_event_ids);
+                }
+                SHARED_ASKED_KEY => settings.shared_folder_asked = value.trim() == "1",
+                _ => settings.unknown.push((key.to_owned(), value.to_owned())),
             }
         }
         settings
     }
 
-    /// The settings as the text of the file.
+    /// The settings as the text of the file: every setting, then the keys this version does not
+    /// know. Numbers are written inside their range, whatever the fields hold.
     pub fn to_text(&self) -> String {
-        let value = match &self.soundfont {
+        let soundfont = match &self.soundfont {
             SoundFontChoice::Builtin => BUILTIN_VALUE.to_owned(),
             SoundFontChoice::File(name) => format!("{FILE_PREFIX}{name}"),
         };
-        let mut text = format!("{SOUNDFONT_KEY}={value}\n");
+        let mut text = format!(
+            "# EASYWolf Player Settings\n\
+             pad_layout={}\n\
+             pad_opacity={:.2}\n\
+             pad_scale={:.2}\n\
+             left_handed={}\n\
+             haptics={}\n\
+             tap_assist={}\n\
+             tap_to_walk={}\n\
+             tap_to_interact={}\n\
+             long_press_ms={}\n\
+             two_finger_cancel={}\n\
+             scale_mode={}\n\
+             filter_mode={}\n\
+             hud_mode={}\n\
+             hud_corner={}\n\
+             master_volume={}\n\
+             bgm_volume={}\n\
+             se_volume={}\n\
+             {SOUNDFONT_KEY}={soundfont}\n\
+             developer_options={}\n\
+             no_clip={}\n\
+             fast_forward_speed={}\n\
+             show_collision={}\n\
+             show_event_ids={}\n",
+            self.pad_layout.as_text(),
+            clamp_float(self.pad_opacity, PAD_OPACITY),
+            clamp_float(self.pad_scale, PAD_SCALE),
+            u8::from(self.left_handed),
+            u8::from(self.haptics),
+            u8::from(self.tap_assist),
+            u8::from(self.tap_to_walk),
+            u8::from(self.tap_to_interact),
+            self.long_press_ms.clamp(LONG_PRESS_MS.0, LONG_PRESS_MS.1),
+            u8::from(self.two_finger_cancel),
+            self.scale_mode.as_text(),
+            self.filter_mode.as_text(),
+            self.hud_mode.as_text(),
+            self.hud_corner.as_text(),
+            self.master_volume.clamp(VOLUME.0, VOLUME.1),
+            self.bgm_volume.clamp(VOLUME.0, VOLUME.1),
+            self.se_volume.clamp(VOLUME.0, VOLUME.1),
+            u8::from(self.developer_options),
+            u8::from(self.no_clip),
+            self.fast_forward_speed
+                .clamp(FAST_FORWARD.0, FAST_FORWARD.1),
+            u8::from(self.show_collision),
+            u8::from(self.show_event_ids),
+        );
         if self.shared_folder_asked {
             text.push_str(&format!("{SHARED_ASKED_KEY}=1\n"));
         }
@@ -119,6 +426,55 @@ impl Settings {
     /// The folder cannot be made or written to; the temporary file is deleted.
     pub fn save(&self, path: &Path) -> io::Result<()> {
         write_atomically(path, self.to_text().as_bytes())
+    }
+}
+
+/// `value` as a number inside `(low, high, default)`: clamped when it is out of range, the default
+/// when it is no finite number.
+fn parse_float(value: &str, (low, high, default): (f32, f32, f32)) -> f32 {
+    match value.trim().parse::<f32>() {
+        Ok(number) if number.is_finite() => number.clamp(low, high),
+        _ => default,
+    }
+}
+
+/// `value` clamped into `(low, high, _)`, for a field that may hold any number.
+fn clamp_float(value: f32, (low, high, default): (f32, f32, f32)) -> f32 {
+    if value.is_finite() {
+        value.clamp(low, high)
+    } else {
+        default
+    }
+}
+
+/// `value` as a whole number inside `(low, high, default)`: clamped when it is out of range (a
+/// negative number gives the lowest), the default when it is no whole number.
+fn parse_count(value: &str, (low, high, default): (u32, u32, u32)) -> u32 {
+    match value.trim().parse::<i64>() {
+        Ok(number) => {
+            let clamped = number.clamp(i64::from(low), i64::from(high));
+            u32::try_from(clamped).unwrap_or(default)
+        }
+        Err(_) => default,
+    }
+}
+
+/// `value` as an on / off switch (`1`, `true`, `on`, `yes` or `0`, `false`, `off`, `no`); `default`
+/// for anything else.
+fn parse_flag(value: &str, default: bool) -> bool {
+    let value = value.trim();
+    if ["1", "true", "on", "yes"]
+        .iter()
+        .any(|word| value.eq_ignore_ascii_case(word))
+    {
+        true
+    } else if ["0", "false", "off", "no"]
+        .iter()
+        .any(|word| value.eq_ignore_ascii_case(word))
+    {
+        false
+    } else {
+        default
     }
 }
 
@@ -213,10 +569,302 @@ mod tests {
         }
     }
 
+    /// The `tap_assist` default the platform is meant to have, written out independently of the
+    /// code under test: on for touch platforms, off on the desktop.
+    fn platform_tap_assist() -> u8 {
+        u8::from(cfg!(any(
+            target_os = "android",
+            target_os = "ios",
+            target_arch = "wasm32"
+        )))
+    }
+
+    /// The text of the default settings, line by line as the spec lists them.
+    fn default_text() -> String {
+        format!(
+            "# EASYWolf Player Settings\n\
+             pad_layout=classic\n\
+             pad_opacity=0.50\n\
+             pad_scale=1.00\n\
+             left_handed=0\n\
+             haptics=1\n\
+             tap_assist={}\n\
+             tap_to_walk=1\n\
+             tap_to_interact=1\n\
+             long_press_ms=500\n\
+             two_finger_cancel=1\n\
+             scale_mode=aspect_fit\n\
+             filter_mode=nearest\n\
+             hud_mode=off\n\
+             hud_corner=top_right\n\
+             master_volume=100\n\
+             bgm_volume=100\n\
+             se_volume=100\n\
+             soundfont=builtin\n\
+             developer_options=0\n\
+             no_clip=0\n\
+             fast_forward_speed=3\n\
+             show_collision=0\n\
+             show_event_ids=0\n",
+            platform_tap_assist()
+        )
+    }
+
+    /// Every setting away from its default, so a round trip proves each one is written and read.
+    fn everything_changed() -> PlayerSettings {
+        PlayerSettings {
+            pad_layout: PadLayout::Minimal,
+            pad_opacity: 0.80,
+            pad_scale: 1.25,
+            left_handed: true,
+            haptics: false,
+            tap_assist: !PlayerSettings::default().tap_assist,
+            tap_to_walk: false,
+            tap_to_interact: false,
+            long_press_ms: 750,
+            two_finger_cancel: false,
+            scale_mode: ScaleMode::IntegerScale,
+            filter_mode: FilterMode::Linear,
+            hud_mode: HudMode::Detailed,
+            hud_corner: HudCorner::BottomLeft,
+            master_volume: 80,
+            bgm_volume: 60,
+            se_volume: 40,
+            soundfont: SoundFontChoice::File("Piano.sf2".into()),
+            developer_options: true,
+            no_clip: true,
+            fast_forward_speed: 6,
+            show_collision: true,
+            show_event_ids: true,
+            shared_folder_asked: true,
+            unknown: vec![("futuristic_option".into(), "super_turbo".into())],
+        }
+    }
+
     #[test]
-    fn the_defaults_use_the_built_in_soundfont() {
-        assert_eq!(Settings::default().soundfont, SoundFontChoice::Builtin);
-        assert_eq!(Settings::default().to_text(), "soundfont=builtin\n");
+    fn the_defaults_emit_every_setting_as_key_value_text() {
+        assert_eq!(PlayerSettings::default().to_text(), default_text());
+    }
+
+    #[test]
+    fn the_defaults_are_the_documented_ones() {
+        let d = PlayerSettings::default();
+        assert_eq!(d.pad_layout, PadLayout::Classic);
+        assert_eq!((d.pad_opacity, d.pad_scale), (0.50, 1.00));
+        assert!(!d.left_handed && d.haptics);
+        assert_eq!(d.tap_assist, platform_tap_assist() == 1);
+        assert!(d.tap_to_walk && d.tap_to_interact && d.two_finger_cancel);
+        assert_eq!(d.long_press_ms, 500);
+        assert_eq!(d.scale_mode, ScaleMode::AspectFit);
+        assert_eq!(d.filter_mode, FilterMode::Nearest);
+        assert_eq!(d.hud_mode, HudMode::Off);
+        assert_eq!(d.hud_corner, HudCorner::TopRight);
+        assert_eq!(
+            (d.master_volume, d.bgm_volume, d.se_volume),
+            (100, 100, 100)
+        );
+        assert_eq!(d.soundfont, SoundFontChoice::Builtin);
+        assert!(!d.developer_options && !d.no_clip);
+        assert_eq!(d.fast_forward_speed, 3);
+        assert!(!d.show_collision && !d.show_event_ids);
+        assert!(!d.shared_folder_asked);
+        assert!(d.unknown.is_empty());
+    }
+
+    #[test]
+    fn the_old_name_still_names_the_settings() {
+        let old: Settings = PlayerSettings::default();
+        assert_eq!(old, Settings::default());
+    }
+
+    #[test]
+    fn missing_empty_and_blank_text_give_the_defaults() {
+        for text in ["", "\n", "   ", " \t \r\n  \n\t\n"] {
+            assert_eq!(
+                PlayerSettings::parse(text),
+                PlayerSettings::default(),
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_default_text_parses_back_to_the_defaults() {
+        assert_eq!(
+            PlayerSettings::parse(&default_text()),
+            PlayerSettings::default()
+        );
+    }
+
+    #[test]
+    fn every_setting_survives_a_round_trip_through_the_text() {
+        let changed = everything_changed();
+        assert_eq!(PlayerSettings::parse(&changed.to_text()), changed);
+    }
+
+    #[test]
+    fn every_enum_value_survives_a_round_trip_and_is_written_lowercase_with_underscores() {
+        for (layout, text) in [
+            (PadLayout::Classic, "classic"),
+            (PadLayout::Minimal, "minimal"),
+            (PadLayout::Off, "off"),
+        ] {
+            let s = PlayerSettings {
+                pad_layout: layout,
+                ..Default::default()
+            };
+            assert!(s.to_text().contains(&format!("pad_layout={text}\n")));
+            assert_eq!(PlayerSettings::parse(&s.to_text()).pad_layout, layout);
+        }
+        for (mode, text) in [
+            (ScaleMode::AspectFit, "aspect_fit"),
+            (ScaleMode::IntegerScale, "integer_scale"),
+            (ScaleMode::Stretch, "stretch"),
+        ] {
+            let s = PlayerSettings {
+                scale_mode: mode,
+                ..Default::default()
+            };
+            assert!(s.to_text().contains(&format!("scale_mode={text}\n")));
+            assert_eq!(PlayerSettings::parse(&s.to_text()).scale_mode, mode);
+        }
+        for (mode, text) in [
+            (FilterMode::Nearest, "nearest"),
+            (FilterMode::Linear, "linear"),
+        ] {
+            let s = PlayerSettings {
+                filter_mode: mode,
+                ..Default::default()
+            };
+            assert!(s.to_text().contains(&format!("filter_mode={text}\n")));
+            assert_eq!(PlayerSettings::parse(&s.to_text()).filter_mode, mode);
+        }
+        for (mode, text) in [
+            (HudMode::Off, "off"),
+            (HudMode::Minimal, "minimal"),
+            (HudMode::Standard, "standard"),
+            (HudMode::Detailed, "detailed"),
+        ] {
+            let s = PlayerSettings {
+                hud_mode: mode,
+                ..Default::default()
+            };
+            assert!(s.to_text().contains(&format!("hud_mode={text}\n")));
+            assert_eq!(PlayerSettings::parse(&s.to_text()).hud_mode, mode);
+        }
+        for (corner, text) in [
+            (HudCorner::TopLeft, "top_left"),
+            (HudCorner::TopRight, "top_right"),
+            (HudCorner::BottomLeft, "bottom_left"),
+            (HudCorner::BottomRight, "bottom_right"),
+        ] {
+            let s = PlayerSettings {
+                hud_corner: corner,
+                ..Default::default()
+            };
+            assert!(s.to_text().contains(&format!("hud_corner={text}\n")));
+            assert_eq!(PlayerSettings::parse(&s.to_text()).hud_corner, corner);
+        }
+    }
+
+    #[test]
+    fn numbers_out_of_bounds_are_clamped() {
+        let s = PlayerSettings::parse(
+            "pad_opacity=2.50\npad_scale=9\nmaster_volume=150\nbgm_volume=-5\n\
+             se_volume=101\nlong_press_ms=50\nfast_forward_speed=99\n",
+        );
+        assert_eq!(s.pad_opacity, 1.0);
+        assert_eq!(s.pad_scale, 1.5);
+        assert_eq!(s.master_volume, 100);
+        assert_eq!(s.bgm_volume, 0);
+        assert_eq!(s.se_volume, 100);
+        assert_eq!(s.long_press_ms, 200);
+        assert_eq!(s.fast_forward_speed, 10);
+        let low = PlayerSettings::parse(
+            "pad_opacity=0\npad_scale=-3.0\nlong_press_ms=99999\nfast_forward_speed=1\n",
+        );
+        assert_eq!(low.pad_opacity, 0.10);
+        assert_eq!(low.pad_scale, 0.60);
+        assert_eq!(low.long_press_ms, 2000);
+        assert_eq!(low.fast_forward_speed, 2);
+    }
+
+    #[test]
+    fn the_bounds_themselves_are_kept() {
+        let s = PlayerSettings::parse(
+            "pad_opacity=0.10\npad_scale=1.50\nmaster_volume=0\nlong_press_ms=2000\n\
+             fast_forward_speed=2\n",
+        );
+        assert_eq!((s.pad_opacity, s.pad_scale), (0.10, 1.50));
+        assert_eq!(
+            (s.master_volume, s.long_press_ms, s.fast_forward_speed),
+            (0, 2000, 2)
+        );
+    }
+
+    #[test]
+    fn a_clamped_value_is_written_back_in_range() {
+        let text = PlayerSettings::parse("pad_opacity=2.50\nmaster_volume=150\n").to_text();
+        assert!(text.contains("pad_opacity=1.00\n"), "{text}");
+        assert!(text.contains("master_volume=100\n"), "{text}");
+    }
+
+    #[test]
+    fn values_that_make_no_sense_give_that_settings_default() {
+        let s = PlayerSettings::parse(
+            "pad_layout=sideways\npad_opacity=abc\npad_scale=NaN\nleft_handed=maybe\n\
+             haptics=\ntap_assist=perhaps\nlong_press_ms=1.5\nscale_mode=\n\
+             filter_mode=smooth\nhud_mode=7\nhud_corner=middle\nmaster_volume=loud\n\
+             bgm_volume=99999999999999999999999\nse_volume=\nfast_forward_speed=fast\n\
+             no_clip=2\npad_opacity=inf\n",
+        );
+        assert_eq!(s, PlayerSettings::default());
+    }
+
+    #[test]
+    fn one_bad_line_does_not_spoil_the_good_ones() {
+        let s = PlayerSettings::parse("pad_opacity=abc\nhaptics=0\nhud_mode=standard\n");
+        assert_eq!(s.pad_opacity, 0.50);
+        assert!(!s.haptics);
+        assert_eq!(s.hud_mode, HudMode::Standard);
+    }
+
+    #[test]
+    fn values_are_trimmed_and_enum_names_ignore_case() {
+        let s = PlayerSettings::parse(
+            "  hud_mode = Detailed \nscale_mode=STRETCH\nmaster_volume= 42 \nhaptics=0\r\n",
+        );
+        assert_eq!(s.hud_mode, HudMode::Detailed);
+        assert_eq!(s.scale_mode, ScaleMode::Stretch);
+        assert_eq!(s.master_volume, 42);
+        assert!(!s.haptics);
+    }
+
+    #[test]
+    fn a_future_key_survives_parse_and_to_text() {
+        let text = "futuristic_option=super_turbo\nhud_mode=minimal\n";
+        let s = PlayerSettings::parse(text);
+        assert_eq!(s.hud_mode, HudMode::Minimal);
+        assert_eq!(
+            s.unknown,
+            [("futuristic_option".to_owned(), "super_turbo".to_owned())]
+        );
+        let written = s.to_text();
+        assert!(
+            written.contains("futuristic_option=super_turbo\n"),
+            "{written}"
+        );
+        assert_eq!(PlayerSettings::parse(&written), s);
+    }
+
+    #[test]
+    fn the_whole_set_survives_the_disk() {
+        let temp = TempDir::new();
+        let path = temp.0.join("settings.ini");
+        let changed = everything_changed();
+        changed.save(&path).unwrap();
+        assert_eq!(PlayerSettings::load(&path), changed);
+        assert_eq!(temp.names(), ["settings.ini"]);
     }
 
     #[test]
@@ -227,7 +875,12 @@ mod tests {
         };
         assert_eq!(
             asked.to_text(),
-            "soundfont=file:Piano.sf2\nshared_folder_asked=1\n"
+            format!("{}shared_folder_asked=1\n", chosen("Piano.sf2").to_text())
+        );
+        assert!(
+            !chosen("Piano.sf2")
+                .to_text()
+                .contains("shared_folder_asked")
         );
         assert_eq!(Settings::parse(&asked.to_text()), asked);
         assert!(!Settings::parse("soundfont=builtin\n").shared_folder_asked);
@@ -235,7 +888,7 @@ mod tests {
         // It is a key this version owns, not one kept as unknown.
         assert_eq!(
             Settings::parse("shared_folder_asked=1\n").to_text(),
-            "soundfont=builtin\nshared_folder_asked=1\n"
+            format!("{}shared_folder_asked=1\n", default_text())
         );
     }
 
@@ -249,7 +902,11 @@ mod tests {
         ] {
             assert_eq!(Settings::parse(&settings.to_text()), settings);
         }
-        assert_eq!(chosen("a b.sf2").to_text(), "soundfont=file:a b.sf2\n");
+        assert!(
+            chosen("a b.sf2")
+                .to_text()
+                .contains("soundfont=file:a b.sf2\n")
+        );
     }
 
     #[test]
@@ -276,7 +933,7 @@ mod tests {
         );
         assert_eq!(
             settings.to_text(),
-            "soundfont=file:Piano.sf2\ntap_walk=on\nfuture_key=a=b c\n"
+            chosen("Piano.sf2").to_text() + "tap_walk=on\nfuture_key=a=b c\n"
         );
         // They are kept across a change of what this version owns, and across the disk.
         let temp = TempDir::new();
@@ -288,7 +945,7 @@ mod tests {
         changed.save(&path).unwrap();
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
-            "soundfont=builtin\ntap_walk=on\nfuture_key=a=b c\n"
+            format!("{}tap_walk=on\nfuture_key=a=b c\n", default_text())
         );
     }
 
@@ -388,7 +1045,7 @@ mod tests {
         settings.save(&path).unwrap();
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
-            "soundfont=builtin\nkeep=me\n"
+            format!("{}keep=me\n", default_text())
         );
     }
 

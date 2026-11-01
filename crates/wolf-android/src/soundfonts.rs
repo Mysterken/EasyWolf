@@ -579,11 +579,17 @@ mod tests {
         base.soundfont = SoundFontChoice::File("Old.sf2".into());
         let settings = wait(&mut start(&temp, "New.sf2", soundfont(b"new"), base)).unwrap();
         assert_eq!(temp.names("Soundfonts"), ["New.sf2"]);
-        assert_eq!(settings.to_text(), "soundfont=file:New.sf2\ntap_walk=on\n");
-        assert_eq!(
+        assert_eq!(settings.soundfont, SoundFontChoice::File("New.sf2".into()));
+        for text in [
+            settings.to_text(),
             std::fs::read_to_string(temp.0.join("internal/settings.txt")).unwrap(),
-            "soundfont=file:New.sf2\ntap_walk=on\n"
-        );
+        ] {
+            assert!(text.contains("soundfont=file:New.sf2\n"), "{text}");
+            assert!(
+                text.ends_with("tap_walk=on\n"),
+                "the other key is kept: {text}"
+            );
+        }
     }
 
     #[test]

@@ -300,9 +300,11 @@ mod tests {
             temp.0.join("Soundfonts/Other.sf2").exists(),
             "only its own copy"
         );
-        assert_eq!(
-            std::fs::read_to_string(temp.0.join("settings.txt")).unwrap(),
-            "soundfont=builtin\nfuture=1\n"
+        let saved = std::fs::read_to_string(temp.0.join("settings.txt")).unwrap();
+        assert!(saved.contains("soundfont=builtin\n"), "{saved}");
+        assert!(
+            saved.ends_with("future=1\n"),
+            "the unknown key is kept: {saved}"
         );
         // And the next start finds it so.
         assert_eq!(temp.store().settings().soundfont, SoundFontChoice::Builtin);

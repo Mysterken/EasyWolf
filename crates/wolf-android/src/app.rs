@@ -3492,8 +3492,8 @@ mod tests {
             soundfont_bytes(5000)
         );
         assert_eq!(
-            std::fs::read_to_string(home.0.join("internal/settings.txt")).unwrap(),
-            "soundfont=file:Piano.sf2\n"
+            wolf_host::Settings::load(&home.0.join("internal/settings.txt")).soundfont,
+            wolf_host::SoundFontChoice::File("Piano.sf2".into())
         );
         // A SoundFont is not a game: nothing went to the library's folder.
         assert_eq!(games.entries(), Vec::<String>::new());
@@ -3664,10 +3664,8 @@ mod tests {
         tap_label(&mut rig.app, "Use the built-in one");
         assert_eq!(row_value(&rig.app), "Built-in (microGM)");
         assert!(!home.0.join("Soundfonts/Piano.sf2").exists());
-        assert_eq!(
-            std::fs::read_to_string(home.0.join("internal/settings.txt")).unwrap(),
-            "soundfont=builtin\n"
-        );
+        let saved = std::fs::read_to_string(home.0.join("internal/settings.txt")).unwrap();
+        assert!(saved.contains("soundfont=builtin\n"), "{saved}");
         assert_eq!(
             rig.app.scene().unwrap().message(),
             Some("Using the built-in SoundFont.")

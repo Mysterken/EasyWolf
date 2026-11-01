@@ -89,6 +89,8 @@ pub use probe::{
 pub use refusal::{
     Refusal, parse_game_passphrase, refusal_of, refusal_of_with, renamed_data_beside_gamepro,
 };
-pub use settings::{Settings, SoundFontChoice};
+pub use settings::{
+    FilterMode, HudCorner, HudMode, PadLayout, PlayerSettings, ScaleMode, Settings, SoundFontChoice,
+};
 pub use text_entry::{EntryKey, TextEntry};
 pub use timestep::{FixedTimestep, MAX_CATCH_UP_TICKS};
