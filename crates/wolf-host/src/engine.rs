@@ -56,6 +56,7 @@ use crate::probe::{
 };
 use crate::target::target_for;
 use crate::text_entry::{EntryKey, TextEntry};
+use crate::texture_cache::PictureBudget;
 use crate::touch_map::{DragMode, ScreenSignature, TouchMap};
 
 #[cfg(feature = "mem-stats")]
@@ -413,6 +414,8 @@ pub struct EngineHost {
     pub mixer: AudioMixer,
     /// Images of the pictures shown so far, by file name.
     pub picture_textures: HashMap<String, Texture>,
+    /// How many bytes of [`Self::picture_textures`] are kept, and which are dropped first.
+    picture_budget: PictureBudget,
     /// Picture files that failed to load, so they are tried once.
     missing_pictures: HashSet<String>,
     /// The message and choice windows' images (`SysDataBase` type 10).
@@ -694,6 +697,7 @@ impl EngineHost {
             audio: Box::new(NullAudio),
             mixer: AudioMixer::new(),
             picture_textures: HashMap::new(),
+            picture_budget: PictureBudget::default(),
             missing_pictures: HashSet::new(),
             window_skin: WindowSkin::default(),
             cursor_pulse: CursorPulse::default(),
@@ -1791,11 +1795,28 @@ impl EngineHost {
     }
 
     /// Loads the image of every shown picture not loaded yet, decoding new
-    /// ones concurrently.
+    /// ones concurrently, then drops the pictures that are no longer shown
+    /// when the cache is over its budget ([`Self::set_texture_budget`]).
     fn load_picture_textures(&mut self) {
         let Some(files) = self.files.as_deref() else {
             return;
         };
+        let shown: HashSet<String> = self
+            .events
+            .world
+            .pictures
+            .iter()
+            .filter_map(|(_, picture)| {
+                // Game.exe draws these names of windows itself.
+                if let PictureSource::Window { file, .. } = &picture.source
+                    && wolf_render::picture::shape(file).is_some()
+                {
+                    return None;
+                }
+                picture.source.file().map(str::to_owned)
+            })
+            .collect();
+        self.picture_budget.touch(&shown);
         let mut wanted = HashSet::new();
         let requests: Vec<_> = self
             .events
@@ -1836,6 +1857,27 @@ impl EngineHost {
             );
             self.missing_pictures.insert(file);
         }
+        self.picture_budget
+            .enforce(&mut self.picture_textures, &shown);
+    }
+
+    /// Sets how many bytes of decoded pictures the host keeps (`None`, the default: all of
+    /// them, as a desktop or a browser tab can). Over the budget, the pictures shown least
+    /// recently are dropped and decoded again from the game's files when shown again; a picture
+    /// on screen is never dropped, so a scene needing more than the budget keeps what it shows.
+    /// What is drawn does not depend on the budget.
+    pub fn set_texture_budget(&mut self, bytes: Option<usize>) {
+        self.picture_budget.set_limit(bytes);
+    }
+
+    /// The budget of decoded pictures ([`Self::set_texture_budget`]).
+    pub fn texture_budget(&self) -> Option<usize> {
+        self.picture_budget.limit()
+    }
+
+    /// How many decoded pictures were dropped to fit the budget so far.
+    pub fn texture_evictions(&self) -> u64 {
+        self.picture_budget.evictions()
     }
 
     /// Loads the icons and images of the message and the text pictures
@@ -6184,6 +6226,125 @@ mod tests {
         vfs.insert("CharaChip/Friend.png", sheet_png(48, 64));
         host.step();
         assert_eq!(size(&host.follower_textures[0]), Some((48, 64)));
+    }
+
+    /// A `side` x `side` PNG of one `color`.
+    fn flat_png(side: u32, color: [u8; 4]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        image::RgbaImage::from_pixel(side, side, image::Rgba(color))
+            .write_to(
+                &mut std::io::Cursor::new(&mut bytes),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        bytes
+    }
+
+    fn show_picture(host: &mut EngineHost, id: i32, file: &str) {
+        use wolf_core::picture::{PictureAction, PictureChange, PictureCommand};
+        host.events.world.pictures.apply(PictureCommand {
+            ids: (id, id),
+            delay: 0,
+            action: PictureAction::Show {
+                source: PictureSource::File(file.to_owned()),
+                change: PictureChange::default(),
+            },
+        });
+    }
+
+    fn erase_picture(host: &mut EngineHost, id: i32) {
+        use wolf_core::picture::{PictureAction, PictureCommand};
+        host.events.world.pictures.apply(PictureCommand {
+            ids: (id, id),
+            delay: 0,
+            action: PictureAction::Erase { duration: 0 },
+        });
+    }
+
+    /// A host whose game folder holds the 32 x 32 pictures `Picture/A.png`, `B.png` and `C.png`
+    /// (4096 bytes decoded each), each of its own color.
+    fn host_with_pictures() -> EngineHost {
+        let mut memory = crate::files::MemoryFiles::new();
+        for (name, color) in [
+            ("A", [255, 0, 0, 255]),
+            ("B", [0, 255, 0, 255]),
+            ("C", [0, 0, 255, 255]),
+        ] {
+            memory.insert(&format!("Picture/{name}.png"), flat_png(32, color));
+        }
+        let mut game = AssetLoader::load_from(None);
+        game.files = Some(crate::files::open_memory_files(memory));
+        EngineHost::new(game)
+    }
+
+    #[test]
+    fn pictures_over_the_texture_budget_are_dropped_unless_shown() {
+        let mut host = host_with_pictures();
+        assert_eq!(host.texture_budget(), None);
+        host.set_texture_budget(Some(2 * 4096));
+        assert_eq!(host.texture_budget(), Some(2 * 4096));
+        show_picture(&mut host, 1, "Picture/A.png");
+        host.step();
+        erase_picture(&mut host, 1);
+        show_picture(&mut host, 2, "Picture/B.png");
+        host.step();
+        assert_eq!(host.picture_textures.len(), 2);
+        // C makes three, over the budget: A, shown longest ago, goes.
+        erase_picture(&mut host, 2);
+        show_picture(&mut host, 3, "Picture/C.png");
+        host.step();
+        let mut kept: Vec<&str> = host.picture_textures.keys().map(String::as_str).collect();
+        kept.sort_unstable();
+        assert_eq!(kept, ["Picture/B.png", "Picture/C.png"]);
+        assert_eq!(host.texture_evictions(), 1);
+        // A picture on screen stays even when the budget cannot hold it.
+        host.set_texture_budget(Some(1));
+        host.step();
+        let kept: Vec<&str> = host.picture_textures.keys().map(String::as_str).collect();
+        assert_eq!(kept, ["Picture/C.png"]);
+    }
+
+    #[test]
+    fn a_dropped_picture_is_decoded_again_exactly_when_shown_again() {
+        let mut host = host_with_pictures();
+        show_picture(&mut host, 1, "Picture/A.png");
+        host.step();
+        let first = host.picture_textures["Picture/A.png"].clone();
+        host.set_texture_budget(Some(1));
+        erase_picture(&mut host, 1);
+        show_picture(&mut host, 2, "Picture/B.png");
+        host.step();
+        assert!(!host.picture_textures.contains_key("Picture/A.png"));
+        assert!(host.missing_pictures().is_empty());
+        erase_picture(&mut host, 2);
+        show_picture(&mut host, 1, "Picture/A.png");
+        host.step();
+        assert_eq!(host.picture_textures["Picture/A.png"], first);
+        assert!(host.missing_pictures().is_empty());
+    }
+
+    #[test]
+    fn the_texture_budget_does_not_change_the_frame() {
+        let draw = |budget: Option<usize>| {
+            let mut host = host_with_pictures();
+            host.set_texture_budget(budget);
+            let mut frames = Vec::new();
+            for (tick, file) in ["A", "B", "A", "C", "B", "A"].into_iter().enumerate() {
+                if tick > 0 {
+                    erase_picture(&mut host, 1);
+                }
+                show_picture(&mut host, 1, &format!("Picture/{file}.png"));
+                host.step();
+                host.render();
+                frames.push(host.framebuffer.clone());
+            }
+            (frames, host.texture_evictions())
+        };
+        let (unbounded, none) = draw(None);
+        let (bounded, dropped) = draw(Some(1));
+        assert_eq!(none, 0);
+        assert!(dropped >= 4, "{dropped}");
+        assert_eq!(bounded, unbounded);
     }
 
     #[test]
