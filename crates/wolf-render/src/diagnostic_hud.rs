@@ -212,6 +212,36 @@ pub struct PerfStats {
     /// The last probe tap's duration in microseconds (an `EASYWolf`
     /// experiment); `None` before one, and where the host has no clock.
     pub probe_us: Option<u64>,
+    /// How evenly frames are paced, for hosts that measure it.
+    pub pacing: Option<PacingHud>,
+}
+
+/// The figures of the overlay's pacing line, measured by a front end over its
+/// recent frames (see `wolf_host::pacing`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PacingHud {
+    /// The 95th percentile of the time between presents, in microseconds.
+    pub present_p95_us: u64,
+    /// Ticks that ran more than 1 ms after their scheduled time, since the start.
+    pub late_1ms: u64,
+    /// Ticks that ran more than 4 ms after their scheduled time, since the start.
+    pub late_4ms: u64,
+    /// Wake-ups that ran two ticks or more, since the start.
+    pub double_ticks: u64,
+}
+
+impl PacingHud {
+    /// `Pacing: present p95: 16.9ms late>1ms: 120 late>4ms: 9 double: 3`.
+    fn line(self) -> Line {
+        #[allow(clippy::cast_precision_loss)]
+        let p95_ms = self.present_p95_us as f64 / 1000.0;
+        pairs(&[
+            ("Pacing: present p95:", format!("{p95_ms:.1}ms")),
+            ("late>1ms:", self.late_1ms.to_string()),
+            ("late>4ms:", self.late_4ms.to_string()),
+            ("double:", self.double_ticks.to_string()),
+        ])
+    }
 }
 
 /// The audio the host is playing.
@@ -538,6 +568,10 @@ fn engine_lines(view: &HudView<'_>) -> Vec<Line> {
             .iter()
             .map(|fault| vec![Span::new(WARN, format!("  {fault}"))]),
     );
+    // Under the frame rate; a host that does not measure the pacing has no such line.
+    if let Some(pacing) = view.perf.pacing {
+        lines.insert(1, pacing.line());
+    }
     // After the hero's lines; a game that is not streamed has no such line.
     if let Some(stream) = stream_line(view.stream) {
         lines.insert(4, stream);
@@ -765,6 +799,7 @@ mod tests {
                 draw_us: 340,
                 ticks: 14_820,
                 probe_us: None,
+                pacing: None,
             },
             audio: AudioStatus::default(),
             textures: None,
@@ -895,6 +930,28 @@ mod tests {
         let lines = texts(&engine_lines(&view(&runner, &player)));
         assert!(lines[3].trim_end().ends_with("No-Clip: ON"), "{lines:?}");
         assert!(lines.iter().any(|l| l.contains("Main: Idle")), "{lines:?}");
+    }
+
+    #[test]
+    fn the_engine_tab_shows_the_pacing_line_when_the_host_measures_it() {
+        let runner = EventRunner::new();
+        let player = Player::new(0, 0);
+        let mut shown = view(&runner, &player);
+        let without = texts(&engine_lines(&shown));
+        assert!(!without.iter().any(|l| l.contains("Pacing")), "{without:?}");
+        shown.perf.pacing = Some(PacingHud {
+            present_p95_us: 16_900,
+            late_1ms: 120,
+            late_4ms: 9,
+            double_ticks: 3,
+        });
+        let lines = texts(&engine_lines(&shown));
+        assert_eq!(
+            lines[1].trim_end(),
+            "Pacing: present p95: 16.9ms late>1ms: 120 late>4ms: 9 double: 3"
+        );
+        assert_eq!(lines.len(), without.len() + 1);
+        assert_eq!(lines[0], without[0], "the FPS line stays first");
     }
 
     #[test]
