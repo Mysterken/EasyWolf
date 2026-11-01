@@ -6,8 +6,9 @@
 //! memory; its saves go to `<name>.saves` beside it) or a game folder of any
 //! shape (the `Data` folder is searched for below it). Without an argument
 //! the data directory comes from `EASYWOLF_DATA_DIR`, a `Data` folder (or
-//! `Data.wolf`) beside the executable, or the probed defaults; missing assets
-//! are replaced by synthetic stand-ins. Characters move in the game's own unit (half tiles in
+//! `Data.wolf`) beside the executable, or the probed defaults; with none of
+//! them the player stops with an error (a native dialog in a Windows release
+//! build), and individual missing assets are replaced by synthetic stand-ins. Characters move in the game's own unit (half tiles in
 //! the Sample Game); `EASYWOLF_WHOLE_TILE_STEP=1` moves whole tiles instead
 //! (a debug override).
 //! `EASYWOLF_LOG` (or `RUST_LOG`) prints the engine's log output to stderr; see
@@ -79,9 +80,22 @@ struct Archive {
     fonts: Vec<Vec<u8>>,
 }
 
+/// What a player is told when no game data can be found.
+const MISSING_GAME_DATA: &str = "Could not find game data. Please ensure 'Data' folder or 'Data.wolf' is located in the same directory as Game.exe.";
+
 fn load_game(
     argument: Option<&std::path::Path>,
     registry: &ContainerRegistry,
+) -> Result<Game, Box<dyn std::error::Error>> {
+    load_game_with(argument, registry, &asset_loader::discover_data_dir)
+}
+
+/// [`load_game`] with the data directory search as a parameter, so a test can
+/// search less than the working directory's probed defaults.
+fn load_game_with(
+    argument: Option<&std::path::Path>,
+    registry: &ContainerRegistry,
+    discover: &dyn Fn(Option<&std::path::Path>, &ContainerRegistry) -> Option<PathBuf>,
 ) -> Result<Game, Box<dyn std::error::Error>> {
     match launch::resolve(argument) {
         launch::Source::Archive(path) => {
@@ -117,20 +131,18 @@ fn load_game(
                     dir.display()
                 );
             }
-            let data_dir = asset_loader::discover_data_dir(explicit_dir.as_deref(), registry);
-            let files = data_dir
-                .as_deref()
-                .map(|dir| asset_loader::open_files(dir, registry));
-            let loaded = wolf_host::AssetLoader::load_from(files.clone());
-            let disk_archives = data_dir
-                .as_deref()
-                .zip(files)
-                .filter(|(dir, _)| asset_loader::mounts_archives(dir, registry))
-                .map(|(_, files)| files);
-            let window_icon = icon::discover_window_icon(data_dir.as_deref());
+            // No data is an error, never the synthetic checkerboard room: that
+            // game is for tests only (`asset_loader::load_from(None)`).
+            let Some(data_dir) = discover(explicit_dir.as_deref(), registry) else {
+                return Err(MISSING_GAME_DATA.into());
+            };
+            let files = asset_loader::open_files(&data_dir, registry);
+            let loaded = wolf_host::AssetLoader::load_from(Some(files.clone()));
+            let disk_archives = asset_loader::mounts_archives(&data_dir, registry).then_some(files);
+            let window_icon = icon::discover_window_icon(Some(&data_dir));
             Ok(Game {
                 loaded,
-                data_dir,
+                data_dir: Some(data_dir),
                 window_icon,
                 archive: None,
                 disk_archives,
@@ -358,6 +370,48 @@ mod tests {
         std::fs::write(&junk, b"nope").unwrap();
         assert!(load_game(Some(&junk), &ContainerRegistry::builtin()).is_err());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_folder_without_game_data_is_an_error_not_a_synthetic_game() {
+        let folder = Folder::new("no-data");
+        folder.write("readme.txt", b"not a game");
+        // Searches only the folder itself: the working directory's probed
+        // defaults hold the blank project fixture when the tests run.
+        let only_explicit = |explicit: Option<&std::path::Path>, registry: &ContainerRegistry| {
+            explicit
+                .filter(|dir| asset_loader::is_data_dir(dir, registry))
+                .map(std::path::Path::to_path_buf)
+        };
+
+        let error = load_game_with(
+            Some(&folder.0),
+            &ContainerRegistry::builtin(),
+            &only_explicit,
+        )
+        .err()
+        .expect("a folder without Data or Data.wolf is not a game");
+        assert_eq!(error.to_string(), MISSING_GAME_DATA);
+        assert!(error.to_string().contains("'Data' folder or 'Data.wolf'"));
+    }
+
+    #[test]
+    fn folders_with_data_or_data_wolf_load_cleanly() {
+        let with_data = Folder::new("has-data");
+        with_data.write("Data/BasicData/Game.dat", &fixture_game_dat());
+        let game = load_game(Some(&with_data.0), &ContainerRegistry::builtin()).unwrap();
+        assert_eq!(game.data_dir, Some(with_data.0.join("Data")));
+        assert_eq!(game.loaded.title, "New Game");
+
+        let with_archive = Folder::new("has-data-wolf");
+        with_archive.write(
+            "Data.wolf",
+            &stored_v3_archive(&[("BasicData/Game.dat", &fixture_game_dat())]),
+        );
+        let game = load_game(Some(&with_archive.0), &ContainerRegistry::builtin()).unwrap();
+        assert_eq!(game.data_dir, Some(with_archive.0.clone()));
+        assert_eq!(game.loaded.title, "New Game");
+        assert!(game.audio_files().is_some());
     }
 
     #[test]

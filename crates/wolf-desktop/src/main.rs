@@ -1,3 +1,4 @@
+// crates/wolf-desktop/src/main.rs
 //! The `wolf-desktop` binary: the desktop player with the built-in container
 //! formats. See [`wolf_desktop::run`].
 
@@ -13,7 +14,43 @@ fn main() -> ExitCode {
         // Display, not Debug: a bad option is a sentence, not a quoted string.
         Err(error) => {
             eprintln!("Error: {error}");
+            #[cfg(all(target_os = "windows", not(debug_assertions)))]
+            error_dialog::show(&format!("Error: {error}"));
             ExitCode::FAILURE
+        }
+    }
+}
+
+/// A release build on Windows has no console, so stderr goes nowhere when the
+/// player starts the game from the Explorer: the error is shown in a dialog.
+#[cfg(all(target_os = "windows", not(debug_assertions)))]
+#[allow(unsafe_code)]
+mod error_dialog {
+    use std::ffi::c_void;
+
+    // `MB_OK | MB_ICONERROR`.
+    const STYLE: u32 = 0x10;
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn MessageBoxW(hwnd: *mut c_void, text: *const u16, caption: *const u16, style: u32)
+        -> i32;
+    }
+
+    /// UTF-16 with the terminating NUL that `MessageBoxW` reads up to.
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    /// Shows `text` in a modal error box titled "EASYWolf" and waits for it to close.
+    pub fn show(text: &str) {
+        let text = wide(text);
+        let caption = wide("EASYWolf");
+        // SAFETY: `text` and `caption` are NUL-terminated UTF-16 buffers that
+        // outlive the call, and a null owner window is allowed (the box is
+        // then not owned). The call reads the buffers and keeps no pointer.
+        unsafe {
+            MessageBoxW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), STYLE);
         }
     }
 }
