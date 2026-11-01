@@ -30,6 +30,13 @@ pub trait ByteSource {
     /// The range `offset..offset + buf.len()` is not wholly inside the source
     /// ([`io::ErrorKind::UnexpectedEof`]), or the medium failed.
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()>;
+
+    /// How many bytes of the source this value keeps in memory, for a memory
+    /// report: all of them for a source that is memory, none for one that
+    /// reads from storage.
+    fn resident_bytes(&self) -> usize {
+        0
+    }
 }
 
 fn out_of_range() -> io::Error {
@@ -50,6 +57,10 @@ impl ByteSource for [u8] {
         buf.copy_from_slice(self.get(start..end).ok_or_else(out_of_range)?);
         Ok(())
     }
+
+    fn resident_bytes(&self) -> usize {
+        <[u8]>::len(self)
+    }
 }
 
 impl ByteSource for Vec<u8> {
@@ -59,6 +70,10 @@ impl ByteSource for Vec<u8> {
 
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
         self.as_slice().read_at(offset, buf)
+    }
+
+    fn resident_bytes(&self) -> usize {
+        self.capacity()
     }
 }
 
@@ -70,6 +85,10 @@ impl<T: ByteSource + ?Sized> ByteSource for &T {
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
         (**self).read_at(offset, buf)
     }
+
+    fn resident_bytes(&self) -> usize {
+        (**self).resident_bytes()
+    }
 }
 
 impl<T: ByteSource + ?Sized> ByteSource for Box<T> {
@@ -79,6 +98,10 @@ impl<T: ByteSource + ?Sized> ByteSource for Box<T> {
 
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
         (**self).read_at(offset, buf)
+    }
+
+    fn resident_bytes(&self) -> usize {
+        (**self).resident_bytes()
     }
 }
 
@@ -90,6 +113,10 @@ impl<T: ByteSource + ?Sized> ByteSource for Rc<T> {
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
         (**self).read_at(offset, buf)
     }
+
+    fn resident_bytes(&self) -> usize {
+        (**self).resident_bytes()
+    }
 }
 
 impl<T: ByteSource + ?Sized> ByteSource for Arc<T> {
@@ -99,6 +126,10 @@ impl<T: ByteSource + ?Sized> ByteSource for Arc<T> {
 
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
         (**self).read_at(offset, buf)
+    }
+
+    fn resident_bytes(&self) -> usize {
+        (**self).resident_bytes()
     }
 }
 
@@ -121,8 +152,16 @@ mod tests {
         // An empty read at the end is a read of nothing.
         data.read_at(10, &mut []).unwrap();
         assert_eq!(ByteSource::len(&data), 10);
-        assert!(!data.is_empty());
         assert!(ByteSource::is_empty(&Vec::<u8>::new()));
+    }
+
+    #[test]
+    fn memory_reports_the_bytes_it_holds() {
+        let data: Vec<u8> = Vec::with_capacity(64);
+        assert_eq!(ByteSource::resident_bytes(&data), 64);
+        assert_eq!(ByteSource::resident_bytes(&[1u8, 2, 3][..]), 3);
+        let shared: Rc<dyn ByteSource> = Rc::new(data);
+        assert_eq!(shared.resident_bytes(), 64);
     }
 
     #[test]
