@@ -9,6 +9,7 @@ use std::pin::pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, Thread};
+use std::time::Instant;
 
 use winit::dpi::PhysicalSize;
 use winit::window::Window;
@@ -16,6 +17,7 @@ use wolf_host::{EngineHost, ViewRect};
 use wolf_render::FrameBuffer;
 
 use crate::options::{PacingOptions, PresentModeChoice};
+use crate::pacing_session::PresentTiming;
 
 /// Why the GPU pipeline could not be set up.
 #[derive(Debug)]
@@ -152,6 +154,28 @@ pub fn waits_for_display(mode: wgpu::PresentMode) -> bool {
         mode,
         wgpu::PresentMode::AutoVsync | wgpu::PresentMode::Fifo | wgpu::PresentMode::FifoRelaxed
     )
+}
+
+/// The mode a surface that offers `supported` actually uses for `configured`:
+/// wgpu resolves `AutoVsync` to `FifoRelaxed` when offered, else `Fifo`, and
+/// `AutoNoVsync` to `Immediate`, else `Mailbox`, else `Fifo`.
+fn resolved_present_mode(
+    configured: wgpu::PresentMode,
+    supported: &[wgpu::PresentMode],
+) -> wgpu::PresentMode {
+    use wgpu::PresentMode::{AutoNoVsync, AutoVsync, Fifo, FifoRelaxed, Immediate, Mailbox};
+    let first = |candidates: &[wgpu::PresentMode]| {
+        candidates
+            .iter()
+            .copied()
+            .find(|mode| supported.contains(mode))
+            .unwrap_or(Fifo)
+    };
+    match configured {
+        AutoVsync => first(&[FifoRelaxed, Fifo]),
+        AutoNoVsync => first(&[Immediate, Mailbox, Fifo]),
+        other => other,
+    }
 }
 
 /// The present mode to configure for `choice` on a surface that offers
@@ -467,6 +491,10 @@ pub struct WgpuPresenter {
     display: DisplayPass,
     size: PhysicalSize<u32>,
     look: ScaleLook,
+    /// What the swapchain was asked for and what the GPU is, for the facts.
+    requested: PresentModeChoice,
+    supported_modes: Vec<wgpu::PresentMode>,
+    adapter_info: wgpu::AdapterInfo,
 }
 
 impl WgpuPresenter {
@@ -559,6 +587,9 @@ impl WgpuPresenter {
             display,
             size,
             look: settings.look,
+            requested: settings.present_mode,
+            supported_modes: capabilities.present_modes,
+            adapter_info: adapter.get_info(),
         })
     }
 
@@ -588,10 +619,13 @@ impl WgpuPresenter {
     }
 
     /// Uploads `host`'s frame and scales it into the window. Skipped while
-    /// minimized. True when a frame was presented.
-    pub fn present(&mut self, host: &EngineHost) -> bool {
+    /// minimized. Reports whether a frame was presented and how long the two
+    /// calls that can wait for the display took: acquiring the frame to draw
+    /// into, and submitting and presenting it.
+    pub fn present(&mut self, host: &EngineHost) -> PresentTiming {
+        let none = PresentTiming::default();
         if self.size.width == 0 || self.size.height == 0 {
-            return false;
+            return none;
         }
         if !self.display.prepare(
             &self.device,
@@ -599,22 +633,25 @@ impl WgpuPresenter {
             host.presentation(),
             (self.config.width, self.config.height),
         ) {
-            return false;
+            return none;
         }
+        let acquiring = Instant::now();
         let output = match self.surface.get_current_texture() {
             Ok(output) => output,
             // The swapchain no longer matches the window: rebuild it and let
             // the next frame draw.
             Err(wgpu::SurfaceError::Outdated | wgpu::SurfaceError::Lost) => {
                 self.surface.configure(&self.device, &self.config);
-                return false;
+                return none;
             }
-            Err(wgpu::SurfaceError::Timeout) => return false,
+            Err(wgpu::SurfaceError::Timeout) => return none,
             Err(e) => {
                 eprintln!("Failed to acquire surface texture: {e}");
-                return false;
+                return none;
             }
         };
+        let acquire = acquiring.elapsed();
+        let submitting = Instant::now();
         let view = output
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
@@ -629,7 +666,49 @@ impl WgpuPresenter {
         // compositor's pace (see SoftbufferPresenter::present).
         self.window.pre_present_notify();
         output.present();
-        true
+        PresentTiming {
+            shown: true,
+            acquire,
+            present: submitting.elapsed(),
+        }
+    }
+
+    /// The GPU and swapchain facts for the pacing summary: `(label, value)`.
+    pub fn describe(&self) -> Vec<(&'static str, String)> {
+        let info = &self.adapter_info;
+        vec![
+            ("presenter", "wgpu".to_owned()),
+            ("backend", format!("{:?}", info.backend)),
+            ("adapter", format!("{} ({:?})", info.name, info.device_type)),
+            (
+                "present mode",
+                format!(
+                    "requested {}, configured {:?}, resolves to {:?}",
+                    self.requested.label(),
+                    self.config.present_mode,
+                    resolved_present_mode(self.config.present_mode, &self.supported_modes)
+                ),
+            ),
+            (
+                "present modes offered",
+                format!("{:?}", self.supported_modes),
+            ),
+            (
+                "frame latency",
+                format!(
+                    "{} (desired maximum; the surface reports no other limit)",
+                    self.config.desired_maximum_frame_latency
+                ),
+            ),
+            (
+                "scaling",
+                format!(
+                    "{:?} filter, integer scale {}",
+                    self.look.filter,
+                    if self.look.integer { "on" } else { "off" }
+                ),
+            ),
+        ]
     }
 }
 
@@ -999,6 +1078,31 @@ mod tests {
         assert_eq!(
             resolve_present_mode(PresentModeChoice::Mailbox, &[Mailbox, FifoRelaxed]),
             (Mailbox, None)
+        );
+    }
+
+    #[test]
+    fn the_automatic_present_modes_resolve_as_wgpu_documents() {
+        use wgpu::PresentMode::{AutoNoVsync, AutoVsync, Fifo, FifoRelaxed, Immediate, Mailbox};
+        assert_eq!(
+            resolved_present_mode(AutoVsync, &[Fifo, FifoRelaxed]),
+            FifoRelaxed
+        );
+        assert_eq!(resolved_present_mode(AutoVsync, &[Fifo, Mailbox]), Fifo);
+        assert_eq!(resolved_present_mode(AutoVsync, &[]), Fifo);
+        assert_eq!(
+            resolved_present_mode(AutoNoVsync, &[Fifo, Mailbox, Immediate]),
+            Immediate
+        );
+        assert_eq!(
+            resolved_present_mode(AutoNoVsync, &[Fifo, Mailbox]),
+            Mailbox
+        );
+        assert_eq!(resolved_present_mode(AutoNoVsync, &[Fifo]), Fifo);
+        assert_eq!(
+            resolved_present_mode(Mailbox, &[Fifo]),
+            Mailbox,
+            "explicit modes stay"
         );
     }
 

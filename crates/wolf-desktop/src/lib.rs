@@ -25,6 +25,8 @@ mod launch;
 mod logger;
 mod midi;
 mod options;
+mod pacing_log;
+mod pacing_session;
 mod pointer_map;
 mod scaler;
 mod text_entry;
@@ -246,7 +248,16 @@ pub fn run(
     // Held until the window closes: the resolution goes back when it drops.
     let timer = timer::TimerResolution::raise(command.pacing.timer);
     println!("  Timer:       {}", timer.describe(command.pacing.timer));
-    let mut app = DesktopApp::new(host, title, icon, fps, DEFAULT_SCALE, command.pacing);
+    let timer_note = timer.describe(command.pacing.timer);
+    let mut app = DesktopApp::new(
+        host,
+        title,
+        icon,
+        fps,
+        DEFAULT_SCALE,
+        command.pacing,
+        timer_note,
+    );
     EventLoop::new()?.run_app(&mut app)?;
     Ok(())
 }

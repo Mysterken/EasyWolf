@@ -86,6 +86,13 @@ impl VsyncSteps {
         self.frames_per_tick
     }
 
+    /// When the next tick is nominally due: one interval after the last one.
+    /// `None` before the first frame has anchored the schedule. Lateness is
+    /// measured against it.
+    pub fn next_due(&self) -> Option<Instant> {
+        self.last_tick.map(|last| last + self.interval)
+    }
+
     /// Forgets the frames seen, e.g. after the window was created: the next
     /// frame only anchors the schedule.
     pub fn reset(&mut self) {
@@ -303,6 +310,24 @@ mod tests {
             .map(|ms| steps.frame(start + Duration::from_millis(ms)))
             .collect();
         assert_eq!(ticks, vec![0, 0, 0, 0, 0, 0, 0, 0, 1]);
+    }
+
+    #[test]
+    fn the_next_tick_is_nominally_due_an_interval_after_the_last() {
+        let start = Instant::now();
+        let mut steps = VsyncSteps::new(4, 60);
+        assert_eq!(steps.next_due(), None);
+        steps.frame(start);
+        let interval = Duration::from_nanos(16_666_666);
+        assert_eq!(steps.next_due(), Some(start + interval));
+        // Frames that do not tick leave it alone; a tick moves it to that frame.
+        let tick_at = start + Duration::from_nanos(4 * 1_000_000_000 / 240);
+        for n in 1..=4 {
+            steps.frame(start + Duration::from_nanos(n * 1_000_000_000 / 240));
+        }
+        assert_eq!(steps.next_due(), Some(tick_at + interval));
+        steps.reset();
+        assert_eq!(steps.next_due(), None);
     }
 
     #[test]
