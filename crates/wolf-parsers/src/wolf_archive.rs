@@ -1,11 +1,17 @@
 //! Reader for WOLF RPG Editor `.wolf` archives: `DXArchive` v8 (crypt version
-//! `0x14B`, Editor v3.31) and the classic `DXArchive` v3 of Editor v2.0x.
+//! `0x14B` of Editor v3.31 and `0x15E` of Editor v3.50) and the classic
+//! `DXArchive` v3 of Editor v2.0x.
 //!
 //! An archive is a 64-byte header, the file payloads and a Table of Contents
 //! (TOC) at the end. Four layers protect it:
-//! scrambled header addresses, a constant-key XOR stream (applied to the whole
+//! scrambled header addresses, a key XOR stream (applied to the whole
 //! file but the first and last 64 bytes), a modified AES-128-CTR (applied to the
-//! first `0x400` payload bytes and the TOC), and Huffman + LZSS compression.
+//! first payload bytes and the TOC), and Huffman + LZSS compression.
+//!
+//! Version `0x15E` keeps that structure and changes the schedules: another
+//! address scramble, a two-counter XOR stream, another AES key and counter
+//! derivation, and an AES window of 800 to 1299 bytes derived from the
+//! password and the archive size instead of the fixed `0x400`.
 //!
 //! A v3 archive has a 24-byte header, no compression of the TOC and one layer:
 //! the whole file, header included, is XOR-ed with a 12-byte repeating key at
@@ -37,10 +43,15 @@ const DXA_DEFAULT_KEY_BYTE: u8 = 0xAA;
 const DARC_DIRECTORY_LEN_V3: usize = 16;
 const DARC_FILEHEAD_LEN_V3: usize = 44;
 const HEADER_LEN: usize = 64;
-/// The crypt version of the v3.31 editor, the only one read so far.
+/// The crypt version of the v3.31 editor.
 const CRYPT_VERSION: u32 = 0x14B;
-/// Payload bytes, from the end of the header, that the AES layer covers.
+/// The crypt version of the v3.50 editor.
+const CRYPT_VERSION_V35: u32 = 0x15E;
+/// Payload bytes, from the end of the header, that the AES layer covers in
+/// crypt version `0x14B`.
 const AES_PAYLOAD_LEN: usize = 0x400;
+/// The salt of the whole-file key table of crypt version `0x15E`.
+const SALT_V35: &[u8; 3] = b"958";
 /// `huffman_encode_kb` value meaning the whole stream is Huffman encoded.
 const HUFFMAN_WHOLE: u8 = 0xFF;
 const LZ_MIN_COMPRESS: usize = 4;
@@ -164,22 +175,20 @@ impl MsvcrtRng {
     }
 }
 
-/// Descrambles the four 64-bit table addresses in header bytes `8..40`:
-/// `[data_start, file_name_table, file_table, dir_table]`.
-fn crypt_addresses(header: &[u8; HEADER_LEN]) -> [u64; 4] {
-    let reserve = &header[49..64];
-    let seed = u32::from(reserve[0]) + u32::from(reserve[7]) * u32::from(reserve[12]);
-    let mut rng = MsvcrtRng::new(seed);
+/// The 16 little-endian words of header bytes `8..40`, the four table
+/// addresses as stored.
+fn address_words(header: &[u8; HEADER_LEN]) -> [u16; 16] {
     let mut words = [0u16; 16];
     let (pairs, _) = header[8..40].as_chunks::<2>();
     for (word, &bytes) in words.iter_mut().zip(pairs) {
         *word = u16::from_le_bytes(bytes);
     }
-    for group in words.as_chunks_mut::<4>().0 {
-        for word in group.iter_mut().rev() {
-            *word ^= (rng.rand() & 0xFFFF) as u16;
-        }
-    }
+    words
+}
+
+/// Joins descrambled words into `[data_start, file_name_table, file_table,
+/// dir_table]`, four little-endian words to an address.
+fn join_addresses(words: &[u16; 16]) -> [u64; 4] {
     let mut addresses = [0u64; 4];
     for (address, group) in addresses.iter_mut().zip(words.as_chunks::<4>().0) {
         *address = group
@@ -190,11 +199,58 @@ fn crypt_addresses(header: &[u8; HEADER_LEN]) -> [u64; 4] {
     addresses
 }
 
-/// Builds a 768-byte key table (three 256-byte substitution rows).
+/// Descrambles the four 64-bit table addresses in header bytes `8..40`:
+/// `[data_start, file_name_table, file_table, dir_table]`.
+fn crypt_addresses(header: &[u8; HEADER_LEN]) -> [u64; 4] {
+    let reserve = &header[49..64];
+    let seed = u32::from(reserve[0]) + u32::from(reserve[7]) * u32::from(reserve[12]);
+    let mut rng = MsvcrtRng::new(seed);
+    let mut words = address_words(header);
+    for group in words.as_chunks_mut::<4>().0 {
+        for word in group.iter_mut().rev() {
+            *word ^= (rng.rand() & 0xFFFF) as u16;
+        }
+    }
+    join_addresses(&words)
+}
+
+/// Like [`crypt_addresses`] for crypt version `0x15E`: another seed, and 15
+/// generator calls, as the file table address takes three, packed into two
+/// 32-bit words.
+fn crypt_addresses_0x15e(header: &[u8; HEADER_LEN]) -> [u64; 4] {
+    let reserve = &header[49..64];
+    let seed = 12u32
+        .wrapping_add(u32::from(reserve[3]))
+        .wrapping_add(u32::from(reserve[9]) * u32::from(reserve[10]));
+    let mut rng = MsvcrtRng::new(seed);
+    let mut words = address_words(header);
+    for j in (0..=3).rev() {
+        words[j] ^= (rng.rand() & 0xFFFF) as u16;
+    }
+    for j in (4..=7).rev() {
+        words[j] ^= (rng.rand() & 0xFFFF) as u16;
+    }
+    let r0 = u64::from(rng.rand()) << 17;
+    let r1 = u64::from(rng.rand()) << 31;
+    let v0 = (r0 as u32) | (r1 as u32) | rng.rand();
+    let v1 = ((r0 >> 32) | (r1 >> 32)) as u32;
+    let low = (u32::from(words[8]) | (u32::from(words[9]) << 16)) ^ v0;
+    let high = (u32::from(words[10]) | (u32::from(words[11]) << 16)) ^ v1;
+    words[8] = low as u16;
+    words[9] = (low >> 16) as u16;
+    words[10] = high as u16;
+    words[11] = (high >> 16) as u16;
+    for j in (12..=15).rev() {
+        words[j] ^= (rng.rand() & 0xFFFF) as u16;
+    }
+    join_addresses(&words)
+}
+
+/// The unsalted key table and the `s3` byte that seeds it and the salting.
 ///
-/// `other` selects the whole-file table, which is salted with `key_str`; the
-/// normal table (`other == false`) keys the TOC and the file payloads.
-pub fn init_wolf_crypt(pwd: &[u8; 15], other: bool, key_str: Option<&[u8]>) -> [u8; 768] {
+/// `v35` selects crypt version `0x15E`, whose normal table takes a second
+/// factor from the generator.
+fn base_key(pwd: &[u8; 15], other: bool, v35: bool) -> ([u8; 768], u8) {
     let s0 = u32::from(pwd[2]);
     let s1 = u32::from(pwd[5]);
     let s2 = u32::from(pwd[12]);
@@ -216,6 +272,9 @@ pub fn init_wolf_crypt(pwd: &[u8; 15], other: bool, key_str: Option<&[u8]>) -> [
     let mut rng = MsvcrtRng::new(seed);
     let mut fac = [0u8; 3];
     fac[usize::from(s3) % 3] = (rng.rand() % 256) as u8;
+    if v35 && !other {
+        fac[1] = (rng.rand() % 0xFB) as u8;
+    }
 
     let mut key = [0u8; 768];
     for i in 0..256 {
@@ -224,7 +283,15 @@ pub fn init_wolf_crypt(pwd: &[u8; 15], other: bool, key_str: Option<&[u8]>) -> [
         key[i + 256] = fac[1] ^ (rn >> 8) as u8;
         key[i + 512] = fac[2] ^ rn as u8;
     }
+    (key, s3)
+}
 
+/// Builds a 768-byte key table (three 256-byte substitution rows).
+///
+/// `other` selects the whole-file table, which is salted with `key_str`; the
+/// normal table (`other == false`) keys the TOC and the file payloads.
+pub fn init_wolf_crypt(pwd: &[u8; 15], other: bool, key_str: Option<&[u8]>) -> [u8; 768] {
+    let (mut key, s3) = base_key(pwd, other, false);
     if other {
         let key_bytes = key_str.unwrap_or(&[]);
         let key_len = key_bytes
@@ -237,13 +304,29 @@ pub fn init_wolf_crypt(pwd: &[u8; 15], other: bool, key_str: Option<&[u8]>) -> [
                 *s = ((i / key_len) as u8).wrapping_add(key_bytes[i % key_len]);
             }
         }
-        salt_key_rows(&mut key, &salt, s3);
+        salt_key_rows(&mut key, &salt, s3, 7);
     }
     key
 }
 
-/// The salting pass of the `other` key table.
-fn salt_key_rows(key: &mut [u8; 768], salt: &[u8; 128], s3: u8) {
+/// Like [`init_wolf_crypt`] for crypt version `0x15E`, whose whole-file table
+/// is salted with a constant and needs no key string.
+pub fn init_wolf_crypt_v35(pwd: &[u8; 15], other: bool) -> [u8; 768] {
+    let (mut key, s3) = base_key(pwd, other, true);
+    if other {
+        let mut salt = [0u8; 128];
+        for (i, s) in salt.iter_mut().enumerate() {
+            *s = ((i / SALT_V35.len()) as u8).wrapping_add(SALT_V35[i % SALT_V35.len()]);
+        }
+        salt_key_rows(&mut key, &salt, s3.wrapping_add(0x22), 16);
+    }
+    key
+}
+
+/// The salting pass of the `other` key table. `mod_factor` bounds the
+/// substitution round picked for each byte: 7 rounds in crypt version
+/// `0x14B`, 16 in `0x15E`, which has two more rounds to pick from.
+fn salt_key_rows(key: &mut [u8; 768], salt: &[u8; 128], s3: u8, mod_factor: u16) {
     for i in 0..3usize {
         let mut t = s3;
         for j in 0..256usize {
@@ -251,7 +334,7 @@ fn salt_key_rows(key: &mut [u8; 768], salt: &[u8; 128], s3: u8) {
             let cur_s2 = salt[(j + i) % 0x80];
             let cur_k = key[i * 256 + j];
             let s_x_k = cur_s ^ cur_k;
-            let round = ((u16::from(cur_s2) | (u16::from(cur_s) << 8)) % 7) as u8;
+            let round = ((u16::from(cur_s2) | (u16::from(cur_s) << 8)) % mod_factor) as u8;
             let mut new_k = s_x_k;
             let mut skip = false;
             match round {
@@ -266,6 +349,8 @@ fn salt_key_rows(key: &mut [u8; 768], salt: &[u8; 128], s3: u8) {
                     new_k = 0;
                     skip = true;
                 }
+                7 if (u32::from(round) + j as u32).is_multiple_of(0x33) => new_k ^= cur_s,
+                8 if cur_s.is_multiple_of(0x1D) => new_k ^= cur_s,
                 _ => {}
             }
             if (j + i) % (usize::from(cur_s % 5) + 1) == 0 {
@@ -295,6 +380,26 @@ pub fn wolf_crypt(key: &[u8; 768], data: &mut [u8], start: u64) {
                 v2 = 0;
                 v3 = (v3 + 1) % 256;
             }
+        }
+    }
+}
+
+/// Like [`wolf_crypt`] for crypt version `0x15E`: two counters over a
+/// 512-byte table made from the first row of `key`. Applying it twice
+/// restores the input; any `start` is reached directly.
+pub fn wolf_crypt_v35(key: &[u8; 768], data: &mut [u8], start: u64) {
+    let mut modded_key = [0u8; 512];
+    for (i, byte) in modded_key.iter_mut().enumerate() {
+        *byte = key[i % 256] ^ (7usize.wrapping_mul(i) as u8);
+    }
+    let mut v1 = (start % 256) as usize;
+    let mut v2 = ((start / 256) % 256) as usize;
+    for byte in data {
+        *byte ^= modded_key[v1] ^ modded_key[v2 + 256];
+        v1 += 1;
+        if v1 == 256 {
+            v1 = 0;
+            v2 = (v2 + 1) % 256;
         }
     }
 }
@@ -443,6 +548,59 @@ impl AesCtr {
             counter = counter.wrapping_add(1);
         }
     }
+}
+
+/// Derives the key and counter of crypt version `0x15E` from the header's 15
+/// reserve bytes, through index permutations.
+fn init_aes128_v35(pwd: &[u8; 15]) -> AesCtr {
+    let mut key = [0u8; 16];
+    let mut iv = [0u8; 16];
+    for i in 0..15 {
+        let key_index = ((i * 7) ^ (3 * usize::from(pwd[i]))) % 15;
+        let iv_index = ((i * 11) ^ (5 * usize::from(pwd[(i + 3) % 15]))) % 15;
+        let shifted = u16::from(pwd[key_index]) << (i % 3);
+        key[i] ^= ((i as u16 + shifted) % 0xFB) as u8;
+        let halved = u16::from(pwd[iv_index] >> (i % 2));
+        iv[i] ^= ((halved + (i * i) as u16) % 0xF6) as u8;
+        key[15] ^= ((7 * (u16::from(pwd[i]) + i as u16 + 1)) % 0xFD) as u8;
+        let drift = 11 * (i32::from(pwd[i]) - 2 * i as i32);
+        iv[15] ^= drift as u8;
+    }
+    AesCtr {
+        round_keys: aes_key_expansion(&key),
+        iv,
+    }
+}
+
+/// One step of the 32-bit xorshift generator.
+fn xorshift32(state: &mut u32) -> u32 {
+    let mut x = *state;
+    x ^= x << 11;
+    x ^= x >> 19;
+    x ^= x << 7;
+    *state = x;
+    x
+}
+
+/// The payload bytes, from the end of the header, that the AES layer covers
+/// in crypt version `0x15E`: 800 to 1299 of them, drawn from the password
+/// and the size of the archive. A smaller archive is covered whole.
+fn derive_body_size_0x15e(pwd: &[u8; 15], file_len: usize) -> usize {
+    let mut seed = u32::from(pwd[2]) * u32::from(pwd[4]) + u32::from(pwd[12]);
+    if seed == 0 {
+        seed = 1;
+    }
+    xorshift32(&mut seed);
+
+    if file_len >= (xorshift32(&mut seed) % 500 + 800) as usize {
+        xorshift32(&mut seed);
+    }
+
+    let mut body_size = file_len.saturating_sub(HEADER_LEN);
+    if body_size >= (xorshift32(&mut seed) % 500 + 800) as usize {
+        body_size = (xorshift32(&mut seed) % 500 + 800) as usize;
+    }
+    body_size
 }
 
 /// Reads bits most-significant first (the Huffman stream header).
@@ -747,12 +905,22 @@ enum Cipher {
     V3 { key: [u8; DXA_KEY_LEN] },
 }
 
+/// The crypt version a v8 archive is read with.
+#[derive(Clone, Copy)]
+enum Generation {
+    /// Version `0x14B`.
+    V331,
+    /// Version `0x15E`; the password sizes the AES window.
+    V350 { pwd: [u8; 15] },
+}
+
 #[derive(Clone)]
 struct V8Keys {
     huffman_encode_kb: u8,
     key_other: Box<[u8; 768]>,
     key_normal: Box<[u8; 768]>,
     aes: AesCtr,
+    generation: Generation,
 }
 
 impl std::fmt::Debug for WolfArchive {
@@ -765,6 +933,58 @@ impl std::fmt::Debug for WolfArchive {
 }
 
 impl V8Keys {
+    /// The keys of crypt version `0x14B`.
+    fn v331(pwd: &[u8; 15], huffman_encode_kb: u8) -> Self {
+        Self {
+            huffman_encode_kb,
+            key_other: Box::new(init_wolf_crypt(pwd, true, Some(&KEY_331))),
+            key_normal: Box::new(init_wolf_crypt(pwd, false, None)),
+            aes: AesCtr::new(pwd),
+            generation: Generation::V331,
+        }
+    }
+
+    /// The keys of crypt version `0x15E`.
+    fn v350(pwd: &[u8; 15], huffman_encode_kb: u8) -> Self {
+        Self {
+            huffman_encode_kb,
+            key_other: Box::new(init_wolf_crypt_v35(pwd, true)),
+            key_normal: Box::new(init_wolf_crypt_v35(pwd, false)),
+            aes: init_aes128_v35(pwd),
+            generation: Generation::V350 { pwd: *pwd },
+        }
+    }
+
+    /// XORs `data` with the keystream of `key`, as if `data` began at stream
+    /// position `start`, the way the archive's version does.
+    fn xor(&self, key: &[u8; 768], data: &mut [u8], start: u64) {
+        match self.generation {
+            Generation::V331 => wolf_crypt(key, data, start),
+            Generation::V350 { .. } => wolf_crypt_v35(key, data, start),
+        }
+    }
+
+    /// Payload bytes, from the end of the header, that the AES layer covers
+    /// in a file of `file_len` bytes.
+    fn aes_body_len(&self, file_len: u64) -> u64 {
+        match self.generation {
+            Generation::V331 => AES_PAYLOAD_LEN as u64,
+            Generation::V350 { pwd } => {
+                // A length past `usize` is long past the window's bounds.
+                let len = usize::try_from(file_len).unwrap_or(usize::MAX);
+                derive_body_size_0x15e(&pwd, len) as u64
+            }
+        }
+    }
+
+    /// Where the Table of Contents continues the AES stream: after the whole
+    /// 16-byte blocks the payload window took, a block boundary.
+    fn toc_aes_offset(&self, file_len: u64) -> usize {
+        let blocks = self.aes_body_len(file_len).div_ceil(16);
+        // The window is at most `AES_PAYLOAD_LEN` or 1299 bytes.
+        (blocks * 16) as usize
+    }
+
     /// Removes the whole-file XOR and the payload AES layers from `buf`, which
     /// holds archive bytes starting at `offset` in a file of `file_len` bytes.
     fn strip_whole_file_layers(&self, buf: &mut [u8], offset: u64, file_len: u64) {
@@ -777,10 +997,10 @@ impl V8Keys {
         let xor_to = buf_end.min(file_len.saturating_sub(header));
         if xor_from < xor_to {
             let region = &mut buf[at(xor_from)..at(xor_to)];
-            wolf_crypt(&self.key_other, region, xor_from);
+            self.xor(&self.key_other, region, xor_from);
         }
         let aes_from = offset.max(header);
-        let aes_to = buf_end.min(header + AES_PAYLOAD_LEN as u64);
+        let aes_to = buf_end.min(header + self.aes_body_len(file_len));
         if aes_from < aes_to {
             let region = &mut buf[at(aes_from)..at(aes_to)];
             self.aes.xcrypt(region, (aes_from - header) as usize);
@@ -878,23 +1098,25 @@ impl WolfArchive {
 
     fn open_v8(src: &dyn ByteSource, header: &[u8; HEADER_LEN]) -> Result<Self, WolfArchiveError> {
         let head_size = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as usize;
-        let [data_start, name_table_at, file_table_at, dir_table_at] = crypt_addresses(header);
         let char_code = u32::from_le_bytes([header[40], header[41], header[42], header[43]]);
         let flags = u32::from_le_bytes([header[44], header[45], header[46], header[47]]);
         let crypt_version = flags >> 16;
-        if crypt_version != CRYPT_VERSION {
-            return Err(WolfArchiveError::UnsupportedCryptVersion(crypt_version));
-        }
         let huffman_encode_kb = header[48];
         let mut pwd = [0u8; 15];
         pwd.copy_from_slice(&header[49..64]);
 
-        let keys = V8Keys {
-            huffman_encode_kb,
-            key_other: Box::new(init_wolf_crypt(&pwd, true, Some(&KEY_331))),
-            key_normal: Box::new(init_wolf_crypt(&pwd, false, None)),
-            aes: AesCtr::new(&pwd),
+        let (addresses, keys) = match crypt_version {
+            CRYPT_VERSION => (
+                crypt_addresses(header),
+                V8Keys::v331(&pwd, huffman_encode_kb),
+            ),
+            CRYPT_VERSION_V35 => (
+                crypt_addresses_0x15e(header),
+                V8Keys::v350(&pwd, huffman_encode_kb),
+            ),
+            other => return Err(WolfArchiveError::UnsupportedCryptVersion(other)),
         };
+        let [data_start, name_table_at, file_table_at, dir_table_at] = addresses;
 
         // The table is checked: it has to decode to exactly the size the
         // header names, and to a well-formed directory tree. An archive the
@@ -935,8 +1157,8 @@ impl WolfArchive {
         let mut toc = read_range(src, name_table_at, toc_len, "file name table")?;
         keys.strip_whole_file_layers(&mut toc, name_table_at, file_len);
         // One CTR stream: the TOC continues after the payload region's blocks.
-        keys.aes.xcrypt(&mut toc, AES_PAYLOAD_LEN);
-        wolf_crypt(&keys.key_normal, &mut toc, 0);
+        keys.aes.xcrypt(&mut toc, keys.toc_aes_offset(file_len));
+        keys.xor(&keys.key_normal, &mut toc, 0);
 
         let lz_stream = huffman_decode(&toc)?;
         drop(toc);
@@ -1006,7 +1228,7 @@ impl WolfArchive {
         match &self.cipher {
             Cipher::V8(keys) => {
                 keys.strip_whole_file_layers(&mut buf, start, src.len());
-                wolf_crypt(&keys.key_normal, &mut buf, key_pos);
+                keys.xor(&keys.key_normal, &mut buf, key_pos);
             }
             Cipher::V3 { key } => dxa_xor(key, &mut buf, start),
         }
@@ -1561,7 +1783,7 @@ mod tests {
 
     #[test]
     fn a_version_this_reader_does_not_know_is_unsupported_not_protected() {
-        for version in [0x000, 0x13A, 0x15E, 0x777] {
+        for version in [0x000, 0x13A, 0x777] {
             let error = WolfArchive::open(&v8_header(version)).unwrap_err();
             assert!(
                 matches!(error, WolfArchiveError::UnsupportedCryptVersion(v) if v == version),
@@ -1575,19 +1797,24 @@ mod tests {
     fn a_v8_archive_whose_table_does_not_decode_is_protected() {
         // Noise after a known version's header: the default scheme turns it
         // into no well-formed table.
-        let mut data = v8_header(CRYPT_VERSION).to_vec();
-        data.extend((0..4096u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8));
-        let error = WolfArchive::open(&data).unwrap_err();
-        assert!(matches!(error, WolfArchiveError::Protected), "{error}");
-        assert_eq!(
-            error.to_string(),
-            "This game uses WOLF RPG Editor Pro protection, which EASYWolf does not support."
-        );
-        // A header cut short is a truncated file, not a protected one.
-        assert!(matches!(
-            WolfArchive::open(&v8_header(CRYPT_VERSION)[..40]),
-            Err(WolfArchiveError::OutOfRange(_))
-        ));
+        for version in [CRYPT_VERSION, CRYPT_VERSION_V35] {
+            let mut data = v8_header(version).to_vec();
+            data.extend((0..4096u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8));
+            let error = WolfArchive::open(&data).unwrap_err();
+            assert!(
+                matches!(error, WolfArchiveError::Protected),
+                "{version:#X}: {error}"
+            );
+            assert_eq!(
+                error.to_string(),
+                "This game uses WOLF RPG Editor Pro protection, which EASYWolf does not support."
+            );
+            // A header cut short is a truncated file, not a protected one.
+            assert!(matches!(
+                WolfArchive::open(&v8_header(version)[..40]),
+                Err(WolfArchiveError::OutOfRange(_))
+            ));
+        }
     }
 
     #[test]
@@ -1901,5 +2128,122 @@ mod tests {
             archive.read(&bytes, "nope"),
             Err(WolfArchiveError::FileNotFound(_))
         ));
+    }
+
+    #[test]
+    fn wolf_crypt_v35_is_an_involution_and_reaches_any_position() {
+        let mut key = [0u8; 768];
+        for (i, k) in key.iter_mut().enumerate() {
+            *k = (i * 31 + 7) as u8;
+        }
+        let plain: Vec<u8> = (0..140_000u32).map(|i| (i % 251) as u8).collect();
+        let mut whole = plain.clone();
+        wolf_crypt_v35(&key, &mut whole, 100);
+        assert_ne!(whole, plain);
+
+        // Any split, across a 256-byte and a 65,536-byte wrap, gives the whole.
+        let mut split = plain.clone();
+        let (a, b) = split.split_at_mut(65_000);
+        wolf_crypt_v35(&key, a, 100);
+        wolf_crypt_v35(&key, b, 100 + 65_000);
+        assert_eq!(split, whole);
+
+        // Position 0 is two counters at 0: byte `i` is `m[i] ^ m[256 + 0]`
+        // while the second counter holds.
+        let m = |i: usize| key[i % 256] ^ (7 * i) as u8;
+        let mut head = [0u8; 4];
+        wolf_crypt_v35(&key, &mut head, 0);
+        assert_eq!(head, [0, 1, 2, 3].map(|i| m(i) ^ m(256)));
+
+        wolf_crypt_v35(&key, &mut whole, 100);
+        assert_eq!(whole, plain);
+    }
+
+    #[test]
+    fn the_v35_keystream_reads_the_first_row_of_the_key_only() {
+        let mut key = [0x5Au8; 768];
+        let mut a = [0u8; 600];
+        wolf_crypt_v35(&key, &mut a, 3);
+        key[256..].fill(0xC3);
+        let mut b = [0u8; 600];
+        wolf_crypt_v35(&key, &mut b, 3);
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn the_v35_aes_window_is_800_to_1299_bytes_or_the_whole_small_archive() {
+        let pwd = [
+            0x85, 0xA8, 0x19, 0xAB, 0xF6, 0x00, 0x52, 0x77, 0x6B, 0x5D, 0x4D, 0x99, 0x11, 0x86,
+            0xBE,
+        ];
+        for file_len in [2_000usize, 65_536, 6_041_031, 1 << 31, usize::MAX] {
+            let body = derive_body_size_0x15e(&pwd, file_len);
+            assert!((800..=1299).contains(&body), "{file_len}: {body}");
+            assert_eq!(body, derive_body_size_0x15e(&pwd, file_len));
+        }
+        // Below the window the archive past its header is covered whole.
+        assert_eq!(derive_body_size_0x15e(&pwd, 64), 0);
+        assert_eq!(derive_body_size_0x15e(&pwd, 700), 636);
+        // A zero seed is replaced by 1 and does not stall the generator.
+        let zero = [0u8; 15];
+        assert!((800..=1299).contains(&derive_body_size_0x15e(&zero, 100_000)));
+    }
+
+    #[test]
+    fn the_v35_header_addresses_come_back_through_the_15_call_schedule() {
+        let reserve: [u8; 15] = [9, 8, 7, 200, 5, 4, 3, 2, 1, 250, 130, 10, 11, 12, 13];
+        let addresses: [u64; 4] = [0x40, 0x0123_4567_89AB, 0x0000_0002_8000_1234, 0xFEDC];
+        // The scramble, written from the schedule in one 64-bit step per group.
+        let seed = 12 + u32::from(reserve[3]) + u32::from(reserve[9]) * u32::from(reserve[10]);
+        let mut rng = MsvcrtRng::new(seed);
+        let mut mask = [0u64; 4];
+        for group in [0, 1] {
+            for k in (0..4).rev() {
+                mask[group] |= u64::from(rng.rand() & 0xFFFF) << (16 * k);
+            }
+        }
+        let (a, b, c) = (
+            u64::from(rng.rand()),
+            u64::from(rng.rand()),
+            u64::from(rng.rand()),
+        );
+        mask[2] = (a << 17) | (b << 31) | c;
+        for k in (0..4).rev() {
+            mask[3] |= u64::from(rng.rand() & 0xFFFF) << (16 * k);
+        }
+        let mut header = [0u8; HEADER_LEN];
+        header[..4].copy_from_slice(&MAGIC);
+        for (i, (address, mask)) in addresses.iter().zip(mask).enumerate() {
+            let scrambled = address ^ mask;
+            header[8 + 8 * i..16 + 8 * i].copy_from_slice(&scrambled.to_le_bytes());
+        }
+        header[49..64].copy_from_slice(&reserve);
+        assert_eq!(crypt_addresses_0x15e(&header), addresses);
+        // The 0x14B schedule is another one.
+        assert_ne!(crypt_addresses(&header), addresses);
+    }
+
+    #[test]
+    fn the_v35_key_tables_are_deterministic_and_depend_on_the_password() {
+        let pwd = [3u8; 15];
+        assert_eq!(
+            init_wolf_crypt_v35(&pwd, true),
+            init_wolf_crypt_v35(&pwd, true)
+        );
+        assert_ne!(
+            init_wolf_crypt_v35(&pwd, true),
+            init_wolf_crypt_v35(&pwd, false)
+        );
+        let mut other = pwd;
+        other[2] = 4;
+        assert_ne!(
+            init_wolf_crypt_v35(&pwd, false),
+            init_wolf_crypt_v35(&other, false)
+        );
+        // The earlier version's tables are another family.
+        assert_ne!(
+            init_wolf_crypt_v35(&pwd, false),
+            init_wolf_crypt(&pwd, false, None)
+        );
     }
 }
