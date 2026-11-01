@@ -32,6 +32,7 @@ pub mod sideload;
 pub mod streaming;
 pub mod target;
 pub mod text_entry;
+mod texture_cache;
 pub mod timestep;
 mod touch_map;
 #[cfg(not(target_arch = "wasm32"))]

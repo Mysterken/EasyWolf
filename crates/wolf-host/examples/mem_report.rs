@@ -4,7 +4,8 @@
 //! ```text
 //! cargo run -p wolf-host --release --features mem-stats --example mem_report -- \
 //!     (--data-dir DATA | --zip FILE | --probe-font FILE) [--ticks N] [--enter-map]
-//!     [--no-system-fonts] [--font FILE]... [--eager-zip]
+//!     [--no-system-fonts] [--font FILE]... [--eager-zip] [--texture-budget-mib N]
+//!     [--cycle-pictures N]
 //! ```
 //!
 //! The run follows the Android library's `start`: open the files (a folder read on demand, or a ZIP
@@ -165,6 +166,11 @@ struct Options {
     fonts: Vec<PathBuf>,
     /// Open a zip the way `open_zip_file` does (inflated whole into memory), for comparison.
     eager_zip: bool,
+    /// The byte budget of decoded pictures, in MiB (default: none).
+    budget_mib: Option<usize>,
+    /// Show this many of the game's `Picture` files one after the other, a tick each: the
+    /// growth of a long session.
+    cycle_pictures: usize,
 }
 
 enum Source {
@@ -181,6 +187,8 @@ fn parse(args: &[String]) -> Result<Options, String> {
     let mut system_fonts = true;
     let mut fonts = Vec::new();
     let mut eager_zip = false;
+    let mut budget_mib = None;
+    let mut cycle_pictures = 0;
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         let mut value = || it.next().cloned().ok_or(format!("{arg} needs a value"));
@@ -193,6 +201,10 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--no-system-fonts" => system_fonts = false,
             "--font" => fonts.push(PathBuf::from(value()?)),
             "--eager-zip" => eager_zip = true,
+            "--texture-budget-mib" => {
+                budget_mib = Some(value()?.parse().map_err(|_| "bad budget")?)
+            }
+            "--cycle-pictures" => cycle_pictures = value()?.parse().map_err(|_| "bad count")?,
             other => return Err(format!("unknown argument {other}")),
         }
     }
@@ -203,6 +215,8 @@ fn parse(args: &[String]) -> Result<Options, String> {
         system_fonts,
         fonts,
         eager_zip,
+        budget_mib,
+        cycle_pictures,
     })
 }
 
@@ -364,6 +378,12 @@ fn run(options: &Options) -> Result<(), String> {
         host.use_system_fonts();
         run.mark("system fonts");
     }
+    host.set_texture_budget(options.budget_mib.map(|mib| mib * 1024 * 1024));
+    let picture_files: Vec<String> = files
+        .list("Picture")
+        .into_iter()
+        .filter(|name| name.to_lowercase().ends_with(".png"))
+        .collect();
     drop(files);
     for _ in 0..options.ticks {
         host.step();
@@ -400,6 +420,28 @@ fn run(options: &Options) -> Result<(), String> {
             Some(tick) => println!("-- host report after the first map (entered at tick {tick})"),
             None => println!("-- host report: the map did not change in 2400 ticks"),
         }
+        println!("{}", host.memory_report());
+    }
+    if options.cycle_pictures > 0 {
+        use wolf_core::picture::{PictureAction, PictureChange, PictureCommand, PictureSource};
+        for file in picture_files.iter().take(options.cycle_pictures) {
+            host.events.world.pictures.apply(PictureCommand {
+                ids: (900, 900),
+                delay: 0,
+                action: PictureAction::Show {
+                    source: PictureSource::File(file.clone()),
+                    change: PictureChange::default(),
+                },
+            });
+            host.step();
+            host.render();
+        }
+        run.mark("pictures cycled");
+        println!(
+            "-- host report after showing {} pictures (dropped to the budget: {})",
+            options.cycle_pictures.min(picture_files.len()),
+            host.texture_evictions()
+        );
         println!("{}", host.memory_report());
     }
     println!("-- stages");

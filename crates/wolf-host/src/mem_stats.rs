@@ -141,7 +141,7 @@ pub fn mib(bytes: impl TryInto<u64>) -> String {
 
 /// The pixel bytes a texture's buffer holds.
 pub fn texture_bytes(texture: &Texture) -> usize {
-    texture.pixels.capacity() * std::mem::size_of::<wolf_render::Color>()
+    crate::texture_cache::texture_bytes(texture)
 }
 
 /// The pixel bytes a framebuffer's buffer holds.
