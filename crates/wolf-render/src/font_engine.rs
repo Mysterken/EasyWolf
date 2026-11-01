@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::rc::Rc;
 
-use fontdue::{Font, FontSettings, Metrics};
+use fontdue::{Font, Metrics};
 use wolf_core::system_info::{DEFAULT_LINE_SPACING_UNITS, FontMode, LineSpacing};
 
 use crate::bitmap_strike::BitmapStrikes;
@@ -27,6 +27,7 @@ use crate::color::Color;
 use crate::error::RenderError;
 use crate::font::{draw_char_scaled, glyph_scale};
 use crate::framebuffer::FrameBuffer;
+use crate::lazy_face::LazyFace;
 use crate::text_layout::GlyphStyle;
 
 /// Fonts `Game.dat` names: the primary font and three sub-fonts.
@@ -198,7 +199,7 @@ impl FontSource {
 /// The four fonts of a game and the text drawn with them.
 pub struct FontEngine {
     /// The slots, then the fallback font and the symbol fallback font.
-    fonts: [Option<Rc<Font>>; TOTAL_SLOTS],
+    fonts: [Option<Rc<LazyFace>>; TOTAL_SLOTS],
     /// What each loaded slot's font was parsed from, so that a face that serves several slots is
     /// parsed once and a slot assigned the same face again keeps what it has.
     sources: [Option<FontSource>; TOTAL_SLOTS],
@@ -302,6 +303,12 @@ pub struct FontMemory {
     pub strike_glyph_bytes: usize,
     /// The `EBLC`/`EBDT` table bytes the fonts keep.
     pub strike_table_bytes: usize,
+    /// The builds of the fonts' faces: how many, all together and the longest one.
+    pub face_builds: u32,
+    /// The font files and character maps the faces keep.
+    pub face_bytes: usize,
+    pub face_build_total: std::time::Duration,
+    pub face_build_worst: std::time::Duration,
 }
 
 impl fmt::Debug for FontEngine {
@@ -397,29 +404,23 @@ impl FontEngine {
     }
 
     fn load_into(&mut self, place: usize, bytes: &[u8], index: u32) -> Result<(), RenderError> {
-        let settings = FontSettings {
-            collection_index: index,
-            ..FontSettings::default()
-        };
         let source = FontSource::of(bytes, index);
         if self.sources[place] == Some(source) {
-            // The slot already holds this face, parsed from these bytes: the fonts, the strikes
+            // The slot already holds this face, opened from these bytes: the face, the strikes
             // and the glyphs drawn from them stay as they are.
             return Ok(());
         }
         let shared = (0..TOTAL_SLOTS)
             .find(|&other| other != place && self.sources[other] == Some(source))
             .and_then(|other| Some((self.fonts[other].clone()?, self.strikes[other].clone())));
-        let (font, strikes) = match shared {
+        let (face, strikes) = match shared {
             Some(shared) => shared,
             None => (
-                Rc::new(
-                    Font::from_bytes(bytes, settings).map_err(|e| RenderError::Font(e.into()))?,
-                ),
+                Rc::new(LazyFace::open(bytes, index).map_err(|e| RenderError::Font(e.0))?),
                 BitmapStrikes::parse(bytes, index).map(Rc::new),
             ),
         };
-        self.fonts[place] = Some(font);
+        self.fonts[place] = Some(face);
         self.strikes[place] = strikes;
         self.sources[place] = Some(source);
         self.cache.borrow_mut().clear();
@@ -432,9 +433,33 @@ impl FontEngine {
     pub fn memory(&self) -> FontMemory {
         let cache = self.cache.borrow();
         let strikes = self.strike_cache.borrow();
+        let mut stats = crate::lazy_face::BuildStats::default();
+        let mut seen_faces: Vec<*const LazyFace> = Vec::new();
+        for face in self.fonts.iter().flatten() {
+            if !seen_faces.contains(&Rc::as_ptr(face)) {
+                seen_faces.push(Rc::as_ptr(face));
+                let one = face.build_stats();
+                stats.builds += one.builds;
+                stats.total += one.total;
+                stats.worst = stats.worst.max(one.worst);
+            }
+        }
         FontMemory {
+            face_builds: stats.builds,
+            face_bytes: seen_faces
+                .iter()
+                .filter_map(|&at| {
+                    self.fonts
+                        .iter()
+                        .flatten()
+                        .find(|face| Rc::as_ptr(face) == at)
+                })
+                .map(|face| face.held_bytes())
+                .sum(),
+            face_build_total: stats.total,
+            face_build_worst: stats.worst,
             fonts: {
-                let mut seen: Vec<*const Font> = Vec::new();
+                let mut seen: Vec<*const LazyFace> = Vec::new();
                 self.fonts
                     .iter()
                     .flatten()
@@ -588,7 +613,7 @@ impl FontEngine {
     fn strike_raster(
         &self,
         used: usize,
-        font: &Font,
+        face: &LazyFace,
         c: char,
         size: i32,
     ) -> Option<Rc<StrikeRaster>> {
@@ -607,7 +632,7 @@ impl FontEngine {
             let PictureText::Strike { advance_from, .. } = self.picture_text.get() else {
                 return None;
             };
-            let id = font.lookup_glyph_index(c);
+            let id = face.glyph_index(c);
             let glyph = strikes.glyph(ppem, id)?;
             let (ascender, descender) = strikes.line_metrics(ppem)?;
             let advance = strikes
@@ -671,8 +696,8 @@ impl FontEngine {
     /// own font, else the first that has the glyph; the fallbacks follow the
     /// slots, `FONT_SLOTS` and above).
     pub fn drawing_font(&self, slot: usize, c: char) -> Option<(usize, &str)> {
-        let (used, font) = self.face(slot, c)?;
-        Some((used, font.name().unwrap_or("")))
+        let (used, face) = self.face(slot, c)?;
+        Some((used, face.name().unwrap_or("")))
     }
 
     /// The name the fallback font gives itself.
@@ -750,11 +775,17 @@ impl FontEngine {
 
     /// The font that draws `c` for `slot`: that slot's if it has the glyph,
     /// else the first loaded font that does, the fallbacks last.
-    fn face(&self, slot: usize, c: char) -> Option<(usize, &Font)> {
+    fn face(&self, slot: usize, c: char) -> Option<(usize, &LazyFace)> {
         std::iter::once(slot)
             .chain(0..TOTAL_SLOTS)
             .filter_map(|s| Some((s, self.fonts.get(s)?.as_deref()?)))
-            .find(|(_, font)| font.lookup_glyph_index(c) != 0)
+            .find(|(_, face)| face.glyph_index(c) != 0)
+    }
+
+    /// [`Self::face`] with its glyph of `c` built, to measure or draw it.
+    fn face_with_font(&self, slot: usize, c: char) -> Option<(usize, &LazyFace, Rc<Font>)> {
+        let (used, face) = self.face(slot, c)?;
+        Some((used, face, face.font_for(c)?))
     }
 
     /// The supersample factor `N` of the default font type: 8 for the 8x8 antialiased types `0x22` / `0x23` of smooth
@@ -775,10 +806,10 @@ impl FontEngine {
     /// 4) or `.6875` (`N` = 8) rounds down. `N` is the
     /// factor of the default font type, [`FontEngine::supersample`].
     pub fn advance(&self, slot: usize, c: char, size: i32) -> i32 {
-        match self.face(slot, c) {
-            Some((used, font)) => {
+        match self.face_with_font(slot, c) {
+            Some((used, face, font)) => {
                 if let (Some(strike), PictureText::Strike { extra, .. }) = (
-                    self.strike_raster(used, font, c, size),
+                    self.strike_raster(used, face, c, size),
                     self.picture_text.get(),
                 ) {
                     return strike.advance.saturating_add(extra);
@@ -897,7 +928,7 @@ impl FontEngine {
         (grow, smooth, place): (u8, bool, Place),
         color: Color,
     ) {
-        let Some((used, font)) = self.face(slot, c) else {
+        let Some((used, face, font)) = self.face_with_font(slot, c) else {
             let (x, y) = (
                 x.saturating_mul(place.block).saturating_add(place.shift),
                 y.saturating_mul(place.block).saturating_add(place.shift),
@@ -916,7 +947,7 @@ impl FontEngine {
             }
             return;
         };
-        if let Some(strike) = self.strike_raster(used, font, c, size) {
+        if let Some(strike) = self.strike_raster(used, face, c, size) {
             let raster = if grow == 0 {
                 None
             } else {
@@ -931,18 +962,18 @@ impl FontEngine {
             paint_raster(dest, raster, (left, top), (grow, color, 1), place);
             return;
         }
-        let raster = self.raster(used, font, c, size, grow);
+        let raster = self.raster(used, &font, c, size, grow);
         let left = x.saturating_add(raster.xmin);
         // The baseline is the requested font's, so a fallback's glyphs sit on
         // the line of the text around them.
-        let baseline_font = self
+        let baseline_face = self
             .fonts
             .get(slot)
             .and_then(Option::as_deref)
             .or_else(|| self.fonts[0].as_deref())
-            .unwrap_or(font);
+            .unwrap_or(face);
         let top = y
-            .saturating_add(ascent(baseline_font, size))
+            .saturating_add(ascent(baseline_face, size))
             .saturating_sub(raster.ymin)
             .saturating_sub(to_i32_usize(raster.height));
         let threshold = if self.on_logical_layer.get() {
@@ -1092,11 +1123,11 @@ fn paint_smooth(
 
 /// The baseline's distance below the top of a cell of `size`: the font's
 /// ascent, scaled so ascent and descent together span the cell.
-fn ascent(font: &Font, size: i32) -> i32 {
+fn ascent(face: &LazyFace, size: i32) -> i32 {
     let size_px = px(size);
-    match font.horizontal_line_metrics(size_px) {
-        Some(line) if line.ascent > line.descent => {
-            round_px(line.ascent * size_px / (line.ascent - line.descent))
+    match face.line_ascent_descent(size_px) {
+        Some((ascent, descent)) if ascent > descent => {
+            round_px(ascent * size_px / (ascent - descent))
         }
         _ => round_px(size_px * 0.8),
     }
@@ -1128,7 +1159,7 @@ fn to_i32_usize(value: usize) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_font::{TestGlyph, synthetic_font_with};
+    use crate::test_font::{TEST_GLYPHS, TestGlyph, synthetic_font_with};
     use crate::test_support::synthetic_font;
     use pretty_assertions::assert_eq;
 
@@ -1214,6 +1245,74 @@ mod tests {
         assert!(!Rc::ptr_eq(&font, fonts.fonts[0].as_ref().unwrap()));
         assert!(fonts.cache.borrow().is_empty());
         assert_eq!(fonts.font_name(0), Some("Other Sans"));
+    }
+
+    fn built(fonts: &FontEngine, place: usize) -> usize {
+        fonts.fonts[place].as_ref().unwrap().built_chars()
+    }
+
+    #[test]
+    fn a_face_is_not_built_until_a_glyph_is_drawn() {
+        let mut fonts = FontEngine::new();
+        fonts
+            .load_font_bytes(0, &synthetic_font("Test Sans"))
+            .unwrap();
+        // Everything that asks what the face has, and its name, answers from the tables.
+        assert!(fonts.covers('m') && fonts.covers('あ') && !fonts.covers('漢'));
+        assert_eq!(fonts.uncovered_chars("mあ漢漢✔"), ['漢', '✔']);
+        assert_eq!(fonts.drawing_font(0, 'm'), Some((0, "Test Sans")));
+        assert_eq!(fonts.drawing_font(2, 'm'), Some((0, "Test Sans")));
+        assert_eq!(fonts.drawing_font(0, '漢'), None);
+        assert_eq!(fonts.font_name(0), Some("Test Sans"));
+        assert_eq!(fonts.cell_height(0, 'm', 24), 24);
+        assert_eq!(built(&fonts, 0), 0, "nothing was measured or drawn");
+        // A glyph that is measured or drawn builds the face.
+        assert_eq!(fonts.advance(0, 'm', 24), 19);
+        assert!(built(&fonts, 0) > 0);
+    }
+
+    #[test]
+    fn a_fallback_face_is_never_built_while_the_fonts_before_it_cover_the_text() {
+        let latin = [TEST_GLYPHS[1], TEST_GLYPHS[3]];
+        let mut fonts = FontEngine::new();
+        fonts
+            .load_font_bytes(0, &synthetic_font_with("Latin", &latin, 800))
+            .unwrap();
+        fonts
+            .load_fallback_bytes(&synthetic_font("Kana"), 0)
+            .unwrap();
+        fonts
+            .load_symbol_fallback_bytes(&synthetic_font_with("Symbols", &[TEST_GLYPHS[2]], 800), 0)
+            .unwrap();
+        assert!(fonts.covers('あ'), "the fallback is asked, not built");
+        let mut frame = FrameBuffer::new(64, 64);
+        fonts.draw_text(&mut frame, (0, 0), "imim", 16, Color::WHITE);
+        assert!(built(&fonts, 0) > 0);
+        assert_eq!(built(&fonts, FALLBACK), 0);
+        assert_eq!(built(&fonts, SYMBOL_FALLBACK), 0);
+        // The first glyph only the fallback has builds it, and not the face after it.
+        fonts.draw_text(&mut frame, (0, 0), "あ", 16, Color::WHITE);
+        assert!(built(&fonts, FALLBACK) > 0);
+        assert_eq!(built(&fonts, SYMBOL_FALLBACK), 0);
+    }
+
+    #[test]
+    fn the_baseline_of_a_lazy_face_is_the_eager_fonts() {
+        let bytes = synthetic_font_with("Test Sans", &TEST_GLYPHS, 730);
+        let reference = Font::from_bytes(&bytes[..], fontdue::FontSettings::default()).unwrap();
+        let mut fonts = FontEngine::new();
+        fonts.load_font_bytes(0, &bytes).unwrap();
+        let face = fonts.fonts[0].as_ref().unwrap();
+        for size in 6..=64 {
+            let size_px = px(size);
+            let expected = match reference.horizontal_line_metrics(size_px) {
+                Some(line) if line.ascent > line.descent => {
+                    round_px(line.ascent * size_px / (line.ascent - line.descent))
+                }
+                _ => round_px(size_px * 0.8),
+            };
+            assert_eq!(ascent(face, size), expected, "size {size}");
+        }
     }
 
     #[test]
