@@ -76,6 +76,12 @@ pub struct CharacterInfo {
     /// Game.exe's position, in half tiles: the tile
     /// being stepped to during a step.
     pub position: HalfPoint,
+    /// Game.exe's drawn position, in quarter pixels
+    /// on the map: the one that moves every tick during a step (the
+    /// half-tile `position` jumps to the step's destination when it
+    /// starts), less a map event's half-tile shift, plus the pixel-movement
+    /// offset.
+    pub quarter_pixel: (i32, i32),
     /// numpad 1..9.
     pub direction: u8,
     /// `None` for a party character (the hero, set).
@@ -257,8 +263,9 @@ impl MapInfo {
     ///   the map's size), likewise Y;
     /// - `2` / `3`: `(position + 2·width) % (2·width)`;
     /// - `5`: the direction;
-    /// - `6` / `7`: the middle of the tile and its bottom edge less the
-    ///   lift, on the screen;
+    /// - `6` / `7`: the middle of the tile across and its bottom edge less
+    ///   the lift down, on the screen, from the drawn pixel position
+    ///   ([`CharacterInfo::quarter_pixel`]), which moves every tick of a step;
     /// - `8` / `9`: the shadow sprite and the tile tag at the feet;
     /// - `10`: a map event's ID;
     /// - `12`: a map event's page + 1, 0 when none holds;
@@ -295,18 +302,18 @@ impl MapInfo {
             Y => wrap(y / 2, height)?,
             PRECISE_X => wrap(x, width.wrapping_mul(2))?,
             PRECISE_Y => wrap(y, height.wrapping_mul(2))?,
-            // The middle of the character's tile, and its bottom edge less
-            // the lift, on the screen.
+            // The drawn position less the camera, in quarter pixels divided
+            // by 4 (C division, toward zero), then the middle of the tile
+            // across and its bottom edge less the lift down.
             SCREEN_X => {
                 let tile = self.tile_size;
-                x.wrapping_mul(tile)
-                    .wrapping_sub(self.camera.0.wrapping_mul(2))
-                    .wrapping_add(tile)
-                    / 2
+                quarter_to_pixels(character.quarter_pixel.0, self.camera.0).wrapping_add(tile / 2)
             }
             SCREEN_Y => {
                 let tile = self.tile_size;
-                bottom_edge(y, tile, self.camera.1).wrapping_sub(character.lift)
+                quarter_to_pixels(character.quarter_pixel.1, self.camera.1)
+                    .wrapping_add(tile)
+                    .wrapping_sub(character.lift)
             }
             SHADOW => character.shadow,
             TILE_TAG => character.tile_tag,
@@ -333,12 +340,11 @@ impl MapInfo {
     }
 }
 
-/// The bottom edge of the tile row at half-tile `y`, relative to the screen.
-fn bottom_edge(y: i32, tile: i32, camera_y: i32) -> i32 {
-    y.wrapping_mul(tile)
-        .wrapping_sub(camera_y.wrapping_mul(2))
-        .wrapping_add(tile.wrapping_mul(2))
-        / 2
+/// A drawn position in quarter pixels less the camera in pixels, in whole
+/// pixels truncated toward zero (Game.exe keeps both in quarter pixels and
+/// divides by 4).
+fn quarter_to_pixels(quarter: i32, camera: i32) -> i32 {
+    quarter.wrapping_sub(camera.wrapping_mul(4)) / 4
 }
 
 /// `(value + size) % size` with Game.exe's 32-bit `idiv`; `None` for an
@@ -472,22 +478,64 @@ mod tests {
         );
     }
 
+    /// The hero of [`map`] on tile (7, 11) of 16-pixel tiles, at rest: its
+    /// drawn position in quarter pixels.
+    fn hero_at_rest(map: &MapInfo) -> CharacterInfo {
+        CharacterInfo {
+            quarter_pixel: (4 * 112, 4 * 176),
+            ..map.hero
+        }
+    }
+
     #[test]
     fn screen_position_follows_the_camera_and_the_lift() {
-        // the middle of the character's
-        // tile and its bottom edge, relative to the screen, minus the lift.
+        // The drawn position less the camera, the middle of the tile across
+        // and its bottom edge down, minus the lift.
         let mut map = map();
         map.tile_size = 16;
         map.camera = (32, 16);
-        let mut hero = map.hero;
+        let mut hero = hero_at_rest(&map);
         // Tile (7, 11): x 112..128, y 176..192.
         assert_eq!(map.character_field(&hero, 6), Some(120 - 32));
         assert_eq!(map.character_field(&hero, 7), Some(192 - 16));
         hero.lift = 3;
         assert_eq!(map.character_field(&hero, 7), Some(192 - 16 - 3));
-        // A half-tile step right moves it 8 pixels.
-        hero.position.x += 1;
-        assert_eq!(map.character_field(&hero, 6), Some(120 - 32 + 8));
+    }
+
+    #[test]
+    fn screen_position_follows_the_drawn_pixel_not_the_half_tile() {
+        // A step right of a tile: the half-tile position is already at the
+        // destination, the drawn position is 4 pixels along.
+        let mut map = map();
+        map.tile_size = 16;
+        map.camera = (32, 16);
+        let mut hero = hero_at_rest(&map);
+        hero.position.x += 2;
+        assert_eq!(map.character_field(&hero, 6), Some(120 - 32));
+        hero.quarter_pixel.0 += 4 * 4;
+        assert_eq!(map.character_field(&hero, 6), Some(120 - 32 + 4));
+        // Down: the same for Y.
+        hero.position.y += 2;
+        hero.quarter_pixel.1 += 4 * 3;
+        assert_eq!(map.character_field(&hero, 7), Some(192 - 16 + 3));
+    }
+
+    #[test]
+    fn screen_position_truncates_quarter_pixels_toward_zero() {
+        // Game.exe divides the quarter pixels by 4 with C division: a
+        // fraction of a pixel left of the screen's edge rounds toward zero.
+        let mut map = map();
+        map.tile_size = 16;
+        map.camera = (100, 200);
+        let mut hero = hero_at_rest(&map);
+        // 98.5 px on the map, 1.5 px left of the camera: -1, not -2.
+        hero.quarter_pixel = (4 * 98 + 2, 4 * 198 + 2);
+        assert_eq!(map.character_field(&hero, 6), Some(-1 + 8));
+        assert_eq!(map.character_field(&hero, 7), Some(-1 + 16));
+        // 101.75 px: 1.75 px right of the camera: 1.
+        hero.quarter_pixel = (4 * 101 + 3, 4 * 201 + 3);
+        assert_eq!(map.character_field(&hero, 6), Some(1 + 8));
+        assert_eq!(map.character_field(&hero, 7), Some(1 + 16));
     }
 
     #[test]

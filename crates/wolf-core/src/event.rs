@@ -140,6 +140,14 @@ fn shadow_number(graphic: u8) -> i32 {
     }
 }
 
+/// A drawn position in pixels as Game.exe keeps it, in quarter pixels
+/// (rounded to the nearest).
+fn quarter_pixels((x, y): (f32, f32)) -> (i32, i32) {
+    #[allow(clippy::cast_possible_truncation)]
+    let quarter = |pixels: f32| (pixels * 4.0).round() as i32;
+    (quarter(x), quarter(y))
+}
+
 fn takes_the_host(signal: Option<&InterpreterSignal>) -> bool {
     matches!(
         signal,
@@ -550,8 +558,11 @@ impl EventRunner {
         let tile_size = self.tile_size;
         let camera = self.camera_origin(player, collision);
         let hero_position = Self::hero_position(player);
+        #[allow(clippy::cast_precision_loss)]
+        let tile_px = tile_size as f32;
         let hero = CharacterInfo {
             position: hero_position,
+            quarter_pixel: quarter_pixels(player.render_position(tile_px)),
             direction: player.facing as u8,
             event: None,
             lift: self.hero.lift(tile_size),
@@ -581,6 +592,7 @@ impl EventRunner {
                 let position = actor.position();
                 CharacterInfo {
                     position,
+                    quarter_pixel: quarter_pixels(actor.render_position(tile_px)),
                     direction: actor.body.facing as u8,
                     event: Some(EventInfo {
                         id: event.id,
@@ -4944,6 +4956,75 @@ mod tests {
         assert_eq!([8, 9].map(|f| read(&info.hero, f)), [Some(0), Some(0)]);
         assert_eq!([8, 9].map(|f| read(&info.events[0], f)), [Some(3), Some(7)]);
         assert_eq!(read(&info.events[1], 8), Some(-1), "255 is no shadow");
+    }
+
+    /// A runner on the 9 x 9 floor with 16-pixel tiles and a 320 x 240 screen,
+    /// ticked once so the snapshot holds the characters at rest.
+    fn floor_runner(events: &[WolfMapEvent], player: &mut Player) -> EventRunner {
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        let mut runner = runner_with(&[]);
+        runner.tile_size = 16;
+        runner.world.variables.system.insert(116, 320);
+        runner.world.variables.system.insert(117, 240);
+        runner.reset_actors(events);
+        runner.tick(player, &held(None, false), events, &world);
+        runner
+    }
+
+    #[test]
+    fn a_hero_mid_step_is_read_at_its_drawn_pixel_in_quarter_pixels() {
+        // A half-tile step right over 3 ticks is 8 / 3 pixels a tick: after
+        // one tick the hero is drawn at 64 + 2.67 px, which is 266.67 quarter
+        // pixels and reads as 267 (rounded to the nearest), while its
+        // half-tile position already is the destination.
+        let mut player = Player::new(4, 4);
+        let mut runner = floor_runner(&[], &mut player);
+        let at_rest = runner.world.map_info.clone();
+        assert_eq!(at_rest.hero.quarter_pixel, (256, 256));
+        assert!(player.begin_step_to(HalfPoint { x: 9, y: 8 }, 3));
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        runner.tick(&mut player, &held(None, false), &[], &world);
+        let info = &runner.world.map_info;
+        assert_eq!(info.hero.position, HalfPoint { x: 9, y: 8 });
+        assert_eq!(info.hero.quarter_pixel, (267, 256));
+        let camera = info.camera;
+        assert_eq!(
+            info.character_field(&info.hero, 6),
+            Some((267 - 4 * camera.0) / 4 + 8)
+        );
+        assert_eq!(
+            info.character_field(&info.hero, 7),
+            Some((256 - 4 * camera.1) / 4 + 16)
+        );
+    }
+
+    #[test]
+    fn a_walking_map_event_is_read_at_its_drawn_pixel_in_quarter_pixels() {
+        // The same for a map event, which Game.exe draws and reads by the
+        // same position as the hero: 12 half tiles is 96 px, a third of a
+        // half-tile step later 98.67 px, which is 394.67 quarter pixels.
+        let events = [visible(test_event(5, 6, 6, 0, Vec::new()))];
+        let mut player = Player::new(1, 1);
+        let mut runner = floor_runner(&events, &mut player);
+        assert_eq!(runner.world.map_info.events[0].quarter_pixel, (384, 384));
+        assert!(
+            runner.actors[0]
+                .body
+                .begin_step_to(HalfPoint { x: 13, y: 12 }, 3)
+        );
+        let (map, tileset) = floor();
+        let world = MapCollision::new(&map, &tileset);
+        runner.tick(&mut player, &held(None, false), &events, &world);
+        let info = &runner.world.map_info;
+        assert_eq!(info.events[0].position, HalfPoint { x: 13, y: 12 });
+        assert_eq!(info.events[0].quarter_pixel, (395, 384));
+        let camera = info.camera;
+        assert_eq!(
+            info.character_field(&info.events[0], 6),
+            Some((395 - 4 * camera.0) / 4 + 8)
+        );
     }
 
     #[test]
