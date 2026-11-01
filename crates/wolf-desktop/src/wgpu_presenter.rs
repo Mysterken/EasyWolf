@@ -15,6 +15,8 @@ use winit::window::Window;
 use wolf_host::{EngineHost, ViewRect};
 use wolf_render::FrameBuffer;
 
+use crate::options::{PacingOptions, PresentModeChoice};
+
 /// Why the GPU pipeline could not be set up.
 #[derive(Debug)]
 pub struct WgpuInitError(String);
@@ -64,17 +66,105 @@ pub fn letterbox(viewport: (u32, u32), frame: (u32, u32)) -> [f32; 4] {
     [(vw - width) * 0.5, (vh - height) * 0.5, width, height]
 }
 
+/// Where an image of `frame` is drawn in `viewport`: [`letterbox`], or with
+/// `integer` the largest whole multiple of the frame that fits, on whole pixels.
+/// A viewport smaller than the frame has no whole multiple and is fitted as by
+/// [`letterbox`].
+pub fn placement(viewport: (u32, u32), frame: (u32, u32), integer: bool) -> [f32; 4] {
+    if integer && viewport.0 > 0 && viewport.1 > 0 && frame.0 > 0 && frame.1 > 0 {
+        let factor = (viewport.0 / frame.0).min(viewport.1 / frame.1);
+        if factor >= 1 {
+            let (width, height) = (frame.0 * factor, frame.1 * factor);
+            return [
+                ((viewport.0 - width) / 2) as f32,
+                ((viewport.1 - height) / 2) as f32,
+                width as f32,
+                height as f32,
+            ];
+        }
+    }
+    letterbox(viewport, frame)
+}
+
 /// Where [`letterbox`] draws a `frame` (width, height) image in a `window`
 /// of this many pixels, for mapping the pointer back to the frame. Empty if
 /// either is empty.
 pub fn view_rect(window: (u32, u32), frame: (u32, u32)) -> ViewRect {
-    let [left, top, width, height] = letterbox(window, frame).map(f64::from);
+    view_rect_with(window, frame, false)
+}
+
+/// Where [`placement`] draws the frame, for mapping the pointer back to it.
+pub fn view_rect_with(window: (u32, u32), frame: (u32, u32), integer: bool) -> ViewRect {
+    let [left, top, width, height] = placement(window, frame, integer).map(f64::from);
     ViewRect {
         left,
         top,
         width,
         height,
     }
+}
+
+/// How the frame is scaled into the window: how it is sampled, and whether the
+/// scale is a whole number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScaleLook {
+    pub filter: wgpu::FilterMode,
+    pub integer: bool,
+}
+
+impl Default for ScaleLook {
+    /// Nearest, any scale: the look before the options existed.
+    fn default() -> Self {
+        Self {
+            filter: wgpu::FilterMode::Nearest,
+            integer: false,
+        }
+    }
+}
+
+/// What the presenter is configured with beyond the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PresenterSettings {
+    pub present_mode: PresentModeChoice,
+    /// `desired_maximum_frame_latency`.
+    pub frame_latency: u32,
+    pub look: ScaleLook,
+}
+
+impl From<&PacingOptions> for PresenterSettings {
+    fn from(options: &PacingOptions) -> Self {
+        Self {
+            present_mode: options.present_mode,
+            frame_latency: options.frame_latency,
+            look: ScaleLook {
+                filter: options.scale_filter.to_wgpu(),
+                integer: options.integer_scale,
+            },
+        }
+    }
+}
+
+/// The present mode to configure for `choice` on a surface that offers
+/// `supported`, and the notice to print when it is not one of them. The
+/// automatic modes are always accepted: wgpu picks what the surface has. An
+/// unoffered mode falls back to `AutoVsync`, which is the default.
+fn resolve_present_mode(
+    choice: PresentModeChoice,
+    supported: &[wgpu::PresentMode],
+) -> (wgpu::PresentMode, Option<String>) {
+    let mode = choice.to_wgpu();
+    if matches!(
+        mode,
+        wgpu::PresentMode::AutoVsync | wgpu::PresentMode::AutoNoVsync
+    ) || supported.contains(&mode)
+    {
+        return (mode, None);
+    }
+    let notice = format!(
+        "--present-mode {} is not offered by this surface (it offers {supported:?}); using auto-vsync",
+        choice.label()
+    );
+    (wgpu::PresentMode::AutoVsync, Some(notice))
 }
 
 /// The surface format to render to: `Bgra8UnormSrgb` or `Rgba8UnormSrgb` when
@@ -124,11 +214,17 @@ struct DisplayPass {
     bind_group: wgpu::BindGroup,
     texture_size: (u32, u32),
     texture_format: wgpu::TextureFormat,
+    look: ScaleLook,
     rgba: Vec<u8>,
 }
 
 impl DisplayPass {
-    fn new(device: &wgpu::Device, target: wgpu::TextureFormat, frame_size: (u32, u32)) -> Self {
+    fn new(
+        device: &wgpu::Device,
+        target: wgpu::TextureFormat,
+        frame_size: (u32, u32),
+        look: ScaleLook,
+    ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("display shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("display.wgsl").into()),
@@ -190,14 +286,14 @@ impl DisplayPass {
             multiview: None,
             cache: None,
         });
-        // Nearest keeps pixel art crisp; clamping stops the edges bleeding.
+        // Nearest (the default) keeps pixel art crisp; clamping stops the edges bleeding.
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("display sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
             address_mode_v: wgpu::AddressMode::ClampToEdge,
             address_mode_w: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Nearest,
-            min_filter: wgpu::FilterMode::Nearest,
+            mag_filter: look.filter,
+            min_filter: look.filter,
             mipmap_filter: wgpu::FilterMode::Nearest,
             ..Default::default()
         });
@@ -220,6 +316,7 @@ impl DisplayPass {
             bind_group,
             texture_size,
             texture_format,
+            look,
             rgba: Vec::new(),
         }
     }
@@ -320,7 +417,7 @@ impl DisplayPass {
             },
         );
         let uniforms = DisplayUniforms {
-            display_rect: letterbox(viewport, size),
+            display_rect: placement(viewport, size, self.look.integer),
         };
         queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
         true
@@ -359,6 +456,7 @@ pub struct WgpuPresenter {
     config: wgpu::SurfaceConfiguration,
     display: DisplayPass,
     size: PhysicalSize<u32>,
+    look: ScaleLook,
 }
 
 impl WgpuPresenter {
@@ -366,17 +464,27 @@ impl WgpuPresenter {
     /// Vulkan, Metal or DirectX 12 first, OpenGL only when none of them
     /// gives an adapter. Asking for every backend at once makes the system's
     /// OpenGL drivers probe, and print, even where Vulkan then draws.
-    pub fn new(window: Arc<Window>, frame_size: (u32, u32)) -> Result<Self, WgpuInitError> {
-        Self::with_backends(window.clone(), frame_size, wgpu::Backends::PRIMARY).or_else(
-            |primary| {
-                Self::with_backends(window, frame_size, wgpu::Backends::GL).map_err(|_| primary)
-            },
+    pub fn new(
+        window: Arc<Window>,
+        frame_size: (u32, u32),
+        settings: PresenterSettings,
+    ) -> Result<Self, WgpuInitError> {
+        Self::with_backends(
+            window.clone(),
+            frame_size,
+            settings,
+            wgpu::Backends::PRIMARY,
         )
+        .or_else(|primary| {
+            Self::with_backends(window, frame_size, settings, wgpu::Backends::GL)
+                .map_err(|_| primary)
+        })
     }
 
     fn with_backends(
         window: Arc<Window>,
         frame_size: (u32, u32),
+        settings: PresenterSettings,
         backends: wgpu::Backends,
     ) -> Result<Self, WgpuInitError> {
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
@@ -415,18 +523,23 @@ impl WgpuPresenter {
             .copied()
             .ok_or_else(|| init_error("alpha mode", "the surface supports no alpha mode"))?;
         let size = window.inner_size();
+        let (present_mode, notice) =
+            resolve_present_mode(settings.present_mode, &capabilities.present_modes);
+        if let Some(notice) = notice {
+            eprintln!("notice: {notice}");
+        }
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
             width: size.width.max(1),
             height: size.height.max(1),
-            present_mode: wgpu::PresentMode::AutoVsync,
-            desired_maximum_frame_latency: 2,
+            present_mode,
+            desired_maximum_frame_latency: settings.frame_latency,
             alpha_mode,
             view_formats: vec![],
         };
         surface.configure(&device, &config);
-        let display = DisplayPass::new(&device, format, frame_size);
+        let display = DisplayPass::new(&device, format, frame_size, settings.look);
         Ok(Self {
             surface,
             window,
@@ -435,11 +548,17 @@ impl WgpuPresenter {
             config,
             display,
             size,
+            look: settings.look,
         })
     }
 
     pub fn window(&self) -> &Arc<Window> {
         &self.window
+    }
+
+    /// Where the game is drawn in the window: the pointer maps through it.
+    pub fn integer_scale(&self) -> bool {
+        self.look.integer
     }
 
     /// Reconfigures the swapchain for the new window size. A zero size
@@ -648,6 +767,16 @@ mod tests {
         frame: &FrameBuffer,
         format: TextureFormat,
     ) -> Vec<u8> {
+        render_offscreen_with(device, queue, frame, format, ScaleLook::default())
+    }
+
+    fn render_offscreen_with(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        frame: &FrameBuffer,
+        format: TextureFormat,
+        look: ScaleLook,
+    ) -> Vec<u8> {
         let target = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("test target"),
             size: wgpu::Extent3d {
@@ -668,7 +797,7 @@ mod tests {
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        let mut display = DisplayPass::new(device, format, (frame.width, frame.height));
+        let mut display = DisplayPass::new(device, format, (frame.width, frame.height), look);
         assert!(display.prepare(device, queue, frame, (TARGET_WIDTH, TARGET_HEIGHT)));
 
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
@@ -768,12 +897,126 @@ mod tests {
     }
 
     #[test]
+    fn whole_factor_placement_scales_by_the_largest_whole_number_that_fits() {
+        // 640 x 480 in 1600 x 900: 1x only (900 / 480), centered.
+        assert_eq!(
+            placement((1600, 900), (640, 480), true),
+            [480.0, 210.0, 640.0, 480.0]
+        );
+        // 1920 x 1080: 2x.
+        assert_eq!(
+            placement((1920, 1080), (640, 480), true),
+            [320.0, 60.0, 1280.0, 960.0]
+        );
+        // An odd margin is floored so the image sits on whole pixels.
+        assert_eq!(
+            placement((1001, 481), (320, 240), true),
+            [180.0, 0.0, 640.0, 480.0]
+        );
+    }
+
+    #[test]
+    fn a_window_smaller_than_the_frame_is_fitted_not_cropped() {
+        assert_eq!(
+            placement((320, 240), (640, 480), true),
+            letterbox((320, 240), (640, 480))
+        );
+        assert_eq!(placement((0, 0), (640, 480), true), [0.0; 4]);
+    }
+
+    #[test]
+    fn without_the_whole_factor_the_placement_is_the_letterbox() {
+        assert_eq!(
+            placement((1600, 900), (640, 480), false),
+            letterbox((1600, 900), (640, 480))
+        );
+    }
+
+    #[test]
+    fn the_whole_factor_view_rect_matches_the_placement() {
+        let view = view_rect_with((1920, 1080), (640, 480), true);
+        assert_eq!(
+            (view.left, view.top, view.width, view.height),
+            (320.0, 60.0, 1280.0, 960.0)
+        );
+        // Window pixel (320, 60) is the frame's top-left corner.
+        assert_eq!(view.logical((320.0, 60.0), (640, 480)), Some((0, 0)));
+        assert_eq!(
+            view.logical((319.0, 60.0), (640, 480)),
+            Some((-1, 0)),
+            "one window pixel left of the image is outside the frame"
+        );
+    }
+
+    #[test]
+    fn a_present_mode_the_surface_does_not_offer_falls_back_with_a_notice() {
+        use wgpu::PresentMode::{Fifo, FifoRelaxed, Immediate, Mailbox};
+        let offered = [Fifo, Immediate];
+        assert_eq!(
+            resolve_present_mode(PresentModeChoice::Fifo, &offered),
+            (Fifo, None)
+        );
+        assert_eq!(
+            resolve_present_mode(PresentModeChoice::Immediate, &offered),
+            (Immediate, None)
+        );
+        let (mode, notice) = resolve_present_mode(PresentModeChoice::Mailbox, &offered);
+        assert_eq!(mode, wgpu::PresentMode::AutoVsync);
+        let notice = notice.expect("a notice");
+        assert!(
+            notice.contains("mailbox") && notice.contains("auto-vsync"),
+            "{notice}"
+        );
+        let (mode, notice) = resolve_present_mode(PresentModeChoice::FifoRelaxed, &offered);
+        assert_eq!(
+            (mode, notice.is_some()),
+            (wgpu::PresentMode::AutoVsync, true)
+        );
+        // The automatic modes are the driver's to resolve: always accepted.
+        for choice in [PresentModeChoice::AutoVsync, PresentModeChoice::AutoNoVsync] {
+            assert_eq!(
+                resolve_present_mode(choice, &[Mailbox]),
+                (choice.to_wgpu(), None)
+            );
+        }
+        assert_eq!(
+            resolve_present_mode(PresentModeChoice::Mailbox, &[Mailbox, FifoRelaxed]),
+            (Mailbox, None)
+        );
+    }
+
+    #[test]
+    fn linear_filtering_blends_across_a_frame_pixel_boundary() {
+        let Some((device, queue)) = headless_device() else {
+            eprintln!("no GPU adapter; skipping the filter test");
+            return;
+        };
+        let linear = ScaleLook {
+            filter: wgpu::FilterMode::Linear,
+            integer: false,
+        };
+        let bytes =
+            render_offscreen_with(&device, &queue, &quad(), TextureFormat::Rgba8Unorm, linear);
+        // Away from the boundary the colors are the frame's own.
+        assert_eq!(pixel(&bytes, 20, 4), [255, 0, 0, 255]);
+        // Across the red / green boundary the pixel is a mixture of the two.
+        let across = pixel(&bytes, 31, 4);
+        assert!(across[0] > 0 && across[0] < 255, "{across:?}");
+        assert!(across[1] > 0 && across[1] < 255, "{across:?}");
+    }
+
+    #[test]
     fn prepare_reallocates_the_texture_when_the_frame_size_changes() {
         let Some((device, queue)) = headless_device() else {
             eprintln!("no GPU adapter; skipping the texture reallocation test");
             return;
         };
-        let mut display = DisplayPass::new(&device, TextureFormat::Rgba8UnormSrgb, (2, 2));
+        let mut display = DisplayPass::new(
+            &device,
+            TextureFormat::Rgba8UnormSrgb,
+            (2, 2),
+            ScaleLook::default(),
+        );
         assert_eq!(display.texture_size, (2, 2));
         assert!(display.prepare(&device, &queue, &FrameBuffer::new(4, 3), (64, 32)));
         assert_eq!(display.texture_size, (4, 3));
@@ -787,7 +1030,12 @@ mod tests {
             eprintln!("no GPU adapter; skipping the empty frame test");
             return;
         };
-        let mut display = DisplayPass::new(&device, TextureFormat::Rgba8UnormSrgb, (2, 2));
+        let mut display = DisplayPass::new(
+            &device,
+            TextureFormat::Rgba8UnormSrgb,
+            (2, 2),
+            ScaleLook::default(),
+        );
         assert!(!display.prepare(&device, &queue, &FrameBuffer::new(0, 0), (64, 32)));
         let mut short = FrameBuffer::new(2, 2);
         short.pixels.truncate(3);

@@ -16,10 +16,11 @@ use wolf_host::{EngineHost, EntryKey, FixedTimestep, MappedPoint, PointerInput};
 use wolf_render::HudKey;
 
 use crate::input_map::{InputMap, hud_key, is_no_clip_key};
+use crate::options::PacingOptions;
 use crate::pointer_map::{Geometry, button_bit, view_rect};
 use crate::scaler::scale_framebuffer;
 use crate::text_entry::entry_key;
-use crate::wgpu_presenter::WgpuPresenter;
+use crate::wgpu_presenter::{PresenterSettings, WgpuPresenter};
 
 type Surface = softbuffer::Surface<Arc<Window>, Arc<Window>>;
 
@@ -157,10 +158,14 @@ enum PresenterBackend {
 
 impl PresenterBackend {
     /// Opens the backend `EASYWOLF_RENDERER` asks for on `window`, whose frame is `frame_size`.
-    fn new(window: Arc<Window>, frame_size: (u32, u32)) -> Result<Self, String> {
+    fn new(
+        window: Arc<Window>,
+        frame_size: (u32, u32),
+        settings: PresenterSettings,
+    ) -> Result<Self, String> {
         let chosen = select_renderer(
             RendererPreference::from_env(),
-            || WgpuPresenter::new(window.clone(), frame_size).map_err(|e| e.to_string()),
+            || WgpuPresenter::new(window.clone(), frame_size, settings).map_err(|e| e.to_string()),
             || SoftbufferPresenter::new(window.clone()).map_err(|e| e.to_string()),
         )?;
         Ok(match chosen {
@@ -199,6 +204,7 @@ impl PresenterBackend {
     /// How this backend places the game in the window.
     fn geometry(&self) -> Geometry {
         match self {
+            Self::Wgpu(presenter) if presenter.integer_scale() => Geometry::Whole,
             Self::Wgpu(_) => Geometry::Fractional,
             Self::Softbuffer(_) => Geometry::Integer,
         }
@@ -221,6 +227,8 @@ pub struct DesktopApp {
     /// Initial window size as a multiple of the logical resolution.
     scale: u32,
     timestep: FixedTimestep,
+    /// The presentation and pacing switches of the command line.
+    options: PacingOptions,
     /// When the host was made: the clock the HUD's frame rate counts by.
     started: Instant,
     presenter: Option<PresenterBackend>,
@@ -235,6 +243,7 @@ impl DesktopApp {
         icon: Option<Icon>,
         fps: u32,
         scale: u32,
+        options: PacingOptions,
     ) -> Self {
         host.interactive_text_input = true;
         host.use_high_res_ui();
@@ -252,6 +261,7 @@ impl DesktopApp {
             icon,
             scale: scale.max(1),
             timestep: FixedTimestep::new(fps, Instant::now()),
+            options,
             started: Instant::now(),
             presenter: None,
         }
@@ -358,7 +368,7 @@ impl ApplicationHandler for DesktopApp {
         };
         let presentation = self.host.presentation();
         let frame_size = (presentation.width, presentation.height);
-        match PresenterBackend::new(window, frame_size) {
+        match PresenterBackend::new(window, frame_size, PresenterSettings::from(&self.options)) {
             Ok(presenter) => {
                 presenter.window().request_redraw();
                 self.presenter = Some(presenter);
