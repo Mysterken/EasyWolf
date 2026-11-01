@@ -28,6 +28,8 @@ mod options;
 mod pointer_map;
 mod scaler;
 mod text_entry;
+mod tick_source;
+mod timer;
 mod wgpu_presenter;
 
 use std::ffi::OsString;
@@ -241,6 +243,9 @@ pub fn run(
     }
     host.set_audio(Box::new(audio));
     println!("  Pacing:      {}", command.pacing.summary());
+    // Held until the window closes: the resolution goes back when it drops.
+    let timer = timer::TimerResolution::raise(command.pacing.timer);
+    println!("  Timer:       {}", timer.describe(command.pacing.timer));
     let mut app = DesktopApp::new(host, title, icon, fps, DEFAULT_SCALE, command.pacing);
     EventLoop::new()?.run_app(&mut app)?;
     Ok(())
