@@ -268,9 +268,9 @@ pub fn run(
             "none (silent)"
         }
     );
-    match audio.soundfont_path() {
-        Some(path) => println!("  SoundFont:   {}", path.display()),
-        None => println!("  SoundFont:   none found (MIDI music skipped)"),
+    match audio.soundfont_source() {
+        Some(source) => println!("  SoundFont:   {source}"),
+        None => println!("  SoundFont:   none (MIDI music skipped)"),
     }
     host.set_audio(Box::new(audio));
     println!("  Pacing:      {}", command.pacing.summary());
