@@ -16,6 +16,8 @@ pub mod files;
 pub mod fonts;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod import;
+#[cfg(feature = "mem-stats")]
+pub mod mem_stats;
 pub mod opt_out;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod patches;

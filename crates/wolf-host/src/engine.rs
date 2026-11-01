@@ -58,6 +58,9 @@ use crate::target::target_for;
 use crate::text_entry::{EntryKey, TextEntry};
 use crate::touch_map::{DragMode, ScreenSignature, TouchMap};
 
+#[cfg(feature = "mem-stats")]
+mod mem_report;
+
 /// Simulation ticks each autotile animation frame is shown for.
 pub const TICKS_PER_AUTOTILE_FRAME: u32 = 16;
 /// Ticks the message window's continue marker stays shown, then hidden.

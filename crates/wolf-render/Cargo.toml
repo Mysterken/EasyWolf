@@ -8,6 +8,9 @@ publish = false
 [features]
 # Test helpers other crates' tests use (a font built in code).
 test-support = []
+# Byte accounting of the glyph caches and bitmap strike tables (`FontEngine::memory`), for the
+# host's memory report; off in release builds.
+mem-stats = []
 
 [dependencies]
 wolf-core = { path = "../wolf-core" }

@@ -295,6 +295,11 @@ impl fmt::Debug for WolfArchiveFiles {
 }
 
 impl GameFiles for WolfArchiveFiles {
+    #[cfg(feature = "mem-stats")]
+    fn held_bytes(&self) -> usize {
+        self.data.capacity()
+    }
+
     /// The file under the mount prefix, else the file at `path` itself.
     fn read(&self, path: &str) -> Option<Vec<u8>> {
         archive_paths(self.mount_prefix.as_deref(), path)

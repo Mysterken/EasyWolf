@@ -8,6 +8,9 @@ publish = false
 [features]
 # ZIP archive builders for the front ends' tests.
 test-support = []
+# Byte accounting of what the host keeps (`EngineHost::memory_report`, `mem_stats`) and the
+# `mem_report` example; off in release builds.
+mem-stats = ["wolf-render/mem-stats"]
 
 [dependencies]
 wolf-core = { path = "../wolf-core" }
@@ -45,6 +48,10 @@ wolf-render = { path = "../wolf-render", features = ["test-support"] }
 
 # The gold-master tool's own tests (script parsing, budget rule) run with the
 # workspace's.
+[[example]]
+name = "mem_report"
+required-features = ["mem-stats"]
+
 [[example]]
 name = "generate_save_goldens"
 test = true

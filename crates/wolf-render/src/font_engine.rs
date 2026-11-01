@@ -254,6 +254,23 @@ struct StrikeRaster {
     advance: i32,
 }
 
+/// What a [`FontEngine`] keeps beyond the parsed fonts (the memory report; the fonts' own size is
+/// not introspectable and is measured by allocator deltas instead).
+#[cfg(feature = "mem-stats")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FontMemory {
+    /// Fonts loaded in slots (the four slots, the fallback and the symbol fallback).
+    pub fonts: usize,
+    /// Rasterised glyphs cached, and their coverage bytes.
+    pub glyphs: usize,
+    pub glyph_bytes: usize,
+    /// Bitmap-strike glyphs cached, and their coverage bytes.
+    pub strike_glyphs: usize,
+    pub strike_glyph_bytes: usize,
+    /// The `EBLC`/`EBDT` table bytes the fonts keep.
+    pub strike_table_bytes: usize,
+}
+
 impl fmt::Debug for FontEngine {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("FontEngine")
@@ -356,6 +373,30 @@ impl FontEngine {
         self.cache.borrow_mut().clear();
         self.strike_cache.borrow_mut().clear();
         Ok(())
+    }
+
+    /// The glyph caches and strike tables, in entries and bytes.
+    #[cfg(feature = "mem-stats")]
+    pub fn memory(&self) -> FontMemory {
+        let cache = self.cache.borrow();
+        let strikes = self.strike_cache.borrow();
+        FontMemory {
+            fonts: self.fonts.iter().flatten().count(),
+            glyphs: cache.len(),
+            glyph_bytes: cache.values().map(|r| r.coverage.capacity()).sum(),
+            strike_glyphs: strikes.values().flatten().count(),
+            strike_glyph_bytes: strikes
+                .values()
+                .flatten()
+                .map(|s| s.raster.coverage.capacity())
+                .sum(),
+            strike_table_bytes: self
+                .strikes
+                .iter()
+                .flatten()
+                .map(crate::bitmap_strike::BitmapStrikes::table_bytes)
+                .sum(),
+        }
     }
 
     /// The game's font mode (`Game.dat` settings byte 14).
