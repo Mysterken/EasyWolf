@@ -333,6 +333,20 @@ pub struct TapInteraction {
     pub tile: (i32, i32),
 }
 
+/// How hard the operating system asks the app to give memory back. A front end maps the platform's
+/// own signal (Android's `onTrimMemory` levels) to one of these and calls
+/// [`crate::EngineHost::trim_memory`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemoryPressureLevel {
+    /// Moderate background pressure (`TRIM_MEMORY_RUNNING_MODERATE`, `TRIM_MEMORY_BACKGROUND`).
+    Moderate,
+    /// Severe memory pressure (`TRIM_MEMORY_RUNNING_LOW`, `TRIM_MEMORY_RUNNING_CRITICAL`).
+    Critical,
+    /// The application's UI is completely hidden (`TRIM_MEMORY_UI_HIDDEN`,
+    /// `TRIM_MEMORY_COMPLETE`).
+    Hidden,
+}
+
 /// All game state of the vertical slice. Hosts set [`EngineHost::input`],
 /// call [`EngineHost::step`] at the fixed tick rate, and present
 /// [`EngineHost::framebuffer`] after [`EngineHost::render`].
@@ -1794,15 +1808,9 @@ impl EngineHost {
         }
     }
 
-    /// Loads the image of every shown picture not loaded yet, decoding new
-    /// ones concurrently, then drops the pictures that are no longer shown
-    /// when the cache is over its budget ([`Self::set_texture_budget`]).
-    fn load_picture_textures(&mut self) {
-        let Some(files) = self.files.as_deref() else {
-            return;
-        };
-        let shown: HashSet<String> = self
-            .events
+    /// The files of the pictures in the scene now, whose images the frame needs.
+    fn shown_picture_files(&self) -> HashSet<String> {
+        self.events
             .world
             .pictures
             .iter()
@@ -1815,7 +1823,17 @@ impl EngineHost {
                 }
                 picture.source.file().map(str::to_owned)
             })
-            .collect();
+            .collect()
+    }
+
+    /// Loads the image of every shown picture not loaded yet, decoding new
+    /// ones concurrently, then drops the pictures that are no longer shown
+    /// when the cache is over its budget ([`Self::set_texture_budget`]).
+    fn load_picture_textures(&mut self) {
+        let Some(files) = self.files.as_deref() else {
+            return;
+        };
+        let shown = self.shown_picture_files();
         self.picture_budget.touch(&shown);
         let mut wanted = HashSet::new();
         let requests: Vec<_> = self
@@ -1878,6 +1896,28 @@ impl EngineHost {
     /// How many decoded pictures were dropped to fit the budget so far.
     pub fn texture_evictions(&self) -> u64 {
         self.picture_budget.evictions()
+    }
+
+    /// Gives memory back when the operating system asks for it, whatever the texture budget.
+    /// Pictures in the scene now are never dropped; the others are decoded again from the game's
+    /// files when shown again, and the glyphs rasterised again when drawn, so what is drawn does
+    /// not change.
+    ///
+    /// - [`MemoryPressureLevel::Moderate`] drops the pictures not shown for ten seconds (600
+    ///   ticks).
+    /// - [`MemoryPressureLevel::Critical`] and [`MemoryPressureLevel::Hidden`] drop every picture
+    ///   off the scene and the glyph caches.
+    ///
+    /// Returns how many pictures it dropped.
+    pub fn trim_memory(&mut self, level: MemoryPressureLevel) -> usize {
+        let shown = self.shown_picture_files();
+        let dropped = self
+            .picture_budget
+            .trim(&mut self.picture_textures, &shown, level);
+        if level != MemoryPressureLevel::Moderate {
+            self.fonts.borrow().trim_glyph_caches();
+        }
+        dropped
     }
 
     /// Loads the icons and images of the message and the text pictures
@@ -6371,6 +6411,86 @@ mod tests {
         assert_eq!(none, 0);
         assert!(dropped >= 4, "{dropped}");
         assert_eq!(bounded, unbounded);
+    }
+
+    fn kept_pictures(host: &EngineHost) -> Vec<&str> {
+        let mut kept: Vec<&str> = host.picture_textures.keys().map(String::as_str).collect();
+        kept.sort_unstable();
+        kept
+    }
+
+    #[test]
+    fn critical_pressure_drops_every_picture_off_the_scene() {
+        let mut host = host_with_pictures();
+        // No budget: nothing is ever dropped but by the operating system's call.
+        show_picture(&mut host, 1, "Picture/A.png");
+        host.step();
+        erase_picture(&mut host, 1);
+        show_picture(&mut host, 2, "Picture/B.png");
+        show_picture(&mut host, 3, "Picture/C.png");
+        host.step();
+        assert_eq!(
+            kept_pictures(&host),
+            ["Picture/A.png", "Picture/B.png", "Picture/C.png"]
+        );
+        for level in [MemoryPressureLevel::Critical, MemoryPressureLevel::Hidden] {
+            let mut host = host_with_pictures();
+            show_picture(&mut host, 1, "Picture/A.png");
+            show_picture(&mut host, 2, "Picture/B.png");
+            host.step();
+            erase_picture(&mut host, 1);
+            host.step();
+            assert_eq!(host.trim_memory(level), 1, "{level:?}");
+            assert_eq!(kept_pictures(&host), ["Picture/B.png"], "{level:?}");
+            assert_eq!(host.texture_evictions(), 1);
+            // Nothing more is off the scene.
+            assert_eq!(host.trim_memory(level), 0, "{level:?}");
+        }
+    }
+
+    #[test]
+    fn moderate_pressure_drops_only_pictures_idle_for_ten_seconds() {
+        let mut host = host_with_pictures();
+        show_picture(&mut host, 1, "Picture/A.png");
+        host.step();
+        erase_picture(&mut host, 1);
+        show_picture(&mut host, 2, "Picture/B.png");
+        for _ in 0..300 {
+            host.step();
+        }
+        assert_eq!(host.trim_memory(MemoryPressureLevel::Moderate), 0);
+        assert_eq!(kept_pictures(&host), ["Picture/A.png", "Picture/B.png"]);
+        for _ in 0..400 {
+            host.step();
+        }
+        // A was last on screen more than 600 ticks ago, B is on screen now.
+        assert_eq!(host.trim_memory(MemoryPressureLevel::Moderate), 1);
+        assert_eq!(kept_pictures(&host), ["Picture/B.png"]);
+    }
+
+    #[test]
+    fn a_trimmed_picture_comes_back_and_the_frame_does_not_change() {
+        let mut host = host_with_pictures();
+        show_picture(&mut host, 1, "Picture/A.png");
+        host.step();
+        host.render();
+        let before = host.framebuffer.clone();
+        let decoded = host.picture_textures["Picture/A.png"].clone();
+        // The picture on screen is kept, and so is the frame.
+        host.trim_memory(MemoryPressureLevel::Critical);
+        host.render();
+        assert_eq!(host.framebuffer, before);
+        // Off the scene it goes, and when shown again it is decoded the same.
+        erase_picture(&mut host, 1);
+        host.step();
+        host.trim_memory(MemoryPressureLevel::Hidden);
+        assert!(host.picture_textures.is_empty());
+        show_picture(&mut host, 1, "Picture/A.png");
+        host.step();
+        assert_eq!(host.picture_textures["Picture/A.png"], decoded);
+        assert!(host.missing_pictures().is_empty());
+        host.render();
+        assert_eq!(host.framebuffer, before);
     }
 
     #[test]

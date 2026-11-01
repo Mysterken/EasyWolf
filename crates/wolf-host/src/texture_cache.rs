@@ -10,10 +10,20 @@
 //!
 //! The default budget is unlimited (what the desktop and the browser have always done); a front
 //! end on a small device sets one ([`crate::EngineHost::set_texture_budget`]).
+//!
+//! Whatever the budget, the operating system may ask for memory back ([`MemoryPressureLevel`]):
+//! [`PictureBudget::trim`] then drops pictures that are off screen, more of them the harder the
+//! pressure.
 
 use std::collections::{HashMap, HashSet};
 
 use wolf_render::{Color, Texture};
+
+use crate::engine::MemoryPressureLevel;
+
+/// Under [`MemoryPressureLevel::Moderate`], a picture not shown for more than this many ticks
+/// (ten seconds at 60 a second) is dropped.
+pub(crate) const MODERATE_IDLE_TICKS: u64 = 600;
 
 /// The pixel bytes a decoded texture holds.
 pub(crate) fn texture_bytes(texture: &Texture) -> usize {
@@ -45,10 +55,9 @@ impl PictureBudget {
     }
 
     /// Notes that `shown` are on screen in this frame.
+    ///
+    /// The recency is kept with no limit set too, for [`Self::trim`].
     pub(crate) fn touch(&mut self, shown: &HashSet<String>) {
-        if self.limit.is_none() {
-            return;
-        }
         self.clock += 1;
         for file in shown {
             self.last_shown.insert(file.clone(), self.clock);
@@ -90,6 +99,45 @@ impl PictureBudget {
             textures.remove(file);
             self.last_shown.remove(file);
         }
+        self.evictions += dropped.len() as u64;
+        dropped.len()
+    }
+
+    /// Drops pictures of `textures` that are not in `shown`, for the operating system's call for
+    /// memory, whatever the limit. Returns how many it dropped.
+    ///
+    /// - [`MemoryPressureLevel::Moderate`] drops those not shown in the last
+    ///   [`MODERATE_IDLE_TICKS`] frames, and those never shown.
+    /// - [`MemoryPressureLevel::Critical`] and [`MemoryPressureLevel::Hidden`] drop every one.
+    ///
+    /// A picture in `shown` is never dropped: the frame needs it. A dropped picture is decoded
+    /// again when shown again.
+    pub(crate) fn trim(
+        &mut self,
+        textures: &mut HashMap<String, Texture>,
+        shown: &HashSet<String>,
+        level: MemoryPressureLevel,
+    ) -> usize {
+        let clock = self.clock;
+        let stale = |file: &String| match level {
+            MemoryPressureLevel::Moderate => self
+                .last_shown
+                .get(file)
+                .is_none_or(|&last| clock.saturating_sub(last) > MODERATE_IDLE_TICKS),
+            MemoryPressureLevel::Critical | MemoryPressureLevel::Hidden => true,
+        };
+        let dropped: Vec<String> = textures
+            .keys()
+            .filter(|file| !shown.contains(*file) && stale(file))
+            .cloned()
+            .collect();
+        for file in &dropped {
+            textures.remove(file);
+            self.last_shown.remove(file);
+        }
+        // What is no longer cached and not on screen has no recency worth keeping.
+        self.last_shown
+            .retain(|file, _| textures.contains_key(file) || shown.contains(file));
         self.evictions += dropped.len() as u64;
         dropped.len()
     }
@@ -188,5 +236,90 @@ mod tests {
         assert_eq!(budget.enforce(&mut textures, &set(&["e"])), 2);
         assert_eq!(textures.len(), 3);
         assert!(textures.contains_key("e"));
+    }
+
+    #[test]
+    fn recency_is_kept_without_a_limit_too() {
+        let mut budget = PictureBudget::default();
+        let mut textures = cache(&["a", "b"]);
+        budget.touch(&set(&["a", "b"]));
+        for _ in 0..=MODERATE_IDLE_TICKS {
+            budget.touch(&set(&["a"]));
+        }
+        // `b` was shown longer ago than the idle limit, `a` just now.
+        assert_eq!(
+            budget.trim(&mut textures, &set(&["a"]), MemoryPressureLevel::Moderate),
+            1
+        );
+        assert_eq!(names(&textures), ["a"]);
+    }
+
+    #[test]
+    fn moderate_pressure_drops_only_the_pictures_idle_for_ten_seconds() {
+        let mut budget = PictureBudget::default();
+        let mut textures = cache(&["old", "recent", "never", "now"]);
+        budget.touch(&set(&["old"]));
+        for _ in 0..MODERATE_IDLE_TICKS - 1 {
+            budget.touch(&set(&[]));
+        }
+        // This frame is the 600th since `old` was shown: still kept.
+        budget.touch(&set(&["recent"]));
+        let shown = set(&["now"]);
+        assert_eq!(
+            budget.trim(&mut textures, &shown, MemoryPressureLevel::Moderate),
+            1,
+            "only the never-shown picture and ones older than the limit go"
+        );
+        assert_eq!(names(&textures), ["now", "old", "recent"]);
+        // One frame later `old` is over the limit.
+        budget.touch(&shown);
+        assert_eq!(
+            budget.trim(&mut textures, &shown, MemoryPressureLevel::Moderate),
+            1
+        );
+        assert_eq!(names(&textures), ["now", "recent"]);
+        assert_eq!(budget.evictions(), 2);
+    }
+
+    #[test]
+    fn critical_and_hidden_pressure_drop_everything_not_shown() {
+        for level in [MemoryPressureLevel::Critical, MemoryPressureLevel::Hidden] {
+            let mut budget = PictureBudget::default();
+            let mut textures = cache(&["a", "b", "c", "d"]);
+            // Recently shown does not matter.
+            budget.touch(&set(&["a", "b", "c"]));
+            let shown = set(&["b", "c"]);
+            assert_eq!(budget.trim(&mut textures, &shown, level), 2, "{level:?}");
+            assert_eq!(names(&textures), ["b", "c"], "{level:?}");
+            assert_eq!(budget.evictions(), 2);
+            // Nothing but shown pictures is left.
+            assert_eq!(budget.trim(&mut textures, &shown, level), 0, "{level:?}");
+        }
+    }
+
+    #[test]
+    fn a_shown_picture_survives_every_level_whatever_its_age() {
+        for level in [
+            MemoryPressureLevel::Moderate,
+            MemoryPressureLevel::Critical,
+            MemoryPressureLevel::Hidden,
+        ] {
+            let mut budget = PictureBudget::default();
+            budget.set_limit(Some(1));
+            // Never touched, so the oldest there is, and over the limit.
+            let mut textures = cache(&["a"]);
+            assert_eq!(budget.trim(&mut textures, &set(&["a"]), level), 0);
+            assert_eq!(names(&textures), ["a"], "{level:?}");
+        }
+    }
+
+    #[test]
+    fn a_trimmed_picture_forgets_its_recency() {
+        let mut budget = PictureBudget::default();
+        let mut textures = cache(&["a"]);
+        budget.touch(&set(&["a"]));
+        budget.trim(&mut textures, &set(&[]), MemoryPressureLevel::Critical);
+        assert!(textures.is_empty());
+        assert!(budget.last_shown.is_empty());
     }
 }

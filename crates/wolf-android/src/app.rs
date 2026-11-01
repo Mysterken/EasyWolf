@@ -19,7 +19,10 @@ use winit::event::{ElementState, Ime, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowAttributes, WindowId};
-use wolf_host::{AssetLoader, EngineHost, EntryKey, FixedTimestep, MappedPoint, PointerInput};
+use wolf_host::{
+    AssetLoader, EngineHost, EntryKey, FixedTimestep, MappedPoint, MemoryPressureLevel,
+    PointerInput,
+};
 
 use crate::audio::AudioControl;
 use crate::importer::{ImportJob, PatchJob, patch_name_for, plan_for};
@@ -244,6 +247,25 @@ const DP_PER_INCH: f64 = 160.0;
 const MM_PER_INCH: f64 = 25.4;
 
 /// A small synthetic game, standing in for the engine while the library shows.
+/// How hard Android asks the app to give memory back, for the `level` its `onTrimMemory` callback
+/// gets (`ComponentCallbacks2.TRIM_MEMORY_*`); `None` for a level that asks for nothing (below
+/// `TRIM_MEMORY_RUNNING_MODERATE`, 5).
+///
+/// - 5 to 9 (`RUNNING_MODERATE`): [`MemoryPressureLevel::Moderate`].
+/// - 10 to 15 (`RUNNING_LOW`, `RUNNING_CRITICAL`): [`MemoryPressureLevel::Critical`].
+/// - 20 and above (`UI_HIDDEN`, and the background levels `BACKGROUND`, `MODERATE`, `COMPLETE`):
+///   [`MemoryPressureLevel::Hidden`].
+///
+/// The levels between (16 to 19) are none Android sends and ask for nothing.
+pub fn memory_pressure_for_trim_level(level: i32) -> Option<MemoryPressureLevel> {
+    match level {
+        5..=9 => Some(MemoryPressureLevel::Moderate),
+        10..=15 => Some(MemoryPressureLevel::Critical),
+        20.. => Some(MemoryPressureLevel::Hidden),
+        _ => None,
+    }
+}
+
 fn idle_host() -> EngineHost {
     EngineHost::new(AssetLoader::load_from(None))
 }
@@ -1645,6 +1667,22 @@ impl MobileApp {
         Some(open)
     }
 
+    /// Android's `onTrimMemory(level)`: gives the engine's caches back as far as the `level` asks
+    /// ([`memory_pressure_for_trim_level`]).
+    pub fn on_trim_memory(&mut self, level: i32) {
+        if let Some(level) = memory_pressure_for_trim_level(level) {
+            self.trim_memory(level);
+        }
+    }
+
+    /// The system wants memory back: the running game drops the pictures it is not showing, and
+    /// the glyphs it keeps, as far as `level` asks. Logged at error level, which the phone's
+    /// logcat shows, since a kill that follows needs its cause.
+    fn trim_memory(&mut self, level: MemoryPressureLevel) {
+        let dropped = self.host.trim_memory(level);
+        log::error!("memory pressure {level:?}: dropped {dropped} cached pictures");
+    }
+
     /// The activity lost its window: nothing may be drawn until the next
     /// `Resumed`, and no lift events will arrive for the fingers down.
     pub fn suspend(&mut self) {
@@ -1702,6 +1740,12 @@ impl ApplicationHandler for MobileApp {
 
     fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
         self.suspend();
+    }
+
+    /// The system's `onLowMemory`, the one memory signal the activity layer passes on: as severe
+    /// as `TRIM_MEMORY_RUNNING_CRITICAL`.
+    fn memory_warning(&mut self, _event_loop: &ActiveEventLoop) {
+        self.trim_memory(MemoryPressureLevel::Critical);
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
@@ -1801,6 +1845,56 @@ mod tests {
         let mut app = MobileApp::new(EngineHost::new(AssetLoader::load_from(None)), 60);
         app.on_resize(PhysicalSize::new(W, H));
         app
+    }
+
+    #[test]
+    fn trim_levels_map_to_the_pressure_they_ask_for() {
+        use MemoryPressureLevel::{Critical, Hidden, Moderate};
+        // TRIM_MEMORY_RUNNING_MODERATE, RUNNING_LOW, RUNNING_CRITICAL, UI_HIDDEN, BACKGROUND,
+        // MODERATE, COMPLETE.
+        for (level, want) in [
+            (5, Some(Moderate)),
+            (10, Some(Critical)),
+            (15, Some(Critical)),
+            (20, Some(Hidden)),
+            (40, Some(Hidden)),
+            (60, Some(Hidden)),
+            (80, Some(Hidden)),
+            (i32::MAX, Some(Hidden)),
+            (0, None),
+            (4, None),
+            (-1, None),
+            (i32::MIN, None),
+            (16, None),
+            (19, None),
+        ] {
+            assert_eq!(memory_pressure_for_trim_level(level), want, "{level}");
+        }
+    }
+
+    #[test]
+    fn a_trim_memory_event_drops_the_pictures_the_game_is_not_showing() {
+        let mut app = app();
+        let cache = |app: &mut MobileApp| {
+            let texture = wolf_render::Texture::from_rgba(1, 1, vec![wolf_render::Color::WHITE]);
+            app.host
+                .picture_textures
+                .insert("Picture/A.png".to_owned(), texture.unwrap());
+        };
+        cache(&mut app);
+        // A level that asks for nothing leaves the cache alone.
+        app.on_trim_memory(0);
+        app.on_trim_memory(16);
+        assert_eq!(app.host.picture_textures.len(), 1);
+        app.on_trim_memory(15);
+        assert!(app.host.picture_textures.is_empty(), "critical");
+        cache(&mut app);
+        app.on_trim_memory(20);
+        assert!(app.host.picture_textures.is_empty(), "hidden");
+        cache(&mut app);
+        // Moderate drops what was never shown, too.
+        app.on_trim_memory(5);
+        assert!(app.host.picture_textures.is_empty(), "moderate");
     }
 
     #[test]

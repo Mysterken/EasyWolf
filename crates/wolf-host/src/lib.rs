@@ -52,7 +52,8 @@ pub use assets::{AssetLoader, LoadedGame, MapAssets, game_title};
 pub use clock::InstantClock;
 pub use containers::{ContainerError, ContainerProvider, ContainerRegistry, WolfArchiveFiles};
 pub use engine::{
-    EngineHost, PendingTransfer, REPLAY_TICKS_PER_STEP, TapInteraction, TransferError, WarningSink,
+    EngineHost, MemoryPressureLevel, PendingTransfer, REPLAY_TICKS_PER_STEP, TapInteraction,
+    TransferError, WarningSink,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use file_source::FileSource;

@@ -428,6 +428,14 @@ impl FontEngine {
         Ok(())
     }
 
+    /// Drops the rasterised glyphs and the bitmap-strike glyphs kept, for a front end asked to give
+    /// memory back. They are only a cache: the next glyph drawn is rasterised again, and what is
+    /// drawn does not change.
+    pub fn trim_glyph_caches(&self) {
+        self.cache.borrow_mut().clear();
+        self.strike_cache.borrow_mut().clear();
+    }
+
     /// The glyph caches and strike tables, in entries and bytes.
     #[cfg(feature = "mem-stats")]
     pub fn memory(&self) -> FontMemory {
@@ -1221,6 +1229,21 @@ mod tests {
                 assert_eq!(drawn(&shared, slot, c), drawn(&separate, slot, c), "{c:?}");
             }
         }
+    }
+
+    #[test]
+    fn trimming_the_glyph_caches_empties_them_and_changes_no_drawing() {
+        let mut fonts = FontEngine::new();
+        fonts
+            .load_font_bytes(0, &synthetic_font("Test Sans"))
+            .unwrap();
+        let before = drawn(&fonts, 0, 'm');
+        assert!(!fonts.cache.borrow().is_empty());
+        fonts.trim_glyph_caches();
+        assert!(fonts.cache.borrow().is_empty());
+        assert!(fonts.strike_cache.borrow().is_empty());
+        assert_eq!(drawn(&fonts, 0, 'm'), before);
+        assert!(!fonts.cache.borrow().is_empty(), "refilled on demand");
     }
 
     #[test]
