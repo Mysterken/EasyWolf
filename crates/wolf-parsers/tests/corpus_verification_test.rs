@@ -3,16 +3,15 @@
 //! reference games under `.targets/woditor_games` (not checked in, skipped
 //! when absent).
 //!
-//! - Each archive opens with the default keys, except one whose creator set
-//!   a password of their own, which must be refused with
-//!   [`WolfArchiveError::NeedsKey`] and never bypassed.
+//! - Every archive opens with the editor-default keys of its generation,
+//!   v2.01 included: none is refused with [`WolfArchiveError::NeedsKey`].
 //! - Every file read (every seventh in an archive over 64 MiB) decodes to the
 //!   size its record names.
 //! - The core data files inside parse: `Game.dat`, `DataBase.dat`,
 //!   `TileSetData.dat` and `CommonEvent.dat`.
 //!
 //! The archives are found by their headers, never by the title of their
-//! game; the one refused is the one that answers `NeedsKey`.
+//! game.
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -267,13 +266,11 @@ fn every_archive_of_the_corpus_opens_reads_and_parses() {
         failures.join("\n")
     );
 
-    // The whole corpus: 82 archives open and the creator-keyed one is refused.
+    // The whole corpus: every archive opens with the editor defaults.
     if found.len() == CORPUS_ARCHIVES {
-        assert_eq!(opened, CORPUS_ARCHIVES - 1, "archives opened");
-        assert_eq!(refused.len(), 1, "archives refused: {refused:?}");
-    } else {
-        assert!(refused.len() <= 1, "archives refused: {refused:?}");
+        assert_eq!(opened, CORPUS_ARCHIVES, "all archives opened");
     }
+    assert_eq!(refused.len(), 0, "no archives refused: {refused:?}");
     assert!(
         parsed.get("Game.dat").is_some_and(|&count| count > 0),
         "no Game.dat was parsed"

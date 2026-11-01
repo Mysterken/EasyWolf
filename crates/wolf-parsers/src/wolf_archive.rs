@@ -113,9 +113,16 @@ pub const KEY_DXA_V6_DEFAULT: [u8; 11] = [
     0x38, 0x50, 0x40, 0x28, 0x72, 0x4F, 0x21, 0x70, 0x3B, 0x73, 0x35,
 ];
 
+/// The v2.01 runtime's default archive password.
+pub const KEY_DXA_V201_DEFAULT: [u8; 9] = [0x0F, 0x53, 0xE1, 0x3E, 0x04, 0x37, 0x12, 0x17, 0x60];
+
 /// The passwords the runtimes themselves open v3 and v6 archives with, tried
 /// in turn.
-const DEFAULT_PASSWORDS: [&[u8]; 2] = [&KEY_DXA_V6_DEFAULT, &KEY_DXA_V2_DEFAULT];
+const DEFAULT_PASSWORDS: [&[u8]; 3] = [
+    &KEY_DXA_V6_DEFAULT,
+    &KEY_DXA_V2_DEFAULT,
+    &KEY_DXA_V201_DEFAULT,
+];
 
 /// Derives the 12-byte stream key of a `DXArchive` v3 from its password.
 ///
@@ -2288,6 +2295,34 @@ mod tests {
             derive_dxa_key(Some(&KEY_DXA_V2_DEFAULT)),
             DXA_V2_DERIVED_KEY
         );
+    }
+
+    /// The 9-byte v2.01 password repeats to fill the key before it is scrambled.
+    const DXA_V201_DERIVED_KEY: [u8; 12] = [
+        0xF0, 0x35, 0x6B, 0x1C, 0xFB, 0x9B, 0xED, 0x1D, 0x03, 0x70, 0xE3, 0x2D,
+    ];
+
+    #[test]
+    fn dxa_key_derives_the_v201_stream_key() {
+        assert_eq!(
+            derive_dxa_key(Some(&KEY_DXA_V201_DEFAULT)),
+            DXA_V201_DERIVED_KEY
+        );
+    }
+
+    #[test]
+    fn open_reads_v3_with_the_v201_default_password() {
+        let bytes = build_v3(&DXA_V201_DERIVED_KEY);
+        let archive = WolfArchive::open(&bytes).unwrap();
+        assert_eq!(archive.names().count(), 2);
+        assert_eq!(archive.read(&bytes, "name.txt").unwrap(), b"hello dxa");
+        // The synthetic fixture builder agrees with the derived key.
+        let fixture = crate::archive_fixture::stored_v3_archive_with_password(
+            &[("a/b.txt", b"v201")],
+            &KEY_DXA_V201_DEFAULT,
+        );
+        let archive = WolfArchive::open(&fixture).unwrap();
+        assert_eq!(archive.read(&fixture, "a/b.txt").unwrap(), b"v201");
     }
 
     #[test]
