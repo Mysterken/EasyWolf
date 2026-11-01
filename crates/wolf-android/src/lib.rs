@@ -262,6 +262,8 @@ mod entry {
             )
         {
             mobile.set_settings(file, folder);
+            // The storage build asks once whether the games may live in the shared folder.
+            mobile.offer_shared_folder();
         }
         let bars = app.clone();
         mobile.set_system_ui(move || crate::system_ui::apply(&bars));

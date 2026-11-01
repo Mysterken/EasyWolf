@@ -26,8 +26,9 @@ use crate::importer::{ImportJob, PatchJob, patch_name_for, plan_for};
 use crate::input::{TouchControl, TouchTracker};
 use crate::launcher_scene::{LauncherEvent, LauncherScene, PatchRow, SavesView};
 use crate::library::{GameLibrary, Session};
+use crate::location::SharedFolderState;
 use crate::picker::{Picked, PickedKind, Picker};
-use crate::preferences::SettingsStore;
+use crate::preferences::{SettingsStore, shared_folder_row};
 use crate::presenter::{Presenter, PresenterError};
 use crate::saves_jobs::{
     ExportDetails, SavesExportJob, SavesImportJob, SavesPlanJob, export_file_name, saves_pick_name,
@@ -179,6 +180,9 @@ pub struct MobileApp {
     settings: Option<SettingsStore>,
     /// The SoundFont being checked and copied, if any.
     soundfont_job: Option<SoundFontJob>,
+    /// The library's shared folder as it was last looked at: a change (the player allowed or
+    /// revoked All files access in the system's settings) makes the library scan again.
+    shared_state: SharedFolderState,
     title: TitleWatch,
     /// The fingers down on the game itself, not on a control.
     game_fingers: HashSet<u64>,
@@ -287,6 +291,7 @@ impl MobileApp {
             saves_export: None,
             settings: None,
             soundfont_job: None,
+            shared_state: SharedFolderState::Hidden,
             game_fingers: HashSet::new(),
             long_press_ticks: 0,
             exit_requested: false,
@@ -330,9 +335,11 @@ impl MobileApp {
         let games = library.scan();
         let mut app = Self::new(idle_host(), 60);
         app.mode = Mode::Launcher(Box::new(LauncherScene::new(games, 0, 0)));
+        app.shared_state = library.shared_folder();
         app.library = Some(library);
         app.sync_patches();
         app.sync_saves();
+        app.sync_location();
         app
     }
 
@@ -419,6 +426,7 @@ impl MobileApp {
         )));
         self.sync_patches();
         self.sync_saves();
+        self.sync_location();
         self.request_redraw();
     }
 
@@ -482,6 +490,8 @@ impl MobileApp {
                 }
                 LauncherEvent::Remove(index) => self.remove_game(index),
                 LauncherEvent::OpenSettings => self.open_settings(),
+                LauncherEvent::AllowSharedFolder => self.allow_shared_folder(),
+                LauncherEvent::SkipSharedFolder => self.remember_shared_folder_asked(),
                 LauncherEvent::ChooseSoundFont => {
                     if let Some(picker) = &self.picker {
                         picker.pick_soundfont();
@@ -1030,9 +1040,92 @@ impl MobileApp {
         }
     }
 
+    /// The rows of the settings screen, as the settings and the library's shared folder are now;
+    /// `None` when the app keeps no settings. The shared folder's row is there only where the
+    /// build has one.
+    fn settings_rows(&self) -> Option<Vec<crate::launcher_scene::SettingsRow>> {
+        let mut rows = self.settings.as_ref().map(SettingsStore::rows)?;
+        let shared = self.library.as_ref().map(|library| library.shared_folder());
+        rows.extend(shared.as_ref().and_then(shared_folder_row));
+        Some(rows)
+    }
+
+    /// Tells the library screen where the games are kept, in words, and which folder is the
+    /// player's own shared one: the empty hint, the Add game dialog and the question before
+    /// removing a game say so.
+    fn sync_location(&mut self) {
+        let Some(library) = &self.library else {
+            return;
+        };
+        let (home, shared) = match library.shared_folder() {
+            SharedFolderState::On(games) => (library.describe_location(), Some(games)),
+            _ => (None, None),
+        };
+        if let Mode::Launcher(scene) = &mut self.mode {
+            scene.set_home(home);
+            scene.set_shared_games_dir(shared);
+        }
+    }
+
+    /// Looks at the library's shared folder again; true when it is not as it was (All files
+    /// access was allowed or revoked meanwhile). The library then makes its folders; nothing is
+    /// moved or deleted. The caller lists the games again.
+    fn sync_shared_folder(&mut self) -> bool {
+        let Some(library) = &self.library else {
+            return false;
+        };
+        let state = library.shared_folder();
+        if state == self.shared_state {
+            return false;
+        }
+        log::info!("shared folder: {:?} -> {state:?}", self.shared_state);
+        self.shared_state = state;
+        library.prepare();
+        true
+    }
+
+    /// Opens the system's All files access page; the answer is read when the app is back.
+    fn allow_shared_folder(&mut self) {
+        match &self.picker {
+            Some(picker) => picker.open_all_files_settings(),
+            None => self.say("The system's settings cannot be opened from here."),
+        }
+        // Whatever the player does there, the question was answered.
+        self.remember_shared_folder_asked();
+    }
+
+    /// Writes down that the question about the shared folder was asked, so that it is not asked
+    /// again. A failure to write is logged: the question is then asked at the next start.
+    fn remember_shared_folder_asked(&mut self) {
+        let Some(store) = &mut self.settings else {
+            return;
+        };
+        if let Err(e) = store.set_shared_folder_asked() {
+            log::error!("{e}");
+        }
+    }
+
+    /// Asks once, in a dialog, whether the games may live in the shared folder: only where the
+    /// library has one that is off, the settings can remember the answer and the player was not
+    /// asked before. Either answer is remembered; the Settings screen keeps the row.
+    pub fn offer_shared_folder(&mut self) {
+        let (Some(library), Some(store)) = (&self.library, &self.settings) else {
+            return;
+        };
+        if store.shared_folder_asked() {
+            return;
+        }
+        let SharedFolderState::Off(games) = library.shared_folder() else {
+            return;
+        };
+        if let Mode::Launcher(scene) = &mut self.mode {
+            scene.ask_shared_folder(&games);
+        }
+    }
+
     /// Shows the settings screen with the rows of the settings as they are now.
     fn open_settings(&mut self) {
-        let rows = self.settings.as_ref().map(SettingsStore::rows);
+        let rows = self.settings_rows();
         let Mode::Launcher(scene) = &mut self.mode else {
             return;
         };
@@ -1044,7 +1137,7 @@ impl MobileApp {
 
     /// Shows the settings rows again, as a setting changed.
     fn refresh_settings(&mut self) {
-        let Some(rows) = self.settings.as_ref().map(SettingsStore::rows) else {
+        let Some(rows) = self.settings_rows() else {
             return;
         };
         if let Mode::Launcher(scene) = &mut self.mode {
@@ -1241,6 +1334,7 @@ impl MobileApp {
         }
         self.sync_patches();
         self.sync_saves();
+        self.sync_location();
     }
 
     fn request_redraw(&self) {
@@ -1403,6 +1497,11 @@ impl MobileApp {
     fn on_focus(&mut self, focused: bool) {
         if focused {
             self.reapply_system_ui();
+            // The system's All files access page may have run meanwhile.
+            if self.sync_shared_folder() {
+                self.refresh_games();
+                self.refresh_settings();
+            }
         } else {
             self.release_touches();
         }
@@ -1565,8 +1664,11 @@ impl MobileApp {
         if let Mode::Launcher(scene) = &mut self.mode {
             scene.resize(presenter.size.width, presenter.size.height);
         }
-        // The picker may have run meanwhile, and files may have come or gone: list them again.
+        // The picker or the system's settings may have run meanwhile, and files may have come or
+        // gone: list them again.
+        self.sync_shared_folder();
         self.refresh_games();
+        self.refresh_settings();
         presenter.window.request_redraw();
         presenter
             .window
@@ -4368,6 +4470,477 @@ mod tests {
                 .filter(|name| name.starts_with('.'))
                 .collect();
             assert!(left.is_empty(), "{left:?}");
+        }
+    }
+
+    // --- the shared folder: the Settings row, the one-time question, the return to the app ---
+
+    mod shared_folder {
+        use super::*;
+        use crate::location::SharedFolderState;
+        use pretty_assertions::assert_eq;
+        use std::cell::RefCell;
+        use wolf_host::sideload::GameDescriptor;
+
+        /// A library whose shared-folder state and games a test changes from outside.
+        #[derive(Clone, Default)]
+        struct Shared {
+            state: Rc<RefCell<SharedFolderState>>,
+            games: Rc<RefCell<Vec<GameDescriptor>>>,
+            scans: Rc<Cell<u32>>,
+            prepares: Rc<Cell<u32>>,
+        }
+
+        impl GameLibrary for Shared {
+            fn scan(&mut self) -> Vec<GameDescriptor> {
+                self.scans.set(self.scans.get() + 1);
+                self.games.borrow().clone()
+            }
+
+            fn start(&mut self, _: &GameDescriptor) -> Result<Session, String> {
+                Err("not in this test".to_owned())
+            }
+
+            fn prepare(&self) {
+                self.prepares.set(self.prepares.get() + 1);
+            }
+
+            fn describe_location(&self) -> Option<String> {
+                Some(match &*self.state.borrow() {
+                    SharedFolderState::On(games) => format!("Shared folder: {}", games.display()),
+                    _ => "App folder".to_owned(),
+                })
+            }
+
+            fn shared_folder(&self) -> SharedFolderState {
+                self.state.borrow().clone()
+            }
+        }
+
+        const SHARED_GAMES: &str = "/storage/emulated/0/EasyWolf/Games";
+
+        fn game_at(title: &str, path: &str) -> GameDescriptor {
+            GameDescriptor {
+                title: title.to_owned(),
+                slug: title.to_lowercase().replace(' ', "-"),
+                icon: None,
+                source_path: path.into(),
+                is_archive: false,
+            }
+        }
+
+        /// The app over `library`, with settings kept below `home` and a picker that records.
+        fn app_over(library: &Shared, home: &Dest) -> (MobileApp, Arc<FakePicker>) {
+            let picker = Arc::new(FakePicker::default());
+            let mut app = MobileApp::launcher(Box::new(library.clone()));
+            app.set_picker(picker.clone());
+            app.set_settings(
+                home.0.join("internal/settings.txt"),
+                home.0.join("Soundfonts"),
+            );
+            app.on_resize(PhysicalSize::new(W, H));
+            (app, picker)
+        }
+
+        fn opened(picker: &FakePicker) -> u32 {
+            picker
+                .settings_opened
+                .load(std::sync::atomic::Ordering::Relaxed)
+        }
+
+        fn row_labels(app: &MobileApp) -> Vec<&'static str> {
+            app.scene()
+                .unwrap()
+                .settings_rows()
+                .iter()
+                .map(|row| row.label)
+                .collect()
+        }
+
+        fn shared_row(app: &MobileApp) -> String {
+            app.scene()
+                .unwrap()
+                .settings_rows()
+                .iter()
+                .find(|row| row.label == "Shared folder")
+                .map(|row| row.value.clone())
+                .expect("a Shared folder row")
+        }
+
+        #[test]
+        fn the_row_says_off_on_and_old_android_and_only_off_opens_the_system_page() {
+            let home = Dest::new();
+            let library = Shared::default();
+            let (mut app, picker) = app_over(&library, &home);
+            let games = std::path::PathBuf::from(SHARED_GAMES);
+
+            for (state, value, taps) in [
+                (
+                    SharedFolderState::Off(games.clone()),
+                    "Off, tap to allow",
+                    1,
+                ),
+                (
+                    SharedFolderState::On(games.clone()),
+                    &format!("On: {SHARED_GAMES}"),
+                    0,
+                ),
+                (
+                    SharedFolderState::NeedsAndroid11,
+                    "Needs Android 11 or newer",
+                    0,
+                ),
+                (
+                    SharedFolderState::Unavailable,
+                    "Not available on this device",
+                    0,
+                ),
+            ] {
+                *library.state.borrow_mut() = state;
+                // Back on the library: the rows are built when the screen opens.
+                app.show_library();
+                open_settings(&mut app);
+                assert_eq!(row_labels(&app), ["Soundfont", "Shared folder"]);
+                assert_eq!(shared_row(&app), value);
+                let before = opened(&picker);
+                tap_row(&mut app, 1);
+                assert_eq!(opened(&picker) - before, taps, "{value}");
+                assert!(
+                    !app.scene().unwrap().has_dialog(),
+                    "{value}: the tap acts at once, with no dialog"
+                );
+            }
+        }
+
+        #[test]
+        fn a_build_without_a_shared_folder_has_no_such_row() {
+            let home = Dest::new();
+            let library = Shared::default();
+            let (mut app, picker) = app_over(&library, &home);
+            open_settings(&mut app);
+            assert_eq!(row_labels(&app), ["Soundfont"]);
+            // And it asks nothing.
+            app.offer_shared_folder();
+            assert!(!app.scene().unwrap().has_dialog());
+            assert_eq!(opened(&picker), 0);
+        }
+
+        #[test]
+        fn the_question_is_shown_once_and_allow_opens_the_page() {
+            let home = Dest::new();
+            let library = Shared::default();
+            *library.state.borrow_mut() = SharedFolderState::Off(SHARED_GAMES.into());
+            let (mut app, picker) = app_over(&library, &home);
+            app.offer_shared_folder();
+            assert!(app.scene().unwrap().has_dialog());
+            let text = app.scene().unwrap().dialog_text_for_test();
+            assert!(
+                text.contains("EASYWolf Storage can keep your games in"),
+                "{text}"
+            );
+            assert_eq!(opened(&picker), 0, "nothing opens before the answer");
+
+            tap_label(&mut app, "Allow");
+            assert_eq!(opened(&picker), 1);
+            assert!(!app.scene().unwrap().has_dialog());
+            let saved = std::fs::read_to_string(home.0.join("internal/settings.txt")).unwrap();
+            assert!(saved.contains("shared_folder_asked=1"), "{saved}");
+
+            // A new run of the app does not ask again, and Settings keeps the row.
+            let (mut again, picker) = app_over(&library, &home);
+            again.offer_shared_folder();
+            assert!(!again.scene().unwrap().has_dialog());
+            open_settings(&mut again);
+            assert_eq!(shared_row(&again), "Off, tap to allow");
+            assert_eq!(opened(&picker), 0);
+        }
+
+        #[test]
+        fn not_now_and_back_are_remembered_too_and_open_nothing() {
+            for use_back in [false, true] {
+                let home = Dest::new();
+                let library = Shared::default();
+                *library.state.borrow_mut() = SharedFolderState::Off(SHARED_GAMES.into());
+                let (mut app, picker) = app_over(&library, &home);
+                app.offer_shared_folder();
+                if use_back {
+                    app.on_key(&back(), None, ElementState::Pressed, false);
+                } else {
+                    tap_label(&mut app, "Not now");
+                }
+                run_ticks(&mut app, 2);
+                assert!(!app.scene().unwrap().has_dialog());
+                assert!(!app.exit_requested(), "Back closed the question only");
+                assert_eq!(opened(&picker), 0);
+
+                let (mut again, _) = app_over(&library, &home);
+                again.offer_shared_folder();
+                assert!(!again.scene().unwrap().has_dialog(), "back: {use_back}");
+                open_settings(&mut again);
+                assert_eq!(shared_row(&again), "Off, tap to allow");
+            }
+        }
+
+        #[test]
+        fn nothing_is_asked_where_access_is_on_or_the_device_cannot_have_it() {
+            for state in [
+                SharedFolderState::On(SHARED_GAMES.into()),
+                SharedFolderState::NeedsAndroid11,
+                SharedFolderState::Unavailable,
+                SharedFolderState::Hidden,
+            ] {
+                let home = Dest::new();
+                let library = Shared::default();
+                *library.state.borrow_mut() = state.clone();
+                let (mut app, _) = app_over(&library, &home);
+                app.offer_shared_folder();
+                assert!(!app.scene().unwrap().has_dialog(), "{state:?}");
+            }
+        }
+
+        #[test]
+        fn coming_back_with_access_newly_granted_rescans_and_prepares_once() {
+            let home = Dest::new();
+            let library = Shared::default();
+            *library.state.borrow_mut() = SharedFolderState::Off(SHARED_GAMES.into());
+            let (mut app, _) = app_over(&library, &home);
+            assert!(app.scene().unwrap().games().is_empty());
+            let scans = library.scans.get();
+
+            // The player allowed access in the system's page; a game lies in the shared folder.
+            library.games.borrow_mut().push(game_at(
+                "Hand Copied",
+                &format!("{SHARED_GAMES}/Hand Copied"),
+            ));
+            *library.state.borrow_mut() = SharedFolderState::On(SHARED_GAMES.into());
+            app.on_focus(true);
+            assert_eq!(library.scans.get(), scans + 1);
+            assert_eq!(
+                library.prepares.get(),
+                1,
+                "the folders are made when it is granted"
+            );
+            assert_eq!(app.scene().unwrap().games().len(), 1);
+
+            // Nothing changed: no new scan on the next focus gain.
+            app.on_focus(true);
+            assert_eq!(library.scans.get(), scans + 1);
+
+            // Revoked: the shared game is hidden again.
+            library.games.borrow_mut().clear();
+            *library.state.borrow_mut() = SharedFolderState::Off(SHARED_GAMES.into());
+            app.on_focus(true);
+            assert_eq!(library.scans.get(), scans + 2);
+            assert!(app.scene().unwrap().games().is_empty());
+        }
+
+        #[test]
+        fn the_settings_row_follows_the_permission_when_the_app_comes_back() {
+            let home = Dest::new();
+            let library = Shared::default();
+            *library.state.borrow_mut() = SharedFolderState::Off(SHARED_GAMES.into());
+            let (mut app, _) = app_over(&library, &home);
+            open_settings(&mut app);
+            assert_eq!(shared_row(&app), "Off, tap to allow");
+            *library.state.borrow_mut() = SharedFolderState::On(SHARED_GAMES.into());
+            app.on_focus(true);
+            assert_eq!(shared_row(&app), format!("On: {SHARED_GAMES}"));
+            assert!(app.scene().unwrap().is_settings_open(), "the screen stays");
+        }
+
+        #[test]
+        fn the_steps_a_resume_takes_read_the_permission_and_list_the_games_again() {
+            let home = Dest::new();
+            let library = Shared::default();
+            *library.state.borrow_mut() = SharedFolderState::Off(SHARED_GAMES.into());
+            let (mut app, _) = app_over(&library, &home);
+            library.games.borrow_mut().push(game_at(
+                "Hand Copied",
+                &format!("{SHARED_GAMES}/Hand Copied"),
+            ));
+            *library.state.borrow_mut() = SharedFolderState::On(SHARED_GAMES.into());
+            // `resume` needs a window; the steps it takes are run here.
+            assert!(app.sync_shared_folder());
+            app.refresh_games();
+            assert_eq!(app.scene().unwrap().games().len(), 1);
+            assert_eq!(library.prepares.get(), 1);
+        }
+
+        #[test]
+        fn the_hint_the_add_dialog_and_the_removal_name_the_shared_folder_only_while_it_is_on() {
+            let home = Dest::new();
+            let library = Shared::default();
+            library.games.borrow_mut().push(game_at(
+                "Shared Game",
+                &format!("{SHARED_GAMES}/Shared Game"),
+            ));
+            library.games.borrow_mut().push(game_at(
+                "Own Game",
+                "/storage/emulated/0/Android/data/x/files/Games/Own Game",
+            ));
+            *library.state.borrow_mut() = SharedFolderState::On(SHARED_GAMES.into());
+            let (mut app, _) = app_over(&library, &home);
+            app.show_library();
+            let titles: Vec<String> = app
+                .scene()
+                .unwrap()
+                .games()
+                .iter()
+                .map(|g| g.title.clone())
+                .collect();
+            assert_eq!(
+                titles,
+                ["Shared Game", "Own Game"],
+                "the fake lists in its order"
+            );
+
+            tap_add(&mut app);
+            let text = app.scene().unwrap().dialog_text_for_test();
+            assert!(
+                text.contains(&format!("Shared folder: {SHARED_GAMES}")),
+                "{text}"
+            );
+            tap_label(&mut app, "Cancel");
+
+            let (x, y) = card_center(&app, 0);
+            app.on_touch(1, TouchPhase::Started, x, y);
+            run_ticks(&mut app, 31);
+            app.on_touch(1, TouchPhase::Ended, x, y);
+            let text = app.scene().unwrap().dialog_text_for_test();
+            assert!(text.contains("from shared storage"), "{text}");
+            assert!(
+                text.replace(' ', "")
+                    .contains(&format!("{SHARED_GAMES}/SharedGame")),
+                "{text}"
+            );
+            tap_label(&mut app, "Cancel");
+
+            let (x, y) = card_center(&app, 1);
+            app.on_touch(1, TouchPhase::Started, x, y);
+            run_ticks(&mut app, 31);
+            app.on_touch(1, TouchPhase::Ended, x, y);
+            let text = app.scene().unwrap().dialog_text_for_test();
+            assert!(
+                text.contains("deletes the game's files from the app"),
+                "{text}"
+            );
+            tap_label(&mut app, "Cancel");
+
+            // Access off: the old words for every game, and no mention of the shared folder.
+            *library.state.borrow_mut() = SharedFolderState::Off(SHARED_GAMES.into());
+            app.on_focus(true);
+            tap_add(&mut app);
+            assert!(
+                !app.scene()
+                    .unwrap()
+                    .dialog_text_for_test()
+                    .contains("Shared folder")
+            );
+        }
+
+        /// A real library of the default build: the app folders, no shared folder anywhere.
+        #[test]
+        fn the_default_builds_library_has_no_shared_folder_row_and_asks_nothing() {
+            let root = Dest::new();
+            let library = crate::library::DiskLibrary {
+                location: Box::new(crate::location::AppFolders::new(Some(root.0.clone()))),
+                key_file: None,
+                legacy: None,
+                saves_root: Some(root.0.join("internal")),
+                with_audio: false,
+                registry: Rc::default(),
+                soundfonts: crate::midi::SoundFontPlan::default(),
+                patches: None,
+            };
+            let mut app = MobileApp::launcher(Box::new(library));
+            app.set_settings(
+                root.0.join("internal/settings.txt"),
+                root.0.join("Soundfonts"),
+            );
+            app.on_resize(PhysicalSize::new(W, H));
+            app.offer_shared_folder();
+            assert!(!app.scene().unwrap().has_dialog());
+            open_settings(&mut app);
+            assert_eq!(row_labels(&app), ["Soundfont"]);
+            assert_eq!(
+                app.scene().unwrap().settings_rows()[0].value,
+                "Built-in (microGM)"
+            );
+        }
+
+        /// The storage build's real location over temp folders, with the access flipped by the
+        /// test as the system's page would.
+        #[cfg(feature = "all-files")]
+        #[test]
+        fn a_game_copied_into_the_shared_folder_appears_when_the_app_comes_back_with_access() {
+            use crate::location::test_support::FakeAccess;
+            use crate::location::{AppFolders, SharedFolder};
+
+            let root = Dest::new();
+            let access = Rc::new(Cell::new(false));
+            let library = crate::library::DiskLibrary {
+                location: Box::new(SharedFolder::new(
+                    AppFolders::new(Some(root.0.join("app"))),
+                    Some(root.0.join("sd/EasyWolf")),
+                    Box::new(FakeAccess {
+                        sdk: 34,
+                        granted: access.clone(),
+                    }),
+                )),
+                key_file: None,
+                legacy: None,
+                saves_root: Some(root.0.join("internal")),
+                with_audio: false,
+                registry: Rc::default(),
+                soundfonts: crate::midi::SoundFontPlan::default(),
+                patches: None,
+            };
+            // A file manager put a game there while the access was off.
+            let game_dir = root.0.join("sd/EasyWolf/Games/Hand Copied/Data/BasicData");
+            std::fs::create_dir_all(&game_dir).unwrap();
+            std::fs::write(game_dir.join("Game.dat"), game_dat()).unwrap();
+
+            let mut app = MobileApp::launcher(Box::new(library));
+            app.set_settings(
+                root.0.join("internal/settings.txt"),
+                root.0.join("Soundfonts"),
+            );
+            app.on_resize(PhysicalSize::new(W, H));
+            assert!(app.scene().unwrap().games().is_empty());
+            app.offer_shared_folder();
+            assert!(
+                app.scene().unwrap().has_dialog(),
+                "access is off: asked once"
+            );
+            tap_label(&mut app, "Not now");
+
+            access.set(true);
+            app.on_focus(true);
+            let games = app.scene().unwrap().games();
+            assert_eq!(games.len(), 1);
+            assert!(
+                games[0]
+                    .source_path
+                    .ends_with("sd/EasyWolf/Games/Hand Copied")
+            );
+            assert!(
+                root.0.join("sd/EasyWolf/.nomedia").is_file(),
+                "the marker was made"
+            );
+            open_settings(&mut app);
+            assert_eq!(
+                shared_row(&app),
+                format!("On: {}", root.0.join("sd/EasyWolf/Games").display())
+            );
+
+            access.set(false);
+            app.show_library();
+            app.on_focus(true);
+            assert!(app.scene().unwrap().games().is_empty());
+            assert!(
+                game_dir.join("Game.dat").is_file(),
+                "revoking deleted nothing"
+            );
         }
     }
 }
