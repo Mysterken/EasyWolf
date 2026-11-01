@@ -2,8 +2,9 @@
 //!
 //! Each command: `param_count: u8`, opcode `u32`, `param_count - 1` int args,
 //! branch depth `u8`, `u8` string count + strings, route flag `u8` (`1` = a
-//! [`MovementRoute`] follows), then a `0x00` footer. Maps before version
-//! `0x67` omit the footer, ending the command at the route flag (or the route).
+//! [`MovementRoute`] follows), then (editor v3.50+) a trailing metadata block:
+//! `extra_len: u8` and `extra_len` bytes, almost always empty. Older formats
+//! omit the block, ending the command at the route flag (or the route).
 //!
 //! A movement route: 5 unknown bytes, flags `u8`, then a route command list:
 //! `count: u32` and, per command, ID `u8`, `arg_count: u8`, `arg_count` `i32`
@@ -23,7 +24,6 @@ pub const ROUTE_COMMAND_TERMINATOR: [u8; 2] = [0x01, 0x00];
 /// Upper bound on a route command list, rejecting corrupt files before allocating.
 const MAX_ROUTE_COMMANDS: usize = 10_000;
 
-pub(crate) const COMMAND_FOOTER_BYTE: u8 = 0x00;
 pub(crate) const ROUTE_ABSENT: u8 = 0;
 pub(crate) const ROUTE_PRESENT: u8 = 1;
 
@@ -69,7 +69,8 @@ impl EventCommand {
     }
 }
 
-/// Whether each command ends with a `0x00` footer byte.
+/// Whether each command ends with a length-prefixed trailing metadata block
+/// (`extra_len: u8` followed by `extra_len` bytes; editor v3.50+ formats).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CommandFooter {
     Present,
@@ -88,8 +89,8 @@ pub(crate) fn read_command(
     let param_count = u8::read_le(p)?;
     if param_count == 0 {
         // Not seen in editor output, where a blank line is a 1-parameter opcode 0;
-        // accepted as a bare `[0x00, 0x00]` blank line.
-        expect_byte(file, u8::read_le(p)?, COMMAND_FOOTER_BYTE)?;
+        // accepted as a bare blank line.
+        skip_command_extra(p, footer)?;
         return Ok(EventCommand::blank());
     }
 
@@ -109,9 +110,7 @@ pub(crate) fn read_command(
             });
         }
     };
-    if footer == CommandFooter::Present {
-        expect_byte(file, u8::read_le(p)?, COMMAND_FOOTER_BYTE)?;
-    }
+    skip_command_extra(p, footer)?;
 
     Ok(EventCommand {
         command_type,
@@ -120,6 +119,17 @@ pub(crate) fn read_command(
         str_args,
         route,
     })
+}
+
+/// Consumes the trailing metadata block of a command when the format has one.
+/// Almost always empty (`extra_len == 0`); the content is not interpreted.
+fn skip_command_extra(p: &mut Payload<'_>, footer: CommandFooter) -> ParserResult<()> {
+    if footer == CommandFooter::Present {
+        let extra_len = usize::from(u8::read_le(p)?);
+        let mut extra = [0u8; u8::MAX as usize];
+        p.read_exact(&mut extra[..extra_len])?;
+    }
+    Ok(())
 }
 
 fn read_route(p: &mut Payload<'_>, file: &'static str) -> ParserResult<MovementRoute> {
@@ -187,4 +197,80 @@ pub(crate) fn read_strs(
 /// Reads `count` `i32`s; `count` must already be bounded by the caller.
 pub(crate) fn read_i32s(p: &mut Payload<'_>, count: usize) -> ParserResult<Vec<i32>> {
     (0..count).map(|_| Ok(i32::read_le(p)?)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Opcode 101 with one int arg, no strings, no route; `tail` is whatever follows.
+    fn command_bytes(tail: &[u8]) -> Vec<u8> {
+        let mut b = vec![2];
+        b.extend(101u32.to_le_bytes());
+        b.extend(42i32.to_le_bytes());
+        b.extend([0, 0, ROUTE_ABSENT]);
+        b.extend(tail);
+        b
+    }
+
+    fn end_of(bytes: &[u8]) -> u64 {
+        u64::try_from(bytes.len()).unwrap()
+    }
+
+    fn read(bytes: &[u8], footer: CommandFooter) -> (ParserResult<EventCommand>, u64) {
+        let mut p = Cursor::new(bytes);
+        let result = read_command(&mut p, "test", WolfEncoding::ShiftJis, footer);
+        (result, p.position())
+    }
+
+    #[test]
+    fn empty_trailing_metadata_is_consumed() {
+        let bytes = command_bytes(&[0]);
+        let (cmd, pos) = read(&bytes, CommandFooter::Present);
+        assert_eq!(cmd.unwrap().int_args, vec![42]);
+        assert_eq!(pos, end_of(&bytes));
+    }
+
+    #[test]
+    fn non_empty_trailing_metadata_is_skipped() {
+        let bytes = command_bytes(&[3, 0xAA, 0xBB, 0xCC]);
+        let (cmd, pos) = read(&bytes, CommandFooter::Present);
+        assert_eq!(cmd.unwrap().command_type, 101);
+        assert_eq!(pos, end_of(&bytes));
+    }
+
+    #[test]
+    fn maximum_length_trailing_metadata_is_skipped() {
+        let mut tail = vec![u8::MAX];
+        tail.extend([0x55; u8::MAX as usize]);
+        let bytes = command_bytes(&tail);
+        let (cmd, pos) = read(&bytes, CommandFooter::Present);
+        assert!(cmd.is_ok());
+        assert_eq!(pos, end_of(&bytes));
+    }
+
+    #[test]
+    fn truncated_trailing_metadata_is_an_error() {
+        let bytes = command_bytes(&[3, 0xAA]);
+        assert!(read(&bytes, CommandFooter::Present).0.is_err());
+    }
+
+    #[test]
+    fn absent_footer_reads_no_trailing_bytes() {
+        let bytes = command_bytes(&[7, 7]);
+        let (cmd, pos) = read(&bytes, CommandFooter::Absent);
+        assert!(cmd.is_ok());
+        assert_eq!(pos, end_of(&bytes) - 2);
+    }
+
+    #[test]
+    fn blank_command_skips_its_trailing_metadata_only_with_a_footer() {
+        let (cmd, pos) = read(&[0, 2, 9, 9], CommandFooter::Present);
+        assert!(cmd.unwrap().is_blank());
+        assert_eq!(pos, 4);
+
+        let (cmd, pos) = read(&[0, 2, 9, 9], CommandFooter::Absent);
+        assert!(cmd.unwrap().is_blank());
+        assert_eq!(pos, 1);
+    }
 }
