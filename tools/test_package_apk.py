@@ -913,7 +913,10 @@ class JavaDexTest(unittest.TestCase):
             self.assertEqual(dex.name, "classes.dex")
             self.assertEqual(dex.read_bytes()[:4], b"dex\n")
             classes = sorted(p.name for p in pathlib.Path(tmp).rglob("*.class"))
-            self.assertEqual(classes, ["EasyWolfActivity.class", "PickLauncher.class"])
+            self.assertEqual(
+                classes,
+                ["EasyWolfActivity.class", "PickLauncher.class", "SettingsLauncher.class"],
+            )
 
 
 if __name__ == "__main__":
