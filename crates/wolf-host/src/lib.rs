@@ -21,6 +21,7 @@ pub mod import;
 #[cfg(feature = "mem-stats")]
 pub mod mem_stats;
 pub mod opt_out;
+pub mod pacing;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod patches;
 pub mod pointer;
