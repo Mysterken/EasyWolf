@@ -16,6 +16,9 @@ use crate::wgpu_presenter;
 pub enum Geometry {
     /// wgpu: the largest image of the frame's aspect ratio that fits.
     Fractional,
+    /// wgpu with `--integer-scale on`: the largest whole multiple of the frame
+    /// that fits, or the fitted image when the window is smaller than the frame.
+    Whole,
     /// softbuffer: the largest whole-number scale, cropped when the window
     /// is smaller than the frame.
     Integer,
@@ -26,6 +29,7 @@ pub enum Geometry {
 pub fn view_rect(geometry: Geometry, window: (u32, u32), frame: (u32, u32)) -> ViewRect {
     match geometry {
         Geometry::Fractional => wgpu_presenter::view_rect(window, frame),
+        Geometry::Whole => wgpu_presenter::view_rect_with(window, frame, true),
         Geometry::Integer => scaler::view_rect(frame, window),
     }
 }
@@ -71,5 +75,10 @@ mod tests {
         let at = |view: ViewRect| view.logical((180.0, 110.0), (320, 240));
         assert_eq!(at(integer), Some((0, 0)));
         assert_ne!(at(fractional), Some((0, 0)));
+        // wgpu with whole-number scaling keeps the 1x of the 640 x 480 frame too,
+        // on the same pixels as softbuffer.
+        let whole = view_rect(Geometry::Whole, window, frame);
+        assert_eq!((whole.left, whole.top), (180.0, 110.0));
+        assert_eq!((whole.width, whole.height), (640.0, 480.0));
     }
 }
