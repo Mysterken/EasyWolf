@@ -28,20 +28,40 @@ What it takes from the game:
 The cross-build is tools/build_windows.py's (rust-lld and the MSVC libraries of the Windows
 drive, llvm-rc for the icon); see there for what it needs.
 
+--platform linux makes a standalone folder instead, and --platform macos an application bundle.
+Both are built natively (`cargo build --release -p wolf-desktop` on the machine that runs this,
+so run it on Linux or on a Mac; nothing is cross-compiled):
+
+    dist/desktop/<Game title>/                 linux
+        Game                the engine
+        Game.ini, Data/     as above (or the .wolf archives)
+        icon.png            the game's own icon, else the generic EASYWolf one
+        <title-slug>.desktop   the FreeDesktop launcher entry (Exec=./Game)
+        Readme.txt ..       the documents
+
+    dist/desktop/<Game title>.app/Contents/    macos
+        Info.plist          bundle identifier, executable name, version
+        MacOS/Game          the engine
+        Resources/          Data/ (or the archives), Game.ini, icon.png, the documents
+
 Usage:
-    python3 tools/package_desktop.py --game PATH [--out-dir dist/desktop] [--target-dir DIR]
+    python3 tools/package_desktop.py --game PATH [--platform windows|linux|macos]
+                                     [--out-dir dist/desktop] [--target-dir DIR]
 """
 
 import argparse
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from xml.sax.saxutils import escape
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import build_windows  # noqa: E402
+import icon_image  # noqa: E402
 import package_apk  # noqa: E402
 import pe_icon  # noqa: E402
 
@@ -130,10 +150,10 @@ def check_clean(release):
         raise ValueError("the release folder holds files that do not belong there: " + ", ".join(bad))
 
 
-def assemble_release(game_dir, data_dir, release, exe):
-    """Builds the release folder `release` from the game in `game_dir` (its Data folder is
-    `data_dir`, or None for a game with archives only) and the engine executable `exe`.
-    An earlier folder of the same name is replaced. Returns `release`."""
+def prepare_release_dir(release, game_dir):
+    """Empties the way for the release folder `release`: an earlier folder (or file) of that
+    name is removed and an empty folder is made. The game's own folder, or one above it, is
+    refused. Returns the resolved game folder."""
     release = Path(release)
     game_dir = Path(game_dir).resolve()
     if release.resolve() == game_dir or release.resolve() in game_dir.parents:
@@ -143,27 +163,158 @@ def assemble_release(game_dir, data_dir, release, exe):
     elif release.exists():
         shutil.rmtree(release)
     release.mkdir(parents=True)
+    return game_dir
 
-    shutil.copy2(exe, release / "Game.exe")
 
+def copy_game_files(game_dir, data_dir, destination):
+    """Copies what is the game's into `destination`: Game.ini (else the default one), the Data
+    folder without junk, the .wolf archives and the documents beside the game."""
     ini = child(game_dir, "Game.ini")
     if ini is not None and ini.is_file():
-        shutil.copy2(ini, release / "Game.ini")
+        shutil.copy2(ini, destination / "Game.ini")
     else:
-        (release / "Game.ini").write_bytes(DEFAULT_GAME_INI.replace("\n", "\r\n").encode("ascii"))
+        (destination / "Game.ini").write_bytes(DEFAULT_GAME_INI.replace("\n", "\r\n").encode("ascii"))
 
     if data_dir is not None:
-        shutil.copytree(data_dir, release / "Data", ignore=ignore_junk)
+        shutil.copytree(data_dir, destination / "Data", ignore=ignore_junk)
     for archive in sorted(game_dir.iterdir()):
         if archive.is_file() and archive.suffix.lower() == ".wolf":
-            shutil.copy2(archive, release / archive.name)
+            shutil.copy2(archive, destination / archive.name)
 
     for doc in sorted(game_dir.iterdir()):
         if is_doc(doc):
-            shutil.copy2(doc, release / doc.name)
+            shutil.copy2(doc, destination / doc.name)
 
+
+def copy_executable(exe, destination):
+    """Copies the engine executable to `destination` and makes it runnable."""
+    shutil.copy2(exe, destination)
+    destination.chmod(destination.stat().st_mode | 0o111)
+
+
+def assemble_release(game_dir, data_dir, release, exe):
+    """Builds the release folder `release` from the game in `game_dir` (its Data folder is
+    `data_dir`, or None for a game with archives only) and the engine executable `exe`.
+    An earlier folder of the same name is replaced. Returns `release`."""
+    release = Path(release)
+    game_dir = prepare_release_dir(release, game_dir)
+    shutil.copy2(exe, release / "Game.exe")
+    copy_game_files(game_dir, data_dir, release)
     check_clean(release)
     return release
+
+
+def slug_of(title):
+    """`title` as a lower case ASCII slug (words joined by hyphens), "game" when none is left.
+    It names the launcher entry and ends the bundle identifier."""
+    return re.sub(r"[^a-z0-9]+", "-", (title or "").lower()).strip("-") or "game"
+
+
+def desktop_entry(title):
+    """The FreeDesktop launcher entry of the Linux release, run from the release folder."""
+    name = re.sub(r"[\x00-\x1f\x7f]+", " ", title)
+    return (
+        "[Desktop Entry]\nType=Application\n"
+        f"Name={name}\nExec=./Game\nIcon=icon\nTerminal=false\nCategories=Game;\n"
+    )
+
+
+def info_plist(title):
+    """The Info.plist of the macOS bundle for the game called `title`."""
+    name = escape(title)
+    entries = [
+        ("CFBundleExecutable", "Game"),
+        ("CFBundleIdentifier", f"com.easywolf.game.{slug_of(title)}"),
+        ("CFBundleName", name),
+        ("CFBundleDisplayName", name),
+        ("CFBundlePackageType", "APPL"),
+        ("CFBundleVersion", "1.0.0"),
+        ("CFBundleShortVersionString", "1.0.0"),
+        ("CFBundleIconFile", "icon"),
+    ]
+    body = "".join(f"    <key>{key}</key>\n    <string>{value}</string>\n" for key, value in entries)
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
+        '"http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
+        f'<plist version="1.0">\n<dict>\n{body}</dict>\n</plist>\n'
+    )
+
+
+def assemble_linux(game_dir, data_dir, release, exe, title, icon):
+    """Builds the standalone Linux folder `release`: the engine as Game, Game.ini, Data (or the
+    archives), `icon` (PNG bytes) as icon.png, the launcher entry and the documents. An earlier
+    folder of the same name is replaced. Returns `release`."""
+    release = Path(release)
+    game_dir = prepare_release_dir(release, game_dir)
+    copy_executable(exe, release / "Game")
+    copy_game_files(game_dir, data_dir, release)
+    (release / "icon.png").write_bytes(icon)
+    launcher = release / f"{slug_of(title)}.desktop"
+    launcher.write_text(desktop_entry(title), encoding="utf-8")
+    launcher.chmod(0o755)  # desktops launch only the entries they are told to trust
+    check_clean(release)
+    return release
+
+
+def assemble_macos(game_dir, data_dir, app, exe, title, icon):
+    """Builds the macOS bundle `app` (<title>.app): Contents/Info.plist, Contents/MacOS/Game and
+    Contents/Resources with Game.ini, Data (or the archives), icon.png and the documents. An
+    earlier bundle of the same name is replaced. Returns `app`."""
+    app = Path(app)
+    game_dir = prepare_release_dir(app, game_dir)
+    contents = app / "Contents"
+    (contents / "MacOS").mkdir(parents=True)
+    resources = contents / "Resources"
+    resources.mkdir()
+    copy_executable(exe, contents / "MacOS" / "Game")
+    copy_game_files(game_dir, data_dir, resources)
+    (resources / "icon.png").write_bytes(icon)
+    (contents / "Info.plist").write_text(info_plist(title), encoding="utf-8")
+    check_clean(resources)
+    check_clean(contents / "MacOS")
+    return app
+
+
+def icon_png(exe_path):
+    """(PNG bytes, what `exe_path` carries as its icon) for a Linux or macOS release: the game's
+    own icon, at the largest size it holds, else the generic EASYWolf icon. `exe_path` is the
+    game's Game.exe or None."""
+    found = pe_icon.load_icon(exe_path)
+    if found.kind == pe_icon.CUSTOM:
+        return icon_image.encode_png(found.image), found
+    import make_android_icon
+
+    size = make_android_icon.ICO_SIZES[-1]
+    generic = make_android_icon.on_background(make_android_icon.render(make_android_icon.ART, size))
+    return icon_image.encode_png(generic), found
+
+
+def build_native(target_dir, icon=None):
+    """Builds wolf-desktop for the machine that runs this (release, no cross-compiling) and
+    returns the path of the executable. Raises `BuildError` when cargo fails. The icon of a
+    Linux or macOS release is a file beside the executable, so `icon` is not used."""
+    command = ["cargo", "build", "--release", "-p", "wolf-desktop", "--target-dir", str(target_dir)]
+    print("+ " + " ".join(command), flush=True)
+    try:
+        failed = subprocess.run(command, cwd=ROOT).returncode != 0
+    except OSError as error:
+        raise build_windows.BuildError(f"cargo could not run ({error.strerror})") from error
+    if failed:
+        raise build_windows.BuildError("the build failed")
+    return Path(target_dir) / "release" / "wolf-desktop"
+
+
+PLATFORMS = ("windows", "linux", "macos")
+
+
+def default_build(platform):
+    """The build function of `platform`: the Windows cross-build, else the native build."""
+    if platform == "windows":
+        return build_windows.cross_build
+    if platform in PLATFORMS:
+        return build_native
+    raise ValueError(f"unknown platform {platform!r} (one of {', '.join(PLATFORMS)})")
 
 
 def read_title(game_dir, data_dir):
@@ -171,24 +322,36 @@ def read_title(game_dir, data_dir):
     return package_apk.read_game_title(data_dir if data_dir is not None else game_dir)
 
 
-def package(game, out_dir, target_dir, build=build_windows.cross_build, title_of=read_title):
-    """Packages the game at `game`; returns the release folder."""
+def package(game, out_dir, target_dir, build=None, title_of=read_title, platform="windows"):
+    """Packages the game at `game` for `platform`; returns the release folder (the .app
+    bundle for macos). `build(target_dir, icon=<.ico>)` makes the Windows executable,
+    `build(target_dir)` the others'; by default `default_build(platform)`."""
+    default = default_build(platform)  # refuses an unknown platform
+    build = build or default
     game_dir, data_dir = resolve_game(game)
     title = package_apk.normalize_title(title_of(game_dir, data_dir) or "")
     name = safe_folder_name(title, safe_folder_name(game_dir.name, "Game"))
     print(f"Game:        {game_dir}")
     print(f"Title:       {name} ({'Game.dat' if title else 'folder name'})")
+    print(f"Platform:    {platform}")
+    game_exe = package_apk.find_game_exe(game_dir)
 
-    with tempfile.TemporaryDirectory(prefix="easywolf-icon-") as work:
-        ico = Path(work) / "game.ico"
-        found = pe_icon.save_ico(package_apk.find_game_exe(game_dir), ico)
-        if found.kind == pe_icon.CUSTOM:
-            print(f"Icon:        {found.detail}")
+    if platform == "windows":
+        with tempfile.TemporaryDirectory(prefix="easywolf-icon-") as work:
+            ico = Path(work) / "game.ico"
+            found = pe_icon.save_ico(game_exe, ico)
+            print_icon(found)
+            exe = build(target_dir, icon=ico)
+        release = assemble_release(game_dir, data_dir, Path(out_dir) / name, exe)
+    else:
+        png, found = icon_png(game_exe)
+        print_icon(found)
+        exe = build(target_dir)
+        if platform == "linux":
+            release = assemble_linux(game_dir, data_dir, Path(out_dir) / name, exe, name, png)
         else:
-            print(f"Icon:        generic EASYWolf icon ({found.detail})")
-        exe = build(target_dir, icon=ico)
+            release = assemble_macos(game_dir, data_dir, Path(out_dir) / f"{name}.app", exe, name, png)
 
-    release = assemble_release(game_dir, data_dir, Path(out_dir) / name, exe)
     print(f"\nRelease: {release}")
     for entry in sorted(release.iterdir()):
         size = "" if entry.is_dir() else f"  ({entry.stat().st_size} bytes)"
@@ -196,18 +359,30 @@ def package(game, out_dir, target_dir, build=build_windows.cross_build, title_of
     return release
 
 
+def print_icon(found):
+    if found.kind == pe_icon.CUSTOM:
+        print(f"Icon:        {found.detail}")
+    else:
+        print(f"Icon:        generic EASYWolf icon ({found.detail})")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--game", required=True, type=Path, help="the game's folder (or its Data folder)")
     parser.add_argument("--out-dir", type=Path, default=Path("dist") / "desktop")
-    parser.add_argument("--target-dir", type=Path, default=ROOT / "target" / "windows")
+    parser.add_argument("--platform", choices=PLATFORMS, default="windows",
+                        help="windows: Game.exe folder (cross-built); linux: standalone folder; "
+                             "macos: .app bundle (linux and macos are built natively)")
+    parser.add_argument("--target-dir", type=Path,
+                        help="cargo target folder (default: target/windows for windows, target)")
     args = parser.parse_args(argv)
     out_dir = args.out_dir if args.out_dir.is_absolute() else ROOT / args.out_dir
     if not str(args.game):
         print("error: no game given (the recipe takes GAME, or EASYWOLF_DATA_DIR)", file=sys.stderr)
         return 1
+    target_dir = args.target_dir or (ROOT / "target" / "windows" if args.platform == "windows" else ROOT / "target")
     try:
-        package(args.game, out_dir, args.target_dir)
+        package(args.game, out_dir, target_dir, platform=args.platform)
     except (ValueError, build_windows.BuildError, OSError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
