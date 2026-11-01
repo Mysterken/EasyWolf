@@ -66,7 +66,7 @@ test-fast:
 [group('check')]
 [doc('Run the Python tool tests')]
 test-tools:
-    python3 -m unittest tools/test_generate_parity_manifest.py tools/test_range_server.py tools/test_zip_game.py tools/test_pe_icon.py tools/test_android_icon.py tools/test_package_apk.py
+    python3 -m unittest tools/test_generate_parity_manifest.py tools/test_range_server.py tools/test_zip_game.py tools/test_pe_icon.py tools/test_android_icon.py tools/test_package_apk.py tools/test_build_windows.py
 
 # The v3 and v2.24 synthetic fixtures; no game needed.
 [group('check')]
@@ -182,6 +182,17 @@ apk-storage OUT="dist/android" *EXTRA:
 [doc('Package a game as a standalone desktop release')]
 package GAME=game OUT="dist":
     python3 tools/package_game.py --data {{quote(GAME)}} --out-dir {{OUT}}
+
+# Cross-builds from WSL: rust-lld links (no Windows machine needed), and the MSVC libraries and the
+# Windows SDK are read from the Windows drive (/mnt/c, where Visual Studio put them). The folder
+# holds wolf-desktop.exe, a SoundFont, a README and one play-*.bat per switch combination (the
+# pacing switches: --present-mode, --frame-latency, --tick-source, --timer, ...), each logging to
+# logs\. No game is bundled. OUT: where dist/windows goes. EXTRA: --check runs clippy for the
+# Windows target instead, --target-dir DIR keeps the build elsewhere than target/windows.
+[group('package')]
+[doc('Cross-build the Windows pacing test package (dist/windows)')]
+package-windows OUT="dist/windows" *EXTRA:
+    python3 tools/build_windows.py --out-dir {{OUT}} {{EXTRA}}
 
 # --- audits -------------------------------------------------------------------------------------
 
