@@ -19,7 +19,7 @@ use rustysynth::{MidiFile, MidiFileLoopType};
 use wolf_core::{AudioEngine, BgmTrack, SoundEffect};
 use wolf_host::{GameFiles, resolve_ignoring_case};
 
-use crate::midi::{MidiSource, SoundFontLoader, find_soundfont};
+use crate::midi::{MidiSource, SoundFontLoader, SoundFontSource, find_soundfont};
 
 /// Files kept in memory (decoded sound effects, encoded music); each cache
 /// is emptied when it grows past this.
@@ -398,7 +398,8 @@ pub struct DesktopAudio {
     cache: RefCell<HashMap<PathBuf, DecodedSound>>,
     /// Encoded music files, which play looped from the bytes.
     music_bytes: RefCell<HashMap<PathBuf, SoundBytes>>,
-    /// Synthesizes MIDI music; `None` skips it.
+    /// Synthesizes MIDI music; `None` skips it (only a [`DesktopAudio::silent`]
+    /// player without [`DesktopAudio::with_soundfont`]).
     soundfont: Option<SoundFontLoader>,
     /// Warnings already given (unplayable files by name), so each is given
     /// once.
@@ -409,8 +410,9 @@ pub struct DesktopAudio {
 
 impl DesktopAudio {
     /// Opens the default output device; without one, logs a warning and
-    /// stays silent. MIDI music uses the SoundFont [`find_soundfont`] finds,
-    /// loaded when the first MIDI track plays.
+    /// stays silent. MIDI music uses the SoundFont [`find_soundfont`] finds
+    /// (the built-in one when there is no other), loaded when the first MIDI
+    /// track plays.
     pub fn new(data_dir: Option<PathBuf>) -> Self {
         let soundfont = find_soundfont(data_dir.as_deref());
         let output = match Backend::open() {
@@ -427,7 +429,7 @@ impl DesktopAudio {
         };
         Self {
             output,
-            ..Self::silent(data_dir).with_soundfont(soundfont)
+            ..Self::silent(data_dir).with_soundfont(Some(soundfont))
         }
     }
 
@@ -455,10 +457,10 @@ impl DesktopAudio {
         }
     }
 
-    /// Synthesizes MIDI with the SoundFont at `path` (read on first use).
-    pub fn with_soundfont(self, path: Option<PathBuf>) -> Self {
+    /// Synthesizes MIDI with the SoundFont from `source` (read on first use).
+    pub fn with_soundfont(self, source: Option<SoundFontSource>) -> Self {
         Self {
-            soundfont: path.map(SoundFontLoader::new),
+            soundfont: source.map(SoundFontLoader::new),
             ..self
         }
     }
@@ -468,8 +470,8 @@ impl DesktopAudio {
     }
 
     /// The SoundFont MIDI music uses, if any.
-    pub fn soundfont_path(&self) -> Option<&Path> {
-        self.soundfont.as_ref().map(SoundFontLoader::path)
+    pub fn soundfont_source(&self) -> Option<&SoundFontSource> {
+        self.soundfont.as_ref().map(SoundFontLoader::source)
     }
 
     /// The file `relative` names: `Data/<relative>` (WOLF `\\` separators
@@ -1017,7 +1019,7 @@ pub(crate) mod tests {
         std::fs::create_dir_all(dir.join("BGM")).unwrap();
         std::fs::write(dir.join("BGM/A.mid"), crate::midi::tests::one_note_midi()).unwrap();
         let audio = DesktopAudio::silent(Some(dir.clone()));
-        assert_eq!(audio.soundfont_path(), None);
+        assert_eq!(audio.soundfont_source(), None);
         assert!(audio.bgm_source(&track("BGM/A.mid")).is_none());
         assert!(audio.bgm_source(&track("BGM/B.mid")).is_none());
         audio.play_bgm(&track("BGM/A.mid"));
@@ -1039,15 +1041,53 @@ pub(crate) mod tests {
         std::fs::write(dir.join("BGM/Bad.mid"), b"MThd").unwrap();
         // The SoundFont is read in the background; a missing one only
         // ends the source once the load fails.
-        let missing = dir.join("missing.sf2");
+        let missing = SoundFontSource::File(dir.join("missing.sf2"));
         let audio = DesktopAudio::silent(Some(dir.clone())).with_soundfont(Some(missing.clone()));
-        assert_eq!(audio.soundfont_path(), Some(missing.as_path()));
+        assert_eq!(audio.soundfont_source(), Some(&missing));
         let source = audio.bgm_source(&track("A.mid")).expect("MIDI source");
         assert_eq!((source.channels(), source.sample_rate()), (2, 44_100));
         // Bad SMF data is reported. Checked through the parser: once the
         // missing SoundFont has failed to load, MIDI tracks skip parsing.
         assert!(audio.parse_midi("BGM/Bad.mid").is_none());
         assert!(audio.reported.borrow().contains("BGM/Bad.mid"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn midi_plays_through_the_built_in_soundfont() {
+        let dir = std::env::temp_dir().join(format!("easywolf-midi-emb-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("BGM")).unwrap();
+        std::fs::write(dir.join("BGM/A.mid"), crate::midi::tests::one_note_midi()).unwrap();
+        let audio =
+            DesktopAudio::silent(Some(dir.clone())).with_soundfont(Some(SoundFontSource::Embedded));
+        assert_eq!(audio.soundfont_source(), Some(&SoundFontSource::Embedded));
+        let source = audio.bgm_source(&track("A.mid")).expect("MIDI source");
+        // Wait for the background load, then the looping note is audible.
+        let loader = audio.soundfont.as_ref().unwrap();
+        let slot = loader.slot();
+        while slot.get().is_none() {
+            std::thread::yield_now();
+        }
+        assert!(!loader.failed());
+        let peak = source
+            .take(44_100 * 2)
+            .fold(0.0_f32, |peak, sample| peak.max(sample.abs()));
+        assert!(peak > 0.01, "peak {peak}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_loose_soundfont_in_data_is_chosen_over_the_built_in_one() {
+        let dir = std::env::temp_dir().join(format!("easywolf-midi-loose-{}", std::process::id()));
+        let data = dir.join("Data");
+        std::fs::create_dir_all(&data).unwrap();
+        // The variable outranks every file, so the check needs it unset.
+        if std::env::var_os(crate::midi::SOUNDFONT_ENV).is_some() {
+            return;
+        }
+        let loose = data.join("Mine.sf2");
+        std::fs::write(&loose, b"").unwrap();
+        assert_eq!(find_soundfont(Some(&data)), SoundFontSource::File(loose));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

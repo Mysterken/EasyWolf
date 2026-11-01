@@ -6,10 +6,15 @@
 //! 140 MB for `FluidR3_GM`) is loaded once, on a background thread, when the
 //! first MIDI track starts; until it is ready that track plays silence, then
 //! starts from its beginning.
+//!
+//! There is always a SoundFont: when no file is configured or found, or the
+//! configured one cannot be read, the General MIDI SoundFont built into the
+//! binary plays instead.
 
 use std::cell::OnceCell;
+use std::fmt;
 use std::fs::File;
-use std::io::BufReader;
+use std::io::{BufReader, Cursor};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -29,6 +34,10 @@ const SYNTH_SAMPLE_RATE: i32 = 44_100;
 /// Frames rendered per block (about 12 ms).
 const BLOCK_FRAMES: usize = 512;
 
+/// The engine's own General MIDI SoundFont (microGM, 2.6 MB, WTFPL), the
+/// last resort when no other SoundFont is available.
+const EMBEDDED_SOUNDFONT: &[u8] = include_bytes!("../../wolf-web/assets/soundfont.sf2");
+
 /// System-wide General MIDI SoundFont files, in order of preference. Windows
 /// ships none (its MIDI synthesizer has no `.sf2`).
 #[cfg(not(windows))]
@@ -40,10 +49,28 @@ const SYSTEM_SOUNDFONTS: &[&str] = &[
 #[cfg(windows)]
 const SYSTEM_SOUNDFONTS: &[&str] = &[];
 
+/// Where a SoundFont comes from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SoundFontSource {
+    /// A `.sf2` file on disk.
+    File(PathBuf),
+    /// The SoundFont built into the binary.
+    Embedded,
+}
+
+impl fmt::Display for SoundFontSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::File(path) => write!(f, "{}", path.display()),
+            Self::Embedded => f.write_str("built-in General MIDI"),
+        }
+    }
+}
+
 /// The SoundFont to use: `EASYWOLF_SOUNDFONT`, else a `.sf2` in the game
 /// folder (the data directory's parent), else one in the data directory,
-/// else a system SoundFont.
-pub fn find_soundfont(data_dir: Option<&Path>) -> Option<PathBuf> {
+/// else a system SoundFont, else the one built into the binary.
+pub fn find_soundfont(data_dir: Option<&Path>) -> SoundFontSource {
     let env = std::env::var_os(SOUNDFONT_ENV).map(PathBuf::from);
     if let Some(path) = env.as_deref().filter(|path| !path.is_file()) {
         eprintln!(
@@ -51,7 +78,16 @@ pub fn find_soundfont(data_dir: Option<&Path>) -> Option<PathBuf> {
             path.display()
         );
     }
-    first_soundfont(env, data_dir, SYSTEM_SOUNDFONTS)
+    resolve_soundfont(env, data_dir, SYSTEM_SOUNDFONTS)
+}
+
+/// [`find_soundfont`] with explicit inputs.
+fn resolve_soundfont(
+    env: Option<PathBuf>,
+    data_dir: Option<&Path>,
+    system: &[&str],
+) -> SoundFontSource {
+    first_soundfont(env, data_dir, system).map_or(SoundFontSource::Embedded, SoundFontSource::File)
 }
 
 /// [`find_soundfont`] with explicit inputs.
@@ -97,34 +133,34 @@ pub type SoundFontSlot = Arc<OnceLock<Option<Arc<SoundFont>>>>;
 
 /// Loads a SoundFont once, on a background thread, on first use.
 pub struct SoundFontLoader {
-    path: PathBuf,
+    source: SoundFontSource,
     slot: OnceCell<SoundFontSlot>,
 }
 
 impl SoundFontLoader {
-    pub fn new(path: PathBuf) -> Self {
+    pub fn new(source: SoundFontSource) -> Self {
         Self {
-            path,
+            source,
             slot: OnceCell::new(),
         }
     }
 
-    pub fn path(&self) -> &Path {
-        &self.path
+    pub fn source(&self) -> &SoundFontSource {
+        &self.source
     }
 
     /// The shared slot; the first call starts loading.
     pub fn slot(&self) -> SoundFontSlot {
         Arc::clone(self.slot.get_or_init(|| {
             let slot = SoundFontSlot::default();
-            let path = self.path.clone();
+            let source = self.source.clone();
             let target = Arc::clone(&slot);
             let spawned = std::thread::Builder::new()
                 .name("soundfont-loader".to_owned())
-                .spawn(move || fill_slot(&target, &path));
+                .spawn(move || fill_slot(&target, &source));
             if spawned.is_err() {
                 // No thread: load here, accepting the one-time hitch.
-                fill_slot(&slot, &self.path);
+                fill_slot(&slot, &self.source);
             }
             slot
         }))
@@ -138,12 +174,23 @@ impl SoundFontLoader {
     }
 }
 
-fn fill_slot(slot: &OnceLock<Option<Arc<SoundFont>>>, path: &Path) {
-    let soundfont = load_soundfont(path)
+/// Loads `source` into `slot`. A file that cannot be read gives way to the
+/// built-in SoundFont, so music is never lost to a bad path.
+fn fill_slot(slot: &OnceLock<Option<Arc<SoundFont>>>, source: &SoundFontSource) {
+    let loaded = match source {
+        SoundFontSource::Embedded => load_embedded_soundfont(),
+        SoundFontSource::File(path) => load_soundfont(path).or_else(|error| {
+            eprintln!(
+                "warning: cannot load SoundFont {}: {error}; using the built-in one",
+                path.display()
+            );
+            load_embedded_soundfont()
+        }),
+    };
+    let soundfont = loaded
         .map_err(|error| {
             eprintln!(
-                "warning: cannot load SoundFont {}: {error}; MIDI music is skipped",
-                path.display()
+                "warning: cannot load the built-in SoundFont: {error}; MIDI music is skipped"
             );
         })
         .ok();
@@ -154,6 +201,11 @@ fn fill_slot(slot: &OnceLock<Option<Arc<SoundFont>>>, path: &Path) {
 pub fn load_soundfont(path: &Path) -> Result<SoundFont, String> {
     let file = File::open(path).map_err(|error| error.to_string())?;
     SoundFont::new(&mut BufReader::new(file)).map_err(|error| error.to_string())
+}
+
+/// Parses the SoundFont built into the binary.
+pub fn load_embedded_soundfont() -> Result<SoundFont, String> {
+    SoundFont::new(&mut Cursor::new(EMBEDDED_SOUNDFONT)).map_err(|error| error.to_string())
 }
 
 /// A MIDI file rendered as interleaved stereo `f32` samples at
@@ -282,18 +334,12 @@ pub(crate) mod tests {
     use rustysynth::MidiFileLoopType;
     use std::io::Cursor;
 
-    /// The system SoundFont, loaded once for every test; `None` (the test
-    /// skips) when there is none.
+    /// The built-in SoundFont, loaded once for every test.
     pub(crate) fn test_soundfont() -> Option<Arc<SoundFont>> {
         static SOUNDFONT: OnceLock<Option<Arc<SoundFont>>> = OnceLock::new();
-        let soundfont = SOUNDFONT.get_or_init(|| {
-            let path = find_soundfont(None)?;
-            Some(Arc::new(load_soundfont(&path).ok()?))
-        });
-        if soundfont.is_none() {
-            eprintln!("skipped: no SoundFont found");
-        }
-        soundfont.clone()
+        SOUNDFONT
+            .get_or_init(|| Some(Arc::new(load_embedded_soundfont().ok()?)))
+            .clone()
     }
 
     /// A slot holding an already loaded SoundFont.
@@ -376,14 +422,85 @@ pub(crate) mod tests {
 
     #[test]
     fn loader_reports_a_missing_file_as_failed() {
-        let loader = SoundFontLoader::new(PathBuf::from("/nonexistent/easywolf.sf2"));
+        let loader = SoundFontLoader::new(SoundFontSource::File(PathBuf::from(
+            "/nonexistent/easywolf.sf2",
+        )));
         assert!(!loader.failed());
         let slot = loader.slot();
         while slot.get().is_none() {
             std::thread::yield_now();
         }
-        assert!(loader.failed());
         assert!(Arc::ptr_eq(&slot, &loader.slot()), "loaded once");
+        // The built-in SoundFont took the missing file's place.
+        assert!(!loader.failed());
+        assert!(matches!(slot.get(), Some(Some(_))));
+    }
+
+    #[test]
+    fn loader_falls_back_when_a_file_is_not_a_soundfont() {
+        let dir = std::env::temp_dir().join(format!("easywolf-sf2-bad-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bad = dir.join("bad.sf2");
+        std::fs::write(&bad, b"not a soundfont").unwrap();
+        let slot = SoundFontLoader::new(SoundFontSource::File(bad)).slot();
+        while slot.get().is_none() {
+            std::thread::yield_now();
+        }
+        assert!(matches!(slot.get(), Some(Some(_))));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_embedded_soundfont_loads_and_plays_a_note() {
+        let loader = SoundFontLoader::new(SoundFontSource::Embedded);
+        let slot = loader.slot();
+        while slot.get().is_none() {
+            std::thread::yield_now();
+        }
+        assert!(!loader.failed());
+        let source = MidiSource::new(parse(&one_note_midi()), slot, false);
+        let samples: Vec<f32> = source.collect();
+        assert!(samples.len() >= 44_100, "{} samples", samples.len());
+        assert!(peak(samples.into_iter()) > 0.01);
+    }
+
+    #[test]
+    fn nothing_found_resolves_to_the_embedded_soundfont() {
+        let root = std::env::temp_dir().join(format!("easywolf-sf2-none-{}", std::process::id()));
+        let data = root.join("Data");
+        std::fs::create_dir_all(&data).unwrap();
+        let missing = Some(root.join("missing.sf2"));
+        assert_eq!(
+            resolve_soundfont(missing, Some(&data), &[]),
+            SoundFontSource::Embedded
+        );
+        assert_eq!(
+            resolve_soundfont(None, None, &[]),
+            SoundFontSource::Embedded
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_loose_or_configured_file_takes_precedence_over_the_embedded_one() {
+        let root = std::env::temp_dir().join(format!("easywolf-sf2-pref-{}", std::process::id()));
+        let data = root.join("Data");
+        std::fs::create_dir_all(&data).unwrap();
+        // A `.sf2` beside the data directory beats the embedded fallback.
+        let loose = data.join("Game.sf2");
+        std::fs::write(&loose, b"").unwrap();
+        assert_eq!(
+            resolve_soundfont(None, Some(&data), &[]),
+            SoundFontSource::File(loose)
+        );
+        // The environment variable's file beats both.
+        let env = root.join("env.sf2");
+        std::fs::write(&env, b"").unwrap();
+        assert_eq!(
+            resolve_soundfont(Some(env.clone()), Some(&data), &[]),
+            SoundFontSource::File(env)
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
