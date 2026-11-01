@@ -61,6 +61,7 @@ pub mod launcher_scene;
 pub mod library;
 pub mod location;
 pub mod logger;
+pub mod memory;
 pub mod midi;
 pub mod out_stream;
 pub mod picker;
