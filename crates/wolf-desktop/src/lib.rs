@@ -55,6 +55,22 @@ struct Game {
     window_icon: Option<winit::window::Icon>,
     /// An archive's files, saves folder and fonts.
     archive: Option<Archive>,
+    /// The tree the assets of a data directory holding `.wolf` archives were
+    /// loaded from, shared with the audio so the sounds inside the archives
+    /// play; `None` when the directory has only loose files.
+    disk_archives: Option<std::rc::Rc<dyn wolf_host::GameFiles>>,
+}
+
+impl Game {
+    /// The files the audio reads its sounds from, when they are not all loose
+    /// files of `data_dir`: the opened archive, or the loose files and
+    /// `.wolf` archives of the data directory as one tree.
+    fn audio_files(&self) -> Option<std::rc::Rc<dyn wolf_host::GameFiles>> {
+        match &self.archive {
+            Some(archive) => Some(archive.files.clone()),
+            None => self.disk_archives.clone(),
+        }
+    }
 }
 
 struct Archive {
@@ -84,6 +100,7 @@ fn load_game(
                     save_dir,
                     fonts,
                 }),
+                disk_archives: None,
             })
         }
         launch::Source::Disk(explicit_dir) => {
@@ -101,13 +118,22 @@ fn load_game(
                 );
             }
             let data_dir = asset_loader::discover_data_dir(explicit_dir.as_deref(), registry);
-            let loaded = asset_loader::load_from(data_dir.as_deref(), registry);
+            let files = data_dir
+                .as_deref()
+                .map(|dir| asset_loader::open_files(dir, registry));
+            let loaded = wolf_host::AssetLoader::load_from(files.clone());
+            let disk_archives = data_dir
+                .as_deref()
+                .zip(files)
+                .filter(|(dir, _)| asset_loader::mounts_archives(dir, registry))
+                .map(|(_, files)| files);
             let window_icon = icon::discover_window_icon(data_dir.as_deref());
             Ok(Game {
                 loaded,
                 data_dir,
                 window_icon,
                 archive: None,
+                disk_archives,
             })
         }
     }
@@ -144,12 +170,15 @@ pub fn run(
         None => registry,
     };
     let argument = command.game;
+    let game = load_game(argument.as_deref(), &registry)?;
+    let audio_files = game.audio_files();
     let Game {
         loaded,
         data_dir,
         window_icon: icon,
         archive,
-    } = load_game(argument.as_deref(), &registry)?;
+        disk_archives: _,
+    } = game;
     if let Some(refusal) = loaded.refusal {
         return Err(refusal_message(refusal).into());
     }
@@ -227,8 +256,8 @@ pub fn run(
         println!("  Movement:    the game's unit (whole tiles)");
     }
     let audio = DesktopAudio::new(data_dir);
-    let audio = match archive {
-        Some(archive) => audio.with_files(archive.files),
+    let audio = match audio_files {
+        Some(files) => audio.with_files(files),
         None => audio,
     };
     println!(
@@ -289,6 +318,7 @@ mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
     use wolf_host::sideload::test_support::zip;
+    use wolf_parsers::archive_fixture::stored_v3_archive;
 
     fn fixture_game_dat() -> Vec<u8> {
         std::fs::read(
@@ -351,6 +381,90 @@ mod tests {
         assert_eq!(game.data_dir, Some(root.join("Release/Game/Data")));
         assert_eq!(game.loaded.title, "New Game");
         assert!(game.archive.is_none());
+        assert!(
+            game.audio_files().is_none(),
+            "a loose game's audio reads the disk, as it always did"
+        );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A game folder under the temp folder, removed on drop.
+    struct Folder(std::path::PathBuf);
+
+    impl Folder {
+        fn new(tag: &str) -> Self {
+            let root = std::env::temp_dir().join(format!(
+                "easywolf-main-{tag}-{}-{:?}",
+                std::process::id(),
+                std::thread::current().id()
+            ));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(&root).unwrap();
+            Self(root)
+        }
+
+        fn write(&self, relative: &str, bytes: &[u8]) {
+            let path = self.0.join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The audio of the game that `load_game` opens at `root`, as `run` builds it
+    /// (without a device).
+    fn audio_of(root: &std::path::Path) -> DesktopAudio {
+        let game = load_game(Some(root), &ContainerRegistry::builtin()).unwrap();
+        let audio = DesktopAudio::silent(game.data_dir.clone());
+        match game.audio_files() {
+            Some(files) => audio.with_files(files),
+            None => audio,
+        }
+    }
+
+    #[test]
+    fn a_folder_holding_only_data_wolf_plays_the_sounds_inside_it() {
+        use audio::tests::wav;
+        let folder = Folder::new("archive-sounds");
+        folder.write(
+            "Data.wolf",
+            &stored_v3_archive(&[("BGM/Theme.wav", &wav(1, 8000, &[0; 8]))]),
+        );
+        folder.write(
+            "SE.wolf",
+            &stored_v3_archive(&[("Step.wav", &wav(2, 22050, &[0, 5, -5, 0]))]),
+        );
+
+        let audio = audio_of(&folder.0);
+        let theme = audio.decode("BGM/theme.wav", "BGM").expect("Data.wolf");
+        assert_eq!((theme.channels, theme.sample_rate), (1, 8000));
+        let step = audio.decode(r"SE\Step.wav", "SE").expect("SE.wolf");
+        assert_eq!((step.channels, step.sample_rate), (2, 22050));
+        assert!(audio.decode("SE/Nope.wav", "SE").is_none());
+    }
+
+    #[test]
+    fn a_loose_sound_wins_over_an_archive_entry_of_the_same_name() {
+        use audio::tests::wav;
+        let folder = Folder::new("loose-wins");
+        folder.write(
+            "Data.wolf",
+            &stored_v3_archive(&[
+                ("BGM/Theme.wav", &wav(1, 8000, &[0; 8])),
+                ("BGM/Only.wav", &wav(1, 8000, &[0; 8])),
+            ]),
+        );
+        folder.write("bgm/THEME.wav", &wav(1, 11025, &[0; 8]));
+
+        let audio = audio_of(&folder.0);
+        let theme = audio.decode("BGM/Theme.wav", "BGM").expect("decodes");
+        assert_eq!(theme.sample_rate, 11025, "the loose file");
+        let only = audio.decode("BGM/Only.wav", "BGM").expect("decodes");
+        assert_eq!(only.sample_rate, 8000, "the archive's file");
     }
 }
