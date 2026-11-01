@@ -13,6 +13,7 @@ pub mod fog;
 pub mod font;
 pub mod font_engine;
 pub mod framebuffer;
+mod lazy_face;
 pub mod panorama;
 pub mod picture;
 pub mod scene;

@@ -81,8 +81,10 @@
 //!
 //! The avoidable part: all of the duplicate font parses (a face parsed once serves every slot),
 //! the zip's resident copy (entries can be inflated when read), and everything past a byte budget
-//! in the picture caches. What is not avoidable without changing the rasteriser is the 330 MiB of
-//! one parsed CJK face (every glyph outlined at load); see the fix that makes it lazy.
+//! in the picture caches. The 330 MiB of one parsed CJK face (every glyph outlined at load) is
+//! avoided by building a face from the glyphs drawn (`wolf_render`'s `lazy_face`): the face is
+//! then the file's 31 MiB plus the outlines of a few thousand glyphs. `--probe-font` reports the
+//! builds (how many, how long, the longest) next to the raster digest.
 //!
 //! Not measured here: audio (the MIDI SoundFont and decoded music live in `wolf-android`), the GPU
 //! and the process's idle cost; the phone's own peak is the number to compare.
@@ -384,6 +386,13 @@ fn probe_font_file(path: &std::path::Path) -> Result<(), String> {
             "    raster digest {digest:016x} over {glyphs} glyphs ({:.2} s); heap after drawing them {}",
             started.elapsed().as_secs_f64(),
             mib(LIVE.load(Ordering::Relaxed).saturating_sub(before))
+        );
+        let memory = engine.memory();
+        println!(
+            "    face builds: {} in {:.2} s, the longest {:.1} ms",
+            memory.face_builds,
+            memory.face_build_total.as_secs_f64(),
+            memory.face_build_worst.as_secs_f64() * 1000.0
         );
     }
     println!("  peak heap {}", mib(PEAK.load(Ordering::Relaxed)));

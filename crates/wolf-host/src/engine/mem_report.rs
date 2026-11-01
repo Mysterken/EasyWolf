@@ -55,6 +55,13 @@ impl EngineHost {
             fonts.strike_glyph_bytes,
         );
         report.add("font/strike-tables", fonts.fonts, fonts.strike_table_bytes);
+        report.add("font/face-files", fonts.fonts, fonts.face_bytes);
+        report.notes.push(format!(
+            "font faces built {} times in {:.1} ms, the longest {:.1} ms",
+            fonts.face_builds,
+            fonts.face_build_total.as_secs_f64() * 1000.0,
+            fonts.face_build_worst.as_secs_f64() * 1000.0
+        ));
         report
     }
 

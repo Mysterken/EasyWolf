@@ -61,6 +61,8 @@ pub struct MemRow {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MemReport {
     pub rows: Vec<MemRow>,
+    /// Lines under the table: what the rows do not say (timings).
+    pub notes: Vec<String>,
 }
 
 impl MemReport {
@@ -112,6 +114,9 @@ impl MemReport {
 
 impl fmt::Display for MemReport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for note in &self.notes {
+            writeln!(f, "  {note}")?;
+        }
         for row in &self.rows {
             writeln!(
                 f,
