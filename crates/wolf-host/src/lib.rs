@@ -25,6 +25,7 @@ pub mod pacing;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod patches;
 pub mod pointer;
+pub mod precise_wait;
 pub mod probe;
 mod probe_cursor;
 pub mod refusal;
