@@ -20,9 +20,12 @@
 #![allow(clippy::cast_possible_truncation)]
 
 use std::collections::HashSet;
+use std::io;
 
 use encoding_rs::{SHIFT_JIS, UTF_8};
 use thiserror::Error;
+
+use crate::byte_source::ByteSource;
 
 /// Archive magic: `"DX"`, then version 8.
 const MAGIC: [u8; 4] = *b"DX\x08\x00";
@@ -94,9 +97,9 @@ pub fn derive_dxa_key(password: Option<&[u8]>) -> [u8; DXA_KEY_LEN] {
 
 /// XORs `data` with the repeating `key`, as if `data` began at file offset
 /// `start`. Applying it twice restores the input.
-fn dxa_xor(key: &[u8; DXA_KEY_LEN], data: &mut [u8], start: usize) {
+fn dxa_xor(key: &[u8; DXA_KEY_LEN], data: &mut [u8], start: u64) {
     for (i, byte) in data.iter_mut().enumerate() {
-        *byte ^= key[start.wrapping_add(i) % DXA_KEY_LEN];
+        *byte ^= key[(start.wrapping_add(i as u64) % DXA_KEY_LEN as u64) as usize];
     }
 }
 
@@ -120,6 +123,10 @@ pub enum WolfArchiveError {
     WrongKey,
     #[error("archive truncated or table out of range: {0}")]
     OutOfRange(&'static str),
+    /// The source the archive is read from failed (a file cut short or
+    /// replaced while the game runs, a medium error).
+    #[error("reading the archive failed: {0}")]
+    Io(#[from] io::Error),
     #[error("corrupt Huffman stream: {0}")]
     InvalidHuffmanStream(&'static str),
     #[error("corrupt LZ stream: {0}")]
@@ -585,7 +592,8 @@ fn huffman_decode(src: &[u8]) -> Result<Vec<u8>, WolfArchiveError> {
 
     let nodes = build_huffman_tree(&weights);
     let mut bits = LsbBitReader::new(payload);
-    let mut out = Vec::with_capacity(orig_size);
+    let mut out = Vec::new();
+    reserve(&mut out, orig_size, "Huffman output")?;
     for _ in 0..orig_size {
         let mut node = HUFFMAN_ROOT;
         while node >= HUFFMAN_LEAVES {
@@ -594,6 +602,17 @@ fn huffman_decode(src: &[u8]) -> Result<Vec<u8>, WolfArchiveError> {
         out.push(node as u8);
     }
     Ok(out)
+}
+
+/// Makes room for `additional` bytes in `out`; memory that is not there is
+/// an error, not an abort.
+fn reserve(
+    out: &mut Vec<u8>,
+    additional: usize,
+    what: &'static str,
+) -> Result<(), WolfArchiveError> {
+    out.try_reserve_exact(additional)
+        .map_err(|_| WolfArchiveError::OutOfRange(what))
 }
 
 fn lz_byte(src: &[u8], at: usize) -> Result<usize, WolfArchiveError> {
@@ -613,7 +632,12 @@ fn lz_decode(src: &[u8]) -> Result<Vec<u8>, WolfArchiveError> {
     let end = src_size.min(src.len());
 
     // A reference expands by at most ~8 KiB for 3 input bytes.
-    let mut out = Vec::with_capacity(dest_size.min(end.saturating_mul(4096)));
+    let mut out = Vec::new();
+    reserve(
+        &mut out,
+        dest_size.min(end.saturating_mul(4096)),
+        "LZ output",
+    )?;
     let mut sp = LZ_HEADER_LEN;
     while sp < end {
         let byte = src[sp];
@@ -743,20 +767,23 @@ impl std::fmt::Debug for WolfArchive {
 impl V8Keys {
     /// Removes the whole-file XOR and the payload AES layers from `buf`, which
     /// holds archive bytes starting at `offset` in a file of `file_len` bytes.
-    fn strip_whole_file_layers(&self, buf: &mut [u8], offset: usize, file_len: usize) {
-        let xor_end = file_len.saturating_sub(HEADER_LEN);
-        let xor_from = offset.max(HEADER_LEN);
-        let xor_to = (offset + buf.len()).min(xor_end);
+    fn strip_whole_file_layers(&self, buf: &mut [u8], offset: u64, file_len: u64) {
+        // Positions are file offsets; a region's indices into `buf` are at
+        // most `buf.len()`, so they fit `usize` whatever the file size.
+        let header = HEADER_LEN as u64;
+        let buf_end = offset.saturating_add(buf.len() as u64);
+        let at = |position: u64| (position - offset) as usize;
+        let xor_from = offset.max(header);
+        let xor_to = buf_end.min(file_len.saturating_sub(header));
         if xor_from < xor_to {
-            let region = &mut buf[xor_from - offset..xor_to - offset];
-            wolf_crypt(&self.key_other, region, xor_from as u64);
+            let region = &mut buf[at(xor_from)..at(xor_to)];
+            wolf_crypt(&self.key_other, region, xor_from);
         }
-        let aes_end = HEADER_LEN + AES_PAYLOAD_LEN;
-        let aes_from = offset.max(HEADER_LEN);
-        let aes_to = (offset + buf.len()).min(aes_end);
+        let aes_from = offset.max(header);
+        let aes_to = buf_end.min(header + AES_PAYLOAD_LEN as u64);
         if aes_from < aes_to {
-            let region = &mut buf[aes_from - offset..aes_to - offset];
-            self.aes.xcrypt(region, aes_from - HEADER_LEN);
+            let region = &mut buf[at(aes_from)..at(aes_to)];
+            self.aes.xcrypt(region, (aes_from - header) as usize);
         }
     }
 }
@@ -790,22 +817,48 @@ impl WolfArchive {
     /// As [`WolfArchive::open`], and [`WolfArchiveError::WrongKey`] when
     /// `password` does not open the v3 archive either.
     pub fn open_with(data: &[u8], password: Option<&[u8]>) -> Result<Self, WolfArchiveError> {
-        if data.get(..MAGIC.len()) == Some(&MAGIC[..]) {
-            return Self::open_v8(data);
+        Self::open_source(&data, password)
+    }
+
+    /// Like [`WolfArchive::open_with`], reading the archive from `src` by
+    /// ranges: the header and the Table of Contents now, a file's payload
+    /// when [`WolfArchive::read_source`] reads it. The archive is never held
+    /// whole; the opened value keeps the file table and the key material.
+    ///
+    /// # Errors
+    ///
+    /// As [`WolfArchive::open_with`], and [`WolfArchiveError::Io`] when `src`
+    /// fails. A source that is cut short or whose size fields lie is an
+    /// error, never a panic, and no read is larger than `src`.
+    pub fn open_source(
+        src: &dyn ByteSource,
+        password: Option<&[u8]>,
+    ) -> Result<Self, WolfArchiveError> {
+        // The first 24 bytes are a whole v3 header; a v8 header goes on to 64.
+        let len = src.len();
+        let first = usize::try_from(len).map_or(HEADER_LEN_V3, |len| len.min(HEADER_LEN_V3));
+        let mut head = [0u8; HEADER_LEN];
+        src.read_at(0, &mut head[..first])?;
+        if head[..first].starts_with(&MAGIC) {
+            if len < HEADER_LEN as u64 {
+                return Err(WolfArchiveError::OutOfRange("header"));
+            }
+            src.read_at(HEADER_LEN_V3 as u64, &mut head[HEADER_LEN_V3..])?;
+            return Self::open_v8(src, &head);
         }
-        if data.len() < HEADER_LEN_V3 {
-            return Err(WolfArchiveError::OutOfRange("header"));
-        }
+        let raw: [u8; HEADER_LEN_V3] = head[..first]
+            .try_into()
+            .map_err(|_| WolfArchiveError::OutOfRange("header"))?;
         let defaults = DEFAULT_V3_PASSWORDS.iter().map(|&password| Some(password));
         for default in defaults {
-            match Self::open_v3(data, &derive_dxa_key(default)) {
+            match Self::open_v3(src, &raw, &derive_dxa_key(default)) {
                 Err(WolfArchiveError::InvalidMagic(_)) => {}
                 opened => return opened,
             }
         }
         match password {
             None => Err(WolfArchiveError::NeedsKey),
-            Some(password) => match Self::open_v3(data, &derive_dxa_key(Some(password))) {
+            Some(password) => match Self::open_v3(src, &raw, &derive_dxa_key(Some(password))) {
                 Err(WolfArchiveError::InvalidMagic(_)) => Err(WolfArchiveError::WrongKey),
                 opened => opened,
             },
@@ -813,17 +866,17 @@ impl WolfArchive {
     }
 
     /// Parses a `DXArchive` v3 whose stream key (from [`derive_dxa_key`]) is
-    /// `key`. A key that does not open it shows as
-    /// [`WolfArchiveError::InvalidMagic`].
-    fn open_v3(data: &[u8], key: &[u8; DXA_KEY_LEN]) -> Result<Self, WolfArchiveError> {
-        read_dxa_v3(data, key)
+    /// `key`; `raw_header` is its first 24 bytes as stored. A key that does
+    /// not open it shows as [`WolfArchiveError::InvalidMagic`].
+    fn open_v3(
+        src: &dyn ByteSource,
+        raw_header: &[u8; HEADER_LEN_V3],
+        key: &[u8; DXA_KEY_LEN],
+    ) -> Result<Self, WolfArchiveError> {
+        read_dxa_v3(src, raw_header, key)
     }
 
-    fn open_v8(data: &[u8]) -> Result<Self, WolfArchiveError> {
-        let header: &[u8; HEADER_LEN] = data
-            .get(..HEADER_LEN)
-            .and_then(|h| h.try_into().ok())
-            .ok_or(WolfArchiveError::OutOfRange("header"))?;
+    fn open_v8(src: &dyn ByteSource, header: &[u8; HEADER_LEN]) -> Result<Self, WolfArchiveError> {
         let head_size = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as usize;
         let [data_start, name_table_at, file_table_at, dir_table_at] = crypt_addresses(header);
         let char_code = u32::from_le_bytes([header[40], header[41], header[42], header[43]]);
@@ -846,15 +899,18 @@ impl WolfArchive {
         // The table is checked: it has to decode to exactly the size the
         // header names, and to a well-formed directory tree. An archive the
         // version's default scheme does not open in that way is keyed by
-        // something else.
+        // something else. A source that fails is not that.
         let entries = Self::read_v8_table(
-            data,
+            src,
             &keys,
             [name_table_at, file_table_at, dir_table_at],
             head_size,
             char_code,
         )
-        .map_err(|_| WolfArchiveError::Protected)?;
+        .map_err(|error| match error {
+            io @ WolfArchiveError::Io(_) => io,
+            _ => WolfArchiveError::Protected,
+        })?;
         Ok(Self {
             entries,
             data_start,
@@ -864,24 +920,26 @@ impl WolfArchive {
 
     /// The file table of a v8 archive, decoded with the default scheme `keys`.
     fn read_v8_table(
-        data: &[u8],
+        src: &dyn ByteSource,
         keys: &V8Keys,
         [name_table_at, file_table_at, dir_table_at]: [u64; 3],
         head_size: usize,
         char_code: u32,
     ) -> Result<Vec<WolfArchiveEntry>, WolfArchiveError> {
-        let toc_start = to_usize(name_table_at, "file name table")?;
-        let mut toc = data
-            .get(toc_start..)
-            .filter(|t| !t.is_empty())
-            .ok_or(WolfArchiveError::OutOfRange("file name table"))?
-            .to_vec();
-        keys.strip_whole_file_layers(&mut toc, toc_start, data.len());
+        // The table runs to the end of the archive.
+        let file_len = src.len();
+        let toc_len = file_len
+            .checked_sub(name_table_at)
+            .filter(|&len| len > 0)
+            .ok_or(WolfArchiveError::OutOfRange("file name table"))?;
+        let mut toc = read_range(src, name_table_at, toc_len, "file name table")?;
+        keys.strip_whole_file_layers(&mut toc, name_table_at, file_len);
         // One CTR stream: the TOC continues after the payload region's blocks.
         keys.aes.xcrypt(&mut toc, AES_PAYLOAD_LEN);
         wolf_crypt(&keys.key_normal, &mut toc, 0);
 
         let lz_stream = huffman_decode(&toc)?;
+        drop(toc);
         let head = lz_decode(&lz_stream)?;
         if head.len() != head_size {
             return Err(WolfArchiveError::SizeMismatch {
@@ -918,7 +976,7 @@ impl WolfArchive {
     /// first byte in the per-file cipher.
     fn read_payload(
         &self,
-        archive_data: &[u8],
+        src: &dyn ByteSource,
         offset: u64,
         len: u64,
         key_pos: u64,
@@ -927,17 +985,10 @@ impl WolfArchive {
             .data_start
             .checked_add(offset)
             .ok_or(WolfArchiveError::OutOfRange("payload"))?;
-        let end = start
-            .checked_add(len)
-            .ok_or(WolfArchiveError::OutOfRange("payload"))?;
-        let (start, end) = (to_usize(start, "payload")?, to_usize(end, "payload")?);
-        let mut buf = archive_data
-            .get(start..end)
-            .ok_or(WolfArchiveError::OutOfRange("payload"))?
-            .to_vec();
+        let mut buf = read_range(src, start, len, "payload")?;
         match &self.cipher {
             Cipher::V8(keys) => {
-                keys.strip_whole_file_layers(&mut buf, start, archive_data.len());
+                keys.strip_whole_file_layers(&mut buf, start, src.len());
                 wolf_crypt(&keys.key_normal, &mut buf, key_pos);
             }
             Cipher::V3 { key } => dxa_xor(key, &mut buf, start),
@@ -948,6 +999,24 @@ impl WolfArchive {
     /// Reads the file at path `name` (`/`-separated, ASCII case-insensitive)
     /// into memory.
     pub fn read(&self, archive_data: &[u8], name: &str) -> Result<Vec<u8>, WolfArchiveError> {
+        self.read_source(&archive_data, name)
+    }
+
+    /// Like [`WolfArchive::read`], reading only the byte range of the file's
+    /// payload from `src`, which has to be the source the archive was opened
+    /// from.
+    ///
+    /// # Errors
+    ///
+    /// [`WolfArchiveError::FileNotFound`] for a name the archive does not
+    /// hold; [`WolfArchiveError::Io`] when `src` fails (a file that was cut
+    /// short since it was opened); another error when the payload does not
+    /// decode to the size the table says.
+    pub fn read_source(
+        &self,
+        src: &dyn ByteSource,
+        name: &str,
+    ) -> Result<Vec<u8>, WolfArchiveError> {
         let entry = self
             .entry(name)
             .ok_or_else(|| WolfArchiveError::FileNotFound(name.to_owned()))?;
@@ -960,22 +1029,16 @@ impl WolfArchive {
         let window = u64::from(huffman_encode_kb) * 1024;
 
         let stream = match entry.huff_press_data_size {
-            None => self.read_payload(
-                archive_data,
-                entry.data_address,
-                stream_size,
-                entry.data_size,
-            )?,
+            None => self.read_payload(src, entry.data_address, stream_size, entry.data_size)?,
             Some(huff_size) if huffman_encode_kb != HUFFMAN_WHOLE && stream_size > window * 2 => {
                 // Head and tail windows are Huffman encoded; the middle is raw
                 // and stored right after them.
                 let raw_middle = stream_size - window * 2;
-                let packed = self.read_payload(
-                    archive_data,
-                    entry.data_address,
-                    huff_size + raw_middle,
-                    entry.data_size,
-                )?;
+                let packed_len = huff_size
+                    .checked_add(raw_middle)
+                    .ok_or(WolfArchiveError::OutOfRange("payload"))?;
+                let packed =
+                    self.read_payload(src, entry.data_address, packed_len, entry.data_size)?;
                 let (huff, middle) = packed.split_at(to_usize(huff_size, "huffman size")?);
                 let windows = huffman_decode(huff)?;
                 let window = to_usize(window, "huffman window")?;
@@ -991,12 +1054,8 @@ impl WolfArchive {
                 stream
             }
             Some(huff_size) => {
-                let packed = self.read_payload(
-                    archive_data,
-                    entry.data_address,
-                    huff_size,
-                    entry.data_size,
-                )?;
+                let packed =
+                    self.read_payload(src, entry.data_address, huff_size, entry.data_size)?;
                 huffman_decode(&packed)?
             }
         };
@@ -1017,35 +1076,53 @@ impl WolfArchive {
     }
 }
 
+/// Reads `len` bytes at `offset` of `src`. A range that is not wholly inside
+/// the source is an error before any memory is claimed for it, so a size field
+/// that lies cannot ask for more than the source holds.
+fn read_range(
+    src: &dyn ByteSource,
+    offset: u64,
+    len: u64,
+    what: &'static str,
+) -> Result<Vec<u8>, WolfArchiveError> {
+    let end = offset
+        .checked_add(len)
+        .ok_or(WolfArchiveError::OutOfRange(what))?;
+    if end > src.len() {
+        return Err(WolfArchiveError::OutOfRange(what));
+    }
+    let len = to_usize(len, what)?;
+    let mut buf = Vec::new();
+    reserve(&mut buf, len, what)?;
+    buf.resize(len, 0);
+    src.read_at(offset, &mut buf)?;
+    Ok(buf)
+}
+
 /// Parses a classic `DXArchive` v3: a 24-byte header, then payloads and an
 /// uncompressed TOC, all XOR-ed with `key` at their absolute file offsets.
-/// Names are Shift-JIS.
-fn read_dxa_v3(data: &[u8], key: &[u8; DXA_KEY_LEN]) -> Result<WolfArchive, WolfArchiveError> {
-    let mut header = [0u8; HEADER_LEN_V3];
-    header.copy_from_slice(
-        data.get(..HEADER_LEN_V3)
-            .ok_or(WolfArchiveError::OutOfRange("header"))?,
-    );
+/// `raw_header` is the header as stored. Names are Shift-JIS.
+fn read_dxa_v3(
+    src: &dyn ByteSource,
+    raw_header: &[u8; HEADER_LEN_V3],
+    key: &[u8; DXA_KEY_LEN],
+) -> Result<WolfArchive, WolfArchiveError> {
+    let mut header = *raw_header;
     dxa_xor(key, &mut header, 0);
     let magic = [header[0], header[1], header[2], header[3]];
     if magic != MAGIC_V3 {
         return Err(WolfArchiveError::InvalidMagic(magic));
     }
     let field = |at: usize| u64::from(read_u32(&header, at).unwrap_or_default());
-    let head_size = to_usize(field(4), "table of contents")?;
+    let head_size = field(4);
     let (data_start, name_table_at, file_table_at, dir_table_at) =
         (field(8), field(12), field(16), field(20));
 
-    let toc_start = to_usize(name_table_at, "file name table")?;
-    let toc_end = toc_start
-        .checked_add(head_size)
-        .ok_or(WolfArchiveError::OutOfRange("table of contents"))?;
-    let mut head = data
-        .get(toc_start..toc_end)
-        .filter(|t| !t.is_empty())
-        .ok_or(WolfArchiveError::OutOfRange("table of contents"))?
-        .to_vec();
-    dxa_xor(key, &mut head, toc_start);
+    if head_size == 0 {
+        return Err(WolfArchiveError::OutOfRange("table of contents"));
+    }
+    let mut head = read_range(src, name_table_at, head_size, "table of contents")?;
+    dxa_xor(key, &mut head, name_table_at);
 
     let entries = read_directory_entries(
         &head,
@@ -1252,6 +1329,12 @@ fn read_name(head: &[u8], at: usize, char_code: u32) -> Result<String, WolfArchi
         .0
         .into_owned())
 }
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod v8_fixture;
+
+#[cfg(test)]
+mod ranged_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1731,10 +1814,19 @@ mod tests {
         out
     }
 
+    /// `open_v3` over a slice, whose first 24 bytes are the header.
+    fn open_v3_bytes(data: &[u8], key: &[u8; 12]) -> Result<WolfArchive, WolfArchiveError> {
+        let raw: [u8; HEADER_LEN_V3] = data
+            .get(..HEADER_LEN_V3)
+            .and_then(|h| h.try_into().ok())
+            .ok_or(WolfArchiveError::OutOfRange("header"))?;
+        WolfArchive::open_v3(&data, &raw, key)
+    }
+
     #[test]
     fn v3_archive_round_trips_stored_and_lz_entries() {
         let bytes = build_v3(&DXA_V2_DERIVED_KEY);
-        let archive = WolfArchive::open_v3(&bytes, &DXA_V2_DERIVED_KEY).unwrap();
+        let archive = open_v3_bytes(&bytes, &DXA_V2_DERIVED_KEY).unwrap();
         let names: Vec<&str> = archive.names().collect();
         assert_eq!(names, ["Name.txt", "Dir/Name.bin"]);
         assert_eq!(archive.read(&bytes, "name.txt").unwrap(), b"hello dxa");
@@ -1771,15 +1863,15 @@ mod tests {
     fn v3_open_rejects_a_wrong_key_and_truncation() {
         let bytes = build_v3(&DXA_V2_DERIVED_KEY);
         assert!(matches!(
-            WolfArchive::open_v3(&bytes, &[0; 12]),
+            open_v3_bytes(&bytes, &[0; 12]),
             Err(WolfArchiveError::InvalidMagic(_))
         ));
         assert!(matches!(
-            WolfArchive::open_v3(&bytes[..40], &DXA_V2_DERIVED_KEY),
+            open_v3_bytes(&bytes[..40], &DXA_V2_DERIVED_KEY),
             Err(WolfArchiveError::OutOfRange(_))
         ));
         assert!(matches!(
-            WolfArchive::open_v3(&bytes[..10], &DXA_V2_DERIVED_KEY),
+            open_v3_bytes(&bytes[..10], &DXA_V2_DERIVED_KEY),
             Err(WolfArchiveError::OutOfRange(_))
         ));
     }
