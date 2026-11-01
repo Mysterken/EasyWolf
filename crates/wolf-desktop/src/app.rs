@@ -12,17 +12,21 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::PhysicalKey;
 use winit::window::{Icon, Window, WindowAttributes, WindowId};
 use wolf_core::InputSnapshot;
+use wolf_host::pacing::DisplayFacts;
 use wolf_host::precise_wait::SystemWaitClock;
 use wolf_host::vsync_steps::VsyncSteps;
 use wolf_host::{EngineHost, EntryKey, MappedPoint, PointerInput};
-use wolf_render::HudKey;
+use wolf_render::{HudKey, PacingHud};
 
 use crate::input_map::{InputMap, hud_key, is_no_clip_key};
 use crate::options::PacingOptions;
+use crate::pacing_session::{PacingSession, PresentTiming};
 use crate::pointer_map::{Geometry, button_bit, view_rect};
 use crate::scaler::scale_framebuffer;
 use crate::text_entry::entry_key;
-use crate::tick_source::{TimerTicks, choose_tick_source};
+use crate::tick_source::{
+    TickChoice, TimerTicks, choose_tick_source, describe_monitor, describe_tick_source,
+};
 use crate::wgpu_presenter::{self, PresenterSettings, WgpuPresenter};
 
 type Surface = softbuffer::Surface<Arc<Window>, Arc<Window>>;
@@ -59,19 +63,23 @@ impl SoftbufferPresenter {
         }
     }
 
-    /// Scales `host`'s frame into the window. Skipped while minimized. True
-    /// when a frame was presented.
-    fn present(&mut self, host: &EngineHost) -> bool {
+    /// Scales `host`'s frame into the window. Skipped while minimized. Reports
+    /// whether a frame was presented, and the time to get the buffer and to
+    /// scale and present into it.
+    fn present(&mut self, host: &EngineHost) -> PresentTiming {
         if self.size.width == 0 || self.size.height == 0 {
-            return false;
+            return PresentTiming::default();
         }
+        let acquiring = Instant::now();
         let mut buffer = match self.surface.buffer_mut() {
             Ok(buffer) => buffer,
             Err(e) => {
                 eprintln!("Failed to acquire surface buffer: {e}");
-                return false;
+                return PresentTiming::default();
             }
         };
+        let acquire = acquiring.elapsed();
+        let presenting = Instant::now();
         scale_framebuffer(
             host.presentation(),
             &mut buffer,
@@ -84,9 +92,13 @@ impl SoftbufferPresenter {
         self.window.pre_present_notify();
         if let Err(e) = buffer.present() {
             eprintln!("Failed to present frame: {e}");
-            return false;
+            return PresentTiming::default();
         }
-        true
+        PresentTiming {
+            shown: true,
+            acquire,
+            present: presenting.elapsed(),
+        }
     }
 }
 
@@ -200,11 +212,19 @@ impl PresenterBackend {
         }
     }
 
-    /// Shows the host's frame; true when one was presented.
-    fn present(&mut self, host: &EngineHost) -> bool {
+    /// Shows the host's frame, and reports what that took.
+    fn present(&mut self, host: &EngineHost) -> PresentTiming {
         match self {
             Self::Wgpu(presenter) => presenter.present(host),
             Self::Softbuffer(presenter) => presenter.present(host),
+        }
+    }
+
+    /// What the presenter is, for the pacing facts.
+    fn describe(&self) -> Vec<(&'static str, String)> {
+        match self {
+            Self::Wgpu(presenter) => presenter.describe(),
+            Self::Softbuffer(_) => vec![("presenter", "softbuffer (CPU scaling)".to_owned())],
         }
     }
 
@@ -252,6 +272,10 @@ pub struct DesktopApp {
     /// When the host was made: the clock the HUD's frame rate counts by.
     started: Instant,
     presenter: Option<PresenterBackend>,
+    /// The frame pacing of this run: the overlay's line, the log and the summary.
+    pacing: PacingSession,
+    /// How the timer resolution stands, for the facts.
+    timer_note: String,
 }
 
 impl DesktopApp {
@@ -264,6 +288,7 @@ impl DesktopApp {
         fps: u32,
         scale: u32,
         options: PacingOptions,
+        timer_note: String,
     ) -> Self {
         host.interactive_text_input = true;
         host.use_high_res_ui();
@@ -272,6 +297,10 @@ impl DesktopApp {
             eprintln!("warning: {msg}");
             log::warn!("{msg}");
         }));
+        // The overlay shows its pacing line from the first frame, zeros until measured.
+        host.set_pacing(Some(PacingHud::default()));
+        let started = Instant::now();
+        let pacing = PacingSession::new(started, options.pacing_log.as_deref());
         Self {
             host,
             input_map: InputMap::new(),
@@ -284,8 +313,10 @@ impl DesktopApp {
             fps,
             vsync: None,
             options,
-            started: Instant::now(),
+            started,
             presenter: None,
+            pacing,
+            timer_note,
         }
     }
 }
@@ -363,6 +394,7 @@ impl ApplicationHandler for DesktopApp {
     /// `run_app` returns), the surface talks to a closed connection.
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
         self.presenter = None;
+        self.pacing.finish();
     }
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
@@ -405,19 +437,23 @@ impl ApplicationHandler for DesktopApp {
                 if let Some(notice) = &choice.notice {
                     eprintln!("notice: {notice}");
                 }
-                let source = choice.effective();
+                let facts_choice = choice.clone();
                 self.vsync = choice.vsync;
-                match &self.vsync {
-                    Some(steps) => println!(
-                        "  Tick source: {} (one tick per {} presented frames)",
-                        source.label(),
-                        steps.frames_per_tick()
-                    ),
-                    None => println!("  Tick source: {}", source.label()),
+                let mut facts = self.display_facts(&presenter, refresh, &facts_choice);
+                if let Some(path) = self.pacing.log_path() {
+                    facts.push("pacing log", path.display().to_string());
                 }
+                println!("  Display:");
+                for (label, value) in &facts.entries {
+                    println!("    {label}: {value}");
+                }
+                self.pacing.set_facts(facts);
                 presenter.window().request_redraw();
                 self.presenter = Some(presenter);
                 self.timestep.reset(Instant::now());
+                if let Some(steps) = &mut self.vsync {
+                    steps.reset();
+                }
             }
             Err(e) => {
                 eprintln!("Failed to create presenter: {e}");
@@ -430,6 +466,7 @@ impl ApplicationHandler for DesktopApp {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::KeyboardInput { event, .. } => {
+                self.pacing.note_input(Instant::now());
                 // The input box takes the presses while it is open; releases
                 // still reach the gamepad map so no key stays held.
                 if self.host.text_entry.is_some() && event.state.is_pressed() {
@@ -449,6 +486,7 @@ impl ApplicationHandler for DesktopApp {
                 self.pointer.cursor(self.map_point(position));
             }
             WindowEvent::MouseInput { state, button, .. } => {
+                self.pacing.note_input(Instant::now());
                 if let Some(bit) = button_bit(button) {
                     let at = self.cursor.and_then(|position| self.map_point(position));
                     self.pointer.button(bit, state == ElementState::Pressed, at);
@@ -457,6 +495,7 @@ impl ApplicationHandler for DesktopApp {
             // A touch screen: the first finger on the game is the left button,
             // or the right one after a long press.
             WindowEvent::Touch(touch) => {
+                self.pacing.note_input(Instant::now());
                 self.feed_pointer_scale();
                 let at = self.map_point((touch.location.x, touch.location.y));
                 match touch.phase {
@@ -501,15 +540,30 @@ impl ApplicationHandler for DesktopApp {
             }
             WindowEvent::RedrawRequested => {
                 // Frame-locked ticks run first, so the frame shows their result.
-                let locked = self.vsync.as_mut().map(|steps| steps.frame(Instant::now()));
-                if let Some(ticks) = locked {
-                    self.run_ticks(ticks);
+                let locked = self.vsync.as_mut().map(|steps| {
+                    let due = steps.next_due();
+                    (due, steps.frame(Instant::now()))
+                });
+                if let Some((due, ticks)) = locked {
+                    self.run_ticks(ticks, due.unwrap_or_else(Instant::now));
                 }
                 let began = Instant::now();
                 self.host.render();
-                self.host.record_draw(began.elapsed());
+                let rendered = began.elapsed();
+                self.host.record_draw(rendered);
                 if let Some(presenter) = &mut self.presenter {
-                    presenter.present(&self.host);
+                    let timing = presenter.present(&self.host);
+                    if timing.shown {
+                        self.pacing.note_render(rendered);
+                        let figures = self.pacing.frame_presented(
+                            Instant::now(),
+                            timing,
+                            self.host.hud.is_open(),
+                        );
+                        if let Some(figures) = figures {
+                            self.host.set_pacing(Some(figures));
+                        }
+                    }
                     // The present waits for the display, which paces the next frame; a
                     // minimized window has nothing to wait for and restarts on a resize.
                     let size = presenter.window().inner_size();
@@ -532,9 +586,10 @@ impl ApplicationHandler for DesktopApp {
         let wake = if self.vsync.is_some() {
             None
         } else {
+            let due = self.timestep.next_tick();
             let (ticks, wake) = self.timestep.due(Instant::now(), &SystemWaitClock);
             if ticks > 0 {
-                self.run_ticks(ticks);
+                self.run_ticks(ticks, due);
                 if let Some(presenter) = &self.presenter {
                     presenter.window().request_redraw();
                 }
@@ -553,8 +608,45 @@ impl ApplicationHandler for DesktopApp {
 }
 
 impl DesktopApp {
-    /// Simulates `ticks` ticks with the input the window has seen so far.
-    fn run_ticks(&mut self, ticks: u32) {
+    /// The display, GPU and schedule facts the pacing summary starts with, and the
+    /// boot log prints.
+    fn display_facts(
+        &self,
+        presenter: &PresenterBackend,
+        refresh_millihertz: Option<u32>,
+        choice: &TickChoice,
+    ) -> DisplayFacts {
+        let mut facts = DisplayFacts::default();
+        let monitor = presenter.window().current_monitor();
+        facts.push(
+            "monitor",
+            describe_monitor(
+                monitor.and_then(|monitor| monitor.name()).as_deref(),
+                refresh_millihertz,
+            ),
+        );
+        facts.push("game frame rate", format!("{} fps", self.fps));
+        for (label, value) in presenter.describe() {
+            facts.push(label, value);
+        }
+        facts.push("timer resolution", self.timer_note.clone());
+        facts.push(
+            "timer wait",
+            format!(
+                "sleep, then spin the last {} ms",
+                self.options.spin().as_millis()
+            ),
+        );
+        facts.push(
+            "tick source",
+            describe_tick_source(self.options.tick_source, choice),
+        );
+        facts
+    }
+
+    /// Simulates `ticks` ticks with the input the window has seen so far; the first
+    /// was scheduled for `first_due`.
+    fn run_ticks(&mut self, ticks: u32, first_due: Instant) {
         if ticks == 0 {
             return;
         }
@@ -572,6 +664,13 @@ impl DesktopApp {
         let now = Instant::now();
         self.host.record_ticks(
             now.saturating_duration_since(self.started),
+            ticks,
+            now - began,
+        );
+        self.pacing.note_ticks(
+            first_due,
+            self.timestep.elapsed(1),
+            began,
             ticks,
             now - began,
         );

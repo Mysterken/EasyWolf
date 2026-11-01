@@ -36,15 +36,6 @@ impl TickChoice {
             )),
         }
     }
-
-    /// The tick source in effect, for the facts.
-    pub fn effective(&self) -> TickSource {
-        if self.vsync.is_some() {
-            TickSource::Vsync
-        } else {
-            TickSource::Timer
-        }
-    }
 }
 
 /// Settles `requested` for a game of `fps` frames per second on a window whose
@@ -81,6 +72,33 @@ pub fn choose_tick_source(
     }
 }
 
+/// The monitor for the pacing facts: `DP-1 at 240.000 Hz`.
+pub fn describe_monitor(name: Option<&str>, refresh_millihertz: Option<u32>) -> String {
+    let name = name.unwrap_or("unnamed monitor");
+    match refresh_millihertz {
+        Some(mhz) => format!("{name} at {}.{:03} Hz", mhz / 1000, mhz % 1000),
+        None => format!("{name}, refresh rate unknown"),
+    }
+}
+
+/// The tick source for the pacing facts: what was asked for and what runs.
+pub fn describe_tick_source(requested: TickSource, choice: &TickChoice) -> String {
+    let running = match &choice.vsync {
+        Some(steps) => format!(
+            "presented frames, one tick per {} frames",
+            steps.frames_per_tick()
+        ),
+        None => "the timer".to_owned(),
+    };
+    match &choice.notice {
+        Some(notice) => format!(
+            "requested {}, running {running} ({notice})",
+            requested.label()
+        ),
+        None => format!("requested {}, running {running}", requested.label()),
+    }
+}
+
 /// The timer schedule: a [`FixedTimestep`] whose wake-ups stop sleeping `spin` short
 /// of a tick's deadline and spin the rest, so a coarse operating-system timer cannot
 /// make the tick late. With no spin it is exactly "run what is due, sleep until the
@@ -102,6 +120,11 @@ impl TimerTicks {
     /// Restarts the schedule from `now`.
     pub fn reset(&mut self, now: Instant) {
         self.timestep.reset(now);
+    }
+
+    /// When the next tick is due.
+    pub fn next_tick(&self) -> Instant {
+        self.timestep.next_tick()
     }
 
     /// The time `ticks` ticks take.
@@ -235,10 +258,46 @@ mod tests {
     }
 
     #[test]
+    fn the_monitor_reads_as_a_name_and_a_rate() {
+        assert_eq!(
+            describe_monitor(Some("DP-1"), Some(240_000)),
+            "DP-1 at 240.000 Hz"
+        );
+        assert_eq!(
+            describe_monitor(None, Some(59_940)),
+            "unnamed monitor at 59.940 Hz"
+        );
+        assert_eq!(
+            describe_monitor(Some("Generic PnP"), None),
+            "Generic PnP, refresh rate unknown"
+        );
+    }
+
+    #[test]
+    fn the_tick_source_fact_says_what_was_asked_and_what_runs() {
+        let timer = choose_tick_source(TickSource::Timer, true, Some(240_000), 60);
+        assert_eq!(
+            describe_tick_source(TickSource::Timer, &timer),
+            "requested timer, running the timer"
+        );
+        let locked = choose_tick_source(TickSource::Vsync, true, Some(240_000), 60);
+        assert_eq!(
+            describe_tick_source(TickSource::Vsync, &locked),
+            "requested vsync, running presented frames, one tick per 4 frames"
+        );
+        let fallback = choose_tick_source(TickSource::Vsync, true, Some(144_000), 60);
+        let text = describe_tick_source(TickSource::Vsync, &fallback);
+        assert!(
+            text.starts_with("requested vsync, running the timer ("),
+            "{text}"
+        );
+        assert!(text.contains("144"), "{text}");
+    }
+
+    #[test]
     fn the_timer_is_the_default_and_needs_no_notice() {
         let choice = choose_tick_source(TickSource::Timer, true, Some(240_000), 60);
         assert_eq!(choice, TickChoice::timer());
-        assert_eq!(choice.effective(), TickSource::Timer);
         // Whatever the display is.
         assert_eq!(
             choose_tick_source(TickSource::Timer, false, None, 60),
@@ -251,7 +310,6 @@ mod tests {
         let choice = choose_tick_source(TickSource::Vsync, true, Some(240_000), 60);
         assert_eq!(choice.notice, None);
         assert_eq!(choice.vsync.map(|steps| steps.frames_per_tick()), Some(4));
-        assert_eq!(choice.effective(), TickSource::Vsync);
         let choice = choose_tick_source(TickSource::Vsync, true, Some(60_000), 60);
         assert_eq!(choice.vsync.map(|steps| steps.frames_per_tick()), Some(1));
     }
@@ -266,7 +324,6 @@ mod tests {
                 notice.contains("--tick-source vsync") && notice.contains("timer"),
                 "{notice}"
             );
-            assert_eq!(choice.effective(), TickSource::Timer);
         }
     }
 
