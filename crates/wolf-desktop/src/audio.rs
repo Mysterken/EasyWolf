@@ -776,7 +776,7 @@ pub fn pan_gains(pan: f32) -> (f32, f32) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
 
@@ -852,7 +852,7 @@ mod tests {
     }
 
     /// A 16-bit PCM WAV file of `samples` (interleaved).
-    fn wav(channels: u16, sample_rate: u32, samples: &[i16]) -> Vec<u8> {
+    pub(crate) fn wav(channels: u16, sample_rate: u32, samples: &[i16]) -> Vec<u8> {
         let data_len = u32::try_from(samples.len() * 2).unwrap();
         let mut bytes = Vec::new();
         bytes.extend(b"RIFF");

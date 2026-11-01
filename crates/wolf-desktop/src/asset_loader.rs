@@ -3,16 +3,16 @@
 //!
 //! [`discover_data_dir`] finds a WOLF `Data` directory (CLI argument, then
 //! `EASYWOLF_DATA_DIR`, then the folder beside the executable, then
-//! [`DATA_DIR_CANDIDATES`]); [`load_from`] loads
-//! the game from it, or a synthetic one without. Loose files and the folder's
-//! `.wolf` archives are read as one tree ([`open_files`]). A data source may
+//! [`DATA_DIR_CANDIDATES`]); the game is loaded from it, or a synthetic one
+//! without. Loose files and the folder's `.wolf` archives are read as one tree
+//! ([`open_files`]). A data source may
 //! also be a `.wolf` archive itself, or a folder holding `Data.wolf`, with no
 //! loose `BasicData/` or `MapData/` at all; `Data.wolf` is then the root.
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use wolf_host::{AssetLoader, ContainerRegistry, GameFiles, LoadedGame};
+use wolf_host::{ContainerRegistry, GameFiles};
 
 /// Environment variable naming the data directory.
 pub const DATA_DIR_ENV: &str = "EASYWOLF_DATA_DIR";
@@ -82,8 +82,27 @@ pub fn is_data_dir(dir: &Path, registry: &ContainerRegistry) -> bool {
 }
 
 /// Loads from `data_dir` without discovery; `None` yields a fully synthetic game.
-pub fn load_from(data_dir: Option<&Path>, registry: &ContainerRegistry) -> LoadedGame {
-    AssetLoader::load_from(data_dir.map(|dir| open_files(dir, registry)))
+/// (The player opens [`open_files`] itself, to share the tree with the audio.)
+#[cfg(test)]
+pub fn load_from(data_dir: Option<&Path>, registry: &ContainerRegistry) -> wolf_host::LoadedGame {
+    wolf_host::AssetLoader::load_from(data_dir.map(|dir| open_files(dir, registry)))
+}
+
+/// True if [`open_files`] of `data_dir` mounts a container: `data_dir` is
+/// one, or one of the files in it is named like one.
+pub fn mounts_archives(data_dir: &Path, registry: &ContainerRegistry) -> bool {
+    let named_like_one = |path: &Path| {
+        path.to_str()
+            .is_some_and(|name| registry.is_container_name(name))
+    };
+    if data_dir.is_file() {
+        return named_like_one(data_dir);
+    }
+    std::fs::read_dir(data_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|entry| named_like_one(&entry.path()))
 }
 
 /// The files of `data_dir`: the loose files first, then each `*.wolf` archive
@@ -131,6 +150,7 @@ mod tests {
     use wolf_core::Databases;
     use wolf_host::DirFiles;
     use wolf_host::assets::{load_autotile_textures, load_event_textures};
+    use wolf_host::{AssetLoader, LoadedGame};
     use wolf_parsers::WolfString;
 
     fn fixture_dir() -> PathBuf {
@@ -604,6 +624,21 @@ mod tests {
         assert!(files.list("SE").contains(&sound.to_owned()));
         // Loose files still come from the disk.
         assert!(files.read("BasicData/Game.dat").is_some());
+    }
+
+    #[test]
+    fn a_directory_mounts_archives_only_when_one_is_named_like_a_container() {
+        let registry = ContainerRegistry::builtin();
+        let dir = scratch_dir("mounts-archives");
+        assert!(!mounts_archives(&dir, &registry));
+        std::fs::write(dir.join("Notes.txt"), b"x").unwrap();
+        assert!(!mounts_archives(&dir, &registry));
+        std::fs::write(dir.join("SE.WOLF"), b"x").unwrap();
+        assert!(mounts_archives(&dir, &registry));
+        assert!(mounts_archives(&dir.join("SE.WOLF"), &registry));
+        assert!(!mounts_archives(&dir.join("Notes.txt"), &registry));
+        assert!(!mounts_archives(&dir.join("Missing"), &registry));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
