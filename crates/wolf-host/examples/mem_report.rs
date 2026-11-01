@@ -323,6 +323,43 @@ fn open_files(
     }
 }
 
+/// An FNV-1a digest of what the engine draws for a spread of characters (Latin, kana, a run of
+/// kanji, full-width forms) at four sizes, and how many glyphs that was. It is the same before and
+/// after a change to how fonts are parsed if the pixels are the same.
+fn raster_digest(engine: &FontEngine) -> (u64, usize) {
+    use wolf_render::font_engine::GlyphPaint;
+    use wolf_render::{Color, FrameBuffer};
+    let ranges = [
+        0x20..0x7f,
+        0x3041..0x3100,
+        0x4e00..0x5400,
+        0x7000..0x7100,
+        0xff01..0xff5f,
+    ];
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    let mut glyphs = 0;
+    for c in ranges.into_iter().flatten().filter_map(char::from_u32) {
+        for size in [12, 16, 24, 40] {
+            let mut frame = FrameBuffer::new(64, 64);
+            engine.draw_glyph_painted(
+                &mut frame,
+                (4, 4),
+                0,
+                c,
+                size,
+                &GlyphPaint::new(Color::WHITE),
+            );
+            for pixel in &frame.pixels {
+                for byte in [pixel.r, pixel.g, pixel.b, pixel.a] {
+                    hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+                }
+            }
+            glyphs += 1;
+        }
+    }
+    (hash, glyphs)
+}
+
 /// Parses face `index` of the font file at `path` into a fresh engine and prints what it cost: the
 /// file, the heap the parsed font keeps, and the time.
 fn probe_font_file(path: &std::path::Path) -> Result<(), String> {
@@ -339,6 +376,14 @@ fn probe_font_file(path: &std::path::Path) -> Result<(), String> {
             "  face {index}: parsed font keeps {} ({:.2} s)",
             mib(LIVE.load(Ordering::Relaxed).saturating_sub(before)),
             started.elapsed().as_secs_f64()
+        );
+        let started = Instant::now();
+        let before = LIVE.load(Ordering::Relaxed);
+        let (digest, glyphs) = raster_digest(&engine);
+        println!(
+            "    raster digest {digest:016x} over {glyphs} glyphs ({:.2} s); heap after drawing them {}",
+            started.elapsed().as_secs_f64(),
+            mib(LIVE.load(Ordering::Relaxed).saturating_sub(before))
         );
     }
     println!("  peak heap {}", mib(PEAK.load(Ordering::Relaxed)));
