@@ -957,6 +957,23 @@ impl WolfArchive {
         )
     }
 
+    /// The bytes this value keeps in memory: the file table and the key
+    /// material. The archive's payloads are not among them; they stay in the
+    /// source until they are read.
+    pub fn resident_bytes(&self) -> usize {
+        let entries = self.entries.capacity() * size_of::<WolfArchiveEntry>()
+            + self
+                .entries
+                .iter()
+                .map(|e| e.name.capacity())
+                .sum::<usize>();
+        let keys = match &self.cipher {
+            Cipher::V8(keys) => size_of::<V8Keys>() + keys.key_other.len() + keys.key_normal.len(),
+            Cipher::V3 { .. } => DXA_KEY_LEN,
+        };
+        size_of::<Self>() + entries + keys
+    }
+
     /// The `/`-separated paths of the files of every directory, in archive
     /// order. Names only: the files are read one at a time by path
     /// ([`WolfArchive::read`]).
