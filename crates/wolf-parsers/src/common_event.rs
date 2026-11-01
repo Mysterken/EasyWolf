@@ -37,6 +37,8 @@ const FOOTERED_COMMAND_VERSION: u8 = 0x92;
 /// Version 0x90 / 0x91 files end with this byte instead of the 0x92 footer.
 const MID_COMMON_EVENT_FOOTER_BYTE: u8 = 0x91;
 pub const COMMON_EVENT_COMPRESSED_VERSION: u8 = 0x93;
+/// The version the Pro editor writes: the same LZ4 envelope as 0x93.
+pub const COMMON_EVENT_COMPRESSED_VERSION_PRO: u8 = 0xCC;
 pub const COMMON_EVENT_HEADER_BYTE: u8 = 0x8E;
 pub const COMMON_EVENT_SEP1: u8 = 0x8F;
 pub const COMMON_EVENT_SEP2: u8 = 0x90;
@@ -163,7 +165,9 @@ impl WolfCommonEventData {
         } else {
             CommandFooter::Present
         };
-        let payload = if version == COMMON_EVENT_COMPRESSED_VERSION {
+        let payload = if version == COMMON_EVENT_COMPRESSED_VERSION
+            || version == COMMON_EVENT_COMPRESSED_VERSION_PRO
+        {
             read_lz4_envelope(reader, FILE)?
         } else {
             let mut remaining = Vec::new();
@@ -517,10 +521,14 @@ mod tests {
     }
 
     fn compress(file: &[u8]) -> Vec<u8> {
+        compress_as(file, COMMON_EVENT_COMPRESSED_VERSION)
+    }
+
+    fn compress_as(file: &[u8], version: u8) -> Vec<u8> {
         let payload = &file[HEADER_LEN..];
         let compressed = lz4_flex::block::compress(payload);
         let mut b = file[..HEADER_LEN - 1].to_vec();
-        b.push(COMMON_EVENT_COMPRESSED_VERSION);
+        b.push(version);
         b.extend(u32le(u32::try_from(payload.len()).unwrap()));
         b.extend(u32le(u32::try_from(compressed.len()).unwrap()));
         b.extend(compressed);
@@ -615,6 +623,24 @@ mod tests {
         let plain = WolfCommonEventData::from_bytes(&utf8_file().0).unwrap();
         let compressed = WolfCommonEventData::from_bytes(&compress(&utf8_file().0)).unwrap();
         assert_eq!(compressed, plain);
+    }
+
+    #[test]
+    fn parses_the_pro_editor_compressed_version() {
+        let plain = WolfCommonEventData::from_bytes(&utf8_file().0).unwrap();
+        let file = compress_as(&utf8_file().0, COMMON_EVENT_COMPRESSED_VERSION_PRO);
+        assert_eq!(file[HEADER_LEN - 1], 0xCC);
+        let pro = WolfCommonEventData::from_bytes(&file).unwrap();
+        assert_eq!(pro, plain);
+        assert_eq!(pro.footer_byte, COMMON_EVENT_FOOTER_BYTE);
+        // The same file behind the notice the editor writes before the data.
+        let mut with_notice =
+            b"Extracting data from encrypted files violates the guidelines.\0".to_vec();
+        with_notice.extend_from_slice(&file);
+        assert_eq!(
+            WolfCommonEventData::from_bytes(&with_notice).unwrap(),
+            plain
+        );
     }
 
     #[test]

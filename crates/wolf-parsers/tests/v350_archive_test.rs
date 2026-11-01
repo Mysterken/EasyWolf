@@ -10,21 +10,12 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use wolf_parsers::protection::strip_notice;
 use wolf_parsers::{
     ByteSource, WolfArchive, WolfCommonEventData, WolfDatabaseDat, WolfGameDat, WolfTileSetData,
 };
 
 /// The crypt version of Editor v3.50, in the high half of header bytes `44..48`.
 const CRYPT_VERSION_V35: u32 = 0x15E;
-
-/// Where the version byte of a `CommonEvent.dat` sits once the notice is
-/// stripped: the indicator, then the 9-byte magic.
-const COMMON_EVENT_VERSION_AT: usize = 10;
-
-/// The newest `CommonEvent.dat` version the parser reads. The data files of
-/// the Pro editor's builds carry a newer one, whose layout is not specified.
-const COMMON_EVENT_NEWEST_READ: u8 = 0x93;
 
 /// Archives longer than this have every seventh file read.
 const SAMPLED_ABOVE: u64 = 64 << 20;
@@ -137,7 +128,6 @@ fn the_data_files_of_a_v350_archive_parse() {
         return;
     }
     let mut parsed = 0;
-    let mut newer_common_events = 0;
     for path in &found {
         let source = FileSource::open(path).expect("open the archive");
         let archive = WolfArchive::open_source(&source, None)
@@ -155,14 +145,9 @@ fn the_data_files_of_a_v350_archive_parse() {
             parsed += 1;
         }
         if let Some(bytes) = read("CommonEvent.dat") {
-            let version = strip_notice(&bytes).get(COMMON_EVENT_VERSION_AT).copied();
-            if version.is_some_and(|version| version > COMMON_EVENT_NEWEST_READ) {
-                newer_common_events += 1;
-            } else {
-                WolfCommonEventData::from_bytes(&bytes)
-                    .unwrap_or_else(|error| panic!("{}: CommonEvent.dat: {error}", path.display()));
-                parsed += 1;
-            }
+            WolfCommonEventData::from_bytes(&bytes)
+                .unwrap_or_else(|error| panic!("{}: CommonEvent.dat: {error}", path.display()));
+            parsed += 1;
         }
         if let Some(bytes) = read("DataBase.dat") {
             WolfDatabaseDat::from_bytes(&bytes)
@@ -175,9 +160,7 @@ fn the_data_files_of_a_v350_archive_parse() {
             parsed += 1;
         }
     }
-    eprintln!(
-        "{parsed} data files parsed from {} archives; {newer_common_events} CommonEvent.dat \
-         of a newer version than {COMMON_EVENT_NEWEST_READ:#04X} not read",
-        found.len()
-    );
+    // Game, CommonEvent, DataBase and TileSetData of every archive.
+    assert_eq!(parsed, 4 * found.len(), "a data file is missing or unread");
+    eprintln!("{parsed} data files parsed from {} archives", found.len());
 }
