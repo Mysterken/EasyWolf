@@ -1217,6 +1217,35 @@ mod tests {
     }
 
     #[test]
+    fn glyphs_outlined_on_first_use_draw_the_same_in_any_order() {
+        // The font outlines a glyph when it is first drawn: two engines that meet the glyphs in
+        // opposite orders, and a third that has drawn them all before, agree on every pixel.
+        let bytes = synthetic_font("Test Sans");
+        let load = || {
+            let mut fonts = FontEngine::new();
+            fonts.load_font_bytes(0, &bytes).unwrap();
+            fonts
+        };
+        let chars: Vec<char> = "mW. Hi!".chars().collect();
+        let (forward, backward, warm) = (load(), load(), load());
+        for &c in &chars {
+            drawn(&warm, 0, c);
+        }
+        for &c in &chars {
+            let ahead = drawn(&forward, 0, c);
+            assert_eq!(drawn(&warm, 0, c), ahead, "{c:?}");
+        }
+        for &c in chars.iter().rev() {
+            assert_eq!(drawn(&backward, 0, c), drawn(&forward, 0, c), "{c:?}");
+        }
+        // A glyph the font does not have still draws nothing, before and after others were drawn.
+        assert_eq!(
+            drawn(&forward, 0, '\u{4e00}'),
+            drawn(&load(), 0, '\u{4e00}')
+        );
+    }
+
+    #[test]
     fn deferred_glyphs_are_painted_enlarged_with_a_shadow_of_presentation_pixels() {
         let fonts = engine();
         let paint = GlyphPaint {
