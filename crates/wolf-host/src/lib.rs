@@ -38,6 +38,7 @@ pub mod text_entry;
 mod texture_cache;
 pub mod timestep;
 mod touch_map;
+pub mod vsync_steps;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod zip_files;
 #[cfg(not(target_arch = "wasm32"))]
