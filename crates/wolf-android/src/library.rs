@@ -169,6 +169,7 @@ pub fn start_session(
     let fps = loaded.fps;
     let mut host = EngineHost::new(loaded);
     host.set_clock(Rc::new(wolf_host::InstantClock::new()));
+    host.set_texture_budget(Some(crate::memory::texture_budget()));
     host.set_audio(Box::new(audio));
     if let Some(dir) = save_folder {
         host.set_game_folder(Rc::new(DiskGameFolder::new(dir)));
