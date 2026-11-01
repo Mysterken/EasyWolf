@@ -28,8 +28,12 @@ default:
 # --- checks -------------------------------------------------------------------------------------
 
 [group('check')]
-[doc('Run every quality gate (fmt, clippy, tests, wasm)')]
-check: fmt-check lint test test-tools wasm-check
+[doc('Run every quality gate (fmt, clippy, tests in parallel, wasm)')]
+check: fmt-check lint test-fast test-tools wasm-check
+
+[group('check')]
+[doc('Fast inner loop check (fmt, clippy, wasm, no tests)')]
+quick: fmt-check lint wasm-check
 
 [group('check')]
 [doc('Format the workspace in place')]
@@ -64,9 +68,9 @@ test-fast:
 
 # The parity atlas data generator, the range server and the game zipper.
 [group('check')]
-[doc('Run the Python tool tests')]
+[doc('Run the Python tool tests in parallel')]
 test-tools:
-    python3 -m unittest tools/test_generate_parity_manifest.py tools/test_range_server.py tools/test_zip_game.py tools/test_pe_icon.py tools/test_android_icon.py tools/test_package_apk.py tools/test_build_windows.py
+    python3 tools/run_tool_tests.py
 
 # The v3 and v2.24 synthetic fixtures; no game needed.
 [group('check')]
