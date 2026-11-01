@@ -25,13 +25,23 @@ librarian, so both are linked under those names in a temp folder.
 The repository is not modified: the build is --locked, and its output goes to
 target/windows (git-ignored) and dist/ (git-ignored).
 
+With `--icon game.ico` the icon is compiled into the executable's resources: a one-line
+resource script (`1 ICON "game.ico"`) goes through llvm-rc into a .res file, and the build
+passes it to the linker (`-Clink-arg=...`, through `cargo rustc`, so only wolf-desktop is
+linked again, not its dependencies recompiled). The executable then shows the icon in
+Explorer, the taskbar and Alt-Tab. tools/package_desktop.py uses this to give a packaged
+game its own Game.exe icon.
+
 Usage:
     python3 tools/build_windows.py [--out-dir dist/windows] [--target-dir DIR] [--check]
+        [--icon FILE.ico]
 
     --check   run clippy for the Windows target instead of building a package
+    --icon    link FILE.ico into wolf-desktop.exe as its icon (needs llvm-rc)
 """
 
 import argparse
+import hashlib
 import os
 import re
 import shutil
@@ -181,12 +191,68 @@ def make_shims(directory, clang, archiver):
     return tuple(made)
 
 
-def cargo_command(check, target_dir, linker, cc, lib, lib_dirs, include_dirs):
-    """The cargo command line and the environment it needs on top of ours."""
+def find_llvm_rc():
+    """The newest llvm-rc (`llvm-rc-18`, `llvm-rc`, ...) on PATH or in /usr/bin."""
+    path = os.environ.get("PATH", "").split(os.pathsep)
+    found = newest_tool("llvm-rc", path + ["/usr/bin", "/usr/local/bin"])
+    if found is None:
+        raise BuildError("llvm-rc not found: sudo apt install llvm (it compiles the icon resource).")
+    return found
+
+
+def rc_text(icon_name):
+    """The resource script that makes `icon_name` the executable's icon: a lone ICON
+    resource with the lowest id, which Windows shows for the file."""
+    return f'1 ICON "{icon_name}"\r\n'
+
+
+def compile_icon_resource(icon, resource_dir, llvm_rc=None):
+    """Compiles the .ico file `icon` into a .res file in `resource_dir` and returns its path.
+
+    The file is named after the icon's content (game-<8 hex digits>.res): cargo remembers
+    the link argument, not the file behind it, so a different icon must be a different
+    path to be linked again, and the same icon the same path to be linked only once."""
+    icon = Path(icon)
+    try:
+        data = icon.read_bytes()
+    except OSError as error:
+        raise BuildError(f"icon {icon} not readable ({error.strerror})") from error
+    if len(data) < 6 or data[:4] != b"\0\0\1\0":
+        raise BuildError(f"{icon} is not a Windows .ico file")
+    resource = Path(resource_dir) / f"game-{hashlib.sha256(data).hexdigest()[:8]}.res"
+    if re.search(r"\s", str(resource)):
+        raise BuildError(f"the resource path {resource} has a space; use a --target-dir without one")
+    if resource.is_file():
+        return resource
+    llvm_rc = llvm_rc or find_llvm_rc()
+    with tempfile.TemporaryDirectory(prefix="easywolf-rc-") as work:
+        work = Path(work)
+        (work / "game.ico").write_bytes(data)
+        (work / "game.rc").write_bytes(rc_text("game.ico").encode("ascii"))
+        out = work / "game.res"
+        result = subprocess.run(
+            [str(llvm_rc), "game.rc", "/fo", "game.res"], cwd=work, capture_output=True, text=True
+        )
+        if result.returncode != 0 or not out.is_file():
+            raise BuildError(f"{Path(llvm_rc).name} failed: {(result.stderr or result.stdout).strip()}")
+        Path(resource_dir).mkdir(parents=True, exist_ok=True)
+        shutil.copy2(out, resource)
+    return resource
+
+
+def cargo_command(check, target_dir, linker, cc, lib, lib_dirs, include_dirs, resource=None):
+    """The cargo command line and the environment it needs on top of ours. With `resource`
+    (a .res file) the build is `cargo rustc` and the linker gets the file as an input."""
     if check:
         command = [
             "cargo", "clippy", "--locked", "-p", "wolf-desktop", "--target", TARGET,
             "--", "-D", "warnings",
+        ]
+    elif resource is not None:
+        command = [
+            "cargo", "rustc", "--release", "--locked",
+            "-p", "wolf-desktop", "--bin", "wolf-desktop", "--target", TARGET,
+            "--", f"-Clink-arg={resource}",
         ]
     else:
         command = [
@@ -317,39 +383,52 @@ def find_compilers():
     return clang, archiver
 
 
+def cross_build(target_dir, check=False, icon=None):
+    """Builds wolf-desktop for Windows (or, with `check`, runs clippy for it) and returns the
+    path of the release executable. `icon` is an .ico file to link in as its icon. Raises
+    `BuildError` for anything missing or failed."""
+    require_target()
+    resource = None
+    if icon is not None:
+        if check:
+            raise BuildError("--icon has no effect with --check (clippy links nothing)")
+        resource = compile_icon_resource(icon, Path(target_dir) / "resources")
+        print(f"Icon:        {icon} -> {resource}")
+    msvc = find_msvc(DRIVE_ROOTS)
+    kits, sdk_version = find_sdk(SDK_ROOT)
+    print(f"MSVC:        {msvc}")
+    print(f"Windows SDK: {kits} ({sdk_version})")
+    lib_dirs, include_dirs = lib_and_include(msvc, kits, sdk_version)
+    print(f"LIB:         {lib_dirs}")
+    print(f"INCLUDE:     {include_dirs}")
+    clang, archiver = find_compilers()
+    shim_dir = Path(tempfile.gettempdir()) / f"easywolf-windows-shims-{os.getuid()}"
+    cc, lib = make_shims(shim_dir, clang, archiver)
+    print(f"clang-cl:    {cc} -> {clang}")
+    print(f"lib.exe:     {lib} -> {archiver}")
+    command, extra = cargo_command(
+        check, target_dir, rust_lld(), cc, lib, lib_dirs, include_dirs, resource
+    )
+    print("+ " + " ".join(command), flush=True)
+    if subprocess.run(command, cwd=ROOT, env={**os.environ, **extra}).returncode != 0:
+        raise BuildError("the build failed")
+    return Path(target_dir) / TARGET / "release" / "wolf-desktop.exe"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--out-dir", type=Path, default=ROOT / "dist" / "windows")
     parser.add_argument("--target-dir", type=Path, default=ROOT / "target" / "windows")
     parser.add_argument("--check", action="store_true", help="clippy for the target, no package")
+    parser.add_argument("--icon", type=Path, help="an .ico file to link in as the exe's icon")
     args = parser.parse_args()
     try:
-        require_target()
-        msvc = find_msvc(DRIVE_ROOTS)
-        kits, sdk_version = find_sdk(SDK_ROOT)
-        print(f"MSVC:        {msvc}")
-        print(f"Windows SDK: {kits} ({sdk_version})")
-        lib_dirs, include_dirs = lib_and_include(msvc, kits, sdk_version)
-        print(f"LIB:         {lib_dirs}")
-        print(f"INCLUDE:     {include_dirs}")
-        clang, archiver = find_compilers()
-        shim_dir = Path(tempfile.gettempdir()) / f"easywolf-windows-shims-{os.getuid()}"
-        cc, lib = make_shims(shim_dir, clang, archiver)
-        print(f"clang-cl:    {cc} -> {clang}")
-        print(f"lib.exe:     {lib} -> {archiver}")
-        command, extra = cargo_command(
-            args.check, args.target_dir, rust_lld(), cc, lib, lib_dirs, include_dirs
-        )
+        exe = cross_build(args.target_dir, args.check, args.icon)
     except BuildError as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
-    print("+ " + " ".join(command), flush=True)
-    if subprocess.run(command, cwd=ROOT, env={**os.environ, **extra}).returncode != 0:
-        print("error: the build failed", file=sys.stderr)
-        return 1
     if args.check:
         return 0
-    exe = args.target_dir / TARGET / "release" / "wolf-desktop.exe"
     folder = assemble_package(args.out_dir, exe, SOUNDFONT)
     print(f"\nPackage: {folder}")
     for entry in sorted(folder.iterdir()):
