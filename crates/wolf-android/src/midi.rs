@@ -565,6 +565,10 @@ pub(crate) mod tests {
                 .map(|(_, bytes)| bytes.clone())
         }
 
+        fn open_source(&self, name: &CStr) -> Option<Rc<dyn wolf_parsers::ByteSource>> {
+            Some(Rc::new(self.read_asset(name)?))
+        }
+
         fn list_assets(&self, dir: &CStr) -> Vec<CString> {
             if !dir.to_bytes().is_empty() {
                 return Vec::new();

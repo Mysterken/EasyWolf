@@ -3,11 +3,14 @@
 //! sideloaded onto the storage or packed into the APK.
 
 use std::ffi::{CStr, CString};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Mutex;
 
 pub use wolf_host::DirFiles;
 use wolf_host::GameFiles;
+use wolf_parsers::ByteSource;
 
 /// Folders probed for a sideloaded game's `Data` folder, after the app's own
 /// external files folder. Both need the user to have granted storage access.
@@ -221,18 +224,81 @@ pub trait AssetSource {
     /// The bytes of the asset `name`; `None` when there is none.
     fn read_asset(&self, name: &CStr) -> Option<Vec<u8>>;
 
+    /// The asset `name` as a source read by byte range, without holding its bytes (an archive
+    /// too big to buffer); `None` when there is no such asset.
+    fn open_source(&self, name: &CStr) -> Option<Rc<dyn ByteSource>>;
+
     /// The names of the files directly inside the asset folder `dir` (no sub-folders, in no
     /// particular order); empty when there is none.
     fn list_assets(&self, dir: &CStr) -> Vec<CString>;
 }
 
+/// An open asset (or any seekable reader) as a [`ByteSource`]: each read seeks to its offset and
+/// reads into the caller's buffer, so the asset is never mapped or buffered whole and
+/// [`ByteSource::resident_bytes`] is 0.
+///
+/// The reader keeps one position, so reads go one at a time behind a lock. On Android the reader
+/// is the NDK's `Asset` (`AAsset_seek64` and `AAsset_read`); a stored (uncompressed) asset seeks
+/// for free, a compressed one is inflated up to the offset, so archives belong in the APK stored.
+pub struct AssetByteSource<R> {
+    reader: Mutex<R>,
+    /// The length when the asset was opened.
+    len: u64,
+}
+
+impl<R> AssetByteSource<R> {
+    /// The source of `reader`, `len` bytes long.
+    pub fn new(reader: R, len: u64) -> Self {
+        Self {
+            reader: Mutex::new(reader),
+            len,
+        }
+    }
+}
+
+impl<R> std::fmt::Debug for AssetByteSource<R> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AssetByteSource")
+            .field("len", &self.len)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<R: Read + Seek> ByteSource for AssetByteSource<R> {
+    fn len(&self) -> u64 {
+        self.len
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+        // A range past the end fails before the reader is touched, as for every source.
+        let end = u64::try_from(buf.len())
+            .ok()
+            .and_then(|count| offset.checked_add(count));
+        if end.is_none_or(|end| end > self.len) {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        let mut reader = self
+            .reader
+            .lock()
+            .map_err(|_| std::io::Error::other("the asset lock was poisoned"))?;
+        reader.seek(SeekFrom::Start(offset))?;
+        // `read_exact` repeats a read that was cut short or interrupted.
+        reader.read_exact(buf)
+    }
+}
+
 #[cfg(target_os = "android")]
 impl AssetSource for ndk::asset::AssetManager {
     fn read_asset(&self, name: &CStr) -> Option<Vec<u8>> {
-        use std::io::Read;
         let mut bytes = Vec::new();
         self.open(name)?.read_to_end(&mut bytes).ok()?;
         Some(bytes)
+    }
+
+    fn open_source(&self, name: &CStr) -> Option<Rc<dyn ByteSource>> {
+        let asset = self.open(name)?;
+        let len = asset.length() as u64;
+        Some(Rc::new(AssetByteSource::new(asset, len)))
     }
 
     fn list_assets(&self, dir: &CStr) -> Vec<CString> {
@@ -345,6 +411,20 @@ impl<S: AssetSource + 'static> GameFiles for AssetFiles<S> {
         entries.sort();
         entries.dedup();
         entries
+    }
+
+    /// The asset as a source read by range, found as [`Self::read`] finds it: a `.wolf` archive
+    /// of the APK is then mounted without being buffered whole.
+    fn open_source(&self, path: &str) -> Option<Rc<dyn ByteSource>> {
+        let open = |asset_path: &str| {
+            let name = CString::new(asset_path).ok()?;
+            self.source.open_source(&name)
+        };
+        open(&self.asset_path(path)).or_else(|| {
+            (!self.prefix.is_empty())
+                .then(|| open(path.trim_matches('/')))
+                .flatten()
+        })
     }
 }
 
@@ -664,6 +744,17 @@ mod tests {
                 .map(|(_, bytes)| bytes.to_vec())
         }
 
+        fn open_source(&self, name: &CStr) -> Option<Rc<dyn ByteSource>> {
+            let name = name.to_bytes();
+            let (_, bytes) = self.0.iter().find(|(path, _)| path.as_bytes() == name)?;
+            let bytes = bytes.to_vec();
+            let len = bytes.len() as u64;
+            Some(Rc::new(AssetByteSource::new(
+                std::io::Cursor::new(bytes),
+                len,
+            )))
+        }
+
         fn list_assets(&self, dir: &CStr) -> Vec<CString> {
             let dir = dir.to_str().unwrap();
             self.0
@@ -708,5 +799,128 @@ mod tests {
         .expect("a game");
         assert_eq!(files.list("Pic"), vec!["Pic/\u{7d75}.png"]);
         assert_eq!(files.read("/Pic/\u{7d75}.png"), Some(b"png".to_vec()));
+    }
+
+    const ARCHIVE: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+
+    fn ranged(source: &dyn ByteSource, offset: u64, count: usize) -> std::io::Result<Vec<u8>> {
+        let mut buf = vec![0; count];
+        source.read_at(offset, &mut buf)?;
+        Ok(buf)
+    }
+
+    #[test]
+    fn an_asset_is_streamed_by_range_and_matches_a_direct_read() {
+        let files = AssetFiles::open(FakeAssets(vec![
+            ("Data/BasicData/Game.dat", b"game"),
+            ("Data/SE.wolf", ARCHIVE),
+        ]))
+        .expect("a game");
+        let source = files.open_source("SE.wolf").expect("a source");
+        let direct = files.read("SE.wolf").expect("the bytes");
+        assert_eq!(source.len(), direct.len() as u64);
+        // The source keeps nothing of the asset in memory.
+        assert_eq!(source.resident_bytes(), 0);
+        // Out of order, overlapping, empty and whole ranges all equal the same range read whole.
+        for (offset, count) in [(10, 5), (0, 4), (30, 6), (3, 0), (0, direct.len()), (7, 20)] {
+            assert_eq!(
+                ranged(&*source, offset as u64, count).unwrap(),
+                direct[offset..offset + count],
+                "{offset}+{count}"
+            );
+        }
+        assert_eq!(files.open_source("Nothing.wolf").map(|_| ()), None);
+    }
+
+    #[test]
+    fn a_range_past_the_end_of_the_asset_is_an_error_not_a_short_read() {
+        let files = AssetFiles::open(FakeAssets(vec![
+            ("Data/BasicData/Game.dat", b"game"),
+            ("Data/SE.wolf", ARCHIVE),
+        ]))
+        .expect("a game");
+        let source = files.open_source("SE.wolf").expect("a source");
+        let end = ARCHIVE.len() as u64;
+        for (offset, count) in [(end - 1, 2), (end, 1), (end + 10, 1), (u64::MAX, 2)] {
+            let error = ranged(&*source, offset, count).unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
+        }
+        // The last byte is still readable, and an empty read at the end is not past it.
+        assert_eq!(ranged(&*source, end - 1, 1).unwrap(), b"z");
+        assert_eq!(ranged(&*source, end, 0).unwrap(), b"");
+    }
+
+    #[test]
+    fn a_source_is_found_at_the_assets_root_beside_a_data_folder_too() {
+        let files = AssetFiles::open(FakeAssets(vec![
+            ("Data/BasicData/Game.dat", b"game"),
+            ("Font.wolf", ARCHIVE),
+        ]))
+        .expect("a game");
+        let source = files.open_source("/Font.wolf").expect("a source");
+        assert_eq!(ranged(&*source, 2, 3).unwrap(), b"234");
+        // A game at the assets root has no other place to look.
+        let bare = AssetFiles::open(FakeAssets(vec![
+            ("MapData/Map001.mps", b"map"),
+            ("SE.wolf", ARCHIVE),
+        ]))
+        .expect("a game");
+        assert_eq!(
+            bare.open_source("SE.wolf").unwrap().len(),
+            ARCHIVE.len() as u64
+        );
+    }
+
+    /// Assets that remember which names were read whole and which were opened as sources.
+    struct Recording {
+        inner: FakeAssets,
+        read_whole: std::cell::RefCell<Vec<String>>,
+        opened: std::cell::RefCell<Vec<String>>,
+    }
+
+    impl AssetSource for Rc<Recording> {
+        fn read_asset(&self, name: &CStr) -> Option<Vec<u8>> {
+            self.read_whole
+                .borrow_mut()
+                .push(name.to_string_lossy().into_owned());
+            self.inner.read_asset(name)
+        }
+
+        fn open_source(&self, name: &CStr) -> Option<Rc<dyn ByteSource>> {
+            self.opened
+                .borrow_mut()
+                .push(name.to_string_lossy().into_owned());
+            self.inner.open_source(name)
+        }
+
+        fn list_assets(&self, dir: &CStr) -> Vec<CString> {
+            self.inner.list_assets(dir)
+        }
+    }
+
+    #[test]
+    fn a_wolf_archive_in_the_assets_is_mounted_from_a_source_not_read_whole() {
+        let recording = Rc::new(Recording {
+            inner: FakeAssets(vec![
+                ("Data/BasicData/Game.dat", b"game"),
+                ("Data/SE.wolf", ARCHIVE),
+            ]),
+            read_whole: Default::default(),
+            opened: Default::default(),
+        });
+        let files = AssetFiles::open(recording.clone()).expect("a game");
+        let registry = wolf_host::ContainerRegistry::builtin();
+        // The bytes are no archive: what matters is how they were fetched.
+        let _mounted = files.mounted(&registry);
+        assert_eq!(*recording.opened.borrow(), ["Data/SE.wolf"]);
+        assert!(
+            !recording
+                .read_whole
+                .borrow()
+                .iter()
+                .any(|name| name.ends_with(".wolf")),
+            "the archive was buffered whole: {:?}",
+            recording.read_whole.borrow()
+        );
     }
 }
