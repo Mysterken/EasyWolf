@@ -3,6 +3,7 @@
 #[cfg(any(test, feature = "test-support"))]
 pub mod archive_fixture;
 mod bounded;
+mod byte_source;
 pub mod command;
 pub mod common_event;
 pub mod database;
@@ -18,6 +19,7 @@ pub mod text;
 pub mod tileset;
 mod wolf_archive;
 
+pub use byte_source::ByteSource;
 pub use command::{EventCommand, MovementRoute, RouteCommand};
 pub use common_event::{
     CommonEvent, CommonEventReturnValue, CommonEventTrigger, WolfCommonEventData,

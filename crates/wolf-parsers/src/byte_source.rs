@@ -1,0 +1,141 @@
+// crates/wolf-parsers/src/byte_source.rs
+//! A seekable, read-only run of bytes: what an archive is read from.
+//!
+//! The parsers never open files (no platform access lives in this crate): a
+//! front end hands them a [`ByteSource`], which may be memory or a file it
+//! reads by position. Memory implements it, so the byte-slice APIs stay.
+
+use std::io;
+use std::rc::Rc;
+use std::sync::Arc;
+
+/// A fixed-length run of bytes read by position.
+///
+/// A source is read through `&self`, so one open file can serve every read of
+/// an archive. A read that the source cannot serve in full is an error: a
+/// short read never hands back fewer bytes than asked for.
+pub trait ByteSource {
+    /// The length of the source in bytes, as of when it was opened.
+    fn len(&self) -> u64;
+
+    /// Whether the source holds no bytes.
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Fills `buf` with the bytes starting at `offset`.
+    ///
+    /// # Errors
+    ///
+    /// The range `offset..offset + buf.len()` is not wholly inside the source
+    /// ([`io::ErrorKind::UnexpectedEof`]), or the medium failed.
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()>;
+}
+
+fn out_of_range() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::UnexpectedEof,
+        "read past the end of the source",
+    )
+}
+
+impl ByteSource for [u8] {
+    fn len(&self) -> u64 {
+        <[u8]>::len(self) as u64
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        let start = usize::try_from(offset).map_err(|_| out_of_range())?;
+        let end = start.checked_add(buf.len()).ok_or_else(out_of_range)?;
+        buf.copy_from_slice(self.get(start..end).ok_or_else(out_of_range)?);
+        Ok(())
+    }
+}
+
+impl ByteSource for Vec<u8> {
+    fn len(&self) -> u64 {
+        self.as_slice().len() as u64
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        self.as_slice().read_at(offset, buf)
+    }
+}
+
+impl<T: ByteSource + ?Sized> ByteSource for &T {
+    fn len(&self) -> u64 {
+        (**self).len()
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        (**self).read_at(offset, buf)
+    }
+}
+
+impl<T: ByteSource + ?Sized> ByteSource for Box<T> {
+    fn len(&self) -> u64 {
+        (**self).len()
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        (**self).read_at(offset, buf)
+    }
+}
+
+impl<T: ByteSource + ?Sized> ByteSource for Rc<T> {
+    fn len(&self) -> u64 {
+        (**self).len()
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        (**self).read_at(offset, buf)
+    }
+}
+
+impl<T: ByteSource + ?Sized> ByteSource for Arc<T> {
+    fn len(&self) -> u64 {
+        (**self).len()
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        (**self).read_at(offset, buf)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn memory_serves_exact_ranges_and_refuses_the_rest() {
+        let data: Vec<u8> = (0..10).collect();
+        let mut buf = [0u8; 3];
+        data.read_at(4, &mut buf).unwrap();
+        assert_eq!(buf, [4, 5, 6]);
+        data.read_at(7, &mut buf).unwrap();
+        assert_eq!(buf, [7, 8, 9]);
+        for offset in [8, 10, 11, u64::MAX, u64::MAX - 1] {
+            let error = data.read_at(offset, &mut buf).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof, "{offset}");
+        }
+        // An empty read at the end is a read of nothing.
+        data.read_at(10, &mut []).unwrap();
+        assert_eq!(ByteSource::len(&data), 10);
+        assert!(!data.is_empty());
+        assert!(ByteSource::is_empty(&Vec::<u8>::new()));
+    }
+
+    #[test]
+    fn pointers_to_a_source_are_sources() {
+        let data = vec![1u8, 2, 3];
+        let slice: &[u8] = &data;
+        let shared: Rc<dyn ByteSource> = Rc::new(data.clone());
+        let boxed: Box<dyn ByteSource> = Box::new(data.clone());
+        let sources: [&dyn ByteSource; 3] = [&slice, &shared, &boxed];
+        for source in sources {
+            let mut buf = [0u8; 2];
+            source.read_at(1, &mut buf).unwrap();
+            assert_eq!((source.len(), buf), (3, [2, 3]));
+        }
+    }
+}
