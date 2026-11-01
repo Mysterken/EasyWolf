@@ -196,6 +196,23 @@ def generic_files():
     return files
 
 
+# The sizes of the generic icon in a Windows .ico file (all PNG-compressed entries).
+ICO_SIZES = (16, 32, 48, 64, 128, 256)
+
+
+def generic_ico():
+    """The generic EASYWolf icon as the bytes of a Windows .ico file: the wolf head on its
+    background colour, at `ICO_SIZES`."""
+    from pe_icon import build_ico
+
+    return build_ico(
+        [
+            (size, size, 32, encode_png(on_background(render(ART, size))))
+            for size in ICO_SIZES
+        ]
+    )
+
+
 def game_files(image):
     """The PNG files of an icon made from `image` (an `Image`, a game's own icon):
     {path relative to res/: bytes}. The image is scaled crisp and centred as the module

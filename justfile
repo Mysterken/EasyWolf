@@ -198,6 +198,15 @@ package GAME=game OUT="dist":
 package-windows OUT="dist/windows" *EXTRA:
     python3 tools/build_windows.py --out-dir {{OUT}} {{EXTRA}}
 
+# Builds wolf-desktop for Windows (see package-windows for what the cross-build needs), links the
+# game's own icon into it and lays out the release the way the game was distributed: Game.exe,
+# Game.ini, Data (or the .wolf archives) and the readme files, in OUT/<game title>. No scripts,
+# no logs. GAME: the game's folder, or its Data folder (default: EASYWOLF_DATA_DIR).
+[group('package')]
+[doc('Package an authentic desktop game release folder')]
+package-desktop GAME=game OUT="dist/desktop":
+    python3 tools/package_desktop.py --game {{ if GAME == "" { quote(game) } else { quote(GAME) } }} --out-dir {{quote(OUT)}}
+
 # --- audits -------------------------------------------------------------------------------------
 
 # GAME: the game's Data folder (default: EASYWOLF_DATA_DIR). Opcode coverage, variable / flag /

@@ -9,6 +9,10 @@ DIBs (alpha channel, or the AND mask), 8-bit, 4-bit and 1-bit paletted DIBs with
 mask, and PNG-compressed entries.
 
     python3 tools/pe_icon.py GAME.EXE        prints which icon the executable carries
+    python3 tools/pe_icon.py GAME.EXE OUT.ico   also writes it as a Windows .ico file
+
+`extract_ico` / `save_ico` write the icon group of an executable back out as a Windows `.ico`
+file (every image of the group, byte for byte), for the Windows build to link as a resource.
 
 `load_icon` never raises for a bad file: it answers with a `Found` whose `kind` says what
 there is, so a build can fall back to a generic icon.
@@ -262,6 +266,69 @@ def decode_entry(blob):
     return decode_dib(blob)
 
 
+# --- .ico files -------------------------------------------------------------------------------
+
+
+class NoIcon(PeError):
+    """An executable without an icon group to write out."""
+
+
+def build_ico(entries):
+    """A Windows .ico file from `entries`, [(width, height, bit count, image bytes)]: the
+    header (0, 1, count), one 16-byte directory entry per image (width and height, with 0
+    standing for 256, colour count 0, reserved 0, planes 1, bits per pixel, size, offset),
+    then the image blocks. The blocks are the RT_ICON payloads as they are (DIB or PNG)."""
+    if not 0 < len(entries) <= 0xFFFF:
+        raise ValueError("an .ico file holds between 1 and 65535 images")
+    out = bytearray(struct.pack("<HHH", 0, 1, len(entries)))
+    offset = 6 + 16 * len(entries)
+    for width, height, bits, blob in entries:
+        if not (0 < width <= 256 and 0 < height <= 256):
+            raise ValueError(f"an .ico image of {width}x{height} pixels")
+        out += struct.pack(
+            "<BBBBHHII", width % 256, height % 256, 0, 0, 1, bits, len(blob), offset
+        )
+        offset += len(blob)
+    for _, _, _, blob in entries:
+        out += blob
+    return bytes(out)
+
+
+def extract_ico(exe):
+    """The first icon group of the executable `exe` (bytes) as the bytes of a .ico file.
+    Raises `PeError` for a file that cannot be walked and `NoIcon` when it has no icon."""
+    try:
+        entries = group_images(exe)
+    except (struct.error, IndexError) as error:
+        raise PeError(f"resources not readable ({error})") from error
+    if not entries:
+        raise NoIcon("no icon in the executable")
+    return build_ico(entries)
+
+
+def save_ico(exe_path, ico_path):
+    """Writes the .ico file to put into a Windows build at `ico_path` and answers what
+    `exe_path` (a Game.exe, or None) carries, as `load_icon` does.
+
+    The game's own icon is written when the executable has one. A missing executable, one
+    with no icon, with the runtime's stock icon, or whose icon cannot be read gets the
+    generic EASYWolf icon instead: the answer's `kind` says which of the two it was
+    (`CUSTOM`, or anything else for the generic one)."""
+    found = load_icon(exe_path)
+    data = None
+    if found.kind == CUSTOM:
+        try:
+            data = extract_ico(Path(exe_path).read_bytes())
+        except (PeError, OSError, ValueError) as error:
+            found = Found(UNREADABLE, detail=f"icon not extractable ({error})")
+    if data is None:
+        from make_android_icon import generic_ico
+
+        data = generic_ico()
+    Path(ico_path).write_bytes(data)
+    return found
+
+
 # --- the question the build asks ----------------------------------------------------------------
 
 
@@ -300,10 +367,13 @@ def load_icon(path):
 
 
 def main():
-    if len(sys.argv) != 2:
-        print("usage: pe_icon.py GAME.EXE", file=sys.stderr)
+    if len(sys.argv) not in (2, 3):
+        print("usage: pe_icon.py GAME.EXE [OUT.ico]", file=sys.stderr)
         sys.exit(2)
-    found = load_icon(sys.argv[1])
+    if len(sys.argv) == 3:
+        found = save_ico(sys.argv[1], sys.argv[2])
+    else:
+        found = load_icon(sys.argv[1])
     print(f"{found.kind}: {found.detail}")
 
 

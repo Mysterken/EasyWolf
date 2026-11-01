@@ -17,6 +17,7 @@ TEST_FILES = [
     "tools/test_android_icon.py",
     "tools/test_package_apk.py",
     "tools/test_build_windows.py",
+    "tools/test_package_desktop.py",
 ]
 
 
