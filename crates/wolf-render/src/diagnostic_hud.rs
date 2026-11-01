@@ -214,6 +214,48 @@ pub struct PerfStats {
     pub probe_us: Option<u64>,
     /// How evenly frames are paced, for hosts that measure it.
     pub pacing: Option<PacingHud>,
+    /// What the process and the host's caches hold, for hosts that measure it.
+    pub memory: Option<MemoryStats>,
+}
+
+/// The figures of the overlay's memory line, read by the host when it builds the view.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct MemoryStats {
+    /// The process's resident memory now, in MiB; `None` where the host cannot read it.
+    pub vm_rss_mib: Option<f32>,
+    /// The process's resident peak, in MiB; `None` where the host cannot read it.
+    pub vm_hwm_mib: Option<f32>,
+    /// The decoded pictures the host keeps, in MiB.
+    pub texture_used_mib: f32,
+    /// The byte budget of decoded pictures, in MiB; `None` for no limit.
+    pub texture_budget_mib: Option<f32>,
+    /// The pictures dropped to fit the budget so far.
+    pub texture_evictions: u64,
+    /// The rasterised glyphs the font caches hold.
+    pub glyph_cache_count: usize,
+}
+
+impl MemoryStats {
+    /// `Mem: RSS 123M HWM 150M | Textures: 12.3M/64.0M (5 evicted) | Glyphs: 420`; a figure the
+    /// host could not read, and a budget that is not set, show as `-`.
+    fn line(self) -> Line {
+        let whole = |mib: Option<f32>| mib.map_or_else(|| "-".to_owned(), |m| format!("{m:.0}M"));
+        let budget = self
+            .texture_budget_mib
+            .map_or_else(|| "-".to_owned(), |m| format!("{m:.1}M"));
+        vec![
+            Span::new(LABEL, "Mem: RSS "),
+            Span::new(VALUE, whole(self.vm_rss_mib)),
+            Span::new(LABEL, " HWM "),
+            Span::new(VALUE, whole(self.vm_hwm_mib)),
+            Span::new(LABEL, " | Textures: "),
+            Span::new(VALUE, format!("{:.1}M/{budget}", self.texture_used_mib)),
+            Span::new(LABEL, " ("),
+            Span::new(VALUE, self.texture_evictions.to_string()),
+            Span::new(LABEL, " evicted) | Glyphs: "),
+            Span::new(VALUE, self.glyph_cache_count.to_string()),
+        ]
+    }
 }
 
 /// The figures of the overlay's pacing line, measured by a front end over its
@@ -568,13 +610,19 @@ fn engine_lines(view: &HudView<'_>) -> Vec<Line> {
             .iter()
             .map(|fault| vec![Span::new(WARN, format!("  {fault}"))]),
     );
-    // Under the frame rate; a host that does not measure the pacing has no such line.
-    if let Some(pacing) = view.perf.pacing {
-        lines.insert(1, pacing.line());
-    }
     // After the hero's lines; a game that is not streamed has no such line.
     if let Some(stream) = stream_line(view.stream) {
         lines.insert(4, stream);
+    }
+    // Under the frame rate; a host that does not measure the pacing has no such line.
+    let mut under_fps = 1;
+    if let Some(pacing) = view.perf.pacing {
+        lines.insert(under_fps, pacing.line());
+        under_fps += 1;
+    }
+    // Under the pacing; a host that does not measure its memory has no such line.
+    if let Some(memory) = view.perf.memory {
+        lines.insert(under_fps, memory.line());
     }
     lines
 }
@@ -667,16 +715,16 @@ fn picture_lines(view: &HudView<'_>) -> Vec<Line> {
     let pictures = &view.runner.world.pictures;
     let mut shown: Vec<(i32, &Picture)> = pictures.iter().collect();
     shown.sort_by_key(|(id, picture)| (picture.z_order, *id));
-    let mut lines = vec![
-        pairs(&[("Active Pictures:", shown.len().to_string())]),
-        plain(
-            TITLE,
-            format!(
-                "{:<5}{:<5}{:<7}{:<13}{:<9}{:<9}{:<6}{:<9}{}",
-                "ID", "Z", "Type", "Position", "Size", "Scale", "Alpha", "Anchor", "Source/Text"
-            ),
+    let mut lines = vec![pairs(&[("Active Pictures:", shown.len().to_string())])];
+    // The pictures are what the texture figures of the memory line count.
+    lines.extend(view.perf.memory.map(MemoryStats::line));
+    lines.push(plain(
+        TITLE,
+        format!(
+            "{:<5}{:<5}{:<7}{:<13}{:<9}{:<9}{:<6}{:<9}{}",
+            "ID", "Z", "Type", "Position", "Size", "Scale", "Alpha", "Anchor", "Source/Text"
         ),
-    ];
+    ));
     lines.extend(
         shown
             .into_iter()
@@ -800,6 +848,7 @@ mod tests {
                 ticks: 14_820,
                 probe_us: None,
                 pacing: None,
+                memory: None,
             },
             audio: AudioStatus::default(),
             textures: None,
@@ -952,6 +1001,61 @@ mod tests {
         );
         assert_eq!(lines.len(), without.len() + 1);
         assert_eq!(lines[0], without[0], "the FPS line stays first");
+    }
+
+    #[test]
+    fn the_engine_and_picture_tabs_show_the_memory_line_when_the_host_measures_it() {
+        let runner = EventRunner::new();
+        let player = Player::new(0, 0);
+        let mut shown = view(&runner, &player);
+        let is_memory = |lines: &[String]| lines.iter().any(|l| l.starts_with("Mem:"));
+        assert!(!is_memory(&texts(&engine_lines(&shown))));
+        assert!(!is_memory(&texts(&picture_lines(&shown))));
+
+        shown.perf.memory = Some(MemoryStats {
+            vm_rss_mib: Some(123.4),
+            vm_hwm_mib: Some(150.0),
+            texture_used_mib: 12.34,
+            texture_budget_mib: Some(64.0),
+            texture_evictions: 5,
+            glyph_cache_count: 420,
+        });
+        let expected = "Mem: RSS 123M HWM 150M | Textures: 12.3M/64.0M (5 evicted) | Glyphs: 420";
+        for lines in [texts(&engine_lines(&shown)), texts(&picture_lines(&shown))] {
+            let memory: Vec<&String> = lines.iter().filter(|l| l.starts_with("Mem:")).collect();
+            assert_eq!(memory.len(), 1, "{lines:?}");
+            assert_eq!(memory[0].trim_end(), expected);
+        }
+    }
+
+    #[test]
+    fn the_memory_line_dashes_what_the_host_cannot_read() {
+        // No process figures off Linux and Android, and no texture budget on a desktop.
+        let runner = EventRunner::new();
+        let player = Player::new(0, 0);
+        let mut shown = view(&runner, &player);
+        shown.perf.memory = Some(MemoryStats::default());
+        let lines = texts(&engine_lines(&shown));
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.trim_end()
+                    == "Mem: RSS - HWM - | Textures: 0.0M/- (0 evicted) | Glyphs: 0"),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn the_memory_line_sits_under_the_pacing_line() {
+        let runner = EventRunner::new();
+        let player = Player::new(0, 0);
+        let mut shown = view(&runner, &player);
+        shown.perf.pacing = Some(PacingHud::default());
+        shown.perf.memory = Some(MemoryStats::default());
+        let lines = texts(&engine_lines(&shown));
+        assert!(lines[0].starts_with("FPS:"), "{lines:?}");
+        assert!(lines[1].starts_with("Pacing:"), "{lines:?}");
+        assert!(lines[2].starts_with("Mem:"), "{lines:?}");
     }
 
     #[test]

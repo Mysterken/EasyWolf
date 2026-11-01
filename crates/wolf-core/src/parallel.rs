@@ -42,6 +42,9 @@ pub struct ParallelCommonEvents {
     /// One interpreter per parallel common event met so far, by ID. Kept
     /// while the event is idle, so each skipped command is reported once.
     runs: BTreeMap<u32, EventInterpreter>,
+    /// The triggered events of the tick in progress, kept between ticks (empty then) so that
+    /// listing them takes no allocation.
+    listed: Vec<Rc<CommonEventDef>>,
 }
 
 impl ParallelCommonEvents {
@@ -64,14 +67,18 @@ impl ParallelCommonEvents {
         map_id: u32,
     ) -> Option<InterpreterSignal> {
         let scope = trigger_scope(map_id);
-        let events: Vec<Rc<CommonEventDef>> = world
-            .common_events
-            .triggered()
-            .filter(|event| matches!(event.trigger, Trigger::Parallel | Trigger::ParallelAlways))
-            .cloned()
-            .collect();
+        let mut events = std::mem::take(&mut self.listed);
+        events.extend(
+            world
+                .common_events
+                .triggered()
+                .filter(|event| {
+                    matches!(event.trigger, Trigger::Parallel | Trigger::ParallelAlways)
+                })
+                .cloned(),
+        );
         let mut transfer = None;
-        for event in events {
+        for event in &events {
             let run = self
                 .runs
                 .entry(event.id)
@@ -80,7 +87,7 @@ impl ParallelCommonEvents {
                 if !event.may_start(&world.variables, &world.common_selves, scope) {
                     continue;
                 }
-                run.start_common(scope, &event);
+                run.start_common(scope, event);
             }
             if let Some(
                 signal @ (InterpreterSignal::MapTransfer { .. } | InterpreterSignal::ReturnToTitle),
@@ -89,6 +96,8 @@ impl ParallelCommonEvents {
                 transfer.get_or_insert(signal);
             }
         }
+        events.clear();
+        self.listed = events;
         transfer
     }
 
@@ -155,6 +164,9 @@ pub struct ParallelMapEvents {
     /// The run of each event with a parallel page, by event ID: the page it
     /// started with and its interpreter.
     runs: BTreeMap<u32, (usize, EventInterpreter)>,
+    /// The command list each run starts again with, one copy per event: a page that ends starts
+    /// again on the next tick, and shares this list instead of copying the page's.
+    commands: BTreeMap<u32, Rc<Vec<EventCommand>>>,
 }
 
 impl ParallelMapEvents {
@@ -165,6 +177,7 @@ impl ParallelMapEvents {
     /// Stops every run (a new map was loaded).
     pub fn clear(&mut self) {
         self.runs.clear();
+        self.commands.clear();
     }
 
     /// Advances the parallel pages shown this tick, in `pages` order (map
@@ -194,8 +207,13 @@ impl ParallelMapEvents {
     /// Stops the runs of events whose parallel page is not in `pages` (it
     /// changed, or the event shows another page).
     pub fn keep(&mut self, pages: &[ParallelPage<'_>]) {
-        self.runs
-            .retain(|id, (page, _)| pages.iter().any(|p| p.event_id == *id && p.page == *page));
+        self.keep_where(|id, page| pages.iter().any(|p| p.event_id == id && p.page == page));
+    }
+
+    /// [`Self::keep`] for a caller that knows which `(event ID, page)` pairs are shown without
+    /// listing them as pages.
+    pub fn keep_where(&mut self, shown: impl Fn(u32, usize) -> bool) {
+        self.runs.retain(|id, (page, _)| shown(*id, *page));
     }
 
     /// One frame of `page`'s run, started again when idle; its
@@ -217,7 +235,15 @@ impl ParallelMapEvents {
                 map_id,
                 event_id: page.event_id,
             };
-            run.start(scope, page.commands);
+            // The list is copied once, and again only when the page's differs (an edited map).
+            let shared = self
+                .commands
+                .entry(page.event_id)
+                .or_insert_with(|| Rc::new(page.commands.to_vec()));
+            if shared.as_slice() != page.commands {
+                *shared = Rc::new(page.commands.to_vec());
+            }
+            run.start_shared(scope, Rc::clone(shared));
         }
         match run.resume(input, world) {
             signal @ Some(

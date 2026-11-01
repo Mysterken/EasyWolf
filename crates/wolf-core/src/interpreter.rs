@@ -841,6 +841,10 @@ pub struct EventInterpreter {
     /// Runs a parallel page or common event (Game.exe's), where
     /// command 220 cannot load.
     parallel: bool,
+    /// The frame stack of the run that ended last, emptied, so that a parallel event starting
+    /// again every tick reuses its allocation. Always empty while it is idle, so it takes no
+    /// part in comparisons.
+    spare_frames: Vec<Frame>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1478,7 +1482,13 @@ impl EventInterpreter {
     /// change while it runs), replacing any running event. Nothing runs until
     /// [`Self::resume`].
     pub fn start(&mut self, scope: EventScope, commands: &[EventCommand]) {
-        self.run_frame(scope, Frame::new(Rc::new(commands.to_vec()), None));
+        self.start_shared(scope, Rc::new(commands.to_vec()));
+    }
+
+    /// [`Self::start`] with a command list the caller already holds, which a page that starts
+    /// again every tick shares instead of copying.
+    pub fn start_shared(&mut self, scope: EventScope, commands: Rc<Vec<EventCommand>>) {
+        self.run_frame(scope, Frame::new(commands, None));
     }
 
     /// Starts common event `event` as the root of a new run (an autorun or
@@ -1491,9 +1501,12 @@ impl EventInterpreter {
     }
 
     fn run_frame(&mut self, scope: EventScope, frame: Frame) {
+        let mut frames = std::mem::take(&mut self.spare_frames);
+        frames.clear();
+        frames.push(frame);
         self.running = Some(RunningEvent {
             scope,
-            frames: vec![frame],
+            frames,
             message: None,
             closed: None,
             choice: None,
@@ -1659,7 +1672,9 @@ impl EventInterpreter {
             self.executed = self.executed.saturating_add(1);
             let depth = event.frames.len();
             let Some(frame) = event.frames.last_mut() else {
-                self.running = None;
+                if let Some(ended) = self.running.take() {
+                    self.spare_frames = ended.frames;
+                }
                 return Some(InterpreterSignal::Completed);
             };
             let commands = Rc::clone(&frame.commands);
