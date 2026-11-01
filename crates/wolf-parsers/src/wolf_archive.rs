@@ -1,6 +1,7 @@
 //! Reader for WOLF RPG Editor `.wolf` archives: `DXArchive` v8 (crypt version
-//! `0x14B` of Editor v3.31 and `0x15E` of Editor v3.50), `DXArchive` v6 and
-//! the classic `DXArchive` v3 of Editor v2.0x.
+//! `0x14B` of Editor v3.31 and `0x15E` of Editor v3.50, and the older versions
+//! `0x000`, `0x12C` and `0x13A` with 7-byte keys and `0x064` with `ChaCha20`),
+//! `DXArchive` v6 and the classic `DXArchive` v3 of Editor v2.0x.
 //!
 //! An archive is a 64-byte header, the file payloads and a Table of Contents
 //! (TOC) at the end. Four layers protect it:
@@ -12,6 +13,13 @@
 //! address scramble, a two-counter XOR stream, another AES key and counter
 //! derivation, and an AES window of 800 to 1299 bytes derived from the
 //! password and the archive size instead of the fixed `0x400`.
+//!
+//! A v8 archive of a version before `0x14B` has plain header addresses and no
+//! whole-file layers. Its table and its files are XOR-ed with a repeating
+//! 7-byte key, or with a `ChaCha20` stream; see [`legacy`]. The table is keyed by
+//! the version's master seed, each file by a key made from the seed and the
+//! file's own upper-case path, so a file cannot be read without knowing where
+//! the table puts it.
 //!
 //! A v6 archive has a 48-byte header and 64-byte file records without the
 //! Huffman fields. Like v3 it is one XOR layer with a 12-byte key, but the
@@ -38,6 +46,9 @@ use thiserror::Error;
 
 use crate::byte_source::ByteSource;
 
+mod legacy;
+use legacy::{KEY7_LEN, chacha_xor, file_key, key7_xor, make_7byte_key};
+
 /// Archive magic: `"DX"`, then version 8.
 const MAGIC: [u8; 4] = *b"DX\x08\x00";
 /// Classic archive magic: `"DX"`, then version 3.
@@ -56,6 +67,18 @@ const HEADER_LEN: usize = 64;
 const CRYPT_VERSION: u32 = 0x14B;
 /// The crypt version of the v3.50 editor.
 const CRYPT_VERSION_V35: u32 = 0x15E;
+/// The crypt version of the v2.2x editors.
+const CRYPT_VERSION_V2: u32 = 0x000;
+/// The crypt version of the v3.00 editor.
+const CRYPT_VERSION_V300: u32 = 0x12C;
+/// The crypt version of the v3.14 editor.
+const CRYPT_VERSION_V314: u32 = 0x13A;
+/// The crypt version of the `ChaCha20` editor build.
+const CRYPT_VERSION_CHACHA: u32 = 0x064;
+/// Header flag: the archive is not encrypted.
+const DXA_FLAG_NO_KEY: u32 = 0x01;
+/// Header flag: the table of contents is not Huffman and LZSS compressed.
+const DXA_FLAG_NO_HEAD_PRESS: u32 = 0x02;
 /// Payload bytes, from the end of the header, that the AES layer covers in
 /// crypt version `0x14B`.
 const AES_PAYLOAD_LEN: usize = 0x400;
@@ -912,6 +935,8 @@ pub(crate) struct WolfArchiveEntry {
     pub press_data_size: Option<u64>,
     /// Size of the Huffman-encoded part, when the file is Huffman encoded.
     pub huff_press_data_size: Option<u64>,
+    /// The file's own 7-byte key, in the older v8 archives that have one.
+    pub(crate) file_key: Option<[u8; KEY7_LEN]>,
 }
 
 /// An opened archive: the decoded file table plus the key material to read
@@ -927,8 +952,23 @@ pub struct WolfArchive {
 #[derive(Clone)]
 enum Cipher {
     V8(Box<V8Keys>),
-    V3 { key: [u8; DXA_KEY_LEN] },
-    V6 { key: [u8; DXA_KEY_LEN] },
+    /// The older v8 versions with 7-byte keys. `seed` is the version's master
+    /// seed; `None` when the archive is not encrypted. The files carry their
+    /// own keys.
+    V8Legacy {
+        seed: Option<&'static [u8]>,
+        huffman_encode_kb: u8,
+    },
+    /// Crypt version `0x064`.
+    ChaCha20 {
+        huffman_encode_kb: u8,
+    },
+    V3 {
+        key: [u8; DXA_KEY_LEN],
+    },
+    V6 {
+        key: [u8; DXA_KEY_LEN],
+    },
 }
 
 /// The crypt version a v8 archive is read with.
@@ -1145,6 +1185,9 @@ impl WolfArchive {
         let flags = u32::from_le_bytes([header[44], header[45], header[46], header[47]]);
         let crypt_version = flags >> 16;
         let huffman_encode_kb = header[48];
+        if crypt_version < CRYPT_VERSION {
+            return Self::open_v8_legacy(src, header, crypt_version);
+        }
         let mut pwd = [0u8; 15];
         pwd.copy_from_slice(&header[49..64]);
 
@@ -1180,6 +1223,59 @@ impl WolfArchive {
             entries,
             data_start,
             cipher: Cipher::V8(Box::new(keys)),
+        })
+    }
+
+    /// Parses a v8 archive of a version before `0x14B`: its addresses are
+    /// stored as they are, and the only protection is a repeating 7-byte key
+    /// or a `ChaCha20` stream, or none when the header says so.
+    fn open_v8_legacy(
+        src: &dyn ByteSource,
+        header: &[u8; HEADER_LEN],
+        crypt_version: u32,
+    ) -> Result<Self, WolfArchiveError> {
+        const HEADER: WolfArchiveError = WolfArchiveError::OutOfRange("header");
+        let flags = read_u32(header, 44).ok_or(HEADER)?;
+        let scheme = match crypt_version {
+            CRYPT_VERSION_V2 => LegacyScheme::Seed(legacy::SEED_V2),
+            CRYPT_VERSION_V300 => LegacyScheme::Seed(legacy::SEED_V300),
+            CRYPT_VERSION_V314 => LegacyScheme::Seed(legacy::SEED_V314),
+            CRYPT_VERSION_CHACHA => LegacyScheme::ChaCha20,
+            other => return Err(WolfArchiveError::UnsupportedCryptVersion(other)),
+        };
+        let encrypted = flags & DXA_FLAG_NO_KEY == 0;
+        let huffman_encode_kb = header[48];
+        let data_start = read_u64(header, 8).ok_or(HEADER)?;
+        let table = LegacyTable {
+            scheme: encrypted.then_some(scheme),
+            compressed: flags & DXA_FLAG_NO_HEAD_PRESS == 0,
+            head_size: u64::from(read_u32(header, 4).ok_or(HEADER)?),
+            name_table_at: read_u64(header, 16).ok_or(HEADER)?,
+            file_table_at: read_u64(header, 24).ok_or(HEADER)?,
+            dir_table_at: read_u64(header, 32).ok_or(HEADER)?,
+            char_code: read_u32(header, 40).ok_or(HEADER)?,
+        };
+        // As for the other versions: a table that does not decode to the size
+        // the header names, in a well-formed tree, is not this scheme's.
+        let entries = table.read(src).map_err(|error| match error {
+            io @ WolfArchiveError::Io(_) => io,
+            _ => WolfArchiveError::Protected,
+        })?;
+        let cipher = match (encrypted, scheme) {
+            (true, LegacyScheme::ChaCha20) => Cipher::ChaCha20 { huffman_encode_kb },
+            (true, LegacyScheme::Seed(seed)) => Cipher::V8Legacy {
+                seed: Some(seed),
+                huffman_encode_kb,
+            },
+            (false, _) => Cipher::V8Legacy {
+                seed: None,
+                huffman_encode_kb,
+            },
+        };
+        Ok(Self {
+            entries,
+            data_start,
+            cipher,
         })
     }
 
@@ -1234,6 +1330,7 @@ impl WolfArchive {
                 .sum::<usize>();
         let keys = match &self.cipher {
             Cipher::V8(keys) => size_of::<V8Keys>() + keys.key_other.len() + keys.key_normal.len(),
+            Cipher::V8Legacy { .. } | Cipher::ChaCha20 { .. } => 0,
             Cipher::V3 { .. } | Cipher::V6 { .. } => DXA_KEY_LEN,
         };
         size_of::<Self>() + entries + keys
@@ -1255,13 +1352,15 @@ impl WolfArchive {
 
     /// Reads `len` payload bytes at `offset` (from the payload pool start) and
     /// removes every encryption layer. `key_pos` is the stream position of the
-    /// first byte in the per-file cipher.
+    /// first byte in the per-file cipher; `file_key` is the file's own key in
+    /// the archives that have one.
     fn read_payload(
         &self,
         src: &dyn ByteSource,
         offset: u64,
         len: u64,
         key_pos: u64,
+        file_key: Option<&[u8; KEY7_LEN]>,
     ) -> Result<Vec<u8>, WolfArchiveError> {
         let start = self
             .data_start
@@ -1273,6 +1372,13 @@ impl WolfArchive {
                 keys.strip_whole_file_layers(&mut buf, start, src.len());
                 keys.xor(&keys.key_normal, &mut buf, key_pos);
             }
+            Cipher::V8Legacy { seed, .. } => {
+                // A key is made for every file of an encrypted archive.
+                if let (Some(_), Some(key)) = (seed, file_key) {
+                    key7_xor(key, &mut buf, key_pos);
+                }
+            }
+            Cipher::ChaCha20 { .. } => chacha_xor(&mut buf, key_pos),
             Cipher::V3 { key } => dxa_xor(key, &mut buf, start),
             Cipher::V6 { key } => dxa_v6_payload_xor(key, &mut buf, key_pos),
         }
@@ -1306,6 +1412,10 @@ impl WolfArchive {
         let stream_size = entry.press_data_size.unwrap_or(entry.data_size);
         let huffman_encode_kb = match &self.cipher {
             Cipher::V8(keys) => keys.huffman_encode_kb,
+            Cipher::V8Legacy {
+                huffman_encode_kb, ..
+            }
+            | Cipher::ChaCha20 { huffman_encode_kb } => *huffman_encode_kb,
             // v3 and v6 have no Huffman layer, `huff_press_data_size` is
             // always `None`.
             Cipher::V3 { .. } | Cipher::V6 { .. } => 0,
@@ -1313,7 +1423,13 @@ impl WolfArchive {
         let window = u64::from(huffman_encode_kb) * 1024;
 
         let stream = match entry.huff_press_data_size {
-            None => self.read_payload(src, entry.data_address, stream_size, entry.data_size)?,
+            None => self.read_payload(
+                src,
+                entry.data_address,
+                stream_size,
+                entry.data_size,
+                entry.file_key.as_ref(),
+            )?,
             Some(huff_size) if huffman_encode_kb != HUFFMAN_WHOLE && stream_size > window * 2 => {
                 // Head and tail windows are Huffman encoded; the middle is raw
                 // and stored right after them.
@@ -1321,8 +1437,13 @@ impl WolfArchive {
                 let packed_len = huff_size
                     .checked_add(raw_middle)
                     .ok_or(WolfArchiveError::OutOfRange("payload"))?;
-                let packed =
-                    self.read_payload(src, entry.data_address, packed_len, entry.data_size)?;
+                let packed = self.read_payload(
+                    src,
+                    entry.data_address,
+                    packed_len,
+                    entry.data_size,
+                    entry.file_key.as_ref(),
+                )?;
                 let (huff, middle) = packed.split_at(to_usize(huff_size, "huffman size")?);
                 let windows = huffman_decode(huff)?;
                 let window = to_usize(window, "huffman window")?;
@@ -1338,8 +1459,13 @@ impl WolfArchive {
                 stream
             }
             Some(huff_size) => {
-                let packed =
-                    self.read_payload(src, entry.data_address, huff_size, entry.data_size)?;
+                let packed = self.read_payload(
+                    src,
+                    entry.data_address,
+                    huff_size,
+                    entry.data_size,
+                    entry.file_key.as_ref(),
+                )?;
                 huffman_decode(&packed)?
             }
         };
@@ -1357,6 +1483,74 @@ impl WolfArchive {
             });
         }
         Ok(bytes)
+    }
+}
+
+/// How an older v8 version keys its table and files.
+#[derive(Clone, Copy)]
+enum LegacyScheme {
+    /// A 7-byte key from the master seed, and one per file.
+    Seed(&'static [u8]),
+    ChaCha20,
+}
+
+/// Where the table of contents of an older v8 archive is and how it is kept.
+struct LegacyTable {
+    /// `None` when the archive is not encrypted.
+    scheme: Option<LegacyScheme>,
+    /// Huffman and LZSS compressed (the flag for a plain one is not set).
+    compressed: bool,
+    head_size: u64,
+    name_table_at: u64,
+    file_table_at: u64,
+    dir_table_at: u64,
+    char_code: u32,
+}
+
+impl LegacyTable {
+    fn read(&self, src: &dyn ByteSource) -> Result<Vec<WolfArchiveEntry>, WolfArchiveError> {
+        // A compressed table runs to the end of the archive; a plain one is
+        // `head_size` bytes.
+        let len = if self.compressed {
+            src.len()
+                .checked_sub(self.name_table_at)
+                .filter(|&len| len > 0)
+                .ok_or(WolfArchiveError::OutOfRange("file name table"))?
+        } else {
+            self.head_size
+        };
+        let mut toc = read_range(src, self.name_table_at, len, "file name table")?;
+        match self.scheme {
+            Some(LegacyScheme::Seed(seed)) => key7_xor(&make_7byte_key(seed), &mut toc, 0),
+            Some(LegacyScheme::ChaCha20) => chacha_xor(&mut toc, 0),
+            None => {}
+        }
+        let head = if self.compressed {
+            let lz_stream = huffman_decode(&toc)?;
+            drop(toc);
+            lz_decode(&lz_stream)?
+        } else {
+            toc
+        };
+        if head.len() as u64 != self.head_size {
+            return Err(WolfArchiveError::SizeMismatch {
+                name: "table of contents".to_owned(),
+                expected: self.head_size,
+                actual: head.len(),
+            });
+        }
+        let seed = match self.scheme {
+            Some(LegacyScheme::Seed(seed)) => Some(seed),
+            Some(LegacyScheme::ChaCha20) | None => None,
+        };
+        read_directory_entries_keyed(
+            &head,
+            TocLayout::V8,
+            to_usize(self.file_table_at, "file table")?,
+            to_usize(self.dir_table_at, "directory table")?,
+            self.char_code,
+            seed,
+        )
     }
 }
 
@@ -1484,17 +1678,34 @@ fn read_directory_entries(
     dir_table: usize,
     char_code: u32,
 ) -> Result<Vec<WolfArchiveEntry>, WolfArchiveError> {
+    read_directory_entries_keyed(head, layout, file_table, dir_table, char_code, None)
+}
+
+/// Like [`read_directory_entries`]; with a master `key_seed`, every file also
+/// gets the key made from the seed and its upper-case path.
+fn read_directory_entries_keyed(
+    head: &[u8],
+    layout: TocLayout,
+    file_table: usize,
+    dir_table: usize,
+    char_code: u32,
+    key_seed: Option<&[u8]>,
+) -> Result<Vec<WolfArchiveEntry>, WolfArchiveError> {
     let tables = Tables {
         head,
         layout,
         file_table,
         dir_table,
         char_code,
+        key_seed,
     };
     let mut entries = Vec::new();
     // The root is offset 0; a link back to it is a cycle like any other.
     let mut visited = HashSet::from([0]);
-    tables.read_directory(0, "", 0, &mut visited, &mut entries)?;
+    // The upper-case names of the directories above the one being read, root
+    // excluded, outermost first.
+    let mut dirs = Vec::new();
+    tables.read_directory(0, "", 0, &mut visited, &mut dirs, &mut entries)?;
     Ok(entries)
 }
 
@@ -1581,9 +1792,11 @@ struct Tables<'a> {
     file_table: usize,
     dir_table: usize,
     char_code: u32,
+    /// The master seed of the per-file keys, in the archives that have them.
+    key_seed: Option<&'a [u8]>,
 }
 
-impl Tables<'_> {
+impl<'a> Tables<'a> {
     /// Appends the files under the directory at `dir_offset` (in the
     /// directory table), whose own path is `parent`.
     fn read_directory(
@@ -1592,6 +1805,7 @@ impl Tables<'_> {
         parent: &str,
         depth: usize,
         visited: &mut HashSet<usize>,
+        dirs: &mut Vec<&'a [u8]>,
         entries: &mut Vec<WolfArchiveEntry>,
     ) -> Result<(), WolfArchiveError> {
         const TOC: WolfArchiveError = WolfArchiveError::OutOfRange("table of contents");
@@ -1623,11 +1837,8 @@ impl Tables<'_> {
                 .get(at..at.saturating_add(record_len))
                 .ok_or(TOC)?;
             let rec = self.layout.filehead(rec).ok_or(TOC)?;
-            let name = read_name(
-                self.head,
-                to_usize(rec.name_address, "name address")?,
-                self.char_code,
-            )?;
+            let name_address = to_usize(rec.name_address, "name address")?;
+            let name = read_name(self.head, name_address, self.char_code)?;
             if name == "." || name == ".." {
                 continue;
             }
@@ -1640,10 +1851,24 @@ impl Tables<'_> {
                 // A directory's `data_address` is its offset in the directory table.
                 let child = to_usize(rec.data_address, "child directory")?;
                 if visited.insert(child) {
-                    self.read_directory(child, &path, depth + 1, visited, entries)?;
+                    dirs.push(upper_name(self.head, name_address)?);
+                    let read = self.read_directory(child, &path, depth + 1, visited, dirs, entries);
+                    dirs.pop();
+                    read?;
                 }
                 continue;
             }
+            let file_key = match self.key_seed {
+                Some(seed) => {
+                    let nearest_first: Vec<&[u8]> = dirs.iter().rev().copied().collect();
+                    Some(file_key(
+                        seed,
+                        upper_name(self.head, name_address)?,
+                        &nearest_first,
+                    ))
+                }
+                None => None,
+            };
             entries.push(WolfArchiveEntry {
                 name: path,
                 attributes: rec.attributes,
@@ -1651,10 +1876,21 @@ impl Tables<'_> {
                 data_size: rec.data_size,
                 press_data_size: rec.press_data_size,
                 huff_press_data_size: rec.huff_press_data_size,
+                file_key,
             });
         }
         Ok(())
     }
+}
+
+/// The upper-case ASCII copy of the name at `at` in the name table, without
+/// its padding: the part the per-file keys are made from.
+fn upper_name(head: &[u8], at: usize) -> Result<&[u8], WolfArchiveError> {
+    const TOC: WolfArchiveError = WolfArchiveError::OutOfRange("name table");
+    let start = at.checked_add(4).ok_or(TOC)?;
+    let tail = head.get(start..).ok_or(TOC)?;
+    let len = tail.iter().position(|&b| b == 0).ok_or(TOC)?;
+    Ok(&tail[..len])
 }
 
 /// Reads the original-case name that follows the upper-case copy in the name
@@ -1890,7 +2126,7 @@ mod tests {
 
     #[test]
     fn a_version_this_reader_does_not_know_is_unsupported_not_protected() {
-        for version in [0x000, 0x064, 0x12C, 0x13A, 0x14A, 0x777] {
+        for version in [0x001, 0x0C8, 0x14A, 0x777] {
             let error = WolfArchive::open(&v8_header(version)).unwrap_err();
             assert!(
                 matches!(error, WolfArchiveError::UnsupportedCryptVersion(v) if v == version),
