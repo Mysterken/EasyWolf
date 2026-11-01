@@ -184,7 +184,8 @@ impl WolfCommonEventData {
         let footer_byte = u8::read_le(p)?;
         let expected_footer = match version {
             MIN_COMMON_EVENT_VERSION => MIN_COMMON_EVENT_VERSION,
-            0x90 | 0x91 => MID_COMMON_EVENT_FOOTER_BYTE,
+            0x90 => 0x90,
+            0x91 => MID_COMMON_EVENT_FOOTER_BYTE,
             _ => COMMON_EVENT_FOOTER_BYTE,
         };
         expect_byte(footer_byte, expected_footer)?;
@@ -308,7 +309,10 @@ fn expect_byte(found: u8, expected: u8) -> ParserResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::command::{COMMAND_FOOTER_BYTE, ROUTE_ABSENT, ROUTE_PRESENT};
+    use crate::command::{ROUTE_ABSENT, ROUTE_PRESENT};
+
+    /// Empty trailing-metadata block (`extra_len == 0`) of a v3.50+ command.
+    const COMMAND_FOOTER_BYTE: u8 = 0x00;
     use pretty_assertions::assert_eq;
 
     /// "マップ" in Shift-JIS.
@@ -497,6 +501,19 @@ mod tests {
         assert_eq!(data.events[0].commands[0].int_args, vec![42]);
 
         *bytes.last_mut().unwrap() = COMMON_EVENT_FOOTER_BYTE;
+        assert_invalid_magic(&bytes);
+    }
+
+    #[test]
+    fn version_0x90_ends_with_the_0x90_marker() {
+        let mut bytes = v2_file();
+        bytes[HEADER_LEN - 1] = 0x90;
+        *bytes.last_mut().unwrap() = 0x90;
+        let data = WolfCommonEventData::from_bytes(&bytes).unwrap();
+        assert_eq!(data.footer_byte, 0x90);
+        assert_eq!(data.events[0].commands[0].int_args, vec![42]);
+
+        *bytes.last_mut().unwrap() = 0x91;
         assert_invalid_magic(&bytes);
     }
 
