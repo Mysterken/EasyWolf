@@ -41,7 +41,9 @@ use std::thread::{self, Thread};
 
 use winit::dpi::PhysicalSize;
 use winit::window::Window;
-use wolf_host::{FilterMode, LayerRect, OverlayLayer, PortraitPosition, ScaleMode, VsyncMode};
+use wolf_host::{
+    FilterMode, LayerRect, OverlayLayer, PortraitPosition, ScaleMode, TargetFps, VsyncMode,
+};
 use wolf_render::FrameBuffer;
 
 use crate::gpu_layout::{
@@ -52,6 +54,94 @@ use crate::launcher_scene::LauncherScene;
 
 #[cfg(not(target_endian = "little"))]
 compile_error!("the launcher's pixels are uploaded as the bytes of little-endian words");
+
+/// The display rate to ask the system for, in frames per second, for the player's target: the
+/// target itself, or 0 for [`TargetFps::Auto`], which says the app has no preference and leaves the
+/// refresh rate to the display (`ANativeWindow_setFrameRate`'s "no preference").
+pub(crate) fn display_frame_rate(target: TargetFps) -> f32 {
+    target.hz().map_or(0.0, |hz| {
+        // 60, 90 or 120: exact in an `f32`.
+        #[allow(clippy::cast_precision_loss)]
+        let rate = hz as f32;
+        rate
+    })
+}
+
+/// Tells the system which refresh rate the app's frames are meant for, so a variable-rate panel
+/// can run at it (`ANativeWindow_setFrameRate`, Android 11 and newer). Returns whether the call
+/// was made: false on an older Android, on a window with no native surface and off Android.
+pub(crate) fn set_display_frame_rate(window: &Window, target: TargetFps) -> bool {
+    #[cfg(target_os = "android")]
+    {
+        frame_rate::apply(window, display_frame_rate(target))
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (window, display_frame_rate(target));
+        false
+    }
+}
+
+/// The NDK's `ANativeWindow_setFrameRate`, looked up when first needed: linking it directly would
+/// keep the app from loading on an Android older than 11, where `libandroid.so` lacks it.
+#[cfg(target_os = "android")]
+mod frame_rate {
+    use std::ffi::c_void;
+    use std::sync::OnceLock;
+
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use winit::window::Window;
+
+    /// `ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT`: the content looks fine at the display's
+    /// rate when it is a multiple of the asked one.
+    const COMPATIBILITY_DEFAULT: i8 = 0;
+
+    type SetFrameRate = unsafe extern "C" fn(*mut c_void, f32, i8) -> i32;
+
+    /// The function, `None` where the system has no such call.
+    #[allow(unsafe_code)] // The one lookup of a system symbol; see the comments below.
+    fn function() -> Option<SetFrameRate> {
+        static FUNCTION: OnceLock<Option<SetFrameRate>> = OnceLock::new();
+        *FUNCTION.get_or_init(|| {
+            // SAFETY: both names are NUL-terminated literals; `dlopen` of the system's own
+            // `libandroid.so` (already loaded in the process) and `dlsym` on it have no other
+            // requirement. The handle is never closed.
+            let symbol = unsafe {
+                let library = libc::dlopen(c"libandroid.so".as_ptr(), libc::RTLD_NOW);
+                if library.is_null() {
+                    return None;
+                }
+                libc::dlsym(library, c"ANativeWindow_setFrameRate".as_ptr())
+            };
+            // SAFETY: the NDK declares `int32_t ANativeWindow_setFrameRate(ANativeWindow*, float,
+            // int8_t)`, which is `SetFrameRate`; a non-null symbol of that name is that function.
+            (!symbol.is_null())
+                .then(|| unsafe { std::mem::transmute::<*mut c_void, SetFrameRate>(symbol) })
+        })
+    }
+
+    /// Asks for `rate` frames per second on `window`'s native surface (0 for no preference).
+    #[allow(unsafe_code)] // The one call of the system function; see the comment below.
+    pub(super) fn apply(window: &Window, rate: f32) -> bool {
+        let Some(set_frame_rate) = function() else {
+            return false;
+        };
+        let Ok(handle) = window.window_handle() else {
+            return false;
+        };
+        let RawWindowHandle::AndroidNdk(native) = handle.as_raw() else {
+            return false;
+        };
+        // SAFETY: the pointer is the `ANativeWindow` the window handle holds, valid while
+        // `handle` (borrowed from `window`) lives; the call only reads it.
+        let status =
+            unsafe { set_frame_rate(native.a_native_window.as_ptr(), rate, COMPATIBILITY_DEFAULT) };
+        if status != 0 {
+            log::warn!("ANativeWindow_setFrameRate({rate}) failed: {status}");
+        }
+        status == 0
+    }
+}
 
 /// Why the GPU pipeline could not be set up.
 #[derive(Debug)]
@@ -1036,8 +1126,13 @@ impl GpuPresenter {
         self.draw(Shown::Game, size)
     }
 
-    /// Draws the library screen at the screen's size and shows it as it is.
-    pub fn present_launcher(&mut self, scene: &LauncherScene) -> Outcome {
+    /// Draws the library screen at the screen's size and shows it as it is, with the settings
+    /// modal over it while `layer` has one.
+    pub fn present_launcher(
+        &mut self,
+        scene: &mut LauncherScene,
+        layer: Option<&OverlayLayer>,
+    ) -> Outcome {
         if !self.configured {
             return Outcome::Skipped;
         }
@@ -1056,7 +1151,7 @@ impl GpuPresenter {
             bytemuck::cast_slice(&self.launcher_pixels),
         );
         self.hud.update(&self.device, &self.queue, None, size);
-        self.layer.update(&self.device, &self.queue, None, size);
+        self.layer.update(&self.device, &self.queue, layer, size);
         self.draw(Shown::Launcher, size)
     }
 
@@ -1148,6 +1243,19 @@ impl GpuPresenter {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_target_rate_is_asked_in_frames_per_second_and_auto_has_no_preference() {
+        use super::display_frame_rate;
+        for (target, rate) in [
+            (TargetFps::Auto, 0.0),
+            (TargetFps::Hz60, 60.0),
+            (TargetFps::Hz90, 90.0),
+            (TargetFps::Hz120, 120.0),
+        ] {
+            assert_eq!(display_frame_rate(target), rate, "{target:?}");
+        }
+    }
 
     #[test]
     fn the_players_vsync_setting_falls_back_to_a_mode_every_surface_has() {

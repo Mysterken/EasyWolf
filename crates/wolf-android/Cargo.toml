@@ -56,6 +56,9 @@ jni = "0.21"
 oboe = "0.6"
 # Routes `log` to logcat, where an Android app's output goes.
 android_logger = "0.14"
+# Looks up `ANativeWindow_setFrameRate` (Android 11) when the app runs, so older systems still load it
+# (`gpu::set_display_frame_rate`). Already in the build through winit, rodio and oboe.
+libc = "0.2"
 
 # Off Android, `cargo test` on a development host: winit refuses to build on
 # Linux without x11 or wayland (the same set wolf-desktop uses).

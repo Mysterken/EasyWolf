@@ -5777,6 +5777,7 @@ dependencies = [
  "fontdue",
  "image",
  "jni 0.21.1",
+ "libc",
  "log",
  "naga 24.0.0",
  "ndk 0.9.0",
