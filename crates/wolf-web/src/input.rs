@@ -300,9 +300,10 @@ impl KeyMap {
     }
 }
 
-/// The diagnostic HUD key at DOM `code`, if it is one: `F1` the engine tab,
-/// `F3` the pictures, `F4` / `F9` the variables, `Escape` closes, and the
-/// horizontal arrows page the variables.
+/// The diagnostic panel key at DOM `code`, if it is one: `F1` the engine tab,
+/// `F3` the pictures, `F4` / `F9` the variables, `Tab` the next tab, `Escape`
+/// closes, the horizontal arrows page the variables and the vertical ones scroll
+/// the lists.
 pub fn hud_key(code: &str) -> Option<HudKey> {
     Some(match code {
         "F1" => HudKey::Engine,
@@ -311,6 +312,9 @@ pub fn hud_key(code: &str) -> Option<HudKey> {
         "Escape" => HudKey::Close,
         "ArrowLeft" => HudKey::PagePrevious,
         "ArrowRight" => HudKey::PageNext,
+        "ArrowUp" => HudKey::ScrollUp,
+        "ArrowDown" => HudKey::ScrollDown,
+        "Tab" => HudKey::TabNext,
         _ => return None,
     })
 }
@@ -407,6 +411,9 @@ mod tests {
         assert_eq!(hud_key("Escape"), Some(HudKey::Close));
         assert_eq!(hud_key("ArrowLeft"), Some(HudKey::PagePrevious));
         assert_eq!(hud_key("ArrowRight"), Some(HudKey::PageNext));
+        assert_eq!(hud_key("ArrowUp"), Some(HudKey::ScrollUp));
+        assert_eq!(hud_key("ArrowDown"), Some(HudKey::ScrollDown));
+        assert_eq!(hud_key("Tab"), Some(HudKey::TabNext));
         assert_eq!(hud_key("KeyZ"), None);
         assert!(is_no_clip_key("ControlLeft") && is_no_clip_key("ControlRight"));
         assert!(!is_no_clip_key("ShiftLeft"));

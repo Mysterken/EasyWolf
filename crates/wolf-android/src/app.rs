@@ -9,7 +9,7 @@
 //! presenter and the window are dropped there and rebuilt on `Resumed`. The
 //! engine itself lives on across the gap.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -69,6 +69,10 @@ pub struct TickReport {
 
 /// How long two fingers rest on the game before it returns to the library.
 const LONG_PRESS_SECONDS: u32 = 2;
+
+/// How far a finger may drift on the diagnostic panel and still tap, as a share of the screen's
+/// short side.
+const PANEL_TAP_SLOP: f64 = 0.04;
 
 /// What the picker that is open is for: the answer is read accordingly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -206,6 +210,20 @@ pub struct MobileApp {
     modal_fingers: HashSet<u64>,
     /// The overlay changed and the screen has to be drawn again, whether or not a tick ran.
     overlay_dirty: bool,
+    /// The fingers that went down on the open diagnostic panel: it owns them until they lift.
+    panel_fingers: HashMap<u64, PanelFinger>,
+}
+
+/// A finger on the diagnostic panel: a tap that stays put presses what is under where it
+/// landed when it lifts, a drag scrolls the list.
+#[derive(Debug, Clone, Copy)]
+struct PanelFinger {
+    /// Where the finger landed.
+    start: (f64, f64),
+    /// The y the last scrolled line was measured from.
+    anchor_y: f64,
+    /// The finger scrolled: its lift is not a tap.
+    scrolled: bool,
 }
 
 /// What a patch's dialog asks of the store.
@@ -350,6 +368,7 @@ impl MobileApp {
             session,
             modal_fingers: HashSet::new(),
             overlay_dirty: false,
+            panel_fingers: HashMap::new(),
         };
         app.install_settings();
         app
@@ -473,6 +492,66 @@ impl MobileApp {
         }
     }
 
+    /// A touch for the open diagnostic panel. A finger that lands while it is open is the panel's
+    /// until it lifts: it scrolls the list by dragging, and a tap that stays put presses a tab,
+    /// the close box or a page button when it lifts. The fingers still count toward the
+    /// three-finger tap, which steps the panel to its next tab, so a tap of three never presses
+    /// anything.
+    fn panel_touch(&mut self, id: u64, phase: TouchPhase, x: f64, y: f64) {
+        self.overlay_dirty = true;
+        match phase {
+            TouchPhase::Started => {
+                self.tracker.press(id, x, y);
+                self.panel_fingers.insert(
+                    id,
+                    PanelFinger {
+                        start: (x, y),
+                        anchor_y: y,
+                        scrolled: false,
+                    },
+                );
+                if self.tracker.is_hud_gesture() {
+                    self.pointer.release_all();
+                }
+            }
+            TouchPhase::Moved => {
+                self.tracker.moved(id, x, y);
+                let Some(finger) = self.panel_fingers.get(&id).copied() else {
+                    return;
+                };
+                #[allow(clippy::cast_possible_truncation)]
+                let dy = (y - finger.anchor_y).round() as i32;
+                if !self.tracker.is_hud_gesture()
+                    && self.host.hud_drag(dy)
+                    && let Some(finger) = self.panel_fingers.get_mut(&id)
+                {
+                    finger.anchor_y = y;
+                    finger.scrolled = true;
+                }
+            }
+            TouchPhase::Ended | TouchPhase::Cancelled => {
+                let Some(finger) = self.panel_fingers.remove(&id) else {
+                    return;
+                };
+                let gesture = self.tracker.is_hud_gesture();
+                self.tracker.release(id);
+                if self.tracker.take_hud_tap() {
+                    self.host.hud.cycle();
+                    self.pointer.release_all();
+                    return;
+                }
+                let (width, height) = self.screen;
+                let slop = f64::from(width.min(height)) * PANEL_TAP_SLOP;
+                let drift = (x - finger.start.0).hypot(y - finger.start.1);
+                if phase == TouchPhase::Ended && !gesture && !finger.scrolled && drift <= slop {
+                    #[allow(clippy::cast_possible_truncation)]
+                    let (px, py) = (finger.start.0.round() as i32, finger.start.1.round() as i32);
+                    self.host.hud.handle_click(px, py, width, height);
+                }
+            }
+        }
+    }
+
     fn reapply_system_ui(&self) {
         if let Some(apply) = &self.system_ui {
             apply();
@@ -553,6 +632,7 @@ impl MobileApp {
         self.adopt_stored_settings();
         self.session.close();
         self.modal_fingers.clear();
+        self.panel_fingers.clear();
         self.host = prepared(session.host);
         self.install_settings();
         self.title = TitleWatch::of(&self.host);
@@ -577,6 +657,7 @@ impl MobileApp {
         self.flush_settings();
         self.session.close();
         self.modal_fingers.clear();
+        self.panel_fingers.clear();
         self.release_touches();
         self.host = idle_host();
         self.audio = AudioControl::default();
@@ -1557,6 +1638,14 @@ impl MobileApp {
             }
             return;
         }
+        // The modal covers the panel; a finger that lands on the open panel is its own.
+        if !self.session.is_open()
+            && ((phase == TouchPhase::Started && self.host.hud.is_open())
+                || self.panel_fingers.contains_key(&id))
+        {
+            self.panel_touch(id, phase, x, y);
+            return;
+        }
         if self.settings_touch(id, phase, x, y) {
             return;
         }
@@ -1669,6 +1758,7 @@ impl MobileApp {
         } else {
             self.flush_settings();
             self.modal_fingers.clear();
+            self.panel_fingers.clear();
             self.release_touches();
         }
         self.host.set_window_active(focused);
@@ -1692,6 +1782,14 @@ impl MobileApp {
             return;
         }
         if self.settings_key(logical, state, repeat) {
+            return;
+        }
+        // Back closes the open diagnostic panel before it is the game's cancel key.
+        if back && self.host.hud.is_open() {
+            if state.is_pressed() && !repeat {
+                self.host.hud.close();
+                self.overlay_dirty = true;
+            }
             return;
         }
         if let Some(entry) = &self.host.text_entry {
@@ -1762,6 +1860,10 @@ impl MobileApp {
 
     /// The gamepad state for the next tick: the touches, and Back as cancel.
     fn input(&self) -> wolf_core::InputSnapshot {
+        // The open panel is a modal: fingers on it are not the game's.
+        if self.host.hud.is_open() {
+            return wolf_core::InputSnapshot::default();
+        }
         let mut snapshot = self.tracker.snapshot();
         snapshot.mouse = if self.tracker.is_hud_gesture() {
             wolf_core::MouseState::default()
@@ -1869,6 +1971,7 @@ impl MobileApp {
         self.flush_settings();
         self.presenter = None;
         self.modal_fingers.clear();
+        self.panel_fingers.clear();
         self.release_touches();
         self.host.set_window_active(false);
         self.host.input = wolf_core::InputSnapshot::default();
@@ -1963,7 +2066,8 @@ impl ApplicationHandler for MobileApp {
                         let (width, height) = self.screen;
                         let detailed = self.session.settings().hud_mode == HudMode::Detailed;
                         let stats = self.host.overlay_stats(detailed);
-                        self.session.compose(width, height, &stats);
+                        self.session
+                            .compose_with_host(width, height, &stats, Some(&self.host));
                         presenter.present(&self.host, &self.tracker, self.session.layer());
                     }
                 }
@@ -2372,7 +2476,7 @@ mod tests {
         use wolf_render::HudTab;
         let mut app = rendered();
         let fingers = [(50.0, 50.0), (120.0, 60.0), (200.0, 100.0)].map(|at| screen_of(&app, at));
-        let tabs: Vec<HudTab> = (0..4)
+        let tabs: Vec<HudTab> = (0..6)
             .map(|_| {
                 for (id, at) in (1..).zip(fingers) {
                     app.on_touch(id, TouchPhase::Started, at.0, at.1);
@@ -2387,12 +2491,112 @@ mod tests {
         assert_eq!(
             tabs,
             [
-                HudTab::EngineOverview,
-                HudTab::PictureStack,
-                HudTab::VariableAudio,
+                HudTab::Engine,
+                HudTab::Pictures,
+                HudTab::Variables,
+                HudTab::Audio,
+                HudTab::Events,
                 HudTab::None
             ]
         );
+    }
+
+    #[test]
+    fn a_tap_on_the_open_panel_presses_it_and_never_reaches_the_game() {
+        let mut app = rendered();
+        let (w, h) = app.screen;
+        app.host.hud.toggle(wolf_render::HudTab::Engine);
+        let center = (f64::from(w) / 2.0, f64::from(h) / 2.0);
+        app.on_touch(1, TouchPhase::Started, center.0, center.1);
+        tick(&mut app);
+        assert!(!app.host().input.mouse.left, "the finger is the panel's");
+        app.on_touch(1, TouchPhase::Ended, center.0, center.1);
+        assert!(app.host().hud.is_open(), "a tap on the card keeps it open");
+
+        // A tap on the backdrop outside the card closes it, on the lift.
+        app.on_touch(2, TouchPhase::Started, 1.0, 1.0);
+        assert!(app.host().hud.is_open(), "not before the finger lifts");
+        app.on_touch(2, TouchPhase::Ended, 1.0, 1.0);
+        assert!(!app.host().hud.is_open());
+        assert!(app.panel_fingers.is_empty());
+    }
+
+    #[test]
+    fn dragging_on_the_open_panel_scrolls_it_without_pressing_anything() {
+        let mut app = rendered();
+        let (w, h) = app.screen;
+        app.host.hud.toggle(wolf_render::HudTab::Engine);
+        let (x, y) = (f64::from(w) / 2.0, f64::from(h) / 2.0);
+        app.on_touch(1, TouchPhase::Started, x, y);
+        app.on_touch(1, TouchPhase::Moved, x, y - 30.0);
+        assert_eq!(app.host().hud.scroll(), 1, "a line toward the end");
+        app.on_touch(1, TouchPhase::Moved, x, y - 70.0);
+        assert_eq!(
+            app.host().hud.scroll(),
+            2,
+            "and another from the new anchor"
+        );
+        // The lift of a drag outside the card would close the panel were it a tap.
+        app.on_touch(1, TouchPhase::Ended, x, y - 70.0);
+        assert!(app.host().hud.is_open());
+    }
+
+    #[test]
+    fn a_finger_that_began_before_the_panel_opened_still_lifts_for_the_game() {
+        let mut app = rendered();
+        let at = screen_of(&app, (50.0, 50.0));
+        app.on_touch(1, TouchPhase::Started, at.0, at.1);
+        tick(&mut app);
+        assert!(app.host().input.mouse.left);
+        app.host.hud.toggle(wolf_render::HudTab::Engine);
+        app.on_touch(1, TouchPhase::Ended, at.0, at.1);
+        app.host.hud.close();
+        tick(&mut app);
+        assert!(!app.host().input.mouse.left, "the game's finger let go");
+    }
+
+    #[test]
+    fn the_panel_idles_the_game_input_while_open() {
+        let mut app = rendered();
+        let (w, h) = app.screen;
+        app.host.hud.toggle(wolf_render::HudTab::Engine);
+        app.on_touch(
+            1,
+            TouchPhase::Started,
+            f64::from(w) / 2.0,
+            f64::from(h) / 2.0,
+        );
+        assert_eq!(app.input(), wolf_core::InputSnapshot::default());
+    }
+
+    #[test]
+    fn back_closes_the_open_panel_before_it_is_the_cancel_key() {
+        let mut app = rendered();
+        let back = Key::Named(NamedKey::BrowserBack);
+        app.host.hud.toggle(wolf_render::HudTab::Pictures);
+        app.on_key(&back, None, ElementState::Pressed, false);
+        assert!(!app.host().hud.is_open(), "the first Back closes the panel");
+        assert!(!app.back_held, "and is not the game's cancel");
+        app.on_key(&back, None, ElementState::Released, false);
+
+        app.on_key(&back, None, ElementState::Pressed, false);
+        assert!(app.back_held, "the next Back is the cancel key again");
+    }
+
+    #[test]
+    fn the_modal_covers_the_panel_for_touches() {
+        let mut app = rendered();
+        let (w, h) = app.screen;
+        app.host.hud.toggle(wolf_render::HudTab::Engine);
+        app.session.toggle();
+        app.on_touch(
+            1,
+            TouchPhase::Started,
+            f64::from(w) / 2.0,
+            f64::from(h) / 2.0,
+        );
+        assert!(app.panel_fingers.is_empty(), "the modal owns the finger");
+        assert!(app.session.is_open());
     }
 
     #[test]
@@ -2409,9 +2613,15 @@ mod tests {
             tick(&mut app);
             assert!(!app.host().input.mouse.left, "finger {id} up");
         }
-        assert_eq!(app.host().hud.tab(), wolf_render::HudTab::EngineOverview);
-        // The next single finger is a click again.
+        assert_eq!(app.host().hud.tab(), wolf_render::HudTab::Engine);
+        // The panel is open now, and owns the next finger.
         app.on_touch(4, TouchPhase::Started, fingers[0].0, fingers[0].1);
+        tick(&mut app);
+        assert!(!app.host().input.mouse.left);
+        app.on_touch(4, TouchPhase::Ended, fingers[0].0, fingers[0].1);
+        // With the panel closed the next single finger is a click again.
+        app.host.hud.close();
+        app.on_touch(5, TouchPhase::Started, fingers[0].0, fingers[0].1);
         tick(&mut app);
         assert!(app.host().input.mouse.left);
     }
