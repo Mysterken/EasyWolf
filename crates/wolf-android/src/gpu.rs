@@ -574,14 +574,7 @@ impl HudOverlay {
         }
         // Only the cluster whose controls changed is drawn again: a finger on the
         // D-pad leaves the buttons' mask as it is.
-        let shown = self.shown;
-        let drawn = |changed: fn(&HudState, &HudState) -> bool| {
-            shown.is_none_or(|before| changed(&before, &state))
-        };
-        let redraw = [
-            drawn(|before, now| before.layout != now.layout || before.dpad != now.dpad),
-            drawn(|before, now| before.layout != now.layout || before.held != now.held),
-        ];
+        let redraw = patches_to_redraw(self.shown.as_ref(), &state);
         for (patch, redraw) in self.patches.iter().zip(redraw) {
             if let (Some(patch), true) = (patch, redraw) {
                 let mask = state.mask(patch.rect);
@@ -624,6 +617,23 @@ impl HudOverlay {
             bind_group,
         }
     }
+}
+
+/// Which of the gamepad's two masks (the D-pad's, the buttons') must be drawn again and uploaded
+/// when it goes from `shown` (`None`: nothing is on the GPU yet) to `now`. A change of layout or
+/// of opacity redraws both, as the masks carry both; a finger moving on the D-pad redraws only its
+/// mask, one on a button only the buttons'.
+fn patches_to_redraw(shown: Option<&HudState>, now: &HudState) -> [bool; 2] {
+    let drawn =
+        |changed: fn(&HudState, &HudState) -> bool| shown.is_none_or(|before| changed(before, now));
+    [
+        drawn(|before, now| {
+            before.layout != now.layout || before.alpha != now.alpha || before.dpad != now.dpad
+        }),
+        drawn(|before, now| {
+            before.layout != now.layout || before.alpha != now.alpha || before.held != now.held
+        }),
+    ]
 }
 
 /// The overlay layer on the GPU: the window-sized RGBA layer of [`OverlayLayer`] in a texture of
@@ -1119,6 +1129,79 @@ mod tests {
             naga::TypeInner::Struct { span, .. } => span as usize,
             ref other => panic!("`u` is {other:?}"),
         }
+    }
+
+    /// The gamepad state of a tracker with `options` and the D-pad / button `held`.
+    fn hud_state(
+        options: crate::input::PadOptions,
+        held: &[crate::input::TouchControl],
+    ) -> HudState {
+        let mut tracker = TouchTracker::new(2344, 2156);
+        tracker.set_options(options);
+        let layout = *tracker.layout();
+        for (id, control) in (1..).zip(held) {
+            let spot = match control {
+                crate::input::TouchControl::Dpad => {
+                    (layout.dpad.x + layout.dpad.radius * 0.6, layout.dpad.y)
+                }
+                _ => (layout.confirm.x, layout.confirm.y),
+            };
+            tracker.press(id, spot.0, spot.1);
+        }
+        HudState::of(&tracker).expect("the gamepad is shown")
+    }
+
+    #[test]
+    fn everything_is_drawn_when_nothing_is_on_the_gpu_yet() {
+        let state = hud_state(crate::input::PadOptions::default(), &[]);
+        assert_eq!(patches_to_redraw(None, &state), [true, true]);
+    }
+
+    #[test]
+    fn an_unchanged_gamepad_is_not_drawn_again() {
+        let state = hud_state(crate::input::PadOptions::default(), &[]);
+        assert_eq!(patches_to_redraw(Some(&state), &state), [false, false]);
+    }
+
+    #[test]
+    fn a_new_opacity_draws_both_masks_again() {
+        use crate::input::PadOptions;
+        let before = hud_state(PadOptions::default(), &[]);
+        let fainter = hud_state(
+            PadOptions {
+                opacity: 0.2,
+                ..PadOptions::default()
+            },
+            &[],
+        );
+        assert_ne!(before.alpha, fainter.alpha);
+        assert_eq!(before.layout, fainter.layout, "the opacity alone");
+        assert_eq!(patches_to_redraw(Some(&before), &fainter), [true, true]);
+        assert_eq!(patches_to_redraw(Some(&fainter), &before), [true, true]);
+    }
+
+    #[test]
+    fn a_new_size_draws_both_masks_again() {
+        use crate::input::PadOptions;
+        let before = hud_state(PadOptions::default(), &[]);
+        let bigger = hud_state(
+            PadOptions {
+                scale: 1.4,
+                ..PadOptions::default()
+            },
+            &[],
+        );
+        assert_eq!(patches_to_redraw(Some(&before), &bigger), [true, true]);
+    }
+
+    #[test]
+    fn a_held_control_draws_only_its_own_mask_again() {
+        use crate::input::{PadOptions, TouchControl};
+        let idle = hud_state(PadOptions::default(), &[]);
+        let dpad = hud_state(PadOptions::default(), &[TouchControl::Dpad]);
+        let button = hud_state(PadOptions::default(), &[TouchControl::Confirm]);
+        assert_eq!(patches_to_redraw(Some(&idle), &dpad), [true, false]);
+        assert_eq!(patches_to_redraw(Some(&idle), &button), [false, true]);
     }
 
     #[test]
