@@ -34,6 +34,7 @@ pub mod refusal;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod saves;
 pub mod settings;
+pub mod settings_overlay;
 pub mod sideload;
 pub mod streaming;
 pub mod target;
@@ -92,5 +93,6 @@ pub use refusal::{
 pub use settings::{
     FilterMode, HudCorner, HudMode, PadLayout, PlayerSettings, ScaleMode, Settings, SoundFontChoice,
 };
+pub use settings_overlay::{SettingsNav, SettingsOverlay, SettingsOverlayState, SettingsTab};
 pub use text_entry::{EntryKey, TextEntry};
 pub use timestep::{FixedTimestep, MAX_CATCH_UP_TICKS};
