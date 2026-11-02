@@ -2,17 +2,19 @@
 //! The settings modal drawn by Slint: the Material 3 component of `ui/settings.slint`, rendered
 //! by Slint's software renderer into a pixel buffer the overlay layer takes.
 //!
-//! Slint owns no window, event loop or GPU context here. The host gives it a size, pointer events
-//! and a clock step, and takes pixels; what the player edits is carried to and from
+//! Slint owns no window, event loop or GPU context here. The host gives it a size and pointer
+//! events, and takes pixels; what the player edits is carried to and from
 //! [`PlayerSettings`] by [`SlintOverlay::load`] and [`SlintOverlay::store`], and what the player
 //! presses (close, return to the launcher, reset, the diagnostic panel) comes out of
-//! [`SlintOverlay::take_events`]. Nothing here reads a file or a clock, so the same code runs on
-//! every target, wasm included.
+//! [`SlintOverlay::take_events`]. Nothing here reads a file, and the only clock is the monotonic one
+//! Slint's animations and touch kinetics run on (stepped by the host on wasm, which has none).
 
 // The thread-locals below are `const` already; on the Android target clippy asks for it anyway.
 #![allow(clippy::missing_const_for_thread_local)]
 
-use std::cell::{Cell, RefCell};
+#[cfg(target_arch = "wasm32")]
+use std::cell::Cell;
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -28,7 +30,7 @@ use wolf_render::Color;
 
 use crate::settings::{
     FilterMode, HudCorner, HudMode, PadLayout, PlayerSettings, PortraitPosition, ScaleMode,
-    SoundFontChoice, UiScale, is_plain_file_name,
+    SoundFontChoice, TargetFps, UiScale, VsyncMode, is_plain_file_name,
 };
 use crate::settings_overlay::{Setting, SettingsTab};
 
@@ -104,15 +106,34 @@ pub enum PointerPhase {
     Cancel,
 }
 
+/// When the first overlay asked for the time: Slint's clock starts there.
+#[cfg(not(target_arch = "wasm32"))]
+static START_INSTANT: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
 thread_local! {
-    /// The time Slint's animations see: advanced by [`SlintOverlay::advance`], never read from a
-    /// clock, so a target without one (the browser) needs none.
+    /// The time Slint's animations see on a target with no monotonic clock (the browser):
+    /// advanced by [`SlintOverlay::advance`].
+    #[cfg(target_arch = "wasm32")]
     static CLOCK: Cell<Duration> = const { Cell::new(Duration::ZERO) };
     /// The window Slint made for the component that is being created.
     static NEW_WINDOW: RefCell<Option<Rc<MinimalSoftwareWindow>>> = const { RefCell::new(None) };
 }
 
-/// Slint's view of the host: a software window per component, and a clock the host moves.
+/// The time Slint sees. Natively it is wall-clock, so the touch events of a drag carry the real
+/// time between them and a `Flickable` gets a true velocity; in the browser the host steps it.
+fn current_time() -> Duration {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let start = START_INSTANT.get_or_init(std::time::Instant::now);
+        start.elapsed()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        CLOCK.with(Cell::get)
+    }
+}
+
+/// Slint's view of the host: a software window per component, and a monotonic clock.
 struct HostPlatform;
 
 impl Platform for HostPlatform {
@@ -123,7 +144,7 @@ impl Platform for HostPlatform {
     }
 
     fn duration_since_start(&self) -> Duration {
-        CLOCK.with(Cell::get)
+        current_time()
     }
 }
 
@@ -149,6 +170,8 @@ struct Values {
     hud_corner: i32,
     ui_scale: i32,
     portrait_position: i32,
+    target_fps: i32,
+    vsync_mode: i32,
     master_volume: f32,
     bgm_volume: f32,
     se_volume: f32,
@@ -200,6 +223,18 @@ const HUD_CORNERS: [HudCorner; 4] = [
 ];
 const UI_SCALES: [UiScale; 3] = [UiScale::Compact, UiScale::Normal, UiScale::Large];
 const PORTRAIT_POSITIONS: [PortraitPosition; 2] = [PortraitPosition::Top, PortraitPosition::Center];
+const TARGET_FPS: [TargetFps; 4] = [
+    TargetFps::Auto,
+    TargetFps::Hz60,
+    TargetFps::Hz90,
+    TargetFps::Hz120,
+];
+const VSYNC_MODES: [VsyncMode; 4] = [
+    VsyncMode::AutoVsync,
+    VsyncMode::Mailbox,
+    VsyncMode::FifoRelaxed,
+    VsyncMode::Immediate,
+];
 
 /// A slider's value as the component holds it: its units over this (fractions are shown for the
 /// percentages, whole numbers for the milliseconds and the multiplier).
@@ -254,6 +289,8 @@ impl Values {
             hud_corner: place(&settings.hud_corner, &HUD_CORNERS),
             ui_scale: place(&settings.ui_scale, &UI_SCALES),
             portrait_position: place(&settings.portrait_position, &PORTRAIT_POSITIONS),
+            target_fps: place(&settings.target_fps, &TARGET_FPS),
+            vsync_mode: place(&settings.vsync_mode, &VSYNC_MODES),
             master_volume: slider(Setting::MasterVolume),
             bgm_volume: slider(Setting::BgmVolume),
             se_volume: slider(Setting::SeVolume),
@@ -286,6 +323,8 @@ impl Values {
             hud_corner: ui.get_hud_corner(),
             ui_scale: ui.get_ui_scale(),
             portrait_position: ui.get_portrait_position(),
+            target_fps: ui.get_target_fps(),
+            vsync_mode: ui.get_vsync_mode(),
             master_volume: ui.get_master_volume(),
             bgm_volume: ui.get_bgm_volume(),
             se_volume: ui.get_se_volume(),
@@ -326,6 +365,8 @@ impl Values {
         put!(hud_corner, set_hud_corner);
         put!(ui_scale, set_ui_scale);
         put!(portrait_position, set_portrait_position);
+        put!(target_fps, set_target_fps);
+        put!(vsync_mode, set_vsync_mode);
         put!(master_volume, set_master_volume);
         put!(bgm_volume, set_bgm_volume);
         put!(se_volume, set_se_volume);
@@ -386,6 +427,8 @@ impl Values {
             PORTRAIT_POSITIONS,
             settings.portrait_position
         );
+        choice!(target_fps, TARGET_FPS, settings.target_fps);
+        choice!(vsync_mode, VSYNC_MODES, settings.vsync_mode);
         slider!(master_volume, Setting::MasterVolume);
         slider!(bgm_volume, Setting::BgmVolume);
         slider!(se_volume, Setting::SeVolume);
@@ -514,12 +557,16 @@ impl SlintOverlay {
         }
     }
 
-    /// Makes `scale` the factor the modal is laid out at.
+    /// Makes `scale` the factor the modal is laid out at. A scale factor alone leaves the root
+    /// window's logical size and the renderer's as they were, so the window is sized again: the
+    /// backdrop keeps covering the screen and the render never outgrows the buffer.
     fn apply_scale(&mut self, scale: f32) {
         self.scale = scale;
         self.window.dispatch_event(WindowEvent::ScaleFactorChanged {
             scale_factor: scale,
         });
+        self.window
+            .set_size(PhysicalSize::new(self.size.0, self.size.1));
         self.fresh = true;
     }
 
@@ -539,10 +586,11 @@ impl SlintOverlay {
         self.buffer.clear();
         self.buffer.resize(count, PremultipliedRgbaColor::default());
         self.scale = scale_for(width, height, self.ui_scale);
-        self.window.set_size(PhysicalSize::new(width, height));
+        // The scale first: the size is turned into logical pixels with the scale the window has.
         self.window.dispatch_event(WindowEvent::ScaleFactorChanged {
             scale_factor: self.scale,
         });
+        self.window.set_size(PhysicalSize::new(width, height));
         // The component is shown once it has a size.
         let _ = self.ui.show();
         self.fresh = true;
@@ -553,9 +601,13 @@ impl SlintOverlay {
         self.size
     }
 
-    /// Moves the clock Slint's animations run on by `step`.
+    /// Lets Slint's animations and timers catch up with the clock. Natively the clock is the wall
+    /// clock and `step` is not needed; on wasm, which has none, it moves the clock by `step`.
     pub fn advance(&mut self, step: Duration) {
+        #[cfg(target_arch = "wasm32")]
         CLOCK.with(|clock| clock.set(clock.get().saturating_add(step)));
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = step;
         update_timers_and_animations();
     }
 
@@ -568,6 +620,9 @@ impl SlintOverlay {
     /// Hands a pointer at window pixel `(x, y)` to the modal. A press, a move and a release are
     /// what a click, a drag on a slider and a scroll are made of.
     pub fn dispatch_pointer(&mut self, x: f32, y: f32, phase: PointerPhase) {
+        // Slint stamps an event with the time it last sampled: sample it now, so the moves of a
+        // drag do not all carry one instant (a velocity over no time).
+        update_timers_and_animations();
         let position = LogicalPosition::new(x / self.scale, y / self.scale);
         let button = PointerEventButton::Left;
         let event = match phase {
@@ -968,6 +1023,45 @@ mod tests {
         assert!(before != after);
         // The drag was a scroll, not a press on anything.
         assert!(overlay.take_events().is_empty());
+    }
+
+    #[test]
+    fn cycling_the_ui_scale_keeps_the_backdrop_full_size_and_the_render_inside_the_buffer() {
+        let mut settings = PlayerSettings::default();
+        let mut overlay = SlintOverlay::new(&settings, &[], SettingsTab::Display);
+        let (width, height) = (1060, 2376);
+        overlay.resize(width, height);
+        let mut frame = vec![0u32; width as usize * height as usize];
+        assert!(overlay.render(&mut frame));
+        let backdrop = frame[0];
+        assert!(backdrop >> 24 > 0, "the backdrop is drawn");
+        let last = frame.len() - 1;
+        for pick in [
+            UiScale::Normal,
+            UiScale::Compact,
+            UiScale::Large,
+            UiScale::Compact,
+            UiScale::Normal,
+            UiScale::Large,
+        ] {
+            settings.ui_scale = pick;
+            let before = overlay.scale;
+            overlay.show(&settings, SettingsTab::Display);
+            let changed = (scale_for(width, height, pick) - before).abs() > f32::EPSILON;
+            assert_eq!(
+                overlay.render(&mut frame),
+                changed,
+                "{pick:?} redraws on a change"
+            );
+            // The scale went through, the buffer did not change, and the backdrop still reaches
+            // every corner of it (it used to shrink towards the top-left).
+            let wanted = scale_for(width, height, pick);
+            assert!((overlay.scale - wanted).abs() < 1e-3, "{pick:?}");
+            assert_eq!(overlay.size(), (width, height));
+            for at in [0, width as usize - 1, last - width as usize + 1, last] {
+                assert_eq!(frame[at], backdrop, "{pick:?} corner {at}");
+            }
+        }
     }
 
     #[test]

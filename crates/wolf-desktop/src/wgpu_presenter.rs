@@ -15,6 +15,7 @@ use winit::dpi::PhysicalSize;
 use winit::window::Window;
 use wolf_host::{
     EngineHost, FilterMode as PlayerFilter, OverlayLayer, PlayerSettings, ScaleMode, ViewRect,
+    VsyncMode,
 };
 use wolf_render::FrameBuffer;
 
@@ -268,6 +269,24 @@ fn resolve_present_mode(
         choice.label()
     );
     (wgpu::PresentMode::AutoVsync, Some(notice))
+}
+
+/// The present mode for the player's vsync setting on a surface that offers `supported`: the mode
+/// itself when it is offered, else the nearest one that is always there. `Mailbox` falls back to
+/// ordinary vsync, adaptive to `Fifo`, and no vsync to the automatic no-vsync pick (`Immediate`,
+/// else `Mailbox`, else `Fifo`).
+fn present_mode_for(mode: VsyncMode, supported: &[wgpu::PresentMode]) -> wgpu::PresentMode {
+    use wgpu::PresentMode::{AutoNoVsync, AutoVsync, Fifo, FifoRelaxed, Immediate, Mailbox};
+    let offered = |wanted| supported.contains(&wanted);
+    match mode {
+        VsyncMode::AutoVsync => AutoVsync,
+        VsyncMode::Mailbox if offered(Mailbox) => Mailbox,
+        VsyncMode::Mailbox => AutoVsync,
+        VsyncMode::FifoRelaxed if offered(FifoRelaxed) => FifoRelaxed,
+        VsyncMode::FifoRelaxed => Fifo,
+        VsyncMode::Immediate if offered(Immediate) => Immediate,
+        VsyncMode::Immediate => AutoNoVsync,
+    }
 }
 
 /// The surface format to render to: `Bgra8UnormSrgb` or `Rgba8UnormSrgb` when
@@ -699,6 +718,20 @@ impl WgpuPresenter {
         self.look
     }
 
+    /// Presents as the player's vsync setting says. A `--present-mode` other than the default
+    /// wins over it. A change reconfigures the swapchain at once; the same setting is free, so it
+    /// can be given on every frame.
+    pub fn set_vsync(&mut self, mode: VsyncMode) {
+        if self.requested != PresentModeChoice::AutoVsync {
+            return;
+        }
+        let wanted = present_mode_for(mode, &self.supported_modes);
+        if wanted != self.config.present_mode {
+            self.config.present_mode = wanted;
+            self.surface.configure(&self.device, &self.config);
+        }
+    }
+
     /// Scales the game as `look` says from the next frame on (the player's settings).
     pub fn set_look(&mut self, look: ScaleLook) {
         if look != self.look {
@@ -818,6 +851,24 @@ impl WgpuPresenter {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_players_vsync_setting_falls_back_to_a_mode_every_surface_has() {
+        use wgpu::PresentMode::{AutoNoVsync, AutoVsync, Fifo, FifoRelaxed, Immediate, Mailbox};
+        let all = [Fifo, FifoRelaxed, Mailbox, Immediate];
+        for (mode, expected) in [
+            (VsyncMode::AutoVsync, AutoVsync),
+            (VsyncMode::Mailbox, Mailbox),
+            (VsyncMode::FifoRelaxed, FifoRelaxed),
+            (VsyncMode::Immediate, Immediate),
+        ] {
+            assert_eq!(present_mode_for(mode, &all), expected, "{mode:?}");
+        }
+        assert_eq!(present_mode_for(VsyncMode::AutoVsync, &[Fifo]), AutoVsync);
+        assert_eq!(present_mode_for(VsyncMode::Mailbox, &[Fifo]), AutoVsync);
+        assert_eq!(present_mode_for(VsyncMode::FifoRelaxed, &[Fifo]), Fifo);
+        assert_eq!(present_mode_for(VsyncMode::Immediate, &[Fifo]), AutoNoVsync);
+    }
     use super::*;
     use pretty_assertions::assert_eq;
     use wgpu::TextureFormat;

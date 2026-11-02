@@ -17,7 +17,7 @@ use std::sync::Arc;
 use winit::dpi::PhysicalSize;
 use winit::window::Window;
 use wolf_host::{
-    EngineHost, FilterMode, OverlayLayer, PortraitPosition, ScaleMode, composite_onto,
+    EngineHost, FilterMode, OverlayLayer, PortraitPosition, ScaleMode, VsyncMode, composite_onto,
 };
 
 use crate::gpu::{GpuPresenter, Outcome};
@@ -137,6 +137,8 @@ pub(crate) struct Presenter {
     scale_mode: ScaleMode,
     portrait_position: PortraitPosition,
     filter_mode: FilterMode,
+    /// How the GPU presents a frame (the player's vsync setting); the CPU path has no choice.
+    vsync_mode: VsyncMode,
 }
 
 impl Presenter {
@@ -151,6 +153,7 @@ impl Presenter {
             scale_mode: ScaleMode::default(),
             portrait_position: PortraitPosition::default(),
             filter_mode: FilterMode::default(),
+            vsync_mode: VsyncMode::default(),
         };
         presenter.resize(presenter.window.inner_size());
         Ok(presenter)
@@ -170,6 +173,15 @@ impl Presenter {
         self.filter_mode = filter;
         if let Backend::Gpu(gpu) = &mut self.backend {
             gpu.set_display(scale, portrait, filter);
+        }
+    }
+
+    /// Presents as the player's vsync setting says, from the next frame on. Cheap enough to give
+    /// on every frame.
+    pub(crate) fn set_vsync(&mut self, mode: VsyncMode) {
+        self.vsync_mode = mode;
+        if let Backend::Gpu(gpu) = &mut self.backend {
+            gpu.set_vsync(mode);
         }
     }
 
@@ -254,6 +266,7 @@ impl Presenter {
             );
             self.backend = Backend::Gpu(Box::new(gpu));
             self.set_display(self.scale_mode, self.portrait_position, self.filter_mode);
+            self.set_vsync(self.vsync_mode);
         } else {
             self.use_cpu();
         }

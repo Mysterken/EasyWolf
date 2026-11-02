@@ -98,7 +98,7 @@ pub use refusal::{
 };
 pub use settings::{
     FilterMode, HudCorner, HudMode, PadLayout, PlayerSettings, PortraitPosition, ScaleMode,
-    Settings, SoundFontChoice, UiScale,
+    Settings, SoundFontChoice, TargetFps, UiScale, VsyncMode,
 };
 pub use settings_overlay::{SettingsNav, SettingsOverlay, SettingsOverlayState, SettingsTab};
 pub use settings_session::SettingsSession;
