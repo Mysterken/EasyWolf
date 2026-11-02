@@ -13,10 +13,11 @@ use std::time::Instant;
 
 use winit::dpi::PhysicalSize;
 use winit::window::Window;
-use wolf_host::{EngineHost, ViewRect};
+use wolf_host::{EngineHost, OverlayLayer, ViewRect};
 use wolf_render::FrameBuffer;
 
 use crate::options::{PacingOptions, PresentModeChoice};
+use crate::overlay_pass::OverlayPass;
 use crate::pacing_session::PresentTiming;
 
 /// Why the GPU pipeline could not be set up.
@@ -37,7 +38,7 @@ fn init_error(stage: &str, cause: impl fmt::Display) -> WgpuInitError {
 
 /// Drives the adapter and device requests, which are ready at once on native
 /// targets, without an async runtime.
-fn block_on<F: Future>(future: F) -> F::Output {
+pub(crate) fn block_on<F: Future>(future: F) -> F::Output {
     struct Unpark(Thread);
     impl Wake for Unpark {
         fn wake(self: Arc<Self>) {
@@ -489,6 +490,7 @@ pub struct WgpuPresenter {
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
     display: DisplayPass,
+    overlay: OverlayPass,
     size: PhysicalSize<u32>,
     look: ScaleLook,
     /// What the swapchain was asked for and what the GPU is, for the facts.
@@ -578,6 +580,7 @@ impl WgpuPresenter {
         };
         surface.configure(&device, &config);
         let display = DisplayPass::new(&device, format, frame_size, settings.look);
+        let overlay = OverlayPass::new(&device, format);
         Ok(Self {
             surface,
             window,
@@ -585,6 +588,7 @@ impl WgpuPresenter {
             queue,
             config,
             display,
+            overlay,
             size,
             look: settings.look,
             requested: settings.present_mode,
@@ -618,11 +622,11 @@ impl WgpuPresenter {
         }
     }
 
-    /// Uploads `host`'s frame and scales it into the window. Skipped while
-    /// minimized. Reports whether a frame was presented and how long the two
+    /// Uploads `host`'s frame and scales it into the window, then blends the overlay `layer`
+    /// over it. Skipped while minimized. Reports whether a frame was presented and how long the two
     /// calls that can wait for the display took: acquiring the frame to draw
     /// into, and submitting and presenting it.
-    pub fn present(&mut self, host: &EngineHost) -> PresentTiming {
+    pub fn present(&mut self, host: &EngineHost, layer: &OverlayLayer) -> PresentTiming {
         let none = PresentTiming::default();
         if self.size.width == 0 || self.size.height == 0 {
             return none;
@@ -661,6 +665,9 @@ impl WgpuPresenter {
                 label: Some("display encoder"),
             });
         self.display.draw(&mut encoder, &view);
+        if self.overlay.prepare(&self.device, &self.queue, layer) {
+            self.overlay.draw(&mut encoder, &view);
+        }
         self.queue.submit([encoder.finish()]);
         // Lets winit request a frame callback, so RedrawRequested follows the
         // compositor's pace (see SoftbufferPresenter::present).

@@ -7,22 +7,27 @@ use std::time::Instant;
 
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalSize};
-use winit::event::{ElementState, Ime, KeyEvent, TouchPhase, WindowEvent};
+use winit::event::{ElementState, Ime, KeyEvent, MouseButton, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
-use winit::keyboard::PhysicalKey;
+use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Icon, Window, WindowAttributes, WindowId};
 use wolf_core::InputSnapshot;
 use wolf_host::pacing::DisplayFacts;
 use wolf_host::precise_wait::SystemWaitClock;
 use wolf_host::vsync_steps::VsyncSteps;
-use wolf_host::{EngineHost, EntryKey, MappedPoint, PointerInput};
+use wolf_host::{
+    EngineHost, EntryKey, HudMode, MappedPoint, OverlayLayer, PointerInput, SettingsSession,
+    composite_onto,
+};
 use wolf_render::{HudKey, PacingHud};
 
 use crate::input_map::{InputMap, hud_key, is_no_clip_key};
 use crate::options::PacingOptions;
 use crate::pacing_session::{PacingSession, PresentTiming};
 use crate::pointer_map::{Geometry, button_bit, view_rect};
-use crate::scaler::scale_framebuffer;
+use crate::scaler::{from_surface_pixel, scale_framebuffer, to_surface_pixel};
+use crate::settings_keys::{is_toggle_key, nav_key, repeats};
+use crate::settings_store::SettingsStore;
 use crate::text_entry::entry_key;
 use crate::tick_source::{
     TickChoice, TimerTicks, choose_tick_source, describe_monitor, describe_tick_source,
@@ -66,7 +71,7 @@ impl SoftbufferPresenter {
     /// Scales `host`'s frame into the window. Skipped while minimized. Reports
     /// whether a frame was presented, and the time to get the buffer and to
     /// scale and present into it.
-    fn present(&mut self, host: &EngineHost) -> PresentTiming {
+    fn present(&mut self, host: &EngineHost, layer: &OverlayLayer) -> PresentTiming {
         if self.size.width == 0 || self.size.height == 0 {
             return PresentTiming::default();
         }
@@ -85,6 +90,14 @@ impl SoftbufferPresenter {
             &mut buffer,
             self.size.width,
             self.size.height,
+        );
+        composite_onto(
+            layer,
+            &mut buffer,
+            self.size.width,
+            self.size.height,
+            from_surface_pixel,
+            to_surface_pixel,
         );
         // Lets winit request a frame callback, so RedrawRequested follows the
         // compositor's pace. Without it, Wayland stops releasing buffers and
@@ -212,11 +225,11 @@ impl PresenterBackend {
         }
     }
 
-    /// Shows the host's frame, and reports what that took.
-    fn present(&mut self, host: &EngineHost) -> PresentTiming {
+    /// Shows the host's frame with the overlay `layer` over it, and reports what that took.
+    fn present(&mut self, host: &EngineHost, layer: &OverlayLayer) -> PresentTiming {
         match self {
-            Self::Wgpu(presenter) => presenter.present(host),
-            Self::Softbuffer(presenter) => presenter.present(host),
+            Self::Wgpu(presenter) => presenter.present(host, layer),
+            Self::Softbuffer(presenter) => presenter.present(host, layer),
         }
     }
 
@@ -276,6 +289,29 @@ pub struct DesktopApp {
     pacing: PacingSession,
     /// How the timer resolution stands, for the facts.
     timer_note: String,
+    /// The player's settings, the modal that edits them and the overlay over the game.
+    session: SettingsSession,
+    /// Where the settings are kept.
+    store: SettingsStore,
+    /// A Ctrl key is held: no-clip besides the developer setting.
+    no_clip_held: bool,
+    /// The left button went down on the modal and has not come up: moves drag its sliders.
+    modal_mouse: bool,
+    /// The fingers whose touch began on the modal.
+    modal_touches: Vec<u64>,
+}
+
+/// How the ticks are paced and the note about the timer that goes with it.
+pub struct PacingSetup {
+    pub options: PacingOptions,
+    pub timer_note: String,
+}
+
+/// The player's settings as the window starts with them: the session that applies and edits them,
+/// and the file they are kept in.
+pub struct Preferences {
+    pub session: SettingsSession,
+    pub store: SettingsStore,
 }
 
 impl DesktopApp {
@@ -287,10 +323,16 @@ impl DesktopApp {
         icon: Option<Icon>,
         fps: u32,
         scale: u32,
-        options: PacingOptions,
-        timer_note: String,
+        pacing: PacingSetup,
+        preferences: Preferences,
     ) -> Self {
+        let PacingSetup {
+            options,
+            timer_note,
+        } = pacing;
+        let Preferences { mut session, store } = preferences;
         host.interactive_text_input = true;
+        session.sync_host(&mut host, false);
         host.use_high_res_ui();
         // Stderr as by default, and the log stream when the environment asks for one.
         host.set_warning_sink(Box::new(|msg| {
@@ -317,6 +359,11 @@ impl DesktopApp {
             presenter: None,
             pacing,
             timer_note,
+            session,
+            store,
+            no_clip_held: false,
+            modal_mouse: false,
+            modal_touches: Vec::new(),
         }
     }
 }
@@ -330,7 +377,8 @@ impl DesktopApp {
             return false;
         };
         if is_no_clip_key(code) {
-            self.host.events.world.no_clip = event.state.is_pressed();
+            self.no_clip_held = event.state.is_pressed();
+            self.session.sync_host(&mut self.host, self.no_clip_held);
             return false;
         }
         let Some(key) = hud_key(code) else {
@@ -388,11 +436,150 @@ impl DesktopApp {
     }
 }
 
+impl DesktopApp {
+    /// The window's size in pixels, which is the overlay's canvas.
+    fn window_size(&self) -> Option<(u32, u32)> {
+        let size = self.presenter.as_ref()?.window().inner_size();
+        Some((size.width, size.height))
+    }
+
+    /// Lets go of every key and finger the game holds: the modal is about to take the input.
+    fn release_game_input(&mut self) {
+        self.input_map.release_all();
+        self.pointer.release_all();
+    }
+
+    /// What has to follow a change the player made in the modal, or its opening or closing:
+    /// the host takes the settings, the file is written, and a closed modal hands back the
+    /// keys. `was_open` is whether the modal was open before the input.
+    fn settings_touched(&mut self, was_open: bool) {
+        let is_open = self.session.is_open();
+        if is_open && !was_open {
+            self.release_game_input();
+        }
+        self.session.sync_host(&mut self.host, self.no_clip_held);
+        // Dragging a slider saves once, when the button or finger comes up; a closed modal saves
+        // whatever is left.
+        let held = self.modal_mouse || !self.modal_touches.is_empty();
+        if self.session.take_save(held && is_open) {
+            self.store.save(self.session.settings());
+        }
+        if let Some(presenter) = &self.presenter {
+            presenter.window().request_redraw();
+        }
+    }
+
+    /// A key for the settings modal: `F2` opens and closes it, and while it is open it takes
+    /// every key (the game and the developer HUD see none). True when the key was taken. Releases
+    /// are not: they still reach the game's key map, so no key stays held.
+    fn settings_key(&mut self, code: KeyCode, pressed: bool, repeat: bool) -> bool {
+        let was_open = self.session.is_open();
+        if !pressed {
+            return false;
+        }
+        if !was_open && (!is_toggle_key(code) || self.host.text_entry.is_some()) {
+            return false;
+        }
+        if is_toggle_key(code) {
+            if !repeat {
+                self.session.toggle();
+                self.settings_touched(was_open);
+            }
+            return true;
+        }
+        if let Some(nav) = nav_key(code)
+            && (!repeat || repeats(nav))
+        {
+            self.session.nav(nav);
+            self.settings_touched(was_open);
+        }
+        true
+    }
+
+    /// A press at window position `position` on a window of `size`: the gear opens the modal and
+    /// a press on the open modal edits it. True when the settings took the press.
+    fn settings_press(&mut self, position: (f64, f64), size: (u32, u32)) -> bool {
+        let was_open = self.session.is_open();
+        #[allow(clippy::cast_possible_truncation)]
+        let (x, y) = (position.0 as i32, position.1 as i32);
+        let taken = self.session.press(x, y, size.0, size.1);
+        if taken {
+            self.settings_touched(was_open);
+        }
+        taken
+    }
+
+    /// The left mouse button went down (`pressed`) or came up, on a window of `size`. True when
+    /// the settings took it.
+    fn settings_mouse(&mut self, pressed: bool, size: (u32, u32)) -> bool {
+        if !pressed {
+            if std::mem::take(&mut self.modal_mouse) {
+                let open = self.session.is_open();
+                self.settings_touched(open);
+                return true;
+            }
+            return false;
+        }
+        let Some(position) = self.cursor else {
+            return false;
+        };
+        // A press on the open modal is always taken; counting it as held first defers the save
+        // of a slider press until the button is up.
+        self.modal_mouse = self.session.is_open();
+        let taken = self.settings_press(position, size);
+        self.modal_mouse = taken;
+        taken
+    }
+
+    /// The pointer moved with the left button held on the modal: a drag over a slider.
+    fn settings_drag(&mut self, position: (f64, f64), size: (u32, u32)) {
+        if self.session.is_open() {
+            self.settings_press(position, size);
+        }
+    }
+
+    /// A touch for the settings, on a window of `size`: true when the settings own this finger
+    /// (it began on the gear or the modal), so the game never sees it.
+    fn settings_touch(
+        &mut self,
+        id: u64,
+        phase: TouchPhase,
+        position: (f64, f64),
+        size: (u32, u32),
+    ) -> bool {
+        match phase {
+            TouchPhase::Started => {
+                if self.settings_press(position, size) {
+                    if self.session.is_open() {
+                        self.modal_touches.push(id);
+                    }
+                    return true;
+                }
+                false
+            }
+            TouchPhase::Moved if self.modal_touches.contains(&id) => {
+                self.settings_drag(position, size);
+                true
+            }
+            TouchPhase::Ended | TouchPhase::Cancelled if self.modal_touches.contains(&id) => {
+                self.modal_touches.retain(|touch| *touch != id);
+                let open = self.session.is_open();
+                self.settings_touched(open);
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
 impl ApplicationHandler for DesktopApp {
     /// The window and its GPU surface go while the event loop still holds
     /// the display connection: dropped after it (with the app, once
     /// `run_app` returns), the surface talks to a closed connection.
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        if self.session.has_unsaved() {
+            self.store.save(self.session.settings());
+        }
         self.presenter = None;
         self.pacing.finish();
     }
@@ -469,7 +656,18 @@ impl ApplicationHandler for DesktopApp {
                 self.pacing.note_input(Instant::now());
                 // The input box takes the presses while it is open; releases
                 // still reach the gamepad map so no key stays held.
-                if self.host.text_entry.is_some() && event.state.is_pressed() {
+                let settings_code = match event.physical_key {
+                    PhysicalKey::Code(code) => Some(code),
+                    PhysicalKey::Unidentified(_) => None,
+                };
+                if let Some(code) = settings_code
+                    && self.settings_key(code, event.state.is_pressed(), event.repeat)
+                {
+                    // The modal took the key.
+                } else if self.session.is_open() {
+                    // A release while the modal is open: the game's key map only lets go.
+                    self.input_map.handle_key(event.physical_key, event.state);
+                } else if self.host.text_entry.is_some() && event.state.is_pressed() {
                     if let Some(key) =
                         entry_key(&event.logical_key, event.text.as_deref(), event.repeat)
                     {
@@ -483,19 +681,47 @@ impl ApplicationHandler for DesktopApp {
             WindowEvent::CursorMoved { position, .. } => {
                 let position = (position.x, position.y);
                 self.cursor = Some(position);
-                self.pointer.cursor(self.map_point(position));
+                if !self.session.is_open() {
+                    self.pointer.cursor(self.map_point(position));
+                } else if self.modal_mouse
+                    && let Some(size) = self.window_size()
+                {
+                    self.settings_drag(position, size);
+                }
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 self.pacing.note_input(Instant::now());
-                if let Some(bit) = button_bit(button) {
+                let pressed = state == ElementState::Pressed;
+                if button == MouseButton::Left
+                    && let Some(size) = self.window_size()
+                    && self.settings_mouse(pressed, size)
+                {
+                    // The gear or the modal took the button.
+                } else if self.session.is_open() {
+                    // The modal covers the window: no other button reaches the game.
+                } else if let Some(bit) = button_bit(button) {
                     let at = self.cursor.and_then(|position| self.map_point(position));
-                    self.pointer.button(bit, state == ElementState::Pressed, at);
+                    self.pointer.button(bit, pressed, at);
                 }
             }
             // A touch screen: the first finger on the game is the left button,
             // or the right one after a long press.
             WindowEvent::Touch(touch) => {
                 self.pacing.note_input(Instant::now());
+                if let Some(size) = self.window_size()
+                    && self.settings_touch(
+                        touch.id,
+                        touch.phase,
+                        (touch.location.x, touch.location.y),
+                        size,
+                    )
+                {
+                    return;
+                }
+                if self.session.is_open() {
+                    // The modal covers the window: a finger that did not begin on it is ignored.
+                    return;
+                }
                 self.feed_pointer_scale();
                 let at = self.map_point((touch.location.x, touch.location.y));
                 match touch.phase {
@@ -526,9 +752,15 @@ impl ApplicationHandler for DesktopApp {
             // Releases are not delivered while unfocused; never leave keys stuck.
             WindowEvent::Focused(focused) => {
                 if !focused {
-                    self.host.events.world.no_clip = false;
+                    self.no_clip_held = false;
+                    self.session.sync_host(&mut self.host, false);
                     self.input_map.release_all();
                     self.pointer.release_all();
+                    self.modal_mouse = false;
+                    self.modal_touches.clear();
+                    if self.session.take_save(false) {
+                        self.store.save(self.session.settings());
+                    }
                 }
                 self.host.set_window_active(focused);
             }
@@ -552,7 +784,11 @@ impl ApplicationHandler for DesktopApp {
                 let rendered = began.elapsed();
                 self.host.record_draw(rendered);
                 if let Some(presenter) = &mut self.presenter {
-                    let timing = presenter.present(&self.host);
+                    let size = presenter.window().inner_size();
+                    let detailed = self.session.settings().hud_mode == HudMode::Detailed;
+                    let stats = self.host.overlay_stats(detailed);
+                    self.session.compose(size.width, size.height, &stats);
+                    let timing = presenter.present(&self.host, self.session.layer());
                     if timing.shown {
                         self.pacing.note_render(rendered);
                         let figures = self.pacing.frame_presented(
@@ -566,7 +802,6 @@ impl ApplicationHandler for DesktopApp {
                     }
                     // The present waits for the display, which paces the next frame; a
                     // minimized window has nothing to wait for and restarts on a resize.
-                    let size = presenter.window().inner_size();
                     if locked.is_some() && size.width > 0 && size.height > 0 {
                         presenter.window().request_redraw();
                     }
@@ -647,9 +882,12 @@ impl DesktopApp {
     /// Simulates `ticks` ticks with the input the window has seen so far; the first
     /// was scheduled for `first_due`.
     fn run_ticks(&mut self, ticks: u32, first_due: Instant) {
-        if ticks == 0 {
+        // The modal holds the game still: no tick, so neither the event VM nor a timer advances.
+        // The ticks that were due are dropped, not caught up on after it closes.
+        if ticks == 0 || self.session.freezes_game() {
             return;
         }
+        self.session.sync_host(&mut self.host, self.no_clip_held);
         let typing = self.host.text_entry.is_some();
         // A finger resting on the game turns into a right click.
         self.pointer.advance(self.timestep.elapsed(ticks));
@@ -787,5 +1025,321 @@ mod tests {
             select(RendererPreference::Auto, false, false),
             (Err("no display".to_string()), true, true)
         );
+    }
+
+    // The settings modal, driven without a window: the key, press and touch methods of the app
+    // are the whole routing, and the window only supplies a size.
+
+    use std::path::PathBuf;
+    use wolf_core::RecordingAudio;
+    use wolf_host::{AssetLoader, PlayerSettings, SettingsTab};
+
+    struct Rig {
+        app: DesktopApp,
+        audio: RecordingAudio,
+        path: PathBuf,
+    }
+
+    impl Drop for Rig {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(self.path.parent().unwrap());
+        }
+    }
+
+    fn rig_with(tag: &str, settings: PlayerSettings) -> Rig {
+        let dir = std::env::temp_dir().join(format!(
+            "easywolf-app-{tag}-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("easywolf").join("settings.ini");
+        let store = SettingsStore::new(path.clone());
+        let mut session = SettingsSession::new(settings);
+        let audio = RecordingAudio::new();
+        let mut host = EngineHost::new(AssetLoader::load_from(None));
+        host.set_audio(session.wrap_audio(Box::new(audio.clone())));
+        let app = DesktopApp::new(
+            host,
+            "test".to_owned(),
+            None,
+            60,
+            2,
+            PacingSetup {
+                options: PacingOptions::default(),
+                timer_note: String::new(),
+            },
+            Preferences { session, store },
+        );
+        Rig { app, audio, path }
+    }
+
+    fn rig(tag: &str) -> Rig {
+        rig_with(tag, PlayerSettings::default())
+    }
+
+    fn key(app: &mut DesktopApp, code: KeyCode) -> bool {
+        app.settings_key(code, true, false)
+    }
+
+    fn open_tab(app: &mut DesktopApp, tab: SettingsTab) {
+        if !app.session.is_open() {
+            assert!(key(app, KeyCode::F2));
+        }
+        for _ in 0..8 {
+            if app.session.overlay().active_tab() == Some(tab) {
+                return;
+            }
+            assert!(key(app, KeyCode::Tab));
+        }
+        panic!("no way to {tab:?}");
+    }
+
+    const WINDOW: (u32, u32) = (1280, 720);
+
+    #[test]
+    fn f2_toggles_the_modal_and_a_held_key_does_not_flicker_it() {
+        let mut rig = rig("f2");
+        let app = &mut rig.app;
+        assert!(!app.session.is_open());
+        assert!(key(app, KeyCode::F2));
+        assert!(app.session.is_open());
+        // Holding F2 repeats the press; the modal stays as the first press left it.
+        assert!(app.settings_key(KeyCode::F2, true, true));
+        assert!(app.session.is_open());
+        // A release is nobody's but the key map's.
+        assert!(!app.settings_key(KeyCode::F2, false, false));
+        assert!(key(app, KeyCode::F2));
+        assert!(!app.session.is_open());
+    }
+
+    #[test]
+    fn a_closed_modal_leaves_every_other_key_to_the_game() {
+        let mut rig = rig("closed-keys");
+        for code in [
+            KeyCode::KeyZ,
+            KeyCode::Escape,
+            KeyCode::ArrowLeft,
+            KeyCode::Tab,
+            KeyCode::KeyR,
+            KeyCode::F1,
+        ] {
+            assert!(!key(&mut rig.app, code), "{code:?}");
+        }
+        assert!(!rig.app.session.is_open());
+    }
+
+    #[test]
+    fn an_open_modal_takes_every_key_and_lets_the_game_go() {
+        let mut rig = rig("capture");
+        let app = &mut rig.app;
+        app.input_map
+            .handle_key(PhysicalKey::Code(KeyCode::KeyZ), ElementState::Pressed);
+        assert!(app.input_map.snapshot.action);
+        assert!(key(app, KeyCode::F2));
+        assert!(
+            !app.input_map.snapshot.action,
+            "opening lets go of held keys"
+        );
+        // Mapped, unmapped and the developer HUD's keys: none reaches the game.
+        for code in [
+            KeyCode::ArrowDown,
+            KeyCode::KeyZ,
+            KeyCode::KeyW,
+            KeyCode::KeyC,
+            KeyCode::F1,
+            KeyCode::F9,
+        ] {
+            assert!(key(app, code), "{code:?}");
+        }
+        assert!(!app.input_map.snapshot.action && !app.input_map.snapshot.down);
+        assert!(!app.host.hud.is_open());
+        // Escape is Back: it closes, and the next Escape belongs to the game again.
+        assert!(key(app, KeyCode::Escape));
+        assert!(!app.session.is_open());
+        assert!(!key(app, KeyCode::Escape));
+    }
+
+    #[test]
+    fn a_repeating_confirm_acts_once_but_a_repeating_arrow_keeps_going() {
+        let mut rig = rig("repeat");
+        let app = &mut rig.app;
+        open_tab(app, SettingsTab::Audio);
+        assert!(app.settings_key(KeyCode::ArrowLeft, true, false));
+        assert!(app.settings_key(KeyCode::ArrowLeft, true, true));
+        assert_eq!(app.session.settings().master_volume, 90);
+        // Reset repeats are swallowed: the first press reset the tab, the repeats do nothing.
+        assert!(app.settings_key(KeyCode::Delete, true, false));
+        assert_eq!(app.session.settings().master_volume, 100);
+        assert!(app.settings_key(KeyCode::ArrowLeft, true, false));
+        assert!(app.settings_key(KeyCode::Delete, true, true));
+        assert_eq!(app.session.settings().master_volume, 95);
+    }
+
+    #[test]
+    fn the_simulation_stands_still_while_the_modal_is_open() {
+        let mut rig = rig("freeze");
+        let app = &mut rig.app;
+        let began = app.host.tick_count;
+        app.run_ticks(3, Instant::now());
+        assert_eq!(app.host.tick_count, began + 3);
+        assert!(key(app, KeyCode::F2));
+        app.run_ticks(5, Instant::now());
+        assert_eq!(app.host.tick_count, began + 3, "no tick while open");
+        assert!(key(app, KeyCode::F2));
+        app.run_ticks(2, Instant::now());
+        assert_eq!(app.host.tick_count, began + 5, "and it goes on after");
+    }
+
+    #[test]
+    fn the_volume_sliders_reach_the_playing_music_and_the_file() {
+        let mut rig = rig("volume");
+        rig.app
+            .host
+            .audio
+            .play_bgm(&wolf_core::BgmTrack::from_percents(
+                "BGM/a.ogg".into(),
+                100,
+                100,
+            ));
+        assert_eq!(rig.audio.log().bgm.unwrap().volume, 1.0);
+
+        open_tab(&mut rig.app, SettingsTab::Audio);
+        // Master volume is the first row, BGM the second: 100 -> 95 and 100 -> 90.
+        assert!(key(&mut rig.app, KeyCode::ArrowLeft));
+        assert!(key(&mut rig.app, KeyCode::ArrowDown));
+        assert!(key(&mut rig.app, KeyCode::ArrowLeft));
+        assert!(key(&mut rig.app, KeyCode::ArrowLeft));
+        let settings = rig.app.session.settings().clone();
+        assert_eq!((settings.master_volume, settings.bgm_volume), (95, 90));
+        let level = *rig
+            .audio
+            .log()
+            .bgm_levels
+            .last()
+            .expect("the music followed");
+        assert!((level - 0.95 * 0.90).abs() < 1e-5, "{level}");
+
+        // A keyboard edit is on disk already; closing the modal leaves the same file.
+        assert_eq!(PlayerSettings::load(&rig.path).master_volume, 95);
+        assert!(key(&mut rig.app, KeyCode::Escape));
+        let saved = PlayerSettings::load(&rig.path);
+        assert_eq!((saved.master_volume, saved.bgm_volume), (95, 90));
+        assert!(!rig.app.session.has_unsaved());
+    }
+
+    #[test]
+    fn settings_saved_by_one_run_are_the_next_runs_start() {
+        let mut first = rig("restart");
+        open_tab(&mut first.app, SettingsTab::Audio);
+        assert!(key(&mut first.app, KeyCode::ArrowLeft));
+        let path = first.path.clone();
+        // A second app over the same file starts with what the first saved.
+        let loaded = SettingsStore::new(path).load();
+        let second = rig_with("restart-2", loaded);
+        assert_eq!(second.app.session.settings().master_volume, 95);
+    }
+
+    #[test]
+    fn saved_developer_no_clip_is_in_force_from_the_start_and_ctrl_adds_to_it() {
+        let saved = rig_with(
+            "no-clip",
+            PlayerSettings {
+                developer_options: true,
+                no_clip: true,
+                ..PlayerSettings::default()
+            },
+        );
+        assert!(saved.app.host.events.world.no_clip);
+        let locked = rig_with(
+            "no-clip-locked",
+            PlayerSettings {
+                no_clip: true,
+                ..PlayerSettings::default()
+            },
+        );
+        assert!(
+            !locked.app.host.events.world.no_clip,
+            "locked developer gate"
+        );
+        let mut plain = rig("no-clip-ctrl");
+        plain.app.no_clip_held = true;
+        plain.app.run_ticks(1, Instant::now());
+        assert!(plain.app.host.events.world.no_clip);
+        plain.app.no_clip_held = false;
+        plain.app.run_ticks(1, Instant::now());
+        assert!(!plain.app.host.events.world.no_clip);
+    }
+
+    #[test]
+    fn the_gear_opens_the_modal_and_the_modal_takes_the_presses() {
+        let mut rig = rig("press");
+        let app = &mut rig.app;
+        let (w, h) = WINDOW;
+        // A press elsewhere is the game's.
+        assert!(!app.settings_press((10.0, 400.0), WINDOW));
+        let gear = app.session.gear_bounds(w, h);
+        let on_gear = (f64::from(gear.x) + 3.0, f64::from(gear.y) + 3.0);
+        assert!(app.settings_press(on_gear, WINDOW));
+        assert!(app.session.is_open());
+        // On the open modal every press in the window is taken; one on the backdrop closes it.
+        assert!(app.settings_press((2.0, 2.0), WINDOW));
+        assert!(!app.session.is_open());
+    }
+
+    #[test]
+    fn a_touch_that_began_on_the_modal_stays_with_it() {
+        let mut rig = rig("touch");
+        let app = &mut rig.app;
+        let (w, h) = WINDOW;
+        // Not the gear: the game's finger.
+        assert!(!app.settings_touch(1, TouchPhase::Started, (10.0, 400.0), WINDOW));
+        assert!(!app.settings_touch(1, TouchPhase::Ended, (10.0, 400.0), WINDOW));
+
+        let gear = app.session.gear_bounds(w, h);
+        let on_gear = (f64::from(gear.x) + 3.0, f64::from(gear.y) + 3.0);
+        assert!(app.settings_touch(2, TouchPhase::Started, on_gear, WINDOW));
+        assert!(app.session.is_open());
+        assert_eq!(app.modal_touches, vec![2]);
+        assert!(app.settings_touch(2, TouchPhase::Moved, (640.0, 360.0), WINDOW));
+        assert!(app.settings_touch(2, TouchPhase::Ended, (640.0, 360.0), WINDOW));
+        assert!(app.modal_touches.is_empty());
+        // A finger the modal never saw begin is not its to end.
+        assert!(!app.settings_touch(3, TouchPhase::Ended, (640.0, 360.0), WINDOW));
+    }
+
+    #[test]
+    fn a_slider_dragged_with_the_mouse_saves_once_when_it_is_let_go() {
+        let mut rig = rig("drag");
+        open_tab(&mut rig.app, SettingsTab::Audio);
+        let app = &mut rig.app;
+        assert!(!rig.path.exists());
+        // Sweep the window with the button held; some press lowers a volume.
+        app.modal_mouse = true;
+        'sweep: for y in (0..WINDOW.1).step_by(4) {
+            for x in (0..WINDOW.0).step_by(4) {
+                if !app.session.is_open() {
+                    open_tab(app, SettingsTab::Audio);
+                    app.modal_mouse = true;
+                }
+                app.settings_press((f64::from(x), f64::from(y)), WINDOW);
+                if app.session.has_unsaved() {
+                    break 'sweep;
+                }
+            }
+        }
+        assert!(app.session.has_unsaved(), "a press edited a setting");
+        assert!(
+            !rig.path.exists(),
+            "nothing is written while the button is held"
+        );
+        app.modal_mouse = true;
+        app.cursor = Some((0.0, 0.0));
+        assert!(
+            app.settings_mouse(false, WINDOW),
+            "the release belongs to the modal"
+        );
+        assert!(rig.path.is_file());
+        assert!(!app.session.has_unsaved());
     }
 }

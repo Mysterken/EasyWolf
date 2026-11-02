@@ -8,9 +8,11 @@
 //! permission (manifest metadata in `Cargo.toml`). A device without a vibrator, or a call that
 //! fails, is logged and ignored.
 
-/// Whether the ticks are made. A constant for now; the player settings (P4) will
-/// make it a saved setting.
-pub const HAPTIC_TICKS: bool = true;
+/// Whether the buzz is made for `ticks` ticks of the touch selection: some were made and the
+/// player has haptics on (`PlayerSettings::haptics`).
+pub const fn wants_buzz(ticks: u32, enabled: bool) -> bool {
+    ticks > 0 && enabled
+}
 
 /// How long one tick buzzes.
 pub const TICK_MILLISECONDS: i64 = 12;
@@ -92,6 +94,15 @@ fn buzz(env: &mut jni::JNIEnv, activity: &jni::objects::JObject) -> jni::errors:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_buzz_needs_ticks_and_the_setting() {
+        assert!(wants_buzz(1, true));
+        assert!(wants_buzz(40, true));
+        assert!(!wants_buzz(0, true), "nothing was selected");
+        assert!(!wants_buzz(1, false), "the player turned it off");
+        assert!(!wants_buzz(0, false));
+    }
 
     #[test]
     fn a_tick_is_a_short_buzz_of_the_default_strength() {

@@ -30,6 +30,7 @@
 //! pixel positions.
 
 use wolf_core::{Direction, InputSnapshot};
+use wolf_host::{PadLayout, PlayerSettings};
 
 /// Fraction of the D-pad radius, from its center, where no direction is read.
 pub const DEAD_ZONE: f64 = 0.15;
@@ -84,6 +85,67 @@ impl Circle {
     }
 }
 
+/// How the player has set the gamepad: which of it shows, how big, how opaque, on which side.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PadOptions {
+    /// `Classic` shows the D-pad and the buttons; `Minimal` and `Off` show neither, so every
+    /// finger is on the game.
+    pub layout: PadLayout,
+    /// `0.10..=1.00`; the default `0.50` is the look the gamepad always had.
+    pub opacity: f32,
+    /// `0.60..=1.50`: the controls' size, as a factor of the standard one.
+    pub scale: f32,
+    /// The D-pad on the right and the buttons on the left.
+    pub left_handed: bool,
+}
+
+impl Default for PadOptions {
+    fn default() -> Self {
+        Self::from_settings(&PlayerSettings::default())
+    }
+}
+
+impl PadOptions {
+    /// The gamepad `settings` ask for.
+    pub fn from_settings(settings: &PlayerSettings) -> Self {
+        Self {
+            layout: settings.pad_layout,
+            opacity: settings.pad_opacity,
+            scale: settings.pad_scale,
+            left_handed: settings.left_handed,
+        }
+    }
+
+    /// Whether the D-pad and the buttons are drawn and can be held.
+    pub fn shows_controls(&self) -> bool {
+        self.layout == PadLayout::Classic
+    }
+
+    /// The factor the standard translucency is multiplied by: 1.0 at the default opacity,
+    /// 2.0 at fully opaque. A value that is no number is the default.
+    pub fn alpha_factor(&self) -> f32 {
+        if self.opacity.is_finite() {
+            self.opacity.clamp(0.0, 1.0) / DEFAULT_OPACITY
+        } else {
+            1.0
+        }
+    }
+
+    fn size_factor(&self) -> f64 {
+        if self.scale.is_finite() {
+            f64::from(self.scale).clamp(MIN_SCALE, MAX_SCALE)
+        } else {
+            1.0
+        }
+    }
+}
+
+/// The opacity the standard look was drawn at.
+const DEFAULT_OPACITY: f32 = 0.5;
+/// The smallest and largest factor the controls are sized by.
+const MIN_SCALE: f64 = 0.3;
+const MAX_SCALE: f64 = 3.0;
+
 /// Where the controls are for a window size.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HudLayout {
@@ -92,6 +154,9 @@ pub struct HudLayout {
     pub cancel: Circle,
     pub sub: Circle,
     pub dash: Circle,
+    /// The D-pad and the buttons are there to be held. When they are not, every touch is on the
+    /// game.
+    pub visible: bool,
 }
 
 impl HudLayout {
@@ -99,20 +164,35 @@ impl HudLayout {
     /// (up to [`MAX_UNIT`]) so it fits a phone held either way and does not
     /// grow past a thumb on a tablet or an unfolded foldable.
     pub fn new(width: u32, height: u32) -> Self {
+        Self::with_options(width, height, &PadOptions::default())
+    }
+
+    /// [`Self::new`] with the player's gamepad: the controls `options.scale` times their
+    /// standard size, and the D-pad and the buttons on each other's side when `left_handed`. The
+    /// circles are laid out whatever the layout; `visible` says whether they count.
+    pub fn with_options(width: u32, height: u32, options: &PadOptions) -> Self {
         let (w, h) = (f64::from(width), f64::from(height));
         let unit = w.min(h).min(MAX_UNIT);
         let margin = unit * MARGIN;
-        let dpad_radius = unit * DPAD_RADIUS;
-        let radius = unit * BUTTON_RADIUS;
+        let size = options.size_factor();
+        let dpad_radius = unit * DPAD_RADIUS * size;
+        let radius = unit * BUTTON_RADIUS * size;
         let spacing = radius * BUTTON_SPACING;
 
+        // The edge-to-middle distance of each cluster: the D-pad's radius, and the diamond's
+        // `spacing + radius`.
+        let diamond = spacing + radius;
+        let (dpad_x, cx) = if options.left_handed {
+            (w - margin - dpad_radius, margin + diamond)
+        } else {
+            (margin + dpad_radius, w - margin - diamond)
+        };
         let dpad = Circle {
-            x: margin + dpad_radius,
+            x: dpad_x,
             y: h - margin - dpad_radius,
             radius: dpad_radius,
         };
-        // The diamond's middle, `spacing + radius` inside the corner.
-        let (cx, cy) = (w - margin - spacing - radius, h - margin - spacing - radius);
+        let cy = h - margin - diamond;
         let button = |dx: f64, dy: f64| Circle {
             x: cx + dx * spacing,
             y: cy + dy * spacing,
@@ -124,6 +204,7 @@ impl HudLayout {
             cancel: button(-1.0, 0.0),
             sub: button(0.0, -1.0),
             dash: button(1.0, 0.0),
+            visible: options.shows_controls(),
         }
     }
 
@@ -141,6 +222,9 @@ impl HudLayout {
 
     /// The control a finger landing at `(x, y)` takes hold of.
     pub fn classify(&self, x: f64, y: f64) -> TouchControl {
+        if !self.visible {
+            return TouchControl::GameArea;
+        }
         if self.dpad.distance_to(x, y) <= self.dpad.radius {
             return TouchControl::Dpad;
         }
@@ -227,6 +311,9 @@ impl Gesture {
 #[derive(Debug, Clone)]
 pub struct TouchTracker {
     layout: HudLayout,
+    /// The window the controls are laid out for.
+    screen: (u32, u32),
+    options: PadOptions,
     /// In the order the fingers landed.
     touches: Vec<Touch>,
     /// While off (an input box is open), new touches are ignored.
@@ -242,6 +329,8 @@ impl TouchTracker {
     pub fn new(width: u32, height: u32) -> Self {
         Self {
             layout: HudLayout::new(width, height),
+            screen: (width, height),
+            options: PadOptions::default(),
             touches: Vec::new(),
             enabled: true,
             gesture: Gesture::default(),
@@ -257,8 +346,34 @@ impl TouchTracker {
     /// Re-lays the controls out for a new window size; fingers keep what
     /// they hold.
     pub fn resize(&mut self, width: u32, height: u32) {
-        self.layout = HudLayout::new(width, height);
+        self.screen = (width, height);
+        self.layout = HudLayout::with_options(width, height, &self.options);
         self.slop = tap_slop(width, height);
+    }
+
+    pub fn options(&self) -> &PadOptions {
+        &self.options
+    }
+
+    /// Takes the player's gamepad settings and lays the controls out again. Fingers keep what
+    /// they hold, except that controls which are gone are let go of: the fingers that held them
+    /// go on to be nothing, rather than a stuck button.
+    pub fn set_options(&mut self, options: PadOptions) {
+        if self.options == options {
+            return;
+        }
+        self.options = options;
+        self.layout = HudLayout::with_options(self.screen.0, self.screen.1, &options);
+        if !self.layout.visible {
+            self.touches
+                .retain(|touch| touch.control == TouchControl::GameArea);
+        }
+    }
+
+    /// Whether the D-pad and the buttons are drawn: the gamepad is not off for an input box and
+    /// the player has not hidden it.
+    pub fn shows_controls(&self) -> bool {
+        self.enabled && self.layout.visible
     }
 
     /// Shows or hides the gamepad. Hiding lets go of everything held.
@@ -915,5 +1030,192 @@ mod tests {
         t.release(2);
         t.release(1);
         assert!(t.take_hud_tap());
+    }
+
+    // The player's gamepad: size, side, and what shows.
+
+    fn options() -> PadOptions {
+        PadOptions::default()
+    }
+
+    #[test]
+    fn the_default_options_are_the_layout_the_gamepad_always_had() {
+        for (w, h) in [(W, H), (1080, 2400), (2156, 2344)] {
+            assert_eq!(
+                HudLayout::with_options(w, h, &options()),
+                HudLayout::new(w, h)
+            );
+        }
+        assert!(HudLayout::new(W, H).visible);
+    }
+
+    #[test]
+    fn left_handed_swaps_the_clusters_and_keeps_each_whole() {
+        let right = HudLayout::new(W, H);
+        let left = HudLayout::with_options(
+            W,
+            H,
+            &PadOptions {
+                left_handed: true,
+                ..options()
+            },
+        );
+        // The D-pad is on the right now and the buttons on the left, mirrored about the middle.
+        assert!(right.dpad.x < right.confirm.x);
+        assert!(left.dpad.x > left.confirm.x);
+        assert!((left.dpad.x - (f64::from(W) - right.dpad.x)).abs() < 1e-9);
+        assert!((left.confirm.x - (f64::from(W) - right.confirm.x)).abs() < 1e-9);
+        assert_eq!(left.dpad.y, right.dpad.y);
+        assert_eq!(left.dpad.radius, right.dpad.radius);
+        // The diamond keeps its shape: Cancel left of Confirm's column, Dash right of it.
+        assert!(left.cancel.x < left.confirm.x && left.confirm.x < left.dash.x);
+        assert_eq!(left.sub.x, left.confirm.x);
+        // The same margins from the edges, on the other side.
+        assert!(
+            (left.dpad.x + left.dpad.radius - (f64::from(W) - (right.dpad.x - right.dpad.radius)))
+                .abs()
+                < 1e-9
+        );
+    }
+
+    #[test]
+    fn a_touch_lands_on_the_control_where_the_options_put_it() {
+        let left = PadOptions {
+            left_handed: true,
+            ..options()
+        };
+        let mut t = TouchTracker::new(W, H);
+        t.set_options(left);
+        let l = *t.layout();
+        assert_eq!(l.classify(l.dpad.x, l.dpad.y), TouchControl::Dpad);
+        assert_eq!(l.classify(l.confirm.x, l.confirm.y), TouchControl::Confirm);
+        // Where the D-pad used to be is the game now.
+        let old = HudLayout::new(W, H).dpad;
+        assert_eq!(l.classify(old.x, old.y), TouchControl::GameArea);
+        t.press(1, l.dpad.x + l.dpad.radius * 0.6, l.dpad.y);
+        assert!(t.snapshot().right);
+    }
+
+    #[test]
+    fn the_scale_sizes_the_controls_and_keeps_them_on_the_screen() {
+        let standard = HudLayout::new(W, H);
+        for scale in [0.6_f32, 1.0, 1.5] {
+            let layout = HudLayout::with_options(W, H, &PadOptions { scale, ..options() });
+            let factor = f64::from(scale);
+            assert!((layout.dpad.radius - standard.dpad.radius * factor).abs() < 1e-9);
+            assert!((layout.confirm.radius - standard.confirm.radius * factor).abs() < 1e-9);
+            for circle in [
+                layout.dpad,
+                layout.confirm,
+                layout.cancel,
+                layout.sub,
+                layout.dash,
+            ] {
+                assert!(circle.x - circle.radius >= 0.0, "{scale}");
+                assert!(circle.y - circle.radius >= 0.0, "{scale}");
+                assert!(circle.x + circle.radius <= f64::from(W), "{scale}");
+                assert!(circle.y + circle.radius <= f64::from(H), "{scale}");
+            }
+            // The clusters stay apart, so a thumb on one never lands on the other.
+            let gap = layout.confirm.x - layout.cancel.radius * 2.0 - layout.dpad.x;
+            assert!(gap > layout.dpad.radius, "{scale}");
+        }
+        // A scale out of range, or no number, cannot break the layout.
+        for scale in [0.0_f32, 100.0, f32::NAN, f32::INFINITY, -2.0] {
+            let layout = HudLayout::with_options(W, H, &PadOptions { scale, ..options() });
+            assert!(
+                layout.dpad.radius.is_finite() && layout.dpad.radius > 0.0,
+                "{scale}"
+            );
+        }
+    }
+
+    #[test]
+    fn minimal_and_off_leave_every_finger_on_the_game() {
+        for layout in [PadLayout::Minimal, PadLayout::Off] {
+            let mut t = TouchTracker::new(W, H);
+            let before = *t.layout();
+            t.set_options(PadOptions {
+                layout,
+                ..options()
+            });
+            assert!(!t.layout().visible && !t.shows_controls(), "{layout:?}");
+            // Where the D-pad and the buttons were is the game.
+            for circle in [before.dpad, before.confirm, before.cancel] {
+                assert_eq!(
+                    t.layout().classify(circle.x, circle.y),
+                    TouchControl::GameArea
+                );
+            }
+            t.press(1, before.dpad.x + before.dpad.radius * 0.6, before.dpad.y);
+            assert_eq!(buttons(t.snapshot()), InputSnapshot::default());
+            assert!(!t.is_held(TouchControl::Dpad));
+        }
+    }
+
+    #[test]
+    fn hiding_the_controls_lets_go_of_the_fingers_that_held_them() {
+        let mut t = tracker();
+        let l = *t.layout();
+        t.press(1, l.dpad.x + l.dpad.radius * 0.6, l.dpad.y);
+        t.press(2, l.confirm.x, l.confirm.y);
+        t.press(3, 1200.0, 100.0);
+        assert!(t.snapshot().right && t.snapshot().action);
+        t.set_options(PadOptions {
+            layout: PadLayout::Off,
+            ..options()
+        });
+        assert_eq!(buttons(t.snapshot()), InputSnapshot::default());
+        // The finger on the game is still down.
+        t.set_options(options());
+        assert_eq!(buttons(t.snapshot()), InputSnapshot::default());
+        t.release(3);
+        assert!(t.options().shows_controls());
+    }
+
+    #[test]
+    fn the_alpha_factor_is_one_at_the_default_opacity() {
+        assert_eq!(options().alpha_factor(), 1.0);
+        let at = |opacity| {
+            PadOptions {
+                opacity,
+                ..options()
+            }
+            .alpha_factor()
+        };
+        assert_eq!(at(1.0), 2.0);
+        assert!((at(0.1) - 0.2).abs() < 1e-6);
+        assert_eq!(at(f32::NAN), 1.0);
+        assert_eq!(at(7.0), 2.0, "past opaque is opaque");
+        assert_eq!(at(-1.0), 0.0);
+    }
+
+    #[test]
+    fn the_options_follow_the_player_settings() {
+        let settings = PlayerSettings {
+            pad_layout: PadLayout::Minimal,
+            pad_opacity: 0.8,
+            pad_scale: 1.2,
+            left_handed: true,
+            ..PlayerSettings::default()
+        };
+        assert_eq!(
+            PadOptions::from_settings(&settings),
+            PadOptions {
+                layout: PadLayout::Minimal,
+                opacity: 0.8,
+                scale: 1.2,
+                left_handed: true,
+            }
+        );
+        // A resize keeps the player's options.
+        let mut t = tracker();
+        t.set_options(PadOptions::from_settings(&settings));
+        t.resize(1080, 2400);
+        assert!(t.options().left_handed);
+        assert_eq!(
+            *t.layout(),
+            HudLayout::with_options(1080, 2400, &PadOptions::from_settings(&settings))
+        );
     }
 }

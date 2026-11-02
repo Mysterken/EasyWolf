@@ -19,11 +19,6 @@ pub(crate) fn method(object: &JsValue, name: &str) -> Option<js_sys::Function> {
     Reflect::get(object, &name.into()).ok()?.dyn_into().ok()
 }
 
-/// Whether the touch selection buzzes at each step (a swipe press, a selection a drag moved, a
-/// tap that moved the cursor). A constant for now; the player settings (P4) will
-/// make it a saved setting.
-pub const HAPTIC_TICKS: bool = true;
-
 /// Buzzes the device for `ms` milliseconds (`navigator.vibrate`). A browser
 /// without it (Safari on iOS, desktops among them) is detected, not called:
 /// nothing happens and nothing fails.

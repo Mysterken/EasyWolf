@@ -762,17 +762,38 @@ impl Layout {
         }
     }
 
-    fn gear(canvas_width: u32, canvas_height: u32) -> HudBounds {
+    fn gear(canvas_width: u32, canvas_height: u32, corner: GearCorner) -> HudBounds {
         let scale = ui_scale(canvas_width, canvas_height);
         let m = |n: u32| scale.saturating_mul(n);
         let width = m(GEAR_W);
-        let x = i64::from(canvas_width) - i64::from(width) - i64::from(m(GEAR_MARGIN));
+        let margin = i64::from(m(GEAR_MARGIN));
+        let x = match corner {
+            GearCorner::TopLeft => margin,
+            GearCorner::TopRight => i64::from(canvas_width) - i64::from(width) - margin,
+        };
         HudBounds {
             x: i32::try_from(x.max(0)).unwrap_or(0),
             y: i32::try_from(m(GEAR_MARGIN)).unwrap_or(i32::MAX),
             width,
             height: m(GEAR_H),
         }
+    }
+}
+
+/// The top corner the gear badge sits in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GearCorner {
+    TopLeft,
+    TopRight,
+}
+
+/// Where the gear goes so the diagnostic HUD never covers it: the top-left corner while an active
+/// HUD sits in the top-right one, the top-right corner otherwise.
+fn gear_corner(hud_corner: HudCorner, hud_active: bool) -> GearCorner {
+    if hud_active && hud_corner == HudCorner::TopRight {
+        GearCorner::TopLeft
+    } else {
+        GearCorner::TopRight
     }
 }
 
@@ -1052,22 +1073,62 @@ impl SettingsOverlay {
         }
     }
 
-    /// Bounds of the persistent menu gear button shown when closed.
+    /// Bounds of the persistent menu gear button shown when closed, in its default top-right
+    /// corner.
     pub fn gear_bounds(canvas_width: u32, canvas_height: u32) -> HudBounds {
-        Layout::gear(canvas_width, canvas_height)
+        Layout::gear(canvas_width, canvas_height, GearCorner::TopRight)
     }
 
-    /// Hit-tests the persistent gear button.
+    /// Bounds of the gear button given where the diagnostic HUD sits: the top-left corner when an
+    /// active HUD is in the top-right one, so the two never overlap, the top-right corner
+    /// otherwise.
+    pub fn gear_bounds_avoiding(
+        canvas_width: u32,
+        canvas_height: u32,
+        hud_corner: HudCorner,
+        hud_active: bool,
+    ) -> HudBounds {
+        Layout::gear(
+            canvas_width,
+            canvas_height,
+            gear_corner(hud_corner, hud_active),
+        )
+    }
+
+    /// Hit-tests the persistent gear button in its default corner.
     pub fn hit_test_gear(x: i32, y: i32, canvas_width: u32, canvas_height: u32) -> bool {
         contains(Self::gear_bounds(canvas_width, canvas_height), x, y)
     }
 
-    /// Draws the persistent gear button; nothing while the modal is open.
-    pub fn render_gear(&self, canvas: &mut OverlayCanvas<'_>) {
+    /// Hit-tests the gear button where [`Self::gear_bounds_avoiding`] puts it.
+    pub fn hit_test_gear_avoiding(
+        x: i32,
+        y: i32,
+        canvas_width: u32,
+        canvas_height: u32,
+        hud_corner: HudCorner,
+        hud_active: bool,
+    ) -> bool {
+        contains(
+            Self::gear_bounds_avoiding(canvas_width, canvas_height, hud_corner, hud_active),
+            x,
+            y,
+        )
+    }
+
+    /// Draws the persistent gear button where [`Self::gear_bounds_avoiding`] puts it; nothing
+    /// while the modal is open.
+    pub fn render_gear(
+        &self,
+        canvas: &mut OverlayCanvas<'_>,
+        hud_corner: HudCorner,
+        hud_active: bool,
+    ) {
         if self.is_open() {
             return;
         }
-        let bounds = Self::gear_bounds(canvas.width, canvas.height);
+        let bounds =
+            Self::gear_bounds_avoiding(canvas.width, canvas.height, hud_corner, hud_active);
         let scale = ui_scale(canvas.width, canvas.height);
         canvas.fill_rounded_rect(
             bounds.x,
@@ -1901,7 +1962,11 @@ mod tests {
         let (w, h) = (1280, 720);
         let back = Color::rgb(30, 30, 30);
         let mut pixels = buffer(w, h, back);
-        SettingsOverlay::new().render_gear(&mut OverlayCanvas::from_slice(w, h, &mut pixels));
+        SettingsOverlay::new().render_gear(
+            &mut OverlayCanvas::from_slice(w, h, &mut pixels),
+            HudCorner::TopRight,
+            false,
+        );
         let gear = SettingsOverlay::gear_bounds(w, h);
         let touched: Vec<usize> = pixels
             .iter()
@@ -1920,7 +1985,114 @@ mod tests {
 
         let mut pixels = buffer(w, h, back);
         let before = pixels.clone();
-        open_on(SettingsTab::Touch).render_gear(&mut OverlayCanvas::from_slice(w, h, &mut pixels));
+        open_on(SettingsTab::Touch).render_gear(
+            &mut OverlayCanvas::from_slice(w, h, &mut pixels),
+            HudCorner::TopRight,
+            false,
+        );
         assert!(pixels == before);
+    }
+
+    #[test]
+    fn gear_moves_to_the_top_left_only_for_an_active_top_right_hud() {
+        for (w, h) in SIZES {
+            let scale = ui_scale(w, h);
+            let default = SettingsOverlay::gear_bounds(w, h);
+            for corner in [
+                HudCorner::TopLeft,
+                HudCorner::TopRight,
+                HudCorner::BottomLeft,
+                HudCorner::BottomRight,
+            ] {
+                for active in [false, true] {
+                    let gear = SettingsOverlay::gear_bounds_avoiding(w, h, corner, active);
+                    if active && corner == HudCorner::TopRight {
+                        assert_eq!(gear.x, i32::try_from(GEAR_MARGIN * scale).unwrap());
+                        assert_eq!(gear.y, default.y);
+                        assert_eq!((gear.width, gear.height), (default.width, default.height));
+                    } else {
+                        assert_eq!(gear, default, "{corner:?} active={active} {w}x{h}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn avoiding_gear_never_overlaps_the_hud_badge() {
+        use wolf_render::overlay::{HudStats, hud_bounds};
+        let stats = HudStats::default();
+        for (w, h) in SIZES {
+            for mode in [HudMode::Minimal, HudMode::Standard, HudMode::Detailed] {
+                let hud = hud_bounds(w, h, mode, HudCorner::TopRight, &stats).unwrap();
+                let gear = SettingsOverlay::gear_bounds_avoiding(w, h, HudCorner::TopRight, true);
+                let hud_right = hud.x + i32::try_from(hud.width).unwrap();
+                let gear_right = gear.x + i32::try_from(gear.width).unwrap();
+                assert!(
+                    gear_right <= hud.x || hud_right <= gear.x,
+                    "{mode:?} {w}x{h}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn avoiding_gear_hit_test_follows_its_corner() {
+        let (w, h) = (1280, 720);
+        let left = SettingsOverlay::gear_bounds_avoiding(w, h, HudCorner::TopRight, true);
+        let (cx, cy) = center(left);
+        assert!(SettingsOverlay::hit_test_gear_avoiding(
+            cx,
+            cy,
+            w,
+            h,
+            HudCorner::TopRight,
+            true
+        ));
+        assert!(!SettingsOverlay::hit_test_gear(cx, cy, w, h));
+        let right = SettingsOverlay::gear_bounds(w, h);
+        let (rx, ry) = center(right);
+        assert!(!SettingsOverlay::hit_test_gear_avoiding(
+            rx,
+            ry,
+            w,
+            h,
+            HudCorner::TopRight,
+            true
+        ));
+        assert!(SettingsOverlay::hit_test_gear_avoiding(
+            rx,
+            ry,
+            w,
+            h,
+            HudCorner::TopRight,
+            false
+        ));
+    }
+
+    #[test]
+    fn gear_draws_inside_the_avoiding_bounds() {
+        let (w, h) = (1280, 720);
+        let back = Color::rgb(30, 30, 30);
+        let mut pixels = buffer(w, h, back);
+        SettingsOverlay::new().render_gear(
+            &mut OverlayCanvas::from_slice(w, h, &mut pixels),
+            HudCorner::TopRight,
+            true,
+        );
+        let gear = SettingsOverlay::gear_bounds_avoiding(w, h, HudCorner::TopRight, true);
+        let mut touched = 0;
+        for (index, pixel) in pixels.iter().enumerate() {
+            if *pixel != back {
+                touched += 1;
+                let (x, y) = (index % w as usize, index / w as usize);
+                assert!(contains(
+                    gear,
+                    i32::try_from(x).unwrap(),
+                    i32::try_from(y).unwrap()
+                ));
+            }
+        }
+        assert!(touched > 0);
     }
 }

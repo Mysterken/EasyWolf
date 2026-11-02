@@ -1,0 +1,251 @@
+// crates/wolf-web/src/preferences.rs
+//! The player's settings in the browser: where they are kept (`localStorage`, one entry), the keys
+//! that drive the in-game settings modal, and how the settings dress the page's touch gamepad.
+//! Everything here is plain data in and out, so it runs under `cargo test` like the rest.
+
+use wolf_host::{PadLayout, PlayerSettings, SettingsNav};
+
+use crate::folder::SaveStore;
+
+/// The `localStorage` entry that holds the settings, in the text format of
+/// [`PlayerSettings::to_text`].
+pub const SETTINGS_KEY: &str = "easywolf:settings";
+
+/// The settings kept in `store`; the defaults when there is no store, no entry, or an entry that
+/// is no use. A value out of range is clamped by [`PlayerSettings::parse`], never an error.
+pub fn load_settings(store: Option<&dyn SaveStore>) -> PlayerSettings {
+    store
+        .and_then(|store| store.get(SETTINGS_KEY))
+        .map_or_else(PlayerSettings::default, |text| PlayerSettings::parse(&text))
+}
+
+/// Keeps `settings` in `store`; false when the store refuses (full, or private browsing).
+pub fn save_settings(store: &dyn SaveStore, settings: &PlayerSettings) -> bool {
+    store.set(SETTINGS_KEY, &settings.to_text())
+}
+
+/// Whether the key at DOM `code` opens and closes the settings modal.
+pub fn is_settings_toggle(code: &str) -> bool {
+    code == "F2"
+}
+
+/// What the open modal does for the key at DOM `code`.
+pub fn settings_nav(code: &str) -> Option<SettingsNav> {
+    Some(match code {
+        "ArrowUp" => SettingsNav::Up,
+        "ArrowDown" => SettingsNav::Down,
+        "ArrowLeft" => SettingsNav::Left,
+        "ArrowRight" => SettingsNav::Right,
+        "Enter" | "NumpadEnter" | "Space" | "KeyZ" => SettingsNav::Confirm,
+        "Escape" | "KeyX" => SettingsNav::Back,
+        "Tab" | "PageDown" => SettingsNav::NextTab,
+        "PageUp" => SettingsNav::PrevTab,
+        "Delete" | "KeyR" => SettingsNav::ResetDefaults,
+        _ => return None,
+    })
+}
+
+/// Whether the buzz is made for `ticks` ticks of the touch selection: some were made and the
+/// player has haptics on.
+pub const fn wants_buzz(ticks: u32, enabled: bool) -> bool {
+    ticks > 0 && enabled
+}
+
+/// The opacity at which the page's gamepad has always been drawn.
+const DEFAULT_OPACITY: f32 = 0.5;
+
+/// How the settings dress the touch gamepad: the page's style sheet reads these as custom
+/// properties and attributes of the root element.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PadLook {
+    /// What the style sheet's translucent fills are multiplied by: 1 at the default opacity.
+    pub alpha: f32,
+    /// What the gamepad's size is multiplied by.
+    pub scale: f32,
+    pub left_handed: bool,
+    pub layout: PadLayout,
+}
+
+impl PadLook {
+    pub fn from_settings(settings: &PlayerSettings) -> Self {
+        let finite = |value: f32, fallback: f32| if value.is_finite() { value } else { fallback };
+        Self {
+            alpha: finite(settings.pad_opacity, DEFAULT_OPACITY).clamp(0.0, 1.0) / DEFAULT_OPACITY,
+            scale: finite(settings.pad_scale, 1.0).clamp(0.1, 3.0),
+            left_handed: settings.left_handed,
+            layout: settings.pad_layout,
+        }
+    }
+
+    /// Whether the D-pad and the buttons show: the minimal and the off layouts leave every
+    /// finger to the game.
+    pub fn shows_controls(&self) -> bool {
+        self.layout == PadLayout::Classic
+    }
+
+    /// The custom properties for the root element, as `(name, value)`.
+    pub fn properties(&self) -> [(&'static str, String); 2] {
+        [
+            ("--pad-alpha", format!("{:.3}", self.alpha)),
+            ("--pad-scale", format!("{:.3}", self.scale)),
+        ]
+    }
+
+    /// The attribute `data-pad-layout` of the root element.
+    pub fn layout_name(&self) -> &'static str {
+        match self.layout {
+            PadLayout::Classic => "classic",
+            PadLayout::Minimal => "minimal",
+            PadLayout::Off => "off",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    #[derive(Debug, Default)]
+    struct Memory {
+        values: RefCell<HashMap<String, String>>,
+        full: bool,
+    }
+
+    impl SaveStore for Memory {
+        fn get(&self, key: &str) -> Option<String> {
+            self.values.borrow().get(key).cloned()
+        }
+
+        fn set(&self, key: &str, value: &str) -> bool {
+            if self.full {
+                return false;
+            }
+            self.values
+                .borrow_mut()
+                .insert(key.to_owned(), value.to_owned());
+            true
+        }
+
+        fn keys(&self) -> Vec<String> {
+            self.values.borrow().keys().cloned().collect()
+        }
+    }
+
+    #[test]
+    fn settings_saved_in_the_store_are_read_back() {
+        let store = Memory::default();
+        let settings = PlayerSettings {
+            master_volume: 40,
+            left_handed: true,
+            haptics: false,
+            pad_layout: PadLayout::Minimal,
+            ..PlayerSettings::default()
+        };
+        assert!(save_settings(&store, &settings));
+        assert!(store.get(SETTINGS_KEY).is_some());
+        assert_eq!(load_settings(Some(&store)), settings);
+    }
+
+    #[test]
+    fn no_store_no_entry_or_a_corrupt_entry_gives_the_defaults() {
+        assert_eq!(load_settings(None), PlayerSettings::default());
+        let store = Memory::default();
+        assert_eq!(load_settings(Some(&store)), PlayerSettings::default());
+        store.set(SETTINGS_KEY, "\u{0}\u{1}not a settings file");
+        assert_eq!(load_settings(Some(&store)), PlayerSettings::default());
+        // A number out of range is clamped, a nonsense one is the default.
+        store.set(SETTINGS_KEY, "master_volume=900\nbgm_volume=loud\n");
+        let loaded = load_settings(Some(&store));
+        assert_eq!(loaded.master_volume, 100);
+        assert_eq!(loaded.bgm_volume, PlayerSettings::default().bgm_volume);
+    }
+
+    #[test]
+    fn a_full_store_refuses_the_save_and_the_settings_stay_in_use() {
+        let store = Memory {
+            full: true,
+            ..Memory::default()
+        };
+        assert!(!save_settings(&store, &PlayerSettings::default()));
+        assert_eq!(load_settings(Some(&store)), PlayerSettings::default());
+    }
+
+    #[test]
+    fn unknown_lines_of_a_newer_version_survive_a_round_trip() {
+        let store = Memory::default();
+        store.set(SETTINGS_KEY, "future_option=7\nhaptics=false\n");
+        let loaded = load_settings(Some(&store));
+        assert!(!loaded.haptics);
+        assert!(save_settings(&store, &loaded));
+        assert!(store.get(SETTINGS_KEY).unwrap().contains("future_option=7"));
+    }
+
+    #[test]
+    fn the_modal_keys() {
+        assert!(is_settings_toggle("F2"));
+        assert!(!is_settings_toggle("F1"));
+        assert_eq!(settings_nav("ArrowUp"), Some(SettingsNav::Up));
+        assert_eq!(settings_nav("Enter"), Some(SettingsNav::Confirm));
+        assert_eq!(settings_nav("Escape"), Some(SettingsNav::Back));
+        assert_eq!(settings_nav("Tab"), Some(SettingsNav::NextTab));
+        assert_eq!(settings_nav("PageUp"), Some(SettingsNav::PrevTab));
+        assert_eq!(settings_nav("Delete"), Some(SettingsNav::ResetDefaults));
+        assert_eq!(settings_nav("KeyQ"), None);
+    }
+
+    #[test]
+    fn haptics_buzz_only_when_on_and_a_tick_was_made() {
+        assert!(wants_buzz(1, true));
+        assert!(!wants_buzz(0, true));
+        assert!(!wants_buzz(3, false));
+    }
+
+    #[test]
+    fn the_default_pad_look_is_the_look_the_page_always_had() {
+        let look = PadLook::from_settings(&PlayerSettings::default());
+        assert_eq!(look.alpha, 1.0);
+        assert_eq!(look.scale, 1.0);
+        assert!(!look.left_handed);
+        assert!(look.shows_controls());
+        assert_eq!(look.layout_name(), "classic");
+    }
+
+    #[test]
+    fn opacity_scale_side_and_layout_dress_the_pad() {
+        let settings = PlayerSettings {
+            pad_opacity: 1.0,
+            pad_scale: 1.5,
+            left_handed: true,
+            pad_layout: PadLayout::Minimal,
+            ..PlayerSettings::default()
+        };
+        let look = PadLook::from_settings(&settings);
+        assert_eq!(look.alpha, 2.0);
+        assert_eq!(look.scale, 1.5);
+        assert!(look.left_handed);
+        assert!(!look.shows_controls());
+        assert_eq!(look.layout_name(), "minimal");
+        assert_eq!(
+            look.properties(),
+            [
+                ("--pad-alpha", "2.000".to_owned()),
+                ("--pad-scale", "1.500".to_owned())
+            ]
+        );
+    }
+
+    #[test]
+    fn a_pad_value_that_is_no_number_falls_back() {
+        let settings = PlayerSettings {
+            pad_opacity: f32::NAN,
+            pad_scale: f32::INFINITY,
+            ..PlayerSettings::default()
+        };
+        let look = PadLook::from_settings(&settings);
+        assert_eq!(look.alpha, 1.0);
+        assert_eq!(look.scale, 1.0);
+    }
+}

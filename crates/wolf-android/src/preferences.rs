@@ -59,6 +59,21 @@ impl SettingsStore {
         self.settings = settings;
     }
 
+    /// Takes `settings` as the current ones and writes them to the file, as the player changed
+    /// them in the game.
+    ///
+    /// # Errors
+    ///
+    /// The file cannot be written; the settings are the current ones all the same, and the
+    /// message is for the log.
+    pub fn save_settings(&mut self, settings: Settings) -> Result<(), String> {
+        let saved = settings
+            .save(&self.file)
+            .map_err(|error| format!("The settings could not be saved: {error}"));
+        self.settings = settings;
+        saved
+    }
+
     /// Whether the player was asked once about the shared folder.
     pub fn shared_folder_asked(&self) -> bool {
         self.settings.shared_folder_asked

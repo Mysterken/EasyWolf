@@ -16,13 +16,13 @@ use std::sync::Arc;
 
 use winit::dpi::PhysicalSize;
 use winit::window::Window;
-use wolf_host::EngineHost;
+use wolf_host::{EngineHost, OverlayLayer, composite_onto};
 
 use crate::gpu::{GpuPresenter, Outcome};
 use crate::hud::draw_hud;
 use crate::input::TouchTracker;
 use crate::launcher_scene::LauncherScene;
-use crate::scaler::blit_framebuffer;
+use crate::scaler::{blit_framebuffer, from_surface_pixel, to_surface_pixel};
 
 /// Why a window could not be given anything to present with.
 #[derive(Debug)]
@@ -248,14 +248,28 @@ impl Presenter {
         self.resize(size);
     }
 
-    /// Scales `host`'s frame into the screen and draws the gamepad over it.
-    pub(crate) fn present(&mut self, host: &EngineHost, tracker: &TouchTracker) {
+    /// Scales `host`'s frame into the screen and draws the gamepad over it, then the overlay
+    /// `layer` over both.
+    pub(crate) fn present(
+        &mut self,
+        host: &EngineHost,
+        tracker: &TouchTracker,
+        layer: &OverlayLayer,
+    ) {
         let outcome = match &mut self.backend {
-            Backend::Gpu(gpu) => gpu.present_game(host.presentation(), tracker),
+            Backend::Gpu(gpu) => gpu.present_game(host.presentation(), tracker, layer),
             Backend::Soft(soft) => {
                 soft.present_with(&self.window, self.size, |buffer, width, height| {
                     blit_framebuffer(host.presentation(), buffer, width, height);
                     draw_hud(buffer, width, height, tracker);
+                    composite_onto(
+                        layer,
+                        buffer,
+                        width,
+                        height,
+                        from_surface_pixel,
+                        to_surface_pixel,
+                    );
                 });
                 return;
             }

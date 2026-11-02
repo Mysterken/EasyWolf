@@ -19,14 +19,15 @@ use winit::event::{ElementState, Ime, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowAttributes, WindowId};
+use wolf_core::NullAudio;
 use wolf_host::{
-    AssetLoader, EngineHost, EntryKey, FixedTimestep, MappedPoint, MemoryPressureLevel,
-    PointerInput,
+    AssetLoader, EngineHost, EntryKey, FixedTimestep, HudMode, MappedPoint, MemoryPressureLevel,
+    PlayerSettings, PointerInput, SettingsNav, SettingsSession,
 };
 
 use crate::audio::AudioControl;
 use crate::importer::{ImportJob, PatchJob, patch_name_for, plan_for};
-use crate::input::{TouchControl, TouchTracker};
+use crate::input::{PadOptions, TouchControl, TouchTracker};
 use crate::launcher_scene::{LauncherEvent, LauncherScene, PatchRow, SavesView};
 use crate::library::{GameLibrary, Session};
 use crate::location::SharedFolderState;
@@ -199,6 +200,12 @@ pub struct MobileApp {
     /// Buzzes the vibrator once ([`crate::haptics`]); run when ticks of the touch selection
     /// were made.
     haptics: Option<Box<dyn Fn()>>,
+    /// The player's settings as the game applies them, and the in-game modal that edits them: the gear opens it, the game stands still while it is open.
+    session: SettingsSession,
+    /// The fingers that went down on the gear or the modal: the settings own them until they lift.
+    modal_fingers: HashSet<u64>,
+    /// The overlay changed and the screen has to be drawn again, whether or not a tick ran.
+    overlay_dirty: bool,
 }
 
 /// What a patch's dialog asks of the store.
@@ -241,6 +248,22 @@ fn patch_rows(store: &PatchStore, slug: &str) -> Vec<PatchRow> {
 /// finger ([`EngineHost::probe_taps`]), an `EASYWolf` host option. On here; not persisted, the
 /// player settings (P4) will make it a saved choice.
 const PROBE_TAPS: bool = true;
+
+/// What the settings modal does for `key`, as a hardware keyboard or the Back button sends it.
+fn settings_nav(key: &Key) -> Option<SettingsNav> {
+    match key {
+        Key::Named(NamedKey::ArrowUp) => Some(SettingsNav::Up),
+        Key::Named(NamedKey::ArrowDown) => Some(SettingsNav::Down),
+        Key::Named(NamedKey::ArrowLeft) => Some(SettingsNav::Left),
+        Key::Named(NamedKey::ArrowRight) => Some(SettingsNav::Right),
+        Key::Named(NamedKey::Enter | NamedKey::Space) => Some(SettingsNav::Confirm),
+        Key::Named(NamedKey::BrowserBack | NamedKey::Escape) => Some(SettingsNav::Back),
+        Key::Named(NamedKey::Tab | NamedKey::PageDown) => Some(SettingsNav::NextTab),
+        Key::Named(NamedKey::PageUp) => Some(SettingsNav::PrevTab),
+        Key::Named(NamedKey::Delete) => Some(SettingsNav::ResetDefaults),
+        _ => None,
+    }
+}
 
 /// Android's density-independent pixel is 1/160 inch; an inch is 25.4 mm.
 const DP_PER_INCH: f64 = 160.0;
@@ -289,7 +312,12 @@ impl MobileApp {
     /// (command 122 source 3) open the input box and wait for the player.
     pub fn new(host: EngineHost, fps: u32) -> Self {
         let host = prepared(host);
-        Self {
+        // The touch screen has always assisted taps; the defaults keep that on every target.
+        let session = SettingsSession::new(PlayerSettings {
+            tap_assist: true,
+            ..PlayerSettings::default()
+        });
+        let mut app = Self {
             title: TitleWatch::of(&host),
             host,
             tracker: TouchTracker::new(0, 0),
@@ -319,7 +347,12 @@ impl MobileApp {
             exit_requested: false,
             system_ui: None,
             haptics: None,
-        }
+            session,
+            modal_fingers: HashSet::new(),
+            overlay_dirty: false,
+        };
+        app.install_settings();
+        app
     }
 
     /// Sets what hides the system bars: `apply` runs whenever the activity
@@ -330,18 +363,114 @@ impl MobileApp {
     }
 
     /// Sets what buzzes the vibrator, run once for the haptic ticks of a frame
-    /// ([`EngineHost::take_haptics`]) while [`crate::haptics::HAPTIC_TICKS`] is on.
+    /// ([`EngineHost::take_haptics`]) while the player's haptics setting is on.
     pub fn set_haptics(&mut self, buzz: impl Fn() + 'static) {
         self.haptics = Some(Box::new(buzz));
     }
 
     fn buzz_for_haptics(&mut self) {
         let ticks = self.host.take_haptics();
-        if ticks > 0
-            && crate::haptics::HAPTIC_TICKS
+        if crate::haptics::wants_buzz(ticks, self.session.settings().haptics)
             && let Some(buzz) = &self.haptics
         {
             buzz();
+        }
+    }
+
+    /// The player's settings as the app holds them now.
+    pub fn player_settings(&self) -> &PlayerSettings {
+        self.session.settings()
+    }
+
+    /// Puts the player's settings to work: the gamepad's size, side and look, then what the host
+    /// owns (volumes, tap switches, no-clip). Cheap enough to run on every tick.
+    fn apply_settings(&mut self) {
+        let options = PadOptions::from_settings(self.session.settings());
+        if *self.tracker.options() != options {
+            self.tracker.set_options(options);
+        }
+        self.session.sync_host(&mut self.host, false);
+    }
+
+    /// Puts the volume settings in front of the host's audio. The new host starts from a clean
+    /// slate, so everything is applied again.
+    fn install_settings(&mut self) {
+        let inner = std::mem::replace(&mut self.host.audio, Box::new(NullAudio));
+        self.host.audio = self.session.wrap_audio(inner);
+        self.session.rebind();
+        self.apply_settings();
+    }
+
+    /// Writes the settings to their file when an edit is waiting. `held` is a finger still on the
+    /// modal, which defers the write so a slider drag saves once.
+    fn save_settings(&mut self, held: bool) {
+        if !self.session.take_save(held) {
+            return;
+        }
+        if let Some(store) = &mut self.settings
+            && let Err(message) = store.save_settings(self.session.settings().clone())
+        {
+            log::warn!("{message}");
+        }
+    }
+
+    /// Saves whatever is left, at the moments the app can end without notice.
+    fn flush_settings(&mut self) {
+        self.save_settings(false);
+    }
+
+    /// Takes the settings the library screen's jobs wrote to the store as the player's.
+    fn adopt_stored_settings(&mut self) {
+        if let Some(store) = &self.settings {
+            self.session.adopt(store.settings().clone());
+        }
+    }
+
+    /// The modal opened or closed, or an edit was made: the game lets go of its fingers when the
+    /// modal opens, the settings reach the host, and the screen is drawn again.
+    fn settings_touched(&mut self, was_open: bool) {
+        let open = self.session.is_open();
+        if open && !was_open {
+            self.release_touches();
+        }
+        self.apply_settings();
+        self.save_settings(open && !self.modal_fingers.is_empty());
+        self.overlay_dirty = true;
+    }
+
+    /// A touch for the settings: true when the settings own this finger (it began on the gear or
+    /// on the modal), so the game never sees it.
+    fn settings_touch(&mut self, id: u64, phase: TouchPhase, x: f64, y: f64) -> bool {
+        let (width, height) = self.screen;
+        #[allow(clippy::cast_possible_truncation)]
+        let (px, py) = (x.round() as i32, y.round() as i32);
+        match phase {
+            TouchPhase::Started => {
+                let was_open = self.session.is_open();
+                if !self.session.press(px, py, width, height) {
+                    return false;
+                }
+                // The finger stays the settings' until it lifts, even when this press closed the
+                // modal, so the game never sees half a touch.
+                self.modal_fingers.insert(id);
+                self.settings_touched(was_open);
+                true
+            }
+            TouchPhase::Moved if self.modal_fingers.contains(&id) => {
+                // A drag over a slider sets it where the finger is; once the modal is closed the
+                // finger does nothing.
+                if self.session.is_open() {
+                    self.session.press(px, py, width, height);
+                    self.settings_touched(true);
+                }
+                true
+            }
+            TouchPhase::Ended | TouchPhase::Cancelled if self.modal_fingers.remove(&id) => {
+                let open = self.session.is_open();
+                self.settings_touched(open);
+                true
+            }
+            _ => false,
         }
     }
 
@@ -373,7 +502,11 @@ impl MobileApp {
     /// Keeps the player's settings in `file`, and the SoundFont they choose in the folder
     /// `soundfonts_dir`. The settings are read now; a missing or corrupt file gives the defaults.
     pub fn set_settings(&mut self, file: std::path::PathBuf, soundfonts_dir: std::path::PathBuf) {
-        self.settings = Some(SettingsStore::load(file, soundfonts_dir));
+        let store = SettingsStore::load(file, soundfonts_dir);
+        self.session.adopt(store.settings().clone());
+        self.settings = Some(store);
+        // A packaged game is running already: its audio and gamepad follow the file now.
+        self.apply_settings();
     }
 
     /// True while the library is showing instead of a game.
@@ -418,7 +551,11 @@ impl MobileApp {
     /// Runs `session` in place of whatever showed.
     fn begin(&mut self, session: Session) {
         self.release_touches();
+        self.adopt_stored_settings();
+        self.session.close();
+        self.modal_fingers.clear();
         self.host = prepared(session.host);
+        self.install_settings();
         self.title = TitleWatch::of(&self.host);
         self.audio = session.audio;
         self.fps = session.fps;
@@ -438,6 +575,9 @@ impl MobileApp {
             return;
         };
         let games = library.scan();
+        self.flush_settings();
+        self.session.close();
+        self.modal_fingers.clear();
         self.release_touches();
         self.host = idle_host();
         self.audio = AudioControl::default();
@@ -1418,6 +1558,9 @@ impl MobileApp {
             }
             return;
         }
+        if self.settings_touch(id, phase, x, y) {
+            return;
+        }
         match phase {
             TouchPhase::Started => {
                 self.feed_pointer_scale();
@@ -1525,6 +1668,8 @@ impl MobileApp {
                 self.refresh_settings();
             }
         } else {
+            self.flush_settings();
+            self.modal_fingers.clear();
             self.release_touches();
         }
         self.host.set_window_active(focused);
@@ -1545,6 +1690,9 @@ impl MobileApp {
                     self.exit_requested = true;
                 }
             }
+            return;
+        }
+        if self.settings_key(logical, state, repeat) {
             return;
         }
         if let Some(entry) = &self.host.text_entry {
@@ -1571,6 +1719,32 @@ impl MobileApp {
             }
             self.back_held = state.is_pressed();
         }
+    }
+
+    /// A key for the settings modal: F2 opens and closes it, and while it is open Back closes it
+    /// and the arrows, Enter, Tab and Delete of a hardware keyboard edit it. True when the key was
+    /// taken; a release is never taken, so no key stays held.
+    fn settings_key(&mut self, logical: &Key, state: ElementState, repeat: bool) -> bool {
+        if !state.is_pressed() {
+            return false;
+        }
+        let was_open = self.session.is_open();
+        let toggle = matches!(logical, Key::Named(NamedKey::F2));
+        if !was_open && (!toggle || self.host.text_entry.is_some()) {
+            return false;
+        }
+        if toggle {
+            if !repeat {
+                self.session.toggle();
+                self.settings_touched(was_open);
+            }
+            return true;
+        }
+        if let Some(nav) = settings_nav(logical) {
+            self.session.nav(nav);
+            self.settings_touched(was_open);
+        }
+        true
     }
 
     /// Text the input method committed. Soft keyboards send their Enter / Done
@@ -1611,6 +1785,13 @@ impl MobileApp {
         let ticks = self.timestep.advance(now);
         if matches!(self.mode, Mode::Launcher(_)) {
             self.tick_launcher(self.timestep.elapsed(ticks));
+            return TickReport {
+                ticks: 0,
+                text_entry: None,
+            };
+        }
+        // The modal stands the game still; the time that passes is not caught up afterwards.
+        if self.session.freezes_game() {
             return TickReport {
                 ticks: 0,
                 text_entry: None,
@@ -1686,7 +1867,9 @@ impl MobileApp {
     /// The activity lost its window: nothing may be drawn until the next
     /// `Resumed`, and no lift events will arrive for the fingers down.
     pub fn suspend(&mut self) {
+        self.flush_settings();
         self.presenter = None;
+        self.modal_fingers.clear();
         self.release_touches();
         self.host.set_window_active(false);
         self.host.input = wolf_core::InputSnapshot::default();
@@ -1750,7 +1933,10 @@ impl ApplicationHandler for MobileApp {
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CloseRequested => {
+                self.flush_settings();
+                event_loop.exit();
+            }
             WindowEvent::Touch(touch) => {
                 self.on_touch(touch.id, touch.phase, touch.location.x, touch.location.y);
             }
@@ -1775,7 +1961,11 @@ impl ApplicationHandler for MobileApp {
                 Mode::Game => {
                     self.host.render();
                     if let Some(presenter) = &mut self.presenter {
-                        presenter.present(&self.host, &self.tracker);
+                        let (width, height) = self.screen;
+                        let detailed = self.session.settings().hud_mode == HudMode::Detailed;
+                        let stats = self.host.overlay_stats(detailed);
+                        self.session.compose(width, height, &stats);
+                        presenter.present(&self.host, &self.tracker, self.session.layer());
                     }
                 }
                 Mode::Launcher(scene) => {
@@ -1797,6 +1987,7 @@ impl ApplicationHandler for MobileApp {
         }
         let report = self.tick(Instant::now());
         if self.wants_exit() {
+            self.flush_settings();
             event_loop.exit();
             return;
         }
@@ -1821,7 +2012,8 @@ impl ApplicationHandler for MobileApp {
             if let Some(opened) = report.text_entry {
                 presenter.window.set_ime_allowed(opened);
             }
-            if report.ticks > 0 {
+            // The modal freezes the game, so its own changes ask for the redraw.
+            if report.ticks > 0 || std::mem::take(&mut self.overlay_dirty) {
                 presenter.window.request_redraw();
             }
         }
@@ -5033,6 +5225,176 @@ mod tests {
                 game_dir.join("Game.dat").is_file(),
                 "revoking deleted nothing"
             );
+        }
+    }
+
+    /// The player's settings in the running game: the saved file shapes the gamepad, the gear
+    /// opens the modal that freezes the game, and an edit is written back.
+    mod settings_wiring {
+        use super::*;
+        use crate::input::HudLayout;
+        use pretty_assertions::assert_eq;
+        use wolf_host::PadLayout;
+
+        /// A game-mode app whose settings file holds `text` (none: no file yet).
+        fn app_with(text: Option<&str>) -> (MobileApp, Dest) {
+            let dest = Dest::new();
+            let file = dest.0.join("settings.txt");
+            if let Some(text) = text {
+                std::fs::write(&file, text).unwrap();
+            }
+            let mut app = app();
+            app.set_settings(file, dest.0.join("Soundfonts"));
+            (app, dest)
+        }
+
+        fn gear_center(app: &MobileApp) -> (f64, f64) {
+            let gear = app.session.gear_bounds(W, H);
+            (
+                f64::from(gear.x) + f64::from(gear.width) / 2.0,
+                f64::from(gear.y) + f64::from(gear.height) / 2.0,
+            )
+        }
+
+        fn tap_gear(app: &mut MobileApp, id: u64) {
+            let (x, y) = gear_center(app);
+            app.on_touch(id, TouchPhase::Started, x, y);
+            app.on_touch(id, TouchPhase::Ended, x, y);
+        }
+
+        #[test]
+        fn the_saved_gamepad_shapes_the_controls_the_game_starts_with() {
+            let (right, _kept) = app_with(None);
+            let (left, _kept2) = app_with(Some("left_handed=true\n"));
+            let options = PadOptions {
+                left_handed: true,
+                ..PadOptions::default()
+            };
+            assert_eq!(
+                right.tracker().layout(),
+                &HudLayout::with_options(W, H, &PadOptions::default())
+            );
+            assert_eq!(
+                left.tracker().layout(),
+                &HudLayout::with_options(W, H, &options)
+            );
+            assert_ne!(left.tracker().layout(), right.tracker().layout());
+        }
+
+        #[test]
+        fn opacity_size_and_layout_follow_the_settings() {
+            let (app, _kept) = app_with(Some("pad_opacity=1.0\npad_scale=1.5\npad_layout=off\n"));
+            let options = app.tracker().options();
+            assert_eq!(options.opacity, 1.0);
+            assert_eq!(options.scale, 1.5);
+            assert_eq!(options.layout, PadLayout::Off);
+            assert!(!app.tracker().shows_controls());
+        }
+
+        #[test]
+        fn the_haptics_setting_decides_whether_a_tick_buzzes() {
+            let (on, _kept) = app_with(None);
+            let (off, _kept2) = app_with(Some("haptics=false\n"));
+            assert!(crate::haptics::wants_buzz(1, on.player_settings().haptics));
+            assert!(!crate::haptics::wants_buzz(
+                1,
+                off.player_settings().haptics
+            ));
+        }
+
+        #[test]
+        fn the_gear_opens_the_modal_and_the_game_stands_still() {
+            let (mut app, _kept) = app_with(None);
+            assert!(!app.session.is_open());
+            tap_gear(&mut app, 1);
+            assert!(app.session.is_open());
+            assert!(app.overlay_dirty);
+            let before = app.host().tick_count;
+            for _ in 0..5 {
+                assert_eq!(tick(&mut app).ticks, 0);
+            }
+            assert_eq!(app.host().tick_count, before);
+            // Back closes it and the game runs again.
+            app.on_key(
+                &Key::Named(NamedKey::BrowserBack),
+                None,
+                ElementState::Pressed,
+                false,
+            );
+            assert!(!app.session.is_open());
+            assert!(tick(&mut app).ticks > 0);
+        }
+
+        #[test]
+        fn touches_on_the_modal_never_reach_the_game() {
+            let (mut app, _kept) = app_with(None);
+            tap_gear(&mut app, 1);
+            // A finger down on the modal, anywhere.
+            app.on_touch(2, TouchPhase::Started, 100.0, 100.0);
+            assert!(app.game_fingers.is_empty());
+            assert!(!app.pointer.mouse().left);
+            app.on_touch(2, TouchPhase::Ended, 100.0, 100.0);
+            assert!(app.game_fingers.is_empty());
+        }
+
+        #[test]
+        fn the_gear_press_hands_no_touch_to_the_game() {
+            let (mut app, _kept) = app_with(None);
+            let (x, y) = gear_center(&app);
+            app.on_touch(1, TouchPhase::Started, x, y);
+            assert!(app.game_fingers.is_empty());
+            assert!(app.session.is_open());
+            app.on_touch(1, TouchPhase::Ended, x, y);
+            assert!(app.modal_fingers.is_empty());
+        }
+
+        #[test]
+        fn f2_opens_the_modal_from_a_keyboard() {
+            let (mut app, _kept) = app_with(None);
+            let f2 = Key::Named(NamedKey::F2);
+            app.on_key(&f2, None, ElementState::Pressed, false);
+            assert!(app.session.is_open());
+            app.on_key(&f2, None, ElementState::Pressed, false);
+            assert!(!app.session.is_open());
+        }
+
+        #[test]
+        fn an_edit_is_written_to_the_file_and_read_back() {
+            let (mut app, dest) = app_with(None);
+            let file = dest.0.join("settings.txt");
+            assert!(!file.exists());
+            app.on_key(
+                &Key::Named(NamedKey::F2),
+                None,
+                ElementState::Pressed,
+                false,
+            );
+            // Reset-to-defaults changes nothing on a fresh app; edit a toggle instead: the
+            // first row is the pad layout, a choice that Right moves on.
+            app.on_key(
+                &Key::Named(NamedKey::ArrowRight),
+                None,
+                ElementState::Pressed,
+                false,
+            );
+            let edited = app.player_settings().clone();
+            assert_ne!(edited, PlayerSettings::default());
+            let saved = PlayerSettings::load(&file);
+            assert_eq!(saved.pad_layout, edited.pad_layout);
+            // The gamepad follows at once.
+            assert_eq!(app.tracker().options().layout, edited.pad_layout);
+        }
+
+        #[test]
+        fn lifting_the_finger_from_the_modal_leaves_nothing_unsaved() {
+            let (mut app, _kept) = app_with(None);
+            tap_gear(&mut app, 1);
+            let (x, y) = (f64::from(W) / 2.0, f64::from(H) / 2.0);
+            app.on_touch(2, TouchPhase::Started, x, y);
+            app.on_touch(2, TouchPhase::Moved, x + 40.0, y);
+            app.on_touch(2, TouchPhase::Ended, x + 40.0, y);
+            assert!(app.modal_fingers.is_empty());
+            assert!(!app.session.has_unsaved());
         }
     }
 }

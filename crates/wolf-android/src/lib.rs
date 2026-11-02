@@ -255,16 +255,17 @@ mod entry {
         if let Some(picker) = picker {
             mobile.set_picker(picker);
         }
-        // The settings screen belongs to the library; a packaged game has none.
-        if mobile.is_launcher()
-            && let (Some(file), Some(folder)) = (
-                settings_file(internal.as_deref()),
-                soundfonts_dir(external.as_deref(), internal.as_deref()),
-            )
-        {
+        // The player's settings are kept for the library and for a packaged game alike; the
+        // library's settings screen and the storage question belong to the library alone.
+        if let (Some(file), Some(folder)) = (
+            settings_file(internal.as_deref()),
+            soundfonts_dir(external.as_deref(), internal.as_deref()),
+        ) {
             mobile.set_settings(file, folder);
-            // The storage build asks once whether the games may live in the shared folder.
-            mobile.offer_shared_folder();
+            if mobile.is_launcher() {
+                // The storage build asks once whether the games may live in the shared folder.
+                mobile.offer_shared_folder();
+            }
         }
         let bars = app.clone();
         mobile.set_system_ui(move || crate::system_ui::apply(&bars));
