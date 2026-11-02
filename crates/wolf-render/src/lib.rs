@@ -37,8 +37,8 @@ mod test_support;
 pub use camera::Camera2D;
 pub use color::Color;
 pub use diagnostic_hud::{
-    AudioStatus, DiagnosticHud, HudKey, HudTab, HudView, MemoryStats, PacingHud, PerfStats,
-    StreamProgress, StreamState,
+    AudioLevels, AudioStatus, DiagnosticHud, HudKey, HudTab, HudView, MemoryStats, PacingHud,
+    PerfStats, StreamProgress, StreamState,
 };
 pub use dialog::{
     ChoiceFade, ChoiceLayout, ChoiceLook, ChoicePlacement, ContinueIconPlacement,
